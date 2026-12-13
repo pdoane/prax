@@ -33,7 +33,7 @@ void prResourcesDestroy(PrResources* PR_NULLABLE resources);
 // map the resource or read it, and an empty resource gives a blob of no bytes. A name is a relative path whose parts a
 // slash separates, as in "font_bundle/Tinos-Regular.ttf", confined to the resources (prFilePathIsConfined). Returns
 // null if `name` is not confined or the program has no such resource.
-PrBlob* PR_NULLABLE prResourcesOpen(PrResources* resources, PrStringView name);
+const PrBlob* PR_NULLABLE prResourcesOpen(PrResources* resources, PrStringView name);
 
 #if defined(__cplusplus)
 }

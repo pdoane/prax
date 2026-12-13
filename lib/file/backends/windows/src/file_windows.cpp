@@ -193,7 +193,7 @@ void destroy(PrFileSystem* fs) {
     prMemoryFree(fs);
 }
 
-PrBlob* PR_NULLABLE openFile(PrFileSystem*, PrStringView path) {
+const PrBlob* PR_NULLABLE openFile(PrFileSystem*, PrStringView path) {
     wchar_t* wide = prWindowsWidenCopy(path, nullptr);
     if (wide == nullptr)
         return nullptr;
@@ -204,7 +204,7 @@ PrBlob* PR_NULLABLE openFile(PrFileSystem*, PrStringView path) {
     if (file == INVALID_HANDLE_VALUE)
         return nullptr;
     LARGE_INTEGER size;
-    PrBlob* blob = nullptr;
+    const PrBlob* blob = nullptr;
     bool sized = GetFileType(file) == FILE_TYPE_DISK && GetFileSizeEx(file, &size);
     // An empty file has nothing to map.
     if (sized && size.QuadPart == 0)

@@ -217,7 +217,7 @@ void checkKeepingStore(PrStorage* storage) {
 // Flips a byte of the first copy of `pattern` in the database file of store `name`.
 void damageDatabase(const char* name, PrStringView pattern) {
     String path = format("{}/database/data", directoryOf(name));
-    PrBlob* blob = prFileOpen(systemFiles(), path);
+    const PrBlob* blob = prFileOpen(systemFiles(), path);
     REQUIRE(blob != nullptr);
     PrByteView bytes = prBlobBytes(blob);
     uint64_t at = UINT64_MAX;

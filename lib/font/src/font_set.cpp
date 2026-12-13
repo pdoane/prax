@@ -327,7 +327,7 @@ uint32_t addFace(FontSet* set, const PrFontFaceDescriptor* descriptor, const PrF
 // other face is created when a match first needs it. Creates the font at `index` of the file at `path` of `fs`, as
 // prFontCreate does for a blob of the file.
 PrStatus fileFont(PrFileSystem* fs, PrStringView path, uint32_t index, const PrFont* PR_NULLABLE* PR_NONNULL out) {
-    PrBlob* file = prFileOpen(fs, path);
+    const PrBlob* file = prFileOpen(fs, path);
     if (file == nullptr)
         return PrStatus_Io;
     PrStatus status = prFontCreate(file, index, nullptr, out);
@@ -353,7 +353,7 @@ Face fileFace(FontSet* set, const PrFontFaceDescriptor* descriptor, const Sfnt& 
 
 // Adds every face of the file at the path of `fs` as `descriptor` describes it, and returns the number added.
 uint32_t addFile(FontSet* set, PrFileSystem* fs, const PrFontFaceDescriptor* descriptor, PrStringView path) {
-    PrBlob* file = prFileOpen(fs, path);
+    const PrBlob* file = prFileOpen(fs, path);
     if (file == nullptr)
         return 0;
     PrByteView mapping = prBlobBytes(file);
@@ -386,7 +386,7 @@ void readFile(FontSet* set, uint32_t at) {
     PrFileSystem* fs = unread.fs;
     PrStringView path = prRawStringView(&unread.path);
     PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
-    if (PrBlob* file = prFileOpen(fs, path)) {
+    if (const PrBlob* file = prFileOpen(fs, path)) {
         PrByteView mapping = prBlobBytes(file);
         uint32_t faces = sfntFaceCount(mapping.data, mapping.size);
         uint32_t added = 0;

@@ -238,7 +238,7 @@ struct TemporaryFile {
         double end = prTimeMonotonicMilliseconds() + kPatience;
         for (;;) {
             String text;
-            if (PrBlob* blob = prFileOpen(systemFiles(), path)) {
+            if (const PrBlob* blob = prFileOpen(systemFiles(), path)) {
                 PrByteView bytes = prBlobBytes(blob);
                 text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
                 prBlobRelease(blob);

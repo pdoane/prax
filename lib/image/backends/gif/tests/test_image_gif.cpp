@@ -425,7 +425,7 @@ TEST_CASE("gif maximum repetitions fit the total play count") {
     const Vector& vector = named("two frames local tables");
     const Array<uint8_t> bytes = withLoops(vector.bytes, 65535);
     const PrImageCodecSet* codec = testCodec();
-    const PrImageSource source = {.memory = {bytes.data(), bytes.count()}};
+    const PrByteView source{bytes.data(), bytes.count()};
     PrImageDecoder* decoder = nullptr;
     REQUIRE(testDecoderOpen(codec, source, nullptr, &decoder) == PrStatus_Ok);
     CHECK(prImageDecoderInfo(decoder)->playCount == 65536);
@@ -479,7 +479,7 @@ TEST_CASE("builtin gif reports raw delays and enforces a zero work limit") {
     PrImageLimits limits = prImageLimitsDefault();
     limits.work = 0;
     decoder = nullptr;
-    CHECK(testDecoderOpen(codec, {.memory = {vector.bytes.data(), vector.bytes.count()}}, &limits, &decoder) ==
+    CHECK(testDecoderOpen(codec, PrByteView{vector.bytes.data(), vector.bytes.count()}, &limits, &decoder) ==
         PrStatus_Limit);
     CHECK(decoder == nullptr);
 }
@@ -499,6 +499,6 @@ TEST_CASE("gif inspection budgets frame scratch beyond the logical screen") {
     PrImageLimits limits = prImageLimitsDefault();
     limits.workingBytes = 4u << 20;
     PrImageDecoder* decoder = nullptr;
-    CHECK(testDecoderOpen(codec, {.memory = {bytes.data(), bytes.count()}}, &limits, &decoder) == PrStatus_Limit);
+    CHECK(testDecoderOpen(codec, PrByteView{bytes.data(), bytes.count()}, &limits, &decoder) == PrStatus_Limit);
     CHECK(decoder == nullptr);
 }

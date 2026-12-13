@@ -59,7 +59,7 @@ struct HostedDocument {
         REQUIRE(!fetches.isEmpty());
         HeldFetch fetch = fetches[0];
         fetches.erase(0);
-        PrBlob* blob = prBlobCopy(prStringBytes(body));
+        const PrBlob* blob = prBlobCopy(prStringBytes(body));
         DomFetchResult result{.status = PrStatus_Ok, .responseStatus = 200, .body = blob};
         fetch.done(fetch.data, &result);
         prBlobRelease(blob);

@@ -28,7 +28,7 @@ struct HtmlMailPart {
     PrRawString contentId;          // empty for a part referred to by index
     uint32_t index;
     PrRawString type;
-    PrBlob* bytes;
+    const PrBlob* bytes;
 };
 
 struct HtmlMail {
@@ -124,7 +124,7 @@ bool answerPart(HtmlMail* mail, PrFetchInterceptRequest* request) {
     if (!cid && !prAsciiStartsWithFold(url, kPartScheme))
         return false;
     uint32_t index = cid ? UINT32_MAX : indexOf(url);
-    PrBlob* bytes = nullptr;
+    const PrBlob* bytes = nullptr;
     PrRawString type = prRawStringNull();
     prMutexLock(&mail->mutex);
     for (const HtmlMailPart& part : mail->parts) {

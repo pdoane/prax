@@ -184,7 +184,7 @@ PrStatus lock(PrFileHandle* file, PrFileLock kind, bool wait) {
 void destroyDisk(PrFileSystem*) {
 }
 
-PrBlob* PR_NULLABLE openBlob(PrFileSystem* fs, PrStringView path) {
+const PrBlob* PR_NULLABLE openBlob(PrFileSystem* fs, PrStringView path) {
     SimulatedDisk* disk = diskOf(fs);
     uint32_t* found = disk->names.get(path);
     if (found == nullptr)

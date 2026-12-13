@@ -15,7 +15,7 @@ namespace {
 
 // An open icon: the decoder, the bytes of the file that it reads, and the decoder of its PNG image, if it holds one.
 struct IcoReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrIcoDecoder* ico;
     PrImageDecoder* PR_NULLABLE png;
 };
@@ -24,7 +24,7 @@ void close(PrImageReader* reader) {
     IcoReader* ico = static_cast<IcoReader*>(reader);
     prImageDecoderDestroy(ico->png);
     prIcoDecoderDestroy(ico->ico);
-    prMemoryFree(ico->bytes);
+    prBlobRelease(ico->bytes);
     prMemoryFree(ico);
 }
 
@@ -43,24 +43,20 @@ PrStatus read(PrImageReader* reader, uint32_t frame, uint32_t, PrPixels output) 
     return prIcoDecoderRead(ico->ico, output);
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrIcoSignatureBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/x-icon" || type == "image/vnd.microsoft.icon";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prIcoHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrIcoSignatureBytes, prIcoHasSignature, needed);
 }
 
-PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSource* source,
+PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrBlob* blob, bool,
         const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(IcoReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(IcoReader));
     if (status != PrStatus_Ok)
         return status;
     const PrIcoLimits icoLimits{
@@ -72,7 +68,6 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
     PrIcoDecoder* ico = nullptr;
     status = prIcoDecoderCreate(PrByteView{bytes, size}, &icoLimits, size + sizeof(IcoReader), &ico);
     if (ico == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrIcoInfo& icoInfo = *prIcoDecoderInfo(ico);
@@ -82,13 +77,10 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
         PrImageLimits pngLimits = *limits;
         pngLimits.workingBytes = limits->workingBytes - icoInfo.workingBytes;
         png = prImageDecoderCreate(set);
-        PrImageSource pngSource{};
-        pngSource.memory = icoInfo.png;
-        status = prImageDecoderOpen(png, pngSource, &pngLimits);
+        status = imageOpenPart(png, blob, icoInfo.png, &pngLimits);
         if (status != PrStatus_Ok && status != PrStatus_Truncated) {
             prImageDecoderDestroy(png);
             prIcoDecoderDestroy(ico);
-            prMemoryFree(bytes);
             return status;
         }
         *info = *prImageDecoderInfo(png);
@@ -111,7 +103,8 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->ico = ico;
     reader->png = png;
     *out = reader;
@@ -119,12 +112,7 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet* set, const PrImageSour
 }
 
 // The codec has no state, so one serves every call and nothing is destroyed.
-PrImageCodec gCodec = {
-    .headerBytesFn = headerBytes,
-    .supportsTypeFn = supportsType,
-    .recognizeFn = recognize,
-    .decoderOpenFn = open,
-};
+PrImageCodec gCodec = {.supportsTypeFn = supportsType, .recognizeFn = recognize, .decoderOpenFn = open};
 
 } // namespace
 

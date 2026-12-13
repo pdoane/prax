@@ -758,7 +758,7 @@ PrFontDerivation prFontDerivationDefault(void) {
     return d;
 }
 
-PrStatus prFontCreate(PrBlob* blob, uint32_t index, const PrFontDerivation* PR_NULLABLE derivation,
+PrStatus prFontCreate(const PrBlob* blob, uint32_t index, const PrFontDerivation* PR_NULLABLE derivation,
         const PrFont* PR_NULLABLE* PR_NONNULL out) {
     PR_ASSERT(validDerivation(derivation));
     FontData* data = allocZeroed<FontData>();
@@ -782,7 +782,7 @@ PrStatus prFontCreateWoff(PrByteView bytes, uint32_t index, const PrFontDerivati
         decoded.reset();
         return decodedStatus;
     }
-    PrBlob* blob = prBlobCreate(PrByteView{decoded.data, decoded.count}, freeBytes, nullptr);
+    const PrBlob* blob = prBlobCreate(PrByteView{decoded.data, decoded.count}, freeBytes, nullptr);
     PrStatus status = prFontCreate(blob, index, derivation, out);
     prBlobRelease(blob);
     return status;

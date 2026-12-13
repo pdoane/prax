@@ -351,7 +351,7 @@ PrStatus openProfile(PrFileSystem* fs, PrStringView profiles, PrStringView name,
 PrStatus readProfile(PrFileSystem* fs, PrStringView directory, Profile* out) {
     *out = Profile{.name = String(prFilePathName(directory)), .fs = fs, .directory = String(directory)};
     String path = pathIn(directory, kProfileFile);
-    PrBlob* blob = prFileOpen(fs, path);
+    const PrBlob* blob = prFileOpen(fs, path);
     if (blob == nullptr) {
         PrFileInfo info{};
         return prFileInfo(fs, path, &info) ? PrStatus_Io : PrStatus_NotFound;

@@ -20,7 +20,7 @@ void unmap(void* PR_NULLABLE, PrByteView bytes) {
 }
 
 // Opens the regular file at the system's `path`, mapped whole, or as a blob of no bytes if it is empty.
-PrBlob* PR_NULLABLE openFile(PrStringView path) {
+const PrBlob* PR_NULLABLE openFile(PrStringView path) {
     wchar_t* wide = prWindowsWidenCopy(path, nullptr);
     if (wide == nullptr)
         return nullptr;
@@ -31,7 +31,7 @@ PrBlob* PR_NULLABLE openFile(PrStringView path) {
     if (file == INVALID_HANDLE_VALUE)
         return nullptr;
     LARGE_INTEGER size;
-    PrBlob* blob = nullptr;
+    const PrBlob* blob = nullptr;
     bool sized = GetFileType(file) == FILE_TYPE_DISK && GetFileSizeEx(file, &size);
     // An empty file has nothing to map.
     if (sized && size.QuadPart == 0)

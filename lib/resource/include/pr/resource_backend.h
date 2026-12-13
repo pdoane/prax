@@ -17,7 +17,7 @@ extern "C" {
 // that it is named for. A name that reaches openFn is confined (prFilePathIsConfined).
 struct PrResources {
     void (*destroyFn)(PrResources* resources);
-    PrBlob* PR_NULLABLE (*PR_NONNULL openFn)(PrResources* resources, PrStringView name);
+    const PrBlob* PR_NULLABLE (*PR_NONNULL openFn)(PrResources* resources, PrStringView name);
 };
 
 #if defined(__cplusplus)

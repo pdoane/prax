@@ -12,7 +12,7 @@ namespace pr_impl {
 
 // Opens the regular file at the system's `path`, mapped with mmap, or as a blob of no bytes if it is empty. Returns
 // null if it does not open or is not a regular file.
-PrBlob* PR_NULLABLE resourcePosixOpen(PrStringView path);
+const PrBlob* PR_NULLABLE resourcePosixOpen(PrStringView path);
 
 } // namespace pr_impl
 

@@ -53,7 +53,7 @@ PrFileSystem* prFileSystemCreateSubtree(PrFileSystem* fs, PrStringView root, PrF
 // Returns a blob of the bytes of the file at the UTF-8 `path`, which the caller releases (prBlobRelease). The file
 // system either maps the file or reads it, and the blob's bytes are those of the file when it was opened. An empty file
 // gives a blob of no bytes. Returns null if the file cannot be opened or is not a regular file.
-PrBlob* PR_NULLABLE prFileOpen(PrFileSystem* fs, PrStringView path);
+const PrBlob* PR_NULLABLE prFileOpen(PrFileSystem* fs, PrStringView path);
 
 // What a path names.
 enum {
@@ -313,7 +313,7 @@ PrRawString prFileWorkingDirectory(PrFileSystem* fs);
 
 // Returns a source of the file at `path` of `fs`, which must outlive it. Each read opens the file again (prFileOpen)
 // and completes during the call. A read fails with Io if the file cannot be opened.
-PrBlobSource* prFileSource(PrFileSystem* fs, PrStringView path);
+const PrBlobSource* prFileSource(PrFileSystem* fs, PrStringView path);
 
 #if defined(__cplusplus)
 }

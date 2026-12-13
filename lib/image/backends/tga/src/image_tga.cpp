@@ -14,7 +14,7 @@ namespace {
 
 // An open image: the decoder, and the bytes of the file that it reads.
 struct TgaReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrTgaDecoder* tga;
 };
 
@@ -33,7 +33,7 @@ PrImageOrientation orientationOf(const PrTgaInfo& info) {
 void close(PrImageReader* reader) {
     TgaReader* tga = static_cast<TgaReader*>(reader);
     prTgaDecoderDestroy(tga->tga);
-    prMemoryFree(tga->bytes);
+    prBlobRelease(tga->bytes);
     prMemoryFree(tga);
 }
 
@@ -46,24 +46,20 @@ PrStatus read(PrImageReader* reader, uint32_t, uint32_t, PrPixels output) {
     return prTgaDecoderRead(static_cast<TgaReader*>(reader)->tga, output);
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrTgaHeaderBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/x-tga";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prTgaHasHeader(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrTgaHeaderBytes, prTgaHasHeader, needed);
 }
 
-PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* source, const PrImageLimits* limits,
+PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrBlob* blob, bool, const PrImageLimits* limits,
         PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(TgaReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(TgaReader));
     if (status != PrStatus_Ok)
         return status;
     const PrTgaLimits tgaLimits{
@@ -75,7 +71,6 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     PrTgaDecoder* tga = nullptr;
     status = prTgaDecoderCreate(PrByteView{bytes, size}, &tgaLimits, size + sizeof(TgaReader), &tga);
     if (tga == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrTgaInfo& tgaInfo = *prTgaDecoderInfo(tga);
@@ -96,19 +91,15 @@ PrStatus open(const PrImageCodec*, const PrImageCodecSet*, const PrImageSource* 
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->tga = tga;
     *out = reader;
     return PrStatus_Ok;
 }
 
 // The codec has no state, so one serves every call and nothing is destroyed.
-PrImageCodec gCodec = {
-    .headerBytesFn = headerBytes,
-    .supportsTypeFn = supportsType,
-    .recognizeFn = recognize,
-    .decoderOpenFn = open,
-};
+PrImageCodec gCodec = {.supportsTypeFn = supportsType, .recognizeFn = recognize, .decoderOpenFn = open};
 
 } // namespace
 

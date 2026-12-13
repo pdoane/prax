@@ -316,7 +316,7 @@ void timed(const char* label, Work work) {
 
 // Prints what a real file costs cold.
 int measureFile(const char* path) {
-    PrBlob* blob = prFileOpen(systemFiles(), path);
+    const PrBlob* blob = prFileOpen(systemFiles(), path);
     if (blob == nullptr) {
         fprintf(stderr, "text_view_bench: cannot read %s\n", path);
         return 1;

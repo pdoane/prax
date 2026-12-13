@@ -106,7 +106,7 @@ Array<uint8_t> gray16Png(PrUVec2 extent, const uint16_t* samples) {
 struct CountedBytes {
     Array<uint8_t> file;
     uint32_t reads = 0;
-    PrBlobSource* source = nullptr;
+    const PrBlobSource* source = nullptr;
 
     explicit CountedBytes(Array<uint8_t> bytes) : file(static_cast<Array<uint8_t>&&>(bytes)) {
         PrBlobSourceDesc desc{.start = start, .context = this, .size = kPrBlobSizeUnknown};
@@ -262,8 +262,8 @@ TEST_CASE("an image source decodes the pixels of its image, and fails for bytes 
 
     // Bytes that are not an image are refused. A PNG that is cut short does not decode.
     const uint8_t garbage[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
-    PrBlob* blob = prBlobCopy(PrByteView{garbage, sizeof(garbage)});
-    PrBlobSource* bytes = prBlobSourceCreateBlob(blob);
+    const PrBlob* blob = prBlobCopy(PrByteView{garbage, sizeof(garbage)});
+    const PrBlobSource* bytes = prBlobSourceCreateBlob(blob);
     prBlobRelease(blob);
     CHECK(sourceOf(codecs, bytes, &source) == PrStatus_NotSupported);
     CHECK(source == nullptr);

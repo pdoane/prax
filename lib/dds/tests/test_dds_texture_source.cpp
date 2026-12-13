@@ -21,7 +21,7 @@ namespace {
 // A blob source over a file in memory.
 struct FileBytes {
     Array<uint8_t> file;
-    PrBlobSource* source = nullptr;
+    const PrBlobSource* source = nullptr;
 
     explicit FileBytes(Array<uint8_t> bytes) : file(static_cast<Array<uint8_t>&&>(bytes)) {
         PrBlobSourceDesc desc{.start = start, .context = this, .size = kPrBlobSizeUnknown};

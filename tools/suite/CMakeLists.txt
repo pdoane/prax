@@ -18,7 +18,7 @@ target_link_libraries(reftest PRIVATE prax::compress_select prax::image_select p
 target_link_libraries(reftest PRIVATE prax::font_select)
 target_link_libraries(reftest PRIVATE prax::text_select)
 target_link_libraries(reftest PRIVATE prax::draw_cpu prax::gpu_memory)
-target_link_libraries(reftest PRIVATE harness_files)
+target_link_libraries(reftest PRIVATE harness_files prax::file)
 
 add_subdirectory(lottie)
 add_subdirectory(exr)

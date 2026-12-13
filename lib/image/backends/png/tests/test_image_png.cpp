@@ -956,7 +956,7 @@ TEST_CASE("png raw profile expansion obeys metadata and work limits") {
             else
                 limits.work = bytes.count() + 2 + allowance;
             PrImageDecoder* decoder = nullptr;
-            CHECK(testDecoderOpen(codec, {.memory = {bytes.data(), bytes.count()}}, &limits, &decoder) ==
+            CHECK(testDecoderOpen(codec, PrByteView{bytes.data(), bytes.count()}, &limits, &decoder) ==
                 (enough ? PrStatus_Ok : PrStatus_Limit));
             CHECK((decoder != nullptr) == enough);
             prImageDecoderDestroy(decoder);
@@ -1073,7 +1073,7 @@ TEST_CASE("PNG animation validates frames sequence numbers and bounded work befo
     const PrImageCodecSet* codec = testCodec();
     auto open = [&](const Array<uint8_t>& input, PrImageLimits limits) {
         PrImageDecoder* decoder = nullptr;
-        const PrImageSource source = {.memory = {input.data(), input.count()}};
+        const PrByteView source{input.data(), input.count()};
         const PrStatus status = testDecoderOpen(codec, source, &limits, &decoder);
         prImageDecoderDestroy(decoder);
         return status;

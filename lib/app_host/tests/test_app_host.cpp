@@ -302,7 +302,7 @@ void runClient(void* PR_NULLABLE context) {
     PrRawString directory = prEnvironmentVariable("PR_AUTOMATION_DIRECTORY");
     String path = format("{}/{}.json", prRawStringView(&directory), prEnvironmentProcessId());
     prRawStringReset(&directory);
-    PrBlob* blob = prFileOpen(systemFiles(), path);
+    const PrBlob* blob = prFileOpen(systemFiles(), path);
     PrJson* record = prJsonCreate();
     if (blob != nullptr) {
         PrByteView bytes = prBlobBytes(blob);

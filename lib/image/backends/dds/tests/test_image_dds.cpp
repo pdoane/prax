@@ -41,9 +41,7 @@ TEST_CASE("a DDS of BC6H reads as floats, and a volume is not supported as an im
         PrStatus_Ok);
     CHECK(floats[0] == 0.0f);
     prImageDecoderDestroy(decoder);
-    PrImageSource source{};
     Array<uint8_t> voxels(8);
     file = ddsFile(DdsLayout{.width = 2, .height = 2, .depth = 2, .dxgi = 61, .dimension = 4}, voxels);
-    source.memory = file;
-    CHECK(testDecoderOpen(testCodec(), source, nullptr, &decoder) == PrStatus_NotSupported);
+    CHECK(testDecoderOpen(testCodec(), file, nullptr, &decoder) == PrStatus_NotSupported);
 }

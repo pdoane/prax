@@ -99,12 +99,12 @@ TEST_CASE("a file is written whole, replaced while a mapping of it stays valid, 
     REQUIRE(prFileDirectoryCreate(systemFiles(), PR_FILE_TEST_DIR, PrFileDirectoryMode_Shared));
     String path = pathOf("written.txt");
     REQUIRE(prFileWrite(systemFiles(), path, bytesOf("first")));
-    PrBlob* first = prFileOpen(systemFiles(), path);
+    const PrBlob* first = prFileOpen(systemFiles(), path);
     REQUIRE(first != nullptr);
     CHECK(contentsOf(prBlobBytes(first)) == "first");
 
     REQUIRE(prFileWrite(systemFiles(), path, bytesOf("second, and longer")));
-    PrBlob* second = prFileOpen(systemFiles(), path);
+    const PrBlob* second = prFileOpen(systemFiles(), path);
     REQUIRE(second != nullptr);
     CHECK(contentsOf(prBlobBytes(second)) == "second, and longer");
     CHECK(contentsOf(prBlobBytes(first)) == "first");
@@ -113,7 +113,7 @@ TEST_CASE("a file is written whole, replaced while a mapping of it stays valid, 
 
     // An empty file opens as a blob of no bytes.
     REQUIRE(prFileWrite(systemFiles(), path, PrByteView{nullptr, 0}));
-    PrBlob* empty = prFileOpen(systemFiles(), path);
+    const PrBlob* empty = prFileOpen(systemFiles(), path);
     REQUIRE(empty != nullptr);
     CHECK(prBlobBytes(empty).size == 0);
     prBlobRelease(empty);
@@ -131,7 +131,7 @@ TEST_CASE("a durable write replaces the file whole, and leaves nothing beside it
     String path = pathOf("durable-write/file");
     REQUIRE(prFileWriteDurable(systemFiles(), path, bytesOf("first")));
     REQUIRE(prFileWriteDurable(systemFiles(), path, bytesOf("second")));
-    PrBlob* written = prFileOpen(systemFiles(), path);
+    const PrBlob* written = prFileOpen(systemFiles(), path);
     REQUIRE(written != nullptr);
     CHECK(contentsOf(prBlobBytes(written)) == "second");
     prBlobRelease(written);
@@ -218,7 +218,7 @@ TEST_CASE("a private file is written whole") {
     REQUIRE(prFileDirectoryCreate(systemFiles(), PR_FILE_TEST_DIR, PrFileDirectoryMode_Shared));
     String path = pathOf("private.txt");
     REQUIRE(prFileWritePrivate(systemFiles(), path, bytesOf("secret")));
-    PrBlob* blob = prFileOpen(systemFiles(), path);
+    const PrBlob* blob = prFileOpen(systemFiles(), path);
     REQUIRE(blob != nullptr);
     CHECK(PrStringView{reinterpret_cast<const char*>(prBlobBytes(blob).data), prBlobBytes(blob).size} == "secret");
     prBlobRelease(blob);
@@ -473,7 +473,8 @@ TEST_CASE("a file moves or copies to an unused name with its contents, and never
     CHECK(prFileMove(systemFiles(), original, pathOf("moved/into")) == PrStatus_NotAllowed);
     CHECK(prFileMove(systemFiles(), original, moved) == PrStatus_Ok);
     CHECK(prFileMove(systemFiles(), original, pathOf("moved/again.txt")) == PrStatus_NotFound);
-    PrBlob* blobs[3] = {prFileOpen(systemFiles(), moved), prFileOpen(systemFiles(), copied), prFileOpen(systemFiles(), taken)};
+    PrFileSystem* fs = systemFiles();
+    const PrBlob* blobs[3] = {prFileOpen(fs, moved), prFileOpen(fs, copied), prFileOpen(fs, taken)};
     PrStringView expected[3] = {"contents", "contents", "other"};
     for (uint32_t i = 0; i < 3; ++i) {
         REQUIRE(blobs[i] != nullptr);
@@ -524,7 +525,7 @@ TEST_CASE("a file replaces another in one rename, and a missing file replaces no
     CHECK(prFileReplace(systemFiles(), from, to) == PrStatus_Ok);
     PrFileInfo info{};
     CHECK(!prFileInfo(systemFiles(), from, &info));
-    PrBlob* blob = prFileOpen(systemFiles(), to);
+    const PrBlob* blob = prFileOpen(systemFiles(), to);
     REQUIRE(blob != nullptr);
     CHECK(prStringFromBytes(prBlobBytes(blob)) == "new");
     prBlobRelease(blob);
@@ -536,8 +537,8 @@ TEST_CASE("a blob source of a file reads the file's current contents each time")
     String path = pathOf("blob_source.txt");
     REQUIRE(prFileDirectoryCreate(systemFiles(), PR_FILE_TEST_DIR, PrFileDirectoryMode_Shared));
     REQUIRE(prFileWrite(systemFiles(), path, bytesOf("first")));
-    PrBlobSource* file = prFileSource(systemFiles(), path);
-    PrBlob* read = nullptr;
+    const PrBlobSource* file = prFileSource(systemFiles(), path);
+    const PrBlob* read = nullptr;
     REQUIRE(prBlobSourceRead(file, prBlobRangeWhole(), &read) == PrStatus_Ok);
     CHECK(prStringFromBytes(prBlobBytes(read)) == "first");
     prBlobRelease(read);
@@ -556,7 +557,7 @@ TEST_CASE("a subtree reads and writes only the files under its root, and a read-
     REQUIRE(prFileWrite(systemFiles(), pathOf("outside.txt"), bytesOf("outside")));
     PrFileSystem* subtree = prFileSystemCreateSubtree(systemFiles(), pathOf("subtree"), PrFileSubtreeAccess_Write);
     CHECK(prFileWrite(subtree, "inner/made.txt", bytesOf("made")));
-    PrBlob* blob = prFileOpen(systemFiles(), pathOf("subtree/inner/made.txt"));
+    const PrBlob* blob = prFileOpen(systemFiles(), pathOf("subtree/inner/made.txt"));
     REQUIRE(blob != nullptr);
     CHECK(prStringFromBytes(prBlobBytes(blob)) == "made");
     prBlobRelease(blob);

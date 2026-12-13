@@ -86,7 +86,7 @@ double now() {
 
 String fileText(PrFileSystem* fs, PrStringView path) {
     String text;
-    if (PrBlob* blob = prFileOpen(fs, path)) {
+    if (const PrBlob* blob = prFileOpen(fs, path)) {
         PrByteView bytes = prBlobBytes(blob);
         text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
         prBlobRelease(blob);
@@ -323,7 +323,7 @@ bool stopSession(Services& services, Session* session) {
 
 // Prints the log of the session on `fs` from `offset` on, and returns the offset past what it printed.
 size_t printLog(PrFileSystem* fs, const Session& session, size_t offset) {
-    PrBlob* blob = prFileOpen(fs, sessionLog(session));
+    const PrBlob* blob = prFileOpen(fs, sessionLog(session));
     if (blob == nullptr)
         return offset;
     PrByteView bytes = prBlobBytes(blob);

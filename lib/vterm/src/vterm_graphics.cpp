@@ -557,7 +557,7 @@ bool readFile(Vterm* vterm, const GraphicsCommand& command, PrStringView payload
             info.size <= limit + command.offset) {
         uint64_t end = command.size != 0 ? uint64_t(command.offset) + command.size : info.size;
         bool fits = end <= info.size && end > command.offset && end - command.offset <= limit;
-        PrBlob* blob = fits ? prFileOpen(fs, absolute) : nullptr;
+        const PrBlob* blob = fits ? prFileOpen(fs, absolute) : nullptr;
         if (blob != nullptr) {
             PrByteView mapped = prBlobBytes(blob);
             if (mapped.size >= end) {
@@ -1368,8 +1368,10 @@ bool vtermGraphicsDecode(Vterm* vterm, PrByteView bytes, bool oriented, PrUVec2*
     uint64_t most = uint64_t(kMaxImageSide) * kMaxImageSide;
     if (limits.pixels > most)
         limits.pixels = most;
-    PrImageSource source{};
-    source.memory = bytes;
+    // The bytes are the terminal's, which change as it reads, so the decoder reads a copy.
+    const PrBlob* blob = prBlobCopy(bytes);
+    const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+    prBlobRelease(blob);
     bool ok = false;
     if (prImageDecoderOpen(decoder, source, &limits) == PrStatus_Ok) {
         const PrImageInfo* info = prImageDecoderInfo(decoder);
@@ -1387,6 +1389,7 @@ bool vtermGraphicsDecode(Vterm* vterm, PrByteView bytes, bool oriented, PrUVec2*
         }
     }
     prImageDecoderDestroy(decoder);
+    prBlobSourceRelease(source);
     if (!ok)
         pixels->reset();
     return ok;

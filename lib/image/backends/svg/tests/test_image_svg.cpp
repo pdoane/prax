@@ -32,9 +32,12 @@ struct SvgSet {
     }
 
     PrStatus open(PrStringView text) {
-        PrImageSource source{};
-        source.memory = PrByteView{reinterpret_cast<const uint8_t*>(text.data), text.size};
-        return prImageDecoderOpen(decoder, source, nullptr);
+        const PrBlob* blob = prBlobCopy(prStringBytes(text));
+        const PrBlobSource* source = prBlobSourceCreateBlob(blob);
+        prBlobRelease(blob);
+        PrStatus status = prImageDecoderOpen(decoder, source, nullptr);
+        prBlobSourceRelease(source);
+        return status;
     }
 };
 

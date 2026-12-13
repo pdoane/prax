@@ -115,7 +115,8 @@ PrStatus decoderFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame*, PrGpu
     return PrStatus_Ok;
 }
 
-PrStatus decoderCreate(PrMediaCodec* codec, PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+PrStatus decoderCreate(PrMediaCodec* codec, const PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
+        PrMediaInfo* info) {
     WebCodec* c = static_cast<WebCodec*>(codec);
     *out = nullptr;
     // The page's player reads a copy of the bytes, which it takes into a blob of the page's own.

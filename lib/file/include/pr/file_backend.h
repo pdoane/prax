@@ -27,7 +27,7 @@ typedef uint8_t PrFileWriteFlags;
 // reaches a function is never empty.
 struct PrFileSystem {
     void (*destroyFn)(PrFileSystem* fs);
-    PrBlob* PR_NULLABLE (*PR_NULLABLE openFn)(PrFileSystem* fs, PrStringView path);
+    const PrBlob* PR_NULLABLE (*PR_NULLABLE openFn)(PrFileSystem* fs, PrStringView path);
     bool (*PR_NULLABLE infoFn)(PrFileSystem* fs, PrStringView path, PrFileInfo* out);
     bool (*PR_NULLABLE sameFn)(PrFileSystem* fs, PrStringView a, PrStringView b);
     bool (*PR_NULLABLE writeFn)(PrFileSystem* fs, PrStringView path, PrByteView bytes, PrFileWriteFlags flags);

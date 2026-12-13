@@ -21,7 +21,7 @@ constexpr double kStartedTolerance = 1;
 
 String fileText(PrFileSystem* fs, PrStringView path) {
     String text;
-    if (PrBlob* blob = prFileOpen(fs, path)) {
+    if (const PrBlob* blob = prFileOpen(fs, path)) {
         PrByteView bytes = prBlobBytes(blob);
         text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
         prBlobRelease(blob);

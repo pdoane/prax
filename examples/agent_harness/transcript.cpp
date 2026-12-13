@@ -163,7 +163,7 @@ void indexWindow(PrJson* json, PrStringView window, bool head, SessionInfo& info
 
 // Reads the title and the directory of the session at `info.path` of `fs`.
 void indexSession(PrFileSystem* fs, PrJson* json, SessionInfo& info) {
-    PrBlob* blob = prFileOpen(fs, info.path);
+    const PrBlob* blob = prFileOpen(fs, info.path);
     if (blob == nullptr)
         return;
     PrByteView bytes = prBlobBytes(blob);
@@ -232,7 +232,7 @@ void addAgents(PrFileSystem* fs, PrJson* json, PrStringView directory, Array<Age
         agent.path = joinPath(directory, file);
         String meta(prStringSlice(file, 0, file.count() - 6));
         meta.append(".meta.json");
-        if (PrBlob* blob = prFileOpen(fs, joinPath(directory, meta))) {
+        if (const PrBlob* blob = prFileOpen(fs, joinPath(directory, meta))) {
             PrByteView bytes = prBlobBytes(blob);
             if (prJsonParse(json, PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size}, nullptr)) {
                 agent.agentType = stringOf(json, 0, "agentType");
@@ -249,7 +249,7 @@ constexpr size_t kNoCall = ~size_t(0);
 
 // Returns where the transcript at `path` of `fs` holds the call `toolUseId`, or kNoCall if it does not.
 size_t callAt(PrFileSystem* fs, PrStringView path, PrStringView toolUseId) {
-    PrBlob* blob = toolUseId.size != 0 ? prFileOpen(fs, path) : nullptr;
+    const PrBlob* blob = toolUseId.size != 0 ? prFileOpen(fs, path) : nullptr;
     if (blob == nullptr)
         return kNoCall;
     PrByteView bytes = prBlobBytes(blob);
@@ -414,7 +414,7 @@ bool Transcript::refresh() {
     }
     if (info.size == consumed)
         return false;
-    PrBlob* blob = prFileOpen(fs, path);
+    const PrBlob* blob = prFileOpen(fs, path);
     if (blob == nullptr)
         return false;
     PrByteView bytes = prBlobBytes(blob);
@@ -432,7 +432,7 @@ bool Transcript::refresh() {
 }
 
 String Transcript::record(RecordRange range) const {
-    PrBlob* blob = fs != nullptr ? prFileOpen(fs, path) : nullptr;
+    const PrBlob* blob = fs != nullptr ? prFileOpen(fs, path) : nullptr;
     if (blob == nullptr)
         return String();
     PrByteView bytes = prBlobBytes(blob);

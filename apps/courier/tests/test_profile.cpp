@@ -190,7 +190,7 @@ TEST_CASE("a profile that a later build wrote opens, and saving it keeps what th
     REQUIRE(again.accounts.count() == 2);
     REQUIRE(again.keptAccounts.count() == 1);
     // The file holds what this build does not read, at every level, and the format that every build reads.
-    PrBlob* blob = prFileOpen(systemFiles(), file);
+    const PrBlob* blob = prFileOpen(systemFiles(), file);
     REQUIRE(blob != nullptr);
     PrStringView text = prStringFromBytes(prBlobBytes(blob));
     CHECK(prStringContains(text, R"("format": 1,)"));

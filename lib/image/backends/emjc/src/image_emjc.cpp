@@ -18,14 +18,14 @@ struct EmjcCodec : PrImageCodec {
 
 // An open emjc image: the decoder, and the bytes that it reads.
 struct EmjcReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrEmjcDecoder* emjc;
 };
 
 void close(PrImageReader* reader) {
     EmjcReader* emjc = static_cast<EmjcReader*>(reader);
     prEmjcDecoderDestroy(emjc->emjc);
-    prMemoryFree(emjc->bytes);
+    prBlobRelease(emjc->bytes);
     prMemoryFree(emjc);
 }
 
@@ -38,24 +38,20 @@ PrStatus read(PrImageReader* reader, uint32_t, uint32_t, PrPixels output) {
     return prEmjcDecoderRead(static_cast<EmjcReader*>(reader)->emjc, output);
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kPrEmjcSignatureBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/x-emjc";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prEmjcHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kPrEmjcSignatureBytes, prEmjcHasSignature, needed);
 }
 
-PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrImageSource* source,
+PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrBlob* blob, bool,
         const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(EmjcReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(EmjcReader));
     if (status != PrStatus_Ok)
         return status;
     const PrEmjcLimits emjcLimits{
@@ -68,7 +64,6 @@ PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrIm
     status = prEmjcDecoderCreate(PrByteView{bytes, size}, static_cast<const EmjcCodec*>(imageCodec)->compress,
         &emjcLimits, size + sizeof(EmjcReader), &emjc);
     if (emjc == nullptr) {
-        prMemoryFree(bytes);
         return status;
     }
     const PrEmjcInfo& emjcInfo = *prEmjcDecoderInfo(emjc);
@@ -88,7 +83,8 @@ PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrIm
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->emjc = emjc;
     *out = reader;
     return PrStatus_Ok;
@@ -107,7 +103,6 @@ using namespace pr_impl;
 PrImageCodec* prImageEmjcCreate(const PrCompressCodecSet* compress) {
     EmjcCodec* codec = allocZeroed<EmjcCodec>();
     codec->destroyFn = destroy;
-    codec->headerBytesFn = headerBytes;
     codec->supportsTypeFn = supportsType;
     codec->recognizeFn = recognize;
     codec->decoderOpenFn = open;

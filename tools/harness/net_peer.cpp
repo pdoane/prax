@@ -108,7 +108,7 @@ bool netPeerOpen(NetPeer* out) {
         ++size;
     }
     prMemCopy(path + size, "/ports", 6);
-    PrBlob* ports = prFileOpen(systemFiles(), PrStringView{path, size + 6});
+    const PrBlob* ports = prFileOpen(systemFiles(), PrStringView{path, size + 6});
     if (ports == nullptr)
         return false;
     PrStringView text = prStringFromBytes(prBlobBytes(ports));

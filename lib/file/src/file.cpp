@@ -59,9 +59,9 @@ void subtreeDestroy(PrFileSystem* fs) {
     prMemoryFree(subtree);
 }
 
-PrBlob* PR_NULLABLE subtreeOpen(PrFileSystem* fs, PrStringView path) {
+const PrBlob* PR_NULLABLE subtreeOpen(PrFileSystem* fs, PrStringView path) {
     PrTextBuffer at{};
-    PrBlob* blob = subtreePath(fs, path, &at) ? prFileOpen(subtreeBase(fs), prTextBufferView(&at)) : nullptr;
+    const PrBlob* blob = subtreePath(fs, path, &at) ? prFileOpen(subtreeBase(fs), prTextBufferView(&at)) : nullptr;
     prTextBufferReset(&at);
     return blob;
 }
@@ -181,20 +181,20 @@ struct FileSource {
 };
 
 // Completes a read with the part of `blob` that the read asks for. Takes over the caller's reference to `blob`.
-void completeWith(PrBlobRead* read, PrBlob* blob) {
+void completeWith(PrBlobRead* read, const PrBlob* blob) {
     PrBlobRange range = prBlobReadRange(read);
     if (range.offset == 0 && range.size >= prBlobBytes(blob).size) {
         prBlobReadComplete(read, PrStatus_Ok, blob, 0);
         return;
     }
-    PrBlob* slice = prBlobSlice(blob, range.offset, range.size);
+    const PrBlob* slice = prBlobSlice(blob, range.offset, range.size);
     prBlobRelease(blob);
     prBlobReadComplete(read, PrStatus_Ok, slice, 0);
 }
 
 void startFile(void* PR_NULLABLE context, PrBlobRead* read) {
     const FileSource* file = static_cast<const FileSource*>(context);
-    PrBlob* blob = prFileOpen(file->fs, prRawStringView(&file->path));
+    const PrBlob* blob = prFileOpen(file->fs, prRawStringView(&file->path));
     if (blob == nullptr)
         prBlobReadComplete(read, PrStatus_Io, nullptr, 0);
     else
@@ -241,7 +241,7 @@ PrFileSystem* prFileSystemCreateSubtree(PrFileSystem* fs, PrStringView root, PrF
     return subtree;
 }
 
-PrBlob* PR_NULLABLE prFileOpen(PrFileSystem* fs, PrStringView path) {
+const PrBlob* PR_NULLABLE prFileOpen(PrFileSystem* fs, PrStringView path) {
     return path.size != 0 && fs->openFn != nullptr ? fs->openFn(fs, path) : nullptr;
 }
 
@@ -420,7 +420,7 @@ PrRawString prFileWorkingDirectory(PrFileSystem* fs) {
     return fs->workingDirectoryFn != nullptr ? fs->workingDirectoryFn(fs) : prRawStringNull();
 }
 
-PrBlobSource* prFileSource(PrFileSystem* fs, PrStringView path) {
+const PrBlobSource* prFileSource(PrFileSystem* fs, PrStringView path) {
     FileSource* file = static_cast<FileSource*>(prMemoryAllocZeroed(sizeof(FileSource)));
     file->fs = fs;
     file->path = prRawStringCopy(path);

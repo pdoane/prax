@@ -58,7 +58,7 @@ constexpr CatalogElement kCatalog[] = {
 String fileText(PrFileSystem* PR_NULLABLE files, PrStringView path, bool* found) {
     String text;
     *found = false;
-    if (PrBlob* blob = files != nullptr ? prFileOpen(files, path) : nullptr) {
+    if (const PrBlob* blob = files != nullptr ? prFileOpen(files, path) : nullptr) {
         PrByteView bytes = prBlobBytes(blob);
         text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
         prBlobRelease(blob);

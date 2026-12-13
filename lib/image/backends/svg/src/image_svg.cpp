@@ -113,30 +113,23 @@ PrStatus read(PrImageReader* reader, uint32_t, uint32_t, PrPixels output) {
     return status;
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kHeaderBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/svg+xml";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return isSvg(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kHeaderBytes, isSvg, needed);
 }
 
-PrStatus open(const PrImageCodec* base, const PrImageCodecSet*, const PrImageSource* source,
-        const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
+PrStatus open(const PrImageCodec* base, const PrImageCodecSet*, const PrBlob* blob, bool, const PrImageLimits* limits,
+        PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
     const SvgCodec& codec = *static_cast<const SvgCodec*>(base);
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(SvgReader), &bytes, &size);
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(SvgReader));
     if (status != PrStatus_Ok)
         return status;
     PrXmlError error{};
-    PrDomDocument* document = prDomParseXmlBytes(PrByteView{bytes, size}, "image/svg+xml", &error);
-    prMemoryFree(bytes);
+    PrDomDocument* document = prDomParseXmlBytes(prBlobBytes(blob), "image/svg+xml", &error);
     PrDomElement* root = document != nullptr && error.message.data == nullptr ? prDomDocumentElement(document) : nullptr;
     PrSvgElement* svg = nullptr;
     if (root != nullptr) {
@@ -214,7 +207,6 @@ using namespace pr_impl;
 PrImageCodec* prImageSvgCreate(const PrImageSvgDesc* desc) {
     SvgCodec* codec = allocZeroed<SvgCodec>();
     codec->destroyFn = destroy;
-    codec->headerBytesFn = headerBytes;
     codec->supportsTypeFn = supportsType;
     codec->recognizeFn = recognize;
     codec->decoderOpenFn = open;

@@ -453,7 +453,7 @@ PrMailSenderImageState prMailSenderImageRead(PrStorage* cache, PrStringView key,
         return PrMailSenderImageState_Unknown;
     PrMailSenderImageState state = PrMailSenderImageState_Absent;
     if (record.bytes.size != 0) {
-        PrBlob* blob = prBlobCopy(record.bytes);
+        const PrBlob* blob = prBlobCopy(record.bytes);
         *bytes = prBlobSourceCreateBlob(blob);
         prBlobRelease(blob);
         state = PrMailSenderImageState_Present;

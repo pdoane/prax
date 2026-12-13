@@ -10,6 +10,6 @@ void prResourcesDestroy(PrResources* PR_NULLABLE resources) {
         resources->destroyFn(resources);
 }
 
-PrBlob* PR_NULLABLE prResourcesOpen(PrResources* resources, PrStringView name) {
+const PrBlob* PR_NULLABLE prResourcesOpen(PrResources* resources, PrStringView name) {
     return prFilePathIsConfined(name) ? resources->openFn(resources, name) : nullptr;
 }

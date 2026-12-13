@@ -58,7 +58,7 @@ Array<uint8_t> ktxFile(uint32_t vkFormat, PrUVec2 extent, uint32_t levelCount, c
 struct CountedBytes {
     Array<uint8_t> file;
     uint32_t reads = 0;
-    PrBlobSource* source = nullptr;
+    const PrBlobSource* source = nullptr;
 
     explicit CountedBytes(Array<uint8_t> bytes) : file(static_cast<Array<uint8_t>&&>(bytes)) {
         PrBlobSourceDesc desc{.start = start, .context = this, .size = kPrBlobSizeUnknown};

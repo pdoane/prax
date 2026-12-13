@@ -335,7 +335,7 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
 bool openVideo(Window& w) {
     // The example's own video is its resource, and a video that the arguments name is a file of the host.
     PrStringView path = w.path;
-    PrBlob* video = path.isEmpty() ? prResourcesOpen(w.resources, "cat.mp4") : prFileOpen(w.files, path);
+    const PrBlob* video = path.isEmpty() ? prResourcesOpen(w.resources, "cat.mp4") : prFileOpen(w.files, path);
     if (path.isEmpty())
         path = "cat.mp4";
     if (video == nullptr) {

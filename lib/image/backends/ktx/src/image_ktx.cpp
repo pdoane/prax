@@ -21,7 +21,7 @@ struct KtxCodec : PrImageCodec {
 
 // An open texture: the PrKtxTexture, and the bytes of the file that it reads.
 struct KtxReader : PrImageReader {
-    uint8_t* bytes;
+    const PrBlob* bytes;
     PrKtxTexture* texture;
 };
 
@@ -62,7 +62,7 @@ bool usable(PrStatus status) {
 void close(PrImageReader* reader) {
     KtxReader* ktx = static_cast<KtxReader*>(reader);
     prKtxTextureDestroy(ktx->texture);
-    prMemoryFree(ktx->bytes);
+    prBlobRelease(ktx->bytes);
     prMemoryFree(ktx);
 }
 
@@ -75,24 +75,20 @@ PrStatus read(PrImageReader* reader, uint32_t frame, uint32_t level, PrPixels ou
     return prKtxTextureRead(static_cast<KtxReader*>(reader)->texture, frame, level, output);
 }
 
-uint32_t headerBytes(const PrImageCodec*) {
-    return kIdentifierBytes;
-}
-
 bool supportsType(const PrImageCodec*, PrStringView type) {
     return type == "image/ktx2";
 }
 
-bool recognize(const PrImageCodec*, PrByteView prefix) {
-    return prKtxHasSignature(prefix);
+PrImageRecognition recognize(const PrImageCodec*, PrByteView prefix, bool complete, uint64_t* needed) {
+    return imageRecognizeSignature(prefix, complete, kIdentifierBytes, prKtxHasSignature, needed);
 }
 
-PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrImageSource* source,
+PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrBlob* blob, bool,
         const PrImageLimits* limits, PrImageReader* PR_NULLABLE* PR_NONNULL out, PrImageInfo* info) {
     *out = nullptr;
-    uint8_t* bytes = nullptr;
-    size_t size = 0;
-    PrStatus status = imageReadSource(source, *limits, sizeof(KtxReader), &bytes, &size);
+    const uint8_t* bytes = prBlobBytes(blob).data;
+    size_t size = prBlobBytes(blob).size;
+    PrStatus status = imageCheckBytes(blob, *limits, sizeof(KtxReader));
     if (status != PrStatus_Ok)
         return status;
     PrKtxTexture* texture = nullptr;
@@ -138,14 +134,14 @@ PrStatus open(const PrImageCodec* imageCodec, const PrImageCodecSet*, const PrIm
     }
     if (!usable(status)) {
         prKtxTextureDestroy(texture);
-        prMemoryFree(bytes);
         return status;
     }
     KtxReader* reader = allocZeroed<KtxReader>();
     reader->closeFn = close;
     reader->frameInfoFn = frameInfo;
     reader->readFn = read;
-    reader->bytes = bytes;
+    reader->bytes = blob;
+    prBlobRetain(blob);
     reader->texture = texture;
     *out = reader;
     return status;
@@ -164,7 +160,6 @@ using namespace pr_impl;
 PrImageCodec* prImageKtxCreate(const PrCompressCodecSet* compress) {
     KtxCodec* codec = allocZeroed<KtxCodec>();
     codec->destroyFn = destroy;
-    codec->headerBytesFn = headerBytes;
     codec->supportsTypeFn = supportsType;
     codec->recognizeFn = recognize;
     codec->decoderOpenFn = open;

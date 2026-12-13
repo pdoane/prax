@@ -22,12 +22,12 @@ void destroy(PrResources* resources) {
     prMemoryFree(resources);
 }
 
-PrBlob* PR_NULLABLE openResource(PrResources* resources, PrStringView name) {
+const PrBlob* PR_NULLABLE openResource(PrResources* resources, PrStringView name) {
     DirectoryResources* directory = static_cast<DirectoryResources*>(resources);
     PrTextBuffer path{};
     prTextBufferAppend(&path, prRawStringView(&directory->directory));
     prFilePathAppend(&path, name);
-    PrBlob* blob = directory->openFile(prTextBufferView(&path));
+    const PrBlob* blob = directory->openFile(prTextBufferView(&path));
     prTextBufferReset(&path);
     return blob;
 }

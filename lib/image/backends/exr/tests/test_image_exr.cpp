@@ -77,8 +77,7 @@ TEST_CASE("an exr whose chunks the file does not hold opens truncated") {
     TestImage image{.channels = kRgba + 3, .channelCount = 1, .data = {0, 0, 2, 3}, .display = {0, 0, 2, 3}};
     Array<uint8_t> file = writeImage(image, 2);
     PrImageDecoder* decoder = nullptr;
-    CHECK(testDecoderOpen(testCodec(), PrImageSource{.memory = {file.data(), file.count()}}, nullptr, &decoder) ==
-        PrStatus_Truncated);
+    CHECK(testDecoderOpen(testCodec(), PrByteView{file.data(), file.count()}, nullptr, &decoder) == PrStatus_Truncated);
     REQUIRE(decoder != nullptr);
     prImageDecoderDestroy(decoder);
 }

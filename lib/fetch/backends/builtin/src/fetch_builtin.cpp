@@ -1160,7 +1160,7 @@ bool readFile(BuiltinFetch* fetch, PrStringView url, PrStringView* type) {
     PrStringView decoded = prTextBufferView(&path);
     if (decoded.size >= 3 && decoded.data[0] == '/' && prAsciiIsLetter(decoded.data[1]) && decoded.data[2] == ':')
         decoded = prStringFrom(decoded, 1);
-    PrBlob* file = prStringFindByte(decoded, '\0') == decoded.size ? prFileOpen(fs, decoded) : nullptr;
+    const PrBlob* file = prStringFindByte(decoded, '\0') == decoded.size ? prFileOpen(fs, decoded) : nullptr;
     bool read = file != nullptr;
     if (read) {
         PrByteView bytes = prBlobBytes(file);

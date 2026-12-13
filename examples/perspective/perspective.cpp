@@ -370,7 +370,7 @@ bool openPanels(Panels& p, PrResources* resources) {
     p.frosted = prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
 
-    PrBlob* picture = prResourcesOpen(resources, "picture.png");
+    const PrBlob* picture = prResourcesOpen(resources, "picture.png");
     if (picture == nullptr)
         return false;
     p.compress = prCompressCodecSetCreateDefault();

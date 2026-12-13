@@ -25,7 +25,7 @@ int main() {
     // its text, whatever line ending a checkout gave the file
     static const char kResource[] = "a resource of the consumer";
     PrResources* resources = prResourcesCreate(PrResourceBackend_Default);
-    PrBlob* resource = resources != nullptr ? prResourcesOpen(resources, "package/resource.txt") : nullptr;
+    const PrBlob* resource = resources != nullptr ? prResourcesOpen(resources, "package/resource.txt") : nullptr;
     bool read = resource != nullptr && prBlobBytes(resource).size >= sizeof kResource - 1 &&
         memcmp(prBlobBytes(resource).data, kResource, sizeof kResource - 1) == 0;
     prBlobRelease(resource);

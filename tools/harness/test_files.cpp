@@ -11,7 +11,7 @@
 namespace harness {
 
 Array<uint8_t> readFile(PrStringView path) {
-    PrBlob* blob = prFileOpen(systemFiles(), path);
+    const PrBlob* blob = prFileOpen(systemFiles(), path);
     REQUIRE_MESSAGE(blob != nullptr, "cannot read ", String(path));
     PrByteView read = prBlobBytes(blob);
     Array<uint8_t> bytes;

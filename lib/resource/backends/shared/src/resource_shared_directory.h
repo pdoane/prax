@@ -18,7 +18,7 @@ namespace pr_impl {
 PrRawString resourceDirectoryBeside(PrStringView executable);
 
 // Opens the regular file at the system's `path`, as prResourcesOpen opens a resource.
-typedef PrBlob* PR_NULLABLE (*ResourceFileOpenFn)(PrStringView path);
+typedef const PrBlob* PR_NULLABLE (*ResourceFileOpenFn)(PrStringView path);
 
 // Creates resources that are the files under `directory`, which it takes, each opened with `open` at its name under the
 // directory.

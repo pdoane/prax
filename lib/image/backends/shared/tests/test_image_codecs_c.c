@@ -23,11 +23,12 @@ int prTestImageCodecsCApi(void) {
     int result = prImageCodecSetEncode(set, PR_SV("image/png"), (PrPixelView){pixel, 4, {1, 1}}, png, sizeof(png),
         &size) != PrStatus_Ok || size > sizeof(png);
     if (result == 0) {
-        PrImageSource source = {0};
-        source.memory.data = png;
-        source.memory.size = size;
+        const PrBlob* blob = prBlobCopy((PrByteView){png, size});
+        const PrBlobSource* source = prBlobSourceCreateBlob(blob);
         PrImageDecoder* decoder = prImageDecoderCreate(set);
         result = prImageDecoderOpen(decoder, source, NULL) != PrStatus_Ok;
+        prBlobSourceRelease(source);
+        prBlobRelease(blob);
         uint8_t out[4] = {0};
         if (result == 0)
             result |= prImageDecoderReadRgba8(decoder, 0, PrImageAlpha_Straight, PrImageOrientation_Identity,

@@ -2,7 +2,8 @@
 
 # What decoding each image costs with the built-in decoders, which ./dev.sh bench image-decode runs.
 pr_harness(image_bench prax::image image_bench.cpp)
-target_link_libraries(image_bench PRIVATE prax::compress_select prax::image_select prax::compress prax::image)
+target_link_libraries(image_bench
+    PRIVATE harness_files prax::file prax::compress_select prax::image_select prax::compress prax::image)
 
 
 # What running JavaScript costs in lib/js, which ./dev.sh bench js runs.
