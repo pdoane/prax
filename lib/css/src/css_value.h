@@ -482,7 +482,8 @@ bool cssPropertyTakesTreeScoped(PrCssProperty property);
 
 // Makes the values of the pool from `start` on, a computed value of `property` that a declaration in the shadow tree
 // whose root is `tree` gives, a TreeScoped value of that tree, if `property` takes tree-scoped references and the value
-// names one (css-shadow-1/#shadow-names): an animation's keyframes, or a counter style. Returns true if it does.
+// names one (css-shadow-1/#shadow-names): an animation's keyframes, a counter style, or a timeline. Returns true if it
+// does.
 bool cssValuePoolScopeTree(CssValuePool* pool, uint32_t start, PrCssProperty property, const PrDomNode* tree);
 
 // Copies a span of the pool, and the text that it references, onto the end of the pool.

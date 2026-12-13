@@ -35,10 +35,11 @@ and compositing in [layout.md](layout.md), and which thread reads the DOM in [do
   top-level window and every iframe in its tree, which run none of their own. It runs each step for every document
   before the next step, in the iframes' tree order, so a parent's layout sizes each iframe's viewport before the iframe
   lays out in the same update. Every frame of an agent shares its thread and its pool.
-- **Settling.** Before it records, an update settles each document: it lays out, makes the animations that wait for
-  their first frame ready at the update's time, and lays out again what that changed. It settles again after the
-  ResizeObserver callbacks, and after the focus fix-up, whose events run script, in every document. No script runs
-  after that, so what a frame shows is what the document says at that time.
+- **Settling.** Before it records, an update settles each document: it lays out, samples the timelines that layout
+  made stale, once per update, makes the animations that wait for their first frame ready at the update's time, and
+  lays out again what that changed. It settles again after the ResizeObserver callbacks, and after the focus fix-up,
+  whose events run script, in every document. No script runs after that, so what a frame shows is what the document
+  says at that time.
 - **One commit per update.** A host presents a top-level browsing context through a view (`pr/html_view.h`), the
   update's first and last steps. At the update's start it takes the offsets that the compositor scrolled to and the
   pointer's hover; at its end it records every document's scene and commits them to the compositor in one commit, with
@@ -53,9 +54,9 @@ and compositing in [layout.md](layout.md), and which thread reads the DOM in [do
 
 Style and layout run on the page's thread, between tasks. The alternative, a layout thread that lays out the last
 update's styles while the page's thread runs the next task, overlaps layout with script, but each synchronous read then
-waits for the layout thread, and what layout drives, such as its observers, settles a frame late, which shows a frame
-that contradicts the document. The compositor's thread already keeps scrolling responsive while the page's thread is
-busy, which is what the overlap was for.
+waits for the layout thread, and what layout drives, such as its observers and the animations on its timelines,
+settles a frame late, which shows a frame that contradicts the document. The compositor's thread already keeps
+scrolling responsive while the page's thread is busy, which is what the overlap was for.
 
 ## A change, a read, a load
 

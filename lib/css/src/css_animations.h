@@ -7,7 +7,8 @@
 // css-transitions-2 - https://drafts.csswg.org/css-transitions-2/
 //
 // An animation, an effect, and a timeline that a script makes each hold a reference to their document. The document's
-// own timeline is the document's, which forgets the document as the document is destroyed.
+// own timelines, its document timeline and its unresolved timeline, are the document's, and forget the document as the
+// document is destroyed.
 //
 // The document lists the animations that may still apply an effect, run a task or notify something, in the order that
 // they were made, and holds a reference to each. Only the animations whose timeline is active are listed: those of a
@@ -79,12 +80,96 @@ struct CssAnimateCustomProperty {
     uint32_t count;
 };
 
-// A timeline of a document (web-animations-1/#the-documenttimeline-interface).
+// The scroll container that a scroll progress timeline follows, relative to its element
+// (scroll-animations-1/#scroll-notation): the nearest that scrolls along its axis around the element's box, the
+// viewport, or the element's own box, whose scroll is the viewport's if the element is the document's scrolling
+// element. A ScrollTimeline and a named scroll progress timeline follow their element's own.
+enum {
+    CssTimelineScroller_Nearest,
+    CssTimelineScroller_Root,
+    CssTimelineScroller_Self,
+};
+typedef uint8_t CssTimelineScroller;
+
+// What a progress-based timeline follows from its element, or from the element's pseudo-element `pseudo`: the scroll
+// container that `scroller` names, for a scroll progress timeline, or the box itself as the subject of a view progress
+// timeline, which crosses its nearest scroll container (scroll-animations-1/#view-timelines).
+struct CssTimelineSource {
+    CssTimelineScroller scroller;
+    PrCssScrollAxis axis;
+    CssPseudo pseudo;                               // CssPseudo_None for the element itself
+
+    // Of a view progress timeline: one item of view-timeline-inset, computed, or empty for auto.
+    CssValueList inset;
+};
+
+// Where the last layout put what a progress-based timeline follows, as distances in px along its axis from the scroll
+// origin (css-overflow-3/#scroll-origin), so that scrolling away from the origin increases them. A scroll progress
+// timeline reads only `position` and `range`.
+struct CssTimelineGeometry {
+    double position;                // the scroll offset
+    double range;                   // the greatest scroll offset
+    double subjectStart;            // the subject's border box, at a scroll offset of zero, from the scrollport's start
+    double subjectEnd;
+    double visibleStart;            // the visibility range: the scrollport, less its insets
+    double visibleEnd;
+};
+
+// A name of a timeline that an element declares, with a reference to the timeline, or a name that its timeline-scope
+// declares, without one. The name is tree-scoped: `tree` is the root of the shadow tree whose style declares it, or
+// null for the document's tree, and a reference sees the names of its own tree and of the trees out from it
+// (css-shadow-1/#shadow-names).
+struct CssNamedTimeline {
+    PrRawString name;
+    const PrDomNode* PR_NULLABLE tree;
+    PrCssTimeline* PR_NULLABLE timeline;
+};
+
+// The named timelines that an element declares (scroll-animations-1/#scroll-timelines-named,
+// scroll-animations-1/#view-timelines-named), one for each name, and the names whose lookup its timeline-scope stops at
+// it, which find the timelines of those names that its descendants declare (scroll-animations-1/#timeline-scope).
+struct CssTimelineDeclarations {
+    const PrDomElement* element;
+    RawArray<CssNamedTimeline> timelines;
+    RawArray<CssNamedTimeline> scope;
+    bool scopesAll;
+};
+
+// A timeline of a document: a document timeline (web-animations-1/#the-documenttimeline-interface), or a progress-based
+// timeline (web-animations-2/#progress-based-timeline).
 struct CssTimeline {
     uint32_t references;
     PrDomDocument* PR_NULLABLE document;            // null once the document of its own timeline is destroyed
-    double originTime;                              // on the document's timeline
+    PrCssTimelineKind kind;
     bool own;                                       // the document's own, which holds no reference to the document
+    double originTime;                              // of a document timeline, on the document's timeline
+
+    // A progress-based timeline: what it follows from `element`, which holds a reference and is null for a timeline
+    // that a script made without one, and what the last layout found: the scroll container's element, with a reference
+    // (`scroller`), and the geometry while it is active (scroll-animations-1/#scroll-timeline-progress). `sampled` says
+    // that a layout has sampled it, and `moved` that a sample changed whether it is active or its geometry since the
+    // document's animations last updated. `stale` says that it was made, or what it follows changed, since a rendering
+    // update last sampled it (scroll-animations-1/#stale-timelines): a sample that a script forces leaves it stale.
+    // `ranges` counts the samples that changed whether it is active or where its named ranges are, which places its
+    // effects' timeline offsets.
+    CssTimelineSource source;
+    PrDomElement* PR_NULLABLE element;
+    PrDomElement* PR_NULLABLE scroller;
+    CssTimelineGeometry geometry;
+    bool active;
+    bool sampled;
+    bool moved;
+    bool stale;
+    uint32_t ranges;
+};
+
+// What placed an effect's timeline offsets on its animation's timeline: the timeline, its count of range changes, and
+// the attachment range on it. The offsets move when any of them changes.
+struct CssKeyframePlacement {
+    const PrCssTimeline* PR_NULLABLE timeline;
+    uint32_t ranges;
+    double start;
+    double end;
 };
 
 // A keyframe effect (web-animations-1/#keyframe-effects).
@@ -133,8 +218,33 @@ struct CssKeyframeEffect {
     bool substitutes;
 
     bool computed;
+    CssKeyframePlacement placement; // of the computed keyframes' timeline offsets
     bool inheritsReset;             // true if a keyframe takes the parent's value of a property that does not inherit
     bool indexed;                   // counted in the document's index of animated targets
+};
+
+// A list of keyframes as getKeyframes reports them. Each keyframe's easing and each property's name and value are runs
+// of `text`, and a keyframe's properties are a run of `properties` from its `first`.
+struct CssListedKeyframe {
+    PrCssComputedKeyframe frame;
+    uint32_t easing;
+    uint32_t easingSize;
+    uint32_t first;
+};
+
+// A property of a listed keyframe, by the runs of its name and value.
+struct CssListedProperty {
+    uint32_t name;
+    uint32_t nameSize;
+    uint32_t value;
+    uint32_t valueSize;
+};
+
+// The keyframes of the list, their properties, and the text of both.
+struct CssKeyframeList {
+    RawArray<CssListedKeyframe> frames;
+    RawArray<CssListedProperty> properties;
+    PrTextBuffer text;
 };
 
 // An animation (web-animations-1/#animations).
@@ -183,13 +293,31 @@ struct CssAnimation : DomCountedTarget {
     double reversingFactor;                // css-transitions-1/#transition-reversing-shortening-factor
     bool matched;                          // scratch: an item of the owner's animation-name matched it
 
-    // What a script changed of a CSS animation, which its style no longer changes (css-animations-2/#animations).
+    // What a script changed of a CSS animation, which its style no longer changes (css-animations-2/#animations). A
+    // script's effect takes no timing or keyframes from the style.
     PrCssTimingMembers timingOverridden;
     bool playStateOverridden;
     bool keyframesOverridden;
+    bool effectOverridden;
     bool cssPaused;                                 // as animation-play-state last gave it
 
     bool composited;                                // a compositor runs the effect on the target's box
+
+    // On a progress-based timeline: the attachment range (scroll-animations-1/#named-range-animation-declaration), as
+    // one item of animation-range-start and one of animation-range-end, computed, each empty for normal; and whether
+    // the start time aligns to it while the timeline is active (web-animations-2/#auto-aligning-start-time).
+    CssValueList rangeStart;
+    CssValueList rangeEnd;
+    bool autoAlign;
+
+    // A CSS animation whose animation-timeline names a timeline: the name and its tree, which find the timeline anew as
+    // the declarations change, or the null string. What a script set of the timeline and the attachment range, which
+    // its style no longer changes.
+    PrRawString timelineName;
+    const PrDomNode* PR_NULLABLE timelineTree;
+    bool timelineOverridden;
+    bool rangeStartOverridden;
+    bool rangeEndOverridden;
 
     // As the CSS events last saw it.
     AnimationPhase eventPhase;
@@ -209,6 +337,7 @@ struct CssAnimateEvent {
     double elapsedTime;             // in seconds
     double currentTime;             // of a playback event, or NaN
     double timelineTime;            // of a playback event, or NaN
+    bool percent;                   // the times of a playback event are percentages of a progress-based timeline
     double scheduled;               // the time on the document's timeline that orders the events, or NaN
 };
 
@@ -247,11 +376,28 @@ struct CssAnimations {
     double time;                         // the document timeline's current time, in milliseconds
     bool active;                         // a presentation shows the document, and its window advances the timeline
     PrCssTimeline* PR_NULLABLE timeline; // the document's own, made on first use
+
+    // The inactive timeline that a CSS animation plays on when the timeline name that it references finds none
+    // (scroll-animations-1/#timeline-scoping), made on first use. The OM shows it as null.
+    PrCssTimeline* PR_NULLABLE unresolved;
     uint64_t sequence;                   // the sequence of the next animation made
 
     // A pending animation is ready in the frame that renders it, at the time of that frame (web-animations-1/#ready).
     // `awaitsRender` says that a task became pending since a frame last made animations ready, which asks for a frame.
     bool awaitsRender;
+
+    // The document's progress-based timelines, which hold no reference from here. The timelines that a frame's layout
+    // made stale take their times from it once per frame, so that an animation whose effect changes its own timeline's
+    // range lays out once more rather than without end (scroll-animations-1/#event-loop). `staleSampled` says that the
+    // frame whose time the animations last moved to has done so.
+    RawArray<PrCssTimeline* PR_NONNULL> progress;
+    bool staleSampled;
+
+    // The named timelines that the presentation's elements declare, by element, and whether a declaration changed since
+    // the CSS animations that name timelines last found theirs (cssAnimateResolveTimelines).
+    RawArray<CssTimelineDeclarations> declarations;
+    HashIndex declarationIndex;
+    bool namesStale;
 
     RawArray<PrCssAnimation* PR_NONNULL> list;
     RawArray<CssAnimateEvent> events;
@@ -282,8 +428,68 @@ void cssAnimationDriverRemove(PrDomDocument* document, void* PR_NULLABLE context
 // Frees the document's animations as the document is destroyed. The list is empty by then.
 void cssAnimationsReset(CssAnimations* animations);
 
+// Makes a progress-based timeline of `kind` of the document that follows `source` from `element`, inactive until a
+// layout samples it, with one reference that the caller holds. The timeline takes `source.inset`.
+PrCssTimeline* cssTimelineMakeProgress(PrDomDocument* document, PrCssTimelineKind kind,
+    PrDomElement* PR_NULLABLE element, const CssTimelineSource& source);
+
+// Sets what a progress-based timeline follows from its element to `source`, and its kind to `kind`, which it takes
+// `source.inset` of. The next layout samples it again.
+void cssTimelineSetSource(PrCssTimeline* timeline, PrCssTimelineKind kind, const CssTimelineSource& source);
+
+// Returns true if the timeline is progress-based.
+bool cssTimelineIsProgress(const PrCssTimeline* PR_NULLABLE timeline);
+
+// Returns the document's unresolved timeline (CssAnimations::unresolved), which is never active.
+PrCssTimeline* cssUnresolvedTimeline(PrDomDocument* document);
+
+// Writes the distances along the axis of a progress-based timeline of `kind`, over `geometry`, at which its cover range
+// starts and ends: where its time is 0% and 100% (scroll-animations-1/#scroll-timeline-progress,
+// scroll-animations-1/#view-timeline-progress).
+void cssTimelineCoverRange(PrCssTimelineKind kind, const CssTimelineGeometry& geometry, double* start, double* end);
+
+// Sets what the last layout found under a progress-based timeline: the scroll container's element and the geometry, or
+// null for neither, which makes it inactive. Marks it moved if that changes whether it is active or its geometry.
+void cssTimelineSample(PrCssTimeline* timeline, PrDomElement* PR_NULLABLE scroller,
+    const CssTimelineGeometry* PR_NULLABLE geometry);
+
+// Returns the time on a progress-based timeline, which is active, of `offset`, one item of animation-range-start, or of
+// animation-range-end if `end`, computed (scroll-animations-1/#named-ranges). Empty is normal, the start or the end of
+// the timeline.
+double cssTimelineOffsetTime(const PrCssTimeline* timeline, CssValueRun offset, bool end);
+
+// Returns `time` on the animation's timeline as a time on its document's timeline, which orders the events that the
+// animation queues, or NaN on a progress-based timeline, whose times are not times of the document.
+double cssAnimationDocumentTime(const PrCssAnimation* animation, double time);
+
+// Returns the timing of the effect as it applies (web-animations-2/#time-based-animation-to-a-proportional-animation):
+// its own on a document timeline, and on a progress-based timeline converted to proportions of the attachment range of
+// its animation, with an auto duration filling what the delays leave (web-animations-2/#intrinsic-iteration-duration).
+PrLayoutEffectTiming cssEffectUsedTiming(const PrCssKeyframeEffect* effect);
+
+// Returns true if the animation's progress-based timeline is at its source's scroll limit, while the animation follows
+// the timeline's time there (web-animations-2/#at-timeline-boundary).
+bool cssAnimationAtTimelineBoundary(const PrCssAnimation* animation);
+
+// Sets the animation's timeline (web-animations-2/#setting-the-timeline), as its style does: unlike
+// prCssAnimationSetTimeline, which a script calls, this does not override animation-timeline.
+void cssAnimationSetTimeline(PrCssAnimation* animation, PrCssTimeline* PR_NULLABLE timeline);
+
 // Returns the end time of the effect (web-animations-1/#animation-effect-end-time).
 double cssEffectEndTime(const PrCssKeyframeEffect* effect);
+
+// Returns the computed offset of a keyframe of the effect: the one that it holds, or for a timeline offset the fraction
+// of the attachment range of the effect's animation at which the animation's timeline places it
+// (scroll-animations-1/#named-range-keyframes). That is NaN for an attachment range with no length, and NaN with
+// `unresolved` set where the effect has no animation on an active progress-based timeline.
+double cssKeyframeComputedOffset(const PrCssKeyframeEffect* effect, const CssKeyframeRecord& frame,
+    bool* PR_NULLABLE unresolved);
+
+// Returns what places the effect's timeline offsets now.
+CssKeyframePlacement cssKeyframePlacement(const PrCssKeyframeEffect* effect);
+
+// Computes the effect's keyframes again if it has timeline offsets that moved since they were computed.
+void cssKeyframesPlace(PrCssKeyframeEffect* effect);
 
 // Returns the animation's current time, or NaN.
 double cssAnimationCurrentTime(const PrCssAnimation* animation);
@@ -323,11 +529,15 @@ PrStatus cssAnimationPause(PrCssAnimation* animation);
 void cssAnimationCancel(PrCssAnimation* animation);
 PrStatus cssAnimationSilentlySetCurrentTime(PrCssAnimation* animation, double time);
 
+// Aligns the start time of the animation to its attachment range, if it is to, while its timeline is active
+// (web-animations-2/#auto-aligning-start-time).
+void cssAnimationAutoAlign(PrCssAnimation* animation);
+
 // Runs the animation's pending task at `readyTime` on its timeline (web-animations-1/#pending-play-task).
 void cssAnimationRunPendingTask(PrCssAnimation* animation, double readyTime);
 
 // Returns the time on the animation's timeline at which its pending task is ready to run in a frame at `time` on the
-// document's timeline.
+// document's timeline: the time of its progress-based timeline, or else `time` on its own.
 double cssAnimationReadyTime(const PrCssAnimation* animation, double time);
 
 // Queues an AnimationPlaybackEvent of the animation, if a window dispatches the document's events.
@@ -341,6 +551,7 @@ bool cssAnimationBefore(const PrCssAnimation* animation, const PrCssAnimation* o
 
 // C opaque types
 struct PrCssTimeline : pr_impl::CssTimeline {};
+struct PrCssKeyframeList : pr_impl::CssKeyframeList {};
 struct PrCssKeyframeEffect : pr_impl::CssKeyframeEffect {};
 struct PrCssAnimation : pr_impl::CssAnimation {};
 

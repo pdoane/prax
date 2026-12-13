@@ -891,6 +891,11 @@ void cssPresentationSetPagination(PrCssPresentation* presentation, const PrLayou
     cssAnimateCompositingChanged(presentation);
 }
 
+void cssPresentationSettlePages(PrCssPresentation* presentation) {
+    cssAnimateSampleStaleAgain(presentation);
+    prCssPresentationSettle(presentation);
+}
+
 void cssPresentationSetPageMargins(PrCssPresentation* presentation, const CssPageBoxes& boxes, bool boxesChanged) {
     PrCssPresentation* r = presentation;
     if (r->root == kPrLayoutNodeNone || prDomDocumentElement(r->document) == nullptr) {

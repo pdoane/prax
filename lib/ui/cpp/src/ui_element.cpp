@@ -979,7 +979,7 @@ float UiBuilder::progress(const UiAnimation& animation) {
         default: break;
     }
     PrClockTime now = prUiCurrentRound(state_->ui)->time;
-    PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&timing, now - animation.start, 1);
+    PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&timing, now - animation.start, 1, false);
     if (computed.phase != PrLayoutEffectPhase_After) {
         // The memo being built shows the animation, so it builds again when the animation next moves.
         PrLayoutNode shows = state_->memos.count != 0 ? state_->memos.last() : kPrLayoutNodeNone;

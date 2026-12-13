@@ -522,8 +522,9 @@ TransitionEvents and AnimationEvents in the order in which they happened, includ
 
 An animation that starts waits for its first frame, as a pending play task (web-animations-1/#pending-play-task), and
 the rendering update that records that frame settles the presentation (`prCssPresentationSettle`) before it records: it
-lays out, runs the pending tasks at the update's time, and lays out again what they changed. So the frame that first
-shows an animation shows it at its start, and a pending animation is never in the tracks that a compositor samples.
+lays out, samples the scroll and view timelines that layout moved, runs the pending tasks at the update's time, and lays
+out again what they changed. So the frame that first shows an animation shows it at its start, and a scroll-driven
+animation at its container's offset, and a pending animation is never in the tracks that a compositor samples.
 
 A pseudo-element that the presentation generates animates as an element does, with a base style and a presented style of
 its own. Its base style decides whether it exists, so an animation that takes its box away keeps it and its animations,

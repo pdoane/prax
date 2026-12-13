@@ -2290,23 +2290,31 @@ bool numericType(void* PR_NULLABLE context, PrJsCall* call) {
     return prJsCallReturn(call, prJsObjectValue(dictionary));
 }
 
+// Writes the CSSNumericValue that `text` parses to, or undefined if it is not one. Returns false if an exception
+// interrupted it.
+bool parseNumeric(PrCssJs* binding, PrStringView text, PrJsValue* out) {
+    PrCssValue* value = treeAcquire(binding);
+    bool ok = true;
+    *out = prJsUndefined();
+    if (prCssValueParseNumeric(text, value) == PrStatus_Ok) {
+        PrCssValueFields fields = prCssValueFields(value, 0);
+        if (fields.kind == PrCssValueKind_Math)
+            ok = reifyMath(binding->realm, value, 0, out);
+        else
+            *out = reifyNumber(binding->realm, fields);
+    }
+    treeRelease(binding, value);
+    return ok;
+}
+
 bool numericParse(void* PR_NULLABLE context, PrJsCall* call) {
     PrCssJs* binding = bindingOf(context);
     PrJsRealm* realm = binding->realm;
     PrStringView text = {};
     if (!usvText(realm, prJsCallArg(call, 0), &text))
         return false;
-    PrCssValue* value = treeAcquire(binding);
-    bool ok = true;
     PrJsValue reified = prJsUndefined();
-    if (prCssValueParseNumeric(text, value) == PrStatus_Ok) {
-        PrCssValueFields fields = prCssValueFields(value, 0);
-        if (fields.kind == PrCssValueKind_Math)
-            ok = reifyMath(realm, value, 0, &reified);
-        else
-            reified = reifyNumber(realm, fields);
-    }
-    treeRelease(binding, value);
+    bool ok = parseNumeric(binding, text, &reified);
     if (ok && prJsValueIsUndefined(reified))
         ok = domException(realm, "SyntaxError");
     return ok && prJsCallReturn(call, reified);
@@ -3173,6 +3181,29 @@ constexpr PrJsClassDesc kInterfaces[] = {
 
 const PrJsHostClass* cssJsStylePropertyMapClass() {
     return &kMapClass;
+}
+
+PrJsValue cssJsUnitValue(PrJsRealm* realm, double number, PrCssUnit unit) {
+    return newUnit(realm, number, unit);
+}
+
+bool cssJsIsNumeric(PrJsValue value) {
+    const TypedObject* object = typedOf(value);
+    return object != nullptr && isNumeric(object->kind);
+}
+
+bool cssJsNumericTo(PrCssJs* binding, PrJsValue value, PrCssUnit unit, double* out) {
+    if (!cssJsIsNumeric(value))
+        return false;
+    PrCssValue* tree = treeAcquire(binding);
+    bool ok = flattenNumeric(binding->realm, value, tree) && prCssValueTo(tree, 0, unit, out) == PrStatus_Ok;
+    treeRelease(binding, tree);
+    return ok;
+}
+
+PrJsValue cssJsNumericParse(PrCssJs* binding, PrStringView text) {
+    PrJsValue out = prJsUndefined();
+    return parseNumeric(binding, text, &out) ? out : prJsUndefined();
 }
 
 void cssJsDefineTypedOm(PrCssJs* binding, PrJsObject* css) {

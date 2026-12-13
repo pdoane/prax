@@ -1136,6 +1136,397 @@ TEST_CASE("an animation whose effect a script removed while its play was pending
         </script>)", "https://example.test/", &fonts) == "finished true finished false");
 }
 
+TEST_CASE("keyframes at timeline offsets merge by selector, report after the implicit keyframes, and resolve on a view") {
+    // The subject is 50px tall at 200px in a scroller 100px tall, so its cover range is [100, 250]: cover 0% and entry
+    // 0% are at 0, entry 100% at 1/3 and exit 0% at 2/3. The second entry 0% merges into the first, whose value it
+    // overrides, in the place of the second, after cover 0%. The second 50% overrides the first's margin-left.
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        #s { overflow: hidden; width: 100px; height: 100px; }
+        #s > div { height: 200px; }
+        #s > #t { height: 50px; view-timeline: --v; animation: a linear both; animation-timeline: --v; }
+        @keyframes a {
+            entry 0% { opacity: 0 }
+            entry 100% { opacity: 0.5 }
+            exit 0% { opacity: 0.5 }
+            cover 0% { opacity: 0.1 }
+            entry 0% { opacity: 0.25 }
+            50% { margin-left: 10px }
+            50% { margin-left: 20px }
+        }
+        </style><div id=s><div></div><div id=t></div><div></div></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const rounded = x => x === null ? 'null' : Math.round(x * 1000) / 1000;
+        const show = f => (typeof f.offset === 'object' && f.offset ? f.offset.rangeName + '-' + f.offset.offset : f.offset) +
+            '@' + rounded(f.computedOffset) + ':' + Object.keys(f).filter(k => !['offset', 'computedOffset', 'easing',
+            'composite'].includes(k)).map(k => k + '=' + f[k]).join(',') + ':' + f.composite;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            say(t.getAnimations()[0].effect.getKeyframes().map(show).join(' '));
+            s.scrollTop = 125;
+            requestAnimationFrame(() => say(getComputedStyle(t).opacity, getComputedStyle(t).marginLeft));
+        }));
+        </script>)", "https://example.test/", &fonts) ==
+        "0@0:marginLeft=0px:replace 0.5@0.5:marginLeft=20px:auto 1@1:opacity=1,marginLeft=0px:replace "
+        "cover-0%@0:opacity=0.1:auto entry-0%@0:opacity=0.25:auto entry-100%@0.333:opacity=0.5:auto "
+        "exit-0%@0.667:opacity=0.5:auto 0.375 6.666667px");
+}
+
+TEST_CASE("a script's timeline offsets are text or TimelineRangeOffsets, resolved as the timeline and range change") {
+    // Without a progress-based timeline the timeline offsets have no computed offset. On the view of a subject 50px
+    // tall at 200px in a scroller 100px tall, cover is [100, 250], contain [150, 200] and exit [200, 250].
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        #s { overflow: hidden; width: 100px; height: 100px; }
+        #s > div { height: 200px; }
+        #s > #t { height: 50px; }
+        </style><div id=s><div></div><div id=t></div><div></div></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const offsets = a => a.effect.getKeyframes().map(f =>
+            f.computedOffset === null ? 'null' : Math.round(f.computedOffset * 1000) / 1000).join(',');
+        const a = t.animate([
+            { offset: 'cover 0%', opacity: 0 },
+            { offset: { rangeName: 'contain', offset: CSS.percent(100) }, opacity: 0.5 },
+            { offset: CSS.percent(50), opacity: 0.2 },
+            { offset: { rangeName: 'exit' }, opacity: 1 },
+        ], { duration: 1000, fill: 'both' });
+        const k = a.effect.getKeyframes();
+        say(k[0].offset.rangeName, k[0].offset.offset, k[1].offset.offset.unit, k[2].offset, k[3].offset.offset,
+            offsets(a));
+        for (const bad of ['cover', { offset: CSS.percent(10) }, 'nowhere 10%', 'cover 10px']) {
+            try { t.animate([{ offset: bad, opacity: 0 }]); say('accepted'); } catch (e) { say(e.name); }
+        }
+        a.timeline = new ViewTimeline({ subject: t });
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            say(offsets(a));
+            a.rangeStart = 'contain 0%';
+            say(offsets(a));
+            s.scrollTop = 150;
+            requestAnimationFrame(() => say(getComputedStyle(t).opacity));
+        }));
+        </script>)", "https://example.test/", &fonts) ==
+        "cover 0% percent 0.5 0% null,null,0.5,null TypeError TypeError TypeError TypeError 0,0.667,0.5,0.667 "
+        "-0.5,0.5,0.5,0.5 0.25");
+}
+
+TEST_CASE("an animation finds its named timeline again as an element stops and starts declaring the name") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+        #s { overflow: hidden; width: 100px; height: 100px; timeline-scope: --n; }
+        #s > div { height: 100px; }
+        .named { view-timeline: --n; }
+        #t { animation: a linear; animation-timeline: --n; }
+        </style><div id=s><div id=first class=named></div><div id=second></div><div id=t></div></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const subject = () => { const timeline = t.getAnimations()[0].timeline; return timeline ? timeline.subject.id : 'null'; };
+        requestAnimationFrame(() => {
+            say(subject());
+            first.className = '';
+            requestAnimationFrame(() => {
+                say(subject());
+                second.className = 'named';
+                requestAnimationFrame(() => say(subject()));
+            });
+        });
+        </script>)", "https://example.test/", &fonts) == "first null second");
+}
+
+TEST_CASE("a script reads a pause of animation-play-state that its style has yet to apply") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+        #t { animation: a 10s linear; }
+        </style><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const animation = t.getAnimations()[0];
+        animation.ready.then(() => {
+            say(animation.playState, animation.pending);
+            t.style.animationPlayState = 'paused';
+            say(animation.playState, animation.pending);
+        });
+        </script>)", "https://example.test/", &fonts) == "running false paused true");
+}
+
+TEST_CASE("an animation is ready once a frame renders it, so a frame that a script asks for then shows a scroll") {
+    // The animations, one that a script plays before the first frame and one on a view timeline that the frame's style
+    // makes, become ready after the frame renders them. The scroll that the ready promise's reaction makes shows in the
+    // next frame, which the reaction asks for.
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { z-index: 0 } to { z-index: 100 } }
+        #s { overflow: auto; width: 100px; height: 100px; }
+        .space { height: 150px; }
+        #t { height: 50px; z-index: -1; position: relative; animation: a 1s linear; animation-timeline: view(); }
+        </style><div id=s><div class=space></div><div id=t></div><div class=space></div></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const scripted = document.body.animate({opacity: [0, 1]}, 1000);
+        const animation = t.getAnimations()[0];
+        let frames = 0;
+        const count = () => { if (++frames < 3) requestAnimationFrame(count); };
+        requestAnimationFrame(count);
+        scripted.ready.then(() => say(frames));
+        animation.ready.then(() => {
+            say(frames, getComputedStyle(t).zIndex);
+            s.scrollTop = 125;
+            requestAnimationFrame(() => say(getComputedStyle(t).zIndex));
+        });
+        </script>)", "https://example.test/", &fonts) == "1 1 -1 50");
+}
+
+TEST_CASE("a timeline that a script made during a frame takes the frame's scroll, though a read sampled it first") {
+    // The timeline is made, and read, in a frame's callback, before the scroll: the frame's layout gives it its time,
+    // which the animation that plays on it is ready at.
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        #s { overflow: auto; width: 100px; height: 100px; }
+        #s > div { height: 1100px; }
+        </style><div id=s><div></div></div><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        requestAnimationFrame(() => {
+            const timeline = new ScrollTimeline({source: s});
+            const animation = new Animation(new KeyframeEffect(t, {opacity: [0, 1]}, 1000), timeline);
+            say(timeline.currentTime);
+            s.scrollTop = 200;
+            animation.play();
+            animation.ready.then(() => say(timeline.currentTime, animation.currentTime));
+        });
+        </script>)", "https://example.test/", &fonts) == "0% 20% 20%");
+}
+
+TEST_CASE("an animation that a frame's callback plays on a sampled scroll timeline is ready at its attachment range") {
+    // The frame that the play comes in has sampled the timeline, and nothing samples it again: the frame's render makes
+    // the animation ready, with its start time at the start of its attachment range.
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        #s { overflow: auto; width: 100px; height: 100px; }
+        #s > div { height: 1100px; }
+        </style><div id=s><div></div></div><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const timeline = new ScrollTimeline({source: s});
+        const animation = new Animation(new KeyframeEffect(t, {opacity: [0, 1]}, 1000), timeline);
+        s.scrollTop = 200;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            animation.play();
+            animation.ready.then(() => say(animation.playState, animation.startTime, animation.currentTime));
+        }));
+        </script>)", "https://example.test/", &fonts) == "running 0% 20%");
+}
+
+TEST_CASE("a CSS animation that a script canceled stays idle as its animation-play-state changes") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+        #t { animation: a 10s linear; }
+        </style><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const animation = t.getAnimations()[0];
+        animation.cancel();
+        t.style.animationPlayState = 'paused';
+        say(animation.playState);
+        t.style.animationPlayState = 'running';
+        say(animation.playState);
+        </script>)", "https://example.test/", &fonts) == "idle idle");
+}
+
+TEST_CASE("getKeyframes reads the keyframes that a pending change to a @keyframes rule gives") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { left: 0px } to { left: 100px } }
+        #t { animation: a 10s; }
+        </style><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const rule = document.styleSheets[0].cssRules[0];
+        const animation = t.getAnimations()[0];
+        animation.effect.getKeyframes();
+        rule.deleteRule(1);
+        rule.appendRule('to { left: 300px }');
+        const frames = animation.effect.getKeyframes();
+        say(frames.length, frames[frames.length - 1].left);
+        </script>)", "https://example.test/", &fonts) == "2 300px");
+}
+
+TEST_CASE("getKeyframes gives the longhands of a shorthand that a keyframe substitutes in the implicit keyframes") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { to { margin: var(--m); } }
+        #t { animation: a 10s; margin-top: 2px; --m: 8px; }
+        </style><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const frames = t.getAnimations()[0].effect.getKeyframes();
+        say(frames.length, frames[0].marginTop, frames[0].marginLeft, frames[0].margin);
+        </script>)", "https://example.test/", &fonts) == "2 2px 0px undefined");
+}
+
+TEST_CASE("a paused animation on a view timeline shows the attachment range that a resize of its subject moved") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        #s { width: 100px; height: 100px; overflow: auto; }
+        #s > div { height: 200px; }
+        #s > #t { height: 50px; }
+        </style><div id=s><div></div><div id=t></div><div></div></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const timeline = new ViewTimeline({subject: t});
+        const animation = t.animate({opacity: [0, 1]},
+            {timeline, rangeStart: 'contain 0%', rangeEnd: 'contain 100%', fill: 'both'});
+        animation.pause();
+        animation.currentTime = CSS.percent(20);
+        let frames = 0;
+        const step = () => {
+            if (++frames == 2) {
+                say(Number(getComputedStyle(t).opacity).toFixed(2));
+                t.style.height = '20px';
+            }
+            if (frames == 4)
+                say(Number(getComputedStyle(t).opacity).toFixed(2));
+            else
+                requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+        </script>)", "https://example.test/", &fonts) == "0.60 0.30");
+}
+
+TEST_CASE("a paused animation on a view timeline shows the attachment range that a layout outside a frame moved") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        #s { width: 100px; height: 100px; overflow: auto; }
+        #s > div { height: 200px; }
+        #s > #t { height: 50px; }
+        </style><div id=s><div></div><div id=t></div><div></div></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const timeline = new ViewTimeline({subject: t});
+        const animation = t.animate({opacity: [0, 1]},
+            {timeline, rangeStart: 'contain 0%', rangeEnd: 'contain 100%', fill: 'both'});
+        animation.pause();
+        animation.currentTime = CSS.percent(20);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            say(Number(getComputedStyle(t).opacity).toFixed(2));
+            setTimeout(() => {
+                t.style.height = '20px';
+                t.offsetHeight;
+                requestAnimationFrame(() => requestAnimationFrame(() =>
+                    say(Number(getComputedStyle(t).opacity).toFixed(2))));
+            });
+        }));
+        </script>)", "https://example.test/", &fonts) == "0.60 0.30");
+}
+
+TEST_CASE("a CSS animation keeps the timeline that a script set as names resolve again") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+        #s { width: 100px; height: 100px; overflow: auto; scroll-timeline-name: --foo; }
+        #s > div { height: 200px; }
+        #t { animation: a 10s linear; animation-timeline: --foo; }
+        </style><div id=s><div id=t></div></div><div id=u></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const animation = t.getAnimations()[0];
+        say(animation.timeline instanceof ScrollTimeline);
+        animation.timeline = document.timeline;
+        u.style.scrollTimelineName = '--bar';
+        getComputedStyle(t).opacity;
+        requestAnimationFrame(() => say(animation.timeline === document.timeline));
+        </script>)", "https://example.test/", &fonts) == "true true");
+}
+
+TEST_CASE("an animation that moves its pending play to another document's timeline is ready at that document's frame") {
+    Fonts fonts;
+    CHECK(run(R"(<div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        let frames = 0;
+        const step = () => {
+            if (++frames < 6)
+                return requestAnimationFrame(step);
+            const frame = document.createElement('iframe');
+            frame.srcdoc = 'x';
+            frame.onload = () => frame.contentWindow.requestAnimationFrame(() => {
+                const animation = t.animate({opacity: [0, 1]}, 100000);
+                animation.timeline = frame.contentDocument.timeline;
+                frame.contentWindow.requestAnimationFrame(() =>
+                    frame.contentWindow.requestAnimationFrame(() => say(animation.pending)));
+            });
+            document.body.append(frame);
+        };
+        requestAnimationFrame(step);
+        </script>)", "https://example.test/", &fonts) == "false");
+}
+
+TEST_CASE("a timeline-scope finds the last of nested timelines that declare its name") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+        #scope { timeline-scope: --foo; }
+        #outer, #inner { overflow: auto; scroll-timeline-name: --foo; }
+        #outer { height: 100px; }
+        #inner { height: 50px; }
+        .tall { height: 500px; }
+        #t { animation: a 1s linear; animation-timeline: --foo; }
+        </style><div id=scope><div id=outer><div id=inner><div class=tall></div></div><div class=tall></div></div>
+        <div id=t></div></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        getComputedStyle(t).opacity;
+        say(t.getAnimations()[0].timeline.source.id);
+        </script>)", "https://example.test/", &fonts) == "inner");
+}
+
+TEST_CASE("a paused CSS animation starts once a frame makes it ready") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+        #t { animation: a 10s paused; }
+        </style><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        t.addEventListener('animationstart', event => say(event.type, event.elapsedTime));
+        </script>)", "https://example.test/", &fonts) == "animationstart 0");
+}
+
+TEST_CASE("a CSS animation keeps the effect that a script gave it as its style changes") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        @keyframes a { from { opacity: 0 } to { opacity: 1 } }
+        @keyframes b { from { opacity: 1 } to { opacity: 0 } }
+        #t { animation: a 10s linear; }
+        </style><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const animation = t.getAnimations()[0];
+        animation.effect = new KeyframeEffect(t, {left: ['0px', '100px']}, 2000);
+        t.style.animationDuration = '20s';
+        t.style.animationTimingFunction = 'ease-in';
+        getComputedStyle(t).opacity;
+        const frames = animation.effect.getKeyframes();
+        say(animation.effect.getTiming().duration, frames.length, frames[0].left, frames[0].easing);
+        </script>)", "https://example.test/", &fonts) == "2000 2 0px linear");
+}
+
+TEST_CASE("a play that waits on an inactive scroll timeline is ready once a frame finds the timeline active") {
+    Fonts fonts;
+    CHECK(run(R"(<style>
+        #s { width: 100px; height: 100px; }
+        #s > div { height: 1100px; }
+        </style><div id=s><div></div></div><div id=t></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const timeline = new ScrollTimeline({source: s});
+        const animation = new Animation(new KeyframeEffect(t, {opacity: [0, 1]}, 1000), timeline);
+        animation.play();
+        animation.ready.then(() => say('ready', animation.currentTime));
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            say(animation.pending, timeline.currentTime);
+            s.style.overflow = 'auto';
+        }));
+        </script>)", "https://example.test/", &fonts) == "true null ready 0%");
+}
+
+TEST_CASE("an event handler that is an object but not a function does nothing") {
+    CHECK(run(R"(<body><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        window.onerror = message => say('error', message);
+        document.body.onclick = Promise.resolve();
+        say(typeof document.body.onclick);
+        document.body.click();
+        document.body.onclick = () => say('called');
+        document.body.click();
+        </script>)") == "object called");
+}
+
 TEST_CASE("a pseudo-element that its presentation holds across its element's removal counts toward the element") {
     // The presentation holds a pseudo-element whose box waits on queued operations as its element leaves, and lets it
     // go after: the hold counts toward the element, which the removal disconnects in between.

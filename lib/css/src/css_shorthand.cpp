@@ -327,6 +327,32 @@ bool boxEntry(const Expansion* e, Items layer, PrCssProperty longhand) {
     return false;
 }
 
+// Returns the <timeline-range-name> that an entry of animation-range-start begins with, or PrCssKeyword_Count if it
+// begins with none.
+PrCssKeyword rangeNameOf(const CssValueNode* first, const CssValueNode* end) {
+    if (first == end || first->kind != PrCssValueKind_Keyword || cssValueKeyword(first) == PrCssKeyword_Normal)
+        return PrCssKeyword_Count;
+    return cssValueKeyword(first);
+}
+
+// scroll-animations-1/#propdef-animation-range: a layer that leaves out its end ends at the end of the named timeline
+// range that its start names, and otherwise at the initial value.
+bool rangeEntry(const Expansion* e, Items layer, PrCssProperty longhand) {
+    if (componentEntry(e, layer, longhand))
+        return true;
+    if (longhand != PrCssProperty_AnimationRangeEnd)
+        return false;
+    CssValuePool* pool = poolOf(e);
+    Items start = componentIn(pool, layer, PrCssProperty_AnimationRangeStart);
+    if (start.end == 0)
+        return false;
+    PrCssKeyword name = rangeNameOf(pool->values.data + start.first, pool->values.data + start.end);
+    if (name == PrCssKeyword_Count)
+        return false;
+    addValue(pool, cssKeywordValue(name));
+    return true;
+}
+
 // css-backgrounds-3/#propdef-background: the color belongs to the final layer.
 bool expandBackground(const Expansion* e, Items value) {
     uint64_t color = uint64_t(1) << indexOf(e, PrCssProperty_BackgroundColor);
@@ -836,6 +862,7 @@ bool expand(const Expansion* e, Items value) {
         case CssShorthand_Same:          return expandSame(e, value);
         case CssShorthand_RuleInset:     return expandRuleInset(e, value);
         case CssShorthand_GapRule:       return expandGapRule(e, value);
+        case CssShorthand_AnimationRange: return expandLayers(e, value, 0, rangeEntry);
         case CssShorthand_All:           return expandSame(e, value);
         default:                         return false;
     }
@@ -1151,10 +1178,12 @@ void layerReset(Layer* layer) {
 }
 
 // Returns the grammar that a layer is walked with: the root, or, for background, the grammar of its final layer or of
-// the other layers.
+// the other layers. A root that repeats with commas is the grammar of every layer, as scroll-timeline's `[
+// <'scroll-timeline-name'> <'scroll-timeline-axis'>? ]#` is.
 CssGrammarIndex layerGrammar(PrCssProperty shorthand, bool final) {
     CssGrammarIndex root = kCssPropertyGrammarRoot[shorthand];
-    if (cssGrammarType(kCssGrammarNodes[root]) != CssGrammarType_Sequence)
+    CssGrammarNode node = kCssGrammarNodes[root];
+    if (cssGrammarType(node) != CssGrammarType_Sequence || (cssGrammarModifier(node)->flags & CssGrammarFlag_Comma) != 0)
         return root;
     CssGrammarIndex layers = CssGrammarIndex(root + 1);
     return final ? cssGrammarAfter(cssGrammarAfter(layers)) : layers;
@@ -1218,11 +1247,20 @@ void writeShadowLengths(Walk* w, const Longhands* l, uint32_t k) {
     }
 }
 
+// css-animations-1/#animation: the first <time> of an animation is its duration, so an animation that writes its delay
+// writes its duration too.
+void writeAnimationTimes(Walk* w) {
+    uint64_t delay = uint64_t(1) << longhandIndex(w->l, PrCssProperty_AnimationDelay);
+    if ((w->valued & delay) != 0)
+        w->force |= uint64_t(1) << longhandIndex(w->l, PrCssProperty_AnimationDuration);
+}
+
 // What the layers of a layered shorthand hold, beyond the components that its grammar writes.
 enum {
     LayerKind_Plain,
     LayerKind_Boxes,            // an origin and a clip, which one box can write (writeBoxes)
     LayerKind_Shadows,          // shadows, which keep the lengths that they wrote (writeShadowLengths)
+    LayerKind_Animations,       // animations, whose delay follows their duration (writeAnimationTimes)
 };
 typedef uint8_t LayerKind;
 
@@ -1258,6 +1296,8 @@ bool serializeLayers(const Longhands* l, PrTextBuffer* out, uint64_t last, Layer
             writeBoxes(&w);
         else if (kind == LayerKind_Shadows)
             writeShadowLengths(&w, l, k);
+        else if (kind == LayerKind_Animations)
+            writeAnimationTimes(&w);
         if (!final)
             w.skip |= last;
         written = walkGrammar(&w, layerGrammar(l->shorthand, final));
@@ -1759,6 +1799,48 @@ bool serializeGapRule(const Longhands* l, PrTextBuffer* out) {
     return at[1] > l->values[1].count && at[2] > l->values[2].count;
 }
 
+// Returns true if `end` is where a layer of animation-range ends when it leaves its end out: 100% of the range `name`
+// that its start names, or of the whole timeline if `name` is PrCssKeyword_Count.
+bool impliedRangeEnd(CssValueRun end, PrCssKeyword name) {
+    uint32_t offset = 0;
+    if (name != PrCssKeyword_Count) {
+        if (end.count == 0 || !cssValueIsKeyword(end.values, name))
+            return false;
+        offset = end.values[0].next;
+        if (offset == end.count)
+            return true;
+    } else if (cssValueRunKeyword(end) == PrCssKeyword_Normal) {
+        return true;
+    }
+    return offset + 1 == end.count && end.values[offset].kind == PrCssValueKind_Percentage && end.values[offset].number == 100;
+}
+
+// scroll-animations-1/#propdef-animation-range: each layer writes its start, and its end unless it is where a layer
+// that left it out would end: 100% of the named timeline range that the start names, or else of the whole timeline. A
+// start that is a range name alone writes its offset before an end that begins with one, which would otherwise read as
+// the start's.
+bool serializeAnimationRange(const Longhands* l, PrTextBuffer* out) {
+    uint32_t count = countEntries(l->values[0]);
+    if (countEntries(l->values[1]) != count)
+        return false;
+    for (uint32_t k = 0; k < count; ++k) {
+        CssValueRun start = entryOf(l->values[0], k);
+        CssValueRun end = entryOf(l->values[1], k);
+        if (k != 0)
+            prTextBufferAppend(out, ", ");
+        cssSerializeValues(out, start);
+        PrCssKeyword name = rangeNameOf(start.values, start.values + start.count);
+        if (impliedRangeEnd(end, name))
+            continue;
+        bool offsetFirst = end.count != 0 && end.values[0].kind != PrCssValueKind_Keyword;
+        if (name != PrCssKeyword_Count && start.count == 1 && offsetFirst)
+            prTextBufferAppend(out, " 0%");
+        prTextBufferAppend(out, " ");
+        cssSerializeValues(out, end);
+    }
+    return true;
+}
+
 // Writes the shorthand's value from its longhands' values, according to its form. Returns false if it cannot.
 bool serializeLonghands(const Longhands* l, PrTextBuffer* out) {
     switch (kCssPropertyShorthand[l->shorthand]) {
@@ -1766,7 +1848,9 @@ bool serializeLonghands(const Longhands* l, PrTextBuffer* out) {
         case CssShorthand_Pair:          return serializePair(l, out);
         case CssShorthand_Mirror:        return serializeMirror(l, out);
         case CssShorthand_Components:    return serializeComponents(l, out);
-        case CssShorthand_Layers:        return serializeLayers(l, out, 0, LayerKind_Plain);
+        case CssShorthand_Layers:
+            return serializeLayers(
+                l, out, 0, l->shorthand == PrCssProperty_Animation ? LayerKind_Animations : LayerKind_Plain);
         case CssShorthand_Background:
             return serializeLayers(l, out, uint64_t(1) << longhandIndex(l, PrCssProperty_BackgroundColor),
                 LayerKind_Boxes);
@@ -1792,6 +1876,7 @@ bool serializeLonghands(const Longhands* l, PrTextBuffer* out) {
         case CssShorthand_Same:          return serializeSame(l, out);
         case CssShorthand_RuleInset:     return serializeRuleInset(l, out);
         case CssShorthand_GapRule:       return serializeGapRule(l, out);
+        case CssShorthand_AnimationRange: return serializeAnimationRange(l, out);
         default:                         return false;
     }
 }

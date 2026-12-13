@@ -109,10 +109,11 @@ void prCssPresentationSetTime(PrCssPresentation* presentation, double millisecon
 
 // Settles the presentation for the frame that its host is about to show, once the frame's other steps have run: brings
 // it up to date, as its document's host does for a query, in the viewport that the host gives it, or in its last extent
-// with no host; then makes ready the animations whose play or pause is pending and whose timelines are active: their
-// pending tasks run at the frame's time, and their promises settle afterward (web-animations-1/#ready). If that changed
-// what an effect shows, the presentation is brought up to date again. The frame then shows every animation as it plays
-// from now on.
+// with no host; then samples the scroll and view timelines that the layout made stale, once for the frame whose time
+// prCssPresentationSetTime last set however often the frame settles (scroll-animations-1/#event-loop), and makes ready
+// the animations whose play or pause is pending and whose timelines are active: their pending tasks run at the frame's
+// time, and their promises settle afterward (web-animations-1/#ready). If that changed what an effect shows, the
+// presentation is brought up to date again. The frame then shows every animation as it plays from now on.
 void prCssPresentationSettle(PrCssPresentation* presentation);
 
 // Returns the tracks of the composited animations as of the last update, for a compositor to run

@@ -3,6 +3,13 @@
 # indented reason: why the engine's render differs from the reference by more than the test allows, and why that is not
 # an error. An override holds for every backend and pixel ratio.
 
+css/compositing/mix-blend-mode/mix-blend-mode-rotated-clip.html maxDifference=0-48;totalPixels=0-236
+    The rotated box is a stacking context that a blending descendant isolates, so its contents draw into a group,
+    rotated as they draw. Inside the group, the lime box's clip is antialiased along its diagonal edges, and the red
+    box overlays the partly covered lime there, which leaves part of the red where the group composites onto the page.
+    Overlay of red onto lime is lime, so the reference is lime throughout, and 236 pixels along the clip's edges differ
+    by up to 48. A renderer that draws the group unrotated, where the clip is axis-aligned, and rotates its result
+    covers no pixel of the clip in part.
 css/css-backgrounds/subpixel-repeat-no-repeat-mix.html maxDifference=0-24;totalPixels=0-40
     The test draws a 146-by-1 image in tiles of 116.8 by 0.8 px, and the reference in tiles of 117 by 1 px, so both
     minify it and sample its mip levels. Mipmap sampling is anisotropic, and its level comes from the footprint's minor

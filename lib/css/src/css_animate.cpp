@@ -151,9 +151,9 @@ double intervalEnd(const PrLayoutEffectTiming& t, double active) {
 
 // The time on the document's timeline at which the animation's time is `local`, or NaN.
 double timelineAt(const PrCssAnimation* animation, double local) {
-    if (prF64IsNan(animation->playback.startTime) || animation->playback.rate == 0 || animation->timeline == nullptr)
+    if (prF64IsNan(animation->playback.startTime) || animation->playback.rate == 0)
         return kPrF64Nan;
-    return animation->playback.startTime + local / animation->playback.rate + animation->timeline->originTime;
+    return cssAnimationDocumentTime(animation, animation->playback.startTime + local / animation->playback.rate);
 }
 
 // Queues the events of a CSS animation or transition whose phase or iteration changed since its events last ran.
@@ -165,7 +165,7 @@ void findCssEvents(PrCssAnimation* animation) {
     double iteration = now == AnimationPhase_Active ? cssAnimationComputedTiming(animation).currentIteration : kPrF64Nan;
     if (now == was && (now != AnimationPhase_Active || iteration == animation->eventIteration))
         return;
-    const PrLayoutEffectTiming& t = animation->effect->timing;
+    const PrLayoutEffectTiming t = cssEffectUsedTiming(animation->effect);
     PrLayoutComputedTiming computed = cssAnimationComputedTiming(animation);
     double active = computed.activeDuration;
     double from = intervalStart(t, active);
@@ -305,6 +305,7 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
     effect->substitutes = false;
     effect->inheritsReset = false;
     effect->computed = true;
+    effect->placement = cssKeyframePlacement(effect);
     if (effect->keyframes == nullptr)
         return;
     // A keyframe of a custom property, as runs of the effect's custom text and values, which grow as the keyframes are
@@ -346,16 +347,23 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
     };
     for (uint32_t c = 0; c < frames.count; ++c) {
         const CssKeyframeRecord& frame = frames.data[c];
-        const CssDeclarationBlock* block = frame.style;
-        const CssDeclaration* declarations = cssDeclarations(block);
+        // A timeline offset that the animation's timeline does not place gives no keyframe.
+        double offset = cssKeyframeComputedOffset(effect, frame, nullptr);
+        if (prF64IsNan(offset))
+            continue;
         CssValueSpan easing{0, 0};
         if (frame.easing.count != 0)
             easing = cssValuePoolAddRun(&effect->values, listRun(frame.easing));
         PrCssComposite composite = cssKeyframeComposite(frame.composite, effect->composite);
+        // The keyframe's blocks cascade in order: a later block's value of a property wins over an earlier one's.
+        uint32_t at = 0;
+        uint32_t blocks = cssKeyframeBlockCount(frame);
         // Adds the keyframe's value `run` of the longhand `property`.
         auto addValue = [&](PrCssProperty property, CssValueRun run) {
             CssStyleSlot slot = cssStyleSlot(property);
             if (slot.group == CssStyleGroup_Count || slot.group == CssStyleGroup_Animation)
+                return;
+            if (at + 1 < blocks && cssKeyframeOverridden(frame, at, property, PrStringView{}))
                 return;
             uint32_t start = effect->values.values.count;
             bool base = false;
@@ -401,89 +409,95 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             else if (!wide && effect->keyframes->tree != nullptr)
                 cssValuePoolScopeTree(&effect->values, start, property, effect->keyframes->tree);
             CssValueSpan value{start, effect->values.values.count - start};
-            effect->frames.push(CssAnimateKeyframe{frame.computedOffset, property, value, easing, composite, base});
+            effect->frames.push(CssAnimateKeyframe{offset, property, value, easing, composite, base});
         };
-        for (uint32_t d = 0; d < block->count; ++d) {
-            const CssDeclaration* declaration = &declarations[d];
-            PrCssProperty property = declaration->property;
+        for (; at < blocks; ++at) {
+            const CssDeclarationBlock* block = cssKeyframeBlock(frame, at);
+            const CssDeclaration* declarations = cssDeclarations(block);
+            for (uint32_t d = 0; d < block->count; ++d) {
+                const CssDeclaration* declaration = &declarations[d];
+                PrCssProperty property = declaration->property;
             // Important declarations in a keyframe are ignored (css-animations-1/#keyframes).
-            if (declaration->important || declaration->descriptor != PrCssDescriptor_None)
-                continue;
-            CssValueRun run = cssDeclarationValue(block, declaration);
+                if (declaration->important || declaration->descriptor != PrCssDescriptor_None)
+                    continue;
+                CssValueRun run = cssDeclarationValue(block, declaration);
             // A custom property's value is kept as written, which the cascade computes.
-            if (property == PrCssProperty_Count) {
-                PrStringView name = cssDeclarationName(block, declaration);
-                PrCssKeyword keyword = cssCustomWideKeyword(run);
-                PrStringView value{""};
-                if (keyword == PrCssKeyword_Count && run.count != 0 && cssValueHasText(run.values[0].kind))
-                    value = cssValueText(run, run.values);
-                Custom& k = custom.emplace();
-                k = Custom{
-                    .offset = frame.computedOffset,
-                    .hash = cssCustomHash(name),
-                    .name = effect->customText.size,
-                    .nameSize = uint32_t(name.size),
-                    .value = effect->customText.size + uint32_t(name.size),
-                    .valueSize = uint32_t(value.size),
-                    .easing = easing,
-                    .composite = composite,
-                    .keyword = keyword,
-                };
-                prTextBufferAppend(&effect->customText, name);
-                prTextBufferAppend(&effect->customText, value);
-                continue;
-            }
-            if (property > PrCssProperty_Count || run.count == 0)
-                continue;
-            if (declaration->treeCounting) {
-                counted.values.count = 0;
-                counted.text.count = 0;
-                cssResolveTreeCounting(&counted, run, counting);
-                run = cssValuePoolRun(&counted, CssValueSpan{0, counted.values.count});
-            }
+                if (property == PrCssProperty_Count) {
+                    PrStringView name = cssDeclarationName(block, declaration);
+                    if (at + 1 < blocks && cssKeyframeOverridden(frame, at, property, name))
+                        continue;
+                    PrCssKeyword keyword = cssCustomWideKeyword(run);
+                    PrStringView value{""};
+                    if (keyword == PrCssKeyword_Count && run.count != 0 && cssValueHasText(run.values[0].kind))
+                        value = cssValueText(run, run.values);
+                    Custom& k = custom.emplace();
+                    k = Custom{
+                        .offset = offset,
+                        .hash = cssCustomHash(name),
+                        .name = effect->customText.size,
+                        .nameSize = uint32_t(name.size),
+                        .value = effect->customText.size + uint32_t(name.size),
+                        .valueSize = uint32_t(value.size),
+                        .easing = easing,
+                        .composite = composite,
+                        .keyword = keyword,
+                    };
+                    prTextBufferAppend(&effect->customText, name);
+                    prTextBufferAppend(&effect->customText, value);
+                    continue;
+                }
+                if (property > PrCssProperty_Count || run.count == 0)
+                    continue;
+                if (declaration->treeCounting) {
+                    counted.values.count = 0;
+                    counted.text.count = 0;
+                    cssResolveTreeCounting(&counted, run, counting);
+                    run = cssValuePoolRun(&counted, CssValueSpan{0, counted.values.count});
+                }
             // A keyframe's random functions take their base values for the target, as the target's declarations do.
-            if (declaration->random) {
-                randomized.values.count = 0;
-                randomized.text.count = 0;
-                CssRandomScope scope{
-                    .element = originOf(context.target),
-                    .pseudo = uint32_t(pseudoOf(context.target)),
-                    .document = context.presentation->document,
-                    .property = cssPropertyName(property),
-                    .prefix = "ua-",
-                    .index = nullptr,
-                    .readsElement = nullptr,
-                };
-                cssResolveRandom(&randomized, run, scope);
-                run = cssValuePoolRun(&randomized, CssValueSpan{0, randomized.values.count});
-            }
-            CssPropertySpan longhands = kCssPropertyLonghands[property];
+                if (declaration->random) {
+                    randomized.values.count = 0;
+                    randomized.text.count = 0;
+                    CssRandomScope scope{
+                        .element = originOf(context.target),
+                        .pseudo = uint32_t(pseudoOf(context.target)),
+                        .document = context.presentation->document,
+                        .property = cssPropertyName(property),
+                        .prefix = "ua-",
+                        .index = nullptr,
+                        .readsElement = nullptr,
+                    };
+                    cssResolveRandom(&randomized, run, scope);
+                    run = cssValuePoolRun(&randomized, CssValueSpan{0, randomized.values.count});
+                }
+                CssPropertySpan longhands = kCssPropertyLonghands[property];
             // A value that holds arbitrary substitution functions is substituted with the target's custom properties
             // and parsed again, and each longhand that the declaration sets takes the result. A longhand whose value is
             // invalid at computed-value time computes as unset (css-values-5/#invalid-at-computed-value-time).
-            if (run.values[0].kind == PrCssValueKind_Tokens) {
-                auto addDeclared = [](void* add, PrCssProperty longhand, CssValueRun value) {
-                    const CssValueNode unset = cssKeywordValue(PrCssKeyword_Unset);
-                    if (value.count == 0)
-                        value = CssValueRun{&unset, 1, nullptr};
-                    (*static_cast<decltype(addValue)*>(add))(longhand, value);
-                };
-                CssCascadeScratch* scratch = &context.presentation->threads.data[0].scratch;
-                const CssCustomProperties* parentCustom = context.parent != nullptr ? context.parent->custom : nullptr;
-                cssCascadeDeclaredValues(scratch, block, declaration, context.custom, parentCustom,
-                    context.of(property), originOf(context.target), pseudoOf(context.target), counting, addDeclared,
-                    &addValue);
-                effect->substitutes = true;
-                continue;
-            }
+                if (run.values[0].kind == PrCssValueKind_Tokens) {
+                    auto addDeclared = [](void* add, PrCssProperty longhand, CssValueRun value) {
+                        const CssValueNode unset = cssKeywordValue(PrCssKeyword_Unset);
+                        if (value.count == 0)
+                            value = CssValueRun{&unset, 1, nullptr};
+                        (*static_cast<decltype(addValue)*>(add))(longhand, value);
+                    };
+                    CssCascadeScratch* scratch = &context.presentation->threads.data[0].scratch;
+                    const CssCustomProperties* parentCustom = context.parent != nullptr ? context.parent->custom : nullptr;
+                    cssCascadeDeclaredValues(scratch, block, declaration, context.custom, parentCustom,
+                        context.of(property), originOf(context.target), pseudoOf(context.target), counting, addDeclared,
+                        &addValue);
+                    effect->substitutes = true;
+                    continue;
+                }
             // A shorthand's values come as its longhands, except a CSS-wide keyword, which the shorthand keeps and
             // which gives each of its longhands that keyword.
-            if (longhands.count == 0) {
-                addValue(property, run);
-            } else if (run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
-                    cssIsCssWideKeyword(cssValueKeyword(run.values))) {
-                for (uint32_t l = 0; l < longhands.count; ++l)
-                    addValue(kCssPropertyRuns[longhands.start + l], run);
+                if (longhands.count == 0) {
+                    addValue(property, run);
+                } else if (run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
+                        cssIsCssWideKeyword(cssValueKeyword(run.values))) {
+                    for (uint32_t l = 0; l < longhands.count; ++l)
+                        addValue(kCssPropertyRuns[longhands.start + l], run);
+                }
             }
         }
     }
@@ -677,12 +691,17 @@ bool compositedEffect(const PrCssAnimation* animation, const CssComputedStyle* b
     return true;
 }
 
-// Returns true if the effect's target keeps its box a layer for a composited effect.
+// Returns true if a compositor shows the effect's target's composited effects: its box is a layer for them now, and was
+// in the style that the target last took, which left them out.
 bool compositedNow(const PrCssPresentation* presentation, const PrCssKeyframeEffect* effect) {
     const PrDomNode* target = effect->target;
     if (effect->pseudo != CssPseudo_None)
         target = cssPresentationPseudoNode(presentation, effect->target, effect->pseudo);
-    return target != nullptr && cssAnimateSideEffects(presentation, target).layer;
+    if (target == nullptr)
+        return false;
+    uint32_t at = cssPresentationNodeEntry(presentation, target);
+    return at != kHashMissing && presentation->entries.data[at].sideEffects.layer &&
+        cssAnimateSideEffects(presentation, target).layer;
 }
 
 // Makes the effect of a CSS animation or transition of `target`, with its timing from the style, and an animation that
@@ -1195,6 +1214,404 @@ PrCssFillMode fillOf(CssValueRun item) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Timelines of CSS animations (css-animations-2/#animation-timeline, scroll-animations-1/#timeline-scoping)
+
+// Writes the axis that the keyword `value` names (scroll-animations-1/#scroll-notation). Returns false for any other
+// value.
+bool axisOf(const CssValueNode* value, PrCssScrollAxis* out) {
+    switch (value->kind == PrCssValueKind_Keyword ? cssValueKeyword(value) : PrCssKeyword_Count) {
+        case PrCssKeyword_Block: *out = PrCssScrollAxis_Block; return true;
+        case PrCssKeyword_Inline: *out = PrCssScrollAxis_Inline; return true;
+        case PrCssKeyword_X: *out = PrCssScrollAxis_X; return true;
+        case PrCssKeyword_Y: *out = PrCssScrollAxis_Y; return true;
+        default: return false;
+    }
+}
+
+// What an item of animation-timeline associates its animation with (css-animations-2/#animation-timeline).
+enum {
+    TimelineChoice_Document,        // auto
+    TimelineChoice_None,            // none
+    TimelineChoice_Progress,        // scroll() or view(), which make a timeline of their own
+    TimelineChoice_Named,           // a <dashed-ident>, which names a timeline that an element declares
+};
+typedef uint8_t TimelineChoice;
+
+// Returns what the computed item of animation-timeline chooses. Writes the kind of timeline that scroll() or view()
+// makes and what it follows (scroll-animations-1/#scroll-notation, scroll-animations-1/#view-notation), whose insets
+// the caller takes, or the name that a <dashed-ident> gives.
+TimelineChoice timelineOf(CssValueRun item, PrCssTimelineKind* kind, CssTimelineSource* source, PrStringView* name) {
+    *source = CssTimelineSource{};
+    *name = {};
+    if (item.count == 0 || cssValueRunKeyword(item) == PrCssKeyword_Auto)
+        return TimelineChoice_Document;
+    const CssValueNode* function = item.values;
+    if (function->kind == PrCssValueKind_Ident) {
+        *name = cssValueText(item, function);
+        return TimelineChoice_Named;
+    }
+    bool scroll = cssValueIsFunction(function, PrCssKeyword_Scroll);
+    if (!scroll && !cssValueIsFunction(function, PrCssKeyword_View))
+        return TimelineChoice_None;
+    *kind = scroll ? PrCssTimelineKind_Scroll : PrCssTimelineKind_View;
+    CssValuePool inset{};
+    for (uint32_t i = 1; i < function->next; i += item.values[i].next) {
+        const CssValueNode* value = &item.values[i];
+        if (axisOf(value, &source->axis))
+            continue;
+        switch (value->kind == PrCssValueKind_Keyword ? cssValueKeyword(value) : PrCssKeyword_Count) {
+            case PrCssKeyword_Nearest: source->scroller = CssTimelineScroller_Nearest; continue;
+            case PrCssKeyword_Root: source->scroller = CssTimelineScroller_Root; continue;
+            case PrCssKeyword_Self: source->scroller = CssTimelineScroller_Self; continue;
+            default: break;
+        }
+        // The rest of view() is its <single-view-timeline-inset>.
+        cssValuePoolAddRun(&inset, cssValueSubtree(item, i));
+    }
+    source->inset = cssValueListCopy(cssValuePoolRun(&inset, CssValueSpan{0, inset.values.count}));
+    cssValuePoolReset(&inset);
+    return TimelineChoice_Progress;
+}
+
+bool sameSource(const CssTimelineSource& a, const CssTimelineSource& b) {
+    return a.scroller == b.scroller && a.axis == b.axis && a.pseudo == b.pseudo &&
+        cssValueRunEquals(cssValueListRun(&a.inset), cssValueListRun(&b.inset));
+}
+
+// Returns true if a reference from the tree whose root is `from` sees a name of the tree whose root is `tree`: that
+// tree, or a tree out from it (css-shadow-1/#shadow-names).
+bool seesTree(const PrDomNode* PR_NULLABLE from, const PrDomNode* PR_NULLABLE tree) {
+    for (const PrDomNode* t = from;; t = cssHostTree(t)) {
+        if (t == tree)
+            return true;
+        if (t == nullptr)
+            return false;
+    }
+}
+
+// Returns the index in `names` of the name `name` that a reference from the tree `tree` sees, or `names.count`.
+uint32_t findName(const RawArray<CssNamedTimeline>& names, PrStringView name, const PrDomNode* PR_NULLABLE tree) {
+    for (uint32_t i = 0; i < names.count; ++i) {
+        if (prRawStringView(&names.data[i].name) == name && seesTree(tree, names.data[i].tree))
+            return i;
+    }
+    return names.count;
+}
+
+uint32_t declarationHash(const PrDomElement* element) {
+    return KeyIndex::hashOf(uint64_t(uintptr_t(element)));
+}
+
+// Returns the index of the element's declarations, or kHashMissing.
+uint32_t declarationsOf(const CssAnimations& a, const PrDomElement* element) {
+    return a.declarationIndex.find(declarationHash(element), [&](uint32_t at) {
+        return a.declarations.data[at].element == element;
+    });
+}
+
+void resetNames(RawArray<CssNamedTimeline>* names) {
+    for (uint32_t i = 0; i < names->count; ++i) {
+        prRawStringReset(&names->data[i].name);
+        prCssTimelineRelease(names->data[i].timeline);
+    }
+    names->reset();
+}
+
+void resetDeclarations(CssTimelineDeclarations* d) {
+    resetNames(&d->timelines);
+    resetNames(&d->scope);
+}
+
+// Frees the declarations at `at`, and moves the last into their place.
+void eraseDeclarations(CssAnimations& a, uint32_t at) {
+    resetDeclarations(&a.declarations.data[at]);
+    uint32_t last = a.declarations.count - 1;
+    a.declarationIndex.erase(declarationHash(a.declarations.data[at].element), at);
+    if (at != last) {
+        const CssTimelineDeclarations& moved = a.declarations.data[last];
+        a.declarationIndex.relocate(declarationHash(moved.element), last, at);
+        a.declarations.data[at] = moved;
+    }
+    a.declarations.pop();
+    a.namesStale = true;
+}
+
+// Returns the timeline that the declarations give under the name `name` that a reference from `tree` sees, or null.
+PrCssTimeline* PR_NULLABLE declaredTimeline(const CssTimelineDeclarations& d, PrStringView name,
+        const PrDomNode* PR_NULLABLE tree) {
+    uint32_t at = findName(d.timelines, name, tree);
+    return at != d.timelines.count ? d.timelines.data[at].timeline : nullptr;
+}
+
+// Returns true if the declarations stop the lookup of `name` from `tree` at their element.
+bool scopesName(const CssTimelineDeclarations& d, PrStringView name, const PrDomNode* PR_NULLABLE tree) {
+    return d.scopesAll || findName(d.scope, name, tree) != d.scope.count;
+}
+
+// Adds to `next` a timeline of `kind` named `name` of `tree` that follows `source` from the element, unless `next`
+// declares the name already, which takes precedence. The timeline of that name that the element declared before is
+// kept, so that the animations on it keep it. Takes `source.inset`.
+void declareTimeline(PrCssPresentation* presentation, PrDomElement* element, CssTimelineDeclarations* next,
+        const CssTimelineDeclarations* PR_NULLABLE previous, PrStringView name, const PrDomNode* PR_NULLABLE tree,
+        PrCssTimelineKind kind, CssTimelineSource source) {
+    for (uint32_t i = 0; i < next->timelines.count; ++i) {
+        if (prRawStringView(&next->timelines.data[i].name) == name && next->timelines.data[i].tree == tree) {
+            cssValueListReset(&source.inset);
+            return;
+        }
+    }
+    PrCssTimeline* timeline = nullptr;
+    for (uint32_t i = 0; previous != nullptr && i < previous->timelines.count && timeline == nullptr; ++i) {
+        if (prRawStringView(&previous->timelines.data[i].name) == name && previous->timelines.data[i].tree == tree)
+            timeline = previous->timelines.data[i].timeline;
+    }
+    if (timeline != nullptr) {
+        prCssTimelineRetain(timeline);
+        if (timeline->kind != kind || !sameSource(timeline->source, source))
+            cssTimelineSetSource(timeline, kind, source);
+        else
+            cssValueListReset(&source.inset);
+    } else {
+        timeline = cssTimelineMakeProgress(presentation->document, kind, element, source);
+    }
+    next->timelines.push(CssNamedTimeline{prRawStringCopy(name), tree, timeline});
+}
+
+// Returns the name that an item of scroll-timeline-name, view-timeline-name or timeline-scope gives, or the empty view
+// for none.
+PrStringView timelineNameOf(CssValueRun item) {
+    if (item.count != 1 || item.values[0].kind != PrCssValueKind_Ident)
+        return "";
+    return cssValueText(item, item.values);
+}
+
+bool sameNames(const RawArray<CssNamedTimeline>& a, const RawArray<CssNamedTimeline>& b) {
+    if (a.count != b.count)
+        return false;
+    for (uint32_t i = 0; i < a.count; ++i) {
+        const CssNamedTimeline& x = a.data[i];
+        const CssNamedTimeline& y = b.data[i];
+        if (prRawStringView(&x.name) != prRawStringView(&y.name) || x.tree != y.tree || x.timeline != y.timeline)
+            return false;
+    }
+    return true;
+}
+
+// Brings the named timelines that the element declares, and the names that it scopes, up to date with its style
+// (scroll-animations-1/#scroll-timelines-named, scroll-animations-1/#view-timelines-named,
+// scroll-animations-1/#timeline-scope). Each named timeline is the element's own until its style no longer declares the
+// name. Marks the names for a lookup if what an element declares under a name, or what it scopes, changed.
+void restyleTimelines(PrCssPresentation* presentation, PrDomElement* element, const CssComputedStyle* base) {
+    CssAnimations& a = animationsOf(presentation);
+    uint32_t at = declarationsOf(a, element);
+    CssTimelineDeclarations next{.element = element};
+    {
+        const CssTimelineDeclarations* previous = at != kHashMissing ? &a.declarations.data[at] : nullptr;
+        // Of the timelines that an element declares under one name, a scroll progress timeline takes precedence over a
+        // view progress timeline, and a later name of the list over an earlier one. The other lists of each group are
+        // coordinated with the list of names (css-values-4/#linked-properties).
+        const PrDomNode* tree = nullptr;
+        CssValueRun scrollNames = cssValueTreeScoped(cssComputedValue(base, PrCssProperty_ScrollTimelineName), &tree);
+        CssValueRun scrollAxes = cssComputedValue(base, PrCssProperty_ScrollTimelineAxis);
+        CssListItems names = cssListItems(scrollNames);
+        CssListItems axes = cssListItems(scrollAxes);
+        for (uint32_t i = names.count; i-- > 0;) {
+            PrStringView name = timelineNameOf(cssListItem(scrollNames, names, i));
+            if (name.size == 0)
+                continue;
+            CssTimelineSource source{.scroller = CssTimelineScroller_Self, .pseudo = CssPseudo_None};
+            CssValueRun axis = cssListItem(scrollAxes, axes, i);
+            if (axis.count != 0)
+                axisOf(axis.values, &source.axis);
+            declareTimeline(presentation, element, &next, previous, name, tree, PrCssTimelineKind_Scroll, source);
+        }
+        tree = nullptr;
+        CssValueRun viewNames = cssValueTreeScoped(cssComputedValue(base, PrCssProperty_ViewTimelineName), &tree);
+        CssValueRun viewAxes = cssComputedValue(base, PrCssProperty_ViewTimelineAxis);
+        CssValueRun viewInsets = cssComputedValue(base, PrCssProperty_ViewTimelineInset);
+        names = cssListItems(viewNames);
+        axes = cssListItems(viewAxes);
+        CssListItems insets = cssListItems(viewInsets);
+        for (uint32_t i = names.count; i-- > 0;) {
+            PrStringView name = timelineNameOf(cssListItem(viewNames, names, i));
+            if (name.size == 0)
+                continue;
+            CssTimelineSource source{.scroller = CssTimelineScroller_Nearest, .pseudo = CssPseudo_None};
+            CssValueRun axis = cssListItem(viewAxes, axes, i);
+            if (axis.count != 0)
+                axisOf(axis.values, &source.axis);
+            source.inset = cssValueListCopy(cssListItem(viewInsets, insets, i));
+            declareTimeline(presentation, element, &next, previous, name, tree, PrCssTimelineKind_View, source);
+        }
+        tree = nullptr;
+        CssValueRun scope = cssValueTreeScoped(cssComputedValue(base, PrCssProperty_TimelineScope), &tree);
+        next.scopesAll = cssValueRunKeyword(scope) == PrCssKeyword_All;
+        CssListItems scoped = cssListItems(scope);
+        for (uint32_t i = 0; i < scoped.count && !next.scopesAll; ++i) {
+            PrStringView name = timelineNameOf(cssListItem(scope, scoped, i));
+            if (name.size != 0)
+                next.scope.push(CssNamedTimeline{prRawStringCopy(name), tree, nullptr});
+        }
+    }
+    bool declares = next.timelines.count != 0 || next.scope.count != 0 || next.scopesAll;
+    if (at == kHashMissing && !declares)
+        return;
+    // A lookup finds another timeline only if a name or a scope changed. A timeline that the element keeps under its
+    // name stays the same timeline, whatever it follows.
+    if (at == kHashMissing || a.declarations.data[at].scopesAll != next.scopesAll ||
+            !sameNames(a.declarations.data[at].timelines, next.timelines) ||
+            !sameNames(a.declarations.data[at].scope, next.scope))
+        a.namesStale = true;
+    if (!declares) {
+        eraseDeclarations(a, at);
+        return;
+    }
+    if (at == kHashMissing) {
+        a.declarationIndex.insert(declarationHash(element), a.declarations.count);
+        a.declarations.push(next);
+        return;
+    }
+    resetDeclarations(&a.declarations.data[at]);
+    a.declarations.data[at] = next;
+}
+
+// Returns true if `node` comes before `other` in flat tree order, in which an ancestor comes before its descendants.
+bool flatBefore(const PrDomNode* node, const PrDomNode* other) {
+    uint32_t depth = 0;
+    uint32_t otherDepth = 0;
+    for (const PrDomNode* n = node; (n = domFlatParent(n)) != nullptr;)
+        ++depth;
+    for (const PrDomNode* n = other; (n = domFlatParent(n)) != nullptr;)
+        ++otherDepth;
+    // An ancestor of the other is the other's ancestor at the same depth.
+    bool shallower = depth < otherDepth;
+    for (; depth > otherDepth; --depth)
+        node = domFlatParent(node);
+    for (; otherDepth > depth; --otherDepth)
+        other = domFlatParent(other);
+    if (node == other)
+        return shallower;
+    while (domFlatParent(node) != domFlatParent(other)) {
+        node = domFlatParent(node);
+        other = domFlatParent(other);
+    }
+    if (node == other || domFlatParent(node) == nullptr)
+        return false;
+    DomFlatChildren children = domFlatChildren(domFlatParent(node));
+    for (PrDomNode* child = domFlatNext(children); child != nullptr; child = domFlatNext(children)) {
+        if (child == node)
+            return true;
+        if (child == other)
+            return false;
+    }
+    return false;
+}
+
+// Returns the last timeline in flat tree order named `name` that a reference from `tree` sees, which a flat tree
+// descendant of `scope` declares outside the subtrees of the descendants that scope the name themselves, or null.
+PrCssTimeline* PR_NULLABLE lastDeclaredUnder(const CssAnimations& a, const PrDomElement* scope, PrStringView name,
+        const PrDomNode* PR_NULLABLE tree) {
+    const PrDomElement* last = nullptr;
+    PrCssTimeline* found = nullptr;
+    for (uint32_t i = 0; i < a.declarations.count; ++i) {
+        const CssTimelineDeclarations& d = a.declarations.data[i];
+        PrCssTimeline* timeline = d.element != scope ? declaredTimeline(d, name, tree) : nullptr;
+        if (timeline == nullptr)
+            continue;
+        const PrDomNode* node = d.element;
+        bool hidden = false;
+        for (; node != nullptr && node != scope && !hidden; node = domFlatParent(node)) {
+            const PrDomElement* element = domElementFromNode(node);
+            uint32_t at = element != nullptr ? declarationsOf(a, element) : kHashMissing;
+            hidden = at != kHashMissing && scopesName(a.declarations.data[at], name, tree);
+        }
+        if (hidden || node != scope)
+            continue;
+        if (last == nullptr || flatBefore(last, d.element)) {
+            last = d.element;
+            found = timeline;
+        }
+    }
+    return found;
+}
+
+// Returns the timeline that a reference from the tree `tree` to the name `name` on `element` finds
+// (scroll-animations-1/#timeline-scoping): the timeline of that name that it or its nearest flat tree ancestor
+// declares, unless an element on the way scopes the name, or is the document element, which looks for the last that its
+// descendants declare. Where it finds none, it finds the document's unresolved timeline, which is inactive.
+PrCssTimeline* targetTimeline(const CssAnimations& a, const PrDomElement* element, PrStringView name,
+        const PrDomNode* PR_NULLABLE tree) {
+    PrCssTimeline* found = nullptr;
+    const PrDomElement* root = domDocumentElement(element->document);
+    for (const PrDomNode* node = element; node != nullptr && a.declarations.count != 0; node = domFlatParent(node)) {
+        const PrDomElement* at = domElementFromNode(node);
+        if (at == nullptr)
+            continue;
+        uint32_t index = declarationsOf(a, at);
+        if (index != kHashMissing) {
+            found = declaredTimeline(a.declarations.data[index], name, tree);
+            if (found == nullptr && scopesName(a.declarations.data[index], name, tree))
+                found = lastDeclaredUnder(a, at, name, tree);
+            if (found != nullptr || scopesName(a.declarations.data[index], name, tree))
+                break;
+        }
+        if (at == root) {
+            found = lastDeclaredUnder(a, at, name, tree);
+            break;
+        }
+    }
+    return found != nullptr ? found : cssUnresolvedTimeline(element->document);
+}
+
+// Sets the timeline of the target's CSS animation `a` that `item` of animation-timeline names. scroll() and view() make
+// a timeline for the element, which the animation keeps while they stay the same
+// (scroll-animations-1/#scroll-notation). A name finds its timeline at once among the declarations that the
+// presentation knows, and again after the restyle, once it has styled every element that may declare it
+// (cssAnimateResolveTimelines).
+void restyleTimeline(PrCssPresentation* presentation, const PrDomNode* target, PrCssAnimation* a, CssValueRun item) {
+    const PrDomNode* tree = nullptr;
+    item = cssValueTreeScoped(item, &tree);
+    PrCssTimelineKind kind = PrCssTimelineKind_Document;
+    CssTimelineSource source{};
+    PrStringView name{};
+    bool anonymous = prRawStringIsNull(&a->timelineName);
+    PrCssTimeline* timeline = nullptr;
+    switch (timelineOf(item, &kind, &source, &name)) {
+        case TimelineChoice_Document:
+            timeline = prCssDocumentTimeline(presentation->document);
+            prCssTimelineRetain(timeline);
+            break;
+        case TimelineChoice_Progress:
+            // scroll() and view() follow a pseudo-element's own box.
+            source.pseudo = a->effect->pseudo;
+            timeline = a->timeline;
+            if (anonymous && cssTimelineIsProgress(timeline) && timeline->kind == kind && sameSource(timeline->source, source)) {
+                prCssTimelineRetain(timeline);
+                cssValueListReset(&source.inset);
+            } else {
+                timeline = cssTimelineMakeProgress(presentation->document, kind, a->effect->target, source);
+            }
+            break;
+        case TimelineChoice_Named:
+            timeline = targetTimeline(animationsOf(presentation), originOf(target), name, tree);
+            prCssTimelineRetain(timeline);
+            animationsOf(presentation).namesStale = true;
+            break;
+        default:
+            break;
+    }
+    if (name.size != 0) {
+        prRawStringReplace(&a->timelineName, name);
+        a->timelineTree = tree;
+    } else {
+        prRawStringReset(&a->timelineName);
+        a->timelineTree = nullptr;
+    }
+    cssAnimationSetTimeline(a, timeline);
+    prCssTimelineRelease(timeline);
+}
+
 // Starts, updates and cancels the target's CSS animations (css-animations-1/#animations, css-animations-2/#animations).
 // Each item of animation-name that names keyframes is matched by name to the target's running animations.
 void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base, bool hidden) {
@@ -1226,10 +1643,13 @@ void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target,
         };
         PrCssKeyframeEffect* effect = a->effect;
         PrLayoutEffectTiming& t = effect->timing;
-        PrCssTimingMembers overridden = a->timingOverridden;
+        PrCssTimingMembers overridden = a->effectOverridden ? PrCssTimingMember_All : a->timingOverridden;
         if ((overridden & PrCssTimingMember_Duration) == 0) {
-            t.duration = prF64Max(cssTimeMilliseconds(item(PrCssProperty_AnimationDuration), 0), 0);
-            effect->duration = t.duration;
+            // An automatic duration is zero on a document timeline, and fills the attachment range on a progress-based
+            // one (css-animations-2/#animation-duration).
+            CssValueRun duration = item(PrCssProperty_AnimationDuration);
+            t.duration = prF64Max(cssTimeMilliseconds(duration, 0), 0);
+            effect->duration = cssValueRunKeyword(duration) == PrCssKeyword_Auto ? kPrF64Nan : t.duration;
         }
         if ((overridden & PrCssTimingMember_Delay) == 0)
             t.delay = cssTimeMilliseconds(item(PrCssProperty_AnimationDelay), 0);
@@ -1248,9 +1668,21 @@ void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target,
             effect->fill = fillOf(item(PrCssProperty_AnimationFillMode));
             t.fill = PrLayoutFill(effect->fill);
         }
+        // The animation plays on the timeline that animation-timeline names over the attachment range that
+        // animation-range gives, unless a script set them (css-animations-2/#animations).
+        if (!a->rangeStartOverridden) {
+            cssValueListReset(&a->rangeStart);
+            a->rangeStart = cssValueListCopy(item(PrCssProperty_AnimationRangeStart));
+        }
+        if (!a->rangeEndOverridden) {
+            cssValueListReset(&a->rangeEnd);
+            a->rangeEnd = cssValueListCopy(item(PrCssProperty_AnimationRangeEnd));
+        }
+        if (!a->timelineOverridden)
+            restyleTimeline(presentation, target, a, item(PrCssProperty_AnimationTimeline));
         // The animation-timing-function eases each keyframe that gives no easing, and the effect is linear
         // (css-animations-2/#keyframes).
-        if (!a->keyframesOverridden) {
+        if (!a->keyframesOverridden && !a->effectOverridden) {
             if (effect->keyframes != keyframes) {
                 cssKeyframesRetain(keyframes);
                 cssKeyframesRelease(effect->keyframes);
@@ -1267,7 +1699,6 @@ void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target,
             if (paused)
                 cssAnimationPause(a);
             a->cssPaused = paused;
-            prCssAnimationRelease(a);
         } else if (!a->playStateOverridden && paused != a->cssPaused) {
             if (paused)
                 cssAnimationPause(a);
@@ -1277,6 +1708,11 @@ void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target,
         } else {
             cssAnimationUpdateFinishedState(a, false, false);
         }
+        // On an active progress-based timeline, the start time aligns at once to the attachment range that the style
+        // gives, with the timeline's last sample.
+        cssAnimationAutoAlign(a);
+        if (made)
+            prCssAnimationRelease(a);
     }
     // The animations that no item names are canceled, and their style no longer owns them.
     if (const RawArray<PrCssKeyframeEffect*>* effects = effectsOf(presentation, target)) {
@@ -1292,12 +1728,224 @@ void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target,
     }
 }
 
+// Updates the document's animations, as cssAnimateUpdate does, after the document's timeline moved if `moved`, and
+// after the progress-based timelines that are marked moved did.
+void updateAnimations(PrCssPresentation* presentation, bool moved) {
+    CssAnimations& a = animationsOf(presentation);
+    // The list can grow as the steps run, and animations leave it only at the end.
+    RawArray<PrCssAnimation*> list;
+    list.append(a.list.data, a.list.count);
+    for (uint32_t i = 0; i < list.count; ++i)
+        prCssAnimationRetain(list.data[i]);
+    for (uint32_t i = 0; i < list.count; ++i) {
+        PrCssAnimation* animation = list.data[i];
+        bool changed = false;
+        // The start time of an animation on a progress-based timeline aligns to its attachment range as the timeline
+        // now gives it (web-animations-2/#auto-aligning-start-time).
+        bool progress = cssTimelineIsProgress(animation->timeline);
+        if (progress && animation->autoAlign) {
+            double was = animation->playback.startTime;
+            cssAnimationAutoAlign(animation);
+            changed = was != animation->playback.startTime;
+        }
+        // web-animations-1/#update-animations-and-send-events: each animation updates its finished state. The pending
+        // tasks run in the frames that render them (cssAnimateSettle). An effect moves if its playback moved before the
+        // finished state held it.
+        bool moves = (progress ? animation->timeline->moved : moved) && prLayoutPlaybackMoves(&animation->playback);
+        PrCssPlayState before = prCssAnimationPlayState(animation);
+        cssAnimationUpdateFinishedState(animation, false, false);
+        changed = changed || before != prCssAnimationPlayState(animation);
+        // A transition that completed is no longer the running transition of its property, and its style no longer runs
+        // it (css-transitions-1/#completed-transition).
+        if (animation->owner == presentation && animation->kind == PrCssAnimationKind_Transition &&
+                prCssAnimationPlayState(animation) == PrCssPlayState_Finished) {
+            findCssEvents(animation);
+            animation->owner = nullptr;
+            changed = true;
+        }
+        const PrCssKeyframeEffect* effect = animation->effect;
+        if (effect == nullptr || effect->target == nullptr)
+            continue;
+        // A compositor shows a composited effect while it runs, and the target is visited when its box stops being a
+        // layer.
+        bool visit = animation->composited ? (changed || moves) && !compositedNow(presentation, effect) : changed || moves;
+        if (visit)
+            cssPresentationAnimateTarget(presentation, effect->target, effect->pseudo);
+    }
+    // web-animations-1/#removing-replaced-animations: a finished animation that a script made, whose every property a
+    // later one of the same target fills, is removed.
+    for (uint32_t t = 0; t < a.targets.count; ++t) {
+        RawArray<PrCssKeyframeEffect*> stack;
+        stack.append(a.targets.data[t].effects.data, a.targets.data[t].effects.count);
+        sortItems(stack.span(), [](PrCssKeyframeEffect* x, PrCssKeyframeEffect* y) {
+            return cssAnimationBefore(x->animation, y->animation);
+        });
+        auto replaceable = [](const PrCssAnimation* animation) {
+            return animation->owner == nullptr && animation->replaceState == PrCssReplaceState_Active &&
+                animation->timeline != nullptr && prCssAnimationPlayState(animation) == PrCssPlayState_Finished &&
+                animation->effect != nullptr && !prF64IsNan(cssAnimationComputedTiming(animation).activeTime);
+        };
+        for (uint32_t i = 0; i < stack.count; ++i) {
+            PrCssAnimation* animation = stack.data[i]->animation;
+            const PrCssKeyframeEffect* effect = animation->effect;
+            if (!replaceable(animation) || (effect->frames.count == 0 && effect->customProperties.count == 0))
+                continue;
+            // Returns true if an effect over the animation's animates what `animates` names.
+            auto later = [&](auto animates) {
+                for (uint32_t j = i + 1; j < stack.count; ++j) {
+                    const PrCssKeyframeEffect* above = stack.data[j];
+                    if (!replaceable(above->animation) && above->animation->owner == nullptr &&
+                            prF64IsNan(cssAnimationComputedTiming(above->animation).activeTime))
+                        continue;
+                    if (animates(above))
+                        return true;
+                }
+                return false;
+            };
+            bool covered = true;
+            for (uint32_t k = 0; k < effect->frames.count && covered; ++k) {
+                PrCssProperty property = effect->frames.data[k].property;
+                covered = later([&](const PrCssKeyframeEffect* above) {
+                    for (uint32_t m = 0; m < above->frames.count; ++m) {
+                        if (above->frames.data[m].property == property)
+                            return true;
+                    }
+                    return false;
+                });
+            }
+            for (uint32_t k = 0; k < effect->customProperties.count && covered; ++k) {
+                PrStringView name = effect->customProperties.data[k].name;
+                covered = later([&](const PrCssKeyframeEffect* above) {
+                    for (uint32_t m = 0; m < above->customProperties.count; ++m) {
+                        if (above->customProperties.data[m].name == name)
+                            return true;
+                    }
+                    return false;
+                });
+            }
+            if (!covered)
+                continue;
+            animation->replaceState = PrCssReplaceState_Removed;
+            cssAnimationQueuePlaybackEvent(animation, "remove", cssAnimationCurrentTime(animation),
+                cssAnimationDocumentTime(animation, prCssTimelineCurrentTime(animation->timeline)));
+            cssPresentationAnimateTarget(presentation, animation->effect->target, animation->effect->pseudo);
+        }
+        stack.reset();
+    }
+    for (uint32_t i = 0; i < list.count; ++i)
+        findCssEvents(list.data[i]);
+    for (uint32_t i = 0; i < list.count; ++i)
+        prCssAnimationRelease(list.data[i]);
+    list.reset();
+    cssAnimationUnlistIdle(a);
+    for (uint32_t i = 0; i < a.progress.count; ++i)
+        a.progress.data[i]->moved = false;
+}
+
+// Computes again the keyframes whose timeline offsets moved.
+void placeKeyframes(CssAnimations& a) {
+    for (uint32_t i = 0; i < a.list.count; ++i) {
+        if (a.list.data[i]->effect != nullptr)
+            cssKeyframesPlace(a.list.data[i]->effect);
+    }
+}
+
+// Samples the document's progress-based timelines from the presentation's layout. Adds to `changed` those whose named
+// ranges changed.
+void sampleTimelines(PrCssPresentation* presentation, RawArray<PrCssTimeline*>* changed) {
+    CssAnimations& a = animationsOf(presentation);
+    for (uint32_t i = 0; i < a.progress.count; ++i) {
+        PrCssTimeline* timeline = a.progress.data[i];
+        uint32_t ranges = timeline->ranges;
+        cssPresentationSampleTimeline(presentation, timeline);
+        timeline->stale = false;
+        if (timeline->ranges != ranges)
+            changed->push(timeline);
+    }
+}
+
+// Revisits the targets of the effects on the timelines in `changed`, whose named ranges changed. The ranges place the
+// effects' attachment ranges and keyframes, whether or not their animations play. Returns true if it revisited one.
+bool revisitRanges(PrCssPresentation* presentation, const RawArray<PrCssTimeline*>& changed) {
+    if (changed.count == 0)
+        return false;
+    CssAnimations& a = animationsOf(presentation);
+    bool visited = false;
+    for (uint32_t t = 0; t < a.targets.count; ++t) {
+        const RawArray<PrCssKeyframeEffect*>& effects = a.targets.data[t].effects;
+        for (uint32_t i = 0; i < effects.count; ++i) {
+            PrCssKeyframeEffect* effect = effects.data[i];
+            if (effect->animation == nullptr || changed.find(effect->animation->timeline) == kArrayMissing)
+                continue;
+            cssKeyframesPlace(effect);
+            cssPresentationAnimateTarget(presentation, effect->target, effect->pseudo);
+            visited = true;
+        }
+    }
+    return visited;
+}
+
+// Samples the document's stale timelines from the presentation's layout (cssAnimateSettle), and returns true if the
+// animations on them marked a target.
+bool updateStaleTimelines(PrCssPresentation* presentation) {
+    CssAnimations& a = animationsOf(presentation);
+    bool moved = false;
+    RawArray<PrCssTimeline*> changed;
+    for (uint32_t i = 0; i < a.progress.count; ++i) {
+        PrCssTimeline* timeline = a.progress.data[i];
+        CssTimelineGeometry g{};
+        PrDomElement* scroller = nullptr;
+        bool found = cssPresentationMeasureTimeline(presentation, timeline, &g, &scroller);
+        // A timeline whose named ranges changed is stale too, and takes its time from the layout with them. One whose
+        // scroll alone moved keeps the time that the update gave it.
+        const CssTimelineGeometry& was = timeline->geometry;
+        bool ranges = found != timeline->active || g.range != was.range || g.subjectStart != was.subjectStart ||
+            g.subjectEnd != was.subjectEnd || g.visibleStart != was.visibleStart || g.visibleEnd != was.visibleEnd;
+        if (!timeline->stale && !ranges)
+            continue;
+        uint32_t generation = timeline->ranges;
+        cssTimelineSample(timeline, scroller, found ? &g : nullptr);
+        timeline->stale = false;
+        moved = moved || timeline->moved;
+        if (timeline->ranges != generation)
+            changed.push(timeline);
+    }
+    bool visited = revisitRanges(presentation, changed);
+    changed.reset();
+    if (!moved)
+        return visited;
+    // The animations on the timelines that moved restyle their targets. Their pending tasks and finished states wait
+    // for the next update of the animations, which the timelines' `moved` flags still mark them for.
+    for (uint32_t i = 0; i < a.list.count; ++i) {
+        PrCssAnimation* animation = a.list.data[i];
+        if (!cssTimelineIsProgress(animation->timeline) || !animation->timeline->moved)
+            continue;
+        if (animation->autoAlign)
+            cssAnimationAutoAlign(animation);
+        PrCssKeyframeEffect* effect = animation->effect;
+        if (effect == nullptr || effect->target == nullptr)
+            continue;
+        // Keyframes at timeline offsets that moved compute again, which restyles the target.
+        bool placed = effect->computed;
+        cssKeyframesPlace(effect);
+        if (placed && !effect->computed) {
+            visited = true;
+            continue;
+        }
+        if (!prLayoutPlaybackMoves(&animation->playback))
+            continue;
+        cssPresentationAnimateTarget(presentation, effect->target, effect->pseudo);
+        visited = true;
+    }
+    return visited;
+}
+
 // Makes ready the pending animations whose timelines are active, at the frame's time (cssAnimateSettle), and returns
 // true if one marked its target.
 bool makeReady(PrCssPresentation* presentation) {
     CssAnimations& a = animationsOf(presentation);
     // An animation whose task stays pending, as its timeline is inactive, becomes ready in the frame that finds the
-    // timeline active.
+    // timeline active, which a change of its timeline's layout asks for in any case.
     a.awaitsRender = false;
     bool visited = false;
     RawArray<PrCssAnimation*> ready;
@@ -1314,6 +1962,10 @@ bool makeReady(PrCssPresentation* presentation) {
     for (uint32_t i = 0; i < ready.count; ++i) {
         PrCssAnimation* animation = ready.data[i];
         double was = cssAnimationCurrentTime(animation);
+        // A play on a progress-based timeline has its start time from the attachment range first, which the task keeps
+        // (web-animations-2/#auto-aligning-start-time).
+        if (cssTimelineIsProgress(animation->timeline))
+            cssAnimationAutoAlign(animation);
         cssAnimationRunPendingTask(animation, cssAnimationReadyTime(animation, a.time));
         findCssEvents(animation);
         double now = cssAnimationCurrentTime(animation);
@@ -1336,6 +1988,9 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
         const CssComputedStyle* PR_NULLABLE oldBase, const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* base,
         const CssAnimateContext& context, const CssColorEnvironment& environment) {
     CssInterpolationContext interpolation = cssStyleInterpolationContext(base, environment);
+    // The timelines that the element declares are there for the animations that name them.
+    if (target->type != DomTargetType_PseudoElement)
+        restyleTimelines(presentation, const_cast<PrDomElement*>(originOf(target)), base);
     // The after-change style holds the animations that the new style names (css-transitions-1/#after-change-style).
     restyleAnimations(presentation, target, base, displaysNone(base));
     restyleTransitions(presentation, target, oldBase, old, base, interpolation);
@@ -1636,6 +2291,11 @@ const RawArray<PrLayoutTrack>& cssAnimateTracks(PrCssPresentation* presentation,
             const CssComputedStyle* base = node != kPrLayoutNodeNone ? baseOf(presentation, target) : nullptr;
             if (base == nullptr)
                 continue;
+            // An animation on a progress-based timeline plays on its scroll, which an inactive timeline has none of.
+            bool progress = cssTimelineIsProgress(animation->timeline);
+            PrLayoutTrackScroll scroll{};
+            if (progress && !cssPresentationTrackScroll(presentation, animation->timeline, &scroll))
+                continue;
             CssValueRun defaultEasing = listRun(effect->defaultEasing);
             PrLayoutEasing easing = defaultEasing.count != 0 ? cssEasing(defaultEasing) : prLayoutEasingLinear();
             const PrCssProperty effects2[] = {PrCssProperty_Opacity, PrCssProperty_Transform};
@@ -1661,9 +2321,18 @@ const RawArray<PrLayoutTrack>& cssAnimateTracks(PrCssPresentation* presentation,
                 track.node = node;
                 track.effect = property == PrCssProperty_Opacity ? PrLayoutEffect_Opacity : PrLayoutEffect_Transform;
                 track.playback = animation->playback;
-                if (animation->timeline != nullptr && !prF64IsNan(track.playback.startTime))
+                track.scrolled = progress;
+                if (progress) {
+                    track.scroll = scroll;
+                    // A finished animation holds the time that it last sampled, past its end, until its timeline moves
+                    // back (web-animations-1/#update-an-animations-finished-state). Its effect shows the same past its
+                    // end without the hold, so a track on a scroll plays from its start time wherever the compositor
+                    // scrolls.
+                    if (!prF64IsNan(track.playback.startTime))
+                        track.playback.holdTime = kPrF64Nan;
+                } else if (animation->timeline != nullptr && !prF64IsNan(track.playback.startTime))
                     track.playback.startTime += animation->timeline->originTime;
-                track.timing = effect->timing;
+                track.timing = cssEffectUsedTiming(effect);
                 track.keyframeCount = a.keyframes.count - start;
                 a.tracks.push(track);
                 starts.push(start);
@@ -1681,7 +2350,17 @@ bool cssAnimateHas(const PrCssPresentation* presentation, const PrDomNode* targe
     return effectsOf(presentation, target) != nullptr;
 }
 
+bool cssAnimateDeclaresTimelines(const PrCssPresentation* presentation, const PrDomElement* element) {
+    return declarationsOf(animationsOf(presentation), element) != kHashMissing;
+}
+
 void cssAnimateForget(PrCssPresentation* presentation, const PrDomNode* target) {
+    if (target->type != DomTargetType_PseudoElement) {
+        CssAnimations& a = animationsOf(presentation);
+        uint32_t at = declarationsOf(a, originOf(target));
+        if (at != kHashMissing)
+            eraseDeclarations(a, at);
+    }
     const RawArray<PrCssKeyframeEffect*>* effects = effectsOf(presentation, target);
     if (effects == nullptr)
         return;
@@ -1695,6 +2374,35 @@ void cssAnimateForget(PrCssPresentation* presentation, const PrDomNode* target) 
     for (uint32_t i = 0; i < owned.count; ++i)
         disown(owned.data[i]);
     owned.reset();
+}
+
+bool cssAnimateResolveTimelines(PrCssPresentation* presentation) {
+    CssAnimations& a = animationsOf(presentation);
+    if (!a.namesStale)
+        return false;
+    a.namesStale = false;
+    RawArray<PrCssAnimation*> named;
+    for (uint32_t t = 0; t < a.targets.count; ++t) {
+        const RawArray<PrCssKeyframeEffect*>& effects = a.targets.data[t].effects;
+        for (uint32_t i = 0; i < effects.count; ++i) {
+            PrCssAnimation* animation = effects.data[i]->animation;
+            if (animation->owner == presentation && !prRawStringIsNull(&animation->timelineName))
+                named.push(animation);
+        }
+    }
+    bool changed = false;
+    for (uint32_t i = 0; i < named.count; ++i) {
+        PrCssAnimation* animation = named.data[i];
+        PrCssTimeline* timeline =
+            targetTimeline(a, animation->effect->target, prRawStringView(&animation->timelineName),
+                animation->timelineTree);
+        if (timeline == animation->timeline)
+            continue;
+        cssAnimationSetTimeline(animation, timeline);
+        changed = true;
+    }
+    named.reset();
+    return changed;
 }
 
 void cssAnimateAttach(PrCssPresentation* presentation) {
@@ -1713,6 +2421,9 @@ void cssAnimateDetach(PrCssPresentation* presentation) {
         cssAnimationCancel(owned.data[i]);
     }
     owned.reset();
+    while (animations.declarations.count != 0)
+        eraseDeclarations(animations, animations.declarations.count - 1);
+    animations.namesStale = false;
     animations.active = false;
     RawArray<PrCssAnimation*> listed = animations.list;
     animations.list = {};
@@ -1733,105 +2444,14 @@ void cssAnimateUpdate(PrCssPresentation* presentation, double time) {
     a.active = true;
     bool moved = time != a.time;
     a.time = time;
-    // The list can grow as the steps run, and animations leave it only at the end.
-    RawArray<PrCssAnimation*> list;
-    list.append(a.list.data, a.list.count);
-    for (uint32_t i = 0; i < list.count; ++i)
-        prCssAnimationRetain(list.data[i]);
-    for (uint32_t i = 0; i < list.count; ++i) {
-        PrCssAnimation* animation = list.data[i];
-        bool changed = false;
-        // web-animations-1/#update-animations-and-send-events: each animation updates its finished state. The pending
-        // tasks run in the frames that render them (cssAnimateSettle). An effect moves if its playback moved before the
-        // finished state held it.
-        bool moves = moved && prLayoutPlaybackMoves(&animation->playback);
-        PrCssPlayState before = prCssAnimationPlayState(animation);
-        cssAnimationUpdateFinishedState(animation, false, false);
-        changed = changed || before != prCssAnimationPlayState(animation);
-        // A transition that completed is no longer the running transition of its property, and its style no longer runs
-        // it (css-transitions-1/#completed-transition).
-        if (animation->owner == presentation && animation->kind == PrCssAnimationKind_Transition &&
-                prCssAnimationPlayState(animation) == PrCssPlayState_Finished) {
-            findCssEvents(animation);
-            animation->owner = nullptr;
-            changed = true;
-        }
-        const PrCssKeyframeEffect* effect = animation->effect;
-        if (effect == nullptr || effect->target == nullptr)
-            continue;
-        // A compositor shows a composited effect while it runs, and the target is visited when its box stops being a
-        // layer.
-        bool visit = animation->composited ? (changed || moves) && !compositedNow(presentation, effect) : changed || moves;
-        if (visit)
-            cssPresentationAnimateTarget(presentation, effect->target, effect->pseudo);
-    }
-    // web-animations-1/#removing-replaced-animations: a finished animation that a script made, whose every property a
-    // later one of the same target fills, is removed.
-    for (uint32_t t = 0; t < a.targets.count; ++t) {
-        RawArray<PrCssKeyframeEffect*> stack;
-        stack.append(a.targets.data[t].effects.data, a.targets.data[t].effects.count);
-        sortItems(stack.span(), [](PrCssKeyframeEffect* x, PrCssKeyframeEffect* y) {
-            return cssAnimationBefore(x->animation, y->animation);
-        });
-        auto replaceable = [](const PrCssAnimation* animation) {
-            return animation->owner == nullptr && animation->replaceState == PrCssReplaceState_Active &&
-                animation->timeline != nullptr && prCssAnimationPlayState(animation) == PrCssPlayState_Finished &&
-                animation->effect != nullptr && !prF64IsNan(cssAnimationComputedTiming(animation).activeTime);
-        };
-        for (uint32_t i = 0; i < stack.count; ++i) {
-            PrCssAnimation* animation = stack.data[i]->animation;
-            const PrCssKeyframeEffect* effect = animation->effect;
-            if (!replaceable(animation) || (effect->frames.count == 0 && effect->customProperties.count == 0))
-                continue;
-            // Returns true if an effect over the animation's animates what `animates` names.
-            auto later = [&](auto animates) {
-                for (uint32_t j = i + 1; j < stack.count; ++j) {
-                    const PrCssKeyframeEffect* above = stack.data[j];
-                    if (!replaceable(above->animation) && above->animation->owner == nullptr &&
-                            prF64IsNan(cssAnimationComputedTiming(above->animation).activeTime))
-                        continue;
-                    if (animates(above))
-                        return true;
-                }
-                return false;
-            };
-            bool covered = true;
-            for (uint32_t k = 0; k < effect->frames.count && covered; ++k) {
-                PrCssProperty property = effect->frames.data[k].property;
-                covered = later([&](const PrCssKeyframeEffect* above) {
-                    for (uint32_t m = 0; m < above->frames.count; ++m) {
-                        if (above->frames.data[m].property == property)
-                            return true;
-                    }
-                    return false;
-                });
-            }
-            for (uint32_t k = 0; k < effect->customProperties.count && covered; ++k) {
-                PrStringView name = effect->customProperties.data[k].name;
-                covered = later([&](const PrCssKeyframeEffect* above) {
-                    for (uint32_t m = 0; m < above->customProperties.count; ++m) {
-                        if (above->customProperties.data[m].name == name)
-                            return true;
-                    }
-                    return false;
-                });
-            }
-            if (!covered)
-                continue;
-            animation->replaceState = PrCssReplaceState_Removed;
-            double now = prCssTimelineCurrentTime(animation->timeline);
-            cssAnimationQueuePlaybackEvent(animation, "remove", cssAnimationCurrentTime(animation),
-                prF64IsNan(now) ? kPrF64Nan : now + animation->timeline->originTime);
-            cssPresentationAnimateTarget(presentation, animation->effect->target, animation->effect->pseudo);
-        }
-        stack.reset();
-    }
-    for (uint32_t i = 0; i < list.count; ++i)
-        findCssEvents(list.data[i]);
-    for (uint32_t i = 0; i < list.count; ++i)
-        prCssAnimationRelease(list.data[i]);
-    list.reset();
-    cssAnimationUnlistIdle(a);
+    a.staleSampled = false;
+    // The progress-based timelines take their times from the last layout (scroll-animations-1/#event-loop).
+    RawArray<PrCssTimeline*> changed;
+    sampleTimelines(presentation, &changed);
+    updateAnimations(presentation, moved);
+    placeKeyframes(a);
+    revisitRanges(presentation, changed);
+    changed.reset();
     // A driver may add or remove drivers while it updates. An added driver first updates in the next update. A driver
     // removed before its turn does not update.
     RawArray<CssAnimationDriver> drivers;
@@ -1849,7 +2469,15 @@ void cssAnimateUpdate(PrCssPresentation* presentation, double time) {
 bool cssAnimateSettle(PrCssPresentation* presentation) {
     if (!animationsOf(presentation).active)
         return false;
-    return makeReady(presentation);
+    CssAnimations& a = animationsOf(presentation);
+    bool timelines = !a.staleSampled && updateStaleTimelines(presentation);
+    a.staleSampled = true;
+    bool ready = makeReady(presentation);
+    return timelines || ready;
+}
+
+void cssAnimateSampleStaleAgain(PrCssPresentation* presentation) {
+    animationsOf(presentation).staleSampled = false;
 }
 
 void cssAnimateQueueCancelEvent(PrCssAnimation* animation) {
@@ -1860,12 +2488,12 @@ void cssAnimateQueueCancelEvent(PrCssAnimation* animation) {
     if (phase == AnimationPhase_Idle || phase == AnimationPhase_After)
         return;
     double current = cssAnimationCurrentTime(animation);
-    const PrLayoutEffectTiming& t = animation->effect->timing;
+    const PrLayoutEffectTiming t = cssEffectUsedTiming(animation->effect);
     double active = cssAnimationComputedTiming(animation).activeDuration;
     double elapsed = prF64IsNan(current) ? 0 : prF64Max(prF64Min(current - t.delay, active), 0);
     double now = animation->timeline != nullptr ? prCssTimelineCurrentTime(animation->timeline) : kPrF64Nan;
     PrStringView type = animation->kind == PrCssAnimationKind_Transition ? "transitioncancel" : "animationcancel";
-    queueCssEvent(animation, type, elapsed, prF64IsNan(now) ? kPrF64Nan : now + animation->timeline->originTime);
+    queueCssEvent(animation, type, elapsed, cssAnimationDocumentTime(animation, now));
     animation->eventPhase = AnimationPhase_Idle;
 }
 
@@ -1904,8 +2532,10 @@ bool cssAnimateHaveEventsAhead(PrDomDocument* document) {
         if ((animation->pending != CssPendingTask_None && timed) || animation->finishScheduled)
             return true;
         // A running animation has its end ahead, unless it has none. The iterations of an infinite CSS animation do not
-        // count, so a page with one can be idle once it has started.
-        if (prCssAnimationPlayState(animation) != PrCssPlayState_Running || animation->effect == nullptr)
+        // count, so a page with one can be idle once it has started. One on a progress-based timeline moves only as its
+        // timeline does, which time does not move.
+        if (prCssAnimationPlayState(animation) != PrCssPlayState_Running || animation->effect == nullptr ||
+                cssTimelineIsProgress(animation->timeline))
             continue;
         PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
         if (timing.phase == PrLayoutEffectPhase_Before || prF64IsFinite(timing.endTime))
@@ -1932,7 +2562,7 @@ double cssAnimateNextEventTime(PrDomDocument* document) {
         if (animation->pending != CssPendingTask_None && timed)
             return time;
         if (animation->effect == nullptr || !prLayoutPlaybackMoves(&animation->playback) ||
-                prF64IsNan(animation->playback.startTime))
+                prF64IsNan(animation->playback.startTime) || cssTimelineIsProgress(animation->timeline))
             continue;
         if (animation->owner != nullptr && eventPhaseOf(animation) != animation->eventPhase)
             return time;
@@ -1967,8 +2597,10 @@ bool cssAnimateIsAnimating(PrDomDocument* document) {
         bool timed = animation->timeline != nullptr && !prF64IsNan(prCssTimelineCurrentTime(animation->timeline));
         if (animation->pending != CssPendingTask_None && timed)
             return true;
+        // An animation on a progress-based timeline moves only as its timeline does, which time does not move.
         if (animation->effect != nullptr && prLayoutPlaybackMoves(&animation->playback) &&
-                prCssAnimationPlayState(animation) == PrCssPlayState_Running)
+                prCssAnimationPlayState(animation) == PrCssPlayState_Running &&
+                !cssTimelineIsProgress(animation->timeline))
             return true;
     }
     for (uint32_t i = 0; i < a.drivers.count; ++i) {

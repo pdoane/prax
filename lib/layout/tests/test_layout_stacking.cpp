@@ -1784,6 +1784,24 @@ TEST_CASE("nested boxes of opacity divided by a scroll container composite each 
     CHECK(verified(s.f.tree));
 }
 
+TEST_CASE("a transformed box of opacity fades as one group inside its transform") {
+    // A faded blue box moved down by its transform lies over a red box, with no other effect to group it.
+    Stage s(100);
+    PrLayoutDecorationStyle color = blue();
+    PrLayoutDecorationStyle under = red();
+    PrLayoutBoxStyle moved = sized(block(), 100, 40);
+    moved.transformed = 1;
+    PrLayoutEffectStyle effects = faded(0.5f);
+    effects.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{0, 40}));
+    s.f.element(s.stage, moved, &color, &effects, &s.style);
+    s.f.element(s.stage, sized(block(), 100, 40), &under, nullptr, &s.style);
+    s.layout();
+    // The blue box at half lies over the red box, and nothing is above its old place.
+    CHECK(s.color(s.pixels(), 50, 60) == "127 0 128 255");
+    CHECK(s.color(s.pixels(), 50, 20) == "0 0 0 0");
+    CHECK(verified(s.f.tree));
+}
+
 TEST_CASE("a stacking context's recording that clips, scroll containers and layers divide is cached whole") {
     // A context at 0 holds a box that clips in one axis or both, scrolls, or has a layer of its own, with a relative
     // box of the context's list in it. A change to a later block records the root again, which appends the context's

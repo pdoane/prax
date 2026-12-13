@@ -28,6 +28,12 @@ namespace pr_impl {
 // composited effects are restyled as it starts or stops (PrCssPresentation::compositing).
 void cssPresentationSetPagination(PrCssPresentation* presentation, const PrLayoutPagination* PR_NULLABLE pagination);
 
+// Settles a presentation that lays out pages for the pages that its host reads next, as prCssPresentationSettle settles
+// a frame. Pages come from their layout alone, with no rendering update after it, so each time the progress-based
+// timelines that the layout made stale take their times from it, and the targets of the animations that they move are
+// styled and laid out again, once.
+void cssPresentationSettlePages(PrCssPresentation* presentation);
+
 // Gives the pages of the last layout of the presentation's tree the margin boxes that the rules of `boxes` give them
 // (css-page-3/#margin-boxes), in place of those it gave before. Called once the content is laid out. The next update
 // lays out the boxes that changed. Does nothing if neither the presentation, nor the number of pages, nor the page

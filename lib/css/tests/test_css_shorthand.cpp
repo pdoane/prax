@@ -413,6 +413,57 @@ TEST_CASE("column-rule gives each list an entry per rule, repeat() and all") {
     CHECK(block.value("column-rule") == "10px solid rgb(0, 0, 255), repeat(auto, 6px blue, 5px solid red)");
 }
 
+TEST_CASE("a grammar that repeats with commas at its root is the grammar of each layer") {
+    Block block("scroll-timeline: --a inline, --b");
+    CHECK(block.value("scroll-timeline-name") == "--a, --b");
+    CHECK(block.value("scroll-timeline-axis") == "inline, block");
+    CHECK(block.value("scroll-timeline") == "--a inline, --b");
+
+    Block view("view-timeline: --a 1px 2px x, none");
+    CHECK(view.value("view-timeline-axis") == "x, block");
+    CHECK(view.value("view-timeline-inset") == "1px 2px, auto");
+    CHECK(view.value("view-timeline") == "--a x 1px 2px, none");
+
+    // view() takes one inset, which is an item of view-timeline-inset's list.
+    CHECK(Block("animation-timeline: view(1px, 2px)").length() == 0);
+    CHECK(Block("animation-timeline: view(x 1px 1px)").value("animation-timeline") == "view(x 1px)");
+}
+
+TEST_CASE("animation-range ends a layer that leaves out its end where the range its start names ends") {
+    Block block("animation-range: entry 10%, 20px, contain 0% exit 100%");
+    CHECK(block.value("animation-range-start") == "entry 10%, 20px, contain");
+    CHECK(block.value("animation-range-end") == "entry, normal, exit");
+    CHECK(block.value("animation-range") == "entry 10%, 20px, contain exit");
+
+    // An end that is where the start's range ends anyway is left out.
+    Block implied("animation-range-start: cover, normal; animation-range-end: cover 100%, 100%");
+    CHECK(implied.value("animation-range") == "cover, normal");
+    Block written("animation-range-start: cover; animation-range-end: contain");
+    CHECK(written.value("animation-range") == "cover contain");
+
+    // A start that is a range name alone writes its offset before an end that is an offset alone, which would otherwise
+    // be read as the start's.
+    Block offset("animation-range-start: entry; animation-range-end: 10%");
+    CHECK(offset.value("animation-range") == "entry 0% 10%");
+    Block reread("animation-range: entry 0% 10%");
+    CHECK(reread.value("animation-range-start") == "entry");
+    CHECK(reread.value("animation-range-end") == "10%");
+}
+
+TEST_CASE("the animation shorthand resets the timeline and its range, which it cannot write") {
+    CHECK(Block("animation: 1s anim scroll()").length() == 0);
+    Block block("animation: 1s anim; animation-timeline: --t");
+    CHECK(block.value("animation-timeline") == "--t");
+    CHECK(block.value("animation") == "");
+}
+
+TEST_CASE("an animation that writes its delay writes its duration, which the first time sets") {
+    Block block("animation: anim; animation-delay: 1s");
+    CHECK(block.value("animation") == "auto 1s anim");
+    Block layers("animation: 2s a, b 0s 3s");
+    CHECK(layers.value("animation") == "2s a, 0s 3s b");
+}
+
 TEST_CASE("background sets a list entry per layer, and its color from the final one") {
     Block block("background: yellow");
     CHECK(block.value("background-color") == "yellow");

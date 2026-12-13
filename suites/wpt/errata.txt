@@ -341,6 +341,13 @@ mathml/presentation-markup/scripts/underover-parameters-4.tentative.html:2-5
     In underover-parameters-4, the accents are breves, which MathML 4 makes accents by the dictionary where the
     attribute is absent; every other expectation of those cases holds.
 
+scroll-animations/scroll-timelines/scroll-animation-effect-phases.tentative.html:23
+    web-animations-2/#at-timeline-boundary takes the timeline time that the current time gives, current time / playback
+    rate + start time, which at the scroll container's end with a start time of 100% and a current time of 0% is 100%
+    whatever the rate. The animation is at the boundary, so its effect is active at rate -2 as at -1. The case expects
+    the before phase at -2, as Chrome draws it. Safari draws the active phase, as the engine does, and Firefox fails
+    the case earlier.
+
 svg/animations/svgboolean-animation-1.html:0
     svg-animations/#CalcModeAttribute: an attribute that does not interpolate, such as a boolean, ignores calcMode
     and is animated discretely; svg-animations/#KeyTimesAttribute: a discrete value is set at its key time and used

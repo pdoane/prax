@@ -379,8 +379,19 @@ CssValueSpan cssValuePoolAddRun(CssValuePool* pool, CssValueRun run) {
 }
 
 bool cssPropertyTakesTreeScoped(PrCssProperty property) {
-    return property == PrCssProperty_AnimationName || property == PrCssProperty_ListStyleType ||
-        property == PrCssProperty_Content || property == PrCssProperty_FontFamily;
+    switch (property) {
+        case PrCssProperty_AnimationName:
+        case PrCssProperty_ListStyleType:
+        case PrCssProperty_Content:
+        case PrCssProperty_FontFamily:
+        case PrCssProperty_AnimationTimeline:
+        case PrCssProperty_ScrollTimelineName:
+        case PrCssProperty_ViewTimelineName:
+        case PrCssProperty_TimelineScope:
+            return true;
+        default:
+            return false;
+    }
 }
 
 bool cssValuePoolScopeTree(CssValuePool* pool, uint32_t start, PrCssProperty property, const PrDomNode* tree) {
@@ -398,6 +409,14 @@ bool cssValuePoolScopeTree(CssValuePool* pool, uint32_t start, PrCssProperty pro
             // are not.
             names = count != 0 && (values[0].kind == PrCssValueKind_Ident ||
                 (values[0].kind == PrCssValueKind_Keyword && cssValueKeyword(values) != PrCssKeyword_None));
+            break;
+        case PrCssProperty_AnimationTimeline:
+        case PrCssProperty_ScrollTimelineName:
+        case PrCssProperty_ViewTimelineName:
+        case PrCssProperty_TimelineScope:
+            // A timeline's name, a <dashed-ident> of the list (scroll-animations-1/#timeline-scoping).
+            for (uint32_t i = 0; i < count && !names; i += values[i].next)
+                names = values[i].kind == PrCssValueKind_Ident;
             break;
         case PrCssProperty_Content:
             // The counter style of a counter() or a counters().

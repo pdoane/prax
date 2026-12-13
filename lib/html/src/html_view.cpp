@@ -2826,7 +2826,7 @@ void beginFrame(HtmlView* v) {
 // while the window's document is render-blocked. The focused text control shows its caret and selection, and the cursor
 // follows what the frame shows under the pointer. The presentations time their animations from the time origins of
 // their windows (hr-time-3/#sec-time-origin), which each scene's commit gives on the windows' clock, which the
-// compositor also reads.
+// compositor also reads, except those of scrolled tracks, which are on their scroll's timeline.
 void present(HtmlView* v) {
     findPages(v);
     PrCssPresentation* presentation = presentationOf(v);
@@ -3154,7 +3154,7 @@ void prHtmlViewPrepare(PrHtmlView* view) {
         revealCaret(view);
     showTextControl(view);
     if (view->paged)
-        prCssPresentationSettle(presentation);
+        cssPresentationSettlePages(presentation);
     else
         cssPresentationFlush(presentation);
 }

@@ -130,8 +130,10 @@ typedef struct PrLayoutComputedTiming {
 
 // Computes the timing of an effect at `localTime`, for an animation that plays at `rate`. The sign of the rate decides
 // the phase at the boundaries of the active interval: a backwards animation is before its start at the start, and a
-// forwards one past its end at the end.
-PrLayoutComputedTiming prLayoutEffectTimingCompute(const PrLayoutEffectTiming* timing, double localTime, double rate);
+// forwards one past its end at the end, unless `atTimelineBoundary` says that the animation's progress-based timeline
+// is at its start or its end, where the effect stays active (web-animations-2/#at-timeline-boundary).
+PrLayoutComputedTiming prLayoutEffectTimingCompute(const PrLayoutEffectTiming* timing, double localTime, double rate,
+    bool atTimelineBoundary);
 
 // The time of an animation (web-animations-1/#the-current-time-of-an-animation). While the hold time is resolved, it is
 // the current time. Otherwise the current time runs from the start time at the rate, on the timeline's time.
@@ -224,20 +226,44 @@ typedef struct PrLayoutKeyframe {
     PrLayoutEasing easing;
 } PrLayoutKeyframe;
 
-// An animation of one effect of the box of `node`. Its keyframes are in order of offset, and include offsets 0 and 1.
+// The scroll of a progress-based timeline (scroll-animations-1/#scroll-timelines, #view-timelines). The timeline's
+// time, as a percentage, is where the position of the scroll container's offset along the axis lies from `start`, at
+// 0%, to `end`, at 100%. The timeline is inactive unless `start` is before `end`.
+typedef struct PrLayoutTrackScroll {
+    PrLayoutNode container;             // the scroll container, or kPrLayoutNodeNone for the viewport
+    bool vertical;                      // the axis is the offset's y, or else its x
+    bool flipped;                       // the position is the negated offset, as where scrolling makes it negative
+    double start;                       // positions, in px
+    double end;
+    double limit;                       // the greatest position; the timeline is at its boundary here and at zero
+} PrLayoutTrackScroll;
+
+// An animation of one effect of the box of `node`. Its keyframes are in order of offset. A progress before the second
+// keyframe's offset interpolates the first two, and one from the last keyframe's offset on takes the last's value. The
+// timeline of a `scrolled` track is its `scroll`'s, whose times, and the track's playback and timing, are percentages.
+// Any other track's is the clock's.
 typedef struct PrLayoutTrack {
     PrLayoutNode node;
     PrLayoutEffect effect;
-    PrLayoutPlayback playback;          // on the timeline whose time the track is sampled at
+    bool scrolled;
+    PrLayoutTrackScroll scroll;
+    PrLayoutPlayback playback;          // on the track's timeline
     PrLayoutEffectTiming timing;
     const PrLayoutKeyframe* keyframes;
     uint32_t keyframeCount;
 } PrLayoutTrack;
 
-// Sets the value that a track gives its effect at `time`: an opacity, or a transform's matrix relative to its origin,
-// depending on the track's effect. `extent` is the extent of the box's reference box in pixels, which resolves the
-// transform's percentages. Returns false if the track has no effect at that time.
-bool prLayoutTrackSample(const PrLayoutTrack* track, double time, PrVec2 extent, float* opacity, PrMatrix4* transform);
+// Returns the time of the timeline of `scroll` when its container is scrolled to `offset`, in layout units, or NaN if
+// the timeline is inactive. Sets `*atLimit` if the position is at zero or at the limit.
+double prLayoutTrackScrollTime(const PrLayoutTrackScroll* scroll, PrLayoutVec offset, bool* atLimit);
+
+// Sets the value that a track gives its effect when its timeline's time is `time`: an opacity, or a transform's matrix
+// relative to its origin, depending on the track's effect. `atLimit` says that a scrolled track's scroll is at zero or
+// its limit (prLayoutTrackScrollTime), where the effect is at its timeline's boundary unless its playback holds it
+// elsewhere (web-animations-2/#at-timeline-boundary). `extent` is the extent of the box's reference box in pixels,
+// which resolves the transform's percentages. Returns false if the track has no effect at that time.
+bool prLayoutTrackSample(const PrLayoutTrack* track, double time, bool atLimit, PrVec2 extent, float* opacity,
+    PrMatrix4* transform);
 
 #if defined(__cplusplus)
 }

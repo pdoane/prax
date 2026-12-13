@@ -89,43 +89,46 @@ TEST_CASE("timing plays iterations in their direction, and fills where it says")
     timing.duration = 200;
     timing.iterations = 2;
     timing.direction = PrLayoutPlaybackDirection_Alternate;
-    PrLayoutComputedTiming c = prLayoutEffectTimingCompute(&timing, 20, 1);
+    PrLayoutComputedTiming c = prLayoutEffectTimingCompute(&timing, 20, 1, false);
     CHECK(c.phase == PrLayoutEffectPhase_Before);
     CHECK(prF64IsNan(c.progress));
-    c = prLayoutEffectTimingCompute(&timing, 100, 1);
+    c = prLayoutEffectTimingCompute(&timing, 100, 1, false);
     CHECK(c.phase == PrLayoutEffectPhase_Active);
     CHECK(c.progress == doctest::Approx(0.25));
     CHECK(c.currentIteration == 0);
-    c = prLayoutEffectTimingCompute(&timing, 300, 1);
+    c = prLayoutEffectTimingCompute(&timing, 300, 1, false);
     CHECK(c.progress == doctest::Approx(0.75));
     CHECK(c.currentIteration == 1);
     CHECK_FALSE(c.forwards);
-    c = prLayoutEffectTimingCompute(&timing, 500, 1);
+    c = prLayoutEffectTimingCompute(&timing, 500, 1, false);
     CHECK(c.phase == PrLayoutEffectPhase_After);
     CHECK(prF64IsNan(c.progress));
     CHECK(c.endTime == 450);
     CHECK(c.activeDuration == 400);
 
     timing.fill = PrLayoutFill_Both;
-    CHECK(prLayoutEffectTimingCompute(&timing, 20, 1).progress == doctest::Approx(0));
+    CHECK(prLayoutEffectTimingCompute(&timing, 20, 1, false).progress == doctest::Approx(0));
     // The end of the last iteration, which plays backwards, is its start.
-    c = prLayoutEffectTimingCompute(&timing, 500, 1);
+    c = prLayoutEffectTimingCompute(&timing, 500, 1, false);
     CHECK(c.progress == doctest::Approx(0));
     CHECK(c.currentIteration == 1);
-    CHECK(prF64IsNan(prLayoutEffectTimingCompute(&timing, kPrF64Nan, 1).progress));
+    CHECK(prF64IsNan(prLayoutEffectTimingCompute(&timing, kPrF64Nan, 1, false).progress));
 }
 
 TEST_CASE("timing places the boundaries of the active interval by the direction of play") {
     PrLayoutEffectTiming timing = prLayoutEffectTimingDefault();
     timing.delay = 100;
     timing.duration = 100;
-    CHECK(prLayoutEffectTimingCompute(&timing, 100, 1).phase == PrLayoutEffectPhase_Active);
-    CHECK(prLayoutEffectTimingCompute(&timing, 100, -1).phase == PrLayoutEffectPhase_Before);
-    CHECK(prLayoutEffectTimingCompute(&timing, 200, 1).phase == PrLayoutEffectPhase_After);
-    CHECK(prLayoutEffectTimingCompute(&timing, 200, -1).phase == PrLayoutEffectPhase_Active);
+    CHECK(prLayoutEffectTimingCompute(&timing, 100, 1, false).phase == PrLayoutEffectPhase_Active);
+    CHECK(prLayoutEffectTimingCompute(&timing, 100, -1, false).phase == PrLayoutEffectPhase_Before);
+    CHECK(prLayoutEffectTimingCompute(&timing, 200, 1, false).phase == PrLayoutEffectPhase_After);
+    CHECK(prLayoutEffectTimingCompute(&timing, 200, -1, false).phase == PrLayoutEffectPhase_Active);
+    // At a boundary of a progress-based timeline, the effect stays active at either edge.
+    CHECK(prLayoutEffectTimingCompute(&timing, 100, -1, true).phase == PrLayoutEffectPhase_Active);
+    CHECK(prLayoutEffectTimingCompute(&timing, 200, 1, true).phase == PrLayoutEffectPhase_Active);
     // A negative end delay cuts the active interval short.
     timing.endDelay = -150;
-    PrLayoutComputedTiming c = prLayoutEffectTimingCompute(&timing, 60, 1);
+    PrLayoutComputedTiming c = prLayoutEffectTimingCompute(&timing, 60, 1, false);
     CHECK(c.endTime == 50);
     CHECK(c.phase == PrLayoutEffectPhase_After);
 }
@@ -136,10 +139,10 @@ TEST_CASE("timing starts iterations part way, and eases the directed progress") 
     timing.iterations = 1.5;
     timing.iterationStart = 0.5;
     timing.fill = PrLayoutFill_Forwards;
-    PrLayoutComputedTiming c = prLayoutEffectTimingCompute(&timing, 0, 1);
+    PrLayoutComputedTiming c = prLayoutEffectTimingCompute(&timing, 0, 1, false);
     CHECK(c.progress == doctest::Approx(0.5));
     CHECK(c.currentIteration == 0);
-    c = prLayoutEffectTimingCompute(&timing, 150, 1);
+    c = prLayoutEffectTimingCompute(&timing, 150, 1, false);
     CHECK(c.simpleProgress == 1);
     CHECK(c.currentIteration == 1);
     // A step at the start shows its first step before the active interval.
@@ -150,8 +153,8 @@ TEST_CASE("timing starts iterations part way, and eases the directed progress") 
     timing.easing.kind = PrLayoutEasingKind_Steps;
     timing.easing.steps = 2;
     timing.easing.position = PrLayoutStepPosition_JumpStart;
-    CHECK(prLayoutEffectTimingCompute(&timing, 0, 1).progress == doctest::Approx(0));
-    CHECK(prLayoutEffectTimingCompute(&timing, 10, 1).progress == doctest::Approx(0.5));
+    CHECK(prLayoutEffectTimingCompute(&timing, 0, 1, false).progress == doctest::Approx(0));
+    CHECK(prLayoutEffectTimingCompute(&timing, 10, 1, false).progress == doctest::Approx(0.5));
 }
 
 TEST_CASE("a playback holds its time, or runs it from its start at its rate") {
@@ -340,11 +343,11 @@ TEST_CASE("a track samples its keyframes at a time") {
     track.keyframeCount = 3;
     float opacity = 0;
     PrMatrix4 transform = prMatrix4Identity();
-    REQUIRE(prLayoutTrackSample(&track, 250, PrVec2{0, 0}, &opacity, &transform));
+    REQUIRE(prLayoutTrackSample(&track, 250, false, PrVec2{0, 0}, &opacity, &transform));
     CHECK(double(opacity) == doctest::Approx(0.6));
-    REQUIRE(prLayoutTrackSample(&track, 750, PrVec2{0, 0}, &opacity, &transform));
+    REQUIRE(prLayoutTrackSample(&track, 750, false, PrVec2{0, 0}, &opacity, &transform));
     CHECK(double(opacity) == doctest::Approx(0.6));
-    CHECK_FALSE(prLayoutTrackSample(&track, 1500, PrVec2{0, 0}, &opacity, &transform));
+    CHECK_FALSE(prLayoutTrackSample(&track, 1500, false, PrVec2{0, 0}, &opacity, &transform));
 
     // A transform's percentages resolve against the reference box that the sample gives, also where the keyframes
     // interpolate as matrices.
@@ -352,9 +355,64 @@ TEST_CASE("a track samples its keyframes at a time") {
     frames[1].transform = list(function(PrLayoutTransformKind_Scale, 2, 2, 1));
     frames[2].transform = frames[0].transform;
     track.effect = PrLayoutEffect_Transform;
-    REQUIRE(prLayoutTrackSample(&track, 0, PrVec2{200, 100}, &opacity, &transform));
+    REQUIRE(prLayoutTrackSample(&track, 0, false, PrVec2{200, 100}, &opacity, &transform));
     CHECK(double(transform.m[0][3]) == doctest::Approx(100));
-    REQUIRE(prLayoutTrackSample(&track, 250, PrVec2{200, 100}, &opacity, &transform));
+    REQUIRE(prLayoutTrackSample(&track, 250, false, PrVec2{200, 100}, &opacity, &transform));
     CHECK(double(transform.m[0][3]) == doctest::Approx(50));
     CHECK(double(transform.m[0][0]) == doctest::Approx(1.5));
+}
+
+TEST_CASE("a scroll's timeline is where its offset lies along the axis from its start to its end, at the limit at ends") {
+    PrLayoutTrackScroll scroll{.container = 1, .vertical = true, .flipped = false, .start = 100, .end = 300, .limit = 400};
+    bool atLimit = true;
+    CHECK(prLayoutTrackScrollTime(&scroll, PrLayoutVec{prLayoutUnitFromPx(50), prLayoutUnitFromPx(150)}, &atLimit) ==
+        doctest::Approx(25));
+    CHECK_FALSE(atLimit);
+    // A view timeline's time runs on outside its cover range, and the scroll's ends are its limits.
+    CHECK(prLayoutTrackScrollTime(&scroll, PrLayoutVec{{}, prLayoutUnitFromPx(400)}, &atLimit) == doctest::Approx(150));
+    CHECK(atLimit);
+    CHECK(prLayoutTrackScrollTime(&scroll, PrLayoutVec{}, &atLimit) == doctest::Approx(-50));
+    CHECK(atLimit);
+    // A horizontal scroll that is flipped counts its position from the right, as negative offsets.
+    scroll.vertical = false;
+    scroll.flipped = true;
+    CHECK(prLayoutTrackScrollTime(&scroll, PrLayoutVec{prLayoutUnitFromPx(-200), {}}, &atLimit) == doctest::Approx(50));
+    CHECK_FALSE(atLimit);
+    // A timeline whose cover range is empty is inactive.
+    scroll.end = scroll.start;
+    CHECK(prF64IsNan(prLayoutTrackScrollTime(&scroll, PrLayoutVec{}, &atLimit)));
+}
+
+TEST_CASE("a scrolled track is at its timeline's boundary at the scroll's limit unless its playback holds it") {
+    PrLayoutKeyframe frames[2] = {};
+    frames[0].opacity = 0;
+    frames[0].easing = prLayoutEasingLinear();
+    frames[1].offset = 1;
+    frames[1].opacity = 1;
+    frames[1].easing = prLayoutEasingLinear();
+    PrLayoutTrack track{};
+    track.node = 1;
+    track.effect = PrLayoutEffect_Opacity;
+    track.scrolled = true;
+    track.playback = prLayoutPlaybackDefault();
+    track.playback.startTime = 0;
+    track.timing = prLayoutEffectTimingDefault();
+    track.timing.duration = 100;
+    track.keyframes = frames;
+    track.keyframeCount = 2;
+    float opacity = 0;
+    PrMatrix4 transform = prMatrix4Identity();
+    // At 100%, the effect without fill ends, unless the scroll is at its limit, where it stays active.
+    CHECK_FALSE(prLayoutTrackSample(&track, 100, false, PrVec2{0, 0}, &opacity, &transform));
+    REQUIRE(prLayoutTrackSample(&track, 100, true, PrVec2{0, 0}, &opacity, &transform));
+    CHECK(opacity == 1);
+    // A playback that holds its time at the end is not at the boundary.
+    track.playback.startTime = kPrF64Nan;
+    track.playback.holdTime = 100;
+    CHECK_FALSE(prLayoutTrackSample(&track, 100, true, PrVec2{0, 0}, &opacity, &transform));
+    // A track on the clock is never at a scroll's limit.
+    track.scrolled = false;
+    track.playback = prLayoutPlaybackDefault();
+    track.playback.startTime = 0;
+    CHECK_FALSE(prLayoutTrackSample(&track, 100, true, PrVec2{0, 0}, &opacity, &transform));
 }

@@ -100,25 +100,42 @@ const RawArray<PrLayoutTrack>& cssAnimateTracks(PrCssPresentation* presentation,
 // Returns true if an effect that an animation plays targets the target.
 bool cssAnimateHas(const PrCssPresentation* presentation, const PrDomNode* target);
 
+// Returns true if the element declares named timelines or timeline scopes, which its restyle updates as its style stops
+// declaring them.
+bool cssAnimateDeclaresTimelines(const PrCssPresentation* presentation, const PrDomElement* element);
+
 // Cancels the presentation's CSS animations and transitions of the target, whose styles no longer run them, as the
 // target leaves the presentation.
 void cssAnimateForget(PrCssPresentation* presentation, const PrDomNode* target);
+
+// Finds again the timelines of the CSS animations that name one, if a declaration of a named timeline changed since
+// they last did, once the presentation has styled every element that may declare it
+// (scroll-animations-1/#timeline-scoping). Returns true if an animation took another timeline, whose target the
+// presentation styles again.
+bool cssAnimateResolveTimelines(PrCssPresentation* presentation);
 
 // Makes the document's timeline active, as the presentation attaches, or cancels the CSS animations and transitions
 // that the presentation runs and empties the document's list as it detaches.
 void cssAnimateAttach(PrCssPresentation* presentation);
 void cssAnimateDetach(PrCssPresentation* presentation);
 
-// Moves the document's timeline to `time`, which is a frame's, and marks the targets whose effects show something
-// different. Updates the animations' finished state, removes the animations that others replace, and queues the events
-// of the CSS animations and transitions (web-animations-1/#update-animations-and-send-events).
+// Moves the document's timeline to `time`, which is a frame's, and its progress-based timelines to what the last layout
+// gives them, and marks the targets whose effects show something different. Aligns the start times of the animations on
+// progress-based timelines, updates their finished state, removes the animations that others replace, and queues the
+// events of the CSS animations and transitions (web-animations-1/#update-animations-and-send-events).
 void cssAnimateUpdate(PrCssPresentation* presentation, double time);
 
-// Brings the animations up to date with the frame's layout, which is current, before the frame records: makes ready the
-// pending animations whose timelines are active, whose pending tasks run at the frame's time (web-animations-1/#ready),
-// so that the frame shows them as they now play. Returns true if an animation marked its target, which is then styled
-// and laid out again in the frame.
+// Brings the animations up to date with the frame's layout, which is current, before the frame records: samples the
+// document's stale timelines (scroll-animations-1/#stale-timelines), those made, or whose source changed, since they
+// were last sampled, and those whose named ranges the layout changed, the first time the frame settles; then makes
+// ready the pending animations whose timelines are active, whose pending tasks run at the frame's time
+// (web-animations-1/#ready), so that the frame shows them as they now play. Returns true if an animation marked its
+// target, which is then styled and laid out again in the frame (scroll-animations-1/#event-loop).
 bool cssAnimateSettle(PrCssPresentation* presentation);
+
+// Has the next settle sample the stale timelines again, as a new frame does, for pages that come from that layout
+// alone.
+void cssAnimateSampleStaleAgain(PrCssPresentation* presentation);
 
 // Queues the cancel event of a CSS animation or transition that is canceled before its effect ends
 // (css-animations-2/#events, css-transitions-2/#transition-events).

@@ -521,6 +521,7 @@ script                                           build
 scripting                                        build
 scroll-behavior                                  build
 scroll-buttons                                   open
+scroll-driven-animations                         build
 scroll-elements                                  build
 scroll-initial-target                            build
 scroll-into-view                                 build

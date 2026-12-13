@@ -4246,6 +4246,22 @@ TEST_CASE("a compositor plays a scene with its tracks' effects, and no paint") {
     CHECK(pixel(host.pixels, 20, 5, 5) == "255 0 0 255");
     CHECK(prLayoutCompositorStats(compositor).frames == 3);
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+    // A scrolled track moves as its container scrolls, not as the clock advances, whose times are not its timeline's.
+    track.scrolled = true;
+    track.scroll = PrLayoutTrackScroll{
+        .container = kPrLayoutNodeNone,
+        .vertical = true,
+        .flipped = false,
+        .start = 0,
+        .end = 100,
+        .limit = 100,
+    };
+    track.timing.duration = 100;
+    scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, 0, &track, 1, host.clock.at(0));
+    prLayoutSceneRelease(scene);
+    prLayoutCompositorFrame(compositor);
+    CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
     prLayoutCompositorDestroy(compositor);
 }
 

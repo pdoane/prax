@@ -6043,14 +6043,15 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         } else {
             cssComputedStyleRetain(base);
         }
-        // An element with no animations and an initial animation group starts no animations.
+        // An element with no animations and an initial animation group starts no animations, and declares no timelines
+        // unless it declared them before.
         CssPresentationEntry& entry = r->entries.data[at];
         const CssStyleValues* initial = r->styles.initial[CssStyleGroup_Animation];
         // Animated colors resolve for the display, as the box's colors do. A new headroom then restyles the element.
         bool animationReads = false;
         CssColorEnvironment environment = colorEnvironmentOf(r, r->headroom, &animationReads);
-        if (restyle &&
-                (entry.animated || base->groups[CssStyleGroup_Animation] != initial || cssAnimateHas(r, element))) {
+        if (restyle && (entry.animated || base->groups[CssStyleGroup_Animation] != initial ||
+                cssAnimateHas(r, element) || cssAnimateDeclaresTimelines(r, element))) {
             CssAnimateContext context{parentStyle, w.rootFont, viewportOf(r)};
             cssAnimateRestyled(r, element, old != nullptr ? oldBase : nullptr, old, base, context, environment);
         }
@@ -7798,6 +7799,10 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent) {
     cssSiblingCounterForget(&r->keyframeSiblings);
     r->layoutStale = true;
     ++r->version;
+    // The CSS animations that name a timeline find it among the elements that are styled, as content that a restyle has
+    // yet to take in is not yet rendered, and the targets of those that took another timeline are styled again on it.
+    if (cssAnimateResolveTimelines(r))
+        restyle(r, extent);
     // The root's style decides the room that viewport-relative lengths leave out, so a change to that room restyles
     // what reads them, as a new extent does.
     PrVec2 gutters = unitGuttersOf(r, root != nullptr ? cssPresentationStyle(r, root) : nullptr);
@@ -8077,6 +8082,163 @@ PrLayoutVec currentExtent(const PrCssPresentation* presentation) {
     if (host != nullptr && host->viewport != nullptr && host->viewport(host->context, &viewport))
         return prLayoutVecFromPx(viewport);
     return presentation->extent;
+}
+
+// The physical axis of a scroll container that a progress-based timeline follows, and whether the container's scroll
+// origin is at the far end of it: the right or the bottom (css-writing-modes-4/#logical-to-physical).
+struct TimelineAxis {
+    bool vertical;
+    bool flipped;
+};
+
+// Returns the axis that `axis` names in the writing mode and direction of `style`, the scroll container's.
+TimelineAxis timelineAxis(const CssComputedStyle* PR_NULLABLE style, PrCssScrollAxis axis) {
+    PrCssKeyword mode = PrCssKeyword_HorizontalTb;
+    bool rtl = false;
+    if (style != nullptr) {
+        mode = cssComputedFirstKeyword(style, PrCssProperty_WritingMode);
+        rtl = cssComputedFirstKeyword(style, PrCssProperty_Direction) == PrCssKeyword_Rtl;
+    }
+    bool vertical = mode == PrCssKeyword_VerticalRl || mode == PrCssKeyword_VerticalLr ||
+        mode == PrCssKeyword_SidewaysRl || mode == PrCssKeyword_SidewaysLr;
+    // The block axis runs from the right in the right-to-left vertical modes, and the inline axis of a vertical mode
+    // from the bottom where its lines run upward: rtl, or ltr in sideways-lr.
+    bool flippedX = vertical ? mode == PrCssKeyword_VerticalRl || mode == PrCssKeyword_SidewaysRl : rtl;
+    bool flippedY = vertical && (mode == PrCssKeyword_SidewaysLr ? !rtl : rtl);
+    bool y = axis == PrCssScrollAxis_Y || (axis == PrCssScrollAxis_Block && !vertical) ||
+        (axis == PrCssScrollAxis_Inline && vertical);
+    return TimelineAxis{y, y ? flippedY : flippedX};
+}
+
+// Returns the element whose style decides how a scroll container scrolls: its own, or for the viewport, which
+// kPrLayoutNodeNone stands for, the root's, which propagates to it.
+const PrDomElement* PR_NULLABLE scrollStyleElementOf(PrCssPresentation* r, PrLayoutNode container) {
+    if (container == kPrLayoutNodeNone)
+        return domDocumentElement(r->document);
+    const PrDomNode* node = cssPresentationBoxNode(r, container);
+    return node != nullptr ? domElementFromNode(node) : nullptr;
+}
+
+// Returns true if the scroll container, or the viewport for kPrLayoutNodeNone, scrolls along `axis` in its writing
+// mode: its overflow along it is not clip, nor for an element's box visible, which does not scroll
+// (scroll-animations-1/#scroll-notation).
+bool scrollsAlong(PrCssPresentation* r, PrLayoutNode container, PrCssScrollAxis axis) {
+    const PrDomElement* element = scrollStyleElementOf(r, container);
+    const CssComputedStyle* style = element != nullptr ? cssPresentationStyle(r, element) : nullptr;
+    if (style == nullptr)
+        return container == kPrLayoutNodeNone;
+    bool vertical = timelineAxis(style, axis).vertical;
+    PrCssKeyword overflow =
+        cssComputedFirstKeyword(style, vertical ? PrCssProperty_OverflowY : PrCssProperty_OverflowX);
+    return overflow != PrCssKeyword_Clip && (container == kPrLayoutNodeNone || overflow != PrCssKeyword_Visible);
+}
+
+// Returns the nearest scroll container around `box` that scrolls along `axis`, or kPrLayoutNodeNone for the viewport.
+PrLayoutNode scrollContainerAlong(PrCssPresentation* r, PrLayoutNode box, PrCssScrollAxis axis) {
+    PrLayoutNode container = prLayoutNodeScrollContainer(r->tree, box);
+    while (container != kPrLayoutNodeNone && !scrollsAlong(r, container, axis))
+        container = prLayoutNodeScrollContainer(r->tree, container);
+    return container;
+}
+
+// Returns the box of the element, or of its pseudo-element `pseudo`, that a progress-based timeline follows, or
+// kPrLayoutNodeNone.
+PrLayoutNode timelineBox(PrCssPresentation* r, const PrDomElement* PR_NULLABLE element, CssPseudo pseudo) {
+    if (element == nullptr || element->document != r->document || !domIsConnected(element))
+        return kPrLayoutNodeNone;
+    const PrDomNode* node = pseudo == CssPseudo_None ? element : cssPresentationPseudoNode(r, element, pseudo);
+    return node != nullptr ? layoutNodeOf(r, node) : PrLayoutNode(kPrLayoutNodeNone);
+}
+
+// Returns the inset of a view progress timeline's visibility range from the start of the scrollport, or from its end if
+// `end`, along an axis on which the scrollport is `size` px: auto, which is the scroll padding `padding` on that edge,
+// or a <length-percentage> of the scrollport's size (scroll-animations-1/#view-timeline-inset). An item that gives one
+// inset gives it to both edges.
+double viewInset(const CssValueList& inset, bool end, double size, PrLayoutUnit padding) {
+    CssValueRun run = cssValueListRun(&inset);
+    uint32_t at = run.count;
+    for (uint32_t i = 0, n = 0; i < run.count; i += run.values[i].next, ++n) {
+        if (n == 0 || (end && n == 1))
+            at = i;
+    }
+    double px = 0;
+    if (at == run.count || cssValueIsKeyword(&run.values[at], PrCssKeyword_Auto) || !cssResolveLength(run, at, size, &px))
+        return prLayoutUnitToPxDouble(padding);
+    return px;
+}
+
+// The scroll container that a progress-based timeline follows, as a box, or kPrLayoutNodeNone for the viewport, and the
+// axis along it.
+struct TimelinePlace {
+    PrLayoutNode container;
+    TimelineAxis axis;
+};
+
+// Writes where the last layout put what the progress-based timeline follows, the element of the scroll container that
+// it found, and, if `place` is not null, that container's place. Returns false if its element has no box, or if it
+// finds no scroll container that scrolls along its axis where it looks for one: the nearest around the box, the
+// viewport for root, or the box itself for self (scroll-animations-1/#scroll-notation).
+bool timelineGeometry(PrCssPresentation* r, const PrCssTimeline* timeline, CssTimelineGeometry* out,
+        PrDomElement* PR_NULLABLE* scroller, TimelinePlace* PR_NULLABLE place = nullptr) {
+    *scroller = nullptr;
+    const CssTimelineSource& source = timeline->source;
+    PrLayoutNode box = timelineBox(r, timeline->element, source.pseudo);
+    if (box == kPrLayoutNodeNone)
+        return false;
+    PrLayoutNode container = scrollContainerAlong(r, box, source.axis);
+    // An element's own scroll is the viewport's if it is the document's scrolling element.
+    PrDomElement* scrolling = prCssDocumentScrollingElement(r->document);
+    bool viewportsOwn = timeline->element == scrolling && source.pseudo == CssPseudo_None;
+    if (timeline->kind == PrCssTimelineKind_Scroll && source.scroller == CssTimelineScroller_Root)
+        container = kPrLayoutNodeNone;
+    else if (timeline->kind == PrCssTimelineKind_Scroll && source.scroller == CssTimelineScroller_Self)
+        container = viewportsOwn ? PrLayoutNode(kPrLayoutNodeNone) : box;
+    PrLayoutScrollInfo info{};
+    if (!prLayoutNodeScrollInfo(r->tree, container, &info) || !info.scrollContainer ||
+            !scrollsAlong(r, container, source.axis))
+        return false;
+    if (container == kPrLayoutNodeNone) {
+        *scroller = scrolling;
+    } else {
+        const PrDomNode* node = cssPresentationBoxNode(r, container);
+        *scroller = node != nullptr ? domElementFromNode(const_cast<PrDomNode*>(node)) : nullptr;
+    }
+    const PrDomElement* styled = scrollStyleElementOf(r, container);
+    TimelineAxis axis = timelineAxis(styled != nullptr ? cssPresentationStyle(r, styled) : nullptr, source.axis);
+    if (place != nullptr)
+        *place = TimelinePlace{.container = container, .axis = axis};
+    auto along = [&](PrLayoutVec vec) { return prLayoutUnitToPxDouble(axis.vertical ? vec.y : vec.x); };
+    double low = prLayoutUnitToPxDouble(axis.vertical ? info.range.top : info.range.left);
+    double high = prLayoutUnitToPxDouble(axis.vertical ? info.range.bottom : info.range.right);
+    *out = CssTimelineGeometry{};
+    out->position = axis.flipped ? -along(info.offset) : along(info.offset);
+    out->range = axis.flipped ? -low : high;
+    if (timeline->kind != PrCssTimelineKind_View)
+        return true;
+    // The subject's border box and the scrollport, unscrolled and untransformed, along the axis from the scroll origin
+    // (scroll-animations-1/#view-timelines-ranges).
+    PrLayoutRect port{};
+    if (container != kPrLayoutNodeNone)
+        port = prLayoutNodeBounds(r->tree, container, PrLayoutCoordinates_Layout);
+    double portStart = prLayoutUnitToPxDouble(axis.vertical ? port.top : port.left) + along(info.portOffset);
+    double portSize = along(info.portExtent);
+    PrLayoutRect subject = prLayoutNodeBounds(r->tree, box, PrLayoutCoordinates_Layout);
+    double subjectLow = prLayoutUnitToPxDouble(axis.vertical ? subject.top : subject.left) - portStart;
+    double subjectHigh = prLayoutUnitToPxDouble(axis.vertical ? subject.bottom : subject.right) - portStart;
+    out->subjectStart = axis.flipped ? portSize - subjectHigh : subjectLow;
+    out->subjectEnd = axis.flipped ? portSize - subjectLow : subjectHigh;
+    PrLayoutUnit padding[PrRectSide_Count] = {};
+    prLayoutNodeScrollPadding(r->tree, container, padding);
+    PrRectSide startSide = axis.vertical ? PrRectSide_Top : PrRectSide_Left;
+    PrRectSide endSide = axis.vertical ? PrRectSide_Bottom : PrRectSide_Right;
+    if (axis.flipped) {
+        PrRectSide side = startSide;
+        startSide = endSide;
+        endSide = side;
+    }
+    out->visibleStart = viewInset(source.inset, false, portSize, padding[startSide]);
+    out->visibleEnd = portSize - viewInset(source.inset, true, portSize, padding[endSide]);
+    return true;
 }
 
 } // namespace
@@ -8432,6 +8594,38 @@ bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec ex
     syncFonts(presentation);
     cssFontsReadinessChanged(presentation->document);
     return true;
+}
+
+bool cssPresentationMeasureTimeline(PrCssPresentation* presentation, const PrCssTimeline* timeline,
+        CssTimelineGeometry* out, PrDomElement* PR_NULLABLE* scroller) {
+    return timelineGeometry(presentation, timeline, out, scroller);
+}
+
+bool cssPresentationTrackScroll(PrCssPresentation* presentation, const PrCssTimeline* timeline, PrLayoutTrackScroll* out) {
+    CssTimelineGeometry geometry{};
+    PrDomElement* scroller = nullptr;
+    TimelinePlace place{};
+    if (!timelineGeometry(presentation, timeline, &geometry, &scroller, &place))
+        return false;
+    double start = 0;
+    double end = 0;
+    cssTimelineCoverRange(timeline->kind, geometry, &start, &end);
+    *out = PrLayoutTrackScroll{
+        .container = place.container,
+        .vertical = place.axis.vertical,
+        .flipped = place.axis.flipped,
+        .start = start,
+        .end = end,
+        .limit = geometry.range,
+    };
+    return start < end;
+}
+
+void cssPresentationSampleTimeline(PrCssPresentation* presentation, PrCssTimeline* timeline) {
+    CssTimelineGeometry geometry{};
+    PrDomElement* scroller = nullptr;
+    bool found = cssPresentationMeasureTimeline(presentation, timeline, &geometry, &scroller);
+    cssTimelineSample(timeline, scroller, found ? &geometry : nullptr);
 }
 
 bool cssPresentationSvgsResized(PrCssPresentation* presentation) {
@@ -8861,6 +9055,8 @@ void cssPresentationSendAnimationEvents(PrCssPresentation* presentation) {
             init.event.timeStamp = now;
             init.currentTime = e.currentTime;
             init.timelineTime = e.timelineTime;
+            init.currentPercent = e.percent;
+            init.timelinePercent = e.percent;
             event = prCssAnimationPlaybackEventCreate(e.type, &init);
         } else {
             PrDomEventInit init = prDomEventInitDefault();
@@ -9270,10 +9466,7 @@ uint32_t prCssPresentationTracks(PrCssPresentation* presentation, PrLayoutTrack*
         return PrLayoutNode(kPrLayoutNodeNone);
     };
     auto baseOf = [](const PrCssPresentation* d, const PrDomNode* target) -> const CssComputedStyle* {
-        uint32_t at = cssPresentationNodeEntry(d, target);
-        if (at == kHashMissing)
-            return nullptr;
-        return d->entries.data[at].base != nullptr ? d->entries.data[at].base : d->entries.data[at].style;
+        return cssPresentationBaseStyle(d, target);
     };
     const RawArray<PrLayoutTrack>& tracks = cssAnimateTracks(presentation, layoutNode, baseOf);
     for (uint32_t i = 0; i < tracks.count && i < capacity; ++i)

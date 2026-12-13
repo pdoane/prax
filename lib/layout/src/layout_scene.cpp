@@ -743,9 +743,10 @@ struct Player {
         bool framed = layerFramed(l, fx, transformed);
         PrLayoutVec at{};
         uint32_t outer = frames.place(index, framed, &at);
-        bool grouped = !framed && (fx != nullptr || opacity < 1 || isolates) && !projected;
+        bool grouped = (fx != nullptr || opacity < 1 || isolates) && !projected;
         // A framed layer is placed by its own containers, which stay open after it. Its pieces are in its own frame,
-        // which no container open around it is in. A group holds the containers of its layer's pieces.
+        // which no container open around it is in, and its group is inside its transform. A group of a layer without a
+        // frame holds the containers of its layer's pieces.
         PrDrawList* around = list;
         if (framed) {
             enter(l.placement, outer);
@@ -1426,11 +1427,24 @@ void layoutSceneDestroy(LayoutScene* scene) {
 }
 
 uint32_t layoutSceneSampleTracks(const LayoutScene* scene, const PrLayoutTrack* PR_NULLABLE tracks, uint32_t count,
-        double time, RawArray<PrLayoutSceneEffect>& out) {
+        double time, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t scrollCount, RawArray<PrLayoutVec>& offsets,
+        RawArray<PrLayoutSceneEffect>& out) {
     uint32_t start = out.count;
     uint32_t sampled = 0;
+    bool offsetsFound = false;
     for (uint32_t i = 0; i < count; ++i) {
         const PrLayoutTrack& track = tracks[i];
+        double timelineTime = time;
+        bool atLimit = false;
+        if (track.scrolled) {
+            uint32_t container = layoutSceneNodeScroll(scene, track.scroll.container);
+            if (container == kPaintScrollNone)
+                continue;
+            if (!offsetsFound)
+                layoutSceneScrollOffsets(scene, scrolls, scrollCount, 0, offsets);
+            offsetsFound = true;
+            timelineTime = prLayoutTrackScrollTime(&track.scroll, offsets.data[container], &atLimit);
+        }
         PrVec2 reference{0, 0};
         if (track.effect == PrLayoutEffect_Transform) {
             for (uint32_t k = 0; k < scene->layers.count; ++k) {
@@ -1443,7 +1457,7 @@ uint32_t layoutSceneSampleTracks(const LayoutScene* scene, const PrLayoutTrack* 
         }
         float opacity = 1;
         PrMatrix4 matrix = prMatrix4Identity();
-        if (!prLayoutTrackSample(&track, time, reference, &opacity, &matrix))
+        if (!prLayoutTrackSample(&track, timelineTime, atLimit, reference, &opacity, &matrix))
             continue;
         uint32_t at = start;
         while (at < out.count && out.data[at].node != track.node)
@@ -1592,9 +1606,12 @@ PrLayoutScenePlayOptions prLayoutScenePlayOptionsDefault(void) {
 }
 
 uint32_t prLayoutSceneSampleTracks(const PrLayoutScene* scene, const PrLayoutTrack* PR_NULLABLE tracks,
-        uint32_t trackCount, double time, PrLayoutSceneEffect* PR_NULLABLE out, uint32_t capacity) {
+        uint32_t trackCount, double time, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t scrollCount,
+        PrLayoutSceneEffect* PR_NULLABLE out, uint32_t capacity) {
     RawArray<PrLayoutSceneEffect> effects;
-    layoutSceneSampleTracks(scene, tracks, trackCount, time, effects);
+    RawArray<PrLayoutVec> offsets;
+    layoutSceneSampleTracks(scene, tracks, trackCount, time, scrolls, scrollCount, offsets, effects);
+    offsets.reset();
     for (uint32_t i = 0; i < effects.count && i < capacity; ++i)
         out[i] = effects.data[i];
     uint32_t total = effects.count;
