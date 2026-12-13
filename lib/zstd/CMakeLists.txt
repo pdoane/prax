@@ -11,4 +11,6 @@ if (PR_DEVELOP)
         tests/test_zstd_c.c
         tests/test_zstd_encode.cpp
     )
+    pr_module_stress(zstd tests/stress_zstd.cpp)
+    target_link_libraries(zstd_stress PRIVATE prax::file harness_files)
 endif()

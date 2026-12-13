@@ -12,4 +12,6 @@ if (PR_DEVELOP)
         tests/test_brotli.cpp
         tests/test_brotli_c.c
     )
+    pr_module_stress(brotli tests/stress_brotli.cpp)
+    target_link_libraries(brotli_stress PRIVATE prax::file harness_files)
 endif()

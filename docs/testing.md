@@ -74,13 +74,16 @@ fails as a unit test does (`tools/stress/registry.py`). Run those of the areas t
 
 | area | stress test |
 | --- | --- |
-| decoders of compressed streams, images and fonts, given damaged input | `decoders`, and under `asan` |
-| paths: tessellation, sparse rasterization, combination | `paths`, which `--seeds N` or `--minutes M` runs longer |
+| paths: tessellation, sparse rasterization, combination | `path` |
+| decoders of compressed streams and images, given damaged input | `zstd`, `brotli`, `lzfse` and `webp`, and under `asan` |
+| fonts' tables, cut short | `font`, and under `asan` |
 | roots and write barriers of lib/js | `gc test262`, or `gc` of a WPT suite |
 
-A stress test makes or finds its own inputs: `paths` draws its shapes from seeds, and prints the kind and the seed of a
-shape that fails, which `--kind` and `--seed` check again; `decoders` reads the fixtures of each decoder's library
-(`lib/<format>/tests/fixtures`). lib/font's readers are compared with FreeType's by `./dev.sh compare font`.
+A module's stress test is doctest's cases in `stress_<module>[_<topic>].cpp`, beside the module's unit tests, which
+`pr_module_stress` builds as `<module>_stress` and the unit tests do not run; what the two share is a fixture beside
+them, as a unit test's is. Its cases make or find their own inputs, in the module's `tests/fixtures`. A case that runs
+for a time goes on for `--minutes M`, and one that draws from seeds prints the seed of a failure, which `--seed S` runs
+again (`tools/harness/stress.h`). lib/font's readers are compared with FreeType's by `./dev.sh compare font`.
 
 ## A suite's data
 

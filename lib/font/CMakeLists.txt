@@ -58,6 +58,10 @@ if (PR_DEVELOP)
     target_link_libraries(font_tests PRIVATE prax::compress_select prax::file prax::font_select prax::image_select prax::path
                                              harness_files test_files)
     target_compile_definitions(font_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
+
+    pr_module_stress(font tests/stress_font_math.cpp)
+    target_link_libraries(font_stress PRIVATE prax::file harness_files)
+    target_compile_definitions(font_stress PRIVATE PR_TEST_FONTS_DIR="${PR_TEST_FONTS_DIR}")
     if (TARGET pr_font_freetype)
         target_link_libraries(font_tests PRIVATE prax::font_freetype)
         target_sources(font_tests PRIVATE

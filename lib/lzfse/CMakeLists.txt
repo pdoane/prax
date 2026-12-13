@@ -10,4 +10,6 @@ if (PR_DEVELOP)
         tests/test_lzfse.cpp
         tests/test_lzfse_c.c
     )
+    pr_module_stress(lzfse tests/stress_lzfse.cpp)
+    target_link_libraries(lzfse_stress PRIVATE prax::file harness_files)
 endif()

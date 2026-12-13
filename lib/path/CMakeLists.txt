@@ -26,4 +26,5 @@ if (PR_DEVELOP)
         tests/test_path_sparse.cpp
         tests/test_path_tessellator.cpp
     )
+    pr_module_stress(path tests/stress_path.cpp)
 endif()

@@ -13,4 +13,6 @@ if (PR_DEVELOP)
         tests/test_webp.cpp
         tests/test_webp_c.c
     )
+    pr_module_stress(webp tests/stress_webp.cpp)
+    target_link_libraries(webp_stress PRIVATE prax::file harness_files)
 endif()

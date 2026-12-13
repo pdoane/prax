@@ -324,6 +324,25 @@ function(pr_module_tests module)
     pr_add_tests(${module}_tests ENVIRONMENT ${MODULE_ENVIRONMENT})
 endfunction()
 
+# One stress binary per module, named after it, which ./dev.sh stress <module> runs and the unit tests do not: doctest's
+# cases, of the sources stress_<module>[_<topic>].cpp beside the module's unit tests, that check more than a unit test
+# holds. It links the module, the toolkit, the tests' main() and what the stress tests share (tools/harness/stress.h).
+# The files of the module's tests/fixtures, if it has them, are in PR_FIXTURES_DIR.
+#
+#   pr_module_stress(<module> <source>...)
+function(pr_module_stress module)
+    add_executable(${module}_stress ${ARGN})
+    if (TARGET prax::${module})
+        set(tested prax::${module})
+    else()
+        set(tested ${module})
+    endif()
+    target_link_libraries(${module}_stress PRIVATE ${tested} prax::core_cpp test_main harness_stress pr_warnings)
+    if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures)
+        target_compile_definitions(${module}_stress PRIVATE PR_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    endif()
+endfunction()
+
 # A module's tests that need a web page, such as those that draw through a page's canvases or on its WebGPU: on the web,
 # a page, <module>_page_tests.html, that `./dev.sh test web` runs in headless Chrome. The page links the module where
 # it is a library, as an example's is not. Each PRELOAD packages a file into the

@@ -1,9 +1,13 @@
-"""The stress tests: what each runs, and the harnesses that it needs.
+"""The stress tests: the modules' stress programs, and the suites that run under the collector's stress.
 
-A stress test checks the engine's own invariants over more than a unit test may hold: every point at which a fault can
+A stress test checks the engine's own invariants over more than a unit test holds: every point at which a fault can
 come, inputs made at random or damaged at every byte, or runs as long as their caller asks. It passes or fails, as a
-unit test does. `./dev.sh stress <name>` builds its harnesses and runs it.
+unit test does. A module's stress test is doctest's cases in stress_<module>[_<topic>].cpp, beside the module's unit
+tests, which pr_module_stress builds as <module>_stress and the unit tests do not run. `./dev.sh stress <module>`
+builds it and runs it.
 """
+
+import argparse
 
 from tools import dev
 
@@ -21,11 +25,25 @@ class Stress:
         self.named = named
 
 
-def harness(name):
-    """The runner of a test that is one harness, given the arguments after the test's name."""
+def module(name, summary, others=()):
+    """The stress test of the module `name`: its program, <name>_stress, and the build's `others` that it starts. Its
+    runner takes --minutes M, which each case that runs for a time goes on for, and --seed S, the one seed that a case
+    that draws from seeds runs (tools/harness/stress.h); the other arguments go to doctest, as -tc names cases."""
+    program = name + "_stress"
+
     def run(mode, args):
-        return dev.run([dev.executable(mode.directory, name), *args], check=False) == 0
-    return run
+        parser = argparse.ArgumentParser(prog="./dev.sh stress " + name)
+        parser.add_argument("--minutes", type=float)
+        parser.add_argument("--seed", type=int)
+        known, rest = parser.parse_known_args(args)
+        environment = {}
+        if known.minutes is not None:
+            environment["PR_STRESS_MINUTES"] = str(known.minutes)
+        if known.seed is not None:
+            environment["PR_STRESS_SEED"] = str(known.seed)
+        return dev.run([dev.executable(mode.directory, program), *rest], env=environment, check=False) == 0
+
+    return Stress(name, summary, (program, *others), run)
 
 
 def gc(mode, args):
@@ -37,10 +55,12 @@ def gc(mode, args):
 
 
 STRESSES = [
-    Stress("paths", "lib/path's fills and combinations over random shapes; --seeds N or --minutes M",
-           ("path_stress",), harness("path_stress")),
-    Stress("decoders", "the decoders' fixtures with each byte flipped and each prefix, and a font's cut tables",
-           ("decoder_stress",), harness("decoder_stress")),
+    module("path", "fills and combinations over random shapes"),
+    module("zstd", "the decoder over streams with each byte flipped and each prefix"),
+    module("brotli", "the decoder over streams with each byte flipped and each prefix"),
+    module("lzfse", "the decoder over streams with each byte flipped and each prefix"),
+    module("webp", "the decoder over files with each byte flipped and each prefix"),
+    module("font", "a math font's MATH table cut to every length"),
     Stress("gc", "a suite run plainly and with lib/js collecting at every safepoint, and the cases that differ",
            (), gc, named=True),
 ]

@@ -13,6 +13,12 @@ if (PR_TVOS)
     target_compile_definitions(test_main PUBLIC DOCTEST_CONFIG_NO_POSIX_SIGNALS)
 endif()
 
+# What the stress tests share (pr_module_stress), and the sweeps of damaged streams that the codecs' share
+# (stream_damage.h).
+add_library(harness_stress STATIC stress.cpp stress.h stream_damage.h)
+target_include_directories(harness_stress PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(harness_stress PUBLIC prax::core prax::core_cpp PRIVATE prax::file harness_files pr_warnings)
+
 # Reading files and framed cases, writing JSON, and the CPU's counters.
 add_library(harness STATIC cpu_counters.cpp harness.cpp)
 target_include_directories(harness PUBLIC ${PROJECT_SOURCE_DIR})

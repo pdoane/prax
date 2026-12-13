@@ -1,10 +1,6 @@
-// The paths stress test (./dev.sh stress paths): lib/path's fills and combinations over random shapes, each made from a
-// seed, so that a shape that fails is made again from its kind and seed.
-//
-// `path_stress [--seeds N] [--minutes M] [--kind KIND --seed SEED]` checks the shape of each kind for seeds 0 to N - 1,
-// 60 by default, or for as many seeds as M minutes allow, or the one shape that a kind and a seed name. It prints each
-// shape that fails, with its kind, its seed and what went wrong, and a count of the shapes of each kind, and exits with
-// 1 if any failed. The kinds, and what is checked of each:
+// lib/path's stress test (./dev.sh stress path): its fills and combinations over random shapes, each made from a seed,
+// so that a shape that fails is made again from its seed (./dev.sh stress path --seed SEED). Each case checks the
+// shapes of seeds 0 to 59, or as many as `--minutes` allows. The shapes, and what is checked of each:
 //
 //   polygons   one to three rings of 3 to 14 points within 100 by 100, every fourth shape snapped to a grid of 20 for
 //              shared vertices and collinear edges: the tessellator's triangles cover each point of a grid once where
@@ -19,7 +15,6 @@
 #include "pr/array.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
-#include "pr/float_convert.h"
 #include "pr/min_max.h"
 #include "pr/path.h"
 #include "pr/path_polyline.h"
@@ -30,14 +25,14 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
-#include "pr/time.h"
 
-#include "tools/harness/harness.h"
+#include "tools/harness/stress.h"
 
-#include <stdlib.h>
+#include "tools/harness/test.h"
+
+namespace pr_impl {
 
 using namespace harness;
-using namespace pr;
 
 namespace {
 
@@ -66,8 +61,6 @@ enum {
     Kind_Count,
 };
 typedef uint8_t Kind;
-
-constexpr const char* kKindNames[Kind_Count] = {"polygons", "curves", "pairs"};
 
 // The generator of the shape of `kind` and `seed`, whose sequence no other shape's generator shares.
 PrRandom generatorOf(Kind kind, uint64_t seed) {
@@ -137,7 +130,6 @@ void pairsOf(PrRandom* random, uint64_t seed, Shape* shape) {
         prPathClose(path);
     }
 }
-
 double twiceArea(PrVec2 a, PrVec2 b, PrVec2 c) {
     return (double(b.x) - double(a.x)) * (double(c.y) - double(a.y)) -
         (double(b.y) - double(a.y)) * (double(c.x) - double(a.x));
@@ -420,7 +412,6 @@ String pairs(const PrPath* a, const PrPath* b) {
     prPathPolylineReset(&flatB);
     return detail;
 }
-
 // Makes the shape of `kind` and `seed`, and returns what the library does wrong with it, or an empty string.
 String check(Kind kind, uint64_t seed) {
     PrRandom random = generatorOf(kind, seed);
@@ -437,63 +428,32 @@ String check(Kind kind, uint64_t seed) {
     return pairs(shape.paths[0], shape.paths[1]);
 }
 
-// Checks the shape of `kind` and `seed`, and prints it if it fails. Returns true if it passes.
-bool passes(Kind kind, uint64_t seed) {
-    String detail = check(kind, seed);
-    if (detail.isEmpty())
-        return true;
-    harnessWriteLine(format("{} seed {}: {}", kKindNames[kind], seed, detail));
-    return false;
-}
-
-[[noreturn]] void usage() {
-    harnessWriteLine("usage: path_stress [--seeds N] [--minutes M] [--kind polygons|curves|pairs --seed SEED]");
-    exit(2);
-}
-
 } // namespace
 
-int main(int argc, char** argv) {
-    uint64_t seeds = 60;
-    double minutes = 0;
-    int kind = -1;
-    int64_t only = -1;
-    for (int i = 1; i < argc; ++i) {
-        PrStringView arg(argv[i]);
-        if (i + 1 >= argc)
-            usage();
-        PrStringView value(argv[++i]);
-        double number = 0;
-        if (arg != "--kind" && prF64ParsePrefix(value, &number) != value.size)
-            usage();
-        if (arg == "--seeds") {
-            seeds = uint64_t(number);
-        } else if (arg == "--minutes") {
-            minutes = number;
-        } else if (arg == "--seed") {
-            only = int64_t(number);
-        } else if (arg == "--kind") {
-            for (int k = 0; k < Kind_Count; ++k)
-                kind = value == kKindNames[k] ? k : kind;
-            if (kind < 0)
-                usage();
-        } else {
-            usage();
-        }
+} // namespace pr_impl
+
+using namespace pr_impl;
+
+TEST_CASE("path: the tessellator's triangles cover what each random polygon fills, once") {
+    StressSeeds seeds(60);
+    for (uint64_t seed; seeds.next(&seed);) {
+        CAPTURE(seed);
+        CHECK(check(Kind_Polygons, seed) == "");
     }
-    if ((kind < 0) != (only < 0))
-        usage();
-    if (only >= 0)
-        return passes(Kind(kind), uint64_t(only)) ? 0 : 1;
-    // Each kind's shape of each seed in turn, until the seeds or the minutes run out.
-    double end = prTimeMonotonicMilliseconds() + minutes * 60000;
-    uint64_t checked = 0;
-    uint32_t failed = 0;
-    for (uint64_t seed = 0; minutes > 0 ? prTimeMonotonicMilliseconds() < end : seed < seeds; ++seed) {
-        for (int k = 0; k < Kind_Count; ++k)
-            failed += passes(Kind(k), seed) ? 0 : 1;
-        ++checked;
+}
+
+TEST_CASE("path: the sparse rasterizer's spans of random curves cover each pixel once, as the rasterizer does") {
+    StressSeeds seeds(60);
+    for (uint64_t seed; seeds.next(&seed);) {
+        CAPTURE(seed);
+        CHECK(check(Kind_Curves, seed) == "");
     }
-    harnessWriteLine(format("paths: {} shapes of each kind checked, {} failed", checked, failed));
-    return failed == 0 ? 0 : 1;
+}
+
+TEST_CASE("path: two random self-intersecting polygons combine by each operation into what their windings say") {
+    StressSeeds seeds(60);
+    for (uint64_t seed; seeds.next(&seed);) {
+        CAPTURE(seed);
+        CHECK(check(Kind_Pairs, seed) == "");
+    }
 }
