@@ -196,7 +196,8 @@ struct InspectorState {
 
 // The asset table's order and selection.
 struct TableState {
-    PrKitTableSort sort{.column = AssetSort_Name};
+    PrKitTableSort sort{.keys = {{.column = AssetSort_Name}}, .count = 1};
+    float widths[4] = {};
     PrKitSelection cursor{.anchor = 1, .lead = 1};
     Array<uint32_t> selection = Array<uint32_t>({1u}); // assets, sorted
 };
@@ -405,8 +406,9 @@ const PrTextureSource* galleryPicture(GalleryState& state);
 // Returns the asset table's rows, and writes their count.
 const AssetRow* galleryAssets(uint32_t* count);
 
-// Writes the indices of `count` assets to `order`, sorted by `column`. Equal keys keep their order.
-void sortAssetOrder(const AssetRow* assets, uint32_t count, AssetSort column, bool ascending, uint32_t* order);
+// Writes the indices of `count` assets to `order`, sorted by `sort`'s keys, whose columns are AssetSort values. Rows
+// that tie on every key keep their original order.
+void sortAssetOrder(const AssetRow* assets, uint32_t count, const PrKitTableSort& sort, uint32_t* order);
 
 // Return the component types, the animation clips and the palette's commands, and write their counts.
 const PrStringView* galleryComponentTypes(uint32_t* count);

@@ -110,13 +110,13 @@ PrDMatrix3 layoutPlaneHomography(const PrDMatrix4& map, PrLayoutVec offset);
 // `*hidden` to true if the box hides its back and shows it.
 PrDMatrix3 layoutBoxPlane(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset, bool* PR_NULLABLE hidden);
 
-// Returns true if the ellipsis whose node is the text `node` shows. The ellipsis does not show while the user interacts
-// with the block container of its line, and the line's content is clipped instead
-// (css-overflow-4/#ellipsis-interaction). The user interacts with the container while it is scrolled along its lines,
-// which shows more of their content (css-overflow-4/#ellipsis-scrolling). The user also interacts with the container
-// while it is edited: while it holds a caret, or while it is in the element that the user edits
-// (prLayoutTreeSetEdited). The tree repaints the container when any of these states changes.
-bool layoutEllipsisShows(const LayoutTree* tree, LayoutNodeIndex node);
+// Returns true if a line-ending ellipsis in the block container `block` is visible. While the user is interacting with
+// the container, the ellipsis is hidden and the line's content is clipped instead
+// (css-overflow-4/#ellipsis-interaction). Interaction means the container is scrolled along its lines, which reveals
+// more of their content (css-overflow-4/#ellipsis-scrolling), or it is being edited: it holds a caret, or it is inside
+// the element that the user is editing (prLayoutTreeSetEdited). The tree repaints the container when any of these
+// states changes.
+bool layoutEllipsisShows(const LayoutTree* tree, LayoutNodeIndex block);
 
 // Returns true if the box `fragment` paints whole, from its stacking context's list (layoutPaintsWholeAs).
 bool layoutFragmentPaintsWhole(const LayoutTree* tree, const LayoutFragment* fragment);
@@ -605,7 +605,8 @@ struct LayoutWalk {
     // container while it is scrolled along its lines, which shows more of their content
     // (css-overflow-4/#ellipsis-scrolling), and while it holds a caret for editing.
     PR_NOINLINE bool ellipsisShows(const LayoutFragment* line) {
-        return layoutEllipsisShows(tree, line->children[line->childCount - 1].fragment->node);
+        LayoutNodeIndex text = line->children[line->childCount - 1].fragment->node;
+        return layoutEllipsisShows(tree, layoutTextContainer(tree, text));
     }
 
     // Visits the floats anchored on a line from child `first` to `end` that do not paint whole, each as if it made a

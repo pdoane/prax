@@ -555,6 +555,34 @@ TEST_CASE("a tooltip shows once the pointer has rested on its anchor for the del
     CHECK(tip == kPrLayoutNodeNone);
 }
 
+TEST_CASE("a tooltip without text holds only the content that its caller lays out in it") {
+    KitFixture f;
+    PrLayoutNode anchor = kPrLayoutNodeNone;
+    PrLayoutNode tip = kPrLayoutNodeNone;
+    PrLayoutNode content = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        anchor = prKitButton(f.kit, root, {.text = "Details"}, {});
+        tip = prKitTooltip(f.kit, anchor, {});
+        content = kPrLayoutNodeNone;
+        if (tip != kPrLayoutNodeNone) {
+            content = prKitBox(f.kit, tip, {}, {.place = {.width = prKitPx(200), .height = prKitPx(60)}});
+            prKitLabel(f.kit, content, {.text = "First"}, {});
+            prKitLabel(f.kit, content, {.text = "Second"}, {});
+        }
+    };
+    f.frame();
+    f.move(f.center(anchor));
+    f.frame();
+    f.frame(0.6);
+    f.frame();
+    REQUIRE(tip != kPrLayoutNodeNone);
+    REQUIRE(content != kPrLayoutNodeNone);
+    // Nothing precedes the content: it starts at the panel's padding.
+    CHECK(f.bounds(content).left - f.bounds(tip).left <= kPrKitSpace3 + 1);
+    CHECK(f.bounds(content).right - f.bounds(content).left == doctest::Approx(200));
+    CHECK(f.bounds(tip).bottom - f.bounds(tip).top >= 60);
+}
+
 TEST_CASE("a modal holds focus in its content: Tab cycles its buttons") {
     KitFixture f;
     ModalScene scene(f);

@@ -248,6 +248,17 @@ enum {
 };
 typedef uint8_t CssAppearance;
 
+// The position of a legacy justify-items, which a child's plain legacy computes to
+// (css-align-3/#valdef-justify-items-legacy).
+enum : uint8_t {
+    CssLegacyItems_None,            // the value is not legacy, so a child's plain legacy computes to normal
+    CssLegacyItems_Left,
+    CssLegacyItems_Right,
+    CssLegacyItems_Center,
+    CssLegacyItems_Count,
+};
+typedef uint8_t CssLegacyItems;
+
 // An element's computed style. It holds a reference to a group of each kind, its custom properties, the longhands that
 // important declarations won, and the locale that its language resolves to. The locale inherits in the same way as the
 // properties of an inherited group.
@@ -274,6 +285,9 @@ struct CssComputedStyle {
     // children among its parent's children (css-display-4/#box-generation).
     bool childrenAreItems;
 
+    // The position of the element's justify-items if it is legacy, which its children's plain legacy computes to.
+    CssLegacyItems legacyItems;
+
     // A value read a metric of the element's or its parent's font, or of the root's (CssFontMetrics). A change of the
     // fonts that the style's font may come from restyles such an element.
     bool readsFontMetrics;
@@ -285,6 +299,13 @@ struct CssComputedStyle {
 // Sets a style's font bases from its font group. The code that creates a style calls this once the style's groups are
 // set.
 void cssComputedStyleSetFontBases(CssComputedStyle* style);
+
+// Returns the position of a computed justify-items, `run`, if it is legacy.
+CssLegacyItems cssLegacyItems(CssValueRun run);
+
+// Returns the computed justify-items `legacy <position>`, written in `nodes`, which is what a child's plain legacy
+// computes to under a parent whose value is legacy at `position`, however the parent's value was written.
+CssValueRun cssLegacyItemsValue(CssLegacyItems position, CssValueNode (&nodes)[2]);
 
 // Returns the computed value of `property`, which the engine renders. A flow-relative property has the computed value
 // of its physical counterpart, chosen by the style's own writing mode and direction (cssPhysicalProperty).
@@ -376,6 +397,10 @@ struct CssStyleTable {
     const CssStyleValues* PR_NULLABLE initial[CssStyleGroup_Count]; // the group of initial values for each kind
     CssStyleTablePart parts[kCssStyleTableParts];                   // indexed by the top bits of a group's hash
     CssCustomTablePart customParts[kCssStyleTableParts];            // indexed by the top bits of a set's key
+
+    // The Flex group of an element that declares none of its properties under a parent whose justify-items is legacy,
+    // by the parent's position: the initial values, but justify-items, which is the parent's. None's is null.
+    const CssStyleValues* PR_NULLABLE legacyFlex[CssLegacyItems_Count];
 };
 
 // Initializes a table that holds the initial groups, or frees what the table holds. The groups and sets that styles
@@ -407,6 +432,10 @@ void cssStyleBuilderReset(CssStyleBuilder* builder);
 
 // Returns the group of initial values of the properties of `group`. The caller holds one reference to it.
 const CssStyleValues* cssStyleInitial(CssStyleBuilder* builder, CssStyleGroup group);
+
+// Returns the table's Flex group for an element that declares none of its properties under a parent whose justify-items
+// is legacy at `position`, which is not None. The caller holds one reference to it.
+const CssStyleValues* cssStyleLegacyFlex(CssStyleBuilder* builder, CssLegacyItems position);
 
 // Starts a group, whose values the caller adds in slot order.
 void cssStyleBegin(CssStyleBuilder* builder);

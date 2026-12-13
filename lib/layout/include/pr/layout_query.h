@@ -149,6 +149,11 @@ bool prLayoutNodeTextCaret(PrLayoutTree* tree, PrLayoutNode text, uint32_t offse
 uint32_t prLayoutNodeTextRangeBoxes(PrLayoutTree* tree, PrLayoutNode text, uint32_t start, uint32_t end,
     PrLayoutCoordinates coordinates, PrLayoutRect* PR_NULLABLE out, uint32_t capacity);
 
+// Returns true if, as of the last layout, a line of the block container `element` ends in a visible ellipsis because
+// text-overflow cut off its content (css-overflow-4/#text-overflow). The layout records this as it places the line, so
+// the query does not need to read any text.
+bool prLayoutNodeEndsInEllipsis(PrLayoutTree* tree, PrLayoutNode element);
+
 // What prLayoutNodeRenderedText asks of the document, for what depends on the node whose text is read.
 typedef struct PrLayoutRenderedTextDesc {
     void* PR_NULLABLE context;

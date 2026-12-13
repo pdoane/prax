@@ -820,6 +820,17 @@ PrLayoutNode innermost(const Ui* ui, PrLayoutNode node, PrUiFlags flag) {
     return kPrLayoutNodeNone;
 }
 
+// Returns the next node after `node` whose key claims a key press can reach: its parent, or none at a modal Dialog,
+// which keeps key presses inside it from reaching the nodes beneath it.
+PrLayoutNode keyParentOf(const Ui* ui, PrLayoutNode node) {
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        const UiPortal& s = ui->portals.data[i];
+        if (s.node == node && s.desc.kind == PrUiPortalKind_Dialog && s.desc.modal)
+            return kPrLayoutNodeNone;
+    }
+    return parentOf(ui, node);
+}
+
 // Returns the portal whose own viewport is `viewport`, or null.
 const UiPortal* PR_NULLABLE hostedPortal(const Ui* ui, PrUiViewport viewport) {
     if (viewport == kPrUiViewportMain)
@@ -1328,7 +1339,7 @@ void routeKey(Ui* ui, const PrAppEvent& e) {
     PrLayoutNode root = prLayoutNodeIsValid(ui->tree, ui->lastKeyRoot) ? ui->lastKeyRoot : prLayoutTreeRoot(ui->tree);
     PrLayoutNode start = ui->focus != kPrLayoutNodeNone ? ui->focus : root;
     const UiClaim* captured = nullptr;
-    for (PrLayoutNode at = start; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+    for (PrLayoutNode at = start; at != kPrLayoutNodeNone; at = keyParentOf(ui, at)) {
         if ((builtFlags(ui, at) & PrUiFlag_Disabled) == 0) {
             if (const UiClaim* c = claimOf(ui, at, e, true))
                 captured = c;
@@ -1340,7 +1351,7 @@ void routeKey(Ui* ui, const PrAppEvent& e) {
         deliver(ui, captured->node, e);
         return;
     }
-    for (PrLayoutNode at = start; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+    for (PrLayoutNode at = start; at != kPrLayoutNodeNone; at = keyParentOf(ui, at)) {
         if ((builtFlags(ui, at) & PrUiFlag_Disabled) != 0)
             continue;
         if (const UiClaim* c = claimOf(ui, at, e, false)) {

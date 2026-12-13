@@ -87,7 +87,8 @@ int compareKeys(uint64_t a, uint64_t b) {
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
-bool assetLess(const AssetRow& a, const AssetRow& b, AssetSort column, bool ascending) {
+// Compares `a` and `b` by `column`, ascending.
+int compareAssets(const AssetRow& a, const AssetRow& b, AssetSort column) {
     int order = 0;
     switch (column) {
         case AssetSort_Type:
@@ -103,7 +104,17 @@ bool assetLess(const AssetRow& a, const AssetRow& b, AssetSort column, bool asce
             order = compareText(a.name, b.name);
             break;
     }
-    return ascending ? order < 0 : order > 0;
+    return order;
+}
+
+// Returns true if `a` sorts before `b` by `sort`'s keys.
+bool assetLess(const AssetRow& a, const AssetRow& b, const PrKitTableSort& sort) {
+    for (uint32_t i = 0; i < sort.count; ++i) {
+        int order = compareAssets(a, b, AssetSort(sort.keys[i].column));
+        if (order != 0)
+            return sort.keys[i].descending ? order > 0 : order < 0;
+    }
+    return false;
 }
 
 // The kinds of the generated assets.
@@ -378,14 +389,14 @@ const AssetRow* galleryAssets(uint32_t* count) {
     return kRows;
 }
 
-void sortAssetOrder(const AssetRow* assets, uint32_t count, AssetSort column, bool ascending, uint32_t* order) {
+void sortAssetOrder(const AssetRow* assets, uint32_t count, const PrKitTableSort& sort, uint32_t* order) {
     for (uint32_t i = 0; i < count; ++i)
         order[i] = i;
     // An insertion sort keeps equal rows in their order.
     for (uint32_t i = 1; i < count; ++i) {
         uint32_t current = order[i];
         uint32_t at = i;
-        while (at > 0 && assetLess(assets[current], assets[order[at - 1]], column, ascending)) {
+        while (at > 0 && assetLess(assets[current], assets[order[at - 1]], sort)) {
             order[at] = order[at - 1];
             --at;
         }

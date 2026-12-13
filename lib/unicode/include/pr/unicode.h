@@ -255,6 +255,19 @@ const uint32_t* prUnicodeSimpleFoldSources(uint32_t* count);
 // every code point equal to it without regard to case, as regular expressions compare them.
 uint32_t prUnicodeCaseOrbitNext(uint32_t codePoint);
 
+// Appends the full case folding (prUnicodeFold) of the UTF-8 `text` to `out`. Each maximal subpart of an ill-formed
+// sequence, as prUtf8Decode reads it, folds to U+FFFD. No normalization is applied, so a decomposed character folds
+// apart from its precomposed form.
+void prUnicodeFoldText(PrStringView text, PrTextBuffer* out);
+
+// Finds the first case-insensitive match in `text` that starts at or after byte `from`, for a needle whose folding
+// (prUnicodeFoldText) is `folded`. Folding the needle once lets a caller search many texts for it. A match is the
+// shortest run of whole code points, starting as early as possible, whose folding equals `folded`, so a code point that
+// folds to several never matches in part: "Straße" holds "strasse" but not "stras". Both strings are WTF-8, and `text`
+// is read as prUnicodeFoldText reads it, so an ill-formed sequence matches as U+FFFD. Writes the match's byte range to
+// `*start` and `*end`, and returns true. Returns false if there is no match or `folded` is empty.
+bool prUnicodeFindFold(PrStringView text, PrStringView folded, size_t from, size_t* start, size_t* end);
+
 // Returns the full-width form of `codePoint`: the character whose <wide> compatibility decomposition is `codePoint`, or
 // the <narrow> decomposition of a half-width form. A code point with no full-width form maps to itself.
 uint32_t prUnicodeFullWidth(uint32_t codePoint);

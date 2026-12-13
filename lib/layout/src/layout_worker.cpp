@@ -1,7 +1,7 @@
 // Layout workers: laying out trees and recording their scenes on a thread of their own, while the thread that changes
 // the trees continues.
 
-#include "pr/layout_worker.h"
+#include "layout/src/layout_worker.h"
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
@@ -10,6 +10,8 @@
 #include "pr/raw_array.h"
 #include "pr/thread.h"
 #include "pr/time.h"
+
+#include "layout/src/layout_tree.h"
 
 namespace pr_impl {
 
@@ -55,10 +57,15 @@ WorkerResult& resultOf(LayoutWorker* w, const PrLayoutTree* tree) {
     return made;
 }
 
+// True on a thread while it runs a job (layoutWorkerRunsJob).
+thread_local bool tRunningJob = false;
+
 // Lays the tree out and records its scene, which the job's thread hands over when it finishes.
 const PrLayoutScene* runJob(PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t count) {
+    tRunningJob = true;
     prLayoutTreeLayout(tree, roots, count);
     const PrLayoutScene* scene = prLayoutTreeScene(tree);
+    tRunningJob = false;
     return scene;
 }
 
@@ -106,13 +113,24 @@ void serve(void* PR_NULLABLE context) {
     prMutexUnlock(&w->mutex);
 }
 
-// Waits for the posted jobs, with the lock held.
+// Waits for the posted jobs, with the lock held. Gives the trees of the finished jobs back to the caller: each tree
+// that a job ran for has a result.
+void returnTrees(LayoutWorker* w) {
+    for (uint32_t i = 0; i < w->results.count; ++i)
+        const_cast<PrLayoutTree*>(w->results.data[i].tree)->posted = false;
+}
+
 void waitLocked(LayoutWorker* w) {
     while (w->running || w->notifying)
         prConditionWait(&w->changed, &w->mutex);
+    returnTrees(w);
 }
 
 } // namespace
+
+bool layoutWorkerRunsJob() {
+    return tRunningJob;
+}
 
 } // namespace pr_impl
 
@@ -166,6 +184,7 @@ void prLayoutWorkerPost(PrLayoutWorker* worker, PrLayoutTree* tree, const PrLayo
             done(doneContext);
         return;
     }
+    tree->posted = true;
     worker->jobs.push(WorkerJob{tree, copied, count});
     worker->running = true;
     prConditionBroadcast(&worker->changed);
@@ -178,9 +197,11 @@ void prLayoutWorkerWait(PrLayoutWorker* worker) {
     prMutexUnlock(&worker->mutex);
 }
 
-bool prLayoutWorkerIsBusy(const PrLayoutWorker* worker) {
+bool prLayoutWorkerIsBusy(PrLayoutWorker* worker) {
     prMutexLock(&worker->mutex);
     bool running = worker->running || worker->notifying;
+    if (!running)
+        returnTrees(worker);
     prMutexUnlock(&worker->mutex);
     return running;
 }

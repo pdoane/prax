@@ -2276,6 +2276,36 @@ void cssComputedStyleSetFontBases(CssComputedStyle* style) {
     style->font = cssFontBases(em, cssLineHeightPx(cssComputedValue(style, PrCssProperty_LineHeight), em));
 }
 
+CssLegacyItems cssLegacyItems(CssValueRun run) {
+    bool legacy = false;
+    CssLegacyItems position = CssLegacyItems_None;
+    for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
+        if (run.values[i].kind != PrCssValueKind_Keyword)
+            continue;
+        switch (cssValueKeyword(&run.values[i])) {
+            case PrCssKeyword_Legacy: legacy = true; break;
+            case PrCssKeyword_Left: position = CssLegacyItems_Left; break;
+            case PrCssKeyword_Right: position = CssLegacyItems_Right; break;
+            case PrCssKeyword_Center: position = CssLegacyItems_Center; break;
+            default: break;
+        }
+    }
+    return legacy ? position : CssLegacyItems_None;
+}
+
+CssValueRun cssLegacyItemsValue(CssLegacyItems position, CssValueNode (&nodes)[2]) {
+    PR_ASSERT(position != CssLegacyItems_None && position < CssLegacyItems_Count);
+    constexpr PrCssKeyword kPositions[] = {
+        PrCssKeyword_Left,
+        PrCssKeyword_Left,
+        PrCssKeyword_Right,
+        PrCssKeyword_Center,
+    };
+    nodes[0] = cssKeywordValue(PrCssKeyword_Legacy);
+    nodes[1] = cssKeywordValue(kPositions[position]);
+    return CssValueRun{nodes, 2, nullptr};
+}
+
 CssValueRun cssComputedValue(const CssComputedStyle* style, PrCssProperty property) {
     CssStyleSlot slot = cssStyleSlot(property);
     if (slot.group == CssStyleGroup_Count) {
@@ -2376,6 +2406,20 @@ void cssStyleTableInit(CssStyleTable* table) {
     builder.table = table;
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g)
         table->initial[g] = computeInitial(&builder, CssStyleGroup(g));
+    const CssStyleValues* flex = table->initial[CssStyleGroup_Flex];
+    uint32_t justifyItems = cssStyleSlot(PrCssProperty_JustifyItems).index;
+    CssStyleGroupProperties properties = cssStyleGroupProperties(CssStyleGroup_Flex);
+    for (uint32_t position = CssLegacyItems_Left; position < CssLegacyItems_Count; ++position) {
+        cssStyleBegin(&builder);
+        for (uint32_t i = 0; i < properties.count; ++i) {
+            CssValueNode nodes[2];
+            if (i == justifyItems)
+                cssStyleAddValue(&builder, cssLegacyItemsValue(CssLegacyItems(position), nodes));
+            else
+                cssStyleAddValue(&builder, cssStyleValue(flex, i));
+        }
+        table->legacyFlex[position] = cssStyleEnd(&builder, CssStyleGroup_Flex);
+    }
     cssStyleBuilderReset(&builder);
 }
 
@@ -2383,6 +2427,10 @@ void cssStyleTableReset(CssStyleTable* table) {
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g) {
         cssStyleValuesRelease(table->initial[g]);
         table->initial[g] = nullptr;
+    }
+    for (const CssStyleValues* PR_NULLABLE& flex : table->legacyFlex) {
+        cssStyleValuesRelease(flex);
+        flex = nullptr;
     }
     // The groups that elements still hold outlive the table, and belong to no index.
     for (CssStyleTablePart& part : table->parts) {
@@ -2424,6 +2472,13 @@ const CssStyleValues* cssStyleInitial(CssStyleBuilder* builder, CssStyleGroup gr
     return initial;
 }
 
+const CssStyleValues* cssStyleLegacyFlex(CssStyleBuilder* builder, CssLegacyItems position) {
+    PR_ASSERT(position != CssLegacyItems_None && position < CssLegacyItems_Count);
+    const CssStyleValues* flex = builder->table->legacyFlex[position];
+    cssStyleValuesRetain(flex);
+    return flex;
+}
+
 void cssStyleBegin(CssStyleBuilder* builder) {
     builder->pool.values.count = 0;
     builder->pool.text.count = 0;
@@ -2439,7 +2494,11 @@ void cssStyleAddComputed(CssStyleBuilder* builder, PrCssProperty property, CssVa
 
 void cssStyleComputeValue(CssValuePool* pool, PrCssProperty property, CssValueRun specified, const CssStyleContext& context) {
     PrCssKeyword keyword = cssValueRunKeyword(specified);
-    if (property == PrCssProperty_FontSize) {
+    if (property == PrCssProperty_JustifyItems && keyword == PrCssKeyword_Legacy) {
+        // Plain legacy computes to normal, unless the parent's value is legacy, which the cascade gives the element
+        // instead (css-align-3/#valdef-justify-items-legacy).
+        cssValuePoolAdd(pool, cssKeywordValue(PrCssKeyword_Normal));
+    } else if (property == PrCssProperty_FontSize) {
         cssValuePoolAdd(pool, pxValue(computeFontSize(specified, context)));
     } else if (property == PrCssProperty_FontWeight) {
         cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number,

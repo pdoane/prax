@@ -1261,8 +1261,9 @@ TEST_CASE("text-overflow: ellipsis ends a line that overflows its clipping box w
     CHECK(last.id == ellipsis);
     // The text up to the ellipsis is fewer glyphs than the text, and the ellipsis ends within the box.
     CHECK(glyphs.count() < 21);
+    CHECK(prLayoutNodeEndsInEllipsis(s.f.tree, prLayoutNodeParent(s.f.tree, text)));
     float stageLeft = s.f.bounds(s.stage).left;
-    CHECK(last.x - stageLeft + prFontGlyphAdvance(last.font, ellipsis, 20) <= 100.5f);
+    CHECK(last.x - stageLeft + prFontGlyphAdvance(last.font, ellipsis, 20) * 20 <= 100.5f);
 
     // Clip shows the text as it is, and text that fits needs no ellipsis.
     Stage clipped(Width{100, false});
@@ -1270,6 +1271,7 @@ TEST_CASE("text-overflow: ellipsis ends a line that overflows its clipping box w
     Array<Painted> all = paint(clipped);
     CHECK(all.count() == 21);
     CHECK(all.last().id != ellipsis);
+    CHECK_FALSE(prLayoutNodeEndsInEllipsis(clipped.f.tree, prLayoutNodeParent(clipped.f.tree, clippedText)));
 
     // The ellipsis affects painting only. The text keeps the geometry that it has without the ellipsis, and a hit on
     // the ellipsis reaches the text that the ellipsis replaces.
@@ -1288,6 +1290,7 @@ TEST_CASE("text-overflow: ellipsis ends a line that overflows its clipping box w
     Array<Painted> scrolled = paint(s);
     CHECK(scrolled.count() == 21);
     CHECK(scrolled.last().id != ellipsis);
+    CHECK_FALSE(prLayoutNodeEndsInEllipsis(s.f.tree, box));
     prLayoutNodeSetScroll(s.f.tree, box, prLayoutVecFromPx(PrVec2{0, 0}));
     s.layout();
     CHECK(paint(s).last().id == ellipsis);
@@ -1295,6 +1298,7 @@ TEST_CASE("text-overflow: ellipsis ends a line that overflows its clipping box w
     s.layout();
     Array<Painted> edited = paint(s);
     CHECK(edited.count() == 21);
+    CHECK_FALSE(prLayoutNodeEndsInEllipsis(s.f.tree, box));
     prLayoutTreeSetEdited(s.f.tree, kPrLayoutNodeNone);
     s.layout();
     CHECK(paint(s).last().id == ellipsis);

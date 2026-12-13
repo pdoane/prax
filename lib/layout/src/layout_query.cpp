@@ -1003,6 +1003,18 @@ PrLayoutNode nearestContainer(const LayoutTree* tree, PrLayoutNode node, Accepts
     return kPrLayoutNodeNone;
 }
 
+// Returns true if a line of `fragment`, or of an anonymous block box inside it, ends in an ellipsis.
+bool holdsEllipsis(const LayoutFragment* fragment) {
+    for (uint32_t i = 0; i < fragment->childCount; ++i) {
+        const LayoutFragment* child = fragment->children[i].fragment;
+        if (child->kind == LayoutFragmentKind_Line && (child->flags & LayoutFragmentFlag_Ellipsis) != 0)
+            return true;
+        if (child->kind == LayoutFragmentKind_Box && child->node == kPrLayoutNodeNone && holdsEllipsis(child))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 bool layoutNodeLaidOut(const LayoutTree* tree, LayoutNodeIndex node) {
@@ -1376,6 +1388,14 @@ uint32_t prLayoutNodeTextRangeBoxes(PrLayoutTree* tree, PrLayoutNode text, uint3
     for (uint32_t i = 0; i < boxes.count && i < capacity; ++i)
         out[i] = boxes.data[i];
     return boxes.count;
+}
+
+bool prLayoutNodeEndsInEllipsis(PrLayoutTree* tree, PrLayoutNode element) {
+    if (!prLayoutNodeIsValid(tree, element))
+        return false;
+    LayoutNodeIndex index = layoutNodeIndex(tree, element);
+    const LayoutFragment* fragment = layoutCachePlaced(tree->cache, index);
+    return fragment != nullptr && holdsEllipsis(fragment) && layoutEllipsisShows(tree, index);
 }
 
 PrRawString prLayoutNodeRenderedText(PrLayoutTree* tree, PrLayoutNode root, const PrLayoutRenderedTextDesc* PR_NULLABLE desc) {

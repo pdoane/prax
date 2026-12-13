@@ -2918,6 +2918,23 @@ TEST_CASE("font-variation-settings computes each axis once, at its last value, i
     CHECK(resolved("q", PrCssProperty_FontOpticalSizing) == "none");
 }
 
+TEST_CASE("a transform's resolved matrix resolves its percentages against the box as laid out now") {
+    Viewed page("<div id=d style='width: 100px; height: 10px; transform: translateX(50%)'></div>");
+    prHtmlViewUpdate(page.view);
+    auto resolved = [&] {
+        PrCssDeclarationName name = prCssDeclarationNameFromProperty(PrCssProperty_Transform);
+        PrRawString read = prCssStyleDeclarationGetPropertyValue(
+            prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(page.byId("d"), "")), &name);
+        String value(prRawStringView(&read));
+        prRawStringReset(&read);
+        return value;
+    };
+    CHECK(resolved() == "matrix(1, 0, 0, 1, 50, 0)");
+    // A change of the box's size since the last layout lays it out again before the matrix is read.
+    prDomElementSetAttribute(page.byId("d"), "style", "width: 200px; height: 10px; transform: translateX(50%)");
+    CHECK(resolved() == "matrix(1, 0, 0, 1, 100, 0)");
+}
+
 TEST_CASE("an imported sheet applies in the layer that it names, unless its supports() condition fails") {
     Array<uint8_t> none;
     Viewed page("<style>@import url(a.css); @import url(b.css) supports(not (display: block));"

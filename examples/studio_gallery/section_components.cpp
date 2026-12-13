@@ -336,14 +336,15 @@ void sectionToolbar(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
 void sectionTables(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
     TableState& table = state.table;
     PrLayoutNode section = sectionFrame(kit, parent, "13", "Tables", "Dense rows: a header that sorts, rows that select.",
-        "Click a heading to sort by its column and again to reverse it; click, Shift-click and Cmd-click rows "
-            "to select them. The name column fills the room that the fixed columns leave.");
+        "Click a heading to sort by its column and again to reverse it, and the columns sorted by before order "
+            "the rows it leaves equal; drag a heading's edge to resize its column; click, Shift-click and Cmd-click "
+            "rows to select them. The name column fills the room that the fixed columns leave.");
     uint32_t count = 0;
     const AssetRow* assets = galleryAssets(&count);
     const PrKitTableColumn columns[] = {
-        {.label = "NAME", .width = 140, .flex = PrKitFlex_Fill, .sortable = true},
-        {.label = "TYPE", .width = 110, .sortable = true},
-        {.label = "SIZE", .width = 90, .align = PrKitTextAlign_End, .sortable = true},
+        {.label = "NAME", .width = 140, .flex = PrKitFlex_Fill, .sortable = true, .resizable = true},
+        {.label = "TYPE", .width = 110, .sortable = true, .resizable = true},
+        {.label = "SIZE", .width = 90, .align = PrKitTextAlign_End, .sortable = true, .resizable = true},
         {.label = "MODIFIED", .width = 110, .sortable = true},
     };
     {
@@ -355,16 +356,17 @@ void sectionTables(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
             .columns = columns,
             .columnCount = countOf(columns),
             .sort = &table.sort,
+            .widths = table.widths,
         };
         PrLayoutNode view =
             prKitTable(kit, panel, content, {.place = {.maxHeight = prKitPx(260), .flex = PrKitFlex_Fixed}});
         uint32_t order[16];
         PR_ASSERT(count <= countOf(order));
-        sortAssetOrder(assets, count, AssetSort(table.sort.column), !table.sort.descending, order);
+        sortAssetOrder(assets, count, table.sort, order);
         PrKitRowWindow window = prKitListWindow(kit, view);
         for (uint32_t i = window.first; i < window.first + window.count; ++i) {
             const AssetRow& asset = assets[order[i]];
-            PrKitTableRow row{.index = i, .item = order[i], .selected = selectionHolds(table.selection, order[i])};
+            PrKitRow row{.index = i, .item = order[i], .selected = selectionHolds(table.selection, order[i])};
             assetCells(kit, prKitTableRow(kit, view, row), asset);
         }
         PrKitSelectionEdit edit{};

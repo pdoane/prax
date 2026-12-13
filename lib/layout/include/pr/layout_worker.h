@@ -2,9 +2,10 @@
 // the trees continues.
 //
 // A worker is the layout stage of a pipeline. It runs the jobs posted to it one at a time, in the order they were
-// posted, whatever trees they are for. A job takes its tree from the caller until the worker is waited for, so the
-// caller changes a tree and interns its records only while the worker has no job for it. In a build without threads
-// (prThreadSupported), a worker has no thread, and the caller's thread runs each job before posting it returns.
+// posted, whatever trees they are for. A job takes its tree from the caller until the worker is waited for, or says
+// that it is not busy, so the caller reads and changes a tree and interns its records only while the worker has no job
+// for it. In a build without threads (prThreadSupported), a worker has no thread, and the caller's thread runs each job
+// before posting it returns.
 
 #pragma once
 
@@ -35,15 +36,16 @@ PrLayoutWorker* prLayoutWorkerCreate(void);
 void prLayoutWorkerDestroy(PrLayoutWorker* PR_NULLABLE worker);
 
 // Posts a job that lays out `count` roots of `tree`, the viewport's first (prLayoutTreeLayout), and records its scene
-// (prLayoutTreeScene). The job copies the roots. The tree belongs to the worker until prLayoutWorkerWait returns. The
-// tree must have no job posted since the worker was last waited for.
+// (prLayoutTreeScene). The job copies the roots. The tree belongs to the worker until a wait for the worker returns, or
+// prLayoutWorkerIsBusy returns false. The tree must have no job posted since the worker was last waited for.
 void prLayoutWorkerPost(PrLayoutWorker* worker, PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t count);
 
 // Waits for every posted job to finish. Does nothing if no job is running.
 void prLayoutWorkerWait(PrLayoutWorker* worker);
 
-// Returns true if a posted job has not finished, so that waiting would wait.
-bool prLayoutWorkerIsBusy(const PrLayoutWorker* worker);
+// Returns true if a posted job has not finished, so that waiting would wait. Returning false gives the trees of the
+// finished jobs back to the caller, as a wait does.
+bool prLayoutWorkerIsBusy(PrLayoutWorker* worker);
 
 // Waits for the jobs, and returns the scene that the last job of `tree` recorded, with a reference that the caller
 // holds. Returns null if no job of the tree has finished since its last scene was taken.

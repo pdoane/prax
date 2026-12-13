@@ -214,6 +214,18 @@ inline constexpr IconData kIconData[PrIconKind_Count] = {
         false,
     },
     {"lightbulb", "M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z", false},
+    {"download", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3", false},
+    {
+        "hard-drive",
+        "M22 12H2M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 "
+            "1.11zM6 16h.01M10 16h.01",
+        false,
+    },
+    {"dot", "M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10z", true},
+    {
+        "mail", "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM22 7l-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7",
+        false,
+    },
     {"window-minimize", "M3 12h18", false},
     {"window-maximize", "M3 3h18v18H3z", false},
     {"window-restore", "M3 7h14v14H3zM7 7V3h14v14h-4", false},

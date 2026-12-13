@@ -12,7 +12,7 @@ namespace {
 // The look of each PrKitButtonVariant.
 constexpr PrKitLookId kVariantLooks[] = {
     PrKitLookId_Button, PrKitLookId_ButtonPrimary, PrKitLookId_ButtonGhost,
-    PrKitLookId_ButtonDanger,
+    PrKitLookId_ButtonDanger, PrKitLookId_ButtonLink,
 };
 
 // The size of a button's icon by PrKitControlSize, which grows with the button.
@@ -34,8 +34,10 @@ float endPadding(PrKitControlSize size) {
 
 // Returns the look of a button of `variant`: toggled on if `selected`, and quiet if `disabled`.
 PrKitLookId buttonLook(PrKitButtonVariant variant, bool selected, bool disabled) {
-    if (disabled)
-        return variant == PrKitButtonVariant_Ghost ? PrKitLookId_ButtonGhostDisabled : PrKitLookId_ButtonDisabled;
+    if (disabled) {
+        bool bare = variant == PrKitButtonVariant_Ghost || variant == PrKitButtonVariant_Link;
+        return bare ? PrKitLookId_ButtonGhostDisabled : PrKitLookId_ButtonDisabled;
+    }
     return selected ? PrKitLookId_ButtonSelected : kVariantLooks[variant];
 }
 
@@ -47,12 +49,15 @@ struct ButtonBox {
     PrKitControlSize size;
     bool square;
     bool grouped;
+    bool link;                      // as tall as its text, without padding or border
 
     void make(const PrKit&, PrLayoutBoxStyle& box) const {
-        float height = kitControlHeight(size);
-        float ends = square ? 0 : endPadding(size);
         box.display = PrLayoutDisplay_Flex;
         box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        if (link)
+            return;
+        float height = kitControlHeight(size);
+        float ends = square ? 0 : endPadding(size);
         box.height = prLayoutLengthPx(height);
         if (square)
             box.width = prLayoutLengthPx(height);
@@ -223,13 +228,17 @@ using namespace pr_impl;
 PrLayoutNode prKitButton(PrKit* kit, PrLayoutNode parent, PrKitButton button, PrKitButtonStyle style) {
     PrKit& k = *kit;
     KitControl c = kitControl(k, parent, button.key, PrUiFlag_Pressable | PrUiFlag_Focusable, button.disabled);
+    bool link = style.variant == PrKitButtonVariant_Link;
     ButtonBox box{
         .size = style.size,
         .square = button.text.size == 0 && button.icon != PrIconKind_None,
         .grouped = inGroup(k, parent),
+        .link = link,
     };
     PrKitLookId look = buttonLook(style.variant, button.selected, c.disabled);
     KitDress dress = kitDress(k, c, look);
+    // A link is underlined as soon as the pointer is over it or pressing it, whatever its look's easing shows.
+    dress.fill.underline = link && !c.disabled && (c.over || c.down);
     prLayoutTreeFrameSetStyle(k.tree, c.node,
         kitStyle(k, box, ButtonFlex{}, buttonFont(style.size), dress.fill, dress.ink));
     if (button.icon != PrIconKind_None)

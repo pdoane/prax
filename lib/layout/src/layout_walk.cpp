@@ -139,8 +139,7 @@ PrDMatrix3 layoutBoxPlane(const LayoutTree* tree, const LayoutFragment* fragment
     return layoutPlaneHomography(map, offset);
 }
 
-bool layoutEllipsisShows(const LayoutTree* tree, LayoutNodeIndex node) {
-    LayoutNodeIndex block = layoutTextContainer(tree, node);
+bool layoutEllipsisShows(const LayoutTree* tree, LayoutNodeIndex block) {
     if (block == kPrLayoutNodeNone)
         return true;
     if (layoutTreeNode(tree, block).scroll.x != kLayoutUnitZero)

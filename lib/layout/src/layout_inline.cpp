@@ -1272,7 +1272,7 @@ LineEllipsis ellipsisOf(LayoutState& state, const LayoutInlineFrame& f, const La
         e.glyph = prFontCodePointGlyph(e.font, '.');
         e.glyphCount = 3;
     }
-    e.glyphAdvance = prFontGlyphAdvance(e.font, e.glyph, e.size);
+    e.glyphAdvance = prFontGlyphAdvance(e.font, e.glyph, e.size) * e.size;
     e.advance = e.glyphAdvance * float(e.glyphCount);
     PrStringView text{t.text.data, t.text.count};
     uint32_t first = uint32_t(prUnicodeGraphemeNext(text, from));

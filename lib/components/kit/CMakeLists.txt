@@ -16,6 +16,7 @@ pr_library(components_kit INCLUDE include
     src/kit_input.cpp
     src/kit_menu.cpp
     src/kit_panel.cpp
+    src/kit_profile.cpp
     src/kit_text.cpp
     src/kit_theme.cpp
     src/kit_title_bar.cpp
@@ -26,7 +27,7 @@ target_link_libraries(pr_components_kit PUBLIC prax::command prax::icons prax::t
                                                prax::draw
                                                prax::text prax::text_edit
                                                prax::geom prax::font prax::color
-                                        PRIVATE prax::core_cpp prax::ui_cpp)
+                                        PRIVATE prax::core_cpp prax::ui_cpp prax::unicode)
 
 if (PR_DEVELOP)
     pr_module_tests(components_kit
@@ -45,6 +46,7 @@ if (PR_DEVELOP)
         tests/test_kit_text.cpp
         tests/test_kit_semantic.cpp
         tests/test_kit_menu.cpp
+        tests/test_kit_profile.cpp
         tests/test_kit_title_bar.cpp
     )
     target_link_libraries(components_kit_tests PRIVATE prax::command prax::gpu_select prax::texture kit_fixture
@@ -55,4 +57,5 @@ if (PR_DEVELOP)
                                                        prax::layout prax::ui prax::ui_cpp prax::color prax::gpu)
     target_link_libraries(components_kit_tests PRIVATE prax::draw_cpu)
     target_link_libraries(components_kit_tests PRIVATE prax::semantic)
+    target_link_libraries(components_kit_tests PRIVATE harness_files)
 endif()

@@ -922,6 +922,45 @@ TEST_CASE("a key press goes to the nearest claim on the focused node's ancestors
     CHECK(seen == Array<String>({"root save", "field escape", "panel find", "root save"}));
 }
 
+TEST_CASE("a key pressed in a modal dialog reaches the claims within it, and none of what is beneath it") {
+    UiFixture f;
+    PrLayoutNode field = kPrLayoutNodeNone;
+    bool modal = true;
+    Array<String> seen;
+    f.build = [&] {
+        if (prUiKeyPressed(f.ui, f.root, 'S', PrAppModifierFlag_Super))
+            seen.push("root save");
+        if (prUiKeyPressed(f.ui, f.root, PrAppKey_Tab, 0))
+            seen.push("root tab");
+        PrUiPortalDesc desc{.kind = PrUiPortalKind_Dialog, .modal = modal};
+        PrLayoutNode dialog = prUiPortal(f.ui, prHashString("dialog", 0), &desc, 0);
+        PrLayoutNode content = f.block(dialog, 200, 100);
+        if (prUiKeyPressed(f.ui, content, PrAppKey_Escape, 0))
+            seen.push("dialog escape");
+        field = f.box(content, 0, 0, 100, 40, PrUiFlag_Focusable | PrUiFlag_Pressable);
+        f.box(content, 0, 50, 100, 40, PrUiFlag_Focusable | PrUiFlag_Pressable);
+    };
+    f.frame();
+    f.frame();
+    prUiSetFocus(f.ui, field);
+    f.frame();
+    f.key('S', PrAppModifierFlag_Super);
+    f.key(PrAppKey_Escape);
+    f.key(PrAppKey_Tab);
+    f.frame(1.0 / 60, 16);
+    // Tab, which nothing inside the dialog claims, moves focus within the dialog.
+    CHECK(seen == Array<String>({"dialog escape"}));
+    CHECK(prUiFocus(f.ui) != field);
+    // A non-modal dialog lets keys that it does not claim reach the nodes beneath it.
+    modal = false;
+    f.frame();
+    prUiSetFocus(f.ui, field);
+    f.frame();
+    f.key('S', PrAppModifierFlag_Super);
+    f.frame(1.0 / 60, 16);
+    CHECK(seen == Array<String>({"dialog escape", "root save"}));
+}
+
 TEST_CASE("the repeats of a held key route to the claim that took the press, and report that they are repeats") {
     UiFixture f;
     PrLayoutNode panel = kPrLayoutNodeNone;

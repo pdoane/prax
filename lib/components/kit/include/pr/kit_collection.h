@@ -59,11 +59,11 @@ void prKitSelectionApply(const PrKitSelectionEdit* edit, bool* selected, uint32_
 // ---------------------------------------------------------------------------------------------------------------------
 // List views
 
-// The content of a list view: `count` rows, and the selection that it edits. A view bound to a selection takes focus,
-// and its keys and clicks on its rows edit the selection. The arrows, Home, End and the page keys move the lead, and
-// with Shift they extend the range from the anchor; in a grid, Up and Down move by a row of tiles, and Left and Right
-// by a tile. Space toggles the lead. Command or Control with A selects every row. An unbound view shows rows and takes
-// no keys.
+// The content of a list view: `count` rows, and the selection that it edits. A view bound to a selection can take
+// focus, and keys and clicks on its rows edit the selection. The arrow keys, Home, End and the page keys move the lead
+// row; with Shift, they extend the selection from the anchor. In a grid, Up and Down move by a row of tiles, and Left
+// and Right by one tile. Space toggles the lead row. Command-A or Control-A selects every row without moving the cursor
+// or the scroll position. A view without a selection shows rows and takes no keys.
 typedef struct PrKitListView {
     PrUiKey key;
     uint32_t count;
@@ -97,12 +97,14 @@ PrKitRowWindow prKitListWindow(const PrKit* kit, PrLayoutNode view);
 // and writes the edit to `edit`. The caller applies the edit once it has created the rows.
 bool prKitSelectionEdited(const PrKit* kit, PrLayoutNode view, PrKitSelectionEdit* edit);
 
-// A row of a list or a tree view: row `index` of the view, which shows `item`, and keys the row by it, so that
-// scrolling keeps its node.
+// A row of a list or tree view: row `index`, which shows `item`. The row's node is keyed by `item`, so it persists as
+// the view scrolls. A heading row introduces the rows after it, as an account introduces its folders, and is set apart
+// by the header's background and a rule below it.
 typedef struct PrKitRow {
     uint32_t index;
     uint64_t item;
     bool selected;
+    bool heading;
 } PrKitRow;
 
 // Creates a row of a list view. A click edits the view's selection: a plain click replaces the selection with the row,
@@ -115,8 +117,8 @@ PrLayoutNode prKitListRow(PrKit* kit, PrLayoutNode view, PrKitRow row);
 // Creates a row's icon, in the accent while the row is selected and muted otherwise.
 PrLayoutNode prKitRowIcon(PrKit* kit, PrLayoutNode row, PrKitIcon icon);
 
-// Creates a row's label, in `tone`: one line that takes the room that the row's other cells leave, and clips. A label
-// before other cells puts them at the row's end.
+// Creates a row's label in `tone`: a single line that fills the space that the row's other cells leave. If the text is
+// cut off, it ends in an ellipsis and a tooltip shows the whole text. Cells added after the label sit at the row's end.
 PrLayoutNode prKitRowLabel(PrKit* kit, PrLayoutNode row, PrKitLabel label, PrKitTone tone);
 
 // Creates a row's meta text, such as a type, a count or a size, faint and on one line.
@@ -242,28 +244,60 @@ PrLayoutNode prKitVisibilityToggle(PrKit* kit, PrLayoutNode parent, PrKitVisibil
 // The absent index of a column.
 PR_CONSTANT uint32_t kPrKitColumnNone = 0xffffffffu;
 
-// A table's column: its heading, its width, and where its heading and cells sit. A column is `width` px wide, or with
-// Fill it is at least `width` px wide and shares the room that the other columns leave by `weight`. Columns wider than
-// the table scroll it sideways, and the header scrolls with them.
+// A table column: its heading, its width, and the alignment of its heading and cells. A column is `width` px wide. With
+// Fill, it also shares the space that the other columns leave, in proportion to `weight`. A column is separated from
+// the one before it by the table's gap, or by a list row's narrower gap if it is snug, as for an icon column beside
+// another. If the columns are wider than the table, the table scrolls horizontally and the header scrolls with it.
 typedef struct PrKitTableColumn {
     PrStringView label;
+    PrIconKind icon;          // shown in the heading before the label, or instead of it
     float width;
     PrKitFlex flex;                 // Fill, or zero for a fixed width
     float weight;                   // Fill: the share; 0 means 1
     PrKitTextAlign align;
     bool sortable;                  // a click on the heading sorts by the column
+    bool resizable;                 // dragging the heading's end edge resizes the column (PrKitTable::widths)
+    bool snug;
+    bool hideable;                  // the header's menu can show and hide it by label (PrKitTable::hidden)
 } PrKitTableColumn;
 
-// The column that the application sorts a table's rows by, which a click on a sortable heading edits: a click on the
-// sorted column reverses the order, and a click on another column sorts by it in ascending order.
-typedef struct PrKitTableSort {
-    uint32_t column;                // kPrKitColumnNone for none
+// The maximum number of sort keys of a table.
+enum { kPrKitTableSortMaxKeys = 4 };
+
+// A sort key: a column that a table's rows are sorted by, and the direction.
+typedef struct PrKitSortKey {
+    uint32_t column;
     bool descending;
+} PrKitSortKey;
+
+// The sort keys by which the application orders a table's rows. The first key decides, and each following key orders
+// the rows that the keys before it leave equal. The first key's heading shows the sort direction. In a column with an
+// icon and no label whose width is too narrow for both, the direction replaces the icon. Clicking the first key's
+// heading reverses its direction. Clicking another sortable heading makes that column the first key, ascending, and
+// moves the other keys after it, so their order still breaks ties. The column's previous key is removed, and the last
+// key is dropped if there would be more than kPrKitTableSortMaxKeys. With no keys, the rows stay in the application's
+// order.
+typedef struct PrKitTableSort {
+    PrKitSortKey keys[kPrKitTableSortMaxKeys];
+    uint32_t count;
 } PrKitTableSort;
 
-// The content of a table: `count` rows in `columnCount` columns, which must stay valid through the round, the selection
-// that its rows edit as a list view's rows do, and the sort that its headings edit. A table bound to a sort marks the
-// sorted column's heading.
+// The content of a table: `count` rows in `columnCount` columns (`columns` must remain valid through the round), the
+// selection that clicks and keys edit as in a list view, the sort that clicks on the headings edit, and the widths that
+// dragging the column edges edits. A table with a sort marks the first key's heading. Each of the `searchCount` words
+// in `search`, such as those of a filter, is highlighted wherever it appears in a cell's text, ignoring case
+// (prUnicodeFindFold), in the palette's text match color.
+//
+// `widths`, if not null, holds `columnCount` widths that the application stores. Each column is as wide as its stored
+// width, or as the column's `width` if the stored width is zero. A Fill column grows from that width, or shrinks to the
+// column's `width`, as the table's space changes. Dragging a resizable column's end edge first sets every stored width
+// to the column's current width on screen. It then moves width between the column and the next one, keeping each at
+// least kPrKitColumnMinWidth px wide, so that the edge follows the pointer.
+//
+// `hidden`, if not null, holds `columnCount` flags that the application stores. A column whose flag is set is left out
+// of the header and the rows, and the next visible column takes its place. A secondary click on a heading opens the
+// header's menu, which has an item for each hideable column, checked while the column is visible. Choosing an item
+// shows or hides the column from the table's next round. The menu always leaves at least one column visible.
 typedef struct PrKitTable {
     PrUiKey key;
     uint32_t count;
@@ -271,7 +305,14 @@ typedef struct PrKitTable {
     const PrKitTableColumn* columns;
     uint32_t columnCount;
     PrKitTableSort* PR_NULLABLE sort;
+    float* PR_NULLABLE widths;
+    bool* PR_NULLABLE hidden;
+    const PrStringView* PR_NULLABLE search;
+    uint32_t searchCount;
 } PrKitTable;
+
+// The minimum width, in px, to which dragging a column's edge can shrink a column.
+PR_CONSTANT float kPrKitColumnMinWidth = 16.0f;
 
 // Creates a table under `parent`: its header, and a list view of its rows in the same way that prKitListView creates
 // one. Applies a heading's click to the table's sort. Returns the table, under which the caller creates the rows of its
@@ -282,19 +323,18 @@ PrLayoutNode prKitTable(PrKit* kit, PrLayoutNode parent, PrKitTable table, PrKit
 // rows again before it creates them.
 bool prKitSorted(const PrKit* kit, PrLayoutNode table);
 
-// The content of a table's row: row `index` of the table, which shows `item`, and is keyed by it.
-typedef struct PrKitTableRow {
-    uint32_t index;
-    uint64_t item;
-    bool selected;
-} PrKitTableRow;
+// Returns true if dragging a column's edge changed the table's widths in the current round.
+bool prKitResized(const PrKit* kit, PrLayoutNode table);
+
+// Returns true if the header's menu showed or hid a column in the current round, as recorded in PrKitTable::hidden.
+bool prKitColumnsToggled(const PrKit* kit, PrLayoutNode table);
 
 // Creates a row of a table, which selects in the same way as prKitListRow. The caller creates the row's cells under it
 // in column order.
-PrLayoutNode prKitTableRow(PrKit* kit, PrLayoutNode table, PrKitTableRow row);
+PrLayoutNode prKitTableRow(PrKit* kit, PrLayoutNode table, PrKitRow row);
 
-// The content of a table's cell: the cell of `column`, which shows an icon, if any, and text in `role` and `tone`,
-// which the cell clips.
+// The content of a table cell in `column`: an optional icon, and text in `role` and `tone`. Text that does not fit ends
+// in an ellipsis. The cell highlights each word of the table's search that appears in its text.
 typedef struct PrKitTableCell {
     uint32_t column;
     PrStringView text;
@@ -303,8 +343,8 @@ typedef struct PrKitTableCell {
     PrKitTone tone;
 } PrKitTableCell;
 
-// Creates a cell of a table's row, sized and aligned as its column is. Returns the cell, which can take more children
-// after its text.
+// Creates a cell in a table row, sized and aligned like its column, and returns it. More children can be added to the
+// cell after its text. If the column is hidden, creates nothing and returns kPrLayoutNodeNone.
 PrLayoutNode prKitTableCell(PrKit* kit, PrLayoutNode row, PrKitTableCell cell);
 
 #if defined(__cplusplus)

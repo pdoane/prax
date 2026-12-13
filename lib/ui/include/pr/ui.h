@@ -310,14 +310,16 @@ enum {
 };
 typedef uint8_t PrUiPortalKind;
 
-// A portal. A Popup opens against `placement`'s anchor, in px of `parent`. A Dialog in the overlay is centered on its
-// parent, or `top` px below the parent's top if `top` is nonzero, and a window of its own may be placed otherwise, as a
-// sheet. A modal Dialog takes the input of its parent while it shows. In the overlay, the context covers the parent
-// beneath the dialog with an element of record `cover`, which takes the pointer, or a transparent one for 0.
+// A portal: a popup or dialog shown above its parent. A Popup is positioned against `placement`'s anchor, in `parent`'s
+// px. A Dialog in the overlay is centered on its parent, or placed `top` px below the parent's top if `top` is nonzero;
+// a Dialog in its own window may be placed differently, as a sheet is. While a modal Dialog shows, it takes its
+// parent's input, and keys pressed in it do not reach claims (prUiKeyPressed) below it. In the overlay, the context
+// covers the parent behind the dialog with an element of record `cover`, which catches the pointer, or with a
+// transparent element if `cover` is 0.
 //
-// A portal that `holdsWheel` is transient, as a menu, a select's list or a popover is: while it shows, a wheel scrolls
-// only within it or the portals that opened after it, and a wheel anywhere else scrolls nothing, as with the menus of
-// macOS. What it is placed against stays where it is.
+// A portal with `holdsWheel` is transient, like a menu, a select's list or a popover. While it shows, the wheel scrolls
+// only within it or portals opened after it, and scrolls nothing elsewhere, as with macOS menus, so whatever the portal
+// is anchored to stays in place.
 typedef struct PrUiPortalDesc {
     PrUiPortalKind kind;
     PrUiViewport parent;

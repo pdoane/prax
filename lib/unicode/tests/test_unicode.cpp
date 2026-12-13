@@ -11,6 +11,15 @@ namespace pr_impl {
 
 namespace {
 
+// Returns the full case folding of `text` (prUnicodeFoldText).
+String folded(PrStringView text) {
+    PrTextBuffer out = {};
+    prUnicodeFoldText(text, &out);
+    String result(prTextBufferView(&out));
+    prTextBufferReset(&out);
+    return result;
+}
+
 // Returns `text` mapped to `target` in `language`.
 String mapped(PrStringView text, PrUnicodeCase target, PrLanguage language = 0) {
     PrTextBuffer buffer = {};
@@ -28,6 +37,37 @@ using namespace pr_impl;
 
 TEST_CASE("the public headers compile as C") {
     CHECK(prTestUnicodeCApi() == 0);
+}
+
+TEST_CASE("a text folds each of its code points, to as many as its folding gives") {
+    CHECK(folded("Hello, World") == "hello, world");
+    CHECK(folded("Stra\xC3\x9F" "e") == "strasse");              // sharp s folds to "ss"
+    CHECK(folded("ΟΔΟΣ ας") == "οδοσ ασ");                       // final sigma folds like any other sigma
+    CHECK(folded("\xC3\x89mile") == "\xC3\xA9mile");             // E with acute
+    CHECK(folded("a\xFF" "b") == "a\xEF\xBF\xBD" "b");           // an ill-formed byte becomes U+FFFD
+    CHECK(folded("").isEmpty());
+}
+
+TEST_CASE("a search without regard to case finds whole code points of the text, from where it is asked to") {
+    size_t start = 0;
+    size_t end = 0;
+    REQUIRE(prUnicodeFindFold("Quarterly REPORT, report", folded("report").view(), 0, &start, &end));
+    CHECK(start == 10);
+    CHECK(end == 16);
+    REQUIRE(prUnicodeFindFold("Quarterly REPORT, report", folded("report").view(), end, &start, &end));
+    CHECK(start == 18);
+    CHECK(end == 24);
+    CHECK_FALSE(prUnicodeFindFold("Quarterly REPORT, report", folded("report").view(), end, &start, &end));
+    // A code point that folds to several code points matches all of them, never just some.
+    REQUIRE(prUnicodeFindFold("Die Stra\xC3\x9F" "e", folded("STRASSE").view(), 0, &start, &end));
+    CHECK(start == 4);
+    CHECK(end == 11);
+    CHECK_FALSE(prUnicodeFindFold("Stra\xC3\x9F" "e", folded("stras").view(), 0, &start, &end));
+    // Non-ASCII letters, and no match for an empty needle.
+    REQUIRE(prUnicodeFindFold("\xC3\x89mile Zola", folded("\xC3\xA9MILE").view(), 0, &start, &end));
+    CHECK(start == 0);
+    CHECK(end == 6);
+    CHECK_FALSE(prUnicodeFindFold("anything", folded("").view(), 0, &start, &end));
 }
 
 TEST_CASE("titlecase maps a digraph to its capital and small form, and an unpaired letter to its capital") {

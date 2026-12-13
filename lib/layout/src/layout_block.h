@@ -59,6 +59,9 @@ void layoutEndLayout(LayoutState& state);
 // Lays out the root in a viewport of `extent`, and returns a fragment of the initial containing block that holds it.
 const LayoutFragment* layoutViewport(LayoutState& state, uint32_t root, PrLayoutVec extent);
 
+// Returns the justify-items of the element `node`, which its children with justify-self auto take.
+PrLayoutAlignment layoutJustifyItems(const LayoutState& state, LayoutNodeIndex node);
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END

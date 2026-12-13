@@ -66,6 +66,48 @@ TEST_CASE("a button is activated by a click, through the transparent overlay abo
     CHECK(kitVerified(f.tree));
 }
 
+TEST_CASE("a link is its text alone, underlined under a pointing hand, and is activated by a click") {
+    KitFixture f;
+    PrLayoutNode link = kPrLayoutNodeNone;
+    bool disabled = false;
+    uint32_t activations = 0;
+    f.build = [&](PrLayoutNode root) {
+        PrLayoutNode row = prKitBox(f.kit, root, {}, {.direction = PrKitDirection_Row, .gap = kPrKitSpace4});
+        PrKitButton content{.text = "https://example.test/device", .disabled = disabled};
+        link = prKitButton(f.kit, row, content, {.variant = PrKitButtonVariant_Link});
+        activations += prKitActivated(f.kit, link) ? 1 : 0;
+    };
+    f.frame();
+    // It has no padding or border, so it is exactly as tall as its line of text.
+    PrRect box = f.bounds(link);
+    CHECK(box.bottom - box.top < double(kPrKitHeightMd));
+    auto underlined = [&] {
+        PrLayoutStyle record = prLayoutStyleRecord(f.tree, prLayoutNodeStyle(f.tree, link));
+        PrLayoutGroupIndex group = record.groups[PrLayoutGroup_Decoration];
+        PrLayoutDecorationStyle decoration = prLayoutDecorationStyleRecord(f.tree, group);
+        return (decoration.textDecorationLine & PrLayoutTextDecorationLine_Underline) != 0;
+    };
+    CHECK(!underlined());
+    f.move(f.center(link));
+    f.frame();
+    CHECK(prUiOutput(f.ui).cursor == PrAppCursor_Hand);
+    CHECK(underlined());
+    f.click(f.center(link));
+    f.frame();
+    CHECK(activations == 1);
+    // A disabled link ignores clicks and does not show the pointing-hand cursor.
+    disabled = true;
+    f.frame();
+    f.move(f.center(link));
+    f.frame();
+    CHECK(prUiOutput(f.ui).cursor != PrAppCursor_Hand);
+    CHECK(!underlined());
+    f.click(f.center(link));
+    f.frame();
+    CHECK(activations == 1);
+    CHECK(kitVerified(f.tree));
+}
+
 TEST_CASE("a box that scrolls in its block axis scrolls under the wheel") {
     KitFixture f;
     PrLayoutNode view = kPrLayoutNodeNone;

@@ -1437,7 +1437,8 @@ Fit fits(const CssMatchedStyle& cached, uint32_t hash, const CssCascadeScratch& 
         return Fit_None;
     if (input.parent == nullptr)
         return Fit_Same;
-    if (input.parent->custom != cached.parentCustom || input.parent->childrenAreItems != cached.parentItems)
+    if (input.parent->custom != cached.parentCustom || input.parent->childrenAreItems != cached.parentItems ||
+            input.parent->legacyItems != cached.parentLegacyItems)
         return Fit_None;
     Fit fit = Fit_Same;
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g) {
@@ -1485,6 +1486,7 @@ const CssComputedStyle* withLocale(const CssComputedStyle* style, PrLocale local
     copy->inheritsReset = style->inheritsReset;
     copy->staticInline = style->staticInline;
     copy->childrenAreItems = style->childrenAreItems;
+    copy->legacyItems = style->legacyItems;
     copy->font = style->font;
     return copy;
 }
@@ -1511,6 +1513,7 @@ const CssComputedStyle* rebased(const CssMatchedStyle& cached, const CssComputed
     copy->inheritsReset = style->inheritsReset;
     copy->staticInline = style->staticInline;
     copy->childrenAreItems = style->childrenAreItems;
+    copy->legacyItems = style->legacyItems;
     copy->font = (cached.passThrough & (1u << CssStyleGroup_Font)) != 0 ? parent->font : style->font;
     return copy;
 }
@@ -1534,6 +1537,7 @@ void store(CssMatchedStyle& slot, uint32_t hash, uint64_t sharedHints, DomWidget
             cssCustomPropertiesRetain(input.parent->custom);
         slot.parentCustom = input.parent->custom;
         slot.parentItems = input.parent->childrenAreItems;
+        slot.parentLegacyItems = input.parent->legacyItems;
     }
     slot.rootFont = input.rootFont;
     slot.pseudo = input.pseudo;
@@ -2338,6 +2342,18 @@ void addDefault(CssStyleBuilder* builder, CssStyleGroup group, uint32_t slot, bo
         cssStyleAddValue(builder, cssStyleValue(initial, slot));
 }
 
+// Returns true if the specified justify-items that `cascaded` gives is plain legacy: the initial value, which a
+// CSS-wide keyword other than inherit, or no declaration, gives too.
+bool specifiesLegacy(CssCascadeScratch& s, const CssCascaded& cascaded, const CssCustomProperties* PR_NULLABLE custom) {
+    if (cascaded.declaration == nullptr)
+        return true;
+    CssValueRun run = declaredValue(s, cascaded, custom);
+    PrCssKeyword keyword = run.count == 0 ? PrCssKeyword_Unset : wideKeyword(run);
+    if (keyword != PrCssKeyword_Count)
+        return keyword != PrCssKeyword_Inherit;
+    return cssValueRunKeyword(run) == PrCssKeyword_Legacy;
+}
+
 // Returns true if the element floats: its computed float is not none (CSS2/#float-position).
 bool floats(CssCascadeScratch& s, const CssCascadeInput& input, const CssCustomProperties* PR_NULLABLE custom) {
     const CssCascaded& cascaded = s.winners.data[PrCssProperty_Float];
@@ -2654,6 +2670,11 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
     bool item = !root && input.parent->childrenAreItems;
     // On ::before and ::after, `content: normal` computes to none (css-content-3/#valdef-content-normal).
     bool generates = input.pseudo == CssPseudo_Before || input.pseudo == CssPseudo_After;
+    // The initial justify-items, plain legacy, computes to the parent's value if that is legacy. Under such a parent an
+    // element that declares nothing of the group takes the table's group for the parent's position.
+    bool legacyItems = !root && group == CssStyleGroup_Flex && input.parent->legacyItems != CssLegacyItems_None;
+    if (!any && legacyItems)
+        return cssStyleLegacyFlex(builder, input.parent->legacyItems);
     if (!any && !((root || item) && group == CssStyleGroup_Box) && !(generates && group == CssStyleGroup_Generated)) {
         const CssStyleValues* shared;
         if (inherited && input.parent != nullptr)
@@ -2692,6 +2713,11 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
     // Computes the property of slot `i` into the builder.
     auto add = [&](uint32_t i, PrCssProperty property) {
         const CssCascaded& cascaded = s.winners.data[property];
+        if (property == PrCssProperty_JustifyItems && legacyItems && specifiesLegacy(s, cascaded, custom)) {
+            CssValueNode nodes[2];
+            cssStyleAddValue(builder, cssLegacyItemsValue(input.parent->legacyItems, nodes));
+            return;
+        }
         if (property == PrCssProperty_OverflowX || property == PrCssProperty_OverflowY) {
             CssValueNode overflow = cssKeywordValue(property == PrCssProperty_OverflowX ? overflowX : overflowY);
             cssStyleAddValue(builder, CssValueRun{&overflow, 1, nullptr});
@@ -2867,8 +2893,10 @@ bool declaresInitial(CssCascadeScratch& s, CssStyleGroupProperties properties, c
 const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& s, CssStyleGroup group,
         const CssCascadeInput& input, CssStyleContext& context, const CssCustomProperties* PR_NULLABLE custom) {
     // A group of a kind that does not inherit, with no declaration, is the initial one, unless the element's own
-    // position decides one of its values. Most elements declare nothing of most such groups.
-    bool special = group == CssStyleGroup_Box || group == CssStyleGroup_Generated;
+    // position decides one of its values, or its parent's legacy justify-items does. Most elements declare nothing of
+    // most such groups.
+    bool special = group == CssStyleGroup_Box || group == CssStyleGroup_Generated ||
+        (group == CssStyleGroup_Flex && input.parent != nullptr && input.parent->legacyItems != CssLegacyItems_None);
     if ((s.declaredGroups & (1u << group)) == 0 && !cssStyleGroupInherited(group) && !special)
         return cssStyleInitial(builder, group);
     CssStyleGroupProperties properties = cssStyleGroupProperties(group);
@@ -2892,7 +2920,8 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     key.clear();
     key.push(uint64_t(group) | uint64_t(input.pseudo) << 8 | uint64_t(root) << 16 |
         uint64_t(!root && input.parent->childrenAreItems) << 17 |
-        uint64_t(input.element->space == PrDomNamespace_MathMl) << 18);
+        uint64_t(input.element->space == PrDomNamespace_MathMl) << 18 |
+        uint64_t(root ? CssLegacyItems_None : input.parent->legacyItems) << 19);
     key.push(uint64_t(uintptr_t(inherited && !root ? input.parent->groups[group] : nullptr)));
     addBases(key, context.font);
     addBases(key, context.root);
@@ -3109,6 +3138,7 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     style->childrenAreItems = keyword == PrCssKeyword_Flex || keyword == PrCssKeyword_InlineFlex ||
         keyword == PrCssKeyword_Grid || keyword == PrCssKeyword_InlineGrid ||
         (keyword == PrCssKeyword_Contents && input.parent != nullptr && input.parent->childrenAreItems);
+    style->legacyItems = cssLegacyItems(cssComputedValue(style, PrCssProperty_JustifyItems));
     style->font = cssFontBases(context.font.em, context.font.lh);
     style->readsFontMetrics = metrics.readsFont;
     style->readsRootMetrics = metrics.readsRoot;

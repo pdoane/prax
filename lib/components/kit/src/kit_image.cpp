@@ -3,8 +3,11 @@
 #include "pr/kit_image.h"
 
 #include "pr/assert.h"
+#include "pr/count_of.h"
 #include "pr/draw_list.h"
 #include "pr/hash.h"
+#include "pr/string_ops.h"
+#include "pr/utf8.h"
 
 #include "components/kit/src/kit.h"
 
@@ -35,6 +38,75 @@ struct ImageFill {
         decoration.objectFit = kFits[fit];
         decoration.objectPositionX = prLayoutLengthPercent(alignPercent(alignX));
         decoration.objectPositionY = prLayoutLengthPercent(alignPercent(alignY));
+    }
+};
+PR_NO_PADDING_END
+
+// Background colors for avatars without an image: muted hues under which light text is readable in both light and dark
+// themes.
+constexpr PrColor kAvatarColors[] = {
+    {0.42f, 0.35f, 0.70f, 1}, {0.20f, 0.48f, 0.62f, 1}, {0.16f, 0.52f, 0.40f, 1}, {0.55f, 0.47f, 0.18f, 1},
+    {0.70f, 0.38f, 0.20f, 1}, {0.68f, 0.28f, 0.36f, 1}, {0.55f, 0.30f, 0.60f, 1}, {0.36f, 0.42f, 0.48f, 1},
+};
+
+// Writes the initials of `name`, which has no white space at either end, to `out` as UTF-8, and returns their size: the
+// first characters of its first and last words, which white space separates, with ASCII letters in uppercase. A word
+// that starts with an ill-formed sequence gives no initial.
+size_t initialsOf(PrStringView name, char (&out)[2 * kPrUtf8MaxBytes]) {
+    size_t size = 0;
+    auto take = [&](PrStringView word) {
+        uint32_t codePoint = 0;
+        uint32_t length = prUtf8Decode(word, 0, &codePoint);
+        if (length == 0 || codePoint == kPrUtf8Replacement)
+            return;
+        for (uint32_t i = 0; i < length; ++i)
+            out[size++] = prAsciiUpper(word.data[i]);
+    };
+    take(name);
+    size_t last = name.size;
+    while (last != 0 && !prAsciiIsSpace(name.data[last - 1]))
+        --last;
+    if (last != 0)
+        take(prStringFrom(name, last));
+    return size;
+}
+
+// An avatar's box: a circle of `size` px that clips its content and centers its initials.
+PR_NO_PADDING_BEGIN
+struct AvatarBox {
+    static constexpr PrLayoutGroup kKind = PrLayoutGroup_Box;
+    float size;
+
+    void make(const PrKit&, PrLayoutBoxStyle& box) const {
+        box.display = PrLayoutDisplay_Flex;
+        box.boxSizing = PrLayoutBoxSizing_BorderBox;
+        box.width = prLayoutLengthPx(size);
+        box.height = prLayoutLengthPx(size);
+        box.overflowX = PrLayoutOverflow_Hidden;
+        box.overflowY = PrLayoutOverflow_Hidden;
+    }
+};
+PR_NO_PADDING_END
+
+struct AvatarFlex {
+    static constexpr PrLayoutGroup kKind = PrLayoutGroup_Flex;
+    void make(const PrKit&, PrLayoutFlexStyle& flex) const {
+        flex.alignItems = PrLayoutAlignment_Center;
+        flex.justifyContent = PrLayoutAlignment_Center;
+        flex.shrink = 0;
+    }
+};
+
+// An avatar's fill: its color, with corners rounded into a circle.
+PR_NO_PADDING_BEGIN
+struct AvatarFill {
+    static constexpr PrLayoutGroup kKind = PrLayoutGroup_Decoration;
+    PrColor color;
+
+    void make(const PrKit&, PrLayoutDecorationStyle& decoration) const {
+        decoration.background = kitColor16(color);
+        for (PrLayoutLength& radius : decoration.radii)
+            radius = prLayoutLengthPercent(50);
     }
 };
 PR_NO_PADDING_END
@@ -71,6 +143,33 @@ PrLayoutNode prKitImage(PrKit* kit, PrLayoutNode parent, PrKitImage image, PrKit
     content.upright = true;
     prLayoutTreeFrameSetContent(tree, node, &content);
     prKitPlace(kit, node, style.place);
+    return node;
+}
+
+PrLayoutNode prKitAvatar(PrKit* kit, PrLayoutNode parent, PrKitAvatar avatar, PrKitAvatarStyle style) {
+    PrKit& k = *kit;
+    float size = style.size > 0 ? style.size : 32;
+    PrColor color = kAvatarColors[avatar.seed % countOf(kAvatarColors)];
+    if (avatar.image != nullptr)
+        color = PrColor{0, 0, 0, 0};
+    // A small avatar uses smaller text for its initials.
+    PrKitTextRole role = size >= 28 ? PrKitTextRole_Body : PrKitTextRole_BodySmall;
+    KitFont font{.role = role, .wrap = PrKitWrap_Nowrap};
+    PrLayoutStyleIndex record = kitStyle(k, AvatarBox{.size = size}, AvatarFlex{}, AvatarFill{.color = color}, font,
+        KitInk{.color = PrColor{1, 1, 1, 0.92f}});
+    PrLayoutNode node = prLayoutTreeFrameElement(k.tree, parent, kitKey(k, parent, avatar.key), record);
+    if (avatar.image != nullptr) {
+        PrKitImageStyle cover{
+            .fit = PrKitImageFit_Cover,
+            .place = {.width = prKitPx(size), .height = prKitPx(size), .flex = PrKitFlex_Fixed},
+        };
+        prKitImage(kit, node, {.image = avatar.image}, cover);
+    } else {
+        char initials[2 * kPrUtf8MaxBytes];
+        size_t length = initialsOf(prStringTrim(avatar.name), initials);
+        if (length != 0)
+            prLayoutTreeFrameText(k.tree, node, 0, PrStringView{initials, length});
+    }
     return node;
 }
 

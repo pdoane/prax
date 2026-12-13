@@ -2638,7 +2638,8 @@ void resolvePlaces(LayoutGridContainer& g) {
             }
             bool stretches = layoutLengthIsAuto(sizes.size) && !autoMargins;
             PrLayoutAlignment self = axis == PrLayoutGridAxis_Columns ? it.flex->justifySelf : it.flex->alignSelf;
-            PrLayoutAlignment items = axis == PrLayoutGridAxis_Columns ? g.flex->justifyItems : g.flex->alignItems;
+            PrLayoutAlignment items =
+                axis == PrLayoutGridAxis_Columns ? layoutJustifyItems(*g.state, g.node) : g.flex->alignItems;
             it.safe[axis] = false;
             if (autoMargins)
                 it.place[axis] = LayoutGridPlace_Start;
@@ -3057,7 +3058,8 @@ void placeOutOfFlow(LayoutGridContainer& g, LayoutLogicalOffset origin, PrLayout
         bool safe[PrLayoutGridAxis_Count] = {};
         for (PrLayoutGridAxis axis = 0; axis < PrLayoutGridAxis_Count; ++axis) {
             PrLayoutAlignment self = axis == PrLayoutGridAxis_Columns ? flex.justifySelf : flex.alignSelf;
-            PrLayoutAlignment items = axis == PrLayoutGridAxis_Columns ? g.flex->justifyItems : g.flex->alignItems;
+            PrLayoutAlignment items =
+                axis == PrLayoutGridAxis_Columns ? layoutJustifyItems(*g.state, g.node) : g.flex->alignItems;
             LayoutGridPlace place = placeOf(g, it, axis, self, items, false, false, &safe[axis]);
             if (place == LayoutGridPlace_Center)
                 aligns[axis] = LayoutStaticAlign_Center;

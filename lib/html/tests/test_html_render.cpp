@@ -5155,7 +5155,7 @@ TEST_CASE("justify-self and justify-items project onto the alignment fields") {
     Page page("<div id=p style='justify-items: legacy center'><div id=a style='justify-self: safe end'></div>"
         "<div id=b></div></div>");
     CHECK(page.flex("a").justifySelf == (PrLayoutAlignment_End | PrLayoutAlignmentFlag_Safe));
-    CHECK(page.flex("p").justifyItems == PrLayoutAlignment_Center);
+    CHECK(page.flex("p").justifyItems == (PrLayoutAlignment_Center | PrLayoutAlignmentFlag_Legacy));
     CHECK(page.flex("b").justifySelf == PrLayoutAlignment_Auto);
 }
 
@@ -5662,6 +5662,30 @@ TEST_CASE("an inherited group whose declarations restate its initial values is t
     CHECK(group("b") != group("a"));
 }
 
+TEST_CASE("under a legacy justify-items, a child's plain legacy is the parent's, as legacy and its position") {
+    using namespace pr_impl;
+    Page page("<style>@keyframes k { from, to { justify-items: legacy } } #animated { animation: k 1s paused }"
+        "#declares { align-items: start }</style>"
+        "<div style='justify-items: center legacy'><p id=plain></p><p id=declares></p><p id=animated></p></div>"
+        "<div style='justify-items: legacy right'><p id=right></p></div>");
+    frame(page, 0);
+    // However the parent's value was written, the child's is legacy and the position.
+    CHECK(resolvedOf(byId(page, "plain"), PrCssProperty_JustifyItems) == "legacy center");
+    CHECK(resolvedOf(byId(page, "declares"), PrCssProperty_JustifyItems) == "legacy center");
+    CHECK(resolvedOf(byId(page, "right"), PrCssProperty_JustifyItems) == "legacy right");
+    // A keyframe's plain legacy computes as a declaration's does.
+    CHECK(resolvedOf(byId(page, "animated"), PrCssProperty_JustifyItems) == "legacy center");
+    // A child that declares nothing of the group shares the table's group for the parent's position, which it does not
+    // build.
+    auto flex = [&](const char* id) {
+        const CssComputedStyle* style = cssPresentationStyle(page.presentation, byId(page, id));
+        REQUIRE(style != nullptr);
+        return style->groups[CssStyleGroup_Flex];
+    };
+    CHECK(flex("plain") == page.presentation->styles.legacyFlex[CssLegacyItems_Center]);
+    CHECK(flex("right") == page.presentation->styles.legacyFlex[CssLegacyItems_Right]);
+}
+
 TEST_CASE("ex, cap, ch and ic measure the element's font, and their root forms the root's") {
     // Ahem's x-height and cap height are 0.8em, and every glyph is an em square. It has no water ideograph, and no face
     // of the page has one, so ic is an em.
@@ -5715,4 +5739,76 @@ TEST_CASE("letter-spacing and word-spacing add their lengths after each characte
     CHECK(width("b") == 35);
     CHECK(width("c") == 30);
     CHECK(width("d") == 30);
+}
+
+TEST_CASE("plain legacy justify-items computes to the parent's legacy value, and otherwise to normal") {
+    Page page("<div id=c style='justify-items: legacy center'><div id=a><div id=b style='justify-items: legacy'>"
+        "<div id=x></div></div><div id=n style='justify-items: normal'><div id=y></div></div>"
+        "<div id=i style='justify-items: initial'></div><div id=u style='justify-items: unset'></div>"
+        "<div style='display: contents'><div id=z></div></div></div></div><div id=o><div id=p></div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_JustifyItems) == "legacy center");
+    CHECK(resolved(page, "b", PrCssProperty_JustifyItems) == "legacy center");
+    CHECK(resolved(page, "x", PrCssProperty_JustifyItems) == "legacy center");
+    CHECK(resolved(page, "i", PrCssProperty_JustifyItems) == "legacy center");
+    CHECK(resolved(page, "u", PrCssProperty_JustifyItems) == "legacy center");
+    CHECK(resolved(page, "z", PrCssProperty_JustifyItems) == "legacy center");
+    // An element with a value of its own passes nothing on, and without a legacy ancestor plain legacy is normal.
+    CHECK(resolved(page, "y", PrCssProperty_JustifyItems) == "normal");
+    CHECK(resolved(page, "o", PrCssProperty_JustifyItems) == "normal");
+    CHECK(resolved(page, "p", PrCssProperty_JustifyItems) == "normal");
+    CHECK(page.flex("x").justifyItems == (PrLayoutAlignment_Center | PrLayoutAlignmentFlag_Legacy));
+    CHECK(page.flex("p").justifyItems == PrLayoutAlignment_Normal);
+}
+
+TEST_CASE("a legacy justify-items reaches the boxes under it as the elements between change and move") {
+    Page page("<body style='margin: 0; width: 200px'><center id=c><div id=m><div><div id=a style='width: 40px'>a</div>"
+        "</div></div></center><div id=plain><div id=moved><div id=b style='width: 40px'>b</div></div></div>"
+        "<center><div id=g style='display: grid; grid-template-columns: 200px'><div id=i style='width: 40px'>i</div>"
+        "</div></center></body>");
+    CHECK(page.bounds("a").left == 80.0f);
+    CHECK(page.bounds("b").left == 0.0f);
+    // A grid container passes the legacy value to its items.
+    CHECK(page.bounds("i").left == 80.0f);
+    // An element between that sets its own value stops it, and passes it on again once it no longer does.
+    prDomElementSetAttribute(byId(page, "m"), "style", "justify-items: normal");
+    update(page);
+    CHECK(page.bounds("a").left == 0.0f);
+    CHECK(verified(page.presentation));
+    prDomElementSetAttribute(byId(page, "m"), "style", "");
+    update(page);
+    CHECK(page.bounds("a").left == 80.0f);
+    CHECK(verified(page.presentation));
+    // A subtree moved under the center element is centered, though nothing in it changed.
+    REQUIRE(prDomNodeAppendChild(prDomElementAsNode(byId(page, "c")), prDomElementAsNode(byId(page, "moved"))) ==
+        PrStatus_Ok);
+    update(page);
+    CHECK(page.bounds("b").left == 80.0f);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("an align attribute of a cell or a div, and a center element, place their block-level descendants") {
+    // The ways mail centers its content: a table in a center-aligned cell, a box in divs under such a cell, and a
+    // paragraph in a center element. A right-aligned div places its boxes at its right. An element with its own
+    // justify-items stops a legacy one, and a paragraph's align attribute aligns only its text.
+    Page page("<body style='margin: 0; width: 400px'><table width=400 cellspacing=0 cellpadding=0><tr><td align=center>"
+        "<table id=t width=200><tr><td>x</td></tr></table></td></tr></table>"
+        "<div align=center><div><div id=d style='width: 100px'>y</div></div></div>"
+        "<center><p id=p style='width: 100px'>z</p><div id=w>w</div></center>"
+        "<div align=right><div id=r style='width: 100px'>r</div></div>"
+        "<div align=center><div style='justify-items: normal'><div id=n style='width: 100px'>n</div></div></div>"
+        "<p align=center><span id=s style='display: block; width: 100px'>s</span></p>"
+        "<div align=justify><div id=j style='width: 100px'>j</div></div>"
+        "<center><div align=justify><div id=k style='width: 100px'>k</div></div></center></body>");
+    CHECK(page.bounds("t").left == 100.0f);
+    CHECK(page.bounds("d").left == 150.0f);
+    CHECK(page.bounds("p").left == 150.0f);
+    // A box with auto width still fills its space: the alignment positions boxes without sizing them.
+    CHECK(page.bounds("w").left == 0.0f);
+    CHECK(page.bounds("w").right == 400.0f);
+    CHECK(page.bounds("r").left == 300.0f);
+    CHECK(page.bounds("n").left == 0.0f);
+    CHECK(page.bounds("s").left == 0.0f);
+    CHECK(page.bounds("j").left == 0.0f);
+    // A justified element places its descendants at the left, even inside a centered one.
+    CHECK(page.bounds("k").left == 0.0f);
 }

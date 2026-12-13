@@ -1603,14 +1603,20 @@ enum {
     PrLayoutAlignment_SpaceAround,
     PrLayoutAlignment_SpaceEvenly,
 
+    // justify-items: legacy combined with left, right or center, as set by HTML's align attribute and center element
+    // (html/#flow-content-3). Plain legacy, the initial value, computes to the parent's value if that is legacy, and
+    // otherwise to normal (css-align-3/#valdef-justify-items-legacy), so a style never holds it. A legacy value
+    // positions a box but does not size it.
+    PrLayoutAlignmentFlag_Legacy = 1u << 5,
+
     // The overflow position (css-align-3/#overflow-values), in the bits above the value.
     PrLayoutAlignmentFlag_Safe = 1u << 6,
     PrLayoutAlignmentFlag_Unsafe = 1u << 7,
 };
 typedef uint8_t PrLayoutAlignment;
 
-// The bits of a PrLayoutAlignment that hold its value rather than its overflow position.
-enum { kPrLayoutAlignmentValueMask = (1u << 6) - 1 };
+// The bits of a PrLayoutAlignment that hold the value, as opposed to the flags.
+enum { kPrLayoutAlignmentValueMask = (1u << 5) - 1 };
 
 PR_NO_PADDING_BEGIN
 // How a flex container lays its items out, what a flex item gives the container that lays it out (css-flexbox-2), and

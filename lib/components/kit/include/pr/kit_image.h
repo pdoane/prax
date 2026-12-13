@@ -43,6 +43,25 @@ typedef struct PrKitImageStyle {
 // Creates an image widget under `parent`.
 PrLayoutNode prKitImage(PrKit* kit, PrLayoutNode parent, PrKitImage image, PrKitImageStyle style);
 
+// The content of an avatar: a circle that represents a person. If `image` is given, it fills the circle. Otherwise the
+// circle shows the initials of `name` on a background color chosen by `seed`, so the same seed always gives the same
+// color. The initials are the first characters of the first and last words of the name, which ASCII whitespace
+// separates, with ASCII letters in uppercase.
+typedef struct PrKitAvatar {
+    PrUiKey key;
+    PrStringView name;
+    uint64_t seed;
+    const PrTextureSource* PR_NULLABLE image;
+} PrKitAvatar;
+
+// The style of an avatar: its diameter in px, or zero for 32.
+typedef struct PrKitAvatarStyle {
+    float size;
+} PrKitAvatarStyle;
+
+// Creates an avatar under `parent`.
+PrLayoutNode prKitAvatar(PrKit* kit, PrLayoutNode parent, PrKitAvatar avatar, PrKitAvatarStyle style);
+
 // The content of a texture widget: a texture of `extent` texels on the device that renders the window's list.
 //
 // The widget draws the texture's texels as they are when the list renders. A texture that the application renders into

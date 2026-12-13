@@ -270,6 +270,8 @@ struct KitFill {
     PrKitLookId look;
     PrKitState state;
     bool ring;
+    bool underline;                 // underline the control's text, as for a link under the pointer
+    uint8_t _pad[3];
     float hover;
     float press;
     void make(const PrKit& kit, PrLayoutDecorationStyle& decoration) const;
@@ -312,6 +314,8 @@ enum : uint64_t {
     KitContext_Split,
     KitContext_Modal,
     KitContext_RowLabel,
+    KitContext_Search,
+    KitContext_ProfileChoice,
 };
 typedef uint64_t KitContext;
 

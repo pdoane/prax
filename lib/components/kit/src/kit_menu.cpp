@@ -810,7 +810,8 @@ PrLayoutNode prKitTooltip(PrKit* kit, PrLayoutNode anchor, PrKitTooltip tooltip)
         PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent, prUiNodeViewport(ui, anchor), boundsOf(*kit, anchor),
         PrVec2{0, kPrKitSpace2}, FloatLook_Tooltip, 0);
     PrKitTextStyle text{.role = PrKitTextRole_BodySmall, .wrap = PrKitWrap_Nowrap, .preserve = true};
-    prKitLabel(kit, node, {.text = tooltip.text}, text);
+    if (tooltip.text.size != 0)
+        prKitLabel(kit, node, {.text = tooltip.text}, text);
     if (tooltip.shortcut.size != 0)
         prKitKbd(kit, node, {.text = tooltip.shortcut});
     return node;

@@ -178,11 +178,22 @@ PrStringView textAlignOf(PrStringView align, Center center) {
     return PrStringView{};
 }
 
-// Appends the text-align that the element's align attribute maps to.
-void addTextAlign(PrTextBuffer* out, const PrDomElement* element, Center center) {
+// Appends the text-align that the element's align attribute maps to. An element whose align attribute also aligns its
+// descendants (html/#flow-content-3, html/#tables-2) also gets a legacy justify-items that places its block-level
+// descendants on the same side, or in the center; justify places them at the left, whatever an ancestor's says.
+void addTextAlign(PrTextBuffer* out, const PrDomElement* element, Center center, bool descendants) {
     PrStringView align = textAlignOf(domAttributeValue(element, "align"), center);
-    if (align.data != nullptr)
-        cssHintAdd(out, "text-align", align);
+    if (align.data == nullptr)
+        return;
+    cssHintAdd(out, "text-align", align);
+    if (!descendants)
+        return;
+    if (align == "left" || align == "justify")
+        cssHintAdd(out, "justify-items", "legacy left");
+    else if (align == "right")
+        cssHintAdd(out, "justify-items", "legacy right");
+    else
+        cssHintAdd(out, "justify-items", "legacy center");
 }
 
 // Appends the vertical-align that a table part's valign attribute maps to.
@@ -515,9 +526,12 @@ void addOwn(PrTextBuffer* out, const PrDomElement* element) {
             if (domAttributeValue(element, "wrap").data != nullptr)
                 cssHintAdd(out, "white-space", "pre-wrap");
             break;
-        case PrDomTag_Center: cssHintAdd(out, "text-align", "center"); break;
-        case PrDomTag_Div: addTextAlign(out, element, Center_Middle); break;
-        case PrDomTag_P: addTextAlign(out, element, Center_Center); break;
+        case PrDomTag_Center:
+            cssHintAdd(out, "text-align", "center");
+            cssHintAdd(out, "justify-items", "legacy center");
+            break;
+        case PrDomTag_Div: addTextAlign(out, element, Center_Middle, true); break;
+        case PrDomTag_P: addTextAlign(out, element, Center_Center, false); break;
         case PrDomTag_Br: {
             PrStringView clear = domAttributeValue(element, "clear");
             if (prAsciiEqualsFold(clear, "left") || prAsciiEqualsFold(clear, "right"))
@@ -553,7 +567,7 @@ void addOwn(PrTextBuffer* out, const PrDomElement* element) {
         case PrDomTag_Tfoot:
         case PrDomTag_Tr:
             addDimension(out, element, "height", "height", Zero_Keep);
-            addTextAlign(out, element, Center_Absmiddle);
+            addTextAlign(out, element, Center_Absmiddle, true);
             addVerticalAlign(out, element);
             addColor(out, element, "bgcolor", "background-color");
             addBackground(out, element);
@@ -562,7 +576,7 @@ void addOwn(PrTextBuffer* out, const PrDomElement* element) {
         case PrDomTag_Th: {
             addDimension(out, element, "height", "height", Zero_Ignore);
             addDimension(out, element, "width", "width", Zero_Ignore);
-            addTextAlign(out, element, Center_Absmiddle);
+            addTextAlign(out, element, Center_Absmiddle, true);
             addVerticalAlign(out, element);
             if (domAttributeValue(element, "nowrap").data != nullptr) {
                 // In quirks mode, a fixed width keeps the cell's text wrapping.
@@ -644,7 +658,7 @@ void addOwn(PrTextBuffer* out, const PrDomElement* element) {
         }
         default:
             if (isHeading(element))
-                addTextAlign(out, element, Center_Center);
+                addTextAlign(out, element, Center_Center, false);
             break;
     }
 }

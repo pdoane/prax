@@ -88,6 +88,10 @@ enum {
     PrIconKind_Timer,
     PrIconKind_Copy,
     PrIconKind_Lightbulb,
+    PrIconKind_Download,
+    PrIconKind_HardDrive,
+    PrIconKind_Dot,                  // a filled dot, as a status indicator
+    PrIconKind_Mail,                 // an envelope
     PrIconKind_WindowMinimize,       // a window's buttons, as a custom title bar draws them
     PrIconKind_WindowMaximize,
     PrIconKind_WindowRestore,

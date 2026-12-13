@@ -257,11 +257,13 @@ PrLayoutAlignment alignmentOf(CssValueRun run, PrLayoutAlignment otherwise) {
     PrLayoutAlignment value = otherwise;
     uint32_t flags = 0;
     bool last = false;
+    bool legacy = false;
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
         if (run.values[i].kind != PrCssValueKind_Keyword)
             continue;
         switch (cssValueKeyword(&run.values[i])) {
             case PrCssKeyword_Safe: flags |= PrLayoutAlignmentFlag_Safe; break;
+            case PrCssKeyword_Legacy: legacy = true; break;
             case PrCssKeyword_Unsafe: flags |= PrLayoutAlignmentFlag_Unsafe; break;
             case PrCssKeyword_Last: last = true; break;
             case PrCssKeyword_Baseline:
@@ -285,6 +287,10 @@ PrLayoutAlignment alignmentOf(CssValueRun run, PrLayoutAlignment otherwise) {
             default: break;
         }
     }
+    // Legacy with a position passes its alignment to descendants whose own value is plain legacy, which the cascade has
+    // computed to it.
+    if (legacy && value != otherwise)
+        flags |= PrLayoutAlignmentFlag_Legacy;
     return PrLayoutAlignment(value | flags);
 }
 
@@ -4235,7 +4241,8 @@ bool sameStyle(const CssComputedStyle* a, const CssComputedStyle* b, bool sameCu
             return false;
     }
     return sameCustom && a->locale == b->locale && a->appearance == b->appearance &&
-        a->staticInline == b->staticInline && a->childrenAreItems == b->childrenAreItems;
+        a->staticInline == b->staticInline && a->childrenAreItems == b->childrenAreItems &&
+        a->legacyItems == b->legacyItems;
 }
 
 // How a parent's style changed. This decides which of its children are restyled under it.
@@ -4249,9 +4256,10 @@ typedef uint8_t ParentChange;
 // Returns how a parent's style changed from `old` to `style`. `sameCustom` says whether the styles have the same custom
 // properties.
 ParentChange changeOf(const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* style, bool sameCustom) {
-    // Whether the children are items decides their display when their own styles compute it.
+    // Whether the children are items decides their display when their own styles compute it, and a legacy justify-items
+    // decides the justify-items of those whose own is plain legacy.
     if (old == nullptr || !sameCustom || old->locale != style->locale ||
-            old->childrenAreItems != style->childrenAreItems)
+            old->childrenAreItems != style->childrenAreItems || old->legacyItems != style->legacyItems)
         return ParentChange_Inherited;
     ParentChange change = ParentChange_None;
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g) {
@@ -4499,6 +4507,7 @@ const CssComputedStyle* lineStyleOf(PrCssPresentation* r, PrLayoutNode box, cons
         mixed.inheritsReset = parent->inheritsReset;
         mixed.staticInline = parent->staticInline;
         mixed.childrenAreItems = parent->childrenAreItems;
+        mixed.legacyItems = parent->legacyItems;
         mixed.font = parent->font;
         parent = &mixed;
     }
@@ -6023,11 +6032,13 @@ uint32_t edgeSideOf(PrCssProperty property, bool* padding) {
     return PrRectSide_Count;
 }
 
-// Returns true if the resolved value of `property` can be a used value, which a layout decides.
+// Returns true if the resolved value of `property` can be a used value, which a layout decides, or depends on one, as a
+// transform's matrix resolves its percentages against the reference box. Only these read the layout tree, which the
+// layout worker may hold otherwise.
 bool resolvesFromLayout(PrCssProperty property) {
     bool padding = false;
     return edgeSideOf(property, &padding) != PrRectSide_Count || property == PrCssProperty_Width ||
-        property == PrCssProperty_Height ||
+        property == PrCssProperty_Height || property == PrCssProperty_Transform ||
         property == PrCssProperty_TransformOrigin || property == PrCssProperty_PerspectiveOrigin ||
         property == PrCssProperty_GridTemplateColumns || property == PrCssProperty_GridTemplateRows;
 }
@@ -6274,8 +6285,10 @@ void serializeResolved(PrTextBuffer* out, PrCssPresentation* r, const CssCompute
             return;
         }
     }
-    bool hasBox = node != kPrLayoutNodeNone && (prLayoutNodeKind(r->tree, node) == PrLayoutNodeKind_Replaced ||
-        !prLayoutDisplayIsInlineBox(displayOf(cssComputedValue(style, PrCssProperty_Display))));
+    // The tree is read only for a value that a layout decides, whose caller laid out and holds the tree.
+    bool hasBox = resolvesFromLayout(property) && node != kPrLayoutNodeNone &&
+        (prLayoutNodeKind(r->tree, node) == PrLayoutNodeKind_Replaced ||
+            !prLayoutDisplayIsInlineBox(displayOf(cssComputedValue(style, PrCssProperty_Display))));
     if (property == PrCssProperty_Transform) {
         CssValueRun transform = cssComputedValue(style, PrCssProperty_Transform);
         if (transform.count == 0 || cssValueIsKeyword(transform.values, PrCssKeyword_None)) {
@@ -6350,7 +6363,7 @@ void serializeResolved(PrTextBuffer* out, PrCssPresentation* r, const CssCompute
         prTextBufferAppend(out, "px");
         return;
     }
-    if (resolvesFromLayout(property) && hasBox && !gridTracks && side == PrRectSide_Count) {
+    if (hasBox && !gridTracks && side == PrRectSide_Count) {
         PrLayoutStyle record = prLayoutStyleRecord(r->tree, prLayoutNodeStyle(r->tree, node));
         PrLayoutBoxStyle box = prLayoutBoxStyleRecord(r->tree, record.groups[PrLayoutGroup_Box]);
         bool width = property == PrCssProperty_Width;
@@ -6865,6 +6878,8 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
         same = differs(out, domNode, "whether its display was inline-level before it was blockified");
     if (same && fresh->childrenAreItems != base->childrenAreItems)
         same = differs(out, domNode, "whether its children are flex or grid items");
+    if (same && fresh->legacyItems != base->legacyItems)
+        same = differs(out, domNode, "its legacy justify-items, which its children may take");
     for (uint32_t g = 0; same && g < CssStyleGroup_Count; ++g) {
         if (fresh->groups[g] != base->groups[g]) {
             same = differs(out, domNode, "the computed values of the style group ");

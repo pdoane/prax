@@ -4022,6 +4022,31 @@ TEST_CASE("a worker lays out a tree and records its scene while the caller's thr
     prLayoutWorkerDestroy(worker);
 }
 
+TEST_CASE("a tree is the worker's from its job's post until a wait, or until the worker says it is not busy") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    f.element(root, block(10));
+    PrLayoutWorker* worker = prLayoutWorkerCreate();
+    PrLayoutRoot viewport{root, px(100, 100)};
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        bool waited = pass == 0;
+        CAPTURE(waited);
+        prLayoutWorkerPost(worker, f.tree, &viewport, 1);
+        // In a build without threads, the post runs the job, and the tree is never the worker's.
+        CHECK(f.tree->posted == prThreadSupported());
+        // A finished job leaves the tree the worker's until the caller learns that it finished.
+        if (waited) {
+            prLayoutWorkerWait(worker);
+        } else {
+            while (prLayoutWorkerIsBusy(worker))
+                prThreadSleep(1);
+        }
+        CHECK_FALSE(f.tree->posted);
+        CHECK(f.bounds(root).bottom == 10.0f);
+    }
+    prLayoutWorkerDestroy(worker);
+}
+
 TEST_CASE("one worker lays out the trees posted to it in turn, and keeps each tree's scene") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());

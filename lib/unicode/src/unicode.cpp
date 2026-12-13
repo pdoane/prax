@@ -5,6 +5,7 @@
 
 #include "pr/ascii.h"
 #include "pr/locale.h"
+#include "pr/memory.h"
 #include "pr/text_buffer.h"
 #include "pr/utf8.h"
 
@@ -172,4 +173,59 @@ void prUnicodeAppendCase(PrStringView text, PrUnicodeCase target, PrLanguage lan
         uint32_t codePoint = 0;
         at += prWtf8Decode(text, at, &codePoint);
     }
+}
+
+void prUnicodeFoldText(PrStringView text, PrTextBuffer* out) {
+    size_t at = 0;
+    while (at < text.size) {
+        uint32_t codePoint = 0;
+        at += prUtf8Decode(text, at, &codePoint);
+        uint32_t folded[3];
+        uint32_t count = prUnicodeFold(codePoint, folded);
+        for (uint32_t i = 0; i < count; ++i)
+            prTextBufferAppendCodePoint(out, folded[i]);
+    }
+}
+
+bool prUnicodeFindFold(PrStringView text, PrStringView folded, size_t from, size_t* start, size_t* end) {
+    PrStringView target = folded;
+    bool found = false;
+    // Try a candidate match starting at each code point from `from`. A candidate extends one code point at a time while
+    // its folding still matches the needle's folding, and matches if it reaches the needle's end.
+    for (size_t at = from; at < text.size && !found && target.size != 0;) {
+        uint32_t codePoint = 0;
+        size_t next = at + prUtf8Decode(text, at, &codePoint);
+        size_t matched = 0;
+        size_t cursor = at;
+        bool failed = false;
+        while (!failed && matched < target.size && cursor < text.size) {
+            // An ASCII byte folds to its lowercase form.
+            uint8_t byte = uint8_t(text.data[cursor]);
+            if (byte < 0x80) {
+                failed = prAsciiLower(char(byte)) != target.data[matched];
+                ++matched;
+                ++cursor;
+                continue;
+            }
+            uint32_t point = 0;
+            size_t after = cursor + prUtf8Decode(text, cursor, &point);
+            uint32_t folding[3];
+            uint32_t count = prUnicodeFold(point, folding);
+            for (uint32_t i = 0; i < count && !failed; ++i) {
+                char encoded[kPrUtf8MaxBytes];
+                uint32_t size = prUtf8Encode(folding[i], encoded);
+                if (matched + size > target.size || !prMemEquals(target.data + matched, encoded, size))
+                    failed = true;
+                matched += size;
+            }
+            cursor = after;
+        }
+        if (!failed && matched == target.size) {
+            *start = at;
+            *end = cursor;
+            found = true;
+        }
+        at = next;
+    }
+    return found;
 }

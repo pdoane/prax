@@ -28,6 +28,10 @@ enum {
     PrKitButtonVariant_Primary,     // the accent fill
     PrKitButtonVariant_Ghost,       // no fill until hovered
     PrKitButtonVariant_Danger,
+
+    // A hyperlink: accent-colored text with no fill, border or padding, underlined on hover, with a pointing-hand
+    // cursor. The caller follows the link on activation, such as with prAppOpenUrl.
+    PrKitButtonVariant_Link,
 };
 typedef uint8_t PrKitButtonVariant;
 

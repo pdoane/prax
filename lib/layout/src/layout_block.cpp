@@ -74,19 +74,19 @@ namespace {
 // ---------------------------------------------------------------------------------------------------------------------
 // Sizes
 
-// Returns the justify-self of the in-flow block-level box `node` (css-align-3/#justify-block). This is its own value
-// or, if that is auto, the justify-items of its parent. An inline box has no justify-items, so a block inside one takes
-// normal (csswg-drafts#11462).
+// Returns the justify-self of the in-flow block-level box `node` (css-align-3/#justify-block): its own value, or its
+// parent's justify-items (layoutJustifyItems) if its own is auto. An inline box has no justify-items, so a block inside
+// one gets normal (csswg-drafts#11462).
 PrLayoutAlignment justifySelfOf(const LayoutState& state, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(state.tree, node);
     if (n.justifies)
         return layoutFlexStyle(state.styles, n.style).justifySelf;
     // Its justify-self is auto or normal, and auto takes the justify-items of the parent.
-    if (n.parent == kPrLayoutNodeNone || !layoutTreeNode(state.tree, n.parent).justifiesItems ||
+    if (n.parent == kPrLayoutNodeNone ||
             (layoutFlexStyle(state.styles, n.style).justifySelf & kPrLayoutAlignmentValueMask) ==
             PrLayoutAlignment_Normal || layoutIsInlineBox(state.tree, n.parent))
         return PrLayoutAlignment_Normal;
-    return layoutFlexStyle(state.styles, layoutTreeNode(state.tree, n.parent).style).justifyItems;
+    return layoutJustifyItems(state, n.parent);
 }
 
 // Returns the share of `free` that goes before a box aligned by `justify` (css-align-3/#justify-block). `free` is the
@@ -113,14 +113,16 @@ PrLayoutUnit justifyOffset(PrLayoutAlignment justify, LayoutMode mode, const Lay
     }
 }
 
-// Returns true if the in-flow block-level box `node` takes fit-content for an auto inline size, and sets `*justify` to
-// its justify-self. This is the case if it is aligned by a value other than normal or stretch
-// (css-align-3/#justify-block), or if it is semi-replaced and aligned by normal (html/#button-layout). Kept out of line
-// from inlineSizeOf, because most boxes set no alignment.
+// Returns true if the in-flow block-level box `node` sizes an auto inline size as fit-content, and sets `*justify` to
+// its justify-self. That happens when it is aligned by a value other than normal or stretch
+// (css-align-3/#justify-block), or when it is semi-replaced and aligned by normal (html/#button-layout). An alignment
+// from a legacy justify-items does not affect sizing: HTML's align attribute and center element position their
+// descendants (html/#flow-content-3) without changing their sizes. Kept out of line from inlineSizeOf, because most
+// boxes set no alignment.
 PR_NOINLINE bool fitsByJustifying(const LayoutState& state, LayoutNodeIndex node, PrLayoutAlignment* justify) {
     *justify = justifySelfOf(state, node);
     uint32_t value = *justify & kPrLayoutAlignmentValueMask;
-    if (value == PrLayoutAlignment_Normal)
+    if (value == PrLayoutAlignment_Normal || (*justify & PrLayoutAlignmentFlag_Legacy) != 0)
         return layoutTreeNode(state.tree, node).kind == PrLayoutNodeKind_SemiReplaced;
     return value != PrLayoutAlignment_Stretch;
 }
@@ -168,7 +170,10 @@ PrLayoutUnit inlineSizeOf(LayoutState& state, LayoutNodeIndex node, const Layout
                 (n.parent != kPrLayoutNodeNone && layoutTreeNode(state.tree, n.parent).justifiesItems))
             fits = fitsByJustifying(state, node, &justify);
     }
-    bool aligned = fits && (justify & kPrLayoutAlignmentValueMask) != PrLayoutAlignment_Normal;
+    // A legacy alignment, as from HTML's align attribute, positions a box narrower than its space, but an auto size
+    // still fills the space: HTML aligns descendants without sizing them (html/#flow-content-3).
+    bool legacy = (justify & PrLayoutAlignmentFlag_Legacy) != 0;
+    bool aligned = (fits || legacy) && (justify & kPrLayoutAlignmentValueMask) != PrLayoutAlignment_Normal;
     bool table = layoutIsTable(box);
     PrLayoutUnit edges = layoutEdgesInline(e);
     PrLayoutUnit stretch =
@@ -2203,6 +2208,11 @@ const LayoutFragment* layoutViewport(LayoutState& state, uint32_t root, PrLayout
         return viewportOf(state, root, extent);
     }
     return pagesOf(state, root, extent);
+}
+
+PrLayoutAlignment layoutJustifyItems(const LayoutState& state, LayoutNodeIndex node) {
+    const LayoutTreeNode& n = layoutTreeNode(state.tree, node);
+    return n.justifiesItems ? layoutFlexStyle(state.styles, n.style).justifyItems : PrLayoutAlignment_Normal;
 }
 
 } // namespace pr_impl

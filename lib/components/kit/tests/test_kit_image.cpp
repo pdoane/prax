@@ -156,3 +156,58 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     prGpuTextureRelease(device, texture);
     prGpuDeviceDestroy(device);
 }
+
+TEST_CASE("an avatar is a circle of its size, colored by its seed, with the initials of its name or its picture") {
+    KitFixture f;
+    const PrTextureSource* image = whiteImage(64, 64);
+    PrLayoutNode first = kPrLayoutNodeNone;
+    PrLayoutNode again = kPrLayoutNodeNone;
+    PrLayoutNode pictured = kPrLayoutNodeNone;
+    PrLayoutNode named = kPrLayoutNodeNone;
+    PrLayoutNode lone = kPrLayoutNodeNone;
+    PrLayoutNode tabbed = kPrLayoutNodeNone;
+    PrLayoutNode stray = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        PrLayoutNode row = prKitBox(f.kit, root, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Start});
+        first = prKitAvatar(f.kit, row, {.key = 1, .name = "Ann Example", .seed = 7}, {.size = 40});
+        again = prKitAvatar(f.kit, row, {.key = 2, .name = " jean-luc  picard ", .seed = 7}, {});
+        pictured = prKitAvatar(f.kit, row, {.key = 3, .name = "Ann Example", .seed = 7, .image = image}, {.size = 24});
+        named = prKitAvatar(f.kit, row, {.key = 4, .name = "\xC3\x89mile Zola", .seed = 7}, {});
+        lone = prKitAvatar(f.kit, row, {.key = 5, .name = "ann@example.com", .seed = 7}, {});
+        tabbed = prKitAvatar(f.kit, row, {.key = 6, .name = "Ann\tExample", .seed = 7}, {});
+        stray = prKitAvatar(f.kit, row, {.key = 7, .name = "\x80nn Example", .seed = 7}, {});
+    };
+    f.frame();
+    CHECK(prRectWidth(f.bounds(first)) == 40.0f);
+    CHECK(prRectHeight(f.bounds(first)) == 40.0f);
+    CHECK(prRectWidth(f.bounds(again)) == 32.0f);
+    CHECK(prRectWidth(f.bounds(pictured)) == 24.0f);
+    auto decoration = [&](PrLayoutNode node) {
+        PrLayoutStyle record = prLayoutStyleRecord(f.tree, prLayoutNodeStyle(f.tree, node));
+        return prLayoutDecorationStyleRecord(f.tree, record.groups[PrLayoutGroup_Decoration]);
+    };
+    // The avatar is a circle, and the same seed always gives the same color.
+    PrLayoutDecorationStyle look = decoration(first);
+    for (PrLayoutLength radius : look.radii)
+        CHECK(radius.bits == prLayoutLengthPercent(50).bits);
+    PrLayoutDecorationStyle same = decoration(again);
+    CHECK(prMemEquals(&look.background, &same.background, sizeof look.background));
+    // The initials are the first letters of the first and last words; a non-ASCII letter is kept whole.
+    auto initials = [&](PrLayoutNode node) {
+        PrLayoutNode text = prLayoutNodeFirstChild(f.tree, node);
+        return text != kPrLayoutNodeNone ? String(prLayoutNodeText(f.tree, text)) : String();
+    };
+    CHECK(initials(first) == "AE");
+    CHECK(initials(again) == "JP");
+    CHECK(initials(named) == "\xC3\x89Z");
+    CHECK(initials(lone) == "A");
+    // Any white space separates words, and a word that starts with an ill-formed sequence gives no initial.
+    CHECK(initials(tabbed) == "AE");
+    CHECK(initials(stray) == "E");
+    // An image replaces the initials.
+    PrLayoutNode child = prLayoutNodeFirstChild(f.tree, pictured);
+    REQUIRE(child != kPrLayoutNodeNone);
+    CHECK(prLayoutNodeContent(f.tree, child).image == image);
+    prTextureSourceRelease(image);
+    CHECK(kitVerified(f.tree));
+}

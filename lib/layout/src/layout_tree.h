@@ -22,6 +22,7 @@
 #include "layout/src/layout_query.h"
 #include "layout/src/layout_stacking.h"
 #include "layout/src/layout_style.h"
+#include "layout/src/layout_worker.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -126,7 +127,7 @@ struct LayoutTreeNode {
     uint8_t children : 3;
 
     // Element: `justifies` is set if its record sets a justify-self other than auto or normal, and `justifiesItems` if
-    // it sets a justify-items other than normal, so that block layout reads neither if neither is set
+    // it sets a justify-items other than normal or plain legacy. Block layout skips reading both when neither is set
     // (LayoutStyleTraits).
     bool justifies : 1;
     bool justifiesItems : 1;
@@ -261,6 +262,10 @@ struct LayoutPainterRevision {
 struct LayoutTree {
     LayoutStyles* styles;           // owned by the tree
     LayoutTextures* textures;       // owned by the tree, and changed by paints of a const tree
+
+    // True from a worker's job being posted for the tree until the caller waits for the worker, while the tree is the
+    // worker's (prLayoutWorkerPost), which the reads of its nodes check.
+    bool posted;
 
     // --- Nodes ---
 
@@ -467,8 +472,10 @@ inline bool layoutNodeIsValid(const LayoutTree* tree, PrLayoutNode node) {
         tree->nodes.data[index].generation == uint32_t(node >> 32);
 }
 
-// Returns the index of the node that `node` names, or kPrLayoutNodeNone for none. The node is live.
+// Returns the index of the node that `node` names, or kPrLayoutNodeNone for none. The node is live, and the tree is not
+// a worker's, unless this is the worker's job.
 inline LayoutNodeIndex layoutNodeIndex(const LayoutTree* tree, PrLayoutNode node) {
+    PR_ASSERT(layoutWorkerRunsJob() || !tree->posted);
     LayoutNodeIndex index = LayoutNodeIndex(node);
     PR_ASSERT(node == kPrLayoutNodeNone ||
         (index != kPrLayoutNodeNone && index < tree->nodes.count && tree->nodes.data[index].live &&

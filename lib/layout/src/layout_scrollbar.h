@@ -13,7 +13,7 @@ namespace pr_impl {
 
 // An overlay's scrollbar, which takes no room: the band along the box's edge that the pointer finds it in and that its
 // track fills while it shows wide, and its thumb's thickness when thin and when wide, in px.
-constexpr float kLayoutOverlayBand = 12;
+constexpr float kLayoutOverlayBand = kPrLayoutScrollbarOverlayBand;
 constexpr float kLayoutOverlayThin = 6;
 constexpr float kLayoutOverlayWide = 8;
 

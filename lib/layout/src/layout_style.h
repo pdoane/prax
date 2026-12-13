@@ -111,7 +111,7 @@ struct LayoutStyleTraits {
     bool mayStack;                  // a box styled by it that is not the root may make a stacking context
     uint8_t children;               // the LayoutChildren of an element styled by it
     bool justifies;                 // its justify-self is neither auto nor normal
-    bool justifiesItems;            // its justify-items is not normal
+    bool justifiesItems;            // justify-items is not normal
     bool composites;                // its opacity is below one, or `layer`, or its compositing group makes a group
     bool transforms;                // its effects group has a transform other than the identity (layoutHasTransform)
     bool fixedBackground;           // a background layer of its decoration is fixed to the viewport

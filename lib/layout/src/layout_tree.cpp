@@ -342,7 +342,9 @@ void markDirtyIn(LayoutTree* tree, LayoutNodeIndex node, Reach reach) {
 
 // Records that the inputs of the node's layout changed, as markDirtyIn does. A tree without page-margin boxes walks
 // without looking for them.
-void markDirty(LayoutTree* tree, LayoutNodeIndex node, Reach reach = Reach_Holders) {
+void markDirty(LayoutTree* tree, LayoutNodeIndex node, Reach reach = Reach_Holders);
+
+void markDirty(LayoutTree* tree, LayoutNodeIndex node, Reach reach) {
     if (tree->styles->pageMarginGroups != 0)
         markDirtyIn<true>(tree, node, reach);
     else
@@ -1293,7 +1295,9 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
         layoutStackingInserted(tree, index);
     for (LayoutNodeIndex child = n.first; items && child != kPrLayoutNodeNone; child = nodeAt(tree, child).next)
         markDirty(tree, child);
-    // A child whose justify-self is auto takes the box's justify-items.
+    // A child with justify-self auto uses the box's justify-items. Read the records' justify-items only if their flex
+    // groups differ. A legacy value reaches further descendants through their own styles, whose plain legacy computes
+    // to it.
     if ((changed & kFlex) != 0 &&
             layoutFlexStyle(tree->styles, was).justifyItems != layoutFlexStyle(tree->styles, style).justifyItems) {
         for (LayoutNodeIndex child = n.first; child != kPrLayoutNodeNone; child = nodeAt(tree, child).next) {

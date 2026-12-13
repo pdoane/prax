@@ -200,6 +200,25 @@ struct KitFixture {
         return prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
     }
 
+    // Returns the node of the viewport's tree, at the last layout, that the interface keyed `key` among its parent's
+    // children (prUiLayoutKey), or kPrLayoutNodeNone.
+    PrLayoutNode find(PrUiKey key) {
+        PrLayoutNode node = prLayoutTreeRoot(tree);
+        while (node != kPrLayoutNodeNone) {
+            PrLayoutNode parent = prLayoutNodeParent(tree, node);
+            if (parent != kPrLayoutNodeNone && prLayoutNodeKey(tree, node) == prUiLayoutKey(ui, parent, key))
+                return node;
+            // Preorder: the first child, or else the next sibling of the node or of its nearest ancestor that has one.
+            PrLayoutNode next = prLayoutNodeFirstChild(tree, node);
+            while (next == kPrLayoutNodeNone && node != kPrLayoutNodeNone) {
+                next = prLayoutNodeNextSibling(tree, node);
+                node = prLayoutNodeParent(tree, node);
+            }
+            node = next;
+        }
+        return kPrLayoutNodeNone;
+    }
+
     // Returns the center of a node's border box.
     PrVec2 center(PrLayoutNode node) {
         PrRect r = bounds(node);

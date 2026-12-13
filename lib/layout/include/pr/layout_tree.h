@@ -120,6 +120,10 @@ typedef uint8_t PrLayoutScrollbarKind;
 PR_CONSTANT float kPrLayoutScrollbarWidth = 15.0f;
 PR_CONSTANT float kPrLayoutScrollbarThinWidth = 11.0f;
 
+// The width, in px, of the strip along a box's edge where an overlay scrollbar is drawn. The scrollbar takes up no
+// space, so content that must not be covered by it, such as a table's last column, leaves this much space clear.
+PR_CONSTANT float kPrLayoutScrollbarOverlayBand = 12.0f;
+
 // Sets or returns the kind of the tree's scrollbars. Setting another kind lays the tree out and paints it again at its
 // next layout.
 void prLayoutTreeSetScrollbarKind(PrLayoutTree* tree, PrLayoutScrollbarKind kind);

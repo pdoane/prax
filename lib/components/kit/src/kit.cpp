@@ -51,6 +51,7 @@ void makeLooks(PrKit& kit) {
     look(PrKitLookId_ButtonPrimary, p.accent, p.accentHover, p.accentPress, p.accent, p.accentText, p.textInverse);
     look(PrKitLookId_ButtonGhost, clear, p.bg3, p.bg4, clear, p.text2, p.text2);
     look(PrKitLookId_ButtonDanger, p.bg3, p.bg4, p.bg2, p.line2, p.danger, p.text2);
+    look(PrKitLookId_ButtonLink, clear, clear, clear, clear, p.accent, p.accent);
     look(PrKitLookId_ButtonSelected, p.accentWeak, p.accentWeak, p.accentWeak, clear, p.accent, p.accent);
     // A disabled control keeps its shape and loses its color: a quiet fill, or none for a ghost, and faint text.
     look(PrKitLookId_ButtonDisabled, p.bg2, p.bg2, p.bg2, p.line1, p.text4, p.text4);
@@ -339,6 +340,10 @@ void KitFill::make(const PrKit& kit, PrLayoutDecorationStyle& decoration) const 
         fill = kitMix(kitMix(l.fill[PrKitState_Rest], l.fill[PrKitState_Hover], hover), l.fill[PrKitState_Press], press);
     decoration.background = kitColor16(fill);
     kitSetBorderColor(decoration, l.border);
+    if (underline) {
+        decoration.textDecorationLine = PrLayoutTextDecorationLine_Underline;
+        decoration.textDecorationColor = kitColor16(l.text);
+    }
     if (ring) {
         decoration.outlineColor = kitColor16(kit.theme.palette.accent);
         decoration.outlineStyle = PrDrawBorderStyle_Solid;

@@ -312,11 +312,20 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                 return;
             uint32_t start = effect->values.values.count;
             bool base = false;
-            if (run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
+            PrCssKeyword keyword = cssValueRunKeyword(run);
+            // Plain legacy, which initial and unset give too, computes to the parent's justify-items if that is legacy
+            // (css-align-3/#valdef-justify-items-legacy).
+            bool legacy = keyword == PrCssKeyword_Legacy || keyword == PrCssKeyword_Initial ||
+                keyword == PrCssKeyword_Unset;
+            if (property == PrCssProperty_JustifyItems && legacy && context.parent != nullptr &&
+                    context.parent->legacyItems != CssLegacyItems_None) {
+                CssValueNode nodes[2];
+                cssValuePoolAddRun(&effect->values, cssLegacyItemsValue(context.parent->legacyItems, nodes));
+                effect->inheritsReset = true;
+            } else if (run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
                     cssIsCssWideKeyword(cssValueKeyword(run.values))) {
                 // initial, inherit and unset give the values that they give in a declaration. revert gives the user
                 // agent's value, and revert-layer and revert-rule the base value.
-                PrCssKeyword keyword = cssValueKeyword(run.values);
                 bool inherits = keyword == PrCssKeyword_Inherit ||
                     (keyword == PrCssKeyword_Unset && bitsetTest(kCssPropertyInherited, property));
                 if (keyword == PrCssKeyword_RevertLayer || keyword == PrCssKeyword_RevertRule) {
@@ -958,6 +967,8 @@ const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const P
         }
         style->groups[g] = cssStyleEnd(builder, CssStyleGroup(g));
     }
+    // An animated justify-items passes its legacy position to the children whose own value is plain legacy.
+    style->legacyItems = cssLegacyItems(cssComputedValue(style, PrCssProperty_JustifyItems));
     cssComputedStyleSetFontBases(style);
     return style;
 }

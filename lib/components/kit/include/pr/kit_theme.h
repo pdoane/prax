@@ -30,6 +30,7 @@ typedef struct PrKitPalette {
     PrColor accent;
     PrColor accentWeak;             // a selected item's wash
     PrColor textSelection;          // the background of selected text, which the text stays readable over
+    PrColor textMatch;              // background highlight for search matches; text stays readable over it
     PrColor accentText;             // text over an accent fill
     PrColor accentHover;
     PrColor accentPress;
@@ -103,6 +104,7 @@ enum {
     PrKitWrap_Wrap,                 // breaks onto additional lines, inside a word that fits no line
     PrKitWrap_Nowrap,               // stays on one line, extending past the box
     PrKitWrap_Clip,                 // stays on one line, cut at the box
+    PrKitWrap_Ellipsis,             // one line, cut off at the box's edge and ended with an ellipsis
 };
 typedef uint8_t PrKitWrap;
 
@@ -158,6 +160,7 @@ enum {
     PrKitLookId_ButtonPrimary,
     PrKitLookId_ButtonGhost,
     PrKitLookId_ButtonDanger,
+    PrKitLookId_ButtonLink,
     PrKitLookId_ButtonSelected,         // a button toggled on, as a toolbar's tool
     PrKitLookId_ButtonDisabled,
     PrKitLookId_ButtonGhostDisabled,

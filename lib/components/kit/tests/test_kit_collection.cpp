@@ -195,10 +195,17 @@ struct TreeScene {
 struct TableScene {
     static constexpr uint32_t kRows = 100;
     KitFixture& f;
+    uint32_t count = kRows;         // the rows that the table shows, at most kRows
     float width = 400;
     bool limited = false;           // the width is the table's most, and the table fills its parent's width up to it
     float nameWidth = 120;
-    PrKitTableSort sort{.column = kPrKitColumnNone};
+    PrKitTableSort sort{};
+    float widths[3] = {};
+    bool bound = false;             // the table stores its widths in `widths`
+    uint32_t resizes = 0;
+    bool hidden[3] = {};
+    bool hiding = false;            // the table stores its hidden flags in `hidden`
+    uint32_t toggles = 0;
     PrKitSelection selection{};
     bool selected[kRows] = {};
     uint32_t order[kRows] = {};
@@ -212,11 +219,19 @@ struct TableScene {
 
     void build(PrLayoutNode root) {
         const PrKitTableColumn columns[] = {
-            {.label = "NAME", .width = nameWidth, .flex = PrKitFlex_Fill, .sortable = true},
-            {.label = "TYPE", .width = 80, .sortable = true},
-            {.label = "SIZE", .width = 60, .align = PrKitTextAlign_End},
+            {.label = "NAME", .width = nameWidth, .flex = PrKitFlex_Fill, .sortable = true, .resizable = true},
+            {.label = "TYPE", .width = 80, .sortable = true, .resizable = true, .hideable = true},
+            {.label = "SIZE", .width = 60, .align = PrKitTextAlign_End, .sortable = true, .hideable = true},
         };
-        PrKitTable table{.count = kRows, .selection = &selection, .columns = columns, .columnCount = 3, .sort = &sort};
+        PrKitTable table{
+            .count = count,
+            .selection = &selection,
+            .columns = columns,
+            .columnCount = 3,
+            .sort = &sort,
+            .widths = bound ? widths : nullptr,
+            .hidden = hiding ? hidden : nullptr,
+        };
         PrKitListViewStyle style{
             .rowHeight = kRowHeight,
             .place = {.width = prKitPx(width), .height = prKitPx(kViewHeight), .flex = PrKitFlex_Fixed},
@@ -227,8 +242,12 @@ struct TableScene {
         rows = rowsOf(f, view);
         if (prKitSorted(f.kit, view))
             ++sorts;
+        if (prKitResized(f.kit, view))
+            ++resizes;
+        if (prKitColumnsToggled(f.kit, view))
+            ++toggles;
         for (uint32_t i = 0; i < kRows; ++i)
-            order[i] = sort.column != kPrKitColumnNone && sort.descending ? kRows - 1 - i : i;
+            order[i] = sort.count != 0 && sort.keys[0].descending ? kRows - 1 - i : i;
         for (uint32_t i = rows.first; i < rows.first + rows.count; ++i) {
             PrLayoutNode row = prKitTableRow(f.kit, view, {.index = i, .item = order[i], .selected = selected[i]});
             cells[i][0] = prKitTableCell(f.kit, row, {.column = 0, .text = "Entity", .icon = PrIconKind_Cube});
@@ -478,8 +497,33 @@ TEST_CASE("Space toggles the lead, and the accelerator's A selects every row") {
     f.key('A', PrAppModifierFlag_Super);
     f.frame();
     CHECK(scene.selectedCount() == 50);
-    CHECK(scene.selection.anchor == 0);
-    CHECK(scene.selection.lead == 49);
+    // The cursor stays on the same row.
+    CHECK(scene.selection.lead == 1);
+}
+
+TEST_CASE("keys bring a cursor left past the last row back to the rows, and select all scrolls nowhere past them") {
+    KitFixture f;
+    ListScene scene(f);
+    scene.count = 50;
+    f.frame();
+    f.frame();
+    scene.clickRow(1);
+    // The rows shrink under the cursor, which the application keeps.
+    scene.selection = PrKitSelection{.anchor = 40, .lead = 45};
+    scene.count = 10;
+    f.frame();
+    f.frame();
+    f.key('A', PrAppModifierFlag_Super);
+    f.frame();
+    CHECK(scene.selectedCount() == 10);
+    CHECK(scene.selection.lead == 9);
+    CHECK(scene.selection.anchor == 9);
+    f.key(' ');
+    f.frame();
+    CHECK(scene.selectedCount() == 9);
+    CHECK(!scene.selected[9]);
+    CHECK(scene.scrollY() == doctest::Approx(0.0f));
+    CHECK(kitVerified(f.tree));
 }
 
 TEST_CASE("a list bound to no selection takes no focus and no keys") {
@@ -687,26 +731,353 @@ TEST_CASE("a table's columns line up under their headings, and a fill column tak
     CHECK(kitVerified(f.tree));
 }
 
-TEST_CASE("a click on a sortable heading sorts by its column, and a second click reverses the order") {
+TEST_CASE("a row's label that is cut ends in an ellipsis, and shows its whole text in a tooltip") {
+    KitFixture f;
+    PrKitSelection selection{};
+    PrLayoutNode labels[2] = {};
+    PrStringView texts[2] = {"A label far too long to fit in the narrow list that holds it", "Short"};
+    f.build = [&](PrLayoutNode root) {
+        PrLayoutNode view = prKitListView(f.kit, root, {.count = 2, .selection = &selection},
+            {.rowHeight = 24, .place = {.width = prKitPx(120), .height = prKitPx(200), .flex = PrKitFlex_Fixed}});
+        for (uint32_t i = 0; i < 2; ++i) {
+            PrLayoutNode row = prKitListRow(f.kit, view, {.index = i, .item = i});
+            labels[i] = prKitRowLabel(f.kit, row, {.text = texts[i]}, PrKitTone_Primary);
+        }
+    };
+    f.frame();
+    f.frame();
+    // The cut-off text's line extends past its label's box, which is how the label detects the cut.
+    for (uint32_t i = 0; i < 2; ++i) {
+        PrLayoutRect line{};
+        REQUIRE(prLayoutNodeTextRangeBoxes(f.tree, prLayoutNodeFirstChild(f.tree, labels[i]), 0,
+            uint32_t(texts[i].size), PrLayoutCoordinates_Viewport, &line, 1) == 1);
+        PrRect box = f.bounds(labels[i]);
+        CHECK((prLayoutUnitToPx(line.right) > box.right) == (i == 0));
+    }
+    // Hovering over the cut-off label shows the tooltip after its delay; hovering over the complete label shows
+    // nothing.
+    f.move(f.center(labels[1]));
+    f.frame();
+    f.frame(1.0);
+    uint32_t whole = f.paintedCommands();
+    f.move(f.center(labels[0]));
+    f.frame();
+    f.frame(1.0);
+    CHECK(f.paintedCommands() > whole);
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a table keeps an overlay scrollbar's band clear of its last column, and its headings over their columns") {
+    KitFixture f;
+    f.preferences.scrollbarsTakeSpace = false;
+    TableScene scene(f);
+    f.frame();
+    f.frame();
+    REQUIRE(prLayoutTreeScrollbarKind(f.tree) == PrLayoutScrollbarKind_Overlay);
+    PrLayoutNode row = prLayoutNodeParent(f.tree, scene.cells[0][2]);
+    PrRect view = f.bounds(prLayoutNodeParent(f.tree, prLayoutNodeParent(f.tree, row)));
+    PrRect last = f.bounds(scene.cells[0][2]);
+    CHECK(last.right <= view.right - kPrLayoutScrollbarOverlayBand);
+    PrRect heading = f.bounds(scene.heading(2));
+    CHECK(heading.right == doctest::Approx(last.right));
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a table whose rows all fit keeps no band clear for an overlay scrollbar, which never shows") {
+    KitFixture f;
+    f.preferences.scrollbarsTakeSpace = false;
+    TableScene scene(f);
+    scene.count = 3;
+    f.frame();
+    f.frame();
+    REQUIRE(prLayoutTreeScrollbarKind(f.tree) == PrLayoutScrollbarKind_Overlay);
+    PrLayoutNode row = prLayoutNodeParent(f.tree, scene.cells[0][2]);
+    PrRect bounds = f.bounds(row);
+    PrRect last = f.bounds(scene.cells[0][2]);
+    CHECK(last.right > bounds.right - kPrLayoutScrollbarOverlayBand);
+    CHECK(f.bounds(scene.heading(2)).right == doctest::Approx(last.right));
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a table narrower than its columns keeps its rows as wide as their cells, and the scrollbar band clear") {
+    KitFixture f;
+    f.preferences.scrollbarsTakeSpace = false;
+    TableScene scene(f);
+    scene.width = 150;
+    scene.limited = true;
+    // The fixed TYPE column was resized wider than its own width.
+    scene.bound = true;
+    scene.widths[1] = 150;
+    f.frame();
+    f.frame();
+    REQUIRE(prLayoutTreeScrollbarKind(f.tree) == PrLayoutScrollbarKind_Overlay);
+    PrLayoutNode row = prLayoutNodeParent(f.tree, scene.cells[0][2]);
+    PrRect bounds = f.bounds(row);
+    CHECK(f.bounds(scene.cells[0][1]).right - f.bounds(scene.cells[0][1]).left == doctest::Approx(150));
+    CHECK(f.bounds(scene.cells[0][2]).right <= bounds.right - kPrLayoutScrollbarOverlayBand);
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a click on a sortable heading makes its column the first key, and the columns sorted by before follow it") {
     KitFixture f;
     TableScene scene(f);
     f.frame();
-    f.click(f.center(scene.heading(2)));
-    f.frame();
-    CHECK(scene.sort.column == kPrKitColumnNone);
+    // A heading that cannot sort ignores clicks. SIZE is sortable here, so the test checks the keys after each click.
     f.click(f.center(scene.heading(0)));
     f.frame();
-    CHECK(scene.sort.column == 0);
-    CHECK_FALSE(scene.sort.descending);
+    REQUIRE(scene.sort.count == 1);
+    CHECK(scene.sort.keys[0].column == 0);
+    CHECK_FALSE(scene.sort.keys[0].descending);
     CHECK(scene.sorts == 1);
+    // A second click reverses the first key.
     f.click(f.center(scene.heading(0)));
     f.frame();
-    CHECK(scene.sort.descending);
+    CHECK(scene.sort.keys[0].descending);
+    // Clicking another column makes it the first key, and the previous keys follow in their original order.
     f.click(f.center(scene.heading(1)));
     f.frame();
-    CHECK(scene.sort.column == 1);
-    CHECK_FALSE(scene.sort.descending);
-    CHECK(scene.sorts == 3);
+    REQUIRE(scene.sort.count == 2);
+    CHECK(scene.sort.keys[0].column == 1);
+    CHECK_FALSE(scene.sort.keys[0].descending);
+    CHECK(scene.sort.keys[1].column == 0);
+    CHECK(scene.sort.keys[1].descending);
+    // Clicking a column that is already a later key moves it to the front, removing its later entry.
+    f.click(f.center(scene.heading(2)));
+    f.frame();
+    f.click(f.center(scene.heading(0)));
+    f.frame();
+    REQUIRE(scene.sort.count == 3);
+    CHECK(scene.sort.keys[0].column == 0);
+    CHECK_FALSE(scene.sort.keys[0].descending);
+    CHECK(scene.sort.keys[1].column == 2);
+    CHECK(scene.sort.keys[2].column == 1);
+    CHECK(scene.sorts == 5);
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a drag of a resizable column's edge moves width from the column after it, and the cells follow") {
+    KitFixture f;
+    TableScene scene(f);
+    scene.bound = true;
+    f.frame();
+    f.frame();
+    PrRect name = f.bounds(scene.heading(0));
+    PrRect type = f.bounds(scene.heading(1));
+    float nameWidth = name.right - name.left;
+    float typeWidth = type.right - type.left;
+    // The resize handle sits at the end of NAME's heading.
+    PrVec2 edge{name.right - 2, (name.top + name.bottom) / 2};
+    // Presses, moves and releases the pointer, one frame per step.
+    auto drag = [&](PrVec2 from, PrVec2 to) {
+        f.move(from);
+        f.frame();
+        f.push(PrAppEvent{.kind = PrAppEventKind_PointerDown, .pointer = {.position = from, .clicks = 1}});
+        f.frame();
+        f.move(to);
+        f.frame();
+        f.push(PrAppEvent{.kind = PrAppEventKind_PointerUp, .pointer = {.position = to}});
+        f.frame();
+    };
+    drag(edge, PrVec2{edge.x - 30, edge.y});
+    CHECK(scene.resizes >= 1);
+    CHECK(scene.widths[0] == doctest::Approx(nameWidth - 30));
+    CHECK(scene.widths[1] == doctest::Approx(typeWidth + 30));
+    PrRect cell = f.bounds(scene.cells[0][1]);
+    CHECK(cell.right - cell.left == doctest::Approx(typeWidth + 30));
+    CHECK(f.bounds(scene.heading(1)).left == doctest::Approx(cell.left));
+    // A column does not shrink below the minimum width.
+    name = f.bounds(scene.heading(0));
+    edge = PrVec2{name.right - 2, (name.top + name.bottom) / 2};
+    drag(edge, PrVec2{edge.x - 400, edge.y});
+    CHECK(scene.widths[0] == doctest::Approx(kPrKitColumnMinWidth));
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a column's edge stays at its limit until the pointer comes back past it, and a cancel puts it back") {
+    KitFixture f;
+    TableScene scene(f);
+    scene.bound = true;
+    f.frame();
+    f.frame();
+    PrRect name = f.bounds(scene.heading(0));
+    float nameWidth = name.right - name.left;
+    REQUIRE(nameWidth > kPrKitColumnMinWidth + 20);
+    PrVec2 edge{name.right - 2, (name.top + name.bottom) / 2};
+    f.move(edge);
+    f.frame();
+    f.push(PrAppEvent{.kind = PrAppEventKind_PointerDown, .pointer = {.position = edge, .clicks = 1}});
+    f.frame();
+    // Far past the least width, and back by less than the overshoot: the column stays at the least width.
+    f.move(PrVec2{edge.x - nameWidth - 200, edge.y});
+    f.frame();
+    CHECK(scene.widths[0] == doctest::Approx(kPrKitColumnMinWidth));
+    f.move(PrVec2{edge.x - nameWidth - 100, edge.y});
+    f.frame();
+    CHECK(scene.widths[0] == doctest::Approx(kPrKitColumnMinWidth));
+    // Back to 10 px left of where the drag began: the edge is under the pointer again.
+    f.move(PrVec2{edge.x - 10, edge.y});
+    f.frame();
+    CHECK(scene.widths[0] == doctest::Approx(nameWidth - 10));
+    f.push(PrAppEvent{.kind = PrAppEventKind_PointerUp, .pointer = {.position = PrVec2{edge.x - 10, edge.y}}});
+    f.frame();
+    CHECK(scene.widths[0] == doctest::Approx(nameWidth - 10));
+    // A cancelled drag puts the columns back as they were when it began.
+    edge.x -= 10;
+    f.move(edge);
+    f.frame();
+    f.push(PrAppEvent{.kind = PrAppEventKind_PointerDown, .pointer = {.position = edge, .clicks = 1}});
+    f.frame();
+    f.move(PrVec2{edge.x - 20, edge.y});
+    f.frame();
+    CHECK(scene.widths[0] == doctest::Approx(nameWidth - 30));
+    f.push(PrAppEvent{.kind = PrAppEventKind_PointerCancel, .pointer = {.position = PrVec2{edge.x - 20, edge.y}}});
+    f.frame();
+    CHECK(scene.widths[0] == doctest::Approx(nameWidth - 10));
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("select all selects every row and leaves the cursor and the view where they were") {
+    KitFixture f;
+    TableScene scene(f);
+    f.frame();
+    f.click(f.center(scene.cells[2][0]));
+    f.frame();
+    // The view scrolls away from the cursor's row first.
+    PrLayoutNode view = scene.scroller();
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = f.center(view), .delta = PrVec2{0, 600}}});
+    f.frame();
+    float before = prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y);
+    REQUIRE(before > 0.0f);
+    f.key('A', PrAppModifierFlag_Super);
+    f.frame();
+    uint32_t selected = 0;
+    for (bool held : scene.selected)
+        selected += held ? 1 : 0;
+    CHECK(selected == TableScene::kRows);
+    CHECK(scene.selection.lead == 2);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y) == doctest::Approx(before));
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a key that leaves the cursor where it was still scrolls its row back into view") {
+    KitFixture f;
+    TableScene scene(f);
+    f.frame();
+    f.click(f.center(scene.cells[0][0]));
+    f.frame();
+    PrLayoutNode view = scene.scroller();
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = f.center(view), .delta = PrVec2{0, 600}}});
+    f.frame();
+    REQUIRE(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y) > 0.0f);
+    f.key(PrAppKey_Home);
+    f.frame();
+    CHECK(scene.selection.lead == 0);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y) == doctest::Approx(0));
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a hidden column is left out of the header and the rows, and the next column shown takes its place") {
+    KitFixture f;
+    TableScene scene(f);
+    scene.hiding = true;
+    f.frame();
+    f.frame();
+    PrRect name = f.bounds(scene.heading(0));
+    PrRect type = f.bounds(scene.heading(1));
+    PrRect before = f.bounds(scene.heading(2));
+    scene.hidden[1] = true;
+    f.frame();
+    f.frame();
+    CHECK(scene.cells[0][1] == kPrLayoutNodeNone);
+    // SIZE is now the header's second heading, at its previous position, and NAME, a Fill column, takes TYPE's space.
+    PrRect size = f.bounds(scene.heading(1));
+    CHECK(size.left == doctest::Approx(before.left));
+    CHECK(f.bounds(scene.heading(0)).right == doctest::Approx(name.right + (before.left - type.left)));
+    PrRect cell = f.bounds(scene.cells[0][2]);
+    CHECK(cell.left == doctest::Approx(size.left));
+    CHECK(cell.right == doctest::Approx(size.right));
+    // With NAME also hidden, SIZE is the first column and has no gap before it.
+    scene.hidden[0] = true;
+    f.frame();
+    f.frame();
+    CHECK(f.bounds(scene.heading(0)).left == doctest::Approx(name.left));
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a heading's menu shows and hides the hideable columns, and leaves one column shown") {
+    KitFixture f;
+    TableScene scene(f);
+    scene.hiding = true;
+    f.frame();
+    f.frame();
+    // A secondary click on a heading opens the menu at that spot, with one item each for TYPE and SIZE.
+    auto openMenu = [&]() {
+        PrVec2 at = f.center(scene.heading(0));
+        f.push(PrAppEvent{.kind = PrAppEventKind_PointerDown, .pointer = {.position = at, .button = 1}});
+        f.push(PrAppEvent{.kind = PrAppEventKind_PointerUp, .pointer = {.position = at, .button = 1}});
+        f.frame();
+        f.frame();
+        return at;
+    };
+    auto item = [&](PrVec2 at, uint32_t index) {
+        return PrVec2{at.x + 40, at.y + 1 + kPrKitSpace1 + kPrKitHeightSm * (float(index) + 0.5f)};
+    };
+    PrVec2 at = openMenu();
+    f.click(item(at, 0));
+    f.frame();
+    f.frame();
+    CHECK(scene.hidden[1]);
+    CHECK(scene.toggles == 1);
+    CHECK(scene.cells[0][1] == kPrLayoutNodeNone);
+    // TYPE is shown again.
+    at = openMenu();
+    f.click(item(at, 0));
+    f.frame();
+    f.frame();
+    CHECK_FALSE(scene.hidden[1]);
+    CHECK(scene.toggles == 2);
+    // With NAME and TYPE hidden by the application, the menu does not hide SIZE, the last visible column.
+    scene.hidden[0] = true;
+    scene.hidden[1] = true;
+    f.frame();
+    f.frame();
+    at = openMenu();
+    f.click(item(at, 1));
+    f.frame();
+    f.frame();
+    CHECK_FALSE(scene.hidden[2]);
+    CHECK(scene.toggles == 2);
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a table's cells mark the words of its search, without regard to case, one highlight where they meet") {
+    KitFixture f;
+    PrLayoutNode cell = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        const PrKitTableColumn columns[] = {{.label = "NAME", .width = 200}};
+        const PrStringView search[] = {"MESH", "sh a"};
+        PrKitTable table{.count = 1, .columns = columns, .columnCount = 1, .search = search, .searchCount = 2};
+        PrKitListViewStyle style{
+            .rowHeight = kRowHeight,
+            .place = {.width = prKitPx(300), .height = prKitPx(100), .flex = PrKitFlex_Fixed},
+        };
+        PrLayoutNode view = prKitTable(f.kit, root, table, style);
+        PrLayoutNode row = prKitTableRow(f.kit, view, {.index = 0, .item = 1});
+        cell = prKitTableCell(f.kit, row, {.column = 0, .text = "Mesh and mesh"});
+    };
+    f.frame();
+    f.frame();
+    PrLayoutNode text = prLayoutNodeFirstChild(f.tree, prLayoutNodeFirstChild(f.tree, cell));
+    REQUIRE(text != kPrLayoutNodeNone);
+    CHECK(prLayoutNodeText(f.tree, text) == "Mesh and mesh");
+    // The "Mesh" and "sh a" matches overlap, so they form one highlight.
+    PrLayoutHighlight highlights[3];
+    REQUIRE(prLayoutNodeHighlights(f.tree, text, highlights, 3) == 2);
+    CHECK(highlights[0].start == 0);
+    CHECK(highlights[0].end == 6);
+    CHECK(highlights[1].start == 9);
+    CHECK(highlights[1].end == 13);
+    CHECK(highlights[0].background.a != 0);
     CHECK(kitVerified(f.tree));
 }
 
@@ -865,5 +1236,37 @@ TEST_CASE("in a grid, Up and Down move the lead by a row of tiles, and Left and 
     CHECK(scene.selection.lead == 2);
     CHECK(scene.selected[2]);
     CHECK(scene.selected[6]);
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a snug column sits a list row's gap from the one before it, and a heading shows its column's icon") {
+    KitFixture f;
+    PrKitSelection selection{};
+    PrLayoutNode cells[3] = {};
+    PrLayoutNode table = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        const PrKitTableColumn columns[] = {
+            {.label = "A", .width = 12},
+            {.icon = PrIconKind_HardDrive, .width = 14, .snug = true},
+            {.label = "Name", .width = 100, .flex = PrKitFlex_Fill},
+        };
+        PrLayoutNode box = prKitBox(f.kit, root, {}, {.place = {.width = prKitPx(300), .height = prKitPx(200)}});
+        table = prKitTable(f.kit, box, {.count = 1, .selection = &selection, .columns = columns, .columnCount = 3},
+            {.rowHeight = 24, .place = {.flex = PrKitFlex_Fill}});
+        PrLayoutNode row = prKitTableRow(f.kit, table, {.index = 0, .item = 1});
+        cells[0] = prKitTableCell(f.kit, row, {.column = 0, .text = "x"});
+        cells[1] = prKitTableCell(f.kit, row, {.column = 1, .icon = PrIconKind_HardDrive});
+        cells[2] = prKitTableCell(f.kit, row, {.column = 2, .text = "name"});
+    };
+    f.frame();
+    f.frame();
+    // The snug column starts 4 px after the previous one, and the next column the table's 12 px.
+    CHECK(f.bounds(cells[1]).left - f.bounds(cells[0]).right == doctest::Approx(4));
+    CHECK(f.bounds(cells[2]).left - f.bounds(cells[1]).right == doctest::Approx(12));
+    // The second heading holds the icon; the header's scroll port contains the row of headings.
+    PrLayoutNode headings = prLayoutNodeFirstChild(f.tree, prLayoutNodeFirstChild(f.tree, table));
+    PrLayoutNode heading = prLayoutNodeNextSibling(f.tree, prLayoutNodeFirstChild(f.tree, headings));
+    PrRect icon = f.bounds(prLayoutNodeFirstChild(f.tree, heading));
+    CHECK(icon.right > icon.left);
     CHECK(kitVerified(f.tree));
 }
