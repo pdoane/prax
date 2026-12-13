@@ -332,6 +332,50 @@ def exr(args):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# av1
+
+# The cases of the av1 benchmark, under third_party: AVIF files of the AVIF specification's test files, from Microsoft
+# and Link-U, of each bit depth and subsampling, small and 4K, a grid, and frames with and without CDEF, loop
+# restoration and film grain; and the first frame of the 8-bit test vector of film grain.
+AV1_CASES = (
+    "av1-avif/testFiles/Microsoft/Summer_Nature_4k.avif",
+    "av1-avif/testFiles/Microsoft/bbb_4k.avif",
+    "av1-avif/testFiles/Microsoft/Mexico.avif",
+    "av1-avif/testFiles/Microsoft/Mexico_YUV444.avif",
+    "av1-avif/testFiles/Microsoft/Chimera_10bit_cropped_to_1920x1008.avif",
+    "av1-avif/testFiles/Microsoft/kids_720p.avif",
+    "av1-avif/testFiles/Microsoft/Summer_in_Tomsk_720p_5x4_grid.avif",
+    "av1-avif/testFiles/Link-U/hato.profile0.8bpc.yuv420.no-cdef.avif",
+    "av1-avif/testFiles/Link-U/hato.profile2.10bpc.yuv422.no-cdef.no-restoration.avif",
+    "av1-avif/testFiles/Link-U/hato.profile2.12bpc.yuv422.monochrome.avif",
+    "av1-avif/testFiles/Link-U/fox.profile1.10bpc.yuv444.avif",
+    "av1-avif/testFiles/Link-U/fox.profile2.12bpc.yuv420.avif",
+    "av1-avif/testFiles/Link-U/kimono.avif",
+    "aom-test-vectors/av1-1-b8-23-film_grain-50.ivf",
+)
+
+
+def av1_files(cases=()):
+    """Returns the paths of the benchmark's files, those of `cases` if any are named, and exits if one is missing."""
+    paths = [os.path.join(common.ROOT, "third_party", case) for case in AV1_CASES]
+    if not all(os.path.exists(path) for path in paths):
+        sys.exit("the av1 benchmark's files are missing; run ./dev.sh fetch av1_avif aom_test_vectors")
+    return [path for path in paths if not cases or any(word in os.path.basename(path) for word in cases)]
+
+
+def av1_options(parser):
+    parser.add_argument("cases", nargs="*", help="cases by a word of the file's name, as 4k or fox; every case by "
+                        "default")
+
+
+def av1(args):
+    """Runs av1_bench over each case. Each row is lib/av1's cost of decoding a case's frames, or lib/image's of decoding
+    an AVIF file whole to RGB, filed as prax."""
+    paths = av1_files(args.cases)
+    return by_engine(args, "av1_bench", paths), paths
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # js
 
 # The scripts that js_bench runs in each engine, one case each.

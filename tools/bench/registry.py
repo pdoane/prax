@@ -185,6 +185,9 @@ BENCHES = [
           run=engine.exr, options=engine.exr_options,
           sources=[os.path.join(common.ROOT, "tools", "suite", "exr", name)
                    for name in ("exr_check.cpp", "exr_image.cpp")]),
+    Bench("av1", "AVIF images and AV1 key frames decoded by lib/av1, and AVIF files decoded to RGB by lib/image",
+          ["av1_bench"], fetch=["av1_avif", "aom_test_vectors"], run=engine.av1, options=engine.av1_options,
+          sources=[os.path.join(common.ROOT, "tools", "bench", name) for name in ("av1_bench.cpp", "av1_cases.cpp")]),
     Bench("image-decode", "WPT's PNG and JPEG images decoded",
           ["image_bench"], fetch=["wpt"], run=engine.image_decode, options=engine.image_decode_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "image_bench.cpp")]),

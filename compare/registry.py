@@ -48,7 +48,7 @@ DOMAINS = [
     Domain("exr", "lib/exr beside OpenEXR; --record writes the exr suite's digests",
            ["exr_compare"], ["openexr_images"], exr.run),
     Domain("av1", "lib/av1 beside dav1d and the AVIF codec beside libavif; --record writes the av1 and avif suites' "
-           "digests", ["av1_compare", "avif_compare"],
+           "digests", ["av1_compare", "avif_compare", "av1_speed"] + (["av1_speed_asm"] if av1.asm() else []),
            ["av1_avif", "libavif_test_data", "aom_test_vectors"], av1.run),
     Domain("lottie", "rlottie's renders, captured as the rlottie suite's references",
            ["rlottie_reference"], ["lottie_corpora"], lottie.run),

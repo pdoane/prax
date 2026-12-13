@@ -556,15 +556,16 @@ def check_linkage(report, path, text):
     """Only the public headers give C linkage. A definition takes it from the declaration that it implements, so
     internal code opens no extern "C" block and defines nothing with it. Internal code declares with C linkage only
     what C defines: a compiler intrinsic, whose name starts with an underscore, a function of the C library that
-    C_LIBRARY names, a tree-sitter grammar's function (tree_sitter_<grammar>), which its generated parser defines, or a
-    test's C translation unit, whose functions take the library's prefix because they reach the linker by their names
-    alone. Such a declaration is at global scope, where the name it declares lives."""
+    C_LIBRARY names, a tree-sitter grammar's function (tree_sitter_<grammar>), which its generated parser defines, a
+    function of dav1d that its public headers do not declare (dav1d_), or a test's C translation unit, whose functions
+    take the library's prefix because they reach the linker by their names alone. Such a declaration is at global
+    scope, where the name it declares lives."""
     code = mask_non_code(text)
     for match in re.finditer(r'^([ \t]*)extern "C" [^;{(]*?\b(\w+)\s*\(', text, re.M):
         if code[match.start(2)] == " ":
             continue
         name = match.group(2)
-        if not name.startswith(("pr", "_", "tree_sitter_")) and name not in C_LIBRARY:
+        if not name.startswith(("pr", "_", "tree_sitter_", "dav1d_")) and name not in C_LIBRARY:
             report.add(path, line_of(text, match.start()), "linkage",
                        'extern "C" %s has no prefix; a name with C linkage takes pr' % name)
         spans = namespace_spans(code, r"\w+") + namespace_spans(code.replace("namespace {", "namespace _ {"), "_")

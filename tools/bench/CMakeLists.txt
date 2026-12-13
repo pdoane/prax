@@ -6,6 +6,11 @@ target_link_libraries(image_bench
     PRIVATE harness_files prax::file prax::compress_select prax::image_select prax::compress prax::image)
 
 
+# What decoding AV1 still images costs in lib/av1, and AVIF files to RGB in lib/image's AVIF codec, which ./dev.sh bench
+# av1 runs.
+pr_harness(av1_bench prax::av1 av1_bench.cpp av1_cases.cpp)
+target_link_libraries(av1_bench PRIVATE prax::heif prax::image prax::image_builtin prax::core_cpp)
+
 # What running JavaScript costs in lib/js, which ./dev.sh bench js runs.
 pr_harness(js_bench prax::js js_bench.cpp)
 # What decoding, encoding and checksums cost in lib/compress's built-in codec, which ./dev.sh bench compress and

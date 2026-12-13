@@ -3,8 +3,9 @@
 # dav1d, the AV1 decoder that lib/av1's decoder is compared with, is built from its sources, its templates compiled once
 # for 8-bit pictures and once for 16-bit ones, as its own build compiles them. dav1d_reference is its C alone, without
 # its assembly, so that it decodes the same on every processor. dav1d_asm, where the build can assemble dav1d's assembly
-# for the processor, is dav1d as a player builds it: its 64-bit Arm assembly, which the C compiler assembles, or its
-# x86-64 assembly, which NASM assembles. The two define the same symbols, so a program links one or the other.
+# for the processor, is dav1d as a player builds it, which the speed comparison measures beside the C (av1_speed.cpp):
+# its 64-bit Arm assembly, which the C compiler assembles, or its x86-64 assembly, which NASM assembles. The two define
+# the same symbols, so a program links one or the other.
 pr_dependency_available(dav1d)
 find_package(Threads REQUIRED)
 include(CheckCSourceCompiles)
@@ -269,6 +270,11 @@ function(libavif_library name dav1d)
 endfunction()
 
 libavif_library(libavif_reference dav1d_reference)
+# libavif over dav1d with its assembly, as a player builds them, which the speed comparison measures (av1_speed.cpp).
+if (TARGET dav1d_asm)
+    libavif_library(libavif_asm dav1d_asm)
+endif()
+
 # The agreement of lib/av1 with dav1d, over the av1 suite's cases (tools/suite/av1/av1_case.h), and of lib/image's AVIF
 # codec with libavif, over the avif suite's files (tools/suite/avif/avif_image.h).
 compare_program(av1_compare av1_compare.cpp ${PRAX_ROOT}/tools/suite/av1/av1_case.cpp)
@@ -276,3 +282,17 @@ target_link_libraries(av1_compare PRIVATE dav1d_reference prax::av1 prax::heif p
 compare_program(avif_compare avif_compare.cpp ${PRAX_ROOT}/tools/suite/avif/avif_image.cpp)
 target_link_libraries(avif_compare PRIVATE libavif_reference prax::image prax::image_builtin prax::core_cpp prax::file
     compare_files)
+
+# The speed of each beside the other, over the av1 benchmark's cases (tools/bench/av1_cases.h): av1_speed with dav1d and
+# libavif in C, and av1_speed_asm with dav1d's assembly, where the build assembles it, which a program cannot link
+# beside dav1d's C.
+compare_program(av1_speed av1_speed.cpp ${PRAX_ROOT}/tools/bench/av1_cases.cpp)
+target_link_libraries(av1_speed PRIVATE dav1d_reference libavif_reference prax::av1 prax::heif prax::image
+                                        prax::image_builtin prax::core_cpp)
+target_compile_definitions(av1_speed PRIVATE PR_AV1_SPEED_ASM=0)
+if (TARGET dav1d_asm)
+    compare_program(av1_speed_asm av1_speed.cpp ${PRAX_ROOT}/tools/bench/av1_cases.cpp)
+    target_link_libraries(av1_speed_asm PRIVATE dav1d_asm libavif_asm prax::av1 prax::heif prax::image
+                                                prax::image_builtin prax::core_cpp)
+    target_compile_definitions(av1_speed_asm PRIVATE PR_AV1_SPEED_ASM=1)
+endif()

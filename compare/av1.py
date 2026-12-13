@@ -16,16 +16,31 @@ that the avif suite defers (suites/avif/deferred.txt) are left out.
 With --record, lib/av1's status and MD5 of each case that agrees are written to the av1 suite's record
 (suites/av1/digests.txt), and lib/image's status and digest of each file that agrees, or that the errata record, to the
 avif suite's (suites/avif/digests.txt): Prax's suites check Prax against them without dav1d and libavif.
+
+The speed comparison measures lib/av1 and lib/image beside dav1d and libavif in C, over the av1 benchmark's cases
+(tools/bench/av1_cases.h), and beside dav1d's assembly where the build assembles it (av1_speed_asm).
 """
 
 import argparse
 import os
+import platform
+import shutil
 
-from compare import build, errata
+from compare import build, errata, speed
 from tools import dev
 from tools.suite import av1 as av1_suite
 from tools.suite import avif as avif_suite
 from tools.suite import corpus
+from tools.bench import engine
+
+def asm():
+    """Returns true if the build assembles dav1d's assembly (av1/CMakeLists.txt), which the speed comparison measures
+    beside its C: on a 64-bit Arm processor that is not running Windows, and on x86-64 where NASM assembles it: on
+    Windows, which fetches NASM, and elsewhere where NASM is installed."""
+    machine = platform.machine().lower()
+    return ((machine in ("arm64", "aarch64") and os.name != "nt")
+            or (machine in ("x86_64", "amd64") and (os.name == "nt" or shutil.which("nasm") is not None)))
+
 
 # The frame types of frames that predict from other frames (AV1 6.8.2), which lib/av1 refuses as NotSupported.
 PREDICTED = ("inter", "switch")
@@ -135,4 +150,9 @@ def run(argv, measure):
                         help="write lib/av1's and lib/image's digests of the cases that agree to the suites' records")
     args = parser.parse_args(argv)
     agreed = check_av1(args.record)
-    return check_avif(args.record) and agreed
+    agreed = check_avif(args.record) and agreed
+    paths = engine.av1_files([])
+    timed = speed.table([build.program("av1_speed"), *paths], "av1_speed", measure)
+    if asm():
+        timed = speed.table([build.program("av1_speed_asm"), *paths], "av1_speed_asm", measure) and timed
+    return agreed and timed
