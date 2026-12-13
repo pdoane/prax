@@ -6,10 +6,10 @@
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/base64.h"
+#include "pr/digest_sha1.h"
 #include "pr/mem.h"
 #include "pr/random.h"
 #include "pr/raw_array.h"
-#include "pr/sha1.h"
 #include "pr/string_ops.h"
 #include "pr/string_trim.h"
 #include "pr/text_buffer.h"
@@ -521,9 +521,9 @@ void writeRequest(Socket* socket, const PrUrl* url, const PrWebSocketDesc* desc)
     PrTextBuffer keyed{};
     prTextBufferAppend(&keyed, PrStringView{key, sizeof(key)});
     prTextBufferAppend(&keyed, kAcceptGuid);
-    uint8_t digest[kPrSha1Bytes];
+    uint8_t digest[kPrDigestSha1Bytes];
     PrStringView keyedView = prTextBufferView(&keyed);
-    prSha1Digest(prStringBytes(keyedView), digest);
+    prDigestSha1(prStringBytes(keyedView), digest);
     prTextBufferReset(&keyed);
     char accept[28];
     prBase64Encode(PrStringView{reinterpret_cast<const char*>(digest), sizeof(digest)}, accept, sizeof(accept));

@@ -69,6 +69,18 @@ static inline void prMemUnpoison(const void* memory, size_t size) {
 #endif
 }
 
+// Returns true if the `size` bytes at `a` and `b` are equal, in time that depends only on `size`, as for comparing a
+// secret or a code from a peer: the time reveals nothing about where they differ.
+static inline bool prMemEqualsSecret(const void* a, const void* b, size_t size) {
+    // Read through volatile pointers, so that the compiler cannot turn this into an early-exit comparison.
+    const volatile uint8_t* left = PR_VALUE_CAST(const volatile uint8_t*, a);
+    const volatile uint8_t* right = PR_VALUE_CAST(const volatile uint8_t*, b);
+    uint8_t difference = 0;
+    for (size_t i = 0; i < size; ++i)
+        difference = PR_VALUE_CAST(uint8_t, difference | (left[i] ^ right[i]));
+    return difference == 0;
+}
+
 // Sets the `size` bytes at `destination` to `value`.
 static inline void prMemFill(void* destination, uint8_t value, size_t size) {
     PR_MEM_BUILTIN(memset)(destination, value, size);

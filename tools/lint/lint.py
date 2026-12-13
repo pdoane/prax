@@ -2209,9 +2209,8 @@ def check_homes(report, headers, sources, texts):
 TAGS = {
     "lib/core": ("Adler32", "Ascii", "Base64", "Blob", "ByteView", "Condition", "Core", "Crash", "Crc32",
                  "DVec2", "Environment", "F32", "F64", "Fail", "FilePath", "Float16", "Hash", "I64", "IVec2", "Mem",
-                 "Memory", "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString", "Sha1", "Status", "Stdio",
-                 "String", "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8",
-                 "Xxh64"),
+                 "Memory", "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString", "Status", "Stdio", "String",
+                 "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8", "Xxh64"),
     "lib/date_time": ("DateTime", "TimeZone"),
     "lib/geom": ("Affine2", "Affine4", "Corner", "DAffine2", "DMatrix3", "DMatrix4", "IRect", "Matrix3", "Matrix4",
                  "Rect"),

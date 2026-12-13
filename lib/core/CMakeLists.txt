@@ -18,7 +18,6 @@ pr_library(core INCLUDE include
     src/status.cpp
     src/string_ops.cpp
     src/raw_string.cpp
-    src/sha1.cpp
     src/text_buffer.cpp
     src/thread.cpp
     src/time.cpp
@@ -183,7 +182,6 @@ if (PR_DEVELOP)
         tests/test_environment.cpp
         tests/test_random.cpp
         tests/test_raw_string.cpp
-        tests/test_sha1.cpp
         tests/test_string_ops.cpp
         tests/test_string_view.cpp
         tests/test_thread.cpp

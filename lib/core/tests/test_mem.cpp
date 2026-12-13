@@ -2,6 +2,15 @@
 
 #include "tools/harness/test.h"
 
+TEST_CASE("secrets compare equal only where every byte is equal") {
+    const uint8_t a[4] = {1, 2, 3, 4};
+    const uint8_t b[4] = {1, 2, 3, 5};
+    CHECK(prMemEqualsSecret(a, a, 4));
+    CHECK(!prMemEqualsSecret(a, b, 4));
+    CHECK(prMemEqualsSecret(a, b, 3));
+    CHECK(prMemEqualsSecret(a, b, 0));
+}
+
 TEST_CASE("a mismatch is the bytes that two runs start with alike") {
     CHECK(prMemMismatch("abc", "abd", 3) == 2);
     CHECK(prMemMismatch("abc", "abc", 3) == 3);

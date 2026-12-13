@@ -6,7 +6,7 @@ pr_library(websocket INCLUDE include
 target_link_libraries(pr_websocket PUBLIC prax::net prax::tls PRIVATE prax::core_cpp)
 
 pr_backend(websocket builtin INCLUDE backends/builtin/include SOURCES backends/builtin/src/websocket_builtin.cpp
-    LINK prax::url)
+    LINK prax::digest prax::url)
 
 # The WebSocket network selector, which only programs link.
 pr_select(websocket INCLUDE select/include SOURCES select/src/websocket_select.cpp)
