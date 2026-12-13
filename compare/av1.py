@@ -1,5 +1,6 @@
 """The av1 domain: lib/av1's decoder beside dav1d (av1/av1_compare.cpp), over the AV1 images of AVIF files and the
-frames of AV1 test vectors, as the av1 suite reads them (tools/suite/av1.py).
+frames of AV1 test vectors, as the av1 suite reads them (tools/suite/av1.py); and lib/image's AVIF codec beside libavif
+(av1/avif_compare.cpp), over the avif suite's AVIF files (tools/suite/avif.py).
 
 A case of lib/av1 agrees if both decoders decode it or both refuse it, and lib/av1's picture is dav1d's: its extent,
 its bit depth, its subsampling and every sample of every plane. A frame of a test vector agrees if the MD5 of lib/av1's
@@ -7,8 +8,14 @@ picture, as libaom's tests compute it, is the vector's, or if dav1d decodes a fr
 lib/av1 refuses it as NotSupported, which is what lib/av1 does with such a frame. dav1d's MD5 must be the vector's too,
 which checks the harness's MD5.
 
+A file of lib/image agrees if both decode it or both refuse it, and lib/image's image is libavif's: its stored extent
+after the clean aperture, the depth of its samples, its alpha and whether the alpha is premultiplied, its orientation,
+and its pixels, each sample of which may differ from the sample of libavif's conversion to RGB by one step. The files
+that the avif suite defers (suites/avif/deferred.txt) are left out.
+
 With --record, lib/av1's status and MD5 of each case that agrees are written to the av1 suite's record
-(suites/av1/digests.txt), which Prax's av1 suite checks lib/av1 against without dav1d.
+(suites/av1/digests.txt), and lib/image's status and digest of each file that agrees, or that the errata record, to the
+avif suite's (suites/avif/digests.txt): Prax's suites check Prax against them without dav1d and libavif.
 """
 
 import argparse
@@ -17,13 +24,18 @@ import os
 from compare import build, errata
 from tools import dev
 from tools.suite import av1 as av1_suite
+from tools.suite import avif as avif_suite
+from tools.suite import corpus
 
 # The frame types of frames that predict from other frames (AV1 6.8.2), which lib/av1 refuses as NotSupported.
 PREDICTED = ("inter", "switch")
 
-# The answer for a case whose decode ends the harness.
+# The answers for a case whose decode ends a harness.
 AV1_CRASHED = {"status": "Crash", "reference": False, "frame": "", "extent": "", "differs": "", "compared": 0,
                "differ": 0, "largest": 0, "md5": "", "referenceMd5": ""}
+AVIF_CRASHED = {"status": "Crash", "reference": "", "extent": "", "referenceExtent": "", "depth": 0,
+                "referenceDepth": 0, "alpha": "", "referenceAlpha": "", "orientation": 0, "referenceOrientation": 0,
+                "differs": "", "compared": 0, "over": 0, "largest": 0, "previews": 0, "digest": ""}
 
 
 def av1_difference(case, result):
@@ -58,6 +70,22 @@ def av1_difference(case, result):
     return None
 
 
+def avif_difference(result):
+    """Returns how lib/image's answer for a file differs from libavif's, in a line, or None if it agrees."""
+    status = result["status"]
+    if status == "Crash":
+        return "the harness ended"
+    decoded = status == ""
+    reference = result["reference"] == ""
+    if not decoded and not reference:
+        return None
+    if not decoded:
+        return "lib/image refuses the file, which libavif decodes: %s" % status
+    if not reference:
+        return "lib/image decodes the file, which libavif refuses: %s" % result["reference"]
+    return result["differs"] or None
+
+
 def check_av1(record):
     """Compares lib/av1 with dav1d over the av1 suite's cases, and returns whether every case agrees and, with
     `record`, the record of those that do."""
@@ -81,9 +109,30 @@ def check_av1(record):
     return agreed
 
 
+def check_avif(record):
+    """Compares lib/image's AVIF codec with libavif over the avif suite's files but those that it defers, and returns
+    whether every file agrees or differs as the errata record, writing, with `record`, the record of those files."""
+    program = build.program("avif_compare")
+    deferred = corpus.Data("avif")
+    files = [(key, path) for _, found in avif_suite.cases() for key, path in found if deferred.left_out(key) is None]
+    account = errata.Account("av1", "avif")
+    recorded = {}
+    for (key, _), result in zip(files, avif_suite.answers([program], [path for _, path in files], AVIF_CRASHED)):
+        why = avif_difference(result)
+        account.add(key, why is None, why or "")
+        if result["status"] != "Crash" and (why is None or key in account.errata):
+            recorded[key] = (result["status"], result["digest"])
+    agreed = account.report()
+    if record:
+        avif_suite.write_record(recorded)
+        print("avif: recorded %d files in %s" % (len(recorded), os.path.relpath(avif_suite.RECORD, dev.ROOT)))
+    return agreed
+
+
 def run(argv, measure):
     parser = argparse.ArgumentParser(prog="./dev.sh compare av1")
     parser.add_argument("--record", action="store_true",
-                        help="write lib/av1's digests of the cases that agree to the av1 suite's record")
+                        help="write lib/av1's and lib/image's digests of the cases that agree to the suites' records")
     args = parser.parse_args(argv)
-    return check_av1(args.record)
+    agreed = check_av1(args.record)
+    return check_avif(args.record) and agreed

@@ -70,7 +70,8 @@ if (PR_DEVELOP)
         js/tests/test_html_js.cpp
         js/tests/test_windows_js.cpp
     )
-    target_link_libraries(html_js_tests PRIVATE prax::dom prax::font prax::html prax::js prax::text)
+    target_link_libraries(html_js_tests PRIVATE prax::compress_select prax::dom prax::font prax::html
+                                                prax::image_select prax::js prax::text)
     target_link_libraries(html_js_tests PRIVATE prax::text_select)
     target_link_libraries(html_js_tests PRIVATE test_files)
     target_compile_definitions(html_js_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")

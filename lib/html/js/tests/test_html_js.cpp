@@ -1,5 +1,6 @@
 // A page's scripts in lib/js: the window as the realm's global, its timers and microtasks, and its document.
 
+#include "pr/compress_select.h"
 #include "pr/dom.h"
 #include "pr/font.h"
 #include "pr/font_set.h"
@@ -7,6 +8,7 @@
 #include "pr/html_js.h"
 #include "pr/html_page.h"
 #include "pr/html_storage.h"
+#include "pr/image_select.h"
 #include "pr/raw_string.h"
 #include "pr/string_ops.h"
 #include "pr/text_font.h"
@@ -80,11 +82,13 @@ struct Fonts {
     Fonts& operator=(const Fonts&) = delete;
 };
 
-// An engine whose realms log to the host, with a host whose clock moves only when the test steps it, and whose iframes'
-// browsing contexts have the same host.
+// An engine whose realms log to the host, with a host whose clock moves only when the test steps it, which decodes
+// images with the default codecs, and whose iframes' browsing contexts have the same host.
 struct Engine {
     Host host;
     PrHtmlHost base = prHtmlHostDefault();
+    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
+    PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
 
     // The storage of the pages' documents, kept in memory.
     PrHtmlStorageProvider* localStorage;
@@ -126,12 +130,15 @@ struct Engine {
         sessionStorage = prHtmlStorageProviderCreate(&memory);
         base.localStorage = localStorage;
         base.sessionStorage = sessionStorage;
+        base.images = images;
     }
 
     ~Engine() {
         prHtmlJsEngineDestroy(host.engine);
         prHtmlStorageProviderDestroy(localStorage);
         prHtmlStorageProviderDestroy(sessionStorage);
+        prImageCodecSetDestroy(images);
+        prCompressCodecSetDestroy(compress);
     }
 
     Engine(const Engine&) = delete;
@@ -851,8 +858,8 @@ TEST_CASE("a script's exception is reported before its microtasks run, and its e
 TEST_CASE("an image that loads lazily waits until it nears the viewport, and its document's load waits not") {
     Fonts fonts;
     CHECK(run(R"HTML(<body style="margin:0"><img id=near loading=lazy onload="log('near load')"
-        src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><div style="height:100000px"></div><img id=far
-        loading=lazy onload="log('far load')" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA="><script>
+        src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"><div style="height:100000px"></div><img id=far
+        loading=lazy onload="log('far load')" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"><script>
         log(['parsed', near.complete, far.complete].join(' '));
         addEventListener('load', () => {
             log(['load', far.complete].join(' '));

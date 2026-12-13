@@ -20,6 +20,8 @@ pr_backend_shared(image codec SOURCES
 
 # Prax's own codecs, one for each format, which the build includes together.
 pr_backend(image builtin SHARED codec INCLUDE backends/png/include SOURCES
+    backends/avif/src/image_avif.cpp
+    backends/avif/src/image_avif_convert.cpp
     backends/bmp/src/image_bmp.cpp
     backends/dds/src/image_dds.cpp
     backends/emjc/src/image_emjc.cpp
@@ -35,11 +37,16 @@ pr_backend(image builtin SHARED codec INCLUDE backends/png/include SOURCES
     backends/tga/src/image_tga.cpp
     backends/tiff/src/image_tiff.cpp
     backends/webp/src/image_webp.cpp
-    LINK prax::bmp prax::color prax::dds prax::emjc prax::exr prax::gif prax::hdr prax::ico prax::jpeg prax::ktx
-         prax::png prax::psd prax::qoi prax::tga prax::tiff prax::webp
+    LINK prax::av1 prax::bmp prax::color prax::dds prax::emjc prax::exr prax::gif prax::hdr prax::heif prax::ico
+         prax::isobmff prax::jpeg prax::ktx prax::png prax::psd prax::qoi prax::tga prax::tiff prax::webp
          PUBLIC prax::compress
 )
 if (TARGET pr_image_builtin)
+    # The AVIF codec's conversion rounds each multiply and add as it writes them, so that its pixels are the same on
+    # every platform.
+    set_source_files_properties(backends/avif/src/image_avif_convert.cpp PROPERTIES COMPILE_OPTIONS
+        "${PR_NO_FP_CONTRACT}")
+    pr_headers(pr_image_builtin PUBLIC backends/avif/include)
     pr_headers(pr_image_builtin PUBLIC backends/bmp/include)
     pr_headers(pr_image_builtin PUBLIC backends/dds/include)
     pr_headers(pr_image_builtin PUBLIC backends/emjc/include)
@@ -74,6 +81,7 @@ if (PR_DEVELOP)
         tests/test_image.cpp
         tests/test_image_process.cpp
         tests/test_image_c.c
+        backends/avif/tests/test_image_avif.cpp
         backends/bmp/tests/test_image_bmp.cpp
         backends/dds/tests/test_image_dds.cpp
         backends/emjc/tests/test_image_emjc.cpp
@@ -104,8 +112,8 @@ if (PR_DEVELOP)
     pr_resources(image_tests
         ${PROJECT_SOURCE_DIR}/suites/prax/workloads/support/cat.jpg@stream/progressive.jpg
         ${PROJECT_SOURCE_DIR}/suites/prax/html-04-the-elements-of-html/support/flag-exif-144dpi.jpg@stream/baseline.jpg)
-    target_link_libraries(image_tests PRIVATE harness_codecs prax::color prax::compress_select
-                                              prax::gpu prax::image_select prax::png prax::texture)
+    target_link_libraries(image_tests PRIVATE harness_codecs prax::av1 prax::color prax::compress_select prax::gpu
+                                              prax::heif prax::image_select prax::png prax::texture)
     if (TARGET pr_image_svg)
         target_sources(image_tests PRIVATE backends/svg/tests/test_image_svg.cpp)
         target_link_libraries(image_tests PRIVATE harness_textures prax::image_svg)
@@ -116,4 +124,6 @@ if (PR_DEVELOP)
                                                   "-framework CoreFoundation")
     endif()
     target_link_libraries(image_tests PRIVATE harness_resources)
+    pr_module_stress(image backends/avif/tests/stress_image_avif.cpp)
+    target_link_libraries(image_stress PRIVATE prax::image_builtin)
 endif()

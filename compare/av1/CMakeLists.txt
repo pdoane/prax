@@ -1,4 +1,4 @@
-# lib/av1 beside dav1d (compare/av1.py).
+# lib/av1 beside dav1d, and lib/image's AVIF codec beside libavif (compare/av1.py).
 #
 # dav1d, the AV1 decoder that lib/av1's decoder is compared with, is built from its sources, its templates compiled once
 # for 8-bit pictures and once for 16-bit ones, as its own build compiles them. dav1d_reference is its C alone, without
@@ -241,6 +241,38 @@ elseif (dav1d_asm_config)
     dav1d_library(dav1d_asm ON)
 endif()
 
-# The agreement of lib/av1 with dav1d, over the av1 suite's cases (tools/suite/av1/av1_case.h).
+# libavif, the AVIF library that lib/image's AVIF codec is compared with, is built from its sources in C, as its own
+# build compiles them without libyuv and libsharpyuv, with dav1d as its decoder: dav1d_reference, which decodes the same
+# on every processor. Without libyuv, libavif
+# converts YUV to RGB with its own code, and scales with the copy of libyuv's scaler that it carries.
+pr_dependency_available(libavif)
+
+set(libavif_sources alpha.c avif.c codec_dav1d.c colr.c colrconvert.c diag.c exif.c gainmap.c io.c mem.c obu.c
+    properties.c rawdata.c read.c reformat.c reformat_libsharpyuv.c reformat_libyuv.c sampletransform.c scale.c
+    stream.c utils.c write.c)
+list(TRANSFORM libavif_sources PREPEND ${libavif_SOURCE_DIR}/src/)
+set(libyuv_sources scale.c scale_common.c scale_any.c row_common.c planar_functions.c)
+list(TRANSFORM libyuv_sources PREPEND ${libavif_SOURCE_DIR}/third_party/libyuv/source/)
+
+# Builds libavif as the static library `name`, decoding with the dav1d library `dav1d`.
+function(libavif_library name dav1d)
+    add_library(${name} STATIC ${libavif_sources} ${libyuv_sources})
+    target_compile_definitions(${name} PRIVATE AVIF_CODEC_DAV1D=1)
+    target_include_directories(${name} SYSTEM PUBLIC ${libavif_SOURCE_DIR}/include
+                                          PRIVATE ${libavif_SOURCE_DIR}/third_party/libyuv/include)
+    target_link_libraries(${name} PRIVATE ${dav1d})
+    set_target_properties(${name} PROPERTIES C_STANDARD 11)
+    if (NOT WIN32)
+        target_link_libraries(${name} PRIVATE m)
+    endif()
+    compare_third_party(${name})
+endfunction()
+
+libavif_library(libavif_reference dav1d_reference)
+# The agreement of lib/av1 with dav1d, over the av1 suite's cases (tools/suite/av1/av1_case.h), and of lib/image's AVIF
+# codec with libavif, over the avif suite's files (tools/suite/avif/avif_image.h).
 compare_program(av1_compare av1_compare.cpp ${PRAX_ROOT}/tools/suite/av1/av1_case.cpp)
 target_link_libraries(av1_compare PRIVATE dav1d_reference prax::av1 prax::heif prax::core_cpp prax::file compare_files)
+compare_program(avif_compare avif_compare.cpp ${PRAX_ROOT}/tools/suite/avif/avif_image.cpp)
+target_link_libraries(avif_compare PRIVATE libavif_reference prax::image prax::image_builtin prax::core_cpp prax::file
+    compare_files)

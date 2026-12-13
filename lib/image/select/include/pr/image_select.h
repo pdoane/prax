@@ -25,11 +25,9 @@ enum {
 };
 typedef uint8_t PrImageCodecBackend;
 
-// Returns the descriptor of the backends for the format of media type `type`, or null for a format that Prax does not
-// support: "image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon", "image/tiff", "image/vnd.radiance",
-// "image/x-exr", "image/ktx2", "image/x-emjc", "image/qoi", "image/bmp", "image/vnd.ms-dds",
-// "image/vnd.adobe.photoshop" or "image/x-tga". The environment variable that chooses among them is
-// PR_BACKEND_IMAGE_<FORMAT>, such as PR_BACKEND_IMAGE_PNG.
+// Returns the descriptor of the backends for the format of media type `type`, the essence of the format's registered
+// type, such as "image/png", or null for a format that Prax does not support. The environment variable that chooses
+// among them is PR_BACKEND_IMAGE_<FORMAT>, such as PR_BACKEND_IMAGE_PNG.
 const PrBackendInterface* PR_NULLABLE prImageCodecSelectInterface(PrStringView type);
 
 // Creates a codec for the format of `type` with `backend`. Default uses the backend that the format's variable names,

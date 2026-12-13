@@ -52,8 +52,8 @@ Run the suites of the areas that a change touches:
 | Unicode's algorithms (`lib/unicode`): bidi, normalization, segmentation, IDNA | `unicode` |
 | shell, runner, anything every page uses | every `*-wpt` suite, `wpt-runner` |
 | font bundles | `font-coverage` |
-| image decoders | `bmpsuite`, `pillow`, `qoi`, `exr` |
-| AV1 (`lib/av1`) | `av1` |
+| image decoders | `bmpsuite`, `pillow`, `qoi`, `exr`, `avif` |
+| AV1 and HEIF (`lib/av1`, `lib/heif`, `lib/isobmff`) | `av1`, `avif` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
 | the build, a library's public headers or its links | `./dev.sh package` |
 | invalidation, caching, rendering cost | the `*-wpt` suites with `--verify`, and `./dev.sh pages invalidation` |
@@ -76,7 +76,7 @@ fails as a unit test does (`tools/stress/registry.py`). Run those of the areas t
 | area | stress test |
 | --- | --- |
 | paths: tessellation, sparse rasterization, combination | `path` |
-| decoders of compressed streams and images, given damaged input | `zstd`, `brotli`, `lzfse`, `webp` and `av1`, and under `asan` |
+| decoders of compressed streams and images, given damaged input | `zstd`, `brotli`, `lzfse`, `webp`, `av1` and `image` (AVIF), and under `asan` |
 | fonts' tables, cut short | `font`, and under `asan` |
 | lib/storage's database: random batches, power losses and damage, processes killed | `storage` |
 | lib/mail's engine: a fault at every command and every write of its store | `mail` |

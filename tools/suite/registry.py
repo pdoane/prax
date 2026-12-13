@@ -100,6 +100,9 @@ SUITES = [
     Suite("av1", "lib/av1 over AVIF files' AV1 images and AV1 test vectors, against digests that compare av1 records",
           ("av1_avif", "libavif_test_data", "aom_test_vectors"), ("av1-avif/.git", "libavif/.git",
           "aom-test-vectors/commit"), ("tools.suite.av1",), ("av1_check",)),
+    Suite("avif", "lib/image's AVIF codec over the AVIF files of the AVIF specification and of libavif, against "
+          "digests that compare av1 records", ("av1_avif", "libavif_test_data"), ("av1-avif/.git", "libavif/.git"),
+          ("tools.suite.avif",), ("avif_check",)),
     Suite("exr", "lib/exr over OpenEXR's test images, against digests that compare exr records",
           ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_check",)),
     Suite("test262", "lib/js with lib/intl against test262's tests of ECMA-262 and ECMA-402", ("test262",),

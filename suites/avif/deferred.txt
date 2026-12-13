@@ -1,0 +1,23 @@
+# The files that a plain run leaves out until lib/av1 decodes inter frames, which their images need. An entry is its
+# keys, then its sentence on indented lines, which starts with the need, and the entries are sorted by their first key.
+
+av1-avif/Apple/multilayer_examples/animals_00_multilayer_a1lx.avif
+av1-avif/Apple/multilayer_examples/animals_00_multilayer_a1op.avif
+av1-avif/Apple/multilayer_examples/animals_00_multilayer_grid_a1lx.avif
+av1-avif/Xiph/fruits_2layer_thumbsize.avif
+av1-avif/Xiph/tiger_3layer_3res.avif
+    inter frames: the image shows the last layer of its operating point, an inter frame. The first layer, which lib/av1
+    decodes, is smaller than the image, and the codec refuses the image as NotSupported rather than show a layer of
+    another extent.
+
+av1-avif/Apple/multilayer_examples/animals_00_multilayer_a1op_lsel.avif
+av1-avif/Apple/multilayer_examples/animals_00_multilayer_grid_lsel.avif
+av1-avif/Apple/multilayer_examples/animals_00_multilayer_lsel.avif
+    inter frames: the primary image's lsel property selects layer 1, an inter frame, so the codec refuses the image as
+    NotSupported.
+
+av1-avif/Xiph/abandoned_filmgrain.avif
+av1-avif/Xiph/tiger_3layer_1res.avif
+    inter frames: the image's lsel property is 0xFFFF, which lets a renderer show the layers of its operating point
+    progressively (AV1 Image File Format, 4.3.1). Its later layers are inter frames, so the codec shows the first
+    layer, which has the image's extent, where libavif shows the last.

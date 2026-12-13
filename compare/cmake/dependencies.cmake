@@ -108,10 +108,16 @@ pr_dependency(icu
     SOURCE_SUBDIR none
 )
 
-# dav1d 1.5.5, VideoLAN's AV1 decoder.
+# dav1d 1.5.5, VideoLAN's AV1 decoder, and libavif v1.4.2, the AVIF reference library, which decodes with dav1d.
 pr_dependency(dav1d
     URL https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz
     URL_HASH SHA256=ca96b1d0ba3f01f55de7231d775892b64994ba061aaeeaaa4f662a390b3abf9e
+    SOURCE_SUBDIR none
+)
+pr_dependency(libavif
+    URL https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.4.2.tar.gz
+    URL_HASH SHA256=2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
+    DOWNLOAD_NAME libavif-1.4.2.tar.gz
     SOURCE_SUBDIR none
 )
 
