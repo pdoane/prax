@@ -300,6 +300,12 @@ PrDMatrix4 interpolate2D(const PrDMatrix4& from, const PrDMatrix4& to, double pr
         x.scaleY = -x.scaleY;
         x.angle += x.angle < 0 ? kPrF64Pi : -kPrF64Pi;
     }
+    // An angle of zero is taken as a whole turn, as css-transforms-1/#interpolation-of-decomposed-2d-matrix-values
+    // does, so that a half turn from it goes through three quarters.
+    if (x.angle == 0)
+        x.angle = 2 * kPrF64Pi;
+    if (y.angle == 0)
+        y.angle = 2 * kPrF64Pi;
     if (prF64Abs(x.angle - y.angle) > kPrF64Pi) {
         if (x.angle > y.angle)
             x.angle -= 2 * kPrF64Pi;
