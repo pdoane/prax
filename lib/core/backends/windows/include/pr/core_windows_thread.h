@@ -19,6 +19,9 @@ bool prCoreWindowsThreadStart(PrThread* thread, PrThreadRunFn run, void* PR_NULL
 // Waits for the thread to return.
 void prCoreWindowsThreadJoin(PrThread* thread);
 
+// Lets the thread run on unjoined.
+void prCoreWindowsThreadDetach(PrThread* thread);
+
 // Returns the number of threads that the machine runs at once, across its processor groups, which is at least 1.
 uint32_t prCoreWindowsThreadHardwareCount(void);
 

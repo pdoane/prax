@@ -244,6 +244,43 @@ endif()
 if (NOT EMSCRIPTEN)
     set(PR_SOCKETS ON)
 endif()
+# The targets whose C library has a DNS resolver (res_ninit, res_nsend and res_nclose), in libc, as in glibc from
+# 2.34 and the BSDs, or in libresolv, as in Apple's and older glibc. Android's has none. It serves as the platform
+# resolver where the platform has no other. PR_POSIX_RESOLVER_LIBRARY names the library that holds it, if libc does
+# not.
+if (UNIX AND NOT EMSCRIPTEN)
+    include(CheckCSourceCompiles)
+    set(resolver_source "
+        #include <sys/types.h>
+        #include <netinet/in.h>
+        #include <arpa/nameser.h>
+        #include <resolv.h>
+        int main(void) {
+            struct __res_state state;
+            unsigned char query[512] = {0};
+            unsigned char answer[512];
+            if (res_ninit(&state) != 0)
+                return 1;
+            int size = res_nsend(&state, query, sizeof query, answer, sizeof answer);
+            res_nclose(&state);
+            return size < 0;
+        }")
+    check_c_source_compiles("${resolver_source}" PR_RESOLVER_IN_LIBC)
+    if (NOT PR_RESOLVER_IN_LIBC)
+        set(CMAKE_REQUIRED_LIBRARIES resolv)
+        check_c_source_compiles("${resolver_source}" PR_RESOLVER_IN_LIBRESOLV)
+        unset(CMAKE_REQUIRED_LIBRARIES)
+    endif()
+    if (PR_RESOLVER_IN_LIBC OR PR_RESOLVER_IN_LIBRESOLV)
+        set(PR_POSIX_RESOLVER ON)
+    endif()
+    if (PR_RESOLVER_IN_LIBRESOLV)
+        set(PR_POSIX_RESOLVER_LIBRARY resolv)
+    endif()
+endif()
+if (PR_UNIX_OTHER AND PR_POSIX_RESOLVER)
+    set(PR_POSIX_RESOLVER_DEFAULT ON)
+endif()
 # The desktop systems, whose Vulkan the Vulkan backend presents through.
 if (PR_MACOS OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PR_DESKTOP ON)
@@ -291,6 +328,11 @@ pr_backend_option(PR_RESOURCE_LINUX "lib/resource's resources beside a Linux exe
 pr_backend_option(PR_RESOURCE_WEB "lib/resource's resources on the web" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
 pr_backend_option(PR_RESOURCE_WINDOWS "lib/resource's resources beside a Windows executable" "${WIN32}" "${WIN32}")
 pr_backend_option(PR_HTTP_BUILTIN "lib/http's built-in backend" ON ON)
+pr_backend_option(PR_DNS_APPLE "lib/dns's resolver of DNS Service Discovery" "${APPLE}" "${APPLE}")
+pr_backend_option(PR_DNS_WINDOWS "lib/dns's resolver of the DNS Client service" "${WIN32}" "${WIN32}")
+pr_backend_option(PR_DNS_POSIX "lib/dns's resolver of the C library" "${PR_POSIX_RESOLVER_DEFAULT}"
+    "${PR_POSIX_RESOLVER}")
+pr_backend_option(PR_DNS_HTTPS "lib/dns's resolver over HTTPS" ON ON)
 pr_backend_option(PR_MEDIA_APPLE "lib/media's AVFoundation backend" "${APPLE}" "${APPLE}")
 pr_backend_option(PR_MEDIA_WINDOWS "lib/media's Media Foundation backend" "${WIN32}" "${WIN32}")
 pr_backend_option(PR_MEDIA_BUILTIN "lib/media's built-in backend" ON ON)

@@ -29,7 +29,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 | --- | --- |
 | Foundation | `core`, `file`, `resource`, `task`, `cache`, `storage`, `webidl`, `command`, `undo` |
 | System | `app`, `app_host`, `gpu`, `audio`, `media`, `process` |
-| Networking | `net`, `tls`, `http`, `websocket`, `fetch`, `xhr`, `url`, `mime`, `mcp` |
+| Networking | `net`, `tls`, `http`, `dns`, `websocket`, `fetch`, `xhr`, `url`, `mime`, `mcp` |
 | Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
 | Formats | `png`, `jpeg`, `gif`, `webp`, `bmp`, `ico`, `tiff`, `hdr`, `qoi`, `tga`, `psd`, `exr`, `ktx`, `dds`, `basis`, `bc`, `etc2`, `emjc`, `deflate`, `brotli`, `lzfse`, `lz4`, `zstd`, `zip`, and `entropy`, which their coders share |
 | Text | `font`, `font_bundle`, `text`, `text_edit`, `text_view`, `syntax`, `regex`, `text_diff` |
@@ -132,6 +132,10 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | audio | `PR_AUDIO_WINDOWS` | WASAPI | Windows | on |
 | compression | `PR_COMPRESS_BUILTIN` | Prax's codecs, for Deflate, Brotli, LZFSE, LZ4 and Zstandard | every platform | on |
 | compression | `PR_COMPRESS_APPLE` | Apple's Compression library, for Deflate, Brotli and LZFSE | Apple platforms | on |
+| dns | `PR_DNS_APPLE` | DNS Service Discovery | Apple platforms | on |
+| dns | `PR_DNS_WINDOWS` | the DNS Client service | Windows | on |
+| dns | `PR_DNS_POSIX` | the C library's resolver | POSIX platforms whose C library has one, which Android's does not | on, except on Apple platforms |
+| dns | `PR_DNS_HTTPS` | a DNS-over-HTTPS server (RFC 8484), through `lib/http` | every platform | on |
 | draw renderer | `PR_DRAW_CPU` | CPU renderer | every platform | on |
 | draw renderer | `PR_DRAW_CANVAS` | the browser's Canvas 2D | the web | on |
 | draw renderer | `PR_DRAW_TRIANGLES` | GPU renderer: colored and textured triangles | every platform | on |

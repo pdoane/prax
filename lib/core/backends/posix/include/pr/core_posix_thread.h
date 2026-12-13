@@ -19,6 +19,9 @@ bool prCorePosixThreadStart(PrThread* thread, PrThreadRunFn run, void* PR_NULLAB
 // Waits for the thread to return.
 void prCorePosixThreadJoin(PrThread* thread);
 
+// Lets the thread run on unjoined.
+void prCorePosixThreadDetach(PrThread* thread);
+
 // Returns the number of threads that the machine runs at once, which is at least 1.
 uint32_t prCorePosixThreadHardwareCount(void);
 

@@ -8,6 +8,8 @@ bool prCoreNoThreadsThreadStart(PrThread*, PrThreadRunFn, void* PR_NULLABLE) {
 
 void prCoreNoThreadsThreadJoin(PrThread*) {}
 
+void prCoreNoThreadsThreadDetach(PrThread*) {}
+
 uint32_t prCoreNoThreadsThreadHardwareCount(void) {
     return 1;
 }

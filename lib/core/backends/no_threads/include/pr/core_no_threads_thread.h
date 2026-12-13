@@ -20,6 +20,9 @@ bool prCoreNoThreadsThreadStart(PrThread* thread, PrThreadRunFn run, void* PR_NU
 // Does nothing, since no thread started.
 void prCoreNoThreadsThreadJoin(PrThread* thread);
 
+// Does nothing, since no thread started.
+void prCoreNoThreadsThreadDetach(PrThread* thread);
+
 // Returns 1.
 uint32_t prCoreNoThreadsThreadHardwareCount(void);
 

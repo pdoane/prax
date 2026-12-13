@@ -16,6 +16,13 @@ that its query names, and redirects to the URL that its `to` names. A request to
 receives its method and the last preflight's requested method and headers. /no-content-sent answers 204 with content
 that it declares, and sends that content after a pause.
 
+The HTTP server also answers DNS queries over HTTPS (RFC 8484) at POST /dns-query, from a zone of its own
+(answer_dns): `default._bimi.example.com` has two TXT strings, `alias.example.com` is a CNAME of it,
+`stray.example.com` has a TXT record whose answer also holds one of another name, `mail.example.com` has an MX
+record whose exchange is compressed, `_avatars-sec._tcp.example.com` has an SRV record, a name under
+`fail.example.com` is answered with 500, one under `garbled.example.com` with a message that cannot be read, and any
+other name does not exist.
+
 The STARTTLS server greets in plaintext with `220 ready`, answers a line of `STARTTLS` with `220 go` and any other
 line with `500 no`, after which it closes, and after `220 go` runs TLS on the connection and echoes as the TLS echo
 server does.
@@ -33,6 +40,7 @@ import os
 import random
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -347,10 +355,76 @@ class Http(http.server.BaseHTTPRequestHandler):
         self.rfile.read(length)
         self.answer(True)
 
+    def answer_dns(self, query):
+        """Answers a DNS query message from the server's zone (RFC 1035), with the answer's name compressed to the
+        question's."""
+        def name_at(message, at):
+            labels = []
+            while message[at] != 0:
+                length = message[at]
+                labels.append(message[at + 1:at + 1 + length].decode("ascii"))
+                at += 1 + length
+            return ".".join(labels), at + 1
+
+        def name_bytes(text):
+            out = b""
+            for label in text.split("."):
+                out += bytes([len(label)]) + label.encode("ascii")
+            return out + b"\0"
+
+        def record(name_offset, kind, ttl, data):
+            owner = name_offset if isinstance(name_offset, bytes) else struct.pack(">H", 0xc000 | name_offset)
+            return owner + struct.pack(">HHIH", kind, 1, ttl, len(data)) + data
+
+        query_id = query[:2]
+        name, end = name_at(query, 12)
+        kind = struct.unpack(">H", query[end:end + 2])[0]
+        question = query[12:end + 4]
+        lowered = name.lower()
+        if lowered.endswith("fail.example.com"):
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        bimi = b"".join(bytes([len(part)]) + part for part in (b"v=BIMI1; l=https://example.com/logo.svg;", b" a=;"))
+        answers = []
+        code = 0
+        if lowered == "default._bimi.example.com" and kind == 16:
+            answers.append(record(12, 16, 3600, bimi))
+        elif lowered == "alias.example.com" and kind == 16:
+            # The CNAME's target, default._bimi.example.com, is the labels `default` and `_bimi` followed by a
+            # compression pointer to the question's `example.com`, six bytes into its name.
+            answers.append(record(12, 5, 300, b"\x07default\x05_bimi" + struct.pack(">H", 0xc000 | (12 + 6))))
+            answers.append(record(name_bytes("default._bimi.example.com"), 16, 3600, bimi))
+        elif lowered == "stray.example.com" and kind == 16:
+            answers.append(record(name_bytes("other.example.com"), 16, 60, b"\x05stray"))
+            answers.append(record(12, 16, 60, b"\x04mine"))
+        elif lowered == "mail.example.com" and kind == 15:
+            # The exchange is the `mx` label followed by a compression pointer to the question's name.
+            answers.append(record(12, 15, 300, struct.pack(">H", 10) + b"\x02mx" + struct.pack(">H", 0xc000 | 12)))
+        elif lowered == "_avatars-sec._tcp.example.com" and kind == 33:
+            answers.append(record(12, 33, 60, struct.pack(">HHH", 10, 5, 443) + name_bytes("Avatars.Example.com")))
+        elif lowered in ("default._bimi.example.com", "alias.example.com", "stray.example.com",
+                         "_avatars-sec._tcp.example.com", "mail.example.com"):
+            pass
+        else:
+            code = 3
+        body = query_id + struct.pack(">HHHHH", 0x8180 | code, 1, len(answers), 0, 0) + question + b"".join(answers)
+        if lowered.endswith("garbled.example.com"):
+            body = body[:14]
+        self.send_response(200)
+        self.send_header("Content-Type", "application/dns-message")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
-        """Echoes the body posted to /echo, and answers any other path as GET does."""
+        """Echoes the body posted to /echo, answers DNS queries, and answers any other path as GET does."""
         length = int(self.headers.get("Content-Length", "0"))
         received = self.rfile.read(length)
+        if self.path == "/dns-query":
+            self.answer_dns(received)
+            return
         if self.path != "/echo":
             self.answer(True)
             return

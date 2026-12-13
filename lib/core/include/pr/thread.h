@@ -26,8 +26,12 @@ bool prThreadSupported(void);
 // Starts a thread that calls `run` with `context`, and returns at once. A thread that cannot start is fatal.
 void prThreadStart(PrThread* thread, PrThreadRunFn run, void* PR_NULLABLE context);
 
-// Waits for the thread's `run` to return. A thread is joined exactly once.
+// Waits for the thread's `run` to return. A thread is joined or detached exactly once.
 void prThreadJoin(PrThread* thread);
+
+// Lets the thread run on without being joined: the platform frees it once its `run` returns. A thread is joined or
+// detached exactly once.
+void prThreadDetach(PrThread* thread);
 
 // Returns the number of threads that the machine runs at once, which is at least 1.
 uint32_t prThreadHardwareCount(void);

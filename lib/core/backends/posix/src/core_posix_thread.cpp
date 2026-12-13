@@ -74,6 +74,10 @@ void prCorePosixThreadJoin(PrThread* thread) {
     pthread_join(*nativeOf(thread), nullptr);
 }
 
+void prCorePosixThreadDetach(PrThread* thread) {
+    pthread_detach(*nativeOf(thread));
+}
+
 uint32_t prCorePosixThreadHardwareCount(void) {
     long count = sysconf(_SC_NPROCESSORS_ONLN);
     return count > 0 ? uint32_t(count) : 1;

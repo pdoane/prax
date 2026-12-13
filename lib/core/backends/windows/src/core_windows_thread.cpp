@@ -72,6 +72,10 @@ void prCoreWindowsThreadJoin(PrThread* thread) {
     CloseHandle(*nativeOf(thread));
 }
 
+void prCoreWindowsThreadDetach(PrThread* thread) {
+    CloseHandle(*nativeOf(thread));
+}
+
 uint32_t prCoreWindowsThreadHardwareCount(void) {
     DWORD count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     return count > 0 ? uint32_t(count) : 1;

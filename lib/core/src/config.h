@@ -35,6 +35,9 @@
 #if defined(PR_PLATFORM_THREAD_START) != defined(PR_PLATFORM_THREAD_JOIN)
 #error "PR_PLATFORM_THREAD_START and PR_PLATFORM_THREAD_JOIN are defined together or not at all"
 #endif
+#if defined(PR_PLATFORM_THREAD_START) != defined(PR_PLATFORM_THREAD_DETACH)
+#error "PR_PLATFORM_THREAD_START and PR_PLATFORM_THREAD_DETACH are defined together or not at all"
+#endif
 #if defined(PR_PLATFORM_THREAD_START) != defined(PR_PLATFORM_THREAD_HARDWARE_COUNT)
 #error "PR_PLATFORM_THREAD_START and PR_PLATFORM_THREAD_HARDWARE_COUNT are defined together or not at all"
 #endif
@@ -144,6 +147,7 @@
 #define PR_PLATFORM_THREAD_SUPPORTED() false
 #define PR_PLATFORM_THREAD_START(thread, run, context) prCoreNoThreadsThreadStart(thread, run, context)
 #define PR_PLATFORM_THREAD_JOIN(thread) prCoreNoThreadsThreadJoin(thread)
+#define PR_PLATFORM_THREAD_DETACH(thread) prCoreNoThreadsThreadDetach(thread)
 #define PR_PLATFORM_THREAD_HARDWARE_COUNT() prCoreNoThreadsThreadHardwareCount()
 #if defined(PR_CORE_WINDOWS_TARGET)
 #include "pr/core_windows_thread.h"
@@ -167,6 +171,7 @@
 #define PR_PLATFORM_THREAD_SUPPORTED() true
 #define PR_PLATFORM_THREAD_START(thread, run, context) prCoreWindowsThreadStart(thread, run, context)
 #define PR_PLATFORM_THREAD_JOIN(thread) prCoreWindowsThreadJoin(thread)
+#define PR_PLATFORM_THREAD_DETACH(thread) prCoreWindowsThreadDetach(thread)
 #define PR_PLATFORM_THREAD_HARDWARE_COUNT() prCoreWindowsThreadHardwareCount()
 #define PR_PLATFORM_THREAD_SLEEP(milliseconds) prCoreWindowsThreadSleep(milliseconds)
 #define PR_PLATFORM_MUTEX_INIT(mutex) prCoreWindowsMutexInit(mutex)
@@ -184,6 +189,7 @@
 #define PR_PLATFORM_THREAD_SUPPORTED() true
 #define PR_PLATFORM_THREAD_START(thread, run, context) prCorePosixThreadStart(thread, run, context)
 #define PR_PLATFORM_THREAD_JOIN(thread) prCorePosixThreadJoin(thread)
+#define PR_PLATFORM_THREAD_DETACH(thread) prCorePosixThreadDetach(thread)
 #define PR_PLATFORM_THREAD_HARDWARE_COUNT() prCorePosixThreadHardwareCount()
 #define PR_PLATFORM_THREAD_SLEEP(milliseconds) prCorePosixThreadSleep(milliseconds)
 #define PR_PLATFORM_MUTEX_INIT(mutex) prCorePosixMutexInit(mutex)

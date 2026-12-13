@@ -29,6 +29,10 @@ void prThreadJoin(PrThread* thread) {
     PR_PLATFORM_THREAD_JOIN(thread);
 }
 
+void prThreadDetach(PrThread* thread) {
+    PR_PLATFORM_THREAD_DETACH(thread);
+}
+
 uint32_t prThreadHardwareCount(void) {
     uint32_t count = PR_PLATFORM_THREAD_HARDWARE_COUNT();
     return count != 0 ? count : 1;
