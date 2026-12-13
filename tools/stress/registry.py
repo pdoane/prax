@@ -63,6 +63,7 @@ STRESSES = [
     module("font", "a math font's MATH table cut to every length"),
     module("storage", "the database through random batches, a power loss or damage at every write, and processes "
            "killed at random", others=("storage_worker",)),
+    module("mail", "the engine through each scenario with a fault at every command and every write of its store"),
     Stress("gc", "a suite run plainly and with lib/js collecting at every safepoint, and the cases that differ",
            (), gc, named=True),
 ]

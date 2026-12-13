@@ -118,6 +118,13 @@ TEST_CASE("a search from an index, and for the last occurrence") {
     CHECK(prStringFindLast("abc", "") == 3);
 }
 
+TEST_CASE("trimming drops ASCII whitespace at the start, the end, or both") {
+    CHECK(prStringTrimStart(" \t\r\nab ") == "ab ");
+    CHECK(prStringTrimEnd(" ab \t") == " ab");
+    CHECK(prStringTrim(" ab ") == "ab");
+    CHECK(prStringTrimStart("   ") == "");
+}
+
 TEST_CASE("trimming a byte drops only its run at the end") {
     CHECK(prStringTrimEndByte("ab  ", ' ') == "ab");
     CHECK(prStringTrimEndByte("ab \t", ' ') == "ab \t");

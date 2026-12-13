@@ -2,8 +2,8 @@
 
 `lib/net` gives connections to hosts and the loop that runs their callbacks (`pr/net.h`). The protocol libraries are
 layers over it: `lib/tls` secures a stream, `lib/http`, `lib/imap` and `lib/smtp` speak their protocols over one, and
-`lib/dns` and `lib/oauth` are built from those. A layer may own objects of the layers below it and report to its owner
-through callbacks.
+`lib/dns`, `lib/oauth` and the mail sessions (`lib/mail`) are built from those. A layer may own objects of the layers
+below it and report to its owner through callbacks.
 
 ## The loop
 

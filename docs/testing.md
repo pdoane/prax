@@ -78,6 +78,7 @@ fails as a unit test does (`tools/stress/registry.py`). Run those of the areas t
 | decoders of compressed streams and images, given damaged input | `zstd`, `brotli`, `lzfse` and `webp`, and under `asan` |
 | fonts' tables, cut short | `font`, and under `asan` |
 | lib/storage's database: random batches, power losses and damage, processes killed | `storage` |
+| lib/mail's engine: a fault at every command and every write of its store | `mail` |
 | roots and write barriers of lib/js | `gc test262`, or `gc` of a WPT suite |
 
 A module's stress test is doctest's cases in `stress_<module>[_<topic>].cpp`, beside the module's unit tests, which

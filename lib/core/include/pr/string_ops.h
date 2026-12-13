@@ -141,6 +141,14 @@ PR_CONSTEXPR PrStringView prStringTrim(PrStringView text) {
     return PR_LITERAL(PrStringView){text.data + start, end - start};
 }
 
+// Returns `text` without ASCII whitespace at its start.
+PR_CONSTEXPR PrStringView prStringTrimStart(PrStringView text) {
+    size_t start = 0;
+    while (start < text.size && prAsciiIsSpace(text.data[start]))
+        ++start;
+    return PR_LITERAL(PrStringView){text.data + start, text.size - start};
+}
+
 // Returns `text` without ASCII whitespace at its end.
 PR_CONSTEXPR PrStringView prStringTrimEnd(PrStringView text) {
     size_t end = text.size;
