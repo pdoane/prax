@@ -133,6 +133,7 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | compression | `PR_COMPRESS_BUILTIN` | Prax's codecs, for Deflate, Brotli, LZFSE, LZ4 and Zstandard | every platform | on |
 | compression | `PR_COMPRESS_APPLE` | Apple's Compression library, for Deflate, Brotli and LZFSE | Apple platforms | on |
 | credentials | `PR_CREDENTIAL_KEYCHAIN` | the Keychain | Apple platforms | on |
+| credentials | `PR_CREDENTIAL_WINDOWS` | the Credential Manager | Windows | on |
 | credentials | `PR_CREDENTIAL_MEMORY` | the program's memory | every platform | on |
 | dns | `PR_DNS_APPLE` | DNS Service Discovery | Apple platforms | on |
 | dns | `PR_DNS_WINDOWS` | the DNS Client service | Windows | on |

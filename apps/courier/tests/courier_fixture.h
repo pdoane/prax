@@ -387,9 +387,9 @@ constexpr PrStringView kMessage = "From: Ann <ann@example.com>\r\n"
     "Hello there.\r\n";
 
 // A credential store that the test reads, in place of the platform's, which Courier uses once attached.
-struct Keychain {
+struct SecretStore {
     Map<String, String> secrets;
-    bool refuses = false;           // refuses to keep secrets, as a locked keychain or a user who denies access does
+    bool refuses = false;           // refuses to keep secrets, as a locked store or a user who denies access does
     bool holds = false;             // refuses to remove secrets
 
     void attach(Courier& c) {

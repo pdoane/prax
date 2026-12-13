@@ -27,14 +27,14 @@ namespace courier {
 
 namespace {
 
-// Removes `account`'s secret under `credential` from the keychain, which no account names now, and tells the user of
-// one that stays there, which they may remove themselves.
+// Removes `account`'s secret under `credential` from the credential store, which no account names now, and tells the
+// user of one that stays there, which they may remove themselves.
 void dropSecret(Courier& c, PrMailAccountId account, PrStringView credential) {
     if (!c.forgetSecret || c.forgetSecret(credential))
         return;
-    reportProblem(c, account, "removing a secret", format("the keychain keeps the secret that Courier no longer uses, "
-        "under the service \"{}\" and the account \"{}\", which you may remove", kCredentialService, credential),
-        ProblemSource_User);
+    reportProblem(c, account, "removing a secret", format("the credential store keeps the secret that Courier no "
+        "longer uses, under the service \"{}\" and the account \"{}\", which you may remove", kCredentialService,
+        credential), ProblemSource_User);
 }
 
 // The settings dialog's account choice when the user chose no row: the form keeps its current account. Zero is the row
@@ -597,8 +597,8 @@ bool saveAccount(Courier& c) {
     // Restart the session so it signs in with the new settings.
     if (form.id != 0 && c.stopAccount)
         c.stopAccount(form.id);
-    // The secret to store in the keychain: the refresh token from the sign-in, or the password. An empty one keeps the
-    // account's current secret.
+    // The secret to store in the credential store: the refresh token from the sign-in, or the password. An empty one
+    // keeps the account's current secret.
     String secret = form.signIn.by == PrMailSignIn_Token ? form.refreshToken : form.password;
     // The account as the profile will hold it: a new one takes the next id, and an existing one keeps its id. A new
     // secret takes a new name, and is kept before the profile names it, so that the profile never names a secret that
@@ -614,7 +614,7 @@ bool saveAccount(Courier& c) {
         saved.accounts.push(account);
     if (!secret.isEmpty() && c.keepSecret &&
             !c.keepSecret(account.credential, storedSecret(form.signIn.by, secret.view()).view())) {
-        form.error = "The account's secret could not be kept in the keychain.";
+        form.error = "The account's secret could not be kept in the credential store.";
         if (was != nullptr && c.startAccount)
             c.startAccount(account.id);
         return false;

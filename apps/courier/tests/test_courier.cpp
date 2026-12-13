@@ -147,8 +147,8 @@ TEST_CASE("the settings add an account, keep its password, edit it, and remove i
     w.addMessage("INBOX", 1, "kept", 1, kMessage);
     w.connect();
     REQUIRE(w.c.messageCount == 1);
-    Keychain keychain;
-    keychain.attach(w.c);
+    SecretStore secretStore;
+    secretStore.attach(w.c);
     Array<String> events;
     w.c.startAccount = [&](PrMailAccountId account) { events.push(format("start {}", account)); };
     w.c.stopAccount = [&](PrMailAccountId account) { events.push(format("stop {}", account)); };
@@ -181,8 +181,8 @@ TEST_CASE("the settings add an account, keep its password, edit it, and remove i
     PrMailAccountId added = w.c.accountForm.id;
     CHECK(added != first);
     CHECK(w.c.accountForm.password.isEmpty());
-    REQUIRE(keychain.secrets.count() == 1);
-    CHECK(keychain.at(credentialOf(w.c, added)) == "password:secret");
+    REQUIRE(secretStore.secrets.count() == 1);
+    CHECK(secretStore.at(credentialOf(w.c, added)) == "password:secret");
     REQUIRE(events.count() == 1);
     CHECK(events[0] == format("start {}", added));
     const Account* record = findAccount(w.c.profile, added);
@@ -228,8 +228,8 @@ TEST_CASE("the settings add an account, keep its password, edit it, and remove i
     CHECK(w.c.accountForm.smtpHost.isEmpty());
     w.c.accountForm.name = "Ann B";
     REQUIRE(saveAccount(w.c));
-    CHECK(keychain.secrets.count() == 1);
-    CHECK(keychain.at(credentialOf(w.c, added)) == "password:secret");
+    CHECK(secretStore.secrets.count() == 1);
+    CHECK(secretStore.at(credentialOf(w.c, added)) == "password:secret");
     REQUIRE(events.count() == 3);
     CHECK(events[1] == format("stop {}", added));
     CHECK(events[2] == format("start {}", added));
@@ -242,13 +242,13 @@ TEST_CASE("the settings add an account, keep its password, edit it, and remove i
     w.c.accountForm.password.assign("secret");
     String before = credentialOf(w.c, added);
     REQUIRE(saveAccount(w.c));
-    CHECK(keychain.at(credentialOf(w.c, added)) == "password:secret");
+    CHECK(secretStore.at(credentialOf(w.c, added)) == "password:secret");
     record = findAccount(w.c.profile, added);
     REQUIRE(record != nullptr);
     CHECK(record->smtpHost == "out.example.org");
     // The password is kept under a new name, and the one for the old servers goes.
     CHECK(record->credential != before);
-    CHECK(keychain.secrets.count() == 1);
+    CHECK(secretStore.secrets.count() == 1);
 
     // Another account with the same login, as for a second identity on one mailbox, keeps a secret of its own.
     editAccount(w.c, 0);
@@ -257,18 +257,18 @@ TEST_CASE("the settings add an account, keep its password, edit it, and remove i
     w.c.accountForm.password.assign("other");
     REQUIRE(saveAccount(w.c));
     PrMailAccountId twin = w.c.accountForm.id;
-    CHECK(keychain.at(credentialOf(w.c, twin)) == "password:other");
-    CHECK(keychain.at(credentialOf(w.c, added)) == "password:secret");
+    CHECK(secretStore.at(credentialOf(w.c, twin)) == "password:other");
+    CHECK(secretStore.at(credentialOf(w.c, added)) == "password:secret");
     removeAccount(w.c, twin);
-    CHECK(keychain.at(credentialOf(w.c, added)) == "password:secret");
+    CHECK(secretStore.at(credentialOf(w.c, added)) == "password:secret");
     events.clear();
 
     // A new username keeps the secret where it is, under the account's own name.
     editAccount(w.c, added);
     w.c.accountForm.username = "ann";
     REQUIRE(saveAccount(w.c));
-    CHECK(keychain.secrets.count() == 1);
-    CHECK(keychain.at(credentialOf(w.c, added)) == "password:secret");
+    CHECK(secretStore.secrets.count() == 1);
+    CHECK(secretStore.at(credentialOf(w.c, added)) == "password:secret");
 
     // The servers trusted to check senders are saved as typed, and an empty field means the provider's default.
     editAccount(w.c, added);
@@ -296,7 +296,7 @@ TEST_CASE("the settings add an account, keep its password, edit it, and remove i
     w.c.accountForm.smtpHost.clear();
     CHECK(!saveAccount(w.c));
     CHECK(w.c.accountForm.error == "Sign in with Microsoft first.");
-    CHECK(keychain.at(credentialOf(w.c, added)) == "password:secret");
+    CHECK(secretStore.at(credentialOf(w.c, added)) == "password:secret");
 
     // Removing the shown account stops its engine, drops its mail, and shows the other account.
     putSubmission(w.store, first, "m1@example.com");
@@ -312,14 +312,14 @@ TEST_CASE("the settings add an account, keep its password, edit it, and remove i
     CHECK(prMailViewFolderCount(view, first) == 0);
     CHECK(prMailViewMessageCount(view, first, "INBOX") == 0);
     prMailViewRelease(view);
-    // Removing an account forgets its secret, and says so if the keychain keeps it.
-    keychain.holds = true;
+    // Removing an account forgets its secret, and says so if the credential store keeps it.
+    secretStore.holds = true;
     uint32_t problems = w.c.problems.count();
     String credential = credentialOf(w.c, added);
     removeAccount(w.c, added);
     REQUIRE(w.c.problems.count() == problems + 1);
     CHECK(prStringContains(w.c.problems.last().text.view(), format("\"{}\"", credential)));
-    CHECK(keychain.secrets.count() == 1);
+    CHECK(secretStore.secrets.count() == 1);
     CHECK(w.queued(added).isEmpty());
     CHECK(w.c.account == 0);
     CHECK(statusLine(w.c) == "no account: add one in Settings");
@@ -524,7 +524,7 @@ TEST_CASE("the host keeps a renewed sign-in only in place of the one it renewed,
     renew("first", "third");
     hostTakeReports(h.host);
     CHECK(h.credentials.at(credential.view()) == storedSecret(PrMailSignIn_Token, "second"));
-    // A keychain that does not keep the renewal leaves the account to sign in again, which the user is told.
+    // A credential store that does not keep the renewal leaves the account to sign in again, which the user is told.
     h.credentials.refusesWrites = true;
     uint32_t problems = w.c.problems.count();
     renew("second", "fourth");
@@ -3023,8 +3023,8 @@ TEST_CASE("closing the settings ends the sign-in that they show") {
 
 TEST_CASE("the settings sign an account in to Microsoft, and keep its refresh token and how it signs in") {
     Window w("microsoft");
-    Keychain keychain;
-    keychain.attach(w.c);
+    SecretStore secretStore;
+    secretStore.attach(w.c);
     Array<String> begun;
     w.c.beginSignIn = [&](const SignIn& signIn, uint32_t) {
         begun.push(format("{} {}", signIn.tenant, signIn.clientId));
@@ -3070,13 +3070,13 @@ TEST_CASE("the settings sign an account in to Microsoft, and keep its refresh to
     CHECK(form.error == "The sign-in was for another client ID or tenant. Sign in again.");
     form.signIn.tenant = "example.org";
 
-    // Once saved, it signs in to Microsoft 365's servers, and the keychain stores its refresh token. The form no longer
-    // asks for the account to be saved.
+    // Once saved, it signs in to Microsoft 365's servers, and the credential store keeps its refresh token. The form no
+    // longer asks for the account to be saved.
     CHECK(form.signInStatus == "Signed in. Save the account to keep it.");
     REQUIRE(saveAccount(w.c));
     CHECK(form.signInStatus.isEmpty());
     PrMailAccountId id = form.id;
-    CHECK(keychain.at(credentialOf(w.c, id)) == "token:refresh-1");
+    CHECK(secretStore.at(credentialOf(w.c, id)) == "token:refresh-1");
     const Account* record = findAccount(w.c.profile, id);
     REQUIRE(record != nullptr);
     CHECK(record->imapHost == "outlook.office365.com");
@@ -3100,24 +3100,25 @@ TEST_CASE("the settings sign an account in to Microsoft, and keep its refresh to
     w.c.accountForm.signIn.by = PrMailSignIn_Password;
     CHECK(!saveAccount(w.c));
     CHECK(w.c.accountForm.error == "The password is missing.");
-    CHECK(keychain.at(credentialOf(w.c, id)) == "token:refresh-1");
+    CHECK(secretStore.at(credentialOf(w.c, id)) == "token:refresh-1");
     w.c.accountForm.password.assign("hunter2");
-    // A keychain that refuses the password changes nothing, so the account never signs in with the token as a password.
-    keychain.refuses = true;
+    // A credential store that refuses the password changes nothing, so the account never signs in with the token as a
+    // password.
+    secretStore.refuses = true;
     CHECK(!saveAccount(w.c));
-    CHECK(w.c.accountForm.error == "The account's secret could not be kept in the keychain.");
-    CHECK(keychain.at(credentialOf(w.c, id)) == "token:refresh-1");
+    CHECK(w.c.accountForm.error == "The account's secret could not be kept in the credential store.");
+    CHECK(secretStore.at(credentialOf(w.c, id)) == "token:refresh-1");
     CHECK(findAccount(w.c.profile, id)->signIn.by == PrMailSignIn_Token);
-    keychain.refuses = false;
+    secretStore.refuses = false;
     REQUIRE(saveAccount(w.c));
-    CHECK(keychain.at(credentialOf(w.c, id)) == "password:hunter2");
+    CHECK(secretStore.at(credentialOf(w.c, id)) == "password:hunter2");
     CHECK(findAccount(w.c.profile, id)->signIn.by != PrMailSignIn_Token);
 }
 
 TEST_CASE("an account whose changes cannot be saved keeps its settings and its secret, and forgets the new one") {
     Window w("unsaved");
-    Keychain keychain;
-    keychain.attach(w.c);
+    SecretStore secretStore;
+    secretStore.attach(w.c);
     Array<String> events;
     w.c.startAccount = [&](PrMailAccountId id) { events.push(format("start {}", id)); };
     w.c.stopAccount = [&](PrMailAccountId id) { events.push(format("stop {}", id)); };
@@ -3139,13 +3140,14 @@ TEST_CASE("an account whose changes cannot be saved keeps its settings and its s
     w.c.profile.directory = missing;
     CHECK(!saveAccount(w.c));
     CHECK(w.c.accountForm.error == "The account could not be saved.");
-    // The account signs in as before: its old servers, with the old password, which is all that the keychain holds.
+    // The account signs in as before: its old servers, with the old password, which is all that the credential store
+    // holds.
     const Account* record = findAccount(w.c.profile, id);
     REQUIRE(record != nullptr);
     CHECK(record->imapHost == "imap.example.org");
     CHECK(record->credential == credential);
-    CHECK(keychain.at(credential) == "password:old");
-    CHECK(keychain.secrets.count() == 1);
+    CHECK(secretStore.at(credential) == "password:old");
+    CHECK(secretStore.secrets.count() == 1);
     REQUIRE(events.count() == 2);
     CHECK(events[0] == format("stop {}", id));
     CHECK(events[1] == format("start {}", id));
@@ -3156,8 +3158,8 @@ TEST_CASE("an account whose changes cannot be saved keeps its settings and its s
     record = findAccount(w.c.profile, id);
     REQUIRE(record != nullptr);
     CHECK(record->imapHost == "imap.elsewhere.example");
-    CHECK(keychain.at(record->credential) == "password:new");
-    CHECK(keychain.secrets.count() == 1);
+    CHECK(secretStore.at(record->credential) == "password:new");
+    CHECK(secretStore.secrets.count() == 1);
 }
 
 TEST_CASE("a sender's avatar names them by their name, or by their address, with one color for each address") {

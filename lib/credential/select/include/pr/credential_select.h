@@ -20,6 +20,7 @@ extern "C" {
 enum {
     PrCredentialBackend_Default,
     PrCredentialBackend_Keychain,   // the Keychain of Apple's platforms
+    PrCredentialBackend_Windows,    // the Credential Manager of Windows
     PrCredentialBackend_Memory,     // the program's memory, which it loses when it exits
     PrCredentialBackend_Count,
 };

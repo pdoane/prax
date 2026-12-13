@@ -66,8 +66,8 @@ void startSession(void* PR_NULLABLE context) {
         },
         .eventContext = &session,
         .refreshed = [](void* PR_NULLABLE context, PrStringView token) {
-            // The keychain is written on the window's thread: it may wait, as for the user to allow Courier to change
-            // it, and the network's loop does not wait for it.
+            // The credential store is written on the window's thread: it may wait, as for the user to allow Courier to
+            // change it, and the network's loop does not wait for it.
             HostSession& held = sessionOf(context);
             hostReport(*held.host, Report{
                 .kind = ReportKind_Renewed,
@@ -104,9 +104,9 @@ HostSession* PR_NULLABLE findSession(Host& host, PrMailAccountId account) {
 }
 
 // Keeps the refresh token that a session's renewal reported. Microsoft ended the old token, so a new one that the
-// keychain does not keep leaves the account to be refused after Courier restarts. Whatever became of the session since,
-// as when it stopped at quit, the new token is kept if the keychain still holds the one that it replaced: one that
-// holds another was signed in again since, which the renewal must not undo.
+// credential store does not keep leaves the account to be refused after Courier restarts. Whatever became of the
+// session since, as when it stopped at quit, the new token is kept if the credential store still holds the one that it
+// replaced: one that holds another was signed in again since, which the renewal must not undo.
 void keepRenewed(Host& host, const Report& reported) {
     const Account* account = findAccount(host.courier->profile, reported.account);
     if (account == nullptr)
@@ -114,19 +114,19 @@ void keepRenewed(Host& host, const Report& reported) {
     String credential = account->credential;
     String held;
     PrStatus read = hostReadSecret(host, credential, &held);
-    // A keychain that does not read loses the renewal, which the user is told; one that holds no secret was signed out
-    // since.
+    // A credential store that does not read loses the renewal, which the user is told; one that holds no secret was
+    // signed out since.
     if (read != PrStatus_Ok && read != PrStatus_NotFound) {
         reportProblem(*host.courier, reported.account, "keeping the account's sign-in",
-            format("the keychain did not read the account's sign-in to renew it ({}); sign in again in Settings",
-                prStatusName(read)), ProblemSource_Background);
+            format("the credential store did not read the account's sign-in to renew it ({}); sign in again in "
+                "Settings", prStatusName(read)), ProblemSource_Background);
         return;
     }
     if (read != PrStatus_Ok || held.view() != storedSecret(PrMailSignIn_Token, reported.replaced.view()).view())
         return;
     if (!hostKeepSecret(host, credential, storedSecret(PrMailSignIn_Token, reported.secret.view()).view())) {
         reportProblem(*host.courier, reported.account, "keeping the account's sign-in",
-            "the keychain did not keep the account's renewed sign-in; sign in again in Settings",
+            "the credential store did not keep the account's renewed sign-in; sign in again in Settings",
             ProblemSource_Background);
     }
 }

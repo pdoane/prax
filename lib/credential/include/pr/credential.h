@@ -1,5 +1,6 @@
 // Credentials: secrets that an application keeps for its accounts, such as the password of a mail account. If the
-// platform has a credential store, such as the Keychain, the secrets persist after the program exits.
+// platform has a credential store, such as the Keychain or the Credential Manager of Windows, the secrets persist after
+// the program exits.
 //
 // A store holds the secrets of one service, which names the application or what it signs in to, keyed by account. A
 // secret is a byte string; a password is stored as UTF-8. Use a store from one thread at a time.

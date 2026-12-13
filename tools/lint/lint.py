@@ -717,6 +717,7 @@ WRAPPERS = {
     "lib/core/src/checksum.cpp": {"arm_acle.h", "immintrin.h"},
     "lib/core/src/thread.cpp": {"sanitizer/tsan_interface.h"},
     "lib/credential/backends/keychain/src/credential_keychain.cpp": {"Security/Security.h"},
+    "lib/credential/backends/windows/src/credential_windows.cpp": {"wincred.h", "windows.h"},
     "lib/dns/backends/apple/src/dns_apple.cpp": {"dispatch/dispatch.h", "dns_sd.h"},
     "lib/dns/backends/posix/src/dns_posix.cpp": {"arpa/nameser.h", "netinet/in.h", "resolv.h"},
     "lib/dns/backends/windows/src/dns_windows.cpp": {"windns.h", "windows.h"},
