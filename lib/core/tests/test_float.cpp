@@ -287,3 +287,19 @@ TEST_CASE("the next value toward another, and the error function") {
     CHECK(prF64Erf(0.0) == 0.0);
     CHECK(prF64Erf(1.0) == doctest::Approx(0.8427007929497149));
 }
+
+TEST_CASE("a value at a fraction of a range is a multiple of its step past the minimum, if it has one") {
+    CHECK(prF64RangeAt(0.5, 10, 20, 0) == 15);
+    // A maximum below the minimum is the minimum.
+    CHECK(prF64RangeAt(0.5, 10, 5, 0) == 10);
+    // A step picks one of the multiples in the range, and a last step within a thousandth of it reaches the maximum.
+    CHECK(prF64RangeAt(0.5, 0, 10, 3) == 6);
+    CHECK(prF64RangeAt(0.99, 0, 10, 3) == 9);
+    CHECK(prF64RangeAt(0.99, 0, 1, 0.1) == 1);
+    // A step that is not positive is ignored, and an infinite one gives the minimum.
+    CHECK(prF64RangeAt(0.5, 10, 20, -1) == 15);
+    CHECK(prF64RangeAt(0.5, 10, 20, kPrF64Infinity) == 10);
+    CHECK(prF64IsNan(prF64RangeAt(0.5, 10, kPrF64Nan, 0)));
+    CHECK(prF64IsNan(prF64RangeAt(0.5, 0, kPrF64Infinity, 0)));
+    CHECK(prF64RangeAt(0.5, -kPrF64Infinity, 0, 0) == -kPrF64Infinity);
+}

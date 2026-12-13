@@ -329,6 +329,34 @@ static inline double prF64FloorMod(double a, double step) {
     return r == 0 ? (step < 0 ? -0.0 : 0.0) : r;
 }
 
+// Returns the value at `t`, in [0, 1), of the range from `min` to `max`: `min` plus `t` of the range or, for a positive
+// `step`, the multiple of `step` past `min` that `t` picks among those in the range, where one within a thousandth of
+// `step` of `max` is `max`. A `max` below `min` is `min`. Any NaN gives NaN, an infinite `min` gives `min`, an infinite
+// range NaN, and an infinite `step` `min`. A `step` that is not positive, or too small to count the steps, is ignored.
+static inline double prF64RangeAt(double t, double min, double max, double step) {
+    if (prF64IsNan(min) || prF64IsNan(max) || prF64IsNan(step))
+        return kPrF64Nan;
+    if (!prF64IsFinite(min))
+        return min;
+    if (max < min)
+        max = min;
+    double range = max - min;
+    if (!prF64IsFinite(range))
+        return kPrF64Nan;
+    if (!prF64IsFinite(step) && step > 0)
+        return min;
+    if (!(step > 0) || !prF64IsFinite(range / step))
+        return min + t * range;
+    // A last step that a division made inexact still reaches `max`.
+    double epsilon = step / 1000 > 0 ? step / 1000 : 0x1.0p-1074;
+    double steps = prF64Floor(range / step);
+    if (prF64Abs(min + steps * step - max) > epsilon && prF64Abs(min + (steps + 1) * step - max) <= epsilon)
+        steps += 1;
+    double index = prF64Floor(t * (steps + 1));
+    double value = min + index * step;
+    return index == steps && prF64Abs(value - max) <= epsilon ? max : value;
+}
+
 // Returns `value` truncated toward zero and clamped to the range of an int32_t, or 0 for NaN.
 PR_CONSTEXPR int32_t prF64SaturateI32(double value) {
     if (prF64IsNan(value))
