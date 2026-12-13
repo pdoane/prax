@@ -3,6 +3,7 @@ time."""
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -30,12 +31,12 @@ USAGE = {
 ./dev.sh bench kept [name...] [--count N]
     what N runs of each case of those benchmarks keep, which must stay flat as N grows""",
     "profile": """\
-./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] <harness> [args...]
-./dev.sh profile [--optimized] [--base REF] [--seconds N] [--under NAME] [--rows N] bench <name> <case>
+./dev.sh profile [--base REF] [--seconds N] [--under NAME] [--rows N] <harness> [args...]
+./dev.sh profile [--base REF] [--seconds N] [--under NAME] [--rows N] bench <name> <case>
 ./dev.sh profile --gpu [--seconds N] <harness> [args...]
-    where a harness of the default build spends its time, by function and by the innermost inlined line, or with
-    --optimized, of the profile build: the code of the release build that the benchmarks measure, whose link-time
-    optimization inlines across libraries, with line tables (tools/bench/profile.py, macOS), and with --base, the same harness of REF beside it, as shares of each side's
+    where a harness of the profile build spends its time, by function and by the innermost inlined line: the code of
+    the release build that the benchmarks measure, whose link-time optimization inlines across libraries, with line
+    tables (tools/bench/profile.py, macOS and Windows), and with --base, the same harness of REF beside it, as shares of each side's
     samples. A frame_bench case or the invalidation harness's --element narrows it. `bench` runs one case of a scripted
     benchmark, as in ./dev.sh profile bench layout "cards style", over and over in pr_shell. --gpu records the
     harness's work on the GPU instead (tools/bench/gpu_profile.py, macOS): each encoder's time on each stage, the code
@@ -175,6 +176,47 @@ def bench(argv):
         run(argv)
 
 
+def llvm_tool(name):
+    """Returns the path of one of LLVM's tools, from the path or LLVM's installer's directory."""
+    found = shutil.which(name) or os.path.join(builds.CLANG_CL_DIRECTORIES[0], name + ".exe")
+    if not os.path.exists(found):
+        dev.fail("%s is required (LLVM's installer: winget install LLVM.LLVM)" % name)
+    return found
+
+
+def disasm_windows(binary, wanted):
+    """Prints the machine code of the functions of a Windows program whose names contain `wanted`: its PDB names each
+    function's section, offset and size, which LLVM's pdbutil reads, and llvm-objdump disassembles each range. A
+    function inlined whole into another has no code of its own; the function that it inlined into names it."""
+    pdb = os.path.splitext(binary)[0] + ".pdb"
+    if not os.path.exists(pdb):
+        dev.fail("%s has no PDB; the profile build's programs have one" % binary)
+    sections = {}
+    for line in dev.output([llvm_tool("llvm-objdump"), "--section-headers", binary]).splitlines():
+        match = re.match(r"\s*(\d+)\s+\S+\s+[0-9a-f]+\s+([0-9a-f]+)\s", line)
+        if match:
+            sections[int(match.group(1)) + 1] = int(match.group(2), 16)
+    symbols = dev.output([llvm_tool("llvm-pdbutil"), "dump", "--symbols", pdb]).splitlines()
+    found = 0
+    for index, line in enumerate(symbols):
+        match = re.search(r"S_[GL]PROC32 \[size = \d+\] `(.*)`$", line)
+        if not match or wanted not in match.group(1) or index + 1 >= len(symbols):
+            continue
+        where = re.search(r"addr = (\d+):(\d+), code size = (\d+)", symbols[index + 1])
+        if not where:
+            continue
+        start = sections[int(where.group(1))] + int(where.group(2))
+        found += 1
+        print("%s:" % match.group(1))
+        listing = dev.output([llvm_tool("llvm-objdump"), "--disassemble", "--no-show-raw-insn", "--no-leading-addr",
+                              "--start-address=%#x" % start, "--stop-address=%#x" % (start + int(where.group(3))),
+                              binary])
+        print("\n".join(line for line in listing.splitlines()[4:] if line.strip()))
+        print()
+    if found == 0:
+        dev.fail("%s has no function whose name contains %s" % (binary, wanted))
+
+
 def disasm(argv):
     """Prints the machine code of the functions of a built target whose names contain a name."""
     dev.usage(argv, USAGE["disasm"])
@@ -186,6 +228,9 @@ def disasm(argv):
     target, wanted = argv
     chosen = builds.build(name, [target])
     binary = dev.executable(chosen.directory, target)
+    if dev.WINDOWS:
+        disasm_windows(binary, wanted)
+        return
     command = ["objdump", "--disassemble", "--demangle", "--no-show-raw-insn", binary]
     if dev.darwin():
         command = ["xcrun"] + command
@@ -211,12 +256,10 @@ def profile(argv):
     ref = None
     gpu = False
     options = []
-    mode = builds.MODES["default"]
-    while argv[:1] in (["--base"], ["--seconds"], ["--under"], ["--rows"], ["--gpu"], ["--optimized"]):
-        if argv[0] in ("--gpu", "--optimized"):
-            gpu = gpu or argv[0] == "--gpu"
-            if argv[0] == "--optimized":
-                mode = builds.MODES["profile"]
+    mode = builds.MODES["profile"]
+    while argv[:1] in (["--base"], ["--seconds"], ["--under"], ["--rows"], ["--gpu"]):
+        if argv[0] == "--gpu":
+            gpu = True
             argv = argv[1:]
             continue
         if len(argv) < 2:

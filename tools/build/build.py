@@ -1,12 +1,13 @@
 """The builds: the default build and the others, configured and built with CMake and Ninja.
 
 The default build is optimized, with debug symbols and without link-time optimization. Everything runs against it
-except the benchmarks, which read their numbers from Release. Debug keeps the assertions. The sanitizer builds are
-Debug as well. One catches reads past the end of a buffer that the others let through, and the other catches races
-between threads. The WebAssembly build compiles with Emscripten (emsdk.py), runs on one thread, and runs its tests under
-Node.js. The builds for UIKit's platforms, iOS, tvOS and visionOS, are the default cross-compiled with Xcode's SDKs, on
-macOS: for a platform's devices, which only builds, or for its simulator, whose programs run on a simulator device. Each
-of these cross-compiled builds has a Debug form beside it, which keeps the assertions.
+except the benchmarks, which read their numbers from Release, and the profiles, which sample the profile build:
+Release's code with debug symbols, without the default build's assertions. Debug keeps the assertions. The sanitizer
+builds are Debug as well. One catches reads past the end of a buffer that the others let through, and the other catches
+races between threads. The WebAssembly build compiles with Emscripten (emsdk.py), runs on one thread, and runs its tests
+under Node.js. The builds for UIKit's platforms, iOS, tvOS and visionOS, are the default cross-compiled with Xcode's
+SDKs, on macOS: for a platform's devices, which only builds, or for its simulator, whose programs run on a simulator
+device. Each of these cross-compiled builds has a Debug form beside it, which keeps the assertions.
 
 Each build has a lean form, in a directory of its own, for a machine that only tests, as ./dev.sh ci and CI's runners
 do: PR_LEAN, which builds the tests, the examples and the apps, and fetches only what the tests read
