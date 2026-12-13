@@ -203,8 +203,8 @@ void prRectPackRemove(PrRectPack* pack, PrIRect rect) {
 }
 
 PrRectPackInfo prRectPackInfo(const PrRectPack* pack) {
-    uint64_t bytes = uint64_t(pack->shelves.capacity) * sizeof(PackShelf);
+    uint64_t bytes = pack->shelves.capacityBytes();
     for (const PackShelf& shelf : pack->shelves)
-        bytes += uint64_t(shelf.free.capacity) * sizeof(PackRun);
+        bytes += shelf.free.capacityBytes();
     return PrRectPackInfo{.rects = pack->rects, .shelves = pack->shelfCount, .height = pack->top, .bytes = bytes};
 }

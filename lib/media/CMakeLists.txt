@@ -6,10 +6,10 @@ pr_library(media INCLUDE include
     src/media_source.cpp
     src/media_source_decoder.cpp
 )
-target_link_libraries(pr_media PUBLIC prax::core prax::gpu PRIVATE prax::core_cpp prax::mime)
+target_link_libraries(pr_media PUBLIC prax::core prax::gpu PRIVATE prax::core_cpp prax::isobmff prax::mime)
 
 pr_backend(media builtin INCLUDE backends/builtin/include SOURCES backends/builtin/src/media_builtin.cpp
-    LINK prax::mime)
+    LINK prax::isobmff prax::mime)
 
 pr_backend(media apple INCLUDE backends/apple/include SOURCES backends/apple/src/media_apple.mm LINK prax::mime)
 if (TARGET pr_media_apple)

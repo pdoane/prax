@@ -26,9 +26,9 @@ lib/core (PrBlobSource)   lib/color   lib/gpu   lib/mime   lib/task
 
 - **The containers of GPU textures share the block formats.** `lib/ktx` and `lib/dds` describe and decode their
   blocks with `lib/bc` and `lib/etc2`, which depend on no GPU interface.
-- **Only a format's library reaches the format.** `lib/ktx` makes the sources of KTX 2.0 files, `lib/dds` those of DDS
-  files, and `lib/image` makes the sources of every image that an image codec decodes. `lib/texture` includes no
-  format's header (`lint.py`, `format-dependency`).
+- **Each format's library makes its sources.** `lib/ktx` makes the sources of KTX 2.0 files, `lib/dds` those of DDS
+  files, and `lib/image` makes the sources of every image that an image codec decodes. `lib/texture` reads a file
+  through the formats of the set that its caller gives it.
 - **A library that loads textures takes a format set.** The program builds the set from the formats that it wants
   (`prTextureFormatSetCreate`), or takes the selector's set of every format (`prTextureFormatSetCreateDefault`).
 - **A library that draws takes a cache.** It asks the cache for a source's texture each time it draws the source. It

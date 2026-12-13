@@ -128,6 +128,9 @@ struct RawArray {
         capacity = newCount;
     }
 
+    // Returns the bytes of the array's storage, which its capacity holds, for an owner that counts what it holds.
+    uint64_t capacityBytes() const { return uint64_t(capacity) * sizeof(T); }
+
     // Returns the index of the first element equal to `value`, or kArrayMissing if there is none.
     uint32_t find(const T& value) const {
         for (uint32_t i = 0; i < count; ++i) {
