@@ -126,6 +126,7 @@ struct LayoutSceneRegion {
 // offset, negated, which follows from the offset of its scroll container.
 struct LayoutSceneContainer {
     PrLayoutNode node;              // kPrLayoutNodeNone for the viewport
+    uint32_t piece;                 // the piece of its box (LayoutContainerAt)
     uint32_t parent;                // the container it is in, in its layer or around it, or kPaintScrollNone
     SceneLayerIndex layer;          // the layer whose recording holds it, or kPaintScrollNone for the viewport
     uint32_t segment;               // the first of its layer's segments that holds its content

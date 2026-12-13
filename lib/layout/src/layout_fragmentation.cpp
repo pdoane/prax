@@ -35,6 +35,13 @@ LayoutBreakAsk askOf(PrLayoutBreak value, LayoutFragmentainerKind kind, LayoutBr
     }
 }
 
+// Returns true if `node` is an inline box, whose content is in the inline formatting context that it is in.
+bool inlineBox(const LayoutTree* tree, LayoutNodeIndex node) {
+    const LayoutTreeNode& n = layoutTreeNode(tree, node);
+    return n.kind == PrLayoutNodeKind_Element && layoutChildKind(tree, node) == LayoutChildKind_Inline &&
+        layoutBoxStyle(tree->styles, n.style).display == PrLayoutDisplay_Inline;
+}
+
 // Returns true if `node` is a box in flow at block level, whose break values propagate.
 bool inFlowBlock(const LayoutTree* tree, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
@@ -154,8 +161,19 @@ LayoutBreakAsk breakAsk(const LayoutTree* tree, LayoutNodeIndex before, LayoutNo
     return a > b ? a : b;
 }
 
+// Returns true if a float that a break of `kind` is forced before is inside the inline box `node`, at any depth.
+bool floatForcesBreakInline(const LayoutTree* tree, LayoutNodeIndex node, LayoutFragmentainerKind kind) {
+    LayoutBreakSide side = LayoutBreakSide_Any;
+    for (LayoutNodeIndex c = layoutTreeNode(tree, node).first; c != kPrLayoutNodeNone; c = layoutTreeNode(tree, c).next) {
+        if (layoutFloatForcesBreak(tree, c, kind, &side) || (inlineBox(tree, c) && floatForcesBreakInline(tree, c, kind)))
+            return true;
+    }
+    return false;
+}
+
 // Returns true if a forced break of `kind` may fall inside the box of `node`, whose used page value is `page`, at any
-// depth.
+// depth, which includes a float that a break is forced before, by its own break-before or the break-after of the
+// block-level box before it.
 bool forcedBreakInside(const LayoutTree* tree, LayoutNodeIndex node, LayoutFragmentainerKind kind, PrLayoutName page) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
     bool flow = n.children == LayoutChildren_Flow;
@@ -163,9 +181,15 @@ bool forcedBreakInside(const LayoutTree* tree, LayoutNodeIndex node, LayoutFragm
     LayoutNodeIndex before = kPrLayoutNodeNone;
     bool anonymous = false;
     for (LayoutNodeIndex c = n.first; c != kPrLayoutNodeNone; c = layoutTreeNode(tree, c).next) {
+        LayoutBreakSide side = LayoutBreakSide_Any;
+        if (layoutFloatForcesBreak(tree, c, kind, &side) ||
+                (kind == LayoutFragmentainerKind_Page && inlineBox(tree, c) && floatForcesBreakInline(tree, c, kind)))
+            return true;
         if (!inFlowBlock(tree, c)) {
+            if (flow && before != kPrLayoutNodeNone && layoutChildKind(tree, c) == LayoutChildKind_Float &&
+                    layoutBreakAfter(tree, before, kind, &side) == LayoutBreakAsk_Force)
+                return true;
             if (flow && layoutChildKind(tree, c) == LayoutChildKind_Inline && !collapsesAway(tree, c, n)) {
-                LayoutBreakSide side = LayoutBreakSide_Any;
                 if (before != kPrLayoutNodeNone &&
                         layoutBreakBetween(tree, before, kPrLayoutNodeNone, kind, page, &side) == LayoutBreakAsk_Force)
                     return true;
@@ -174,7 +198,6 @@ bool forcedBreakInside(const LayoutTree* tree, LayoutNodeIndex node, LayoutFragm
             }
             continue;
         }
-        LayoutBreakSide side = LayoutBreakSide_Any;
         LayoutBreakAsk ask = LayoutBreakAsk_Auto;
         if ((before != kPrLayoutNodeNone || anonymous) && flow)
             ask = layoutBreakBetween(tree, before, c, kind, page, &side);
@@ -202,6 +225,7 @@ LayoutBreakToken* layoutBreakTokenCreate(LayoutNodeIndex node, PrLayoutUnit cons
     token->childToken = childToken;
     if (childToken != nullptr) {
         token->forced = childToken->forced;
+        token->lastResort = childToken->lastResort;
         token->side = childToken->side;
         token->hasPage = childToken->hasPage;
         token->page = childToken->page;
@@ -218,6 +242,7 @@ void layoutBreakTokenRelease(const LayoutBreakToken* PR_NULLABLE token) {
         const LayoutBreakToken* child = token->childToken;
         layoutBreakTokenRelease(token->sibling);
         layoutBreakTokenRelease(token->floats);
+        layoutBreakTokenRelease(token->parallel);
         prMemoryFree(const_cast<LayoutBreakToken*>(token));
         token = child;
     }
@@ -231,6 +256,21 @@ LayoutBreakAsk layoutBreakBetween(const LayoutTree* tree, LayoutNodeIndex before
     return ask;
 }
 
+LayoutBreakAsk layoutBreakAfter(const LayoutTree* tree, LayoutNodeIndex before, LayoutFragmentainerKind kind,
+        LayoutBreakSide* side) {
+    return edgeAsk(tree, before, true, kind, side);
+}
+
+bool layoutFloatForcesBreak(const LayoutTree* tree, LayoutNodeIndex node, LayoutFragmentainerKind kind, LayoutBreakSide* side) {
+    if (kind != LayoutFragmentainerKind_Page)
+        return false;
+    const LayoutTreeNode& n = layoutTreeNode(tree, node);
+    if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak ||
+            layoutBoxStyle(tree->styles, n.style).floating == PrLayoutFloat_None)
+        return false;
+    return askOf(layoutFragmentationStyle(tree->styles, n.style).breakBefore, kind, side) == LayoutBreakAsk_Force;
+}
+
 PrLayoutName layoutUsedPage(const LayoutTree* tree, LayoutNodeIndex node) {
     for (LayoutNodeIndex at = node; at != kPrLayoutNodeNone; at = layoutTreeNode(tree, at).parent) {
         PrLayoutName own = ownPage(tree, at, kPrLayoutNameNone);
@@ -242,6 +282,27 @@ PrLayoutName layoutUsedPage(const LayoutTree* tree, LayoutNodeIndex node) {
 
 PrLayoutName layoutStartPage(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutName page) {
     return edgePage(tree, node, false, page);
+}
+
+PrLayoutName layoutStartPageFrom(const LayoutTree* tree, LayoutNodeIndex child, PrLayoutName page) {
+    const LayoutTreeNode& parent = layoutTreeNode(tree, layoutTreeNode(tree, child).parent);
+    for (LayoutNodeIndex c = child; c != kPrLayoutNodeNone; c = layoutTreeNode(tree, c).next) {
+        LayoutChildKind kind = layoutChildKind(tree, c);
+        if (kind == LayoutChildKind_None || kind == LayoutChildKind_OutOfFlow || kind == LayoutChildKind_Float ||
+                collapsesAway(tree, c, parent))
+            continue;
+        return inFlowBlock(tree, c) ? layoutStartPage(tree, c, page) : page;
+    }
+    return page;
+}
+
+LayoutNodeIndex layoutRunFirstFloat(const LayoutTree* tree, LayoutNodeIndex first, LayoutNodeIndex last) {
+    LayoutNodeIndex end = layoutTreeNode(tree, last).next;
+    for (LayoutNodeIndex c = first; c != end; c = layoutTreeNode(tree, c).next) {
+        if (layoutChildKind(tree, c) == LayoutChildKind_Float)
+            return c;
+    }
+    return kPrLayoutNodeNone;
 }
 
 PrLayoutPageContext layoutStartPageContext(const LayoutTree* tree, LayoutNodeIndex root) {

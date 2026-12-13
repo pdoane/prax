@@ -69,15 +69,21 @@ bool layoutBlockReadsBase(const LayoutLogicalBox& logical, LayoutAutoSize autoSi
 PrLayoutUnit layoutContentBlockSize(const LayoutStyles* styles, const PrLayoutBoxStyle& box,
         const LayoutLogicalBox& logical, const LayoutBlockAxis& axis,
         PrLayoutUnit percentBlock, bool clamps, PrLayoutUnit content, PrLayoutUnit grown) {
+    if (axis.contains) {
+        content = axis.contained + axis.edges;
+        grown = content;
+    }
+    // The limits are of the whole box, whose edges hold those that a fragment after a break leaves out.
     PrLayoutUnit size = layoutIsDefinite(axis.size) ? axis.size : content;
-    PrLayoutUnit edges = axis.edges - axis.gutters;
+    PrLayoutUnit edges = axis.edges - axis.gutters + axis.dropped;
     if (clamps)
-        size = layoutClampSize(styles, box, size, logical.minBlockSize, logical.maxBlockSize, percentBlock, edges,
-            axis.stretch, [&](PrLayoutLength) { return content; });
+        size = layoutClampSize(styles, box, size + axis.dropped, logical.minBlockSize, logical.maxBlockSize,
+            percentBlock, edges, axis.stretch, [&](PrLayoutLength) { return content + axis.dropped; }) - axis.dropped;
     if (!axis.growsToContent)
         return size;
-    return layoutUnitMax(size, layoutClampSize(styles, box, grown, logical.minBlockSize, logical.maxBlockSize,
-        percentBlock, edges, axis.stretch, [&](PrLayoutLength) { return grown; }));
+    PrLayoutUnit whole = grown + axis.dropped;
+    return layoutUnitMax(size, layoutClampSize(styles, box, whole, logical.minBlockSize, logical.maxBlockSize,
+        percentBlock, edges, axis.stretch, [&](PrLayoutLength) { return whole; }) - axis.dropped);
 }
 
 PrLayoutUnit layoutBlockLimit(const LayoutStyles* styles, const PrLayoutBoxStyle& box, const LayoutLogicalBox& logical,

@@ -150,6 +150,7 @@ uint32_t resolve(const LayoutTree* tree, const LayoutScene* scene, uint32_t laye
         case PaintRefKind_Container:
         case PaintRefKind_Space: {
             PrLayoutNode node = layoutNodeName(tree, layoutContainerBox(ref.value));
+            // A box may name its sticky container and the container of its content.
             bool sticky = ref.kind == PaintRefKind_Container && layoutContainerIsSticky(ref.value);
             for (uint32_t at = scene->layers.data[layer].parent; at != kPaintScrollNone;
                     at = scene->layers.data[at].parent) {
@@ -161,7 +162,7 @@ uint32_t resolve(const LayoutTree* tree, const LayoutScene* scene, uint32_t laye
                 }
                 for (uint32_t i = l.scrollStart; i < l.scrollStart + l.scrollCount; ++i) {
                     const LayoutSceneContainer& c = scene->scrolls.data[i];
-                    if (c.node == node && (c.kind == LayoutContainerKind_Sticky) == sticky)
+                    if (c.node == node && c.piece == ref.piece && (c.kind == LayoutContainerKind_Sticky) == sticky)
                         return i;
                 }
             }
@@ -281,6 +282,7 @@ void addLayer(LayoutTree* tree, LayoutScene* scene, LayoutNodeIndex node, const 
         }
         LayoutSceneContainer scroll{
             .node = layoutNodeName(tree, layoutContainerBox(s.node)),
+            .piece = s.piece,
             .parent = resolve(tree, scene, index, base, s.parent),
             .layer = index,
             .segment = s.segment,
@@ -1082,8 +1084,8 @@ void canvasLayers(LayoutTree* tree, const LayoutFragment* root, PrLayoutRect bor
     PrLayoutStyleIndex style = layoutTreeNode(tree, root->node).style;
     const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(tree->styles, style);
     const LayoutBackground& layers = layoutBackgroundAt(&tree->styles->backgrounds, decoration.backgroundLayers);
-    LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(tree->styles, root, layoutBoxStyle(tree->styles, style),
-        prLayoutRectToPx(border));
+    LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(tree->styles, root,
+        layoutFragmentSliced(tree->styles, style, root), layoutBoxStyle(tree->styles, style), prLayoutRectToPx(border));
     boxes.area = prLayoutRectToPx(canvas);
     if (layers.blends) {
         PrDrawList* list = prDrawListCreate();
@@ -1147,8 +1149,8 @@ PrDrawList* drawRoot(LayoutTree* tree, const LayoutLaidRoot& root, const PrLayou
         .sticky = kPaintScrollNone,
         .box = kPaintScrollNone,
     });
-    addLayer(tree, scene, top.fragment->node, top.fragment, LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone},
-        top.offset, false, kPaintScrollNone, 0, 0, 0);
+    addLayer(tree, scene, top.fragment->node, top.fragment,
+        LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone, kLayoutPieceNone}, top.offset, false, kPaintScrollNone, 0, 0, 0);
     RawArray<PrLayoutSceneScroll> scrolls;
     scrolls.resize(prLayoutSceneScrolls(static_cast<const PrLayoutTree*>(tree), scene, nullptr, 0));
     prLayoutSceneScrolls(static_cast<const PrLayoutTree*>(tree), scene, scrolls.data, scrolls.count);
@@ -1300,8 +1302,8 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
             .sticky = kPaintScrollNone,
             .box = scene->boxes.count - 1,
         });
-        addLayer(tree, scene, root.fragment->node, root.fragment, LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone},
-            root.offset, true, kPaintScrollNone, 0, 0, 0);
+        addLayer(tree, scene, root.fragment->node, root.fragment,
+            LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone, kLayoutPieceNone}, root.offset, true, kPaintScrollNone, 0, 0, 0);
         for (uint32_t i = 0; tree->pagination.box != nullptr && i < tree->pages.count; ++i)
             scene->pages.push(LayoutScenePage{.box = tree->pages.data[i].box, .offset = tree->pages.data[i].offset});
     }

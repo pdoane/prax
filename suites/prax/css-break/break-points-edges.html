@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Borders and padding at breaks</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .cols { columns: 3; column-gap: 10px; column-rule: 1px dashed #6b7381; height: 60px; column-fill: auto; orphans: 1; widows: 1; }
+  .balanced { columns: 3; column-gap: 10px; column-rule: 1px dashed #6b7381; }
+  .k { background: #b9cde6 }
+  .row { height: 20px }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Fragmentation 4 · 4.1 Possible Break Points</div>
+  <h1>Borders and padding at breaks</h1>
+  <p class=pr-lede>No break point falls inside a box's border or padding, and one between them and the box's content needs <q>a (non-zero) gap between them</q>. So the edges stay whole, and a break between them and the content they hold on to is a last resort. <span class=pr-cite><a href="https://drafts.csswg.org/css-break-4/#possible-breaks">CSS Fragmentation 4 §4.1</a></span> Three columns 60px tall; the blue box has the padding.</p>
+</header>
+
+<section>
+  <h2>Block-start edges</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure cols"><div class=pr-b style="height: 30px">B</div><div class=k style="padding-top: 40px">one</div></div>
+    <figcaption>40px of top padding cross the column's end under B: the box goes to the second column whole. <span class=pr-flag>Safari</span> Breaks inside the padding.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure cols"><div class=k style="padding-top: 80px">one</div></div>
+    <figcaption>80px of top padding at the column's top: they overflow the first column alone, and "one" is atop the second. <span class=pr-flag>Safari</span> Breaks inside the padding.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Block-end edges</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure cols"><div class=k style="padding-bottom: 30px"><div class=row>one</div><div class=row>two</div></div></div>
+    <figcaption>Rows of 20px and 30px of bottom padding: the break goes before "two", which goes on with the padding. <span class=pr-flag>Safari</span> Breaks inside the padding. <span class=pr-flag>Firefox</span> No break: the padding overflows.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure cols"><div class=k style="padding-bottom: 30px"><div class=row style="height: 40px">one</div></div></div>
+    <figcaption>One row of 40px: as a last resort the break goes before the padding, all 30px of it atop the second column. <span class=pr-flag>Safari</span> Breaks inside the padding. <span class=pr-flag>Firefox</span> No break: the padding overflows.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure cols"><div class=pr-b style="height: 30px">B</div><div class=k style="padding-bottom: 30px"><div class=row>one</div></div></div>
+    <figcaption>The same under B, which a break may go after: the box goes to the second column whole. <span class=pr-flag>Safari</span> Breaks inside the padding.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure balanced"><div class=k style="padding: 20px 0"><div class=row></div></div></div>
+    <figcaption>Balanced: 20px of padding at each end hold on to the 20px row, so the columns grow to 60px, the box whole in the first. <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> Break inside it.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

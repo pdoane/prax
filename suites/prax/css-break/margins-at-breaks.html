@@ -28,6 +28,10 @@
     <figcaption>After a forced break: the margin is kept, and B is 20px down the second column. <span class=pr-flag>Safari</span> Truncates the margin: B at the top. <span class=pr-flag>Firefox</span> No break: B 20px under A.</figcaption>
   </figure>
   <figure>
+    <div class="pr-stage pr-measure cols"><div class=pr-a style="height: 50px">A</div><div class=pr-b style="margin-top: 20px; height: 90px">B</div></div>
+    <figcaption>B, 90px tall, does not fit under A, and goes on after an unforced break: without its margin it fills the second column, 60px, and the rest, 30px, is atop the third.</figcaption>
+  </figure>
+  <figure>
     <div class="pr-stage pr-measure cols"><div class=pr-a style="margin-bottom: 100px">A</div><div class=pr-b>B</div></div>
     <figcaption>A has a 100px bottom margin: before the break it is truncated to the 40px left in the column. B atop the second column, not the third.</figcaption>
   </figure>

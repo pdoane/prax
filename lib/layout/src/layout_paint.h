@@ -47,15 +47,17 @@ enum {
 };
 typedef uint8_t PaintRefKind;
 
-// A reference to the container that holds something a recording records, in one of the forms of PaintRefKind.
+// A reference to the container that holds something a recording records, in one of the forms of PaintRefKind. A
+// container by node is the piece `piece` of its box (LayoutContainerAt).
 struct LayoutPaintContainerRef {
     uint32_t value;
-    PaintRefKind kind;
+    uint32_t kind : 8;              // a PaintRefKind
+    uint32_t piece : 24;            // for PaintRefKind_Container, the piece of the box (LayoutContainerAt)
 };
 
 // Returns true if two references name the same container.
 inline bool operator==(LayoutPaintContainerRef a, LayoutPaintContainerRef b) {
-    return a.kind == b.kind && a.value == b.value;
+    return a.kind == b.kind && a.value == b.value && a.piece == b.piece;
 }
 inline bool operator!=(LayoutPaintContainerRef a, LayoutPaintContainerRef b) {
     return !(a == b);
@@ -74,7 +76,7 @@ struct LayoutPaintPlaced {
     LayoutNodeIndex node;
     const LayoutFragment* fragment;
     PrLayoutVec offset;
-    LayoutNodeIndex container;
+    LayoutContainerAt container;
 };
 
 // A stacking context's list that a recording painted from, with the version the cache found
@@ -147,6 +149,7 @@ typedef uint8_t LayoutContainerKind;
 // range, extents or user axes. A sticky box clips nothing, and a scene finds what moves it from the tree.
 struct LayoutPaintScroll {
     LayoutNodeIndex node;           // as layoutNodeContainer names it
+    uint32_t piece;                 // the piece of its box (LayoutContainerAt)
     LayoutPaintContainerRef parent; // the container it is in
     uint32_t segment;               // the recording's segments before the first that may hold its content
     uint32_t order;                 // its order among the layers and slots that the recording names, as a slot's
@@ -372,7 +375,7 @@ void layoutPaintCacheReset(LayoutPaintCache& cache);
 
 // Returns the border, padding and content boxes of `fragment`, styled by `box`, whose border box is `border` in the
 // space that it paints in.
-LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const LayoutFragment* fragment,
+LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const LayoutFragment* fragment, LayoutSideFlags sliced,
     const PrLayoutBoxStyle& box, PrRect border);
 
 // Starts a paint: counts it, and resets the paint's work counts.

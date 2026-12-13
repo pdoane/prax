@@ -50,7 +50,10 @@ struct LayoutInlineBfc {
     // from, or null to start at the segment's start.
     PrLayoutUnit limit = kLayoutOffsetNone;
     const LayoutFragmentainer* PR_NULLABLE fragmentainer = nullptr; // the fragmentainer, in the context's coordinates
-    bool atTop;
+    bool atTop;                                                     // true if nothing comes before the lines in the
+                                                                    // fragmentainer
+    bool flowAtTop;                                                 // true if no content in flow comes before them
+                                                                    // (LayoutFragmentainer::flowAtTop)
     uint32_t orphans;
     uint32_t widows;
     const LayoutLineStart* PR_NULLABLE resume;
@@ -102,6 +105,13 @@ uint32_t layoutInlineSegmentCount(const LayoutInlineRun& run);
 
 // Returns the block-level box that ends segment `segment`, which is not the last.
 uint32_t layoutInlineBlockAfter(const LayoutInlineRun& run, uint32_t segment);
+
+// Returns true if segment `segment` of the run holds text that does not collapse away, an atomic inline or a forced
+// line break: content that makes it an anonymous block box among the block-level boxes around it.
+bool layoutInlineSegmentHasContent(const LayoutInlineRun& run, uint32_t segment);
+
+// Returns where the first line of segment `segment` of the run starts.
+LayoutLineStart layoutInlineSegmentStart(const LayoutInlineRun& run, uint32_t segment);
 
 // Lays out segment `segment` of the run as one inline formatting context beside the floats of `bfc`. Appends the line
 // fragments, and the fragments of the floats it places, to the scratch children, each offset from the inline-start,

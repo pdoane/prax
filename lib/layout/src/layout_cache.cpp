@@ -199,8 +199,9 @@ void replay(const LayoutCacheEntry& entry, const LayoutCacheContext* PR_NULLABLE
 // Finds where the border box of a cached result is in the context `bfc`, from its cached margins, and whether it reads
 // the same values there. Sets its position in `out`, or the point where it stops. Kept out of line from
 // layoutCacheFind: most reuse in most layouts is of results that have nothing to read, and this keeps that path cheap.
-PR_NOINLINE Placement placeInContext(const LayoutCache& cache, const LayoutCacheEntry& entry,
-        const LayoutBfc& bfc, LayoutResult* out) {
+PR_NOINLINE Placement placeInContext(const LayoutTree* tree, const LayoutCacheEntry& entry, const LayoutBfc& bfc,
+        LayoutResult* out) {
+    const LayoutCache& cache = tree->cache;
     bool collapsedThrough = (entry.flags & LayoutResultFlag_CollapsedThrough) != 0;
     bool plain = (entry.flags & LayoutCacheFlag_Plain) != 0;
     const LayoutCacheContext* cached = plain ? nullptr : &cache.contexts.data[entry.context];
@@ -326,6 +327,12 @@ bool sameExtras(const LayoutCacheContext& context, const LayoutSpace& space) {
     return context.marker == space.marker && layoutSpaceExtrasMatch(context.extras, space);
 }
 
+// Returns true if a break truncates the margins of a box laid out in `space` (LayoutMarginChain::truncates). Its
+// margins are not those of its result in any other space, and the box is laid out after a break just once.
+bool truncated(const LayoutSpace& space) {
+    return space.bfc != nullptr && space.bfc->chain.truncates;
+}
+
 // Returns the entry of `node` if it was laid out in `space` at `requests` and nothing in its subtree has changed since,
 // or null otherwise. An entry that differs in the available size is valid only if `resolved` gives the inline size of
 // its result.
@@ -339,7 +346,8 @@ const LayoutCacheEntry* PR_NULLABLE entryFor(const LayoutState& state, LayoutNod
                 entry.stretchBlock != stretchKey(space, requests)) ||
             ((entry.flags & LayoutResultFlag_ReadsBlockBase) != 0 &&
                 entry.containingBlock != space.containing.blockSize) ||
-            entry.mode != space.mode || ((entry.flags & LayoutCacheFlag_InContext) != 0) != (space.bfc != nullptr))
+            entry.mode != space.mode || ((entry.flags & LayoutCacheFlag_InContext) != 0) != (space.bfc != nullptr) ||
+            truncated(space))
         return nullptr;
     if ((entry.flags & LayoutResultFlag_ReadsFallback) != 0 &&
             cache.contexts.data[entry.context].fallback != space.fallback)
@@ -373,15 +381,34 @@ LayoutPlacement& placementOf(LayoutCache& cache, LayoutNodeIndex node) {
     return cache.placements.data[node];
 }
 
-// Records that `node` is a box with the fragment `fragment` at `offset` in the fragment of its parent. A box that moves
-// makes every memoized position stale. A new fragment retires the old one, and the boxes in it are placed in turn.
+// Returns the list of the pieces of the box `node`, and makes an empty one if it has none.
+LayoutSplitList& piecesFor(LayoutCache& cache, LayoutNodeIndex node) {
+    uint32_t at = cache.piecesIndex.find(node, [&](uint32_t i) { return cache.pieces.data[i].node; });
+    if (at != kHashMissing)
+        return cache.pieces.data[at];
+    cache.piecesIndex.insert(node, cache.pieces.count);
+    return cache.pieces.emplace() = LayoutSplitList{.node = node};
+}
+
+// Forgets the pieces of the box `node` after its first.
+void clearPieces(LayoutCache& cache, LayoutNodeIndex node) {
+    uint32_t at = cache.piecesIndex.find(node, [&](uint32_t i) { return cache.pieces.data[i].node; });
+    if (at != kHashMissing)
+        cache.pieces.data[at].pieces.clear();
+}
+
+// Records that `node` is a box with the fragment `fragment` at `offset` from the first border box of its parent, in the
+// parent's piece `piece`. A box that moves makes every memoized position stale. A new fragment retires the old one, and
+// the boxes in it are placed in turn, and forgets the box's pieces after its first, which belong to the old fragment's
+// layout; the placement of the content of the pieces that hold them meets the new ones (placeSplit).
 void placeBox(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent, const LayoutFragment* fragment,
-        PrLayoutVec offset) {
+        PrLayoutVec offset, uint32_t piece) {
     ++cache.published;
     LayoutPlacement& placement = placementOf(cache, node);
-    if (placement.parent != parent || placement.offset != offset) {
+    if (placement.parent != parent || placement.offset != offset || placement.piece != piece) {
         placement.parent = parent;
         placement.offset = offset;
+        placement.piece = piece;
         ++cache.placed;
     }
     if (placement.fragment == fragment)
@@ -391,6 +418,7 @@ void placeBox(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent, 
     placement.fragment = fragment;
     layoutCacheRetire(cache, old);
     layoutFragmentRelease(old);
+    clearPieces(cache, node);
     // Placing the boxes inside may grow the placements array, which moves this record.
     if (fragment->childCount != 0)
         layoutCachePlace(cache, node, fragment);
@@ -406,12 +434,14 @@ void placeStart(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent
         layoutCacheRetire(cache, placement.fragment);
         layoutFragmentRelease(placement.fragment);
         placement.fragment = nullptr;
+        clearPieces(cache, node);
         ++cache.placed;
     }
-    if (placement.parent != parent)
+    if (placement.parent != parent || placement.piece != 0)
         ++cache.placed;
     placement.parent = parent;
     placement.at = at;
+    placement.piece = 0;
 }
 
 // Records that no layout placed the inline box or text `node`. A node that was placed before as a box with a fragment
@@ -425,23 +455,38 @@ void placeNone(LayoutCache& cache, LayoutNodeIndex node) {
     if (placement.fragment != nullptr) {
         layoutCacheRetire(cache, placement.fragment);
         layoutFragmentRelease(placement.fragment);
+        clearPieces(cache, node);
     }
     placement = LayoutPlacement{.parent = kPrLayoutNodeNone, .offset = PrLayoutVec{}};
 }
 
 void placeWithin(LayoutCache& cache, LayoutNodeIndex parent, const LayoutFragment* fragment, PrLayoutVec offset,
-    uint32_t child, bool nested);
+    uint32_t child, uint32_t box, bool nested, uint32_t piece);
+
+// Notes that the placement of the piece `piece` of `parent` met `fragment`, a piece after the first of a box in it, at
+// `offset` from the first border box of `parent`. Its content is placed after the content of what holds it
+// (layoutCachePlace).
+void meet(LayoutCache& cache, LayoutNodeIndex parent, const LayoutFragment* fragment, PrLayoutVec offset, uint32_t piece) {
+    cache.met.push(LayoutSplitMet{.fragment = fragment, .parent = parent, .offset = offset, .parentPiece = piece});
+}
+
+// Returns true if `c`, a child of a fragment being placed, is a piece of a box after its first.
+bool isPiece(const LayoutFragment* c) {
+    return c->kind == LayoutFragmentKind_Box && c->node != kPrLayoutNodeNone &&
+        (c->flags & LayoutFragmentFlag_Continuation) != 0;
+}
 
 // Records the boxes on the line `line`, which is at `offset` in the fragment of `parent` and at `at` among its
 // children. These are the atomic inlines, the inline boxes that open on the line, and the texts on it. The children are
 // visited last to first, so that the last record of a text is of its first line, provided the lines are also visited
 // last to first.
 //
-// A line that is `nested` in an anonymous box inside another has no LayoutPieceAt. Its atomic inlines are placed by
-// their offsets, and its inline boxes and texts are recorded as placed by no layout. The boxes in an anonymous inline
-// table on the line are recorded as those of an anonymous box.
+// A line that is `nested` in an anonymous box inside another, or in a piece of `parent` after its first, has no
+// LayoutPieceAt. Its atomic inlines are placed by their offsets, in the piece `piece` of `parent`, and its inline boxes
+// and texts are recorded as placed by no layout. The boxes in an anonymous inline table on the line are recorded as
+// those of an anonymous box.
 void placeLine(LayoutCache& cache, LayoutNodeIndex parent, const LayoutFragment* line, PrLayoutVec offset,
-        LayoutPieceAt at, bool nested = false) {
+        LayoutPieceAt at, bool nested = false, uint32_t piece = 0) {
     for (uint32_t i = line->childCount; i-- > 0;) {
         const LayoutChild& child = line->children[i];
         const LayoutFragment* c = child.fragment;
@@ -460,37 +505,163 @@ void placeLine(LayoutCache& cache, LayoutNodeIndex parent, const LayoutFragment*
                 break;
             case LayoutFragmentKind_Box:
             case LayoutFragmentKind_Replaced:
-                if (c->node != kPrLayoutNodeNone && (c->flags & LayoutFragmentFlag_Continuation) == 0)
-                    placeBox(cache, c->node, parent, c, offset + child.offset);
+                if (isPiece(c))
+                    meet(cache, parent, c, offset + child.offset, piece);
+                else if (c->node != kPrLayoutNodeNone)
+                    placeBox(cache, c->node, parent, c, offset + child.offset, piece);
                 else
-                    placeWithin(cache, parent, c, offset + child.offset, at.child, true);
+                    placeWithin(cache, parent, c, offset + child.offset, at.child, kLayoutPieceNone, true, piece);
                 break;
             default: break;
         }
     }
 }
 
-// Records the boxes in `fragment`, a row around a block or an anonymous box, which is at `offset` in the fragment of
-// `parent` and within the child `child` of the container. These are the boxes with fragments of their own, and the
-// lines of an anonymous box.
+// Records the boxes in `fragment`, a row around a block, an anonymous box or a piece of `parent` after its first, which
+// is at `offset` from the first border box of `parent`, in its piece `piece`, and within the child `child` of the
+// container, and within its anonymous box `box` if that is not kLayoutPieceNone (LayoutPieceAt). These are the boxes
+// with fragments of their own, and the lines of an anonymous box.
 void placeWithin(LayoutCache& cache, LayoutNodeIndex parent, const LayoutFragment* fragment, PrLayoutVec offset,
-        uint32_t child, bool nested = false) {
+        uint32_t child, uint32_t box, bool nested = false, uint32_t piece = 0) {
+    // An anonymous box in this one is the anonymous box of the place of its lines only if this one is the container's
+    // child.
+    bool inner = box != kLayoutPieceNone || fragment->kind == LayoutFragmentKind_Around;
     for (uint32_t i = fragment->childCount; i-- > 0;) {
-        const LayoutChild& inner = fragment->children[i];
-        const LayoutFragment* c = inner.fragment;
-        PrLayoutVec at = offset + inner.offset;
-        // A line is found from its container's child and its index in that child. A line in an anonymous box inside
-        // another, as a table's fixup makes, has no such place.
+        const LayoutChild& held = fragment->children[i];
+        const LayoutFragment* c = held.fragment;
+        PrLayoutVec at = offset + held.offset;
+        // A line is found from its container's child and its index in that child, or in an anonymous box in that child.
+        // A line deeper in anonymous boxes, as a table's fixup makes, has no such place.
         if (c->kind == LayoutFragmentKind_Line)
-            placeLine(cache, parent, c, at, LayoutPieceAt{child, i}, nested);
+            placeLine(cache, parent, c, at, LayoutPieceAt{child, box, i}, nested, piece);
         else if (c->kind == LayoutFragmentKind_Around)
-            placeWithin(cache, parent, c, at, child, nested || (c->flags & LayoutFragmentFlag_Continuation) != 0);
-        else if (c->kind == LayoutFragmentKind_Box &&
-                (c->node == kPrLayoutNodeNone || (c->flags & LayoutFragmentFlag_Continuation) != 0))
-            placeWithin(cache, parent, c, at, child, true);
+            placeWithin(cache, parent, c, at, child, box, nested || (c->flags & LayoutFragmentFlag_Continuation) != 0, piece);
+        else if (isPiece(c))
+            meet(cache, parent, c, at, piece);
+        else if (c->kind == LayoutFragmentKind_Box && c->node == kPrLayoutNodeNone)
+            placeWithin(cache, parent, c, at, child, inner ? kLayoutPieceNone : i, nested || inner, piece);
         else if ((c->kind == LayoutFragmentKind_Box || c->kind == LayoutFragmentKind_Replaced) &&
                 c->node != kPrLayoutNodeNone)
-            placeBox(cache, c->node, parent, c, at);
+            placeBox(cache, c->node, parent, c, at, piece);
+    }
+}
+
+// Reverses the pieces met from `start` on, which a placement met last to first.
+void reverseMet(LayoutCache& cache, uint32_t start) {
+    for (uint32_t i = start, j = cache.met.count; i + 1 < j; ++i, --j) {
+        LayoutSplitMet swapped = cache.met.data[i];
+        cache.met.data[i] = cache.met.data[j - 1];
+        cache.met.data[j - 1] = swapped;
+    }
+}
+
+// Records the boxes in `fragment`, the first fragment of `node`, and the inline boxes and texts on its lines, and meets
+// the pieces after the first of the boxes in it (meet).
+void placeFirst(LayoutCache& cache, LayoutNodeIndex node, const LayoutFragment* fragment) {
+    for (uint32_t i = fragment->childCount; i-- > 0;) {
+        const LayoutChild& child = fragment->children[i];
+        const LayoutFragment* c = child.fragment;
+        bool continues = (c->flags & LayoutFragmentFlag_Continuation) != 0;
+        switch (c->kind) {
+            case LayoutFragmentKind_Line:
+                placeLine(cache, node, c, child.offset, LayoutPieceAt{i, kLayoutPieceNone, kLayoutPieceNone});
+                break;
+            case LayoutFragmentKind_Around: placeWithin(cache, node, c, child.offset, i, kLayoutPieceNone, continues); break;
+            case LayoutFragmentKind_Box:
+                if (isPiece(c))
+                    meet(cache, node, c, child.offset, 0);
+                else if (c->node != kPrLayoutNodeNone)
+                    placeBox(cache, c->node, node, c, child.offset, 0);
+                else
+                    placeWithin(cache, node, c, child.offset, i, kLayoutPieceNone, continues);
+                break;
+            case LayoutFragmentKind_Replaced: placeBox(cache, c->node, node, c, child.offset, 0); break;
+            default: break;
+        }
+    }
+}
+
+void placeMet(LayoutCache& cache, uint32_t start);
+
+// Sets `*out` to the offset of the first border box of `node` from that of the box `around`, along the placements from
+// the one to the other, and returns true. Returns false if `around` is not on the way from `node` to the viewport.
+bool offsetWithin(const LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex around, PrLayoutVec* out) {
+    PrLayoutVec offset = kLayoutVecZero;
+    for (LayoutNodeIndex at = node; at != around; at = layoutCachePlacement(cache, at).parent) {
+        if (at == kPrLayoutNodeNone)
+            return false;
+        offset = offset + layoutCachePlacement(cache, at).offset;
+    }
+    *out = offset;
+    return true;
+}
+
+// Returns true if `met` is a piece of `node` that is placed: one whose holder holds the box's first fragment, along its
+// placements.
+bool placesPiece(const LayoutCache& cache, LayoutNodeIndex node, const LayoutSplitMet& met) {
+    PrLayoutVec offset;
+    return met.fragment != nullptr && met.fragment->node == node && layoutCachePlaced(cache, node) != nullptr &&
+        offsetWithin(cache, node, met.parent, &offset);
+}
+
+// Places the content of every piece of the box `node`, which a fragmentation break crossed: that of its first fragment,
+// and that of the pieces after it among the pieces met from `first` to `end`, which the placement of the content of
+// every piece of its parent, and of the boxes around it that hold its pieces, met. The box's list of pieces is made
+// again from these, and so are the lists of the boxes inside it that a break crossed. The content of every piece is
+// placed whenever any of the box's pieces is, so that each list is made whole at once, whatever the placements that
+// return early for fragments that are not new leave out. A list that changes makes every memoized container stale.
+void placeSplit(LayoutCache& cache, LayoutNodeIndex node, uint32_t first, uint32_t end) {
+    LayoutPlacement placement = layoutCachePlacement(cache, node);
+    uint32_t count = 0;
+    for (uint32_t i = first; i < end; ++i)
+        count += placesPiece(cache, node, cache.met.data[i]) ? 1 : 0;
+    // Placing content may add lists, which moves this one, so it is found by index.
+    uint32_t list = uint32_t(&piecesFor(cache, node) - cache.pieces.data);
+    uint32_t kept = cache.pieces.data[list].pieces.count;
+    bool changed = kept != count;
+    cache.pieces.data[list].pieces.resize(count);
+    // The pieces are placed last to first, and the first fragment last, so that an inline box or a text that continues
+    // past a break keeps the placement of its first line (placeLine). What they meet is then in reverse content order.
+    uint32_t start = cache.met.count;
+    uint32_t piece = count;
+    for (uint32_t i = end; i-- > first;) {
+        LayoutSplitMet met = cache.met.data[i];
+        if (met.fragment == nullptr || met.fragment->node != node)
+            continue;
+        cache.met.data[i].fragment = nullptr;
+        PrLayoutVec within = kLayoutVecZero;
+        if (placement.fragment == nullptr || !offsetWithin(cache, node, met.parent, &within))
+            continue;
+        LayoutSplit split{
+            .fragment = met.fragment,
+            .offset = met.offset - within,
+            .holder = LayoutPieceRef{met.parent, met.parentPiece},
+        };
+        LayoutSplit& slot = cache.pieces.data[list].pieces.data[piece - 1];
+        changed = changed || piece > kept || slot.fragment != split.fragment || slot.offset != split.offset ||
+            slot.holder.box != split.holder.box || slot.holder.piece != split.holder.piece;
+        slot = split;
+        PrLayoutVec offset = split.offset;
+        placeWithin(cache, node, met.fragment, offset, 0, kLayoutPieceNone, true, piece);
+        --piece;
+    }
+    if (changed)
+        ++cache.placed;
+    if (placement.fragment != nullptr)
+        placeFirst(cache, node, placement.fragment);
+    reverseMet(cache, start);
+    placeMet(cache, start);
+    cache.met.resize(start);
+}
+
+// Places the content of every piece of each box that has a piece among those met from `start` on, which are in content
+// order, once for each box and in the order of the boxes' first pieces met.
+void placeMet(LayoutCache& cache, uint32_t start) {
+    uint32_t end = cache.met.count;
+    for (uint32_t i = start; i < end; ++i) {
+        const LayoutFragment* fragment = cache.met.data[i].fragment;
+        if (fragment != nullptr)
+            placeSplit(cache, fragment->node, i, end);
     }
 }
 
@@ -513,7 +684,7 @@ PR_FORCE_INLINE bool find(LayoutState& state, LayoutNodeIndex node, const Layout
             out->readLo = entry->readLo;
             out->readHi = entry->readHi;
         } else {
-            placement = placeInContext(state.tree->cache, *entry, *bfc, out);
+            placement = placeInContext(state.tree, *entry, *bfc, out);
         }
         if (placement == Placement_Differs)
             return false;
@@ -606,6 +777,11 @@ void layoutCacheReset(LayoutCache& cache) {
     for (uint32_t i = 0; i < cache.placements.count; ++i)
         layoutFragmentRelease(cache.placements.data[i].fragment);
     cache.placements.reset();
+    for (uint32_t i = 0; i < cache.pieces.count; ++i)
+        cache.pieces.data[i].pieces.reset();
+    cache.pieces.reset();
+    cache.piecesIndex.reset();
+    cache.met.reset();
     cache.retired.reset();
     cache.positioned.reset();
     cache.unpositioned.reset();
@@ -647,6 +823,7 @@ void layoutCacheForget(LayoutCache& cache, LayoutNodeIndex node) {
         placement = LayoutPlacement{.parent = kPrLayoutNodeNone, .offset = PrLayoutVec{}};
         ++cache.placed;
     }
+    clearPieces(cache, node);
     if (node < cache.intrinsics.count)
         cache.intrinsics.data[node] = LayoutIntrinsicEntry{};
     dropMeasures(cache, node);
@@ -657,10 +834,10 @@ void layoutCacheRetire(LayoutCache& cache, const LayoutFragment* PR_NULLABLE fra
         return;
     cache.retired.push(fragment);
     // A box with a node retires its own fragment when its placement is replaced. Every other fragment in this one, such
-    // as an anonymous box or the content of a line, retires with it.
+    // as an anonymous box, the content of a line or a piece of a box after its first, retires with it.
     for (uint32_t i = 0; i < fragment->childCount; ++i) {
         const LayoutFragment* child = fragment->children[i].fragment;
-        bool placed = child->node != kPrLayoutNodeNone &&
+        bool placed = child->node != kPrLayoutNodeNone && !isPiece(child) &&
             (child->kind == LayoutFragmentKind_Box || child->kind == LayoutFragmentKind_Replaced);
         if (!placed)
             layoutCacheRetire(cache, child);
@@ -724,25 +901,20 @@ void layoutCacheStoreAbsolute(LayoutState& state, LayoutNodeIndex node, const La
 }
 
 void layoutCachePlace(LayoutCache& cache, LayoutNodeIndex node, const LayoutFragment* fragment) {
-    for (uint32_t i = fragment->childCount; i-- > 0;) {
-        const LayoutChild& child = fragment->children[i];
-        const LayoutFragment* c = child.fragment;
-        bool continues = (c->flags & LayoutFragmentFlag_Continuation) != 0;
-        switch (c->kind) {
-            case LayoutFragmentKind_Line:
-                placeLine(cache, node, c, child.offset, LayoutPieceAt{i, kLayoutPieceNone});
-                break;
-            case LayoutFragmentKind_Around: placeWithin(cache, node, c, child.offset, i, continues); break;
-            case LayoutFragmentKind_Box:
-                if (c->node != kPrLayoutNodeNone && !continues)
-                    placeBox(cache, c->node, node, c, child.offset);
-                else
-                    placeWithin(cache, node, c, child.offset, i, continues);
-                break;
-            case LayoutFragmentKind_Replaced: placeBox(cache, c->node, node, c, child.offset); break;
-            default: break;
-        }
-    }
+    // The pieces after the first of the boxes in the fragment are placed after the first pieces, in content order.
+    uint32_t start = cache.met.count;
+    placeFirst(cache, node, fragment);
+    reverseMet(cache, start);
+    placeMet(cache, start);
+    cache.met.resize(start);
+}
+
+Span<const LayoutSplit> layoutCacheFindSplits(const LayoutCache& cache, LayoutNodeIndex node) {
+    uint32_t at = cache.piecesIndex.find(node, [&](uint32_t i) { return cache.pieces.data[i].node; });
+    if (at == kHashMissing)
+        return {};
+    const RawArray<LayoutSplit>& pieces = cache.pieces.data[at].pieces;
+    return Span<const LayoutSplit>{pieces.data, pieces.count};
 }
 
 bool layoutCacheFind(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space,
@@ -763,10 +935,21 @@ bool layoutCacheFindResized(LayoutState& state, LayoutNodeIndex node, const Layo
     return find(state, node, space, requests, &resolved, out);
 }
 
+void layoutCacheKeepsNoResult(LayoutState& state, LayoutNodeIndex node) {
+    if (state.reuse && layoutTreeNode(state.tree, node).dirty != 0) {
+        layoutCacheForget(state.tree->cache, node);
+        state.scratch->broken.push(node);
+    }
+}
+
 void layoutCacheStore(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space,
         const LayoutRequests* PR_NULLABLE requests, const LayoutResult& result, const LayoutReads* PR_NULLABLE reads) {
     if (!state.reuse)
         return;
+    if (truncated(space)) {
+        layoutCacheKeepsNoResult(state, node);
+        return;
+    }
     LayoutTree* tree = state.tree;
     tree->nodes.data[node].dirty = 0;
     LayoutCacheEntry& entry = tree->cache.entries.data[node];

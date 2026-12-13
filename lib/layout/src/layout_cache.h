@@ -11,9 +11,11 @@
 
 #pragma once
 
+#include "pr/hash_index.h"
 #include "pr/layout_tree.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
+#include "pr/span.h"
 
 #include "layout/src/layout_exclusion.h"
 #include "layout/src/layout_fragment.h"
@@ -352,25 +354,55 @@ struct LayoutAbsoluteEntry {
 
 // Where the last layout put a node, in the fragment of its parent. The parent is the box whose fragment holds the node,
 // through any anonymous boxes, rows and lines in between. It is the holder of a box out of flow, the nearest box around
-// a box in flow, and the viewport for the root and the boxes the viewport holds.
+// a box in flow, and the viewport for the root and the boxes the viewport holds. A box that a fragmentation break
+// crossed has a fragment for each of its pieces (layoutCacheSplits), and a node in a piece after the first has the box
+// as its parent too, in that piece.
 //
-// A box with a fragment of its own records the offset of its border box from the border box of its parent. An inline
-// box records the line of its opening part, and a text records the line of its first fragment, among the children of
-// its parent (LayoutPieceAt). The layout of the parent records the placement as it makes the fragment that holds the
-// node.
+// A box with a fragment of its own records the offset of its border box from the border box of its parent's first
+// fragment, wherever the piece that holds it is. An inline box records the line of its opening part, and a text records
+// the line of its first fragment, among the children of its parent (LayoutPieceAt): those that start in a later piece
+// have no placement. The layout of the parent records the placement as it makes the fragment that holds the node.
 //
 // Placements are the published geometry. Queries and painting read the fragment of a box from its placement rather than
 // from its layout entry, which may hold a result that is not in the final tree.
 struct LayoutPlacement {
     LayoutNodeIndex parent;         // kPrLayoutNodeNone for the viewport
     union {
-        PrLayoutVec offset;         // offset of a box's border box from its parent's border box
+        PrLayoutVec offset;         // offset of a box's border box from its parent's first border box
         LayoutPieceAt at;           // the line an inline box or a text starts on
     };
+    uint32_t piece;                 // the piece of the parent that holds it: 0 for the first (layoutCacheSplits)
 
     // The fragment of a box within the fragment of its parent. The placement holds a reference to it. Null for an
     // inline box or a text, and for a node that no layout placed.
     const LayoutFragment* PR_NULLABLE fragment;
+};
+
+// A piece of a box after its first: a fragment of the box after a fragmentation break crossed it
+// (LayoutFragmentFlag_Continuation), the offset of its border box from that of the box's first fragment, and the piece
+// of a box that holds it. That is a piece of the box's parent, or of a box around the parent where a parallel flow
+// carries the piece past the parent's end (css-break-4/#parallel-flows), as for a float that a break pushes on. It is
+// valid while the box's first fragment is placed, and holds no reference to its fragment, which the holder's does.
+struct LayoutSplit {
+    const LayoutFragment* fragment;
+    PrLayoutVec offset;
+    LayoutPieceRef holder;
+};
+
+// The pieces after the first of the box `node`, in order, which placing the final tree records with the boxes in them.
+struct LayoutSplitList {
+    LayoutNodeIndex node;
+    RawArray<LayoutSplit> pieces;
+};
+
+// A piece that a placement met, whose content it places once it has placed the content of the fragment that holds it:
+// the piece's fragment, at `offset` from the first border box of `parent`, the box whose fragment holds it, in that
+// box's piece `parentPiece`.
+struct LayoutSplitMet {
+    const LayoutFragment* fragment;
+    LayoutNodeIndex parent;
+    PrLayoutVec offset;
+    uint32_t parentPiece;
 };
 
 // The position of a box in the content of the viewport along its placements (layoutNodePosition), and its container
@@ -378,6 +410,7 @@ struct LayoutPlacement {
 struct LayoutPositioned {
     PrLayoutVec position;
     LayoutNodeIndex container;
+    uint32_t containerPiece;        // the piece of the container's box that holds the box (LayoutPlacement::piece)
     uint32_t version;               // the LayoutCache::placed it is current at
 };
 
@@ -389,6 +422,13 @@ struct LayoutCache {
     RawArray<LayoutIntrinsicEntry> intrinsics; // by LayoutNodeIndex, grown as measurement first reaches a node
     RawArray<LayoutAbsoluteEntry> absolutes;   // placement records of the entries; the first is unused
     RawArray<LayoutPlacement> placements;      // by LayoutNodeIndex, grown as layout first places a node
+
+    // The pieces of the boxes that a fragmentation break crossed, indexed by node. A box keeps its list once it has
+    // one, empty while no break crosses its placed fragment. `met` holds the pieces that the running placements met and
+    // have yet to place.
+    RawArray<LayoutSplitList> pieces;
+    KeyIndex piecesIndex;
+    RawArray<LayoutSplitMet> met;
 
     // The measurements of the boxes that were measured. `measureAt` holds, by LayoutNodeIndex, the first of the
     // kLayoutMeasureSlots records of each box, or kLayoutMeasureNone, and grows as measurement first reaches a node.
@@ -476,9 +516,93 @@ inline LayoutPlacement layoutCachePlacement(const LayoutCache& cache, LayoutNode
 }
 
 // Returns the fragment that the last layout placed the box `node` with, or null if it placed none. If the box is in the
-// final tree, this is its fragment there (laidOut).
+// final tree, this is its fragment there (laidOut). For a box that a fragmentation break crossed, this is its first.
 inline const LayoutFragment* PR_NULLABLE layoutCachePlaced(const LayoutCache& cache, LayoutNodeIndex node) {
     return node < cache.placements.count ? cache.placements.data[node].fragment : nullptr;
+}
+
+// Returns the pieces after the first of the box `node` in the final tree, in order: none unless a fragmentation break
+// crossed it. Piece k of the box, which a placement names (LayoutPlacement::piece), is the (k - 1)th of them. A tree
+// that no break crossed has no lists to look in.
+Span<const LayoutSplit> layoutCacheFindSplits(const LayoutCache& cache, LayoutNodeIndex node);
+inline Span<const LayoutSplit> layoutCacheSplits(const LayoutCache& cache, LayoutNodeIndex node) {
+    if (cache.pieces.count == 0)
+        return {};
+    return layoutCacheFindSplits(cache, node);
+}
+
+// Returns a cursor over the lines of `container`, the first fragment of a block container in the final tree, whose
+// content is at `base`, from the place `at` (LayoutLines).
+inline LayoutLines layoutLinesFrom(const LayoutCache& cache, const LayoutFragment* container, PrLayoutVec base,
+        LayoutPieceAt at) {
+    Span<const LayoutSplit> splits =
+        container->node != kPrLayoutNodeNone ? layoutCacheSplits(cache, container->node) : Span<const LayoutSplit>{};
+    return LayoutLines{
+        .container = container,
+        .base = base,
+        .first = base,
+        .splits = splits.count() != 0 ? splits.data() : nullptr,
+        .splitCount = splits.count(),
+        .split = 0,
+        .at = at,
+    };
+}
+
+// Returns the pieces of the inline box `node` in `container`, the first fragment of its block container in the final
+// tree, whose content is at `base`, starting from the line `opening`, which holds its opening part (LayoutPieces).
+inline LayoutPieces layoutPiecesFrom(const LayoutCache& cache, const LayoutFragment* container, PrLayoutVec base,
+        LayoutNodeIndex node, LayoutPieceAt opening) {
+    return LayoutPieces{.lines = layoutLinesFrom(cache, container, base, opening), .node = node, .done = false};
+}
+
+// Returns the piece of the box `node` whose fragment is `fragment`: 0 for its first, and otherwise its index among the
+// box's pieces plus one (layoutCacheSplits).
+inline uint32_t layoutCacheSplitOf(const LayoutCache& cache, LayoutNodeIndex node, const LayoutFragment* fragment) {
+    if ((fragment->flags & LayoutFragmentFlag_Continuation) == 0)
+        return 0;
+    Span<const LayoutSplit> pieces = layoutCacheSplits(cache, node);
+    for (uint32_t i = 0; i < pieces.count(); ++i) {
+        if (pieces[i].fragment == fragment)
+            return i + 1;
+    }
+    return 0;
+}
+
+// Returns the fragment of the piece `piece` of the box `node`, and writes the offset of its border box from that of the
+// first piece to `*offset`.
+inline const LayoutFragment* PR_NULLABLE layoutCacheSplit(const LayoutCache& cache, LayoutNodeIndex node,
+        uint32_t piece, PrLayoutVec* offset) {
+    *offset = kLayoutVecZero;
+    if (piece == 0)
+        return layoutCachePlaced(cache, node);
+    Span<const LayoutSplit> pieces = layoutCacheSplits(cache, node);
+    if (piece > pieces.count())
+        return nullptr;
+    *offset = pieces[piece - 1].offset;
+    return pieces[piece - 1].fragment;
+}
+
+// Returns the piece of a box that holds the piece `piece` of the box `node`: for the first, the piece of its parent
+// that its placement names, and for a later one, the holder that its LayoutSplit records. The box is kPrLayoutNodeNone
+// for the viewport.
+inline LayoutPieceRef layoutCacheHolder(const LayoutCache& cache, LayoutNodeIndex node, uint32_t piece) {
+    if (piece == 0) {
+        LayoutPlacement placement = layoutCachePlacement(cache, node);
+        return LayoutPieceRef{placement.parent, placement.piece};
+    }
+    Span<const LayoutSplit> pieces = layoutCacheSplits(cache, node);
+    return piece <= pieces.count() ? pieces[piece - 1].holder : LayoutPieceRef{kPrLayoutNodeNone, 0};
+}
+
+// Returns the piece of the box `around` that holds the piece `at`, along the boxes that hold its pieces
+// (layoutCacheHolder): 0 if `around` does not hold it.
+inline uint32_t layoutCachePieceWithin(const LayoutCache& cache, LayoutPieceRef at, LayoutNodeIndex around) {
+    while (at.box != around) {
+        if (at.box == kPrLayoutNodeNone)
+            return 0;
+        at = layoutCacheHolder(cache, at.box, at.piece);
+    }
+    return at.piece;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -515,8 +639,13 @@ bool layoutCacheMayResize(const LayoutState& state, LayoutNodeIndex node, const 
 bool layoutCacheFindResized(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space,
     const LayoutRequests* PR_NULLABLE requests, const LayoutResolvedInline& resolved, LayoutResult* out);
 
+// Notes that the layout of `node` keeps no result, so that its marks do not outlast the layout that took its changes
+// in. Its cache entry is from before those changes, if it has any.
+void layoutCacheKeepsNoResult(LayoutState& state, LayoutNodeIndex node);
+
 // Keeps the result of laying out the box of `node` in `space` at `requests` for the next layout in the same space. In a
-// context, also keeps `reads`, what its subtree read of the context, and the floats it placed.
+// context, also keeps `reads`, what its subtree read of the context, and the floats it placed. A result laid out after
+// a break that truncates its margins is not kept (layoutCacheKeepsNoResult).
 void layoutCacheStore(LayoutState& state, LayoutNodeIndex node, const LayoutSpace& space,
     const LayoutRequests* PR_NULLABLE requests, const LayoutResult& result, const LayoutReads* PR_NULLABLE reads);
 

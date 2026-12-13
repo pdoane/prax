@@ -515,6 +515,11 @@ struct LayoutState {
     // least over the breaks since a balancing column set last reset it, or INT32_MAX if none pushed anything.
     PrLayoutUnit fragmentShortage = PrLayoutUnit{INT32_MAX};
 
+    // The block size of the tallest fragmentainer that content which avoids breaking inside, and broke at the top of
+    // one because it did not fit, would need to fit whole, over the breaks since a balancing column set last reset it.
+    // Balancing treats such content as it does monolithic content (css-break-3/#unforced-breaks).
+    PrLayoutUnit fragmentUnbreakable = kLayoutUnitZero;
+
     // Whether anything laid out or measured since the innermost box that clears this flag read the fallback of the
     // space or input it was given (LayoutSpace::fallback). A box clears the flag before its content, and sets it again
     // afterward if it was set before, so that each box learns of its own subtree's reads.
@@ -524,6 +529,12 @@ struct LayoutState {
     // nor writes the caches, and does not read what has changed.
     bool reuse;
 };
+
+// Records in `state` that content which avoids breaking inside breaks at the top of `fragmentainer`, past whose end it
+// reaches by `over` (LayoutState::fragmentUnbreakable).
+inline void layoutUnbreakableBreaks(LayoutState& state, const LayoutFragmentainer& fragmentainer, PrLayoutUnit over) {
+    state.fragmentUnbreakable = layoutUnitMax(state.fragmentUnbreakable, fragmentainer.blockSize + over);
+}
 
 } // namespace pr_impl
 

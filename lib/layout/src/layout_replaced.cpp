@@ -117,7 +117,7 @@ ReplacedBox replacedBox(LayoutState& state, LayoutNodeIndex node, const LayoutSp
         for (PrLayoutLength length : lengths)
             reads = reads || layoutLengthReadsBase(length) || layoutLengthIsStretch(length);
     }
-    const PrLayoutNaturalSize& natural = layoutReplaced(state.tree, node).natural;
+    PrLayoutNaturalSize natural = layoutNaturalSize(state.tree, node);
     LayoutLogicalSize naturalSize = layoutLogicalSize(space.mode, PrLayoutVec{natural.width, natural.height});
     double naturalInline = naturalSize.inlineSize.raw >= 0 ? double(naturalSize.inlineSize.raw) : -1;
     double naturalBlock = naturalSize.blockSize.raw >= 0 ? double(naturalSize.blockSize.raw) : -1;
@@ -175,11 +175,15 @@ ReplacedBox replacedBox(LayoutState& state, LayoutNodeIndex node, const LayoutSp
     bool autoInline = inlineSize < 0;
     bool autoBlock = blockSize < 0;
     // Content that measures has no natural size. An auto inline size fills the containing block, as a block's does, and
-    // an auto block size is what the content measures at the inline size that the limits leave.
+    // an auto block size is what the content measures at the inline size that the limits leave. Size containment in an
+    // axis gives the box its natural size there in place of what the content measures (layoutNaturalSize): an intrinsic
+    // inline size, and an auto block size.
     const LayoutReplaced& replaced = layoutReplaced(state.tree, node);
     PrLayoutMeasureFn measure = replaced.contentKind == PrLayoutContentKind_Painter ? replaced.painter.measure : nullptr;
     if (measure != nullptr) {
-        if (autoInline && policy.fit == ReplacedFit_MinContent) {
+        if (autoInline && box.containInline && intrinsic) {
+            inlineSize = prF64Max(0, naturalInline);
+        } else if (autoInline && policy.fit == ReplacedFit_MinContent) {
             inlineSize = 0;
         } else if (autoInline && policy.fit == ReplacedFit_MaxContent) {
             inlineSize = double(layoutLogicalSize(space.mode, state.viewport).inlineSize.raw);
@@ -191,7 +195,9 @@ ReplacedBox replacedBox(LayoutState& state, LayoutNodeIndex node, const LayoutSp
             inlineSize = defaultInline;
         }
         inlineSize = prF64Min(prF64Max(inlineSize, minInline), maxInline);
-        if (autoBlock) {
+        if (autoBlock && box.containBlock) {
+            blockSize = prF64Max(0, naturalBlock);
+        } else if (autoBlock) {
             float measured = measure(replaced.painter.context, float(inlineSize / double(kPrLayoutUnitsPerPx)));
             blockSize = prF64Max(0, double(measured) * double(kPrLayoutUnitsPerPx));
         }
@@ -356,7 +362,7 @@ LayoutIntrinsicSizes layoutReplacedIntrinsic(LayoutState& state, LayoutNodeIndex
 
 bool layoutReplacedHasUnsizedRatio(const LayoutState& state, LayoutNodeIndex node, const LayoutLogicalBox& logical,
         const LayoutIntrinsicInput& input, bool& reads) {
-    const PrLayoutNaturalSize& natural = layoutReplaced(state.tree, node).natural;
+    PrLayoutNaturalSize natural = layoutNaturalSize(state.tree, node);
     const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(state.tree, node).style);
     if (natural.width.raw >= 0 || natural.height.raw >= 0 || layoutNodeAspect(state.tree, node, box, input.mode).ratio <= 0)
         return false;

@@ -15,6 +15,7 @@
 #include "pr/layout_style.h"
 #include "pr/raw_array.h"
 
+#include "layout/src/layout_index.h"
 #include "layout/src/layout_unit.h"
 
 PR_ASSUME_NONNULL_BEGIN

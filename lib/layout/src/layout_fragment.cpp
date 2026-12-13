@@ -9,6 +9,8 @@
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 
+#include "layout/src/layout_cache.h"
+
 namespace pr_impl {
 
 namespace {
@@ -58,6 +60,21 @@ static_assert(sizeof(uint32_t) % alignof(LayoutGridBorder) == 0);
 bool addsPlaceholders(const LayoutFragment* child) {
     return (child->flags & (LayoutFragmentFlag_Placeholders | LayoutFragmentFlag_OutOfFlow)) ==
         LayoutFragmentFlag_Placeholders;
+}
+
+// Sets `*out` to the row of the inline box `node` that the row `f` at `offset` holds, through the rows of the boxes
+// around it, each of which holds the next row inward, and returns true; or returns false if `f` holds no row of it.
+bool rowPiece(const LayoutFragment* f, PrLayoutVec offset, LayoutPieceAt here, LayoutNodeIndex node, LayoutPiece* out) {
+    uint32_t depth = 0;
+    while (f->kind == LayoutFragmentKind_Around && f->node != node && f->childCount == 1) {
+        offset = offset + f->children[0].offset;
+        f = f->children[0].fragment;
+        ++depth;
+    }
+    if (f->kind != LayoutFragmentKind_Around || f->node != node)
+        return false;
+    *out = LayoutPiece{.kind = LayoutPieceKind_Row, .fragment = f, .offset = offset, .at = here, .depth = depth};
+    return true;
 }
 
 } // namespace
@@ -380,63 +397,78 @@ LayoutMathData layoutFragmentMathData(const LayoutFragment* fragment) {
     return data;
 }
 
-bool layoutPiecesNext(LayoutPieces& pieces, LayoutPiece* out) {
-    LayoutPieceAt& at = pieces.at;
-    while (!pieces.done && at.child < pieces.container->childCount) {
-        const LayoutChild& child = pieces.container->children[at.child];
-        const LayoutFragment* f = child.fragment;
-        PrLayoutVec offset = pieces.base + child.offset;
-        const LayoutFragment* line = nullptr;
-        LayoutPieceAt here = at;
-        if (f->kind == LayoutFragmentKind_Line) {
-            line = f;
-            ++at.child;
-        } else if (f->kind == LayoutFragmentKind_Box && f->node == kPrLayoutNodeNone) {
-            uint32_t k = at.line == kLayoutPieceNone ? 0 : at.line;
-            while (k < f->childCount && f->children[k].fragment->kind != LayoutFragmentKind_Line)
-                ++k;
-            if (k == f->childCount) {
-                ++at.child;
-                at.line = kLayoutPieceNone;
-                continue;
-            }
-            here.line = k;
-            line = f->children[k].fragment;
-            offset = offset + f->children[k].offset;
-            at.line = k + 1;
-        } else if (f->kind == LayoutFragmentKind_Around) {
-            ++at.child;
-            // The rows of the boxes around this one hold its row. Each row holds the next row inward.
-            uint32_t depth = 0;
-            while (f->kind == LayoutFragmentKind_Around && f->node != pieces.node && f->childCount == 1) {
-                offset = offset + f->children[0].offset;
-                f = f->children[0].fragment;
-                ++depth;
-            }
-            if (f->kind != LayoutFragmentKind_Around || f->node != pieces.node)
-                continue;
-            *out = LayoutPiece{
-                .kind = LayoutPieceKind_Row,
-                .fragment = f,
-                .offset = offset,
-                .at = here,
-                .depth = depth,
-            };
-            return true;
-        } else {
-            ++at.child;
+bool layoutLinesNext(LayoutLines& lines, LayoutLineAt* out) {
+    LayoutPieceAt& at = lines.at;
+    for (;;) {
+        if (at.child >= lines.container->childCount) {
+            // The container's next piece goes on from where this one ends.
+            if (lines.split == lines.splitCount)
+                return false;
+            const LayoutSplit& next = lines.splits[lines.split++];
+            lines.container = next.fragment;
+            lines.base = lines.first + next.offset;
+            at = LayoutPieceAt{0, kLayoutPieceNone, kLayoutPieceNone};
             continue;
         }
-        for (uint32_t k = 0; k < line->childCount; ++k) {
-            const LayoutFragment* part = line->children[k].fragment;
+        // A child of the container, or of an anonymous box in it, or of an anonymous box in that.
+        const LayoutChild& child = lines.container->children[at.child];
+        const LayoutFragment* f = child.fragment;
+        PrLayoutVec offset = lines.base + child.offset;
+        LayoutPieceAt here{at.child, kLayoutPieceNone, kLayoutPieceNone};
+        if (f->kind == LayoutFragmentKind_Box && f->node == kPrLayoutNodeNone) {
+            uint32_t k = at.box != kLayoutPieceNone ? at.box : at.line == kLayoutPieceNone ? 0 : at.line;
+            if (k >= f->childCount) {
+                at = LayoutPieceAt{at.child + 1, kLayoutPieceNone, kLayoutPieceNone};
+                continue;
+            }
+            const LayoutChild& inner = f->children[k];
+            if (inner.fragment->kind == LayoutFragmentKind_Box && inner.fragment->node == kPrLayoutNodeNone) {
+                uint32_t j = at.box != kLayoutPieceNone && at.line != kLayoutPieceNone ? at.line : 0;
+                if (j >= inner.fragment->childCount) {
+                    at = LayoutPieceAt{at.child, k + 1, 0};
+                    continue;
+                }
+                here = LayoutPieceAt{at.child, k, j};
+                at = LayoutPieceAt{at.child, k, j + 1};
+                offset = offset + inner.offset + inner.fragment->children[j].offset;
+                f = inner.fragment->children[j].fragment;
+            } else {
+                here = LayoutPieceAt{at.child, kLayoutPieceNone, k};
+                at = LayoutPieceAt{at.child, kLayoutPieceNone, k + 1};
+                offset = offset + inner.offset;
+                f = inner.fragment;
+            }
+        } else {
+            ++at.child;
+        }
+        *out = LayoutLineAt{.fragment = f, .offset = offset, .at = here};
+        return true;
+    }
+}
+
+bool layoutPiecesNext(LayoutPieces& pieces, LayoutPiece* out) {
+    LayoutLineAt next{};
+    while (!pieces.done && layoutLinesNext(pieces.lines, &next)) {
+        const LayoutFragment* f = next.fragment;
+        PrLayoutVec offset = next.offset;
+        LayoutPieceAt here = next.at;
+        if (f->kind == LayoutFragmentKind_Around) {
+            if (rowPiece(f, offset, here, pieces.node, out))
+                return true;
+            continue;
+        }
+        if (f->kind != LayoutFragmentKind_Line)
+            continue;
+        for (uint32_t k = 0; k < f->childCount; ++k) {
+            const LayoutFragment* part = f->children[k].fragment;
             if (part->kind != LayoutFragmentKind_Inline || part->node != pieces.node)
                 continue;
             uint32_t parts = 0;
-            uint32_t end = layoutGroupEnd(line, k, &parts);
-            pieces.done = line->children[parts - 1].fragment->part.closes;
+            uint32_t end = layoutGroupEnd(f, k, &parts);
+            pieces.done = f->children[parts - 1].fragment->part.closes;
             *out = LayoutPiece{
                 .kind = LayoutPieceKind_Group,
-                .fragment = line,
+                .fragment = f,
                 .offset = offset,
                 .at = here,
                 .first = k,

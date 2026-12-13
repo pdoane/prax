@@ -68,8 +68,16 @@ LayoutFragment* layoutGridFinish(LayoutState& state, const LayoutGridLines& line
 
 // Returns the intrinsic inline sizes of the content box of the grid container `node`, whose items are measured in
 // `input` (css-grid-1/#intrinsic-sizes): the sums of its columns and gaps when its columns are sized under a
-// min-content constraint and under a max-content constraint.
-LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex node, const LayoutIntrinsicInput& input);
+// min-content constraint and under a max-content constraint. If `itemless`, the grid has none of its items, as size
+// containment sizes it (css-contain-2/#containment-size).
+LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex node, const LayoutIntrinsicInput& input,
+    bool itemless);
+
+// Returns the block size of the content box of the grid container `node` with none of its items, as size containment
+// sizes it in its block axis (css-contain-2/#containment-size): the sum of its explicit rows and gaps, sized under a
+// max-content constraint with nothing in them. `input` is what a layout of its content would take: its content box, the
+// limits that set the repetitions of an automatic repetition of its rows, and what a parent grid gives a subgrid.
+PrLayoutUnit layoutGridItemlessBlockSize(LayoutState& state, LayoutNodeIndex node, const LayoutContentInput& input);
 
 } // namespace pr_impl
 

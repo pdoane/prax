@@ -72,7 +72,7 @@ LayoutFragment* layOutColumn(LayoutState& state, const LayoutFlowInput& in, Layo
     thread.containing.inlineSize = width;
     thread.bfc = nullptr;
     thread.marker = LayoutLineExtent{};
-    LayoutFragmentation fragmentation{fragmentainer, resume};
+    LayoutFragmentation fragmentation{.fragmentainer = fragmentainer, .resume = resume};
     thread.fragmentation = fragmentainer != nullptr ? &fragmentation : nullptr;
     // The column's children are laid out in its content box, which holds no fragmentainer: only the column's own flow
     // breaks, and gives its children theirs.
@@ -117,7 +117,11 @@ struct ColumnSet {
     RawArray<LayoutFragment*> columns;
     RawArray<LayoutBaseline> baselines;     // by LayoutBaselineEdge within each column
     PrLayoutUnit leftover;
-    PrLayoutUnit tallest;                   // the tallest column's content
+
+    // The tallest column's content, or the tallest column that content which avoids breaking inside needs, if taller
+    // (LayoutState::fragmentUnbreakable).
+    PrLayoutUnit tallest;
+
     PrLayoutUnit shortage;                  // the least growth that lets a break push less (LayoutState)
 };
 
@@ -143,6 +147,7 @@ void layOutSet(LayoutState& state, const LayoutFlowInput& in, LayoutNodeIndex fi
     set.leftover = kLayoutUnitZero;
     set.tallest = kLayoutUnitZero;
     state.fragmentShortage = PrLayoutUnit{INT32_MAX};
+    state.fragmentUnbreakable = kLayoutUnitZero;
     const LayoutBreakToken* resume = start;
     if (resume != nullptr)
         layoutBreakTokenRetain(resume);
@@ -152,6 +157,7 @@ void layOutSet(LayoutState& state, const LayoutFlowInput& in, LayoutNodeIndex fi
             .end = blockSize,
             .kind = LayoutFragmentainerKind_Column,
             .atTop = atTop,
+            .flowAtTop = atTop,
         };
         const LayoutBreakToken* token = nullptr;
         LayoutBaseline baselines[LayoutBaselineEdge_Count]{};
@@ -173,6 +179,7 @@ void layOutSet(LayoutState& state, const LayoutFlowInput& in, LayoutNodeIndex fi
     else
         layoutBreakTokenRelease(resume);
     set.shortage = state.fragmentShortage;
+    set.tallest = layoutUnitMax(set.tallest, state.fragmentUnbreakable);
 }
 
 // Returns a column `width` wide and `blockSize` tall that holds the content `content`, and takes the content.
@@ -187,6 +194,15 @@ LayoutFragment* columnOf(LayoutState& state, LayoutFragment* content, LayoutMode
 } // namespace
 
 LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInput& in) {
+    // The column sets record what their content's breaks need in the state, which a set that this container is in
+    // records its own breaks in too: those records are the outer set's again once this container is laid out. The
+    // breaks of this container's columns are not breaks of the outer set's.
+    PrLayoutUnit outerShortage = state.fragmentShortage;
+    PrLayoutUnit outerUnbreakable = state.fragmentUnbreakable;
+    // A set that the outer fragmentainer's end breaks would place more of its content in taller columns, and so in more
+    // room in the outer fragmentainer: what its columns' breaks need is what the outer set's break before or inside
+    // this container needs.
+    PrLayoutUnit breakShortage = PrLayoutUnit{INT32_MAX};
     layoutStackingAddFragmentationRoot(state.tree, in.node);
     const LayoutSpace& content = *in.content;
     LayoutMode mode = content.mode;
@@ -194,11 +210,15 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
     const PrLayoutFragmentationStyle& fragmentation =
         layoutFragmentationStyle(state.styles, layoutTreeNode(state.tree, in.node).style);
     // The height of the content box, which a column set fills if it does not balance, or the most that its content box
-    // allows.
+    // allows. A container that a fragmentation break crossed has what its earlier fragments left of them.
+    const LayoutBreakToken* PR_NULLABLE resumed = layoutSpaceResume(*in.space);
     PrLayoutUnit height = layoutUnit(-1);
     if (layoutIsDefinite(in.axis.size) && !in.axis.growsToContent)
-        height = layoutUnitMax(kLayoutUnitZero, in.axis.size - in.axis.edges);
-    PrLayoutUnit cap = layoutIsDefinite(height) ? height : content.blockLimit;
+        height =
+            layoutUnitMax(kLayoutUnitZero, layoutBlockLeft(in.axis, *in.box, in.axis.size, resumed) - in.axis.edges);
+    PrLayoutUnit cap = height;
+    if (!layoutIsDefinite(cap) && layoutIsDefinite(content.blockLimit))
+        cap = layoutUnitMax(kLayoutUnitZero, layoutBlockLeft(in.axis, *in.box, content.blockLimit, resumed));
     // In a fragmentation context, the container's content is a fragmentainer's worth of rows of columns, from where its
     // token resumes: the run of children whose first is the token's child, from the token's child token in that run's
     // first column (css-multicol-1/#cf). The room is what the outer fragmentainer has left below the content box's top.
@@ -248,6 +268,7 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
             // not fit in them, the columns fill that room and the container breaks after them. Otherwise the set is the
             // last in its context, and balances the content left, which is all in its columns.
             PrLayoutUnit left = layoutUnitMax(layoutUnitPx(1), outerRoom - cursor);
+            bool ownRoom = layoutIsDefinite(room) && room <= left;
             room = layoutIsDefinite(room) ? layoutUnitMin(room, left) : left;
             bool atTop = outer->atTop && cursor == kLayoutUnitZero;
             const LayoutBreakToken* rest = nullptr;
@@ -257,6 +278,10 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
             bool placedNone = rest != nullptr && !atTop && cursor == kLayoutUnitZero && outerResume == nullptr;
             for (uint32_t i = 0; i < laid.columns.count && placedNone; ++i)
                 placedNone = laid.columns.data[i]->childCount == 0;
+            // More room in the outer fragmentainer lets the set's columns grow, unless the container's own block size
+            // ends them.
+            if (rest != nullptr && !ownRoom)
+                breakShortage = layoutUnitMin(breakShortage, laid.shortage);
             if (placedNone) {
                 // Every column pushed its content on, so the container places none of its content here, and the break
                 // goes before it (LayoutBreakToken::atStart).
@@ -267,7 +292,13 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
                 runFirst = kPrLayoutNodeNone;
                 return;
             }
-            if (rest != nullptr) {
+            if (rest != nullptr && ownRoom) {
+                // The container's own block size ends here, so the content that it does not fit overflows in columns
+                // past the last, in the inline direction (css-multicol-1/#overflow-columns).
+                layoutBreakTokenRelease(rest);
+                layOutSet(state, in, runFirst, runLast, columns.width, blockSize, columns.count, laid, atTop, start);
+                balances = false;
+            } else if (rest != nullptr) {
                 token = layoutBreakTokenCreate(in.node, kLayoutUnitZero, runFirst, rest);
                 balances = false;
             } else if (balances) {
@@ -384,6 +415,8 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
     PrLayoutUnit size = cursor + in.axis.edges;
     outcome.blockSize = layoutContentBlockSize(state.styles, *in.box, *in.sizing, in.axis, in.space->percentBlock,
         in.clamps, size, size);
+    state.fragmentShortage = layoutUnitMin(outerShortage, breakShortage);
+    state.fragmentUnbreakable = outerUnbreakable;
     return outcome;
 }
 

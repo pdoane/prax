@@ -41,21 +41,34 @@ struct LayoutFragmentainer {
     PrLayoutUnit blockSize;
     PrLayoutUnit end;
     LayoutFragmentainerKind kind;
-    bool atTop;
+    bool atTop;         // true if nothing comes before in the fragmentainer
+    bool flowAtTop;     // true if no content in flow comes before in the fragmentainer, beside which floats come
 };
 
-// Returns `fragmentainer` moved into coordinates whose origin is `at` in its own, with `atTop` as given.
-inline LayoutFragmentainer layoutFragmentainerMoved(const LayoutFragmentainer& fragmentainer, PrLayoutUnit at, bool atTop) {
-    return LayoutFragmentainer{fragmentainer.blockSize, fragmentainer.end - at, fragmentainer.kind, atTop};
+// Returns `fragmentainer` moved into coordinates whose origin is `at` in its own, with `atTop` and `flowAtTop` as
+// given.
+inline LayoutFragmentainer layoutFragmentainerMoved(const LayoutFragmentainer& fragmentainer, PrLayoutUnit at, bool atTop,
+        bool flowAtTop) {
+    return LayoutFragmentainer{
+        .blockSize = fragmentainer.blockSize,
+        .end = fragmentainer.end - at,
+        .kind = fragmentainer.kind,
+        .atTop = atTop,
+        .flowAtTop = flowAtTop,
+    };
 }
 
 struct LayoutBreakToken;
 
-// What a fragmentation context gives a box laid out in it (LayoutSpace::fragmentation): the fragmentainer, and the
-// token that the box resumes from, or null for its first fragment.
+// What a fragmentation context gives a box laid out in it (LayoutSpace::fragmentation): the fragmentainer, the token
+// that the box resumes from, or null for its first fragment, and whether its parent resumes it as a parallel flow if it
+// ends in the fragmentainer while its content goes on past the end (LayoutBreakToken::overflowed), as a block container
+// does its children in flow. In any other parent, such a box goes on to hold its content, in fragments that have no
+// block size of their own.
 struct LayoutFragmentation {
     const LayoutFragmentainer* fragmentainer;
     const LayoutBreakToken* PR_NULLABLE resume;
+    bool resumesParallel;
 };
 
 // The side of the spread that a forced page break asks the next page to be on (css-break-4/#page-break-values).
@@ -84,15 +97,35 @@ struct LayoutBreakToken {
     PrLayoutUnit consumed;
     LayoutNodeIndex child;
     const LayoutBreakToken* PR_NULLABLE childToken;
-    const LayoutBreakToken* PR_NULLABLE sibling; // the next of a list of tokens, such as those of a row's cells
-    const LayoutBreakToken* PR_NULLABLE floats;  // for a formatting context root, the tokens of its floats that resume,
-                                                 // linked by `sibling`
-    PrLayoutUnit floatLeft;                      // for a float that resumes, the line-left edge of its margin box
-    bool pushed;                                 // true if a float starts whole in the next fragmentainer
+    const LayoutBreakToken* PR_NULLABLE sibling;  // the next of a list of tokens, such as those of a row's cells
+    const LayoutBreakToken* PR_NULLABLE floats;   // for a formatting context root, the tokens of its floats that
+                                                  // resume, linked by `sibling`
+    const LayoutBreakToken* PR_NULLABLE parallel; // for a block container, the tokens of its children in flow that
+                                                  // ended before the break but whose content goes on past it
+                                                  // (`overflowed`), linked by `sibling`, which resume at the top of its
+                                                  // content in parallel with what follows them there
+                                                  // (css-break-4/#parallel-flows)
+    PrLayoutUnit floatLeft;                       // for a float that resumes, the line-left edge of its margin box
+    bool pushed;                                  // true if a float starts whole in the next fragmentainer
+    PrLayoutUnit consumedContent;                 // for a block container, `consumed` less the block-start edges of its
+                                                  // earlier fragments and the block-end edges they clone
+
+    // For a break in a run of inline content (`inLine`), whose first child is `child`: the segment of the run where it
+    // resumes, at `line` in that segment's lines, or at the block-level box in flow after that segment if `atBlock`,
+    // from `childToken` (CSS2/#anonymous-block-level).
     LayoutLineStart line;
     uint32_t segment;
     bool inLine;
+    bool atBlock;
     bool atStart;
+
+    // The box ended before the break, which only content that overflows it crosses: a box whose block size its content
+    // does not decide, such as a fixed one, or one whose content is all parallel flows of such boxes. It takes no block
+    // size of the fragmentainers after the break, and the content after it goes on in this one.
+    bool overflowed;
+
+    bool lastResort;                // the break, or one inside the child that it crosses, falls where no break is
+                                    // allowed, as the last that a box has (css-break-4/#possible-breaks)
     bool forced;                    // a forced break ends the fragmentainer before the token
     LayoutBreakSide side;           // the side of the spread that a forced page break asks for
 
@@ -102,7 +135,8 @@ struct LayoutBreakToken {
     PrLayoutName page;
 };
 
-// Creates a token with one reference for `node`. It takes `childToken`, a reference or null.
+// Creates a token with one reference for `node`. It takes `childToken`, a reference or null, whose break it is too: it
+// has the break's values of `childToken` (forced, lastResort, side and page).
 LayoutBreakToken* layoutBreakTokenCreate(LayoutNodeIndex node, PrLayoutUnit consumed, LayoutNodeIndex child,
     const LayoutBreakToken* PR_NULLABLE childToken);
 
@@ -128,6 +162,17 @@ typedef uint8_t LayoutBreakAsk;
 LayoutBreakAsk layoutBreakBetween(const LayoutTree* tree, LayoutNodeIndex before, LayoutNodeIndex after,
     LayoutFragmentainerKind kind, PrLayoutName page, LayoutBreakSide* side);
 
+// Returns what the break-after of the block-level box `before` asks of the opportunity after it in a context of `kind`,
+// with the values that propagate to it from its last child (css-break-4/#break-propagation), whatever follows it. Sets
+// `*side` to the side that a forced page break asks for.
+LayoutBreakAsk layoutBreakAfter(const LayoutTree* tree, LayoutNodeIndex before, LayoutFragmentainerKind kind,
+    LayoutBreakSide* side);
+
+// Returns true if the break-before of the float `node` forces a break before it in a context of `kind`
+// (css-break-4/#break-between), and sets `*side` to the side that the break asks for. Only a page break is forced
+// before a float: browsers force no column break before one.
+bool layoutFloatForcesBreak(const LayoutTree* tree, LayoutNodeIndex node, LayoutFragmentainerKind kind, LayoutBreakSide* side);
+
 // Returns the used page value of `node`: its own, or that of its nearest ancestor whose value is not auto, or the empty
 // name (css-page-3/#using-named-pages).
 PrLayoutName layoutUsedPage(const LayoutTree* tree, LayoutNodeIndex node);
@@ -136,6 +181,15 @@ PrLayoutName layoutUsedPage(const LayoutTree* tree, LayoutNodeIndex node);
 // block-level child at the greatest depth, or its own (css-page-3/#using-named-pages). A page that starts with the box
 // is of that name.
 PrLayoutName layoutStartPage(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutName page);
+
+// Returns the start page value of the content from the child `child` of a block container whose used page value is
+// `page`: that of the first sibling in flow from `child` on, a block-level box or an anonymous block box of inline
+// content, which has `page`. Floats, boxes out of flow and white space that collapses away take no part in page values,
+// and are passed over. Content with no sibling in flow after it has `page`.
+PrLayoutName layoutStartPageFrom(const LayoutTree* tree, LayoutNodeIndex child, PrLayoutName page);
+
+// Returns the first float among the inline-level siblings from `first` through `last`, or none.
+LayoutNodeIndex layoutRunFirstFloat(const LayoutTree* tree, LayoutNodeIndex first, LayoutNodeIndex last);
 
 // Returns the first page of `root` laid out as pages (prLayoutNodeStartPage).
 PrLayoutPageContext layoutStartPageContext(const LayoutTree* tree, LayoutNodeIndex root);

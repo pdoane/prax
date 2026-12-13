@@ -990,25 +990,42 @@ TEST_CASE("an unforced break that break-after avoids moves back to an earlier br
     }
 }
 
-TEST_CASE("a box whose content fits on a page but whose block-end padding does not breaks after its content") {
-    Book b;
-    b.box(300);
-    PrLayoutBoxStyle padded = block();
-    padded.padding[PrRectSide_Bottom] = prLayoutLengthPx(30);
-    PrLayoutNode box = b.add(b.root, padded);
-    PrLayoutStyle record = prLayoutStyleDefault();
-    PrLayoutBoxStyle content = block(80);
-    content.width = prLayoutLengthPx(100);
-    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(b.f.tree, &content);
-    PrLayoutNode inner = prLayoutNodeCreateReplaced(b.f.tree, box, prLayoutStyleIntern(b.f.tree, &record));
-    prLayoutNodeSetNaturalSize(b.f.tree, inner, natural(100, 80));
-    b.layout();
-    REQUIRE(b.pages() == 2);
-    CHECK(b.f.bounds(inner).top == 350);
-    // The padding continues at the top of the second page.
-    REQUIRE(b.pieces(box) == 2);
-    checkRect(b.piece(box, 0), 50, 350, 350, 450);
-    checkRect(b.piece(box, 1), 50, 550, 350, 580);
+TEST_CASE("a box whose content fits on a page but whose block-end padding does not goes on whole") {
+    // The page's content area is 400 px tall. The padding goes with the content that it ends.
+    auto padded = [](Book& b, float height, PrLayoutNode* inner) {
+        PrLayoutBoxStyle style = block();
+        style.padding[PrRectSide_Bottom] = prLayoutLengthPx(30);
+        PrLayoutNode box = b.add(b.root, style);
+        PrLayoutStyle record = prLayoutStyleDefault();
+        PrLayoutBoxStyle content = block(height);
+        content.width = prLayoutLengthPx(100);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(b.f.tree, &content);
+        *inner = prLayoutNodeCreateReplaced(b.f.tree, box, prLayoutStyleIntern(b.f.tree, &record));
+        prLayoutNodeSetNaturalSize(b.f.tree, *inner, natural(100, height));
+        return box;
+    };
+    SUBCASE("after content on the page, the box goes to the next page") {
+        Book b;
+        b.box(300);
+        PrLayoutNode inner{};
+        PrLayoutNode box = padded(b, 80, &inner);
+        b.layout();
+        REQUIRE(b.pages() == 2);
+        CHECK(b.f.bounds(inner).top == 550);
+        REQUIRE(b.pieces(box) == 1);
+        checkRect(b.piece(box, 0), 50, 550, 350, 660);
+    }
+    SUBCASE("at the top of the page, the box breaks before its padding, which goes to the next page whole") {
+        Book b;
+        PrLayoutNode inner{};
+        PrLayoutNode box = padded(b, 380, &inner);
+        b.layout();
+        REQUIRE(b.pages() == 2);
+        CHECK(b.f.bounds(inner).top == 50);
+        REQUIRE(b.pieces(box) == 2);
+        checkRect(b.piece(box, 0), 50, 50, 350, 430);
+        checkRect(b.piece(box, 1), 50, 550, 350, 580);
+    }
 }
 
 TEST_CASE("a titled list that starts mid-page breaks between its items, and leaves no page short") {
@@ -1286,4 +1303,157 @@ TEST_CASE("the viewport stacks the pages the pagination's gap apart, centered ac
     REQUIRE(prLayoutNodeScrollInfo(b.f.tree, kPrLayoutNodeNone, &info));
     CHECK(prLayoutUnitToPx(b.page(0).offset.x) == 0);
     CHECK(prLayoutUnitToPx(info.range.right) == 100);
+}
+
+TEST_CASE("a stacked box on a later page of a box that clips paints on that page, clipped to that page's part") {
+    Book b;
+    PrLayoutBoxStyle clips = block();
+    clips.width = prLayoutLengthPx(100);
+    clips.overflowX = PrLayoutOverflow_Clip;
+    clips.overflowY = PrLayoutOverflow_Clip;
+    PrLayoutNode box = b.add(b.root, clips);
+    for (uint32_t i = 0; i < 6; ++i) {
+        PrLayoutStyle record = prLayoutStyleDefault();
+        PrLayoutBoxStyle tall = block(100);
+        tall.width = prLayoutLengthPx(100);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(b.f.tree, &tall);
+        PrLayoutNode node = prLayoutNodeCreateReplaced(b.f.tree, box, prLayoutStyleIntern(b.f.tree, &record));
+        prLayoutNodeSetNaturalSize(b.f.tree, node, natural(100, 100));
+    }
+    // A stacked box paints from its stacking context's list, in the containers of the page that holds it.
+    PrLayoutStyle record = prLayoutStyleDefault();
+    PrLayoutBoxStyle stacked = block(50);
+    stacked.width = prLayoutLengthPx(200);
+    stacked.position = PrLayoutPosition_Relative;
+    stacked.zIndexed = 1;
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(b.f.tree, &stacked);
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    record.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(b.f.tree, &green);
+    PrLayoutNode later = prLayoutNodeCreateElement(b.f.tree, box, prLayoutStyleIntern(b.f.tree, &record));
+    b.layout();
+    REQUIRE(b.pages() == 2);
+    REQUIRE(b.pieces(box) == 2);
+    CHECK(b.piece(later, 0).top - b.piece(box, 1).top == 200);
+    Array<uint8_t> second = b.paint(1);
+    CHECK(pixel(second, 400, 100, 275) == "0 255 0 255");
+    CHECK(pixel(second, 400, 200, 275) == "0 0 255 255");
+    Array<uint8_t> first = b.paint(0);
+    CHECK(pixel(first, 400, 100, 275) != "0 255 0 255");
+}
+
+TEST_CASE("a box in the columns of a multi-column container that breaks across pages keeps every piece after a change") {
+    // The box has pieces in the columns of the container's piece on each page. After a change on the last page, its
+    // pieces are those that placing the final tree from scratch gives (verified).
+    Book b;
+    PrLayoutFragmentationStyle columns = prLayoutFragmentationStyleDefault();
+    columns.columnCount = 2;
+    PrLayoutNode multicol = b.add(b.root, block(), &columns);
+    PrLayoutNode inner = b.add(multicol, block());
+    PrLayoutNode last = kPrLayoutNodeNone;
+    for (uint32_t i = 0; i < 12; ++i) {
+        PrLayoutStyle record = prLayoutStyleDefault();
+        PrLayoutBoxStyle tall = block(100);
+        tall.width = prLayoutLengthPx(50);
+        record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(b.f.tree, &tall);
+        last = prLayoutNodeCreateReplaced(b.f.tree, inner, prLayoutStyleIntern(b.f.tree, &record));
+        prLayoutNodeSetNaturalSize(b.f.tree, last, natural(50, 100));
+    }
+    b.layout();
+    REQUIRE(b.pages() == 2);
+    uint32_t pieces = b.pieces(inner);
+    CHECK(pieces >= 3);
+    prLayoutNodeSetNaturalSize(b.f.tree, last, natural(50, 60));
+    b.layout();
+    CHECK(b.pieces(inner) == pieces);
+}
+
+TEST_CASE("a page break that a box forces after it goes before the float after it, and the content after the float") {
+    Book b;
+    PrLayoutFragmentationStyle page = prLayoutFragmentationStyleDefault();
+    page.breakAfter = PrLayoutBreak_Page;
+    b.box(100, &page);
+    PrLayoutBoxStyle floatBox = block(20);
+    floatBox.floating = PrLayoutFloat_Left;
+    floatBox.width = prLayoutLengthPx(50);
+    PrLayoutNode floated = b.add(b.root, floatBox);
+    PrLayoutNode next = b.box(20);
+    b.layout();
+    REQUIRE(b.pages() == 2);
+    CHECK(b.f.bounds(floated).top == 550);
+    CHECK(b.f.bounds(next).top == 550);
+}
+
+TEST_CASE("a break that a float forces before it to a side of the spread takes the float and what follows there") {
+    // The first page is a right page, so a float with break-before: right after a box on it starts the third page,
+    // after a blank left page, and the box after the float goes with it.
+    Book b;
+    b.box(100);
+    PrLayoutBoxStyle floatBox = block(20);
+    floatBox.floating = PrLayoutFloat_Left;
+    floatBox.width = prLayoutLengthPx(50);
+    PrLayoutFragmentationStyle right = before(PrLayoutBreak_Right);
+    PrLayoutNode floated = b.add(b.root, floatBox, &right);
+    PrLayoutNode next = b.box(20);
+    b.layout();
+    REQUIRE(b.pages() == 3);
+    CHECK(b.page(1).context.blank);
+    CHECK(b.page(2).context.side == PrLayoutPageSide_Right);
+    CHECK(b.f.bounds(floated).top == 1050);
+    CHECK(b.f.bounds(next).top == 1050);
+}
+
+TEST_CASE("the page after a break before a float takes its name from the box in flow after the float") {
+    // A float, which takes no part in page values, between a box that forces a page break after it and a box of another
+    // page name, among white space that collapses away.
+    Book b;
+    PrLayoutFragmentationStyle page = prLayoutFragmentationStyleDefault();
+    page.breakAfter = PrLayoutBreak_Page;
+    b.box(100, &page);
+    b.f.text(b.root, " ");
+    PrLayoutBoxStyle floatBox = block(20);
+    floatBox.floating = PrLayoutFloat_Left;
+    floatBox.width = prLayoutLengthPx(50);
+    PrLayoutNode floated = b.add(b.root, floatBox);
+    b.f.text(b.root, " ");
+    PrLayoutFragmentationStyle named = prLayoutFragmentationStyleDefault();
+    named.page = b.wide;
+    PrLayoutNode wide = b.box(20, &named);
+    b.layout();
+    REQUIRE(b.pages() == 2);
+    CHECK(b.page(1).context.name == b.wide);
+    CHECK(b.f.bounds(floated).top == 550);
+    CHECK(b.f.bounds(wide).top == 550);
+}
+
+TEST_CASE("a float that a page break is forced before starts the next page, from a parent that fits or among lines") {
+    // After a block 100px tall, a float with break-before: page: a child of the root, a child of a block that fits on
+    // the page, or in an inline box between lines.
+    for (int variant = 0; variant < 3; ++variant) {
+        CAPTURE(variant);
+        Book b;
+        b.box(100);
+        PrLayoutBoxStyle floatBox = block(20);
+        floatBox.floating = PrLayoutFloat_Left;
+        floatBox.width = prLayoutLengthPx(50);
+        PrLayoutFragmentationStyle page = before(PrLayoutBreak_Page);
+        PrLayoutNode floated;
+        if (variant == 0) {
+            floated = b.add(b.root, floatBox, &page);
+        } else if (variant == 1) {
+            PrLayoutNode parent = b.add(b.root, block());
+            b.add(parent, block(50));
+            floated = b.add(parent, floatBox, &page);
+        } else {
+            PrLayoutNode parent = b.add(b.root, block());
+            b.f.text(parent, "before ");
+            PrLayoutBoxStyle span = prLayoutBoxStyleDefault();
+            span.display = PrLayoutDisplay_Inline;
+            PrLayoutNode inlineBox = b.add(parent, span);
+            floated = b.add(inlineBox, floatBox, &page);
+            b.f.text(parent, " after");
+        }
+        b.layout();
+        REQUIRE(b.pages() == 2);
+        CHECK(b.f.bounds(floated).top == 550);
+    }
 }
