@@ -901,6 +901,29 @@ TEST_CASE("a preload link fetches its resource and fires load or error, and fetc
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("a preload as fetch has no destination and does not navigate, unlike an object's fetch") {
+    LaterHost later;
+    PrHtmlHost host = later.host();
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    CHECK(prHtmlPageLoad(page, "<link rel=preload href=data.bin as=fetch><object data=object.html></object>",
+        "https://example.test/", nullptr) == PrStatus_Ok);
+    later.settle(page);
+    // Returns the destination and mode of the request for the URL that ends in `name`.
+    auto requestFor = [&](PrStringView name) {
+        for (PrFetchInterceptRequest* request : later.fetcher.held) {
+            if (prStringEndsWith(TestFetcher::urlOf(request), name))
+                return request->desc;
+        }
+        FAIL("no request for " << String(name));
+        return PrFetchRequestDesc{};
+    };
+    CHECK(requestFor("data.bin").destination == PrFetchDestination_Empty);
+    CHECK(requestFor("data.bin").mode != PrFetchMode_Navigate);
+    CHECK(requestFor("object.html").destination == PrFetchDestination_Object);
+    CHECK(requestFor("object.html").mode == PrFetchMode_Navigate);
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("an element's crossorigin attribute decides its request's mode and credentials") {
     LaterHost later;
     PrHtmlHost host = later.host();

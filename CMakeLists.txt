@@ -321,6 +321,7 @@ pr_backend_option(PR_GPU_VULKAN "lib/gpu's Vulkan backend" "${PR_LINUX}" "${PR_D
 pr_backend_option(PR_GPU_MEMORY "lib/gpu's memory backend" ON ON)
 pr_backend_option(PR_IMAGE_BUILTIN "lib/image's codecs of Prax's format libraries" ON ON)
 pr_backend_option(PR_IMAGE_IMAGEIO "lib/image's codec of Apple's ImageIO" "${APPLE}" "${APPLE}")
+pr_backend_option(PR_IMAGE_SVG "lib/image's codec of SVG documents, drawn by lib/svg" ON ON)
 pr_backend_option(PR_GPU_CANVAS2D "lib/gpu's Canvas 2D backend" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
 pr_backend_option(PR_GPU_WEBGPU "lib/gpu's WebGPU backend" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
 pr_backend_option(PR_FILE_POSIX "lib/file's POSIX file system" "${UNIX}" "${UNIX}")

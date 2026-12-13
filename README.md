@@ -161,6 +161,7 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | http | `PR_HTTP_BUILTIN` | HTTP/1.1 over `lib/net` and `lib/tls` | every platform | on |
 | image codecs | `PR_IMAGE_BUILTIN` | Prax's codecs, for PNG, JPEG, GIF, WebP, ICO, TIFF, Radiance HDR, OpenEXR and EMJC | every platform | on |
 | image codecs | `PR_IMAGE_IMAGEIO` | ImageIO, for the formats that it decodes | Apple platforms | on |
+| image codecs | `PR_IMAGE_SVG` | `lib/svg`, for SVG documents | every platform | on |
 | immersive sessions | `PR_SURFACE_COMPOSITOR_SERVICES` | CompositorServices and ARKit | visionOS | on |
 | media | `PR_MEDIA_BUILTIN` | Prax | every platform | on |
 | media | `PR_MEDIA_APPLE` | AVFoundation | Apple platforms | on |

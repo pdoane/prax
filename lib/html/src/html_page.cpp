@@ -190,6 +190,14 @@ bool delaysLoad(DomFetchDestination destination) {
     return destination != DomFetchDestination_Media && destination != DomFetchDestination_Empty;
 }
 
+// Returns true if a fetch for `destination` loads a document into a navigable, as a navigation does: a frame's, an
+// iframe's, an object's or an embed's document, or a document that a link preloads.
+bool navigates(DomFetchDestination destination) {
+    return destination == DomFetchDestination_Document || destination == DomFetchDestination_Frame ||
+        destination == DomFetchDestination_Iframe || destination == DomFetchDestination_Object ||
+        destination == DomFetchDestination_Embed;
+}
+
 void advance(PrHtmlPage* page);
 void queueAdvance(PrHtmlPage* page);
 
@@ -309,8 +317,7 @@ void reportFetch(HtmlFetch* fetch) {
     if (page == nullptr || fetch->fetcher == nullptr || !fetched || fetch->error == PrNetError_Blocked)
         return;
     HtmlResourceReport report = reportOf(fetch);
-    bool frame = fetch->destination == DomFetchDestination_Document || fetch->destination == DomFetchDestination_Object;
-    if (frame && fetch->timing.crossOriginRedirect)
+    if (navigates(fetch->destination) && fetch->timing.crossOriginRedirect)
         report.responseType = PrFetchResponseType_Opaque;
     htmlPerformanceMarkResource(page->window, &report);
 }
@@ -560,8 +567,7 @@ bool nestedResponseAllowed(PrStringView origin, PrFetchEmbedderPolicy policy, co
 void fetchEvent(void* PR_NULLABLE context, PrFetch* handle, PrFetchEvent event) {
     HtmlFetch* fetch = static_cast<HtmlFetch*>(context);
     // A frame document that its container fetches is refused if the container's embedder policy forbids it.
-    bool frame = fetch->mode == PrFetchMode_Navigate &&
-        (fetch->destination == DomFetchDestination_Document || fetch->destination == DomFetchDestination_Object);
+    bool frame = fetch->mode == PrFetchMode_Navigate && navigates(fetch->destination);
     if (frame && (event == PrFetchEvent_Response || event == PrFetchEvent_Redirect)) {
         HtmlNavigationResponse response = navigationResponseOf(handle);
         bool allowed = nestedResponseAllowed(prRawStringView(&fetch->origin), fetch->embedderPolicy, response);
@@ -637,6 +643,10 @@ PrFetchDestination fetchDestinationOf(DomFetchDestination destination) {
     switch (destination) {
         case DomFetchDestination_Document:
             return PrFetchDestination_Document;
+        case DomFetchDestination_Frame:
+            return PrFetchDestination_Frame;
+        case DomFetchDestination_Iframe:
+            return PrFetchDestination_Iframe;
         case DomFetchDestination_Script:
             return PrFetchDestination_Script;
         case DomFetchDestination_Style:
@@ -652,7 +662,9 @@ PrFetchDestination fetchDestinationOf(DomFetchDestination destination) {
         case DomFetchDestination_Json:
             return PrFetchDestination_Json;
         case DomFetchDestination_Object:
-            break;
+            return PrFetchDestination_Object;
+        case DomFetchDestination_Embed:
+            return PrFetchDestination_Embed;
     }
     return PrFetchDestination_Object;
 }
@@ -707,7 +719,7 @@ struct FetchSettings {
 // (html/#cors-settings-attribute-credentials-mode).
 FetchSettings fetchSettingsOf(DomFetchDestination destination, DomCorsSettings cors) {
     FetchSettings settings{PrFetchMode_NoCors, PrFetchCredentials_Include, delaysLoad(destination)};
-    if (destination == DomFetchDestination_Document || destination == DomFetchDestination_Object) {
+    if (navigates(destination)) {
         settings.mode = PrFetchMode_Navigate;
         return settings;
     }
@@ -1136,7 +1148,7 @@ void scriptFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
         PrStringView body = domFetchText(result);
         PrCharset charset = script->charset;
         if (script->kind == PrHtmlScriptKind_Classic) {
-            PrCharset response = prCharsetFromMimeType(result->contentType);
+            PrCharset response = prMimeTypeCharsetFromString(result->contentType);
             charset = prCharsetSniffBom(body);
             if (charset == PrCharset_None)
                 charset = response != PrCharset_None ? response : script->charset;
@@ -1764,6 +1776,8 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
     child->initialBlank = kind == FrameDocument_InitialBlank;
     child->targetName = prRawStringCopy(domAttributeValue(element, "name"));
     child->defaultCharset = page->defaultCharset;
+    child->intercept = page->intercept;
+    child->interceptContext = page->interceptContext;
     prHtmlPageSetDisplay(child, &page->display);
     prHtmlPageSetUserPreferences(child, &page->preferences);
     // A page whose languages the host has not set gives none, so that the host's first set is the first for each frame.
@@ -1994,9 +2008,11 @@ void navigateFrame(PrHtmlPage* page, PrDomElement* element, PrStringView url, Pr
         return;
     EmbedFetch* fetch = newEmbedFetch(page, element, prRawStringCopy(url));
     PrRawString request = prUrlSerialize(resolved, PrUrlSerialization_ExcludeFragment);
-    startFetch(page, prRawStringView(&request), DomFetchDestination_Document,
-        element->tag == PrDomTag_Frame ? PrFetchInitiator_Frame : PrFetchInitiator_Iframe, referrerPolicy,
-        fetchSettingsOf(DomFetchDestination_Document, DomCorsSettings_NoCors), frameFetched, fetch, dropEmbedFetch);
+    bool isFrame = element->tag == PrDomTag_Frame;
+    DomFetchDestination destination = isFrame ? DomFetchDestination_Frame : DomFetchDestination_Iframe;
+    PrFetchInitiator initiator = isFrame ? PrFetchInitiator_Frame : PrFetchInitiator_Iframe;
+    startFetch(page, prRawStringView(&request), destination, initiator, referrerPolicy,
+        fetchSettingsOf(destination, DomCorsSettings_NoCors), frameFetched, fetch, dropEmbedFetch);
     prRawStringReset(&request);
     prUrlDestroy(resolved);
 }
@@ -2588,10 +2604,12 @@ void objectChanged(PrHtmlPage* page, PrDomElement* element) {
     if (domDocumentParseUrl(element->document, data, &url) == PrStatus_Ok && !loadsItself(page, url)) {
         EmbedFetch* fetch = newEmbedFetch(page, element, prUrlSerialize(url, PrUrlSerialization_Whole));
         PrRawString request = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
-        startFetch(page, prRawStringView(&request), DomFetchDestination_Object,
-            element->tag == PrDomTag_Embed ? PrFetchInitiator_Embed : PrFetchInitiator_Object,
-            domAttributeValue(element, "referrerpolicy"),
-            fetchSettingsOf(DomFetchDestination_Object, DomCorsSettings_NoCors), objectFetched, fetch, dropEmbedFetch);
+        bool embed = element->tag == PrDomTag_Embed;
+        DomFetchDestination destination = embed ? DomFetchDestination_Embed : DomFetchDestination_Object;
+        startFetch(page, prRawStringView(&request), destination,
+            embed ? PrFetchInitiator_Embed : PrFetchInitiator_Object,
+            domAttributeValue(element, "referrerpolicy"), fetchSettingsOf(destination, DomCorsSettings_NoCors),
+            objectFetched, fetch, dropEmbedFetch);
         prRawStringReset(&request);
     } else {
         queueElementEvent(page, element, true);
@@ -3458,7 +3476,7 @@ void continueInTasks(PrHtmlPage* page, PrStringView source) {
 PrCharset transportCharsetOf(const PrHtmlResponseHeaders* PR_NULLABLE headers) {
     if (headers == nullptr || headers->contentType.data == nullptr)
         return PrCharset_None;
-    return prCharsetFromMimeType(headers->contentType);
+    return prMimeTypeCharsetFromString(headers->contentType);
 }
 
 // Starts the load's document again, to parse its bytes in the charset that a meta element named
@@ -4464,7 +4482,7 @@ void beginLoadOnLoop(void* PR_NULLABLE data) {
         return;
     PrFetchRequestDesc desc{
         .url = prRawStringView(&load->url),
-        .destination = PrFetchDestination_Document,
+        .destination = load->destination,
         .mode = PrFetchMode_Navigate,
         .credentials = PrFetchCredentials_Include,
         .origin = prRawStringView(&load->origin),
@@ -4583,15 +4601,13 @@ void queueLanguageChange(PrHtmlWindow* window) {
     htmlWindowQueueTask(window, fire, window, [](void* data) { domEventTargetRelease(static_cast<PrHtmlWindow*>(data)); });
 }
 
-// Navigates the page to the document at `url`, as prHtmlPageNavigate describes, with a fetch from `origin`: a
-// document's serialized origin, or the null view for a navigation that the user started.
 bool documentFetchReport(PrHtmlPage* page, HtmlResourceReport* out) {
     HtmlDocumentLoad* load = page->documentLoad;
     if (load == nullptr) {
         PrHtmlWindow* parent = page->window->parent;
         PrHtmlPage* holder = parent != nullptr ? htmlDocumentPage(parent->document) : nullptr;
         const HtmlFetch* fetch = holder != nullptr ? holder->completingFetch : nullptr;
-        if (fetch == nullptr || fetch->destination != DomFetchDestination_Document)
+        if (fetch == nullptr || fetch->destination == DomFetchDestination_Document || !navigates(fetch->destination))
             return false;
         *out = reportOf(fetch);
         out->initiator = PrFetchInitiator_Navigation;
@@ -4613,6 +4629,27 @@ bool documentFetchReport(PrHtmlPage* page, HtmlResourceReport* out) {
     return true;
 }
 
+// Returns the destination of the fetches that navigate `page`: Document for a top-level page, and for the page of a
+// frame, iframe, object or embed element, that element's destination (html/#create-navigation-params-by-fetching).
+PrFetchDestination navigationDestinationOf(const PrHtmlPage* page) {
+    const PrHtmlWindow* parent = page->window->parent;
+    if (parent == nullptr)
+        return PrFetchDestination_Document;
+    for (const HtmlFrame& frame : parent->frames) {
+        if (frame.window != page->window)
+            continue;
+        switch (frame.container->tag) {
+            case PrDomTag_Frame: return PrFetchDestination_Frame;
+            case PrDomTag_Object: return PrFetchDestination_Object;
+            case PrDomTag_Embed: return PrFetchDestination_Embed;
+            default: return PrFetchDestination_Iframe;
+        }
+    }
+    return PrFetchDestination_Iframe;
+}
+
+// Navigates the page to the document at `url`, as prHtmlPageNavigate describes, with a fetch from `origin`: a
+// document's serialized origin, or the null view for a navigation that the user started.
 PrStatus startNavigation(PrHtmlPage* page, PrStringView url, PrStringView origin) {
     if (page->host.fetcher == nullptr || page->loading || page->runningScript || page->window->streaming)
         return PrStatus_InvalidState;
@@ -4626,6 +4663,7 @@ PrStatus startNavigation(PrHtmlPage* page, PrStringView url, PrStringView origin
     load->page = page;
     load->agent = page->window->agent;
     load->fetcher = page->host.fetcher;
+    load->destination = navigationDestinationOf(page);
     load->url = prRawStringCopy(url);
     load->origin = prRawStringCopy(origin);
     load->anchor = htmlPerformanceFetchAnchor(page->window, page->host.fetcher);
@@ -4889,9 +4927,12 @@ bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE sour
     if (page == nullptr || page->window != window)
         return false;
     bool javascript = hasJavascriptScheme(url);
-    if (!javascript && page->host.fetcher == nullptr)
-        return false;
     if (source != nullptr && !htmlWindowAllowedToNavigate(source, window))
+        return false;
+    // The page's interceptor may take a navigation that a document starts, and leave the page where it is.
+    if (!javascript && source != nullptr && page->intercept != nullptr && !page->intercept(page->interceptContext, url))
+        return true;
+    if (!javascript && page->host.fetcher == nullptr)
         return false;
     // A traversal does not replace the ongoing navigation of the iframe's source.
     if (source != nullptr)

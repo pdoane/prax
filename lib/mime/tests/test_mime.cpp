@@ -123,3 +123,11 @@ TEST_CASE("a MIME type parses to its lowercase type, its first parameter of each
     CHECK(parsed("text/html ;x=1") == "text/html;x=1");
     CHECK(parsed("") == "<failure>");
 }
+
+TEST_CASE("a MIME type's charset parameter names its charset, where the type parses and the label is one") {
+    CHECK(prMimeTypeCharsetFromString("text/html; charset=Shift_JIS") == PrCharset_ShiftJis);
+    CHECK(prMimeTypeCharsetFromString("text/css;charset=\"utf-8\"; charset=latin1") == PrCharset_Utf8);
+    CHECK(prMimeTypeCharsetFromString("text/plain; charset=nonsense") == PrCharset_None);
+    CHECK(prMimeTypeCharsetFromString("text/plain") == PrCharset_None);
+    CHECK(prMimeTypeCharsetFromString("text; charset=utf-8") == PrCharset_None);
+}

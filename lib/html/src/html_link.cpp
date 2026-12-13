@@ -90,7 +90,9 @@ bool preloadDestination(const PrDomElement* element, DomFetchDestination* out) {
         *out = DomFetchDestination_Font;
     else if (prAsciiEqualsFold(as, "audio") || prAsciiEqualsFold(as, "video") || prAsciiEqualsFold(as, "track"))
         *out = DomFetchDestination_Media;
-    else if (prAsciiEqualsFold(as, "fetch") || prAsciiEqualsFold(as, "document"))
+    else if (prAsciiEqualsFold(as, "fetch"))
+        *out = DomFetchDestination_Empty;
+    else if (prAsciiEqualsFold(as, "document"))
         *out = DomFetchDestination_Document;
     else
         return false;

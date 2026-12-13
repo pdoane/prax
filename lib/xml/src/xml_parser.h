@@ -57,6 +57,7 @@ struct XmlParser {
     size_t at;
     size_t reference;           // the source offset of the outermost reference being expanded
     uint32_t depth;             // how many entities are expanding
+    uint64_t expanded;          // the bytes of replacement text that references have expanded to, in all
     size_t contentAt;           // where the content of the element being ended starts
     RawArray<XmlOpen> open;
     RawArray<XmlBinding> bindings;

@@ -183,6 +183,7 @@ struct HtmlDocumentLoad {
     PrHtmlPage* PR_NULLABLE page;           // the agent's side: null once the page no longer waits for the load
     PrDomAgent* agent;
     PrFetchNetwork* fetcher;
+    PrFetchDestination destination;            // Document, or that of the frame element whose page this is
     PrRawString url;                           // as the navigation asked for it, with its fragment
 
     // The serialized origin of the document that started the navigation, which the fetch is from, or the null string
@@ -327,6 +328,15 @@ struct HtmlPage {
 
     bool contentLoaded;         // true once the end has fired DOMContentLoaded
     bool loadEnded;             // true once the end of its document's load has run, whether or not it fired load
+
+    // Decides whether a navigation that a document of the page starts, to another document at the URL, goes ahead: a
+    // hyperlink that the user follows, a form that it submits, or a script that sets the location. Returning false
+    // leaves the page's document where it is. A navigation to a fragment of the same document, a traversal of the
+    // session history, and a javascript: URL do not ask. A page that the library makes for a purpose of its own sets
+    // it, as a mail page does (pr/html_mail.h), and the pages of its frames take it; null lets every navigation go
+    // ahead.
+    bool (*PR_NULLABLE intercept)(void* PR_NULLABLE context, PrStringView url);
+    void* PR_NULLABLE interceptContext;
 
     // True for a frame's initial about:blank (html/#is-initial-about:blank). Its load fires no event at the iframe,
     // which fires load when the iframe is inserted, or when the document that replaces it loads.

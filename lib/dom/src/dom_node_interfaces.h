@@ -79,12 +79,15 @@ typedef uint8_t DomQuirks;
 // The purpose of a fetched resource (fetch/#concept-request-destination).
 enum {
     DomFetchDestination_Document,
+    DomFetchDestination_Frame,      // the document of a frame element
+    DomFetchDestination_Iframe,     // the document of an iframe element
     DomFetchDestination_Script,
     DomFetchDestination_Style,
     DomFetchDestination_Image,
     DomFetchDestination_Font,
     DomFetchDestination_Media,
     DomFetchDestination_Object,
+    DomFetchDestination_Embed,
     DomFetchDestination_Empty,      // a script's fetch()
     DomFetchDestination_Json,       // a JSON module script
 };

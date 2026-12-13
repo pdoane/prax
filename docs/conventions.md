@@ -334,8 +334,8 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   stream, is not a backend. It does not choose an implementation, so it belongs in its module's library, and any
   library may create one.
   A program links the backend that it wants, or the module's selector, `lib/<module>/select`, which links every backend
-  that the build enables. A backend whose constructor needs something that only a program can provide, such as a
-  renderer to draw with, is `UNSELECTED`: the selector neither offers nor links it, and a program creates it with the
+  that the build enables. A backend whose constructor needs something that only a program can provide, as the SVG image
+  codec needs a renderer, is `UNSELECTED`: the selector neither offers nor links it, and a program creates it with the
   backend's own constructor. The selector lists the backends in an enum, `Pr<Interface>Backend`, whose first member is
   `Default` and last is `Count`. `Default` uses the backend named by the environment variable `PR_BACKEND_<NAME>`, or,
   if the variable is unset or empty, the platform's own backend or the first one that the build includes. The selector

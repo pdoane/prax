@@ -19,6 +19,7 @@ pr_library(html INCLUDE include
     src/html_image.cpp
     src/html_image_source.cpp
     src/html_link.cpp
+    src/html_mail.cpp
     src/html_markdown.cpp
     src/html_parser.cpp
     src/html_render_blocking.cpp
@@ -39,8 +40,8 @@ pr_library(html INCLUDE include
 target_link_libraries(pr_html PUBLIC prax::file prax::texture prax::text_edit prax::unicode prax::audio
                                       prax::app prax::color prax::canvas prax::gpu prax::charset prax::css prax::dom
                                       prax::fetch prax::svg prax::url prax::image prax::media prax::draw prax::layout
-                                     prax::markdown prax::semantic prax::storage prax::task
-                              PRIVATE prax::core_cpp prax::mathml prax::net prax::html_entity prax::text prax::locale prax::mime
+                                     prax::markdown prax::mime prax::net prax::semantic prax::storage prax::task
+                              PRIVATE prax::core_cpp prax::mathml prax::html_entity prax::text prax::locale
                                       prax::structured_field)
 
 # The scripts of HTML documents, run by lib/js.
@@ -87,6 +88,7 @@ if (PR_DEVELOP)
         tests/test_html_charset.cpp
         tests/test_html_forms.cpp
         tests/test_html_hit.cpp
+        tests/test_html_mail.cpp
         tests/test_html_markdown.cpp
         tests/test_fonts.cpp
         tests/test_parser.cpp
@@ -107,7 +109,7 @@ if (PR_DEVELOP)
     target_link_libraries(html_tests PRIVATE prax::texture prax::compress_select prax::image_select prax::app
                                      prax::css prax::image prax::compress prax::draw prax::dom prax::font
                                      prax::layout prax::markdown html_test_fetch prax::task prax::locale prax::fetch
-                                     prax::svg prax::url)
+                                     prax::mime prax::svg prax::url)
     target_link_libraries(html_tests PRIVATE prax::text_harfbuzz)
     target_link_libraries(html_tests PRIVATE prax::task_builtin prax::task_select)
     target_link_libraries(html_tests PRIVATE harness_textures)

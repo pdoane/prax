@@ -578,7 +578,7 @@ PrStringView prXhrFinalMimeType(const PrXhr* object) {
 
 PrRawString prXhrResponseText(const PrXhr* xhr) {
     PrStringView mime = prXhrFinalMimeType(xhr);
-    PrCharset charset = prCharsetFromMimeType(mime.data != nullptr ? mime : PrStringView{""});
+    PrCharset charset = prMimeTypeCharsetFromString(mime.data != nullptr ? mime : PrStringView{""});
     PrCharsetDecoder decoder = prCharsetDecoderMake(charset != PrCharset_None ? charset : PrCharset_Utf8, 0);
     PrStringView bytes{reinterpret_cast<const char*>(xhr->body.data), xhr->body.count};
     PrRawString out = prRawStringNull();

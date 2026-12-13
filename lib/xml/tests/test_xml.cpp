@@ -169,6 +169,37 @@ TEST_CASE("the internal subset's entities expand, markup and all, and an externa
         "<!DOCTYPE p \"-//test//EN\" \"x\">\n< p>\n  \"\xC2\xA0\"\n");
     CHECK(parse("<p>&nbsp;</p>") == "error 1:4 an entity is referred to that is not declared");
     CHECK(parse("<!DOCTYPE r [<!ENTITY a \"&b;\"><!ENTITY b \"&a;\">]><r>&a;</r>") == "error 1:53 an entity refers to itself");
+    // Entities that each refer to the one before ten times expand to ten billion characters at the tenth: a short
+    // document's references expand only so far.
+    String laughs = "<!DOCTYPE r [<!ENTITY e0 \"ha\">";
+    for (int i = 1; i <= 10; ++i) {
+        laughs.append(format("<!ENTITY e{} \"", i));
+        for (int j = 0; j < 10; ++j)
+            laughs.append(format("&e{};", i - 1));
+        laughs.append("\">");
+    }
+    laughs.append("]><r>&e10;</r>");
+    CHECK(prStringEndsWith(parse(laughs).view(), "the entities expand to more text than the document allows"));
+    // A document whose references expand to a few megabytes, early in it, parses as it does whole however its input
+    // arrives.
+    String kilo;
+    for (int i = 0; i < 1024; ++i)
+        kilo.append('k');
+    String large = format("<!DOCTYPE r [<!ENTITY a \"{}\"><!ENTITY b \"", kilo);
+    for (int i = 0; i < 100; ++i)
+        large.append("&a;");
+    large.append("\">]><r>");
+    for (int i = 0; i < 30; ++i)
+        large.append("&b;");
+    for (int i = 0; i < 1000; ++i)
+        large.append("<p/>");
+    large.append("</r>");
+    String whole = parse(large);
+    CHECK(prStringFind(whole.view(), "error") == whole.view().size);
+    Array<size_t> breaks;
+    for (size_t at = 4096; at < large.count(); at += 4096)
+        breaks.push(at);
+    CHECK(parsePieces(large, breaks.span()) == whole);
 }
 
 TEST_CASE("a document that is not well-formed is an error where it goes wrong") {

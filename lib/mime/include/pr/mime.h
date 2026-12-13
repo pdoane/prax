@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/charset_names.h"
 #include "pr/raw_string.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -44,6 +45,10 @@ PrRawString prMimeTypeSerialize(const PrMimeType* type);
 // whitespace around it and in its original case. The text is not parsed, so the result need not be an essence of a
 // valid type. The view is a part of `text`.
 PrStringView prMimeTypeEssenceFromString(PrStringView text);
+
+// Returns the charset named by the charset parameter of the MIME type in `text` (fetch/#legacy-extract-an-encoding).
+// Returns PrCharset_None if the type does not parse, has no charset parameter, or names an unknown charset.
+PrCharset prMimeTypeCharsetFromString(PrStringView text);
 
 // Returns true if `essence` is a JavaScript MIME type essence (mimesniff/#javascript-mime-type-essence-match), without
 // regard to ASCII case.

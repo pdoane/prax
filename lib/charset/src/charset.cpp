@@ -8,7 +8,6 @@
 #include "pr/count_of.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
-#include "pr/mime.h"
 #include "pr/search.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
@@ -1179,16 +1178,6 @@ using namespace pr_impl;
 PrCharset prCharsetFromLabel(PrStringView label) {
     PrCharset charset = charsetOfLabel(prStringTrim(label));
     return prCharsetIsBuilt(charset) ? charset : PrCharset_None;
-}
-
-PrCharset prCharsetFromMimeType(PrStringView type) {
-    PrMimeType* parsed = nullptr;
-    PrStringView label{nullptr, 0};
-    PrCharset charset = PrCharset_None;
-    if (prMimeTypeCreate(type, &parsed) && prMimeTypeParameter(parsed, "charset", &label))
-        charset = prCharsetFromLabel(label);
-    prMimeTypeDestroy(parsed);
-    return charset;
 }
 
 bool prCharsetIsBuilt(PrCharset charset) {

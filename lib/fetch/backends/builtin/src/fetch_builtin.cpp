@@ -196,7 +196,8 @@ void fail(BuiltinFetch* fetch, PrNetError error) {
 PrStringView acceptOf(PrFetchDestination destination) {
     switch (destination) {
         case PrFetchDestination_Document:
-        case PrFetchDestination_Object:
+        case PrFetchDestination_Frame:
+        case PrFetchDestination_Iframe:
             return "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
         case PrFetchDestination_Image:
             return "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
@@ -1138,9 +1139,10 @@ void exchangeEvent(void* PR_NULLABLE context, PrHttpExchange* exchange, PrHttpEv
 }
 
 // Reads the file that the file: URL `url` names into the fetch's body, writes its MIME type to `*type`, and returns
-// true. Returns false if the file cannot be read. The path is the URL's percent-decoded path, without the slash before
-// a Windows drive letter. The type is the web type (PrMimeFormatInfo::webType) of the format that prMimeFormatFromBytes
-// identifies from the file's bytes and name. It is the null view if no format is identified, so that sniffing decides.
+// true. Returns false if the file cannot be read, or the fetcher has no file system. The path is the URL's
+// percent-decoded path, without the slash before a Windows drive letter. The type is the web type
+// (PrMimeFormatInfo::webType) of the format that prMimeFormatFromBytes identifies from the file's bytes and name. It is
+// the null view if no format is identified, so that sniffing decides.
 bool readFile(BuiltinFetch* fetch, PrStringView url, PrStringView* type) {
     PrFileSystem* fs = fetcherOf(fetch)->fs;
     *type = PrStringView{nullptr, 0};

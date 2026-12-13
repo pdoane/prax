@@ -1,10 +1,13 @@
 #include "pr/mime.h"
 #include "pr/mime_format.h"
+#include "pr/mime_header.h"
+#include "pr/mime_message.h"
 #include "pr/mime_sniff.h"
+#include "pr/mime_transfer.h"
 
 int prTestMimeCApi(void);
 
-// The public header compiled as C.
+// The public headers compiled as C.
 int prTestMimeCApi(void) {
     int result = prMimeTypeEssenceFromString(PR_SV("text/html; charset=utf-8")).size != 9;
     PrMimeType* type = NULL;
@@ -20,5 +23,13 @@ int prTestMimeCApi(void) {
     result |= prMimeFormatInfo(PrMimeFormat_Png).kind != PrMimeFormatKind_Image;
     PrMimeSniffResource resource = {PR_SV("image/jpeg"), PrMimeSniffFlag_NoSniff};
     result |= prMimeSniffNeedsHeader(&resource);
+    result |= prMimeTransferEncodingFromName(PR_SV("Base64")) != PrMimeTransferEncoding_Base64;
+    PrMimeAddressList* addresses = prMimeAddressListCreate(PR_SV("A <a@example.com>, b@example.com"));
+    result |= prMimeAddressListCount(addresses) != 2;
+    prMimeAddressListDestroy(addresses);
+    PrMimeMessage* message = prMimeMessageCreate(PR_SV("Subject: hi\r\n\r\nbody\r\n"));
+    result |= prMimeMessagePartCount(message) != 1;
+    result |= prMimeMessageFindText(message, PR_SV("text/plain")) != 0;
+    prMimeMessageDestroy(message);
     return result;
 }

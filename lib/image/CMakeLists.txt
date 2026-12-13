@@ -60,6 +60,11 @@ endif()
 pr_backend(image imageio SHARED codec INCLUDE backends/imageio/include SOURCES backends/imageio/src/image_imageio.cpp
     LINK "-framework ImageIO" "-framework CoreGraphics" "-framework CoreFoundation")
 
+# The SVG codec, which draws documents with lib/svg and a renderer that the program provides, so only a program can
+# create it.
+pr_backend(image svg UNSELECTED SHARED codec INCLUDE backends/svg/include SOURCES backends/svg/src/image_svg.cpp
+    LINK prax::css prax::dom prax::svg PUBLIC prax::draw prax::font prax::text)
+
 # The selector: the choice of the backend of each format, and a set of every format.
 pr_select(image INCLUDE select/include SOURCES select/src/image_select.cpp LINK prax::compress)
 
@@ -101,6 +106,10 @@ if (PR_DEVELOP)
         ${PROJECT_SOURCE_DIR}/suites/prax/html-04-the-elements-of-html/support/flag-exif-144dpi.jpg@stream/baseline.jpg)
     target_link_libraries(image_tests PRIVATE harness_codecs prax::color prax::compress_select
                                               prax::gpu prax::image_select prax::png prax::texture)
+    if (TARGET pr_image_svg)
+        target_sources(image_tests PRIVATE backends/svg/tests/test_image_svg.cpp)
+        target_link_libraries(image_tests PRIVATE harness_textures prax::image_svg)
+    endif()
     if (TARGET pr_image_imageio)
         target_sources(image_tests PRIVATE backends/imageio/tests/test_image_imageio.cpp)
         target_link_libraries(image_tests PRIVATE "-framework ImageIO" "-framework CoreGraphics"

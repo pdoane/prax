@@ -5,6 +5,7 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
+#include "pr/charset.h"
 #include "pr/raw_array.h"
 #include "pr/string_ops.h"
 #include "pr/string_trim.h"
@@ -25,7 +26,7 @@ constexpr PrStringView kJavaScriptMimeTypes[] = {
 };
 
 // A parameter of a MIME type: the ranges of its name and its value in the type's text.
-struct MimeParameter {
+struct TypeParameter {
     uint32_t nameStart;
     uint32_t nameSize;
     uint32_t valueStart;
@@ -36,7 +37,7 @@ struct MimeParameter {
 struct MimeType {
     PrTextBuffer text;
     uint32_t essenceSize;
-    RawArray<MimeParameter> parameters;
+    RawArray<TypeParameter> parameters;
 };
 
 bool isTokens(PrStringView text) {
@@ -92,7 +93,7 @@ PrStringView rangeOf(const MimeType* type, uint32_t start, uint32_t size) {
 // Returns the index of the parameter `name`, compared without regard to ASCII case, or kArrayMissing.
 uint32_t findParameter(const MimeType* type, PrStringView name) {
     for (uint32_t i = 0; i < type->parameters.count; ++i) {
-        const MimeParameter& parameter = type->parameters.data[i];
+        const TypeParameter& parameter = type->parameters.data[i];
         if (prAsciiEqualsFold(rangeOf(type, parameter.nameStart, parameter.nameSize), name))
             return i;
     }
@@ -101,7 +102,7 @@ uint32_t findParameter(const MimeType* type, PrStringView name) {
 
 // Appends a parameter whose name and value the text does not hold yet. The name is stored in lowercase.
 void appendParameter(MimeType* type, PrStringView name, PrStringView value) {
-    MimeParameter parameter{.nameStart = type->text.size, .nameSize = uint32_t(name.size)};
+    TypeParameter parameter{.nameStart = type->text.size, .nameSize = uint32_t(name.size)};
     appendLower(&type->text, name);
     parameter.valueStart = type->text.size;
     parameter.valueSize = uint32_t(value.size);
@@ -205,7 +206,7 @@ bool prMimeTypeParameter(const PrMimeType* type, PrStringView name, PrStringView
         *out = PrStringView{nullptr, 0};
         return false;
     }
-    const MimeParameter& parameter = type->parameters.data[found];
+    const TypeParameter& parameter = type->parameters.data[found];
     *out = rangeOf(type, parameter.valueStart, parameter.valueSize);
     return true;
 }
@@ -222,7 +223,7 @@ void prMimeTypeSetParameter(PrMimeType* type, PrStringView name, PrStringView va
     prTextBufferAppend(&rebuilt.text, prMimeTypeEssence(type));
     rebuilt.essenceSize = type->essenceSize;
     for (uint32_t i = 0; i < type->parameters.count; ++i) {
-        const MimeParameter& parameter = type->parameters.data[i];
+        const TypeParameter& parameter = type->parameters.data[i];
         PrStringView kept = rangeOf(type, parameter.valueStart, parameter.valueSize);
         appendParameter(&rebuilt, rangeOf(type, parameter.nameStart, parameter.nameSize), i == found ? value : kept);
     }
@@ -233,7 +234,7 @@ void prMimeTypeSetParameter(PrMimeType* type, PrStringView name, PrStringView va
 PrRawString prMimeTypeSerialize(const PrMimeType* type) {
     PrTextBuffer serialized{};
     prTextBufferAppend(&serialized, prMimeTypeEssence(type));
-    for (const MimeParameter& parameter : type->parameters) {
+    for (const TypeParameter& parameter : type->parameters) {
         prTextBufferAppendChar(&serialized, ';');
         prTextBufferAppend(&serialized, rangeOf(type, parameter.nameStart, parameter.nameSize));
         prTextBufferAppendChar(&serialized, '=');
@@ -255,6 +256,16 @@ PrRawString prMimeTypeSerialize(const PrMimeType* type) {
 
 PrStringView prMimeTypeEssenceFromString(PrStringView text) {
     return stringTrimBy(prStringSlice(text, 0, prStringFindByte(text, ';')), prAsciiIsHttpSpace);
+}
+
+PrCharset prMimeTypeCharsetFromString(PrStringView text) {
+    PrMimeType* parsed = nullptr;
+    PrStringView label = {};
+    PrCharset charset = PrCharset_None;
+    if (prMimeTypeCreate(text, &parsed) && prMimeTypeParameter(parsed, "charset", &label))
+        charset = prCharsetFromLabel(label);
+    prMimeTypeDestroy(parsed);
+    return charset;
 }
 
 bool prMimeTypeIsJavaScript(PrStringView essence) {

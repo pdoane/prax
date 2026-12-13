@@ -3,6 +3,7 @@
 #include "pr/ascii.h"
 #include "pr/charset.h"
 #include "pr/memory.h"
+#include "pr/mime.h"
 #include "pr/perfect_hash.h"
 #include "pr/string_ops.h"
 #include "pr/url.h"
@@ -228,7 +229,8 @@ void sheetFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
     PrRawString decoded = {};
     PrStringView text;
     if (loaded)
-        text = cssDecodeBytes(domFetchText(result), prCharsetFromMimeType(result->contentType), fetch->environment, &decoded);
+        text =
+            cssDecodeBytes(domFetchText(result), prMimeTypeCharsetFromString(result->contentType), fetch->environment, &decoded);
     else
         text = PrStringView{};
     CssSheetData* sheet = nullptr;
@@ -291,7 +293,7 @@ void instructionSheetFetched(void* PR_NULLABLE data, const DomFetchResult* resul
     if (result->status != PrStatus_Ok || instruction->parent == nullptr)
         return;
     PrRawString decoded = {};
-    PrCharset charset = prCharsetFromMimeType(result->contentType);
+    PrCharset charset = prMimeTypeCharsetFromString(result->contentType);
     PrStringView text = cssDecodeBytes(domFetchText(result), charset, document->charset, &decoded);
     PrCssStyleSheet* sheet = cssStyleSheetCreate(cssSheetDataCreate());
     sheet->href = prRawStringClone(&fetch->href);

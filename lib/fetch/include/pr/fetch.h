@@ -42,14 +42,17 @@ typedef struct PrFetchHeader {
 
 // What a fetched resource is for (fetch/#concept-request-destination).
 enum {
-    PrFetchDestination_Empty,   // a script's fetch() or XMLHttpRequest
-    PrFetchDestination_Document,
+    PrFetchDestination_Empty,       // a script's fetch() or XMLHttpRequest
+    PrFetchDestination_Document,    // a document: a top-level navigable's, or one that a link preloads
+    PrFetchDestination_Frame,       // the document of a frame element
+    PrFetchDestination_Iframe,      // the document of an iframe element
     PrFetchDestination_Script,
     PrFetchDestination_Style,
     PrFetchDestination_Image,
     PrFetchDestination_Font,
     PrFetchDestination_Media,   // audio or video
-    PrFetchDestination_Object,
+    PrFetchDestination_Object,  // the resource of an object element, or a document that its navigable navigates to
+    PrFetchDestination_Embed,   // the resource of an embed element, or a document that its navigable navigates to
     PrFetchDestination_Json,    // a JSON module script
 };
 typedef uint8_t PrFetchDestination;

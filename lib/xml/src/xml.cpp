@@ -19,6 +19,12 @@ constexpr PrStringView kByteOrderMark = "\xEF\xBB\xBF";
 // The maximum nesting depth of entity expansion. Beyond it, a reference is treated as recursive.
 constexpr uint32_t kEntityDepth = 16;
 
+// The most replacement text that a document's references may expand to, in all. Entities that refer to each other
+// several times over multiply what each expands to ("billion laughs"), so the depth alone does not bound it. The limit
+// is the same for every document, so that a parse finds the same error however its input is divided: a limit that grew
+// with the source would be smaller while less of it had arrived.
+constexpr uint64_t kExpansionLimit = 16u << 20;
+
 using Parser = PrXmlParser;
 
 // An attribute as its start tag writes it, before namespaces are processed.
@@ -218,6 +224,9 @@ bool expandEntity(Parser* p, Read read) {
         return true;
     if (p->depth == kEntityDepth)
         return fail(p, "an entity refers to itself");
+    p->expanded += prRawStringView(&entity->value).size;
+    if (p->expanded > kExpansionLimit)
+        return fail(p, "the entities expand to more text than the document allows");
     PrStringView input = p->input;
     size_t at = p->at;
     if (p->depth++ == 0)

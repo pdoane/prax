@@ -65,7 +65,7 @@ pr_library(css INCLUDE include
 )
 target_link_libraries(pr_css PUBLIC prax::dom prax::core prax::url prax::layout prax::draw prax::font prax::geom prax::task
                                     prax::app prax::color
-                             PRIVATE prax::core_cpp prax::charset prax::unicode prax::text prax::compress prax::path
+                             PRIVATE prax::core_cpp prax::charset prax::mime prax::unicode prax::text prax::compress prax::path
                                      prax::locale)
 
 # The CSSOM in lib/js.
