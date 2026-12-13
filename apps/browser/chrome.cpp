@@ -14,6 +14,7 @@
 #include "pr/date_time.h"
 #include "pr/float.h"
 #include "pr/hash.h"
+#include "pr/html_storage.h"
 #include "pr/kit_box.h"
 #include "pr/kit_button.h"
 #include "pr/kit_choice.h"
@@ -560,6 +561,61 @@ void buildDeleteDialog(Browser& b, PrLayoutNode trigger) {
     }
 }
 
+// What the dialog of a store's failure says: its title, the store as the user knows it, and what the failure costs.
+struct StorageText {
+    PrStringView title;
+    PrStringView store;             // completes "the disk did not save ...", as "the data that sites keep"
+    PrStringView lost;
+};
+
+// Notes `status`, a store's failure, in `notice`, and builds the dialog that tells the user of each new one, which
+// opens from an empty box in `root`.
+void buildStorageStatus(Browser& b, PrLayoutNode root, StorageNotice& notice, PrStatus status, const StorageText& text) {
+    if (status != notice.status) {
+        notice.status = status;
+        notice.open = status != PrStatus_Ok;
+        if (status != PrStatus_Ok)
+            printError("browser: {} stopped saving: {}\n", text.store, prStatusName(status));
+    }
+    PrLayoutNode trigger = prKitBox(b.kit, root, {}, {});
+    if (notice.open) {
+        prKitSetOpen(b.kit, trigger, true);
+        notice.open = false;
+    }
+    PrLayoutNode body = prKitDialog(b.kit, trigger, {.title = text.title}, {.width = 440});
+    if (body == kPrLayoutNodeNone)
+        return;
+    String said;
+    if (notice.status == PrStatus_InvalidData)
+        said = format("Part of {} on this computer is damaged.", text.store);
+    else
+        said = format("The disk did not save {} on this computer ({}).", text.store, prStatusName(notice.status));
+    said.append(" ");
+    said.append(text.lost);
+    prKitLabel(b.kit, body, {.text = said}, {.wrap = PrKitWrap_Wrap});
+    PrLayoutNode footer = prKitDialogFooter(b.kit, body);
+    if (prKitActivated(b.kit, prKitButton(b.kit, footer, {.text = "OK"}, {.variant = PrKitButtonVariant_Primary})))
+        prKitSetOpen(b.kit, trigger, false);
+}
+
+// The dialogs of the failures of the sites' local storage and of the HTTP cache.
+void buildStorageStatuses(Browser& b, PrLayoutNode root) {
+    StorageText siteData{
+        .title = "Site Data Cannot Be Saved",
+        .store = "the data that sites keep",
+        .lost = "What sites store from now on is lost when the browser quits, which may sign you out of them or lose "
+            "their settings.",
+    };
+    buildStorageStatus(b, root, b.chrome.siteData, prHtmlStorageProviderStatus(b.localStorage), siteData);
+    StorageText cache{
+        .title = "Cache Cannot Be Saved",
+        .store = "the cache of pages and images",
+        .lost = "Pages still load, from the network, but what the browser caches from now on is lost when it quits, so "
+            "pages may load more slowly.",
+    };
+    buildStorageStatus(b, root, b.chrome.cache, browserCacheStatus(b), cache);
+}
+
 // The history page: the pages visited, the most recent first, under the day of each visit, which a search narrows. A
 // button opens the dialog that deletes the browsing data.
 void buildHistory(Browser& b, PrLayoutNode root) {
@@ -653,6 +709,7 @@ void chromeBuild(Browser& b) {
     PrLayoutNode root = prKitWindow(b.kit, &window).content;
     prUiCommandScope(b.ui, root, b.commands, b.keymap, "");
     buildTabs(b, root);
+    buildStorageStatuses(b, root);
     Tab& tab = *browserActiveTab(b);
     buildToolbar(b, root, tab);
     if (chrome.favoritesBar)

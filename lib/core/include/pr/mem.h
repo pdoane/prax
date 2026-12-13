@@ -147,6 +147,10 @@ PR_CONSTEXPR void prMemWriteBeU32(uint8_t* bytes, uint32_t value) {
     bytes[2] = PR_VALUE_CAST(uint8_t, value >> 8);
     bytes[3] = PR_VALUE_CAST(uint8_t, value);
 }
+PR_CONSTEXPR void prMemWriteBeU64(uint8_t* bytes, uint64_t value) {
+    prMemWriteBeU32(bytes, PR_VALUE_CAST(uint32_t, value >> 32));
+    prMemWriteBeU32(bytes + 4, PR_VALUE_CAST(uint32_t, value));
+}
 PR_CONSTEXPR void prMemWriteLeU16(uint8_t* bytes, uint16_t value) {
     bytes[0] = PR_VALUE_CAST(uint8_t, value);
     bytes[1] = PR_VALUE_CAST(uint8_t, value >> 8);

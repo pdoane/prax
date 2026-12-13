@@ -175,6 +175,15 @@ void prHtmlStorageProviderClear(PrHtmlStorageProvider* provider) {
     prMutexUnlock(&provider->mutex);
 }
 
+PrStatus prHtmlStorageProviderStatus(PrHtmlStorageProvider* provider) {
+    prMutexLock(&provider->mutex);
+    PrStatus status = PrStatus_Ok;
+    for (uint32_t i = 0; i < provider->areas.count && status == PrStatus_Ok; ++i)
+        status = prStorageStatus(provider->areas.data[i].store);
+    prMutexUnlock(&provider->mutex);
+    return status;
+}
+
 PrHtmlStorage* PR_NULLABLE prHtmlWindowStorage(PrHtmlWindow* window, PrHtmlStorageKind kind) {
     PrHtmlStorage* storage = &window->storage[kind];
     if (storage->provider == nullptr)
@@ -208,7 +217,7 @@ PrRawString prHtmlStorageKey(const PrHtmlStorage* storage, uint32_t index) {
 
 PrRawString prHtmlStorageGetItem(const PrHtmlStorage* storage, PrStringView key) {
     PrStorageRecord record{};
-    if (!prStorageRead(storage->area, key, &record))
+    if (prStorageRead(storage->area, key, &record) != PrStatus_Ok)
         return prRawStringNull();
     PrStringView text = prStringFromBytes(record.bytes);
     PrRawString value = prRawStringCopy(text);
@@ -218,14 +227,14 @@ PrRawString prHtmlStorageGetItem(const PrHtmlStorage* storage, PrStringView key)
 
 PrStatus prHtmlStorageSetItem(PrHtmlStorage* storage, PrStringView key, PrStringView value) {
     PrStorageRecord record{};
-    if (prStorageRead(storage->area, key, &record)) {
+    if (prStorageRead(storage->area, key, &record) == PrStatus_Ok) {
         bool same = prStringFromBytes(record.bytes) == value;
         prStorageRecordRelease(storage->area, &record);
         if (same)
             return PrStatus_Ok;
     }
     PrByteView bytes = prStringBytes(value);
-    return prStorageWrite(storage->area, key, bytes) ? PrStatus_Ok : PrStatus_Limit;
+    return prStorageWrite(storage->area, key, bytes, kPrStorageNeverExpires) ? PrStatus_Ok : PrStatus_Limit;
 }
 
 void prHtmlStorageRemoveItem(PrHtmlStorage* storage, PrStringView key) {

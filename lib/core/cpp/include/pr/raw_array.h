@@ -193,7 +193,9 @@ PR_NOINLINE void RawArray<T>::reserve(uint32_t minCapacity) {
     static_assert(isTriviallyCopyable<T>, "a RawArray copies its elements as bytes");
     if (minCapacity <= capacity)
         return;
-    PR_ASSERT(capacity < kArrayMaxGrowth);
+    // Past this, doubling would wrap, in every build.
+    if (capacity >= kArrayMaxGrowth)
+        PR_FATAL("an array grew past its largest capacity");
 
     uint32_t doubled = capacity == 0 ? arrayInitialCapacity<T>() : capacity * 2;
     uint32_t grown = doubled > minCapacity ? doubled : minCapacity;

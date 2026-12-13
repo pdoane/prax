@@ -16,6 +16,8 @@
 #include <emscripten/em_asm.h>
 #include <unistd.h>
 #else
+#include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -36,6 +38,12 @@ struct Folder {
 };
 
 Folder gFolder;
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+// The limit on files' sizes and the handler of the signal past it before limitWrites, which endWriteLimit restores.
+struct rlimit gHeldLimit{};
+void (*gHeldSignal)(int) = nullptr;
+#endif
 
 } // namespace
 
@@ -87,6 +95,35 @@ String testFolder() {
 #endif
     }
     return String(gFolder.path.generic_string().c_str());
+}
+
+bool writeLimits() {
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+    return false;
+#else
+    return true;
+#endif
+}
+
+void limitWrites(uint64_t bytes) {
+#if defined(_WIN32) || defined(__EMSCRIPTEN__)
+    (void)bytes;
+    FAIL("this platform cannot limit writes");
+#else
+    REQUIRE(getrlimit(RLIMIT_FSIZE, &gHeldLimit) == 0);
+    // A write past the limit fails with EFBIG once the signal that would otherwise end the process is ignored.
+    gHeldSignal = signal(SIGXFSZ, SIG_IGN);
+    struct rlimit limited = gHeldLimit;
+    limited.rlim_cur = rlim_t(bytes);
+    REQUIRE(setrlimit(RLIMIT_FSIZE, &limited) == 0);
+#endif
+}
+
+void endWriteLimit() {
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    REQUIRE(setrlimit(RLIMIT_FSIZE, &gHeldLimit) == 0);
+    signal(SIGXFSZ, gHeldSignal);
+#endif
 }
 
 } // namespace harness

@@ -78,6 +78,7 @@ TEST_CASE("a window's storage is its document's origin's area, which a provider 
     CHECK(textOf(prHtmlStorageKey(storage, 0)) == "key");
     CHECK(textOf(prHtmlStorageKey(storage, 1)) == "<null>");
     CHECK(textOf(prHtmlStorageGetItem(storage, "key")) == "value");
+    CHECK(prHtmlStorageProviderStatus(local) == PrStatus_Ok);
 
     // Past the quota, which counts keys, the item keeps its value.
     CHECK(prHtmlStorageSetItem(storage, "key", "a value too long") == PrStatus_Limit);

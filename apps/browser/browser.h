@@ -148,6 +148,13 @@ struct Tab {
 // ---------------------------------------------------------------------------------------------------------------------
 // The browser
 
+// A store's failure that the user was last told of, and whether to tell them of it in the next round: each new failure
+// opens a dialog once.
+struct StorageNotice {
+    PrStatus status = PrStatus_Ok;
+    bool open = false;
+};
+
 // The chrome's state between rounds, on the window's thread.
 struct Chrome {
     // The address bar. While the bar has focus, its text is the user's. Otherwise it shows the URL of the active tab.
@@ -170,6 +177,9 @@ struct Chrome {
     bool deleteHistory = true;      // the history, which also makes every link unvisited
     bool deleteCache = true;        // the HTTP cache's responses
     bool deleteSiteData = false;    // every origin's local storage
+
+    StorageNotice siteData;         // the sites' local storage (prHtmlStorageProviderStatus)
+    StorageNotice cache;            // the HTTP cache (browserCacheStatus)
 
     // The box that the active tab's page fills, or none while the tab shows the start page. Its bounds come from the
     // layout of the last frame, in px, and are empty while there is no box.
@@ -207,6 +217,8 @@ struct Browser {
     PrTaskPool* PR_NULLABLE workers = nullptr; // threads that share the agent's work with the page's thread, such as
                                                // restyles
     PrStorage* PR_NULLABLE cache = nullptr;
+    PrStatus cacheOpened = PrStatus_Ok;     // why the cache's directory did not open, if it did not: the cache is then
+                                            // kept in memory
     PrHtmlStorageProvider* PR_NULLABLE localStorage = nullptr;
     PrHtmlStorageProvider* PR_NULLABLE sessionStorage = nullptr;
     PrNet* PR_NULLABLE net = nullptr;
@@ -381,6 +393,10 @@ void browserWantFrame(Browser& b, FrameCauses causes);
 
 // Returns true while the window collects the GPU's time for the frames' statistics.
 bool browserCollectsStats(const Browser& b);
+
+// Returns Ok while the HTTP cache keeps what it is given on the disk, or why it does not: its directory did not open,
+// or it stopped saving (prStorageStatus).
+PrStatus browserCacheStatus(const Browser& b);
 
 // Returns the active tab, or null if there is none.
 Tab* PR_NULLABLE browserActiveTab(const Browser& b);

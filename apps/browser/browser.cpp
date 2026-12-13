@@ -505,6 +505,12 @@ bool browserCollectsStats(const Browser& b) {
     return b.stats || b.chrome.statistics;
 }
 
+PrStatus browserCacheStatus(const Browser& b) {
+    if (b.cacheOpened != PrStatus_Ok)
+        return b.cacheOpened;
+    return b.cache != nullptr ? prStorageStatus(b.cache) : PrStatus_Ok;
+}
+
 Tab* PR_NULLABLE browserActiveTab(const Browser& b) {
     return tabFromId(prKitTabsSelected(b.tabStrip));
 }

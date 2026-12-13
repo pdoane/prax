@@ -499,7 +499,7 @@ void store(BuiltinFetch* fetch, PrByteView body) {
     PrTextBuffer record{};
     fetchCacheWrite(&response, &record);
     PrStringView bytes = prTextBufferView(&record);
-    prStorageWrite(fetcher->cache, prRawStringView(&fetch->url), prStringBytes(bytes));
+    prStorageWrite(fetcher->cache, prRawStringView(&fetch->url), prStringBytes(bytes), kPrStorageNeverExpires);
     prTextBufferReset(&record);
     fetchCachedResponseReset(&response);
 }
@@ -725,7 +725,7 @@ bool lookUp(BuiltinFetch* fetch) {
     if (fetcher->cache == nullptr || prRawStringView(&fetch->method) != "GET" || asked.noStore)
         return false;
     PrStorageRecord record{};
-    if (!prStorageRead(fetcher->cache, prRawStringView(&fetch->url), &record))
+    if (prStorageRead(fetcher->cache, prRawStringView(&fetch->url), &record) != PrStatus_Ok)
         return false;
     FetchCachedResponse entry{};
     bool answered = false;
@@ -881,7 +881,7 @@ void answerRevalidated(BuiltinFetch* fetch, PrHttpExchange* exchange) {
     fetch->timing.cacheState = PrFetchCacheState_Validated;
     answerFromCache(fetch, &entry);
     PrStringView bytes = prTextBufferView(&record);
-    prStorageWrite(fetcher->cache, prRawStringView(&fetch->url), prStringBytes(bytes));
+    prStorageWrite(fetcher->cache, prRawStringView(&fetch->url), prStringBytes(bytes), kPrStorageNeverExpires);
     prTextBufferReset(&record);
     fetchCachedResponseReset(&entry);
     prFetchHeaderListDestroy(merged);

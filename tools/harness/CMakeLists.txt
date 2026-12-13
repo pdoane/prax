@@ -82,6 +82,12 @@ if (PR_TOOLS)
     target_link_libraries(draw_renderers PRIVATE prax::draw_cpu prax::draw_fragment prax::draw_triangles prax::gpu_memory)
 endif()
 
+# A simulated disk, a file system that loses power, damages bytes and fails operations as a test asks
+# (simulated_disk.h).
+add_library(simulated_disk STATIC simulated_disk.cpp)
+target_include_directories(simulated_disk PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(simulated_disk PUBLIC prax::file prax::core_cpp PRIVATE pr_warnings)
+
 # The textures that tests draw images with, and the memory device and CPU renderer shared by tests that render in
 # memory (harness_textures.h).
 add_library(harness_textures INTERFACE harness_textures.h)

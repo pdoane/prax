@@ -173,6 +173,17 @@ public:
     }
 };
 
+// Orders every load and store before it ahead of every load and store after it, as seen by every thread, as a
+// sequentially consistent fence does. Two threads that each store and then, after a fence, load what the other stored
+// see at least one of the stores, which acquire and release do not promise.
+PR_FORCE_INLINE void atomicFence() {
+#if defined(_MSC_VER)
+    atomicMsvcFence();
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
 } // namespace pr
 
 PR_ASSUME_NONNULL_END

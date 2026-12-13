@@ -3,9 +3,9 @@
 // for the user.
 //
 // A file system is a table of functions (pr/file_backend.h). A program creates the system's own (pr/file_select.h) and
-// hands it to what reads and writes files, and a test may hand them one of its own. Every function of a file system,
-// and of the handles and watches that it makes, may be called from any number of threads at once, except where its
-// comment says otherwise.
+// hands it to what reads and writes files, and a test may hand them one of its own, such as a simulated disk that fails
+// and loses power at the moment the test chooses. Every function of a file system, and of the handles and watches that
+// it makes, may be called from any number of threads at once, except where its comment says otherwise.
 
 #pragma once
 

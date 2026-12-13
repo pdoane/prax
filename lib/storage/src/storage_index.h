@@ -7,7 +7,9 @@
 #include "pr/hash_index.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
+#include "pr/storage.h"
 #include "pr/string_view.h"
+#include "pr/time.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -28,15 +30,22 @@ StorageBuffer* storageBufferCreate(PrByteView bytes);
 void storageBufferRetain(StorageBuffer* buffer);
 void storageBufferRelease(StorageBuffer* PR_NULLABLE buffer);
 
-// One record that a store holds: its key, the size of its bytes, the use that last touched it, and where its bytes are,
-// which is the backend's: a buffer, or the number of a file.
+// One record in a store: its key, its size, the stamp of its last use, its expiry, and where its bytes are. The backend
+// decides where: in a buffer, or in a numbered file.
 struct StorageEntry {
     PrRawString key;
     uint64_t size;
     uint64_t used;
+    uint64_t expires;           // system time in ticks (kPrStorageNeverExpires for never)
     uint64_t file;
     StorageBuffer* PR_NULLABLE buffer;
 };
+
+// Returns true if a record expiring at `expires`, in system time ticks, has expired by `now`. A record that never
+// expires has the latest time, which no time passes.
+inline bool storageExpired(uint64_t expires, PrTimeSystem now) {
+    return now.ticks >= expires;
+}
 
 // A store's records, found by key. `total` is the sum of their sizes and of their keys' sizes, and `uses` counts the
 // reads and writes, which order the records by their last use.

@@ -1606,6 +1606,7 @@ IMPLEMENTATION = re.compile(r"(?<![-\w.])(Chrome|Chromium|Blink|Safari|WebKit|Fi
                             r"|Skottie|lottie-web|rlottie|ThorVG|thorvg"
                             r"|Skia|tiny-skia|Cairo|Blend2D|Vello|NanoVG|Direct2D|CoreGraphics|Core Graphics|Quartz"
                             r"|resvg|librsvg"
+                            r"|SQLite|LevelDB|RocksDB|LMDB"
                             r"|libjpeg|libpng|font-rs|stb_truetype)(?![-\w])")
 
 # Matches other implementations as a group, cited for a behavior: "as the browsers do", "all three browsers agree".

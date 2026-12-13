@@ -85,9 +85,10 @@ each group's default by target. A target that has no default for a group binds t
 
 A file system is a table of functions (`pr/file_backend.h`), and everything that reads or writes files takes one from
 its caller. A program creates the system's own through the selector (`pr/file_select.h`), whose backends are POSIX's and
-Windows', and hands it down. A test hands a library the system's (`tools/harness/harness_files.h`) or one of its own. A
-library that is handed none reads and writes no files. A file system of a part of another, confined to a directory of it
-(`prFileSystemCreateSubtree`), is how a caller hands out less than the whole.
+Windows', and hands it down. A test hands a library the system's (`tools/harness/harness_files.h`) or one of its own,
+such as a simulated disk that fails and loses power at the moment the test chooses (`tools/harness/simulated_disk.h`).
+A library that is handed none reads and writes no files. A file system of a part of another, confined to a directory
+of it (`prFileSystemCreateSubtree`), is how a caller hands out less than the whole.
 
 Files open as blobs (`pr/blob.h`): bytes together with what frees them, shared by reference, so a file system hands out
 bytes however it holds them, as a mapping, an asset or a copy, and whatever keeps them retains the blob. A blob that a

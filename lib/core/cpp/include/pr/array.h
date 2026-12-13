@@ -293,7 +293,9 @@ struct Array {
     void reserve(uint32_t minCapacity) {
         if (minCapacity <= allocated)
             return;
-        PR_ASSERT(allocated < kArrayMaxGrowth);
+        // Past this, doubling would wrap, in every build.
+        if (allocated >= kArrayMaxGrowth)
+            PR_FATAL("an array grew past its largest capacity");
         uint32_t doubled = allocated == 0 ? arrayInitialCapacity<T>() : allocated * 2;
         uint32_t grown = doubled > minCapacity ? doubled : minCapacity;
         if constexpr (isTriviallyCopyable<T>) {

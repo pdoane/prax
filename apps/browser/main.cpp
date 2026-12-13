@@ -142,8 +142,7 @@ void openShared(Browser& b) {
         directory = userDirectory(prFileLocationPath(b.files, PrFileLocation_Cache), "Cache");
     if (!directory.isEmpty()) {
         PrStorageDiskDesc disk{.directory = directory, .limitBytes = kCacheBytes, .pool = b.io, .fs = b.files};
-        if (prStorageDiskCreate(&disk, &b.cache) != PrStatus_Ok)
-            printError("browser: cannot open the cache in {}\n", directory);
+        b.cacheOpened = prStorageDiskCreate(&disk, &b.cache);
     }
     if (b.cache == nullptr)
         b.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);

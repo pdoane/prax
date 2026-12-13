@@ -364,6 +364,17 @@ PR_FORCE_INLINE void atomicMsvcStore(Word* target, Word desired) {
 #endif
 }
 
+// A sequentially consistent fence (atomicFence): a barrier of the whole inner-shareable domain on ARM64, and a locked
+// instruction elsewhere, which x86 orders against every load and store.
+PR_FORCE_INLINE void atomicMsvcFence() {
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+    __dmb(0xb);
+#else
+    volatile long fence = 0;
+    _InterlockedExchange(&fence, 0);
+#endif
+}
+
 } // namespace pr
 
 PR_ASSUME_NONNULL_END

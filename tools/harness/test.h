@@ -41,6 +41,17 @@ String runTag();
 // programs report for their directories are.
 String testFolder();
 
+// Whether the platform can limit the process's writes to files (limitWrites). A test of what a failed write does skips
+// with doctest::skip(!writeLimits()) where it cannot.
+bool writeLimits();
+
+// Makes every write that would take a file of this process past `bytes` bytes fail, as on a full disk, until
+// endWriteLimit. Only where writeLimits().
+void limitWrites(uint64_t bytes);
+
+// Ends the limit of limitWrites.
+void endWriteLimit();
+
 } // namespace harness
 
 namespace doctest {

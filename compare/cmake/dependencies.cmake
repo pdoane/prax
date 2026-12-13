@@ -78,6 +78,13 @@ pr_dependency(libdeflate
     SOURCE_SUBDIR none
 )
 
+# SQLite 3.55.0, as its amalgamation: the library in one C file.
+pr_dependency(sqlite
+    URL https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip
+    URL_HASH SHA256=c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782
+    SOURCE_SUBDIR none
+)
+
 # rlottie, a Lottie player, at the commit of the rlottie suite's corpus.
 pr_dependency(rlottie
     URL https://github.com/Samsung/rlottie/archive/683bbaa39dd0d366cf6b4bc300b4dfbee677ea6b.tar.gz

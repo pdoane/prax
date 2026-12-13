@@ -42,7 +42,7 @@ uint32_t storageIndexFind(const StorageIndex* index, PrStringView key) {
 
 uint32_t storageIndexInsert(StorageIndex* index, PrStringView key, uint64_t size, uint64_t used) {
     uint32_t position = index->entries.count;
-    index->entries.push(StorageEntry{prRawStringCopy(key), size, used, 0, nullptr});
+    index->entries.push(StorageEntry{.key = prRawStringCopy(key), .size = size, .used = used});
     index->hashes.insert(hashOf(key), position);
     index->total += key.size + size;
     return position;

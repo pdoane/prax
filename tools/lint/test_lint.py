@@ -1162,6 +1162,8 @@ class ImplementationNames(unittest.TestCase):
 
     def test_libraries(self):
         self.assertEqual(len(self.problems('// The triangle filter of libjpeg.\n')), 1)
+        self.assertEqual(len(self.problems('// Lost past a damaged frame, as SQLite loses them.\n')), 1)
+        self.assertEqual(len(self.problems('// Merged in levels, as LevelDB and RocksDB merge.\n')), 2)
         self.assertEqual(len(self.problems('// The accumulation scheme of font-rs.\n')), 1)
 
     def test_own_backends_are_checked(self):

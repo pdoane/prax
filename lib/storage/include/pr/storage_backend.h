@@ -16,14 +16,15 @@ extern "C" {
 // is named for.
 struct PrStorage {
     void (*destroyFn)(PrStorage* storage);
-    bool (*readFn)(PrStorage* storage, PrStringView key, PrStorageRecord* out);
+    PrStatus (*readFn)(PrStorage* storage, PrStringView key, PrStorageRecord* out);
     void (*releaseFn)(PrStorage* storage, PrStorageRecord* record);
-    bool (*writeFn)(PrStorage* storage, PrStringView key, PrByteView bytes);
+    bool (*writeFn)(PrStorage* storage, PrStringView key, PrByteView bytes, PrTimeSystem expires);
     void (*removeFn)(PrStorage* storage, PrStringView key);
     void (*clearFn)(PrStorage* storage);
     uint64_t (*sizeFn)(const PrStorage* storage);
     uint32_t (*countFn)(const PrStorage* storage);
     PrRawString (*keyFn)(const PrStorage* storage, uint32_t position);
+    PrStatus (*statusFn)(const PrStorage* storage);
 };
 
 #if defined(__cplusplus)

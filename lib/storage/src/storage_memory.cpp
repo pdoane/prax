@@ -34,10 +34,15 @@ void destroyStorage(PrStorage* base) {
     prMemoryFree(storage);
 }
 
-bool readStorage(PrStorage* base, PrStringView key, PrStorageRecord* out) {
+PrStatus readStorage(PrStorage* base, PrStringView key, PrStorageRecord* out) {
+    *out = PrStorageRecord{};
     MemoryStorage* storage = static_cast<MemoryStorage*>(base);
     prMutexLock(&storage->mutex);
     uint32_t position = storageIndexFind(&storage->index, key);
+    if (position != kHashMissing && storageExpired(storage->index.entries.data[position].expires, prTimeSystemNow())) {
+        removeAt(storage, position);
+        position = kHashMissing;
+    }
     if (position != kHashMissing) {
         StorageEntry& entry = storage->index.entries.data[position];
         if (storage->eviction == PrStorageEviction_LeastRecentlyUsed)
@@ -46,14 +51,14 @@ bool readStorage(PrStorage* base, PrStringView key, PrStorageRecord* out) {
         *out = PrStorageRecord{PrByteView{entry.buffer->bytes(), entry.buffer->size}, entry.buffer};
     }
     prMutexUnlock(&storage->mutex);
-    return position != kHashMissing;
+    return position != kHashMissing ? PrStatus_Ok : PrStatus_NotFound;
 }
 
 void releaseRecord(PrStorage*, PrStorageRecord* record) {
     storageBufferRelease(static_cast<StorageBuffer*>(record->handle));
 }
 
-bool writeStorage(PrStorage* base, PrStringView key, PrByteView bytes) {
+bool writeStorage(PrStorage* base, PrStringView key, PrByteView bytes, PrTimeSystem expires) {
     MemoryStorage* storage = static_cast<MemoryStorage*>(base);
     StorageBuffer* buffer = key.size + bytes.size <= storage->limit ? storageBufferCreate(bytes) : nullptr;
     prMutexLock(&storage->mutex);
@@ -76,6 +81,7 @@ bool writeStorage(PrStorage* base, PrStringView key, PrByteView bytes) {
     }
     StorageEntry& entry = storage->index.entries.data[position];
     entry.used = ++storage->index.uses;
+    entry.expires = expires.ticks;
     entry.buffer = buffer;
     // The record just written is the most recently used, and fits alone, so it is never the one evicted.
     while (storage->index.total > storage->limit)
@@ -129,6 +135,11 @@ PrRawString keyStorage(const PrStorage* base, uint32_t position) {
     return key;
 }
 
+// A store in memory keeps everything that it accepts until it is destroyed.
+PrStatus statusStorage(const PrStorage*) {
+    return PrStatus_Ok;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -146,6 +157,7 @@ PrStorage* prStorageMemoryCreate(uint64_t limitBytes, PrStorageEviction eviction
     storage->sizeFn = sizeStorage;
     storage->countFn = countStorage;
     storage->keyFn = keyStorage;
+    storage->statusFn = statusStorage;
     storage->limit = limitBytes;
     storage->eviction = eviction;
     prMutexInit(&storage->mutex);
