@@ -11,6 +11,8 @@
 #include "pr/text_edit_motion.h"
 #include "pr/text_harfbuzz.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {

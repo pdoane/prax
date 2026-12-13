@@ -21,6 +21,8 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
@@ -35,6 +37,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/semantic.h"
 #include "pr/string.h"
 #include "pr/task.h"
@@ -80,6 +83,8 @@ struct Editor {
     ViewState view;
     String openPath;                                // the file that the command line names, or empty
     PrApp* app = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrAppKeymap* keymap = nullptr;
     PrNet* PR_NULLABLE net = nullptr;               // only while automation is asked for
@@ -300,11 +305,18 @@ void wakeApp(void* PR_NULLABLE context) {
     prAppWake(static_cast<PrApp*>(context));
 }
 
-// Creates the host, the fonts, the editor's UI, the page and its view, and the window, whose first frame creates the
-// GPU device.
+// Creates the file system and the resources, the host, the fonts, the editor's UI, the page and its view, and the
+// window, whose first frame creates the GPU device.
 bool start(void* context, PrApp* app) {
     Editor& e = editorOf(context);
     e.app = app;
+    e.files = prFileSystemCreate(PrFileBackend_Default);
+    e.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (e.files == nullptr || e.resources == nullptr) {
+        fail(e, "the build has no file system, or the program has no resources");
+        return false;
+    }
+    e.editor.files = e.files;
     e.commands = prCommandRegistryCreate();
     e.keymap = prAppKeymapCreate();
     e.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
@@ -314,13 +326,14 @@ bool start(void* context, PrApp* app) {
         .name = "page_editor",
         .commands = e.commands,
         .net = e.net,
+        .files = e.files,
         .compress = e.compress,
     };
     e.host = prAppHostCreate(&hostDesc);
     e.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     e.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(e.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    if (prFontBundleInstall(e.fonts, e.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         fail(e, "the font bundles among its resources could not be installed");
         return false;
     }
@@ -409,6 +422,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(e.compress);
     prNetDestroy(e.net);
     prCommandRegistryDestroy(e.commands);
+    prResourcesDestroy(e.resources);
+    prFileSystemDestroy(e.files);
 }
 
 } // namespace

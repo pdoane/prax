@@ -5,8 +5,8 @@
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/environment.h"
-#include "pr/file.h"
 #include "pr/raw_string.h"
+#include "pr/stdio.h"
 
 namespace pr_impl {
 
@@ -97,7 +97,7 @@ PrStatus prBackendFromEnvironment(const PrBackendInterface* interface, uint32_t*
         status = readBackend(*interface, prRawStringView(&value), prTextBufferView(&variable), out, to);
         if (message == nullptr && written.size != 0) {
             PrStringView text = prTextBufferView(&written);
-            prFileStreamWrite(PrFileStream_Error, PrByteView(reinterpret_cast<const uint8_t*>(text.data), text.size));
+            prStdioStreamWrite(PrStdioStream_Error, PrByteView(reinterpret_cast<const uint8_t*>(text.data), text.size));
         }
         prTextBufferReset(&written);
     }

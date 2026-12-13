@@ -30,6 +30,21 @@ target_include_directories(harness_png PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(harness_png PUBLIC prax::compress_select prax::image_select prax::core PRIVATE harness_codecs
                                          pr_warnings)
 
+# The system's file system, for the tests and the tools.
+add_library(harness_files STATIC harness_files.cpp)
+target_include_directories(harness_files PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(harness_files PUBLIC prax::file PRIVATE prax::file_select pr_warnings)
+
+# The program's resources, for the tests and the tools.
+add_library(harness_resources STATIC harness_resources.cpp)
+target_include_directories(harness_resources PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(harness_resources PUBLIC prax::resource PRIVATE prax::resource_select pr_warnings)
+
+# The files that tests read, from the system's file system.
+add_library(test_files STATIC test_files.cpp)
+target_include_directories(test_files PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(test_files PUBLIC harness_files test_main prax::core_cpp prax::file PRIVATE pr_warnings)
+
 # The standard streams of a harness, and the capture of what a served run writes to them.
 add_library(harness_streams STATIC harness_streams.cpp)
 target_include_directories(harness_streams PUBLIC ${PROJECT_SOURCE_DIR})
@@ -39,7 +54,7 @@ target_link_libraries(harness_streams PUBLIC prax::core PRIVATE pr_warnings)
 # lib/websocket.
 add_library(net_peer STATIC net_peer.cpp)
 target_include_directories(net_peer PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(net_peer PUBLIC prax::net prax::core_cpp PRIVATE pr_warnings)
+target_link_libraries(net_peer PUBLIC prax::net prax::core_cpp PRIVATE prax::file harness_files pr_warnings)
 
 # Image comparison as the SVG corpora and WPT compare, shared by the reftest harness, pr_shell, the viewer and lib/draw's
 # tests. It blurs whole frames on the CPU, optimized in every build so that a Debug viewer stays interactive, except
@@ -79,4 +94,4 @@ target_link_libraries(kit_fixture INTERFACE prax::compress_select prax::image_se
                                             prax::layout prax::ui prax::compress prax::image prax::svg prax::texture
                                             harness_png doctest::doctest)
 target_link_libraries(kit_fixture INTERFACE prax::text_harfbuzz)
-target_link_libraries(kit_fixture INTERFACE harness_textures prax::gpu_memory)
+target_link_libraries(kit_fixture INTERFACE harness_resources harness_textures prax::gpu_memory)

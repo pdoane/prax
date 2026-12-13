@@ -11,6 +11,7 @@
 #include "pr/string.h"
 
 #include "apps/alchemy/state.h"
+#include "tools/harness/harness_files.h"
 
 #include "tools/harness/test.h"
 
@@ -35,17 +36,18 @@ struct Fixture {
 
     Fixture() {
         dir = format("{}/alchemy_state_{}", PrStringView(testFolder()), prRandomSeed());
+        state.fs = systemFiles();
         state.compress = prCompressCodecSetCreateDefault();
         state.codec = prImageCodecSetCreateDefault(state.compress);
-        galleryOpen(state.gallery, dir);
+        galleryOpen(state.gallery, systemFiles(), dir);
     }
 
     ~Fixture() {
         for (const GalleryEntry& entry : state.gallery.entries)
-            prFileRemove(entry.path);
+            prFileRemove(systemFiles(), entry.path);
         closeImport(state);
         // The gallery's directory holds only its images, which are removed above.
-        prFileRemove(dir);
+        prFileRemove(systemFiles(), dir);
         prImageCodecSetDestroy(state.codec);
         prCompressCodecSetDestroy(state.compress);
     }
@@ -57,10 +59,10 @@ struct Fixture {
         REQUIRE(confirmImport(state));
         const GalleryEntry* entry = gallerySelected(state.gallery);
         REQUIRE(entry != nullptr);
-        BlobRef file = BlobRef::adopt(prFileOpen(entry->path));
+        BlobRef file = BlobRef::adopt(prFileOpen(systemFiles(), entry->path));
         REQUIRE(file.get() != nullptr);
         Array<uint8_t> png = provenanceWrite(file.bytes(), record);
-        REQUIRE(prFileWrite(entry->path, png));
+        REQUIRE(prFileWrite(systemFiles(), entry->path, png));
         galleryRescan(state.gallery);
     }
 };

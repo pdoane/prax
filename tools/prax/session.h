@@ -17,6 +17,7 @@
 
 #include "pr/array.h"
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/process.h"
 #include "pr/string.h"
 
@@ -58,23 +59,24 @@ enum {
 };
 typedef uint8_t SessionState;
 
-// Returns the directory that holds every session.
-String sessionsRoot();
+// Returns the directory of `fs` that holds every session.
+String sessionsRoot(PrFileSystem* fs);
 
-// Returns the workspace of `directory`: the nearest directory at or above it that holds .git, or `directory` itself.
-String workspaceOf(PrStringView directory);
+// Returns the workspace of `directory` of `fs`: the nearest directory at or above it that holds .git, or `directory`
+// itself.
+String workspaceOf(PrFileSystem* fs, PrStringView directory);
 
 // Returns a new session's id: its name and a random suffix.
 String sessionNewId(PrStringView name);
 
-// Reads the record of the session in `directory`. Returns false if there is none, or it does not parse.
-bool sessionRead(PrStringView directory, Session* out);
+// Reads the record of the session in `directory` of `fs`. Returns false if there is none, or it does not parse.
+bool sessionRead(PrFileSystem* fs, PrStringView directory, Session* out);
 
-// Writes the session's record, in place of the one before.
-bool sessionWrite(const Session& session);
+// Writes the session's record to `fs`, in place of the one before.
+bool sessionWrite(PrFileSystem* fs, const Session& session);
 
-// Returns the sessions of `workspace`, the most recently created first.
-Array<Session> sessionsOf(PrStringView workspace);
+// Returns the sessions of `workspace` on `fs`, the most recently created first.
+Array<Session> sessionsOf(PrFileSystem* fs, PrStringView workspace);
 
 // Returns what has become of the session, asking the system whether its application still runs.
 SessionState sessionState(PrProcessLauncher* launcher, const Session& session);
@@ -82,16 +84,17 @@ SessionState sessionState(PrProcessLauncher* launcher, const Session& session);
 // Returns the path of the session's output.
 String sessionLog(const Session& session);
 
-// Returns the path of the record that the application's host wrote, or empty while there is none.
-String sessionEndpointRecord(const Session& session);
+// Returns the path of the record that the application's host wrote on `fs`, or empty while there is none.
+String sessionEndpointRecord(PrFileSystem* fs, const Session& session);
 
 // Returns true if the process `id` that started at `started` still runs.
 bool processRuns(PrProcessLauncher* launcher, uint32_t id, double started);
 
-// Returns the session that `name` names among the sessions of `workspace`: the session of that id, or else the most
-// recent session of that name that runs, or else, if `includeEnded`, the most recent of that name. Returns false if
-// none does.
-bool sessionResolve(PrProcessLauncher* launcher, PrStringView workspace, PrStringView name, bool includeEnded, Session* out);
+// Returns the session that `name` names among the sessions of `workspace` on `fs`: the session of that id, or else the
+// most recent session of that name that runs, or else, if `includeEnded`, the most recent of that name. Returns false
+// if none does.
+bool sessionResolve(PrProcessLauncher* launcher, PrFileSystem* fs, PrStringView workspace, PrStringView name,
+    bool includeEnded, Session* out);
 
 } // namespace prax
 

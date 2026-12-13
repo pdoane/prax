@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
 
@@ -29,8 +30,8 @@ constexpr const char* kAddressHistory = "prax:history";
 // Text that begins with a scheme and `//`, or with a scheme that has no authority, such as about: or data:, is a URL as
 // it is written. A path to a file that exists is the file's file: URL. Text without spaces that names a host, by a dot,
 // a port or the name localhost, is the host's https: URL, or its http: URL for the local host. Any other text is a
-// search for the text.
-String addressResolve(PrStringView text);
+// search for the text. A path names a file of `fs`, and a relative path names one in its working directory.
+String addressResolve(PrFileSystem* fs, PrStringView text);
 
 // Returns true if `url` is the URL of a blank tab, or empty.
 bool addressIsBlank(PrStringView url);

@@ -1,8 +1,8 @@
 #include "tools/harness/harness.h"
 
-#include "pr/file.h"
 #include "pr/integer.h"
 #include "pr/memory.h"
+#include "pr/stdio.h"
 #include "pr/string_ops.h"
 
 #include "tools/harness/cpu_counters.h"
@@ -43,7 +43,7 @@ void writeEscape(PrTextBuffer* out, uint32_t unit) {
 // program may write through either, and its output keeps the order that it wrote in.
 void writeOutput(PrStringView text) {
     fflush(stdout);
-    prFileStreamWrite(PrFileStream_Output, prStringBytes(text));
+    prStdioStreamWrite(PrStdioStream_Output, prStringBytes(text));
 }
 
 } // namespace

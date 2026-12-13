@@ -7,7 +7,7 @@
 // A terminal does no input or output of its own. Its answers to the program, such as a report of the cursor's position,
 // and the bytes of the user's input (pr/vterm_input.h) are queued as output, which the caller sends to the program. So
 // the same terminal serves a pseudoterminal, a remote connection or a recording. The terminal reads a file only if a
-// program names an image by its path and the caller allows it (PrVtermImageFlag_Files).
+// program names an image by its path and the caller gives it a file system (PrVtermDesc::imageFiles).
 //
 // The terminal's lines are the scrollback, oldest first, followed by the rows of the screen that shows. The alternate
 // screen has no scrollback of its own. The scrollback of the primary screen stays readable while the alternate screen
@@ -22,6 +22,7 @@
 #include "pr/byte_view.h"
 #include "pr/color.h"
 #include "pr/compress.h"
+#include "pr/file.h"
 #include "pr/image.h"
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
@@ -168,15 +169,6 @@ typedef uint8_t PrVtermChecksumFlags;
 // A budget for the image memory of a terminal that shows images, in bytes (PrVtermDesc::imageBytes).
 PR_CONSTANT uint64_t kPrVtermImageBytesDefault = 320ull << 20;
 
-// The ways a program may send images of the graphics protocol, besides inline in its escape codes.
-enum {
-    // The program may name a file or a temporary file on this machine, which the terminal reads. Such a name is useful
-    // only from a program that shares the caller's machine and file system. A caller that relays a remote connection or
-    // a recording leaves this flag out.
-    PrVtermImageFlag_Files = 1u << 0,
-};
-typedef uint8_t PrVtermImageFlags;
-
 // What a terminal starts with.
 typedef struct PrVtermDesc {
     PrUVec2 extent;                // the screen's columns and rows, each at least one
@@ -187,7 +179,12 @@ typedef struct PrVtermDesc {
     // that both screens hold, in bytes. Zero ignores the protocol's commands, as a terminal without the protocol does.
     // kPrVtermImageBytesDefault is a budget for a terminal that shows images.
     uint64_t imageBytes;
-    PrVtermImageFlags imageFlags;
+
+    // The file system on which a program may name a file or a temporary file, which the terminal reads, as a way to
+    // send an image besides inline in its escape codes. It must outlive the terminal. Such a name is useful only from a
+    // program that shares the caller's machine and file system. A caller that relays a remote connection or a recording
+    // leaves it null, which refuses images sent as files.
+    PrFileSystem* PR_NULLABLE imageFiles;
 
     // The codecs that decompress compressed images and decode PNG images. If a codec is null, the terminal refuses the
     // images that need it. Each codec outlives the terminal.

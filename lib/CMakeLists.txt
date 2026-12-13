@@ -4,6 +4,8 @@
 add_subdirectory(core)
 add_subdirectory(date_time)
 add_subdirectory(backend)
+add_subdirectory(file)
+add_subdirectory(resource)
 add_subdirectory(task)
 add_subdirectory(cache)
 add_subdirectory(js)

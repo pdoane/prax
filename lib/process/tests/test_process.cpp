@@ -13,6 +13,8 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_files.h"
+
 #include "tools/harness/test.h"
 
 #if !defined(_WIN32)
@@ -23,6 +25,8 @@
 extern "C" int prTestProcessCApi(void);
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -219,14 +223,14 @@ struct TemporaryFile {
     String path;
 
     explicit TemporaryFile(PrStringView name) {
-        PrRawString directory = prFileUserDirectory(PrFileUserDirectory_Temporary);
+        PrRawString directory = prFileLocationPath(systemFiles(), PrFileLocation_Temporary);
         path = format("{}/{}_{}", prRawStringView(&directory), name, prEnvironmentProcessId());
         prRawStringReset(&directory);
-        prFileRemove(path);
+        prFileRemove(systemFiles(), path);
     }
 
     ~TemporaryFile() {
-        prFileRemove(path);
+        prFileRemove(systemFiles(), path);
     }
 
     // Returns the file's text once it holds `wanted`, or what it holds when the test's patience ends.
@@ -234,7 +238,7 @@ struct TemporaryFile {
         double end = prTimeMonotonicMilliseconds() + kPatience;
         for (;;) {
             String text;
-            if (PrBlob* blob = prFileOpen(path)) {
+            if (PrBlob* blob = prFileOpen(systemFiles(), path)) {
                 PrByteView bytes = prBlobBytes(blob);
                 text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
                 prBlobRelease(blob);
@@ -950,7 +954,7 @@ TEST_CASE("process: a terminal's foreground process is not supported, as a pseud
 
 TEST_CASE("process: a detached process appends its output and errors to its file, and outlives its launcher") {
     TemporaryFile output("prax_process_detached");
-    REQUIRE(prFileWrite(output.path, prStringBytes("before\n")));
+    REQUIRE(prFileWrite(systemFiles(), output.path, prStringBytes("before\n")));
     uint32_t id = 0;
     {
         Launcher l;

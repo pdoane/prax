@@ -100,13 +100,13 @@ String favoritesText(const Array<Favorite>& favorites) {
     return text;
 }
 
-bool favoritesLoad(PrStringView path, Array<Favorite>* out) {
+bool favoritesLoad(PrFileSystem* fs, PrStringView path, Array<Favorite>* out) {
     String text;
-    return profileRead(path, &text) && favoritesParse(text, out);
+    return profileRead(fs, path, &text) && favoritesParse(text, out);
 }
 
-bool favoritesSave(PrStringView path, const Array<Favorite>& favorites) {
-    return profileWrite(path, favoritesText(favorites));
+bool favoritesSave(PrFileSystem* fs, PrStringView path, const Array<Favorite>& favorites) {
+    return profileWrite(fs, path, favoritesText(favorites));
 }
 
 } // namespace browser

@@ -22,6 +22,7 @@
 #include "pr/array.h"
 #include "pr/base.h"
 #include "pr/command.h"
+#include "pr/file.h"
 #include "pr/map.h"
 #include "pr/span.h"
 #include "pr/string.h"
@@ -46,6 +47,10 @@ struct PageEditor {
 
     PrCommandRegistry* PR_NULLABLE commands = nullptr;
     PrAppKeymap* PR_NULLABLE keymap = nullptr;
+
+    // The file system that the editor opens and saves files on, or null where there is none, as in a test that opens no
+    // file.
+    PrFileSystem* PR_NULLABLE files = nullptr;
 
     // The application and the window that the file dialogs belong to, or null where there are none, as in a test.
     PrApp* PR_NULLABLE app = nullptr;

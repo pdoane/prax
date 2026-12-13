@@ -9,6 +9,9 @@
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
 
+#include "tools/harness/harness_files.h"
+
+using namespace harness;
 using namespace pr;
 
 namespace suite {
@@ -44,7 +47,7 @@ bool split(PrStringView text, char separator, PrStringView* first, PrStringView*
 // Returns the font system that the font sets of every suite query, or null if there is none. It is created once and
 // lives for the process.
 PrFontSystem* PR_NULLABLE systemFonts() {
-    static PrFontSystem* PR_NULLABLE system = prFontSystemCreate(PrFontSystemBackend_Default);
+    static PrFontSystem* PR_NULLABLE system = prFontSystemCreate(PrFontSystemBackend_Default, systemFiles());
     return system;
 }
 
@@ -79,7 +82,7 @@ bool readLine(SuiteRender* out, PrStringView line, PrStringView root) {
         prTextBufferAppend(&file, value);
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
         const PrFont* font = nullptr;
-        PrBlob* opened = prFileOpen(prTextBufferView(&file));
+        PrBlob* opened = prFileOpen(systemFiles(), prTextBufferView(&file));
         prTextBufferReset(&file);
         PrStatus status = opened != nullptr ? prFontCreate(opened, 0, nullptr, &font) : PrStatus_NotFound;
         prBlobRelease(opened);
@@ -122,7 +125,7 @@ bool readLine(SuiteRender* out, PrStringView line, PrStringView root) {
 
 // Reads the settings file at `path` into `out`.
 bool readFile(SuiteRender* out, PrStringView path, PrStringView root) {
-    PrBlob* blob = prFileOpen(path);
+    PrBlob* blob = prFileOpen(systemFiles(), path);
     if (blob == nullptr)
         return false;
     PrByteView mapping = prBlobBytes(blob);

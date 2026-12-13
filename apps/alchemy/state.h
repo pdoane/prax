@@ -7,6 +7,7 @@
 #include "pr/array.h"
 #include "pr/base.h"
 #include "pr/compress.h"
+#include "pr/file.h"
 #include "pr/hash.h"
 #include "pr/hash_key.h"
 #include "pr/image.h"
@@ -242,6 +243,7 @@ UseWhat parseUseWhat(PrStringView name);
 // The state of the application.
 struct AppState {
     // The services, which main() owns.
+    PrFileSystem* fs = nullptr;
     ComfyClient* client = nullptr;
     ImageCache* images = nullptr;
     PrImageCodecSet* codec = nullptr;

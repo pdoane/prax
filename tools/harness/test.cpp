@@ -4,7 +4,6 @@
 #include "tools/harness/test.h"
 
 #include "pr/environment.h"
-#include "pr/file.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -88,27 +87,6 @@ String testFolder() {
 #endif
     }
     return String(gFolder.path.generic_string().c_str());
-}
-
-Array<uint8_t> readFile(PrStringView path) {
-    PrBlob* blob = prFileOpen(path);
-    REQUIRE_MESSAGE(blob != nullptr, "cannot read ", String(path));
-    PrByteView read = prBlobBytes(blob);
-    Array<uint8_t> bytes;
-    bytes.append(read.data, uint32_t(read.size));
-    prBlobRelease(blob);
-    return bytes;
-}
-
-BlobRef openFile(PrStringView path) {
-    BlobRef file = BlobRef::adopt(prFileOpen(path));
-    REQUIRE_MESSAGE(file.get() != nullptr, "cannot open ", String(path));
-    return file;
-}
-
-String readText(PrStringView path) {
-    Array<uint8_t> bytes = readFile(path);
-    return String(PrStringView{reinterpret_cast<const char*>(bytes.begin()), bytes.count()});
 }
 
 } // namespace harness

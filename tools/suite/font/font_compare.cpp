@@ -23,6 +23,7 @@
 #include "pr/text_buffer.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 
 #include "freetype/freetype.h"
 #include "freetype/ftadvanc.h"
@@ -49,7 +50,7 @@ struct Faces {
     String error;
 
     explicit Faces(PrStringView path) {
-        BlobRef blob = BlobRef::adopt(prFileOpen(path));
+        BlobRef blob = BlobRef::adopt(prFileOpen(systemFiles(), path));
         if (blob.get() == nullptr) {
             error = "the font cannot be read";
             return;

@@ -68,7 +68,8 @@ struct Face {
     // The automatic flags of the descriptor, for the axes that the ranges of the face do not limit.
     PrFontFaceAutoFlags unclamped;
 
-    PrRawString path;                              // the path of a file face; null for a face added as a font
+    PrFileSystem* PR_NULLABLE fs;               // the file system of a file face's path
+    PrRawString path;                           // the path of a file face; null for a face added as a font
     uint32_t index;
     const PrFont* PR_NULLABLE font;             // null until a file face is first opened, or a pending face loads
     bool unreadable;                            // true for a file face that failed to open
@@ -323,10 +324,10 @@ uint32_t addFace(FontSet* set, const PrFontFaceDescriptor* descriptor, const PrF
 
 // Returns the face `index` of a file at the path, read from its tables in `sfnt` and described by `descriptor` with the
 // family `family`. A face that may draw emoji is opened to find out, and keeps the font for matching. The font of any
-// other face is created when a match first needs it. Creates the font at `index` of the file at `path`, as prFontCreate
-// does for a blob of the file.
-PrStatus fileFont(PrStringView path, uint32_t index, const PrFont* PR_NULLABLE* PR_NONNULL out) {
-    PrBlob* file = prFileOpen(path);
+// other face is created when a match first needs it. Creates the font at `index` of the file at `path` of `fs`, as
+// prFontCreate does for a blob of the file.
+PrStatus fileFont(PrFileSystem* fs, PrStringView path, uint32_t index, const PrFont* PR_NULLABLE* PR_NONNULL out) {
+    PrBlob* file = prFileOpen(fs, path);
     if (file == nullptr)
         return PrStatus_Io;
     PrStatus status = prFontCreate(file, index, nullptr, out);
@@ -334,24 +335,25 @@ PrStatus fileFont(PrStringView path, uint32_t index, const PrFont* PR_NULLABLE* 
     return status;
 }
 
-Face fileFace(FontSet* set, const PrFontFaceDescriptor* descriptor, const Sfnt& sfnt, PrStringView path, uint32_t index,
-        PrStringView family) {
+Face fileFace(FontSet* set, const PrFontFaceDescriptor* descriptor, const Sfnt& sfnt, PrFileSystem* fs, PrStringView path,
+        uint32_t index, PrStringView family) {
     PrFontInfo info;
     sfntDescribe(sfnt, &info);
     const PrFont* font = nullptr;
     if ((descriptor->automatic & PrFontFaceAutoFlag_Emoji) != 0 && hasColorGlyphs(sfnt) &&
-            fileFont(path, index, &font) != PrStatus_Ok)
+            fileFont(fs, path, index, &font) != PrStatus_Ok)
         font = nullptr;
     Face face = describedFace(set, descriptor, info, family, font != nullptr && drawsEmoji(font));
+    face.fs = fs;
     face.path = prRawStringCopy(path);
     face.index = index;
     face.font = font;
     return face;
 }
 
-// Adds every face of the file at the path as `descriptor` describes it, and returns the number added.
-uint32_t addFile(FontSet* set, const PrFontFaceDescriptor* descriptor, PrStringView path) {
-    PrBlob* file = prFileOpen(path);
+// Adds every face of the file at the path of `fs` as `descriptor` describes it, and returns the number added.
+uint32_t addFile(FontSet* set, PrFileSystem* fs, const PrFontFaceDescriptor* descriptor, PrStringView path) {
+    PrBlob* file = prFileOpen(fs, path);
     if (file == nullptr)
         return 0;
     PrByteView mapping = prBlobBytes(file);
@@ -364,7 +366,7 @@ uint32_t addFile(FontSet* set, const PrFontFaceDescriptor* descriptor, PrStringV
         PrRawString family = sfntFamily(sfnt);
         if (prRawStringIsNull(&family))
             continue;
-        set->faces.push(fileFace(set, descriptor, sfnt, path, i, prRawStringView(&family)));
+        set->faces.push(fileFace(set, descriptor, sfnt, fs, path, i, prRawStringView(&family)));
         faceAdded(set, set->faces.count - 1);
         prRawStringReset(&family);
         ++added;
@@ -381,9 +383,10 @@ void readFile(FontSet* set, uint32_t at) {
     Face unread = set->faces.data[at];
     set->faces.erase(at);
     PrStringView family = prRawStringView(&unread.family);
+    PrFileSystem* fs = unread.fs;
     PrStringView path = prRawStringView(&unread.path);
     PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
-    if (PrBlob* file = prFileOpen(path)) {
+    if (PrBlob* file = prFileOpen(fs, path)) {
         PrByteView mapping = prBlobBytes(file);
         uint32_t faces = sfntFaceCount(mapping.data, mapping.size);
         uint32_t added = 0;
@@ -397,7 +400,7 @@ void readFile(FontSet* set, uint32_t at) {
                 prRawStringReset(&own);
                 if (pass == 0 && !same)
                     continue;
-                Face face = fileFace(set, &descriptor, sfnt, path, i, family);
+                Face face = fileFace(set, &descriptor, sfnt, fs, path, i, family);
                 face.rank = unread.rank;
                 set->faces.push(face);
                 ++added;
@@ -412,7 +415,7 @@ void readFile(FontSet* set, uint32_t at) {
 const PrFont* PR_NULLABLE fontOfFace(Face& face) {
     if (face.font == nullptr && !face.unreadable) {
         const PrFont* font = nullptr;
-        PrStatus status = fileFont(prRawStringView(&face.path), face.index, &font);
+        PrStatus status = fileFont(face.fs, prRawStringView(&face.path), face.index, &font);
         if (status == PrStatus_Ok)
             face.font = font;
         else
@@ -968,20 +971,20 @@ void prFontSetAdd(PrFontSet* set, const PrFontFaceDescriptor* descriptor, const 
     prMutexUnlock(&set->lock);
 }
 
-uint32_t prFontSetAddFile(PrFontSet* set, const PrFontFaceDescriptor* descriptor, PrStringView path) {
+uint32_t prFontSetAddFile(PrFontSet* set, PrFileSystem* fs, const PrFontFaceDescriptor* descriptor, PrStringView path) {
     prMutexLock(&set->lock);
-    uint32_t added = addFile(set, descriptor, path);
+    uint32_t added = addFile(set, fs, descriptor, path);
     prMutexUnlock(&set->lock);
     return added;
 }
 
-void prFontSetAddFileFamily(PrFontSet* set, PrStringView family, PrStringView path) {
+void prFontSetAddFileFamily(PrFontSet* set, PrFileSystem* fs, PrStringView family, PrStringView path) {
     prMutexLock(&set->lock);
     bool known = false;
     for (uint32_t i = 0; i < set->faces.count && !known; ++i) {
         const Face& face = set->faces.data[i];
         PrStringView added = prRawStringView(&face.path);
-        known = face.state == FaceState_Unread && added.size == path.size &&
+        known = face.state == FaceState_Unread && face.fs == fs && added.size == path.size &&
             prMemEquals(added.data, path.data, path.size) && prAsciiEqualsFold(prRawStringView(&face.family), family);
     }
     if (!known) {
@@ -990,6 +993,7 @@ void prFontSetAddFileFamily(PrFontSet* set, PrStringView family, PrStringView pa
         descriptor.family = family;
         uint32_t index = addFace(set, &descriptor, PrFontInfo{}, family, false);
         Face& face = set->faces.data[index];
+        face.fs = fs;
         face.path = prRawStringCopy(path);
         face.state = FaceState_Unread;
     }

@@ -31,6 +31,7 @@
 
 #include "tools/harness/font_tables.h"
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 
 using namespace harness;
 using namespace pr;
@@ -296,7 +297,7 @@ String tableCut(PrByteView file, PrStringView tag) {
 }
 
 String check(PrStringView kind, PrStringView path) {
-    BlobRef blob = BlobRef::adopt(prFileOpen(path));
+    BlobRef blob = BlobRef::adopt(prFileOpen(systemFiles(), path));
     if (blob.get() == nullptr)
         return "the file cannot be read";
     PrByteView file = prBlobBytes(blob.get());

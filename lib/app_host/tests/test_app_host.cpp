@@ -15,12 +15,15 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_files.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestAppHostCApi(void);
 
 namespace pr_impl {
 
+using namespace harness;
 using namespace pr;
 
 namespace {
@@ -299,7 +302,7 @@ void runClient(void* PR_NULLABLE context) {
     PrRawString directory = prEnvironmentVariable("PR_AUTOMATION_DIRECTORY");
     String path = format("{}/{}.json", prRawStringView(&directory), prEnvironmentProcessId());
     prRawStringReset(&directory);
-    PrBlob* blob = prFileOpen(path);
+    PrBlob* blob = prFileOpen(systemFiles(), path);
     PrJson* record = prJsonCreate();
     if (blob != nullptr) {
         PrByteView bytes = prBlobBytes(blob);
@@ -350,6 +353,7 @@ bool start(void* PR_NULLABLE context, PrApp* app) {
         .version = "1",
         .commands = test->commands,
         .net = test->net,
+        .files = systemFiles(),
     };
     test->host = prAppHostCreate(&hostCreate);
     PrAppWindowDesc desc{
@@ -406,7 +410,7 @@ TEST_CASE("app host: the public header compiles as C") {
 }
 
 TEST_CASE("app host: an agent lists the commands as tools, calls them, injects input, steps the clock and captures") {
-    PrRawString temporary = prFileUserDirectory(PrFileUserDirectory_Temporary);
+    PrRawString temporary = prFileLocationPath(systemFiles(), PrFileLocation_Temporary);
     String directory = format("{}/prax_app_host_test", prRawStringView(&temporary));
     prRawStringReset(&temporary);
     REQUIRE(prEnvironmentSetVariable("PR_AUTOMATION", "1"));

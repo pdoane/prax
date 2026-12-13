@@ -17,6 +17,7 @@
 
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/harness_textures.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

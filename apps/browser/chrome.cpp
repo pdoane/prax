@@ -25,6 +25,7 @@
 #include "pr/kit_text.h"
 #include "pr/kit_window.h"
 #include "pr/min_max.h"
+#include "pr/print.h"
 #include "pr/storage.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -278,7 +279,7 @@ void buildAddress(Browser& b, PrLayoutNode toolbar, Tab& tab) {
         if (e.kind != PrAppEventKind_KeyDown)
             continue;
         if (e.keyboard.key == PrAppKey_Enter) {
-            String url = addressResolve(chrome.address);
+            String url = addressResolve(b.files, chrome.address);
             if (!url.isEmpty())
                 tabsLoad(b, url, (e.modifiers & kCommand) != 0 ? TabTarget_New : TabTarget_Active);
             leaveAddress(b, node);
@@ -423,7 +424,7 @@ void buildFavorites(Browser& b, PrLayoutNode root) {
     if (removing != kFavoriteMissing) {
         b.favorites.erase(removing);
         if (!b.favoritesPath.isEmpty())
-            favoritesSave(b.favoritesPath, b.favorites);
+            favoritesSave(b.files, b.favoritesPath, b.favorites);
     }
 }
 

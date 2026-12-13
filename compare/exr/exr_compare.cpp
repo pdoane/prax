@@ -37,6 +37,7 @@
 
 #include "compare/exr/exr_reference.h"
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 
 using namespace harness;
 using namespace pr;
@@ -211,7 +212,8 @@ int make(const char* channels, uint32_t width, uint32_t height, const char* comp
     Channels chosen = kind == "chroma" ? Channels_Chroma : kind == "layers" ? Channels_Layers : Channels_Rgba;
     exr::Image image = makeImage(width, height, chosen);
     Array<uint8_t> written = exr::encode(image, compressionOf(compression), layoutOf(layout));
-    if (written.count() == 0 || !prFileWrite(PrStringView(output), PrByteView{written.data(), written.count()}))
+    PrByteView encoded{written.data(), written.count()};
+    if (encoded.size == 0 || !prFileWrite(systemFiles(), PrStringView(output), encoded))
         return 1;
     return 0;
 }
@@ -225,7 +227,8 @@ int encode(const char* compression, const char* layout, const char* input, const
     int result = 1;
     if (exr::referenceImage(file, &image)) {
         Array<uint8_t> written = exr::encode(image, compressionOf(compression), layoutOf(layout));
-        if (written.count() != 0 && prFileWrite(PrStringView(output), PrByteView{written.data(), written.count()}))
+        PrByteView encoded{written.data(), written.count()};
+        if (encoded.size != 0 && prFileWrite(systemFiles(), PrStringView(output), encoded))
             result = 0;
     }
     prTextBufferReset(&bytes);

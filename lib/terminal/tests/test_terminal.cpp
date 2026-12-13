@@ -9,6 +9,7 @@
 #include "pr/draw_list.h"
 #include "pr/environment.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/float.h"
 #include "pr/font_select.h"
 #include "pr/function.h"
@@ -34,7 +35,9 @@
 #include "terminal/src/terminal_draw.h"
 #include "terminal/src/terminal_link.h"
 #include "terminal/src/terminal_shell.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 
@@ -277,6 +280,7 @@ struct Term {
             .arguments = arguments.data(),
             .argumentCount = arguments.count(),
             .directory = directory,
+            .fs = systemFiles(),
             .scrollback = 100,
             .notificationTag = 9,
         };
@@ -397,7 +401,7 @@ struct Term {
 String folderWithFile(PrStringView name) {
     String folder = String::adopt(prFilePathAbsolute(testFolder(), ""));
     PrStringView text = "one\ntwo\nthree\n";
-    REQUIRE(prFileWrite(concat(folder, "/", name), prStringBytes(text)));
+    REQUIRE(prFileWrite(systemFiles(), concat(folder, "/", name), prStringBytes(text)));
     return folder;
 }
 
@@ -440,12 +444,12 @@ bool near(PrColor8 a, PrColor8 b) {
 // Creates and returns the folder `name` in the binary's folder (harness::testFolder).
 String subfolder(PrStringView name) {
     String folder = concat(testFolder(), "/", name);
-    REQUIRE(prFileCreateDirectory(folder));
+    REQUIRE(prFileDirectoryCreate(systemFiles(), folder, PrFileDirectoryMode_Shared));
     return folder;
 }
 
 void writeFile(PrStringView path, PrStringView text) {
-    REQUIRE(prFileWrite(path, prStringBytes(text)));
+    REQUIRE(prFileWrite(systemFiles(), path, prStringBytes(text)));
 }
 
 // Returns the text of `string`, and releases `string`.
@@ -476,7 +480,7 @@ Array<String> integratedShells() {
         for (const String& shell : found)
             seen = seen || nameOf(shell) == nameOf(path);
         PrFileInfo info{};
-        if (!seen && prFileInfo(path, &info) && info.kind == PrFileKind_Regular)
+        if (!seen && prFileInfo(systemFiles(), path, &info) && info.kind == PrFileKind_Regular)
             found.push(String(path));
     }
     return found;
@@ -1713,7 +1717,7 @@ TEST_CASE("terminal: the icons of Nerd Fonts draw within their cells, centered i
 }
 
 TEST_CASE("terminal: with the terminal app's fonts, what Noto Sans Mono lacks draws in the system's fonts") {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default, systemFiles());
     if (system == nullptr) {
         MESSAGE("the build has no system's fonts");
         return;
@@ -1971,42 +1975,42 @@ TEST_CASE("terminal: a reference to a file opens as a file URL without a handler
 TEST_CASE("terminal: the shell integration writes its scripts, and starts each shell that it knows to read them") {
     String directory = subfolder("integration");
     TerminalShellLaunch launch{};
-    CHECK_FALSE(terminalShellIntegrate("/bin/sh", directory, nullptr, 0, &launch));
+    CHECK_FALSE(terminalShellIntegrate(systemFiles(), "/bin/sh", directory, nullptr, 0, &launch));
     CHECK(launch.arguments.count == 0);
 
     const PrStringView zdotdir[] = {"ZDOTDIR=/home/me/zsh"};
-    REQUIRE(terminalShellIntegrate("/usr/local/bin/zsh", directory, zdotdir, 1, &launch));
+    REQUIRE(terminalShellIntegrate(systemFiles(), "/usr/local/bin/zsh", directory, zdotdir, 1, &launch));
     CHECK(strings(launch.arguments) == Array<String>({"-l"}));
     CHECK(strings(launch.environment) ==
         Array<String>({concat("ZDOTDIR=", directory, "/zsh"), "PRAX_ZSH_ZDOTDIR=/home/me/zsh"}));
     CHECK(prStringContains(readText(concat(directory, "/zsh/.zshenv")), "PRAX_ZSH_ZDOTDIR"));
     terminalShellLaunchReset(&launch);
 
-    REQUIRE(terminalShellIntegrate("bash", directory, nullptr, 0, &launch));
+    REQUIRE(terminalShellIntegrate(systemFiles(), "bash", directory, nullptr, 0, &launch));
     CHECK(strings(launch.arguments) == Array<String>({"--rcfile", concat(directory, "/bash/prax.bash")}));
     CHECK(strings(launch.environment) == Array<String>({"PRAX_BASH_LOGIN=1"}));
     terminalShellLaunchReset(&launch);
     const PrStringView posix[] = {"POSIXLY_CORRECT=1"};
-    CHECK_FALSE(terminalShellIntegrate("bash", directory, posix, 1, &launch));
+    CHECK_FALSE(terminalShellIntegrate(systemFiles(), "bash", directory, posix, 1, &launch));
 
     // fish reads the integration's data directory and then the default data directories. If the environment sets
     // XDG_DATA_DIRS, its directories replace the defaults.
     const PrStringView unset[] = {"XDG_DATA_DIRS="};
-    REQUIRE(terminalShellIntegrate("/opt/bin/fish", directory, unset, 1, &launch));
+    REQUIRE(terminalShellIntegrate(systemFiles(), "/opt/bin/fish", directory, unset, 1, &launch));
     CHECK(strings(launch.environment) ==
         Array<String>({concat("XDG_DATA_DIRS=", directory, ":/usr/local/share:/usr/share")}));
     terminalShellLaunchReset(&launch);
     const PrStringView data[] = {"XDG_DATA_DIRS=/opt/share"};
-    REQUIRE(terminalShellIntegrate("fish", directory, data, 1, &launch));
+    REQUIRE(terminalShellIntegrate(systemFiles(), "fish", directory, data, 1, &launch));
     CHECK(strings(launch.environment) ==
         Array<String>({concat("XDG_DATA_DIRS=", directory, ":/opt/share"), "PRAX_FISH_XDG_DATA_DIRS=/opt/share"}));
     terminalShellLaunchReset(&launch);
     PrFileInfo info{};
-    CHECK(prFileInfo(concat(directory, "/fish/vendor_conf.d/prax-shell-integration.fish"), &info));
+    CHECK(prFileInfo(systemFiles(), concat(directory, "/fish/vendor_conf.d/prax-shell-integration.fish"), &info));
 
     // A script that changed is written again.
     writeFile(concat(directory, "/zsh/prax.zsh"), "changed");
-    REQUIRE(terminalShellIntegrate("zsh", directory, nullptr, 0, &launch));
+    REQUIRE(terminalShellIntegrate(systemFiles(), "zsh", directory, nullptr, 0, &launch));
     terminalShellLaunchReset(&launch);
     CHECK(readText(concat(directory, "/zsh/prax.zsh")) != "changed");
 }

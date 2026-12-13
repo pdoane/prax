@@ -12,6 +12,8 @@
 #include "pr/text_font.h"
 #include "pr/text_select.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {

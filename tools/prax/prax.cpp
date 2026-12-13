@@ -28,6 +28,8 @@
 #include "pr/construct.h"
 #include "pr/environment.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
+#include "pr/file_select.h"
 #include "pr/float_convert.h"
 #include "pr/format.h"
 #include "pr/http.h"
@@ -40,6 +42,7 @@
 #include "pr/process.h"
 #include "pr/process_select.h"
 #include "pr/raw_string.h"
+#include "pr/stdio.h"
 #include "pr/string_ops.h"
 #include "pr/thread.h"
 #include "pr/time.h"
@@ -49,6 +52,12 @@
 namespace prax {
 
 namespace {
+
+// What main composes for the commands: the system's processes and its files.
+struct Services {
+    PrProcessLauncher* launcher;
+    PrFileSystem* files;
+};
 
 // How long `run` waits for the application's host to listen, how long a call waits for its answer, and how long `stop`
 // waits for the application to quit before it ends it, in milliseconds.
@@ -75,9 +84,9 @@ double now() {
     return double(prTimeSystemToUnixSeconds(prTimeSystemNow()));
 }
 
-String fileText(PrStringView path) {
+String fileText(PrFileSystem* fs, PrStringView path) {
     String text;
-    if (PrBlob* blob = prFileOpen(path)) {
+    if (PrBlob* blob = prFileOpen(fs, path)) {
         PrByteView bytes = prBlobBytes(blob);
         text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
         prBlobRelease(blob);
@@ -86,13 +95,13 @@ String fileText(PrStringView path) {
 }
 
 void writeOut(PrStringView text) {
-    prFileStreamWrite(PrFileStream_Output, prStringBytes(text));
+    prStdioStreamWrite(PrStdioStream_Output, prStringBytes(text));
 }
 
-// The workspace of the working directory.
-String currentWorkspace() {
-    PrRawString directory = prFileWorkingDirectory();
-    String workspace = workspaceOf(prRawStringView(&directory));
+// The workspace of the working directory of `fs`.
+String currentWorkspace(PrFileSystem* fs) {
+    PrRawString directory = prFileWorkingDirectory(fs);
+    String workspace = workspaceOf(fs, prRawStringView(&directory));
     prRawStringReset(&directory);
     return workspace;
 }
@@ -151,10 +160,11 @@ struct OnLoop {
     PrStringView token;
 };
 
-// Connects to the endpoint that the session's record names. Returns false, saying why in `error`, if there is none.
-bool connect(const Session& session, Connection* connection, String* error) {
-    String path = sessionEndpointRecord(session);
-    String record = path.isEmpty() ? String() : fileText(path);
+// Connects to the endpoint that the session's record on `fs` names. Returns false, saying why in `error`, if there is
+// none.
+bool connect(PrFileSystem* fs, const Session& session, Connection* connection, String* error) {
+    String path = sessionEndpointRecord(fs, session);
+    String record = path.isEmpty() ? String() : fileText(fs, path);
     PrJson* document = prJsonCreate();
     bool parsed = !record.isEmpty() && prJsonParse(document, record, nullptr);
     String url;
@@ -273,20 +283,20 @@ PrJsonValueIndex resultOf(PrJson* document, PrStringView response, String* error
 }
 
 // Returns the session that `name` names, printing why if none does.
-bool resolve(PrProcessLauncher* launcher, PrStringView name, bool includeEnded, Session* out) {
-    String workspace = currentWorkspace();
-    if (sessionResolve(launcher, workspace, name, includeEnded, out))
+bool resolve(Services& services, PrStringView name, bool includeEnded, Session* out) {
+    String workspace = currentWorkspace(services.files);
+    if (sessionResolve(services.launcher, services.files, workspace, name, includeEnded, out))
         return true;
     printError("prax: no session of this workspace is {}{}\n", name, includeEnded ? "" : " that runs");
     return false;
 }
 
 // Waits until the session ends or is lost, for up to `wait` milliseconds. Returns true if it did.
-bool waitForEnd(PrProcessLauncher* launcher, Session* session, double wait) {
+bool waitForEnd(Services& services, Session* session, double wait) {
     double end = prTimeMonotonicMilliseconds() + wait;
     for (;;) {
-        sessionRead(session->directory, session);
-        SessionState state = sessionState(launcher, *session);
+        sessionRead(services.files, session->directory, session);
+        SessionState state = sessionState(services.launcher, *session);
         if (state == SessionState_Ended || state == SessionState_Lost)
             return true;
         if (prTimeMonotonicMilliseconds() > end)
@@ -296,43 +306,43 @@ bool waitForEnd(PrProcessLauncher* launcher, Session* session, double wait) {
 }
 
 // Asks the session's application to quit, and ends it if it does not. Returns true once it is gone.
-bool stopSession(PrProcessLauncher* launcher, Session* session) {
+bool stopSession(Services& services, Session* session) {
     Connection connection;
     String error;
-    if (connect(*session, &connection, &error)) {
+    if (connect(services.files, *session, &connection, &error)) {
         String text;
         request(connection, "tools/call", R"({"name":"app.quit"})", kQuitWait, &text);
         disconnect(connection);
-        if (waitForEnd(launcher, session, kQuitWait))
+        if (waitForEnd(services, session, kQuitWait))
             return true;
     }
     if (session->pid != 0)
-        prProcessLauncherEnd(launcher, session->pid);
-    return waitForEnd(launcher, session, kQuitWait);
+        prProcessLauncherEnd(services.launcher, session->pid);
+    return waitForEnd(services, session, kQuitWait);
 }
 
-// Prints the log of the session from `offset` on, and returns the offset past what it printed.
-size_t printLog(const Session& session, size_t offset) {
-    PrBlob* blob = prFileOpen(sessionLog(session));
+// Prints the log of the session on `fs` from `offset` on, and returns the offset past what it printed.
+size_t printLog(PrFileSystem* fs, const Session& session, size_t offset) {
+    PrBlob* blob = prFileOpen(fs, sessionLog(session));
     if (blob == nullptr)
         return offset;
     PrByteView bytes = prBlobBytes(blob);
     if (bytes.size > offset)
-        prFileStreamWrite(PrFileStream_Output, PrByteView{bytes.data + offset, bytes.size - offset});
+        prStdioStreamWrite(PrStdioStream_Output, PrByteView{bytes.data + offset, bytes.size - offset});
     size_t end = bytes.size > offset ? bytes.size : offset;
     prBlobRelease(blob);
     return end;
 }
 
 // Prints the log as it grows until the session ends, and returns the session's exit status.
-int followLog(PrProcessLauncher* launcher, Session* session) {
+int followLog(Services& services, Session* session) {
     size_t offset = 0;
     for (;;) {
-        offset = printLog(*session, offset);
-        sessionRead(session->directory, session);
-        SessionState state = sessionState(launcher, *session);
+        offset = printLog(services.files, *session, offset);
+        sessionRead(services.files, session->directory, session);
+        SessionState state = sessionState(services.launcher, *session);
         if (state == SessionState_Ended || state == SessionState_Lost) {
-            printLog(*session, offset);
+            printLog(services.files, *session, offset);
             return state == SessionState_Ended ? exitStatus(*session) : 1;
         }
         prThreadSleep(200);
@@ -342,7 +352,7 @@ int followLog(PrProcessLauncher* launcher, Session* session) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The commands
 
-int commandRun(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
+int commandRun(Services& services, Span<const PrStringView> arguments) {
     bool detach = false;
     bool replace = false;
     String name;
@@ -368,30 +378,30 @@ int commandRun(PrProcessLauncher* launcher, Span<const PrStringView> arguments) 
         printError("{}", kUsage);
         return 2;
     }
-    PrRawString directory = prFileWorkingDirectory();
+    PrRawString directory = prFileWorkingDirectory(services.files);
     String cwd(prRawStringView(&directory));
     prRawStringReset(&directory);
     PrRawString absolute = prFilePathAbsolute(arguments[at], cwd);
     String binary(prRawStringView(&absolute));
     prRawStringReset(&absolute);
     PrFileInfo info{};
-    if (!prFileInfo(binary, &info) || info.kind != PrFileKind_Regular) {
+    if (!prFileInfo(services.files, binary, &info) || info.kind != PrFileKind_Regular) {
         printError("prax: {} is not a program\n", binary);
         return 2;
     }
     if (name.isEmpty())
         name = appName(binary);
 
-    String workspace = workspaceOf(cwd);
-    for (Session& running : sessionsOf(workspace)) {
-        SessionState state = sessionState(launcher, running);
+    String workspace = workspaceOf(services.files, cwd);
+    for (Session& running : sessionsOf(services.files, workspace)) {
+        SessionState state = sessionState(services.launcher, running);
         if (running.name != name || (state != SessionState_Running && state != SessionState_Starting))
             continue;
         if (!replace) {
             printError("prax: {} already runs as {}; --replace stops it first\n", name, running.id);
             return 1;
         }
-        if (!stopSession(launcher, &running))
+        if (!stopSession(services, &running))
             printError("prax: {} did not stop\n", running.id);
     }
 
@@ -399,21 +409,24 @@ int commandRun(PrProcessLauncher* launcher, Span<const PrStringView> arguments) 
     session.id = sessionNewId(name);
     session.name = name;
     session.workspace = workspace;
-    session.directory = format("{}/{}", sessionsRoot(), session.id);
+    session.directory = format("{}/{}", sessionsRoot(services.files), session.id);
     session.binary = binary;
     for (uint32_t i = at + 1; i < arguments.count(); ++i)
         session.arguments.push(String(arguments[i]));
     session.created = now();
     // In the foreground, the application lives as long as this program does.
     PrProcessInfo self{};
-    prProcessLauncherInfo(launcher, prEnvironmentProcessId(), PrProcessInfoFlag_Executable | PrProcessInfoFlag_Started, &self);
+    PrProcessInfoFlags wanted = PrProcessInfoFlag_Executable | PrProcessInfoFlag_Started;
+    prProcessLauncherInfo(services.launcher, prEnvironmentProcessId(), wanted, &self);
     String program(prRawStringView(&self.executable));
     if (!detach) {
         session.attached = prEnvironmentProcessId();
         session.attachedStarted = self.started;
     }
     prProcessInfoReset(&self);
-    if (!prFileCreateDirectory(session.directory) || !sessionWrite(session)) {
+    // The session's directory holds the record of the application's endpoint, and its token.
+    bool made = prFileDirectoryCreate(services.files, session.directory, PrFileDirectoryMode_Private);
+    if (!made || !sessionWrite(services.files, session)) {
         printError("prax: cannot make the session's directory {}\n", session.directory);
         return 1;
     }
@@ -422,7 +435,7 @@ int commandRun(PrProcessLauncher* launcher, Span<const PrStringView> arguments) 
     const PrStringView supervise[] = {"supervise", session.directory};
     PrProcessDesc desc{.program = program, .arguments = supervise, .argumentCount = 2, .directory = cwd};
     uint32_t supervisor = 0;
-    PrStatus launched = prProcessLaunchDetached(launcher, &desc, sessionLog(session), &supervisor);
+    PrStatus launched = prProcessLaunchDetached(services.launcher, &desc, sessionLog(session), &supervisor);
     if (launched != PrStatus_Ok) {
         printError("prax: cannot start the supervisor ({})\n", prStatusName(launched));
         return 1;
@@ -431,14 +444,14 @@ int commandRun(PrProcessLauncher* launcher, Span<const PrStringView> arguments) 
     // The session is ready once the application's host has written where it listens.
     double end = prTimeMonotonicMilliseconds() + wait;
     for (;;) {
-        sessionRead(session.directory, &session);
-        SessionState state = sessionState(launcher, session);
+        sessionRead(services.files, session.directory, &session);
+        SessionState state = sessionState(services.launcher, session);
         if (state == SessionState_Ended || state == SessionState_Lost) {
-            printLog(session, 0);
+            printLog(services.files, session, 0);
             printError("prax: {} ended before it listened ({})\n", session.id, stateText(session, state));
             return 1;
         }
-        if (!sessionEndpointRecord(session).isEmpty())
+        if (!sessionEndpointRecord(services.files, session).isEmpty())
             break;
         if (prTimeMonotonicMilliseconds() > end) {
             printError("prax: {} runs, but its host does not listen; is PR_AUTOMATION honored, and does it pass a "
@@ -450,14 +463,14 @@ int commandRun(PrProcessLauncher* launcher, Span<const PrStringView> arguments) 
     print("{} runs {} as process {}; its log is {}\n", session.id, session.name, session.pid, sessionLog(session));
     if (detach)
         return 0;
-    return followLog(launcher, &session);
+    return followLog(services, &session);
 }
 
 // Runs a session's application, as `run` started this program to: it keeps the application's output, which goes to this
 // program's output, the session's log, and records the application's id and how it ended.
-int commandSupervise(PrProcessLauncher* launcher, PrStringView directory) {
+int commandSupervise(Services& services, PrStringView directory) {
     Session session;
-    if (!sessionRead(directory, &session))
+    if (!sessionRead(services.files, directory, &session))
         return 1;
     String automation = format("PR_AUTOMATION_DIRECTORY={}", directory);
     String id = format("PR_AUTOMATION_SESSION={}", session.id);
@@ -486,26 +499,26 @@ int commandSupervise(PrProcessLauncher* launcher, PrStringView directory) {
         },
         .wakeContext = &supervised,
         .receive = [](void* PR_NULLABLE, PrProcess*, PrProcessStream, PrByteView bytes) {
-            prFileStreamWrite(PrFileStream_Output, bytes);
+            prStdioStreamWrite(PrStdioStream_Output, bytes);
         },
     };
     session.supervisor = prEnvironmentProcessId();
     PrProcess* process = nullptr;
-    PrStatus status = prProcessLaunch(launcher, &desc, &process);
+    PrStatus status = prProcessLaunch(services.launcher, &desc, &process);
     if (status != PrStatus_Ok) {
         print("prax: cannot start {} ({})\n", session.binary, prStatusName(status));
         session.ended = true;
         session.code = 127;
-        sessionWrite(session);
+        sessionWrite(services.files, session);
         return 1;
     }
     prProcessCloseInput(process);
     session.pid = prProcessId(process);
     PrProcessInfo info{};
-    prProcessLauncherInfo(launcher, session.pid, PrProcessInfoFlag_Started, &info);
+    prProcessLauncherInfo(services.launcher, session.pid, PrProcessInfoFlag_Started, &info);
     session.started = info.started;
     prProcessInfoReset(&info);
-    sessionWrite(session);
+    sessionWrite(services.files, session);
 
     // An application that lives as long as a `prax run` in the foreground ends once that program is gone, which the
     // supervisor looks for each second. Once the application exits, its output ends, unless a process that it started
@@ -519,7 +532,8 @@ int commandSupervise(PrProcessLauncher* launcher, PrStringView directory) {
         if (exited != 0 && prTimeMonotonicMilliseconds() - exited > kDrainWait)
             break;
         prConditionWaitFor(&supervised.changed, &supervised.mutex, exited != 0 ? kPoll : 1000);
-        if (session.attached != 0 && !state.exited && !processRuns(launcher, session.attached, session.attachedStarted)) {
+        if (session.attached != 0 && !state.exited &&
+                !processRuns(services.launcher, session.attached, session.attachedStarted)) {
             print("prax: the prax run that {} lived for ended, so it ends\n", session.name);
             prProcessKill(process);
             session.attached = 0;
@@ -532,22 +546,22 @@ int commandSupervise(PrProcessLauncher* launcher, PrStringView directory) {
     session.ended = true;
     session.signaled = state.signaled;
     session.code = state.code;
-    sessionWrite(session);
+    sessionWrite(services.files, session);
     print("prax: {} {}\n", session.name, stateText(session, SessionState_Ended));
     return 0;
 }
 
-int commandPs(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
+int commandPs(Services& services, Span<const PrStringView> arguments) {
     bool json = arguments.count() == 1 && arguments[0] == "--json";
     if (arguments.count() > (json ? 1u : 0u)) {
         printError("{}", kUsage);
         return 2;
     }
-    Array<Session> sessions = sessionsOf(currentWorkspace());
+    Array<Session> sessions = sessionsOf(services.files, currentWorkspace(services.files));
     PrJsonWriter* writer = prJsonWriterCreate();
     prJsonWriterBeginArray(writer);
     for (const Session& session : sessions) {
-        SessionState state = sessionState(launcher, session);
+        SessionState state = sessionState(services.launcher, session);
         if (json) {
             prJsonWriterBeginObject(writer);
             prJsonWriterKey(writer, "id");
@@ -574,34 +588,34 @@ int commandPs(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
     return 0;
 }
 
-int commandStop(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
+int commandStop(Services& services, Span<const PrStringView> arguments) {
     Session session;
     if (arguments.count() != 1) {
         printError("{}", kUsage);
         return 2;
     }
-    if (!resolve(launcher, arguments[0], false, &session))
+    if (!resolve(services, arguments[0], false, &session))
         return 1;
-    if (!stopSession(launcher, &session)) {
+    if (!stopSession(services, &session)) {
         printError("prax: {} did not stop\n", session.id);
         return 1;
     }
-    print("{} {}\n", session.id, stateText(session, sessionState(launcher, session)));
+    print("{} {}\n", session.id, stateText(session, sessionState(services.launcher, session)));
     return 0;
 }
 
-int commandTools(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
+int commandTools(Services& services, Span<const PrStringView> arguments) {
     bool json = arguments.count() == 2 && arguments[1] == "--json";
     if (arguments.count() != (json ? 2u : 1u)) {
         printError("{}", kUsage);
         return 2;
     }
     Session session;
-    if (!resolve(launcher, arguments[0], false, &session))
+    if (!resolve(services, arguments[0], false, &session))
         return 1;
     Connection connection;
     String text;
-    if (!connect(session, &connection, &text) || !request(connection, "tools/list", "", kCallWait, &text)) {
+    if (!connect(services.files, session, &connection, &text) || !request(connection, "tools/list", "", kCallWait, &text)) {
         disconnect(connection);
         printError("prax: {}\n", text);
         return 1;
@@ -673,25 +687,25 @@ bool writeArguments(Span<const PrStringView> pairs, PrStringView object, const P
     return read;
 }
 
-// Writes the image of a result, base64 in `data`, to `out`, or to the next free file of the session, and returns its
-// path, or empty if it cannot.
-String writeImage(const Session& session, PrStringView tool, PrStringView data, PrStringView out) {
+// Writes the image of a result, base64 in `data`, to `out` on `fs`, or to the next free file of the session, and
+// returns its path, or empty if it cannot.
+String writeImage(PrFileSystem* fs, const Session& session, PrStringView tool, PrStringView data, PrStringView out) {
     String path(out);
     for (uint32_t n = 1; path.isEmpty(); ++n) {
         String candidate = format("{}/{}-{}.png", session.directory, tool, n);
         PrFileInfo info{};
-        if (!prFileInfo(candidate, &info))
+        if (!prFileInfo(fs, candidate, &info))
             path = candidate;
     }
     Array<char> bytes(uint32_t(prBase64DecodedCapacity(data.size)));
     size_t size = 0;
     if (!prBase64Decode(data, bytes.data(), bytes.count(), &size) ||
-            !prFileWrite(path, PrByteView{reinterpret_cast<const uint8_t*>(bytes.data()), size}))
+            !prFileWrite(fs, path, PrByteView{reinterpret_cast<const uint8_t*>(bytes.data()), size}))
         return String();
     return path;
 }
 
-int commandCall(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
+int commandCall(Services& services, Span<const PrStringView> arguments) {
     if (arguments.count() < 2) {
         printError("{}", kUsage);
         return 2;
@@ -712,11 +726,11 @@ int commandCall(PrProcessLauncher* launcher, Span<const PrStringView> arguments)
     }
     PrStringView tool = arguments[1];
     Session session;
-    if (!resolve(launcher, arguments[0], false, &session))
+    if (!resolve(services, arguments[0], false, &session))
         return 1;
     Connection connection;
     String text;
-    if (!connect(session, &connection, &text)) {
+    if (!connect(services.files, session, &connection, &text)) {
         disconnect(connection);
         printError("prax: {}\n", text);
         return 1;
@@ -773,7 +787,8 @@ int commandCall(PrProcessLauncher* launcher, Span<const PrStringView> arguments)
             PrJsonValueIndex item = prJsonElement(document, content, i);
             PrStringView type = prJsonString(document, prJsonMember(document, item, "type"));
             if (type == "image") {
-                String path = writeImage(session, tool, prJsonString(document, prJsonMember(document, item, "data")), out);
+                PrStringView data = prJsonString(document, prJsonMember(document, item, "data"));
+                String path = writeImage(services.files, session, tool, data, out);
                 if (path.isEmpty()) {
                     printError("prax: cannot write the image\n");
                     status = 1;
@@ -801,18 +816,18 @@ int commandCall(PrProcessLauncher* launcher, Span<const PrStringView> arguments)
     return status;
 }
 
-int commandLogs(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
+int commandLogs(Services& services, Span<const PrStringView> arguments) {
     bool follow = arguments.count() == 2 && arguments[1] == "--follow";
     if (arguments.count() != (follow ? 2u : 1u)) {
         printError("{}", kUsage);
         return 2;
     }
     Session session;
-    if (!resolve(launcher, arguments[0], true, &session))
+    if (!resolve(services, arguments[0], true, &session))
         return 1;
     if (follow)
-        return followLog(launcher, &session);
-    printLog(session, 0);
+        return followLog(services, &session);
+    printLog(services.files, session, 0);
     return 0;
 }
 
@@ -878,17 +893,17 @@ void forwardOnLoop(void* PR_NULLABLE context) {
         desc.done(f, PrStatus_InvalidData, "the message is not a JSON-RPC request or notification");
 }
 
-int commandMcp(PrProcessLauncher* launcher, Span<const PrStringView> arguments) {
+int commandMcp(Services& services, Span<const PrStringView> arguments) {
     if (arguments.count() != 1) {
         printError("{}", kUsage);
         return 2;
     }
     Session session;
-    if (!resolve(launcher, arguments[0], false, &session))
+    if (!resolve(services, arguments[0], false, &session))
         return 1;
     Bridge bridge;
     String error;
-    if (!connect(session, &bridge.connection, &error)) {
+    if (!connect(services.files, session, &bridge.connection, &error)) {
         printError("prax: {}\n", error);
         return 1;
     }
@@ -897,7 +912,7 @@ int commandMcp(PrProcessLauncher* launcher, Span<const PrStringView> arguments) 
     // Each line of the input is a message, which goes as it is, with its own id.
     String buffered;
     char chunk[4096];
-    for (size_t got; (got = prFileStreamRead(PrFileStream_Input, chunk, sizeof(chunk))) != 0;) {
+    for (size_t got; (got = prStdioStreamRead(PrStdioStream_Input, chunk, sizeof(chunk))) != 0;) {
         buffered.append(PrStringView{chunk, got});
         for (size_t end; (end = prStringFindByte(buffered, '\n')) < buffered.count();) {
             PrStringView line = prStringTrim(prStringSlice(buffered, 0, end));
@@ -949,26 +964,32 @@ int main(int argc, char** argv) {
     Array<PrStringView> arguments;
     for (int i = 2; i < argc; ++i)
         arguments.push(argv[i]);
-    PrProcessLauncher* launcher = prProcessLauncherCreate(PrProcessBackend_Default);
+    PrFileSystem* files = prFileSystemCreate(PrFileBackend_Default);
+    if (files == nullptr) {
+        printError("prax: the build has no file system\n");
+        return 1;
+    }
+    Services services{.launcher = prProcessLauncherCreate(PrProcessBackend_Default), .files = files};
     int status = 2;
     if (command == "run")
-        status = commandRun(launcher, arguments.span());
+        status = commandRun(services, arguments.span());
     else if (command == "supervise" && arguments.count() == 1)
-        status = commandSupervise(launcher, arguments[0]);
+        status = commandSupervise(services, arguments[0]);
     else if (command == "ps")
-        status = commandPs(launcher, arguments.span());
+        status = commandPs(services, arguments.span());
     else if (command == "stop")
-        status = commandStop(launcher, arguments.span());
+        status = commandStop(services, arguments.span());
     else if (command == "tools")
-        status = commandTools(launcher, arguments.span());
+        status = commandTools(services, arguments.span());
     else if (command == "call")
-        status = commandCall(launcher, arguments.span());
+        status = commandCall(services, arguments.span());
     else if (command == "logs")
-        status = commandLogs(launcher, arguments.span());
+        status = commandLogs(services, arguments.span());
     else if (command == "mcp")
-        status = commandMcp(launcher, arguments.span());
+        status = commandMcp(services, arguments.span());
     else
         printError("{}", kUsage);
-    prProcessLauncherDestroy(launcher);
+    prProcessLauncherDestroy(services.launcher);
+    prFileSystemDestroy(files);
     return status;
 }

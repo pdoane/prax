@@ -77,6 +77,7 @@
 
 #include "tools/harness/compare.h"
 #include "tools/harness/draw_renderers.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/viewer/documents.h"
 #include "tools/viewer/panes.h"
@@ -1473,7 +1474,14 @@ bool start(void* context, PrApp* app) {
     v.commands = prCommandRegistryCreate();
     v.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     v.compress = prCompressCodecSetCreateDefault();
-    PrAppHostDesc host{.app = app, .name = "viewer", .commands = v.commands, .net = v.net, .compress = v.compress};
+    PrAppHostDesc host{
+        .app = app,
+        .name = "viewer",
+        .commands = v.commands,
+        .net = v.net,
+        .files = systemFiles(),
+        .compress = v.compress,
+    };
     v.host = prAppHostCreate(&host);
     PrAppWindowDesc desc{
         .title = "Prax draw viewer",

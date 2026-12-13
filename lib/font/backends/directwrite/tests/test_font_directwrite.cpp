@@ -4,12 +4,15 @@
 #include "pr/font.h"
 #include "pr/font_directwrite.h"
 
+#include "tools/harness/harness_files.h"
+
 #include "tools/harness/test.h"
 
-extern "C" int prTestFontDirectWriteCApi(void);
+extern "C" int prTestFontDirectWriteCApi(PrFileSystem* fs);
 
 namespace pr_impl {
 
+using namespace harness;
 using namespace pr;
 
 namespace {
@@ -45,11 +48,11 @@ void release(const Array<PrFontFace>& faces) {
 using namespace pr_impl;
 
 TEST_CASE("the public headers compile as C") {
-    CHECK(prTestFontDirectWriteCApi() == 0);
+    CHECK(prTestFontDirectWriteCApi(systemFiles()) == 0);
 }
 
 TEST_CASE("a family that no set defines is the system's, read only when text matches it") {
-    PrFontSystem* system = prFontDirectWriteCreate();
+    PrFontSystem* system = prFontDirectWriteCreate(systemFiles());
     REQUIRE(system != nullptr);
     PrFontSet* set = prFontSetCreate(nullptr);
     prFontSetSetSystem(set, system);

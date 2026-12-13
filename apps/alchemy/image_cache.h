@@ -10,6 +10,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/function.h"
 #include "pr/image.h"
 #include "pr/string.h"
@@ -29,7 +30,7 @@ struct ImageCache;
 
 // Creates a cache that opens files on `pool` with `codec`. Both must outlive the cache. The cache calls `wake` from a
 // thread of the pool when a file opens. Destroying the cache blocks until the opens in flight complete.
-ImageCache* imageCacheCreate(PrTaskPool* pool, const PrImageCodecSet* codec, Function<void()> wake);
+ImageCache* imageCacheCreate(PrTaskPool* pool, PrFileSystem* fs, const PrImageCodecSet* codec, Function<void()> wake);
 void imageCacheDestroy(ImageCache* PR_NULLABLE cache);
 
 // Returns the image of the file at `path`, or null while the file opens or if it does not open. The first request

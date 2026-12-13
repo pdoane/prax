@@ -32,10 +32,10 @@ typedef uint8_t PrFontSystemBackend;
 // includes.
 const PrBackendInterface* prFontSystemSelectInterface(void);
 
-// Creates a font system with `backend`. Returns null if the build does not include the backend, or, for Default, if
-// PR_BACKEND_FONT_SYSTEM names a backend that is unknown or not built (prBackendFromEnvironment). prFontSystemDestroy
-// frees the system.
-PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend);
+// Creates a font system with `backend`, whose fonts' files the sets read through `fs`, which must outlive it. Returns
+// null if the build does not include the backend, or, for Default, if PR_BACKEND_FONT_SYSTEM names a backend that is
+// unknown or not built (prBackendFromEnvironment). prFontSystemDestroy frees the system.
+PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend, PrFileSystem* fs);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Hinters

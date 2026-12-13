@@ -330,9 +330,10 @@ bool bundleFileIsAdded(const RawArray<BundleFile>& files, const char* file) {
     return files.data[bundleFileIndex(files, file)].added;
 }
 
-// The fonts of the bundles' files, created once for the process: a font only reads its file, so every set that installs
-// a bundle shares its fonts. Each holds a reference for as long as the process lives. A file that does not load is
-// remembered too, with no font.
+// The fonts of the bundles' files, created once for the process: a font only reads its file, which a program's
+// resources hold the same whichever object opens them, so every set that installs a bundle shares its fonts. Each holds
+// a reference for as long as the process lives, and its blob outlives the resources that opened it. A file that does
+// not load is remembered too, with no font.
 struct BundleFonts {
     struct Entry {
         const char* file;
@@ -345,8 +346,8 @@ struct BundleFonts {
     BundleFonts() { prMutexInit(&mutex); }
 };
 
-// Returns the font of the bundle's file `file`, the resource font_bundle/<file>, or null if it does not load.
-const PrFont* PR_NULLABLE bundleFont(const char* file) {
+// Returns the font of the bundle's file `file`, font_bundle/<file> of `resources`, or null if it does not load.
+const PrFont* PR_NULLABLE bundleFont(PrResources* resources, const char* file) {
     static BundleFonts fonts;
     prMutexLock(&fonts.mutex);
     for (const BundleFonts::Entry& entry : fonts.entries) {
@@ -358,7 +359,7 @@ const PrFont* PR_NULLABLE bundleFont(const char* file) {
     PrRawString name = prRawStringCopy("font_bundle/");
     prRawStringAppend(&name, file);
     const PrFont* PR_NULLABLE font = nullptr;
-    PrBlob* resource = prResourceOpen(prRawStringView(&name));
+    PrBlob* resource = prResourcesOpen(resources, prRawStringView(&name));
     prRawStringReset(&name);
     if (resource != nullptr && prFontCreate(resource, 0, nullptr, &font) != PrStatus_Ok)
         font = nullptr;
@@ -368,9 +369,9 @@ const PrFont* PR_NULLABLE bundleFont(const char* file) {
     return font;
 }
 
-// Adds the font of the bundle's file `file` to `set`. Returns false if it does not load.
-bool add(PrFontSet* set, const char* file) {
-    const PrFont* PR_NULLABLE font = bundleFont(file);
+// Adds the font of the bundle's file `file` of `resources` to `set`. Returns false if it does not load.
+bool add(PrFontSet* set, PrResources* resources, const char* file) {
+    const PrFont* PR_NULLABLE font = bundleFont(resources, file);
     if (font == nullptr)
         return false;
     PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
@@ -383,12 +384,12 @@ bool add(PrFontSet* set, const char* file) {
 
 using namespace pr_impl;
 
-uint32_t prFontBundleInstall(PrFontSet* set, const PrFontBundle* bundles, uint32_t count) {
+uint32_t prFontBundleInstall(PrFontSet* set, PrResources* resources, const PrFontBundle* bundles, uint32_t count) {
     RawArray<BundleFile> files{};
     bundleFilesRecord(files, bundles, count);
     uint32_t added = 0;
     for (uint32_t i = 0; i < files.count; ++i) {
-        files.data[i].added = add(set, files.data[i].file);
+        files.data[i].added = add(set, resources, files.data[i].file);
         added += files.data[i].added ? 1 : 0;
     }
     // The bundles bind their names last to first, so that the first bundle to give a name binds it.

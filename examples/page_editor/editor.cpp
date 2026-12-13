@@ -7,6 +7,7 @@
 #include "pr/count_of.h"
 #include "pr/dom.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/format.h"
 #include "pr/json.h"
 #include "pr/raw_string.h"
@@ -54,10 +55,10 @@ constexpr CatalogElement kCatalog[] = {
     {"insert.divider", "Divider", "<hr>"},
 };
 
-String fileText(PrStringView path, bool* found) {
+String fileText(PrFileSystem* PR_NULLABLE files, PrStringView path, bool* found) {
     String text;
     *found = false;
-    if (PrBlob* blob = prFileOpen(path)) {
+    if (PrBlob* blob = files != nullptr ? prFileOpen(files, path) : nullptr) {
         PrByteView bytes = prBlobBytes(blob);
         text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
         prBlobRelease(blob);
@@ -336,7 +337,8 @@ void runSave(void* context, PrCommandCall* call) {
         return;
     }
     String text = documentSerialize(e.doc);
-    if (!prFileWrite(path, PrByteView{reinterpret_cast<const uint8_t*>(text.data()), text.count()})) {
+    PrByteView bytes{reinterpret_cast<const uint8_t*>(text.data()), text.count()};
+    if (e.files == nullptr || !prFileWrite(e.files, path, bytes)) {
         prCommandCallFail(call, PrStatus_Io, format("The file {} could not be written.", path));
         return;
     }
@@ -603,7 +605,7 @@ bool editorRun(PageEditor& editor, PrStringView id, PrStringView args) {
 
 bool editorOpenFile(PageEditor& editor, PrStringView path, String* error) {
     bool found = false;
-    String source = fileText(path, &found);
+    String source = fileText(editor.files, path, &found);
     if (!found) {
         *error = format("The file {} could not be read.", path);
         return false;

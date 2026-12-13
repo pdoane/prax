@@ -1,10 +1,10 @@
 #include "pr/font_coretext.h"
 
-int prTestFontCoreTextCApi(void);
+int prTestFontCoreTextCApi(PrFileSystem* fs);
 
 // The public headers compile as C. A set that asks the system matches the system's families.
-int prTestFontCoreTextCApi(void) {
-    PrFontSystem* system = prFontCoreTextCreate();
+int prTestFontCoreTextCApi(PrFileSystem* fs) {
+    PrFontSystem* system = prFontCoreTextCreate(fs);
     PrFontSet* set = prFontSetCreate(NULL);
     prFontSetSetSystem(set, system);
     PrFontStyle style = prFontStyleDefault();

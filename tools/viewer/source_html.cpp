@@ -36,6 +36,8 @@
 #include "pr/tls.h"
 #include "pr/tls_select.h"
 
+#include "tools/harness/harness_files.h"
+#include "tools/harness/harness_resources.h"
 #include "tools/shell/capture_fetcher.h"
 #include "tools/shell/document_files.h"
 #include "tools/suite/suite_render.h"
@@ -48,6 +50,7 @@
 
 namespace viewer {
 
+using namespace harness;
 using namespace pr;
 
 namespace fs = std::filesystem;
@@ -270,12 +273,12 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     // Ahem, which WPT requires a browser to have installed.
     h.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Standard14, PrFontBundle_Complete};
-    prFontBundleInstall(h.fonts, bundles, uint32_t(countOf(bundles)));
+    prFontBundleInstall(h.fonts, programResources(), bundles, uint32_t(countOf(bundles)));
     if (!settings.empty())
         suite::suiteRenderReadFonts(h.fonts, settings.string(), fs::path(kThirdParty).parent_path().string());
     if (!relativeTo(path, wptCheckout()).empty()) {
         std::string ahem = (wptCheckout() / "fonts" / "Ahem.ttf").string();
-        PrBlob* blob = prFileOpen(ahem);
+        PrBlob* blob = prFileOpen(systemFiles(), ahem);
         const PrFont* face = nullptr;
         if (blob != nullptr && prFontCreate(blob, 0, nullptr, &face) == PrStatus_Ok) {
             PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
@@ -295,7 +298,7 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     PrHttpDesc http{.net = h.net, .tls = h.tls};
     h.http = prHttpCreate(PrHttpBackend_Default, &http);
     h.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);
-    PrFetchNetworkDesc fetch{.net = h.net, .http = h.http, .compress = h.compress, .cache = h.cache};
+    PrFetchNetworkDesc fetch{.net = h.net, .http = h.http, .fs = systemFiles(), .compress = h.compress, .cache = h.cache};
     h.network = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetch);
     h.fetcher = h.network;
     std::string captured;
@@ -431,7 +434,7 @@ bool printHtml(HtmlSource& html, const fs::path& out, PrDrawWriterBackend format
     for (size_t i = 0; i < outputs.size() && ok; ++i) {
         fs::path file = outputs.size() > 1 ? page_host::documentPageFile(out, uint32_t(i + 1)) : out;
         PrByteView bytes{reinterpret_cast<const uint8_t*>(outputs[i].data()), outputs[i].size()};
-        ok = prFileWrite(file.string(), bytes);
+        ok = prFileWrite(systemFiles(), file.string(), bytes);
     }
     if (!ok)
         std::fprintf(stderr, "%s: cannot write %s\n", html.path.string().c_str(), out.string().c_str());

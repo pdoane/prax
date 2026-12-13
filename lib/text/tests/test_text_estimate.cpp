@@ -4,6 +4,8 @@
 #include "pr/string.h"
 #include "pr/text_estimate.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {

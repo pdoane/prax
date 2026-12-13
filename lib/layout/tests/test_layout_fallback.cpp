@@ -10,6 +10,7 @@
 #include "pr/string.h"
 
 #include "layout/tests/layout_fixture.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

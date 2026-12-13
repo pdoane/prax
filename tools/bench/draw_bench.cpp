@@ -48,7 +48,9 @@
 #include "examples/draw_gallery/scenes.h"
 #include "tools/harness/draw_renderers.h"
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
+#include "tools/harness/harness_resources.h"
 
 #include <algorithm>
 #include <chrono>
@@ -78,7 +80,7 @@ constexpr uint32_t kGalleryMaxScenes = 16;
 // from the scene, which then moves a pointer of its own.
 template <uint32_t index>
 void drawScene(PrDrawList* list, float width, float height, double time) {
-    scenes::scenesOpen(drawingShaper());
+    scenes::scenesOpen(drawingShaper(), drawingResources());
     scenes::scenesSetTextures(drawingTextures());
     uint32_t count = 0;
     const scenes::Scene* all = scenes::allScenes(&count);
@@ -419,6 +421,7 @@ void writeImage(PrImageCodecSet* codec, const BenchTarget& target, bool onDevice
 
 int main(int argc, char** argv) {
     prCrashHandler();
+    setDrawingFiles(systemFiles(), programResources());
     std::vector<const char*> configNames;
     std::vector<const char*> collectionNames;
     std::vector<const char*> drawings;

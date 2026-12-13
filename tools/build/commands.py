@@ -92,7 +92,7 @@ USAGE = {
 }
 
 # The modules whose tests connect to the servers of a peer that runs them (tools/harness/net_peer.py).
-NETWORK_MODULES = ("net", "tls", "http", "fetch", "websocket", "alchemy_comfy")
+NETWORK_MODULES = ("net", "tls", "http", "fetch_network", "websocket", "alchemy_comfy")
 
 # The seconds that a unit test may run before it fails as stalled, for a test that sets no limit of its own. A unit
 # test takes well under a second, so a stall fails at once rather than holding the run.

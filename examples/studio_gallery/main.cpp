@@ -15,6 +15,8 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
@@ -26,6 +28,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -60,6 +63,8 @@ struct Gallery {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
@@ -218,11 +223,24 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the host, the pool, the texture cache, the fonts, the layout tree, the compositor, the UI context and the kit
-// that the gallery builds in, and the window, whose first frame creates the GPU device.
+// Creates the file system and the resources, the host, the pool, the texture cache, the fonts, the layout tree, the
+// compositor, the UI context and the kit that the gallery builds in, and the window, whose first frame creates the GPU
+// device.
 bool start(void* context, PrApp* app) {
     Gallery& g = galleryOf(context);
     g.app = app;
+    g.files = prFileSystemCreate(PrFileBackend_Default);
+    if (g.files == nullptr) {
+        printError("studio_gallery: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    g.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (g.resources == nullptr) {
+        printError("studio_gallery: the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     g.commands = prCommandRegistryCreate();
     g.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     g.compress = prCompressCodecSetCreateDefault();
@@ -231,6 +249,7 @@ bool start(void* context, PrApp* app) {
         .name = "studio_gallery",
         .commands = g.commands,
         .net = g.net,
+        .files = g.files,
         .compress = g.compress,
     };
     g.host = prAppHostCreate(&hostDesc);
@@ -243,7 +262,7 @@ bool start(void* context, PrApp* app) {
     g.textures = prTextureCacheCreate(&texturesDesc);
     g.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(g.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    if (prFontBundleInstall(g.fonts, g.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("studio_gallery: the font bundles among its resources could not be installed\n");
         prAppExit(g.app, 1);
         return false;
@@ -305,6 +324,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(g.compress);
     prNetDestroy(g.net);
     prCommandRegistryDestroy(g.commands);
+    prResourcesDestroy(g.resources);
+    prFileSystemDestroy(g.files);
 }
 
 } // namespace

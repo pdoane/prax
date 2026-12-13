@@ -10,6 +10,7 @@
 
 #include "html/src/html_charset.h"
 #include "html/tests/support/html_test_fetch.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

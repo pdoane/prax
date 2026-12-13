@@ -18,8 +18,10 @@ namespace pr_impl {
 namespace {
 
 // The system's fonts, from DirectWrite's shared factory. `fonts` holds the fonts installed for all users and for the
-// current user, and `fallback` is the system's font fallback. Objects of the shared factory are thread-safe.
+// current user, and `fallback` is the system's font fallback. Objects of the shared factory are thread-safe. The fonts'
+// files are read through `fs`.
 struct DirectWriteSystem : PrFontSystem {
+    PrFileSystem* fs;
     IDWriteFactory3* factory;
     IDWriteFontSet* fonts;
     IDWriteFontFallback* fallback;
@@ -69,7 +71,7 @@ PrRawString pathOf(IDWriteFontFaceReference* reference) {
 }
 
 // Adds the local files of the fonts of `fonts` to `set` as files of `family`, and returns true if it added any.
-bool addFiles(PrFontSet* set, IDWriteFontSet* fonts, PrStringView family) {
+bool addFiles(PrFileSystem* fs, PrFontSet* set, IDWriteFontSet* fonts, PrStringView family) {
     bool added = false;
     UINT32 count = fonts->GetFontCount();
     for (UINT32 i = 0; i < count; ++i) {
@@ -79,7 +81,7 @@ bool addFiles(PrFontSet* set, IDWriteFontSet* fonts, PrStringView family) {
         PrRawString path = pathOf(reference);
         reference->Release();
         if (!prRawStringIsNull(&path)) {
-            prFontSetAddFileFamily(set, family, prRawStringView(&path));
+            prFontSetAddFileFamily(set, fs, family, prRawStringView(&path));
             added = true;
         }
         prRawStringReset(&path);
@@ -111,7 +113,7 @@ bool addFamily(PrFontSystem* system, PrFontSet* set, PrStringView family) {
         DWRITE_FONT_PROPERTY property{id, name, nullptr};
         IDWriteFontSet* matching = nullptr;
         if (SUCCEEDED(d->fonts->GetMatchingFonts(&property, 1, &matching))) {
-            added = addFiles(set, matching, family);
+            added = addFiles(d->fs, set, matching, family);
             matching->Release();
         }
         if (added)
@@ -227,7 +229,7 @@ PrRawString addFallback(PrFontSystem* system, PrFontSet* set, PrStringView text,
                 SUCCEEDED(font3->GetFontFaceReference(&reference))) {
             PrRawString path = pathOf(reference);
             if (!prRawStringIsNull(&path)) {
-                prFontSetAddFileFamily(set, prRawStringView(&family), prRawStringView(&path));
+                prFontSetAddFileFamily(set, d->fs, prRawStringView(&family), prRawStringView(&path));
                 added = true;
             }
             prRawStringReset(&path);
@@ -256,7 +258,7 @@ PrRawString addFallback(PrFontSystem* system, PrFontSet* set, PrStringView text,
 
 using namespace pr_impl;
 
-PrFontSystem* PR_NULLABLE prFontDirectWriteCreate(void) {
+PrFontSystem* PR_NULLABLE prFontDirectWriteCreate(PrFileSystem* fs) {
     IDWriteFactory3* factory = nullptr;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3),
             reinterpret_cast<IUnknown**>(&factory))))
@@ -274,6 +276,7 @@ PrFontSystem* PR_NULLABLE prFontDirectWriteCreate(void) {
     system->addFamilyFn = addFamily;
     system->genericFamilyFn = genericFamily;
     system->addFallbackFn = addFallback;
+    system->fs = fs;
     system->factory = factory;
     system->fonts = fonts;
     system->fallback = fallback;

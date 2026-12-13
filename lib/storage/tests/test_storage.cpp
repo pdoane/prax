@@ -6,11 +6,15 @@
 #include "pr/string_ops.h"
 #include "pr/task_builtin.h"
 
+#include "tools/harness/harness_files.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestStorageCApi(void);
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -61,17 +65,23 @@ PrTaskPool* writer() {
 void emptyDirectory(const char* name) {
     String directory = directoryOf(name);
     Array<String> files;
-    prFileEachEntry(directory, [](void* context, const PrFileEntry* entry) {
+    prFileDirectoryEachEntry(systemFiles(), directory, [](void* context, const PrFileDirectoryEntry* entry) {
         static_cast<Array<String>*>(context)->push(String(entry->name));
     }, &files);
     for (const String& file : files)
-        REQUIRE(prFileRemove(format("{}/{}", directory, file)));
+        REQUIRE(prFileRemove(systemFiles(), format("{}/{}", directory, file)));
 }
 
 // Opens the disk store in the directory of its own that `name` names, as it was left.
 PrStorage* openDisk(const char* name, uint64_t limit, PrStorageEviction eviction = PrStorageEviction_LeastRecentlyUsed) {
     String directory = directoryOf(name);
-    PrStorageDiskDesc desc{.directory = directory, .limitBytes = limit, .eviction = eviction, .pool = writer()};
+    PrStorageDiskDesc desc{
+        .directory = directory,
+        .limitBytes = limit,
+        .eviction = eviction,
+        .pool = writer(),
+        .fs = systemFiles(),
+    };
     PrStorage* storage = nullptr;
     REQUIRE(prStorageDiskCreate(&desc, &storage) == PrStatus_Ok);
     return storage;
@@ -216,7 +226,7 @@ TEST_CASE("storage: a record whose file is gone is not read, and its entry goes"
     prStorageWrite(storage, "kept", bytesOf("bytes"));
     prStorageDestroy(storage);
     // The store's first file holds the record.
-    REQUIRE(prFileRemove(format("{}/1", directoryOf("lost"))));
+    REQUIRE(prFileRemove(systemFiles(), format("{}/1", directoryOf("lost"))));
     storage = openDisk("lost", 100);
     CHECK(prStorageSize(storage) == 9);
     CHECK(readText(storage, "kept") == "<none>");
@@ -233,7 +243,7 @@ TEST_CASE("storage: stores on disk that share a pool each keep their records") {
         for (uint32_t i = 0; i < 3; ++i) {
             emptyDirectory(names[i]);
             String directory = directoryOf(names[i]);
-            PrStorageDiskDesc desc{.directory = directory, .limitBytes = 100, .pool = pool};
+            PrStorageDiskDesc desc{.directory = directory, .limitBytes = 100, .pool = pool, .fs = systemFiles()};
             REQUIRE(prStorageDiskCreate(&desc, &stores[i]) == PrStatus_Ok);
             for (uint32_t j = 0; j < 20; ++j)
                 prStorageWrite(stores[i], "key", bytesOf(format("{}{}", names[i], j)));
@@ -242,7 +252,7 @@ TEST_CASE("storage: stores on disk that share a pool each keep their records") {
             prStorageDestroy(store);
         for (uint32_t i = 0; i < 3; ++i) {
             String directory = directoryOf(names[i]);
-            PrStorageDiskDesc desc{.directory = directory, .limitBytes = 100, .pool = pool};
+            PrStorageDiskDesc desc{.directory = directory, .limitBytes = 100, .pool = pool, .fs = systemFiles()};
             REQUIRE(prStorageDiskCreate(&desc, &stores[i]) == PrStatus_Ok);
             CHECK(readText(stores[i], "key") == format("{}19", names[i]));
             CHECK(prStorageCount(stores[i]) == 1);

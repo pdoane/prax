@@ -4,6 +4,7 @@
 #pragma once
 
 #include "pr/array.h"
+#include "pr/file.h"
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
@@ -48,13 +49,13 @@ struct MergedText {
     uint32_t conflicts = 0;
 };
 
-// Merges the files at `left` and `right`, which each changed the file at `base`: the lines that agree, and each
+// Merges the files at `left` and `right` of `fs`, which each changed the file at `base`: the lines that agree, and each
 // conflict between diff3 markers labeled with the files' names. The text ends its lines as the left file does, with a
 // line feed or CR LF. Returns false if a file cannot be read.
-bool mergeFiles(PrStringView base, PrStringView left, PrStringView right, MergedText* out);
+bool mergeFiles(PrFileSystem* fs, PrStringView base, PrStringView left, PrStringView right, MergedText* out);
 
-// Returns the number of conflicts that the file at `path` marks, or -1 if it cannot be read.
-int64_t fileConflicts(PrStringView path);
+// Returns the number of conflicts that the file at `path` of `fs` marks, or -1 if it cannot be read.
+int64_t fileConflicts(PrFileSystem* fs, PrStringView path);
 
 } // namespace merge
 

@@ -32,6 +32,7 @@
 #include "html/src/html_page.h"
 #include "html/tests/support/html_test_fetch.h"
 #include "tools/harness/harness_textures.h"
+#include "tools/harness/test_files.h"
 #include "tools/harness/texture_await.h"
 
 #include "tools/harness/test.h"

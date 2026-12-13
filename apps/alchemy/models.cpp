@@ -176,8 +176,8 @@ ModelArchitecture architectureFromPrefix(PrByteView leading) {
         PrStringView(reinterpret_cast<const char*>(leading.data) + kLengthBytes, size_t(length)));
 }
 
-ModelArchitecture readArchitecture(PrStringView path) {
-    BlobRef file = BlobRef::adopt(prFileOpen(path));
+ModelArchitecture readArchitecture(PrFileSystem* fs, PrStringView path) {
+    BlobRef file = BlobRef::adopt(prFileOpen(fs, path));
     return file ? architectureFromPrefix(file.bytes()) : ModelArchitecture_Unknown;
 }
 

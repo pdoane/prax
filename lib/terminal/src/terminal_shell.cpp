@@ -6,6 +6,7 @@
 #include "pr/count_of.h"
 #include "pr/environment.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/mem.h"
 #include "pr/string_ops.h"
 
@@ -44,9 +45,9 @@ PrRawString pathJoin(PrStringView directory, PrStringView part) {
     return path;
 }
 
-// Returns true if the file at `path` holds `bytes`.
-bool fileHolds(PrStringView path, PrByteView bytes) {
-    PrBlob* file = prFileOpen(path);
+// Returns true if the file at `path` of `fs` holds `bytes`.
+bool fileHolds(PrFileSystem* fs, PrStringView path, PrByteView bytes) {
+    PrBlob* file = prFileOpen(fs, path);
     if (file == nullptr)
         return false;
     PrByteView held = prBlobBytes(file);
@@ -55,18 +56,19 @@ bool fileHolds(PrStringView path, PrByteView bytes) {
     return same;
 }
 
-// Writes each script under `directory` whose file there differs. Returns false if a write fails. A shell that is
-// reading a script sees either the old file or the new one, never a mix, because prFileWrite writes a new file and then
-// renames it over the old one.
-bool scriptsWrite(PrStringView directory) {
+// Writes each script under `directory` of `fs` whose file there differs. Returns false if a write fails. A shell that
+// is reading a script sees either the old file or the new one, never a mix, because prFileWrite writes a new file and
+// then renames it over the old one.
+bool scriptsWrite(PrFileSystem* fs, PrStringView directory) {
     bool written = true;
     for (uint32_t i = 0; i < countOf(kTerminalShellScriptsPaths); ++i) {
         PrRawString path = pathJoin(directory, kTerminalShellScriptsPaths[i]);
         PrStringView view = prRawStringView(&path);
         PrStringView script = kTerminalShellScriptsBytes[i];
         PrByteView bytes = prStringBytes(script);
-        if (!fileHolds(view, bytes))
-            written = written && prFileCreateDirectory(prFilePathParent(view)) && prFileWrite(view, bytes);
+        if (!fileHolds(fs, view, bytes))
+            written = written && prFileDirectoryCreate(fs, prFilePathParent(view), PrFileDirectoryMode_Shared) &&
+                prFileWrite(fs, view, bytes);
         prRawStringReset(&path);
     }
     return written;
@@ -95,8 +97,8 @@ PrRawString terminalShellVariable(PrStringView name, const PrStringView* PR_NULL
     return prEnvironmentVariable(name);
 }
 
-PrRawString terminalShellDirectory(void) {
-    PrRawString cache = prFileUserDirectory(PrFileUserDirectory_Cache);
+PrRawString terminalShellDirectory(PrFileSystem* fs) {
+    PrRawString cache = prFileLocationPath(fs, PrFileLocation_Cache);
     if (prRawStringIsNull(&cache))
         return cache;
     PrRawString directory = pathJoin(prRawStringView(&cache), "prax/shell-integration");
@@ -104,8 +106,8 @@ PrRawString terminalShellDirectory(void) {
     return directory;
 }
 
-bool terminalShellIntegrate(PrStringView program, PrStringView directory, const PrStringView* PR_NULLABLE entries,
-        uint32_t count, TerminalShellLaunch* launch) {
+bool terminalShellIntegrate(PrFileSystem* fs, PrStringView program, PrStringView directory,
+        const PrStringView* PR_NULLABLE entries, uint32_t count, TerminalShellLaunch* launch) {
     Shell shell = shellOf(program);
     if (shell == Shell_None)
         return false;
@@ -117,7 +119,7 @@ bool terminalShellIntegrate(PrStringView program, PrStringView directory, const 
         if (strict)
             return false;
     }
-    if (!scriptsWrite(directory))
+    if (!scriptsWrite(fs, directory))
         return false;
     switch (shell) {
         case Shell_Zsh: {

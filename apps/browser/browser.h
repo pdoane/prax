@@ -27,6 +27,7 @@
 #include "pr/draw_display.h"
 #include "pr/draw_renderer.h"
 #include "pr/fetch.h"
+#include "pr/file.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
 #include "pr/html_js.h"
@@ -182,8 +183,11 @@ constexpr FrameCauses kFrameCompositorAsked = FrameCauses(1) << FrameCause_Count
 
 // The browser's state, which main() composes.
 struct Browser {
+    PrFileSystem* PR_NULLABLE files = nullptr;
+
     // The options of the command line.
-    Array<String> addresses;                // the URLs that open first, a tab each
+    Array<String> arguments;                // the addresses that it names, as the address bar reads them
+    Array<String> addresses;                // the URLs that open first, a tab each, which the arguments resolve to
     String cacheDirectory;                  // the HTTP cache's directory, or empty for the platform's cache directory
     bool stats = false;                     // true to print the frames' statistics once a second
     bool trace = false;                     // true to print what the views do with their layout jobs

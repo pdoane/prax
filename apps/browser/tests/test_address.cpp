@@ -2,10 +2,12 @@
 #include "pr/string_ops.h"
 
 #include "apps/browser/address.h"
+#include "tools/harness/harness_files.h"
 
 #include "tools/harness/test.h"
 
 using namespace browser;
+using namespace harness;
 
 namespace {
 
@@ -16,7 +18,7 @@ struct ResolveCase {
 };
 
 String resolved(const char* typed) {
-    return addressResolve(typed);
+    return addressResolve(systemFiles(), typed);
 }
 
 } // namespace

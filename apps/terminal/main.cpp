@@ -30,6 +30,7 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_select.h"
 #include "pr/gpu.h"
@@ -44,6 +45,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/string_ops.h"
 #include "pr/svg_glyph.h"
 #include "pr/task.h"
@@ -105,6 +107,8 @@ struct Terminal {
     PrCommandRegistry* commands = nullptr;      // the app's own, which the host serves
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
     PrImageCodecSet* PR_NULLABLE images = nullptr;
@@ -373,11 +377,24 @@ void closeTerminalWindow(void* PR_NULLABLE context, TerminalWindow& model) {
     }
 }
 
-// Creates the pool, the texture cache, the codecs and the decoder of SVG and bitmap glyphs, the host, the fonts, the
-// shaper and the model, and opens the first window with one tab. The window's first frame creates the GPU device.
+// Creates the file system and the resources, the pool, the texture cache, the codecs and the decoder of SVG and bitmap
+// glyphs, the host, the fonts, the shaper and the model, and opens the first window with one tab. The window's first
+// frame creates the GPU device.
 bool start(void* context, PrApp* app) {
     Terminal& t = terminalOf(context);
     t.app = app;
+    t.files = prFileSystemCreate(PrFileBackend_Default);
+    if (t.files == nullptr) {
+        printError("terminal: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    t.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (t.resources == nullptr) {
+        printError("terminal: the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     t.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame of every window.
@@ -399,6 +416,7 @@ bool start(void* context, PrApp* app) {
         .name = "terminal",
         .commands = t.commands,
         .net = t.net,
+        .files = t.files,
         .compress = t.compress,
     };
     t.host = prAppHostCreate(&hostDesc);
@@ -406,12 +424,12 @@ bool start(void* context, PrApp* app) {
     // fonts.
     t.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_NotoMono, PrFontBundle_NerdFontSymbols};
-    if (prFontBundleInstall(t.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    if (prFontBundleInstall(t.fonts, t.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("terminal: the font bundles among its resources could not be installed\n");
         prAppExit(app, 1);
         return false;
     }
-    t.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    t.system = prFontSystemCreate(PrFontSystemBackend_Default, t.files);
     prFontSetSetSystem(t.fonts, t.system);
     t.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     TerminalApp& model = t.model;
@@ -419,6 +437,7 @@ bool start(void* context, PrApp* app) {
     model.host = TerminalHost{.open = openTerminalWindow, .close = closeTerminalWindow, .context = &t};
     model.fonts = t.fonts;
     model.shaper = t.shaper;
+    model.fs = t.files;
     model.compress = t.compress;
     model.images = t.images;
     openApp(model);
@@ -469,6 +488,8 @@ void shutdown(void* context, PrApp*) {
     prImageCodecSetDestroy(t.images);
     prCompressCodecSetDestroy(t.compress);
     prTaskPoolDestroy(t.pool);
+    prResourcesDestroy(t.resources);
+    prFileSystemDestroy(t.files);
 }
 
 // Parses a decimal number in the range [`least`, `most`] into `out`. Returns false if the text is not such a number.

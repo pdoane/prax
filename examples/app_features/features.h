@@ -9,6 +9,7 @@
 
 #include "pr/app.h"
 #include "pr/array.h"
+#include "pr/file.h"
 #include "pr/kit.h"
 #include "pr/kit_choice.h"
 #include "pr/string.h"
@@ -113,6 +114,7 @@ struct WindowHost {
 // The model of every window.
 struct Features {
     PrApp* app = nullptr;
+    PrFileSystem* files = nullptr;
     WindowHost host{};
     Window* PR_NULLABLE control = nullptr;
     Window* PR_NULLABLE second = nullptr;

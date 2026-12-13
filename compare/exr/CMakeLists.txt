@@ -51,4 +51,4 @@ compare_program(exr_compare
     exr_reference.cpp
     ${PRAX_ROOT}/tools/suite/exr/exr_image.cpp
 )
-target_link_libraries(exr_compare PRIVATE openexr_reference prax::exr prax::core_cpp compare_png)
+target_link_libraries(exr_compare PRIVATE openexr_reference prax::exr prax::core_cpp compare_files compare_png)

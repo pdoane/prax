@@ -26,12 +26,15 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/float.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/integer.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/status.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
@@ -50,6 +53,8 @@ using namespace scenes;
 // The scenes in a window, and the device that they render on.
 struct Window {
     uint32_t first = 1;         // the scene that --scene asked for, counted from 1
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     const Scene* scenes = nullptr;
     uint32_t sceneCount = 0;
     uint32_t scene = 0;
@@ -288,6 +293,14 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
+    // The scenes' fonts are among the program's resources, and the host records automation in the files.
+    w.files = prFileSystemCreate(PrFileBackend_Default);
+    w.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (w.files == nullptr || w.resources == nullptr) {
+        printError("draw: the build has no file system, or the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     requestDevice(w);
     w.commands = prCommandRegistryCreate();
@@ -298,11 +311,12 @@ bool start(void* context, PrApp* app) {
         .name = "draw_gallery",
         .commands = w.commands,
         .net = w.net,
+        .files = w.files,
         .compress = w.compress,
     };
     w.host = prAppHostCreate(&host);
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-    scenesOpen(w.shaper);
+    scenesOpen(w.shaper, w.resources);
     w.scenes = allScenes(&w.sceneCount);
     w.scene = w.first >= 1 && w.first <= w.sceneCount ? w.first - 1 : 0;
     w.list = prDrawListCreate();
@@ -332,13 +346,16 @@ void shutdown(void* context, PrApp*) {
     closeDevice(w);
     prAppWindowDestroy(w.window);
     prDrawListRelease(w.list);
-    scenesClose();
+    if (w.shaper != nullptr)
+        scenesClose();
     prTextShaperDestroy(w.shaper);
     prAppHostDestroy(w.host);
     prCompressCodecSetDestroy(w.compress);
     prNetDestroy(w.net);
     prCommandRegistryDestroy(w.commands);
     prTaskPoolDestroy(w.pool);
+    prResourcesDestroy(w.resources);
+    prFileSystemDestroy(w.files);
 }
 
 } // namespace

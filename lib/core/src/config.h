@@ -74,47 +74,8 @@
 #if defined(PR_PLATFORM_THREAD_START) != defined(PR_PLATFORM_CONDITION_BROADCAST)
 #error "PR_PLATFORM_THREAD_START and PR_PLATFORM_CONDITION_BROADCAST are defined together or not at all"
 #endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_INFO)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_INFO are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_SAME)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_SAME are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_EACH_ENTRY)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_EACH_ENTRY are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_WRITE)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_WRITE are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_REMOVE)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_REMOVE are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_CREATE_DIRECTORY)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_CREATE_DIRECTORY are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_USER_DIRECTORY)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_USER_DIRECTORY are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_STREAM_WRITE)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_STREAM_WRITE are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_STREAM_READ)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_STREAM_READ are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_WORKING_DIRECTORY)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_WORKING_DIRECTORY are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_MOVE)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_MOVE are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_COPY)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_COPY are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_WATCH_CREATE)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_WATCH_CREATE are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_FILE_OPEN) != defined(PR_PLATFORM_FILE_WATCH_DESTROY)
-#error "PR_PLATFORM_FILE_OPEN and PR_PLATFORM_FILE_WATCH_DESTROY are defined together or not at all"
+#if defined(PR_PLATFORM_STDIO_STREAM_WRITE) != defined(PR_PLATFORM_STDIO_STREAM_READ)
+#error "PR_PLATFORM_STDIO_STREAM_WRITE and PR_PLATFORM_STDIO_STREAM_READ are defined together or not at all"
 #endif
 #if defined(PR_PLATFORM_VMEM_RESERVE) != defined(PR_PLATFORM_VMEM_COMMIT)
 #error "PR_PLATFORM_VMEM_RESERVE and PR_PLATFORM_VMEM_COMMIT are defined together or not at all"
@@ -237,41 +198,15 @@
 #define PR_PLATFORM_CONDITION_BROADCAST(condition) prCorePosixConditionBroadcast(condition)
 #endif
 
-// The default files, from Windows or POSIX, if the build binds none.
-#if !defined(PR_PLATFORM_FILE_OPEN) && defined(PR_CORE_WINDOWS_TARGET)
-#include "pr/core_windows_file.h"
-#define PR_PLATFORM_FILE_OPEN(path) prCoreWindowsFileOpen(path)
-#define PR_PLATFORM_FILE_INFO(path, out) prCoreWindowsFileInfo(path, out)
-#define PR_PLATFORM_FILE_SAME(a, b) prCoreWindowsFileSame(a, b)
-#define PR_PLATFORM_FILE_EACH_ENTRY(path, fn, context) prCoreWindowsFileEachEntry(path, fn, context)
-#define PR_PLATFORM_FILE_WRITE(path, bytes, owned) prCoreWindowsFileWrite(path, bytes, owned)
-#define PR_PLATFORM_FILE_REMOVE(path) prCoreWindowsFileRemove(path)
-#define PR_PLATFORM_FILE_CREATE_DIRECTORY(path) prCoreWindowsFileCreateDirectory(path)
-#define PR_PLATFORM_FILE_MOVE(from, to) prCoreWindowsFileMove(from, to)
-#define PR_PLATFORM_FILE_COPY(from, to) prCoreWindowsFileCopy(from, to)
-#define PR_PLATFORM_FILE_WATCH_CREATE(path, fn, context) prCoreWindowsFileWatchCreate(path, fn, context)
-#define PR_PLATFORM_FILE_WATCH_DESTROY(watch) prCoreWindowsFileWatchDestroy(watch)
-#define PR_PLATFORM_FILE_USER_DIRECTORY(directory) prCoreWindowsFileUserDirectory(directory)
-#define PR_PLATFORM_FILE_WORKING_DIRECTORY() prCoreWindowsFileWorkingDirectory()
-#define PR_PLATFORM_FILE_STREAM_WRITE(stream, bytes) prCoreWindowsFileStreamWrite(stream, bytes)
-#define PR_PLATFORM_FILE_STREAM_READ(stream, out, capacity) prCoreWindowsFileStreamRead(stream, out, capacity)
-#elif !defined(PR_PLATFORM_FILE_OPEN) && defined(PR_CORE_POSIX_TARGET)
-#include "pr/core_posix_file.h"
-#define PR_PLATFORM_FILE_OPEN(path) prCorePosixFileOpen(path)
-#define PR_PLATFORM_FILE_INFO(path, out) prCorePosixFileInfo(path, out)
-#define PR_PLATFORM_FILE_SAME(a, b) prCorePosixFileSame(a, b)
-#define PR_PLATFORM_FILE_EACH_ENTRY(path, fn, context) prCorePosixFileEachEntry(path, fn, context)
-#define PR_PLATFORM_FILE_WRITE(path, bytes, owned) prCorePosixFileWrite(path, bytes, owned)
-#define PR_PLATFORM_FILE_REMOVE(path) prCorePosixFileRemove(path)
-#define PR_PLATFORM_FILE_CREATE_DIRECTORY(path) prCorePosixFileCreateDirectory(path)
-#define PR_PLATFORM_FILE_MOVE(from, to) prCorePosixFileMove(from, to)
-#define PR_PLATFORM_FILE_COPY(from, to) prCorePosixFileCopy(from, to)
-#define PR_PLATFORM_FILE_WATCH_CREATE(path, fn, context) prCorePosixFileWatchCreate(path, fn, context)
-#define PR_PLATFORM_FILE_WATCH_DESTROY(watch) prCorePosixFileWatchDestroy(watch)
-#define PR_PLATFORM_FILE_USER_DIRECTORY(directory) prCorePosixFileUserDirectory(directory)
-#define PR_PLATFORM_FILE_WORKING_DIRECTORY() prCorePosixFileWorkingDirectory()
-#define PR_PLATFORM_FILE_STREAM_WRITE(stream, bytes) prCorePosixFileStreamWrite(stream, bytes)
-#define PR_PLATFORM_FILE_STREAM_READ(stream, out, capacity) prCorePosixFileStreamRead(stream, out, capacity)
+// The default standard streams, from Windows or POSIX, if the build binds none.
+#if !defined(PR_PLATFORM_STDIO_STREAM_WRITE) && defined(PR_CORE_WINDOWS_TARGET)
+#include "pr/core_windows_stdio.h"
+#define PR_PLATFORM_STDIO_STREAM_WRITE(stream, bytes) prCoreWindowsStdioStreamWrite(stream, bytes)
+#define PR_PLATFORM_STDIO_STREAM_READ(stream, out, capacity) prCoreWindowsStdioStreamRead(stream, out, capacity)
+#elif !defined(PR_PLATFORM_STDIO_STREAM_WRITE) && defined(PR_CORE_POSIX_TARGET)
+#include "pr/core_posix_stdio.h"
+#define PR_PLATFORM_STDIO_STREAM_WRITE(stream, bytes) prCorePosixStdioStreamWrite(stream, bytes)
+#define PR_PLATFORM_STDIO_STREAM_READ(stream, out, capacity) prCorePosixStdioStreamRead(stream, out, capacity)
 #endif
 
 // The default address space, from Windows or POSIX, if the build binds none.
@@ -332,22 +267,6 @@
 #define PR_PLATFORM_ENVIRONMENT_SET_VARIABLE(name, value) prCorePosixEnvironmentSetVariable(name, value)
 #define PR_PLATFORM_ENVIRONMENT_HOST_NAME() prCorePosixEnvironmentHostName()
 #define PR_PLATFORM_ENVIRONMENT_PROCESS_ID() prCorePosixEnvironmentProcessId()
-#endif
-
-// The default resources, if the build binds none: the Apple family's on Apple's targets, the web's on the web, and
-// Windows' or POSIX's elsewhere.
-#if !defined(PR_PLATFORM_RESOURCE_OPEN) && defined(PR_CORE_WINDOWS_TARGET)
-#include "pr/core_windows_resource.h"
-#define PR_PLATFORM_RESOURCE_OPEN(name) prCoreWindowsResourceOpen(name)
-#elif !defined(PR_PLATFORM_RESOURCE_OPEN) && defined(__APPLE__)
-#include "pr/core_apple_resource.h"
-#define PR_PLATFORM_RESOURCE_OPEN(name) prCoreAppleResourceOpen(name)
-#elif !defined(PR_PLATFORM_RESOURCE_OPEN) && defined(__EMSCRIPTEN__)
-#include "pr/core_web_resource.h"
-#define PR_PLATFORM_RESOURCE_OPEN(name) prCoreWebResourceOpen(name)
-#elif !defined(PR_PLATFORM_RESOURCE_OPEN) && defined(PR_CORE_POSIX_TARGET)
-#include "pr/core_posix_resource.h"
-#define PR_PLATFORM_RESOURCE_OPEN(name) prCorePosixResourceOpen(name)
 #endif
 
 // The default random bytes, from Windows or POSIX, if the build binds none.

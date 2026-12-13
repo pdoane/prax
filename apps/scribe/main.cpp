@@ -21,6 +21,7 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_select.h"
 #include "pr/gpu.h"
@@ -33,6 +34,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/string_view.h"
 #include "pr/svg_glyph.h"
 #include "pr/task.h"
@@ -81,6 +83,8 @@ struct ScribeApp {
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
@@ -267,16 +271,36 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the host, the pool, the texture cache, the codecs, the fonts and the glyph decoder, the layout tree, the
-// compositor, the UI context, the kit, and the editor in the monospace font. Opens the command line's documents and
-// creates the window, whose first frame creates the GPU device. Returns false if a document cannot be read.
+// Creates the file system and the resources, the host, the pool, the texture cache, the codecs, the fonts and the glyph
+// decoder, the layout tree, the compositor, the UI context, the kit, and the editor in the monospace font. Opens the
+// command line's documents and creates the window, whose first frame creates the GPU device. Returns false if a
+// document cannot be read.
 bool start(void* context, PrApp* app) {
     ScribeApp& r = appOf(context);
     r.app = app;
+    r.files = prFileSystemCreate(PrFileBackend_Default);
+    if (r.files == nullptr) {
+        printError("scribe: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    r.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (r.resources == nullptr) {
+        printError("scribe: the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     r.compress = prCompressCodecSetCreateDefault();
     r.commands = prCommandRegistryCreate();
     r.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
-    PrAppHostDesc hostDesc{.app = app, .name = "scribe", .commands = r.commands, .net = r.net, .compress = r.compress};
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "scribe",
+        .commands = r.commands,
+        .net = r.net,
+        .files = r.files,
+        .compress = r.compress,
+    };
     r.host = prAppHostCreate(&hostDesc);
     r.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
@@ -291,12 +315,12 @@ bool start(void* context, PrApp* app) {
     // fonts.
     r.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_NotoMono, PrFontBundle_NerdFontSymbols};
-    if (prFontBundleInstall(r.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    if (prFontBundleInstall(r.fonts, r.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("scribe: the font bundles among its resources could not be installed\n");
         prAppExit(r.app, 1);
         return false;
     }
-    r.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    r.system = prFontSystemCreate(PrFontSystemBackend_Default, r.files);
     prFontSetSetSystem(r.fonts, r.system);
     r.glyphs = prSvgGlyphDecoderCreate(r.images, r.compress, r.textures);
     r.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
@@ -323,6 +347,7 @@ bool start(void* context, PrApp* app) {
     s.ui = r.ui;
     s.app = r.app;
     s.commands = r.commands;
+    s.fs = r.files;
     openEditor(s);
     if (!r.debuggee.isEmpty())
         setDebuggee(s, r.debuggee);
@@ -388,6 +413,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(r.compress);
     prNetDestroy(r.net);
     prCommandRegistryDestroy(r.commands);
+    prResourcesDestroy(r.resources);
+    prFileSystemDestroy(r.files);
 }
 
 } // namespace

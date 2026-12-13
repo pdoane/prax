@@ -1,6 +1,6 @@
-// A texture catalog: the sources of named resources, such as the files at paths. A host makes one catalog, and every
-// consumer that shows a resource asks it for the resource's source by name, so one resource has one source, and one
-// texture in the texture cache (pr/texture_cache.h).
+// A texture catalog: the sources of named resources, such as the files at paths of a file system. A host makes one
+// catalog, and every consumer that shows a resource asks it for the resource's source by name, so one resource has one
+// source, and one texture in the texture cache (pr/texture_cache.h).
 //
 // A consumer asks for a name each time it shows the resource (prTextureCatalogSource). The first ask starts opening the
 // source: the catalog reads the resource's bytes, and the first format of its set that reads them makes the source
@@ -24,6 +24,7 @@
 
 #include "pr/base.h"
 #include "pr/blob.h"
+#include "pr/file.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
 #include "pr/task.h"
@@ -55,6 +56,10 @@ typedef struct PrTextureCatalogDesc {
     const PrTextureFormatSet* formats;          // outlives the catalog's sources
     PrTaskPool* PR_NULLABLE tasks;              // runs the opens, and outlives the catalog
     PrTextureLimits limits;                     // of each texture that the catalog opens
+
+    // The file system whose paths prTextureCatalogSource names, which outlives the catalog's sources. A catalog without
+    // one names only sources of bytes (prTextureCatalogSourceFromBytes).
+    PrFileSystem* PR_NULLABLE fs;
     PrTextureCatalogOpenedFn PR_NULLABLE opened;
     void* PR_NULLABLE openedContext;
 } PrTextureCatalogDesc;
@@ -70,9 +75,9 @@ PrTextureCatalog* prTextureCatalogCreate(const PrTextureCatalogDesc* desc);
 // do, without a name, and its source goes to no one.
 void prTextureCatalogDestroy(PrTextureCatalog* PR_NULLABLE catalog);
 
-// Returns the state of the source of the file at `path`, and starts opening it if the catalog does not name it. Writes
-// the source of a Ready name to `*out`, with a reference that the caller releases, and null otherwise. The name is the
-// path as it is given: two spellings of one file are two names.
+// Returns the state of the source of the file at `path` of the catalog's file system, which it must have, and starts
+// opening it if the catalog does not name it. Writes the source of a Ready name to `*out`, with a reference that the
+// caller releases, and null otherwise. The name is the path as it is given: two spellings of one file are two names.
 PrTextureCatalogState prTextureCatalogSource(PrTextureCatalog* catalog, PrStringView path,
     const PrTextureSource* PR_NULLABLE* PR_NONNULL out);
 

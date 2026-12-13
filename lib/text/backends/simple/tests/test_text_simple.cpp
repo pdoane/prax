@@ -7,6 +7,8 @@
 #include "pr/text_harfbuzz.h"
 #include "pr/text_simple.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 using namespace harness;

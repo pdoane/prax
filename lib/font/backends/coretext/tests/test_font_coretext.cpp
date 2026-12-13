@@ -4,12 +4,15 @@
 #include "pr/font.h"
 #include "pr/font_coretext.h"
 
+#include "tools/harness/harness_files.h"
+
 #include "tools/harness/test.h"
 
-extern "C" int prTestFontCoreTextCApi(void);
+extern "C" int prTestFontCoreTextCApi(PrFileSystem* fs);
 
 namespace pr_impl {
 
+using namespace harness;
 using namespace pr;
 
 namespace {
@@ -40,7 +43,7 @@ void release(const Array<PrFontFace>& faces) {
 
 // A set with no fonts of its own, which asks the CoreText system for every family.
 struct SystemSet {
-    PrFontSystem* system = prFontCoreTextCreate();
+    PrFontSystem* system = prFontCoreTextCreate(systemFiles());
     PrFontSet* set = prFontSetCreate(nullptr);
 
     SystemSet() { prFontSetSetSystem(set, system); }
@@ -57,7 +60,7 @@ struct SystemSet {
 using namespace pr_impl;
 
 TEST_CASE("the public headers compile as C") {
-    CHECK(prTestFontCoreTextCApi() == 0);
+    CHECK(prTestFontCoreTextCApi(systemFiles()) == 0);
 }
 
 TEST_CASE("a family that no set defines is the system's, read only when text matches it") {

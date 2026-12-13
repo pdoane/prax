@@ -20,6 +20,7 @@
 #include "layout/src/layout_tree.h"
 #include "layout/tests/layout_fixture.h"
 #include "tools/harness/harness_textures.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

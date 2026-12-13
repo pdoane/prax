@@ -4,6 +4,7 @@
 #include "pr/array.h"
 #include "pr/color.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/function.h"
 #include "pr/layout_tree.h"
 #include "pr/min_max.h"
@@ -18,6 +19,7 @@
 #include "pr/url_file.h"
 
 #include "apps/terminal/terminal_app.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
 
 #include "tools/harness/test.h"
@@ -41,6 +43,7 @@ struct Window {
     explicit Window(PrStringView program, Span<const PrStringView> arguments) : app(own) {
         app.fonts = f.fonts;
         app.shaper = f.shaper;
+        app.fs = systemFiles();
         app.program = program;
         for (PrStringView argument : arguments)
             app.arguments.push(String(argument));
@@ -257,7 +260,7 @@ TEST_CASE("terminal app: a new tab starts in the working directory of the termin
     // A directory with no links in its path, and a command that prints the working directory in the same form. On
     // Windows, the sh of Git for Windows prints a Windows path with pwd -W.
 #if defined(_WIN32)
-    PrRawString temporary = prFileUserDirectory(PrFileUserDirectory_Temporary);
+    PrRawString temporary = prFileLocationPath(systemFiles(), PrFileLocation_Temporary);
     String directory = String::adopt(prFilePathAbsolute(prRawStringView(&temporary), ""));
     prRawStringReset(&temporary);
     PrStringView print = "pwd -W; sleep 10";

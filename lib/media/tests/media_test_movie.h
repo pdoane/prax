@@ -12,11 +12,14 @@
 
 #include "pr/array.h"
 #include "pr/blob.h"
-#include "pr/resource.h"
+
+#include "tools/harness/harness_resources.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
+
+using namespace harness;
 
 // The movie's rate, its number of frames, and its extent.
 constexpr int32_t kFramesPerSecond = 30;
@@ -33,7 +36,7 @@ inline uint8_t redOf(int32_t index) {
 inline const Array<uint8_t>& movie() {
     static const Array<uint8_t> bytes = [] {
         Array<uint8_t> read;
-        if (PrBlob* blob = prResourceOpen("media/movie.mp4")) {
+        if (PrBlob* blob = prResourcesOpen(programResources(), "media/movie.mp4")) {
             read.append(prBlobBytes(blob));
             prBlobRelease(blob);
         }

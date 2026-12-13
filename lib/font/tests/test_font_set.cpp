@@ -3,6 +3,9 @@
 #include "pr/font_set.h"
 #include "pr/string.h"
 
+#include "tools/harness/harness_files.h"
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {
@@ -646,10 +649,10 @@ TEST_CASE("a file added by its family is read when a match first asks for the fa
     String regular = fontPath("Arimo-Regular.ttf");
     String italic = fontPath("Arimo-Italic.ttf");
     String missing = fontPath("Missing.ttf");
-    prFontSetAddFileFamily(set, "Arimo", regular);
-    prFontSetAddFileFamily(set, "Arimo", italic);
-    prFontSetAddFileFamily(set, "Arimo", italic);
-    prFontSetAddFileFamily(set, "Missing", missing);
+    prFontSetAddFileFamily(set, systemFiles(), "Arimo", regular);
+    prFontSetAddFileFamily(set, systemFiles(), "Arimo", italic);
+    prFontSetAddFileFamily(set, systemFiles(), "Arimo", italic);
+    prFontSetAddFileFamily(set, systemFiles(), "Missing", missing);
     CHECK(prFontSetFaceCount(set) == 3);
     CHECK(prFontSetFamilyCount(set) == 2);
     Asked asked = request("Arimo");
@@ -670,8 +673,8 @@ TEST_CASE("a file whose faces read as another family gives them the family it wa
     PrFontSet* set = prFontSetCreate(nullptr);
     String sans = fontPath("NotoSans[wdth,wght].ttf");
     String emoji = fontPath("Twemoji.ttf");
-    prFontSetAddFileFamily(set, "Platform Sans", sans);
-    prFontSetAddFileFamily(set, "Platform Emoji", emoji);
+    prFontSetAddFileFamily(set, systemFiles(), "Platform Sans", sans);
+    prFontSetAddFileFamily(set, systemFiles(), "Platform Emoji", emoji);
     CHECK(familyMatched(set, request("Platform Sans")) == "Noto Sans");
     PrFontFace face = matchOne(set, request("Platform Emoji"));
     CHECK(face.flags == PrFontFaceFlag_Emoji);

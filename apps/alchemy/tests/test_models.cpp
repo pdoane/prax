@@ -3,10 +3,12 @@
 #include "pr/string_ops.h"
 
 #include "apps/alchemy/models.h"
+#include "tools/harness/harness_files.h"
 
 #include "tools/harness/test.h"
 
 using namespace alchemy;
+using namespace harness;
 
 namespace {
 
@@ -77,7 +79,7 @@ TEST_CASE("a file's leading bytes frame its header, and a framing that does not 
     CHECK(architectureFromPrefix(framed(header, 4096)) == ModelArchitecture_Unknown);
     CHECK(architectureFromPrefix(framed("{}", 1ull << 40)) == ModelArchitecture_Unknown);
     CHECK(architectureFromPrefix(Array<uint8_t>({1, 2, 3})) == ModelArchitecture_Unknown);
-    CHECK(readArchitecture("/nonexistent/model.safetensors") == ModelArchitecture_Unknown);
+    CHECK(readArchitecture(systemFiles(), "/nonexistent/model.safetensors") == ModelArchitecture_Unknown);
 }
 
 TEST_CASE("architectures conflict only if both are known and their bases differ") {

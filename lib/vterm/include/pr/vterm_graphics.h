@@ -25,7 +25,7 @@ extern "C" {
 //   and delete (a=d) with every selector of `d`. An upper-case selector also frees the images that no placement shows.
 //   Animation and relative placements are refused with EINVAL.
 // - Pixels in RGB (f=24), RGBA (f=32) or PNG (f=100), each optionally compressed with zlib (o=z). Pixels are sent in
-//   the escape codes (t=d), in chunks (m=1). With PrVtermImageFlag_Files, they can also be read from a file (t=f), or
+//   the escape codes (t=d), in chunks (m=1). With PrVtermDesc::imageFiles, they can also be read from a file (t=f), or
 //   from a temporary file that the terminal then deletes (t=t). A temporary file must be under a temporary directory
 //   and have tty-graphics-protocol in its path. Shared memory (t=s) is refused. Every failure to read a file gets the
 //   same EBADF error, so that a program learns nothing about files that it cannot read itself.

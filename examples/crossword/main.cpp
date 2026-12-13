@@ -16,6 +16,8 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font.h"
 #include "pr/font_select.h"
 #include "pr/font_set.h"
@@ -28,7 +30,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
-#include "pr/resource.h"
+#include "pr/resource_select.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -67,12 +69,14 @@ struct Crossword {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* fonts = nullptr;
     PrFontSystem* PR_NULLABLE system = nullptr;
     PrTextShaper* shaper = nullptr;
-    UiResources* resources = nullptr;
+    UiResources* uiResources = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
     PrDrawList* list = nullptr;
@@ -94,15 +98,15 @@ void fail(Crossword& c, PrStringView message) {
     prAppExit(c.app, 1);
 }
 
-// Gives `fonts` the system's fonts and returns the font system. If the platform has no font system, as on the web, adds
-// the packaged font as the system-ui family and returns null.
-PrFontSystem* PR_NULLABLE useFonts(PrFontSet* fonts) {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+// Gives `fonts` the system's fonts, whose files are of `files`, and returns the font system. If the platform has no
+// font system, as on the web, adds the packaged font of `resources` as the system-ui family and returns null.
+PrFontSystem* PR_NULLABLE useFonts(PrFontSet* fonts, PrFileSystem* files, PrResources* PR_NULLABLE resources) {
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default, files);
     if (system != nullptr) {
         prFontSetSetSystem(fonts, system);
         return system;
     }
-    PrBlob* resource = prResourceOpen(kPackagedFont);
+    PrBlob* resource = resources != nullptr ? prResourcesOpen(resources, kPackagedFont) : nullptr;
     const PrFont* font = nullptr;
     if (resource != nullptr && prFontCreate(resource, 0, nullptr, &font) == PrStatus_Ok) {
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
@@ -229,11 +233,18 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the host, the pool, the fonts, the layout tree, the compositor, the UI context and the kit that the view
-// builds in, and the window, whose first frame creates the GPU device.
+// Creates the file system and the resources, the host, the pool, the fonts, the layout tree, the compositor, the UI
+// context and the kit that the view builds in, and the window, whose first frame creates the GPU device.
 bool start(void* context, PrApp* app) {
     Crossword& c = crosswordOf(context);
     c.app = app;
+    c.files = prFileSystemCreate(PrFileBackend_Default);
+    if (c.files == nullptr) {
+        printError("crossword: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    c.resources = prResourcesCreate(PrResourceBackend_Default);
     c.commands = prCommandRegistryCreate();
     c.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     c.compress = prCompressCodecSetCreateDefault();
@@ -242,13 +253,14 @@ bool start(void* context, PrApp* app) {
         .name = "crossword",
         .commands = c.commands,
         .net = c.net,
+        .files = c.files,
         .compress = c.compress,
     };
     c.host = prAppHostCreate(&hostDesc);
     c.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     c.fonts = prFontSetCreate(nullptr);
-    c.system = useFonts(c.fonts);
-    c.resources = create<UiResources>(c.fonts);
+    c.system = useFonts(c.fonts, c.files, c.resources);
+    c.uiResources = create<UiResources>(c.fonts);
     c.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = c.shaper};
     c.tree = prLayoutTreeCreate(&treeDesc);
@@ -260,7 +272,7 @@ bool start(void* context, PrApp* app) {
     c.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, c.fonts);
     c.kit = prKitCreate(c.ui, &theme);
-    UiBuilderDesc builder{.ui = c.ui, .resources = c.resources};
+    UiBuilderDesc builder{.ui = c.ui, .resources = c.uiResources};
     c.builder = create<UiBuilder>(builder);
     PrAppWindowDesc desc{
         .title = "Crossword",
@@ -301,7 +313,7 @@ void shutdown(void* context, PrApp*) {
     prLayoutCompositorDestroy(c.compositor);
     prLayoutTreeDestroy(c.tree);
     prTextShaperDestroy(c.shaper);
-    destroy(c.resources);
+    destroy(c.uiResources);
     prFontSetDestroy(c.fonts);
     prFontSystemDestroy(c.system);
     prTaskPoolDestroy(c.pool);
@@ -309,6 +321,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(c.compress);
     prNetDestroy(c.net);
     prCommandRegistryDestroy(c.commands);
+    prResourcesDestroy(c.resources);
+    prFileSystemDestroy(c.files);
 }
 
 } // namespace

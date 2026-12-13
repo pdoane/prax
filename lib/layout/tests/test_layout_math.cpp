@@ -15,6 +15,7 @@
 #include "layout/src/layout_tree.h"
 #include "layout/src/layout_unit.h"
 #include "layout/tests/layout_fixture.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

@@ -8,6 +8,7 @@
 #include "pr/css_view.h"
 #include "pr/fetch_select.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/float.h"
 #include "pr/format.h"
 #include "pr/hash.h"

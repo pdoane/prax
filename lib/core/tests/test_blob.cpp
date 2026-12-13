@@ -1,6 +1,5 @@
 #include "pr/array.h"
 #include "pr/blob.h"
-#include "pr/file.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
@@ -85,7 +84,7 @@ TEST_CASE("a blob source calls its provider for each read, and releases its cont
     CHECK(counted.released);
 }
 
-TEST_CASE("a blob source made from a blob keeps the blob, and one made from a file reads the file's current contents") {
+TEST_CASE("a blob source made from a blob keeps the blob") {
     PrBlob* blob = prBlobCopy(prStringBytes("kept"));
     PrBlobSource* kept = prBlobSourceCreateBlob(blob);
     prBlobRelease(blob);
@@ -95,20 +94,6 @@ TEST_CASE("a blob source made from a blob keeps the blob, and one made from a fi
     prBlobRelease(read);
     prBlobSourceRelease(kept);
 
-    String path = format("{}/blob_source.txt", testFolder());
-    REQUIRE(prFileWrite(path, prStringBytes("first")));
-    PrBlobSource* file = prBlobSourceCreateFile(path);
-    REQUIRE(readAll(file, &read) == PrStatus_Ok);
-    CHECK(contentsOf(read) == "first");
-    prBlobRelease(read);
-    REQUIRE(prFileWrite(path, prStringBytes("second")));
-    REQUIRE(readAll(file, &read) == PrStatus_Ok);
-    CHECK(contentsOf(read) == "second");
-    prBlobRelease(read);
-    REQUIRE(prFileRemove(path));
-    CHECK(readAll(file, &read) == PrStatus_Io);
-    CHECK(read == nullptr);
-    prBlobSourceRelease(file);
 }
 
 TEST_CASE("a read whose provider completes later calls its callback at that time, and a wait returns once the read is done") {

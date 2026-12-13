@@ -11,6 +11,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
@@ -31,16 +32,16 @@ struct TerminalShellLaunch {
 // caller releases the string with prRawStringReset.
 PrRawString terminalShellVariable(PrStringView name, const PrStringView* PR_NULLABLE entries, uint32_t count);
 
-// The directory that the scripts are written to, under the platform's cache directory, or the null string if the
-// platform has no cache directory. The caller releases the string with prRawStringReset.
-PrRawString terminalShellDirectory(void);
+// The directory that the scripts are written to, under the cache directory of `fs`, or the null string if it has no
+// cache directory. The caller releases the string with prRawStringReset.
+PrRawString terminalShellDirectory(PrFileSystem* fs);
 
-// Writes the scripts under `directory`, skipping each file that already holds the same bytes. Then fills `launch` with
-// what starts the shell `program`, a path or a name, with its integration. `entries` are the caller's environment
-// variables, as for terminalShellVariable. Returns false, and leaves `launch` empty, if the terminal has no integration
-// for the shell, or if a script cannot be written.
-bool terminalShellIntegrate(PrStringView program, PrStringView directory, const PrStringView* PR_NULLABLE entries,
-    uint32_t count, TerminalShellLaunch* launch);
+// Writes the scripts under `directory` of `fs`, skipping each file that already holds the same bytes. Then fills
+// `launch` with what starts the shell `program`, a path or a name, with its integration. `entries` are the caller's
+// environment variables, as for terminalShellVariable. Returns false, and leaves `launch` empty, if the terminal has no
+// integration for the shell, or if a script cannot be written.
+bool terminalShellIntegrate(PrFileSystem* fs, PrStringView program, PrStringView directory,
+    const PrStringView* PR_NULLABLE entries, uint32_t count, TerminalShellLaunch* launch);
 
 // Frees the strings and arrays of `launch`.
 void terminalShellLaunchReset(TerminalShellLaunch* launch);

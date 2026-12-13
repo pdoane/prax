@@ -11,6 +11,7 @@
 #include "pr/texture_catalog.h"
 #include "pr/thread.h"
 
+#include "tools/harness/harness_files.h"
 #include "tools/harness/texture_await.h"
 
 #include "tools/harness/test.h"
@@ -143,6 +144,7 @@ TEST_CASE("a catalog keeps a failure until its name is forgotten, and a forgotte
     CountingFormat format;
     PrTextureFormatSet* formats = format.set();
     PrTextureCatalogDesc desc = prTextureCatalogDescDefault(formats);
+    desc.fs = systemFiles();
     PrTextureCatalog* catalog = prTextureCatalogCreate(&desc);
     const uint8_t text[4] = {'t', 'e', 'x', 't'};
     PrBlobSource* notPng = bytesOf(PrByteView{text, sizeof(text)});

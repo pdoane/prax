@@ -25,12 +25,12 @@
 //   into a window through its handler, as the system delivers it, below every library that reads it.
 //
 // Automation is on when the environment variable PR_AUTOMATION is 1, as the tools that launch an application for an
-// agent set it (prAppHostAutomationRequested), and the application gives the host a network to serve it on. The
-// endpoint then listens on the loopback at a port that the system chooses, and requires a token that it chooses. It
-// writes both to a record that only the user may read, <directory>/<process id>.json, where the directory is
-// PR_AUTOMATION_DIRECTORY, or prax/automation in the user's temporary directory, and removes the record as it stops.
-// The record also holds the application's name and the session that PR_AUTOMATION_SESSION names, which the tool that
-// launched the application set.
+// agent set it (prAppHostAutomationRequested), and the application gives the host a network to serve it on and a file
+// system to record it in. The endpoint then listens on the loopback at a port that the system chooses, and requires a
+// token that it chooses. It writes both to a record that only the user may read, <directory>/<process id>.json, where
+// the directory is PR_AUTOMATION_DIRECTORY, or prax/automation in the user's temporary directory, and removes the
+// record as it stops. The record also holds the application's name and the session that PR_AUTOMATION_SESSION names,
+// which the tool that launched the application set.
 //
 // A tool call runs its command on the application's thread, between events, so that a command reads and changes the
 // application's state as its menus do. A window shows nothing of the application until a frame of it is not settling,
@@ -50,6 +50,7 @@
 #include "pr/base.h"
 #include "pr/command.h"
 #include "pr/compress.h"
+#include "pr/file.h"
 #include "pr/net.h"
 #include "pr/string_view.h"
 
@@ -63,14 +64,16 @@ extern "C" {
 typedef struct PrAppHost PrAppHost;
 
 // What a host runs: the application, its name and version as automation reports them, and the registry of its commands,
-// which the host adds its own to and serves. Automation runs on the loop of `net`, which outlives the host, or is off
-// if `net` is null. Screenshots compress with `compress`, or are stored without compression if it is null.
+// which the host adds its own to and serves. Automation runs on the loop of `net` and writes its record to `files`,
+// both of which outlive the host, or is off if either is null. Screenshots compress with `compress`, or are stored
+// without compression if it is null.
 typedef struct PrAppHostDesc {
     PrApp* app;
     PrStringView name;
     PrStringView version;
     PrCommandRegistry* commands;
     PrNet* PR_NULLABLE net;
+    PrFileSystem* PR_NULLABLE files;
     const PrCompressCodecSet* PR_NULLABLE compress;
 } PrAppHostDesc;
 

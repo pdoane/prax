@@ -46,6 +46,11 @@ target_include_directories(compare_png PUBLIC ${PRAX_ROOT})
 target_link_libraries(compare_png PUBLIC prax::compress prax::image prax::compress_select prax::image_select
                                          prax::core)
 
+# The system's file system of the harnesses (tools/harness/harness_files.h).
+add_library(compare_files STATIC ${PRAX_ROOT}/tools/harness/harness_files.cpp)
+target_include_directories(compare_files PUBLIC ${PRAX_ROOT})
+target_link_libraries(compare_files PUBLIC prax::file PRIVATE prax::file_select)
+
 # A program of one domain's comparisons, linked with the harness and the warnings.
 function(compare_program name)
     add_executable(${name} ${ARGN})

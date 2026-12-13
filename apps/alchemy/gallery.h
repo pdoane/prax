@@ -8,6 +8,7 @@
 
 #include "pr/array.h"
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/kit_collection.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
@@ -31,6 +32,7 @@ struct GalleryEntry {
 // The images of a directory, newest first, and the browser's selection of them. `selected` holds a flag for each entry,
 // and `lead` is the entry that the viewport shows.
 struct Gallery {
+    PrFileSystem* PR_NULLABLE fs = nullptr;     // the file system of `dir`
     String dir;
     Array<GalleryEntry> entries;
     Array<bool> selected;
@@ -41,12 +43,13 @@ struct Gallery {
     uint32_t revision = 0;
 };
 
-// Returns the directory of the gallery: $ALCHEMY_DIR if it is set, and otherwise Alchemy/images under the platform's
-// directory for application data.
-String galleryDirectory();
+// Returns the directory of the gallery: $ALCHEMY_DIR if it is set, and otherwise Alchemy/images under the directory for
+// application data of `fs`.
+String galleryDirectory(PrFileSystem* fs);
 
-// Points the gallery at `dir`, creating it if it is missing, and lists its images.
-void galleryOpen(Gallery& gallery, PrStringView dir);
+// Points the gallery at `dir` of `fs`, which must outlive the gallery, creating it if it is missing, and lists its
+// images.
+void galleryOpen(Gallery& gallery, PrFileSystem* fs, PrStringView dir);
 
 // Lists the directory again, keeping the selection on the images that remain.
 void galleryRescan(Gallery& gallery);

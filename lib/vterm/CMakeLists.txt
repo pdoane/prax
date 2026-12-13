@@ -12,7 +12,7 @@ pr_library(vterm INCLUDE include
     src/vterm_screen.cpp
     src/vterm_sixel.cpp
 )
-target_link_libraries(pr_vterm PUBLIC prax::core prax::app prax::color prax::compress prax::image
+target_link_libraries(pr_vterm PUBLIC prax::core prax::app prax::color prax::compress prax::file prax::image
                                PRIVATE prax::core_cpp prax::unicode)
 
 if (PR_DEVELOP)
@@ -30,8 +30,8 @@ if (PR_DEVELOP)
         tests/test_vterm_report.cpp
         tests/test_vterm_scrollback.cpp
     )
-    target_link_libraries(vterm_tests PRIVATE prax::compress_select prax::image_select prax::compress prax::image
-                                              prax::unicode)
+    target_link_libraries(vterm_tests PRIVATE prax::compress_select prax::image_select prax::compress prax::file prax::image
+                                              prax::unicode harness_files test_files)
     target_compile_definitions(vterm_tests PRIVATE PR_VTERM_CAPTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/captures")
 
     # The esctest harness: a terminal with no window that runs esctest on its pseudoterminal. tools/suite/esctest.py

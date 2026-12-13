@@ -2,6 +2,7 @@
 #include "pr/tex.h"
 
 #include "tex/src/tex_symbols.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

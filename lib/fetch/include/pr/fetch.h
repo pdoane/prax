@@ -11,6 +11,7 @@
 #include "pr/base.h"
 #include "pr/byte_view.h"
 #include "pr/compress.h"
+#include "pr/file.h"
 #include "pr/http.h"
 #include "pr/mime.h"
 #include "pr/net.h"
@@ -328,6 +329,10 @@ typedef struct PrFetchNetworkDesc {
 
     // The source of HTTP exchanges, on the same network. Without it, an http: or https: URL is a network error.
     PrHttp* PR_NULLABLE http;
+
+    // The file system that file: URLs name files of, which must outlive the source. Without it, a file: URL is a
+    // network error.
+    PrFileSystem* PR_NULLABLE fs;
 
     // The codec that decodes content codings. Without it, a request asks for none, and a body arrives as it was sent.
     const PrCompressCodecSet* PR_NULLABLE compress;

@@ -97,7 +97,7 @@ void toggleFavorite(Browser& b) {
         b.favorites.erase(found);
     else
         b.favorites.push(Favorite{tab->info.title, tab->info.url});
-    if (!b.favoritesPath.isEmpty() && !favoritesSave(b.favoritesPath, b.favorites))
+    if (!b.favoritesPath.isEmpty() && !favoritesSave(b.files, b.favoritesPath, b.favorites))
         printError("browser: cannot save the favorites to {}\n", b.favoritesPath);
 }
 

@@ -6,9 +6,11 @@
 #include "pr/array.h"
 #include "pr/draw_filter.h"
 #include "pr/draw_list.h"
+#include "pr/file.h"
 #include "pr/float.h"
 #include "pr/font.h"
 #include "pr/min_max.h"
+#include "pr/resource.h"
 #include "pr/text.h"
 #include "pr/texture_cache.h"
 #include "pr/vec.h"
@@ -68,6 +70,15 @@ PrTextShaper* drawingShaper();
 PrFontHinter* PR_NULLABLE drawingHinter();
 const PrAppDisplay& drawingDisplay();
 PrTextureCache* PR_NULLABLE drawingTextures();
+
+// Sets where the drawings read fonts from: `files`, the system's file system, whose fonts the system's font set reads,
+// and `resources`, the program's, whose fonts are fonts/<file>. A program sets them before it draws, and they must
+// outlive the drawings' fonts (releaseDrawings).
+void setDrawingFiles(PrFileSystem* files, PrResources* resources);
+
+// Returns what setDrawingFiles set.
+PrFileSystem* drawingFiles();
+PrResources* drawingResources();
 
 // Returns a source of `rect` of the image's texels, in the image's stored orientation. The texels come from the image's
 // texture in the drawing's cache. The drawing waits for the texture, because a drawing is drawn whole. If `sampling` is
@@ -223,7 +234,7 @@ void releaseDrawingImages();
 // ---------------------------------------------------------------------------------------------------------------------
 // Text
 
-// Returns a font from third_party/fonts, loaded once.
+// Returns a font from third_party/fonts, fonts/<file> of the drawings' resources, loaded once.
 const PrFont* fontNamed(const char* file);
 
 // Returns a font at a design point, created once for each design point.

@@ -6,6 +6,7 @@
 #include "pr/ascii.h"
 #include "pr/environment.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/min_max.h"
 #include "pr/sort.h"
 #include "pr/string.h"
@@ -29,9 +30,9 @@ String joinPath(PrStringView dir, PrStringView name) {
     return path;
 }
 
-bool exists(PrStringView path) {
+bool exists(PrFileSystem* fs, PrStringView path) {
     PrFileInfo info{};
-    return prFileInfo(path, &info);
+    return prFileInfo(fs, path, &info);
 }
 
 // Returns a name that cannot leave the gallery's directory and that a listing finds: the basename without leading dots,
@@ -48,21 +49,21 @@ String galleryFilename(PrStringView filename) {
     return out;
 }
 
-// Returns a path in `dir` that no file has: `filename`, or else its stem with a number.
-String uniquePath(PrStringView dir, PrStringView filename) {
+// Returns a path in `dir` of `fs` that no file has: `filename`, or else its stem with a number.
+String uniquePath(PrFileSystem* fs, PrStringView dir, PrStringView filename) {
     String path = joinPath(dir, filename);
-    if (!exists(path))
+    if (!exists(fs, path))
         return path;
     PrStringView stem = prStringSlice(filename, 0, filename.size - 4);
     for (uint32_t i = 1; i < 10000; ++i) {
         path = joinPath(dir, format("{}-{}.png", stem, i));
-        if (!exists(path))
+        if (!exists(fs, path))
             return path;
     }
     return path;
 }
 
-void collect(void* PR_NULLABLE context, const PrFileEntry* entry) {
+void collect(void* PR_NULLABLE context, const PrFileDirectoryEntry* entry) {
     Gallery* gallery = static_cast<Gallery*>(context);
     PrStringView name = entry->name;
     if (entry->info.kind != PrFileKind_Regular || !endsWithPng(name) || name.data[0] == '.')
@@ -76,17 +77,18 @@ void collect(void* PR_NULLABLE context, const PrFileEntry* entry) {
 
 } // namespace
 
-String galleryDirectory() {
+String galleryDirectory(PrFileSystem* fs) {
     String named = String::adopt(prEnvironmentVariable("ALCHEMY_DIR"));
     if (!named.isEmpty())
         return named;
-    String base = String::adopt(prFileUserDirectory(PrFileUserDirectory_Data));
+    String base = String::adopt(prFileLocationPath(fs, PrFileLocation_Data));
     return base.isEmpty() ? String("Alchemy/images") : joinPath(base, "Alchemy/images");
 }
 
-void galleryOpen(Gallery& gallery, PrStringView dir) {
+void galleryOpen(Gallery& gallery, PrFileSystem* fs, PrStringView dir) {
+    gallery.fs = fs;
     gallery.dir = dir;
-    prFileCreateDirectory(gallery.dir);
+    prFileDirectoryCreate(fs, gallery.dir, PrFileDirectoryMode_Shared);
     galleryRescan(gallery);
 }
 
@@ -94,7 +96,7 @@ void galleryRescan(Gallery& gallery) {
     Array<String> kept = gallerySelectionPaths(gallery);
     String lead = gallerySelected(gallery) != nullptr ? gallerySelected(gallery)->filename : String();
     gallery.entries.clear();
-    prFileEachEntry(gallery.dir, collect, &gallery);
+    prFileDirectoryEachEntry(gallery.fs, gallery.dir, collect, &gallery);
     sortItems(gallery.entries.span(), [](const GalleryEntry& a, const GalleryEntry& b) {
         if (a.modified.ticks != b.modified.ticks)
             return a.modified.ticks > b.modified.ticks;
@@ -124,11 +126,11 @@ void galleryRescan(Gallery& gallery) {
 }
 
 bool gallerySave(Gallery& gallery, PrStringView filename, PrByteView png, String* savedPath) {
-    String path = uniquePath(gallery.dir, galleryFilename(filename));
-    if (!prFileWrite(path, png))
+    String path = uniquePath(gallery.fs, gallery.dir, galleryFilename(filename));
+    if (!prFileWrite(gallery.fs, path, png))
         return false;
     PrFileInfo info{};
-    prFileInfo(path, &info);
+    prFileInfo(gallery.fs, path, &info);
     gallery.entries.insert(0, GalleryEntry{.path = path, .filename = prFilePathName(path), .modified = info.modified});
     gallery.selected.insert(0, false);
     gallerySelect(gallery, 0);
@@ -186,7 +188,7 @@ uint32_t galleryDelete(Gallery& gallery, const Array<String>& paths) {
     uint32_t last = gallery.lead;
     for (const String& path : paths) {
         uint32_t index = galleryIndexOf(gallery, path);
-        if (index == gallery.entries.count() || !prFileRemove(path))
+        if (index == gallery.entries.count() || !prFileRemove(gallery.fs, path))
             continue;
         gallery.entries.erase(index);
         gallery.selected.erase(index);

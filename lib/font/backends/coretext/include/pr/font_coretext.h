@@ -12,8 +12,8 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// Returns the CoreText system. It has no state, so one system serves every set and thread. Destroying it does nothing.
-PrFontSystem* prFontCoreTextCreate(void);
+// Creates the CoreText system, whose fonts' files the sets read through `fs`, which must outlive it.
+PrFontSystem* prFontCoreTextCreate(PrFileSystem* fs);
 
 #if defined(__cplusplus)
 }

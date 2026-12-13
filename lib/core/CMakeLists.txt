@@ -5,14 +5,14 @@ pr_library(core INCLUDE include
     src/blob.cpp
     src/checksum.cpp
     src/environment.cpp
-    src/resource.cpp
-    src/file.cpp
+    src/stdio.cpp
     src/float.cpp
     src/float_convert.cpp
     src/integer.cpp
     src/memory.cpp
     src/mutex.cpp
     src/notifier.cpp
+    src/file_path.cpp
     src/pixels.cpp
     src/random.cpp
     src/status.cpp
@@ -112,16 +112,13 @@ if (UNIX)
 endif()
 
 # The Windows family serves the groups other than memory on Windows, and the POSIX family on the Unix-like targets,
-# except the clocks and the resources of Apple's targets, which the Apple family serves, and the resources of the web,
-# which the web family serves. Another target has no family for them.
+# except the clocks of Apple's targets, which the Apple family serves. Another target has no family for them.
 if (WIN32)
     target_sources(pr_core PRIVATE
         backends/windows/src/core_windows_environment.cpp
         backends/windows/src/core_windows_fail.cpp
-        backends/windows/src/core_windows_file.cpp
         backends/windows/src/core_windows_random.cpp
-        backends/shared/src/core_shared_resource.cpp
-        backends/windows/src/core_windows_resource.cpp
+        backends/windows/src/core_windows_stdio.cpp
         backends/windows/src/core_windows_thread.cpp
         backends/windows/src/core_windows_time.cpp
         backends/windows/src/core_windows_vmem.cpp
@@ -133,8 +130,8 @@ elseif (UNIX)
     target_sources(pr_core PRIVATE
         backends/posix/src/core_posix_environment.cpp
         backends/posix/src/core_posix_fail.cpp
-        backends/posix/src/core_posix_file.cpp
         backends/posix/src/core_posix_random.cpp
+        backends/posix/src/core_posix_stdio.cpp
         backends/posix/src/core_posix_thread.cpp
         backends/posix/src/core_posix_time.cpp
         backends/posix/src/core_posix_vmem.cpp
@@ -148,29 +145,10 @@ elseif (UNIX)
     if (PR_LIBM)
         target_link_libraries(pr_core PRIVATE m)
     endif()
-    # Apple's targets and the web keep resources where families of their own find them.
-    if (NOT APPLE AND NOT EMSCRIPTEN)
-        target_sources(pr_core PRIVATE
-            backends/posix/src/core_posix_resource.cpp
-            backends/shared/src/core_shared_resource.cpp
-        )
-    endif()
 endif()
 if (APPLE)
-    target_sources(pr_core PRIVATE
-        backends/apple/src/core_apple_resource.mm
-        backends/apple/src/core_apple_time.cpp
-        backends/shared/src/core_shared_resource.cpp
-    )
-    set_source_files_properties(backends/apple/src/core_apple_resource.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    target_sources(pr_core PRIVATE backends/apple/src/core_apple_time.cpp)
     pr_headers(pr_core PUBLIC backends/apple/include)
-elseif (EMSCRIPTEN)
-    target_sources(pr_core PRIVATE
-        backends/shared/src/core_shared_resource.cpp
-        backends/web/src/core_web_resource.cpp
-    )
-    pr_headers(pr_core PUBLIC backends/web/include)
-    pr_js_library(pr_core backends/web/src/core_web_resource.js)
 endif()
 # The C++ conveniences of the C headers, such as PrStringView's conversions, are C++20.
 target_compile_features(pr_core PUBLIC cxx_std_20)
@@ -193,18 +171,17 @@ if (PR_DEVELOP)
         tests/test_byte_view.cpp
         tests/test_checksum.cpp
         tests/test_core_c.c
-        tests/test_file.cpp
         tests/test_float.cpp
         tests/test_float16.cpp
         tests/test_hash.cpp
         tests/test_integer.cpp
         tests/test_mem.cpp
         tests/test_notifier.cpp
+        tests/test_file_path.cpp
         tests/test_pixels.cpp
         tests/test_platform.cpp
         tests/test_environment.cpp
         tests/test_random.cpp
-        tests/test_resource.cpp
         tests/test_raw_string.cpp
         tests/test_sha1.cpp
         tests/test_string_ops.cpp
@@ -213,13 +190,8 @@ if (PR_DEVELOP)
         tests/test_utf8.cpp
         tests/test_xxh64.cpp
     )
-    target_compile_definitions(core_tests PRIVATE PR_CORE_TEST_DIR="${CMAKE_CURRENT_BINARY_DIR}/core_tests_files")
-    pr_resources(core_tests ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures@fixtures)
     if (WIN32)
-        target_sources(core_tests PRIVATE
-            backends/windows/tests/test_core_windows_file.cpp
-            platform/windows/tests/test_windows_string.cpp
-        )
+        target_sources(core_tests PRIVATE platform/windows/tests/test_windows_string.cpp)
     elseif (APPLE)
         target_sources(core_tests PRIVATE platform/apple/tests/test_apple_string.mm)
         set_source_files_properties(platform/apple/tests/test_apple_string.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)

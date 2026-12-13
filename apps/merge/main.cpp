@@ -39,6 +39,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_select.h"
 #include "pr/gpu.h"
@@ -55,6 +56,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
 #include "pr/svg_glyph.h"
@@ -108,6 +110,8 @@ struct MergeApp {
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
@@ -180,6 +184,7 @@ void openEditor(MergeApp& m) {
         .ui = m.ui,
         .font = m.font,
         .app = m.app,
+        .fs = m.files,
         .languages = m.languages,
         .commands = m.commands,
         .keymap = m.keymap,
@@ -235,12 +240,12 @@ bool openTask(MergeApp& m) {
         return true;
     }
     MergedText merged;
-    if (!mergeFiles(task.base, task.left, task.right, &merged)) {
+    if (!mergeFiles(m.files, task.base, task.left, task.right, &merged)) {
         printError("merge: cannot read {}, {} or {}\n", task.base, task.left, task.right);
         return false;
     }
     PrStringView text = merged.text;
-    if (!prFileWrite(task.result, prStringBytes(text))) {
+    if (!prFileWrite(m.files, task.result, prStringBytes(text))) {
         printError("merge: cannot write {}\n", task.result);
         return false;
     }
@@ -479,16 +484,35 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the host, the pool, the texture cache, the codecs and the glyph decoder, the fonts, the layout tree, the
-// compositor, the UI context, the kit, and the editor in the monospace font. Opens the documents of the invocation and
-// creates the window, whose first frame creates the GPU device. Returns false if a file cannot be read or the result
-// cannot be written.
+// Creates the file system and the resources, the host, the pool, the texture cache, the codecs and the glyph decoder,
+// the fonts, the layout tree, the compositor, the UI context, the kit, and the editor in the monospace font. Opens the
+// documents of the invocation and creates the window, whose first frame creates the GPU device. Returns false if a file
+// cannot be read or the result cannot be written.
 bool start(void* context, PrApp* app) {
     MergeApp& m = appOf(context);
     m.app = app;
+    m.files = prFileSystemCreate(PrFileBackend_Default);
+    if (m.files == nullptr) {
+        printError("merge: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    m.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (m.resources == nullptr) {
+        printError("merge: the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     m.commands = prCommandRegistryCreate();
     m.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
-    PrAppHostDesc hostDesc{.app = app, .name = "merge", .commands = m.commands, .net = m.net, .compress = m.compress};
+    PrAppHostDesc hostDesc{
+        .app = app,
+        .name = "merge",
+        .commands = m.commands,
+        .net = m.net,
+        .files = m.files,
+        .compress = m.compress,
+    };
     m.host = prAppHostCreate(&hostDesc);
     m.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
@@ -503,12 +527,12 @@ bool start(void* context, PrApp* app) {
     // The text is set in Noto Sans Mono. Everything else uses the system's fonts.
     m.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_NotoMono};
-    if (prFontBundleInstall(m.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    if (prFontBundleInstall(m.fonts, m.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("merge: the font bundles among its resources could not be installed\n");
         prAppExit(m.app, 1);
         return false;
     }
-    m.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    m.system = prFontSystemCreate(PrFontSystemBackend_Default, m.files);
     prFontSetSetSystem(m.fonts, m.system);
     m.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = m.shaper};
@@ -566,7 +590,7 @@ void wake(void* context, PrApp*, const PrAppEvent* e) {
 // with a failure.
 void shutdown(void* context, PrApp*) {
     MergeApp& m = appOf(context);
-    if (m.invocation.task == Task_Merge && fileConflicts(m.invocation.result) != 0)
+    if (m.files != nullptr && m.invocation.task == Task_Merge && fileConflicts(m.files, m.invocation.result) != 0)
         prAppExit(m.app, 1);
     closeGpu(m);
     if (m.editor != nullptr)
@@ -590,6 +614,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(m.compress);
     prNetDestroy(m.net);
     prCommandRegistryDestroy(m.commands);
+    prResourcesDestroy(m.resources);
+    prFileSystemDestroy(m.files);
 }
 
 } // namespace

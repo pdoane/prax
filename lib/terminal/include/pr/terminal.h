@@ -55,6 +55,7 @@
 #include "pr/app.h"
 #include "pr/base.h"
 #include "pr/color.h"
+#include "pr/file.h"
 #include "pr/layout_tree.h"
 #include "pr/process.h"
 #include "pr/raw_string.h"
@@ -127,13 +128,18 @@ typedef struct PrTerminalDesc {
     const PrStringView* PR_NULLABLE environment;
     uint32_t environmentCount;
 
+    // The file system that the program shares, or null for none. The terminal finds the files that the program's links
+    // name on it, writes the shell integration's scripts to it, and reads the images that the program sends as files
+    // from it. It must outlive the terminal.
+    PrFileSystem* PR_NULLABLE fs;
+
     // The codecs of the images that the program sends, and the compression codecs that they decompress through, or null
     // for none. They must outlive the terminal.
     const PrCompressCodecSet* PR_NULLABLE compress;
     const PrImageCodecSet* PR_NULLABLE images;
 
     uint32_t scrollback;                         // the most scrollback lines to keep, up to kPrVtermMaxScrollback
-    PrTerminalShellIntegration shellIntegration; // applies only if `program` is empty
+    PrTerminalShellIntegration shellIntegration; // applies only if `program` is empty and the terminal has `fs`
     uint64_t notificationTag;                    // the tag of the desktop notifications that the terminal posts
 
     // Opens a link to a file, with its context. If it is null, the terminal opens the file's URL through the

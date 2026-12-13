@@ -17,7 +17,7 @@ struct ImageCache {
     Array<const PrTextureSource*> returned;     // the images of the frame's requests, each with a reference
 };
 
-ImageCache* imageCacheCreate(PrTaskPool* pool, const PrImageCodecSet* codec, Function<void()> wake) {
+ImageCache* imageCacheCreate(PrTaskPool* pool, PrFileSystem* fs, const PrImageCodecSet* codec, Function<void()> wake) {
     ImageCache* images = new ImageCache();
     images->wake = move(wake);
     // The gallery shows its images, so their colors are read as sRGB.
@@ -25,6 +25,7 @@ ImageCache* imageCacheCreate(PrTaskPool* pool, const PrImageCodecSet* codec, Fun
     images->formats = prTextureFormatSetCreate(formats, 1);
     PrTextureCatalogDesc desc = prTextureCatalogDescDefault(images->formats);
     desc.tasks = pool;
+    desc.fs = fs;
     desc.opened = [](void* PR_NULLABLE context) {
         ImageCache* opened = static_cast<ImageCache*>(context);
         if (opened->wake)

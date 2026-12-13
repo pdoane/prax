@@ -1,9 +1,9 @@
 // Blobs: immutable bytes shared by reference, which whoever made them frees.
 //
-// A blob holds bytes and what frees them. Whatever makes bytes hands them out as a blob: a file that the platform maps
-// (prFileOpen), a resource of the program (prResourceOpen), or a copy. Whatever keeps bytes retains the blob, rather
-// than copying them or holding a mapping of its own, and releases it when it is done. The last release frees the bytes
-// as their maker asked, so the holder never knows how they were made.
+// A blob holds bytes and what frees them. Whatever makes bytes hands them out as a blob: a file that a file system
+// maps, a part of another blob, or a copy. Whatever keeps bytes retains the blob, rather than copying them or holding a
+// mapping of its own, and releases it when it is done. The last release frees the bytes as their maker asked, so the
+// holder never knows how they were made.
 
 #pragma once
 
@@ -128,10 +128,6 @@ PrBlobSource* prBlobSourceCreate(const PrBlobSourceDesc* desc);
 // Creates a source of the bytes of `blob`, which the source retains. The bytes stay in memory as long as the source
 // lives. Use it for bytes that nothing can read again. Its reads complete during the call.
 PrBlobSource* prBlobSourceCreateBlob(PrBlob* blob);
-
-// Creates a source of the file at `path`. Each read opens the file again (prFileOpen) and completes during the call. A
-// read fails with Io if the file cannot be opened.
-PrBlobSource* prBlobSourceCreateFile(PrStringView path);
 
 // Creates a source of `range` of the bytes of `source`, which the new source retains. A read of the new source reads
 // the matching range of `source`.

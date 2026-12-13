@@ -185,7 +185,7 @@ void run(void* PR_NULLABLE context) {
     const PrBlobSource* bytes = job->bytes;
     // The open retains the bytes, so the job's reference goes after the call.
     if (bytes == nullptr)
-        bytes = prBlobSourceCreateFile(nameOf(*job->entry));
+        bytes = prFileSource(names.desc.fs, nameOf(*job->entry));
     PrStringView name = nameOf(*job->entry);
     // The open may complete during the call, which frees the job.
     prTextureFormatSetOpen(names.desc.formats, bytes, name, &names.desc.limits, opened, job);
@@ -322,6 +322,7 @@ void prTextureCatalogDestroy(PrTextureCatalog* PR_NULLABLE catalog) {
 
 PrTextureCatalogState prTextureCatalogSource(PrTextureCatalog* catalog, PrStringView path,
         const PrTextureSource* PR_NULLABLE* PR_NONNULL out) {
+    PR_ASSERT(catalog->desc.fs != nullptr);
     return sourceOf(*catalog, path, nullptr, out);
 }
 

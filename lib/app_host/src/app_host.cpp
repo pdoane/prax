@@ -14,6 +14,7 @@
 #include "pr/count_of.h"
 #include "pr/environment.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/float.h"
 #include "pr/mcp.h"
 #include "pr/mcp_http.h"
@@ -131,6 +132,7 @@ struct Host : PrAppHost {
 
     // Automation, while it is on.
     PrNet* PR_NULLABLE net;
+    PrFileSystem* PR_NULLABLE files;
     PrMcpServer* PR_NULLABLE server;
     PrMcpHttp* PR_NULLABLE endpoint;
     uint16_t port;
@@ -1357,7 +1359,7 @@ void writeRecord(Host* host, PrStringView token) {
     PrRawString directory = prEnvironmentVariable("PR_AUTOMATION_DIRECTORY");
     PrTextBuffer path{};
     if (prRawStringIsEmpty(&directory)) {
-        PrRawString temporary = prFileUserDirectory(PrFileUserDirectory_Temporary);
+        PrRawString temporary = prFileLocationPath(host->files, PrFileLocation_Temporary);
         prTextBufferAppend(&path, prRawStringView(&temporary));
         prFilePathAppend(&path, "prax");
         prFilePathAppend(&path, "automation");
@@ -1366,7 +1368,8 @@ void writeRecord(Host* host, PrStringView token) {
         prTextBufferAppend(&path, prRawStringView(&directory));
     }
     prRawStringReset(&directory);
-    prFileCreateDirectory(prTextBufferView(&path));
+    // The directory holds the records of every application of the user's, which hold their tokens.
+    prFileDirectoryCreate(host->files, prTextBufferView(&path), PrFileDirectoryMode_Private);
     char digits[kPrU64TextMaxBytes];
     uint32_t pid = prEnvironmentProcessId();
     PrRawString file = prRawStringCopy(PrStringView{digits, prU64Format(pid, digits, 10)});
@@ -1399,7 +1402,7 @@ void writeRecord(Host* host, PrStringView token) {
     prJsonWriterEndObject(writer);
     PrStringView text = prJsonWriterText(writer);
     host->record = prRawStringCopy(prTextBufferView(&path));
-    if (!prFileWritePrivate(prRawStringView(&host->record), PrByteView{
+    if (!prFileWritePrivate(host->files, prRawStringView(&host->record), PrByteView{
             reinterpret_cast<const uint8_t*>(text.data),
             text.size,
     })) {
@@ -1411,9 +1414,9 @@ void writeRecord(Host* host, PrStringView token) {
     prTextBufferReset(&path);
 }
 
-// Starts automation if the environment asks for it and the application gave a network.
+// Starts automation if the environment asks for it and the application gave a network and a file system.
 void startAutomation(Host* host) {
-    if (host->net == nullptr || !prAppHostAutomationRequested())
+    if (host->net == nullptr || host->files == nullptr || !prAppHostAutomationRequested())
         return;
     // The token is random, and only the record that the user may read holds it.
     uint8_t bytes[16];
@@ -1464,7 +1467,7 @@ void stopAutomation(Host* host) {
     if (host->server == nullptr)
         return;
     if (!prRawStringIsNull(&host->record))
-        prFileRemove(prRawStringView(&host->record));
+        prFileRemove(host->files, prRawStringView(&host->record));
     prRawStringReset(&host->record);
     // The calls that wait are cancelled, and their jobs' outcomes reach the loop before it stops.
     prNetPostBlocking(host->net, [](void* PR_NULLABLE context) {
@@ -1615,6 +1618,7 @@ PrAppHost* prAppHostCreate(const PrAppHostDesc* desc) {
     host->version = prRawStringCopy(desc->version);
     host->commands = desc->commands;
     host->net = desc->net;
+    host->files = desc->files;
     host->stored = desc->compress == nullptr ? prCompressCodecSetCreate(nullptr, 0) : nullptr;
     host->compress = desc->compress != nullptr ? desc->compress : host->stored;
     host->record = prRawStringNull();

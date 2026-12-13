@@ -427,7 +427,7 @@ void publish(Browser& b) {
 
 // Writes the history to its file, if the platform names a data directory to keep it in.
 void saveHistory(const Browser& b) {
-    if (!b.historyPath.isEmpty() && !historySave(b.historyPath, b.history))
+    if (!b.historyPath.isEmpty() && !historySave(b.files, b.historyPath, b.history))
         printError("browser: cannot save the history to {}\n", b.historyPath);
 }
 

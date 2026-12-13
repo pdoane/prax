@@ -59,7 +59,9 @@
 #include "pr/thread.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
+#include "tools/harness/harness_resources.h"
 
 #include <algorithm>
 #include <chrono>
@@ -243,8 +245,8 @@ void present(void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvasColor)
 bool setUp(Bench& b) {
     b.fonts = prFontSetCreate(nullptr);
     PrFontBundle bundle = PrFontBundle_Complete;
-    prFontBundleInstall(b.fonts, &bundle, 1);
-    b.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    prFontBundleInstall(b.fonts, programResources(), &bundle, 1);
+    b.system = prFontSystemCreate(PrFontSystemBackend_Default, systemFiles());
     prFontSetSetSystem(b.fonts, b.system);
     b.shaper = prTextHarfBuzzCreate();
     b.compress = prCompressCodecSetCreateDefault();
@@ -368,7 +370,7 @@ int main(int argc, char** argv) {
     b.agent = prDomAgentCreate(&agentOptions);
     prDomAgentSetLayoutDone(b.agent, jobDone, &b);
     b.net = prNetNullCreate();
-    PrFetchNetworkDesc fetcherDesc{.net = b.net, .compress = b.compress};
+    PrFetchNetworkDesc fetcherDesc{.net = b.net, .fs = systemFiles(), .compress = b.compress};
     b.fetcher = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetcherDesc);
     PrHtmlHost host = prHtmlHostDefault();
     host.context = &b;

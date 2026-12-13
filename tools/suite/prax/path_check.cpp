@@ -28,6 +28,7 @@
 #include "pr/text_buffer.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 
 using namespace harness;
 using namespace pr;
@@ -72,7 +73,7 @@ float numberOf(PrStringView word) {
 
 Shapes read(PrStringView file) {
     Shapes shapes;
-    BlobRef blob = BlobRef::adopt(prFileOpen(file));
+    BlobRef blob = BlobRef::adopt(prFileOpen(systemFiles(), file));
     if (blob.get() == nullptr) {
         shapes.error = "the file cannot be read";
         return shapes;

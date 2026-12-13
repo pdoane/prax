@@ -12,6 +12,8 @@
 #include "pr/text_harfbuzz.h"
 #include "pr/text_view.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestTextViewCApi(void);

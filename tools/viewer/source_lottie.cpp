@@ -8,12 +8,15 @@
 #include "pr/image_select.h"
 #include "pr/lottie.h"
 
+#include "tools/harness/harness_files.h"
+#include "tools/harness/test_files.h"
 #include "tools/suite/suite_render.h"
 #include "tools/viewer/documents.h"
 
 #include <cmath>
 #include <deque>
 
+using namespace harness;
 using namespace pr;
 using namespace suite;
 
@@ -48,7 +51,7 @@ PrFontSet* lottieFonts() {
     static PrFontSet* fonts = nullptr;
     if (fonts == nullptr) {
         fonts = prFontSetCreate(nullptr);
-        prFontSetSetSystem(fonts, prFontSystemCreate(PrFontSystemBackend_Default));
+        prFontSetSetSystem(fonts, prFontSystemCreate(PrFontSystemBackend_Default, systemFiles()));
         prFontSetSetDefaultFamily(fonts, prFontFamilyFromName("Times"));
     }
     return fonts;

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from tools.gen import generate
 from tools.lint import lint
 from tools.style import layout
 from tools.style import rewrap
@@ -55,7 +56,7 @@ class Discovery(unittest.TestCase):
                      patch.object(lint.Report, 'print', autospec=True,
                                   side_effect=lambda report: printed.append(report) or 1), \
                      patch.object(lint, 'spec_ids', return_value={}), \
-                     patch.object(lint.generate, 'tables', return_value={}), \
+                     patch.object(generate, 'tables', return_value={}), \
                      patch.object(lint.subprocess, 'run',
                                   return_value=SimpleNamespace(stdout='')), \
                      patch('sys.argv', ['lint.py']):
@@ -79,6 +80,12 @@ class Signatures(unittest.TestCase):
         text = ("template <typename T, T* PR_NULLABLE (*Query)(PrDomEvent* PR_NULLABLE), int N>\n"
                 "bool eventText(void* context, PrJsCall* call) {\n    return true;\n}\n")
         self.assertEqual(lint.definitions(text), ["eventText"])
+
+
+class Declarations(unittest.TestCase):
+    def test_a_header_of_macros_declares_nothing_however_its_lines_continue(self):
+        self.assertFalse(lint.declares_anything('#pragma once\n// Macros.\n#define A(x) \\\n    f(x)\n#define B 1\n'))
+        self.assertTrue(lint.declares_anything('#define A(x) \\\n    f(x)\nvoid g();\n'))
 
 
 class RedundantCasts(unittest.TestCase):
@@ -1610,11 +1617,11 @@ class BackendHeaders(unittest.TestCase):
     def test_another_librarys_backend_does_not_include_cores_backends(self):
         report = lint.Report()
         path = os.path.join(lint.ROOT, 'lib/webview/backends/webview2/src/webview_webview2.cpp')
-        lint.check_backend_headers(report, path, '#include "pr/core_windows_file.h"\n#include "pr/windows_string.h"\n',
+        lint.check_backend_headers(report, path, '#include "pr/core_windows_stdio.h"\n#include "pr/windows_string.h"\n',
                                    lint.backend_headers())
         self.assertEqual([message for _, _, _, message in report.problems],
-                         ["pr/core_windows_file.h belongs to the backend %s; a library takes the object from its "
-                          "caller" % lint.backend_headers()["core_windows_file.h"][:-1]])
+                         ["pr/core_windows_stdio.h belongs to the backend %s; a library takes the object from its "
+                          "caller" % lint.backend_headers()["core_windows_stdio.h"][:-1]])
 
 
 class SharedImplementation(unittest.TestCase):
@@ -1825,6 +1832,10 @@ class LineBreaks(unittest.TestCase):
         report = lint.Report()
         lint.check_line_length(report, 'x.cpp', 'g(' + 'a' * 117 + ', b);\n', ())
         self.assertEqual(report.problems, [])
+
+    def test_a_digit_separator_begins_no_character_literal(self):
+        text = 'struct S {\n    long a = 1\'800\'000;\n    void f() {\n        g(u8\'x\', L\'}\', 0x7F\'FF);\n    }\n};\n'
+        self.assertEqual(layout.indented_text(text), text)
 
     def test_a_wrapped_head_is_indented_past_its_body(self):
         indented = layout.indented_text('void f(int a,\n    int b) {\n    g();\n    if (a &&\n        b)\n        h();\n}\n')

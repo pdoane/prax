@@ -36,6 +36,7 @@
 #include "pr/ui.h"
 
 #include "tools/harness/harness_png.h"
+#include "tools/harness/harness_resources.h"
 
 #include "tools/harness/test.h"
 
@@ -117,7 +118,7 @@ struct KitFixture {
 
     explicit KitFixture(const KitFonts& kitFonts = KitFonts{}) {
         fonts = prFontSetCreate(nullptr);
-        prFontBundleInstall(fonts, kitFonts.bundles, kitFonts.bundleCount);
+        prFontBundleInstall(fonts, programResources(), kitFonts.bundles, kitFonts.bundleCount);
         prFontSetSetSystem(fonts, kitFonts.system);
         shaper = prTextHarfBuzzCreate();
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};

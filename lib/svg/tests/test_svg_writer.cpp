@@ -9,6 +9,7 @@
 
 #include "svg/tests/svg_fixture.h"
 #include "tools/harness/harness_textures.h"
+#include "tools/harness/test_files.h"
 
 namespace pr_impl {
 

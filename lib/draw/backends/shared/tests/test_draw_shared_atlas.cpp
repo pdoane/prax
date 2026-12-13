@@ -2,6 +2,8 @@
 #include "pr/draw_shared_atlas.h"
 #include "pr/string.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 using namespace harness;

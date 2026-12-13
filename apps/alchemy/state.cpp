@@ -6,6 +6,7 @@
 #include "pr/ascii.h"
 #include "pr/blob_ref.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/float.h"
 #include "pr/string.h"
 
@@ -23,8 +24,8 @@ constexpr double kHeldEventMaxAge = 5.0;
 // The longest the visit history grows.
 constexpr size_t kHistoryLimit = 100;
 
-Array<uint8_t> readFile(PrStringView path) {
-    BlobRef file = BlobRef::adopt(prFileOpen(path));
+Array<uint8_t> readFile(PrFileSystem* fs, PrStringView path) {
+    BlobRef file = BlobRef::adopt(prFileOpen(fs, path));
     Array<uint8_t> bytes;
     bytes.append(file.bytes().data, uint32_t(file.bytes().size));
     return bytes;
@@ -250,6 +251,7 @@ void adoptCatalog(AppState& state, const ComfyCatalog& catalog) {
 
 // A survey of one folder's models, which a pool thread reads.
 struct Survey {
+    PrFileSystem* fs;
     ModelSurvey* survey;
     uint32_t generation;
     ModelFolder folder;
@@ -267,7 +269,7 @@ void runSurvey(void* PR_NULLABLE context) {
         }
         ModelArchitecture arch = ModelArchitecture_Unknown;
         for (const String& root : job->roots) {
-            arch = readArchitecture(format("{}/{}", root, name));
+            arch = readArchitecture(job->fs, format("{}/{}", root, name));
             if (arch != ModelArchitecture_Unknown)
                 break;
         }
@@ -288,7 +290,7 @@ void startSurvey(AppState& state, ModelFolder folder, Array<String> roots) {
         Lock lock(&state.survey.mutex);
         generation = state.survey.generation;
     }
-    prTaskPoolPost(state.pool, runSurvey, new Survey{&state.survey, generation, folder, move(roots), names});
+    prTaskPoolPost(state.pool, runSurvey, new Survey{state.fs, &state.survey, generation, folder, move(roots), names});
 }
 
 // Applies an event to the state. Returns false if it names a prompt that no job has yet, which the caller holds.
@@ -564,7 +566,7 @@ bool generate(AppState& state) {
         setStatus(state, "Submitted the run.");
         return true;
     }
-    s.sourceBytes = readFile(s.sampling.sourcePath);
+    s.sourceBytes = readFile(state.fs, s.sampling.sourcePath);
     const PrTextureSource* source = imageDecode(state.codec, s.sourceBytes.data(), s.sourceBytes.count());
     if (source == nullptr) {
         setStatus(state, format("Could not read {}.", prFilePathName(s.sampling.sourcePath)));
@@ -670,7 +672,7 @@ const ProvenanceRecord* PR_NULLABLE selectedRecord(AppState& state) {
         state.selectedRecordPath = entry->path;
         state.selectedRecordRevision = state.gallery.revision;
         state.selectedRecord = ProvenanceRecord{};
-        Array<uint8_t> bytes = readFile(entry->path);
+        Array<uint8_t> bytes = readFile(state.fs, entry->path);
         provenanceRead(bytes, state.compress, &state.selectedRecord);
         // The run that produced the image opens first, since it is what the record is asked about.
         state.recordOpen.clear();
@@ -937,7 +939,7 @@ PrUVec2 selectedPixels(AppState& state, Array<uint8_t>* pixels) {
     const GalleryEntry* entry = gallerySelected(state.gallery);
     if (entry == nullptr)
         return PrUVec2{0, 0};
-    Array<uint8_t> bytes = readFile(entry->path);
+    Array<uint8_t> bytes = readFile(state.fs, entry->path);
     PrImageSource source{};
     source.memory = bytes;
     PrImageDecoder* decoder = prImageDecoderCreate(state.codec);

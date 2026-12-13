@@ -9,6 +9,7 @@
 #include "pr/compress.h"
 #include "pr/count_of.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/float.h"
 #include "pr/image.h"
 #include "pr/integer.h"
@@ -496,14 +497,14 @@ bool isUnder(PrStringView path, PrStringView directory) {
 }
 
 // Returns true if the normalized absolute `path` is in a temporary directory: /tmp, /var/tmp, /dev/shm, the user's
-// temporary directory, or their real paths on Apple's platforms.
-bool isTemporary(PrStringView path) {
+// temporary directory of `fs`, or their real paths on Apple's platforms.
+bool isTemporary(PrFileSystem* fs, PrStringView path) {
     static constexpr PrStringView kDirectories[] = {"/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp"};
     for (PrStringView directory : kDirectories) {
         if (isUnder(path, directory))
             return true;
     }
-    PrRawString temporary = prFileUserDirectory(PrFileUserDirectory_Temporary);
+    PrRawString temporary = prFileLocationPath(fs, PrFileLocation_Temporary);
     bool under = false;
     if (prRawStringView(&temporary).size != 0) {
         PrRawString directory = prFilePathAbsolute(prRawStringView(&temporary), "");
@@ -529,7 +530,8 @@ bool contains(PrStringView text, PrStringView part) {
 // user's credentials to its host. A temporary file that passes these checks is deleted, whether or not the read
 // succeeds. Returns false for any failure, and the program learns only that the read failed.
 bool readFile(Vterm* vterm, const GraphicsCommand& command, PrStringView payload, uint64_t limit, RawArray<uint8_t>* out) {
-    if ((vterm->graphics.flags & PrVtermImageFlag_Files) == 0)
+    PrFileSystem* fs = vterm->graphics.files;
+    if (fs == nullptr)
         return false;
     RawArray<char> decoded;
     decoded.resize(uint32_t(prBase64DecodedCapacity(payload.size)));
@@ -548,14 +550,14 @@ bool readFile(Vterm* vterm, const GraphicsCommand& command, PrStringView payload
         (isUnder(absolute, "/dev") && !(temporary && isUnder(absolute, "/dev/shm")));
     bool allowed = absolute.size != 0 && !sensitive;
     if (temporary)
-        allowed = allowed && isTemporary(absolute) && contains(absolute, "tty-graphics-protocol");
+        allowed = allowed && isTemporary(fs, absolute) && contains(absolute, "tty-graphics-protocol");
     PrFileInfo info{};
     bool read = false;
-    if (allowed && prFileInfo(absolute, &info) && info.kind == PrFileKind_Regular &&
+    if (allowed && prFileInfo(fs, absolute, &info) && info.kind == PrFileKind_Regular &&
             info.size <= limit + command.offset) {
         uint64_t end = command.size != 0 ? uint64_t(command.offset) + command.size : info.size;
         bool fits = end <= info.size && end > command.offset && end - command.offset <= limit;
-        PrBlob* blob = fits ? prFileOpen(absolute) : nullptr;
+        PrBlob* blob = fits ? prFileOpen(fs, absolute) : nullptr;
         if (blob != nullptr) {
             PrByteView mapped = prBlobBytes(blob);
             if (mapped.size >= end) {
@@ -566,7 +568,7 @@ bool readFile(Vterm* vterm, const GraphicsCommand& command, PrStringView payload
         }
     }
     if (allowed && temporary)
-        prFileRemove(absolute);
+        prFileRemove(fs, absolute);
     prRawStringReset(&path);
     return read;
 }
@@ -983,7 +985,7 @@ bool supportsKey(const Vterm* vterm, char action, char key, PrStringView value) 
         case 'f':
             return transmits && (value == "24" || value == "32" || (value == "100" && graphics.imageCodec != nullptr));
         case 't':
-            return transmits && (value == "f" || value == "t") && (graphics.flags & PrVtermImageFlag_Files) != 0;
+            return transmits && (value == "f" || value == "t") && graphics.files != nullptr;
         case 'o':
             return transmits && value == "z" && graphics.compressCodec != nullptr;
         case 's':
@@ -1273,7 +1275,7 @@ void appendPlaceholders(const Vterm* vterm, VtermScreenKind kind, uint32_t index
 
 void vtermGraphicsInit(VtermGraphics* graphics, const PrVtermDesc* desc) {
     graphics->budget = desc->imageBytes;
-    graphics->flags = desc->imageFlags;
+    graphics->files = desc->imageFiles;
     graphics->compressCodec = desc->compressCodec;
     graphics->imageCodec = desc->imageCodec;
     graphics->cellPixels = kDefaultCellPixels;

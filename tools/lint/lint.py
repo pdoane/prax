@@ -135,10 +135,13 @@ def check_public_includes(report, path, text):
 
 def declares_anything(text):
     """Returns true if a file has code, not just preprocessor lines. A header of only macros has no names to put in a
-    namespace."""
+    namespace. A preprocessor line continues onto the next while it ends in a backslash."""
+    directive = False
     for line in text.split("\n"):
         line = line.strip()
-        if not line or line.startswith(("#", "//", "/*", "*")):
+        continued = directive
+        directive = (continued or line.startswith("#")) and line.endswith("\\")
+        if continued or not line or line.startswith(("#", "//", "/*", "*")):
             continue
         return True
     return False
@@ -689,27 +692,21 @@ WRAPPERS = {
     "lib/audio/backends/windows/src/audio_windows.cpp": {"audioclient.h", "avrt.h", "mmdeviceapi.h", "mmreg.h",
                                                          "objbase.h", "windows.h"},
     "lib/compress/backends/apple/src/compress_apple.cpp": {"compression.h"},
-    "lib/core/backends/apple/src/core_apple_resource.mm": {"Foundation/Foundation.h"},
     "lib/core/backends/apple/src/core_apple_time.cpp": {"mach/mach_time.h"},
     "lib/core/backends/libc/src/core_libc.cpp": {"malloc.h", "malloc/malloc.h", "stdlib.h"},
     "lib/core/backends/mimalloc/src/core_mimalloc.cpp": {"malloc.h", "malloc/malloc.h", "stdlib.h"},
     "lib/core/backends/posix/src/core_posix_environment.cpp": {"stdlib.h", "string.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_fail.cpp": {"TargetConditionals.h", "execinfo.h", "signal.h", "stdio.h",
                                                         "stdlib.h", "string.h", "unistd.h"},
-    "lib/core/backends/posix/src/core_posix_file.cpp": {"dirent.h", "errno.h", "fcntl.h", "poll.h", "stdio.h",
-                                                        "stdlib.h", "string.h", "sys/event.h", "sys/inotify.h",
-                                                        "sys/mman.h", "sys/stat.h", "sys/syscall.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_random.cpp": {"stdlib.h", "unistd.h"},
-    "lib/core/backends/posix/src/core_posix_resource.cpp": {"limits.h", "unistd.h"},
+    "lib/core/backends/posix/src/core_posix_stdio.cpp": {"errno.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_thread.cpp": {"errno.h", "pthread.h", "stdlib.h", "time.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_time.cpp": {"time.h"},
     "lib/core/backends/posix/src/core_posix_vmem.cpp": {"sys/mman.h"},
-    "lib/core/backends/web/src/core_web_resource.cpp": {"stdlib.h", "string.h"},
     "lib/core/backends/windows/src/core_windows_environment.cpp": {"stdlib.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_fail.cpp": {"stdio.h", "windows.h"},
-    "lib/core/backends/windows/src/core_windows_file.cpp": {"stdio.h", "stdlib.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_random.cpp": {"bcrypt.h", "windows.h"},
-    "lib/core/backends/windows/src/core_windows_resource.cpp": {"windows.h"},
+    "lib/core/backends/windows/src/core_windows_stdio.cpp": {"windows.h"},
     "lib/core/backends/windows/src/core_windows_thread.cpp": {"process.h", "stdlib.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_time.cpp": {"windows.h"},
     "lib/core/backends/windows/src/core_windows_vmem.cpp": {"windows.h"},
@@ -718,6 +715,10 @@ WRAPPERS = {
     "lib/core/platform/windows/src/windows_string.cpp": {"windows.h"},
     "lib/core/src/checksum.cpp": {"arm_acle.h", "immintrin.h"},
     "lib/core/src/thread.cpp": {"sanitizer/tsan_interface.h"},
+    "lib/file/backends/posix/src/file_posix.cpp": {"dirent.h", "errno.h", "fcntl.h", "poll.h", "stdio.h", "stdlib.h",
+                                                   "string.h", "sys/event.h", "sys/file.h", "sys/inotify.h",
+                                                   "sys/mman.h", "sys/stat.h", "sys/syscall.h", "unistd.h"},
+    "lib/file/backends/windows/src/file_windows.cpp": {"stdio.h", "stdlib.h", "windows.h"},
     "lib/font/backends/coretext/src/font_coretext.cpp": {"CoreText/CoreText.h"},
     "lib/font/backends/directwrite/src/font_directwrite.cpp": {"dwrite_3.h", "windows.h"},
     "lib/gpu/backends/d3d11/src/gpu_d3d11.cpp": {"d3d11_4.h", "stdio.h"},
@@ -744,6 +745,11 @@ WRAPPERS = {
                                                          "sys/ioctl.h", "sys/syscall.h", "sys/sysctl.h",
                                                          "sys/wait.h", "termios.h", "unistd.h"},
     "lib/process/backends/windows/src/process_windows.cpp": {"windows.h"},
+    "lib/resource/backends/apple/src/resource_apple.cpp": {"CoreFoundation/CoreFoundation.h", "limits.h", "string.h"},
+    "lib/resource/backends/linux/src/resource_linux.cpp": {"limits.h", "unistd.h"},
+    "lib/resource/backends/shared/src/resource_shared_posix.cpp": {"fcntl.h", "sys/mman.h", "sys/stat.h", "unistd.h"},
+    "lib/resource/backends/web/src/resource_web.cpp": {"stdlib.h", "string.h"},
+    "lib/resource/backends/windows/src/resource_windows.cpp": {"windows.h"},
     "lib/text/backends/coretext/src/text_coretext.cpp": {"CoreText/CoreText.h"},
     "lib/tls/backends/apple/src/tls_apple.cpp": {"Network/Network.h", "Security/Security.h", "stdlib.h"},
     "lib/tls/backends/openssl/src/tls_openssl.cpp": {"openssl/err.h", "openssl/ssl.h", "openssl/x509v3.h"},
@@ -758,7 +764,8 @@ WRAPPERS = {
     "tools/harness/net_peer.cpp": {"stdlib.h"},
     "tools/viewer/source_pdf.cpp": {"CoreGraphics/CoreGraphics.h"},
     # The tests that check a backend against the facility that it wraps, which they reach directly.
-    "lib/core/backends/windows/tests/test_core_windows_file.cpp": {"windows.h"},
+    "lib/file/backends/posix/tests/test_file_posix.cpp": {"stdio.h", "sys/stat.h"},
+    "lib/file/backends/windows/tests/test_file_windows.cpp": {"windows.h"},
     "lib/gpu/backends/d3d12/tests/test_gpu_d3d12.cpp": {"d3d12.h", "windows.h"},
     "lib/gpu/backends/vulkan/tests/test_gpu_vulkan.cpp": {"vulkan/vulkan_core.h", "windows.h"},
     "lib/gpu/backends/vulkan/tests/test_gpu_vulkan_memory.cpp": {"vulkan/vulkan_core.h"},
@@ -1721,7 +1728,8 @@ def check_include_paths(report, path, text):
 # harness's doctest header stands in for doctest's own, so it sorts and is allowed as doctest is (check_test_include).
 THIRD_PARTY = {
     "tools/harness/test.h": ("lib/*/tests/*", "examples/*/tests/*", "apps/*/tests/*", "tools/*/tests/*",
-                             "tools/harness/kit_fixture.h", "tools/harness/test.cpp"),
+                             "tools/harness/kit_fixture.h", "tools/harness/test.cpp",
+                             "tools/harness/test_files.cpp"),
     "mimalloc.h": ("lib/core/backends/mimalloc/src/core_mimalloc.cpp",),
     "doctest/doctest.h": DOCTEST_OWNERS,
     "rlottie.h": ("compare/lottie/rlottie_reference.cpp",),
@@ -1984,11 +1992,12 @@ def binding_layer(path):
 def check_binding_includes(report, path, text):
     """A binding reaches every module through its public API, its own module's too. It includes public headers, which
     include the language layers of core and of other modules, and its own layer's implementation, never a module's
-    implementation."""
+    implementation. Its tests also include the test harness and the files that every test reads with."""
     layer = binding_layer(path)
+    harness = ("tools/harness/test.h", "tools/harness/test_files.h")
     for match in re.finditer(r'^#include "([^"]+)"', text, re.M):
         header = match.group(1)
-        if not (header.startswith("pr/") or header.startswith(layer) or header == "tools/harness/test.h"):
+        if not (header.startswith("pr/") or header.startswith(layer) or header in harness):
             report.add(path, line_of(text, match.start()), "binding-include",
                        "a binding includes %s, which is not public API" % header)
 
@@ -2195,9 +2204,10 @@ def check_homes(report, headers, sources, texts):
 # as PrIRect is of PrRect, is a tag of its own.
 TAGS = {
     "lib/core": ("Adler32", "Ascii", "Base64", "Blob", "ByteView", "Condition", "Core", "Crash", "Crc32",
-                 "DVec2", "Environment", "F32", "F64", "Fail", "File", "Float16", "Hash", "I64", "IVec2", "Mem", "Memory",
-                 "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString", "Resource", "Sha1", "Status", "String",
-                 "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8", "Xxh64"),
+                 "DVec2", "Environment", "F32", "F64", "Fail", "FilePath", "Float16", "Hash", "I64", "IVec2", "Mem",
+                 "Memory", "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString", "Sha1", "Status", "Stdio",
+                 "String", "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8",
+                 "Xxh64"),
     "lib/date_time": ("DateTime", "TimeZone"),
     "lib/geom": ("Affine2", "Affine4", "Corner", "DAffine2", "DMatrix3", "DMatrix4", "IRect", "Matrix3", "Matrix4",
                  "Rect"),
@@ -2208,6 +2218,7 @@ TAGS = {
     "lib/webview": ("WebView",),
     "lib/mathml": ("MathMl",),
     "lib/icons": ("Icon",),
+    "lib/resource": ("Resource", "Resources"),
 }
 
 # The vocabulary modules, whose headers declare names of several tags rather than of their own.

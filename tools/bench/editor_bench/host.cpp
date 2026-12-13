@@ -7,7 +7,11 @@
 #include "pr/layout_frame.h"
 #include "pr/text_harfbuzz.h"
 
+#include "tools/harness/harness_resources.h"
+
 namespace editor_bench {
+
+using namespace harness;
 
 namespace {
 
@@ -51,7 +55,7 @@ void destroyTree(Host& host) {
 bool hostOpen(Host& host) {
     host.fonts = prFontSetCreate(nullptr);
     PrFontBundle bundle = PrFontBundle_Complete;
-    if (prFontBundleInstall(host.fonts, &bundle, 1) == 0)
+    if (prFontBundleInstall(host.fonts, programResources(), &bundle, 1) == 0)
         return false;
     host.shaper = prTextHarfBuzzCreate();
     host.paths = prPathCacheCreate();

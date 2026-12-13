@@ -43,10 +43,10 @@ const PrFont* adjusted;
 Array<const PrFont*> matchedFonts;      // a reference to each font that a match returned
 PrDrawGlyphDecoder* svgDecoder;         // the drawings' own decoder, created on first use
 
-// Returns the blob of the font file `file`, the resource fonts/<file>, which is empty if the program has no such
-// resource.
+// Returns the blob of the font file `file`, fonts/<file> of the drawings' resources, which is empty if they have no
+// such file.
 BlobRef fontBlob(const char* file) {
-    return BlobRef::adopt(prResourceOpen(format("fonts/{}", file)));
+    return BlobRef::adopt(prResourcesOpen(drawingResources(), format("fonts/{}", file)));
 }
 
 void addFile(PrFontSet* set, const PrFontFaceDescriptor& descriptor, const char* file) {
@@ -82,7 +82,7 @@ PrFontSet* fontsOfFiles() {
 PrFontSet* fontsOfSystem() {
     if (systemSet == nullptr) {
         systemSet = prFontSetCreate(nullptr);
-        fontSystem = prFontSystemCreate(PrFontSystemBackend_Default);
+        fontSystem = prFontSystemCreate(PrFontSystemBackend_Default, drawingFiles());
         prFontSetSetSystem(systemSet, fontSystem);
     }
     return systemSet;

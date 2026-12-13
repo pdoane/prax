@@ -292,6 +292,7 @@ struct TextEditor {
     PrTextFont* font;
     PrUiPalette palette;            // the colors of the latest frame
     PrApp* PR_NULLABLE app;
+    PrFileSystem* PR_NULLABLE fs;                // null for an editor only of texts of no file
     PrProcessLauncher* PR_NULLABLE launcher;
     PrSyntaxRegistry* PR_NULLABLE languages;
     PrCommandRegistry* commands;
@@ -374,16 +375,16 @@ PrStringView folderOf(PrStringView path) {
     return PrStringView{path.data, end > 1 ? end - 1 : end};
 }
 
-// Returns the workspace of the file at `path`: the nearest folder above it that holds .git, or its own folder. The
-// caller releases it with prRawStringReset.
-PrRawString workspaceOf(PrStringView path) {
+// Returns the workspace of the file at `path` of `fs`: the nearest folder above it that holds .git, or its own folder.
+// The caller releases it with prRawStringReset.
+PrRawString workspaceOf(PrFileSystem* fs, PrStringView path) {
     PrStringView folder = folderOf(path);
     PrRawString probe = prRawStringEmpty();
     for (PrStringView at = folder; at.size != 0;) {
         prRawStringReplace(&probe, at);
         prRawStringAppend(&probe, "/.git");
         PrFileInfo info{};
-        if (prFileInfo(prRawStringView(&probe), &info)) {
+        if (prFileInfo(fs, prRawStringView(&probe), &info)) {
             prRawStringReset(&probe);
             return prRawStringCopy(at);
         }
@@ -415,7 +416,7 @@ void attachServer(TextEditor* editor, TextEditorDocument* document) {
     int32_t config = configOf(editor, document->language->name);
     if (config < 0)
         return;
-    PrRawString root = workspaceOf(prRawStringView(&document->path));
+    PrRawString root = workspaceOf(editor->fs, prRawStringView(&document->path));
     TextEditorServer* server = nullptr;
     for (uint32_t i = 0; i < editor->servers.count && server == nullptr; ++i) {
         TextEditorServer* running = editor->servers.data[i];
@@ -924,9 +925,10 @@ TextEditorDocument* PR_NULLABLE documentFromPath(const TextEditor* editor, PrStr
             return editor->documents.data[i];
     }
     // A path from elsewhere, as a language server's URI gives one, may spell a document's file another way.
-    for (uint32_t i = 0; i < editor->documents.count; ++i) {
+    PrFileSystem* fs = editor->fs;
+    for (uint32_t i = 0; fs != nullptr && i < editor->documents.count; ++i) {
         const PrRawString& own = editor->documents.data[i]->path;
-        if (!prRawStringIsEmpty(&own) && prFileSame(prRawStringView(&own), path))
+        if (!prRawStringIsEmpty(&own) && prFileSame(fs, prRawStringView(&own), path))
             return editor->documents.data[i];
     }
     return nullptr;
@@ -945,10 +947,11 @@ PrStatus saveDocument(TextEditorDocument* document) {
                 restored.push('\r');
             restored.push(uint8_t(text.data[i]));
         }
-        ok = prFileWrite(prRawStringView(&document->path), PrByteView{restored.data, restored.count});
+        PrByteView bytes{restored.data, restored.count};
+        ok = prFileWrite(document->editor->fs, prRawStringView(&document->path), bytes);
         restored.reset();
     } else {
-        ok = prFileWrite(prRawStringView(&document->path), prStringBytes(text));
+        ok = prFileWrite(document->editor->fs, prRawStringView(&document->path), prStringBytes(text));
     }
     if (!ok)
         return PrStatus_Io;
@@ -1578,7 +1581,7 @@ void registerCommands(TextEditor* e) {
         if (young == nullptr || prRawStringIsEmpty(&young->path) || young->loading)
             return;
         // The saved text is a document of no file of its own, of the media type and so the language of the document.
-        PrBlob* file = prFileOpen(prRawStringView(&young->path));
+        PrBlob* file = prFileOpen(editor.fs, prRawStringView(&young->path));
         if (file == nullptr) {
             setStatus(&editor, "the saved file cannot be read");
             return;
@@ -2187,6 +2190,7 @@ PrTextEditor* prTextEditorCreate(const PrTextEditorDesc* desc) {
     editor->font = desc->font;
     prTextFontRetain(desc->font);
     editor->app = desc->app;
+    editor->fs = desc->fs;
     editor->launcher = desc->launcher;
     editor->languages = desc->languages;
     editor->commands = desc->commands;
@@ -2493,7 +2497,10 @@ PrStatus prTextEditorDocumentCreate(PrTextEditor* editor, const PrTextEditorDocu
     PrBlob* file = nullptr;
     bool crlf = false;
     if (!desc->path.isEmpty()) {
-        file = prFileOpen(desc->path);
+        // A document of a file exists only in an editor with a file system.
+        if (editor->fs == nullptr)
+            return PrStatus_NotSupported;
+        file = prFileOpen(editor->fs, desc->path);
         if (file == nullptr)
             return PrStatus_NotFound;
         PrByteView mapping = prBlobBytes(file);
@@ -2626,7 +2633,7 @@ PrStringView prTextEditorDocumentPath(const PrTextEditorDocument* document) {
 PrRawString prTextEditorDocumentWorkspace(const PrTextEditorDocument* document) {
     if (prRawStringIsEmpty(&document->path))
         return prRawStringNull();
-    return workspaceOf(prRawStringView(&document->path));
+    return workspaceOf(document->editor->fs, prRawStringView(&document->path));
 }
 
 const PrSyntaxLanguage* PR_NULLABLE prTextEditorDocumentLanguage(const PrTextEditorDocument* document) {

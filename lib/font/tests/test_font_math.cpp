@@ -13,6 +13,7 @@
 #include "pr/string.h"
 
 #include "tools/harness/font_tables.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

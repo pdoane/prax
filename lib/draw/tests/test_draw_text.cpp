@@ -6,6 +6,7 @@
 #include "pr/vec.h"
 
 #include "draw/src/draw_glyph.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

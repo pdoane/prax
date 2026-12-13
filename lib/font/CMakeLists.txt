@@ -17,7 +17,7 @@ pr_library(font INCLUDE include
     GENERATED mathml
     src/font_math_unicode.cpp
 )
-target_link_libraries(pr_font PUBLIC prax::path prax::compress prax::geom prax::locale prax::color PRIVATE
+target_link_libraries(pr_font PUBLIC prax::path prax::compress prax::file prax::geom prax::locale prax::color PRIVATE
                                      prax::core_cpp)
 
 # FreeType, without any of the optional libraries that it can use, and the backend of font hinters built on it.
@@ -55,7 +55,8 @@ if (PR_DEVELOP)
         tests/test_hvgl.cpp
         tests/test_woff.cpp
     )
-    target_link_libraries(font_tests PRIVATE prax::compress_select prax::font_select prax::image_select prax::path)
+    target_link_libraries(font_tests PRIVATE prax::compress_select prax::file prax::font_select prax::image_select prax::path
+                                             harness_files test_files)
     target_compile_definitions(font_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
     if (TARGET pr_font_freetype)
         target_link_libraries(font_tests PRIVATE prax::font_freetype)

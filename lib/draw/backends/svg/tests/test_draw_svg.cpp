@@ -10,6 +10,7 @@
 #include "pr/string_ops.h"
 
 #include "tools/harness/harness_textures.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

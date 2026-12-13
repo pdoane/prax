@@ -27,6 +27,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/float.h"
 #include "pr/font.h"
 #include "pr/gpu.h"
@@ -35,7 +36,7 @@
 #include "pr/media_select.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
-#include "pr/resource.h"
+#include "pr/resource_select.h"
 #include "pr/status.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
@@ -50,6 +51,8 @@ using namespace pr;
 // The window, the device that it renders on, and the video that it plays.
 struct Window {
     PrStringView path{};            // the video that the arguments name, or empty for the example's own
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrApp* app = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
@@ -332,7 +335,7 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
 bool openVideo(Window& w) {
     // The example's own video is its resource, and a video that the arguments name is a file of the host.
     PrStringView path = w.path;
-    PrBlob* video = path.isEmpty() ? prResourceOpen("cat.mp4") : prFileOpen(path);
+    PrBlob* video = path.isEmpty() ? prResourcesOpen(w.resources, "cat.mp4") : prFileOpen(w.files, path);
     if (path.isEmpty())
         path = "cat.mp4";
     if (video == nullptr) {
@@ -350,7 +353,7 @@ bool openVideo(Window& w) {
     }
     // The text that the video fills is set in the heaviest weight of the example's font, so that the letters show much
     // of the picture.
-    if (BlobRef resource = BlobRef::adopt(prResourceOpen("font_bundle/NotoSans[wdth,wght].ttf"))) {
+    if (BlobRef resource = BlobRef::adopt(prResourcesOpen(w.resources, "font_bundle/NotoSans[wdth,wght].ttf"))) {
         const PrFont* base = nullptr;
         if (prFontCreate(resource, 0, nullptr, &base) == PrStatus_Ok) {
             const PrFontVariation heavy{PR_FONT_TAG('w', 'g', 'h', 't'), 900};
@@ -373,16 +376,30 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Composes the window: the host, the pool, the video, the list and the text's shaper. The device is created on the pool
-// while the video and the window open, and its end wakes the application. The window renders once the device is ready,
-// and its close stops the application.
+// Composes the window: the files and resources that the video is read from, the host, the pool, the video, the list and
+// the text's shaper. The device is created on the pool while the video and the window open, and its end wakes the
+// application. The window renders once the device is ready, and its close stops the application.
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
+    w.files = prFileSystemCreate(PrFileBackend_Default);
+    w.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (w.files == nullptr || w.resources == nullptr) {
+        printError("video: the build has no file system, or the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     w.commands = prCommandRegistryCreate();
     w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     w.compress = prCompressCodecSetCreateDefault();
-    PrAppHostDesc host{.app = app, .name = "video", .commands = w.commands, .net = w.net, .compress = w.compress};
+    PrAppHostDesc host{
+        .app = app,
+        .name = "video",
+        .commands = w.commands,
+        .net = w.net,
+        .files = w.files,
+        .compress = w.compress,
+    };
     w.host = prAppHostCreate(&host);
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     requestDevice(w);
@@ -428,6 +445,8 @@ void shutdown(void* context, PrApp*) {
     prMediaDecoderDestroy(w.decoder);
     prMediaCodecDestroy(w.codec);
     prTaskPoolDestroy(w.pool);
+    prResourcesDestroy(w.resources);
+    prFileSystemDestroy(w.files);
     prAppHostDestroy(w.host);
     prCompressCodecSetDestroy(w.compress);
     prNetDestroy(w.net);

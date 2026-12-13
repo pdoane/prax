@@ -12,8 +12,9 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// Creates the DirectWrite system, or returns null if DirectWrite is not available.
-PrFontSystem* PR_NULLABLE prFontDirectWriteCreate(void);
+// Creates the DirectWrite system, whose fonts' files the sets read through `fs`, which must outlive it, or returns null
+// if DirectWrite is not available.
+PrFontSystem* PR_NULLABLE prFontDirectWriteCreate(PrFileSystem* fs);
 
 #if defined(__cplusplus)
 }

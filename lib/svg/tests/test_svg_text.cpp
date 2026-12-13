@@ -15,6 +15,7 @@
 #include "dom/src/dom_node.h"
 #include "svg/src/svg_document.h"
 #include "svg/src/svg_font.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

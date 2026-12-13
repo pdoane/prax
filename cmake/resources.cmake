@@ -25,11 +25,11 @@ function(pr_resources target)
     set_property(TARGET ${target} APPEND PROPERTY PR_RESOURCES ${ARGN})
 endfunction()
 
-# Fails unless `name`, a resource of `program`, is well formed (prResourceNameIsValid).
+# Fails unless `name`, a resource of `program`, is a path confined to its resources (prFilePathIsConfined).
 function(_pr_check_resource_name program name)
     string(REPLACE "/" ";" parts "${name}")
     if (name MATCHES "^/|//|/$|\\\\" OR "." IN_LIST parts OR ".." IN_LIST parts OR name STREQUAL "")
-        message(FATAL_ERROR "the resource ${name} of ${program} is not a well-formed name (pr/resource.h)")
+        message(FATAL_ERROR "the resource ${name} of ${program} is not a confined path (prFilePathIsConfined)")
     endif()
 endfunction()
 

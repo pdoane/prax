@@ -45,6 +45,7 @@
 
 #include "tools/harness/compare.h"
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/harness_png.h"
 #include "tools/suite/suite_render.h"
 
@@ -266,7 +267,7 @@ PrFontSet* lottieFonts() {
     static LottieFonts text;
     if (text.fonts == nullptr) {
         text.fonts = prFontSetCreate(nullptr);
-        prFontSetSetSystem(text.fonts, prFontSystemCreate(PrFontSystemBackend_Default));
+        prFontSetSetSystem(text.fonts, prFontSystemCreate(PrFontSystemBackend_Default, systemFiles()));
         prFontSetSetDefaultFamily(text.fonts, prFontFamilyFromName("Times"));
     }
     return text.fonts;

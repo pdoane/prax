@@ -17,12 +17,14 @@ target_link_libraries(compress_bench PRIVATE prax::compress_select)
 pr_harness(ui_bench prax::layout ui_bench.cpp)
 target_link_libraries(ui_bench PRIVATE)
 target_link_libraries(ui_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(ui_bench PRIVATE prax::file harness_files)
 target_compile_definitions(ui_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
 # What editing text costs at each size of document, which ./dev.sh bench text-edit runs.
 pr_harness(text_edit_bench prax::text_edit text_edit_bench.cpp)
 target_link_libraries(text_edit_bench PRIVATE prax::font prax::layout)
 target_link_libraries(text_edit_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(text_edit_bench PRIVATE prax::file harness_files)
 target_compile_definitions(text_edit_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
 # What a windowed view costs at each size of document, which ./dev.sh bench text-view runs.
@@ -31,6 +33,7 @@ target_link_libraries(text_view_bench PRIVATE prax::draw_select prax::gpu_select
                                               prax::layout prax::mime prax::syntax)
 target_link_libraries(text_view_bench PRIVATE prax::syntax_select)
 target_link_libraries(text_view_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(text_view_bench PRIVATE prax::file harness_files)
 target_compile_definitions(text_view_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
 # The vterm benchmark (./dev.sh bench vterm), which writes program output to lib/vterm. The vterm comparison builds the
@@ -74,6 +77,7 @@ target_link_libraries(editor_bench PRIVATE prax::gpu_select prax::components_kit
                                            pr_warnings)
 target_link_libraries(editor_bench PRIVATE prax::text_harfbuzz)
 target_link_libraries(editor_bench PRIVATE prax::draw_fragment)
+target_link_libraries(editor_bench PRIVATE harness_files harness_resources)
 pr_font_bundle_resources(editor_bench Complete)
 
 # What a long document costs to load, scroll, hover, navigate and resize. ./dev.sh bench long-doc runs it.
@@ -86,6 +90,7 @@ target_link_libraries(doc_bench PRIVATE prax::text_harfbuzz)
 target_link_libraries(doc_bench PRIVATE prax::net_null)
 target_link_libraries(doc_bench PRIVATE prax::task_select)
 target_link_libraries(doc_bench PRIVATE prax::draw_fragment)
+target_link_libraries(doc_bench PRIVATE harness_files harness_resources)
 pr_font_bundle_resources(doc_bench Complete)
 
 # What each drawing of draw_features costs to record and render with each backend, which needs the examples' drawings.
@@ -98,6 +103,7 @@ if ((APPLE OR WIN32) AND PR_EXAMPLES)
 
                                              prax::draw prax::gpu pr_warnings)
     target_link_libraries(draw_bench PRIVATE prax::text_select)
+    target_link_libraries(draw_bench PRIVATE harness_files harness_resources)
 endif()
 
 # The documents of suites/prax-limits, whose content multiplies or runs long, drawn and printed, which ./dev.sh bench
@@ -105,4 +111,5 @@ endif()
 pr_harness(limits_bench prax::html limits_bench.cpp)
 target_link_libraries(limits_bench PRIVATE prax::dom prax::draw prax::font prax::layout prax::lottie prax::svg prax::text)
 target_link_libraries(limits_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(limits_bench PRIVATE prax::file harness_files)
 target_compile_definitions(limits_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")

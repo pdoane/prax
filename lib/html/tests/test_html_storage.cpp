@@ -2,16 +2,40 @@
 //
 // html - https://html.spec.whatwg.org/multipage/webstorage.html
 
+#include "pr/array.h"
+#include "pr/file.h"
 #include "pr/html_page.h"
 #include "pr/html_storage.h"
 #include "pr/string.h"
 #include "pr/task_builtin.h"
 
+#include "tools/harness/harness_files.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {
 
+using namespace harness;
+
 namespace {
+
+// Removes the contents of the directory at `path`, including subdirectories, which the tests make and hold no links.
+void removeWithin(const String& path) {
+    struct Found {
+        Array<String> files;
+        Array<String> directories;
+    } found;
+    prFileDirectoryEachEntry(systemFiles(), path, [](void* PR_NULLABLE context, const PrFileDirectoryEntry* entry) {
+        Found& f = *static_cast<Found*>(context);
+        (entry->info.kind == PrFileKind_Directory ? f.directories : f.files).push(String(entry->name));
+    }, &found);
+    for (const String& file : found.files)
+        REQUIRE(prFileRemove(systemFiles(), format("{}/{}", path, file)));
+    for (const String& directory : found.directories) {
+        removeWithin(format("{}/{}", path, directory));
+        REQUIRE(prFileRemove(systemFiles(), format("{}/{}", path, directory)));
+    }
+}
 
 String textOf(PrRawString value) {
     String text = String::adopt(value);
@@ -35,9 +59,11 @@ PrHtmlPage* openAt(PrHtmlStorageProvider* local, PrHtmlStorageProvider* PR_NULLA
 using namespace pr_impl;
 
 TEST_CASE("a window's storage is its document's origin's area, which a provider on disk keeps") {
+    // The provider starts in an empty directory, rather than in one that an earlier run, of another build, left.
     const String directory = format("{}/storage", PR_HTML_TEST_DIR);
+    removeWithin(directory);
     PrTaskPool* pool = prTaskBuiltinCreate(1);
-    PrHtmlStorageProviderDesc disk{.directory = directory, .quotaBytes = 16, .pool = pool};
+    PrHtmlStorageProviderDesc disk{.fs = systemFiles(), .directory = directory, .quotaBytes = 16, .pool = pool};
     PrHtmlStorageProvider* local = prHtmlStorageProviderCreate(&disk);
     PrHtmlStorageProviderDesc memory{.quotaBytes = 16};
     PrHtmlStorageProvider* session = prHtmlStorageProviderCreate(&memory);
@@ -92,8 +118,9 @@ TEST_CASE("a window's storage is its document's origin's area, which a provider 
 
 TEST_CASE("clearing a provider empties every origin's area, including those that an earlier provider left on disk") {
     const String directory = format("{}/storage_clear", PR_HTML_TEST_DIR);
+    removeWithin(directory);
     PrTaskPool* pool = prTaskBuiltinCreate(1);
-    PrHtmlStorageProviderDesc disk{.directory = directory, .quotaBytes = 16, .pool = pool};
+    PrHtmlStorageProviderDesc disk{.fs = systemFiles(), .directory = directory, .quotaBytes = 16, .pool = pool};
     auto setAt = [](PrHtmlStorageProvider* provider, const char* url, const char* value) {
         PrHtmlPage* page = openAt(provider, nullptr, url);
         PrHtmlStorage* storage = prHtmlWindowStorage(prHtmlPageWindow(page), PrHtmlStorageKind_Local);

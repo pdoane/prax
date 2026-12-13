@@ -78,10 +78,10 @@ struct VtermGraphicsLoad {
 
 // The graphics of a terminal.
 struct VtermGraphics {
-    // What the caller allows: the budget in bytes for the images' pixels, the media, and the codecs. With a budget of
-    // zero, the terminal ignores the protocol.
+    // What the caller allows: the budget in bytes for the images' pixels, the file system of images sent as files, and
+    // the codecs. With a budget of zero, the terminal ignores the protocol.
     uint64_t budget;
-    PrVtermImageFlags flags;
+    PrFileSystem* PR_NULLABLE files;
     const PrCompressCodecSet* PR_NULLABLE compressCodec;
     const PrImageCodecSet* PR_NULLABLE imageCodec;
 

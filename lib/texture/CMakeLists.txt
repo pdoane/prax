@@ -9,7 +9,7 @@ pr_library(texture INCLUDE include
     src/texture_catalog.cpp
     src/texture_source.cpp
 )
-target_link_libraries(pr_texture PUBLIC prax::core prax::color prax::gpu prax::task PRIVATE prax::core_cpp prax::geom
+target_link_libraries(pr_texture PUBLIC prax::core prax::color prax::file prax::gpu prax::task PRIVATE prax::core_cpp prax::geom
     prax::mime)
 
 # The selector. It creates a set of every texture format. Each format has one implementation, in its own library, so the
@@ -33,5 +33,6 @@ if (PR_DEVELOP)
     target_link_libraries(texture_tests PRIVATE prax::color prax::gpu prax::gpu_select prax::task)
     target_link_libraries(texture_tests PRIVATE prax::task_select)
     target_link_libraries(texture_tests PRIVATE prax::gpu_memory)
+    target_link_libraries(texture_tests PRIVATE harness_files)
     pr_slang(texture_tests tests/test_texture_compute.slang VARIABLE kTestTextureComputeShaders)
 endif()

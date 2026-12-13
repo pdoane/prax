@@ -41,16 +41,6 @@ String runTag();
 // programs report for their directories are.
 String testFolder();
 
-// The bytes of the file at `path`. A file that cannot be read fails the test.
-Array<uint8_t> readFile(PrStringView path);
-
-// The blob of the file at `path` (prFileOpen), for what keeps its bytes, as a font does. A file that cannot be opened
-// fails the test.
-BlobRef openFile(PrStringView path);
-
-// The text of the file at `path`. A file that cannot be read fails the test.
-String readText(PrStringView path);
-
 } // namespace harness
 
 namespace doctest {

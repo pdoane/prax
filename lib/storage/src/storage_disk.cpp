@@ -38,6 +38,7 @@ struct DiskJob {
 // were queued, in a drain that the pool runs (drain): one at a time, posted when a job is queued or the index changes
 // while none is posted. `mutex` guards the fields after it.
 struct DiskStorage : PrStorage {
+    PrFileSystem* fs;
     PrRawString directory;
     uint64_t limit;
     PrStorageEviction eviction;
@@ -98,7 +99,7 @@ void writeIndex(DiskStorage* storage) {
     PrTextBuffer path{};
     appendPath(storage, 0, &path);
     PrStringView written = prTextBufferView(&bytes);
-    prFileWrite(prTextBufferView(&path), prStringBytes(written));
+    prFileWrite(storage->fs, prTextBufferView(&path), prStringBytes(written));
     prTextBufferReset(&path);
     prTextBufferReset(&bytes);
 }
@@ -108,11 +109,12 @@ void runJob(DiskStorage* storage, const DiskJob& job) {
     PrTextBuffer path{};
     appendPath(storage, job.file, &path);
     if (job.kind == DiskJobKind_Remove) {
-        prFileRemove(prTextBufferView(&path));
+        prFileRemove(storage->fs, prTextBufferView(&path));
         prTextBufferReset(&path);
         return;
     }
-    bool written = prFileWrite(prTextBufferView(&path), PrByteView{job.buffer->bytes(), job.buffer->size});
+    PrByteView bytes{job.buffer->bytes(), job.buffer->size};
+    bool written = prFileWrite(storage->fs, prTextBufferView(&path), bytes);
     prTextBufferReset(&path);
     // The entry reads its file from now on, unless a later write replaced it or the file was not written.
     prMutexLock(&storage->mutex);
@@ -171,7 +173,7 @@ void unlockAndDrain(DiskStorage* storage) {
 void readIndex(DiskStorage* storage) {
     PrTextBuffer path{};
     appendPath(storage, 0, &path);
-    PrBlob* blob = prFileOpen(prTextBufferView(&path));
+    PrBlob* blob = prFileOpen(storage->fs, prTextBufferView(&path));
     prTextBufferReset(&path);
     if (blob == nullptr)
         return;
@@ -261,7 +263,7 @@ bool readStorage(PrStorage* base, PrStringView key, PrStorageRecord* out) {
     unlockAndDrain(storage);
     PrTextBuffer path{};
     appendPath(storage, file, &path);
-    record->file = size != 0 ? prFileOpen(prTextBufferView(&path)) : nullptr;
+    record->file = size != 0 ? prFileOpen(storage->fs, prTextBufferView(&path)) : nullptr;
     prTextBufferReset(&path);
     PrByteView bytes = record->file != nullptr ? prBlobBytes(record->file) : PrByteView{};
     if ((size == 0 || record->file != nullptr) && bytes.size == size) {
@@ -377,7 +379,7 @@ using namespace pr_impl;
 
 PrStatus prStorageDiskCreate(const PrStorageDiskDesc* desc, PrStorage* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    if (!prFileCreateDirectory(desc->directory))
+    if (!prFileDirectoryCreate(desc->fs, desc->directory, PrFileDirectoryMode_Shared))
         return PrStatus_Io;
     DiskStorage* storage = allocZeroed<DiskStorage>();
     storage->destroyFn = destroyStorage;
@@ -389,6 +391,7 @@ PrStatus prStorageDiskCreate(const PrStorageDiskDesc* desc, PrStorage* PR_NULLAB
     storage->sizeFn = sizeStorage;
     storage->countFn = countStorage;
     storage->keyFn = keyStorage;
+    storage->fs = desc->fs;
     storage->directory = prRawStringCopy(desc->directory);
     storage->limit = desc->limitBytes;
     storage->eviction = desc->eviction;

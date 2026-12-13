@@ -25,6 +25,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "css/src/css_presentation.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

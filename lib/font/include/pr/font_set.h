@@ -7,6 +7,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/font.h"
 #include "pr/locale.h"
 #include "pr/raw_string.h"
@@ -163,17 +164,17 @@ uint64_t prFontSetFallbackStamp(const PrFontSet* set);
 // Adds the face of `font`, described by `descriptor`. The set holds a reference to the font and copies the descriptor.
 void prFontSetAdd(PrFontSet* set, const PrFontFaceDescriptor* descriptor, const PrFont* font);
 
-// Adds every face of the font file at `path`, described by `descriptor`, whose automatic descriptors read each face,
-// and returns how many it added. The file is read for the faces' tables, and a face's font is created when a match
-// first needs it. Returns zero if the file cannot be read.
-uint32_t prFontSetAddFile(PrFontSet* set, const PrFontFaceDescriptor* descriptor, PrStringView path);
+// Adds every face of the font file at `path` of `fs`, which must outlive the set, described by `descriptor`, whose
+// automatic descriptors read each face, and returns how many it added. The file is read for the faces' tables, and a
+// face's font is created when a match first needs it. Returns zero if the file cannot be read.
+uint32_t prFontSetAddFile(PrFontSet* set, PrFileSystem* fs, const PrFontFaceDescriptor* descriptor, PrStringView path);
 
-// Adds the faces of `family` in the font file at `path` without reading the file. A match first asking for the family
-// reads the file, and its faces whose family is `family`, or every face if none is, are added then, described by the
-// default descriptor. A host adds the fonts that its platform lists this way, by the families that the platform knows
-// them by, so that a file is read only for text that asks for its family. Until then, the file counts as one face of
-// the set. Adding the same family of the same file again adds nothing.
-void prFontSetAddFileFamily(PrFontSet* set, PrStringView family, PrStringView path);
+// Adds the faces of `family` in the font file at `path` of `fs`, which must outlive the set, without reading the file.
+// A match first asking for the family reads the file, and its faces whose family is `family`, or every face if none is,
+// are added then, described by the default descriptor. A host adds the fonts that its platform lists this way, by the
+// families that the platform knows them by, so that a file is read only for text that asks for its family. Until then,
+// the file counts as one face of the set. Adding the same family of the same file again adds nothing.
+void prFontSetAddFileFamily(PrFontSet* set, PrFileSystem* fs, PrStringView family, PrStringView path);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The system's fonts

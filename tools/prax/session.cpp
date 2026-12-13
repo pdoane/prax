@@ -4,6 +4,7 @@
 
 #include "pr/blob.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/format.h"
 #include "pr/json.h"
 #include "pr/random.h"
@@ -18,9 +19,9 @@ namespace {
 // The most that the application's start time, as the system reports it at two times, may differ by, in seconds.
 constexpr double kStartedTolerance = 1;
 
-String fileText(PrStringView path) {
+String fileText(PrFileSystem* fs, PrStringView path) {
     String text;
-    if (PrBlob* blob = prFileOpen(path)) {
+    if (PrBlob* blob = prFileOpen(fs, path)) {
         PrByteView bytes = prBlobBytes(blob);
         text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
         prBlobRelease(blob);
@@ -40,13 +41,13 @@ double numberAt(const PrJson* document, PrJsonValueIndex object, PrStringView ke
     return value != kPrJsonMissing ? prJsonNumber(document, value, 0) : 0;
 }
 
-// The entries of a directory that a callback of prFileEachEntry gathers.
+// The entries of a directory that a callback of prFileDirectoryEachEntry gathers.
 struct Entries {
     Array<String> names;
     bool directories = false;       // gather directories, or else regular files
 };
 
-void gather(void* PR_NULLABLE context, const PrFileEntry* entry) {
+void gather(void* PR_NULLABLE context, const PrFileDirectoryEntry* entry) {
     Entries& entries = *static_cast<Entries*>(context);
     PrFileKind wanted = entries.directories ? PrFileKind_Directory : PrFileKind_Regular;
     if (entry->info.kind == wanted)
@@ -55,18 +56,18 @@ void gather(void* PR_NULLABLE context, const PrFileEntry* entry) {
 
 } // namespace
 
-String sessionsRoot() {
-    PrRawString temporary = prFileUserDirectory(PrFileUserDirectory_Temporary);
+String sessionsRoot(PrFileSystem* fs) {
+    PrRawString temporary = prFileLocationPath(fs, PrFileLocation_Temporary);
     String root = format("{}/prax/sessions", prRawStringView(&temporary));
     prRawStringReset(&temporary);
     return root;
 }
 
-String workspaceOf(PrStringView directory) {
+String workspaceOf(PrFileSystem* fs, PrStringView directory) {
     String at(directory);
     for (;;) {
         PrFileInfo info{};
-        if (prFileInfo(format("{}/.git", at), &info))
+        if (prFileInfo(fs, format("{}/.git", at), &info))
             return at;
         PrStringView parent = prFilePathParent(at);
         if (parent.size == 0 || parent.size >= at.count())
@@ -81,10 +82,10 @@ String sessionNewId(PrStringView name) {
     return format("{}-{:02x}{:02x}{:02x}", name, bytes[0], bytes[1], bytes[2]);
 }
 
-bool sessionRead(PrStringView directory, Session* out) {
+bool sessionRead(PrFileSystem* fs, PrStringView directory, Session* out) {
     // `directory` may be the view of the record that this reads over, as when a caller reads its session again.
     String at(directory);
-    String text = fileText(format("{}/session.json", at));
+    String text = fileText(fs, format("{}/session.json", at));
     PrJson* document = prJsonCreate();
     bool parsed = !text.isEmpty() && prJsonParse(document, text, nullptr) &&
         prJsonKind(document, 0) == PrJsonKind_Object;
@@ -117,7 +118,7 @@ bool sessionRead(PrStringView directory, Session* out) {
     return parsed;
 }
 
-bool sessionWrite(const Session& session) {
+bool sessionWrite(PrFileSystem* fs, const Session& session) {
     PrJsonWriter* writer = prJsonWriterCreate();
     prJsonWriterSetIndent(writer, "  ");
     prJsonWriterBeginObject(writer);
@@ -159,19 +160,19 @@ bool sessionWrite(const Session& session) {
     }
     prJsonWriterEndObject(writer);
     PrStringView text = prJsonWriterText(writer);
-    bool written = prFileWrite(format("{}/session.json", session.directory), prStringBytes(text));
+    bool written = prFileWrite(fs, format("{}/session.json", session.directory), prStringBytes(text));
     prJsonWriterDestroy(writer);
     return written;
 }
 
-Array<Session> sessionsOf(PrStringView workspace) {
+Array<Session> sessionsOf(PrFileSystem* fs, PrStringView workspace) {
     Entries entries{.directories = true};
-    String root = sessionsRoot();
-    prFileEachEntry(root, gather, &entries);
+    String root = sessionsRoot(fs);
+    prFileDirectoryEachEntry(fs, root, gather, &entries);
     Array<Session> sessions;
     for (const String& name : entries.names) {
         Session session;
-        if (sessionRead(format("{}/{}", root, name), &session) && session.workspace == workspace)
+        if (sessionRead(fs, format("{}/{}", root, name), &session) && session.workspace == workspace)
             sessions.push(move(session));
     }
     sortItems(sessions.span(), [](const Session& a, const Session& b) { return a.created > b.created; });
@@ -194,9 +195,9 @@ String sessionLog(const Session& session) {
     return format("{}/output.log", session.directory);
 }
 
-String sessionEndpointRecord(const Session& session) {
+String sessionEndpointRecord(PrFileSystem* fs, const Session& session) {
     Entries entries;
-    prFileEachEntry(session.directory, gather, &entries);
+    prFileDirectoryEachEntry(fs, session.directory, gather, &entries);
     for (const String& name : entries.names) {
         if (prStringEndsWith(name, ".json") && name != "session.json")
             return format("{}/{}", session.directory, name);
@@ -216,8 +217,9 @@ bool processRuns(PrProcessLauncher* launcher, uint32_t id, double started) {
         (reported - started <= kStartedTolerance && started - reported <= kStartedTolerance);
 }
 
-bool sessionResolve(PrProcessLauncher* launcher, PrStringView workspace, PrStringView name, bool includeEnded, Session* out) {
-    Array<Session> sessions = sessionsOf(workspace);
+bool sessionResolve(PrProcessLauncher* launcher, PrFileSystem* fs, PrStringView workspace, PrStringView name,
+        bool includeEnded, Session* out) {
+    Array<Session> sessions = sessionsOf(fs, workspace);
     for (Session& session : sessions) {
         if (session.id == name) {
             *out = move(session);

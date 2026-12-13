@@ -16,6 +16,8 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font.h"
 #include "pr/font_select.h"
 #include "pr/font_set.h"
@@ -27,7 +29,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
-#include "pr/resource.h"
+#include "pr/resource_select.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -65,12 +67,14 @@ struct WordGuess {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* fonts = nullptr;
     PrFontSystem* PR_NULLABLE system = nullptr;
     PrTextShaper* shaper = nullptr;
-    UiResources* resources = nullptr;
+    UiResources* uiResources = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
     PrDrawList* list = nullptr;
@@ -91,15 +95,15 @@ void fail(WordGuess& w, PrStringView message) {
     prAppExit(w.app, 1);
 }
 
-// Gives `fonts` the system's fonts and returns the font system. If the platform has no font system, as on the web, adds
-// the packaged font as the system-ui family and returns null.
-PrFontSystem* PR_NULLABLE useFonts(PrFontSet* fonts) {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+// Gives `fonts` the system's fonts, whose files are of `files`, and returns the font system. If the platform has no
+// font system, as on the web, adds the packaged font of `resources` as the system-ui family and returns null.
+PrFontSystem* PR_NULLABLE useFonts(PrFontSet* fonts, PrFileSystem* files, PrResources* PR_NULLABLE resources) {
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default, files);
     if (system != nullptr) {
         prFontSetSetSystem(fonts, system);
         return system;
     }
-    PrBlob* resource = prResourceOpen(kPackagedFont);
+    PrBlob* resource = resources != nullptr ? prResourcesOpen(resources, kPackagedFont) : nullptr;
     const PrFont* font = nullptr;
     if (resource != nullptr && prFontCreate(resource, 0, nullptr, &font) == PrStatus_Ok) {
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
@@ -225,11 +229,18 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the host, the pool, the fonts, the layout tree, the compositor, the UI context and the kit that the view
-// builds in, and the window, whose first frame creates the GPU device.
+// Creates the file system and the resources, the host, the pool, the fonts, the layout tree, the compositor, the UI
+// context and the kit that the view builds in, and the window, whose first frame creates the GPU device.
 bool start(void* context, PrApp* app) {
     WordGuess& w = wordGuessOf(context);
     w.app = app;
+    w.files = prFileSystemCreate(PrFileBackend_Default);
+    if (w.files == nullptr) {
+        printError("word_guess: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    w.resources = prResourcesCreate(PrResourceBackend_Default);
     w.commands = prCommandRegistryCreate();
     w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     w.compress = prCompressCodecSetCreateDefault();
@@ -238,13 +249,14 @@ bool start(void* context, PrApp* app) {
         .name = "word_guess",
         .commands = w.commands,
         .net = w.net,
+        .files = w.files,
         .compress = w.compress,
     };
     w.host = prAppHostCreate(&hostDesc);
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     w.fonts = prFontSetCreate(nullptr);
-    w.system = useFonts(w.fonts);
-    w.resources = create<UiResources>(w.fonts);
+    w.system = useFonts(w.fonts, w.files, w.resources);
+    w.uiResources = create<UiResources>(w.fonts);
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
     w.tree = prLayoutTreeCreate(&treeDesc);
@@ -256,7 +268,7 @@ bool start(void* context, PrApp* app) {
     w.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, w.fonts);
     w.kit = prKitCreate(w.ui, &theme);
-    UiBuilderDesc builder{.ui = w.ui, .resources = w.resources};
+    UiBuilderDesc builder{.ui = w.ui, .resources = w.uiResources};
     w.builder = create<UiBuilder>(builder);
     PrAppWindowDesc desc{
         .title = "Word Guess",
@@ -297,7 +309,7 @@ void shutdown(void* context, PrApp*) {
     prLayoutCompositorDestroy(w.compositor);
     prLayoutTreeDestroy(w.tree);
     prTextShaperDestroy(w.shaper);
-    destroy(w.resources);
+    destroy(w.uiResources);
     prFontSetDestroy(w.fonts);
     prFontSystemDestroy(w.system);
     prTaskPoolDestroy(w.pool);
@@ -305,6 +317,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(w.compress);
     prNetDestroy(w.net);
     prCommandRegistryDestroy(w.commands);
+    prResourcesDestroy(w.resources);
+    prFileSystemDestroy(w.files);
 }
 
 } // namespace

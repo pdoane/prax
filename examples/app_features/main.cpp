@@ -20,6 +20,8 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_select.h"
 #include "pr/font_set.h"
@@ -38,6 +40,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/svg_glyph.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -262,6 +265,8 @@ struct Example {
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
     PrImageCodecSet* PR_NULLABLE images = nullptr;
@@ -580,11 +585,18 @@ bool openControl(Example& x) {
     return true;
 }
 
-// Creates the host, the pool, the texture cache, the codecs and the decoder of SVG and bitmap glyphs, the fonts, the
-// shaper, and the control window, whose first frame creates the GPU device.
+// Creates the file system and the resources, the host, the pool, the texture cache, the codecs and the decoder of SVG
+// and bitmap glyphs, the fonts, the shaper, and the control window, whose first frame creates the GPU device.
 bool start(void* context, PrApp* app) {
     Example& x = exampleOf(context);
     x.app = app;
+    x.files = prFileSystemCreate(PrFileBackend_Default);
+    if (x.files == nullptr) {
+        printError("app_features: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    x.resources = prResourcesCreate(PrResourceBackend_Default);
     x.compress = prCompressCodecSetCreateDefault();
     x.commands = prCommandRegistryCreate();
     x.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
@@ -593,6 +605,7 @@ bool start(void* context, PrApp* app) {
         .name = "app_features",
         .commands = x.commands,
         .net = x.net,
+        .files = x.files,
         .compress = x.compress,
     };
     x.host = prAppHostCreate(&hostDesc);
@@ -605,19 +618,21 @@ bool start(void* context, PrApp* app) {
     x.textures = prTextureCacheCreate(&texturesDesc);
     x.images = x.compress != nullptr ? prImageCodecSetCreateDefault(x.compress) : nullptr;
     x.glyphs = prSvgGlyphDecoderCreate(x.images, x.compress, x.textures);
-    // The system's fonts, or the Standard14 bundle if the platform has no font system, as on the web.
+    // The system's fonts, or the Standard14 bundle among the program's resources if the platform has no font system, as
+    // on the web.
     x.fonts = prFontSetCreate(nullptr);
-    x.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    x.system = prFontSystemCreate(PrFontSystemBackend_Default, x.files);
     const PrFontBundle bundles[] = {PrFontBundle_Standard14};
     if (x.system != nullptr) {
         prFontSetSetSystem(x.fonts, x.system);
-    } else if (prFontBundleInstall(x.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    } else if (x.resources == nullptr || prFontBundleInstall(x.fonts, x.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("app_features: the font bundles among its resources could not be installed\n");
         prAppExit(x.app, 1);
         return false;
     }
     x.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     x.features.app = x.app;
+    x.features.files = x.files;
     x.features.host = WindowHost{.open = openComposed, .close = closeComposed, .context = &x};
     if (!openControl(x)) {
         printError("app_features: the control window could not be created\n");
@@ -672,6 +687,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(x.compress);
     prNetDestroy(x.net);
     prCommandRegistryDestroy(x.commands);
+    prResourcesDestroy(x.resources);
+    prFileSystemDestroy(x.files);
 }
 
 } // namespace

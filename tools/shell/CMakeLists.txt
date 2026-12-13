@@ -25,6 +25,7 @@ target_link_libraries(page_host PRIVATE prax::http_select)
 target_link_libraries(page_host PRIVATE prax::task_select)
 target_link_libraries(page_host PUBLIC prax::semantic PRIVATE prax::http prax::storage prax::net prax::task
                                                                prax::dom prax::dom_js)
+target_link_libraries(page_host PRIVATE prax::file harness_files harness_resources)
 
 add_executable(pr_shell shell.cpp)
 target_link_libraries(pr_shell PRIVATE prax::gpu_select harness_png harness_streams page_host prax::draw_select
@@ -47,3 +48,4 @@ target_link_libraries(device_render PUBLIC prax::gpu_select prax::draw prax::dra
                                             prax::image prax::compress
                                     PRIVATE prax::gpu prax::svg pr_warnings)
 target_link_libraries(pr_shell PRIVATE device_render)
+target_link_libraries(pr_shell PRIVATE prax::file harness_files)

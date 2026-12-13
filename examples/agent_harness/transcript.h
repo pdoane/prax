@@ -11,6 +11,7 @@
 #pragma once
 
 #include "pr/array.h"
+#include "pr/file.h"
 #include "pr/map.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
@@ -40,9 +41,9 @@ struct Store {
     String projects;
 };
 
-// Returns the stores of the configuration directories in the user's home, ~/.claude and each ~/.claude-<name>, and of
-// $CLAUDE_CONFIG_DIR if it names another, each one that has a projects directory.
-Array<Store> findStores();
+// Returns the stores of the configuration directories of `fs` in the user's home, ~/.claude and each ~/.claude-<name>,
+// and of $CLAUDE_CONFIG_DIR if it names another, each one that has a projects directory.
+Array<Store> findStores(PrFileSystem* fs);
 
 // A session in a store, as a list of sessions shows it.
 struct SessionInfo {
@@ -54,9 +55,9 @@ struct SessionInfo {
     PrTimeSystem modified{};        // when the file last changed
 };
 
-// Returns the sessions of every project of `stores`, the most recently modified first. A session's title and directory
-// come from the head and the tail of its file, which is not read whole.
-Array<SessionInfo> listSessions(const Array<Store>& stores);
+// Returns the sessions of every project of `stores`, which are of `fs`, the most recently modified first. A session's
+// title and directory come from the head and the tail of its file, which is not read whole.
+Array<SessionInfo> listSessions(PrFileSystem* fs, const Array<Store>& stores);
 
 // A subagent of a session: its transcript, what it is, and the agent whose call spawned it.
 struct AgentInfo {
@@ -68,11 +69,11 @@ struct AgentInfo {
     uint32_t depth = 1;             // 1 for an agent that the session spawned, and one more for each agent between
 };
 
-// Returns the subagents of the session at `path`: the transcripts under its directory of subagents, and of the
+// Returns the subagents of the session at `path` of `fs`: the transcripts under its directory of subagents, and of the
 // workflows there. An agent hangs under the agent whose transcript holds the call that spawned it, or under the session
 // if the session's does or none does. Each agent comes after its parent, and the agents of one parent in the order of
 // their calls.
-Array<AgentInfo> listAgents(PrStringView path);
+Array<AgentInfo> listAgents(PrFileSystem* fs, PrStringView path);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Transcripts
@@ -154,8 +155,9 @@ struct Transcript {
     Transcript(const Transcript&) = delete;
     Transcript& operator=(const Transcript&) = delete;
 
-    // Reads the transcript at `path`, in place of what the transcript held. Returns false if the file cannot be read.
-    bool load(PrStringView path);
+    // Reads the transcript at `path` of `fs`, in place of what the transcript held. Returns false if the file cannot be
+    // read. `fs` must outlive the transcript's reads of the file.
+    bool load(PrFileSystem* fs, PrStringView path);
 
     // Reads the lines that were added to the file since the last read. A line that is still being written waits for the
     // next refresh. A file that shrank is read again from its start. Returns true if the transcript changed.
@@ -167,6 +169,7 @@ struct Transcript {
     // Returns the line of a record, read from the file again, or the null string if the file no longer holds it.
     String record(RecordRange range) const;
 
+    PrFileSystem* PR_NULLABLE fs = nullptr;    // the file system of `path`, which load sets
     String path;
     String title;                   // the title that the user gave the session, or else the one that was made for it
     Array<Entry> entries;           // in the order that their first records arrived

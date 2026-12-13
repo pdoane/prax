@@ -1,10 +1,10 @@
 #include "pr/font_directwrite.h"
 
-int prTestFontDirectWriteCApi(void);
+int prTestFontDirectWriteCApi(PrFileSystem* fs);
 
 // The public headers compile as C. A set that asks the system matches the system's families.
-int prTestFontDirectWriteCApi(void) {
-    PrFontSystem* system = prFontDirectWriteCreate();
+int prTestFontDirectWriteCApi(PrFileSystem* fs) {
+    PrFontSystem* system = prFontDirectWriteCreate(fs);
     if (system == NULL)
         return 1;
     PrFontSet* set = prFontSetCreate(NULL);

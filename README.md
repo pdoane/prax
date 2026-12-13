@@ -27,7 +27,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 
 | area | libraries |
 | --- | --- |
-| Foundation | `core`, `task`, `cache`, `storage`, `webidl`, `command`, `undo` |
+| Foundation | `core`, `file`, `resource`, `task`, `cache`, `storage`, `webidl`, `command`, `undo` |
 | System | `app`, `app_host`, `gpu`, `audio`, `media`, `process` |
 | Networking | `net`, `tls`, `http`, `websocket`, `fetch`, `xhr`, `url`, `mime`, `mcp` |
 | Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
@@ -139,6 +139,8 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | draw writer | `PR_DRAW_SVG` | SVG documents, which need `PR_DRAW_CPU` | every platform | on |
 | draw writer | `PR_DRAW_PDF` | tagged PDF documents, which need `PR_DRAW_CPU` | every platform | on |
 | fetch | `PR_FETCH_BUILTIN` | the Fetch Standard over `lib/http` | every platform | on |
+| files | `PR_FILE_POSIX` | POSIX | POSIX platforms | on |
+| files | `PR_FILE_WINDOWS` | Win32 | Windows | on |
 | font hinter | `PR_FONT_FREETYPE` | FreeType | every platform | off |
 | system fonts | `PR_FONT_CORETEXT` | CoreText | Apple platforms | on |
 | system fonts | `PR_FONT_DIRECTWRITE` | DirectWrite | Windows | on |
@@ -162,6 +164,10 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | net | `PR_NET_NULL` | no connections, and an event loop that the caller runs | every platform | on |
 | process launcher | `PR_PROCESS_POSIX` | posix_spawn | macOS and Linux | on |
 | process launcher | `PR_PROCESS_WINDOWS` | CreateProcessW | Windows | on |
+| resources | `PR_RESOURCE_APPLE` | the application bundle | Apple platforms | on |
+| resources | `PR_RESOURCE_LINUX` | the files beside the executable | Linux | on |
+| resources | `PR_RESOURCE_WEB` | the files that the page packages | the web | on |
+| resources | `PR_RESOURCE_WINDOWS` | the files beside the executable | Windows | on |
 | syntax languages | `PR_SYNTAX_TREESITTER` | tree-sitter's grammars | every platform | off |
 | task pool | `PR_TASK_BUILTIN` | Prax | every platform | on |
 | text shaper | `PR_TEXT_SIMPLE` | one glyph per character, with pair kerning | every platform | on |

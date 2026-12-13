@@ -14,6 +14,7 @@
 
 #include "layout/src/layout_fragment.h"
 #include "layout/tests/layout_fixture.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

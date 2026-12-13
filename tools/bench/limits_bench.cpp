@@ -32,6 +32,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 
 using namespace harness;
 using namespace pr;
@@ -55,7 +56,7 @@ struct Text {
 
     Text() {
         const PrFont* tinos = nullptr;
-        BlobRef opened = BlobRef::adopt(prFileOpen(PR_FONTS_DIR "/Tinos.ttf"));
+        BlobRef opened = BlobRef::adopt(prFileOpen(systemFiles(), PR_FONTS_DIR "/Tinos.ttf"));
         if (opened && prFontCreate(opened, 0, nullptr, &tinos) == PrStatus_Ok) {
             PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
             prFontSetAdd(fonts, &descriptor, tinos);

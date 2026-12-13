@@ -32,6 +32,7 @@
 #include "pr/time.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
 
 #include <stdio.h>
@@ -81,7 +82,7 @@ struct Bench {
     Bench() {
         std::string path = std::string(PR_FONTS_DIR) + "/Arimo.ttf";
         const PrFont* PR_NULLABLE face = nullptr;
-        BlobRef opened = BlobRef::adopt(prFileOpen(path));
+        BlobRef opened = BlobRef::adopt(prFileOpen(systemFiles(), path));
         if (!opened || prFontCreate(opened, 0, nullptr, &face) != PrStatus_Ok)
             PR_FATAL("cannot open Arimo");
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
@@ -315,7 +316,7 @@ void timed(const char* label, Work work) {
 
 // Prints what a real file costs cold.
 int measureFile(const char* path) {
-    PrBlob* blob = prFileOpen(path);
+    PrBlob* blob = prFileOpen(systemFiles(), path);
     if (blob == nullptr) {
         fprintf(stderr, "text_view_bench: cannot read %s\n", path);
         return 1;

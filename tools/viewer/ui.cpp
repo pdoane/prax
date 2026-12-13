@@ -24,6 +24,7 @@
 #include "pr/text_select.h"
 #include "pr/ui.h"
 
+#include "tools/harness/harness_resources.h"
 #include "tools/viewer/document_tree.h"
 #include "tools/viewer/zoom.h"
 
@@ -513,7 +514,7 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
     ui->device = device;
     ui->fonts = prFontSetCreate(nullptr);
     PrFontBundle bundle = PrFontBundle_Complete;
-    prFontBundleInstall(ui->fonts, &bundle, 1);
+    prFontBundleInstall(ui->fonts, programResources(), &bundle, 1);
     ui->shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc tree{.shaper = ui->shaper};
     ui->layout = prLayoutTreeCreate(&tree);

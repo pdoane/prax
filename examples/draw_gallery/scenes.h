@@ -4,6 +4,7 @@
 #pragma once
 
 #include "pr/draw_list.h"
+#include "pr/resource.h"
 #include "pr/text.h"
 #include "pr/texture_cache.h"
 
@@ -31,10 +32,10 @@ struct Scene {
     void (*draw)(PrDrawList* list, float width, float height, double time, const SceneInput& input);
 };
 
-// Gets the scenes ready to draw, with their text shaped by `shaper` in the fonts of the Complete bundle among the
-// program's resources (font_bundle/<file>). A later call replaces the shaper. `shaper` must outlive the scenes' use, or
-// stay valid until the next call replaces it.
-void scenesOpen(PrTextShaper* shaper);
+// Gets the scenes ready to draw, with their text shaped by `shaper` in the fonts of the Complete bundle among
+// `resources`, the program's resources (font_bundle/<file>). A later call replaces them. Each must outlive the scenes'
+// use, or stay valid until the next call replaces it.
+void scenesOpen(PrTextShaper* shaper, PrResources* resources);
 
 // Sets the cache that realizes the scenes' images, or null for none. The cache must be on the device of the renderer
 // that draws the scenes. It must outlive the scenes' use of it, or stay valid until the next call replaces it. Without

@@ -35,6 +35,7 @@
 #include "pr/fetch_intercept.h"
 #include "pr/fetch_select.h"
 #include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font_select.h"
 #include "pr/gpu_select.h"
 #include "pr/http_select.h"
@@ -44,6 +45,7 @@
 #include "pr/media_select.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/stdio.h"
 #include "pr/storage_disk.h"
 #include "pr/storage_memory.h"
 #include "pr/string.h"
@@ -73,7 +75,7 @@ void printConsole(void*, PrJsRealm*, PrHtmlJsConsoleLevel, uint32_t depth, PrStr
     prTextBufferAppend(&line, text);
     prTextBufferAppendChar(&line, '\n');
     PrStringView view = prTextBufferView(&line);
-    prFileStreamWrite(PrFileStream_Error, PrByteView{reinterpret_cast<const uint8_t*>(view.data), view.size});
+    prStdioStreamWrite(PrStdioStream_Error, PrByteView{reinterpret_cast<const uint8_t*>(view.data), view.size});
     prTextBufferReset(&line);
 }
 
@@ -119,7 +121,7 @@ void answerBrowserPage(void* PR_NULLABLE, PrFetchInterceptRequest* request) {
 // history.
 void openShared(Browser& b) {
     b.fonts = prFontSetCreate(nullptr);
-    b.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    b.system = prFontSystemCreate(PrFontSystemBackend_Default, b.files);
     prFontSetSetSystem(b.fonts, b.system);
     b.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrTextFontDesc font{.set = b.fonts, .style = prFontStyleDefault()};
@@ -137,26 +139,31 @@ void openShared(Browser& b) {
     // they outlive the run.
     String directory = b.cacheDirectory;
     if (directory.isEmpty())
-        directory = userDirectory(prFileUserDirectory(PrFileUserDirectory_Cache), "Cache");
+        directory = userDirectory(prFileLocationPath(b.files, PrFileLocation_Cache), "Cache");
     if (!directory.isEmpty()) {
-        PrStorageDiskDesc disk{.directory = directory, .limitBytes = kCacheBytes, .pool = b.io};
+        PrStorageDiskDesc disk{.directory = directory, .limitBytes = kCacheBytes, .pool = b.io, .fs = b.files};
         if (prStorageDiskCreate(&disk, &b.cache) != PrStatus_Ok)
             printError("browser: cannot open the cache in {}\n", directory);
     }
     if (b.cache == nullptr)
         b.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);
     // A platform that names no data directory keeps local storage in memory.
-    String localDirectory = userDirectory(prFileUserDirectory(PrFileUserDirectory_Data), "Local Storage");
-    PrHtmlStorageProviderDesc local{.directory = localDirectory, .quotaBytes = kPrHtmlStorageQuotaBytes, .pool = b.io};
+    String localDirectory = userDirectory(prFileLocationPath(b.files, PrFileLocation_Data), "Local Storage");
+    PrHtmlStorageProviderDesc local{
+        .fs = b.files,
+        .directory = localDirectory,
+        .quotaBytes = kPrHtmlStorageQuotaBytes,
+        .pool = b.io,
+    };
     b.localStorage = prHtmlStorageProviderCreate(&local);
     PrHtmlStorageProviderDesc session{.quotaBytes = kPrHtmlStorageQuotaBytes};
     b.sessionStorage = prHtmlStorageProviderCreate(&session);
-    b.favoritesPath = userDirectory(prFileUserDirectory(PrFileUserDirectory_Data), "Favorites.json");
-    if (b.favoritesPath.isEmpty() || !favoritesLoad(b.favoritesPath, &b.favorites))
+    b.favoritesPath = userDirectory(prFileLocationPath(b.files, PrFileLocation_Data), "Favorites.json");
+    if (b.favoritesPath.isEmpty() || !favoritesLoad(b.files, b.favoritesPath, &b.favorites))
         b.favorites = favoritesDefault();
-    b.historyPath = userDirectory(prFileUserDirectory(PrFileUserDirectory_Data), "History.json");
+    b.historyPath = userDirectory(prFileLocationPath(b.files, PrFileLocation_Data), "History.json");
     if (!b.historyPath.isEmpty())
-        historyLoad(b.historyPath, &b.history);
+        historyLoad(b.files, b.historyPath, &b.history);
     for (const Visit& visit : b.history)
         b.visitedUrls.add(visit.url);
 
@@ -164,7 +171,7 @@ void openShared(Browser& b) {
     b.tls = prTlsCreate(PrTlsBackend_Default, b.net);
     PrHttpDesc http{.net = b.net, .tls = b.tls};
     b.http = prHttpCreate(PrHttpBackend_Default, &http);
-    PrFetchNetworkDesc fetch{.net = b.net, .http = b.http, .compress = b.compress, .cache = b.cache};
+    PrFetchNetworkDesc fetch{.net = b.net, .http = b.http, .fs = b.files, .compress = b.compress, .cache = b.cache};
     b.network = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetch);
     PrFetchInterceptDesc pages{.net = b.net, .request = answerBrowserPage, .next = b.network};
     b.fetcher = prFetchInterceptCreate(&pages);
@@ -247,11 +254,23 @@ void closeChrome(Browser& b) {
     prTextShaperDestroy(b.chromeShaper);
 }
 
-// Composes the browser: the pool, on which the device is created while the browser opens what its pages share, the
-// registry of commands and the host that serves them over the browser's network, the chrome, and the window.
+// Composes the browser: the file system, the pool, on which the device is created while the browser opens what its
+// pages share, the registry of commands and the host that serves them over the browser's network, the chrome, and the
+// window.
 bool start(void* context, PrApp* app) {
     Browser& b = *static_cast<Browser*>(context);
     b.app = app;
+    b.files = prFileSystemCreate(PrFileBackend_Default);
+    if (b.files == nullptr) {
+        printError("browser: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    for (const String& argument : b.arguments) {
+        String url = addressResolve(b.files, argument);
+        if (!url.isEmpty())
+            b.addresses.push(url);
+    }
     b.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     PrGpuDeviceOptions device = prGpuDeviceOptionsDefault();
     device.pool = b.pool;
@@ -263,7 +282,14 @@ bool start(void* context, PrApp* app) {
     b.device = prGpuDeviceCreate(PrGpuBackend_Default, &device);
     openShared(b);
     b.commands = prCommandRegistryCreate();
-    PrAppHostDesc host{.app = app, .name = "browser", .commands = b.commands, .net = b.net, .compress = b.compress};
+    PrAppHostDesc host{
+        .app = app,
+        .name = "browser",
+        .commands = b.commands,
+        .net = b.net,
+        .files = b.files,
+        .compress = b.compress,
+    };
     b.host = prAppHostCreate(&host);
     openChrome(b);
     return browserOpen(b, app);
@@ -279,15 +305,19 @@ void appEvent(void* context, PrApp* app, const PrAppEvent* e) {
 // pages' lists hold its host textures.
 void shutdown(void* context, PrApp*) {
     Browser& b = *static_cast<Browser*>(context);
-    browserClose(b);
-    closeChrome(b);
-    prAppHostDestroy(b.host);
-    prCommandRegistryDestroy(b.commands);
-    closeShared(b);
+    // Without a file system, start opened nothing.
+    if (b.files != nullptr) {
+        browserClose(b);
+        closeChrome(b);
+        prAppHostDestroy(b.host);
+        prCommandRegistryDestroy(b.commands);
+        closeShared(b);
+    }
     prGpuDeviceDestroy(b.device);
     prTaskPoolDestroy(b.pool);
     prFontSetDestroy(b.fonts);
     prFontSystemDestroy(b.system);
+    prFileSystemDestroy(b.files);
 }
 
 } // namespace
@@ -307,9 +337,7 @@ int main(int argc, char** argv) {
             printError("usage: browser [--cache <directory>] [--stats] [--trace] [<url | path | search>...]\n");
             return 2;
         } else {
-            String url = addressResolve(argument);
-            if (!url.isEmpty())
-                b.addresses.push(url);
+            b.arguments.push(String(argument));
         }
     }
     // The chrome's menus and popups show in windows of their own, as a Desktop application's do.

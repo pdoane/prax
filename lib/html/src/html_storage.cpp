@@ -24,6 +24,7 @@ struct ProviderArea {
 
 // A provider. `mutex` guards `areas`.
 struct HtmlStorageProvider {
+    PrFileSystem* PR_NULLABLE fs;
     PrRawString directory;     // the null string for areas in memory
     uint64_t quota;
     PrTaskPool* PR_NULLABLE pool;
@@ -61,6 +62,7 @@ PrStorage* PR_NULLABLE openDiskArea(const HtmlStorageProvider* provider, PrStrin
         .limitBytes = provider->quota,
         .eviction = PrStorageEviction_None,
         .pool = provider->pool,
+        .fs = provider->fs,
     };
     PrStorage* store = nullptr;
     prStorageDiskCreate(&desc, &store);
@@ -111,10 +113,11 @@ struct PrHtmlStorageProvider : HtmlStorageProvider {};
 
 PrHtmlStorageProvider* prHtmlStorageProviderCreate(const PrHtmlStorageProviderDesc* desc) {
     PrHtmlStorageProvider* provider = allocZeroed<PrHtmlStorageProvider>();
+    provider->fs = desc->fs;
     provider->directory = desc->directory.isEmpty() ? prRawStringNull() : prRawStringCopy(desc->directory);
     provider->quota = desc->quotaBytes;
     provider->pool = desc->pool;
-    PR_ASSERT(desc->directory.isEmpty() || desc->pool != nullptr);
+    PR_ASSERT(desc->directory.isEmpty() || (desc->pool != nullptr && desc->fs != nullptr));
     prMutexInit(&provider->mutex);
     return provider;
 }
@@ -143,7 +146,7 @@ void prHtmlStorageProviderClear(PrHtmlStorageProvider* provider) {
         RawArray<PrRawString> closed;
     } gather{provider, {}};
     if (!prRawStringIsEmpty(&provider->directory)) {
-        prFileEachEntry(prRawStringView(&provider->directory), [](void* PR_NULLABLE context, const PrFileEntry* entry) {
+        auto gatherClosed = [](void* PR_NULLABLE context, const PrFileDirectoryEntry* entry) {
             Gather& g = *static_cast<Gather*>(context);
             if (entry->info.kind != PrFileKind_Directory)
                 return;
@@ -158,7 +161,8 @@ void prHtmlStorageProviderClear(PrHtmlStorageProvider* provider) {
             }
             prTextBufferReset(&name);
             g.closed.push(prRawStringCopy(entry->name));
-        }, &gather);
+        };
+        prFileDirectoryEachEntry(provider->fs, prRawStringView(&provider->directory), gatherClosed, &gather);
     }
     for (uint32_t i = 0; i < gather.closed.count; ++i) {
         if (PrStorage* store = openDiskArea(provider, prRawStringView(&gather.closed.data[i]))) {
@@ -206,7 +210,7 @@ PrRawString prHtmlStorageGetItem(const PrHtmlStorage* storage, PrStringView key)
     PrStorageRecord record{};
     if (!prStorageRead(storage->area, key, &record))
         return prRawStringNull();
-    PrStringView text =prStringFromBytes(record.bytes);
+    PrStringView text = prStringFromBytes(record.bytes);
     PrRawString value = prRawStringCopy(text);
     prStorageRecordRelease(storage->area, &record);
     return value;

@@ -4,6 +4,7 @@
 
 #include "pr/ascii.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/format.h"
 #include "pr/string_ops.h"
 #include "pr/url_file.h"
@@ -93,12 +94,13 @@ bool isHost(PrStringView authority) {
     return dot != authority.size && dot != 0 && authority.data[authority.size - 1] != '.';
 }
 
-// Returns the file: URL of the regular file at `path`, or the null string if there is none.
-String fileUrl(PrStringView path) {
+// Returns the file: URL of the regular file at `path` of `fs`, or the null string if there is none.
+String fileUrl(PrFileSystem* fs, PrStringView path) {
     PrFileInfo info = {};
-    if (!prFileInfo(path, &info) || info.kind != PrFileKind_Regular)
+    if (!prFileInfo(fs, path, &info) || info.kind != PrFileKind_Regular)
         return String();
-    String absolute = String::adopt(prFilePathAbsolute(path, ""));
+    String working = String::adopt(prFileWorkingDirectory(fs));
+    String absolute = String::adopt(prFilePathAbsolute(path, working));
     if (absolute.isEmpty())
         return String();
     return String::adopt(prUrlFromFilePath(absolute));
@@ -125,13 +127,13 @@ String formEncoded(PrStringView text) {
 
 } // namespace
 
-String addressResolve(PrStringView text) {
+String addressResolve(PrFileSystem* fs, PrStringView text) {
     PrStringView typed = prStringTrim(text);
     if (typed.isEmpty())
         return String();
     if (hasScheme(typed))
         return typed;
-    String file = fileUrl(typed);
+    String file = fileUrl(fs, typed);
     if (!file.isEmpty())
         return file;
     bool spaced = false;

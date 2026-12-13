@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/status.h"
 #include "pr/storage.h"
 #include "pr/string_view.h"
@@ -23,6 +24,8 @@ typedef struct PrStorageDiskDesc {
     // The pool whose threads write the store's files, in jobs (prTaskPoolPost). Any number of stores may share a pool,
     // which must outlive them.
     PrTaskPool* pool;
+
+    PrFileSystem* fs;           // the file system that the directory is on, which must outlive the store
 } PrStorageDiskDesc;
 
 // Opens the store in `desc`'s directory, with the records that it held when it was last destroyed, and writes it to

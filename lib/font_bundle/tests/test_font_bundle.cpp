@@ -10,12 +10,15 @@
 #include "pr/string_ops.h"
 #include "pr/text_font.h"
 
+#include "tools/harness/harness_resources.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {
 
 namespace {
 
+using namespace harness;
 using namespace pr;
 
 // Returns the family of the face that `name` matches in `set`, or empty if it matches none. If `name` is the keyword of
@@ -35,7 +38,7 @@ String familyOf(PrFontSet* set, const char* name) {
 
 // Installs `bundles` into `set`, in order, and returns the number of files added.
 uint32_t install(PrFontSet* set, Span<const PrFontBundle> bundles) {
-    return prFontBundleInstall(set, bundles.data(), bundles.count());
+    return prFontBundleInstall(set, programResources(), bundles.data(), bundles.count());
 }
 
 // Installs the one bundle `bundle` into `set`, and returns the number of files added.
@@ -175,7 +178,7 @@ TEST_CASE("a bundle none of whose files are resources installs none, and falls b
     // The tests' resources hold none of Plex's files.
     PrFontSet* set = prFontSetCreate(nullptr);
     PrFontBundle bundle = PrFontBundle_Plex;
-    CHECK(prFontBundleInstall(set, &bundle, 1) == 0);
+    CHECK(prFontBundleInstall(set, programResources(), &bundle, 1) == 0);
     CHECK(familyOf(set, "serif").isEmpty());
     CHECK(prFontSetFallbackCount(set) == 0);
     prFontSetDestroy(set);

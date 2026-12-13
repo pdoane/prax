@@ -25,7 +25,9 @@
 #endif
 
 #include "text_editor/src/text_editor_diff.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 
@@ -63,6 +65,7 @@ struct Editor {
         PrTextEditorDesc desc{
             .ui = f.ui,
             .font = font,
+            .fs = systemFiles(),
             .launcher = launcher,
             .languages = languages,
             .commands = commands,
@@ -137,7 +140,7 @@ struct Editor {
 // Writes `text` to a file of `name` in the binary's folder (harness::testFolder), and returns its path.
 String writeFile(PrStringView name, PrStringView text) {
     String path = format("{}/{}", testFolder(), name);
-    REQUIRE(prFileWrite(path, prStringBytes(text)));
+    REQUIRE(prFileWrite(systemFiles(), path, prStringBytes(text)));
     return path;
 }
 
@@ -236,7 +239,7 @@ TEST_CASE("text editor: a file opens, saves with its line endings, and a missing
     e.settle();
     e.run("file.save");
     CHECK(e.status() == "saved");
-    PrBlob* saved = prFileOpen(path);
+    PrBlob* saved = prFileOpen(systemFiles(), path);
     REQUIRE(saved != nullptr);
     CHECK(prStringFromBytes(prBlobBytes(saved)) == "za\r\nb\r\n");
     prBlobRelease(saved);
@@ -252,8 +255,8 @@ TEST_CASE("text editor: a document's workspace is the folder above it that holds
     Editor e;
     String path = writeFile("plain.txt", "a\n");
     String folder(prStringSlice(path, 0, prStringFindLastByte(path, '/')));
-    REQUIRE(prFileCreateDirectory(format("{}/workspace/.git", folder)));
-    REQUIRE(prFileCreateDirectory(format("{}/workspace/sub", folder)));
+    REQUIRE(prFileDirectoryCreate(systemFiles(), format("{}/workspace/.git", folder), PrFileDirectoryMode_Shared));
+    REQUIRE(prFileDirectoryCreate(systemFiles(), format("{}/workspace/sub", folder), PrFileDirectoryMode_Shared));
     String nested = writeFile("workspace/sub/nested.txt", "b\n");
     auto workspace = [](PrTextEditorDocument* document) {
         return String::adopt(prTextEditorDocumentWorkspace(document));

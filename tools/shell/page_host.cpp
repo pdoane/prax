@@ -47,6 +47,8 @@
 #include "pr/url_percent.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
+#include "tools/harness/harness_resources.h"
 #include "tools/shell/capture_fetcher.h"
 #include "tools/shell/document_files.h"
 #include "tools/shell/script_engine.h"
@@ -786,7 +788,14 @@ void openNetwork(HostState& s) {
     // On a virtual clock, a fetch's moments are measured on it, as the pages' times are. The fetcher that intercepts
     // measures on the clock of the fetcher that it passes requests to.
     PrFetchClock clock = s.now != nullptr ? PrFetchClock{.now = fetcherNow, .context = &s} : PrFetchClock{};
-    PrFetchNetworkDesc builtin{.net = s.net, .clock = clock, .http = s.http, .compress = s.compress, .cache = s.cache};
+    PrFetchNetworkDesc builtin{
+        .net = s.net,
+        .clock = clock,
+        .http = s.http,
+        .fs = systemFiles(),
+        .compress = s.compress,
+        .cache = s.cache,
+    };
     s.builtin = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &builtin);
     s.fetcher = s.captures.fetcher(s.net, s.builtin);
 }
@@ -1174,7 +1183,7 @@ PageHost::PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media, PrAudi
     s.fonts = prFontSetCreate(nullptr);
     // The PDF standard fonts, and the Complete bundle for the characters that they lack.
     const PrFontBundle bundles[] = {PrFontBundle_Standard14, PrFontBundle_Complete};
-    prFontBundleInstall(s.fonts, bundles, 2);
+    prFontBundleInstall(s.fonts, programResources(), bundles, 2);
     PrTextFontDesc defaultFontDesc{.set = s.fonts, .style = prFontStyleDefault()};
     s.font = prTextFontCreate(&defaultFontDesc);
     s.shaper = shaper;
@@ -1213,7 +1222,7 @@ void PageHost::addPrelude(const std::filesystem::path& script) {
 bool PageHost::addFont(const std::filesystem::path& file) {
     std::string path = file.string();
     const PrFont* font = nullptr;
-    BlobRef opened = BlobRef::adopt(prFileOpen(path));
+    BlobRef opened = BlobRef::adopt(prFileOpen(systemFiles(), path));
     if (!opened || prFontCreate(opened, 0, nullptr, &font) != PrStatus_Ok) {
         fprintf(stderr, "cannot load the font %s\n", path.c_str());
         return false;
@@ -1737,7 +1746,7 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     size_t bytes = 0;
     for (size_t i = 0; i < outputs.size() && ok; ++i) {
         std::filesystem::path file = outputs.size() > 1 ? documentPageFile(path, uint32_t(i + 1)) : path;
-        ok = prFileWrite(file.string(), prStringBytes(outputs[i]));
+        ok = prFileWrite(systemFiles(), file.string(), prStringBytes(outputs[i]));
         bytes += outputs[i].size();
     }
     if (timings != nullptr) {

@@ -28,6 +28,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/float_convert.h"
 #include "pr/font_bundle.h"
 #include "pr/format.h"
@@ -53,6 +54,7 @@
 #include "pr/min_max.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/set.h"
 #include "pr/sort.h"
 #include "pr/string_ops.h"
@@ -103,6 +105,9 @@ struct Harness {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
+    double listing = 0;                             // how long the stores took to list, in milliseconds
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
@@ -166,7 +171,7 @@ void showAgent(Harness& h, uint32_t agent) {
     h.agent = agent < h.agents.count() ? agent : kNone;
     h.unsent.clear();
     h.conversation.clear();
-    h.transcript.load(h.agent != kNone ? h.agents[h.agent].path : h.sessions[h.shown].path);
+    h.transcript.load(h.files, h.agent != kNone ? h.agents[h.agent].path : h.sessions[h.shown].path);
 }
 
 // Shows the session at `index` of the list, with its tree of agents.
@@ -174,7 +179,7 @@ void showSession(Harness& h, uint32_t index) {
     if (index == h.shown || index >= h.sessions.count())
         return;
     h.shown = index;
-    h.agents = listAgents(h.sessions[index].path);
+    h.agents = listAgents(h.files, h.sessions[index].path);
     h.folded.clear();
     showAgent(h, kNone);
 }
@@ -391,11 +396,12 @@ void build(void* context, PrUi*, const PrUiRound*) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The application
 
-// Returns a font set of the bundled fonts, or prints an error and returns null if the bundles cannot be installed.
-PrFontSet* PR_NULLABLE makeFonts() {
+// Returns a font set of the fonts bundled among `resources`, or prints an error and returns null if the bundles cannot
+// be installed.
+PrFontSet* PR_NULLABLE makeFonts(PrResources* resources) {
     PrFontSet* fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(fonts, bundles, uint32_t(countOf(bundles))) != 0)
+    if (prFontBundleInstall(fonts, resources, bundles, uint32_t(countOf(bundles))) != 0)
         return fonts;
     printError("agent_harness: the font bundles among its resources could not be installed\n");
     prFontSetDestroy(fonts);
@@ -539,13 +545,46 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the host, the pool, the fonts, the layout tree, the compositor, the UI context and the kit, the font of the
-// conversation's text, and the window, whose first frame creates the GPU device and the conversation's page. Follows
-// the transcript's file, has the conversation's tasks wake the application and its replies go to the composer's, and
-// shows the first session.
+// Opens the system's file system and the program's resources, and lists the stores' sessions. Returns false, having
+// said why, if the build has no file system or the program no resources.
+bool openFiles(Harness& h) {
+    h.files = prFileSystemCreate(PrFileBackend_Default);
+    if (h.files == nullptr) {
+        printError("agent_harness: the build has no file system\n");
+        return false;
+    }
+    h.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (h.resources == nullptr) {
+        printError("agent_harness: the program has no resources\n");
+        return false;
+    }
+    double listing = prTimeMonotonicMilliseconds();
+    h.stores = findStores(h.files);
+    h.sessions = listSessions(h.files, h.stores);
+    h.listing = prTimeMonotonicMilliseconds() - listing;
+    return true;
+}
+
+// Closes what openFiles opened, and the transcript read from the files.
+void closeFiles(Harness& h) {
+    h.transcript.clear();
+    prResourcesDestroy(h.resources);
+    h.resources = nullptr;
+    prFileSystemDestroy(h.files);
+    h.files = nullptr;
+}
+
+// Creates the file system and the resources, the host, the pool, the fonts, the layout tree, the compositor, the UI
+// context and the kit, the font of the conversation's text, and the window, whose first frame creates the GPU device
+// and the conversation's page. Follows the transcript's file, has the conversation's tasks wake the application and its
+// replies go to the composer's, and shows the first session.
 bool start(void* context, PrApp* app) {
     Harness& h = harnessOf(context);
     h.app = app;
+    if (!openFiles(h)) {
+        prAppExit(app, 1);
+        return false;
+    }
     h.commands = prCommandRegistryCreate();
     h.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     h.compress = prCompressCodecSetCreateDefault();
@@ -554,11 +593,12 @@ bool start(void* context, PrApp* app) {
         .name = "agent_harness",
         .commands = h.commands,
         .net = h.net,
+        .files = h.files,
         .compress = h.compress,
     };
     h.host = prAppHostCreate(&hostDesc);
     h.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
-    h.fonts = makeFonts();
+    h.fonts = makeFonts(h.resources);
     if (h.fonts == nullptr) {
         prAppExit(h.app, 1);
         return false;
@@ -637,6 +677,7 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(h.compress);
     prNetDestroy(h.net);
     prCommandRegistryDestroy(h.commands);
+    closeFiles(h);
 }
 
 // Prints how long the stores took to list, and how long the largest sessions take to read, with what they hold.
@@ -653,12 +694,12 @@ void printStats(Harness& h, double listed) {
     for (uint32_t i = 0; i < min(5u, largest.count()); ++i) {
         const SessionInfo& session = h.sessions[largest[i]];
         double start = prTimeMonotonicMilliseconds();
-        h.transcript.load(session.path);
+        h.transcript.load(h.files, session.path);
         double read = prTimeMonotonicMilliseconds() - start;
         uint32_t blocks = 0;
         for (const Entry& entry : h.transcript.entries)
             blocks += entry.blocks.count();
-        Array<AgentInfo> agents = listAgents(session.path);
+        Array<AgentInfo> agents = listAgents(h.files, session.path);
         uint32_t deepest = 0;
         for (const AgentInfo& agent : agents)
             deepest = max(deepest, agent.depth);
@@ -693,7 +734,7 @@ bool renderSession(Harness& h, PrStringView session, double top, PrStringView pa
     // A part that no session's path holds is looked for in the paths of the sessions' subagents' transcripts.
     String file = index < h.sessions.count() ? String(h.sessions[index].path) : String();
     for (uint32_t i = 0; !number && file.isEmpty() && i < h.sessions.count(); ++i) {
-        for (const AgentInfo& agent : listAgents(h.sessions[i].path)) {
+        for (const AgentInfo& agent : listAgents(h.files, h.sessions[i].path)) {
             if (file.isEmpty() && prStringFind(agent.path, session) != agent.path.count())
                 file = agent.path;
         }
@@ -702,7 +743,7 @@ bool renderSession(Harness& h, PrStringView session, double top, PrStringView pa
         printError("agent_harness: there is no session or subagent {}\n", session);
         return false;
     }
-    h.transcript.load(file);
+    h.transcript.load(h.files, file);
     constexpr PrVec2 kExtent{1000, 1400};
     PrDrawList* list = prDrawListCreate();
     h.conversation.paint(kExtent, list);
@@ -752,7 +793,7 @@ bool renderSession(Harness& h, PrStringView session, double top, PrStringView pa
     if (ok && images != nullptr && prImageCodecSetEncode(images, "image/png", view, nullptr, 0, &size) == PrStatus_Ok) {
         png.resize(uint32_t(size));
         ok = prImageCodecSetEncode(images, "image/png", view, png.data(), size, &size) == PrStatus_Ok &&
-            prFileWrite(path, PrByteView{png.data(), size});
+            prFileWrite(h.files, path, PrByteView{png.data(), size});
     } else {
         ok = false;
     }
@@ -770,10 +811,12 @@ bool renderSession(Harness& h, PrStringView session, double top, PrStringView pa
 // - --stats prints how long the stores took to list, and how long the largest sessions take to read.
 //
 // Returns the program's exit status.
-int runWithoutWindow(Harness& h, int argc, char** argv, double listing) {
-    PrFontSet* fonts = makeFonts();
-    if (fonts == nullptr)
+int runWithoutWindow(Harness& h, int argc, char** argv) {
+    PrFontSet* fonts = openFiles(h) ? makeFonts(h.resources) : nullptr;
+    if (fonts == nullptr) {
+        closeFiles(h);
         return 1;
+    }
     PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrTextFontDesc font{.set = fonts, .style = prFontStyleDefault()};
     h.font = prTextFontCreate(&font);
@@ -788,12 +831,13 @@ int runWithoutWindow(Harness& h, int argc, char** argv, double listing) {
             prF64ParsePrefix(argv[4], &top);
         ok = renderSession(h, argv[2], top, argv[3]);
     } else {
-        printStats(h, listing);
+        printStats(h, h.listing);
     }
     h.conversation.clear();
     prTextFontRelease(h.font);
     prTextShaperDestroy(shaper);
     prFontSetDestroy(fonts);
+    closeFiles(h);
     return ok ? 0 : 1;
 }
 
@@ -802,13 +846,9 @@ int runWithoutWindow(Harness& h, int argc, char** argv, double listing) {
 int main(int argc, char** argv) {
     prCrashHandler();
     static Harness h;
-    double listing = prTimeMonotonicMilliseconds();
-    h.stores = findStores();
-    h.sessions = listSessions(h.stores);
-    listing = prTimeMonotonicMilliseconds() - listing;
     bool rendering = argc > 3 && PrStringView(argv[1]) == "--render";
     if (rendering || (argc > 1 && PrStringView(argv[1]) == "--stats"))
-        return runWithoutWindow(h, argc, argv, listing);
+        return runWithoutWindow(h, argc, argv);
     PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
     if (app == nullptr) {
         printError("agent_harness: the build has no platform application\n");

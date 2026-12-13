@@ -42,6 +42,7 @@ struct BuiltinFetcher : PrFetchNetwork {
     PrFetchClock clock;            // the clock that the fetches' moments are measured on
     PrFetchBlobStore* blobStore;   // the blob URLs that the fetcher answers
     PrHttp* PR_NULLABLE http;
+    PrFileSystem* PR_NULLABLE fs;  // the file system of file: URLs
     const PrCompressCodecSet* PR_NULLABLE compress;
     PrStorage* PR_NULLABLE cache;
     PrRawString userAgent;         // the default User-Agent value
@@ -1141,6 +1142,10 @@ void exchangeEvent(void* PR_NULLABLE context, PrHttpExchange* exchange, PrHttpEv
 // a Windows drive letter. The type is the web type (PrMimeFormatInfo::webType) of the format that prMimeFormatFromBytes
 // identifies from the file's bytes and name. It is the null view if no format is identified, so that sniffing decides.
 bool readFile(BuiltinFetch* fetch, PrStringView url, PrStringView* type) {
+    PrFileSystem* fs = fetcherOf(fetch)->fs;
+    *type = PrStringView{nullptr, 0};
+    if (fs == nullptr)
+        return false;
     PrUrl* parsed = nullptr;
     if (prUrlCreate(url, nullptr, PrCharset_Utf8, &parsed) != PrStatus_Ok)
         return false;
@@ -1153,9 +1158,8 @@ bool readFile(BuiltinFetch* fetch, PrStringView url, PrStringView* type) {
     PrStringView decoded = prTextBufferView(&path);
     if (decoded.size >= 3 && decoded.data[0] == '/' && prAsciiIsLetter(decoded.data[1]) && decoded.data[2] == ':')
         decoded = prStringFrom(decoded, 1);
-    PrBlob* file = prStringFindByte(decoded, '\0') == decoded.size ? prFileOpen(decoded) : nullptr;
+    PrBlob* file = prStringFindByte(decoded, '\0') == decoded.size ? prFileOpen(fs, decoded) : nullptr;
     bool read = file != nullptr;
-    *type = PrStringView{nullptr, 0};
     if (read) {
         PrByteView bytes = prBlobBytes(file);
         fetch->content.append(bytes.data, uint32_t(bytes.size));
@@ -1419,6 +1423,7 @@ PrFetchNetwork* prFetchBuiltinCreate(const PrFetchNetworkDesc* desc) {
     fetcher->clock = desc->clock;
     fetcher->blobStore = prFetchBlobStoreCreate();
     fetcher->http = desc->http;
+    fetcher->fs = desc->fs;
     fetcher->compress = desc->compress;
     fetcher->cache = desc->cache;
     PrStringView userAgent = desc->userAgent.data == nullptr ? kPrFetchDefaultUserAgent : desc->userAgent;

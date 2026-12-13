@@ -10,6 +10,7 @@
 #include "lottie/src/lottie_eval.h"
 #include "lottie/src/lottie_model.h"
 #include "lottie/src/lottie_parse.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 

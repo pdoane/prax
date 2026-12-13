@@ -20,6 +20,7 @@ if (PR_DEVELOP AND (TARGET pr_process_posix OR TARGET pr_process_windows))
         tests/test_process_c.c
     )
     target_link_libraries(process_tests PRIVATE prax::process_select)
+    target_link_libraries(process_tests PRIVATE prax::file harness_files)
     if (TARGET pr_process_posix)
         target_link_libraries(process_tests PRIVATE prax::process_posix)
     endif()

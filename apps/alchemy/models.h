@@ -16,6 +16,7 @@
 
 #include "pr/base.h"
 #include "pr/byte_view.h"
+#include "pr/file.h"
 #include "pr/string_view.h"
 
 #include <stdint.h>
@@ -51,7 +52,7 @@ bool architecturesConflict(ModelArchitecture a, ModelArchitecture b);
 // Reading a file maps it, which reads only the pages of its header.
 ModelArchitecture architectureFromHeader(PrStringView headerJson);
 ModelArchitecture architectureFromPrefix(PrByteView leading);
-ModelArchitecture readArchitecture(PrStringView path);
+ModelArchitecture readArchitecture(PrFileSystem* fs, PrStringView path);
 
 // The server folder that a kind of model lives in. The server reports the directories that it searches for each folder,
 // so a client on the same machine opens a model's file through them.

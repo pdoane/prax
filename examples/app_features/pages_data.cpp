@@ -133,12 +133,12 @@ void promiseWritten(void* context, PrStatus status) {
         prAppWindowDragPromiseEnd(control, f.promiseIndex, status);
 }
 
-// Writes a new file in the user's temporary directory, and returns its path, or empty if it cannot be written.
-String temporaryFile(uint32_t number) {
-    PrRawString directory = prFileUserDirectory(PrFileUserDirectory_Temporary);
+// Writes a new file in the temporary directory of `fs`, and returns its path, or empty if it cannot be written.
+String temporaryFile(PrFileSystem* fs, uint32_t number) {
+    PrRawString directory = prFileLocationPath(fs, PrFileLocation_Temporary);
     String path = format("{}/app_features_trash_{}.txt", prRawStringView(&directory), number);
     prRawStringReset(&directory);
-    return prFileWrite(path, bytesOf("To be trashed by app_features\n")) ? path : String();
+    return prFileWrite(fs, path, bytesOf("To be trashed by app_features\n")) ? path : String();
 }
 
 } // namespace
@@ -322,7 +322,7 @@ void pageFiles(Features& f, Window& window, PrLayoutNode parent) {
     if (button(kit, manager, "Reveal", f.lastPath.isEmpty()))
         logLine(f, format("reveal {}: {}", f.lastPath, statusName(prAppRevealPath(app, f.lastPath))));
     if (button(kit, manager, "Trash a new temporary file")) {
-        String path = temporaryFile(++f.trashed);
+        String path = temporaryFile(f.files, ++f.trashed);
         logLine(f, format("trash {}: {}", path, statusName(path.isEmpty() ? PrStatus_Io : prAppTrashPath(app, path))));
     }
     note(kit, m, "The temporary file lands in the Trash or the Recycle Bin, where it can be restored. The web cannot "

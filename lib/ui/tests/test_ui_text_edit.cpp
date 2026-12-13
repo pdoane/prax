@@ -11,6 +11,8 @@
 #include "pr/ui.h"
 #include "pr/ui_text_edit.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {

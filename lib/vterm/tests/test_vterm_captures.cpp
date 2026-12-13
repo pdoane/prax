@@ -7,6 +7,8 @@
 #include "pr/string_ops.h"
 #include "pr/vterm.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 using namespace harness;

@@ -2,6 +2,7 @@
 
 #include "pr/font_coretext.h"
 
+#include "pr/alloc.h"
 #include "pr/apple_string.h"
 #include "pr/ascii.h"
 #include "pr/font_system_backend.h"
@@ -14,16 +15,25 @@ namespace pr_impl {
 
 namespace {
 
+// The system: the file system that CoreText's fonts are files of.
+struct CoreTextSystem : PrFontSystem {
+    PrFileSystem* fs;
+};
+
+PrFileSystem* filesOf(PrFontSystem* system) {
+    return static_cast<CoreTextSystem*>(system)->fs;
+}
+
 // Adds the file of the font that `descriptor` describes to `set` as a file of `family`. Returns false if the font has
 // no file, which is the case for a font that the system has not downloaded.
-bool addFileOf(PrFontSet* set, CTFontDescriptorRef descriptor, PrStringView family) {
+bool addFileOf(PrFontSystem* system, PrFontSet* set, CTFontDescriptorRef descriptor, PrStringView family) {
     CFURLRef url = static_cast<CFURLRef>(CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute));
     if (url == nullptr)
         return false;
     PrRawString path = prAppleFileUrlToPath(url);
     bool added = !prRawStringIsNull(&path);
     if (added)
-        prFontSetAddFileFamily(set, family, prRawStringView(&path));
+        prFontSetAddFileFamily(set, filesOf(system), family, prRawStringView(&path));
     prRawStringReset(&path);
     CFRelease(url);
     return added;
@@ -39,7 +49,7 @@ bool isFamily(CTFontRef font, PrStringView family) {
     return same;
 }
 
-bool addFamily(PrFontSystem*, PrFontSet* set, PrStringView family) {
+bool addFamily(PrFontSystem* system, PrFontSet* set, PrStringView family) {
     CFStringRef name = prAppleStringCreate(family);
     if (name == nullptr)
         return false;
@@ -56,13 +66,13 @@ bool addFamily(PrFontSystem*, PrFontSet* set, PrStringView family) {
     CFIndex count = matches != nullptr ? CFArrayGetCount(matches) : 0;
     for (CFIndex i = 0; i < count; ++i) {
         CTFontDescriptorRef match = static_cast<CTFontDescriptorRef>(CFArrayGetValueAtIndex(matches, i));
-        added = addFileOf(set, match, family) || added;
+        added = addFileOf(system, set, match, family) || added;
     }
     if (!added) {
         CTFontRef font = CTFontCreateWithName(name, 12, nullptr);
         if (isFamily(font, family)) {
             CTFontDescriptorRef descriptor = CTFontCopyFontDescriptor(font);
-            added = addFileOf(set, descriptor, family);
+            added = addFileOf(system, set, descriptor, family);
             CFRelease(descriptor);
         }
         CFRelease(font);
@@ -162,7 +172,7 @@ PrRawString addFallback(PrFontSystem* system, PrFontSet* set, PrStringView text,
         family = prAppleStringToRawString(name);
         CFRelease(name);
         CTFontDescriptorRef descriptor = CTFontCopyFontDescriptor(font);
-        if (prRawStringView(&family).size == 0 || !addFileOf(set, descriptor, prRawStringView(&family)))
+        if (prRawStringView(&family).size == 0 || !addFileOf(system, set, descriptor, prRawStringView(&family)))
             prRawStringReset(&family);
         CFRelease(descriptor);
         CFRelease(font);
@@ -175,7 +185,9 @@ PrRawString addFallback(PrFontSystem* system, PrFontSet* set, PrStringView text,
 }
 
 // The system, which has no state.
-PrFontSystem gSystem = {.addFamilyFn = addFamily, .genericFamilyFn = genericFamily, .addFallbackFn = addFallback};
+void destroy(PrFontSystem* system) {
+    prMemoryFree(system);
+}
 
 } // namespace
 
@@ -183,6 +195,12 @@ PrFontSystem gSystem = {.addFamilyFn = addFamily, .genericFamilyFn = genericFami
 
 using namespace pr_impl;
 
-PrFontSystem* prFontCoreTextCreate(void) {
-    return &gSystem;
+PrFontSystem* prFontCoreTextCreate(PrFileSystem* fs) {
+    CoreTextSystem* system = allocZeroed<CoreTextSystem>();
+    system->destroyFn = destroy;
+    system->addFamilyFn = addFamily;
+    system->genericFamilyFn = genericFamily;
+    system->addFallbackFn = addFallback;
+    system->fs = fs;
+    return system;
 }

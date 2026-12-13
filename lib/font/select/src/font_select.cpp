@@ -74,7 +74,9 @@ const PrBackendInterface* prFontSystemSelectInterface(void) {
     return &kSystemInterface;
 }
 
-PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend) {
+PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend, PrFileSystem* fs) {
+    // A build without a font system has no use for the file system.
+    (void)fs;
     if (backend == PrFontSystemBackend_Default) {
         uint32_t environment = 0;
         if (prBackendFromEnvironment(&kSystemInterface, &environment, nullptr) != PrStatus_Ok)
@@ -83,10 +85,10 @@ PrFontSystem* PR_NULLABLE prFontSystemCreate(PrFontSystemBackend backend) {
     }
     switch (backend) {
 #if defined(PR_FONT_HAS_CORETEXT)
-        case PrFontSystemBackend_CoreText: return prFontCoreTextCreate();
+        case PrFontSystemBackend_CoreText: return prFontCoreTextCreate(fs);
 #endif
 #if defined(PR_FONT_HAS_DIRECTWRITE)
-        case PrFontSystemBackend_DirectWrite: return prFontDirectWriteCreate();
+        case PrFontSystemBackend_DirectWrite: return prFontDirectWriteCreate(fs);
 #endif
         default: return nullptr;
     }

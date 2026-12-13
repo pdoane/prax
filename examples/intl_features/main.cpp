@@ -17,6 +17,8 @@
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/gpu.h"
@@ -28,6 +30,7 @@
 #include "pr/layout_tree.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource_select.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -67,11 +70,13 @@ struct IntlFeatures {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
     PrTextShaper* PR_NULLABLE shaper = nullptr;
-    UiResources* PR_NULLABLE resources = nullptr;
+    UiResources* PR_NULLABLE uiResources = nullptr;
     PrLayoutTree* PR_NULLABLE tree = nullptr;
     PrLayoutCompositor* PR_NULLABLE compositor = nullptr;
     PrDrawList* PR_NULLABLE list = nullptr;
@@ -303,12 +308,24 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Reads the user's languages and the local time zone, and creates the pool, the fonts, the layout tree, the compositor,
-// the UI context, the kit and the builder that the view builds with, and the window, whose first frame creates the GPU
-// device.
+// Reads the user's languages and the local time zone, and creates the file system and the resources, the host, the
+// pool, the fonts, the layout tree, the compositor, the UI context, the kit and the builder that the view builds with,
+// and the window, whose first frame creates the GPU device.
 bool start(void* context, PrApp* app) {
     IntlFeatures& i = intlOf(context);
     i.app = app;
+    i.files = prFileSystemCreate(PrFileBackend_Default);
+    if (i.files == nullptr) {
+        printError("intl_features: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    i.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (i.resources == nullptr) {
+        printError("intl_features: the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     i.commands = prCommandRegistryCreate();
     i.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     i.compress = prCompressCodecSetCreateDefault();
@@ -317,6 +334,7 @@ bool start(void* context, PrApp* app) {
         .name = "intl_features",
         .commands = i.commands,
         .net = i.net,
+        .files = i.files,
         .compress = i.compress,
     };
     i.host = prAppHostCreate(&hostDesc);
@@ -326,12 +344,12 @@ bool start(void* context, PrApp* app) {
     i.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     i.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(i.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    if (prFontBundleInstall(i.fonts, i.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("intl_features: the font bundles among its resources could not be installed\n");
         prAppExit(i.app, 1);
         return false;
     }
-    i.resources = create<UiResources>(i.fonts);
+    i.uiResources = create<UiResources>(i.fonts);
     i.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = i.shaper};
     i.tree = prLayoutTreeCreate(&treeDesc);
@@ -342,7 +360,7 @@ bool start(void* context, PrApp* app) {
     i.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Light, i.fonts);
     i.kit = prKitCreate(i.ui, &theme);
-    UiBuilderDesc builder{.ui = i.ui, .resources = i.resources, .textColor = kText};
+    UiBuilderDesc builder{.ui = i.ui, .resources = i.uiResources, .textColor = kText};
     i.builder = create<UiBuilder>(builder);
     PrAppWindowDesc desc{
         .title = "Intl Features",
@@ -390,7 +408,7 @@ void shutdown(void* context, PrApp*) {
     prLayoutCompositorDestroy(i.compositor);
     prLayoutTreeDestroy(i.tree);
     prTextShaperDestroy(i.shaper);
-    destroy(i.resources);
+    destroy(i.uiResources);
     prFontSetDestroy(i.fonts);
     prTaskPoolDestroy(i.pool);
     i.features.app = nullptr;
@@ -398,6 +416,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(i.compress);
     prNetDestroy(i.net);
     prCommandRegistryDestroy(i.commands);
+    prResourcesDestroy(i.resources);
+    prFileSystemDestroy(i.files);
 }
 
 } // namespace

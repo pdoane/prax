@@ -4,6 +4,7 @@
 
 #include "pr/array.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/kit_box.h"

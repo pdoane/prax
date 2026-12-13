@@ -12,12 +12,12 @@
 #include "pr/mem.h"
 #include "pr/min_max.h"
 #include "pr/png.h"
-#include "pr/resource.h"
 #include "pr/texture.h"
 #include "pr/texture_cache.h"
 #include "pr/texture_catalog.h"
 
 #include "tools/harness/animated_gif.h"
+#include "tools/harness/harness_resources.h"
 #include "tools/harness/jpeg_vectors.h"
 #include "tools/harness/psd_document.h"
 #include "tools/harness/texture_await.h"
@@ -414,7 +414,7 @@ TEST_CASE("an interlaced PNG fed in pieces shows the whole picture coarsely befo
 
 TEST_CASE("a progressive JPEG fed in pieces shows the whole picture at the precision of its scans so far") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/progressive.jpg");
+    PrBlob* blob = prResourcesOpen(programResources(), "stream/progressive.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));
@@ -644,8 +644,8 @@ TEST_CASE("an ask that does not play shows an image whose bytes are arriving as 
 
 TEST_CASE("an image decodes as its bytes arrive in pieces of any size, with work proportional to the file") {
     Formats formats;
-    PrBlob* jpeg = prResourceOpen("stream/progressive.jpg");
-    PrBlob* baseline = prResourceOpen("stream/baseline.jpg");
+    PrBlob* jpeg = prResourcesOpen(programResources(), "stream/progressive.jpg");
+    PrBlob* baseline = prResourcesOpen(programResources(), "stream/baseline.jpg");
     REQUIRE(jpeg != nullptr);
     REQUIRE(baseline != nullptr);
     Array<uint8_t> files[5];
@@ -741,7 +741,7 @@ TEST_CASE("an animated PNG that is still arriving plays the frames that are whol
 
 TEST_CASE("a baseline JPEG fed in pieces shows the rows of blocks that have arrived") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/baseline.jpg");
+    PrBlob* blob = prResourcesOpen(programResources(), "stream/baseline.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));
@@ -872,7 +872,7 @@ TEST_CASE("an arriving JPEG shows its embedded thumbnail once the thumbnail's by
 
 TEST_CASE("a JPEG that arrived in pieces offers the previews of the whole file once its bytes are complete") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/progressive.jpg");
+    PrBlob* blob = prResourcesOpen(programResources(), "stream/progressive.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));
@@ -968,7 +968,7 @@ TEST_CASE("an arriving PSD shows its thumbnail once the image resources have arr
 
 TEST_CASE("an arriving baseline JPEG shows exactly the rows of blocks that have arrived, and mid gray below them") {
     Formats formats;
-    PrBlob* blob = prResourceOpen("stream/baseline.jpg");
+    PrBlob* blob = prResourcesOpen(programResources(), "stream/baseline.jpg");
     REQUIRE(blob != nullptr);
     Array<uint8_t> file;
     file.append(prBlobBytes(blob));

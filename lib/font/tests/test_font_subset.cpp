@@ -5,6 +5,8 @@
 #include "pr/path.h"
 #include "pr/string.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestFontSubsetCApi(void);

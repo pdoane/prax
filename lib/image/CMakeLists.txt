@@ -106,4 +106,5 @@ if (PR_DEVELOP)
         target_link_libraries(image_tests PRIVATE "-framework ImageIO" "-framework CoreGraphics"
                                                   "-framework CoreFoundation")
     endif()
+    target_link_libraries(image_tests PRIVATE harness_resources)
 endif()

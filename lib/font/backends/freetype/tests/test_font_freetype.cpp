@@ -7,6 +7,9 @@
 #include "pr/font_set.h"
 #include "pr/string.h"
 
+#include "tools/harness/harness_files.h"
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestFontFreeTypeCApi(void);
@@ -119,7 +122,7 @@ TEST_CASE("a set hints the faces that it matches, and a set over it hints them t
     PrFontSet* host = prFontSetCreate(nullptr);
     String path = format("{}/NotoSans[wdth,wght].ttf", PR_FONTS_DIR);
     PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
-    REQUIRE(prFontSetAddFile(host, &descriptor, path) > 0);
+    REQUIRE(prFontSetAddFile(host, systemFiles(), &descriptor, path) > 0);
     CHECK(prFontSetHinting(host, nullptr) == PrFontHinting_None);
     prFontSetSetHinting(host, PrFontHinting_Full, hinter);
     PrFontHinter* reported = nullptr;
@@ -163,7 +166,7 @@ TEST_CASE("a face whose descriptor sets its hinting keeps it whatever its set's 
     PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
     descriptor.derivation.overrides = PrFontOverrideFlag_Hinting;
     descriptor.derivation.hinting = PrFontHinting_None;
-    REQUIRE(prFontSetAddFile(set, &descriptor, path) > 0);
+    REQUIRE(prFontSetAddFile(set, systemFiles(), &descriptor, path) > 0);
     prFontSetSetHinting(set, PrFontHinting_Full, hinter);
     PrFontStyle style = prFontStyleDefault();
     PrFontMatch* match = prFontMatchCreate();

@@ -7,6 +7,7 @@
 #include "pr/atomic.h"
 #include "pr/compress.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/float.h"
 #include "pr/image.h"
 #include "pr/layout_frame.h"
@@ -214,6 +215,7 @@ struct TerminalShownState {
 
 struct Terminal {
     PrApp* PR_NULLABLE app;             // the application, or null for none
+    PrFileSystem* PR_NULLABLE fs;       // the file system that the program shares, or null for none
 
     // The window that shows the terminal, as the latest frame bound it: its context, its platform window, and the
     // terminal's state on its element there. All are null while no window shows the terminal.
@@ -895,27 +897,33 @@ PrRawString workingDirectory(const Terminal* terminal) {
     return prRawStringClone(&terminal->directory);
 }
 
-// Returns true if a regular file exists at the absolute `path`.
-bool isFile(PrStringView path) {
+// Returns true if a regular file exists at the absolute `path` of the terminal's file system.
+bool isFile(const Terminal* terminal, PrStringView path) {
     PrFileInfo info{};
-    return prFileInfo(path, &info) && info.kind == PrFileKind_Regular;
+    return terminal->fs != nullptr && prFileInfo(terminal->fs, path, &info) && info.kind == PrFileKind_Regular;
 }
 
 // Writes the absolute path of the file that `path` names to `*out`. A relative path resolves against the program's
 // working directory, and a path that begins with ~/ against the home directory. Returns false, and leaves `*out`
-// unchanged, if no regular file is there.
+// unchanged, if the terminal has no file system or no regular file is there.
 bool resolveFile(const Terminal* terminal, PrStringView path, PrRawString* out) {
-    // A null working directory means the launcher's, which is this process's. An empty base names it too.
+    if (terminal->fs == nullptr)
+        return false;
+    // A null working directory means the launcher's, which is this process's.
     PrRawString base = prRawStringNull();
     if (prStringStartsWith(path, "~/")) {
-        base = prFileUserDirectory(PrFileUserDirectory_Home);
+        base = prFileLocationPath(terminal->fs, PrFileLocation_Home);
         path = prStringFrom(path, 2);
     } else {
         base = workingDirectory(terminal);
+        if (prRawStringIsEmpty(&base)) {
+            prRawStringReset(&base);
+            base = prFileWorkingDirectory(terminal->fs);
+        }
     }
     PrRawString absolute = prFilePathAbsolute(path, prRawStringView(&base));
     prRawStringReset(&base);
-    if (prRawStringIsEmpty(&absolute) || !isFile(prRawStringView(&absolute))) {
+    if (prRawStringIsEmpty(&absolute) || !isFile(terminal, prRawStringView(&absolute))) {
         prRawStringReset(&absolute);
         return false;
     }
@@ -937,7 +945,7 @@ bool linkAt(const Terminal* terminal, TerminalSpan cell, TerminalLink* link) {
         PrStringView uri = prVtermLink(terminal->vterm, hyperlink).uri;
         *link = TerminalLink{.span = cell, .hyperlink = hyperlink, .kind = TerminalLinkKind_Url};
         PrRawString path = prRawStringNull();
-        if (terminal->openFile != nullptr && prUrlToFilePath(uri, &path) && isFile(prRawStringView(&path))) {
+        if (terminal->openFile != nullptr && prUrlToFilePath(uri, &path) && isFile(terminal, prRawStringView(&path))) {
             link->kind = TerminalLinkKind_File;
             link->target = path;
         } else {
@@ -2296,6 +2304,7 @@ PrTerminal* prTerminalCreate(const PrTerminalDesc* desc) {
     PrTerminal* terminal = allocZeroed<PrTerminal>();
     terminal->app = desc->app;
     terminal->synchronizedSince = -1;
+    terminal->fs = desc->fs;
     terminal->openFile = desc->openFile;
     terminal->openFileContext = desc->openFileContext;
     terminal->notificationTag = desc->notificationTag;
@@ -2325,9 +2334,9 @@ PrTerminal* prTerminalCreate(const PrTerminalDesc* desc) {
 #endif
         // If the shell has no integration, or the scripts cannot be written, the shell runs without integration.
         PrRawString directory = prRawStringNull();
-        if (desc->shellIntegration == PrTerminalShellIntegration_On)
-            directory = terminalShellDirectory();
-        bool integrated = !prRawStringIsNull(&directory) && terminalShellIntegrate(program,
+        if (desc->shellIntegration == PrTerminalShellIntegration_On && desc->fs != nullptr)
+            directory = terminalShellDirectory(desc->fs);
+        bool integrated = !prRawStringIsNull(&directory) && terminalShellIntegrate(desc->fs, program,
             prRawStringView(&directory), desc->environment, desc->environmentCount, &launch);
         prRawStringReset(&directory);
         if (integrated) {
@@ -2354,7 +2363,7 @@ PrTerminal* prTerminalCreate(const PrTerminalDesc* desc) {
         .extent = {80, 24},
         .scrollback = scrollback,
         .imageBytes = kPrVtermImageBytesDefault,
-        .imageFlags = PrVtermImageFlag_Files,
+        .imageFiles = desc->fs,
         .compressCodec = desc->compress,
         .imageCodec = desc->images,
     };

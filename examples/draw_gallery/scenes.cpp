@@ -30,6 +30,7 @@ constexpr PrColor kWhite{1, 1, 1, 1};
 // Text
 
 PrTextShaper* textShaper = nullptr;
+PrResources* fontResources = nullptr;
 PrTextureCache* textureCache = nullptr;
 
 // Returns a source of `rect` of the image's texels. The texels come from the image's texture in the scenes' cache,
@@ -72,7 +73,7 @@ const PrFont* PR_NULLABLE fontVaried(const char* file, const PrFontVariation* PR
         derivation.variationCount = count;
         font = base != nullptr ? prFontCreateDerived(base, &derivation) : nullptr;
     } else {
-        BlobRef resource = BlobRef::adopt(prResourceOpen(format("font_bundle/{}", file)));
+        BlobRef resource = BlobRef::adopt(prResourcesOpen(fontResources, format("font_bundle/{}", file)));
         if (!resource || prFontCreate(resource, 0, nullptr, &font) != PrStatus_Ok)
             font = nullptr;
     }
@@ -1792,8 +1793,9 @@ void drawScene(PrDrawList* list, float width, float height, double time, const S
 
 } // namespace
 
-void scenesOpen(PrTextShaper* shaper) {
+void scenesOpen(PrTextShaper* shaper, PrResources* resources) {
     textShaper = shaper;
+    fontResources = resources;
     if (glyphBuffer == nullptr)
         glyphBuffer = prTextGlyphBufferCreate();
 }

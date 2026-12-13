@@ -4,7 +4,6 @@
 
 #include "pr/assert.h"
 #include "pr/atomic.h"
-#include "pr/file.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
 #include "pr/mutex.h"
@@ -72,11 +71,6 @@ PrByteView clampRange(PrByteView bytes, PrBlobRange range) {
     return PrByteView{bytes.data + offset, size_t(size)};
 }
 
-// The source of a file. The path of the file follows the source in the same allocation.
-struct FileSource {
-    size_t pathSize;
-};
-
 // Completes a read with the part of `blob` that the read asks for. Takes over the caller's reference to `blob`.
 void completeWith(PrBlobRead* read, PrBlob* blob) {
     PrBlobRange range = prBlobReadRange(read);
@@ -97,19 +91,6 @@ void startBlob(void* PR_NULLABLE context, PrBlobRead* read) {
 
 void releaseBlob(void* PR_NULLABLE context) {
     prBlobRelease(static_cast<PrBlob*>(context));
-}
-
-void startFile(void* PR_NULLABLE context, PrBlobRead* read) {
-    const FileSource* file = static_cast<const FileSource*>(context);
-    PrBlob* blob = prFileOpen(PrStringView{reinterpret_cast<const char*>(file + 1), file->pathSize});
-    if (blob == nullptr)
-        prBlobReadComplete(read, PrStatus_Io, nullptr, 0);
-    else
-        completeWith(read, blob);
-}
-
-void releaseFile(void* PR_NULLABLE context) {
-    prMemoryFree(context);
 }
 
 // A source of a range of another source.
@@ -396,15 +377,6 @@ PrBlobSource* prBlobSourceCreate(const PrBlobSourceDesc* desc) {
 PrBlobSource* prBlobSourceCreateBlob(PrBlob* blob) {
     prBlobRetain(blob);
     PrBlobSourceDesc desc{.start = startBlob, .release = releaseBlob, .context = blob, .size = prBlobBytes(blob).size};
-    return prBlobSourceCreate(&desc);
-}
-
-PrBlobSource* prBlobSourceCreateFile(PrStringView path) {
-    FileSource* file = static_cast<FileSource*>(prMemoryAlloc(sizeof(FileSource) + path.size));
-    file->pathSize = path.size;
-    if (path.size != 0)
-        prMemCopy(file + 1, path.data, path.size);
-    PrBlobSourceDesc desc{.start = startFile, .release = releaseFile, .context = file, .size = kPrBlobSizeUnknown};
     return prBlobSourceCreate(&desc);
 }
 

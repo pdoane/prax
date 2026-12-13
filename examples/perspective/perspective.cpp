@@ -23,6 +23,8 @@
 #include "pr/draw_filter.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
+#include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/float.h"
 #include "pr/font_bundle.h"
 #include "pr/gpu.h"
@@ -43,7 +45,7 @@
 #include "pr/layout_unit.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
-#include "pr/resource.h"
+#include "pr/resource_select.h"
 #include "pr/status.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
@@ -355,8 +357,9 @@ void buildApp(void* context, PrKit* kit, PrLayoutNode root) {
     }
 }
 
-// Opens the picture and the blur that the panels' painters draw with. Returns false if the picture could not be read.
-bool openPanels(Panels& p) {
+// Opens the picture, picture.png of `resources`, and the blur that the panels' painters draw with. Returns false if the
+// picture could not be read.
+bool openPanels(Panels& p, PrResources* resources) {
     PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
     PrDrawFilterNode blur{};
     blur.kind = PrDrawFilterKind_Blur;
@@ -367,7 +370,7 @@ bool openPanels(Panels& p) {
     p.frosted = prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
 
-    PrBlob* picture = prResourceOpen("picture.png");
+    PrBlob* picture = prResourcesOpen(resources, "picture.png");
     if (picture == nullptr)
         return false;
     p.compress = prCompressCodecSetCreateDefault();
@@ -395,6 +398,8 @@ void closePanels(Panels& p) {
 
 // The example in a window: its panels, its UI, the device that it renders on, and its own pipelines.
 struct Window {
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     Panels panels;
 
     PrFontSet* fonts = nullptr;
@@ -663,24 +668,39 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     }, &w);
 }
 
-// Composes the example: the host, the pool, the panels, the fonts, the UI and the window. The device is created on the
-// pool while the panels, the fonts and the window open. The window renders once the device is ready, and its close
-// stops the application.
+// Composes the example: the file system and the resources, the host, the pool, the panels, the fonts, the UI and the
+// window. The device is created on the pool while the panels, the fonts and the window open. The window renders once
+// the device is ready, and its close stops the application.
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
+    // The picture and the fonts are among the program's resources, and the host records automation in the files.
+    w.files = prFileSystemCreate(PrFileBackend_Default);
+    w.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (w.files == nullptr || w.resources == nullptr) {
+        printError("perspective: the build has no file system, or the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     w.commands = prCommandRegistryCreate();
     w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
     w.compress = prCompressCodecSetCreateDefault();
-    PrAppHostDesc host{.app = app, .name = "perspective", .commands = w.commands, .net = w.net, .compress = w.compress};
+    PrAppHostDesc host{
+        .app = app,
+        .name = "perspective",
+        .commands = w.commands,
+        .net = w.net,
+        .files = w.files,
+        .compress = w.compress,
+    };
     w.host = prAppHostCreate(&host);
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     requestDevice(w);
-    if (!openPanels(w.panels))
+    if (!openPanels(w.panels, w.resources))
         printError("perspective: its resource picture.png could not be read\n");
     w.fonts = prFontSetCreate(nullptr);
     PrFontBundle bundle = PrFontBundle_Complete;
-    if (prFontBundleInstall(w.fonts, &bundle, 1) == 0) {
+    if (prFontBundleInstall(w.fonts, w.resources, &bundle, 1) == 0) {
         printError("perspective: the font bundles among its resources could not be installed\n");
         prAppExit(app, 1);
         return false;
@@ -731,6 +751,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(w.compress);
     prNetDestroy(w.net);
     prCommandRegistryDestroy(w.commands);
+    prResourcesDestroy(w.resources);
+    prFileSystemDestroy(w.files);
 }
 
 } // namespace

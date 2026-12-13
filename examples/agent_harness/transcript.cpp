@@ -2,6 +2,7 @@
 
 #include "pr/environment.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/json.h"
 #include "pr/min_max.h"
 #include "pr/sort.h"
@@ -160,9 +161,9 @@ void indexWindow(PrJson* json, PrStringView window, bool head, SessionInfo& info
     });
 }
 
-// Reads the title and the directory of the session at `info.path`.
-void indexSession(PrJson* json, SessionInfo& info) {
-    PrBlob* blob = prFileOpen(info.path);
+// Reads the title and the directory of the session at `info.path` of `fs`.
+void indexSession(PrFileSystem* fs, PrJson* json, SessionInfo& info) {
+    PrBlob* blob = prFileOpen(fs, info.path);
     if (blob == nullptr)
         return;
     PrByteView bytes = prBlobBytes(blob);
@@ -200,29 +201,30 @@ struct Names {
     Array<String> names;
 };
 
-void collectName(void* context, const PrFileEntry* entry) {
+void collectName(void* context, const PrFileDirectoryEntry* entry) {
     Names& names = *static_cast<Names*>(context);
     if (entry->info.kind == names.kind)
         names.names.push(String(entry->name));
 }
 
-// Adds the store of the configuration directory `config`, named `name`, if it has projects and is not already listed.
-void addStore(Array<Store>& stores, PrStringView name, PrStringView config) {
+// Adds the store of the configuration directory `config` of `fs`, named `name`, if it has projects and is not already
+// listed.
+void addStore(PrFileSystem* fs, Array<Store>& stores, PrStringView name, PrStringView config) {
     String projects = joinPath(config, "projects");
     PrFileInfo info{};
-    if (!prFileInfo(projects, &info) || info.kind != PrFileKind_Directory)
+    if (!prFileInfo(fs, projects, &info) || info.kind != PrFileKind_Directory)
         return;
     for (const Store& store : stores) {
-        if (prFileSame(store.projects, projects))
+        if (prFileSame(fs, store.projects, projects))
             return;
     }
     stores.push(Store{String(name), move(projects)});
 }
 
-// Adds the agents whose transcripts are in `directory`, as agent-<id>.jsonl beside agent-<id>.meta.json.
-void addAgents(PrJson* json, PrStringView directory, Array<AgentInfo>& agents) {
+// Adds the agents whose transcripts are in `directory` of `fs`, as agent-<id>.jsonl beside agent-<id>.meta.json.
+void addAgents(PrFileSystem* fs, PrJson* json, PrStringView directory, Array<AgentInfo>& agents) {
     Names files{.kind = PrFileKind_Regular};
-    prFileEachEntry(directory, collectName, &files);
+    prFileDirectoryEachEntry(fs, directory, collectName, &files);
     for (const String& file : files.names) {
         if (!prStringStartsWith(file, "agent-") || !prStringEndsWith(file, ".jsonl"))
             continue;
@@ -230,7 +232,7 @@ void addAgents(PrJson* json, PrStringView directory, Array<AgentInfo>& agents) {
         agent.path = joinPath(directory, file);
         String meta(prStringSlice(file, 0, file.count() - 6));
         meta.append(".meta.json");
-        if (PrBlob* blob = prFileOpen(joinPath(directory, meta))) {
+        if (PrBlob* blob = prFileOpen(fs, joinPath(directory, meta))) {
             PrByteView bytes = prBlobBytes(blob);
             if (prJsonParse(json, PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size}, nullptr)) {
                 agent.agentType = stringOf(json, 0, "agentType");
@@ -245,9 +247,9 @@ void addAgents(PrJson* json, PrStringView directory, Array<AgentInfo>& agents) {
 // The offset in a file of no call.
 constexpr size_t kNoCall = ~size_t(0);
 
-// Returns where the transcript at `path` holds the call `toolUseId`, or kNoCall if it does not.
-size_t callAt(PrStringView path, PrStringView toolUseId) {
-    PrBlob* blob = toolUseId.size != 0 ? prFileOpen(path) : nullptr;
+// Returns where the transcript at `path` of `fs` holds the call `toolUseId`, or kNoCall if it does not.
+size_t callAt(PrFileSystem* fs, PrStringView path, PrStringView toolUseId) {
+    PrBlob* blob = toolUseId.size != 0 ? prFileOpen(fs, path) : nullptr;
     if (blob == nullptr)
         return kNoCall;
     PrByteView bytes = prBlobBytes(blob);
@@ -265,33 +267,33 @@ size_t callAt(PrStringView path, PrStringView toolUseId) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The store
 
-Array<Store> findStores() {
+Array<Store> findStores(PrFileSystem* fs) {
     Array<Store> stores;
-    String home = String::adopt(prFileUserDirectory(PrFileUserDirectory_Home));
+    String home = String::adopt(prFileLocationPath(fs, PrFileLocation_Home));
     if (!home.isEmpty()) {
         Names configs{.kind = PrFileKind_Directory};
-        prFileEachEntry(home, collectName, &configs);
+        prFileDirectoryEachEntry(fs, home, collectName, &configs);
         sortItems(configs.names.span(), [](const String& a, const String& b) { return prStringCompare(a, b) < 0; });
         for (const String& name : configs.names) {
             if (name == ".claude" || prStringStartsWith(name, ".claude-"))
-                addStore(stores, name, joinPath(home, name));
+                addStore(fs, stores, name, joinPath(home, name));
         }
     }
     String config = String::adopt(prEnvironmentVariable("CLAUDE_CONFIG_DIR"));
     if (!config.isEmpty())
-        addStore(stores, prFilePathName(config), config);
+        addStore(fs, stores, prFilePathName(config), config);
     return stores;
 }
 
-Array<SessionInfo> listSessions(const Array<Store>& stores) {
+Array<SessionInfo> listSessions(PrFileSystem* fs, const Array<Store>& stores) {
     Array<SessionInfo> sessions;
     for (uint32_t s = 0; s < stores.count(); ++s) {
         Names projects{.kind = PrFileKind_Directory};
-        prFileEachEntry(stores[s].projects, collectName, &projects);
+        prFileDirectoryEachEntry(fs, stores[s].projects, collectName, &projects);
         for (const String& project : projects.names) {
             String directory = joinPath(stores[s].projects, project);
             Names files{.kind = PrFileKind_Regular};
-            prFileEachEntry(directory, collectName, &files);
+            prFileDirectoryEachEntry(fs, directory, collectName, &files);
             for (const String& file : files.names) {
                 if (!prStringEndsWith(file, ".jsonl"))
                     continue;
@@ -299,7 +301,7 @@ Array<SessionInfo> listSessions(const Array<Store>& stores) {
                 info.path = joinPath(directory, file);
                 info.store = s;
                 PrFileInfo stat{};
-                prFileInfo(info.path, &stat);
+                prFileInfo(fs, info.path, &stat);
                 info.size = stat.size;
                 info.modified = stat.modified;
             }
@@ -307,7 +309,7 @@ Array<SessionInfo> listSessions(const Array<Store>& stores) {
     }
     PrJson* json = prJsonCreate();
     for (SessionInfo& info : sessions)
-        indexSession(json, info);
+        indexSession(fs, json, info);
     prJsonDestroy(json);
     sortItems(sessions.span(),
         [](const SessionInfo& a, const SessionInfo& b) { return a.modified.ticks > b.modified.ticks; });
@@ -317,26 +319,26 @@ Array<SessionInfo> listSessions(const Array<Store>& stores) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Subagents
 
-Array<AgentInfo> listAgents(PrStringView path) {
+Array<AgentInfo> listAgents(PrFileSystem* fs, PrStringView path) {
     Array<AgentInfo> found;
     PrStringView name = prFilePathName(path);
     String directory = joinPath(joinPath(prFilePathParent(path), prStringSlice(name, 0, name.size - 6)), "subagents");
     PrJson* json = prJsonCreate();
-    addAgents(json, directory, found);
+    addAgents(fs, json, directory, found);
     Names workflows{.kind = PrFileKind_Directory};
     String workflowsDirectory = joinPath(directory, "workflows");
-    prFileEachEntry(workflowsDirectory, collectName, &workflows);
+    prFileDirectoryEachEntry(fs, workflowsDirectory, collectName, &workflows);
     for (const String& workflow : workflows.names)
-        addAgents(json, joinPath(workflowsDirectory, workflow), found);
+        addAgents(fs, json, joinPath(workflowsDirectory, workflow), found);
     prJsonDestroy(json);
     // An agent hangs under the agent whose transcript holds its call, and keeps where the call is there, which orders
     // it among its siblings.
     Array<size_t> calls;
     for (uint32_t a = 0; a < found.count(); ++a) {
         AgentInfo& agent = found[a];
-        size_t at = callAt(path, agent.toolUseId);
+        size_t at = callAt(fs, path, agent.toolUseId);
         for (uint32_t i = 0; at == kNoCall && i < found.count(); ++i) {
-            at = i != a ? callAt(found[i].path, agent.toolUseId) : kNoCall;
+            at = i != a ? callAt(fs, found[i].path, agent.toolUseId) : kNoCall;
             agent.parent = at != kNoCall ? i : kNone;
         }
         calls.push(at);
@@ -389,12 +391,13 @@ void Transcript::clear() {
     ++revision;
 }
 
-bool Transcript::load(PrStringView file) {
+bool Transcript::load(PrFileSystem* files, PrStringView file) {
     String loaded(file);
     clear();
+    fs = files;
     path = move(loaded);
     PrFileInfo info{};
-    if (!prFileInfo(path, &info) || info.kind != PrFileKind_Regular)
+    if (!prFileInfo(fs, path, &info) || info.kind != PrFileKind_Regular)
         return false;
     refresh();
     return true;
@@ -402,7 +405,7 @@ bool Transcript::load(PrStringView file) {
 
 bool Transcript::refresh() {
     PrFileInfo info{};
-    if (path.isEmpty() || !prFileInfo(path, &info) || info.kind != PrFileKind_Regular)
+    if (fs == nullptr || path.isEmpty() || !prFileInfo(fs, path, &info) || info.kind != PrFileKind_Regular)
         return false;
     if (info.size < consumed) {
         String reloaded(move(path));
@@ -411,7 +414,7 @@ bool Transcript::refresh() {
     }
     if (info.size == consumed)
         return false;
-    PrBlob* blob = prFileOpen(path);
+    PrBlob* blob = prFileOpen(fs, path);
     if (blob == nullptr)
         return false;
     PrByteView bytes = prBlobBytes(blob);
@@ -429,7 +432,7 @@ bool Transcript::refresh() {
 }
 
 String Transcript::record(RecordRange range) const {
-    PrBlob* blob = prFileOpen(path);
+    PrBlob* blob = fs != nullptr ? prFileOpen(fs, path) : nullptr;
     if (blob == nullptr)
         return String();
     PrByteView bytes = prBlobBytes(blob);

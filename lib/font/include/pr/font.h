@@ -111,9 +111,9 @@ PrFontDerivation prFontDerivationDefault(void);
 
 // Creates the font at `index` of the file in `blob`, derived as `derivation` specifies (prFontCreateDerived). The font
 // retains the blob for as long as it or a font derived from it lives, rather than copying its bytes, so a mapped file
-// or resource stays mapped (prFileOpen, prResourceOpen) and bytes that are the caller's are copied first (prBlobCopy).
-// A null `derivation` gives the default instance. Returns InvalidData if the bytes are not a font or the file has no
-// font `index`. On failure, `*out` is null.
+// stays mapped (prFileOpen) and bytes that are the caller's are copied first (prBlobCopy). A null `derivation` gives
+// the default instance. Returns InvalidData if the bytes are not a font or the file has no font `index`. On failure,
+// `*out` is null.
 PrStatus prFontCreate(PrBlob* blob, uint32_t index, const PrFontDerivation* PR_NULLABLE derivation,
     const PrFont* PR_NULLABLE* PR_NONNULL out);
 

@@ -132,13 +132,13 @@ String historyText(const Array<Visit>& history) {
     return text;
 }
 
-bool historyLoad(PrStringView path, Array<Visit>* out) {
+bool historyLoad(PrFileSystem* fs, PrStringView path, Array<Visit>* out) {
     String text;
-    return profileRead(path, &text) && historyParse(text, out);
+    return profileRead(fs, path, &text) && historyParse(text, out);
 }
 
-bool historySave(PrStringView path, const Array<Visit>& history) {
-    return profileWrite(path, historyText(history));
+bool historySave(PrFileSystem* fs, PrStringView path, const Array<Visit>& history) {
+    return profileWrite(fs, path, historyText(history));
 }
 
 } // namespace browser

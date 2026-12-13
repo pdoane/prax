@@ -16,6 +16,8 @@
 #include "css/src/css_presentation.h"
 #include "css/src/css_root.h"
 #include "html/tests/support/html_test_fetch.h"
+#include "tools/harness/harness_files.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 
@@ -29,7 +31,7 @@ namespace {
 Array<uint8_t> readFont(PrStringView name) {
     String path = format("{}/{}", PR_FONTS_DIR, name);
     Array<uint8_t> bytes;
-    PrBlob* file = prFileOpen(path);
+    PrBlob* file = prFileOpen(systemFiles(), path);
     if (file != nullptr) {
         bytes.append(prBlobBytes(file).data, uint32_t(prBlobBytes(file).size));
         prBlobRelease(file);

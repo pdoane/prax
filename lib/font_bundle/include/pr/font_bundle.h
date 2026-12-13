@@ -10,6 +10,7 @@
 #include "pr/font.h"
 #include "pr/font_set.h"
 #include "pr/raw_string.h"
+#include "pr/resource.h"
 #include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -51,15 +52,16 @@ typedef uint8_t PrFontBundle;
 
 // Installs the stacks of `bundles`, in order, into `set`.
 //
-// The call adds the faces of the bundles' files, the program's resources font_bundle/<file>, to `set`, each file once.
-// It binds the generic families to the bundles' fonts, and adds the bundles' other names as aliases. A name refers to
-// the fonts of the first bundle that gives it. The call makes serif the default family. It sets the fallback families
-// in the order that they are tried (prFontSetSetFallbackFamilies): the families of each bundle in turn, so that a later
-// bundle serves what the earlier ones lack. Each fallback family carries the language that it is made for, if its faces
-// do not say. A file that is not among the program's resources is left out.
+// The call adds the faces of the bundles' files, font_bundle/<file> of `resources`, to `set`, each file once. Their
+// fonts are read once for the process, the first time that a set installs them, and every set shares them. It binds the
+// generic families to the bundles' fonts, and adds the bundles' other names as aliases. A name refers to the fonts of
+// the first bundle that gives it. The call makes serif the default family. It sets the fallback families in the order
+// that they are tried (prFontSetSetFallbackFamilies): the families of each bundle in turn, so that a later bundle
+// serves what the earlier ones lack. Each fallback family carries the language that it is made for, if its faces do not
+// say. A file that is not in `resources` is left out.
 //
 // Returns the number of files added, out of prFontBundleFileCount(bundles, count).
-uint32_t prFontBundleInstall(PrFontSet* set, const PrFontBundle* bundles, uint32_t count);
+uint32_t prFontBundleInstall(PrFontSet* set, PrResources* resources, const PrFontBundle* bundles, uint32_t count);
 
 // Returns the number of files that the bundles install together.
 uint32_t prFontBundleFileCount(const PrFontBundle* bundles, uint32_t count);

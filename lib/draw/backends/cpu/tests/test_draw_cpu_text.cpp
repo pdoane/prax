@@ -8,7 +8,9 @@
 #include "pr/string.h"
 #include "pr/svg_glyph.h"
 
+#include "tools/harness/harness_files.h"
 #include "tools/harness/harness_textures.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 
@@ -145,7 +147,7 @@ TEST_CASE("a bitmap glyph draws its strike's image, and nothing without a codec"
 
 TEST_CASE("a bitmap glyph that mirrors another glyph's image draws it reflected") {
     // Apple Color Emoji mirrors the images of some glyphs for others. It is the system's, and a machine may lack it.
-    BlobRef file = BlobRef::adopt(prFileOpen("/System/Library/Fonts/Apple Color Emoji.ttc"));
+    BlobRef file = BlobRef::adopt(prFileOpen(systemFiles(), "/System/Library/Fonts/Apple Color Emoji.ttc"));
     if (file.get() == nullptr) {
         MESSAGE("skipped: this machine has no Apple Color Emoji");
         return;

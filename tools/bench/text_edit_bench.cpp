@@ -22,6 +22,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 
 #include <stdio.h>
 #include <string>
@@ -117,7 +118,7 @@ void measureMotion(const std::string& document, uint32_t lines, bool& first) {
     PrTextShaper* shaper = prTextHarfBuzzCreate();
     const PrFont* PR_NULLABLE face = nullptr;
     std::string path = std::string(PR_FONTS_DIR) + "/Arimo.ttf";
-    BlobRef opened = BlobRef::adopt(prFileOpen(path));
+    BlobRef opened = BlobRef::adopt(prFileOpen(systemFiles(), path));
     if (!opened || prFontCreate(opened, 0, nullptr, &face) != PrStatus_Ok)
         PR_FATAL("cannot open Arimo");
     PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();

@@ -3,6 +3,7 @@
 
 #include "pr/array.h"
 #include "pr/file.h"
+#include "pr/file_path.h"
 #include "pr/font_set.h"
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
@@ -16,6 +17,7 @@
 #include "pr/url_file.h"
 
 #include "apps/scribe/scribe.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
 
 #include "tools/harness/test.h"
@@ -41,6 +43,7 @@ struct Editor {
         s.kit = f.kit;
         s.ui = f.ui;
         s.commands = prCommandRegistryCreate();
+        s.fs = systemFiles();
         openEditor(s);
         if (!text.isEmpty() || !name.isEmpty())
             openText(s, text, name);
@@ -204,10 +207,10 @@ TEST_CASE("the terminal panel paints the terminal's background beneath its view,
 
 TEST_CASE("the first terminal starts in the document's workspace, and a new one where the shown one is") {
     String folder = format("{}/workspace", PrStringView(testFolder()));
-    REQUIRE(prFileCreateDirectory(format("{}/.git", folder)));
-    REQUIRE(prFileCreateDirectory(format("{}/sub", folder)));
+    REQUIRE(prFileDirectoryCreate(systemFiles(), format("{}/.git", folder), PrFileDirectoryMode_Shared));
+    REQUIRE(prFileDirectoryCreate(systemFiles(), format("{}/sub", folder), PrFileDirectoryMode_Shared));
     String path = format("{}/sub/notes.txt", folder);
-    REQUIRE(prFileWrite(path, prStringBytes("notes\n")));
+    REQUIRE(prFileWrite(systemFiles(), path, prStringBytes("notes\n")));
     Editor e("");
     REQUIRE(openDocument(e.s, path));
     prTextEditorShow(e.s.editor, prTextEditorDocumentFromPath(e.s.editor, path));
@@ -513,7 +516,7 @@ TEST_CASE("Save waits for the load to finish") {
         program.append("int value = 1;\n");
     String folder = String(PrStringView(testFolder()));
     String path = format("{}/big.c", folder);
-    REQUIRE(prFileWrite(path, prStringBytes(program)));
+    REQUIRE(prFileWrite(systemFiles(), path, prStringBytes(program)));
     Editor e("");
     REQUIRE(openDocument(e.s, path));
     prTextEditorShow(e.s.editor, prTextEditorDocumentFromPath(e.s.editor, path));
@@ -533,7 +536,7 @@ TEST_CASE("a click with the primary modifier on a terminal's reference to a file
     String folder = String(PrStringView(testFolder()));
     String path = format("{}/linked.txt", folder);
     String text = document(5);
-    REQUIRE(prFileWrite(path, prStringBytes(text)));
+    REQUIRE(prFileWrite(systemFiles(), path, prStringBytes(text)));
     Editor e("hello");
     e.run("terminal.toggle");
     e.settle();

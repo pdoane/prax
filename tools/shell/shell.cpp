@@ -138,6 +138,7 @@
 
 #include "tools/harness/compare.h"
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/harness_png.h"
 #include "tools/harness/harness_streams.h"
@@ -308,7 +309,7 @@ bool writeDrawList(PageHost& host, Page* page, PrVec2 viewport, float pixelRatio
     if (list == nullptr)
         return false;
     PrRawString text = prDrawListDump(list);
-    bool ok = prFileWrite(path, prStringBytes(prRawStringView(&text)));
+    bool ok = prFileWrite(systemFiles(), path, prStringBytes(prRawStringView(&text)));
     if (!ok)
         fprintf(stderr, "%s: cannot write the draw list %s\n", PageHost::pageName(page).c_str(), path.c_str());
     prRawStringReset(&text);
@@ -705,7 +706,7 @@ bool writeAudio(const PrAudioOutput* output, const std::string& path) {
     word(dataSize, 4);
     if (dataSize != 0)
         file.append(reinterpret_cast<const char*>(prAudioMemorySamples(output)), dataSize);
-    return prFileWrite(path, prStringBytes(file));
+    return prFileWrite(systemFiles(), path, prStringBytes(file));
 }
 
 // Applies the arguments of a run to the host, loading its pages and running its scripts in order. Each page realizes

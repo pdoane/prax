@@ -2,8 +2,9 @@
 #include "pr/blob.h"
 #include "pr/jpeg.h"
 #include "pr/mem.h"
-#include "pr/resource.h"
 #include "pr/string.h"
+
+#include "tools/harness/harness_resources.h"
 
 #include "tools/harness/test.h"
 
@@ -67,6 +68,7 @@ constexpr uint8_t kGray8x8BaselinePixels[] = {
 
 } // namespace pr_impl
 
+using namespace harness;
 using namespace pr_impl;
 
 TEST_CASE("a gray baseline image decodes to its samples, one channel a pixel") {
@@ -160,7 +162,7 @@ TEST_CASE("a jpeg appended in pieces of any size decodes as it arrives, with wor
     const char* kNames[2] = {"jpeg/baseline.jpg", "jpeg/progressive.jpg"};
     for (const char* name : kNames) {
         CAPTURE(name);
-        PrBlob* blob = prResourceOpen(name);
+        PrBlob* blob = prResourcesOpen(programResources(), name);
         REQUIRE(blob != nullptr);
         const PrByteView file = prBlobBytes(blob);
         PrJpegDecoder* whole = nullptr;

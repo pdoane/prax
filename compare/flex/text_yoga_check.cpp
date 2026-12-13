@@ -7,10 +7,13 @@
 #include "pr/text_select.h"
 #include "pr/text_shaping.h"
 
+#include "tools/harness/harness_files.h"
+
 #include <stdio.h>
 #include <string>
 #include <yoga/Yoga.h>
 
+using namespace harness;
 using namespace pr;
 
 namespace {
@@ -59,7 +62,7 @@ int main() {
     PrFontSet* set = prFontSetCreate(nullptr);
     const PrFont* PR_NULLABLE face = nullptr;
     std::string path = std::string(PR_FONTS_DIR) + "/Arimo.ttf";
-    BlobRef opened = BlobRef::adopt(prFileOpen(path));
+    BlobRef opened = BlobRef::adopt(prFileOpen(systemFiles(), path));
     if (!opened || prFontCreate(opened, 0, nullptr, &face) != PrStatus_Ok) {
         fprintf(stderr, "text_yoga_check: cannot open %s\n", path.c_str());
         return 1;

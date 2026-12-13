@@ -15,6 +15,7 @@
 #include "pr/app_keymap.h"
 #include "pr/base.h"
 #include "pr/command.h"
+#include "pr/file.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/process.h"
@@ -49,6 +50,10 @@ typedef struct PrTextEditorDesc {
 
     // The application, which gives the clipboard and wakes for language servers, or null for none.
     PrApp* PR_NULLABLE app;
+
+    // The file system of the documents' files, which outlives the editor, or null for an editor only of texts of no
+    // file, which opens and saves no file.
+    PrFileSystem* PR_NULLABLE fs;
 
     // What runs language servers and debug adapters, which outlives the editor, or null to run none, so that they fail
     // to start.
@@ -140,9 +145,9 @@ typedef struct PrTextEditorDocumentDesc {
     bool readOnly;                              // the document refuses its user's edits
 } PrTextEditorDocumentDesc;
 
-// Creates a document, which shows if the editor shows none, and writes it to `*out`. Returns NotFound if the file
-// cannot be read, and Limit if it is past what a buffer holds. On failure, `*out` is null. Destroying a document shows
-// another if it showed.
+// Creates a document, which shows if the editor shows none, and writes it to `*out`. Returns NotSupported for a file in
+// an editor without a file system, NotFound if the file cannot be read, and Limit if it is past what a buffer holds. On
+// failure, `*out` is null. Destroying a document shows another if it showed.
 PrStatus prTextEditorDocumentCreate(PrTextEditor* editor, const PrTextEditorDocumentDesc* desc,
     PrTextEditorDocument* PR_NULLABLE* PR_NONNULL out);
 void prTextEditorDocumentDestroy(PrTextEditorDocument* PR_NULLABLE document);

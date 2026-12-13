@@ -44,6 +44,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/float.h"
 #include "pr/float_convert.h"
 #include "pr/font_bundle.h"
@@ -74,7 +75,7 @@
 #include "pr/net_select.h"
 #include "pr/png.h"
 #include "pr/print.h"
-#include "pr/resource.h"
+#include "pr/resource_select.h"
 #include "pr/string.h"
 #include "pr/svg_glyph.h"
 #include "pr/task_select.h"
@@ -517,10 +518,10 @@ float rateOf(const Stream& s, Sample sample) {
     return isImage(sample) ? imageRate(s.images[sample]) : kDocumentRate;
 }
 
-// Returns the bytes of the program's resource `name`.
-String resource(PrStringView name) {
+// Returns the bytes of the file `name` of `resources`, the program's resources.
+String resource(PrResources* resources, PrStringView name) {
     String bytes;
-    PrBlob* blob = prResourceOpen(name);
+    PrBlob* blob = prResourcesOpen(resources, name);
     if (blob != nullptr)
         bytes.append(prStringFromBytes(prBlobBytes(blob)));
     prBlobRelease(blob);
@@ -529,9 +530,9 @@ String resource(PrStringView name) {
 
 // Returns the bytes of the resource `name`, or of `fallback` if the program was built without it, as before `./dev.sh
 // fetch incremental` fetches the larger pictures.
-String resourceOr(PrStringView name, PrStringView fallback) {
-    String bytes = resource(name);
-    return bytes.count() != 0 ? bytes : resource(fallback);
+String resourceOr(PrResources* resources, PrStringView name, PrStringView fallback) {
+    String bytes = resource(resources, name);
+    return bytes.count() != 0 ? bytes : resource(resources, fallback);
 }
 
 // Returns a PNG of rings of color over a gradient, interlaced if `interlaced` is set, whose bytes compress little, so
@@ -1033,6 +1034,8 @@ struct Example {
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
+    PrFileSystem* PR_NULLABLE files = nullptr;
+    PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
@@ -1214,12 +1217,25 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the host, the pool, the codecs and the pictures that the image samples stream, the texture cache and the
-// glyph decoder, the fonts, the layout tree, the compositor, the UI context and the kit of the controls, the stream,
-// which renders its text in the same fonts and shaper, and the window, whose first frame creates the GPU device.
+// Creates the file system and the resources, the host, the pool, the codecs and the pictures that the image samples
+// stream, the texture cache and the glyph decoder, the fonts, the layout tree, the compositor, the UI context and the
+// kit of the controls, the stream, which renders its text in the same fonts and shaper, and the window, whose first
+// frame creates the GPU device.
 bool start(void* context, PrApp* app) {
     Example& e = exampleOf(context);
     e.app = app;
+    e.files = prFileSystemCreate(PrFileBackend_Default);
+    if (e.files == nullptr) {
+        printError("incremental: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
+    e.resources = prResourcesCreate(PrResourceBackend_Default);
+    if (e.resources == nullptr) {
+        printError("incremental: the program has no resources\n");
+        prAppExit(app, 1);
+        return false;
+    }
     e.compress = prCompressCodecSetCreateDefault();
     e.commands = prCommandRegistryCreate();
     e.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
@@ -1228,6 +1244,7 @@ bool start(void* context, PrApp* app) {
         .name = "incremental",
         .commands = e.commands,
         .net = e.net,
+        .files = e.files,
         .compress = e.compress,
     };
     e.host = prAppHostCreate(&hostDesc);
@@ -1240,11 +1257,12 @@ bool start(void* context, PrApp* app) {
         e.formats = prTextureFormatSetCreate(&format, 1);
         Stream& s = e.stream;
         s.formats = e.formats;
-        s.images[Sample_BaselineJpeg] = resourceOr("pictures/baseline.jpg", "pictures/small/baseline.jpg");
-        s.images[Sample_ProgressiveJpeg] = resourceOr("pictures/progressive.jpg", "pictures/small/progressive.jpg");
+        s.images[Sample_BaselineJpeg] = resourceOr(e.resources, "pictures/baseline.jpg", "pictures/small/baseline.jpg");
+        s.images[Sample_ProgressiveJpeg] =
+            resourceOr(e.resources, "pictures/progressive.jpg", "pictures/small/progressive.jpg");
         s.images[Sample_Png] = photoPng(e.compress, e.images, s.images[Sample_BaselineJpeg], false);
         s.images[Sample_InterlacedPng] = photoPng(e.compress, e.images, s.images[Sample_BaselineJpeg], true);
-        s.images[Sample_Gif] = resourceOr("pictures/wave.gif", "pictures/small/cycle.gif");
+        s.images[Sample_Gif] = resourceOr(e.resources, "pictures/wave.gif", "pictures/small/cycle.gif");
         if (!e.rateGiven)
             s.rate = rateOf(s, s.sample);
     }
@@ -1257,7 +1275,7 @@ bool start(void* context, PrApp* app) {
     e.glyphs = prSvgGlyphDecoderCreate(e.images, e.compress, e.textures);
     e.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
-    if (prFontBundleInstall(e.fonts, bundles, uint32_t(countOf(bundles))) == 0) {
+    if (prFontBundleInstall(e.fonts, e.resources, bundles, uint32_t(countOf(bundles))) == 0) {
         printError("incremental: the font bundles among its resources could not be installed\n");
         prAppExit(e.app, 1);
         return false;
@@ -1328,6 +1346,8 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(e.compress);
     prNetDestroy(e.net);
     prCommandRegistryDestroy(e.commands);
+    prResourcesDestroy(e.resources);
+    prFileSystemDestroy(e.files);
 }
 
 // Reads the sample, the rate and the size that the arguments choose into `example`. Returns false for an argument that

@@ -52,5 +52,6 @@ target_compile_definitions(flex_compare PRIVATE FLEX_COMPARE_TAFFY=$<BOOL:${COMP
 # Agreement: Yoga sets Prax's text. The check links lib/text and no layout, so it fails if the library comes to need
 # one.
 compare_program(text_yoga_check text_yoga_check.cpp)
-target_link_libraries(text_yoga_check PRIVATE prax::font prax::text prax::text_select prax::core_cpp yoga)
+target_link_libraries(text_yoga_check PRIVATE prax::font prax::text prax::text_select prax::core_cpp compare_files
+                                              yoga)
 target_compile_definitions(text_yoga_check PRIVATE PR_FONTS_DIR="${PRAX_ROOT}/third_party/fonts")

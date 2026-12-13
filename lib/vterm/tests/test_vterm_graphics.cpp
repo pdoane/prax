@@ -15,6 +15,8 @@
 #include "pr/vterm.h"
 #include "pr/vterm_graphics.h"
 
+#include "tools/harness/harness_files.h"
+
 #include "tools/harness/test.h"
 
 using namespace harness;
@@ -48,12 +50,12 @@ Codecs& codecs() {
 struct Term {
     PrVterm* vterm;
 
-    explicit Term(uint64_t budget = kPrVtermImageBytesDefault, PrVtermImageFlags flags = 0) {
+    explicit Term(uint64_t budget = kPrVtermImageBytesDefault, PrFileSystem* PR_NULLABLE files = nullptr) {
         PrVtermDesc desc{
             .extent = {20, 10},
             .scrollback = 10,
             .imageBytes = budget,
-            .imageFlags = flags,
+            .imageFiles = files,
             .compressCodec = codecs().compress,
             .imageCodec = codecs().image,
         };
@@ -185,17 +187,17 @@ String rgba(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha) {
 
 // The user's temporary directory, where the protocol allows temporary files.
 String temporaryFolder() {
-    PrRawString temporary = prFileUserDirectory(PrFileUserDirectory_Temporary);
+    PrRawString temporary = prFileLocationPath(systemFiles(), PrFileLocation_Temporary);
     return String::adopt(temporary);
 }
 
 void writeFile(PrStringView path, PrStringView bytes) {
-    REQUIRE(prFileWrite(path, prStringBytes(bytes)));
+    REQUIRE(prFileWrite(systemFiles(), path, prStringBytes(bytes)));
 }
 
 bool fileExists(PrStringView path) {
     PrFileInfo info{};
-    return prFileInfo(path, &info) && info.kind == PrFileKind_Regular;
+    return prFileInfo(systemFiles(), path, &info) && info.kind == PrFileKind_Regular;
 }
 
 // An iTerm2 file command with the `arguments` and `file` in base64.
@@ -757,7 +759,7 @@ TEST_CASE("vterm graphics: files are read only where the caller allows, and temp
     remote.write(command("a=T,t=f,i=1,f=24,s=2,v=2", path));
     CHECK(remote.output() == answer("i=1", "EBADF:Failed to read image file"));
 
-    Term t(kPrVtermImageBytesDefault, PrVtermImageFlag_Files);
+    Term t(kPrVtermImageBytesDefault, systemFiles());
     t.write(command("a=T,t=f,i=1,f=24,s=2,v=2,O=2,S=12", path));
     CHECK(t.output() == answer("i=1", "OK"));
     REQUIRE(t.placements().count() == 1);
@@ -783,7 +785,7 @@ TEST_CASE("vterm graphics: files are read only where the caller allows, and temp
     t.write(command("a=t,t=t,i=4,f=24,s=2,v=2", unnamed));
     CHECK(t.output() == answer("i=4", "EBADF:Failed to read image file"));
     CHECK(fileExists(unnamed));
-    prFileRemove(unnamed);
+    prFileRemove(systemFiles(), unnamed);
 }
 
 // iTerm2's inline images and sixel images

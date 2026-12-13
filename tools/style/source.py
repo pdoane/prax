@@ -16,10 +16,13 @@ def line_of(text, index):
     return text.count("\n", 0, index) + 1
 
 
+# A quote that follows a letter, digit, underscore or dot, other than a character literal's prefix (u8, u, U or L),
+# separates the digits of a number, as in 1'000, and begins no literal.
 NON_CODE = re.compile(
     r'//[^\n]*|/\*[\s\S]*?\*/'
     r'|(?:u8|u|U|L)?R"(?P<delimiter>[^ ()\\\t\r\n]{0,16})\([\s\S]*?\)(?P=delimiter)"'
-    r'|"(?:\\[\s\S]|[^"\\])*"|\'(?:\\[\s\S]|[^\'\\])*\'')
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r'|(?:(?<![\w.])|(?<=(?<![\w.])u8)|(?<=(?<![\w.])[uUL]))\'(?:\\[\s\S]|[^\'\\])*\'')
 
 RAW_STRING = re.compile(r'(?:u8|u|U|L)?R"')
 

@@ -13,6 +13,8 @@
 #include "pr/vec.h"
 
 #include "font/src/sfnt.h"
+#include "tools/harness/harness_files.h"
+#include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
 
@@ -214,7 +216,7 @@ Array<uint8_t> withSbixRecords(Array<uint8_t> font, uint16_t glyphCount, Span<co
 
 // Returns the system's Apple Color Emoji, holding a reference that the caller releases, or null if the system has none.
 const PrFont* PR_NULLABLE systemEmoji() {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default, systemFiles());
     PrFontSet* set = prFontSetCreate(nullptr);
     prFontSetSetSystem(set, system);
     PrFontStyle style = prFontStyleDefault();
@@ -1069,7 +1071,7 @@ TEST_CASE("Apple Color Emoji's emjc images on iOS decode to the pixels of its PN
         MESSAGE("skipped: the system's Apple Color Emoji is not iOS's");
         return;
     }
-    BlobRef macFile = BlobRef::adopt(prFileOpen("/System/Library/Fonts/Apple Color Emoji.ttc"));
+    BlobRef macFile = BlobRef::adopt(prFileOpen(systemFiles(), "/System/Library/Fonts/Apple Color Emoji.ttc"));
     const PrFont* mac = nullptr;
     REQUIRE(macFile.get() != nullptr);
     REQUIRE(prFontCreate(macFile, 0, nullptr, &mac) == PrStatus_Ok);

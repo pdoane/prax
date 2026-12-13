@@ -7,6 +7,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/html.h"
 #include "pr/raw_string.h"
 #include "pr/status.h"
@@ -39,6 +40,9 @@ typedef struct PrHtmlStorageProvider PrHtmlStorageProvider;
 
 // Where a provider keeps its areas, and how much each may hold.
 typedef struct PrHtmlStorageProviderDesc {
+    // The file system of `directory`, which a provider on disk must have, and which must outlive the provider.
+    PrFileSystem* PR_NULLABLE fs;
+
     // The UTF-8 path of the directory in which the provider keeps each origin's area across the runs of the program, in
     // a directory of its own. An empty view keeps the areas in memory, for as long as the provider lives.
     PrStringView directory;

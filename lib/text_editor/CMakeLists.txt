@@ -7,7 +7,7 @@ pr_library(text_editor INCLUDE include
     src/text_editor_server.cpp
     src/text_editor_style.cpp
 )
-target_link_libraries(pr_text_editor PUBLIC prax::app prax::layout prax::process prax::command prax::syntax prax::text
+target_link_libraries(pr_text_editor PUBLIC prax::app prax::file prax::layout prax::process prax::command prax::syntax prax::text
                                             prax::text_diff prax::text_edit prax::text_view prax::ui
                                      PRIVATE prax::core_cpp prax::color prax::dap prax::lsp prax::mime)
 
@@ -19,6 +19,7 @@ if (PR_DEVELOP)
     target_link_libraries(text_editor_tests PRIVATE kit_fixture prax::app prax::layout prax::text prax::ui
                                                     prax::command prax::components_kit prax::syntax prax::process)
     target_link_libraries(text_editor_tests PRIVATE prax::process_select)
+    target_link_libraries(text_editor_tests PRIVATE prax::file harness_files test_files)
     target_compile_definitions(text_editor_tests PRIVATE
         TEXT_EDITOR_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
         TEXT_EDITOR_TESTS_PYTHON="${Python3_EXECUTABLE}")

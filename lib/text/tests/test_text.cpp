@@ -18,6 +18,9 @@
 #include "pr/text_coretext.h"
 #endif
 
+#include "tools/harness/harness_files.h"
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 using namespace harness;
@@ -1358,7 +1361,7 @@ TEST_CASE("a text font whose record passed its bound gives up its answers at the
 }
 
 TEST_CASE("a text font sets what its families and the fallback families lack in the font that the system gives") {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default, systemFiles());
     if (system == nullptr) {
         MESSAGE("the build has no system's fonts");
         return;
@@ -1384,7 +1387,7 @@ TEST_CASE("a text font sets what its families and the fallback families lack in 
 }
 
 TEST_CASE("a text font falls back to the font that the system gives for its own locale, whatever text came first") {
-    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default);
+    PrFontSystem* system = prFontSystemCreate(PrFontSystemBackend_Default, systemFiles());
     if (system == nullptr) {
         MESSAGE("the build has no system's fonts");
         return;

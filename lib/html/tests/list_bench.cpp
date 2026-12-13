@@ -28,6 +28,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_files.h"
 
 using namespace harness;
 using namespace pr_impl;
@@ -117,7 +118,7 @@ PrTextFont* makeFont(PrFontSet** fonts, PrTextShaper** shaper) {
     PrTextBuffer path = {};
     prTextBufferAppend(&path, PR_FONTS_DIR "/Tinos.ttf");
     const PrFont* font = nullptr;
-    BlobRef opened = BlobRef::adopt(prFileOpen(prTextBufferView(&path)));
+    BlobRef opened = BlobRef::adopt(prFileOpen(systemFiles(), prTextBufferView(&path)));
     if (opened && prFontCreate(opened, 0, nullptr, &font) == PrStatus_Ok) {
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
         prFontSetAdd(*fonts, &descriptor, font);

@@ -4,6 +4,7 @@
 
 #include "pr/array.h"
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
 #include "pr/time.h"
@@ -56,13 +57,13 @@ bool historyParse(PrStringView text, Array<Visit>* out);
 // Returns the visits as the JSON text that historyParse reads.
 String historyText(const Array<Visit>& history);
 
-// Reads the history from the file at `path`. Returns false if the file cannot be read or does not parse, and leaves
-// `out` unchanged in that case.
-bool historyLoad(PrStringView path, Array<Visit>* out);
+// Reads the history from the file at `path` of `fs`. Returns false if the file cannot be read or does not parse, and
+// leaves `out` unchanged in that case.
+bool historyLoad(PrFileSystem* fs, PrStringView path, Array<Visit>* out);
 
-// Writes the history to the file at `path`, creating its directory if it is missing. Returns false if the file cannot
-// be written.
-bool historySave(PrStringView path, const Array<Visit>& history);
+// Writes the history to the file at `path` of `fs`, creating its directory if it is missing. Returns false if the file
+// cannot be written.
+bool historySave(PrFileSystem* fs, PrStringView path, const Array<Visit>& history);
 
 } // namespace browser
 

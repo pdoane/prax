@@ -7,6 +7,8 @@
 #include "pr/text_harfbuzz.h"
 #include "pr/text_shaping.h"
 
+#include "tools/harness/test_files.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {

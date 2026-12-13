@@ -5,6 +5,7 @@
 
 #include "pr/array.h"
 #include "pr/base.h"
+#include "pr/file.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
 
@@ -42,13 +43,13 @@ bool favoritesParse(PrStringView text, Array<Favorite>* out);
 // Returns the favorites as the JSON text that favoritesParse reads.
 String favoritesText(const Array<Favorite>& favorites);
 
-// Reads the favorites from the file at `path`. Returns false if the file cannot be read or does not parse, and leaves
-// `out` unchanged in that case.
-bool favoritesLoad(PrStringView path, Array<Favorite>* out);
+// Reads the favorites from the file at `path` of `fs`. Returns false if the file cannot be read or does not parse, and
+// leaves `out` unchanged in that case.
+bool favoritesLoad(PrFileSystem* fs, PrStringView path, Array<Favorite>* out);
 
-// Writes the favorites to the file at `path`, creating its directory if it is missing. Returns false if the file cannot
-// be written.
-bool favoritesSave(PrStringView path, const Array<Favorite>& favorites);
+// Writes the favorites to the file at `path` of `fs`, creating its directory if it is missing. Returns false if the
+// file cannot be written.
+bool favoritesSave(PrFileSystem* fs, PrStringView path, const Array<Favorite>& favorites);
 
 } // namespace browser
 

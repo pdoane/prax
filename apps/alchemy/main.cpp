@@ -23,6 +23,7 @@
 #include "pr/draw_select.h"
 #include "pr/environment.h"
 #include "pr/file.h"
+#include "pr/file_select.h"
 #include "pr/float.h"
 #include "pr/float_convert.h"
 #include "pr/font_select.h"
@@ -260,12 +261,19 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Creates the state's services and the host on the network, the texture cache on the services' pool, the system's
-// fonts, the layout tree, the compositor, the UI context and the kit, and the window, whose first frame creates the GPU
-// device. The context shows its portals in separate windows. Connects to the server once the window opens.
+// Creates the state's file system and services, and the host on the network, the texture cache on the services' pool,
+// the system's fonts, the layout tree, the compositor, the UI context and the kit, and the window, whose first frame
+// creates the GPU device. The context shows its portals in separate windows. Connects to the server once the window
+// opens.
 bool start(void* context, PrApp* app) {
     Alchemy& a = alchemyOf(context);
     a.app = app;
+    a.state.fs = prFileSystemCreate(PrFileBackend_Default);
+    if (a.state.fs == nullptr) {
+        printError("alchemy: the build has no file system\n");
+        prAppExit(app, 1);
+        return false;
+    }
     a.net = prNetCreate(PrNetBackend_Default);
     a.state.compress = prCompressCodecSetCreateDefault();
     a.registry = prCommandRegistryCreate();
@@ -274,6 +282,7 @@ bool start(void* context, PrApp* app) {
         .name = "alchemy",
         .commands = a.registry,
         .net = a.net,
+        .files = a.state.fs,
         .compress = a.state.compress,
     };
     a.host = prAppHostCreate(&hostDesc);
@@ -284,14 +293,14 @@ bool start(void* context, PrApp* app) {
     a.websockets = prWebSocketNetworkCreate(PrWebSocketNetworkBackend_Default, &socketDesc);
     a.state.codec = prImageCodecSetCreateDefault(a.state.compress);
     a.state.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 4);
-    a.state.images = imageCacheCreate(a.state.pool, a.state.codec, [&a] { wake(a); });
+    a.state.images = imageCacheCreate(a.state.pool, a.state.fs, a.state.codec, [&a] { wake(a); });
     a.state.client = comfyClientCreate({
         .net = a.net,
         .http = a.http,
         .websockets = a.websockets,
         .wake = [&a] { wake(a); },
     });
-    galleryOpen(a.state.gallery, galleryDirectory());
+    galleryOpen(a.state.gallery, a.state.fs, galleryDirectory(a.state.fs));
     viewInit(a.view);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame.
@@ -301,7 +310,7 @@ bool start(void* context, PrApp* app) {
     texturesDesc.arrivedContext = a.app;
     a.textures = prTextureCacheCreate(&texturesDesc);
     // Alchemy uses only the system's fonts.
-    a.system = prFontSystemCreate(PrFontSystemBackend_Default);
+    a.system = prFontSystemCreate(PrFontSystemBackend_Default, a.state.fs);
     a.fonts = prFontSetCreate(nullptr);
     prFontSetSetSystem(a.fonts, a.system);
     a.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
@@ -388,6 +397,8 @@ void shutdown(void* context, PrApp*) {
     viewReset(a.view);
     commandsDestroy(a.commands);
     prCommandRegistryDestroy(a.registry);
+    prFileSystemDestroy(a.state.fs);
+    a.state.fs = nullptr;
 }
 
 } // namespace

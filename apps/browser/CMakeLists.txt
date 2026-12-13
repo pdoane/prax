@@ -4,7 +4,7 @@
 add_library(browser_model STATIC address.cpp favorites.cpp frame_state.cpp history.cpp profile.cpp statistics.cpp
                                    tab_info.cpp)
 target_include_directories(browser_model PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(browser_model PUBLIC prax::app prax::date_time prax::draw prax::json prax::layout
+target_link_libraries(browser_model PUBLIC prax::app prax::date_time prax::draw prax::file prax::json prax::layout
                                            prax::components_kit prax::core_cpp
                                     PRIVATE prax::url pr_warnings)
 
@@ -22,6 +22,7 @@ target_link_libraries(browser PRIVATE prax::compress_select prax::image_select p
                                       prax::semantic prax::task prax::core_cpp)
 target_link_libraries(browser PRIVATE prax::font_select)
 target_link_libraries(browser PRIVATE prax::media_select)
+target_link_libraries(browser PRIVATE prax::file prax::file_select)
 target_link_libraries(browser PRIVATE prax::audio_select)
 target_link_libraries(browser PRIVATE prax::text_select)
 target_link_libraries(browser PRIVATE prax::tls_select)
@@ -35,6 +36,7 @@ if (PR_DEVELOP)
     pr_module_tests(browser_model tests/test_address.cpp tests/test_favorites.cpp tests/test_frame_state.cpp
                                   tests/test_history.cpp tests/test_statistics.cpp tests/test_tab_info.cpp)
     target_link_libraries(browser_model_tests PRIVATE kit_fixture prax::components_kit)
+    target_link_libraries(browser_model_tests PRIVATE harness_files)
     # The tests' own directory, as an absolute path: __FILE__ is relative under a compiler cache with a base directory,
     # as CI's is. The tests write their pictures, for a person to look at, to the build's directory.
     target_compile_definitions(browser_model_tests PRIVATE BROWSER_TESTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"

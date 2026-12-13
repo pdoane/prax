@@ -300,6 +300,7 @@ void openTab(TerminalWindow& w) {
         .arguments = arguments.isEmpty() ? nullptr : &arguments[0],
         .argumentCount = arguments.count(),
         .directory = prRawStringView(&directory),
+        .fs = app.fs,
         .compress = app.compress,
         .images = app.images,
         .scrollback = app.scrollback,

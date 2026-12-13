@@ -16,6 +16,7 @@
 #include "pr/color.h"
 #include "pr/command.h"
 #include "pr/compress.h"
+#include "pr/file.h"
 #include "pr/font_set.h"
 #include "pr/image.h"
 #include "pr/kit.h"
@@ -63,6 +64,7 @@ struct TerminalApp {
     TerminalHost host{};
     PrFontSet* PR_NULLABLE fonts = nullptr;     // provides the terminals' monospaced fonts
     PrTextShaper* PR_NULLABLE shaper = nullptr; // shapes the terminals' text
+    PrFileSystem* PR_NULLABLE fs = nullptr;     // the file system that the terminals' programs share, or null for none
 
     // The codecs of the images that programs show (kitty's graphics protocol), or null for none.
     const PrCompressCodecSet* PR_NULLABLE compress = nullptr;
