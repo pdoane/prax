@@ -16,6 +16,7 @@ COMMANDS = {
     "test": "tools.build.commands",
     "ci": "tools.build.commands",
     "suite": "tools.suite.commands",
+    "stress": "tools.stress.commands",
     "bench": "tools.bench.commands",
     "profile": "tools.bench.commands",
     "compare": "compare.commands",
@@ -44,8 +45,8 @@ COMMANDS = {
 
 # The commands that run below normal priority (tools/dev.py lower_priority): those that can take every core and
 # neither measure time nor run something for the user to interact with.
-BATCH = {"build", "test", "ci", "suite", "author", "markdown", "pages", "gen", "lint", "package", "rewrap", "includes",
-         "layout", "prose", "document", "fetch", "clean"}
+BATCH = {"build", "test", "ci", "suite", "stress", "author", "markdown", "pages", "gen", "lint", "package", "rewrap",
+         "includes", "layout", "prose", "document", "fetch", "clean"}
 
 
 # The everyday commands, which ./dev.sh with no command prints.
@@ -53,7 +54,8 @@ EVERYDAY = (
     ("test", "lint, build, and run the unit tests and the tools' tests on the host: the fast loop"),
     ("ci [asan]", "lint, build and test every target that this machine builds, and report each"),
     ("build [mode]", "configure and build: debug, release, asan, tsan, web or ios"),
-    ("suite [name]", "run a conformance suite, or every suite that is checked out"),
+    ("suite [name]", "run a suite, or every suite that is checked out"),
+    ("stress [name]", "run a stress test, or every one that need not be named"),
     ("run <name>", "build and run an example or an app under prax run, which its automation reaches"),
     ("app <name>", "build and run an app under apps"),
     ("example <name>", "build and run an example under examples"),

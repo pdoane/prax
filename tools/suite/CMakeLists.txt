@@ -1,4 +1,4 @@
-# The conformance suites' harnesses that live with their runners, and what the suites render with.
+# The suites' harnesses that live with their runners, and what the suites render with.
 
 # How a suite renders, as its harness and the viewer read it (suites/<suite>/render.txt).
 add_library(suite_render STATIC suite_render.cpp)
@@ -22,11 +22,6 @@ target_link_libraries(reftest PRIVATE harness_files)
 
 add_subdirectory(lottie)
 add_subdirectory(exr)
-add_subdirectory(prax)
 add_subdirectory(test262)
 add_subdirectory(decode_compare)
 add_subdirectory(intl)
-# FreeType is in the build when a font backend or the font tests need it.
-if (TARGET freetype)
-    add_subdirectory(font)
-endif()

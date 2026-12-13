@@ -6,7 +6,7 @@ rows, filed by engine, print side by side (speed.py). Agreement: a program check
 case by case (agreement.py), and the run fails on a case that differs unless the domain's errata record it (errata.py).
 """
 
-from compare import browser, compress, exr, flex, intl, lottie, markdown, standalone, terminals, vterm
+from compare import browser, compress, exr, flex, font, intl, lottie, markdown, standalone, terminals, vterm
 from tools import dev
 from tools.bench import perf
 
@@ -47,6 +47,7 @@ DOMAINS = [
            ["exr_compare"], ["openexr_images"], exr.run),
     Domain("lottie", "rlottie's renders, captured as the rlottie suite's references",
            ["rlottie_reference"], ["lottie_corpora"], lottie.run),
+    Domain("font", "lib/font's readers beside FreeType's, over the test fonts", ["font_compare"], ["fonts"], font.run),
     Domain("markdown", "lib/markdown's HTML beside cmark-gfm's",
            ["markdown_spec", "cmark_gfm_reference"], ["cmark_gfm"], markdown.run),
     Domain("browser", "the scripted benchmarks in pr_shell and in the browsers installed",

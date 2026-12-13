@@ -95,43 +95,41 @@ VTERM = os.path.join(common.ROOT, "tools", "bench", "vterm_bench")
 
 BENCHES = [
     # Scripted benchmarks: the same file runs in pr_shell and in browsers.
-    Bench("css-parse", "parsing real stylesheets, reading every declaration, and serializing them",
+    Bench("css-parse", "real stylesheets parsed, read and serialized",
           ["pr_shell", "css_bench"], fetch=["css"], script="css-parse.js", native="css_bench", compare="ready",
           cases=False,
           inputs=stylesheets("bootstrap.css", "bulma.css", "normalize.css", "bootstrap.min.css", "bulma.min.css",
                              "tailwind.min.css", "primer.css", "fontawesome.min.css", "animate.min.css"),
           sources=[os.path.join(TESTS, "css", "tests", "css_bench.cpp")]),
-    Bench("html-parse", "parsing the real pages under third_party/pages with DOMParser",
+    Bench("html-parse", "the real pages parsed with DOMParser",
           ["pr_shell", "html_bench"], fetch=["pages"], script="html-parse.js", native="html_bench", compare="parse",
           cases=False, inputs=corpus_pages,
           sources=[os.path.join(TESTS, "html", "tests", "html_bench.cpp")]),
-    Bench("text-decode", "decoding the real pages under third_party/pages with TextDecoder, as UTF-8 and windows-1252",
+    Bench("text-decode", "the real pages decoded with TextDecoder",
           ["pr_shell", "charset_bench"], fetch=["pages"], script="text-decode.js", native="charset_bench",
           compare="utf8", cases=False, inputs=corpus_pages,
           sources=[os.path.join(common.ROOT, "lib", "charset", "tests", "charset_bench.cpp")]),
-    Bench("intl", "ECMA-402's services: constructing each, and its calls, with the Collator's comparisons and sorts",
+    Bench("intl", "ECMA-402's services",
           ["pr_shell"], script="intl.js"),
-    Bench("selectors", "querySelectorAll and matches over a long list and a deep tree",
+    Bench("selectors", "querySelectorAll and matches",
           ["pr_shell", "selector_bench"], script="selectors.js", native="selector_bench",
           sources=[os.path.join(TESTS, "html", "tests", "selector_bench.cpp")]),
-    Bench("typed-om", "making, reading and setting values through the CSS Typed OM",
+    Bench("typed-om", "the CSS Typed OM",
           ["pr_shell", "typed_bench"], script="typed-om.js", native="typed_bench",
           sources=[os.path.join(TESTS, "css", "tests", "typed_bench.cpp")]),
-    Bench("mutation", "the DOM and CSSOM mutations a page makes in a loop, with no read of style after them",
+    Bench("mutation", "DOM and CSSOM mutations, with no read of style",
           ["pr_shell", "mutation_bench"], fetch=["css", "fonts"], script="mutation.js", native="mutation_bench",
           inputs=roles(small="normalize.css", large="bootstrap.css"),
           sources=[os.path.join(TESTS, "html", "tests", "mutation_bench.cpp")]),
-    Bench("restyle", "a change to a page of cards under bootstrap, then a read of a computed value or a box",
+    Bench("restyle", "a change to a page, then a read of style or layout",
           ["pr_shell", "style_bench"], fetch=["css", "fonts"], script="restyle.js", native="style_bench",
           inputs=roles(large="bootstrap.css"),
           sources=[os.path.join(TESTS, "html", "tests", "style_bench.cpp")]),
-    Bench("gc", "the collector under heaps that pages keep: temporaries, a large object graph, a large document with "
-          "listeners, attached and removed subtrees, and a walk over wrappers; each as throughput and worst step",
+    Bench("gc", "the collector under the heaps that pages keep",
           ["pr_shell"], script="gc.js", kind=gc_kind),
-    Bench("wasm", "WebAssembly through the WebAssembly namespace: integer, float and memory loops, recursive and "
-          "indirect calls, GC structs and arrays, exceptions, SIMD, and calls across the boundary with script",
+    Bench("wasm", "WebAssembly through its JavaScript API",
           ["pr_shell"], script="wasm.js"),
-    Bench("layout", "generated documents laid out from scratch, at another width, and after small changes",
+    Bench("layout", "generated documents laid out",
           ["pr_shell"], fetch=["fonts"], script="layout.js", kind=layout_kind,
           fonts=[("Arimo", "normal", os.path.join(FONTS, "Arimo.ttf")),
                  ("Arimo", "italic", os.path.join(FONTS, "Arimo-Italic.ttf")),
@@ -139,64 +137,55 @@ BENCHES = [
                   os.path.join(common.RELEASE, "font_bundle", "NewCMMath-Regular.otf"))]),
 
     # Engine benchmarks: they measure what only the engine exposes.
-    Bench("frame", "whole frames after each kind of change to a page of cards, at 100 and 2000 cards, and its load",
+    Bench("frame", "frames after each kind of change to a page",
           ["frame_bench"], fetch=["css", "fonts"], run=engine.frame,
           sources=[os.path.join(TESTS, "html", "tests", "frame_bench.cpp")]),
-    Bench("lists", "a list of 10,000 items: loaded in pieces, an item inserted at the start or appended, and a restyle",
+    Bench("lists", "a list of 10,000 items",
           ["list_bench"], fetch=["fonts"], run=engine.lists,
           sources=[os.path.join(TESTS, "html", "tests", "list_bench.cpp")]),
-    Bench("print", "a long generated document printed: paginated, its pages painted, and written as PDF and SVG",
+    Bench("print", "a long document paginated, painted and written",
           ["print_bench"], fetch=["fonts"], run=engine.print_document,
           sources=[os.path.join(TESTS, "html", "tests", "print_bench.cpp")]),
-    Bench("ui", "immediate-mode frames: trees declared whole every frame, unchanged, changed, scrolled and cold, and the "
-          "editor's frames in Studio Kit and in elements",
+    Bench("ui", "immediate-mode frames",
           ["ui_bench", "editor_bench"], fetch=["fonts"], run=engine.ui),
-    Bench("text-edit", "editing a text of 100, 10,000 and 1,000,000 lines: at the caret, far away, and with undo; and moving a "
-          "caret through layout",
+    Bench("text-edit", "editing texts of up to a million lines",
           ["text_edit_bench"], fetch=["fonts"], run=engine.text_edit,
           sources=[os.path.join(common.ROOT, "tools", "bench", "text_edit_bench.cpp")]),
-    Bench("text-view", "a windowed view of 100, 10,000 and 1,000,000 lines: opening, a keystroke, a caret's motion and a "
-          "scroll, each through layout",
+    Bench("text-view", "a windowed view of up to a million lines",
           ["text_view_bench"], fetch=["fonts"], run=engine.text_view,
           sources=[os.path.join(common.ROOT, "tools", "bench", "text_view_bench.cpp")]),
-    Bench("flex", "trees of flex boxes in lib/layout: built, laid out, resized, changed and unchanged",
+    Bench("flex", "flex boxes in lib/layout",
           ["flex_bench"], run=engine.flex, options=engine.flex_options,
           sources=sorted(glob.glob(os.path.join(FLEX, "*.*")))),
-    Bench("vterm", "programs' output written to a terminal in lib/vterm: captures, floods, SGR, Unicode, a TUI, long "
-          "lines and a resize",
+    Bench("vterm", "programs' output in lib/vterm",
           ["vterm_bench"], run=engine.vterm, options=engine.vterm_options,
           sources=sorted(glob.glob(os.path.join(VTERM, "*.*")))
           + sorted(glob.glob(os.path.join(common.ROOT, "lib", "vterm", "tests", "captures", "*.tty")))),
-    Bench("page-changes", "the real pages after each kind of change: their style, layout and recording",
+    Bench("page-changes", "the real pages after each kind of change",
           ["invalidation"], fetch=["pages", "fonts"], run=engine.page_changes, options=engine.page_changes_options,
           sources=[os.path.join(common.ROOT, "tools", "pages", "invalidation.cpp")]),
-    Bench("long-doc", "a long specification in the browser example: load, scroll, hover, navigate, restyle, resize",
+    Bench("long-doc", "a long specification in the browser example",
           ["doc_bench"], fetch=["docs", "fonts"], run=engine.long_doc, options=engine.long_doc_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "doc_bench.cpp")]),
-    Bench("limits", "the documents of suites/prax-limits, whose content multiplies or runs long: SVG uses and Lottie "
-          "precomps that multiply, long tables and flex and grid containers printed, and deep chains of flex boxes",
+    Bench("limits", "documents whose content multiplies or runs long",
           ["limits_bench"], fetch=["fonts"], run=engine.limits,
           sources=[os.path.join(common.ROOT, "tools", "bench", "limits_bench.cpp")]),
-    Bench("draw", "recording and rendering draw_features' drawings on a renderer of lib/draw",
+    Bench("draw", "draw_features' drawings recorded and rendered",
           ["draw_bench"], fetch=["fonts"], run=engine.draw, options=engine.draw_options),
-    Bench("js", "scripts run in lib/js: calls, loops, objects, classes, closures, arrays, strings, "
-          "regular expressions, JSON, Map and Set, iteration and allocation",
+    Bench("js", "scripts in lib/js",
           ["js_bench"], run=engine.js, options=engine.js_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "js_bench.cpp")] + engine.js_scripts()),
-    Bench("compress", "streams decoded by lib/compress's built-in codec: Deflate, gzip, Brotli, LZFSE and Zstandard, "
-          "of text, a font and a small input, as the reference encoders wrote them (./dev.sh compare compress)",
+    Bench("compress", "streams decoded by lib/compress",
           ["compress_bench"], fetch=["css", "fonts"], run=engine.compress, options=engine.compress_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "compress_bench.cpp")]),
-    Bench("compress-corpus", "the Silesia corpus encoded and decoded by lib/compress's built-in codec: each level's "
-          "speed and size, and each decoder's speed",
+    Bench("compress-corpus", "the Silesia corpus encoded and decoded by lib/compress",
           ["compress_bench"], fetch=["silesia"], run=engine.compress_corpus, options=engine.compress_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "compress_bench.cpp")]),
-    Bench("exr", "decoding OpenEXR's test images of scan lines in each of the file format's compressions with lib/exr, "
-          "as OpenEXR's encoder wrote them (./dev.sh compare exr)", ["exr_check"], fetch=["openexr_images"],
+    Bench("exr", "OpenEXR's test images decoded by lib/exr", ["exr_check"], fetch=["openexr_images"],
           run=engine.exr, options=engine.exr_options,
           sources=[os.path.join(common.ROOT, "tools", "suite", "exr", name)
                    for name in ("exr_check.cpp", "exr_image.cpp")]),
-    Bench("image-decode", "decoding the PNG and JPEG images of WPT's images directory",
+    Bench("image-decode", "WPT's PNG and JPEG images decoded",
           ["image_bench"], fetch=["wpt"], run=engine.image_decode, options=engine.image_decode_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "image_bench.cpp")]),
 ]
@@ -215,10 +204,9 @@ def table():
     """Returns a description of what each benchmark measures, grouped by kind."""
     width = max(len(b.name) for b in BENCHES)
     out = []
-    for title, scripted in (("scripted: the same script in pr_shell and in browsers (./dev.sh compare browser)", True),
-                            ("engine: what only the engine exposes", False)):
+    for title, scripted in (("scripted, in pr_shell and in browsers (./dev.sh compare browser)", True),
+                            ("engine", False)):
         out.append(title)
         out += ["  %s  %s" % (b.name.ljust(width), b.summary) for b in BENCHES if b.scripted == scripted]
         out.append("")
-    out.append("Every benchmark is counted in instructions by ./dev.sh bench and ./dev.sh bench ab.")
-    return "\n".join(out)
+    return "\n".join(out).rstrip("\n")

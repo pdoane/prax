@@ -1,5 +1,5 @@
-// The cost of the documents of suites/prax-limits, whose content multiplies or runs long: what the engine bounds, and
-// what must cost in proportion to what a document holds.
+// The cost of the documents whose content multiplies or runs long (tools/bench/gen_limits.py): what the engine bounds,
+// and what must cost in proportion to what a document holds.
 //
 // ./dev.sh bench limits runs this over every document of the corpus and prints its rows, a row for each document. An
 // SVG document is parsed and drawn, a Lottie animation read and its first frame drawn, and an HTML document loaded,

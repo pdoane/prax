@@ -106,8 +106,8 @@ if ((APPLE OR WIN32) AND PR_EXAMPLES)
     target_link_libraries(draw_bench PRIVATE harness_files harness_resources)
 endif()
 
-# The documents of suites/prax-limits, whose content multiplies or runs long, drawn and printed, which ./dev.sh bench
-# limits runs.
+# The documents whose content multiplies or runs long (tools/bench/gen_limits.py), drawn and printed, which ./dev.sh
+# bench limits runs.
 pr_harness(limits_bench prax::html limits_bench.cpp)
 target_link_libraries(limits_bench PRIVATE prax::dom prax::draw prax::font prax::layout prax::lottie prax::svg prax::text)
 target_link_libraries(limits_bench PRIVATE prax::text_harfbuzz)

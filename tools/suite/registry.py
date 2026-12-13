@@ -1,4 +1,4 @@
-"""The conformance suites: what each reads, the runner that drives it, and the harnesses that the runner needs.
+"""The suites: what each reads, the runner that drives it, and the harnesses that the runner needs.
 
 `./dev.sh suite <name>` fetches what a suite reads, builds, and runs it. A suite's data, its errata and its scoreboard,
 is under suites/, in the directory that its runner names.
@@ -11,13 +11,14 @@ from tools import dev
 
 
 class Suite:
-    """A suite. `checkouts` are what it reads (tools/fetch/checkouts.py), and `corpus` the paths under third_party whose
-    presence says that it is checked out. `runner` is the module that runs it and the arguments before the run's own,
-    and `harnesses` the build's targets that the runner drives. `unsupported` says why the suite cannot run on this
-    platform, or is None if it can."""
+    """A suite, which `summary` says in a line. `checkouts` are what it reads (tools/fetch/checkouts.py), and `corpus`
+    the paths under third_party whose presence says that it is checked out. `runner` is the module that runs it and the
+    arguments before the run's own, and `harnesses` the build's targets that the runner drives. `unsupported` says why
+    the suite cannot run on this platform, or is None if it can."""
 
-    def __init__(self, name, checkouts, corpus, runner, harnesses, unsupported=None):
+    def __init__(self, name, summary, checkouts, corpus, runner, harnesses, unsupported=None):
         self.name = name
+        self.summary = summary
         self.checkouts = checkouts
         self.corpus = corpus
         self.runner = runner
@@ -30,75 +31,85 @@ class Suite:
                 and all(os.path.exists(dev.executable(directory, harness)) for harness in self.harnesses))
 
 
-def reftest(name, checkouts, corpus, harnesses=("reftest",)):
+def reftest(name, summary, checkouts, corpus, harnesses=("reftest",)):
     """A suite whose references are images (tools/suite/reftest.py)."""
-    return Suite(name, checkouts, corpus, ("tools.suite.reftest", name), harnesses)
+    return Suite(name, summary, checkouts, corpus, ("tools.suite.reftest", name), harnesses)
 
 
-def wpt(name):
+def wpt(name, summary):
     """A suite of web-platform-tests, run in pr_shell (tools/suite/wpt/wpt.py). The runner renders the SVG documents of
     reftests with the reftest harness."""
-    return Suite(name + "-wpt", ("wpt", "webfeatures", "fonts"), ("wpt/.git",), ("tools.suite.wpt.wpt", name),
-                 ("pr_shell", "reftest"))
+    return Suite(name + "-wpt", "WPT: " + summary, ("wpt", "webfeatures", "fonts"), ("wpt/.git",),
+                 ("tools.suite.wpt.wpt", name), ("pr_shell", "reftest"))
 
 
 SUITES = [
-    Suite("css-parsing", ("cssparser",), ("cssparser/src",), ("tools.suite.css_parsing",), ("css_parsing",)),
-    *(wpt(name) for name in ("css", "dom", "encoding", "html", "infrastructure", "networking")),
-    Suite("html-tokens", ("html5lib",), ("html5lib/tokenizer",), ("tools.suite.html_tokens",), ("html_tokens",)),
-    Suite("html-tree", ("wpt",), ("wpt/.git",), ("tools.suite.html_tree",), ("html_tree",)),
-    Suite("url-parsing", ("wpt",), ("wpt/.git",), ("tools.suite.url_parsing",), ("url_parsing",)),
-    # The conformance files of the Unicode Character Database and of UTS #46, against lib/unicode.
-    Suite("unicode", ("unicode",), ("unicode/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
-    *(wpt(name) for name in ("url", "mathml", "media-source", "mimesniff", "performance", "svg", "wasm", "webaudio",
-                             "xhr")),
-    # The names and roles of the documents' semantic trees.
-    wpt("accessibility"),
-    # The WPT runner's own tests against the checkout and its server, and the rulings of web_features.txt.
-    Suite("wpt-runner", ("wpt", "webfeatures"), ("wpt/.git",), ("tools.suite.wpt.runner_tests",),
-          ("pr_shell", "reftest")),
-    # lib/intl's calendars against ICU's dates, which the intl comparison records (compare/intl.py).
-    Suite("intl-calendars", (), ("intl-references/calendars",), ("tools.suite.intl.calendars",), ("intl_calendars",)),
-    # CLDR's conformance files of its root collation, against lib/intl's collator.
-    Suite("intl-collation", ("cldr",), ("cldr/common/uca/allkeys_CLDR.txt",), ("tools.suite.intl.collation",),
-          ("intl_collation",)),
-    # lib/intl's collator against ICU's order of the words of every collation of CLDR's, which the intl comparison
-    # records (compare/intl.py).
-    Suite("intl-tailorings", (), ("intl-references/tailorings",), ("tools.suite.intl.tailorings",),
-          ("intl_tailoring",)),
-    # The font bundles' coverage of each common language's exemplar characters, as CLDR gives them.
-    Suite("font-coverage", ("cldr",), ("cldr/common/main",), ("tools.suite.font_coverage",), ()),
-    reftest("resvg", ("resvg_tests", "fonts"), ("resvg/crates/resvg/tests/tests",)),
-    reftest("lottie-web", ("lottie_corpora", "lottie_web"), ("lottie-web/version",), ("reftest", "lottie_reference")),
-    reftest("skottie", ("lottie_corpora", "canvaskit", "resvg_tests"), ("canvaskit/version",),
-            ("reftest", "lottie_reference")),
-    reftest("rlottie", ("lottie_corpora",), ("lottie/rlottie",), ("reftest",)),
-    reftest("lottie-ios", ("lottie_corpora",), ("lottie/lottie-ios/Tests/__Snapshots__",)),
-    Suite("commonmark", ("commonmark",), ("commonmark-spec/spec.txt",),
-          ("tools.suite.markdown.markdown_spec", "commonmark"), ("markdown_spec",)),
-    Suite("gfm", ("cmark_gfm",), ("cmark-gfm/test/spec.txt",), ("tools.suite.markdown.markdown_spec", "gfm"),
-          ("markdown_spec",)),
-    Suite("markdown-dom", ("commonmark", "cmark_gfm"), ("commonmark-spec/spec.txt", "cmark-gfm/test/spec.txt"),
-          ("tools.suite.markdown.markdown_dom",), ("markdown_dom",)),
-    # OpenEXR's test images, decoded by lib/exr against what the exr comparison recorded (compare/exr.py).
-    Suite("exr", ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_check",)),
-    # lib/font's readers beside FreeType, over the build's test fonts.
-    Suite("font-freetype", (), (), ("tools.suite.font_freetype",), ("font_compare",)),
-    # test262's tests of ECMA-262 and ECMA-402, in lib/js with lib/intl.
-    Suite("test262", ("test262",), ("test262-ecma262/test/intl402",), ("tools.suite.test262.test262", "test262"),
-          ("js_test262",)),
-    # Our damaged inputs: decoders given each byte changed and each prefix (suites/prax-decoders).
-    Suite("prax-decoders", (), (), ("tools.suite.prax.decoders",), ("decoder_check",)),
-    # Our shapes: lib/path's fills and combinations over random polygons and curves (suites/prax-paths).
-    Suite("prax-paths", (), (), ("tools.suite.prax.paths",), ("path_check",)),
-    # Jason Summers's BMP Suite, decoded by lib/image beside the PNGs of its pictures.
-    Suite("bmpsuite", ("bmpsuite",), ("bmpsuite/archive.digest",), ("tools.suite.bmpsuite",), ("decode_compare",)),
-    # Pillow's Targa and DDS test images, decoded by lib/image beside the PNGs of their pictures.
-    Suite("pillow", ("pillow_images",), ("pillow/.git",), ("tools.suite.pillow",), ("decode_compare",)),
-    # The QOI format's reference images, decoded by lib/image beside their PNGs.
-    Suite("qoi", ("qoi_test_images",), ("qoi-test-images/archive.digest",), ("tools.suite.qoi",), ("decode_compare",)),
+    Suite("css-parsing", "lib/css's tokenizer and parser against rust-cssparser's tests", ("cssparser",),
+          ("cssparser/src",), ("tools.suite.css_parsing",), ("css_parsing",)),
+    wpt("css", "CSS"),
+    wpt("dom", "the node tree, events and input"),
+    wpt("encoding", "text encodings"),
+    wpt("html", "HTML"),
+    wpt("infrastructure", "the test harness itself"),
+    wpt("networking", "fetch, CORS and the network's protocols"),
+    Suite("html-tokens", "lib/html's tokenizer against html5lib's tests", ("html5lib",), ("html5lib/tokenizer",),
+          ("tools.suite.html_tokens",), ("html_tokens",)),
+    Suite("html-tree", "lib/html's tree construction against WPT's html5lib trees", ("wpt",), ("wpt/.git",),
+          ("tools.suite.html_tree",), ("html_tree",)),
+    Suite("url-parsing", "lib/url's parser against WPT's URL data", ("wpt",), ("wpt/.git",),
+          ("tools.suite.url_parsing",), ("url_parsing",)),
+    Suite("unicode", "lib/unicode against the Unicode Character Database's and UTS #46's conformance files",
+          ("unicode",), ("unicode/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
+    wpt("url", "URLs"),
+    wpt("mathml", "MathML"),
+    wpt("media-source", "Media Source Extensions"),
+    wpt("mimesniff", "MIME types and sniffing"),
+    wpt("performance", "performance timelines and timing"),
+    wpt("svg", "SVG"),
+    wpt("wasm", "WebAssembly"),
+    wpt("webaudio", "Web Audio"),
+    wpt("xhr", "XMLHttpRequest"),
+    wpt("accessibility", "the names and roles of the documents' semantic trees"),
+    Suite("wpt-runner", "the WPT runner's own tests, and the rulings of web_features.txt", ("wpt", "webfeatures"),
+          ("wpt/.git",), ("tools.suite.wpt.runner_tests",), ("pr_shell", "reftest")),
+    Suite("intl-calendars", "lib/intl's calendars against ICU's dates, which compare intl records", (),
+          ("intl-references/calendars",), ("tools.suite.intl.calendars",), ("intl_calendars",)),
+    Suite("intl-collation", "lib/intl's collator against CLDR's root collation conformance files", ("cldr",),
+          ("cldr/common/uca/allkeys_CLDR.txt",), ("tools.suite.intl.collation",), ("intl_collation",)),
+    Suite("intl-tailorings", "lib/intl's collator against ICU's order of each CLDR collation, which compare intl "
+          "records", (), ("intl-references/tailorings",), ("tools.suite.intl.tailorings",), ("intl_tailoring",)),
+    Suite("font-coverage", "the font bundles' coverage of each common language's exemplar characters", ("cldr",),
+          ("cldr/common/main",), ("tools.suite.font_coverage",), ()),
+    reftest("resvg", "SVG renders against resvg's references", ("resvg_tests", "fonts"),
+            ("resvg/crates/resvg/tests/tests",)),
+    reftest("lottie-web", "Lottie renders against lottie-web's", ("lottie_corpora", "lottie_web"),
+            ("lottie-web/version",), ("reftest", "lottie_reference")),
+    reftest("skottie", "Lottie renders against Skottie's", ("lottie_corpora", "canvaskit", "resvg_tests"),
+            ("canvaskit/version",), ("reftest", "lottie_reference")),
+    reftest("rlottie", "Lottie renders against rlottie's, which compare lottie captures", ("lottie_corpora",),
+            ("lottie/rlottie",)),
+    reftest("lottie-ios", "Lottie renders against lottie-ios's snapshots", ("lottie_corpora",),
+            ("lottie/lottie-ios/Tests/__Snapshots__",)),
+    Suite("commonmark", "lib/markdown against the CommonMark spec's examples", ("commonmark",),
+          ("commonmark-spec/spec.txt",), ("tools.suite.markdown.markdown_spec", "commonmark"), ("markdown_spec",)),
+    Suite("gfm", "lib/markdown against GitHub Flavored Markdown's examples", ("cmark_gfm",),
+          ("cmark-gfm/test/spec.txt",), ("tools.suite.markdown.markdown_spec", "gfm"), ("markdown_spec",)),
+    Suite("markdown-dom", "lib/markdown's DOM against both specs' examples", ("commonmark", "cmark_gfm"),
+          ("commonmark-spec/spec.txt", "cmark-gfm/test/spec.txt"), ("tools.suite.markdown.markdown_dom",),
+          ("markdown_dom",)),
+    Suite("exr", "lib/exr over OpenEXR's test images, against digests that compare exr records",
+          ("openexr_images",), ("openexr-images/.git",), ("tools.suite.exr",), ("exr_check",)),
+    Suite("test262", "lib/js with lib/intl against test262's tests of ECMA-262 and ECMA-402", ("test262",),
+          ("test262-ecma262/test/intl402",), ("tools.suite.test262.test262", "test262"), ("js_test262",)),
+    Suite("bmpsuite", "lib/image's BMP decoder against Jason Summers's BMP Suite", ("bmpsuite",),
+          ("bmpsuite/archive.digest",), ("tools.suite.bmpsuite",), ("decode_compare",)),
+    Suite("pillow", "lib/image's Targa and DDS decoders against Pillow's test images", ("pillow_images",),
+          ("pillow/.git",), ("tools.suite.pillow",), ("decode_compare",)),
+    Suite("qoi", "lib/image's QOI decoder against the format's reference images", ("qoi_test_images",),
+          ("qoi-test-images/archive.digest",), ("tools.suite.qoi",), ("decode_compare",)),
     # esctest needs termios, and a Windows pseudoconsole would rewrite the sequences that it tests.
-    Suite("esctest", ("esctest",), ("esctest2/esctest",), ("tools.suite.esctest",), ("vterm_esctest",),
+    Suite("esctest", "lib/vterm against esctest's escape sequences", ("esctest",), ("esctest2/esctest",),
+          ("tools.suite.esctest",), ("vterm_esctest",),
           "esctest runs on a POSIX pseudoterminal" if sys.platform == "win32" else None),
 ]
 

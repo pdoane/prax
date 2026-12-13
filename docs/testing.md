@@ -5,6 +5,22 @@ Each runner's docstring (`tools/suite/wpt/wpt.py`, `tools/suite/css_parsing.py`,
 `tools/suite/reftest.py`, `tools/suite/esctest.py`, `tools/suite/unicode.py`) documents its selection, counting and
 exclusions.
 
+## Kinds of testing
+
+Each kind of testing is a command of its own, set apart by what it checks against and by whether it gates a change:
+
+| command | checks the engine against | gates every change |
+| --- | --- | --- |
+| `./dev.sh test` | the assertions of its unit tests | yes |
+| `./dev.sh stress` | its own invariants, over more than a unit test holds | no |
+| `./dev.sh suite` | a body of cases: a standard's tests, our own pages, or what another implementation recorded | no |
+| `./dev.sh bench` | its own speed, over time | no |
+| `./dev.sh compare` | other implementations, in speed and in what each produces | no |
+
+A unit test is bounded by what it checks, never by how long its machine takes: a check that walks every point at which
+a fault can come, every byte of an input, many random seeds, or a span of time, is a stress test, and the unit tests keep
+a small, fixed sample of it. A suite reports what passes, and its cases may be judged by a person, as our own pages are.
+
 ## Running
 
 `./dev.sh test` is the fast loop: lint, build and unit tests on the host. `./dev.sh ci` checks every target that the
@@ -21,7 +37,7 @@ or in one module's, as in `./dev.sh test terminal -tc="*flood*"`. A case that ru
 binary's watchdog, which ends the binary (`PR_TEST_CASE_TIMEOUT`, `tools/harness/test_main.cpp`). A test writes its files
 in `harness::testFolder()`, its binary's own, so that runs at once never share them.
 
-What tests a runner against a corpus is a suite. Then run the suites for the areas that a change touches:
+Run the suites of the areas that a change touches:
 
 | area | suites |
 | --- | --- |
@@ -36,10 +52,7 @@ What tests a runner against a corpus is a suite. Then run the suites for the are
 | Unicode's algorithms (`lib/unicode`): bidi, normalization, segmentation, IDNA | `unicode` |
 | shell, runner, anything every page uses | every `*-wpt` suite, `wpt-runner` |
 | font bundles | `font-coverage` |
-| font files: character maps, variation sequences, advances, outlines | `font-freetype` |
 | image decoders | `bmpsuite`, `pillow`, `qoi`, `exr` |
-| decoders of compressed streams, images and fonts, given damaged input | `prax-decoders`, and under `asan` |
-| paths: tessellation, sparse rasterization, combination | `prax-paths` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
 | the build, a library's public headers or its links | `./dev.sh package` |
 | invalidation, caching, rendering cost | the `*-wpt` suites with `--verify`, and `./dev.sh pages invalidation` |
@@ -53,6 +66,21 @@ difference, in `tools/suite/reftest.py` and `tools/suite/wpt/wpt.py` alike.
 from the base, and lists the cases that pass more or fewer tests than there. Every runner writes its cases' outcomes
 with `--json` and compares them with another run's with `--against` (`tools/suite/corpus.py`), which is all the A/B asks
 of it.
+
+## Stress tests
+
+`./dev.sh stress [debug|asan] [name] [args...]` runs a stress test, or every one that need not be named, and passes or
+fails as a unit test does (`tools/stress/registry.py`). Run those of the areas that a change touches:
+
+| area | stress test |
+| --- | --- |
+| decoders of compressed streams, images and fonts, given damaged input | `decoders`, and under `asan` |
+| paths: tessellation, sparse rasterization, combination | `paths`, which `--seeds N` or `--minutes M` runs longer |
+| roots and write barriers of lib/js | `gc test262`, or `gc` of a WPT suite |
+
+A stress test makes or finds its own inputs: `paths` draws its shapes from seeds, and prints the kind and the seed of a
+shape that fails, which `--kind` and `--seed` check again; `decoders` reads the fixtures of each decoder's library
+(`lib/<format>/tests/fixtures`). lib/font's readers are compared with FreeType's by `./dev.sh compare font`.
 
 ## A suite's data
 

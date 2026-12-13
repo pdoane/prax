@@ -23,6 +23,14 @@ pr_dependency(zstd
     SOURCE_SUBDIR none
 )
 
+# FreeType 2.14.3, whose readers lib/font's are compared with, built as Prax's FreeType hinter builds it.
+pr_dependency(freetype
+    URL https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-3.tar.gz
+    URL_HASH SHA256=dc49de6b01a266eef4876a4dd34d9842c475d3e28ff2eff63bd2fb760ab56261
+    EXCLUDE_FROM_ALL
+    SYSTEM
+)
+
 # Yoga v3.2.1 and Taffy v0.14.0, flex layouts.
 pr_dependency(yoga
     URL https://github.com/facebook/yoga/archive/042f5013152eb81c1552dec945b88f7b95ca350f.tar.gz

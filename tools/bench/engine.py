@@ -56,10 +56,11 @@ def lists(args):
 # limits
 
 def limits(args):
-    """Each row is a document of suites/prax-limits, drawn or printed whole. The documents are written into the build
-    from their generator, which is the run's input: a change to it is a change to what the rows measure."""
+    """Each row is a document of the limits generator (gen_limits.py), drawn or printed whole. The documents are
+    written into the build from their generator, which is the run's input: a change to it is a change to what the rows
+    measure."""
     harness = common.binary(args.bin, "limits_bench")
-    paths = gen_limits.write(os.path.join(os.path.dirname(harness), "prax-limits"))
+    paths = gen_limits.write(os.path.join(os.path.dirname(harness), "limits"))
     rows = common.run_json([harness, *paths], "limits_bench")
     return {"prax": rows}, [os.path.join(common.ROOT, "tools", "bench", "gen_limits.py")]
 

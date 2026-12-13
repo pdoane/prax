@@ -1,4 +1,4 @@
-"""`./dev.sh suite`: the conformance suites (registry.py), and their A/B runs against a base."""
+"""`./dev.sh suite`: the suites (registry.py), and their A/B runs against a base."""
 
 import hashlib
 import os
@@ -13,14 +13,12 @@ from tools.suite import registry
 
 USAGE = {
     "suite": """\
+./dev.sh suite list
+    each suite, in a line, and whether it is checked out
 ./dev.sh suite [debug|asan] [name] [args...]
     one suite, or every suite that is checked out, past any that fails. Extra arguments go to that suite's runner.
     --match <glob> narrows the run to the cases that the glob names and prints their answers whole. Given more than
     once, the run takes the cases that any of the globs names. `debug` and `asan` run that build's harnesses
-./dev.sh suite <name> --stress [args...]
-    a plain run of a suite, then a run with lib/js collecting at every safepoint (--gc-stress), and the cases that
-    lose tests or change status between them. Timeouts are ignored. A difference points to a value that nothing roots,
-    a wrapper that dies with work pending, or, in a build with assertions, a missing write barrier
 ./dev.sh suite <name> --ab [--base REF | --base-dir DIR] [args...]
     a suite's run, with each case that passes more or fewer tests than at the base: REF, which is HEAD with changes in
     the tree and HEAD^ without, or the sources in DIR. A commit's harnesses are built once, and its results are kept
@@ -81,9 +79,17 @@ def compare(suite, args, mode):
     run(suite, ["--against", results, *rest], mode.environment())
 
 
-def stress(suite, args, mode):
-    """Runs the suite plainly, writing its outcomes beside the build, then runs it again with a collection at every
-    safepoint and compares the two. Timeouts are ignored, because collecting at every safepoint slows every case."""
+def gc_stress(name, args, mode):
+    """Runs the suite `name` plainly, writing its outcomes beside the build, then runs it again with a collection at
+    every safepoint, and reports the cases that lose tests or change status between the two (./dev.sh stress gc). A
+    difference points to a value that nothing roots, a wrapper that dies with work pending, or, in a build with
+    assertions, a missing write barrier. Timeouts are ignored, because collecting at every safepoint slows every case.
+    Returns true if the second run passed."""
+    suite = registry.named(name)
+    if suite.unsupported:
+        dev.fail("%s does not run on this platform: %s" % (suite.name, suite.unsupported))
+    checkouts.fetch(*suite.checkouts)
+    mode = builds.build(mode.name, suite.harnesses)
     selection = hashlib.sha1(" ".join(args).encode()).hexdigest()[:12]
     plain = os.path.join(mode.directory, "stress", "%s-%s.json" % (suite.name, selection))
     os.makedirs(os.path.dirname(plain), exist_ok=True)
@@ -92,12 +98,24 @@ def stress(suite, args, mode):
             label="%s, plain" % suite.name)
     if not os.path.exists(plain):
         dev.fail("the plain run of %s wrote no results; its log is %s" % (suite.name, plain + ".log"))
-    run(suite, ["--gc-stress", "--against", plain, "--ignore-timeouts", *args], mode.environment(), check=False,
-        label="%s, under stress" % suite.name)
+    return run(suite, ["--gc-stress", "--against", plain, "--ignore-timeouts", *args], mode.environment(), check=False,
+               label="%s, under stress" % suite.name) == 0
+
+
+def listing():
+    """Prints each suite and its summary, and marks those that are not checked out or do not run here."""
+    width = max(len(each.name) for each in registry.SUITES)
+    for each in registry.SUITES:
+        checked_out = all(os.path.exists(os.path.join(dev.ROOT, "third_party", path)) for path in each.corpus)
+        note = " (not on this platform)" if each.unsupported else "" if checked_out else " (not checked out)"
+        print("%s  %s%s" % (each.name.ljust(width), each.summary, note))
 
 
 def suite(argv):
     dev.usage(argv, USAGE["suite"])
+    if argv[:1] == ["list"]:
+        listing()
+        return
     mode = builds.build(argv.pop(0) if argv[:1] in (["debug"], ["asan"]) else None)
     env = mode.environment()
     if not argv:
@@ -124,7 +142,5 @@ def suite(argv):
     checkouts.fetch(*chosen.checkouts)
     if "--ab" in args:
         compare(chosen, [arg for arg in args if arg != "--ab"], mode)
-    elif "--stress" in args:
-        stress(chosen, [arg for arg in args if arg != "--stress"], mode)
     else:
         run(chosen, args, env)
