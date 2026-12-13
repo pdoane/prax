@@ -39,9 +39,10 @@ compare/                          competitive analysis: Prax beside other implem
   `lib/dom/js` is the DOM's binding to lib/js. A binding's API is C, implemented in C++. Its names carry the module's
   tag followed by the layer's, `Js` (`prDomJsAbortSignal`).
 - A C++ layer is named for its language with `cpp`, and it is the only kind of layer with C++ public headers.
-  `lib/core/cpp` is the toolkit that every implementation is written with. `lib/js/js_cpp` and
-  `lib/webidl/js_cpp` are the toolkits for writing lib/js layers. Every other public header is C. C++
-  conveniences for a C type that need constructors or friends on the type stay in its C header under `__cplusplus`.
+  `lib/core/cpp` is the toolkit that every implementation is written with, and `lib/simd/cpp` the toolkit that an
+  implementation's vector kernels are written with. `lib/js/js_cpp` and `lib/webidl/js_cpp` are the toolkits for
+  writing lib/js layers. Every other public header is C. C++ conveniences for a C type that need constructors or
+  friends on the type stay in its C header under `__cplusplus`.
 - The C++ API is in namespace `pr`, and the implementation is in `pr_impl`. `pr/base.h` makes `pr` visible in
   `pr_impl`, so implementation code names the C++ API without a qualifier. So does code with a using-directive for
   `pr_impl`. Applications, under `examples`, `apps` and `tools`, use `pr` and never name `pr_impl` (`lint.py`,

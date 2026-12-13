@@ -27,7 +27,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 
 | area | libraries |
 | --- | --- |
-| Foundation | `core`, `file`, `resource`, `task`, `cache`, `storage`, `credential`, `digest`, `webidl`, `command`, `undo` |
+| Foundation | `core`, `simd`, `file`, `resource`, `task`, `cache`, `storage`, `credential`, `digest`, `webidl`, `command`, `undo` |
 | System | `app`, `app_host`, `gpu`, `audio`, `media`, `process` |
 | Networking | `net`, `tls`, `http`, `dns`, `websocket`, `fetch`, `xhr`, `url`, `mime`, `mcp`, `sasl`, `oauth`, `imap`, `smtp`, `mail` |
 | Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |

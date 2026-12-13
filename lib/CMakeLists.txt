@@ -3,6 +3,7 @@
 
 add_subdirectory(core)
 add_subdirectory(date_time)
+add_subdirectory(simd)
 add_subdirectory(backend)
 add_subdirectory(file)
 add_subdirectory(resource)
