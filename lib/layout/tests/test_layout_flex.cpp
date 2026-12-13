@@ -426,6 +426,17 @@ TEST_CASE("a row of definite height lays its stretched items out once at its hei
     CHECK(s.stats().handoffsTaken == 1);
 }
 
+TEST_CASE("items whose flex factors sum past a number's range stop flexing, and the row still lays out") {
+    Stage s;
+    PrLayoutNode r = s.add(s.root, flexBox(PrLayoutFlexDirection_Row, 300));
+    PrLayoutNode a = s.add(r, flexItem(kPrF32Infinity, 1, prLayoutLengthPx(10)));
+    PrLayoutNode b = s.add(r, flexItem(kPrF32Infinity, 1, prLayoutLengthPx(20)));
+    // Each pass of resolving the flexible lengths freezes an item, so the layout ends, with the items in the row.
+    s.layout();
+    CHECK(s.width(a) + s.width(b) <= 300.0f);
+    CHECK(s.left(b) == s.left(a) + s.width(a));
+}
+
 TEST_CASE("a column's items take their content's size as a basis, and a definite basis makes a percentage resolve") {
     Stage s;
     PrLayoutNode k = s.add(s.root, flexBox(PrLayoutFlexDirection_Column, 200));

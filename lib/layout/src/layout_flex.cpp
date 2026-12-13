@@ -639,8 +639,10 @@ void resolveFlexibleLengths(Flex& f, const LayoutFlexLine& line, double main) {
             violation += it.target - target;
         }
         // If there is no violation, every item freezes. A positive violation freezes the items that the clamp raised,
-        // and a negative one freezes those it lowered.
+        // and a negative one freezes those it lowered. Each pass freezes an item, so the loop ends; a pass whose sizes
+        // are not numbers, as a sum of factors past a double's range gives, freezes every item at its target.
         any = false;
+        bool froze = false;
         for (uint32_t i = first; i < end; ++i) {
             LayoutFlexItem& it = f.item(i);
             if (it.frozen)
@@ -648,9 +650,14 @@ void resolveFlexibleLengths(Flex& f, const LayoutFlexLine& line, double main) {
             double unclamped = unclampedTarget(it, remaining, grows, factors, scaled);
             if (violation == 0 || (violation > 0 && it.target > unclamped) || (violation < 0 && it.target < unclamped))
                 it.frozen = true;
+            froze = froze || it.frozen;
             any = any || !it.frozen;
         }
-        if (!any)
+        if (!froze) {
+            for (uint32_t i = first; i < end; ++i)
+                f.item(i).frozen = true;
+        }
+        if (!any || !froze)
             break;
     }
     // Each size is rounded at the point where the sizes before it end, so that the sizes of the line sum to their total
