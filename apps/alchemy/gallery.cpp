@@ -4,7 +4,6 @@
 
 #include "pr/array.h"
 #include "pr/ascii.h"
-#include "pr/environment.h"
 #include "pr/file.h"
 #include "pr/file_path.h"
 #include "pr/min_max.h"
@@ -77,12 +76,8 @@ void collect(void* PR_NULLABLE context, const PrFileDirectoryEntry* entry) {
 
 } // namespace
 
-String galleryDirectory(PrFileSystem* fs) {
-    String named = String::adopt(prEnvironmentVariable("ALCHEMY_DIR"));
-    if (!named.isEmpty())
-        return named;
-    String base = String::adopt(prFileLocationPath(fs, PrFileLocation_Data));
-    return base.isEmpty() ? String("Alchemy/images") : joinPath(base, "Alchemy/images");
+String galleryDirectory(PrStringView profile) {
+    return joinPath(profile, "images");
 }
 
 void galleryOpen(Gallery& gallery, PrFileSystem* fs, PrStringView dir) {

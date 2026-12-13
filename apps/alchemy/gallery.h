@@ -43,9 +43,8 @@ struct Gallery {
     uint32_t revision = 0;
 };
 
-// Returns the directory of the gallery: $ALCHEMY_DIR if it is set, and otherwise Alchemy/images under the directory for
-// application data of `fs`.
-String galleryDirectory(PrFileSystem* fs);
+// Returns the directory of the gallery of the profile whose directory is `profile` (profile.h).
+String galleryDirectory(PrStringView profile);
 
 // Points the gallery at `dir` of `fs`, which must outlive the gallery, creating it if it is missing, and lists its
 // images.

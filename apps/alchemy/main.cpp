@@ -1,11 +1,15 @@
 // Alchemy: a studio for generating images with a ComfyUI server, in a window of the platform.
 //
-// main() reads the configuration from the environment and runs the platform's application with the Desktop window
-// model. Its callbacks compose Alchemy's services: the network with HTTP and WebSockets, the host that serves its
-// commands to automation over that network, a task pool that decodes images, and the image and compression codecs. The
-// window draws its own title bar and renders with a GPU device, which the pool creates. It realizes images in a texture
-// cache on the device and shows its menus, tooltips and dialogs in separate platform windows. Each frame applies the
-// server's events and the decoded images to the state before the rounds build the interface.
+// main() reads the profile to open from the command line and the configuration from the environment, and runs the
+// platform's application with the Desktop window model. Its callbacks compose Alchemy's services: the network with HTTP
+// and WebSockets, the host that serves its commands to automation over that network, a task pool that decodes images,
+// and the image and compression codecs. The window draws its own title bar and renders with a GPU device, which the
+// pool creates. It realizes images in a texture cache on the device and shows its menus, tooltips and dialogs in
+// separate platform windows. Each frame applies the server's events and the decoded images to the state before the
+// rounds build the interface.
+//
+// The window asks which profile to open unless the command line names one. A profile holds the gallery, and Alchemy
+// connects to the server once one is open.
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -27,13 +31,17 @@
 #include "pr/float.h"
 #include "pr/float_convert.h"
 #include "pr/font_select.h"
+#include "pr/format.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
+#include "pr/hash.h"
 #include "pr/http.h"
 #include "pr/http_select.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
 #include "pr/kit.h"
+#include "pr/kit_input.h"
+#include "pr/kit_profile.h"
 #include "pr/kit_theme.h"
 #include "pr/kit_window.h"
 #include "pr/layout_compositor.h"
@@ -55,6 +63,8 @@
 #include "pr/websocket_select.h"
 
 #include "apps/alchemy/commands.h"
+#include "apps/alchemy/gallery.h"
+#include "apps/alchemy/profile.h"
 #include "apps/alchemy/view.h"
 
 namespace {
@@ -106,6 +116,16 @@ struct Alchemy {
     PrTextureCache* textures = nullptr;
     Gpu gpu;
     PrKitWindow chrome{};
+
+    // The profile open, which no other process opens meanwhile, and the one that the command line names, if any. While
+    // `choosingProfile`, the window asks which of `profileChoices` to open, or the name of a new one, which
+    // `newProfile` holds, and says why the profile chosen last did not open, if it did not.
+    PrFileHandle* PR_NULLABLE profileHeld = nullptr;
+    String profile;
+    bool choosingProfile = false;
+    Array<String> profileChoices;
+    String newProfile;
+    String profileProblem;
 };
 
 Alchemy& alchemyOf(void* context) {
@@ -186,10 +206,69 @@ bool openGpu(Alchemy& a) {
     return status == PrStatus_Ok;
 }
 
-// Declares a round: the window's root, with the title bar's row, and the interface in its content.
+// Asks which profile to open, or the name of a new one, and says why the profile chosen last did not open, if `problem`
+// is not empty.
+void askProfile(Alchemy& a, String problem) {
+    a.choosingProfile = true;
+    a.profileChoices = profileNames(a.state.fs, profilesDirectory(a.state.fs));
+    a.newProfile.clear();
+    a.profileProblem = move(problem);
+}
+
+// Opens the profile `name`, creating it if there is none, and its gallery, and connects to the server. A profile that
+// does not open is asked for again.
+void chooseProfile(Alchemy& a, PrStringView name) {
+    // The name may point into the choices, which go.
+    String chosen(name);
+    String directory;
+    PrStatus status = openProfile(a.state.fs, profilesDirectory(a.state.fs), chosen, &a.profileHeld, &directory);
+    if (status == PrStatus_InvalidState) {
+        askProfile(a, format("The profile {} is open in another Alchemy.", chosen));
+        return;
+    }
+    if (status != PrStatus_Ok) {
+        askProfile(a, format("The profile {} could not be opened: {}.", chosen, prStatusName(status)));
+        return;
+    }
+    a.choosingProfile = false;
+    a.profileChoices.clear();
+    a.newProfile.clear();
+    a.profileProblem.clear();
+    galleryOpen(a.state.gallery, a.state.fs, galleryDirectory(directory));
+    connectServer(a.state);
+}
+
+// Declares the choice of the profile to open (pr/kit_profile.h).
+void buildProfileChoice(Alchemy& a, PrLayoutNode root) {
+    Array<PrStringView> names;
+    for (const String& name : a.profileChoices)
+        names.push(name.view());
+    PrLayoutNode chooser = prKitProfileChooser(a.kit, root, {
+        .key = prHashString("profiles", 0),
+        .names = names.data(),
+        .nameCount = names.count(),
+        .newName = a.newProfile,
+        .nameValid = profileNameValid,
+        .nameHint = "Letters, digits, spaces, - and _.",
+        .problem = a.profileProblem,
+    });
+    PrStringView text{};
+    if (prKitTextChanged(a.kit, chooser, &text))
+        a.newProfile = text;
+    PrStringView chosen{};
+    if (prKitProfileChosen(a.kit, chooser, &chosen))
+        chooseProfile(a, chosen);
+}
+
+// Declares a round: the window's root, with the title bar's row, and the interface in its content, or the choice of a
+// profile until one is open.
 void build(void* context, PrUi*, const PrUiRound*) {
     Alchemy& a = alchemyOf(context);
     PrKitWindowParts parts = prKitWindow(a.kit, &a.chrome);
+    if (a.choosingProfile) {
+        buildProfileChoice(a, parts.content);
+        return;
+    }
     buildTitleBarRow(a.kit, parts.titleBar, a.view, *a.commands);
     buildView(a.kit, parts.content, a.view, *a.commands);
 }
@@ -263,8 +342,8 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
 
 // Creates the state's file system and services, and the host on the network, the texture cache on the services' pool,
 // the system's fonts, the layout tree, the compositor, the UI context and the kit, and the window, whose first frame
-// creates the GPU device. The context shows its portals in separate windows. Connects to the server once the window
-// opens.
+// creates the GPU device. The context shows its portals in separate windows. The window asks for a profile, and Alchemy
+// connects to the server once one opens.
 bool start(void* context, PrApp* app) {
     Alchemy& a = alchemyOf(context);
     a.app = app;
@@ -300,7 +379,6 @@ bool start(void* context, PrApp* app) {
         .websockets = a.websockets,
         .wake = [&a] { wake(a); },
     });
-    galleryOpen(a.state.gallery, a.state.fs, galleryDirectory(a.state.fs));
     viewInit(a.view);
     // If an image arrives after a frame was drawn without it, the cache wakes the application, and the Wake event
     // requests a frame.
@@ -344,18 +422,25 @@ bool start(void* context, PrApp* app) {
     a.shell.window = a.window;
     a.shell.ui = a.ui;
     a.commands = commandsCreate(&a.shell, a.registry);
-    connectServer(a.state);
+    // The profile named on the command line opens at once. Otherwise the window asks which, or for a new one, even if
+    // there is one or none, since the chooser is where profiles are made.
+    if (!a.profile.isEmpty())
+        chooseProfile(a, a.profile);
+    else
+        askProfile(a, String());
     return true;
 }
 
 // Requests a frame of the window on a Wake event, which the network, the pool, the device's ready callback and the
-// texture cache's arrival callback send.
+// texture cache's arrival callback send. Alchemy launched again on the same profile brings this window forward instead.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Alchemy& a = alchemyOf(context);
-    if (prAppHostEvent(a.host, e))
+    if (prAppHostEvent(a.host, e) || a.window == nullptr)
         return;
-    if (e->kind == PrAppEventKind_Wake && a.window != nullptr)
+    if (e->kind == PrAppEventKind_Wake)
         prAppWindowRequestFrame(a.window);
+    else if (e->kind == PrAppEventKind_Open)
+        prAppWindowFocus(a.window);
 }
 
 // Destroys Alchemy in reverse order of creation. The device goes first, then the window, whose UI context closes the
@@ -382,6 +467,9 @@ void shutdown(void* context, PrApp*) {
     prNetDestroy(a.net);
     imageCacheDestroy(a.state.images);
     stateReset(a.state);
+    // The gallery is closed, so another Alchemy may open the profile.
+    prFileHandleClose(a.profileHeld);
+    a.profileHeld = nullptr;
     prKitDestroy(a.kit);
     prUiDestroy(a.ui);
     prDrawListRelease(a.list);
@@ -403,15 +491,25 @@ void shutdown(void* context, PrApp*) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     prCrashHandler();
     static Alchemy a;
+    if (argc == 3 && PrStringView(argv[1]) == "--profile" && profileNameValid(argv[2])) {
+        a.profile = argv[2];
+    } else if (argc != 1) {
+        printError("usage: alchemy [--profile <name>]\n");
+        return 2;
+    }
     String server = String::adopt(prEnvironmentVariable("ALCHEMY_SERVER"));
     if (!server.isEmpty())
         a.state.server = move(server);
     // Alchemy asks for Desktop windows, so that its menus, tooltips and dialogs show in windows of their own.
     PrAppOptions options = prAppOptionsDefault();
     options.windowModel = PrAppWindowModel_Desktop;
+    // A launch that names no profile, or one already running, brings the running Alchemy's window forward. What keeps
+    // two Alchemy processes off one profile is the profile's lock.
+    String instance = a.profile.isEmpty() ? String("Alchemy") : format("Alchemy-{}", a.profile);
+    options.singleInstance = instance.view();
     PrApp* app = prAppCreate(PrAppBackend_Default, &options);
     if (app == nullptr) {
         printError("alchemy: the build has no platform application\n");

@@ -23,6 +23,7 @@ endfunction()
 
 add_subdirectory(alchemy)
 add_subdirectory(browser)
+add_subdirectory(courier)
 add_subdirectory(scribe)
 add_subdirectory(merge)
 add_subdirectory(terminal)

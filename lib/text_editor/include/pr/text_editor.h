@@ -43,6 +43,10 @@ extern "C" {
 // The documents of an application's editor, the one of them that shows, and the language servers that they use.
 typedef struct PrTextEditor PrTextEditor;
 
+// The keymap context (pr/app_keymap.h) for the editor's key bindings that move the cursor and edit text. The editor
+// sets it on its own node, so these bindings apply only while focus is in the editor.
+PR_CONSTANT char kPrTextEditorKeyContext[] = "textEditor";
+
 // What an editor draws with and registers into.
 typedef struct PrTextEditorDesc {
     PrUi* ui;                                   // the context that the editor builds in
@@ -62,7 +66,9 @@ typedef struct PrTextEditorDesc {
     // The languages that color documents, which outlive the editor, or null for none.
     PrSyntaxRegistry* PR_NULLABLE languages;
 
-    // Where the editor adds its commands, in the category "Editor", and binds their default chords.
+    // Where the editor registers its commands, in the category "Editor", and binds their default chords. Keys that move
+    // the cursor and edit text are bound in kPrTextEditorKeyContext, so they apply only while focus is in the editor;
+    // the rest are bound in the application's context.
     PrCommandRegistry* commands;
     PrAppKeymap* keymap;
 } PrTextEditorDesc;

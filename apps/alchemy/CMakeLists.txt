@@ -7,6 +7,7 @@ add_library(alchemy_studio STATIC
     gallery.cpp
     image_cache.cpp
     models.cpp
+    profile.cpp
     prompt_text.cpp
     provenance.cpp
     recipes.cpp
@@ -43,6 +44,7 @@ if (PR_DEVELOP)
     pr_module_tests(alchemy_studio
         tests/test_dimensions.cpp
         tests/test_models.cpp
+        tests/test_profile.cpp
         tests/test_prompt_text.cpp
         tests/test_provenance.cpp
         tests/test_recipes.cpp

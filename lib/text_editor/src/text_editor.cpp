@@ -22,6 +22,7 @@
 #include "pr/text_estimate.h"
 #include "pr/time.h"
 #include "pr/ui.h"
+#include "pr/ui_command.h"
 #include "pr/ui_text_view.h"
 
 #include "text_editor/src/text_editor_debug.h"
@@ -1353,12 +1354,14 @@ void stepDiagnostic(TextEditor* editor, bool forward) {
 
 // Commands
 
+// Adds a command and binds its chord in `keys`: the editor's own context for keys that move the cursor and edit text,
+// and otherwise the application's context.
 void addCommand(TextEditor* editor, const char* id, const char* title, const char* PR_NULLABLE chord,
-        PrCommandRunFn run, void* context, PrCommandStateFn PR_NULLABLE state = nullptr) {
+        PrCommandRunFn run, void* context, PrCommandStateFn PR_NULLABLE state = nullptr, PrStringView keys = "") {
     PrCommandDesc desc{.id = id, .title = title, .category = "Editor", .run = run, .state = state, .context = context};
     prCommandRegistryAdd(editor->commands, &desc);
     if (chord != nullptr)
-        prAppKeymapBind(editor->keymap, chord, id, "", PrAppKeyBindingKind_Normal);
+        prAppKeymapBind(editor->keymap, chord, id, keys, PrAppKeyBindingKind_Normal);
 }
 
 PrCommandStateFlags needsDocument(void* PR_NULLABLE context) {
@@ -1381,42 +1384,42 @@ void registerCommands(TextEditor* e) {
         }, &e->keyContexts[i], [](void* c) -> PrCommandStateFlags {
             // The command's context is its choice, whose editor shows the document that it runs on.
             return static_cast<ChoiceContext*>(c)->editor->shown != nullptr ? 0 : PrCommandStateFlag_Disabled;
-        });
+        }, kPrTextEditorKeyContext);
     }
     addCommand(e, "cursor.pageUp", "Page Up", "PageUp", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextEditSelectionMove_Collapse);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.pageDown", "Page Down", "PageDown", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextEditSelectionMove_Collapse);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "select.pageUp", "Select Page Up", "Shift PageUp", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextEditSelectionMove_Extend);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "select.pageDown", "Select Page Down", "Shift PageDown", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextEditSelectionMove_Extend);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.addBelow", "Add Cursor Below", "Cmd Alt Down", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextEditLineStep_Next);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.addAbove", "Add Cursor Above", "Cmd Alt Up", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextEditLineStep_Previous);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.single", "Keep Primary Cursor", "Escape", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);
         editor.hoverDocument = nullptr;
         if (editor.shown != nullptr)
             prTextViewKeepPrimary(editor.shown->view);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "edit.tab", "Insert Tab", "Tab", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
             prTextViewInsert(editorOf(c).shown->view, "\t", PrTextEditMerge_Typing);
-    }, e, needsDocument);
+    }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "edit.undo", "Undo", "Cmd Z", [](void* c, PrCommandCall*) {
         TextEditorDocument* document = editorOf(c).shown;
         if (document != nullptr && prUndoHistoryUndo(document->history, prTextViewEdit(document->view)))
@@ -2300,6 +2303,7 @@ void prTextEditorFrame(PrTextEditor* editor, PrLayoutNode parent, PrVec2 extent,
     holderBox.height = prLayoutLengthPx(extent.y);
     PrLayoutNode holder = prLayoutTreeFrameElement(tree, parent, 0, record(tree, holderBox));
     editor->holder = holder;
+    prUiCommandScope(editor->ui, holder, editor->commands, editor->keymap, kPrTextEditorKeyContext);
     TextEditorDiff* diff = editor->diff;
     // The pane whose text has focus shows its document.
     if (diff != nullptr) {
