@@ -113,7 +113,7 @@
 | css/css-shadow                   |     203/203 |       335/480 |   69.7% |
 | css/css-shapes                   |     382/382 |     7273/7752 |   93.8% |
 | css/css-size-adjust              |         5/5 |       207/215 |   96.2% |
-| css/css-sizing                   |     786/787 |     5974/6574 |   90.8% |
+| css/css-sizing                   |     786/787 |     6045/6574 |   91.9% |
 | css/css-style-attr               |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
 | css/css-tables                   |     340/340 |      949/1113 |   85.2% |
@@ -140,7 +140,7 @@
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
 | css/printing                     |       31/31 |         22/31 |   70.9% |
 | css/selectors                    |     518/527 |     5783/6069 |   95.2% |
-| resize-observer                  |       37/39 |       122/135 |   90.3% |
+| resize-observer                  |       37/39 |       127/135 |   94.0% |
 | web-animations                   |         1/1 |       166/218 |   76.1% |
 | web-animations/animation-model   |       34/34 |     2260/2792 |   80.9% |
 | web-animations/animation-trigger |         3/3 |           0/3 |    0.0% |
@@ -148,7 +148,7 @@
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32348/32504 | 178960/215482 |   83.0% |
+| **total**                        | 32348/32504 | 179036/215482 |   83.0% |
 
 ## dom
 
@@ -245,7 +245,7 @@
 | html/links                                          |       7/7 |           6/7 |   85.7% |
 | html/meta                                           |       0/1 |           0/1 |    0.0% |
 | html/obsolete                                       |     20/20 |         48/60 |   80.0% |
-| html/rendering                                      |   487/490 |   10942/11508 |   95.0% |
+| html/rendering                                      |   488/490 |   10943/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
 | html/semantics                                      | 2607/2913 |   11835/20613 |   57.4% |
@@ -282,7 +282,7 @@
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8881/9841 | 134679/161186 |   83.5% |
+| **total**                                           | 8882/9841 | 134680/161186 |   83.5% |
 
 ## infrastructure
 

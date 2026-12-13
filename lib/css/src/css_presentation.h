@@ -265,6 +265,12 @@ struct CssPresentationEntry {
     // of its content, or the scheme that picks its marker image. A change to that state makes the content again.
     bool contentReadsOutside;
 
+    // The element's place in the presentation's `remembering`, plus one, or zero if it is not there, and the logical
+    // axes in which the style of its box asks for its last remembered size, as its record was last projected.
+    uint32_t rememberAt;
+    bool asksInline;
+    bool asksBlock;
+
     CssPresentationImageDrawing imageDrawing;           // how the replaced box's image content was last drawn
 
     // What the styles that the presentation computed have read about the node's children since the entry was made. A
@@ -510,6 +516,13 @@ struct CssPresentation {
     bool readsOutside;                       // an entry's readsOutside is set
     const PrDomNode* PR_NULLABLE projecting; // the node whose record is being projected, which an image waits on
 
+    // The logical axes in which the style of the last record projected asks for the last remembered size
+    // (css-sizing-4/#last-remembered), which the projection of an element's box reads as it ends.
+    bool asksInline;
+    bool asksBlock;
+    bool contentBoxed; // the box of the last record projected has a content box of its own: it is not an inline box
+                       // that is not atomic
+
     // True once a provider has refined the record of an element (CssBoxProvider::record). Until then, no change to the
     // document reaches a record beyond those that it restyles, so no provider is asked what a change reaches.
     bool refined;
@@ -577,6 +590,13 @@ struct CssPresentation {
     // name one of them. Those nodes take their sources again when what the sources draw may have changed.
     const CssPresentationReferences* PR_NULLABLE references;
     RawArray<const PrDomNode*> referencing;
+
+    // The elements whose sizes the rendering update records (cssPresentationRememberSizes), in no order: those whose
+    // box was last projected with a style that asks for the last remembered size (css-sizing-4/#last-remembered). A
+    // dropped entry leaves the list. The elements dropped with a last remembered size since the last rendering update,
+    // each holding a reference, which forgets the size of those it finds disconnected.
+    RawArray<const PrDomNode*> remembering;
+    RawArray<PrDomElement* PR_NONNULL> dropRemembered;
 
     // What the font properties of each typography group (CssStyleGroup_Typography) other than the initial one ask of
     // shaping, made when a projection first reads the group (cssFontFeatureSet), so that equal groups give one set.
@@ -713,6 +733,13 @@ void cssPresentationHostStatesChanged(PrCssPresentation* presentation, PrDomHost
 // (DomDocumentHost::updatePresentation). Otherwise the presentation is updated alone, at the extent of the host's
 // viewport or of its last update.
 void cssPresentationFlush(PrCssPresentation* presentation);
+
+// Brings the layout up to date, then records the last remembered size of each element in the presentation's
+// `remembering` whose box does not skip its contents, in each axis in which its style asks for it, and forgets that of
+// each element dropped since the last call that is no longer connected (css-sizing-4/#last-remembered), as the
+// rendering update does when it gathers resize observations. The size is the element's state, which outlasts its box. A
+// box's projection forgets the size in each axis in which the box's style does not ask for it.
+void cssPresentationRememberSizes(PrCssPresentation* presentation);
 
 // The two steps of prCssPresentationUpdate, between which the browsing context brings up to date what it draws in the
 // boxes, such as the content of svg elements (css_presentation_svg.h). The first brings the styles and the boxes up to

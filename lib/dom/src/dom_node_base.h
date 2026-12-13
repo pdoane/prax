@@ -179,6 +179,14 @@ struct DomElementState {
     uint8_t script;                                     // the DomScriptFlags of a script element
     uint8_t linkEvent;                                  // the event that a link has yet to fire (html_link.h)
     void* PR_NULLABLE detailsToggle;                    // a details element's queued toggle (html_forms.h), or null
+
+    // The element's last remembered size (css-sizing-4/#last-remembered), in each logical axis that it remembers: the
+    // inline and block sizes of the content box of its principal box, in CSS px, as a rendering update last recorded
+    // them.
+    bool remembersInline;
+    bool remembersBlock;
+    double rememberedInline;
+    double rememberedBlock;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

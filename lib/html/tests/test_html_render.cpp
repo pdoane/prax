@@ -488,6 +488,124 @@ TEST_CASE("size containment applies to captions and replaced elements, but not t
     CHECK(page.box("cv").containInline == 1);
 }
 
+TEST_CASE("a rendering update remembers the size of a box whose contain-intrinsic-size asks for it") {
+    // A box holding a block 30px wide and 50px tall, whose contain-intrinsic-size is auto 1px in either axis.
+    Page fonts("");
+    SteppedClock clock;
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    host.context = &clock;
+    host.clock = &clock.reading;
+    host.font = fonts.defaultFont;
+    host.shaper = fonts.shaper;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<!doctype html><div id=p><div id=t style='width: max-content'>"
+        "<div style='width: 30px; height: 50px'></div></div></div>", "about:blank", nullptr) == PrStatus_Ok);
+    PrHtmlWindow* window = prHtmlPageWindow(page);
+    PrDomDocument* document = prHtmlWindowDocument(window);
+    PrDomElement* parent = prDomNodeGetElementById(prDomDocumentAsNode(document), "p");
+    PrDomElement* target = prDomNodeGetElementById(prDomDocumentAsNode(document), "t");
+    REQUIRE(target != nullptr);
+    PrHtmlFrameRequestCallback frame{};
+    frame.invoke = [](void* PR_NULLABLE, double) {};
+    auto render = [&] {
+        prHtmlWindowRequestAnimationFrame(window, &frame);
+        clock.now += 20;
+        runDue(page);
+    };
+    auto style = [&](const char* value) { prDomElementSetAttribute(target, "style", value); };
+    auto check = [&](double width, double height) {
+        PrDomRect rect = prCssElementGetBoundingClientRect(target);
+        CHECK(rect.width == width);
+        CHECK(rect.height == height);
+    };
+
+    SUBCASE("before a rendering update records it, and after, through a frame without a box") {
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(1, 1);
+        style("width: max-content; contain-intrinsic-size: auto 1px; ");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; display: none");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(30, 50);
+    }
+    SUBCASE("size containment records the size that it gives the box") {
+        style("width: max-content; contain-intrinsic-size: auto 1px; contain: size");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(1, 1);
+    }
+    SUBCASE("only in an axis whose contain-intrinsic-size asks for it") {
+        style("width: max-content; contain-intrinsic-width: auto 1px");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(30, 1);
+    }
+    SUBCASE("in logical axes") {
+        style("width: max-content; contain-intrinsic-size: auto 1px; ");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; writing-mode: vertical-lr");
+        check(50, 30);
+    }
+    SUBCASE("a box whose style does not ask for it forgets it at once, but no style without a box does") {
+        style("width: max-content; contain-intrinsic-size: auto 1px; ");
+        render();
+        style("width: max-content; contain-intrinsic-size: 1px; display: none; content-visibility: hidden; ");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(30, 50);
+        style("width: max-content; contain-intrinsic-size: 1px; content-visibility: hidden; ");
+        check(1, 1);
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(1, 1);
+    }
+    SUBCASE("an inline box that is not atomic neither records nor forgets it") {
+        style("width: max-content; contain-intrinsic-size: auto 1px; ");
+        render();
+        style("width: max-content; display: inline; contain-intrinsic-size: 1px");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(30, 50);
+    }
+    SUBCASE("an element of display contents, which has no box, neither records nor forgets it") {
+        // The element's text takes the element's own style.
+        style("width: max-content; contain-intrinsic-size: auto 1px; ");
+        render();
+        PrDomNode* text = prDomTextAsNode(prDomTextCreate(document, "x"));
+        prDomNodeAppendChild(prDomElementAsNode(target), text);
+        style("width: max-content; display: contents; contain-intrinsic-size: 1px");
+        render();
+        prDomNodeRemove(text);
+        prDomNodeRelease(text);
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        check(30, 50);
+    }
+    SUBCASE("a box that fragments sums its content box across its fragments, less the edges that it keeps") {
+        prDomElementSetAttribute(parent, "style", "columns: 2; column-gap: 0; width: 200px; height: 40px");
+        style("width: max-content; contain-intrinsic-size: auto 1px; padding: 5px 0; border: 2px solid");
+        render();
+        prDomElementSetAttribute(parent, "style", "");
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; padding: 5px 0; border: 2px solid");
+        check(30 + 4, 50 + 14);
+    }
+    SUBCASE("a disconnected element forgets it at the next rendering update, unless it is connected by then") {
+        // The test holds the element, as a script would.
+        prDomNodeRetain(prDomElementAsNode(target));
+        style("width: max-content; contain-intrinsic-size: auto 1px; ");
+        render();
+        style("width: max-content; contain-intrinsic-size: auto 1px; content-visibility: hidden; ");
+        prDomNodeRemove(prDomElementAsNode(target));
+        prDomNodeAppendChild(prDomElementAsNode(parent), prDomElementAsNode(target));
+        check(30, 50);
+        prDomNodeRemove(prDomElementAsNode(target));
+        render();
+        prDomNodeAppendChild(prDomElementAsNode(parent), prDomElementAsNode(target));
+        check(1, 1);
+        prDomNodeRelease(prDomElementAsNode(target));
+    }
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("the user agent sheet styles HTML's elements") {
     Page page("<body id=b><h1 id=h>Title</h1><p id=p>Text</p><span id=s>x</span></body>");
     CHECK(page.box("b").display == PrLayoutDisplay_Block);

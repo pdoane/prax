@@ -92,6 +92,12 @@ bool prLayoutNodeMapFromBox(PrLayoutTree* tree, PrLayoutNode node, PrDVec2* PR_N
 // that generates no box, or an erased node, because no single box holds their content.
 PrLayoutVec prLayoutNodeContentExtent(const PrLayoutTree* tree, PrLayoutNode node);
 
+// Returns the block size of the content box of an element's box from the last layout, in the box's writing mode, summed
+// across its fragments (css-break-4/#fragmentation-model): each fragment's border box less the borders and the padding
+// that it keeps, which a break slices away at its sides unless the box clones them (box-decoration-break). Returns a
+// negative size for an inline box, text, an element that generates no box, or an erased node.
+PrLayoutUnit prLayoutNodeContentBlockSize(PrLayoutTree* tree, PrLayoutNode node);
+
 // Returns the inline size of the containing block of an element's box from the last layout, which the percentages of
 // its margins and padding resolved against (css-box-4/#margin-physical, css-box-4/#padding-physical). Returns a
 // negative size for an inline box, text, an element that generates no box, or an erased node.

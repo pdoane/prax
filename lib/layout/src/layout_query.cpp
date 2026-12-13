@@ -2015,6 +2015,40 @@ PrLayoutVec prLayoutNodeContentExtent(const PrLayoutTree* tree, PrLayoutNode nod
     };
 }
 
+PrLayoutUnit prLayoutNodeContentBlockSize(PrLayoutTree* tree, PrLayoutNode node) {
+    const LayoutTree* t = tree;
+    const LayoutFragment* first = placedBoxOf(tree, node);
+    if (first == nullptr)
+        return layoutUnit(-1);
+    LayoutNodeIndex index = uint32_t(node);
+    LayoutMode mode = layoutOwnMode(t, index);
+    bool horizontal = layoutIsHorizontal(mode);
+    PrRectSide sides[] =
+        {layoutPhysicalSide(mode, LayoutSide_BlockStart), layoutPhysicalSide(mode, LayoutSide_BlockEnd)};
+    auto contentOf = [&](const LayoutFragment* fragment) {
+        PrLayoutUnit size = horizontal ? fragment->extent.y : fragment->extent.x;
+        if (fragment->kind == LayoutFragmentKind_Replaced) {
+            PrLayoutRect content = fragment->replaced.content;
+            return horizontal ? layoutRectHeight(content) : layoutRectWidth(content);
+        }
+        // Padding on every side resolves against the containing block's inline size (css-box-4/#padding-physical).
+        PrLayoutStyleIndex style = layoutTreeNode(t, index).style;
+        const PrLayoutBoxStyle& box = layoutBoxStyle(t->styles, style);
+        PrLayoutUnit base = layoutUnitMax(kLayoutUnitZero, fragment->box.containingInline);
+        LayoutSideFlags sliced = layoutFragmentSliced(t->styles, style, fragment);
+        for (PrRectSide side : sides) {
+            if ((sliced & (1u << side)) == 0)
+                size =
+                    size - box.border[side] - layoutUnitMax(kLayoutUnitZero, layoutResolve(t->styles, box.padding[side], base));
+        }
+        return layoutUnitMax(kLayoutUnitZero, size);
+    };
+    PrLayoutUnit total = contentOf(first);
+    for (const LayoutSplit& split : layoutCacheSplits(t->cache, index))
+        total = total + contentOf(split.fragment);
+    return total;
+}
+
 PrLayoutUnit prLayoutNodeContainingInlineSize(const PrLayoutTree* tree, PrLayoutNode node) {
     const LayoutFragment* fragment = placedBoxOf(tree, node);
     if (fragment == nullptr || fragment->kind != LayoutFragmentKind_Box)
