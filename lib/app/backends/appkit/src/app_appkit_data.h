@@ -60,6 +60,9 @@ PrStatus appKitDataWrite(PrApp* app, PrAppDataSource source, const PrAppDataCont
 void appKitDataWriteFile(PrApp* app, PrAppDataSource source, uint32_t index, uint64_t offset, PrByteView bytes,
     PrAppDataStatusFn done, void* PR_NULLABLE context);
 
+// Implements prAppDataMarkDownloaded: the quarantine's properties, and the "where from" that Finder shows.
+PrStatus appKitDataMarkDownloaded(PrApp* app, PrAppDataSource source, uint32_t index, const PrAppDownload* download);
+
 // Implement the application's and the window's functions of their names (PrApp::cancelFn and the others).
 void appKitDataCancel(PrApp* app, void* PR_NULLABLE context);
 void appKitFileDialog(PrApp* app, const PrAppFileDialogDesc* desc, PrAppFileDialogFn done, void* PR_NULLABLE context);

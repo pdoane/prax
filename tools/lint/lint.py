@@ -683,6 +683,7 @@ def check_anonymous_namespace(report, path, text):
 # A system facility's header belongs in the source that wraps the facility, because the rest of the library reaches
 # the facility only through that source.
 WRAPPERS = {
+    "lib/app/backends/appkit/src/app_appkit_data.mm": {"sys/xattr.h"},
     "lib/app/backends/web/src/app_web.cpp": {"emscripten/emscripten.h", "emscripten/eventloop.h", "emscripten/html5.h"},
     "lib/app/backends/win32/src/app_win32.h": {"dwmapi.h", "dxgi1_6.h", "imm.h", "objbase.h", "ole2.h", "shellapi.h",
                                                  "shellscalingapi.h", "shlobj.h", "shobjidl.h", "windows.h",

@@ -890,7 +890,8 @@ void answerFileFor(Win32App* app, Win32Request& request) {
     if (request.index < count && files[request.index].path.size != 0 && !files[request.index].directory) {
         RawArray<wchar_t> path{};
         windowsWiden(files[request.index].path, path);
-        DWORD disposition = request.write ? (request.offset == 0 ? CREATE_ALWAYS : OPEN_ALWAYS) : OPEN_EXISTING;
+        // A file that exists is truncated in place, not replaced, so that it keeps its streams, as its Zone.Identifier.
+        DWORD disposition = request.write ? OPEN_ALWAYS : OPEN_EXISTING;
         HANDLE file = CreateFileW(path.data, request.write ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ, nullptr,
             disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
         path.reset();
@@ -900,7 +901,8 @@ void answerFileFor(Win32App* app, Win32Request& request) {
         if (file != INVALID_HANDLE_VALUE && SetFilePointerEx(file, at, nullptr, FILE_BEGIN)) {
             DWORD done = 0;
             if (request.write) {
-                if (WriteFile(file, request.bytes.data, request.bytes.count, &done, nullptr) &&
+                if ((request.offset != 0 || SetEndOfFile(file)) &&
+                        WriteFile(file, request.bytes.data, request.bytes.count, &done, nullptr) &&
                         done == request.bytes.count)
                     answer->status = PrStatus_Ok;
             } else {
@@ -1250,6 +1252,49 @@ void win32DataWriteFile(PrApp* base, PrAppDataSource source, uint32_t index, uin
     if (bytes.size != 0)
         request.bytes.append(bytes.data, uint32_t(bytes.size));
     postRequest(app, request);
+}
+
+PrStatus win32DataMarkDownloaded(PrApp* base, PrAppDataSource source, uint32_t index, const PrAppDownload* download) {
+    Win32App* app = static_cast<Win32App*>(base);
+    AppDataStore* store = appDataSourceStore(app->sources, source);
+    uint32_t count = 0;
+    const PrAppDataFile* files = store != nullptr ? appDataStoreFiles(*store, &count) : nullptr;
+    if (index >= count || files[index].path.size == 0 || files[index].directory)
+        return PrStatus_NotFound;
+    // Zone 3 is the Internet's. The origin goes in only if it is one line, so that it adds no entry of its own.
+    RawArray<char> text{};
+    PrStringView head = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    text.append(head.data, uint32_t(head.size));
+    PrStringView origin = download->origin;
+    if (origin.size != 0 && prStringFind(origin, "\r") == origin.size && prStringFind(origin, "\n") == origin.size) {
+        PrStringView key = "HostUrl=";
+        text.append(key.data, uint32_t(key.size));
+        text.append(origin.data, uint32_t(origin.size));
+        text.append("\r\n", 2);
+    }
+    RawArray<char> named{};
+    named.append(files[index].path.data, uint32_t(files[index].path.size));
+    PrStringView stream = ":Zone.Identifier";
+    named.append(stream.data, uint32_t(stream.size));
+    RawArray<wchar_t> path{};
+    windowsWiden(PrStringView{named.data, named.count}, path);
+    named.reset();
+    HANDLE file = CreateFileW(path.data, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    path.reset();
+    // A volume without streams, as FAT's, holds no mark.
+    PrStatus status = PrStatus_Io;
+    if (file == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        if (error == ERROR_INVALID_NAME || error == ERROR_NOT_SUPPORTED)
+            status = PrStatus_NotSupported;
+    } else {
+        DWORD written = 0;
+        if (WriteFile(file, text.data, text.count, &written, nullptr) && written == text.count)
+            status = PrStatus_Ok;
+        CloseHandle(file);
+    }
+    text.reset();
+    return status;
 }
 
 void win32FileDialog(PrApp* base, const PrAppFileDialogDesc* desc, PrAppFileDialogFn done, void* PR_NULLABLE context) {

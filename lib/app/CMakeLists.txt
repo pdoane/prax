@@ -42,7 +42,8 @@ set(appkit_sources
 pr_backend(app appkit SHARED shared INCLUDE backends/appkit/include SOURCES ${appkit_sources})
 if (TARGET pr_app_appkit)
     set_source_files_properties(${appkit_sources} PROPERTIES COMPILE_OPTIONS -fobjc-arc)
-    target_link_libraries(pr_app_appkit PUBLIC "-framework AppKit" "-framework Carbon" "-framework IOKit"
+    target_link_libraries(pr_app_appkit PUBLIC "-framework AppKit" "-framework Carbon" "-framework CoreServices"
+                                        "-framework IOKit"
                                         "-framework QuartzCore" "-framework UniformTypeIdentifiers"
                                         "-framework UserNotifications")
 endif()

@@ -142,10 +142,31 @@ PrStatus prAppDataWrite(PrApp* app, PrAppDataSource source, const PrAppDataConte
 PrStatus prAppDataWriteText(PrApp* app, PrAppDataSource source, PrStringView text);
 
 // Starts a write of `bytes` at `offset` in the file at `index` of the source's files, such as the file in the answer of
-// a Save dialog (prAppFileDialog). A write at offset zero first truncates the file. `done` receives Ok, NotAllowed if
-// the system refuses, or Io.
+// a Save dialog (prAppFileDialog). A write at offset zero first truncates the file, in place: it stays the same file,
+// and keeps its marks (prAppDataMarkDownloaded). The writes are done in the order they start, so a file written in
+// parts holds each part where its write put it. `done` receives Ok, NotAllowed if the system refuses, or Io.
 void prAppDataWriteFile(PrApp* app, PrAppDataSource source, uint32_t index, uint64_t offset, PrByteView bytes,
     PrAppDataStatusFn done, void* PR_NULLABLE context);
+
+// The kind of content that a file that the application saved holds (PrAppDownload).
+enum {
+    PrAppDownloadKind_Web,          // a page's or a link's download
+    PrAppDownloadKind_Mail,         // a message's attachment
+};
+typedef uint8_t PrAppDownloadKind;
+
+// Where a file that the application saved came from (prAppDataMarkDownloaded).
+typedef struct PrAppDownload {
+    PrAppDownloadKind kind;
+    PrStringView origin;            // the URL that it came from, such as a page's, or a message's (RFC 2392), or empty
+} PrAppDownload;
+
+// Marks the file at `index` of the source's files, which the application wrote with content from elsewhere, as
+// downloaded, so that the system treats it with the care that such content needs: macOS quarantines it, so that
+// Gatekeeper checks it before it runs, and records where it came from; Windows gives it the Internet zone, the Mark of
+// the Web, which Windows and the applications that open the file check. Returns Ok, NotFound if the source has no such
+// file, NotSupported where the platform has no such mark, and Io if the system refuses.
+PrStatus prAppDataMarkDownloaded(PrApp* app, PrAppDataSource source, uint32_t index, const PrAppDownload* download);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Drags

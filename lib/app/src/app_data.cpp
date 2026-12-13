@@ -154,6 +154,12 @@ void prAppDataWriteFile(PrApp* app, PrAppDataSource source, uint32_t index, uint
     app->dataWriteFileFn(app, source, index, offset, bytes, done, context);
 }
 
+PrStatus prAppDataMarkDownloaded(PrApp* app, PrAppDataSource source, uint32_t index, const PrAppDownload* download) {
+    if (app->dataMarkDownloadedFn == nullptr)
+        return PrStatus_NotSupported;
+    return app->dataMarkDownloadedFn(app, source, index, download);
+}
+
 PrStringView prAppDragOperationName(PrAppDragOperation operation) {
     return appNameOf(kDragOperations, operation);
 }

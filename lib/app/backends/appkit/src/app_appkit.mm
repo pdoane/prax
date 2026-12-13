@@ -102,6 +102,14 @@ void run(PrApp* app, PrAppHandler handler) {
     }
 }
 
+// Asks AppKit to terminate, as its Quit command does, once no callback runs: applicationShouldTerminate delivers
+// QuitRequested.
+void requestQuit(PrApp*) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSApplication.sharedApplication terminate:nil];
+    });
+}
+
 void wake(PrApp* app) {
     AppKitApp* appKit = static_cast<AppKitApp*>(app);
     if (appKit->wakePending.exchange(true))
@@ -811,11 +819,13 @@ PrApp* prAppAppKitCreate(const PrAppOptions* options) {
     app->cancelFn = appKitDataCancel;
     app->nowFn = [](const PrApp*) { return appKitUptime(); };
     app->quitCancelFn = quitCancel;
+    app->requestQuitFn = requestQuit;
     app->dataRetainFn = appKitDataRetain;
     app->dataReleaseFn = appKitDataRelease;
     app->dataReadFn = appKitDataRead;
     app->dataWriteFn = appKitDataWrite;
     app->dataWriteFileFn = appKitDataWriteFile;
+    app->dataMarkDownloadedFn = appKitDataMarkDownloaded;
     app->windowCreateFn = appKitWindowCreate;
     app->displaysFn = appKitDisplays;
     app->displayInfoFn = appKitDisplayInfo;
@@ -849,6 +859,8 @@ PrApp* prAppAppKitCreate(const PrAppOptions* options) {
     appDataRequestsInit(app->requests, app->sources);
     PrAppKitHost* host = [[PrAppKitHost alloc] init];
     host.app = app;
+    host.writes = dispatch_queue_create("pr.app.writes",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     host.headless = options->headless;
     host.noActivate = options->noActivate;
     host.presence = options->presence;

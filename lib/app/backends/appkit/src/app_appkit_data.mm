@@ -4,6 +4,8 @@
 
 #include "app/backends/appkit/src/app_appkit_input.h"
 
+#include <sys/xattr.h>
+
 namespace pr_impl {
 
 namespace {
@@ -473,16 +475,44 @@ void appKitDataWriteFile(PrApp* app, PrAppDataSource source, uint32_t index, uin
     NSString* path = filePathOf(appKit, source, index);
     NSData* data = [NSData dataWithBytes:bytes.data length:bytes.size];
     AppAnswer* answer = appAnswerCreate(AppAnswerKind_Status, id, path != nil ? PrStatus_Ok : PrStatus_NotFound);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if (path != nil && offset == 0)
+    dispatch_async(appKitHostOf(app).writes, ^{
+        // A file that exists is truncated in place, not replaced, so that it keeps its marks.
+        if (path != nil && ![NSFileManager.defaultManager fileExistsAtPath:path])
             [NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:nil];
         NSFileHandle* file = path != nil ? [NSFileHandle fileHandleForWritingAtPath:path] : nil;
-        bool written = file != nil && [file seekToOffset:offset error:nil] && [file writeData:data error:nil];
+        bool written = file != nil && (offset != 0 || [file truncateAtOffset:0 error:nil]) &&
+            [file seekToOffset:offset error:nil] && [file writeData:data error:nil];
         if (path != nil && !written)
             answer->status = PrStatus_Io;
         [file closeAndReturnError:nil];
         appKitAnswerSoon(app, answer);
     });
+}
+
+PrStatus appKitDataMarkDownloaded(PrApp* app, PrAppDataSource source, uint32_t index, const PrAppDownload* download) {
+    NSString* path = filePathOf(static_cast<AppKitApp*>(app), source, index);
+    if (path == nil)
+        return PrStatus_NotFound;
+    // The system names the agent, the application, itself.
+    bool mail = download->kind == PrAppDownloadKind_Mail;
+    NSMutableDictionary* properties = [NSMutableDictionary dictionary];
+    properties[(__bridge NSString*)kLSQuarantineTypeKey] =
+        (__bridge NSString*)(mail ? kLSQuarantineTypeEmailAttachment : kLSQuarantineTypeWebDownload);
+    NSString* origin = download->origin.size != 0 ? appKitStringOf(download->origin) : nil;
+    NSURL* originUrl = origin != nil ? [NSURL URLWithString:origin] : nil;
+    if (originUrl != nil)
+        properties[(__bridge NSString*)kLSQuarantineOriginURLKey] = originUrl;
+    NSURL* url = [NSURL fileURLWithPath:path];
+    if (![url setResourceValue:properties forKey:NSURLQuarantinePropertiesKey error:nil])
+        return PrStatus_Io;
+    if (originUrl == nil)
+        return PrStatus_Ok;
+    NSData* froms = [NSPropertyListSerialization dataWithPropertyList:@[ origin ] format:NSPropertyListBinaryFormat_v1_0 options:0
+        error:nil];
+    if (froms == nil || setxattr(path.fileSystemRepresentation, "com.apple.metadata:kMDItemWhereFroms", froms.bytes,
+            froms.length, 0, 0) != 0)
+        return PrStatus_Io;
+    return PrStatus_Ok;
 }
 
 void appKitDataCancel(PrApp* app, void* PR_NULLABLE context) {

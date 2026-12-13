@@ -74,6 +74,9 @@ constexpr UINT kMessageShowMenu = WM_APP + 9;
 // The user acted on a status item's icon. The high word of lParam is the item's id, and the low word the action.
 constexpr UINT kMessageStatusItem = WM_APP + 10;
 
+// The program asked to quit (prAppRequestQuit), which the message window answers once no callback runs.
+constexpr UINT kMessageQuit = WM_APP + 11;
+
 // The identifier of the application's icon in the notification area. The status items' identifiers follow it.
 constexpr UINT kNotifyIconId = 1;
 

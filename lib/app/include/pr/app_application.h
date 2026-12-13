@@ -190,6 +190,11 @@ void prAppTimeZone(const PrApp* app, PrTextBuffer* out);
 // nothing. A session that is ending may still end, if the user insists.
 void prAppQuitCancel(PrApp* app);
 
+// Asks the application to quit, as the user's Quit command does: once no callback runs, the program receives a
+// QuitRequested event, and the run stops after it unless the program cancels the quit. On a platform whose applications
+// do not quit, as UIKit's and the web's, it stops the run as prAppStop does.
+void prAppRequestQuit(PrApp* app);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Immersive spaces
 //

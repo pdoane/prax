@@ -111,6 +111,13 @@ void prAppQuitCancel(PrApp* app) {
         app->quitCancelFn(app);
 }
 
+void prAppRequestQuit(PrApp* app) {
+    if (app->requestQuitFn != nullptr)
+        app->requestQuitFn(app);
+    else
+        app->stopFn(app);
+}
+
 PrStatus prAppImmersiveOpen(PrApp* app) {
     return app->immersiveOpenFn != nullptr ? app->immersiveOpenFn(app) : PrStatus_NotSupported;
 }

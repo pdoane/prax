@@ -287,8 +287,8 @@ PrStatus uiKitDataWrite(PrApp*, PrAppDataSource source, const PrAppDataContent* 
 #endif
 }
 
-// Writes a file's bytes on a queue of its own, and answers from the main queue. A write at offset zero empties the file
-// first.
+// Writes a file's bytes on the queue of writes, in the order they start, and answers from the main queue. A write at
+// offset zero empties the file first, in place, so that it keeps its marks.
 void uiKitDataWriteFile(PrApp* app, PrAppDataSource source, uint32_t index, uint64_t offset, PrByteView bytes,
         PrAppDataStatusFn done, void* PR_NULLABLE context) {
     UiKitApp* uiKit = static_cast<UiKitApp*>(app);
@@ -296,11 +296,12 @@ void uiKitDataWriteFile(PrApp* app, PrAppDataSource source, uint32_t index, uint
     NSString* path = filePathOf(uiKit, source, index);
     NSData* data = [NSData dataWithBytes:bytes.data length:bytes.size];
     AppAnswer* answer = appAnswerCreate(AppAnswerKind_Status, id, path != nil ? PrStatus_Ok : PrStatus_NotFound);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if (path != nil && offset == 0)
+    dispatch_async(uiKitHostOf(app).writes, ^{
+        if (path != nil && ![NSFileManager.defaultManager fileExistsAtPath:path])
             [NSFileManager.defaultManager createFileAtPath:path contents:nil attributes:nil];
         NSFileHandle* file = path != nil ? [NSFileHandle fileHandleForWritingAtPath:path] : nil;
-        bool written = file != nil && [file seekToOffset:offset error:nil] && [file writeData:data error:nil];
+        bool written = file != nil && (offset != 0 || [file truncateAtOffset:0 error:nil]) &&
+            [file seekToOffset:offset error:nil] && [file writeData:data error:nil];
         if (path != nil && !written)
             answer->status = PrStatus_Io;
         [file closeAndReturnError:nil];

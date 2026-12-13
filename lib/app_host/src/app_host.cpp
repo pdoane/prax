@@ -768,7 +768,7 @@ void runAct(Host* host, PrCommandCall* call) {
 }
 
 void runQuit(Host* host, PrCommandCall*) {
-    prAppStop(host->app);
+    prAppRequestQuit(host->app);
 }
 
 // The built-in commands
@@ -875,7 +875,10 @@ struct BuiltIn {
 };
 
 constexpr BuiltIn kBuiltIns[] = {
-    {"app.quit", "Quit", "Stops the application.", PrCommandFlag_Danger, nullptr, 0, nullptr, runQuit},
+    {
+        "app.quit", "Quit", "Asks the application to quit, which it may first ask the user about, as about unsaved work.",
+        PrCommandFlag_Danger, nullptr, 0, nullptr, runQuit,
+    },
     {
         "app.windows", "Windows", "Lists the application's windows.",
         PrCommandFlags(PrCommandFlag_Hidden | PrCommandFlag_Query), nullptr, 0, &kWindowList, runWindows,

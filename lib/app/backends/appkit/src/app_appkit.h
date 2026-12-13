@@ -220,6 +220,7 @@ PR_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL inCallback;    // a callback is running, and no other may start
 @property(nonatomic) uint8_t permission; // notification permission, a AppKitPermission
 @property(nonatomic, strong) NSMutableArray<PrAppKitWindow*>* windows;
+@property(nonatomic, strong) dispatch_queue_t writes;   // the serial queue of file writes, in the order they start
 
 // The application that was in front when a no-activate application started, which it gives back an activation to until
 // its launch has passed.

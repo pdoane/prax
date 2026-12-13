@@ -53,6 +53,9 @@ PrStatus win32DataWrite(PrApp* base, PrAppDataSource source, const PrAppDataCont
 void win32DataWriteFile(PrApp* base, PrAppDataSource source, uint32_t index, uint64_t offset, PrByteView bytes,
     PrAppDataStatusFn done, void* PR_NULLABLE context);
 
+// Implements prAppDataMarkDownloaded: the file's Zone.Identifier stream.
+PrStatus win32DataMarkDownloaded(PrApp* base, PrAppDataSource source, uint32_t index, const PrAppDownload* download);
+
 // Records the dialog, which shows from the message window once no callback runs. The types' extensions become the
 // shell's patterns, as "*.png;*.jpg".
 void win32FileDialog(PrApp* base, const PrAppFileDialogDesc* desc, PrAppFileDialogFn done, void* PR_NULLABLE context);

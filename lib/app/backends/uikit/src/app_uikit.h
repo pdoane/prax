@@ -97,6 +97,7 @@ UIGestureRecognizerDelegate>
 @property(nonatomic) BOOL running;
 @property(nonatomic) BOOL inCallback;           // a callback is running, and no other may start
 @property(nonatomic, strong) NSMutableArray<PrUiKitWindow*>* windows;
+@property(nonatomic, strong) dispatch_queue_t writes;   // the serial queue of file writes, in the order they start
 @property(nonatomic) PrAppOrientationFlags orientations;
 @property(nonatomic) PrAppWindowModel requestedModel;        // the window model that the options asked for
 @property(nonatomic) BOOL launched;                          // a scene has connected

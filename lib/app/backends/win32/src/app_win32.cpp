@@ -80,6 +80,13 @@ LRESULT CALLBACK messageProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
         case kMessageStatusItem:
             win32StatusItemAction(app, HIWORD(lParam), LOWORD(lParam));
             return 0;
+        case kMessageQuit: {
+            PrAppEvent event{};
+            event.kind = PrAppEventKind_QuitRequested;
+            event.time = win32SecondsNow();
+            win32Deliver(app, nullptr, event);
+            return 0;
+        }
         case WM_INITMENUPOPUP:
             win32MenuOpening(app, nullptr, reinterpret_cast<HMENU>(wParam));
             return 0;
@@ -635,6 +642,12 @@ void stop(PrApp* base) {
     PostMessageW(app->messageWindow, WM_NULL, 0, 0);
 }
 
+void requestQuit(PrApp* base) {
+    Win32App* app = static_cast<Win32App*>(base);
+    if (app->messageWindow != nullptr)
+        PostMessageW(app->messageWindow, kMessageQuit, 0, 0);
+}
+
 void wake(PrApp* base) {
     Win32App* app = static_cast<Win32App*>(base);
     if (app->wakePending.exchange(true))
@@ -777,6 +790,7 @@ PrApp* prAppWin32Create(const PrAppOptions* options) {
     app->dataReadFn = win32DataRead;
     app->dataWriteFn = win32DataWrite;
     app->dataWriteFileFn = win32DataWriteFile;
+    app->dataMarkDownloadedFn = win32DataMarkDownloaded;
     app->windowCreateFn = win32WindowCreate;
     app->displaysFn = win32Displays;
     app->displayInfoFn = win32DisplayInfo;
@@ -788,6 +802,7 @@ PrApp* prAppWin32Create(const PrAppOptions* options) {
     app->hotkeyUnregisterFn = win32HotkeyUnregister;
     app->fileDialogFn = win32FileDialog;
     app->quitCancelFn = quitCancel;
+    app->requestQuitFn = requestQuit;
     app->setPresenceFn = setPresence;
     app->windowModelFn = windowModel;
     app->lifecycleFn = lifecycle;

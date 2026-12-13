@@ -1237,6 +1237,8 @@ PrApp* prAppUiKitCreate(const PrAppOptions* options) {
     appDataRequestsInit(app->requests, app->sources);
     PrUiKitHost* host = [[PrUiKitHost alloc] init];
     host.app = app;
+    host.writes = dispatch_queue_create("pr.app.writes",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     host.headless = options->headless;
     host.requestedModel = options->windowModel;
     app->host = (__bridge_retained void*)host;

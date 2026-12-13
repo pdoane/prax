@@ -60,6 +60,7 @@ struct PrApp {
     void (*PR_NULLABLE languagesFn)(const PrApp* app, PrTextBuffer* out);
     void (*PR_NULLABLE timeZoneFn)(const PrApp* app, PrTextBuffer* out);
     void (*PR_NULLABLE quitCancelFn)(PrApp* app);
+    void (*PR_NULLABLE requestQuitFn)(PrApp* app);
     void (*PR_NULLABLE timerSetFn)(PrApp* app, uint64_t tag, double delay, double interval);
     void (*PR_NULLABLE timerCancelFn)(PrApp* app, uint64_t tag);
     PrStatus (*PR_NULLABLE immersiveOpenFn)(PrApp* app);
@@ -83,6 +84,8 @@ struct PrApp {
     PrStatus (*dataWriteFn)(PrApp* app, PrAppDataSource source, const PrAppDataContent* content);
     void (*dataWriteFileFn)(PrApp* app, PrAppDataSource source, uint32_t index, uint64_t offset, PrByteView bytes,
         PrAppDataStatusFn done, void* PR_NULLABLE context);
+    PrStatus (*PR_NULLABLE dataMarkDownloadedFn)(PrApp* app, PrAppDataSource source, uint32_t index,
+        const PrAppDownload* download);
     void (*fileDialogFn)(PrApp* app, const PrAppFileDialogDesc* desc, PrAppFileDialogFn done, void* PR_NULLABLE context);
 
     // Menus
