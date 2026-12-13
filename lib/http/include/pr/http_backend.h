@@ -27,6 +27,7 @@ struct PrHttpExchange {
 // The functions of a source's backend, at the start of its state. Each implements the function of pr/http.h that it is
 // named for.
 struct PrHttp {
+    PrNet* net;
     void (*destroyFn)(PrHttp* http);
     PrStatus (*exchangeCreateFn)(PrHttp* http, const PrHttpRequestDesc* desc, PrHttpExchange* PR_NULLABLE* PR_NONNULL out);
 };

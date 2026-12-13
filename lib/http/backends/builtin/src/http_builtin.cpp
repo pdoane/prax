@@ -29,6 +29,8 @@ constexpr uint32_t kReadChunkBytes = 16 * 1024;
 
 constexpr uint32_t kDefaultConnectionsPerOrigin = 6;
 
+constexpr double kDefaultTimeoutSeconds = 30;
+
 struct BuiltinHttp;
 struct Connection;
 
@@ -109,7 +111,21 @@ struct Connection {
     Held held;
     BuiltinHttp* http;
     PrRawString origin;
+
+    // Where the connection goes: its target and port, the host name that TLS verifies, and, for a source that connects
+    // only to public addresses, the target's resolution and the public addresses it gave, which are tried in turn.
+    PrRawString target;
+    uint16_t port;
+    PrRawString serverName;
+    bool secure;
+    PrNetResolution* PR_NULLABLE resolution;
+    RawArray<PrNetAddress> addresses;
+    uint32_t nextAddress;
+    bool opened;                    // the stream delivered Open
+
     PrNetStream* PR_NULLABLE stream;
+    PrNetTimer* PR_NULLABLE timer;  // set while its exchange waits on the server, and fires once it waited too long
+    size_t queued;                  // the bytes that the stream had yet to send when the timer was set
     Exchange* PR_NULLABLE exchange;
     RawArray<uint8_t> input;
     uint32_t inputStart;
@@ -130,12 +146,13 @@ struct HostRule {
 };
 
 struct BuiltinHttp : PrHttp {
-    PrNet* net;                     // the network whose loop runs the exchanges' callbacks
     PrTls* PR_NULLABLE tls;
     const PrByteView* PR_NULLABLE anchors;
     uint32_t anchorCount;
     RawArray<HostRule> hostRules;
     uint32_t perOrigin;
+    bool publicOnly;
+    double timeout;
     RawArray<Exchange*> queue;     // exchanges waiting for a connection, in the order they were made
     RawArray<Connection*> connections;
     bool pumpPosted;
@@ -216,6 +233,9 @@ void releaseExchange(Exchange* exchange) {
 
 void freeConnection(Connection* connection) {
     prRawStringReset(&connection->origin);
+    prRawStringReset(&connection->target);
+    prRawStringReset(&connection->serverName);
+    connection->addresses.reset();
     connection->input.reset();
     prMemoryFree(connection);
 }
@@ -227,6 +247,12 @@ void releaseConnection(Connection* connection) {
 }
 
 void pump(void* PR_NULLABLE context);
+
+// Starts the time that the connection's exchange waits on the server again.
+void watch(Connection* connection) {
+    connection->queued = connection->stream != nullptr ? prNetStreamQueued(connection->stream) : 0;
+    prNetTimerSet(connection->timer, connection->http->timeout);
+}
 
 void schedulePump(BuiltinHttp* http) {
     if (http->pumpPosted || http->queue.count == 0)
@@ -243,6 +269,10 @@ void closeConnection(Connection* connection) {
     connection->held.dead = true;
     BuiltinHttp* http = connection->http;
     http->connections.removeFirst(connection);
+    prNetResolutionDestroy(connection->resolution);
+    connection->resolution = nullptr;
+    prNetTimerDestroy(connection->timer);
+    connection->timer = nullptr;
     prNetStreamDestroy(connection->stream);
     connection->stream = nullptr;
     if (connection->held.holds == 0)
@@ -258,6 +288,8 @@ void detach(Exchange* exchange, bool keep) {
         return;
     exchange->connection = nullptr;
     connection->exchange = nullptr;
+    if (connection->timer != nullptr)
+        prNetTimerCancel(connection->timer);
     if (keep && connection->reusable && connection->inputStart == connection->input.count && !connection->ended) {
         connection->input.clear();
         connection->inputStart = 0;
@@ -551,6 +583,8 @@ void readStream(Connection* connection) {
             return;
         connection->input.append(chunk, uint32_t(got));
         connection->arrived = true;
+        if (connection->exchange != nullptr)
+            watch(connection);
     }
 }
 
@@ -608,11 +642,15 @@ void streamEnded(Connection* connection, PrNetError error) {
     failExchange(exchange, error != PrNetError_None ? error : PrNetError_Reset);
 }
 
+void connectNext(Connection* connection, PrNetError error);
+
 void connectionEvent(void* PR_NULLABLE context, PrNetStream* stream, PrNetStreamEvent event) {
     Connection* connection = static_cast<Connection*>(context);
     hold(&connection->held);
     switch (event) {
         case PrNetStreamEvent_Open:
+            connection->opened = true;
+            break;
         case PrNetStreamEvent_Writable:
             break;
         case PrNetStreamEvent_Readable:
@@ -633,7 +671,14 @@ void connectionEvent(void* PR_NULLABLE context, PrNetStream* stream, PrNetStream
             }
             break;
         case PrNetStreamEvent_Fail:
-            streamEnded(connection, prNetStreamError(stream));
+            // A public address that does not connect leaves the next to try.
+            if (!connection->opened && connection->nextAddress < connection->addresses.count) {
+                prNetStreamDestroy(connection->stream);
+                connection->stream = nullptr;
+                connectNext(connection, prNetStreamError(stream));
+            } else {
+                streamEnded(connection, prNetStreamError(stream));
+            }
             break;
     }
     releaseConnection(connection);
@@ -655,16 +700,38 @@ void resume(void* PR_NULLABLE context) {
     releaseConnection(connection);
 }
 
-Connection* openConnection(BuiltinHttp* http, Exchange* exchange) {
-    Connection* connection = allocZeroed<Connection>();
-    connection->http = http;
-    connection->origin = prRawStringCopy(prRawStringView(&exchange->origin));
+// Fails the connection's exchange once it waited on the server too long. An exchange whose request is still going out,
+// as a large body takes a while to send, or whose client leaves its content unread, is not waiting on the server, and
+// its time starts again.
+void silent(void* PR_NULLABLE context) {
+    Connection* connection = static_cast<Connection*>(context);
+    Exchange* exchange = connection->exchange;
+    if (exchange == nullptr)
+        return;
+    size_t queued = connection->stream != nullptr ? prNetStreamQueued(connection->stream) : 0;
+    if (queued < connection->queued ||
+            (exchange->state == ExchangeState_Content && (roomOf(exchange) == 0 || connection->stalled))) {
+        watch(connection);
+        return;
+    }
+    hold(&connection->held);
+    hold(&exchange->held);
+    failExchange(exchange, PrNetError_TimedOut);
+    releaseExchange(exchange);
+    releaseConnection(connection);
+}
+
+// Starts the connection's stream to `host`, its target or one of the addresses that the target resolved to, and sends
+// its exchange's request once there is one.
+PrStatus startStream(Connection* connection, PrStringView host) {
+    BuiltinHttp* http = connection->http;
     PrStatus status = PrStatus_Ok;
-    if (exchange->secure) {
+    connection->opened = false;
+    if (connection->secure) {
         PrTlsSessionDesc desc{
-            .host = prRawStringView(&exchange->target),
-            .port = exchange->targetPort,
-            .serverName = prRawStringView(&exchange->host),
+            .host = host,
+            .port = connection->port,
+            .serverName = prRawStringView(&connection->serverName),
             .protocols = kProtocols,
             .protocolCount = 1,
             .anchors = http->anchors,
@@ -674,20 +741,70 @@ Connection* openConnection(BuiltinHttp* http, Exchange* exchange) {
         };
         PrTlsSession* session = nullptr;
         status = http->tls != nullptr ? prTlsConnect(http->tls, &desc, &session) : PrStatus_NotSupported;
-        connection->stream = prTlsSessionAsStream(session);
+        connection->stream = session != nullptr ? prTlsSessionAsStream(session) : nullptr;
     } else {
-        PrNetConnectDesc desc{
-            .host = prRawStringView(&exchange->target),
-            .port = exchange->targetPort,
-            .event = connectionEvent,
-            .context = connection,
-        };
+        PrNetConnectDesc desc{.host = host, .port = connection->port, .event = connectionEvent, .context = connection};
         status = prNetConnect(http->net, &desc, &connection->stream);
     }
+    if (status == PrStatus_Ok && connection->exchange != nullptr)
+        prNetStreamWrite(connection->stream, prStringBytes(prRawStringView(&connection->exchange->request)));
+    return status;
+}
+
+// Connects to the next public address that the target resolved to, or fails the connection's exchange with `error` once
+// none is left.
+void connectNext(Connection* connection, PrNetError error) {
+    while (connection->nextAddress < connection->addresses.count) {
+        PrTextBuffer host{};
+        prNetAddressFormat(&connection->addresses.data[connection->nextAddress++], &host);
+        PrStatus status = startStream(connection, prTextBufferView(&host));
+        prTextBufferReset(&host);
+        if (status == PrStatus_Ok)
+            return;
+    }
+    Exchange* exchange = connection->exchange;
+    if (exchange == nullptr) {
+        closeConnection(connection);
+        return;
+    }
+    hold(&exchange->held);
+    failExchange(exchange, error);
+    releaseExchange(exchange);
+}
+
+// Takes the addresses that the connection's target resolved to, and connects to the public ones in turn.
+void targetResolved(void* PR_NULLABLE context, PrNetError error, const PrNetAddress* PR_NULLABLE addresses, uint32_t count) {
+    Connection* connection = static_cast<Connection*>(context);
+    prNetResolutionDestroy(connection->resolution);
+    connection->resolution = nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (prNetAddressIsPublic(&addresses[i]))
+            connection->addresses.push(addresses[i]);
+    }
+    hold(&connection->held);
+    connectNext(connection, count != 0 ? PrNetError_Blocked : error);
+    releaseConnection(connection);
+}
+
+Connection* openConnection(BuiltinHttp* http, Exchange* exchange) {
+    Connection* connection = allocZeroed<Connection>();
+    connection->http = http;
+    connection->origin = prRawStringCopy(prRawStringView(&exchange->origin));
+    connection->target = prRawStringCopy(prRawStringView(&exchange->target));
+    connection->port = exchange->targetPort;
+    connection->serverName = prRawStringCopy(prRawStringView(&exchange->host));
+    connection->secure = exchange->secure;
+    PrStringView target = prRawStringView(&connection->target);
+    PrStatus status = PrStatus_Ok;
+    if (http->publicOnly)
+        status = prNetResolve(http->net, target, targetResolved, connection, &connection->resolution);
+    else
+        status = startStream(connection, target);
     if (status != PrStatus_Ok) {
         freeConnection(connection);
         return nullptr;
     }
+    connection->timer = prNetTimerCreate(http->net, silent, connection);
     http->connections.push(connection);
     return connection;
 }
@@ -698,8 +815,10 @@ void assign(Connection* connection, Exchange* exchange) {
     connection->reusable = false;
     exchange->connection = connection;
     exchange->state = ExchangeState_Head;
-    PrStringView request = prRawStringView(&exchange->request);
-    prNetStreamWrite(connection->stream, prStringBytes(request));
+    // A connection that is still resolving its target sends the request once it connects.
+    if (connection->stream != nullptr)
+        prNetStreamWrite(connection->stream, prStringBytes(prRawStringView(&exchange->request)));
+    watch(connection);
 }
 
 // Returns true if the rule's host matches `host`: the same name, or a subdomain of a wildcard's name.
@@ -980,5 +1099,7 @@ PrHttp* prHttpBuiltinCreate(const PrHttpDesc* desc) {
         http->hostRules.push(copied);
     }
     http->perOrigin = desc->connectionsPerOrigin != 0 ? desc->connectionsPerOrigin : kDefaultConnectionsPerOrigin;
+    http->timeout = desc->timeout > 0 ? desc->timeout : kDefaultTimeoutSeconds;
+    http->publicOnly = desc->publicOnly;
     return http;
 }

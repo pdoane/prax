@@ -24,7 +24,6 @@ constexpr uint32_t kChunkBytes = 16 * 1024;
 constexpr uint32_t kNameMaxBytes = 254;
 
 struct OpensslTls : PrTls {
-    PrNet* net;                 // the network that the sessions are streams of
     SSL_CTX* context;
 };
 
@@ -288,6 +287,13 @@ constexpr TlsSharedEngine kEngine = {
     .free = [](TlsSharedSession* session) { freeSession(static_cast<Session*>(session)); },
 };
 
+PrStatus checkTls(PrTls* base, const PrTlsSessionDesc* desc) {
+    SSL* ssl = SSL_new(static_cast<OpensslTls*>(base)->context);
+    PrStatus status = configure(ssl, desc);
+    SSL_free(ssl);
+    return status;
+}
+
 PrStatus connectTls(PrTls* base, const PrTlsSessionDesc* desc, PrTlsSession* PR_NULLABLE* PR_NONNULL out) {
     OpensslTls* tls = static_cast<OpensslTls*>(base);
     SSL* ssl = SSL_new(tls->context);
@@ -352,6 +358,7 @@ PrTls* prTlsOpensslCreate(PrNet* net) {
     tls->net = net;
     tls->destroyFn = destroyTls;
     tls->connectFn = connectTls;
+    tls->checkFn = checkTls;
     tls->context = SSL_CTX_new(TLS_client_method());
     SSL_CTX_set_min_proto_version(tls->context, TLS1_2_VERSION);
     SSL_CTX_set_default_verify_paths(tls->context);

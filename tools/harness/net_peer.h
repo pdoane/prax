@@ -25,6 +25,7 @@ struct NetPeer {
     uint16_t tlsTruncating;
     uint16_t tlsExpired;
     uint16_t tlsUntrusted;
+    uint16_t starttls;          // plaintext until STARTTLS, then TLS; echoes
     uint16_t http;              // HTTP over TCP
     uint16_t https;             // HTTP over TLS
     uint16_t ws;                // WebSocket over TCP

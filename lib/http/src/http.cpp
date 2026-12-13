@@ -5,6 +5,10 @@
 #include "pr/assert.h"
 #include "pr/http_backend.h"
 
+PrNet* prHttpNet(const PrHttp* http) {
+    return http->net;
+}
+
 void prHttpDestroy(PrHttp* PR_NULLABLE http) {
     if (http != nullptr)
         http->destroyFn(http);

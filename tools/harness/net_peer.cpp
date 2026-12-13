@@ -115,6 +115,7 @@ bool netPeerOpen(NetPeer* out) {
     out->tcpEcho = portOf(text, "tcp_echo");
     out->tcpEchoIpv4 = portOf(text, "tcp_echo_ipv4");
     out->tlsEcho = portOf(text, "tls_echo");
+    out->starttls = portOf(text, "starttls");
     out->tlsTruncating = portOf(text, "tls_truncating");
     out->tlsExpired = portOf(text, "tls_expired");
     out->tlsUntrusted = portOf(text, "tls_untrusted");

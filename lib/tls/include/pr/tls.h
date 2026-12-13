@@ -10,6 +10,7 @@
 #include "pr/net.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
+#include "pr/text_buffer.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -42,13 +43,39 @@ enum {
     PrTlsFailure_Handshake,     // the handshake failed in another way, such as no protocol version in common
     PrTlsFailure_Truncated,     // the transport ended without the peer's close_notify
     PrTlsFailure_Protocol,      // the peer sent a record that is malformed or not allowed, or an alert
+    PrTlsFailure_Prelude,       // the plaintext exchange before TLS failed, or the connection closed during it
 };
 typedef uint8_t PrTlsFailure;
+
+// What the session does after a prelude step.
+enum {
+    PrTlsPreludeStep_More,          // the exchange continues: wait for more bytes from the peer
+    PrTlsPreludeStep_Secure,        // the exchange is complete: start TLS
+    PrTlsPreludeStep_Refused,       // the exchange failed: fail the session
+};
+typedef uint8_t PrTlsPreludeStep;
+
+// A prelude: a plaintext exchange that a session runs over its connection before starting TLS, as STARTTLS does (RFC
+// 3207, RFC 9051 section 6.2.1). The session calls `step` once with no bytes after prTlsConnect returns, before any
+// bytes arrive, and then with each chunk of bytes that arrives. The step appends any bytes to send to `send`, and
+// returns what the session does next. After Secure, the session starts TLS with the bytes that arrive next. A step
+// whose chunk holds bytes after those that complete the exchange returns Refused, not Secure, because they may be
+// plaintext injected before TLS (RFC 3207 section 5); the TLS handshake fails on any that arrive later. The calls are
+// serialized but may run on a backend thread rather than the network's loop, so the step must touch nothing but
+// `context`. The session owns `context` from prTlsConnect on, and calls `release`, if it is not null, after its last
+// call to `step`, which may be after the session is destroyed. A prelude without a step is none, and prTlsConnect
+// releases its context at once.
+typedef struct PrTlsPrelude {
+    PrTlsPreludeStep (*PR_NULLABLE step)(void* PR_NULLABLE context, PrByteView received, PrTextBuffer* send);
+    void (*PR_NULLABLE release)(void* PR_NULLABLE context);
+    void* PR_NULLABLE context;
+} PrTlsPrelude;
 
 // What a session connects to and trusts.
 typedef struct PrTlsSessionDesc {
     // The stream that the session runs over, which the session takes over once it is made and destroys with itself. If
-    // null, the session connects to `host` and `port` itself.
+    // null, the session connects to `host` and `port` itself. A stream may hold bytes that arrived before it is given,
+    // which the session reads, but must not have ended, since no event would say so again.
     PrNetStream* PR_NULLABLE transport;
     PrStringView host;
     uint16_t port;
@@ -64,6 +91,10 @@ typedef struct PrTlsSessionDesc {
     // DER certificates that the session trusts as roots, in addition to the platform's.
     const PrByteView* PR_NULLABLE anchors;
     uint32_t anchorCount;
+
+    // The plaintext exchange to run before TLS. A null step starts TLS immediately. If the exchange fails, the session
+    // fails with Prelude.
+    PrTlsPrelude prelude;
 
     // Called with the session's events, with its context. The stream that the callback receives is the session's
     // (prTlsSessionAsStream).

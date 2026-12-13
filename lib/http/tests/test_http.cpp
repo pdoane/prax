@@ -30,7 +30,8 @@ struct Fixture {
     PrByteView anchor;
 };
 
-bool open(Fixture* fixture, const PrHttpHostRule* PR_NULLABLE rules = nullptr, uint32_t ruleCount = 0) {
+// Opens the fixture's source as `desc` describes it, over the fixture's network and TLS, trusting the peer's CA.
+bool open(Fixture* fixture, PrHttpDesc desc = {}) {
     if (!netPeerOpen(&fixture->peer)) {
         FAIL("the tests of lib/http need tools/harness/net_peer.py's servers: ./dev.sh test http");
         return false;
@@ -38,14 +39,10 @@ bool open(Fixture* fixture, const PrHttpHostRule* PR_NULLABLE rules = nullptr, u
     fixture->net = prNetSocketsCreate();
     fixture->tls = prTlsCreate(PrTlsBackend_Default, fixture->net);
     fixture->anchor = prBlobBytes(fixture->peer.ca);
-    PrHttpDesc desc{
-        .net = fixture->net,
-        .tls = fixture->tls,
-        .anchors = &fixture->anchor,
-        .anchorCount = 1,
-        .hostRules = rules,
-        .hostRuleCount = ruleCount,
-    };
+    desc.net = fixture->net;
+    desc.tls = fixture->tls;
+    desc.anchors = &fixture->anchor;
+    desc.anchorCount = 1;
     fixture->http = prHttpCreate(PrHttpBackend_Default, &desc);
     return true;
 }
@@ -378,7 +375,7 @@ TEST_CASE("http: a host rule connects a host elsewhere, and the request keeps it
         {.host = "secure.test", .target = "localhost", .targetPort = https},
     };
     Fixture fixture{};
-    if (!open(&fixture, rules, 3))
+    if (!open(&fixture, {.hostRules = rules, .hostRuleCount = 3}))
         return;
     Probe mapped{};
     run(&fixture, &mapped, "http://peer.test/headers");
@@ -404,6 +401,52 @@ TEST_CASE("http: a host rule connects a host elsewhere, and the request keeps it
         CHECK(secure.events.last() == PrHttpEvent_Fail);
         CHECK(secure.error == PrNetError_Protocol);
     }
+    reset(&fixture);
+}
+
+TEST_CASE("http: a server that goes silent before its response or in its content fails the exchange in time") {
+    Fixture fixture{};
+    if (!open(&fixture, {.timeout = 0.3}))
+        return;
+    Probe unanswered{};
+    run(&fixture, &unanswered, urlOf(fixture.peer.http, "/unanswered"));
+    CHECK(unanswered.events.count() == 1);
+    CHECK(unanswered.events.last() == PrHttpEvent_Fail);
+    CHECK(unanswered.error == PrNetError_TimedOut);
+    Probe stalled{};
+    run(&fixture, &stalled, urlOf(fixture.peer.http, "/stalled"));
+    CHECK(stalled.status == 200);
+    CHECK(stalled.received == "half-");
+    CHECK(stalled.events.last() == PrHttpEvent_Fail);
+    CHECK(stalled.error == PrNetError_TimedOut);
+    // The source goes on with other exchanges.
+    Probe hello{};
+    run(&fixture, &hello, urlOf(fixture.peer.http, "/hello"));
+    CHECK(hello.status == 200);
+    reset(&fixture);
+}
+
+TEST_CASE("http: a source that connects only to public addresses refuses a host on the user's own network") {
+    Fixture fixture{};
+    // A rule cannot point a public name at a local host either.
+    PrHttpHostRule rule{.host = "public.example", .target = "localhost"};
+    if (!open(&fixture, {.hostRules = &rule, .hostRuleCount = 1, .publicOnly = true}))
+        return;
+    const char* const kUrls[] = {
+        "http://localhost:{}/hello", "http://127.0.0.1:{}/hello", "http://[::1]:{}/hello",
+        "http://public.example:{}/hello",
+    };
+    for (const char* url : kUrls) {
+        INFO(url);
+        Probe probe{};
+        run(&fixture, &probe, format(url, fixture.peer.http));
+        CHECK(probe.events.count() == 1);
+        CHECK(probe.events.last() == PrHttpEvent_Fail);
+        CHECK(probe.error == PrNetError_Blocked);
+    }
+    Probe unknown{};
+    run(&fixture, &unknown, "http://pr-http-test.invalid/");
+    CHECK(unknown.error == PrNetError_NameNotResolved);
     reset(&fixture);
 }
 

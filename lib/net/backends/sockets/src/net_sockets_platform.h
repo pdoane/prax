@@ -51,9 +51,10 @@ void socketsSystemDestroy(SocketsSystem* system);
 // Wakes the poll that waits on `system`, from any thread. A poll already woken stays woken.
 void socketsSystemWake(SocketsSystem* system);
 
-// Waits until a socket of `entries` or the system's wake is ready, or returns at once if `block` is false, and sets
-// each entry's `ready`. A wake is consumed. Returns false if the poll failed, which leaves every `ready` empty.
-bool socketsSystemPoll(SocketsSystem* system, SocketsPollEntry* entries, uint32_t count, bool block);
+// Waits until a socket of `entries` or the system's wake is ready, or `timeout` milliseconds pass, without limit if it
+// is negative, and sets each entry's `ready`. A wake is consumed. Returns false if the poll failed, which leaves every
+// `ready` empty.
+bool socketsSystemPoll(SocketsSystem* system, SocketsPollEntry* entries, uint32_t count, int32_t timeout);
 
 // Opens a socket for TCP, which neither blocks nor passes to child processes, and starts connecting it to `address`.
 // Returns the socket, or kSocketsHandleNone and writes why to `error` if the connection failed at once.
@@ -93,6 +94,9 @@ SocketsHandle socketsAccept(SocketsHandle listener);
 // Resolves the NUL-terminated `host` with the system's resolver, and appends its addresses for TCP to `out`, in the
 // order that the system prefers. Returns PrNetError_None, or why it resolved to no address.
 PrNetError socketsResolve(const char* host, uint16_t port, RawArray<SocketsAddress>* out);
+
+// Writes the IP address of `address` to `*out`. Returns false if it is of another family.
+bool socketsAddressOf(const SocketsAddress& address, PrNetAddress* out);
 
 } // namespace pr_impl
 

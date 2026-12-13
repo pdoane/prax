@@ -33,7 +33,6 @@ constexpr uint32_t kNameMaxBytes = 254;
 // `mutex` guards `live`, the number of sessions whose memory remains. The source's destruction waits for it to reach
 // zero, because Network.framework calls a connection's handlers until it is cancelled.
 struct AppleTls : PrTls {
-    PrNet* net;                 // the network that the sessions are streams of
     dispatch_queue_t queue;
     PrMutex mutex;
     PrCondition idle;
@@ -47,6 +46,15 @@ enum {
 };
 typedef uint8_t SessionState;
 
+// The state of a session's prelude, which its framer runs on Network.framework's queue for the framer.
+enum {
+    PreludeState_None,              // the session has no prelude, or it has not started
+    PreludeState_Running,
+    PreludeState_Failed,
+    PreludeState_Done,
+};
+typedef uint8_t PreludeState;
+
 // A session. Network.framework's handlers run on the source's queue and post what they learn to the loop, where the
 // rest of the session's state lives. `references` counts the client's reference, one for the state handler until the
 // connection is cancelled, one for each receive and send that has not completed, and one for each posted delivery.
@@ -55,6 +63,14 @@ typedef uint8_t SessionState;
 // it.
 struct AppleSession : PrTlsSession {
     PrNet* net;                 // the network whose loop runs the callback
+
+    // The TLS configuration, which a session with a prelude applies once the prelude is done: the server name, or empty
+    // for an IP address, and the application protocols, each followed by a NUL terminator.
+    char tlsName[kNameMaxBytes];
+    RawArray<char> protocols;
+
+    PrTlsPrelude prelude;
+    Atomic<PreludeState> preludeState;  // written on the framer's queue, and read there and on the session's queue
     PrNetStreamFn PR_NULLABLE event;
     void* PR_NULLABLE context;
     AppleTls* tls;
@@ -112,6 +128,9 @@ void release(AppleSession* session) {
     if (session->anchors != nullptr)
         CFRelease(session->anchors);
     prRawStringReset(&session->protocol);
+    session->protocols.reset();
+    if (session->prelude.release != nullptr)
+        session->prelude.release(session->prelude.context);
     session->received.reset();
     session->unsent.reset();
     prMemoryFree(session);
@@ -158,9 +177,13 @@ PrTlsFailure failureOfTrust(CFIndex code) {
     }
 }
 
-// Fills `delivery` with the failure that `error` reports, during the handshake if `handshaking`.
+// Fills `delivery` with the failure that `error` reports, during the handshake if `handshaking`. Before a session's
+// prelude is done, the error is the transport's, and the failure the prelude's, as when prTlsConnect runs the prelude
+// (tls_prelude.cpp).
 void describeError(Delivery* delivery, nw_error_t error, bool handshaking) {
     int code = nw_error_get_error_code(error);
+    AppleSession* session = delivery->session;
+    bool beforeTls = session->prelude.step != nullptr && session->preludeState.load() != PreludeState_Done;
     switch (nw_error_get_error_domain(error)) {
         case nw_error_domain_posix:
             delivery->error = errorOfPosix(code);
@@ -181,6 +204,8 @@ void describeError(Delivery* delivery, nw_error_t error, bool handshaking) {
             delivery->error = PrNetError_Io;
             break;
     }
+    if (beforeTls)
+        delivery->failure = PrTlsFailure_Prelude;
 }
 
 void run(void* PR_NULLABLE context);
@@ -346,6 +371,8 @@ void stateChanged(AppleSession* session, nw_connection_state_t state, nw_error_t
         }
         case nw_connection_state_waiting:
         case nw_connection_state_failed: {
+            if (session->preludeState.load() == PreludeState_Failed)
+                break;
             // A connection that waits would try again when the network changes. A session fails instead, as a TCP
             // connection does.
             Delivery* delivery = deliveryOf(session, DeliveryKind_Failed);
@@ -363,6 +390,136 @@ void stateChanged(AppleSession* session, nw_connection_state_t state, nw_error_t
         default:
             break;
     }
+}
+
+bool verify(AppleSession* session, sec_trust_t secure);
+
+// Configures `secure`, the session's TLS options, from the session's copy of its desc.
+void configureSecure(AppleSession* session, sec_protocol_options_t secure) {
+    sec_protocol_options_set_min_tls_protocol_version(secure, tls_protocol_version_TLSv12);
+    if (session->tlsName[0] != 0)
+        sec_protocol_options_set_tls_server_name(secure, session->tlsName);
+    for (uint32_t at = 0; at < session->protocols.count;) {
+        const char* protocol = session->protocols.data + at;
+        sec_protocol_options_add_tls_application_protocol(secure, protocol);
+        while (session->protocols.data[at] != 0)
+            ++at;
+        ++at;
+    }
+    sec_protocol_options_set_verify_block(secure, ^(sec_protocol_metadata_t, sec_trust_t trust,
+        sec_protocol_verify_complete_t complete) {
+            complete(verify(session, trust));
+        }, session->tls->queue);
+}
+
+// Fails the session's prelude, along with the connection, on the framer's queue. The connection's own failure then
+// reports nothing more.
+void failPrelude(AppleSession* session, nw_framer_t framer) {
+    session->preludeState.store(PreludeState_Failed);
+    Delivery* delivery = deliveryOf(session, DeliveryKind_Failed);
+    delivery->error = PrNetError_Protocol;
+    delivery->failure = PrTlsFailure_Prelude;
+    retain(session);
+    post(delivery);
+    nw_framer_mark_failed_with_error(framer, EPROTO);
+    nw_connection_cancel(session->connection);
+}
+
+// Ends the session's prelude by starting TLS above the framer, on the framer's queue.
+void securePrelude(AppleSession* session, nw_framer_t framer) {
+    session->preludeState.store(PreludeState_Done);
+    nw_protocol_options_t options = nw_tls_create_options();
+    sec_protocol_options_t secure = nw_tls_copy_sec_protocol_options(options);
+    configureSecure(session, secure);
+    sec_release(secure);
+    nw_framer_prepend_application_protocol(framer, options);
+    nw_release(options);
+    nw_framer_pass_through_input(framer);
+    nw_framer_pass_through_output(framer);
+    nw_framer_mark_ready(framer);
+}
+
+// Runs one step of the session's prelude on the framer's queue with the received bytes, and writes what it sends to
+// `framer`. Fails the prelude if the step does, and otherwise returns whether the step asks for more bytes or for TLS.
+PrTlsPreludeStep stepPrelude(AppleSession* session, nw_framer_t framer, PrByteView received) {
+    PrTextBuffer send = {};
+    PrTlsPreludeStep next = session->prelude.step(session->prelude.context, received, &send);
+    PrStringView written = prTextBufferView(&send);
+    if (written.size != 0)
+        nw_framer_write_output(framer, reinterpret_cast<const uint8_t*>(written.data), written.size);
+    prTextBufferReset(&send);
+    if (next != PrTlsPreludeStep_More && next != PrTlsPreludeStep_Secure)
+        failPrelude(session, framer);
+    return next;
+}
+
+// While the prelude runs, passes it each chunk of received bytes, on the framer's queue.
+void readPrelude(AppleSession* session, nw_framer_t framer) {
+    for (bool parsed = true; parsed && session->preludeState.load() == PreludeState_Running;) {
+        __block size_t taken = 0;
+        __block PrTlsPreludeStep next = PrTlsPreludeStep_More;
+        parsed = nw_framer_parse_input(framer, 1, kReceiveChunkBytes, nullptr, ^size_t(uint8_t* buffer, size_t length, bool) {
+            if (buffer == nullptr || length == 0)
+                return 0;
+            taken = length;
+            next = stepPrelude(session, framer, PrByteView{buffer, length});
+            return length;
+        });
+        parsed = parsed && taken != 0;
+        if (next != PrTlsPreludeStep_Secure)
+            continue;
+        // Bytes after the reply that ends the prelude, which the server sent before TLS began, are an attempt to pass
+        // plaintext off as part of the TLS session. Those that arrived with the reply the step refuses; those past the
+        // chunk it was given are refused here, as tls_prelude.cpp refuses them.
+        __block bool extra = false;
+        nw_framer_parse_input(framer, 1, 1, nullptr, ^size_t(uint8_t* buffer, size_t length, bool) {
+            extra = buffer != nullptr && length != 0;
+            return 0;
+        });
+        if (extra)
+            failPrelude(session, framer);
+        else
+            securePrelude(session, framer);
+        return;
+    }
+}
+
+// Returns the parameters of a connection that runs the session's prelude over TCP in a framer, which starts TLS above
+// itself once the prelude is done.
+nw_parameters_t preludeParameters(AppleSession* session) {
+    nw_protocol_definition_t definition = nw_framer_create_definition("prax.tls.prelude",
+        NW_FRAMER_CREATE_FLAGS_DEFAULT, ^nw_framer_start_result_t(nw_framer_t framer) {
+            // Network.framework may race several attempts, each with its own framer, which starts once its transport
+            // connects. The prelude's state is the session's, so the first attempt to connect runs it, and the others
+            // fail, as they would lose the race.
+            if (session->preludeState.load() != PreludeState_None) {
+                nw_framer_mark_failed_with_error(framer, ECANCELED);
+                return nw_framer_start_result_will_mark_ready;
+            }
+            session->preludeState.store(PreludeState_Running);
+            // The framer's handlers may run after the connection is cancelled, which drops the connection's reference
+            // to the session, so the framer holds one of its own until Network.framework cleans it up.
+            retain(session);
+            nw_framer_set_cleanup_handler(framer, ^(nw_framer_t) {
+                release(session);
+            });
+            nw_framer_set_input_handler(framer, ^size_t(nw_framer_t input) {
+                readPrelude(session, input);
+                return 0;
+            });
+            if (stepPrelude(session, framer, PrByteView{}) == PrTlsPreludeStep_Secure)
+                securePrelude(session, framer);
+            return nw_framer_start_result_will_mark_ready;
+        });
+    nw_protocol_options_t framer = nw_framer_create_options(definition);
+    nw_parameters_t parameters = nw_parameters_create_secure_tcp(NW_PARAMETERS_DISABLE_PROTOCOL,
+        NW_PARAMETERS_DEFAULT_CONFIGURATION);
+    nw_protocol_stack_t stack = nw_parameters_copy_default_protocol_stack(parameters);
+    nw_protocol_stack_prepend_application_protocol(stack, framer);
+    nw_release(stack);
+    nw_release(framer);
+    nw_release(definition);
+    return parameters;
 }
 
 // Evaluates the server's chain on the queue, for the session's server name, against the system's roots and the
@@ -544,33 +701,26 @@ PrStatus connectTls(PrTls* base, const PrTlsSessionDesc* desc, PrTlsSession* PR_
     ++tls->live;
     prMutexUnlock(&tls->mutex);
 
-    // The block that configures TLS runs during nw_parameters_create_secure_tcp, so it reads the descriptor and the
-    // names in place.
-    const char* name = isAddress(serverName) ? nullptr : serverName;
-    const PrTlsSessionDesc* offered = desc;
-    bool configured = false;
-    bool* configuredAt = &configured;
-    nw_parameters_t parameters = nw_parameters_create_secure_tcp(^(nw_protocol_options_t options) {
-        *configuredAt = true;
-        sec_protocol_options_t secure = nw_tls_copy_sec_protocol_options(options);
-        sec_protocol_options_set_min_tls_protocol_version(secure, tls_protocol_version_TLSv12);
-        if (name != nullptr)
-            sec_protocol_options_set_tls_server_name(secure, name);
-        for (uint32_t i = 0; i < offered->protocolCount; ++i) {
-            char protocol[256];
-            PrStringView offer = offered->protocols[i];
-            PR_ASSERT(offer.size != 0 && offer.size < sizeof(protocol));
-            prMemCopy(protocol, offer.data, offer.size);
-            protocol[offer.size] = 0;
-            sec_protocol_options_add_tls_application_protocol(secure, protocol);
-        }
-        sec_protocol_options_set_verify_block(secure, ^(sec_protocol_metadata_t, sec_trust_t trust,
-            sec_protocol_verify_complete_t complete) {
-                complete(verify(session, trust));
-            }, tls->queue);
-        sec_release(secure);
-    }, NW_PARAMETERS_DEFAULT_CONFIGURATION);
-    PR_ASSERT(configured);
+    if (!isAddress(serverName))
+        prMemCopy(session->tlsName, serverName, sizeof(serverName));
+    for (uint32_t i = 0; i < desc->protocolCount; ++i) {
+        PrStringView protocol = desc->protocols[i];
+        PR_ASSERT(protocol.size != 0 && protocol.size < UINT32_MAX);
+        session->protocols.append(protocol.data, uint32_t(protocol.size));
+        session->protocols.push(0);
+    }
+    session->prelude = desc->prelude;
+    // TLS starts immediately, or, with a prelude, above the framer that runs the prelude once it is done.
+    nw_parameters_t parameters = nullptr;
+    if (session->prelude.step != nullptr) {
+        parameters = preludeParameters(session);
+    } else {
+        parameters = nw_parameters_create_secure_tcp(^(nw_protocol_options_t options) {
+            sec_protocol_options_t secure = nw_tls_copy_sec_protocol_options(options);
+            configureSecure(session, secure);
+            sec_release(secure);
+        }, NW_PARAMETERS_DEFAULT_CONFIGURATION);
+    }
     nw_endpoint_t endpoint = nw_endpoint_create_host(host, port);
     session->connection = nw_connection_create(endpoint, parameters);
     nw_release(endpoint);
@@ -595,6 +745,7 @@ PrTls* prTlsAppleCreate(PrNet* net) {
     tls->net = net;
     tls->destroyFn = destroyTls;
     tls->connectFn = connectTls;
+    tls->runsPreludes = true;
     tls->queue = dispatch_queue_create("prax.tls", DISPATCH_QUEUE_SERIAL);
     prMutexInit(&tls->mutex);
     prConditionInit(&tls->idle);

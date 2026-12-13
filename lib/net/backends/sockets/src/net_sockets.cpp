@@ -10,6 +10,7 @@
 #include "pr/net_backend.h"
 #include "pr/raw_array.h"
 #include "pr/thread.h"
+#include "pr/time.h"
 
 #include "net/backends/sockets/src/net_sockets_platform.h"
 
@@ -28,13 +29,16 @@ constexpr uint32_t kReceiveChunkBytes = 64 * 1024;
 constexpr uint32_t kHostMaxBytes = 254;
 
 struct Network;
+struct Resolution;
 struct Stream;
 
-// A name to resolve on the resolver's thread. The resolver reads `host` and `port` and writes the result. `stream` is
-// read and written only on the loop: it is cleared if the stream is destroyed before the result arrives.
+// A name to resolve on the resolver's thread, for a stream to connect to or for a resolution. The resolver reads `host`
+// and `port` and writes the result. `stream` and `resolution` are read and written only on the loop: each is cleared if
+// it is destroyed before the result arrives.
 struct ResolveJob {
     Network* network;
     Stream* PR_NULLABLE stream;
+    Resolution* PR_NULLABLE resolution;
     char host[kHostMaxBytes + 1];
     uint16_t port;
     PrNetError error;
@@ -71,6 +75,13 @@ struct Stream : PrNetStream {
     bool ended;                     // true once the peer ended
     bool writableOwed;              // true if bytes were written since the queue last drained
     bool dead;                      // true once destroyed; the loop frees it after the callbacks that are running
+};
+
+// A resolution (prNetResolve), whose job is set until its result arrives.
+struct Resolution : PrNetResolution {
+    PrNetResolvedFn fn;
+    void* PR_NULLABLE context;
+    ResolveJob* PR_NULLABLE job;
 };
 
 // A socket that listens. Each connection that a poll finds waiting becomes an open stream, which `accept` takes.
@@ -145,7 +156,21 @@ void connectNext(Stream* stream) {
 void resolved(void* PR_NULLABLE context) {
     ResolveJob* job = static_cast<ResolveJob*>(context);
     Stream* stream = job->stream;
-    if (stream != nullptr) {
+    if (Resolution* resolution = job->resolution) {
+        resolution->job = nullptr;
+        RawArray<PrNetAddress> addresses{};
+        for (const SocketsAddress& address : job->addresses) {
+            PrNetAddress converted;
+            if (socketsAddressOf(address, &converted))
+                addresses.push(converted);
+        }
+        PrNetError error = PrNetError_None;
+        if (addresses.count == 0)
+            error = job->error != PrNetError_None ? job->error : PrNetError_NameNotResolved;
+        // The resolution may be destroyed during the call, and is not read after it.
+        resolution->fn(resolution->context, error, addresses.data, addresses.count);
+        addresses.reset();
+    } else if (stream != nullptr) {
         stream->job = nullptr;
         if (job->addresses.count == 0) {
             fail(stream, job->error);
@@ -345,9 +370,27 @@ bool runTasks(Network* network) {
     return !stopping || ran;
 }
 
+// Returns the loop's clock: the system's monotonic clock, in seconds.
+double clock(const PrNet*) {
+    return double(prTimeMonotonicMilliseconds()) / 1000;
+}
+
+// Returns how long the loop's poll may wait, in milliseconds: until the next timer is due, without limit if none is
+// set, and not at all once the network stops.
+int32_t pollTimeout(const Network* network) {
+    if (network->stopSeen)
+        return 0;
+    double wait = prNetBackendTimerWait(network);
+    if (wait < 0)
+        return -1;
+    double milliseconds = wait * 1000 + 1;
+    return milliseconds < double(INT32_MAX) ? int32_t(milliseconds) : INT32_MAX;
+}
+
 void serveLoop(void* PR_NULLABLE argument) {
     Network* network = static_cast<Network*>(argument);
     while (runTasks(network)) {
+        prNetBackendRunTimers(network);
         sweep(network);
         network->polls.clear();
         network->polled.clear();
@@ -380,7 +423,7 @@ void serveLoop(void* PR_NULLABLE argument) {
             network->polls.push(SocketsPollEntry{.handle = listener->socket, .events = SocketsEventFlag_Read});
             network->polledListeners.push(listener);
         }
-        if (!socketsSystemPoll(network->system, network->polls.data, network->polls.count, !network->stopSeen))
+        if (!socketsSystemPoll(network->system, network->polls.data, network->polls.count, pollTimeout(network)))
             continue;
         for (uint32_t i = 0; i < network->polled.count; ++i) {
             SocketsEventFlags ready = network->polls.data[i].ready;
@@ -493,9 +536,17 @@ void destroyNetwork(PrNet* base) {
     network->tasks.reset();
     network->jobs.reset();
     socketsSystemDestroy(network->system);
+    prNetBackendFreeTimers(network);
     prConditionReset(&network->jobsChanged);
     prMutexReset(&network->mutex);
     prMemoryFree(network);
+}
+
+void destroyResolution(PrNetResolution* base) {
+    Resolution* resolution = static_cast<Resolution*>(base);
+    if (resolution->job != nullptr)
+        resolution->job->resolution = nullptr;
+    prMemoryFree(resolution);
 }
 
 bool isValidHost(PrStringView host) {
@@ -528,6 +579,28 @@ PrStatus connectNetwork(PrNet* base, const PrNetConnectDesc* desc, PrNetStream* 
     prConditionSignal(&network->jobsChanged);
     prMutexUnlock(&network->mutex);
     *out = stream;
+    return PrStatus_Ok;
+}
+
+PrStatus resolveNetwork(PrNet* base, PrStringView host, PrNetResolvedFn fn, void* PR_NULLABLE context,
+        PrNetResolution* PR_NULLABLE* PR_NONNULL out) {
+    Network* network = static_cast<Network*>(base);
+    if (!isValidHost(host))
+        return PrStatus_InvalidData;
+    Resolution* resolution = allocZeroed<Resolution>();
+    resolution->destroyFn = destroyResolution;
+    resolution->fn = fn;
+    resolution->context = context;
+    ResolveJob* job = allocZeroed<ResolveJob>();
+    job->network = network;
+    job->resolution = resolution;
+    prMemCopy(job->host, host.data, host.size);
+    resolution->job = job;
+    prMutexLock(&network->mutex);
+    network->jobs.push(job);
+    prConditionSignal(&network->jobsChanged);
+    prMutexUnlock(&network->mutex);
+    *out = resolution;
     return PrStatus_Ok;
 }
 
@@ -581,6 +654,8 @@ PrNet* prNetSocketsCreate(void) {
     network->destroyFn = destroyNetwork;
     network->postFn = post;
     network->connectFn = connectNetwork;
+    network->resolveFn = resolveNetwork;
+    network->clockFn = clock;
     network->listenFn = listenNetwork;
     network->system = socketsSystemCreate();
     prMutexInit(&network->mutex);

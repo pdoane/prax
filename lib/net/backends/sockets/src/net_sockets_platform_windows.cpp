@@ -132,7 +132,7 @@ void socketsSystemWake(SocketsSystem* system) {
     send(system->wake, &byte, 1, 0);
 }
 
-bool socketsSystemPoll(SocketsSystem* system, SocketsPollEntry* entries, uint32_t count, bool block) {
+bool socketsSystemPoll(SocketsSystem* system, SocketsPollEntry* entries, uint32_t count, int32_t timeout) {
     system->polls.clear();
     system->polls.push(WSAPOLLFD{.fd = system->wake, .events = POLLIN});
     for (uint32_t i = 0; i < count; ++i) {
@@ -144,7 +144,7 @@ bool socketsSystemPoll(SocketsSystem* system, SocketsPollEntry* entries, uint32_
         system->polls.push(WSAPOLLFD{.fd = SOCKET(entries[i].handle), .events = events});
         entries[i].ready = 0;
     }
-    if (WSAPoll(system->polls.data, ULONG(system->polls.count), block ? -1 : 0) < 0)
+    if (WSAPoll(system->polls.data, ULONG(system->polls.count), timeout < 0 ? -1 : timeout) < 0)
         return false;
     if ((system->polls.data[0].revents & POLLIN) != 0) {
         char drained[64];
@@ -334,6 +334,25 @@ PrNetError socketsResolve(const char* host, uint16_t port, RawArray<SocketsAddre
     }
     FreeAddrInfoW(found);
     return out->count != before ? PrNetError_None : PrNetError_NameNotResolved;
+}
+
+bool socketsAddressOf(const SocketsAddress& address, PrNetAddress* out) {
+    *out = PrNetAddress{};
+    static_assert(sizeof(sockaddr_storage) <= sizeof(address.storage));
+    sockaddr_storage storage;
+    prMemCopy(&storage, address.storage, sizeof(storage));
+    if (storage.ss_family == AF_INET) {
+        const sockaddr_in* ipv4 = reinterpret_cast<const sockaddr_in*>(&storage);
+        prMemCopy(out->bytes, &ipv4->sin_addr, 4);
+        return true;
+    }
+    if (storage.ss_family == AF_INET6) {
+        const sockaddr_in6* ipv6 = reinterpret_cast<const sockaddr_in6*>(&storage);
+        prMemCopy(out->bytes, &ipv6->sin6_addr, 16);
+        out->ipv6 = true;
+        return true;
+    }
+    return false;
 }
 
 } // namespace pr_impl

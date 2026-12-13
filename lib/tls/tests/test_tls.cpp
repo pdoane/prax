@@ -141,6 +141,37 @@ void run(NetProbe* probe, Fixture* fixture, Session* session, PrByteView payload
     netProbeRun(probe, fixture->net, &script);
 }
 
+// The test's prelude: waits for the peer's greeting, sends `command`, and starts TLS if the peer answers 220. One that
+// `waits` takes a refusal for no answer, and waits on, as a prelude that the server's reply does not end does.
+struct Prelude {
+    PrStringView command;
+    String line;                    // the received part of the current incomplete line
+    bool greeted;
+    bool waits;
+};
+
+PrTlsPreludeStep preludeStep(void* PR_NULLABLE context, PrByteView received, PrTextBuffer* send) {
+    Prelude& prelude = *static_cast<Prelude*>(context);
+    prelude.line.append(prStringFromBytes(received));
+    size_t end = prStringFindByte(prelude.line.view(), '\n');
+    if (end == prelude.line.view().size)
+        return PrTlsPreludeStep_More;
+    bool accepted = prStringStartsWith(prelude.line.view(), "220 ");
+    // The server must not send plaintext after the line that ends the exchange.
+    bool more = end + 1 != prelude.line.view().size;
+    prelude.line.clear();
+    if (!accepted && prelude.waits)
+        return PrTlsPreludeStep_More;
+    if (!accepted || more)
+        return PrTlsPreludeStep_Refused;
+    if (prelude.greeted)
+        return PrTlsPreludeStep_Secure;
+    prelude.greeted = true;
+    prTextBufferAppend(send, prelude.command);
+    prTextBufferAppend(send, "\r\n");
+    return PrTlsPreludeStep_More;
+}
+
 PrByteView bytesOf(const char* text) {
     size_t size = 0;
     while (text[size] != 0)
@@ -328,7 +359,7 @@ TEST_CASE("tls: a transport that ends without close_notify truncates the session
     }
 }
 
-TEST_CASE("tls: a refused connection fails with the transport's reason") {
+TEST_CASE("tls: a refused connection fails with the transport's reason, and with a prelude's failure if it has one") {
     for (const Backend& backend : backends()) {
         INFO("backend: " << backend.name);
         Fixture fixture{};
@@ -341,6 +372,64 @@ TEST_CASE("tls: a refused connection fails with the transport's reason") {
         CHECK(probe.error == PrNetError_Refused);
         CHECK(session.info.failure == PrTlsFailure_None);
         netProbeReset(&probe);
+
+        // With a prelude, the session fails before TLS, so the failure is the prelude's, with the transport's reason.
+        Prelude prelude{.command = "STARTTLS"};
+        Session preluded{.tls = fixture.tls, .desc = trusting(fixture, "127.0.0.1", fixture.peer.closed)};
+        preluded.desc.prelude = PrTlsPrelude{.step = preludeStep, .context = &prelude};
+        NetProbe refused{};
+        run(&refused, &fixture, &preluded, PrByteView{}, Ending_Wait);
+        CHECK(netProbeEventCount(&refused, PrNetStreamEvent_Fail) == 1);
+        CHECK(refused.error == PrNetError_Refused);
+        CHECK(preluded.info.failure == PrTlsFailure_Prelude);
+        netProbeReset(&refused);
+        reset(&fixture);
+    }
+}
+
+TEST_CASE("tls: a prelude runs in plaintext before TLS, as STARTTLS does, and its failure fails the session") {
+    for (const Backend& backend : backends()) {
+        INFO("backend: " << backend.name);
+        Fixture fixture{};
+        if (!open(&fixture, backend))
+            return;
+        Prelude prelude{.command = "STARTTLS"};
+        Session session{.tls = fixture.tls, .desc = trusting(fixture, "localhost", fixture.peer.starttls)};
+        session.desc.prelude = PrTlsPrelude{.step = preludeStep, .context = &prelude};
+        NetProbe probe{};
+        run(&probe, &fixture, &session, bytesOf("hello<bye>"), Ending_Wait);
+        CHECK(probe.status == PrStatus_Ok);
+        CHECK(netProbeReceived(&probe, "hello<bye><eof:asked>"));
+        REQUIRE(probe.events.count != 0);
+        CHECK(probe.events.data[0] == PrNetStreamEvent_Open);
+        CHECK(netProbeEventCount(&probe, PrNetStreamEvent_Fail) == 0);
+        CHECK(session.info.version == PrTlsVersion_Tls13);
+        CHECK(session.info.failure == PrTlsFailure_None);
+        netProbeReset(&probe);
+
+        // A server that rejects the command fails the prelude, and no session opens.
+        Prelude refused{.command = "HELLO"};
+        Session failing{.tls = fixture.tls, .desc = trusting(fixture, "localhost", fixture.peer.starttls)};
+        failing.desc.prelude = PrTlsPrelude{.step = preludeStep, .context = &refused};
+        NetProbe refusal{};
+        run(&refusal, &fixture, &failing, bytesOf("secret<bye>"), Ending_Wait);
+        CHECK(netProbeEventCount(&refusal, PrNetStreamEvent_Open) == 0);
+        CHECK(netProbeEventCount(&refusal, PrNetStreamEvent_Fail) == 1);
+        CHECK(refusal.received.count == 0);
+        CHECK(failing.info.failure == PrTlsFailure_Prelude);
+        netProbeReset(&refusal);
+
+        // A server that closes the connection while the prelude waits on fails it, as the connection's end.
+        Prelude waiting{.command = "HELLO", .waits = true};
+        Session closed{.tls = fixture.tls, .desc = trusting(fixture, "localhost", fixture.peer.starttls)};
+        closed.desc.prelude = PrTlsPrelude{.step = preludeStep, .context = &waiting};
+        NetProbe ended{};
+        run(&ended, &fixture, &closed, bytesOf("secret<bye>"), Ending_Wait);
+        CHECK(netProbeEventCount(&ended, PrNetStreamEvent_Open) == 0);
+        CHECK(netProbeEventCount(&ended, PrNetStreamEvent_Fail) == 1);
+        CHECK(ended.received.count == 0);
+        CHECK(closed.info.failure == PrTlsFailure_Prelude);
+        netProbeReset(&ended);
         reset(&fixture);
     }
 }

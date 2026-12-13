@@ -56,7 +56,6 @@ struct VerifyJob {
 
 // `mutex` guards the fields after it, which the verifier's thread reaches.
 struct SchannelTls : PrTls {
-    PrNet* net;                 // the network that the sessions are streams of
     CredHandle credentials;
     PrThread verifier;
     PrMutex mutex;
@@ -624,6 +623,17 @@ constexpr TlsSharedEngine kEngine = {
     .free = [](TlsSharedSession* session) { freeSession(static_cast<Session*>(session)); },
 };
 
+PrStatus checkTls(PrTls*, const PrTlsSessionDesc* desc) {
+    wchar_t name[kNameMaxBytes];
+    if (!copyName(desc->serverName.data != nullptr ? desc->serverName : desc->host, name))
+        return PrStatus_InvalidData;
+    HCERTSTORE anchors = nullptr;
+    PrStatus status = openAnchors(desc, &anchors);
+    if (anchors != nullptr)
+        CertCloseStore(anchors, 0);
+    return status;
+}
+
 PrStatus connectTls(PrTls* base, const PrTlsSessionDesc* desc, PrTlsSession* PR_NULLABLE* PR_NONNULL out) {
     SchannelTls* tls = static_cast<SchannelTls*>(base);
     wchar_t name[kNameMaxBytes];
@@ -681,6 +691,7 @@ PrTls* prTlsSchannelCreate(PrNet* net) {
     tls->net = net;
     tls->destroyFn = destroyTls;
     tls->connectFn = connectTls;
+    tls->checkFn = checkTls;
     TLS_PARAMETERS parameters{};
     parameters.grbitDisabledProtocols = ~DWORD(SP_PROT_TLS1_2_CLIENT | SP_PROT_TLS1_3_CLIENT);
     SCH_CREDENTIALS credentials{};

@@ -1,6 +1,7 @@
 # TLS: the interface, the backends that the build enables, and their selector.
 pr_library(tls INCLUDE include
     src/tls.cpp
+    src/tls_prelude.cpp
 )
 target_link_libraries(pr_tls PUBLIC prax::net PRIVATE prax::core_cpp)
 
@@ -23,9 +24,15 @@ pr_backend(tls openssl SHARED engine INCLUDE backends/openssl/include SOURCES ba
 # The TLS selector, which only programs link.
 pr_select(tls INCLUDE select/include SOURCES select/src/tls_select.cpp)
 
-# Its tests run over the platform's sockets (lib/net).
+# Its unit tests run over the null network, with a backend of their own.
+if (PR_DEVELOP AND PR_NET_NULL)
+    pr_module_tests(tls tests/test_tls_prelude.cpp)
+    target_link_libraries(tls_tests PRIVATE prax::net prax::net_null)
+endif()
+
+# Its backends' tests run over the platform's sockets (lib/net).
 if (PR_DEVELOP AND PR_NET_SOCKETS)
-    pr_net_tests(tls_tests tests/test_tls.cpp tests/test_tls_c.c)
-    target_link_libraries(tls_tests PRIVATE prax::tls)
-    target_link_libraries(tls_tests PRIVATE prax::tls_select)
+    pr_net_tests(tls_network_tests tests/test_tls.cpp tests/test_tls_c.c)
+    target_link_libraries(tls_network_tests PRIVATE prax::tls)
+    target_link_libraries(tls_network_tests PRIVATE prax::tls_select)
 endif()

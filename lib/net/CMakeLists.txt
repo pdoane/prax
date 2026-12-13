@@ -2,6 +2,8 @@
 # listens for them where its backend can.
 pr_library(net INCLUDE include
     src/net.cpp
+    src/net_address.cpp
+    src/net_backend.cpp
 )
 target_link_libraries(pr_net PUBLIC prax::core PRIVATE prax::core_cpp)
 
@@ -36,7 +38,7 @@ if (PR_DEVELOP)
 
     if (TARGET pr_net_sockets)
         pr_net_tests(net_tests tests/test_net.cpp tests/test_net_c.c)
-        target_link_libraries(net_tests PRIVATE)
+        target_link_libraries(net_tests PRIVATE prax::net)
         target_link_libraries(net_tests PRIVATE prax::net_null)
         if (TARGET pr_net_null)
             target_sources(net_tests PRIVATE backends/null/tests/test_net_null.cpp)

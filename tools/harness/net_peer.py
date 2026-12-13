@@ -16,6 +16,10 @@ that its query names, and redirects to the URL that its `to` names. A request to
 receives its method and the last preflight's requested method and headers. /no-content-sent answers 204 with content
 that it declares, and sends that content after a pause.
 
+The STARTTLS server greets in plaintext with `220 ready`, answers a line of `STARTTLS` with `220 go` and any other
+line with `500 no`, after which it closes, and after `220 go` runs TLS on the connection and echoes as the TLS echo
+server does.
+
 The WebSocket servers, over TCP and over TLS, answer the paths that serve_websocket describes. The ComfyUI server
 fakes the endpoints that alchemy's client uses, and runs each prompt that names a sampler node at once (ComfyHttp).
 """
@@ -121,6 +125,26 @@ def serve_tcp(connection):
 def serve_tls(connection):
     connection.sendall(echo(connection))
     connection.unwrap()
+
+
+def serve_starttls(context):
+    """Returns the handler of the STARTTLS server, whose TLS runs by `context`."""
+    def handle(connection):
+        connection.sendall(b"220 ready\r\n")
+        # Read the line one byte at a time, so that no byte of the client's TLS handshake is consumed as plaintext.
+        line = b""
+        while not line.endswith(b"\n"):
+            data = connection.recv(1)
+            if not data:
+                return
+            line += data
+        if line.strip() != b"STARTTLS":
+            connection.sendall(b"500 no\r\n")
+            return
+        connection.sendall(b"220 go\r\n")
+        with context.wrap_socket(connection, server_side=True, suppress_ragged_eofs=False) as secured:
+            serve_tls(secured)
+    return handle
 
 
 def serve_truncating(connection):
@@ -260,6 +284,17 @@ class Http(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if self.path in ("/unanswered", "/stalled"):
+            # A server that goes silent: before it answers, or after half of the content, until the client closes.
+            if self.path == "/stalled":
+                self.send_response(200)
+                self.send_header("Content-Length", "10")
+                self.end_headers()
+                self.wfile.write(b"half-")
+                self.wfile.flush()
+            self.rfile.read(1)
+            self.close_connection = True
             return
         if self.path == "/close":
             # A body that ends when the connection closes, as HTTP/1.0 framed it.
@@ -663,6 +698,7 @@ def main():
             "tls_truncating": (tls_context(directory, "leaf"), serve_truncating),
             "tls_expired": (tls_context(directory, "expired"), serve_tls),
             "tls_untrusted": (tls_context(directory, "untrusted"), serve_tls),
+            "starttls": (None, serve_starttls(tls_context(directory, "leaf"))),
             "http": (None, serve_http),
             "https": (tls_context(directory, "leaf"), serve_http),
             "ws": (None, serve_websocket),

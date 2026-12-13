@@ -2,10 +2,89 @@
 
 #include "pr/net.h"
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/memory.h"
 #include "pr/mutex.h"
 #include "pr/net_backend.h"
+#include "pr/raw_array.h"
 #include "pr/thread.h"
+
+#include "net/src/net_timers.h"
+
+namespace pr_impl {
+
+namespace {
+
+// A traced stream: it forwards each call to `inner`, reports the bytes written and read to `trace`, and delivers
+// `inner`'s events as its own.
+struct TraceStream : PrNetStream {
+    PrNetStream* inner;
+    PrNetTrace trace;
+    PrNetStreamFn PR_NULLABLE event;
+    void* PR_NULLABLE eventContext;
+};
+
+TraceStream* traceOf(PrNetStream* stream) {
+    return static_cast<TraceStream*>(stream);
+}
+
+const TraceStream* traceOf(const PrNetStream* stream) {
+    return static_cast<const TraceStream*>(stream);
+}
+
+void traceDestroy(PrNetStream* stream) {
+    TraceStream* traced = traceOf(stream);
+    prNetStreamDestroy(traced->inner);
+    if (traced->trace.destroyed != nullptr)
+        traced->trace.destroyed(traced->trace.context);
+    prMemoryFree(traced);
+}
+
+void traceEvent(void* PR_NULLABLE context, PrNetStream*, PrNetStreamEvent event) {
+    TraceStream* traced = static_cast<TraceStream*>(context);
+    if (traced->event != nullptr)
+        traced->event(traced->eventContext, traced, event);
+}
+
+void traceSetEvent(PrNetStream* stream, PrNetStreamFn PR_NULLABLE event, void* PR_NULLABLE context) {
+    TraceStream* traced = traceOf(stream);
+    traced->event = event;
+    traced->eventContext = context;
+    prNetStreamSetEvent(traced->inner, event != nullptr ? traceEvent : nullptr, traced);
+}
+
+size_t traceRead(PrNetStream* stream, uint8_t* output, size_t capacity) {
+    TraceStream* traced = traceOf(stream);
+    size_t read = prNetStreamRead(traced->inner, output, capacity);
+    if (read != 0)
+        traced->trace.bytes(traced->trace.context, PrNetDirection_Received, PrByteView{output, read});
+    return read;
+}
+
+void traceWrite(PrNetStream* stream, PrByteView bytes) {
+    TraceStream* traced = traceOf(stream);
+    traced->trace.bytes(traced->trace.context, PrNetDirection_Sent, bytes);
+    prNetStreamWrite(traced->inner, bytes);
+}
+
+PrStatus traceFinish(PrNetStream* stream) {
+    return prNetStreamFinish(traceOf(stream)->inner);
+}
+
+size_t traceQueued(const PrNetStream* stream) {
+    return prNetStreamQueued(traceOf(stream)->inner);
+}
+
+PrNetError traceError(const PrNetStream* stream) {
+    return prNetStreamError(traceOf(stream)->inner);
+}
+
+} // namespace
+
+} // namespace pr_impl
+
+using namespace pr_impl;
 
 void prNetDestroy(PrNet* PR_NULLABLE net) {
     if (net != nullptr)
@@ -53,6 +132,19 @@ PrStatus prNetConnect(PrNet* net, const PrNetConnectDesc* desc, PrNetStream* PR_
     PrStatus status = net->connectFn(net, desc, out);
     PR_ASSERT(status != PrStatus_Ok || *out != nullptr);
     return status;
+}
+
+PrStatus prNetResolve(PrNet* net, PrStringView host, PrNetResolvedFn fn, void* PR_NULLABLE context,
+        PrNetResolution* PR_NULLABLE* PR_NONNULL out) {
+    *out = nullptr;
+    PrStatus status = net->resolveFn(net, host, fn, context, out);
+    PR_ASSERT(status != PrStatus_Ok || *out != nullptr);
+    return status;
+}
+
+void prNetResolutionDestroy(PrNetResolution* PR_NULLABLE resolution) {
+    if (resolution != nullptr)
+        resolution->destroyFn(resolution);
 }
 
 PrStatus prNetListen(PrNet* net, const PrNetListenDesc* desc, PrNetListener* PR_NULLABLE* PR_NONNULL out) {
@@ -108,4 +200,62 @@ size_t prNetStreamQueued(const PrNetStream* stream) {
 
 PrNetError prNetStreamError(const PrNetStream* stream) {
     return stream->errorFn(stream);
+}
+
+PrNetStream* prNetStreamTrace(PrNetStream* inner, const PrNetTrace* trace) {
+    TraceStream* stream = allocZeroed<TraceStream>();
+    stream->destroyFn = traceDestroy;
+    stream->setEventFn = traceSetEvent;
+    stream->readFn = traceRead;
+    stream->writeFn = traceWrite;
+    stream->finishFn = traceFinish;
+    stream->queuedFn = traceQueued;
+    stream->errorFn = traceError;
+    stream->inner = inner;
+    stream->trace = *trace;
+    return stream;
+}
+
+// Timers
+
+PrNetTimer* prNetTimerCreate(PrNet* net, PrNetTaskFn fn, void* PR_NULLABLE context) {
+    if (net->timers == nullptr)
+        net->timers = allocZeroed<PrNetTimers>();
+    PrNetTimer* timer = allocZeroed<PrNetTimer>();
+    timer->net = net;
+    timer->fn = fn;
+    timer->context = context;
+    net->timers->timers.push(timer);
+    return timer;
+}
+
+void prNetTimerDestroy(PrNetTimer* PR_NULLABLE timer) {
+    if (timer == nullptr)
+        return;
+    RawArray<PrNetTimer*>& timers = timer->net->timers->timers;
+    for (uint32_t i = 0; i < timers.count; ++i) {
+        if (timers.data[i] == timer) {
+            timers.erase(i);
+            break;
+        }
+    }
+    prMemoryFree(timer);
+}
+
+void prNetTimerSet(PrNetTimer* timer, double seconds) {
+    timer->due = timer->net->clockFn(timer->net) + (seconds > 0 ? seconds : 0);
+    timer->pass = timer->net->timers != nullptr ? timer->net->timers->pass : 0;
+    timer->set = true;
+}
+
+void prNetTimerCancel(PrNetTimer* timer) {
+    timer->set = false;
+}
+
+bool prNetTimerIsSet(const PrNetTimer* timer) {
+    return timer->set;
+}
+
+double prNetClock(const PrNet* net) {
+    return net->clockFn(net);
 }

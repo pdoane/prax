@@ -11,16 +11,29 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// Creates a network that connects to nothing: prNetConnect returns NotSupported. Its loop runs only when its owner
-// calls prNetNullRun, on the owner's thread. It carries layers that answer requests themselves, such as an intercepting
-// fetcher (pr/fetch_intercept.h), so that a host that runs it between its own tasks sees the same order on every run.
-// prNetDestroy runs the tasks still posted, on the calling thread.
+// Creates a network that connects to nothing: prNetConnect returns NotSupported, and prNetResolve resolves an address
+// to itself and a name to nothing. Its loop runs only when its owner calls prNetNullRun, on the owner's thread. It
+// carries layers that answer requests themselves, such as an intercepting fetcher (pr/fetch_intercept.h), so that a
+// host that runs it between its own tasks sees the same order on every run. prNetDestroy runs the tasks still posted,
+// on the calling thread.
 PrNet* prNetNullCreate(void);
 
-// Runs the loop of `net`, a network that prNetNullCreate made: the tasks posted to it, and the tasks that they post,
-// until none is left. Returns true if a task ran. The calling thread is the loop's while the call runs, and a task must
-// not call it.
+// Runs the loop of `net`, a network that prNetNullCreate made: the tasks posted to it, the timers that are due, and the
+// tasks that they post, until none is left. Returns true if anything ran. The calling thread is the loop's while the
+// call runs, and a task must not call it. The loop's clock starts at zero and moves only with prNetNullAdvance.
 bool prNetNullRun(PrNet* net);
+
+// Moves the clock of `net`'s loop forward by `seconds`, running the loop at the time of each timer that comes due on
+// the way, in order, and then at the end.
+void prNetNullAdvance(PrNet* net, double seconds);
+
+// Creates both ends of an in-memory connection on `net`, which prNetNullCreate must have created. Tests use it to run a
+// protocol's client against their own server. Each end reads what the other writes, in order, and each write is passed
+// to the other end immediately. Each end delivers Open once the loop runs, and then the usual stream events as bytes
+// arrive (pr/net.h). When one end finishes or is destroyed, the other reads end of stream after reading what was
+// written before. Each end calls `event` with its own context, which prNetStreamSetEvent can replace.
+void prNetNullCreatePair(PrNet* net, PrNetStreamFn PR_NULLABLE event, void* PR_NULLABLE firstContext,
+    void* PR_NULLABLE secondContext, PrNetStream* PR_NULLABLE* PR_NONNULL first, PrNetStream* PR_NULLABLE* PR_NONNULL second);
 
 #if defined(__cplusplus)
 }
