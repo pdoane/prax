@@ -583,7 +583,8 @@ void listenerInvoke(void* PR_NULLABLE context, PrDomEvent* event) {
 // Calls an event handler's function with the event, as html/#the-event-handler-processing-algorithm does. A Window's
 // handler of an ErrorEvent of type error receives the event's message, filename, lineno, colno and error instead. An
 // OnBeforeUnloadEventHandler's value is converted to a DOMString?, which runs script for an object. An exception that
-// the function or the conversion throws is reported, and the dispatch goes on.
+// the function or the conversion throws is reported, and the dispatch goes on. A handler that is an object but not a
+// function does nothing (webidl/#invoke-a-callback-function, for [LegacyTreatNonObjectAsNull]).
 PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* event, PrDomEventHandlerCall how,
         PrRawString* string) {
     Listener* handler = static_cast<Listener*>(context);
@@ -608,8 +609,9 @@ PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* eve
     PrJsValue value = prJsUndefined();
     PrDomEventHandlerResult answer = PrDomEventHandlerResult_Other;
     PrJsRealm* reporter = callbackRealm(binding, function);
-    ok = ok && prJsCall(realm, function, receiver, args, count, &value);
-    if (ok && how == PrDomEventHandlerCall_BeforeUnload) {
+    bool callable = prJsValueIsCallable(function);
+    ok = ok && (!callable || prJsCall(realm, function, receiver, args, count, &value));
+    if (ok && callable && how == PrDomEventHandlerCall_BeforeUnload) {
         answer = PrDomEventHandlerResult_Null;
         PrStringView text = {};
         if (!prJsValueIsNull(value) && !prJsValueIsUndefined(value)) {

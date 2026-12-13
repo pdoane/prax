@@ -66,7 +66,7 @@
 | css/css-align                    |     296/296 |     4062/5364 |   75.7% |
 | css/css-anchor-position          |     520/526 |   10451/13918 |   75.0% |
 | css/css-animations               |     206/207 |     1218/1509 |   80.7% |
-| css/css-backgrounds              |     858/859 |     6419/6946 |   92.4% |
+| css/css-backgrounds              |     859/859 |     6419/6946 |   92.4% |
 | css/css-borders                  |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1110/1915 |   57.9% |
@@ -148,7 +148,7 @@
 | web-animations/interfaces        |       47/47 |       737/868 |   84.9% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       32/34 |       386/406 |   95.0% |
-| **total**                        | 32351/32504 | 183307/215502 |   85.0% |
+| **total**                        | 32352/32504 | 183307/215502 |   85.0% |
 
 ## dom
 
@@ -252,7 +252,7 @@
 | html/syntax                                         |   311/311 |     8768/8847 |   99.1% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     20/21 |         32/46 |   69.5% |
-| html/webappapis                                     |   311/329 |     2420/2903 |   83.3% |
+| html/webappapis                                     |   312/329 |     2420/2903 |   83.3% |
 | inert                                               |     27/29 |        69/112 |   61.6% |
 | png                                                 |       4/4 |           3/4 |   75.0% |
 | png/apng                                            |     29/29 |         10/29 |   34.4% |
@@ -282,7 +282,7 @@
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8882/9841 | 134695/161186 |   83.5% |
+| **total**                                           | 8883/9841 | 134695/161186 |   83.5% |
 
 ## infrastructure
 
