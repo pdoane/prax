@@ -301,6 +301,8 @@ pr_backend_option(PR_AUDIO_WINDOWS "lib/audio's WASAPI backend" "${WIN32}" "${WI
 pr_backend_option(PR_AUDIO_MEMORY "lib/audio's memory backend" ON ON)
 pr_backend_option(PR_COMPRESS_BUILTIN "lib/compress's codecs of Prax's format libraries" ON ON)
 pr_backend_option(PR_COMPRESS_APPLE "lib/compress's codec of Apple's Compression library" "${APPLE}" "${APPLE}")
+pr_backend_option(PR_CREDENTIAL_KEYCHAIN "lib/credential's store in the Keychain" "${APPLE}" "${APPLE}")
+pr_backend_option(PR_CREDENTIAL_MEMORY "lib/credential's store in memory" ON ON)
 pr_backend_option(PR_DRAW_CPU "lib/draw's CPU renderer" ON ON)
 pr_backend_option(PR_DRAW_CANVAS "lib/draw's Canvas 2D renderer" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
 pr_backend_option(PR_DRAW_TRIANGLES "lib/draw's triangles renderer" ON ON)

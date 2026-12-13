@@ -16,6 +16,8 @@ function(pr_app name)
     endif()
     if (PR_UIKIT)
         pr_uikit_bundle(${name})
+    else()
+        pr_sign_program(${name})
     endif()
 endfunction()
 

@@ -412,6 +412,33 @@ function(pr_sign_bundle target)
         VERBATIM)
 endfunction()
 
+# The identity that signs the macOS programs that the developer runs (pr_sign_program): the SHA-1 hash of a code signing
+# identity in the keychain, or empty for none. It defaults to the first Apple Development identity in the keychain,
+# found when the build is configured.
+if (APPLE AND NOT PR_UIKIT AND NOT DEFINED PR_MACOS_SIGNING_IDENTITY)
+    execute_process(COMMAND security find-identity -v -p codesigning OUTPUT_VARIABLE identities ERROR_QUIET)
+    string(REGEX MATCH "([0-9A-F]+) \"Apple Development: [^\"]*\"" found "${identities}")
+    set(PR_MACOS_SIGNING_IDENTITY "${CMAKE_MATCH_1}" CACHE STRING
+        "The SHA-1 hash of the identity that signs macOS programs, or empty to leave them signed ad hoc")
+endif()
+
+# Signs the macOS program `target` with the developer's identity (PR_MACOS_SIGNING_IDENTITY), as org.prax.<target>,
+# after it is built. A signature of an identity names the program by its identifier and its team, which a rebuild keeps,
+# where an ad hoc signature names it by the hash of its code, which a rebuild changes. The keychain grants its items by
+# that name, so a program signed this way keeps the access that the user allowed across rebuilds. Without an identity,
+# the program keeps the ad hoc signature that the linker gives it.
+#
+#   pr_sign_program(<target>)
+function(pr_sign_program target)
+    if (NOT APPLE OR PR_UIKIT OR "${PR_MACOS_SIGNING_IDENTITY}" STREQUAL "")
+        return()
+    endif()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND codesign --force --timestamp=none --sign ${PR_MACOS_SIGNING_IDENTITY} --identifier org.prax.${target}
+                $<TARGET_FILE:${target}>
+        VERBATIM)
+endfunction()
+
 # Makes `target`, an example or an app, an application bundle for the UIKit platform that the build targets,
 # org.prax.<target>, which the simulator installs and launches (tools/build/simulator.py). Its Info.plist is
 # cmake/uikit_info.plist.in, with the platform's own keys. With MULTIPLE_SCENES, the application may show several scenes
