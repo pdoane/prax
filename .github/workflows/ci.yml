@@ -6,26 +6,32 @@
 #
 # What the build's generators write is the same on every platform, so the generate job runs them once, before the other
 # jobs start, into a cache that every job, whatever its runner's system, restores (./dev.sh ci --generate). A pull
-# request's run finds the nightly run's cache of main, unless it changes a generator. Each job's
+# request's run finds main's cache, unless it changes a generator. Each job's
 # ./dev.sh ci --configure fetches the rest of what its run reads, and the caches of what it fetched are saved then,
 # before anything builds. The compiler cache is saved after the run, passing or not. Each cache is saved even when the run
 # fails, because a run that fails is what the next push repeats. A run restores the newest compiler cache of its branch,
-# then of main's.
+# then of main's. The compiler cache holds the build's shader libraries too (PR_SHADER_CACHE), which ccache does not
+# compile.
 
 name: CI
 
-# main is checked nightly rather than on each push: a pull request's run already checked what it merges, and one run
-# fills the account's macOS jobs, so a run per push to main would hold up the pull requests' runs. The nightly run
-# keeps main's compiler cache, the fallback of every pull request's, fresh and in use.
+# main is checked whole nightly rather than on each push: a pull request's run already checked what it merges, and one
+# run fills the account's macOS jobs, so a whole run per push to main would hold up the pull requests' runs. A push to
+# main runs the jobs outside that limit alone (the generate job's `jobs`), so that main's compiler caches, the fallback
+# of every pull request's, hold what each merge built, and a pull request's first run compiles only what it changes.
+# The nightly run keeps the macOS jobs' caches fresh.
 on:
   schedule:
     - cron: '17 8 * * *'
+  push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
-# A push to a pull request replaces the run of the push before it.
+# A push to a pull request replaces the run of the push before it, and a push to main the run of the push to main before
+# it, which leaves the nightly run alone.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 permissions:
@@ -39,8 +45,31 @@ jobs:
     timeout-minutes: 30
     outputs:
       key: ${{ steps.key.outputs.key }}
+      jobs: ${{ steps.jobs.outputs.jobs }}
     steps:
       - uses: actions/checkout@v5
+
+      # The ci job's matrix. A push to main leaves out the jobs on macOS runners (see `on`).
+      - name: Choose the jobs
+        id: jobs
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          jobs=$(jq -c --arg event "$EVENT" 'map(select($event != "push" or .os != "macos-latest"))' <<'END'
+          [
+            {"platform": "windows", "configuration": "default", "os": "windows-latest"},
+            {"platform": "windows", "configuration": "debug", "os": "windows-latest"},
+            {"platform": "macos", "configuration": "default", "os": "macos-latest"},
+            {"platform": "macos", "configuration": "debug", "os": "macos-latest"},
+            {"platform": "web", "configuration": "default", "checks": "node_js web", "os": "ubuntu-latest"},
+            {"platform": "web", "configuration": "debug", "checks": "node_js web", "os": "ubuntu-latest"},
+            {"platform": "ios", "configuration": "default", "os": "macos-latest"},
+            {"platform": "tvos", "configuration": "default", "os": "macos-latest"},
+            {"platform": "visionos", "configuration": "default", "os": "macos-latest"}
+          ]
+          END
+          )
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v6
         with:
@@ -77,15 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows, macos, web]
-        configuration: [default, debug]
-        include:
-          - {platform: windows, os: windows-latest}
-          - {platform: macos, os: macos-latest}
-          - {platform: web, checks: node_js web, os: ubuntu-latest}
-          - {platform: ios, configuration: default, os: macos-latest}
-          - {platform: tvos, configuration: default, os: macos-latest}
-          - {platform: visionos, configuration: default, os: macos-latest}
+        include: ${{ fromJSON(needs.generate.outputs.jobs) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -99,6 +120,10 @@ jobs:
       CHECKS: ${{ matrix.checks || matrix.platform }}
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_COMPILERCHECK: content
+      # ccache knows a compile's includes from the compiler's list of them (/showIncludes, -MD) rather than by running
+      # the preprocessor before it, which costs about as much as the compile itself and doubles the time of a build
+      # that the cache misses.
+      CCACHE_DEPEND: "true"
       CCACHE_MAXSIZE: 2G
       CCACHE_NOHASHDIR: "true"
       # A hosted runner has no GPU, and the tests that need one skip (tools/harness/test.h).
@@ -116,6 +141,7 @@ jobs:
           echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
           # The unit tests' times of the last run, kept with the compiler cache, so that the slowest start first.
           echo "PR_TEST_TIMES=$RUNNER_TEMP/ccache/test-times" >> "$GITHUB_ENV"
+          echo "PR_SHADER_CACHE=$RUNNER_TEMP/ccache/shaders" >> "$GITHUB_ENV"
           echo "CCACHE_KEY=ccache-$RUNNER_OS-$PLATFORM-$CONFIGURATION-$BRANCH" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@v6
@@ -189,6 +215,7 @@ jobs:
           ccache --show-stats
           # What this run did not use is left behind, so that the cache holds this run's builds.
           ccache --evict-older-than 1d
+          if [ -d "$PR_SHADER_CACHE" ]; then find "$PR_SHADER_CACHE" -type f -mtime +0 -delete; fi
 
       - name: Save the compiler cache
         if: always() && steps.configure.outcome == 'success'
@@ -211,6 +238,7 @@ jobs:
     env:
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_COMPILERCHECK: content
+      CCACHE_DEPEND: "true"
       CCACHE_MAXSIZE: 2G
       CCACHE_NOHASHDIR: "true"
     steps:
@@ -221,6 +249,7 @@ jobs:
           BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
           echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "PR_SHADER_CACHE=$RUNNER_TEMP/ccache/shaders" >> "$GITHUB_ENV"
           echo "CCACHE_KEY=ccache-$RUNNER_OS-package-$BRANCH" >> "$GITHUB_ENV"
 
       - uses: actions/setup-python@v6
@@ -264,6 +293,7 @@ jobs:
         run: |
           ccache --show-stats
           ccache --evict-older-than 1d
+          if [ -d "$PR_SHADER_CACHE" ]; then find "$PR_SHADER_CACHE" -type f -mtime +0 -delete; fi
 
       - name: Save the compiler cache
         if: always()

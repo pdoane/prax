@@ -240,6 +240,7 @@ if (PR_DEVELOP)
     target_link_libraries(core_configured PRIVATE pr_warnings)
     add_executable(core_config_tests tests/test_platform_config.cpp)
     target_link_libraries(core_config_tests PRIVATE core_configured test_main pr_warnings)
+    pr_test_code(core_config_tests)
     # The tests' doctest header (tools/harness/test.h) prints the C++ layer's strings, which are header-only over the
     # configured core, so the layer's headers are all that this binary needs of it.
     target_include_directories(core_config_tests PRIVATE cpp/include)

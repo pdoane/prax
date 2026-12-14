@@ -25,6 +25,11 @@ from tools import dev
 from tools.build import emsdk
 from tools.fetch import checkouts
 
+# The shader libraries that builds compiled, which every build reuses rather than compile one again
+# (cmake/shader_library.cmake): shared by every worktree through third_party, as the generators' runs are, or where
+# PR_SHADER_CACHE names, as CI's is kept between its runs.
+SHADER_CACHE = os.environ.get("PR_SHADER_CACHE") or os.path.join(checkouts.THIRD_PARTY, "shaders")
+
 # The checkouts that an example reads: at run time on the host, and packaged into its page when the web build links it.
 EXAMPLE_CHECKOUTS = {"video": ["videos"]}
 
@@ -100,10 +105,10 @@ class Mode:
                     self.web, self.platform, self.simulator, dict(self.cache, PR_LEAN="ON"), True)
 
     def cache_entries(self):
-        """The cache entries that the build sets beyond the development build's: its own, and ccache as the compilers'
-        launcher if it compiles through a compiler cache and ccache is installed. MSVC then keeps the debug information
-        in each object, where ccache can keep it too."""
-        entries = dict(self.cache)
+        """The cache entries that the build sets beyond the development build's: its own, the shader cache that every
+        build shares (SHADER_CACHE), and ccache as the compilers' launcher if it compiles through a compiler cache and
+        ccache is installed. MSVC then keeps the debug information in each object, where ccache can keep it too."""
+        entries = dict(self.cache, PR_SHADER_CACHE=SHADER_CACHE.replace("\\", "/"))
         if self.compiler_cache and dev.has("ccache"):
             entries.update({"CMAKE_C_COMPILER_LAUNCHER": "ccache", "CMAKE_CXX_COMPILER_LAUNCHER": "ccache"})
             if dev.WINDOWS:

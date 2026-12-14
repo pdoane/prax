@@ -204,11 +204,19 @@ if (MSVC)
         endif()
         list(APPEND PR_BUILD_LINK_OPTIONS "${PR_CLANG_BUILTINS}")
     endif()
-    # The default build, RelWithDebInfo, inlines as the release build does. CMake's flags for it inline only what is
-    # marked inline (/Ob1), as Clang's do not, and a profile of it would not show where the release build's time goes.
+    # The optimized configurations' optimization is each target's own, since a target of the unit tests' code compiles
+    # without it (pr_test_code), and MSVC warns of every option that overrides another. The default build,
+    # RelWithDebInfo, inlines as the release build does. CMake's flags for it inline only what is marked inline (/Ob1),
+    # as Clang's do not, and a profile of it would not show where the release build's time goes.
     foreach (language C CXX)
-        string(REPLACE "/Ob1" "/Ob2" CMAKE_${language}_FLAGS_RELWITHDEBINFO "${CMAKE_${language}_FLAGS_RELWITHDEBINFO}")
+        foreach (configuration RELWITHDEBINFO RELEASE)
+            string(REGEX REPLACE "[/-](O[12dx]|Ob[0-3])( |$)" "" CMAKE_${language}_FLAGS_${configuration}
+                "${CMAKE_${language}_FLAGS_${configuration}}")
+        endforeach()
     endforeach()
+    set(_pr_test_code $<BOOL:$<TARGET_PROPERTY:PR_TEST_CODE>>)
+    list(APPEND PR_BUILD_COMPILE_OPTIONS $<$<CONFIG:RelWithDebInfo,Release>:$<IF:${_pr_test_code},/Od,/O2>>
+        $<$<CONFIG:RelWithDebInfo,Release>:$<$<NOT:${_pr_test_code}>:/Ob2>>)
 endif()
 
 # A library that adapts a platform facility, such as lib/compress's codec of Apple's Compression library, links the
@@ -389,6 +397,21 @@ pr_backend_option(PR_WEBVIEW_WEBVIEW2 "lib/webview's WebView2 backend" "${WIN32}
 include(lib/font_bundle/font_bundle.cmake)
 
 # The compiler of the shaders, and the shader libraries that it compiles for each backend.
+#
+# PR_SHADER_CACHE is a directory of shader libraries compiled before, which builds share and reuse rather than compile a
+# library again (cmake/shader_library.cmake). ./dev.sh's builds keep one for the user (tools/build/build.py). The cache
+# knows a library by what compiled it, PR_SHADER_COMPILER: the release of Slang's that the build fetches, and the system's
+# compilers that Slang runs, by the versions of their SDKs. A build with a slangc of its own (PR_SLANGC) caches nothing.
+set(PR_SHADER_CACHE "" CACHE PATH "A directory of compiled shader libraries that builds share")
+# It exists before anything globs the directory that holds it, so that the first library stored does not reconfigure.
+if (PR_SHADER_CACHE)
+    file(MAKE_DIRECTORY "${PR_SHADER_CACHE}")
+endif()
+if (PR_SLANGC)
+    set(PR_SHADER_COMPILER "")
+else()
+    set(PR_SHADER_COMPILER "slang-${_pr_slang_hash}-${CMAKE_HOST_SYSTEM_VERSION}")
+endif()
 pr_slangc(PR_SLANGC)
 if (APPLE)
     set(PR_SHADER_TARGETS metal)
@@ -410,10 +433,22 @@ if (APPLE)
             string(APPEND PR_METAL_SDK os)
         endif()
     endif()
+    if (PR_SHADER_COMPILER)
+        execute_process(COMMAND xcrun -sdk ${PR_METAL_SDK} metal --version OUTPUT_VARIABLE metal_version
+            ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+        string(MAKE_C_IDENTIFIER "${metal_version}" metal_version)
+        string(APPEND PR_SHADER_COMPILER "-${metal_version}")
+    endif()
 elseif (WIN32)
     set(PR_SHADER_TARGETS dxil)
     if (PR_GPU_D3D11)
         list(APPEND PR_SHADER_TARGETS dxbc)
+    endif()
+    # DXC and FXC come with the Windows SDK, and FXC with the system too. The SDK's version is the directory of its
+    # tools, such as the resource compiler that CMake found.
+    if (PR_SHADER_COMPILER)
+        string(REGEX MATCH "/bin/([0-9.]+)/" sdk_version "${CMAKE_RC_COMPILER}")
+        string(APPEND PR_SHADER_COMPILER "-${CMAKE_MATCH_1}")
     endif()
 endif()
 if (PR_GPU_WEBGPU)

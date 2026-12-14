@@ -27,7 +27,16 @@
 #
 #   cmake -DSLANGC=<path> -DTARGETS=<target>[|<target>...] -DVARIABLE=<name> [-DINCLUDES=<directory>[|...]]
 #         [-DDEFINES=<macro>[|...]] [-DMETAL_SDK=<sdk>] [-DPRECISE=ON] -DSOURCE=<path> -DHEADER=<path>
-#         -DSCRATCH=<directory> -DROOT=<directory> [-DDEPFILE=<path>] -P shader_library.cmake
+#         -DSCRATCH=<directory> -DROOT=<directory> [-DDEPFILE=<path>]
+#         [-DCACHE=<directory> -DCOMPILER=<identity>] -P shader_library.cmake
+#
+# CACHE is a directory of libraries compiled before, which builds share, as ccache's directory is for objects. A library
+# is found there by its key: this script and shader_reflect.cmake, COMPILER, which identifies the compilers that it ran,
+# the arguments that decide the library, and the source. Beside it is the manifest of the files that its compile read
+# and the hash of each. If every one of them is as it was, the library is copied from the cache and nothing compiles;
+# otherwise it compiles and replaces the cache's. The paths of the files under ROOT are relative to it, so that a library
+# compiled in one checkout serves another. A library that no build has used in kCacheDays days is removed as another is
+# stored.
 #
 # DEFINES names macros that every target compiles the source with, each defined to 1, beside the target's own.
 #
@@ -84,6 +93,69 @@ string(REPLACE "|" ";" INCLUDES "${INCLUDES}")
 string(REPLACE "|" ";" DEFINES "${DEFINES}")
 if (NOT EXISTS "${SLANGC}")
     message(FATAL_ERROR "shader_library: no slangc at ${SLANGC}")
+endif()
+
+# The cache (CACHE). CACHE_ENTRY is the path of the library's entry without its extension: <entry>.h is the header, and
+# <entry>.inputs its manifest, a line "<sha256> <path>" for each file that its compile read.
+set(kCacheDays 14)
+if (CACHE AND COMPILER)
+    file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" script)
+    file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/shader_reflect.cmake" reflect)
+    file(SHA256 "${SOURCE}" source)
+    cmake_path(RELATIVE_PATH SOURCE BASE_DIRECTORY "${ROOT}" OUTPUT_VARIABLE source_path)
+    set(include_paths "")
+    foreach (include IN LISTS INCLUDES)
+        cmake_path(RELATIVE_PATH include BASE_DIRECTORY "${ROOT}" OUTPUT_VARIABLE include)
+        list(APPEND include_paths "${include}")
+    endforeach()
+    string(CONCAT key "${script}|${reflect}|${COMPILER}|${TARGETS}|${DEFINES}|${include_paths}|${METAL_SDK}|"
+        "${PRECISE}|${VARIABLE}|${source_path}|${source}")
+    string(SHA256 key "${key}")
+    set(CACHE_ENTRY "${CACHE}/${key}")
+else()
+    set(CACHE_ENTRY "")
+endif()
+
+# The path of a file that a compile read as its manifest names it: relative to ROOT if it is under ROOT.
+function(cache_path out path)
+    file(TO_CMAKE_PATH "${path}" path)
+    cmake_path(NORMAL_PATH path)
+    cmake_path(IS_PREFIX ROOT "${path}" NORMALIZE under)
+    if (under)
+        cmake_path(RELATIVE_PATH path BASE_DIRECTORY "${ROOT}")
+    endif()
+    set(${out} "${path}" PARENT_SCOPE)
+endfunction()
+
+# Copies the library from the cache to HEADER and writes DEPFILE, if the cache holds it and every file that its compile
+# read is as it was then, and ends the script.
+if (CACHE_ENTRY AND EXISTS "${CACHE_ENTRY}.inputs" AND EXISTS "${CACHE_ENTRY}.h")
+    file(STRINGS "${CACHE_ENTRY}.inputs" lines)
+    set(INPUTS "")
+    set(hit TRUE)
+    foreach (line IN LISTS lines)
+        string(SUBSTRING "${line}" 0 64 hash)
+        string(SUBSTRING "${line}" 65 -1 path)
+        cmake_path(ABSOLUTE_PATH path BASE_DIRECTORY "${ROOT}" NORMALIZE)
+        if (NOT EXISTS "${path}")
+            set(hit FALSE)
+            break()
+        endif()
+        file(SHA256 "${path}" now)
+        if (NOT now STREQUAL hash)
+            set(hit FALSE)
+            break()
+        endif()
+        list(APPEND INPUTS "${path}")
+    endforeach()
+    if (hit AND lines)
+        file(COPY_FILE "${CACHE_ENTRY}.h" "${HEADER}")
+        file(TOUCH_NOCREATE "${CACHE_ENTRY}.h" "${CACHE_ENTRY}.inputs")
+        if (DEPFILE)
+            write_depfile("${DEPFILE}" "${HEADER}")
+        endif()
+        return()
+    endif()
 endif()
 
 # Queues a run of slangc on the source for `target` (queue_job), which writes `output`, and beside it the reflection
@@ -779,4 +851,34 @@ alignas(16) const unsigned char @VARIABLE@[] = {
 # The dependency file: the header, and every file that a compile read.
 if (DEPFILE)
     write_depfile("${DEPFILE}" "${HEADER}")
+endif()
+
+# The cache's entry, written beside it and then renamed into place, so that a build that reads the cache as another
+# writes it never sees part of an entry. The manifest is renamed last, since an entry is found by its manifest. Then
+# the entries that no build has used in kCacheDays days are removed.
+if (CACHE_ENTRY)
+    set(lines "")
+    foreach (input IN LISTS INPUTS)
+        file(SHA256 "${input}" hash)
+        cache_path(path "${input}")
+        list(APPEND lines "${hash} ${path}")
+    endforeach()
+    list(REMOVE_DUPLICATES lines)
+    list(JOIN lines "\n" manifest)
+    string(RANDOM LENGTH 16 temporary)
+    file(MAKE_DIRECTORY "${CACHE}")
+    file(COPY_FILE "${HEADER}" "${CACHE_ENTRY}.${temporary}")
+    file(RENAME "${CACHE_ENTRY}.${temporary}" "${CACHE_ENTRY}.h")
+    file(WRITE "${CACHE_ENTRY}.${temporary}" "${manifest}")
+    file(RENAME "${CACHE_ENTRY}.${temporary}" "${CACHE_ENTRY}.inputs")
+    string(TIMESTAMP now "%s" UTC)
+    math(EXPR oldest "${now} - ${kCacheDays} * 86400")
+    file(GLOB entries "${CACHE}/*.inputs")
+    foreach (entry IN LISTS entries)
+        file(TIMESTAMP "${entry}" used "%s" UTC)
+        if (used AND used LESS oldest)
+            string(REGEX REPLACE "\\.inputs$" "" stale "${entry}")
+            file(REMOVE "${entry}" "${stale}.h")
+        endif()
+    endforeach()
 endif()
