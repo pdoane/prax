@@ -10,6 +10,8 @@
 #include "pr/sort.h"
 #include "pr/utf8.h"
 
+#include "font/src/cff_tables.h"
+
 namespace pr_impl {
 namespace {
 
@@ -732,6 +734,40 @@ void sfntDescribe(const Sfnt& sfnt, PrFontInfo* out) {
     }
 }
 
+void sfntPostGlyphNames(const Sfnt& sfnt, uint32_t glyphCount, RawArray<PrStringView>& out) {
+    SfntTable post = sfntTable(sfnt, PR_FONT_TAG('p', 'o', 's', 't'));
+    uint32_t version = post.uint32At(0);
+    if (version == 0x00010000) {
+        for (uint32_t glyph = 0; glyph < glyphCount; ++glyph)
+            out.push(glyph < kMacGlyphNameCount ? PrStringView{kMacGlyphNames[glyph]} : PrStringView{});
+        return;
+    }
+    if (version != 0x00020000)
+        return;
+    uint32_t count = post.uint16At(32);
+    if (34 + count * 2 > post.size)
+        count = 0;
+    // The table's own names follow the indices, each a length and its bytes, in the order of their indices.
+    RawArray<PrStringView> own;
+    for (uint32_t at = 34 + count * 2; at < post.size;) {
+        uint32_t length = post.uint8At(at);
+        if (at + 1 + length > post.size)
+            break;
+        own.push(PrStringView{reinterpret_cast<const char*>(post.data + at + 1), length});
+        at += 1 + length;
+    }
+    for (uint32_t glyph = 0; glyph < glyphCount; ++glyph) {
+        uint32_t index = glyph < count ? post.uint16At(34 + glyph * 2) : 0xffff;
+        if (index < kMacGlyphNameCount)
+            out.push(PrStringView{kMacGlyphNames[index]});
+        else if (glyph < count && index - kMacGlyphNameCount < own.count)
+            out.push(own.data[index - kMacGlyphNameCount]);
+        else
+            out.push(PrStringView{});
+    }
+    own.reset();
+}
+
 PrRawString sfntFamily(const Sfnt& sfnt) {
     PrRawString name = sfntName(sfnt, 16);
     if (prRawStringIsNull(&name))
@@ -775,6 +811,25 @@ bool sfntCmapUnicode(const Sfnt& sfnt, SfntCmap* out) {
     out->subtable = subtable;
     out->format = format;
     return true;
+}
+
+bool sfntCmapOpen(const Sfnt& sfnt, uint16_t platform, uint16_t encoding, SfntCmap* out) {
+    *out = SfntCmap{};
+    SfntTable cmap = sfntTable(sfnt, kCmap);
+    uint32_t count = entriesIn(cmap, 4, 8, cmap.uint16At(2));
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t record = 4 + i * 8;
+        if (cmap.uint16At(record) != platform || cmap.uint16At(record + 2) != encoding)
+            continue;
+        SfntTable subtable = cmap.from(cmap.uint32At(record + 4));
+        uint16_t format = subtable.uint16At(0);
+        if (format != 0 && format != 4 && format != 6 && format != 12 && format != 13)
+            return false;
+        out->subtable = subtable;
+        out->format = format;
+        return true;
+    }
+    return false;
 }
 
 uint32_t sfntCmapGlyph(const SfntCmap& cmap, uint32_t codePoint) {

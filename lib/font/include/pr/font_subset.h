@@ -33,8 +33,9 @@ PrFontSubsetFormat prFontSubsetFormat(const PrFont* font);
 // Writes a subset of the font's file to `write`, in the form that prFontSubsetFormat returns, and returns that form.
 // The glyphs of `glyphs`, the glyphs that they are built from, and glyph zero keep their outlines and metrics under the
 // ids that they have in the font. Every other glyph below the largest id kept is empty, and glyphs past it are left
-// out. Glyph ids past the font's glyphs are ignored. A subset of the outlines that the font draws holds them unhinted,
-// with no widths. Writes nothing and returns None for a font that has no subsets, or whose tables do not parse.
+// out. Glyph ids past the font's glyphs are ignored. A CID-keyed CFF subset's charset is the identity, so that each
+// glyph's CID is its id. A subset of the outlines that the font draws holds them unhinted, with no widths. Writes
+// nothing and returns None for a font that has no subsets, or whose tables do not parse.
 PrFontSubsetFormat prFontSubset(const PrFont* font, const uint16_t* PR_NULLABLE glyphs, uint32_t glyphCount,
     PrFontWriteFn write, void* PR_NULLABLE context);
 

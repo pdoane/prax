@@ -499,6 +499,60 @@ TEST_CASE("a font reads its names, metrics and glyphs") {
     prFontRelease(font);
 }
 
+TEST_CASE("a TrueType font whose glyphs are all empty has an empty glyf table") {
+    // Arimo with its glyf table emptied and every loca offset zero: each glyph is empty but keeps its advance.
+    Array<uint8_t> bytes = fontFile("Arimo-Regular.ttf");
+    Sfnt sfnt{};
+    REQUIRE(sfntOpen(bytes.data(), bytes.count(), 0, &sfnt));
+    SfntTable loca = sfntTable(sfnt, PR_FONT_TAG('l', 'o', 'c', 'a'));
+    REQUIRE(loca.size != 0);
+    uint32_t locaAt = uint32_t(loca.data - bytes.data());
+    for (uint32_t i = 0; i < loca.size; ++i)
+        bytes[locaAt + i] = 0;
+    uint32_t count = uint32_t(bytes[4]) << 8 | bytes[5];
+    bool emptied = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t record = 12 + 16 * i;
+        if (bytes[record] == 'g' && bytes[record + 1] == 'l' && bytes[record + 2] == 'y' && bytes[record + 3] == 'f') {
+            for (uint32_t b = 12; b < 16; ++b)
+                bytes[record + b] = 0;
+            emptied = true;
+        }
+    }
+    REQUIRE(emptied);
+    const PrFont* font = fromBytes(bytes);
+    uint16_t h = prFontCodePointGlyph(font, 'H');
+    CHECK(h != 0);
+    CHECK(prFontGlyphAdvance(font, h, 0) > 0.5f);
+    PrPath* path = prPathCreate();
+    CHECK_FALSE(prFontGlyphOutline(font, h, 0, prAffine2Identity(), path));
+    prPathDestroy(path);
+    prFontRelease(font);
+}
+
+TEST_CASE("a font whose units per em are outside 16 to 16384 does not load") {
+    // A damaged program reads as a head table of any value, which FreeType and OpenType's sanitizer turn away.
+    Array<uint8_t> bytes = fontFile("Arimo-Regular.ttf");
+    Sfnt sfnt{};
+    REQUIRE(sfntOpen(bytes.data(), bytes.count(), 0, &sfnt));
+    SfntTable head = sfntTable(sfnt, PR_FONT_TAG('h', 'e', 'a', 'd'));
+    REQUIRE(head.size >= 54);
+    uint32_t unitsAt = uint32_t(head.data - bytes.data()) + 18;
+    auto loads = [&](uint16_t units) {
+        bytes[unitsAt] = uint8_t(units >> 8);
+        bytes[unitsAt + 1] = uint8_t(units);
+        const PrFont* font = nullptr;
+        PrStatus status = prFontCreate(BlobRef::adopt(prBlobCopy(bytes)), 0, nullptr, &font);
+        prFontRelease(font);
+        return status == PrStatus_Ok;
+    };
+    CHECK(loads(16));
+    CHECK(loads(16384));
+    CHECK_FALSE(loads(14));
+    CHECK_FALSE(loads(0));
+    CHECK_FALSE(loads(16385));
+}
+
 TEST_CASE("a variation is a font of its own, sharing the bytes") {
     const PrFont* font = load("NotoSans[wdth,wght].ttf");
     REQUIRE(prFontAxisCount(font) == 2);

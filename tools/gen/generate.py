@@ -78,6 +78,7 @@ GENERATORS = {
     "dom": Generator(("webref",), files("dom/include/pr", "dom_event_handler.h", "dom_input_type.h", "dom_tag.h")
                      + pairs("dom/src", "dom_attribute", "dom_event_handler", "dom_tag")),
     "float": Generator((), files("core/src", "float_convert_tables.h")),
+    "font": Generator(("agl",), pairs("font/src", "font_glyph_list")),
     "gpu": Generator((), files("gpu/include/pr", "gpu_format.h") + files("gpu/src", "gpu_formats.h")),
     "html": Generator(("webref", "entities"), pairs("html/src", "html_adjust")
                       + files("html_entity/src", "html_entity.cpp")),

@@ -9,6 +9,7 @@
 #include "pr/font.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
+#include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -101,6 +102,12 @@ uint32_t sfntScriptTags(const Sfnt& sfnt, uint32_t* PR_NULLABLE out, uint32_t ca
 // Reads the weight, width and slope of the face from OS/2 and post, and the ranges that its fvar axes give them.
 void sfntDescribe(const Sfnt& sfnt, PrFontInfo* out);
 
+// Writes to `out`, which is empty, the name that the post table gives each glyph, by glyph: a name of the standard
+// Macintosh order (versions 1 and 2) or one of the table's own (version 2), or the null view for none. Writes nothing
+// for a version that names no glyphs. The table's own names are found in one pass over them, which a lookup of one
+// glyph's name would walk again.
+void sfntPostGlyphNames(const Sfnt& sfnt, uint32_t glyphCount, RawArray<PrStringView>& out);
+
 // Returns the family name that matching reads: the typographic family if the name table has one.
 PrRawString sfntFamily(const Sfnt& sfnt);
 
@@ -115,6 +122,10 @@ struct SfntCmap {
 // encoding, or else the last of any Unicode encoding, among those of a format that maps characters. Returns false and
 // opens none if there is no such subtable, or if the subtable chosen is not of a format that sfntCmapGlyph reads.
 bool sfntCmapUnicode(const Sfnt& sfnt, SfntCmap* out);
+
+// Opens the first subtable of the platform and encoding. Returns false and opens none if there is no such subtable, or
+// if it is not of a format that sfntCmapGlyph reads.
+bool sfntCmapOpen(const Sfnt& sfnt, uint16_t platform, uint16_t encoding, SfntCmap* out);
 
 // Returns the glyph that the subtable maps the code point to, or 0 for none.
 uint32_t sfntCmapGlyph(const SfntCmap& cmap, uint32_t codePoint);
