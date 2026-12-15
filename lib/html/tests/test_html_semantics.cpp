@@ -194,6 +194,21 @@ TEST_CASE("a link to a fragment leads to the first text of its target, and aria-
         "    \"end\"\n");
 }
 
+TEST_CASE("an inline element that holds a block splits the paragraph around it") {
+    Structured s("<!DOCTYPE html><body>before <q>said<ul><li>item</li></ul></q> after</body>");
+    CHECK(s.dump() == "Document\n"
+        "  P\n"
+        "    \"before \"\n"
+        "  Quote\n"
+        "    \"said\"\n"
+        "    L\n"
+        "      LI\n"
+        "        LBody\n"
+        "          \"item\"\n"
+        "  P\n"
+        "    \" after\"\n");
+}
+
 TEST_CASE("each node has the role that its element states, or that HTML-AAM maps its element to, with its name") {
     Structured s("<!DOCTYPE html><body><nav aria-label=Site><ul><li>Home</li></ul></nav><h3>Part</h3>"
         "<div role=heading aria-level=5>Minor</div><div role=heading aria-level=12>Deep</div>"
@@ -219,6 +234,35 @@ TEST_CASE("each node has the role that its element states, or that HTML-AAM maps
     REQUIRE(prSemanticTreeFind(s.structure, kPrSemanticRoot, &query, &deep) == 1);
     PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(s.structure, deep);
     CHECK(prSemanticNodeStructureName(&desc) == "H12");
+}
+
+TEST_CASE("each base of a ruby and its annotation are a ruby of their own, the base in an RB") {
+    // The parentheses of rp show only where ruby does not, so they are not in the structure.
+    Structured s("<!DOCTYPE html><body><p><ruby>a<rp>(</rp><rt>x</rt><rp>)</rp> b<rt>y</rt></ruby>"
+        "<ruby><rb>c</rb><rt>z</rt></ruby><ruby>d<rt>u</rt><rt>v</rt></ruby></p></body>");
+    CHECK(s.dump() == "Document\n"
+        "  P\n"
+        "    Ruby\n"
+        "      RB\n"
+        "        \"a\"\n"
+        "      RT\n"
+        "        \"x\"\n"
+        "    Ruby\n"
+        "      RB\n"
+        "        \" b\"\n"
+        "      RT\n"
+        "        \"y\"\n"
+        "    Ruby\n"
+        "      RB\n"
+        "        \"c\"\n"
+        "      RT\n"
+        "        \"z\"\n"
+        "    Ruby\n"
+        "      RB\n"
+        "        \"d\"\n"
+        "      RT\n"
+        "        \"u\"\n"
+        "        \"v\"\n");
 }
 
 TEST_CASE("a cell's headers attribute names its header cells, those of its row first") {

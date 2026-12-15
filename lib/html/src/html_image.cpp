@@ -24,22 +24,52 @@ uint32_t svgLength(PrStringView value) {
     return unit.size == 0 || unit == "px" ? uint32_t(whole < UINT32_MAX ? whole : UINT32_MAX) : 0;
 }
 
-// Reads the size of an SVG image from the width and height attributes of its root element.
+// Returns the offset in `text` just past the markup that begins at `at`, a comment, a processing instruction or a
+// document type declaration of an XML prolog, or text.size if it does not end. A declaration's internal subset, in
+// brackets, and its quoted literals may hold a '>' that does not end it.
+size_t svgPrologEnd(PrStringView text, size_t at) {
+    PrStringView rest = prStringFrom(text, at);
+    if (prStringStartsWith(rest, "<!--")) {
+        size_t end = prStringFind(prStringFrom(rest, 4), "-->");
+        return end == rest.size - 4 ? text.size : at + 4 + end + 3;
+    }
+    if (prStringStartsWith(rest, "<?")) {
+        size_t end = prStringFind(prStringFrom(rest, 2), "?>");
+        return end == rest.size - 2 ? text.size : at + 2 + end + 2;
+    }
+    bool subset = false;
+    char quote = 0;
+    for (size_t i = 2; i < rest.size; ++i) {
+        char c = rest.data[i];
+        if (quote != 0) {
+            if (c == quote)
+                quote = 0;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        } else if (c == '[') {
+            subset = true;
+        } else if (c == ']') {
+            subset = false;
+        } else if (c == '>' && !subset) {
+            return at + i + 1;
+        }
+    }
+    return text.size;
+}
+
+// Reads the size of an SVG image from the width and height attributes of its root element, which follows the XML
+// prolog: white space, comments, processing instructions and a document type declaration.
 bool svgSize(PrStringView text, uint32_t* width, uint32_t* height) {
-    size_t start = 0;
-    while (start < text.size && prAsciiIsSpace(text.data[start]))
-        ++start;
-    if (start == text.size || text.data[start] != '<')
-        return false;
-    size_t root = start;
+    size_t root = 0;
     for (;;) {
-        root += prStringFindByte(prStringFrom(text, root), '<');
-        if (root >= text.size)
+        while (root < text.size && prAsciiIsSpace(text.data[root]))
+            ++root;
+        if (root == text.size || text.data[root] != '<')
             return false;
         PrStringView rest = prStringFrom(text, root);
         if (!prStringStartsWith(rest, "<?") && !prStringStartsWith(rest, "<!"))
             break;
-        ++root;
+        root = svgPrologEnd(text, root);
     }
     PrStringView rest = prStringFrom(text, root);
     if (!prStringStartsWith(rest, "<svg") || rest.size == 4 || !(prAsciiIsSpace(rest.data[4]) || rest.data[4] == '>'))

@@ -94,7 +94,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-grid                     |   1354/1354 |   11986/12793 |   93.6% |
 | css/css-highlight-api            |     134/134 |       176/290 |   60.6% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
-| css/css-images                   |     507/508 |     2696/4061 |   66.3% |
+| css/css-images                   |     507/508 |     2686/4061 |   66.1% |
 | css/css-inline                   |     251/251 |      726/1047 |   69.3% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
 | css/css-logical                  |       91/92 |     1194/1371 |   87.0% |
@@ -152,7 +152,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32336/32504 | 178177/214413 |   83.0% |
+| **total**                        | 32336/32504 | 178167/214413 |   83.0% |
 
 ## dom
 
