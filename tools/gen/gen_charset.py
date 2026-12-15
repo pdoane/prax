@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generates the charsets of the Encoding Standard: their enum, their labels and names, and the indexes that decode
-and encode them.
+"""Generates the charsets of the Encoding Standard and PDF's PDFDocEncoding: their enum, their labels and names, and
+the indexes that decode and encode them.
 
-    pr/charset_names.h          PrCharset, one member for each encoding
-    charset/src/charset_labels  the lookup of a label, and each charset's name
-    charset/src/charset_tables  the indexes of the legacy single-byte and multi-byte charsets
+    pr/charset_names.h            PrCharset, one member for each encoding
+    charset/src/charset_labels    the lookup of a label, and each charset's name
+    charset/src/charset_tables    the indexes of the legacy single-byte and multi-byte charsets
+    charset/src/charset_pdf_doc   the code points of PDFDocEncoding
 """
 
 import json
@@ -24,6 +25,30 @@ INDEXES = [
     ("euc-kr", "EucKr"),
     ("gb18030", "Gb18030"),
 ]
+
+
+# PDFDocEncoding (ISO 32000-2, Annex D, Table D.3), the single-byte encoding of PDF's text strings. It has no label,
+# because nothing outside PDF names it, and its name is the one that the specification gives it.
+PDF_DOC = "PDFDocEncoding"
+
+# The bytes of PDFDocEncoding whose characters differ from those of ISO/IEC 8859-1, which every other byte follows:
+# the spacing diacritics at 0x18 to 0x1f, the typographic characters at 0x80 to 0x9e, and the euro sign.
+PDF_DOC_DIFFERENCES = {
+    0x18: 0x02D8, 0x19: 0x02C7, 0x1A: 0x02C6, 0x1B: 0x02D9, 0x1C: 0x02DD, 0x1D: 0x02DB, 0x1E: 0x02DA, 0x1F: 0x02DC,
+    0x80: 0x2022, 0x81: 0x2020, 0x82: 0x2021, 0x83: 0x2026, 0x84: 0x2014, 0x85: 0x2013, 0x86: 0x0192, 0x87: 0x2044,
+    0x88: 0x2039, 0x89: 0x203A, 0x8A: 0x2212, 0x8B: 0x2030, 0x8C: 0x201E, 0x8D: 0x201C, 0x8E: 0x201D, 0x8F: 0x2018,
+    0x90: 0x2019, 0x91: 0x201A, 0x92: 0x2122, 0x93: 0xFB01, 0x94: 0xFB02, 0x95: 0x0141, 0x96: 0x0152, 0x97: 0x0160,
+    0x98: 0x0178, 0x99: 0x017D, 0x9A: 0x0131, 0x9B: 0x0142, 0x9C: 0x0153, 0x9D: 0x0161, 0x9E: 0x017E, 0xA0: 0x20AC,
+}
+
+# The bytes that PDFDocEncoding leaves undefined: the C0 controls but tab, line feed and carriage return, then delete,
+# 0x9f and the soft hyphen's place.
+PDF_DOC_UNDEFINED = (*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x18), 0x7F, 0x9F, 0xAD)
+
+
+def pdf_doc():
+    """Returns the code point of each byte of PDFDocEncoding, or None for a byte that it leaves undefined."""
+    return [None if byte in PDF_DOC_UNDEFINED else PDF_DOC_DIFFERENCES.get(byte, byte) for byte in range(256)]
 
 
 # The pointers of index jis0208 that the Shift_JIS encoder skips (encoding/#index-shift_jis-pointer).
@@ -87,6 +112,7 @@ def main():
             labels.append(label)
             charsets.append(number)
     lookup = PerfectHash("kCharsetLabel", [""] + labels, lower=True)
+    names.append(PDF_DOC)
     blob = Blob("kCharsetName", [""] + names)
 
     jis0208 = reverse(indexes["jis0208"])
@@ -104,11 +130,12 @@ def main():
                        "https://github.com/whatwg/encoding/blob/main/encodings.json",
                        "https://github.com/whatwg/encoding/blob/main/indexes.json")
 
-    members = [("PrCharset_None", "")] + [("PrCharset_" + ident(name), name) for name in names]
+    members = [("PrCharset_None", "")] + [("PrCharset_" + ident(name), name) for name in names[:-1]]
+    members.append(("PrCharset_PdfDoc", PDF_DOC))
     public = [generated, "\n// Charsets\n//\n// encoding - %s\n" % SPEC,
               '\n#pragma once\n\n#include "pr/base.h"\n\nPR_ASSUME_NONNULL_BEGIN\n',
-              "\n// The encodings of the Encoding Standard (encoding/#names-and-labels), each beside its name, and "
-              "PrCharset_None for none.\nenum {\n"]
+              "\n// The encodings of the Encoding Standard (encoding/#names-and-labels), then PDFDocEncoding (ISO "
+              "32000-2, Annex D),\n// each beside its name, and PrCharset_None for none.\nenum {\n"]
     public += enum_members(members)
     public += ["\n    PrCharset_Count,\n};\ntypedef uint8_t PrCharset;\n", "\nPR_ASSUME_NONNULL_END\n"]
     write(os.path.join(ROOT, "lib/charset/include/pr/charset_names.h"), public)
@@ -206,6 +233,24 @@ def main():
                       ["{%d, 0x%04x}" % (pointer, code_point) for pointer, code_point in ranges], 6))
     body.append("\n} // namespace pr_impl\n")
     write(os.path.join(source, "charset_tables.cpp"), body)
+
+    # PDFDocEncoding is built whether or not the legacy charsets are, so its table is a file of its own.
+    generated = banner(__file__, "ISO 32000-2, Annex D")
+    header = [generated, '\n#pragma once\n\n#include "pr/base.h"\n',
+              "\nPR_ASSUME_NONNULL_BEGIN\n\nnamespace pr_impl {\n",
+              "\n// The code point of each byte of PDFDocEncoding, by byte, as UTF-8 packed into a word: the bytes in "
+              "order from the\n// low byte, and their count in the high byte. A byte that the encoding leaves undefined "
+              "is zero.\n",
+              "extern const uint32_t kCharsetPdfDoc[256];\n",
+              "\n} // namespace pr_impl\n\nPR_ASSUME_NONNULL_END\n"]
+    write(os.path.join(source, "charset_pdf_doc.h"), header)
+    values = single_byte(pdf_doc())
+    body = [generated, '\n#include "charset/src/charset_pdf_doc.h"\n', "\nnamespace pr_impl {\n",
+            "\nextern const uint32_t kCharsetPdfDoc[256] = {\n"]
+    for at in range(0, 256, 8):
+        body.append("    " + ", ".join(values[at:at + 8]) + ",\n")
+    body.append("};\n\n} // namespace pr_impl\n")
+    write(os.path.join(source, "charset_pdf_doc.cpp"), body)
 
 
 if __name__ == '__main__':

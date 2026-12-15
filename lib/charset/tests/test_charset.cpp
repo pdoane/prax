@@ -104,12 +104,35 @@ TEST_CASE("labels name their charsets, ignoring case and surrounding whitespace"
     CHECK(prCharsetFromLabel(PrStringView{}) == PrCharset_None);
 }
 
-TEST_CASE("every charset's name is one of its labels") {
+TEST_CASE("the name of every charset of the Encoding Standard is one of its labels, and PDFDocEncoding has none") {
     CHECK(prCharsetName(PrCharset_None).data == nullptr);
     CHECK(prCharsetName(PrCharset_ShiftJis) == "Shift_JIS");
     CHECK(prCharsetName(PrCharset_Windows1252) == "windows-1252");
-    for (PrCharset charset = PrCharset_None + 1; charset < PrCharset_Count; ++charset)
+    for (PrCharset charset = PrCharset_None + 1; charset < PrCharset_PdfDoc; ++charset)
         CHECK(prCharsetFromLabel(prCharsetName(charset)) == charset);
+    CHECK(prCharsetName(PrCharset_PdfDoc) == "PDFDocEncoding");
+    CHECK(prCharsetFromLabel("PDFDocEncoding") == PrCharset_None);
+    CHECK(prCharsetIsBuilt(PrCharset_PdfDoc));
+}
+
+TEST_CASE("PDFDocEncoding decodes as Table D.3 gives, and encodes the code points that it has") {
+    // ASCII, tab, line feed and carriage return are themselves, so they decode in place.
+    CHECK(decodesInPlace(PrCharset_PdfDoc, literal("Title\t\n\r")));
+    CHECK(decoded(PrCharset_PdfDoc, "\x18\x1F") == "\xCB\x98\xCB\x9C");
+    CHECK(decoded(PrCharset_PdfDoc, "\x80\x84\x8D\x8E\x92\x93\x9E\xA0") ==
+        "\xE2\x80\xA2\xE2\x80\x94\xE2\x80\x9C\xE2\x80\x9D\xE2\x84\xA2\xEF\xAC\x81\xC5\xBE\xE2\x82\xAC");
+    CHECK(decoded(PrCharset_PdfDoc, "caf\xE9 \xFF") == "caf\xC3\xA9 \xC3\xBF");
+    // The other C0 controls, 0x7f, 0x9f and 0xad are undefined.
+    CHECK(decoded(PrCharset_PdfDoc, "a\x01\x0B\x17") == "a\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
+    CHECK(decoded(PrCharset_PdfDoc, "a\x7F\x9F\xAD") == "a\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD");
+    CHECK(decoded(PrCharset_PdfDoc, "a\xAD", PrCharsetDecoderFlag_Fatal) == "error");
+
+    CHECK(prCharsetOutput(PrCharset_PdfDoc) == PrCharset_PdfDoc);
+    CHECK(encoded(PrCharset_PdfDoc, "caf\xC3\xA9 \xE2\x82\xAC\xE2\x80\x94") == "caf\xE9 \xA0\x84");
+    CHECK(encoded(PrCharset_PdfDoc, "\xCB\x98") == "\x18");
+    // A code point whose byte means another character in PDFDocEncoding, or that it lacks, does not encode.
+    CHECK(encoded(PrCharset_PdfDoc, "a\x18\x7F\xC2\xAD" "b") == "a&#24;&#127;&#173;b");
+    CHECK(encoded(PrCharset_PdfDoc, "\xE4\xB8\xAD") == "&#20013;");
 }
 
 TEST_CASE("charsets without an encoder encode as UTF-8") {

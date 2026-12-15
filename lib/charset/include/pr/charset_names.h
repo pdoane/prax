@@ -12,8 +12,8 @@
 
 PR_ASSUME_NONNULL_BEGIN
 
-// The encodings of the Encoding Standard (encoding/#names-and-labels), each beside its name, and PrCharset_None for
-// none.
+// The encodings of the Encoding Standard (encoding/#names-and-labels), then PDFDocEncoding (ISO 32000-2, Annex D), each
+// beside its name, and PrCharset_None for none.
 enum {
     PrCharset_None,
     PrCharset_Utf8,          // UTF-8
@@ -56,6 +56,7 @@ enum {
     PrCharset_Utf16Be,       // UTF-16BE
     PrCharset_Utf16Le,       // UTF-16LE
     PrCharset_XUserDefined,  // x-user-defined
+    PrCharset_PdfDoc,        // PDFDocEncoding
 
     PrCharset_Count,
 };

@@ -69,7 +69,7 @@ GENERATORS = {
     "av1": Generator(("av1_spec",), pairs("av1/src", "av1_tables")),
     "brotli": Generator(("rfcs",), pairs("brotli/src", "brotli_tables")),
     "charset": Generator(("encodings",), files("charset/include/pr", "charset_names.h")
-                         + pairs("charset/src", "charset_labels", "charset_tables")),
+                         + pairs("charset/src", "charset_labels", "charset_tables", "charset_pdf_doc")),
     "css": Generator(("webref", "drafts"),
                      files("css/include/pr", "css_descriptors.h", "css_keywords.h", "css_properties.h")
                      + pairs("css/src", "css_at_rule", "css_color", "css_keyword", "css_property", "css_pseudo",

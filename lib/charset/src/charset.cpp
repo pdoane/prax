@@ -1,4 +1,4 @@
-// Charsets: the encodings of the Encoding Standard, decoded to UTF-8 and encoded from it.
+// Charsets: the encodings of the Encoding Standard and PDFDocEncoding, decoded to UTF-8 and encoded from it.
 
 #include "pr/charset.h"
 
@@ -14,6 +14,7 @@
 #include "pr/utf8.h"
 
 #include "charset/src/charset_labels.h"
+#include "charset/src/charset_pdf_doc.h"
 #if defined(PR_CHARSET_HAS_LEGACY)
 #include "charset/src/charset_tables.h"
 #endif
@@ -151,6 +152,20 @@ size_t asciiRun(const uint8_t* bytes, size_t size) {
             return at + prU64LowestBit(high) / 8;
     }
     while (at < size && bytes[at] < 0x80)
+        ++at;
+    return at;
+}
+
+// Returns true if `byte` decodes to itself in PDFDocEncoding: it is tab, line feed, carriage return or printable ASCII
+// (ISO 32000-2, Table D.3).
+constexpr bool isPdfDocItself(uint8_t byte) {
+    return byte == '\t' || byte == '\n' || byte == '\r' || (byte >= 0x20 && byte < 0x7f);
+}
+
+// Returns the length of the run of bytes that decode to themselves in PDFDocEncoding at the start of `bytes`.
+size_t pdfDocRun(const uint8_t* bytes, size_t size) {
+    size_t at = 0;
+    while (at < size && isPdfDocItself(bytes[at]))
         ++at;
     return at;
 }
@@ -731,6 +746,25 @@ bool isSingleByte(PrCharset charset) {
 
 #endif
 
+// The code points of a single-byte charset. Each byte below `first` is ASCII and decodes to itself.
+struct CharsetSingleByteTable {
+    // By byte from `first`: the code point as UTF-8 packed into a word, the bytes in order from the low byte and their
+    // count in the high byte, or zero for a byte that has none.
+    const uint32_t* PR_NULLABLE codePoints;
+    uint32_t first;
+};
+
+// Returns the table of a single-byte charset, or one whose code points are null if `charset` is not single-byte.
+CharsetSingleByteTable singleByteTable(PrCharset charset) {
+    if (charset == PrCharset_PdfDoc)
+        return {kCharsetPdfDoc, 0};
+#if defined(PR_CHARSET_HAS_LEGACY)
+    if (isSingleByte(charset))
+        return {kCharsetSingleByte[charset - kCharsetSingleByteFirst], 0x80};
+#endif
+    return {nullptr, 0};
+}
+
 // Returns true if the decoder holds no part of a sequence, so that the end of the input is no error.
 bool holdsNothing(const PrCharsetDecoder* d) {
     switch (d->charset) {
@@ -772,20 +806,21 @@ bool copiesRuns(PrCharset charset) {
 // Returns the length of the run of bytes at the start of `bytes` that decode to themselves when the decoder holds
 // nothing. The charset copies runs.
 size_t runLength(PrCharset charset, const uint8_t* bytes, size_t size) {
-    return charset == PrCharset_Utf8 ? utf8Run(bytes, size) : asciiRun(bytes, size);
+    if (charset == PrCharset_Utf8)
+        return utf8Run(bytes, size);
+    return charset == PrCharset_PdfDoc ? pdfDocRun(bytes, size) : asciiRun(bytes, size);
 }
 
-#if defined(PR_CHARSET_HAS_LEGACY)
-// Decodes the queue of a single-byte charset into `w`. Returns false at the first error of a fatal decoder.
-bool runSingleByte(PrCharsetDecoder* d, CharsetQueue* queue, CharsetWriter* w) {
-    const uint32_t* table = kCharsetSingleByte[d->charset - kCharsetSingleByteFirst];
+// Decodes the queue of a single-byte charset with `table` into `w`. Returns false at the first error of a fatal
+// decoder.
+bool runSingleByte(PrCharsetDecoder* d, CharsetQueue* queue, CharsetWriter* w, CharsetSingleByteTable table) {
     bool fatal = (d->flags & PrCharsetDecoderFlag_Fatal) != 0;
     const uint8_t* bytes = queue->bytes;
     size_t at = queue->at;
     while (at < queue->size) {
-        // A block of sixteen ASCII bytes is copied whole. Any other block is read a byte at a time, with ASCII packed
-        // as the table packs the rest, so that no branch depends on which a byte is.
-        if (queue->size - at >= 16) {
+        // A block of sixteen ASCII bytes is copied whole if ASCII decodes to itself. Any other block is read a byte at
+        // a time, with ASCII packed as the table packs the rest, so that no branch depends on which a byte is.
+        if (table.first == 0x80 && queue->size - at >= 16) {
             uint64_t words = loadUnaligned<uint64_t>(bytes + at) | loadUnaligned<uint64_t>(bytes + at + 8);
             if ((words & 0x8080808080808080ull) == 0) {
                 prMemCopy(w->out + w->size, bytes + at, 16);
@@ -797,7 +832,7 @@ bool runSingleByte(PrCharsetDecoder* d, CharsetQueue* queue, CharsetWriter* w) {
         size_t end = queue->size - at >= 16 ? at + 16 : queue->size;
         for (; at < end; ++at) {
             uint32_t byte = bytes[at];
-            uint32_t packed = byte < 0x80 ? byte | 0x01000000 : table[byte - 0x80];
+            uint32_t packed = byte < table.first ? byte | 0x01000000 : table.codePoints[byte - table.first];
             if (packed == 0) {
                 if (fatal) {
                     queue->at = at;
@@ -816,14 +851,11 @@ bool runSingleByte(PrCharsetDecoder* d, CharsetQueue* queue, CharsetWriter* w) {
     return true;
 }
 
-#endif
-
 // Decodes the queue into `w`. Returns false at the first error of a fatal decoder.
 bool run(PrCharsetDecoder* d, CharsetQueue* queue, CharsetWriter* w) {
-#if defined(PR_CHARSET_HAS_LEGACY)
-    if (isSingleByte(d->charset))
-        return runSingleByte(d, queue, w);
-#endif
+    CharsetSingleByteTable table = singleByteTable(d->charset);
+    if (table.codePoints != nullptr)
+        return runSingleByte(d, queue, w, table);
     bool fatal = (d->flags & PrCharsetDecoderFlag_Fatal) != 0;
     bool copies = copiesRuns(d->charset);
     for (;;) {
@@ -1145,8 +1177,12 @@ bool encodeOne(PrCharsetEncoder* e, uint32_t codePoint, CharsetBytes* b, uint32_
                 b->put(pointer / 94 + 0x21, pointer % 94 + 0x21);
                 return true;
             }
+#endif
         default: {
             // A single-byte charset, whose table holds each byte's code point as UTF-8.
+            CharsetSingleByteTable table = singleByteTable(e->charset);
+            if (table.codePoints == nullptr)
+                return false;
             char utf8[kPrUtf8MaxBytes];
             uint32_t width = prUtf8Encode(codePoint, utf8);
             if (width > 3)
@@ -1154,19 +1190,14 @@ bool encodeOne(PrCharsetEncoder* e, uint32_t codePoint, CharsetBytes* b, uint32_
             uint32_t packed = width << 24;
             for (uint32_t i = 0; i < width; ++i)
                 packed |= uint32_t(uint8_t(utf8[i])) << (8 * i);
-            const uint32_t* table = kCharsetSingleByte[e->charset - kCharsetSingleByteFirst];
-            for (uint32_t byte = 0; byte < 128; ++byte) {
-                if (table[byte] == packed) {
-                    b->put(byte + 0x80);
+            for (uint32_t byte = table.first; byte < 256; ++byte) {
+                if (table.codePoints[byte - table.first] == packed) {
+                    b->put(byte);
                     return true;
                 }
             }
             return false;
         }
-#else
-        default:
-            return false;
-#endif
     }
 }
 
@@ -1191,6 +1222,7 @@ bool prCharsetIsBuilt(PrCharset charset) {
         case PrCharset_Utf16Be:
         case PrCharset_Utf16Le:
         case PrCharset_XUserDefined:
+        case PrCharset_PdfDoc:
             return true;
         default:
             return false;
@@ -1330,9 +1362,10 @@ size_t prCharsetEncode(PrCharsetEncoder* encoder, PrStringView text, PrCharsetIn
     bool iso2022Jp = encoder->charset == PrCharset_Iso2022Jp;
     size_t at = 0;
     while (at < text.size) {
-        // ASCII encodes as itself, except in ISO-2022-JP, whose state decides what a byte means.
+        // A run of the bytes that decode to themselves encodes as itself, except in ISO-2022-JP, whose state decides
+        // what a byte means.
         if (!iso2022Jp) {
-            size_t length = asciiRun(bytes + at, text.size - at);
+            size_t length = runLength(encoder->charset, bytes + at, text.size - at);
             prMemCopy(out + b.size, bytes + at, length);
             b.size += length;
             at += length;
