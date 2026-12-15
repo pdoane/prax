@@ -1261,6 +1261,7 @@ bool drawsOver(PrDrawComposite composite) {
         case PrDrawComposite_SourceOver:
         case PrDrawComposite_Copy:
         case PrDrawComposite_SourceAtop:
+        case PrDrawComposite_Lighter:
         case PrDrawComposite_PlusLighter:
         case PrDrawComposite_PlusDarker:
             return true;

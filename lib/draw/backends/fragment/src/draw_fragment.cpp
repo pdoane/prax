@@ -362,7 +362,7 @@ void fragmentBuild(Fragment* f, const PrDrawList* list, const PrDrawPart& part, 
     // reads read snapshots of the layer.
     const PrDrawCommand* commands = prDrawListCommands(list) + part.first;
     uint32_t count = part.count;
-    bool destination = !f->targetReads && prDrawListReadsDestination(list, &part.transform);
+    bool destination = !f->targetReads && prDrawListReadsDestination(list, &part.transform, !w.extended);
     bool backdrops = prDrawListReadsBackdrop(list);
     bool root = width != 0 && height != 0 && (backdrops || destination);
     PrDrawLayerCause rootCause = backdrops ? PrDrawLayerCause_Backdrop : PrDrawLayerCause_Snapshot;

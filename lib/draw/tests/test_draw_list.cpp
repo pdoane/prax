@@ -292,7 +292,8 @@ TEST_CASE("a group in sRGB-linear is recorded as groups in sRGB, which one pop c
     prDrawListRelease(list);
 }
 
-TEST_CASE("a list reads the destination where it composites with it, and a clear does only at a clip's partial pixels") {
+TEST_CASE("a list reads the destination where it composites with it, plus-lighter only where the target does not "
+        "clamp, and a clear only at a clip's partial pixels") {
     const PrDrawTransform identity = prDrawTransformFromAffine2(prAffine2Identity());
     const PrDrawTransform half = prDrawTransformFromAffine2(prAffine2Translate(PrVec2{0.5f, 0}));
     const PrDrawTransform turned = prDrawTransformFromAffine2(prAffine2Rotate(0.3f));
@@ -300,10 +301,24 @@ TEST_CASE("a list reads the destination where it composites with it, and a clear
 
     PrDrawList* plain = prDrawListCreate();
     prDrawListRect(plain, PrRect{0, 0, 4, 4}, {.color = kRed});
-    CHECK_FALSE(prDrawListReadsDestination(plain, &identity));
+    CHECK_FALSE(prDrawListReadsDestination(plain, &identity, true));
     prDrawListRect(plain, PrRect{0, 0, 4, 4}, {.color = kRed, .blendMode = PrDrawBlendMode_Multiply});
-    CHECK(prDrawListReadsDestination(plain, &identity));
+    CHECK(prDrawListReadsDestination(plain, &identity, true));
     prDrawListRelease(plain);
+
+    // Plus-lighter adds as lighter into a target that clamps its channels, and reads one that does not, in an embedded
+    // list too.
+    PrDrawList* plus = prDrawListCreate();
+    prDrawListRect(plus, PrRect{0, 0, 4, 4}, {.color = kRed, .composite = PrDrawComposite_PlusLighter});
+    prDrawListFreeze(plus);
+    CHECK_FALSE(prDrawListReadsDestination(plus, &identity, true));
+    CHECK(prDrawListReadsDestination(plus, &identity, false));
+    PrDrawList* playsPlus = prDrawListCreate();
+    prDrawListEmbed(playsPlus, plus, PrDVec2{0, 0});
+    CHECK_FALSE(prDrawListReadsDestination(playsPlus, &identity, true));
+    CHECK(prDrawListReadsDestination(playsPlus, &identity, false));
+    prDrawListRelease(playsPlus);
+    prDrawListRelease(plus);
 
     PrDrawList* knockout = prDrawListCreate();
     PrDrawGroup group = prDrawGroupDefault();
@@ -311,16 +326,16 @@ TEST_CASE("a list reads the destination where it composites with it, and a clear
     prDrawListPushGroup(knockout, &group);
     prDrawListRect(knockout, PrRect{0, 0, 4, 4}, {.color = kRed});
     prDrawListPopGroup(knockout);
-    CHECK(prDrawListReadsDestination(knockout, &identity));
+    CHECK(prDrawListReadsDestination(knockout, &identity, true));
     prDrawListRelease(knockout);
 
     // A clear within a rectangle on pixels writes, until a transform moves its edges off them or turns it.
     PrDrawList* cleared = prDrawListCreate();
     prDrawListClearRect(cleared, PrRect{1, 1, 5, 5}, clear);
     prDrawListFreeze(cleared);
-    CHECK_FALSE(prDrawListReadsDestination(cleared, &identity));
-    CHECK(prDrawListReadsDestination(cleared, &half));
-    CHECK(prDrawListReadsDestination(cleared, &turned));
+    CHECK_FALSE(prDrawListReadsDestination(cleared, &identity, true));
+    CHECK(prDrawListReadsDestination(cleared, &half, true));
+    CHECK(prDrawListReadsDestination(cleared, &turned, true));
     prDrawListRelease(cleared);
 
     // An aliased clip covers whole pixels wherever its edges lie.
@@ -328,7 +343,7 @@ TEST_CASE("a list reads the destination where it composites with it, and a clear
     prDrawListPushClipRect(aliased, PrRect{0.25f, 0.25f, 8.5f, 8.5f}, PrDrawEdges_Aliased);
     prDrawListClearRect(aliased, PrRect{0, 0, 16, 16}, clear);
     prDrawListPopClip(aliased);
-    CHECK_FALSE(prDrawListReadsDestination(aliased, &identity));
+    CHECK_FALSE(prDrawListReadsDestination(aliased, &identity, true));
     prDrawListRelease(aliased);
 
     // A clear in an embedded list lies within the clips of the list that plays it.
@@ -339,9 +354,9 @@ TEST_CASE("a list reads the destination where it composites with it, and a clear
     prDrawListFreeze(inner);
     PrDrawList* outer = prDrawListCreate();
     prDrawListEmbed(outer, inner, PrDVec2{0, 0});
-    CHECK_FALSE(prDrawListReadsDestination(outer, &identity));
+    CHECK_FALSE(prDrawListReadsDestination(outer, &identity, true));
     prDrawListEmbed(outer, inner, PrDVec2{0.5, 0});
-    CHECK(prDrawListReadsDestination(outer, &identity));
+    CHECK(prDrawListReadsDestination(outer, &identity, true));
     prDrawListRelease(outer);
     prDrawListRelease(inner);
 }

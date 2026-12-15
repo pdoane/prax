@@ -924,6 +924,13 @@ PrGpuBlend prGpuBlendPremultiplied(void) {
     };
 }
 
+PrGpuBlend prGpuBlendAdditive(void) {
+    PrGpuBlend blend = prGpuBlendPremultiplied();
+    blend.colorTarget = PrGpuBlendFactor_One;
+    blend.alphaTarget = PrGpuBlendFactor_One;
+    return blend;
+}
+
 uint32_t prGpuVertexFormatSize(PrGpuVertexFormat format) {
     PR_ASSERT(format != PrGpuVertexFormat_None && format < PrGpuVertexFormat_Count);
     constexpr uint8_t kSizes[PrGpuVertexFormat_Count] = {

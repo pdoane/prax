@@ -330,6 +330,8 @@ bool emit(FragmentWalk& w, FragmentInstance instance, const FragmentInk& ink, co
     }
     if (ink.writes)
         instance.flags |= FragmentInstanceFlag_Writes;
+    if (ink.adds)
+        instance.flags |= FragmentInstanceFlag_Adds;
     instance.clip = fragmentClipRecord(w);
     FragmentClass c = FragmentClass_General;
     if ((w.f->reference & PrDrawFragmentReferenceFlag_GeneralPipeline) == 0) {
@@ -1536,6 +1538,17 @@ void drawCommand(FragmentWalk& w, const PrDrawCommand& c) {
     }
 }
 
+// Returns true if the walk draws into 8 bits per channel: the target of a frame that is not extended, or a layer of its
+// own that is neither precise nor single. Blending into such a layer clips each sum at one, as its format holds.
+bool drawsIntoBytes(const FragmentWalk& w) {
+    if (w.extended)
+        return false;
+    if (w.layers.last() == 0)
+        return true;
+    const FragmentLayer& l = w.b->layers.data[w.layers.last() - 1];
+    return !l.precise && !l.single && l.hostTexture == 0;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1600,7 +1613,9 @@ uint32_t fragmentTableOf(FragmentWalk& w, uint32_t texture) {
 
 FragmentInk fragmentInkOf(FragmentWalk& w, const FragmentPaint& r, const float color[PR_NONNULL 4]) {
     FragmentInk ink{fragmentRecordColor(w, PrColor{color[0], color[1], color[2], color[3]}), 0, false};
-    ink.reads = r.composite != PrDrawComposite_SourceOver || r.blendMode != PrDrawBlendMode_Normal || r.knockout != 0;
+    ink.reads = prDrawCompositeReadsDestination(PrDrawComposite(r.composite), PrDrawBlendMode(r.blendMode),
+        drawsIntoBytes(w)) || r.knockout != 0;
+    ink.adds = !ink.reads && (r.composite == PrDrawComposite_Lighter || r.composite == PrDrawComposite_PlusLighter);
     if (r.kind != FragmentPaintKind_Solid || ink.reads || r.groupMask != FragmentMask_None || r.map != 0) {
         w.b->paints.push(r);
         // The sampler follows from the record as it is drawn, whose tile modes a caller may set after it is made.

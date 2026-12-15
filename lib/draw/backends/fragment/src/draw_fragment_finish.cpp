@@ -103,8 +103,9 @@ bool trimBox(const FragmentInstance& n, PrIRect* out) {
 // one composited source-over. An instance with a paint record does not count: a record is there because the color alone
 // does not paint the instance.
 PrIRect trimOpaque(const FragmentFrameStorage& b, const FragmentInstance& n, PrIRect box) {
-    if (n.paint != 0 || (n.flags & (FragmentInstanceFlag_ReadsDestination | FragmentInstanceFlag_Writes)) != 0 ||
-            PrColor(n.color).a < 1)
+    constexpr FragmentInstanceFlags kNotOver =
+        FragmentInstanceFlag_ReadsDestination | FragmentInstanceFlag_Writes | FragmentInstanceFlag_Adds;
+    if (n.paint != 0 || (n.flags & kNotOver) != 0 || PrColor(n.color).a < 1)
         return PrIRect{};
     PrIRect whole = box;
     if ((n.flags & FragmentInstanceFlag_Coverage) == FragmentCoverage_Rect) {
@@ -531,13 +532,13 @@ void fragmentOrderClasses(FragmentWalk& w, const FragmentFrame& frame) {
         // could save no draw. Through slots, it also joins runs whose textures one draw binds, so only a pass of one
         // run is skipped. The check is one scan of the classes.
         bool gains = false;
-        uint32_t seen = uint32_t(1) << fragmentInstanceClass(instances[0]);
+        uint32_t seen = uint32_t(1) << fragmentInstanceBlend(instances[0]);
         FragmentSlotTextures bound = fragmentNoSlotTextures();
         if (w.f->slots)
             fragmentMergeSlotTextures(bound, fragmentInstanceTextures(&frame, instances[0]));
         for (uint32_t k = 1; k < pass.count && !gains; ++k) {
-            FragmentClass c = fragmentInstanceClass(instances[k]);
-            if (c == fragmentInstanceClass(instances[k - 1])) {
+            uint32_t c = fragmentInstanceBlend(instances[k]);
+            if (c == fragmentInstanceBlend(instances[k - 1])) {
                 if (w.f->slots)
                     gains = !fragmentMergeSlotTextures(bound, fragmentInstanceTextures(&frame, instances[k]));
                 continue;
@@ -557,6 +558,7 @@ void fragmentOrderClasses(FragmentWalk& w, const FragmentFrame& frame) {
             const FragmentInstance& n = instances[k];
             next.data[k] = kArrayMissing;
             FragmentClass c = fragmentInstanceClass(n);
+            bool adds = (n.flags & FragmentInstanceFlag_Adds) != 0;
             PrIRect box = fragmentInstancePixels(n, PrVec2{0, 0}, surface);
             if (n.clip != 0)
                 box = prIRectIntersect(box, prIRectRoundOut(b.clips.data[n.clip - 1].rect));
@@ -569,7 +571,8 @@ void fragmentOrderClasses(FragmentWalk& w, const FragmentFrame& frame) {
             uint32_t joined = kArrayMissing;
             for (uint32_t j = open; j-- > 0 && joined == kArrayMissing;) {
                 FragmentClassRun& run = runs.data[window[j]];
-                if (run.instanceClass == c && (!w.f->slots || fragmentMergeSlotTextures(run.textures, textures)))
+                if (run.instanceClass == c && run.adds == adds &&
+                        (!w.f->slots || fragmentMergeSlotTextures(run.textures, textures)))
                     joined = window[j];
                 else if (!prIRectIsEmpty(prIRectIntersect(run.bounds, box)))
                     break;
@@ -582,7 +585,14 @@ void fragmentOrderClasses(FragmentWalk& w, const FragmentFrame& frame) {
                 run.bounds = prIRectUnion(run.bounds, box);
                 continue;
             }
-            runs.push(FragmentClassRun{.instanceClass = c, .bounds = box, .first = k, .last = k, .textures = textures});
+            runs.push(FragmentClassRun{
+                .instanceClass = c,
+                .adds = adds,
+                .bounds = box,
+                .first = k,
+                .last = k,
+                .textures = textures,
+            });
             if (fixed)
                 continue;
             if (open == kClassWindow) {

@@ -4574,6 +4574,112 @@ TEST_CASE("the fragment renderer renders colors past white into a half-float tar
     });
 }
 
+TEST_CASE("the fragment renderer adds with lighter by blending, clipped by an 8-bit target and kept by a half-float one, "
+        "and plus-lighter by blending only into 8 bits") {
+    // In 8 bits: two halves overlap over an opaque square and over transparency, and an ellipse adds with its edges.
+    PrDrawList* list = prDrawListCreate();
+    prDrawListRect(list, PrRect{0, 0, 32, 32}, {.color = PrColor{0.25f, 0.5f, 0.75f, 1}});
+    PrColor half{1, 0.75f, 0.25f, 0.5f};
+    prDrawListRect(list, PrRect{8, 4, 40, 28}, {.color = half, .composite = PrDrawComposite_Lighter});
+    prDrawListRect(list, PrRect{24, 4, 56, 28}, {.color = half, .composite = PrDrawComposite_Lighter});
+    prDrawListEllipse(list, PrVec2{50, 22}, PrVec2{9, 5}, 0.3f,
+        {.color = PrColor{0, 0.25f, 0.5f, 0.5f}, .composite = PrDrawComposite_Lighter});
+    // Two plus-lighter halves overlap along the bottom, in both lists.
+    auto addPlusLighter = [](PrDrawList* into, PrColor color) {
+        prDrawListRect(into, PrRect{0, 28, 16, 32}, {.color = color, .composite = PrDrawComposite_PlusLighter});
+        prDrawListRect(into, PrRect{8, 28, 24, 32}, {.color = color, .composite = PrDrawComposite_PlusLighter});
+    };
+    addPlusLighter(list, half);
+    // In half floats: two halves of a color past white overlap over transparency, and the ellipse adds to one half, so
+    // that each sum's alpha stays within one, where the cpu backend, which caps alpha at one, is the reference.
+    PrDrawList* wideList = prDrawListCreate();
+    PrColor bright{2, 1, 0.5f, 0.5f};
+    prDrawListRect(wideList, PrRect{8, 4, 40, 28}, {.color = bright, .composite = PrDrawComposite_Lighter});
+    prDrawListRect(wideList, PrRect{24, 4, 56, 28}, {.color = bright, .composite = PrDrawComposite_Lighter});
+    prDrawListEllipse(wideList, PrVec2{50, 22}, PrVec2{9, 5}, 0.3f,
+        {.color = PrColor{0, 0.25f, 0.5f, 0.5f}, .composite = PrDrawComposite_Lighter});
+    addPlusLighter(wideList, bright);
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        // Each sum clips at one, and no instance reads the destination.
+        Device device(gpuDevice, 64, 32);
+        Array<uint8_t> drawn = device.render(list);
+        // The backends differ at the ellipse's edges by their coverage.
+        CHECK(maxChannelDifference(drawn, cpuRender(list, 64, 32)) <= 8);
+        auto at = [&](uint32_t x, uint32_t y, uint32_t k) { return drawn[(y * 64 + x) * 4 + k]; };
+        // Over the square in the overlap: 0.25 + 1, 0.5 + 0.75 and 0.75 + 0.25 clip at one.
+        CHECK(at(28, 16, 0) == 255);
+        CHECK(at(28, 16, 1) == 255);
+        CHECK(at(28, 16, 2) == 255);
+        // Over the square, one half: 0.25 + 0.5, 0.5 + 0.375, 0.75 + 0.125, each term rounded to 8 bits.
+        CHECK(at(12, 16, 0) == doctest::Approx(191).epsilon(0.01));
+        CHECK(at(12, 16, 1) == doctest::Approx(223).epsilon(0.01));
+        CHECK(at(12, 16, 2) == doctest::Approx(223).epsilon(0.01));
+        // Over transparency, the halves sum to the opaque color.
+        CHECK(at(36, 8, 0) == 255);
+        CHECK(at(36, 8, 1) == doctest::Approx(191).epsilon(0.01));
+        CHECK(at(36, 8, 3) == 255);
+        PrDrawStats stats = device.stats();
+        CHECK(pipelineStats(stats, "add").primitives == 3 + 2);
+        CHECK(pipelineStats(stats, "read").primitives == 0);
+        CHECK(pipelineStats(stats, "snapshot").primitives == 0);
+        CHECK(stats.layers == 0);
+
+        constexpr uint32_t kWidth = 64;
+        constexpr uint32_t kHeight = 32;
+        PrDrawRenderer* renderer = createRenderer(gpuDevice);
+        PrGpuTextureDesc textureDesc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_RgbaF16),
+            PrUVec2{kWidth, kHeight}, PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+        PrGpuTexture texture{};
+        REQUIRE(prGpuTextureCreate(gpuDevice, &textureDesc, &texture) == PrStatus_Ok);
+        PrDrawFrame* frame = prDrawFrameCreate(renderer);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(gpuDevice, nullptr, &commands));
+        PrDrawTarget target{.extent = {kWidth, kHeight}, .format = PrPixelFormat_RgbaF16, .commands = commands};
+        REQUIRE(prDrawFramePrepare(frame, wideList, &target) == PrStatus_Ok);
+        PrGpuPassDesc pass = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
+        PrGpuPass* encoder = beginPass(commands, &pass);
+        prDrawFrameRender(frame, encoder, PrIVec2{0, 0});
+        endPass(encoder, &pass);
+        gpuSubmitAndWait(commands);
+        Array<PrFloat16> wide(size_t(kWidth) * kHeight * 4);
+        gpuTextureRead(gpuDevice, texture, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0},
+            PrPixels{reinterpret_cast<uint8_t*>(wide.data()), size_t(kWidth) * 8, {kWidth, kHeight}});
+        Array<PrFloat16> expected(wide.count());
+        PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
+        PrPixels into{reinterpret_cast<uint8_t*>(expected.data()), size_t(kWidth) * 8, {kWidth, kHeight}};
+        REQUIRE(prDrawRendererRenderPixels(cpu, wideList, into, PrPixelFormat_RgbaF16) == PrStatus_Ok);
+        prDrawRendererDestroy(cpu);
+        auto value = [&](uint32_t x, uint32_t y, uint32_t k) {
+            return prFloat16ToFloat(wide[(y * kWidth + x) * 4 + k]);
+        };
+        // Plus-lighter reads the destination in half floats, and clips its sums at one.
+        CHECK(pipelineStats(prDrawFrameStats(frame), "add").primitives == 3);
+        CHECK(pipelineStats(prDrawFrameStats(frame), "read").primitives +
+            pipelineStats(prDrawFrameStats(frame), "snapshot").primitives == 2);
+        CHECK(value(12, 30, 0) == doctest::Approx(1.0f));
+        CHECK(value(12, 30, 1) == doctest::Approx(1.0f));
+        CHECK(value(12, 30, 3) == doctest::Approx(1.0f));
+        CHECK(value(4, 30, 0) == doctest::Approx(1.0f));
+        // The halves sum to (2, 1, 0.5) at alpha one, past white.
+        CHECK(value(36, 8, 0) == doctest::Approx(2.0f).epsilon(0.01));
+        CHECK(value(36, 8, 1) == doctest::Approx(1.0f).epsilon(0.01));
+        CHECK(value(36, 8, 2) == doctest::Approx(0.5f).epsilon(0.01));
+        CHECK(value(36, 8, 3) == doctest::Approx(1.0f).epsilon(0.01));
+        // The backends differ only at the ellipse's edges, by their coverage.
+        uint32_t differing = 0;
+        for (uint32_t i = 0; i < uint32_t(wide.count()); ++i) {
+            float b = prFloat16ToFloat(expected[i]);
+            differing += prF32Abs(prFloat16ToFloat(wide[i]) - b) > 32.0f / 255 * max(1.0f, prF32Abs(b)) ? 1 : 0;
+        }
+        CHECK(double(differing) / double(kWidth * kHeight) <= 0.01);
+        prDrawFrameDestroy(frame);
+        prDrawRendererDestroy(renderer);
+        prGpuTextureRelease(gpuDevice, texture);
+    });
+    prDrawListRelease(wideList);
+    prDrawListRelease(list);
+}
+
 TEST_CASE("the fragment renderer draws a group into the host's texture, which keeps each revision's contents once") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 8, 8);

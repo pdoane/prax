@@ -38,6 +38,13 @@ bool prDrawCompositeIsUnbounded(PrDrawComposite composite) {
     }
 }
 
+bool prDrawCompositeReadsDestination(PrDrawComposite composite, PrDrawBlendMode blend, bool clamped) {
+    if (blend != PrDrawBlendMode_Normal)
+        return true;
+    return composite != PrDrawComposite_SourceOver && composite != PrDrawComposite_Lighter &&
+        !(clamped && composite == PrDrawComposite_PlusLighter);
+}
+
 PrDrawSource prDrawSourceList(PrDrawList* list, PrRect rect) {
     PrDrawSource source{};
     drawListFreeze(list);

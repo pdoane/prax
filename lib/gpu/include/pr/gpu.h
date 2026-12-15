@@ -1059,6 +1059,9 @@ typedef struct PrGpuBlend {
 // Returns blending of premultiplied colors: one and one minus source alpha, for color and alpha alike.
 PrGpuBlend prGpuBlendPremultiplied(void);
 
+// Returns blending that adds the source to the target: one and one, for color and alpha alike.
+PrGpuBlend prGpuBlendAdditive(void);
+
 // What the stencil test does to a stencil value.
 enum {
     PrGpuStencilOp_Keep,

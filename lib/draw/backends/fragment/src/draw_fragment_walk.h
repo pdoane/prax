@@ -273,6 +273,7 @@ struct FragmentTrimChange {
 // `textures` holds what they read, which one draw binds.
 struct FragmentClassRun {
     FragmentClass instanceClass;
+    bool adds;
     PrIRect bounds;
     uint32_t first;
     uint32_t last;
@@ -428,6 +429,7 @@ struct FragmentInk {
     uint32_t paint;             // the paint record's index plus one, or zero for the color alone
     bool reads;                 // true if its compositing reads the destination
     bool writes;                // true if it replaces the destination with no blending (FragmentInstanceFlag_Writes)
+    bool adds;                  // true if it adds to the destination (FragmentInstanceFlag_Adds)
 };
 
 // Returns the ink of the record and the premultiplied color. The record is added only if the color alone cannot paint
