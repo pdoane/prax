@@ -11,6 +11,7 @@
 #include "pr/sort.h"
 #include "pr/text_buffer.h"
 
+#include "css/src/css_animate.h"
 #include "css/src/css_at_rule.h"
 #include "css/src/css_counter.h"
 #include "css/src/css_counter_pass.h"
@@ -880,6 +881,15 @@ void commit(PrCssPresentation* r, uint32_t pages) {
 }
 
 } // namespace
+
+void cssPresentationSetPagination(PrCssPresentation* presentation, const PrLayoutPagination* PR_NULLABLE pagination) {
+    prLayoutTreeSetPagination(presentation->tree, pagination);
+    bool compositing = pagination == nullptr;
+    if (compositing == presentation->compositing)
+        return;
+    presentation->compositing = compositing;
+    cssAnimateCompositingChanged(presentation);
+}
 
 void cssPresentationSetPageMargins(PrCssPresentation* presentation, const CssPageBoxes& boxes, bool boxesChanged) {
     PrCssPresentation* r = presentation;

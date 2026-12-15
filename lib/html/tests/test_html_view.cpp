@@ -2,6 +2,7 @@
 #include "pr/checksum.h"
 #include "pr/compress_select.h"
 #include "pr/css_presentation.h"
+#include "pr/css_resize_observer.h"
 #include "pr/css_view.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_list.h"
@@ -122,8 +123,10 @@ struct Viewed {
     double now = 0;                 // the page's clock, in milliseconds
     VariableClock clock{&now};
     uint32_t presented = 0;
-    uint32_t wanted = 0;      // the times the compositor came to want a frame
-    Array<uint8_t> pixels;    // the last frame presented, 40 by 40
+    uint32_t wanted = 0;         // the times the compositor came to want a frame
+    uint32_t frames = 0;         // the frames that the view committed
+    PrHtmlViewFrameStats last{}; // the last of them
+    Array<uint8_t> pixels;       // the last frame presented, 40 by 40
 
     // The link that the host reports visited, or null for none.
     const PrDomElement* PR_NULLABLE visited = nullptr;
@@ -183,7 +186,17 @@ struct Viewed {
             .canvasFilled = true,
         };
         compositor = prLayoutCompositorCreate(&compositorDesc);
-        PrHtmlViewDesc viewDesc{.page = page, .compositor = compositor, .embed = embed};
+        PrHtmlViewDesc viewDesc{
+            .page = page,
+            .compositor = compositor,
+            .embed = embed,
+            .presented = [](void* PR_NULLABLE context, const PrHtmlViewFrameStats* frame) {
+                Viewed* viewed = static_cast<Viewed*>(context);
+                ++viewed->frames;
+                viewed->last = *frame;
+            },
+            .presentedContext = this,
+        };
         view = prHtmlViewCreate(&viewDesc);
     }
 
@@ -206,8 +219,7 @@ struct Viewed {
         PrAppUserPreferences preferences = prAppUserPreferencesDefault();
         preferences.reducedMotion = true;
         prHtmlViewSetUserPreferences(view, &preferences);
-        prHtmlViewUpdate(view);
-        settle();
+        frame();
     }
 
     // Gives the view `event` as the platform does, at the time of the page's clock unless the event names its own.
@@ -274,10 +286,19 @@ struct Viewed {
         return element;
     }
 
-    // Waits for the job under way, and returns the update that commits it.
-    PrHtmlViewUpdate settle() {
-        prHtmlViewWait(view);
-        return prHtmlViewUpdate(view);
+    // Runs now the rendering update that the page's event loop would run next, if it would run one, which commits the
+    // view's frame. Returns true if the view committed a frame.
+    bool frame() {
+        uint32_t before = frames;
+        prHtmlViewFlush(view);
+        return frames != before;
+    }
+
+    // Runs rendering updates until the page wants no other, for a page whose animations end.
+    void settle() {
+        for (uint32_t i = 0; i < 16 && prHtmlPageRendersNext(page); ++i)
+            prHtmlViewFlush(view);
+        CHECK_FALSE(prHtmlPageRendersNext(page));
     }
 
     bool matches(const char* id, const char* selector) {
@@ -294,17 +315,16 @@ struct ViewedSvg : Viewed {
         update();
     }
 
+    // The work of the frame that the last update committed, or none if it committed none.
+    PrCssPresentationStats updated{};
+
     // Brings the view up to date, checks the presentation against a full recomputation, and returns the nodes of SVG
-    // trees that the update built.
+    // trees that the frame built.
     uint32_t update() {
-        // The stats are those of the last update that started a job.
-        bool started = prHtmlViewUpdate(view).started;
-        settle();
-        uint32_t built = started ? prCssPresentationStats(prHtmlPagePresentation(page)).svgNodesBuilt : 0;
-        prHtmlViewUpdate(view);
-        settle();
+        updated = frame() ? last.style : PrCssPresentationStats{};
+        frame();
         CHECK(verified(prHtmlPagePresentation(page)));
-        return built;
+        return updated.svgNodesBuilt;
     }
 
     void set(const char* id, const char* name, const char* value) { prDomElementSetAttribute(byId(id), name, value); }
@@ -426,7 +446,7 @@ String hitAt(Viewed& page, double x, double y) {
 void clickAt(Viewed& page, PrVec2 point) {
     PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = point}};
     page.input(event);
-    prHtmlViewUpdate(page.view);
+    page.frame();
     event.kind = PrAppEventKind_PointerDown;
     page.input(event);
     event.kind = PrAppEventKind_PointerUp;
@@ -569,8 +589,7 @@ uint32_t paged(Viewed& v) {
 // and a present.
 void frameOf(Viewed& page) {
     prHtmlViewSetViewport(page.view, PrVec2{800, 600});
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     prLayoutCompositorFrame(page.compositor);
 }
 
@@ -760,7 +779,7 @@ struct Input {
     void drag(PrVec2 point, PrVec2 to, uint32_t clicks = 1, PrAppModifierFlags modifiers = 0) {
         PrAppEvent event{.kind = PrAppEventKind_PointerMove, .modifiers = modifiers, .pointer = {.position = point}};
         page.input(event);
-        prHtmlViewUpdate(page.view);
+        page.frame();
         event.kind = PrAppEventKind_PointerDown;
         event.pointer.clicks = clicks;
         page.input(event);
@@ -846,40 +865,61 @@ TEST_CASE("a change to an SVG font rebuilds only the text that reads its family"
     CHECK(viewed.update() != 0);
 }
 
-TEST_CASE("a view commits each job's scene to its compositor, and starts a job only where something changed") {
+TEST_CASE("a view commits a frame at each rendering update that something changed for, and no other") {
     Viewed page("<style>body { margin: 0 } #a { height: 10px }</style><div id=a></div>");
-    PrHtmlViewUpdate first = prHtmlViewUpdate(page.view);
-    CHECK(first.started);
-    CHECK_FALSE(first.committed);
-    PrHtmlViewUpdate committed = page.settle();
-    CHECK(committed.committed);
-    CHECK(committed.layout.blocksLaidOut != 0);
-    CHECK_FALSE(committed.started);
-    // Nothing changed, so nothing starts.
-    PrHtmlViewUpdate idle = prHtmlViewUpdate(page.view);
-    CHECK_FALSE(idle.started);
-    CHECK_FALSE(idle.committed);
+    REQUIRE(page.frame());
+    CHECK(page.last.laidOut);
+    CHECK(page.last.layout.blocksLaidOut != 0);
+    CHECK(page.last.documents == 1);
+    // Nothing changed, so no rendering update runs.
+    CHECK_FALSE(prHtmlPageRendersNext(page.page));
+    CHECK_FALSE(page.frame());
     prLayoutCompositorFrame(page.compositor);
     CHECK(page.presented == 1);
 
-    // A change starts a job, whose scene the next update commits.
+    // A change brings a rendering update, which restyles what changed and commits its frame.
     prDomElementSetAttribute(page.byId("a"), "style", "height: 20px");
-    PrHtmlViewUpdate changed = prHtmlViewUpdate(page.view);
-    CHECK(changed.started);
-    CHECK(changed.style.elementsStyled == 1);
-    CHECK(page.settle().committed);
+    CHECK(prHtmlPageRendersNext(page.page));
+    REQUIRE(page.frame());
+    CHECK(page.last.style.elementsStyled == 1);
+}
+
+TEST_CASE("a view settles once a frame shows its documents as they are, which an animation's time does not unsettle") {
+    Viewed page("<style>body { margin: 0 } @keyframes grow { to { width: 30px } }"
+        "#a { width: 10px; height: 10px; animation: grow 1s infinite }</style><div id=a></div><div id=b></div>");
+    CHECK(prHtmlViewOutput(page.view).settling);
+    REQUIRE(page.frame());
+    CHECK_FALSE(prHtmlViewOutput(page.view).settling);
+    // The animation renders at each update, and a frame that shows its time is settled.
+    CHECK(prHtmlPageRendersNext(page.page));
+    page.frame();
+    CHECK_FALSE(prHtmlViewOutput(page.view).settling);
+    // A change unsettles the view until the frame of the next rendering update shows it.
+    prDomElementSetAttribute(page.byId("b"), "style", "height: 20px");
+    CHECK(prHtmlViewOutput(page.view).settling);
+    REQUIRE(page.frame());
+    CHECK_FALSE(prHtmlViewOutput(page.view).settling);
+}
+
+TEST_CASE("a view of a render-blocked document settles once a frame shows the document") {
+    Array<uint8_t> sheet;
+    Viewed page("<link rel=stylesheet href=a.css><p>x", nullptr, &sheet, true, "https://example.test/");
+    REQUIRE(prHtmlPageIsRenderBlocked(page.page));
+    CHECK(prHtmlViewOutput(page.view).settling);
+    page.answer("a.css", "p { color: red }", "text/css");
+    CHECK(prHtmlViewOutput(page.view).settling);
+    REQUIRE(page.frame());
+    CHECK_FALSE(prHtmlViewOutput(page.view).settling);
 }
 
 TEST_CASE("a view's viewport is the window's media environment and the extent the document is laid out in") {
     Viewed page("<style>body { margin: 0 } #a { height: 10px } @media (max-width: 500px) { #a { height: 30px } }"
         "</style><div id=a></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(prCssElementGetBoundingClientRect(page.byId("a")).height == 10.0);
     CHECK(prCssElementGetBoundingClientRect(page.byId("a")).width == 800.0);
     prHtmlViewSetViewport(page.view, PrVec2{400, 300});
-    CHECK(prHtmlViewUpdate(page.view).started);
-    page.settle();
+    CHECK(page.frame());
     CHECK(prCssElementGetBoundingClientRect(page.byId("a")).height == 30.0);
     CHECK(prCssElementGetBoundingClientRect(page.byId("a")).width == 400.0);
 }
@@ -904,7 +944,8 @@ TEST_CASE("a view embedded in a slot of another scene commits its document for t
     PrLayoutRoot viewport{root, prLayoutVecFromPx(PrVec2{40, 40})};
     prLayoutTreeLayout(outer, &viewport, 1);
     const PrLayoutScene* scene = prLayoutTreeScene(outer);
-    PrLayoutCommit commit{.scene = scene, .transform = prAffine2Identity()};
+    PrLayoutCommitScene committed{.scene = scene, .transform = prAffine2Identity()};
+    PrLayoutCommit commit{.scenes = &committed, .sceneCount = 1};
     prLayoutCompositorCommit(page.compositor, &commit);
     // The document lays out in 10 by 10 CSS pixels at a zoom of 2, which fill the slot.
     prHtmlViewSetViewport(page.view, PrVec2{10, 10});
@@ -931,8 +972,7 @@ TEST_CASE("an inline box split by a block has its parts and its row as client re
         "<div class=w><span id=tall><b style='width: 100px'></b><div style='height: 100px'></div>"
         "<b style='width: 200px'></b></span></div><div class=w><span id=split>ab<div>c</div>d</span></div>"
         "<div class=w><span id=alone><div></div></span></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     // A row with no height widens no bounds; one with height does.
     CHECK(prCssElementGetBoundingClientRect(page.byId("empty")).width == 200.0);
     CHECK(prCssElementGetBoundingClientRect(page.byId("tall")).width == 500.0);
@@ -962,8 +1002,7 @@ TEST_CASE("client rects and hit tests follow a projected box, cut where it passe
         "#c { width: 40px; height: 40px; transform: rotateY(30deg) }#q { perspective: 10px; width: 40px; height: 40px }"
         "#d { width: 40px; height: 40px; transform: rotateY(45deg) }</style>"
         "<div id=p><div id=c></div></div><div id=q><div id=d></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     // At 30deg, the left edge comes toward the eye at w = 0.75 and the right edge goes away at w = 1.25.
     PrDomRect turned = prCssElementGetBoundingClientRect(page.byId("c"));
     CHECK(turned.x == doctest::Approx(20 - 17.3205 / 0.75).epsilon(0.01));
@@ -978,25 +1017,39 @@ TEST_CASE("client rects and hit tests follow a projected box, cut where it passe
     CHECK(cut.x + cut.width == doctest::Approx(20 + 14.1421 / 2.4142).epsilon(0.01));
 }
 
-TEST_CASE("the offsets a compositor scrolls to reach the document at the view's next update") {
+TEST_CASE("the offsets a compositor scrolls to reach the document at the next rendering update") {
     Viewed page("<div style='height: 5000px'></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 100})).y.raw ==
         prLayoutUnitFromPx(100).raw);
-    // The scroll applies to the document immediately and needs no job, since no scene holds an offset.
-    CHECK_FALSE(prHtmlViewUpdate(page.view).started);
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 0.0);
+    CHECK(prHtmlPageRendersNext(page.page));
+    page.frame();
     CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 100.0);
 }
 
-TEST_CASE("the offsets a document scrolls itself to reach the compositor at the view's next update, with no job") {
+TEST_CASE("a compositor's scroll of a document that a navigation has since replaced moves nothing") {
     Viewed page("<div style='height: 5000px'></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
+    prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 100}));
+    // The new document takes the window's place before the compositor's scroll reaches the old one, and is laid out, as
+    // a script's read of its geometry lays it out.
+    REQUIRE(prHtmlPageLoad(page.page, "<div id=d style='height: 5000px'></div>", "about:blank", nullptr) ==
+        PrStatus_Ok);
+    prCssElementGetBoundingClientRect(page.byId("d"));
+    page.frame();
+    CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 0.0);
+    // The new document's frame is the compositor's, which scrolls it from its own top.
+    CHECK(prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, -50})).y.raw == 0);
+}
+
+TEST_CASE("the offsets a document scrolls itself to reach the compositor with the frame of the next rendering update") {
+    Viewed page("<div style='height: 5000px'></div>");
+    page.frame();
     PrHtmlWindow* window = prHtmlPageWindow(page.page);
     PrCssScrollToOptions to{.hasTop = true, .top = 100};
     prHtmlWindowScroll(window, &to);
-    CHECK_FALSE(prHtmlViewUpdate(page.view).started);
+    CHECK(page.frame());
     // The compositor shows the document at 100: scrolling back to the top moves it all the way.
     CHECK(prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, -150})).y.raw ==
         prLayoutUnitFromPx(-100).raw);
@@ -1004,8 +1057,7 @@ TEST_CASE("the offsets a document scrolls itself to reach the compositor at the 
 
 TEST_CASE("a view routes the pointer to the elements under it") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     Heard heard;
     PrDomEventListener listener = recorder(&heard);
     PrDomEventTarget* a = prDomNodeAsEventTarget(prDomElementAsNode(page.byId("a")));
@@ -1017,11 +1069,11 @@ TEST_CASE("a view routes the pointer to the elements under it") {
     PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{10, 10}}};
     CHECK(page.input(event) == PrHtmlViewEventResult_Handled);
     CHECK_FALSE(page.matches("a", ":hover"));
-    prHtmlViewUpdate(page.view);
+    page.frame();
     CHECK(page.matches("a", ":hover"));
     event.pointer.position = PrVec2{10, 60};
     page.input(event);
-    prHtmlViewUpdate(page.view);
+    page.frame();
     CHECK_FALSE(page.matches("a", ":hover"));
     CHECK(page.matches("b", ":hover"));
 
@@ -1068,8 +1120,7 @@ TEST_CASE("the first focusable element with autofocus is focused at the next ren
     PrDomNode* root = prDomDocumentAsNode(page.document());
     // The rendering update flushes the candidates, as the next frame of the window would.
     auto frame = [&] {
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         htmlFocusFlushAutofocus(page.document());
     };
     frame();
@@ -1240,7 +1291,7 @@ TEST_CASE("a composition marks its text in a textarea, and commits it once, ahea
 
 TEST_CASE("a drag in a textarea extends its selection from the press") {
     EditedArea e("<style>body { margin: 0 }</style><textarea id=t cols=40>abcdefghij</textarea>");
-    e.page.settle();
+    e.page.frame();
     clickAt(e.page, PrVec2{6, 8});
     uint32_t start = prHtmlTextControlSelectionStart(e.area);
     PrAppEvent event{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{6, 8}}};
@@ -1248,14 +1299,14 @@ TEST_CASE("a drag in a textarea extends its selection from the press") {
     event.kind = PrAppEventKind_PointerMove;
     event.pointer.position = PrVec2{60, 8};
     e.page.input(event);
-    prHtmlViewUpdate(e.page.view);
+    e.page.frame();
     CHECK(prHtmlTextControlSelectionStart(e.area) == start);
     CHECK(prHtmlTextControlSelectionEnd(e.area) > start);
 }
 
 TEST_CASE("a text control's multi-click selects a word, a line, and the text") {
     EditedArea e("<style>body { margin: 0 }</style><textarea id=t cols=40>alpha beta\ngamma</textarea>");
-    e.page.settle();
+    e.page.frame();
     const uint32_t kClickCounts[] = {2u, 3u, 4u};
     for (uint32_t clicks : kClickCounts) {
         CAPTURE(clicks);
@@ -1275,7 +1326,7 @@ TEST_CASE("a text control's multi-click selects a word, a line, and the text") {
 
 TEST_CASE("the keys of a text control move by line and by word, and delete by word") {
     EditedArea e("<style>body { margin: 0 }</style><textarea id=t cols=40 rows=3>one two\nthree</textarea>");
-    e.page.settle();
+    e.page.frame();
     auto key = [&](PrAppKey k, PrAppModifierFlags modifiers = 0) {
         PrAppEvent event{.kind = PrAppEventKind_KeyDown, .modifiers = modifiers, .keyboard = {.key = k}};
         e.page.input(event);
@@ -1298,9 +1349,9 @@ TEST_CASE("the keys of a text control move by line and by word, and delete by wo
     CHECK(valueOf(e.area) == "one two\n");
 }
 
-TEST_CASE("a view asks for frames until a selection that a press made is shown, with no caret to blink") {
+TEST_CASE("a page renders until a selection that a press made is shown, with no caret to blink") {
     EditedArea e("<style>body { margin: 0 }</style><textarea id=t cols=40>alpha beta</textarea>");
-    e.page.settle();
+    e.page.frame();
     const uint32_t kClickCounts[] = {1u, 2u};
     for (uint32_t clicks : kClickCounts) {
         PrAppEvent event{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 8}, .clicks = clicks}};
@@ -1309,24 +1360,22 @@ TEST_CASE("a view asks for frames until a selection that a press made is shown, 
         e.page.input(event);
     }
     CHECK(prHtmlTextControlSelectionEnd(e.area) > prHtmlTextControlSelectionStart(e.area));
-    // The press is a change, then a job, and then the job's scene, which shows the selection.
-    CHECK(prHtmlViewOutput(e.page.view).wantsFrame);
-    e.page.settle();
-    CHECK(prHtmlViewOutput(e.page.view).wantsFrame);
-    e.page.settle();
-    CHECK(!prHtmlViewOutput(e.page.view).wantsFrame);
+    // The press is a change, which the next rendering update shows, and then nothing is left to show.
+    CHECK(prHtmlPageRendersNext(e.page.page));
+    CHECK(e.page.frame());
+    CHECK_FALSE(prHtmlPageRendersNext(e.page.page));
+    CHECK(prClockTimeIsNone(prHtmlViewOutput(e.page.view).frameTime));
 }
 
 TEST_CASE("typing keeps the caret in view") {
     EditedArea e("<style>body { margin: 0 }</style><input id=t style='width: 40px'>");
-    e.page.settle();
-    e.page.settle();
+    e.page.frame();
+    e.page.frame();
     CHECK(prCssElementScrollLeft(e.area) == 0);
     for (char c : String("a long value that overflows the field")) {
         char text[2] = {c, 0};
         e.page.send(press(PrAppKey(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c), PrAppKeyCode_KeyA, text));
-        e.page.settle();
-        e.page.settle();
+        e.page.frame();
     }
     CHECK(prCssElementScrollLeft(e.area) > 0);
     // The caret stands at the end, within the rounding of the integer widths.
@@ -1335,20 +1384,19 @@ TEST_CASE("typing keeps the caret in view") {
 
 TEST_CASE("a textarea scrolls to a caret that typing moves past its last line") {
     EditedArea e("<style>body { margin: 0 }</style><textarea id=t rows=2></textarea>");
-    e.page.settle();
-    e.page.settle();
+    e.page.frame();
+    e.page.frame();
     for (uint32_t i = 0; i < 8; ++i) {
         e.page.send(press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
-        e.page.settle();
-        e.page.settle();
+        e.page.frame();
     }
     CHECK(prCssElementScrollTop(e.area) > 0);
 }
 
 TEST_CASE("a host that paints the document itself shows a selection at once, with no update and no pointer move") {
     EditedArea e("<style>body { margin: 0 }</style><textarea id=t cols=40>alpha beta</textarea>");
-    e.page.settle();
-    e.page.settle();
+    e.page.frame();
+    e.page.frame();
     PrCssPresentation* presentation = prHtmlPagePresentation(e.page.page);
     PrLayoutNode text = prCssPresentationFieldText(presentation, e.area);
     PrLayoutTree* tree = prCssPresentationTree(presentation);
@@ -1367,43 +1415,42 @@ TEST_CASE("a host that paints the document itself shows a selection at once, wit
     prLayoutCompositorPlay(e.page.compositor, 0, prAffine2Identity(), list);
     prDrawListRelease(list);
     CHECK(prLayoutNodeHighlights(tree, text, nullptr, 0) == 1);
-    CHECK(!prHtmlViewOutput(e.page.view).wantsFrame);
+    CHECK_FALSE(prHtmlPageRendersNext(e.page.page));
 }
 
 TEST_CASE("a caret asks for a frame when it next blinks, and comes into view as it moves") {
     EditedArea e("<style>body { margin: 0 }</style><input id=t style='width: 40px' value='a long value that overflows'>");
     // The caret blinks by the time of the frames that the host posts.
     prHtmlViewSetTime(e.page.view, e.page.clock.at(e.page.now));
-    e.page.settle();
+    e.page.frame();
     CHECK(!prClockTimeIsNone(prHtmlViewOutput(e.page.view).frameTime));
     PrAppEvent event{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_End}};
     e.page.input(event);
-    e.page.settle();
-    e.page.settle();
+    // The rendering update that shows the caret's move brings it into view.
+    e.page.frame();
     CHECK(prCssElementScrollLeft(e.area) > 0);
     prHtmlTextControlSelect(e.area);
-    e.page.settle();
-    e.page.settle();
-    CHECK(!prHtmlViewOutput(e.page.view).wantsFrame);
+    e.page.frame();
+    CHECK_FALSE(prHtmlPageRendersNext(e.page.page));
     CHECK(prClockTimeIsNone(prHtmlViewOutput(e.page.view).frameTime));
 }
 
 TEST_CASE("an empty control shows its placeholder, until it has a value") {
     EditedArea e("<textarea id=t placeholder='Say something'></textarea>");
-    e.page.settle();
+    e.page.frame();
     PrCssPresentation* presentation = prHtmlPagePresentation(e.page.page);
     PrLayoutNode text = prCssPresentationFieldText(presentation, e.area);
     REQUIRE(text != kPrLayoutNodeNone);
     CHECK(prLayoutNodeText(prCssPresentationTree(presentation), text) == "Say something");
     e.page.send(press('H', PrAppKeyCode_KeyH, "h"));
-    e.page.settle();
+    e.page.frame();
     text = prCssPresentationFieldText(presentation, e.area);
     CHECK(prLayoutNodeText(prCssPresentationTree(presentation), text) == "h");
 }
 
 TEST_CASE("a password field shows a mark for each code point, unless input-security is none") {
     EditedArea e("<meta charset=utf-8><input id=t type=password value='h\xc3\xa9y'>");
-    e.page.settle();
+    e.page.frame();
     PrCssPresentation* presentation = prHtmlPagePresentation(e.page.page);
     PrLayoutNode text = prCssPresentationFieldText(presentation, e.area);
     REQUIRE(text != kPrLayoutNodeNone);
@@ -1411,7 +1458,7 @@ TEST_CASE("a password field shows a mark for each code point, unless input-secur
     CHECK(prCssPresentationFieldMasked(presentation, e.area));
     CHECK(prHtmlViewOutput(e.page.view).hasTextInput);
     EditedArea plain("<style>input { input-security: none }</style><input id=t type=password value=hey>");
-    plain.page.settle();
+    plain.page.frame();
     presentation = prHtmlPagePresentation(plain.page.page);
     text = prCssPresentationFieldText(presentation, plain.area);
     CHECK(prLayoutNodeText(prCssPresentationTree(presentation), text) == "hey");
@@ -1420,7 +1467,7 @@ TEST_CASE("a password field shows a mark for each code point, unless input-secur
 TEST_CASE("::selection colors what a text control has selected") {
     EditedArea e("<style>textarea::selection { color: rgb(255, 0, 0); background-color: rgb(0, 0, 255) }</style>"
         "<textarea id=t>abc</textarea>");
-    e.page.settle();
+    e.page.frame();
     PrColor16 color{};
     PrColor16 background{};
     prCssPresentationSelectionColors(prHtmlPagePresentation(e.page.page), e.area, &color, &background);
@@ -1511,7 +1558,7 @@ TEST_CASE("cut, copy and paste use the clipboard, and fire events that can take 
     app.clock = &e.page.clock;
     auto runTasks = [&] { e.page.fetcher.settle(prHtmlPageAgent(e.page.page)); };
     prHtmlViewSetWindow(e.page.view, &window);
-    e.page.settle();
+    e.page.frame();
     auto command = [&](PrAppKey key) {
         PrAppEvent event{.kind = PrAppEventKind_KeyDown, .modifiers = PrAppModifierFlag_Super, .keyboard = {.key = key}};
         e.page.input(event);
@@ -1578,14 +1625,14 @@ TEST_CASE("a read-only textarea takes no text") {
 TEST_CASE("a textarea shows its value, not its children, and the view reports where its caret stands") {
     EditedArea e("<style>body { margin: 0 }</style><textarea id=t rows=3>ab</textarea>");
     PrHtmlTextAreaElement* area = prHtmlTextAreaElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(e.area)));
-    e.page.settle();
+    e.page.frame();
     prHtmlTextAreaElementSetValue(area, "changed");
-    e.page.settle();
+    e.page.frame();
     PrCssPresentation* presentation = prHtmlPagePresentation(e.page.page);
     PrLayoutNode text = prCssPresentationFieldText(presentation, e.area);
     REQUIRE(text != kPrLayoutNodeNone);
     CHECK(prLayoutNodeText(prCssPresentationTree(presentation), text) == "changed");
-    e.page.settle();
+    e.page.frame();
     PrRect rect{};
     PrAppOutput output = prHtmlViewOutput(e.page.view);
     CHECK(output.hasTextInput);
@@ -1596,15 +1643,15 @@ TEST_CASE("a textarea shows its value, not its children, and the view reports wh
 TEST_CASE("a view that showed a focused text control's caret goes on to show the document that replaces it") {
     // The navigation discards the presentation that showed the caret and marked the control as edited.
     EditedArea e("<textarea id=t>ab</textarea>");
-    e.page.settle();
+    e.page.frame();
     REQUIRE(prHtmlViewOutput(e.page.view).hasTextInput);
     REQUIRE(prHtmlPageLoad(e.page.page, "<textarea id=t>cd</textarea>", "about:blank", nullptr) == PrStatus_Ok);
-    e.page.settle();
-    e.page.settle();
+    e.page.frame();
+    e.page.frame();
     CHECK(!prHtmlViewOutput(e.page.view).hasTextInput);
     prHtmlFocus(e.page.byId("t"), nullptr);
-    e.page.settle();
-    e.page.settle();
+    e.page.frame();
+    e.page.frame();
     CHECK(prHtmlViewOutput(e.page.view).hasTextInput);
 }
 
@@ -1653,8 +1700,7 @@ TEST_CASE("Enter and Space open and close a focused details element's summary, a
 
 TEST_CASE("Tab past the last area leaves the document with the focus at the viewport, and the next Tab starts again") {
     Viewed page("<button id=a></button><button id=b tabindex=-1></button><button id=c></button>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrDomNode* document = prDomDocumentAsNode(page.document());
     PrAppEvent tab{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_Tab, .code = PrAppKeyCode_Tab}};
     CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
@@ -1677,8 +1723,7 @@ TEST_CASE("Tab past the last area leaves the document with the focus at the view
 TEST_CASE("a press focuses the nearest focusable ancestor, or the viewport, and shows focus only for typing") {
     Viewed page("<style>body { margin: 0 } div, input { display: block; height: 20px }</style>"
         "<div id=box tabindex=0><span id=inner>text</span></div><input id=field><div id=plain></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrDomNode* document = prDomDocumentAsNode(page.document());
     PrAppEvent down{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{5, 10}}};
     PrAppEvent up = down;
@@ -1751,8 +1796,7 @@ TEST_CASE("a text field is sized in characters by its size attribute, one line t
 TEST_CASE("keys scroll the nearest scroll container that can move their way, and the viewport past it") {
     Viewed page("<style>body { margin: 0 } #s { overflow: auto; height: 100px } #s div { height: 300px }</style>"
         "<div id=s tabindex=0><div></div></div><div style='height: 5000px'></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     page.reduceMotion();
     PrHtmlWindow* window = prHtmlPageWindow(page.page);
     prHtmlFocus(page.byId("s"), nullptr);
@@ -1764,13 +1808,12 @@ TEST_CASE("keys scroll the nearest scroll container that can move their way, and
     CHECK(prHtmlWindowScrollY(window) == 0.0);
     page.send(press(PrAppKey_PageDown, PrAppKeyCode_PageDown, ""));
     CHECK(prHtmlWindowScrollY(window) == 600.0 - 40.0);
-    // The compositor takes the offsets that the keys scrolled to, with no new scene, and wants a frame to show them.
-    for (PrHtmlViewUpdate update = page.settle(); update.committed || update.started; update = page.settle())
-        continue;
+    // The compositor takes the offsets that the keys scrolled to with the next frame, and wants to show it.
+    page.settle();
     prLayoutCompositorFrame(page.compositor);
     uint32_t wanted = page.wanted;
     page.send(press(PrAppKey_Up, PrAppKeyCode_ArrowUp, ""));
-    CHECK_FALSE(prHtmlViewUpdate(page.view).committed);
+    CHECK(page.frame());
     CHECK(page.wanted == wanted + 1);
     CHECK(prCssElementScrollTop(page.byId("s")) == 160.0);
     CHECK(prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, -1000})).y.raw ==
@@ -1781,9 +1824,9 @@ TEST_CASE("keys scroll from where the user last pressed, and stop where overscro
     // A scroll container that cannot take focus, which the user presses in, and which contains what it cannot take.
     Viewed page("<style>body { margin: 0 } #s { overflow: auto; height: 100px; overscroll-behavior-y: contain }"
         "#s div { height: 300px }</style><div id=s><div></div></div><div style='height: 5000px'></div>");
-    prHtmlViewUpdate(page.view);
+    page.frame();
     page.reduceMotion();
-    page.settle();
+    page.frame();
     PrHtmlWindow* window = prHtmlPageWindow(page.page);
     clickAt(page, PrVec2{10, 10});
     page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
@@ -1807,8 +1850,7 @@ TEST_CASE("a key passes over the axis that a container's user cannot scroll, wha
         ".c { width: 200px; height: 200px } #x { overflow-x: scroll; overflow-y: clip; overscroll-behavior-y: contain }"
         "#y { overflow-x: clip; overflow-y: scroll; overscroll-behavior-x: contain }</style>"
         "<div id=p><div><div id=x class=s><div class=c></div></div><div id=y class=s><div class=c></div></div></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     auto run = [&](double milliseconds) {
         for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
         }
@@ -1827,8 +1869,7 @@ TEST_CASE("a key passes over the axis that a container's user cannot scroll, wha
 TEST_CASE("the wheel fires at the element under the pointer and scrolls from its box unless a listener cancels it") {
     Viewed page("<style>body { margin: 0 } #s { overflow: auto; height: 100px } #s div { height: 300px }</style>"
         "<div id=s><div id=in></div></div><div style='height: 5000px'></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     page.reduceMotion();
     HeardWheels heard;
     PrDomEventListener listener = wheelRecorder(&heard);
@@ -1862,8 +1903,7 @@ TEST_CASE("the wheel fires at the element under the pointer and scrolls from its
 TEST_CASE("a wheel sequence keeps its first target, and a passive listener cannot cancel a wheel") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>"
         "<div style='height: 5000px'></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     HeardWheels heard;
     PrDomEventListener listener = wheelRecorder(&heard);
     // A listener on the window is passive unless it says otherwise.
@@ -1882,8 +1922,7 @@ TEST_CASE("a wheel sequence keeps its first target, and a passive listener canno
     for (double time : kTimes) {
         PrAppEvent event = wheelAt(PrVec2{10, 40}, 10, page.clock.at(time));
         page.input(event);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
     }
     CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 30.0);
     CHECK(heard.events == Array<String>({"a 10 cancelable", "a 10", "a 10"}));
@@ -1897,42 +1936,37 @@ TEST_CASE("a wheel sequence keeps its first target, and a passive listener canno
 
 TEST_CASE("a wheel listener that can cancel puts its element's box, or the whole viewport, in the wheel region") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     HeardWheels heard;
     PrDomEventListener listener = wheelRecorder(&heard);
     PrDomEventTarget* a = prDomNodeAsEventTarget(prDomElementAsNode(page.byId("a")));
-    auto settled = [&] {
-        for (PrHtmlViewUpdate update = page.settle(); update.committed || update.started; update = page.settle())
-            continue;
-    };
     // The clock stands still, so each query below is at another point, which starts a new sequence.
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 10}),
         PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     PrDomAddEventListenerOptions passive{.passive = true};
     prDomEventTargetAddEventListener(a, "wheel", &listener, &passive);
-    settled();
+    page.settle();
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 11}),
         PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     HeardWheels other;
     PrDomEventListener blocker = wheelRecorder(&other);
     PrDomAddEventListenerOptions blocking{};
     prDomEventTargetAddEventListener(a, "wheel", &blocker, &blocking);
-    settled();
+    page.settle();
     CHECK(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 10}),
         PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 60}),
         PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     PrDomEventListenerOptions capture = prDomEventListenerOptionsDefault();
     prDomEventTargetRemoveEventListener(a, "wheel", &blocker, &capture);
-    settled();
+    page.settle();
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 11}),
         PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
 
     // A listener on the window that says it is not passive makes the wheel wait anywhere.
     PrDomEventTarget* window = prHtmlWindowAsEventTarget(prHtmlPageWindow(page.page));
     prDomEventTargetAddEventListener(window, "wheel", &blocker, &blocking);
-    settled();
+    page.settle();
     CHECK(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 60}),
         PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
 }
@@ -1944,11 +1978,7 @@ struct ViewedFrame : Viewed {
             Viewed(format("<style>body {{ margin: 0; height: 2000px }} iframe {{ display: block; margin: 10px; "
                 "border: 0; width: 30px; height: 20px }}</style><iframe id=f srcdoc=\"<style>html {{ {} }} "
                 "body {{ margin: 0 }} div {{ height: 100px }}</style><div id=d></div>\"></iframe>", inner)) {
-        for (uint32_t i = 0; i < 6; ++i) {
-            prHtmlViewUpdate(view);
-            prHtmlViewWait(view);
-        }
-        prHtmlViewUpdate(view);
+        frame();
     }
 
     PrHtmlWindow* frameWindow() {
@@ -1981,7 +2011,7 @@ TEST_CASE("the pointer reaches the elements of a frame's document, in that docum
     prDomEventTargetAddEventListener(d, "mousedown", &listener, nullptr);
     PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{15, 20}}};
     page.input(event);
-    prHtmlViewUpdate(page.view);
+    page.frame();
     // The element under the pointer and the frame that holds its document both match :hover.
     bool hovered = false;
     REQUIRE(prCssElementMatches(page.inner("d"), ":hover", &hovered) == PrStatus_Ok);
@@ -2000,7 +2030,7 @@ TEST_CASE("a mouse event records where it occurred: on the page, in its target's
         "<div id=t style='width: 10px; height: 10px; border: 2px solid; margin-left: 3px'></div></div>");
     PrCssScrollToOptions scroll{.hasTop = true, .top = 10};
     prHtmlWindowScroll(prHtmlPageWindow(page.page), &scroll);
-    prHtmlViewUpdate(page.view);
+    page.frame();
     struct Heard {
         bool placed = false;
         PrDomMousePlace place{};
@@ -2102,15 +2132,14 @@ TEST_CASE("a composition fires its events, its keys report Process, and its comm
 
 TEST_CASE("the moves since the view's last update hover once, at the latest") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrAppEvent move{.kind = PrAppEventKind_PointerMove};
     const float kYs[] = {10.0f, 20.0f, 30.0f, 60.0f};
     for (float y : kYs) {
         move.pointer.position = PrVec2{10, y};
         page.input(move);
     }
-    prHtmlViewUpdate(page.view);
+    page.frame();
     CHECK_FALSE(page.matches("a", ":hover"));
     CHECK(page.matches("b", ":hover"));
 }
@@ -2118,25 +2147,22 @@ TEST_CASE("the moves since the view's last update hover once, at the latest") {
 TEST_CASE("a scroll the compositor made hovers what comes under a pointer that has not moved") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>"
         "<div style='height: 5000px'></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrAppEvent move{.kind = PrAppEventKind_PointerMove};
     move.pointer.position = PrVec2{10, 10};
     page.input(move);
-    prHtmlViewUpdate(page.view);
+    page.frame();
     CHECK(page.matches("a", ":hover"));
     prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 50}));
-    prHtmlViewUpdate(page.view);
-    page.settle();
-    prHtmlViewUpdate(page.view);
+    page.frame();
+    page.frame();
     CHECK(page.matches("b", ":hover"));
 }
 
 TEST_CASE("a pointer's move fires mousemove, and its entry and exit the boundary events in order") {
     Viewed page("<style>body { margin: 0 } div { height: 50px } #inner { height: 20px }</style>"
         "<div id=outer><div id=inner></div></div><div id=other></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     Array<String> log;
     PrDomEventListener listener{
         [](void* context, PrDomEvent* event) {
@@ -2161,8 +2187,7 @@ TEST_CASE("a pointer's move fires mousemove, and its entry and exit the boundary
         log.clear();
         PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{x, y}}};
         page.input(move);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         String joined;
         for (const String& entry : log) {
             joined.append(entry);
@@ -2182,8 +2207,7 @@ TEST_CASE("a pointer's move fires mousemove, and its entry and exit the boundary
 
 TEST_CASE("a pointer's events come before its mouse events, which a canceled pointerdown suppresses but not its click") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PointerLog log;
     PrDomEventListener listener{PointerLog::record, &log, 1, nullptr, nullptr};
     const char* const kTypes[] = {
@@ -2195,8 +2219,7 @@ TEST_CASE("a pointer's events come before its mouse events, which a canceled poi
     auto send = [&](PrAppEventKind kind) {
         PrAppEvent event{.kind = kind, .pointer = {.position = PrVec2{10, 10}}};
         page.input(event);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         return log.take();
     };
     CHECK(send(PrAppEventKind_PointerMove) ==
@@ -2213,8 +2236,7 @@ TEST_CASE("a pointer's events come before its mouse events, which a canceled poi
 
 TEST_CASE("a pointer captured in its pointerdown sends its events to the capture until its pointerup releases it") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PointerLog log;
     log.capture = page.byId("a");
     PrDomEventListener listener{PointerLog::record, &log, 1, nullptr, nullptr};
@@ -2230,8 +2252,7 @@ TEST_CASE("a pointer captured in its pointerdown sends its events to the capture
     auto send = [&](PrAppEventKind kind, float y) {
         PrAppEvent event{.kind = kind, .pointer = {.position = PrVec2{10, y}}};
         page.input(event);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         return log.take();
     };
     send(PrAppEventKind_PointerMove, 10);
@@ -2246,33 +2267,30 @@ TEST_CASE("a pointer captured in its pointerdown sends its events to the capture
 
 TEST_CASE("an active pointer belongs to the top-level traversable, and stays active as it navigates") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrAppEvent down{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 10}}};
     page.input(down);
-    page.settle();
+    page.frame();
     REQUIRE(prHtmlPageLoad(page.page, "<div id=b></div>", "https://example.test/next", nullptr) == PrStatus_Ok);
-    page.settle();
+    page.frame();
     // The pointer is still active, with its button down, though its events went to the previous document, so the new
     // document's element takes no capture.
     CHECK(prHtmlElementSetPointerCapture(page.byId("b"), 1) == PrStatus_Ok);
     CHECK_FALSE(prHtmlElementHasPointerCapture(page.byId("b"), 1));
     PrAppEvent up{.kind = PrAppEventKind_PointerUp, .pointer = {.position = PrVec2{10, 10}}};
     page.input(up);
-    page.settle();
+    page.frame();
     CHECK(prHtmlElementSetPointerCapture(page.byId("b"), 1) == PrStatus_Ok);
 }
 
-TEST_CASE("a pointer that moves while the layout thread lays out hovers as the view next updates") {
+TEST_CASE("a pointer that moves after the document changes hovers at the next rendering update") {
     Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     prDomElementSetAttribute(page.byId("b"), "style", "height: 60px");
-    CHECK(prHtmlViewUpdate(page.view).started);
     PrAppEvent move{.kind = PrAppEventKind_PointerMove};
     move.pointer.position = PrVec2{10, 10};
     page.input(move);
-    page.settle();
+    page.frame();
     CHECK(page.matches("a", ":hover"));
 }
 
@@ -2283,14 +2301,12 @@ TEST_CASE("the cursor at the pointer is its element's, and auto shows the text c
         "<div><a href=x>Link</a></div><div style='user-select: none'><span>Fixed</span></div><input>"
         "<div style='writing-mode: vertical-rl'>Up</div>");
     prHtmlViewSetViewport(page.view, PrVec2{400, 400});
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(prHtmlViewOutput(page.view).cursor == PrAppCursor_Arrow);
     auto cursorAt = [&](float x, float y) {
         PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{x, y}}};
         page.input(move);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         return prHtmlViewOutput(page.view).cursor;
     };
     CHECK(cursorAt(5, 10) == PrAppCursor_Text);
@@ -2308,8 +2324,7 @@ TEST_CASE("the cursor at the pointer is its element's, and auto shows the text c
     // A new scene changes the cursor under a pointer that has not moved.
     cursorAt(150, 10);
     prDomElementSetAttribute(page.byId("text"), "style", "cursor: move");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(prHtmlViewOutput(page.view).cursor == PrAppCursor_Move);
 }
 
@@ -2317,12 +2332,10 @@ TEST_CASE("the text of a widget other than a text control shows the arrow") {
     Viewed page("<style>body { margin: 0; font: 20px Tinos } button { display: block; width: 200px; height: 50px }"
         "</style><button>Press</button>");
     prHtmlViewSetViewport(page.view, PrVec2{400, 400});
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{100, 25}}};
     page.input(move);
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(prHtmlViewOutput(page.view).cursor == PrAppCursor_Arrow);
 }
 
@@ -2330,8 +2343,7 @@ TEST_CASE("links restyle once the host says that what it knows of visited links 
     Viewed page("<style>body { margin: 0 } a { display: block; width: 40px; height: 40px }"
         " :link { background-color: rgb(255, 0, 0) } :visited { background-color: rgb(0, 0, 255) }</style>"
         "<a id=a href=x></a>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(rgbAt(page.paint(), 20, 20) == 0xff0000);
     page.visited = page.byId("a");
     prHtmlPageInvalidateHostStates(page.page, PrDomHostState_Visited);
@@ -2384,14 +2396,12 @@ TEST_CASE("an img is a replaced box, sized by its image and drawing it, as the h
 
         // An image that changes while the box stands changes what the box shows, and its size.
         prDomElementSetAttribute(page.byId("i"), "src", "");
-        CHECK(prHtmlViewUpdate(page.view).started);
-        page.settle();
+        CHECK(page.frame());
         CHECK(prCssElementGetBoundingClientRect(page.byId("i")).width == 0.0);
         CHECK(verified(prHtmlPagePresentation(page.page)));
         prDomElementSetAttribute(page.byId("i"), "src", "http://test/red.png");
         page.fetcher.settle(agent);
-        CHECK(prHtmlViewUpdate(page.view).started);
-        page.settle();
+        CHECK(page.frame());
         CHECK(prCssElementGetBoundingClientRect(page.byId("i")).width == 4.0);
         CHECK(verified(prHtmlPagePresentation(page.page)));
     }
@@ -2570,7 +2580,7 @@ TEST_CASE("an img whose image fails to decode after its header is broken, fires 
             "<img id=i src=http://test/broken.png onerror=\"this.dataset.failed = 1\">", images, &cut);
         PrDomAgent* agent = prHtmlPageAgent(page.page);
         page.fetcher.settle(agent);
-        page.settle();
+        page.frame();
         PrHtmlImageElement* image = prHtmlImageElementQuery(prDomElementAsEventTarget(page.byId("i")));
         REQUIRE(image != nullptr);
         // The request is broken (html/#img-error). It is complete, it has no natural size, and its box is empty.
@@ -2621,8 +2631,7 @@ TEST_CASE("an img's content takes the cap of its dynamic-range-limit and its ima
         page.fetcher.settle(agent);
         PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
         auto limit = [&]() {
-            prHtmlViewUpdate(page.view);
-            page.settle();
+            page.frame();
             PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(page.byId("i")));
             PrLayoutContent content = prLayoutNodeContent(prCssPresentationTree(presentation), node);
             CHECK(content.kind == PrLayoutContentKind_Image);
@@ -2675,8 +2684,7 @@ TEST_CASE("an img is sized and drawn as its image's orientation displays it, unl
         page.fetcher.settle(agent);
         PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
         auto content = [&]() {
-            prHtmlViewUpdate(page.view);
-            page.settle();
+            page.frame();
             CHECK(verified(presentation));
             PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(page.byId("i")));
             return prLayoutNodeContent(prCssPresentationTree(presentation), node);
@@ -2722,8 +2730,7 @@ TEST_CASE("a video without video data takes its poster's natural size, as displa
     {
         Viewed page("<style>video { display: block }</style><video id=v poster=http://test/turned.png></video>", images, &turned);
         page.fetcher.settle(prHtmlPageAgent(page.page));
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         const DomElementState* state = page.byId("v")->state;
         REQUIRE(state != nullptr);
         REQUIRE(state->picture != nullptr);
@@ -2847,8 +2854,7 @@ TEST_CASE("an object of an image type is replaced by its image, and shows its fa
         // Returns the kind of the object's box, and checks that a replaced box shows the image.
         auto kind = [&]() {
             page.fetcher.settle(agent);
-            prHtmlViewUpdate(page.view);
-            page.settle();
+            page.frame();
             CHECK(verified(presentation));
             PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(page.byId("o")));
             PrLayoutNodeKind found = prLayoutNodeKind(prCssPresentationTree(presentation), node);
@@ -3325,7 +3331,7 @@ TEST_CASE("a PDF viewer selects its pages' text with the pointer, highlights wha
     auto press = [&](PrVec2 point, uint32_t clicks, PrVec2 to) {
         PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = point}};
         page.input(event);
-        prHtmlViewUpdate(page.view);
+        page.frame();
         event.kind = PrAppEventKind_PointerDown;
         event.pointer.clicks = clicks;
         page.input(event);
@@ -3449,11 +3455,9 @@ TEST_CASE("an svg element in HTML is a replaced box that draws its content, agai
         "<div style='width: 30px'><svg id=p width=50% height=4></svg></div>");
     PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
     auto drawn = [&]() {
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         // A resized box draws its svg again, which the next update records.
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         CHECK(verified(presentation));
         PrDrawList* list = prDrawListCreate();
         prHtmlViewFlush(page.view);
@@ -3685,16 +3689,15 @@ TEST_CASE("a foreignObject clips its content to its rectangle unless its overflo
 
 TEST_CASE("a change outside every svg element builds no node of their SVG trees, nor looks at the svg elements") {
     ViewedSvg page("<div id=d></div><svg id=s width=40 height=40><rect width=10 height=10 fill=red /></svg>");
-    PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
     page.set("d", "style", "height: 10px");
     CHECK(page.update() == 0);
     page.set("d", "style", "height: 20px");
     CHECK(page.update() == 0);
-    CHECK(prCssPresentationStats(presentation).svgsVisited == 0);
+    CHECK(page.updated.svgsVisited == 0);
     // A change to one looks at them.
     page.set("s", "width", "30");
     page.update();
-    CHECK(prCssPresentationStats(presentation).svgsVisited != 0);
+    CHECK(page.updated.svgsVisited != 0);
 }
 
 TEST_CASE("an SVG image element draws the image that it names once the image has loaded") {
@@ -3715,15 +3718,13 @@ TEST_CASE("an SVG image element draws the image that it names once the image has
         Viewed page("<style>body { margin: 0 } svg { display: block }</style><svg width=40 height=40>"
             "<image id=i href=http://test/red.png width=40 height=40 /></svg>", images, &png, true);
         PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         CHECK(rgbAt(page.paint(), 20, 20) == 0);
         CHECK(page.fetcher.waiting() == 1);
 
         // The load reaches the image's node, which draws the image in its ratio, centered by preserveAspectRatio.
         page.answer();
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         CHECK(verified(presentation));
         Array<uint8_t> drawn = page.paint();
         CHECK(rgbAt(drawn, 20, 20) == 0xff0000);
@@ -3731,8 +3732,7 @@ TEST_CASE("an SVG image element draws the image that it names once the image has
 
         // The node built again takes the image that has loaded, and fetches nothing.
         prDomElementSetAttribute(page.byId("i"), "preserveAspectRatio", "none");
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         CHECK(verified(presentation));
         CHECK(rgbAt(page.paint(), 20, 5) == 0xff0000);
         CHECK(page.fetcher.waiting() == 0);
@@ -3744,7 +3744,7 @@ TEST_CASE("an SVG image element draws the image that it names once the image has
 TEST_CASE("font-variation-settings computes each axis once, at its last value, in the order of the tags") {
     Viewed page("<p id=p style=\"font-variation-settings: 'wght' 100, 'wdth' 200, 'wght' calc(100 + 200)\">text</p>"
         "<p id=q style='font-optical-sizing: none'>text</p>");
-    prHtmlViewUpdate(page.view);
+    page.frame();
     auto resolved = [&](const char* id, PrCssProperty property) {
         PrCssDeclarationName name = prCssDeclarationNameFromProperty(property);
         PrRawString read = prCssStyleDeclarationGetPropertyValue(
@@ -3759,7 +3759,7 @@ TEST_CASE("font-variation-settings computes each axis once, at its last value, i
 
 TEST_CASE("a transform's resolved matrix resolves its percentages against the box as laid out now") {
     Viewed page("<div id=d style='width: 100px; height: 10px; transform: translateX(50%)'></div>");
-    prHtmlViewUpdate(page.view);
+    page.frame();
     auto resolved = [&] {
         PrCssDeclarationName name = prCssDeclarationNameFromProperty(PrCssProperty_Transform);
         PrRawString read = prCssStyleDeclarationGetPropertyValue(
@@ -3782,8 +3782,7 @@ TEST_CASE("an imported sheet applies in the layer that it names, unless its supp
     page.answer("a.css", "#p { color: rgb(0, 0, 255) } #q { color: rgb(0, 128, 0) }", "text/css");
     page.answer("b.css", "#p { color: rgb(255, 0, 0) }", "text/css");
     page.answer("c.css", "#p { color: rgb(255, 255, 0) } #q { background-color: rgb(0, 0, 255) }", "text/css");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     auto resolved = [&](const char* id, PrCssProperty property) {
         PrCssDeclarationName name = prCssDeclarationNameFromProperty(property);
         PrRawString read = prCssStyleDeclarationGetPropertyValue(
@@ -3818,8 +3817,7 @@ TEST_CASE("a sheet of another type than text/css applies only in quirks mode, an
         page.answer("a.txt", "#p { color: rgb(0, 0, 255) }", "text/plain");
         page.answer("b.txt", "#q { color: rgb(0, 0, 255) }", "text/plain");
         page.answer("c.txt", "#r { color: rgb(0, 0, 255) }", "text/plain");
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         CHECK((color(page, "p") == "rgb(0, 0, 255)") == quirks);
         CHECK(color(page, "q") == "rgb(0, 0, 0)");
         CHECK((color(page, "r") == "rgb(0, 0, 255)") == quirks);
@@ -3833,8 +3831,7 @@ TEST_CASE("a use and a paint server of another document of the page's origin dra
         "<rect x=20 width=20 height=40 fill='url(defs.svg#red) black' /></svg>",
         nullptr, &none, true, "https://example.test/page.html");
     PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     // One fetch for both references to the same document, and none for another origin.
     REQUIRE(page.fetcher.waiting() == 1);
     CHECK(TestFetcher::urlOf(page.fetcher.held[0]) == "https://example.test/defs.svg");
@@ -3844,8 +3841,7 @@ TEST_CASE("a use and a paint server of another document of the page's origin dra
     page.answer("defs.svg",
         "<svg xmlns='http://www.w3.org/2000/svg'><rect id='square' width='20' height='20' fill='#0000ff'/>"
             "<linearGradient id='red'><stop stop-color='#ff0000'/></linearGradient></svg>", "image/svg+xml");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(verified(presentation));
     Array<uint8_t> after = page.paint();
     CHECK(rgbAt(after, 10, 10) == 0x0000ff);
@@ -4029,11 +4025,10 @@ TEST_CASE("a use's instance transitions when its original's class changes, and k
     ViewedSvg page("<style>#r { fill: rgb(0, 0, 0); transition: fill 1000ms linear } .on > #r { fill: rgb(0, 0, 255) }"
         "</style><svg width=40 height=40><defs><g id=g><rect id=r width=10 height=10 />"
         "<text id=gone>x</text></g></defs><use href=#g /></svg>");
-    PrCssPresentation* dom = prHtmlPagePresentation(page.page);
-    prCssPresentationSetTime(dom, 0);
+    // The transition starts at the first frame after the change, at 0, and is halfway at 500.
     page.set("g", "class", "on");
     page.update();
-    prCssPresentationSetTime(dom, 500);
+    page.now = 500;
     page.update();
     uint32_t half = rgbAt(page.paint(), 5, 5) & 0xff;
     CHECK(half > 100);
@@ -4080,8 +4075,7 @@ TEST_CASE("::first-line styles the first line of a block, and ::first-letter mak
         ".drop::first-letter { float: left; font-size: 30px; line-height: 30px }div.big p { color: red }</style>"
         "<p id=a>aa bb cc dd ee</p><p id=b>H<span id=e>ello</span></p><div id=c><p id=d>aa bb</p></div>");
     auto height = [&](const char* id) {
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         return prCssElementGetBoundingClientRect(page.byId(id)).height;
     };
     CHECK(height("a") == 10.0);
@@ -4155,8 +4149,7 @@ TEST_CASE("an SVG image's document prefers the color scheme of the element that 
         "<div style='color-scheme: light'><img src=\"{0}\"><div></div></div>"
         "<div style='color-scheme: dark'><img src=\"{0}\"><div></div></div>", image);
     Viewed page(markup);
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     Array<uint8_t> pixels = page.paint();
     CHECK(rgbAt(pixels, 5, 5) == 0xff0000);
     CHECK(rgbAt(pixels, 5, 15) == 0xff0000);
@@ -4170,8 +4163,7 @@ TEST_CASE("an SVG image that reads no color scheme has one variant for both") {
     const char* scheme = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E"
         "%3Crect width='20' height='20' style='color-scheme: light dark; fill: light-dark(green, blue)'/%3E%3C/svg%3E";
     Viewed page(format("<img id=plain src=\"{}\"><img id=scheme src=\"{}\">", plain, scheme));
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     auto same = [&](const char* id) {
         const DomImageVariants& variants = page.byId(id)->state->variants;
         REQUIRE(variants.painter != nullptr);
@@ -4208,8 +4200,7 @@ TEST_CASE("an SVG image that reads its size is laid out at the size it is drawn 
     String markup = format("<style>body {{ margin: 0 }} img, div {{ display: block; width: 40px; height: 20px }} "
         "div {{ background-image: url(\"{0}\") }}</style><img src=\"{0}\"><div></div>", image);
     Viewed page(markup);
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     Array<uint8_t> drawn = page.paint();
     CHECK(rgbAt(drawn, 5, 5) == 0x00ff00);
     CHECK(rgbAt(drawn, 30, 15) == 0);
@@ -4225,15 +4216,14 @@ TEST_CASE("an SVG image's media queries read the user preferences of the page th
     String markup = format("<style>body {{ margin: 0 }} img, div {{ display: block; width: 20px; height: 20px }} "
         "div {{ background-image: url(\"{0}\") }}</style><img src=\"{0}\"><div></div>", image);
     Viewed page(markup);
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     Array<uint8_t> before = page.paint();
     CHECK(rgbAt(before, 5, 5) == 0xff0000);
     CHECK(rgbAt(before, 5, 25) == 0xff0000);
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
     preferences.reducedMotion = true;
     prHtmlPageSetUserPreferences(page.page, &preferences);
-    prHtmlViewUpdate(page.view);
+    page.frame();
     Array<uint8_t> after = page.paint();
     CHECK(rgbAt(after, 5, 5) == 0x00ff00);
     CHECK(rgbAt(after, 5, 25) == 0x00ff00);
@@ -4268,8 +4258,7 @@ TEST_CASE("an SVG image without a width or a height draws at the size it is show
     Viewed page(html);
     PrDomAgent* agent = prHtmlPageAgent(page.page);
     page.fetcher.settle(agent);
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrDrawList* list = prDrawListCreate();
     prHtmlViewFlush(page.view);
     prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
@@ -4291,8 +4280,7 @@ TEST_CASE("an SVG image's root background fills the image, as the background of 
         "width='5' height='5' fill='red'/></svg>\">");
     PrDomAgent* agent = prHtmlPageAgent(page.page);
     page.fetcher.settle(agent);
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     PrDrawList* list = prDrawListCreate();
     prHtmlViewFlush(page.view);
     prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
@@ -4306,13 +4294,9 @@ TEST_CASE("an iframe shows its document in its slot, laid out in a viewport of i
     Viewed page("<style>body { margin: 0 } iframe { display: block; border: 0; width: 40px; height: 20px }</style>"
         "<iframe id=f srcdoc=\"<style>html { background: rgb(255, 0, 0) } div { height: 5px }</style><div></div>\">"
         "</iframe>");
-    // The first jobs size the iframe's viewport from the slot that the window's scene gives it, and the next jobs lay
-    // it out there.
-    for (uint32_t i = 0; i < 4; ++i) {
-        prHtmlViewUpdate(page.view);
-        prHtmlViewWait(page.view);
-    }
-    prHtmlViewUpdate(page.view);
+    // The rendering update sizes the iframe's viewport from its content box, then lays its document out there, and the
+    // frame that it commits shows both.
+    page.frame();
     PrDomElement* frame = page.byId("f");
     PrHtmlWindow* inner =
         prHtmlElementContentWindow(prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(frame))));
@@ -4336,10 +4320,7 @@ TEST_CASE("an iframe shows its document in its slot, laid out in a viewport of i
 TEST_CASE("a frame whose browsing context an iframe replaces shows the new one, in the same slot") {
     Viewed page("<style>body { margin: 0 } iframe { display: block; border: 0; width: 40px; height: 20px }</style>"
         "<iframe id=f srcdoc=\"<style>html { background: rgb(255, 0, 0) }</style>\"></iframe>");
-    for (uint32_t i = 0; i < 4; ++i) {
-        prHtmlViewUpdate(page.view);
-        prHtmlViewWait(page.view);
-    }
+    page.frame();
     // The new document takes a browsing context of its own in the iframe, and a task destroys the old one, which the
     // view's next updates must not read.
     prDomElementSetAttribute(page.byId("f"), "srcdoc", "<style>html { background: rgb(0, 0, 255) }</style>");
@@ -4347,11 +4328,7 @@ TEST_CASE("a frame whose browsing context an iframe replaces shows the new one, 
     }
     PrAppEvent scroll{.kind = PrAppEventKind_Scroll};
     page.input(scroll);
-    for (uint32_t i = 0; i < 4; ++i) {
-        prHtmlViewUpdate(page.view);
-        prHtmlViewWait(page.view);
-    }
-    prHtmlViewUpdate(page.view);
+    page.frame();
     // The new document is laid out in the iframe's content box.
     PrHtmlWindow* inner = prHtmlElementContentWindow(
         prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(page.byId("f")))));
@@ -4370,7 +4347,7 @@ TEST_CASE("an iframe's document is laid out in its iframe's content box before i
     PrHtmlWindow* inner =
         prHtmlElementContentWindow(prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(frame))));
     REQUIRE(inner != nullptr);
-    // No job of the view has sized the frame yet: a script's query reads the iframe's content box.
+    // No rendering update has sized the frame yet: a script's query reads the iframe's content box.
     CHECK(prHtmlWindowInnerWidth(inner) == 40);
     CHECK(prHtmlWindowInnerHeight(inner) == 20);
     // The document is 80px tall in a 20px viewport, so it scrolls to the red band, 30px down.
@@ -4385,16 +4362,194 @@ TEST_CASE("an iframe's document is laid out in its iframe's content box before i
     CHECK(redAt(painted, 10, 10) == 255);
 }
 
+TEST_CASE("a rendering update runs each step for the frames of its tree in shadow-including tree order") {
+    Viewed page("<iframe id=a srcdoc=a></iframe><div id=host></div><iframe id=c srcdoc=c></iframe>");
+    // The frame in the shadow tree is made last, and comes before c in shadow-including tree order.
+    PrDomShadowRoot* shadow = nullptr;
+    PrDomShadowRootInit init = prDomShadowRootInitDefault(PrDomShadowRootMode_Open);
+    REQUIRE(prDomElementAttachShadow(page.byId("host"), &init, &shadow) == PrStatus_Ok);
+    PrDomElement* b = nullptr;
+    REQUIRE(prDomElementCreate(page.document(), "iframe", nullptr, &b) == PrStatus_Ok);
+    prDomElementSetAttribute(b, "srcdoc", "b");
+    prDomNodeAppendChild(prDomShadowRootAsNode(shadow), prDomElementAsNode(b));
+    for (uint32_t i = 0; i < 100 && page.runNextTask(); ++i) {
+    }
+    auto windowOf = [](PrDomElement* element) {
+        PrHtmlWindow* window =
+            prHtmlElementContentWindow(prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(element))));
+        REQUIRE(window != nullptr);
+        return window;
+    };
+    struct Request {
+        String* order;
+        char name;
+    };
+    String order;
+    Request requests[] = {{&order, 't'}, {&order, 'a'}, {&order, 'b'}, {&order, 'c'}};
+    PrHtmlWindow* windows[] = {prHtmlPageWindow(page.page), windowOf(page.byId("a")), windowOf(b), windowOf(page.byId("c"))};
+    // Requested in another order, the callbacks run in the order of the windows.
+    const uint32_t kRequested[] = {3, 1, 2, 0};
+    for (uint32_t i : kRequested) {
+        PrHtmlFrameRequestCallback callback{
+            .invoke = [](void* PR_NULLABLE context, double) {
+                Request* request = static_cast<Request*>(context);
+                request->order->append(PrStringView{&request->name, 1});
+            },
+            .context = &requests[i],
+        };
+        prHtmlWindowRequestAnimationFrame(windows[i], &callback);
+    }
+    REQUIRE(page.frame());
+    CHECK(order == "tabc");
+}
+
+TEST_CASE("a view of a render-blocked document wants no rendering update until the document can render") {
+    Array<uint8_t> sheet;
+    Viewed page("<link rel=stylesheet href=a.css><p>x", nullptr, &sheet, true, "https://example.test/");
+    REQUIRE(prHtmlPageIsRenderBlocked(page.page));
+    // The view has not shown the document, but nothing that it could show waits for an update.
+    CHECK_FALSE(prHtmlPageRendersNext(page.page));
+    page.answer("a.css", "p { color: red }", "text/css");
+    CHECK_FALSE(prHtmlPageIsRenderBlocked(page.page));
+    CHECK(prHtmlPageRendersNext(page.page));
+    CHECK(page.frame());
+}
+
+TEST_CASE("a rendering update runs every document's animation frame callbacks before any document's resize observers") {
+    Viewed page("<div id=o></div><iframe id=a srcdoc=a></iframe>");
+    for (uint32_t i = 0; i < 100 && page.runNextTask(); ++i) {
+    }
+    String order;
+    PrCssResizeCallback observed{
+        .invoke = [](void* PR_NULLABLE context, PrCssResizeObserver*, const PrCssResizeObserverEntry*, uint32_t) {
+            static_cast<String*>(context)->append("R");
+        },
+        .context = &order,
+    };
+    PrCssResizeObserver* observer = prCssResizeObserverCreate(page.document(), &observed);
+    prCssResizeObserverObserve(observer, page.byId("o"), PrCssResizeObserverBox_ContentBox);
+    PrHtmlFrameRequestCallback top{
+        .invoke = [](void* PR_NULLABLE context, double) { static_cast<String*>(context)->append("t"); },
+        .context = &order,
+    };
+    PrHtmlFrameRequestCallback framed{
+        .invoke = [](void* PR_NULLABLE context, double) { static_cast<String*>(context)->append("a"); },
+        .context = &order,
+    };
+    prHtmlWindowRequestAnimationFrame(prHtmlPageWindow(page.page), &top);
+    prHtmlWindowRequestAnimationFrame(
+        prHtmlElementContentWindow(prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(page.byId("a"))))), &framed);
+    REQUIRE(page.frame());
+    CHECK(order == "taR");
+    prCssResizeObserverRelease(observer);
+}
+
+TEST_CASE("what the focus fix-up's events change is settled before the frame shows it") {
+    // The input loses its box in a callback, so the update takes its focus, and its blur starts an animation that hides
+    // the box, which the compositor plays once the frame makes it ready.
+    Viewed page("<style>body { margin: 0 } @keyframes hide { from, to { opacity: 0 } }"
+        "#b { position: fixed; top: 0; left: 0; width: 40px; height: 40px; background: rgb(255, 0, 0) }"
+        "#b.gone { animation: hide 100s }</style><div id=b></div><input id=i>");
+    page.frame();
+    prHtmlFocus(page.byId("i"), nullptr);
+    PrDomEventListener blurred{
+        [](void* context, PrDomEvent*) { prDomElementSetAttribute(static_cast<PrDomElement*>(context), "class", "gone"); },
+        page.byId("b"),
+        0,
+        nullptr,
+        nullptr,
+    };
+    prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomElementAsNode(page.byId("i"))), "blur", &blurred, nullptr);
+    PrHtmlFrameRequestCallback hide{
+        .invoke = [](void* PR_NULLABLE context, double) {
+            prDomElementSetAttribute(static_cast<PrDomElement*>(context), "style", "display: none");
+        },
+        .context = page.byId("i"),
+    };
+    prHtmlWindowRequestAnimationFrame(prHtmlPageWindow(page.page), &hide);
+    REQUIRE(page.frame());
+    CHECK(prHtmlActiveElement(prDomDocumentAsNode(page.document())) != page.byId("i"));
+    prLayoutCompositorFrame(page.compositor);
+    CHECK(rgbAt(page.pixels, 20, 20) != 0xff0000);
+}
+
+TEST_CASE("a frame whose iframe a callback removes takes no further step of the update, and leaves the compositor") {
+    Viewed page("<iframe id=a srcdoc=a></iframe>");
+    for (uint32_t i = 0; i < 100 && page.runNextTask(); ++i) {
+    }
+    page.frame();
+    PrDomElement* iframe = page.byId("a");
+    PrHtmlWindow* framed =
+        prHtmlElementContentWindow(prHtmlElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(iframe))));
+    REQUIRE(framed != nullptr);
+    String order;
+    struct Removal {
+        String* order;
+        PrDomElement* iframe;
+    } removal{&order, iframe};
+    PrHtmlFrameRequestCallback top{
+        .invoke = [](void* PR_NULLABLE context, double) {
+            Removal* r = static_cast<Removal*>(context);
+            r->order->append("t");
+            prDomNodeRemove(prDomElementAsNode(r->iframe));
+        },
+        .context = &removal,
+    };
+    PrHtmlFrameRequestCallback child{
+        .invoke = [](void* PR_NULLABLE context, double) { static_cast<String*>(context)->append("a"); },
+        .context = &order,
+    };
+    prHtmlWindowRequestAnimationFrame(prHtmlPageWindow(page.page), &top);
+    prHtmlWindowRequestAnimationFrame(framed, &child);
+    REQUIRE(page.frame());
+    CHECK(order == "t");
+    CHECK(page.last.documents == 1);
+}
+
+TEST_CASE("a change that an animation frame callback reverts is never shown") {
+    Viewed page("<style>body { margin: 0 } #d { width: 40px; height: 40px; background: rgb(0, 255, 0) }</style>"
+        "<div id=d></div>");
+    page.frame();
+    prLayoutCompositorFrame(page.compositor);
+    // A task turns the box red, and the next frame's callback turns it green again before the frame shows it.
+    prDomElementSetAttribute(page.byId("d"), "style", "background: rgb(255, 0, 0)");
+    PrHtmlFrameRequestCallback revert{
+        .invoke = [](void* PR_NULLABLE context, double) {
+            prDomElementRemoveAttribute(static_cast<PrDomElement*>(context), "style");
+        },
+        .context = page.byId("d"),
+    };
+    prHtmlWindowRequestAnimationFrame(prHtmlPageWindow(page.page), &revert);
+    // The update commits once, after the callback, so no frame of the compositor can show the red.
+    uint32_t frames = page.frames;
+    REQUIRE(page.frame());
+    CHECK(page.frames == frames + 1);
+    prLayoutCompositorFrame(page.compositor);
+    CHECK(rgbAt(page.pixels, 20, 20) == 0x00ff00);
+}
+
+TEST_CASE("a point of a frame's viewport maps to the view's viewport through the frame's content box") {
+    ViewedFrame page("");
+    PrVec2 at{};
+    REQUIRE(prHtmlViewMapFromWindow(page.view, page.frameWindow(), PrVec2{5, 6}, &at));
+    CHECK(at.x == 15.0f);
+    CHECK(at.y == 16.0f);
+    REQUIRE(prHtmlViewMapFromWindow(page.view, prHtmlPageWindow(page.page), PrVec2{5, 6}, &at));
+    CHECK(at.x == 5.0f);
+    // A frame that scrolls its parent moves with it.
+    PrCssScrollToOptions to{.hasTop = true, .top = 4};
+    prHtmlWindowScroll(prHtmlPageWindow(page.page), &to);
+    REQUIRE(prHtmlViewMapFromWindow(page.view, page.frameWindow(), PrVec2{5, 6}, &at));
+    CHECK(at.y == 12.0f);
+}
+
 TEST_CASE("an iframe's document prefers the iframe's color scheme, and paints an opaque canvas where its own differs") {
     Viewed page("<style>body { margin: 0 } iframe { display: block; border: 0; width: 40px; height: 12px; margin-bottom: "
         "1px }</style><iframe style='color-scheme: light' srcdoc=\"<html style='color-scheme: dark'>\"></iframe>"
         "<iframe style='color-scheme: dark' srcdoc=\"<html style='color-scheme: dark'>\"></iframe>"
         "<iframe style='color-scheme: dark' srcdoc=\"<style>@media (prefers-color-scheme: dark) { html { "
         "background: rgb(0, 0, 255) } }</style>\"></iframe>");
-    for (uint32_t i = 0; i < 6; ++i) {
-        prHtmlViewUpdate(page.view);
-        prHtmlViewWait(page.view);
-    }
+    page.frame();
     PrDrawList* list = prDrawListCreate();
     // The page's own canvas is the light Canvas, which the host fills.
     prHtmlViewFlush(page.view);
@@ -4420,7 +4575,6 @@ TEST_CASE("a compositor's frame shows the composited animations at the time of i
         "#m { animation: move 1000ms linear }</style><div id=m></div>");
     PrCssPresentation* dom = prHtmlPagePresentation(page.page);
     auto paintAt = [&](double time) {
-        prCssPresentationSetTime(dom, time);
         page.now = time;
         PrDrawList* list = prDrawListCreate();
         prHtmlViewFlush(page.view);
@@ -4448,7 +4602,7 @@ TEST_CASE("a compositor's frame shows a composited animation of a document whose
         "#m { animation: fade 1000ms linear }</style><div id=m></div>", "about:blank", nullptr) == PrStatus_Ok);
     auto paintAt = [&](double time) {
         page.now = time;
-        prHtmlViewUpdate(page.view);
+        page.frame();
         PrDrawList* list = prDrawListCreate();
         prHtmlViewFlush(page.view);
         prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
@@ -4468,8 +4622,9 @@ TEST_CASE("an important declaration overrides an animation of its property, comp
     Viewed page("<style>body { margin: 0 } div { width: 20px; height: 20px; background: rgb(255, 0, 0) }"
         "@keyframes move { from { transform: none; margin-left: 0 } to { transform: translateX(20px); margin-left: 20px } }"
         "#m { animation: move 1000ms linear; transform: none !important; margin-left: 0 !important }</style><div id=m></div>");
-    PrCssPresentation* dom = prHtmlPagePresentation(page.page);
-    prCssPresentationSetTime(dom, 500);
+    // The animation starts at the first frame, and is halfway at 500.
+    page.frame();
+    page.now = 500;
     PrDrawList* list = prDrawListCreate();
     prHtmlViewFlush(page.view);
     prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
@@ -4484,9 +4639,7 @@ TEST_CASE("a view paints a composited 3D transform under its parent's perspectiv
         "#c { width: 40px; height: 40px; background: rgb(255, 0, 0) }"
         "@keyframes turn { from { transform: rotateY(0deg) } to { transform: rotateY(120deg) } }"
         "#c { animation: turn 1000ms linear }</style><div id=p><div id=c></div></div>");
-    PrCssPresentation* dom = prHtmlPagePresentation(page.page);
     auto paintAt = [&](double time) {
-        prCssPresentationSetTime(dom, time);
         page.now = time;
         PrDrawList* list = prDrawListCreate();
         prHtmlViewFlush(page.view);
@@ -4521,8 +4674,7 @@ TEST_CASE("a page that the wheel scrolled keeps the reader's place as its window
     // the next, and a present.
     auto frame = [&](PrVec2 extent) {
         prHtmlViewSetViewport(page.view, extent);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         prLayoutCompositorFrame(page.compositor);
     };
     // The compositor's offset, which is what the window shows.
@@ -4593,8 +4745,7 @@ TEST_CASE("a wheel sequence that the view scrolls keeps the container that it fi
     Viewed page("<style>body { margin: 0 } #outer { overflow: auto; width: 180px; height: 80px } #outer > div {"
         "height: 240px } #inner { overflow: auto; width: 140px; height: 50px } #inner > div { height: 150px }</style>"
         "<div id=outer><div><div id=inner><div></div></div></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     // One sequence: the inner box takes it to its end at 100, and the rest goes nowhere.
     const double kTimes[] = {0, 50, 100};
     for (double time : kTimes) {
@@ -4612,8 +4763,7 @@ TEST_CASE("a wheel sequence that the view scrolls keeps the container that it fi
 TEST_CASE("a smooth scroll moves over the rendering updates, firing scroll at each and scrollend at its end") {
     Viewed page("<style>body { margin: 0 } .s { overflow: auto; width: 200px; height: 200px } .s > div { height: 3000px }"
         " #b { scroll-behavior: smooth }</style><div id=s class=s><div></div></div><div id=b class=s><div></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     // Runs the page's event loop for `milliseconds` of its clock, which runs its rendering updates.
     auto run = [&](double milliseconds) {
         for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
@@ -4669,8 +4819,7 @@ TEST_CASE("a smooth scroll moves over the rendering updates, firing scroll at ea
 TEST_CASE("keys and a wheel's notches scroll smoothly, and scrolls in quick succession add up") {
     Viewed page("<style>body { margin: 0 } #s { overflow: auto; height: 100px } #s div { height: 300px }</style>"
         "<div id=s tabindex=0><div></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     auto run = [&](double milliseconds) {
         for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
         }
@@ -4691,7 +4840,7 @@ TEST_CASE("keys and a wheel's notches scroll smoothly, and scrolls in quick succ
     CHECK(prCssElementScrollTop(page.byId("s")) == 80);
     for (double until = page.now + 1000; page.now < until; page.now += 16) {
         prLayoutCompositorFrame(page.compositor);
-        prHtmlViewUpdate(page.view);
+        page.frame();
     }
     CHECK(prCssElementScrollTop(page.byId("s")) == 120);
     event = wheelAt(PrVec2{10, 10}, 30, page.clock.at(page.now + 1000));
@@ -4703,8 +4852,7 @@ TEST_CASE("a smooth scroll into view moves each scroll container to where an ins
     Viewed page("<style>body { margin: 0; height: 3000px } #outer { overflow: auto; width: 200px; height: 200px;"
         " margin-top: 1000px } #outer > div { height: 2000px; padding-top: 600px } #target { height: 50px }</style>"
         "<div id=outer><div><div id=target></div></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     // Runs the page's event loop for `milliseconds` of its clock, which runs its rendering updates.
     auto run = [&](double milliseconds) {
         for (double until = page.now + milliseconds; page.now < until && page.runNextTask();) {
@@ -4725,8 +4873,7 @@ TEST_CASE("a smooth scroll into view moves each scroll container to where an ins
 TEST_CASE("a scrollbar's thumb drags its container's content, and a press on its track moves the thumb there") {
     Viewed page("<style>body { margin: 0 } #s { overflow-y: scroll; width: 200px; height: 200px } #s > div { height: "
         "1000px }</style><div id=s><div></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     uint32_t pressed = 0;
     PrDomEventListener listener{
         [](void* context, PrDomEvent*) { ++*static_cast<uint32_t*>(context); },
@@ -4739,7 +4886,7 @@ TEST_CASE("a scrollbar's thumb drags its container's content, and a press on its
     auto send = [&](PrAppEventKind kind, PrVec2 point) {
         PrAppEvent event{.kind = kind, .pointer = {.position = point}};
         page.input(event);
-        prHtmlViewUpdate(page.view);
+        page.frame();
     };
     // The vertical scrollbar runs down the right 15 px. Its track of 196 px past its insets holds a thumb of 200 / 1000
     // of it at its top, so a px of the thumb is 800 / 156.8 px of the scroll range.
@@ -4766,8 +4913,7 @@ TEST_CASE("a trackpad's gestures keep their container through momentum and flick
     Viewed page("<style>body { margin: 0 } #outer { overflow: auto; width: 180px; height: 80px } #outer > div {"
         "height: 240px } #inner { overflow: auto; width: 140px; height: 50px } #inner > div { height: 150px }</style>"
         "<div id=outer><div><div id=inner><div></div></div></div></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     auto scroll = [&](PrAppScrollPhase phase, float pixels, double time) {
         PrAppEvent event = wheelAt(PrVec2{50, 20}, pixels, page.clock.at(time));
         event.scroll.phase = phase;
@@ -5048,7 +5194,7 @@ TEST_CASE("the pointer hovers and clicks SVG content, and a click on an SVG link
     prDomEventTargetAddEventListener(prDomNodeAsEventTarget(page.node("other")), "click", &listener, nullptr);
     PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{10, 10}}};
     page.input(move);
-    prHtmlViewUpdate(page.view);
+    page.frame();
     CHECK(page.matches("r", ":hover"));
     CHECK(page.matches("a", ":hover"));
     CHECK(page.matches("a", ":link"));
@@ -5127,8 +5273,7 @@ TEST_CASE("an SVG image element fires load or error once what its href names has
             prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomElementAsNode(page.byId("missing"))), type,
                 &missingListener, nullptr);
         }
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         REQUIRE(page.fetcher.waiting() == 2);
         Array<PrFetchInterceptRequest*> answering = page.fetcher.held;
         for (PrFetchInterceptRequest* request : answering) {
@@ -5155,8 +5300,7 @@ TEST_CASE("pointer-events: none lets the pointer through a box to what lies bene
     Viewed page("<style>body { margin: 0 } div { position: absolute; width: 40px; height: 40px }</style>"
         "<div id=under></div><div id=over style='pointer-events: none'>"
         "<span id=taker style='pointer-events: auto'>x</span></div>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(hitAt(page, 30, 30) == "under");
     PrDomRect taker = prCssElementGetBoundingClientRect(page.byId("taker"));
     CHECK(hitAt(page, taker.x + taker.width / 2, taker.y + taker.height / 2) == "taker");
@@ -5168,11 +5312,54 @@ TEST_CASE("an svg element that takes no pointer lets it through, and its content
         "<svg id=svg width=40 height=40 style='pointer-events: none'><rect id=none width=20 height=40 />"
         "<rect id=taker x=20 width=20 height=40 pointer-events=auto /></svg>"
         "<img id=img style='position: absolute; top: 50px; width: 10px; height: 10px; pointer-events: none'>");
-    prHtmlViewUpdate(page.view);
-    page.settle();
+    page.frame();
     CHECK(hitAt(page, 10, 20) == "under");
     CHECK(hitAt(page, 30, 20) == "taker");
     CHECK(hitAt(page, 5, 55) != "img");
+}
+
+TEST_CASE("a paged view prints the composited animations that a compositor shows on the screen") {
+    // #b fades halfway through its time.
+    Viewed v(R"(<style>
+        @page { size: 40px 40px; margin: 0 }
+        html, body { margin: 0 }
+        @keyframes fade { from { opacity: 1 } to { opacity: 0 } }
+        #b { width: 10px; height: 20px; background: rgb(255, 0, 0); animation: fade 1000s linear -500s paused }
+    </style><div id=b></div>)");
+    prHtmlViewSetViewport(v.view, PrVec2{40, 40});
+    v.frame();
+    while (v.now < 100 && v.runNextTask()) {
+    }
+    v.frame();
+    auto half = [](uint8_t red) { return red > 120 && red < 136; };
+    auto screen = [&] {
+        PrDrawList* list = prDrawListCreate();
+        prHtmlViewFlush(v.view);
+        prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), list);
+        Array<uint8_t> drawn = presentation(list);
+        prDrawListRelease(list);
+        return drawn;
+    };
+    REQUIRE(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 1);
+    Array<uint8_t> shown = screen();
+    CHECK(half(redAt(shown, 5, 10)));
+    // A printed page has no compositor: the document's styles hold the effects, and its boxes are no layers for them.
+    PrLayoutPageBox initial = prLayoutPageBoxDefault();
+    prHtmlViewSetPaged(v.view, &initial, 0);
+    REQUIRE(prHtmlViewPageCount(v.view) == 1);
+    CHECK(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 0);
+    PrDrawList* list = prDrawListCreate();
+    prHtmlViewPaintPage(v.view, 0, list);
+    Array<uint8_t> printed = presentation(list);
+    prDrawListRelease(list);
+    // The page is white beneath it.
+    CHECK(half(printed[(10 * 40 + 5) * 4 + 1]));
+    // Back on the screen, the compositor shows it again.
+    prHtmlViewSetPaged(v.view, nullptr, 0);
+    v.frame();
+    CHECK(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 1);
+    shown = screen();
+    CHECK(half(redAt(shown, 5, 10)));
 }
 
 TEST_CASE("a paged view lays its document out in the page boxes that its @page rules give, and paints each page") {
@@ -5364,8 +5551,7 @@ TEST_CASE("a paged view keeps the image buttons that show an image and those tha
     const char* image = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E"
         "%3Crect width='20' height='20'/%3E%3C/svg%3E";
     Viewed v(format("<input type=image src=\"{}\" alt=Shown><input type=image src=http://test/missing.png alt=Missing>", image));
-    prHtmlViewUpdate(v.view);
-    v.settle();
+    v.frame();
     PrLayoutPageBox paper = prLayoutPageBoxDefault();
     paper.extent = PrLayoutVec{prLayoutUnitFromPx(200), prLayoutUnitFromPx(400)};
     prHtmlViewSetPaged(v.view, &paper, 0);
@@ -5646,7 +5832,7 @@ TEST_CASE("a margin box shows an image that its content names, once the image lo
     };
     // The image's fetch is answered in a task, and the next pass shows the image after the text.
     for (uint32_t i = 0; i < 4 && replacedIn() == 0; ++i) {
-        v.settle();
+        v.frame();
         REQUIRE(prHtmlViewPageCount(v.view) == 1);
     }
     CHECK(replacedIn() == 1);
@@ -5678,7 +5864,7 @@ TEST_CASE("a paged view lays out as pages each document that its page loads afte
     prHtmlViewSetPaged(page.view, &paper, 12);
     REQUIRE(prHtmlPageLoad(page.page, "<style>body { margin: 0 } div { height: 1500px }</style><div></div>",
         "https://example.org/next.html", nullptr) == PrStatus_Ok);
-    page.settle();
+    page.frame();
     CHECK(prHtmlViewPageCount(page.view) == 2);
 }
 
@@ -5796,13 +5982,11 @@ TEST_CASE("a paged view's semantic tree shows its content where its pages show i
     prHtmlViewSetPaged(v.view, &initial, 10);
     prHtmlViewSetViewport(v.view, PrVec2{400, 200});
     REQUIRE(prHtmlViewPageCount(v.view) == 2);
-    prHtmlViewUpdate(v.view);
-    v.settle();
+    v.frame();
     prLayoutCompositorFrame(v.compositor);
     prLayoutCompositorScrollAt(v.compositor, 0, prLayoutVecFromPx(PrVec2{200, 100}), prLayoutVecFromPx(PrVec2{0, 300}),
         PrLayoutWheelPhase_Unknown, false, v.clock.at(v.now));
-    prHtmlViewUpdate(v.view);
-    v.settle();
+    v.frame();
     prLayoutCompositorFrame(v.compositor);
     prHtmlViewPageCount(v.view);
     REQUIRE(prHtmlWindowScrollY(prHtmlPageWindow(v.page)) == 300);
@@ -6077,8 +6261,7 @@ TEST_CASE("a drag off text selects to the text of the box under the pointer, not
     PrVec2 from = caretPoint(b, 2);
     auto focus = [&](PrVec2 to) {
         input.drag(from, to);
-        prHtmlViewUpdate(page.view);
-        page.settle();
+        page.frame();
         return prDomSelectionFocusNode(selection);
     };
     // Between two paragraphs, level with a line of the other column, the nearer paragraph.
@@ -6235,7 +6418,7 @@ TEST_CASE("a drag's moves between two updates extend the selection once, to the 
     };
     send(PrAppEventKind_PointerMove, caretPoint(p, 1));
     send(PrAppEventKind_PointerDown, caretPoint(p, 1));
-    prHtmlViewUpdate(page.view);
+    page.frame();
     run();
     changes = 0;
 
@@ -6244,7 +6427,7 @@ TEST_CASE("a drag's moves between two updates extend the selection once, to the 
     send(PrAppEventKind_PointerMove, caretPoint(q, 2));
     send(PrAppEventKind_PointerMove, caretPoint(p, 4));
     CHECK(prDomSelectionIsCollapsed(selection));
-    prHtmlViewUpdate(page.view);
+    page.frame();
     run();
     CHECK(selectedText(page) == "ell");
     CHECK(changes == 1);

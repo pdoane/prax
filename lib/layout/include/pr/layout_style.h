@@ -956,8 +956,8 @@ typedef struct PrLayoutSourceFilter {
 // user space has its origin at the border box's top left (css-transforms-1/#transform-box), and its percentages are of
 // the border box.
 //
-// The functions are called on the thread that records a scene, which may be a layout worker during a job. So they may
-// read only state that the client changes between jobs. Each must be deterministic in its arguments and that state.
+// The functions are called on the thread that owns the tree, as it records a scene. Each must be deterministic in its
+// arguments and the state that the client last changed.
 typedef struct PrLayoutSourceFunctions {
     // Records into `list` the coverage of a clip path, or the content of a mask, for a box whose object bounding box is
     // `box`, in the box's user space, and writes how the list masks to `out`. Returns false if the box draws nothing,
@@ -1073,14 +1073,13 @@ enum {
 typedef uint8_t PrLayoutImageRendering;
 
 // Draws content into `list` over the rectangle from the origin to `extent`, in pixels, which is the size that the
-// content is shown at. Called on the thread that records the scene, which may be a layout worker during a job, so it
-// may read only state that the client changes between jobs. It must be deterministic in `extent` and that state.
+// content is shown at. Called on the thread that owns the tree, as it records a scene. It must be deterministic in
+// `extent` and the state that the client last changed.
 typedef void (*PrLayoutPaintFn)(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list);
 
 // Returns the block size in px that content takes at an inline size of `inlineSize` px, as a document's height follows
-// the width that it is laid out at. Called on the thread that lays out the tree, which may be a layout worker during a
-// job, so it may read only state that the client changes between jobs. It must be deterministic in `inlineSize` and
-// that state.
+// the width that it is laid out at. Called on the thread that owns the tree, as it lays the tree out. It must be
+// deterministic in `inlineSize` and the state that the client last changed.
 typedef float (*PrLayoutMeasureFn)(void* PR_NULLABLE context, float inlineSize);
 
 // Content that draws itself at whatever size it is shown, as an SVG image or an application's canvas does, rather than
@@ -1095,8 +1094,8 @@ typedef float (*PrLayoutMeasureFn)(void* PR_NULLABLE context, float inlineSize);
 //
 // A painter whose drawing changes over time, as an animated image's does, has `revision`, which returns a number that
 // changes whenever the painter would draw something else at the same extent. The tree compares it between paints
-// (prLayoutTreeRepaintPainters) and draws again what the painter drew. It is called on the thread that owns the tree,
-// between jobs. Null for a painter whose drawing changes only when the client sets its content again.
+// (prLayoutTreeRepaintPainters) and draws again what the painter drew. It is called on the thread that owns the tree.
+// Null for a painter whose drawing changes only when the client sets its content again.
 //
 // The tree keeps what a painter drew at each extent, and draws it again in place of calling the painter until the
 // painter's revision changes. A drawing that awaits a texture is not kept, and the tree records it again once the

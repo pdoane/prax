@@ -151,7 +151,6 @@ struct CssAnimation : DomCountedTarget {
     // animation next is not running (web-animations-1/#pending-playback-rate).
     PrLayoutPlayback playback;
     CssPendingTask pending;
-    uint64_t pendingRender;                         // the document's renders when the task became pending
     bool hasPendingRate;
     double pendingRate;
     double previousCurrentTime;                     // web-animations-1/#previous-current-time
@@ -250,10 +249,9 @@ struct CssAnimations {
     PrCssTimeline* PR_NULLABLE timeline; // the document's own, made on first use
     uint64_t sequence;                   // the sequence of the next animation made
 
-    // The restyles of the document's presentation, and the timeline's time at the last. A pending animation is ready
-    // once a restyle has styled it, which can render it, at the time of that restyle (web-animations-1/#ready).
-    uint64_t renders;
-    double renderTime;
+    // A pending animation is ready in the frame that renders it, at the time of that frame (web-animations-1/#ready).
+    // `awaitsRender` says that a task became pending since a frame last made animations ready, which asks for a frame.
+    bool awaitsRender;
 
     RawArray<PrCssAnimation* PR_NONNULL> list;
     RawArray<CssAnimateEvent> events;
@@ -328,8 +326,8 @@ PrStatus cssAnimationSilentlySetCurrentTime(PrCssAnimation* animation, double ti
 // Runs the animation's pending task at `readyTime` on its timeline (web-animations-1/#pending-play-task).
 void cssAnimationRunPendingTask(PrCssAnimation* animation, double readyTime);
 
-// Returns the time on the animation's timeline at which its pending task is ready to run, as the document's timeline
-// moves to `time`: the time of the frame that rendered it while it was pending, or else `time`.
+// Returns the time on the animation's timeline at which its pending task is ready to run in a frame at `time` on the
+// document's timeline.
 double cssAnimationReadyTime(const PrCssAnimation* animation, double time);
 
 // Queues an AnimationPlaybackEvent of the animation, if a window dispatches the document's events.

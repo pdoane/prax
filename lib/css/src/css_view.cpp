@@ -122,13 +122,13 @@ bool measuresViewport(const PrDomElement* element) {
 // such box.
 bool scrollerInfoOf(PrCssPresentation* presentation, const PrDomElement* element, PrLayoutScrollInfo* out) {
     PrLayoutNode box = cssPresentationScrollBox(presentation, element);
-    return box != kPrLayoutNodeNone && prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), box, out);
+    return box != kPrLayoutNodeNone && prLayoutNodeScrollInfo(presentation->tree, box, out);
 }
 
 // Writes the scrolling of the element's block box. Returns false if the element generates no block box.
 bool scrollInfoOf(PrCssPresentation* presentation, PrDomElement* element, PrLayoutScrollInfo* out) {
     PrLayoutNode box = cssPresentationBox(presentation, element);
-    return box != kPrLayoutNodeNone && prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), box, out);
+    return box != kPrLayoutNodeNone && prLayoutNodeScrollInfo(presentation->tree, box, out);
 }
 
 // Scrolls the source of the element's scrolling to the offsets of `options` that are given. The offsets are relative to
@@ -148,7 +148,7 @@ void scrollElement(PrDomElement* element, const PrCssScrollToOptions* options, b
     if (scrolling == Scrolling_Own && node == kPrLayoutNodeNone)
         return;
     PrLayoutScrollInfo info{};
-    if (!prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), node, &info) || !info.scrollContainer)
+    if (!prLayoutNodeScrollInfo(presentation->tree, node, &info) || !info.scrollContainer)
         return;
     PrLayoutVec to = info.offset;
     if (options->hasLeft)
@@ -163,8 +163,7 @@ void scrollElement(PrDomElement* element, const PrCssScrollToOptions* options, b
 // false if the element has no box.
 bool firstBox(PrCssPresentation* presentation, const PrDomElement* element, PrLayoutRect* out) {
     PrLayoutNode box = cssPresentationBox(presentation, element);
-    return box != kPrLayoutNodeNone &&
-        prLayoutNodeBoxes(cssPresentationOwnTree(presentation), box, PrLayoutCoordinates_Positioned, out, 1) != 0;
+    return box != kPrLayoutNodeNone && prLayoutNodeBoxes(presentation->tree, box, PrLayoutCoordinates_Positioned, out, 1) != 0;
 }
 
 // What decides whether a box belongs to the text of an element.
@@ -217,7 +216,7 @@ struct PlannedScroll {
 template <typename Target>
 bool scrollAround(PrCssPresentation* presentation, PrDomElement* subject, Target target,
         const PrCssScrollIntoViewOptions* options, RawArray<PlannedScroll>& planned) {
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     PrLayoutNode box = cssPresentationBox(presentation, subject);
     for (PrLayoutNode node = prLayoutNodeScrollContainer(tree, box);; node = prLayoutNodeScrollContainer(tree, node)) {
         bool viewport = node == kPrLayoutNodeNone;
@@ -275,7 +274,7 @@ bool scrollAround(PrCssPresentation* presentation, PrDomElement* subject, Target
             planned.push(PlannedScroll{presentation, node, info.offset, cssPresentationScrollTrial(presentation, node, to)});
         else
             cssPresentationScrollTo(presentation, node, to, false);
-        tree = cssPresentationOwnTree(presentation);
+        tree = presentation->tree;
         if (viewport || options->nearest)
             return true;
     }
@@ -295,7 +294,7 @@ void appendClientRects(PrCssPresentation* presentation, const PrDomElement* elem
     }
     if (box == kPrLayoutNodeNone)
         return;
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     uint32_t count = prLayoutNodeBoxes(tree, box, PrLayoutCoordinates_Viewport, nullptr, 0);
     RawArray<PrLayoutRect> rects;
     rects.resize(count);
@@ -376,7 +375,7 @@ void appendTextRects(PrCssPresentation* presentation, const PrDomNode* text, uin
     if (!cssPresentationTextBox(presentation, text, cssBytesOfUnits(data, start, false), false, &from) ||
             !cssPresentationTextBox(presentation, text, cssBytesOfUnits(data, end, true), true, &to))
         return;
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     uint32_t before = out.count;
     auto add = [&](PrLayoutNode node, uint32_t low, uint32_t high) {
         uint32_t count = prLayoutNodeTextRangeBoxes(tree, node, low, high, PrLayoutCoordinates_Viewport, nullptr, 0);
@@ -491,7 +490,7 @@ uint32_t shownBytes(PrCssPresentation* presentation, PrDomElement* control, uint
 PrLayoutVec cssViewViewportExtent(PrDomDocument* document) {
     PrCssPresentation* presentation = presentationFor(document);
     PrLayoutScrollInfo info{};
-    if (presentation == nullptr || !prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), kPrLayoutNodeNone, &info))
+    if (presentation == nullptr || !prLayoutNodeScrollInfo(presentation->tree, kPrLayoutNodeNone, &info))
         return PrLayoutVec{};
     return info.extent;
 }
@@ -499,7 +498,7 @@ PrLayoutVec cssViewViewportExtent(PrDomDocument* document) {
 PrLayoutVec cssViewViewportPort(PrDomDocument* document) {
     PrCssPresentation* presentation = presentationFor(document);
     PrLayoutScrollInfo info{};
-    if (presentation == nullptr || !prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), kPrLayoutNodeNone, &info))
+    if (presentation == nullptr || !prLayoutNodeScrollInfo(presentation->tree, kPrLayoutNodeNone, &info))
         return PrLayoutVec{};
     return info.portExtent;
 }
@@ -507,7 +506,7 @@ PrLayoutVec cssViewViewportPort(PrDomDocument* document) {
 PrLayoutVec cssViewViewportScroll(PrDomDocument* document) {
     PrCssPresentation* presentation = presentationFor(document);
     PrLayoutScrollInfo info{};
-    if (presentation == nullptr || !prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), kPrLayoutNodeNone, &info))
+    if (presentation == nullptr || !prLayoutNodeScrollInfo(presentation->tree, kPrLayoutNodeNone, &info))
         return PrLayoutVec{};
     return info.offset;
 }
@@ -530,8 +529,7 @@ bool cssViewIsRendered(PrDomElement* element) {
     // A box that the last layout placed nothing for, as content that is laid out when it paints has none yet, is not
     // read.
     PrLayoutNode box = cssPresentationBox(presentation, element);
-    return box != kPrLayoutNodeNone && prLayoutNodeBoxes(cssPresentationOwnTree(presentation), box,
-        PrLayoutCoordinates_Layout, nullptr, 0) != 0;
+    return box != kPrLayoutNodeNone && prLayoutNodeBoxes(presentation->tree, box, PrLayoutCoordinates_Layout, nullptr, 0) != 0;
 }
 
 PrRawString cssViewRenderedText(PrDomElement* element) {
@@ -539,7 +537,7 @@ PrRawString cssViewRenderedText(PrDomElement* element) {
     PR_ASSERT(presentation != nullptr);
     RenderedRoot root{presentation, domNodeRoot(element)};
     PrLayoutNodeFilter filter{.context = &root, .skips = element->document->slots != nullptr ? inOtherTree : nullptr};
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     return prLayoutNodeRenderedText(tree, cssPresentationBox(presentation, element), &filter);
 }
 
@@ -553,7 +551,7 @@ PrDomElement* PR_NULLABLE cssViewOffsetParent(PrDomElement* element) {
     PrCssKeyword position = PrCssKeyword_Static;
     if (style != nullptr)
         position = cssComputedFirstKeyword(style, PrCssProperty_Position);
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     // The offset parent of a fixed box is the nearest containing block of fixed boxes, or none if no ancestor is one.
     // The offset parent of any other box is the nearest containing block of absolutely positioned boxes, or the body.
     // Layout decides which boxes are containing blocks.
@@ -585,7 +583,7 @@ PrDomRect cssViewOffsetRect(PrDomElement* element) {
     PrLayoutRect first{};
     if (box == kPrLayoutNodeNone || !firstBox(presentation, element, &first))
         return PrDomRect{};
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     PrLayoutRect bounds = prLayoutNodeBounds(tree, box, PrLayoutCoordinates_Layout);
     PrDomRect rect{px(first.left), px(first.top), px(bounds.right - bounds.left), px(bounds.bottom - bounds.top)};
     // The body's offset is zero, though it has a size (cssom-view-1/#dom-htmlelement-offsettop).
@@ -704,7 +702,7 @@ void prCssElementScrollIntoView(PrDomElement* element, const PrCssScrollIntoView
     // stuck at an edge of the scrollport is shown already, and the scroll brings its place in flow into view.
     auto targetAt = [&](uint32_t level) {
         PrDomRect rect = prCssElementGetBoundingClientRect(element);
-        PrLayoutTree* own = cssPresentationOwnTree(presentation);
+        PrLayoutTree* own = presentation->tree;
         PrLayoutNode box = cssPresentationBox(presentation, element);
         PrLayoutRect laid = prLayoutNodeBounds(own, box, PrLayoutCoordinates_Layout);
         PrLayoutRect moved = prLayoutNodeBounds(own, box, PrLayoutCoordinates_Positioned);
@@ -717,7 +715,7 @@ void prCssElementScrollIntoView(PrDomElement* element, const PrCssScrollIntoView
         for (uint32_t i = 0; i < level; ++i) {
             PrCssPresentation* around = presentationFor(frames.data[i]);
             PrDomRect border = prCssElementGetBoundingClientRect(frames.data[i]);
-            PrLayoutRect content = prLayoutNodeReplacedContent(cssPresentationOwnTree(around),
+            PrLayoutRect content = prLayoutNodeReplacedContent(around->tree,
                 cssPresentationBox(around, frames.data[i]));
             rect.x += border.x + px(content.left);
             rect.y += border.y + px(content.top);
@@ -734,7 +732,7 @@ void prCssElementScrollIntoView(PrDomElement* element, const PrCssScrollIntoView
     // The tried scrolls go back, the outermost first, and then scroll smoothly to where they were tried.
     for (uint32_t i = planned.count; i-- > 0;) {
         const PlannedScroll& p = planned.data[i];
-        prLayoutNodeSetScroll(cssPresentationOwnTree(p.presentation), p.node, p.from);
+        prLayoutNodeSetScroll(p.presentation->tree, p.node, p.from);
     }
     for (const PlannedScroll& p : planned)
         cssPresentationScrollTo(p.presentation, p.node, p.to, true);
@@ -749,7 +747,7 @@ int32_t prCssElementScrollWidth(PrDomElement* element) {
     PrLayoutScrollInfo info{};
     bool found;
     if (measuresViewport(element))
-        found = prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), kPrLayoutNodeNone, &info);
+        found = prLayoutNodeScrollInfo(presentation->tree, kPrLayoutNodeNone, &info);
     else
         found = scrollerInfoOf(presentation, element, &info);
     if (!found)
@@ -769,7 +767,7 @@ int32_t prCssElementScrollHeight(PrDomElement* element) {
     PrLayoutScrollInfo info{};
     bool found;
     if (measuresViewport(element))
-        found = prLayoutNodeScrollInfo(cssPresentationOwnTree(presentation), kPrLayoutNodeNone, &info);
+        found = prLayoutNodeScrollInfo(presentation->tree, kPrLayoutNodeNone, &info);
     else
         found = scrollInfoOf(presentation, element, &info);
     return found ? integer(px(info.content.bottom - info.content.top)) : 0;
@@ -781,8 +779,7 @@ int32_t prCssElementClientTop(PrDomElement* element) {
     if (presentation == nullptr || !scrollInfoOf(presentation, element, &info))
         return 0;
     PrLayoutNode box = cssPresentationBox(presentation, element);
-    return integer(prLayoutUnitToPxDouble(
-        prLayoutNodeBorderWidth(cssPresentationOwnTree(presentation), box, PrRectSide_Top)));
+    return integer(prLayoutUnitToPxDouble(prLayoutNodeBorderWidth(presentation->tree, box, PrRectSide_Top)));
 }
 
 int32_t prCssElementClientLeft(PrDomElement* element) {
@@ -791,8 +788,7 @@ int32_t prCssElementClientLeft(PrDomElement* element) {
     if (presentation == nullptr || !scrollInfoOf(presentation, element, &info))
         return 0;
     PrLayoutNode box = cssPresentationBox(presentation, element);
-    return integer(prLayoutUnitToPxDouble(
-        prLayoutNodeBorderWidth(cssPresentationOwnTree(presentation), box, PrRectSide_Left)));
+    return integer(prLayoutUnitToPxDouble(prLayoutNodeBorderWidth(presentation->tree, box, PrRectSide_Left)));
 }
 
 int32_t prCssElementClientWidth(PrDomElement* element) {
@@ -877,7 +873,7 @@ bool prCssDocumentCaretPositionFromPoint(PrDomDocument* document, double x, doub
     if (!(x >= 0 && y >= 0 && x <= px(extent.x) && y <= px(extent.y)))
         return false;
     PrLayoutVec point{units(x), units(y)};
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     RawArray<PrDomNode*> nodes;
     cssPresentationHits(presentation, point, 1, &nodes);
     PrDomNode* hit = nodes.count != 0 ? nodes.data[0] : nullptr;
@@ -942,7 +938,7 @@ bool prCssCaretPositionGetClientRect(PrCssCaretPosition position, PrDomRect* out
     if (field != kPrLayoutNodeNone) {
         PrLayoutRect caret{};
         uint32_t shown = shownBytes(presentation, element, position.offset);
-        if (!prLayoutNodeTextCaret(cssPresentationOwnTree(presentation), field, shown, PrTextAffinity_Downstream,
+        if (!prLayoutNodeTextCaret(presentation->tree, field, shown, PrTextAffinity_Downstream,
                 PrLayoutCoordinates_Viewport, &caret))
             return false;
         caret.right = caret.left;

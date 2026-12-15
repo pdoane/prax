@@ -1,15 +1,14 @@
 // The browser: its tabs, the chrome around them, and what every tab's page shares.
 //
-// The browser runs on three threads:
+// The browser runs on two threads:
 //
 //   - The window's thread takes the window's events and frames. It builds the chrome with Studio Kit, posts input and
 //     frames to the active tab's view, and presents the window's compositor: the chrome's scene, which shows the active
 //     tab's page in its page's box.
-//   - The page's thread runs the agent's event loop (prDomAgentRun), which runs every tab's page. It opens and closes
-//     the tabs' pages, and after each run it publishes what the chrome shows of each tab.
-//   - The agent's layout thread lays out and records the pages in jobs of about a frame's work. As each job finishes,
-//     the tab's view commits its scene to the window's compositor, for the tab's embed, which asks the window for a
-//     frame.
+//   - The page's thread runs the agent's event loop (prDomAgentRun), which runs every tab's page and their rendering
+//     updates. It opens and closes the tabs' pages, and after each run it publishes what the chrome shows of each tab.
+//     Each rendering update of a tab ends with its view committing the tab's frame to the window's compositor, for the
+//     tab's embed, which asks the window for a frame.
 
 #pragma once
 

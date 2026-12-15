@@ -1,10 +1,10 @@
 // The page editor example: an HTML page edited through commands, beside a tree of its elements and an inspector, in a
 // window of the platform. `page_editor [<file.html>]` opens the file, or a new page.
 //
-// The page runs on the application's thread. Each frame runs the page's tasks and brings its rendering to the window's
-// compositor, which shows it in the canvas's box among the editor's controls, as the browser shows a tab's page in its
-// chrome. A task that the page posts, and a layout that its agent's layout thread finishes, wake the application for a
-// frame. The window's semantic tree holds the page's below the canvas, so that automation reads and acts on both.
+// The page runs on the application's thread. Each frame runs the page's tasks, whose rendering updates commit the page
+// to the window's compositor, which shows it in the canvas's box among the editor's controls, as the browser shows a
+// tab's page in its chrome. A task that the page posts wakes the application for a frame. The window's semantic tree
+// holds the page's below the canvas, so that automation reads and acts on both.
 //
 // main() runs the platform's application. Its callbacks create the window and what the editor renders with: the GPU
 // device, the layout tree and compositor, the UI context and the kit, the fonts, and the page with its agent and view.
@@ -95,7 +95,7 @@ struct Editor {
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
     PrTextShaper* shaper = nullptr;                 // the editor's own, on the window's thread
-    PrTextShaper* pageShaper = nullptr;             // the page's shaper, which its agent's layout thread uses
+    PrTextShaper* pageShaper = nullptr;             // the page's shaper, on the window's thread
     PrTextFont* PR_NULLABLE pageFont = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
@@ -179,9 +179,9 @@ void build(void* context, PrUi* ui, const PrUiRound*) {
     viewBuild(e.kit, content, e.editor, e.view, kPageEmbed);
 }
 
-// Runs the page's tasks and its view's update at the canvas's extent, then the UI's rounds, and renders the
-// compositor's frame, which shows both. Asks for the next frame when either wants one, or when the page's next task is
-// due.
+// Runs the page's tasks, whose rendering updates commit the page at the canvas's extent to the compositor, then the
+// UI's rounds, and renders the compositor's frame, which shows both. Asks for the next frame when the UI or the
+// compositor wants one, or when the page's next task or the compositor's next frame is due.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Editor& e = editorOf(context);
     // Until its device is ready, the window shows nothing of the application.
@@ -213,12 +213,13 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterPresent(e.gpu.presenter, &present);
     PrAppOutput output = prUiOutput(e.ui);
     PrAppOutput page = prHtmlViewOutput(e.pageView);
-    output.wantsFrame = output.wantsFrame || page.wantsFrame;
+    output.wantsFrame = output.wantsFrame || prLayoutCompositorWantsFrame(e.compositor);
     output.settling = output.settling || page.settling;
     output.frameTime = prClockTimeEarliest(output.frameTime, page.frameTime);
     double delay = prDomAgentNextTaskDelay(e.agent);
     if (delay >= 0)
         output.frameTime = prClockTimeEarliest(output.frameTime, f->time + delay);
+    output.frameTime = prClockTimeEarliest(output.frameTime, prLayoutCompositorFrameTime(e.compositor));
     return output;
 }
 
@@ -303,7 +304,7 @@ void act(void* context, const PrSemanticAddress* address, PrSemanticActionFlags 
     done(doneContext, acted);
 }
 
-// Wakes the application for a frame, as the page's agent asks when a task is posted or its layout thread finishes.
+// Wakes the application for a frame, as the page's agent asks when a task is posted.
 void wakeApp(void* PR_NULLABLE context) {
     prAppWake(static_cast<PrApp*>(context));
 }
@@ -356,7 +357,6 @@ bool start(void* context, PrApp* app) {
     // The page, on an agent of the application's thread, whose view commits to the window's compositor.
     e.agent = prDomAgentCreate(e.clock, nullptr);
     prDomAgentSetWake(e.agent, wakeApp, app);
-    prDomAgentSetLayoutDone(e.agent, wakeApp, app);
     PrTextFontDesc fontDesc{.set = e.fonts, .style = prFontStyleDefault()};
     e.pageFont = prTextFontCreate(&fontDesc);
     PrHtmlHost pageHost = prHtmlHostDefault(nullptr);

@@ -98,6 +98,11 @@ void setFinishScheduled(PrCssAnimation* animation, bool scheduled) {
         domEventTargetUnhold(animation);
 }
 
+// Records that the animation's task became pending, which asks for a frame to make it ready.
+void awaitRender(PrCssAnimation* animation) {
+    cssAnimations(animation->document).awaitsRender = true;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The document's list
 
@@ -120,6 +125,9 @@ bool runs(const PrCssAnimation* animation) {
     // An animation off an active timeline never becomes ready, and its time does not move.
     if (!timelineActive(animation))
         return false;
+    // A pending task waits for the frame that makes the animation ready (cssAnimateSettle), whatever its state.
+    if (animation->pending != CssPendingTask_None)
+        return true;
     PrCssPlayState state = prCssAnimationPlayState(animation);
     if (state == PrCssPlayState_Idle)
         return false;
@@ -599,7 +607,7 @@ PrStatus cssAnimationPlay(PrCssAnimation* animation, bool autoRewind) {
     if (!pendingReady)
         renew(animation, PrCssAnimationPromise_Ready);
     animation->pending = CssPendingTask_Play;
-    animation->pendingRender = cssAnimations(animation->document).renders;
+    awaitRender(animation);
     cssAnimationUpdateFinishedState(animation, false, false);
     return PrStatus_Ok;
 }
@@ -629,7 +637,7 @@ PrStatus cssAnimationPause(PrCssAnimation* animation) {
     if (!pendingReady)
         renew(animation, PrCssAnimationPromise_Ready);
     animation->pending = CssPendingTask_Pause;
-    animation->pendingRender = cssAnimations(animation->document).renders;
+    awaitRender(animation);
     cssAnimationUpdateFinishedState(animation, false, false);
     return PrStatus_Ok;
 }
@@ -698,10 +706,8 @@ void cssAnimationRunPendingTask(PrCssAnimation* animation, double readyTime) {
 }
 
 double cssAnimationReadyTime(const PrCssAnimation* animation, double time) {
-    const CssAnimations& animations = cssAnimations(animation->document);
     double origin = animation->timeline != nullptr ? animation->timeline->originTime : 0;
-    double at = animations.renders > animation->pendingRender ? animations.renderTime : time;
-    return at - origin;
+    return time - origin;
 }
 
 void cssAnimationQueuePlaybackEvent(PrCssAnimation* animation, PrStringView type, double currentTime, double scheduled) {

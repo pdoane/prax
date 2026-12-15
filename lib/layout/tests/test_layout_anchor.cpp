@@ -54,17 +54,6 @@ TEST_CASE("growth above what the viewport shows moves the offset by as much, and
     CHECK(moves[0].node == kPrLayoutNodeNone);
     CHECK(prLayoutUnitToPx(moves[0].delta.y) == 60);
     CHECK(taken(f.tree).isEmpty());
-    // The scene that follows carries the move, and the one after it carries none.
-    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
-    PrLayoutScrollAdjustment carried{};
-    CHECK(prLayoutSceneScrollAdjustments(scene, &carried, 1) == 1);
-    CHECK(prLayoutUnitToPx(carried.delta.y) == 60);
-    prLayoutSceneRelease(scene);
-    prLayoutNodeSetStyle(f.tree, b[9], f.style(block(120)));
-    f.layout(px(100, 200));
-    scene = prLayoutTreeScene(f.tree);
-    CHECK(prLayoutSceneScrollAdjustments(scene, nullptr, 0) == 0);
-    prLayoutSceneRelease(scene);
     CHECK(verified(f.tree));
 }
 

@@ -36,6 +36,7 @@ struct PreparedScript;
 struct SvgPresentation;
 struct HtmlSvgImage;
 struct HtmlSvgImageVariants;
+struct HtmlView;
 
 // A header of a request or a response that a fetch keeps.
 struct HtmlFetchHeader {
@@ -440,8 +441,13 @@ struct HtmlPage {
     PrCssPresentation* PR_NULLABLE presentation;    // the window document's presentation, if the host gives fonts
     SvgPresentation* PR_NULLABLE svg;               // what lib/svg keeps for the presentation
 
+    // The view that shows a top-level context's documents on a screen, which takes part in its window's rendering
+    // updates (html_view.h), or null if none does. A context has one view at most.
+    HtmlView* PR_NULLABLE view;
+
     // The display that the window is shown on and the user's preferences, which its media features describe and its
-    // frames take. A frame's preferred color scheme is its iframe element's instead (htmlPageFollowFrameScheme).
+    // frames take. A frame's preferred color scheme is the scheme that its iframe element uses instead, which the frame
+    // follows as its parent's layout gives it (css-color-adjust-1/#color-scheme-page).
     PrAppDisplay display;
     PrAppUserPreferences preferences;
 
@@ -490,8 +496,8 @@ PrStatus htmlDocumentOpen(PrDomDocument* document);
 PrStatus htmlDocumentWrite(PrDomDocument* document, PrStringView text);
 PrStatus htmlDocumentClose(PrDomDocument* document);
 
-// Appends to `out` the browsing contexts of the iframes of the context's window that show their content, in the order
-// in which the window holds them.
+// Appends to `out` the browsing contexts of the iframes of the context's window that show their content, in the
+// shadow-including tree order of their iframes.
 void htmlPageFrames(PrHtmlPage* page, RawArray<PrHtmlPage*>* out);
 
 // Runs the setup steps of each embed element of the page's document that waited to be rendered and now is, in a
@@ -579,16 +585,6 @@ PrStatus htmlPageOpen(PrHtmlWindow* opener, PrHtmlWindow* source, PrStringView u
 // Runs the close() steps of `window` (html/#dom-window-close) for a script of `incumbent`, as prHtmlWindowClose
 // describes.
 void htmlPageClose(PrHtmlWindow* window, PrHtmlWindow* incumbent);
-
-// Sets the preferred color scheme of the browsing context of an iframe of `parent` to the scheme that the iframe uses
-// in the presentation of `parent`'s document, as of its last update (css-color-adjust-1/#color-scheme-page). Changes
-// nothing if the preference is already that scheme.
-void htmlPageFollowFrameScheme(PrHtmlPage* parent, PrHtmlPage* page);
-
-// The first half of prHtmlPresentationStart: brings the presentation's styles and boxes up to date, as
-// cssPresentationPrepareJob does, and then what the browsing context draws in the boxes. cssPresentationPostJob is the
-// second half.
-void htmlPresentationPrepareJob(PrCssPresentation* presentation, PrLayoutVec extent);
 
 // Brings a presentation up to date, as prHtmlPresentationUpdate does, with its styles in a viewport of `extent` and its
 // layout in a viewport of `viewport`, which differ for a printed document (htmlPageContainingExtent).

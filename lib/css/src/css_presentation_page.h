@@ -23,11 +23,15 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
+// Has the presentation's tree lay its content out in pages as `pagination` gives them, or in the viewport if it is null
+// (prLayoutTreeSetPagination). A presentation that lays out pages composites no effect, and the targets of the
+// composited effects are restyled as it starts or stops (PrCssPresentation::compositing).
+void cssPresentationSetPagination(PrCssPresentation* presentation, const PrLayoutPagination* PR_NULLABLE pagination);
+
 // Gives the pages of the last layout of the presentation's tree the margin boxes that the rules of `boxes` give them
-// (css-page-3/#margin-boxes), in place of those it gave before. Called on the presentation's thread, while it holds the
-// tree, once the content is laid out. The next update lays out the boxes that changed. Does nothing if neither the
-// presentation, nor the number of pages, nor the page boxes changed since the last call, as `boxesChanged` says of the
-// boxes.
+// (css-page-3/#margin-boxes), in place of those it gave before. Called once the content is laid out. The next update
+// lays out the boxes that changed. Does nothing if neither the presentation, nor the number of pages, nor the page
+// boxes changed since the last call, as `boxesChanged` says of the boxes.
 void cssPresentationSetPageMargins(PrCssPresentation* presentation, const CssPageBoxes& boxes, bool boxesChanged);
 
 // Removes the page-margin boxes from the presentation's tree, as cssPresentationSetPageMargins does for no pages.

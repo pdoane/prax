@@ -1292,6 +1292,44 @@ void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target,
     }
 }
 
+// Makes ready the pending animations whose timelines are active, at the frame's time (cssAnimateSettle), and returns
+// true if one marked its target.
+bool makeReady(PrCssPresentation* presentation) {
+    CssAnimations& a = animationsOf(presentation);
+    // An animation whose task stays pending, as its timeline is inactive, becomes ready in the frame that finds the
+    // timeline active.
+    a.awaitsRender = false;
+    bool visited = false;
+    RawArray<PrCssAnimation*> ready;
+    for (uint32_t i = 0; i < a.list.count; ++i) {
+        PrCssAnimation* animation = a.list.data[i];
+        if (animation->pending != CssPendingTask_None && animation->timeline != nullptr &&
+                !prF64IsNan(prCssTimelineCurrentTime(animation->timeline))) {
+            prCssAnimationRetain(animation);
+            ready.push(animation);
+        }
+    }
+    // An effect whose current time becoming ready moved is sampled again before the frame records, unless a compositor
+    // runs it. The events that becoming ready gives are queued now, which leaves the next frame work to send them.
+    for (uint32_t i = 0; i < ready.count; ++i) {
+        PrCssAnimation* animation = ready.data[i];
+        double was = cssAnimationCurrentTime(animation);
+        cssAnimationRunPendingTask(animation, cssAnimationReadyTime(animation, a.time));
+        findCssEvents(animation);
+        double now = cssAnimationCurrentTime(animation);
+        bool moved = was != now && !(prF64IsNan(was) && prF64IsNan(now));
+        const PrCssKeyframeEffect* effect = animation->effect;
+        bool composited = animation->composited && effect != nullptr && compositedNow(presentation, effect);
+        if (moved && effect != nullptr && effect->target != nullptr && !composited) {
+            cssPresentationAnimateTarget(presentation, effect->target, effect->pseudo);
+            visited = true;
+        }
+        prCssAnimationRelease(animation);
+    }
+    ready.reset();
+    return visited;
+}
+
 } // namespace
 
 void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target,
@@ -1427,6 +1465,15 @@ const CssComputedStyle* PR_NULLABLE cssAnimateCustomStyle(const PrCssPresentatio
     return at != kHashMissing ? a.targets.data[at].custom : nullptr;
 }
 
+void cssAnimateCompositingChanged(PrCssPresentation* presentation) {
+    const CssAnimations& a = animationsOf(presentation);
+    for (const PrCssAnimation* animation : a.list) {
+        const PrCssKeyframeEffect* effect = animation->effect;
+        if (animation->composited && effect != nullptr && effect->target != nullptr)
+            cssPresentationAnimateTarget(presentation, effect->target, effect->pseudo);
+    }
+}
+
 const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const PrDomNode* target,
         const CssComputedStyle* base, bool composited, const CssColorEnvironment& environment) {
     CssAnimations& a = animationsOf(presentation);
@@ -1445,7 +1492,8 @@ const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const P
             PrCssKeyframeEffect* effect = stack.data[i];
             const PrCssAnimation* animation = effect->animation;
             bool transition = animation->kind == PrCssAnimationKind_Transition && animation->owner != nullptr;
-            if (transition != (pass == 1) || !effect->computed || (animation->composited && !composited) ||
+            if (transition != (pass == 1) || !effect->computed ||
+                    (animation->composited && presentation->compositing && !composited) ||
                     animation->replaceState == PrCssReplaceState_Removed)
                 continue;
             PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
@@ -1534,7 +1582,7 @@ CssAnimateSideEffects cssAnimateSideEffects(const PrCssPresentation* presentatio
         bool current = timing.phase == PrLayoutEffectPhase_Before || (started && !finished);
         if (prF64IsNan(timing.progress) && !current)
             continue;
-        side.layer = side.layer || effect->animation->composited;
+        side.layer = side.layer || (effect->animation->composited && presentation->compositing);
         for (uint32_t k = 0; k < effect->frames.count; ++k)
             side.will |= cssWillChangeFromProperty(effect->frames.data[k].property);
     }
@@ -1574,8 +1622,9 @@ const RawArray<PrLayoutTrack>& cssAnimateTracks(PrCssPresentation* presentation,
         for (uint32_t i = 0; i < stack.count; ++i) {
             const PrCssKeyframeEffect* effect = stack.data[i];
             const PrCssAnimation* animation = effect->animation;
+            // A frame makes every animation ready whose timeline is active, so one that is still pending has no time.
             if (!animation->composited || !effect->computed || animation->replaceState == PrCssReplaceState_Removed ||
-                    (animation->pending == CssPendingTask_None && prF64IsNan(cssAnimationCurrentTime(animation))))
+                    animation->pending != CssPendingTask_None || prF64IsNan(cssAnimationCurrentTime(animation)))
                 continue;
             const PrDomNode* target = animated.element;
             if (animated.pseudo != CssPseudo_None) {
@@ -1612,18 +1661,6 @@ const RawArray<PrLayoutTrack>& cssAnimateTracks(PrCssPresentation* presentation,
                 track.node = node;
                 track.effect = property == PrCssProperty_Opacity ? PrLayoutEffect_Opacity : PrLayoutEffect_Transform;
                 track.playback = animation->playback;
-                // A pending play starts at the time that its task will give it, once a frame has rendered it, and a
-                // pending pause holds.
-                if (animation->pending == CssPendingTask_Play && animation->hasPendingRate)
-                    track.playback.rate = animation->pendingRate;
-                if (animation->pending == CssPendingTask_Play && !prF64IsNan(track.playback.holdTime) &&
-                        a.renders > animation->pendingRender && track.playback.rate != 0) {
-                    track.playback.startTime = cssAnimationReadyTime(animation, a.time) -
-                        track.playback.holdTime / track.playback.rate;
-                    track.playback.holdTime = kPrF64Nan;
-                } else if (animation->pending != CssPendingTask_None) {
-                    track.playback.holdTime = cssAnimationCurrentTime(animation);
-                }
                 if (animation->timeline != nullptr && !prF64IsNan(track.playback.startTime))
                     track.playback.startTime += animation->timeline->originTime;
                 track.timing = effect->timing;
@@ -1704,14 +1741,9 @@ void cssAnimateUpdate(PrCssPresentation* presentation, double time) {
     for (uint32_t i = 0; i < list.count; ++i) {
         PrCssAnimation* animation = list.data[i];
         bool changed = false;
-        // web-animations-1/#update-animations-and-send-events: the pending tasks of the animations that are ready run
-        // at the timeline's time, and then each updates its finished state.
-        if (animation->pending != CssPendingTask_None && animation->timeline != nullptr &&
-                !prF64IsNan(prCssTimelineCurrentTime(animation->timeline))) {
-            cssAnimationRunPendingTask(animation, cssAnimationReadyTime(animation, time));
-            changed = true;
-        }
-        // An effect moves if its playback moved before the finished state held it.
+        // web-animations-1/#update-animations-and-send-events: each animation updates its finished state. The pending
+        // tasks run in the frames that render them (cssAnimateSettle). An effect moves if its playback moved before the
+        // finished state held it.
         bool moves = moved && prLayoutPlaybackMoves(&animation->playback);
         PrCssPlayState before = prCssAnimationPlayState(animation);
         cssAnimationUpdateFinishedState(animation, false, false);
@@ -1814,10 +1846,10 @@ void cssAnimateUpdate(PrCssPresentation* presentation, double time) {
     drivers.reset();
 }
 
-void cssAnimateRendered(PrCssPresentation* presentation) {
-    CssAnimations& a = animationsOf(presentation);
-    ++a.renders;
-    a.renderTime = a.time;
+bool cssAnimateSettle(PrCssPresentation* presentation) {
+    if (!animationsOf(presentation).active)
+        return false;
+    return makeReady(presentation);
 }
 
 void cssAnimateQueueCancelEvent(PrCssAnimation* animation) {

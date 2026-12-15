@@ -7,7 +7,6 @@
 #include "pr/layout_scene.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
-#include "pr/layout_worker.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
 #include "pr/path_data.h"
@@ -115,12 +114,18 @@ void hostPresent(void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
     prDrawRendererDestroy(renderer);
 }
 
+// Adds a compositor's scroll to the offset of the tree that `context` is (PrLayoutScrollFn).
+void addScroll(void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
+    PrLayoutTree* tree = static_cast<PrLayoutTree*>(context);
+    prLayoutNodeSetScroll(tree, scroll->node, prLayoutNodeScroll(tree, scroll->node) + scroll->delta);
+}
+
 // Commits the tree's scene for `embed`, with `tracks` on a timeline from `origin` and the tree's offsets, which include
-// the compositor's offsets up to `applied`.
+// the compositor's scrolls up to `applied`.
 void commitTree(PrLayoutCompositor* compositor, const PrLayoutTree* tree, const PrLayoutScene* scene, uint64_t embed,
         uint32_t applied, const PrLayoutTrack* PR_NULLABLE tracks = nullptr, uint32_t trackCount = 0, PrClockTime origin = {}) {
     Array<PrLayoutSceneScroll> scrolls = treeScrolls(tree, scene);
-    PrLayoutCommit commit{
+    PrLayoutCommitScene committed{
         .embed = embed,
         .scene = scene,
         .transform = prAffine2Identity(),
@@ -129,8 +134,14 @@ void commitTree(PrLayoutCompositor* compositor, const PrLayoutTree* tree, const 
         .timelineOrigin = origin,
         .scrolls = scrolls.data(),
         .scrollCount = scrolls.count(),
-        .scrollsApplied = applied,
     };
+    PrLayoutCommit commit{.scenes = &committed, .sceneCount = 1, .scrollsApplied = applied};
+    prLayoutCompositorCommit(compositor, &commit);
+}
+
+// Commits that the client no longer shows the content of `embed`.
+void removeContent(PrLayoutCompositor* compositor, uint64_t embed) {
+    PrLayoutCommit commit{.removed = &embed, .removedCount = 1};
     prLayoutCompositorCommit(compositor, &commit);
 }
 
@@ -4182,92 +4193,6 @@ TEST_CASE("what paints and hit tests keep of the fragments a layout replaces is 
     CHECK(verified(f.tree));
 }
 
-TEST_CASE("a worker lays out a tree and records its scene while the caller's thread goes on") {
-    Fixture f;
-    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
-    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
-    PrLayoutNode box = f.element(root, block(10), &green);
-    f.text(root, "words to set");
-    PrLayoutWorker* worker = prLayoutWorkerCreate(manualClock());
-    PrDrawList* list = prDrawListCreate();
-    for (uint32_t frame = 0; frame < 20; ++frame) {
-        // The caller changes the tree between jobs, and the worker lays it out and records it during a job. The scene
-        // of the last job plays while the next one runs.
-        prLayoutNodeSetStyle(f.tree, box, f.style(block(float(10 + frame)), &green));
-        const PrLayoutScene* scene = prLayoutWorkerTakeScene(worker, f.tree);
-        CHECK((scene != nullptr) == (frame != 0));
-        PrLayoutRoot viewport{f.root, px(100, 100)};
-        prLayoutWorkerPost(worker, f.tree, &viewport, 1);
-        if (scene != nullptr) {
-            prDrawListClear(list);
-            prLayoutScenePlay(scene, list, nullptr);
-            prLayoutSceneRelease(scene);
-        }
-        prLayoutWorkerWait(worker);
-        CHECK_FALSE(prLayoutWorkerIsBusy(worker));
-        CHECK(f.bounds(box).bottom == float(10 + frame));
-        CHECK(verified(f.tree));
-    }
-    CHECK(prDrawListBounds(list).right > 0.0f);
-    prDrawListRelease(list);
-    prLayoutWorkerDestroy(worker);
-}
-
-TEST_CASE("a tree is the worker's from its job's post until a wait, or until the worker says it is not busy") {
-    Fixture f;
-    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
-    f.element(root, block(10));
-    PrLayoutWorker* worker = prLayoutWorkerCreate(manualClock());
-    PrLayoutRoot viewport{root, px(100, 100)};
-    for (uint32_t pass = 0; pass < 2; ++pass) {
-        bool waited = pass == 0;
-        CAPTURE(waited);
-        prLayoutWorkerPost(worker, f.tree, &viewport, 1);
-        // In a build without threads, the post runs the job, and the tree is never the worker's.
-        CHECK(f.tree->posted == prThreadSupported());
-        // A finished job leaves the tree the worker's until the caller learns that it finished.
-        if (waited) {
-            prLayoutWorkerWait(worker);
-        } else {
-            while (prLayoutWorkerIsBusy(worker))
-                prThreadSleep(1);
-        }
-        CHECK_FALSE(f.tree->posted);
-        CHECK(f.bounds(root).bottom == 10.0f);
-    }
-    prLayoutWorkerDestroy(worker);
-}
-
-TEST_CASE("one worker lays out the trees posted to it in turn, and keeps each tree's scene") {
-    Fixture f;
-    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
-    f.element(root, block(10));
-    Fixture g;
-    PrLayoutTree* other = g.tree;
-    PrLayoutNode otherRoot = prLayoutNodeCreateElement(other, kPrLayoutNodeNone, g.style(block(30)));
-    PrLayoutWorker* worker = prLayoutWorkerCreate(manualClock());
-    PrLayoutRoot viewport{root, px(100, 100)};
-    PrLayoutRoot otherViewport{otherRoot, px(50, 50)};
-    prLayoutWorkerPost(worker, f.tree, &viewport, 1);
-    prLayoutWorkerPost(worker, other, &otherViewport, 1);
-    prLayoutWorkerWait(worker);
-    CHECK_FALSE(prLayoutWorkerIsBusy(worker));
-    CHECK(f.bounds(root).bottom == 10.0f);
-    CHECK(prLayoutNodeBounds(other, otherRoot, PrLayoutCoordinates_Layout).bottom.raw == 30 * kPrLayoutUnitsPerPx);
-    const PrLayoutScene* scene = prLayoutWorkerTakeScene(worker, f.tree);
-    const PrLayoutScene* otherScene = prLayoutWorkerTakeScene(worker, other);
-    CHECK(scene != nullptr);
-    CHECK(otherScene != nullptr);
-    CHECK(scene != otherScene);
-    CHECK(prLayoutWorkerTakeScene(worker, f.tree) == nullptr);
-    prLayoutSceneRelease(scene);
-    prLayoutSceneRelease(otherScene);
-    // What the worker keeps for a tree that it is told to forget is dropped with it.
-    prLayoutWorkerPost(worker, other, &otherViewport, 1);
-    prLayoutWorkerForget(worker, other);
-    prLayoutWorkerDestroy(worker);
-}
-
 TEST_CASE("a compositor plays a scene with its tracks' effects, and no paint") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
@@ -4339,9 +4264,7 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
         .interval = 1,
     };
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
-    PrLayoutScrollFn apply = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
-        prLayoutNodeSetScroll(static_cast<PrLayoutTree*>(context), scroll->node, scroll->offset);
-    };
+    PrLayoutScrollFn apply = addScroll;
     uint32_t applied = 0;
     for (uint32_t i = 0; i < 20; ++i) {
         // The page is taller than the viewport, and the caller's thread scrolls it as a user would.
@@ -4361,7 +4284,63 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
     prLayoutCompositorDestroy(compositor);
 }
 
-TEST_CASE("a compositor's own scroll moves with the scene that scroll anchoring adjusted, so the user's scroll stays") {
+TEST_CASE("a client's scroll that no commit has carried yet and the compositor's scroll meanwhile both stay") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    for (uint32_t i = 0; i < 10; ++i)
+        f.element(root, block(10));
+    f.layout(px(20, 20));
+    Host host;
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, 0);
+    // The client scrolls itself to 30, and the user scrolls by 10 in the compositor before a commit carries the 30.
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 30));
+    prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock));
+    // The client takes the compositor's scroll on top of its own.
+    uint32_t applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, addScroll, f.tree);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 40);
+    commitTree(compositor, f.tree, scene, 0, applied);
+    // The compositor shows the client's 40, so a scroll back to the top moves it all the way.
+    CHECK(prLayoutUnitToPx(prLayoutCompositorScroll(compositor, 0, kPrLayoutNodeNone, px(0, -100)).y) == -40);
+    prLayoutSceneRelease(scene);
+    prLayoutCompositorDestroy(compositor);
+}
+
+TEST_CASE("a compositor's scroll that a commit's smaller range cuts short moves back from where the range stops it") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode children[10];
+    for (PrLayoutNode& child : children)
+        child = f.element(root, block(10));
+    f.layout(px(20, 20));
+    Host host;
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    auto commit = [&](uint32_t applied) {
+        const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+        commitTree(compositor, f.tree, scene, 0, applied);
+        prLayoutSceneRelease(scene);
+    };
+    commit(0);
+    // The user scrolls by 70 of the range of 80, and the content shrinks to a range of 10 before the client takes it.
+    prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 70), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock));
+    for (PrLayoutNode child : children)
+        prLayoutNodeSetStyle(f.tree, child, f.style(block(3)));
+    f.layout(px(20, 20));
+    commit(0);
+    CHECK(prLayoutUnitToPx(prLayoutCompositorScroll(compositor, 0, kPrLayoutNodeNone, px(0, 0)).y) == 0);
+    // A scroll back by 5 moves the 10 that the frame shows to 5, which the client then takes.
+    CHECK(prLayoutUnitToPx(prLayoutCompositorScroll(compositor, 0, kPrLayoutNodeNone, px(0, -5)).y) == -5);
+    prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, addScroll, f.tree);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 5);
+    prLayoutCompositorDestroy(compositor);
+}
+
+TEST_CASE("a compositor's own scroll stays on top of the client's offset that scroll anchoring adjusted") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
     PrLayoutNode first = f.element(root, block(10));
@@ -4377,9 +4356,7 @@ TEST_CASE("a compositor's own scroll moves with the scene that scroll anchoring 
         .wantFrame = hostWantFrame,
     };
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
-    PrLayoutScrollFn apply = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
-        prLayoutNodeSetScroll(static_cast<PrLayoutTree*>(context), scroll->node, scroll->offset);
-    };
+    PrLayoutScrollFn apply = addScroll;
     auto commit = [&](uint32_t applied) {
         const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
         commitTree(compositor, f.tree, scene, 0, applied);
@@ -4399,7 +4376,8 @@ TEST_CASE("a compositor's own scroll moves with the scene that scroll anchoring 
     f.layout(px(20, 20));
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 35);
     commit(applied);
-    // The compositor's own offset, which the client's gives way to, moves by as much.
+    // The compositor's scroll that the client has yet to take moves the anchored offset on, and taking it moves the
+    // client's offset by as much.
     prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, f.tree);
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 45);
     prLayoutCompositorDestroy(compositor);
@@ -4524,7 +4502,7 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, record, &taken);
     REQUIRE(taken.count() == 1);
     CHECK(taken[0].node == s);
-    CHECK(prLayoutUnitToPx(taken[0].offset.y) == 10);
+    CHECK(prLayoutUnitToPx(taken[0].delta.y) == 10);
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 15), px(0, 30), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
     taken.clear();
@@ -4787,7 +4765,7 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     } taken{f.tree, 0};
     PrLayoutScrollFn apply = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         Taken* t = static_cast<Taken*>(context);
-        prLayoutNodeSetScroll(t->tree, scroll->node, scroll->offset);
+        addScroll(t->tree, scroll);
         ++t->count;
     };
     uint32_t applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, &taken);
@@ -4801,15 +4779,15 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     CHECK(prLayoutCompositorStats(compositor).scrolled == 0);
     CHECK(pixel(host.pixels, 20, 5, 0) == "0 255 0 255");
 
-    // The client's own scroll shows with no scene committed: the container is back at the top.
+    // The client's own scroll shows with its next commit, of the same scene: the container is back at the top. It is a
+    // change of what the commit shows, and no scroll of the compositor's.
     prLayoutNodeSetScroll(f.tree, s, px(0, 0));
-    PrLayoutSceneScroll back{s, px(0, 0)};
-    prLayoutCompositorSetScrolls(compositor, 0, &back, 1, applied);
     uint32_t commits = prLayoutCompositorStats(compositor).commits;
+    commit(applied);
     prLayoutCompositorFrame(compositor);
     CHECK(pixel(host.pixels, 20, 5, 0) == "255 0 0 255");
-    CHECK(prLayoutCompositorStats(compositor).commits == commits);
-    CHECK(prLayoutCompositorStats(compositor).scrolls == 2);
+    CHECK(prLayoutCompositorStats(compositor).commits == commits + 1);
+    CHECK(prLayoutCompositorStats(compositor).scrolls == 1);
     prLayoutCompositorDestroy(compositor);
 }
 
@@ -4898,23 +4876,116 @@ TEST_CASE("a compositor shows an embedded scene in its slot, and scrolls into it
     // Each client takes the offsets of its own contents.
     const uint64_t both[] = {0, 7};
     prLayoutCompositorTakeScrolls(compositor, &both[1], 1, [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
-        static_cast<Taken*>(context)->inner = scroll->offset;
+        static_cast<Taken*>(context)->inner = scroll->delta;
     }, &taken);
     CHECK(taken.inner == px(0, 10));
     CHECK(taken.outer == px(0, 0));
     prLayoutCompositorTakeScrolls(compositor, both, 2, [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         Taken* t = static_cast<Taken*>(context);
-        (scroll->embed == 7 ? t->inner : t->outer) = scroll->offset;
+        (scroll->embed == 7 ? t->inner : t->outer) = scroll->delta;
     }, &taken);
     CHECK(taken.outer == px(0, 4));
 
     // A slot whose content is dropped shows nothing.
-    prLayoutCompositorRemove(compositor, 7);
+    removeContent(compositor, 7);
     prLayoutCompositorFrame(compositor);
     CHECK(pixel(host.pixels, 20, 5, 5) == "0 0 0 0");
     prLayoutCompositorDestroy(compositor);
     prLayoutSceneRelease(outer);
     prLayoutSceneRelease(innerScene);
+}
+
+TEST_CASE("a commit is one frame of the client: its scenes and its removals show together") {
+    // A slot of the presented scene that embeds 7, red in its first scene and green in its second.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle slotBox = block();
+    slotBox.width = prLayoutLengthPx(20);
+    slotBox.height = prLayoutLengthPx(10);
+    PrLayoutNode slot = replaced(f, root, slotBox, prLayoutNaturalSizeNone());
+    PrLayoutContent embedded{};
+    embedded.kind = PrLayoutContentKind_Embed;
+    embedded.embed = 7;
+    prLayoutNodeSetContent(f.tree, slot, &embedded);
+    f.layout(px(20, 10));
+    const PrLayoutScene* outer = prLayoutTreeScene(f.tree);
+    Fixture document;
+    PrLayoutTree* inner = document.tree;
+    PrLayoutNode innerRoot = prLayoutNodeCreateElement(inner, kPrLayoutNodeNone, document.style(block()));
+    PrLayoutDecorationStyle redFill = background(PrColor{1, 0, 0, 1});
+    PrLayoutNode box = prLayoutNodeCreateElement(inner, innerRoot, document.style(block(10), &redFill));
+    PrLayoutRoot innerViewport{innerRoot, px(20, 10)};
+    prLayoutTreeLayout(inner, &innerViewport, 1);
+    const PrLayoutScene* red = prLayoutTreeScene(inner);
+    PrLayoutDecorationStyle greenFill = background(PrColor{0, 1, 0, 1});
+    prLayoutNodeSetStyle(inner, box, document.style(block(10), &greenFill));
+    prLayoutTreeLayout(inner, &innerViewport, 1);
+    const PrLayoutScene* green = prLayoutTreeScene(inner);
+
+    Host host;
+    PrLayoutCompositorDesc desc{
+        .context = &host,
+        .clock = &host.clock,
+        .present = hostPresent,
+        .target = hostTarget,
+        .wantFrame = hostWantFrame,
+    };
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    PrLayoutCommitScene scenes[2] = {
+        {.embed = 0, .scene = outer, .transform = prAffine2Identity()},
+        {.embed = 7, .scene = red, .transform = prAffine2Identity()},
+    };
+    PrLayoutCommit commit{.scenes = scenes, .sceneCount = 2};
+    prLayoutCompositorCommit(compositor, &commit);
+    CHECK(host.wanted == 1);
+    prLayoutCompositorFrame(compositor);
+    CHECK(pixel(host.pixels, 20, 5, 5) == "255 0 0 255");
+    CHECK(prLayoutCompositorStats(compositor).commits == 2);
+
+    // A commit that changes only the embedded content changes one scene, and the presented scene, the same as the last
+    // commit's, is no change.
+    scenes[1].scene = green;
+    prLayoutCompositorCommit(compositor, &commit);
+    CHECK(prLayoutCompositorStats(compositor).commits == 3);
+    prLayoutCompositorFrame(compositor);
+    CHECK(pixel(host.pixels, 20, 5, 5) == "0 255 0 255");
+
+    // A commit that drops the content leaves its slot empty in the frame that shows the commit's presented scene.
+    uint64_t dropped = 7;
+    PrLayoutCommit drop{.scenes = scenes, .sceneCount = 1, .removed = &dropped, .removedCount = 1};
+    prLayoutCompositorCommit(compositor, &drop);
+    CHECK(prLayoutCompositorWantsFrame(compositor));
+    CHECK(prLayoutCompositorStats(compositor).removals == 1);
+    prLayoutCompositorFrame(compositor);
+    CHECK(pixel(host.pixels, 20, 5, 5) == "0 0 0 0");
+    prLayoutCompositorDestroy(compositor);
+    prLayoutSceneRelease(outer);
+    prLayoutSceneRelease(red);
+    prLayoutSceneRelease(green);
+}
+
+TEST_CASE("a compositor says whether it holds scrolls that a client has not taken") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    f.element(root, block(40));
+    f.layout(px(20, 20));
+    Host host;
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, 0);
+    prLayoutSceneRelease(scene);
+    const uint64_t other = 3;
+    CHECK_FALSE(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 5), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    CHECK(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
+    // Another client's contents hold none.
+    CHECK_FALSE(prLayoutCompositorHasScrolls(compositor, &other, 1));
+    PrLayoutScrollFn ignore = [](void* PR_NULLABLE, const PrLayoutScroll*) {};
+    prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, ignore, nullptr);
+    CHECK_FALSE(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
+    prLayoutCompositorDestroy(compositor);
 }
 
 TEST_CASE("a compositor wants frames for the contents that its presented scene shows, and for no others") {
@@ -4980,9 +5051,9 @@ TEST_CASE("a compositor wants frames for the contents that its presented scene s
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
 
     // Dropping a content that no frame shows wants no frame either, and dropping the shown one does.
-    prLayoutCompositorRemove(compositor, 7);
+    removeContent(compositor, 7);
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
-    prLayoutCompositorRemove(compositor, 9);
+    removeContent(compositor, 9);
     CHECK(prLayoutCompositorWantsFrame(compositor));
     prLayoutCompositorDestroy(compositor);
     prLayoutSceneRelease(outer);

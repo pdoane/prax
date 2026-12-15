@@ -2358,6 +2358,42 @@ bool domNodePrecedes(const PrDomNode* a, const PrDomNode* b) {
     return false;
 }
 
+bool domNodeShadowIncludingPrecedes(const PrDomNode* a, const PrDomNode* b) {
+    auto depth = [](const PrDomNode* node) {
+        uint32_t count = 0;
+        for (const PrDomNode* at = domShadowIncludingParent(node); at != nullptr; at = domShadowIncludingParent(at))
+            ++count;
+        return count;
+    };
+    uint32_t aDepth = depth(a);
+    uint32_t bDepth = depth(b);
+    bool aShallower = aDepth < bDepth;
+    while (aDepth > bDepth) {
+        a = domShadowIncludingParent(a);
+        --aDepth;
+    }
+    while (bDepth > aDepth) {
+        b = domShadowIncludingParent(b);
+        --bDepth;
+    }
+    if (a == b)
+        return aShallower;
+    while (domShadowIncludingParent(a) != domShadowIncludingParent(b)) {
+        a = domShadowIncludingParent(a);
+        b = domShadowIncludingParent(b);
+    }
+    // Under one host, its shadow root comes before its children.
+    if (domNodeShadowRoot(a) != nullptr)
+        return true;
+    if (domNodeShadowRoot(b) != nullptr)
+        return false;
+    for (const PrDomNode* next = a->next; next != nullptr; next = next->next) {
+        if (next == b)
+            return true;
+    }
+    return false;
+}
+
 const PrDomElement* PR_NULLABLE domDocumentElement(const PrDomDocument* document) {
     for (const PrDomNode* child = document->first; child != nullptr; child = child->next) {
         if (const PrDomElement* element = domElementFromNode(child))

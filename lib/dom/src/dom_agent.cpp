@@ -98,14 +98,6 @@ void signal(PrDomAgent* agent) {
     prConditionSignal(&agent->woken);
 }
 
-// The layout worker's done function: wakes the agent's wait, then calls the host's (prDomAgentSetLayoutDone).
-void layoutDone(void* PR_NULLABLE context) {
-    PrDomAgent* agent = static_cast<PrDomAgent*>(context);
-    domAgentWake(agent);
-    if (agent->layoutDone != nullptr)
-        agent->layoutDone(agent->layoutDoneContext);
-}
-
 } // namespace
 
 void domAgentInit(PrDomAgent* agent, const PrClock* clock, const PrDomAgentOptions& options) {
@@ -188,19 +180,6 @@ void domAgentSetWake(PrDomAgent* agent, PrDomAgentWakeFn PR_NULLABLE wake, void*
     prMutexUnlock(&agent->postMutex);
 }
 
-void domAgentAddHook(RawArray<DomAgentTask>* hooks, PrDomAgentHookFn fn, void* PR_NULLABLE context) {
-    hooks->push(DomAgentTask{fn, context});
-}
-
-void domAgentRemoveHook(RawArray<DomAgentTask>* hooks, PrDomAgentHookFn fn, void* PR_NULLABLE context) {
-    for (uint32_t i = 0; i < hooks->count; ++i) {
-        if (hooks->data[i].fn == fn && hooks->data[i].context == context) {
-            hooks->erase(i);
-            return;
-        }
-    }
-}
-
 void domAgentQueueMicrotask(PrDomAgent* agent, PrDomMicrotaskFn run, PrDomMicrotaskFn PR_NULLABLE drop,
         void* PR_NULLABLE data) {
     agent->microtasks.push(DomMicrotask{.run = run, .drop = drop, .data = data});
@@ -252,6 +231,7 @@ bool domAgentRun(PrDomAgent* agent, double milliseconds) {
         if (prClockNow(agent->clock) >= deadline)
             break;
     }
+    // An update may remove itself or another, so each is called by its position as the array stands.
     for (uint32_t i = 0; i < agent->updates.count; ++i)
         agent->updates.data[i].fn(agent->updates.data[i].context);
     return ran;
@@ -301,14 +281,6 @@ PrTaskPool* PR_NULLABLE domAgentRestylePool(PrDomAgent* agent) {
     return domAgentRestyleWidth(agent) > 1 ? agent->options.restylePool : nullptr;
 }
 
-PrLayoutWorker* domAgentLayoutWorker(PrDomAgent* agent) {
-    if (agent->worker == nullptr) {
-        agent->worker = prLayoutWorkerCreate(agent->clock);
-        prLayoutWorkerSetDone(agent->worker, layoutDone, agent);
-    }
-    return agent->worker;
-}
-
 void domAgentDestroy(PrDomAgent* PR_NULLABLE agent) {
     if (agent == nullptr)
         return;
@@ -336,7 +308,6 @@ void domAgentDestroy(PrDomAgent* PR_NULLABLE agent) {
     agent->updates.reset();
     prConditionReset(&agent->woken);
     prMutexReset(&agent->postMutex);
-    prLayoutWorkerDestroy(agent->worker);
     prMemoryFree(agent);
 }
 

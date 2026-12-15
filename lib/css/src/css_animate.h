@@ -63,10 +63,14 @@ bool cssAnimateInvolvesCustom(PrCssPresentation* presentation, const PrDomNode* 
 // values, or null.
 const CssComputedStyle* PR_NULLABLE cssAnimateCustomStyle(const PrCssPresentation* presentation, const PrDomNode* target);
 
+// Restyles the targets of the composited effects, which the presentation's styles take in or leave out
+// (PrCssPresentation::compositing) as it stops or starts compositing.
+void cssAnimateCompositingChanged(PrCssPresentation* presentation);
+
 // Returns the target's style with its effects at the document's time applied over `base`, with one reference that the
-// caller holds. Returns `base` itself if no effect applies. The composited effects apply only if `composited` is true,
-// because otherwise a compositor runs them and the target's box keeps its base effects. Colors that interpolate resolve
-// in `environment`, so that a color for a display's headroom keeps its range.
+// caller holds. Returns `base` itself if no effect applies. The composited effects apply only if `composited` is true
+// or the presentation composites none, because otherwise a compositor runs them and the target's box keeps its base
+// effects. Colors that interpolate resolve in `environment`, so that a color for a display's headroom keeps its range.
 const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const PrDomNode* target,
     const CssComputedStyle* base, bool composited, const CssColorEnvironment& environment);
 
@@ -105,14 +109,16 @@ void cssAnimateForget(PrCssPresentation* presentation, const PrDomNode* target);
 void cssAnimateAttach(PrCssPresentation* presentation);
 void cssAnimateDetach(PrCssPresentation* presentation);
 
-// Moves the document's timeline to `time`, and marks the targets whose effects show something different. Runs the
-// animations' pending tasks, updates their finished state, removes the animations that others replace, and queues the
-// events of the CSS animations and transitions (web-animations-1/#update-animations-and-send-events).
+// Moves the document's timeline to `time`, which is a frame's, and marks the targets whose effects show something
+// different. Updates the animations' finished state, removes the animations that others replace, and queues the events
+// of the CSS animations and transitions (web-animations-1/#update-animations-and-send-events).
 void cssAnimateUpdate(PrCssPresentation* presentation, double time);
 
-// Records that the presentation styled the document, which can render the animations pending at the time, and so makes
-// them ready at the timeline's time.
-void cssAnimateRendered(PrCssPresentation* presentation);
+// Brings the animations up to date with the frame's layout, which is current, before the frame records: makes ready the
+// pending animations whose timelines are active, whose pending tasks run at the frame's time (web-animations-1/#ready),
+// so that the frame shows them as they now play. Returns true if an animation marked its target, which is then styled
+// and laid out again in the frame.
+bool cssAnimateSettle(PrCssPresentation* presentation);
 
 // Queues the cancel event of a CSS animation or transition that is canceled before its effect ends
 // (css-animations-2/#events, css-transitions-2/#transition-events).

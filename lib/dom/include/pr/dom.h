@@ -2111,7 +2111,7 @@ typedef struct PrDomAgentOptions {
 PrDomAgentOptions prDomAgentOptionsDefault(void);
 
 // Creates an agent (html/#similar-origin-window-agent), which holds the state that the windows of one event loop share.
-// That state is the custom element reactions stack, and the threads that its documents' presentations run on
+// That state is the custom element reactions stack, and the pool that its documents' presentations restyle on
 // (PrCssPresentation). The agent must outlive the documents that use it.
 //
 // `clock` is the clock that the agent's event loop runs on, which times its runs (prDomAgentRun) and is its pages'
@@ -2166,19 +2166,6 @@ typedef void (*PrDomAgentWakeFn)(void* PR_NULLABLE context);
 // state of an agent. Any thread may call it.
 void prDomAgentSetWake(PrDomAgent* agent, PrDomAgentWakeFn PR_NULLABLE wake, void* PR_NULLABLE context);
 
-// Called on the agent's layout thread as it finishes the jobs that the presentations of its documents started
-// (prCssPresentationStart), at the point where waiting for them would no longer block. It must not call the agent or
-// its presentations. A host that waits for its next frame uses it to wake and start the next jobs, so that the layout
-// thread lays out what is ready without waiting for the frame.
-typedef void (*PrDomAgentLayoutDoneFn)(void* PR_NULLABLE context);
-
-// Sets the function that is called from now on as the agent's layout thread finishes its jobs. Null means no function,
-// which is the initial state of an agent.
-void prDomAgentSetLayoutDone(PrDomAgent* agent, PrDomAgentLayoutDoneFn PR_NULLABLE done, void* PR_NULLABLE context);
-
-// Called on the agent's thread with the context that it was added with (prDomAgentAddUpdate).
-typedef void (*PrDomAgentHookFn)(void* PR_NULLABLE context);
-
 // Called on the agent's thread with the data that a microtask was queued with.
 typedef void (*PrDomMicrotaskFn)(void* PR_NULLABLE data);
 
@@ -2219,21 +2206,24 @@ void prDomAgentRemoveScript(PrDomAgent* agent, const void* PR_NULLABLE context);
 // stack is not empty, and the checkpoints that HTML performs only once it is empty wait.
 bool prDomAgentScriptRunning(const PrDomAgent* agent);
 
+// Called on the agent's thread with the context that it was added with (prDomAgentAddUpdate).
+typedef void (*PrDomAgentHookFn)(void* PR_NULLABLE context);
+
 // Adds or removes an update, which prDomAgentRun calls once the tasks that it ran are done, in the order the updates
-// were added. A view adds one to bring its document's rendering to its host's screen. Call on the agent's thread.
+// were added. A host that waits on what the tasks did, such as a print job on its document's load, adds one to check.
+// Call on the agent's thread.
 void prDomAgentAddUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context);
 void prDomAgentRemoveUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context);
 
 // Performs a microtask checkpoint, for what the host queued outside a task, then runs the tasks of the agent's event
 // loop that can run, each followed by a checkpoint, until none can run or `milliseconds` have passed on the agent's
-// clock, then calls the updates. A long load runs in turns of a few milliseconds each, so that what it does reaches the
-// screen as it goes, and a budget of zero runs one task. Returns true if a task ran. Call on the agent's thread,
+// clock, then calls the updates. A long load runs in turns of a few milliseconds each, so that the host's other work
+// goes on between them, and a budget of zero runs one task. Returns true if a task ran. Call on the agent's thread,
 // outside any task.
 bool prDomAgentRun(PrDomAgent* agent, double milliseconds);
 
-// Waits on the agent's thread until a task can run, a task is posted, the agent's layout thread finishes its jobs,
-// prDomAgentWake is called, or `milliseconds` pass. A negative `milliseconds` waits without a limit. Returns false once
-// prDomAgentStop has been called, at once.
+// Waits on the agent's thread until a task can run, a task is posted, prDomAgentWake is called, or `milliseconds` pass.
+// A negative `milliseconds` waits without a limit. Returns false once prDomAgentStop has been called, at once.
 bool prDomAgentWait(PrDomAgent* agent, double milliseconds);
 
 // Ends the agent's wait, or the next one if none is in progress. Any thread may call it, such as a host's window when

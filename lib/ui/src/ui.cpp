@@ -568,11 +568,15 @@ struct Ui {
     const PrAppEvent* PR_NULLABLE wheelEvent;
 
     // The compositor that each frame commits the tree to, which shows the scrollbars as their containers are active,
-    // the offsets that a commit gives it, and the portals whose roots the last frame committed, by their viewports.
+    // and the portals whose roots the last frame committed, by their viewports. Scratch: the scenes of a commit, their
+    // offsets, where each scene's offsets start, and the portals that it no longer shows.
     PrLayoutCompositor* compositor;
-    RawArray<PrLayoutSceneScroll> scrollOffsets;
     RawArray<PrUiViewport> committedPortals;
     RawArray<PrUiViewport> committingPortals;
+    RawArray<PrLayoutCommitScene> commitScenes;
+    RawArray<PrLayoutSceneScroll> commitScrolls;
+    RawArray<uint32_t> commitScrollStarts;
+    RawArray<uint64_t> droppedPortals;
 
     RawArray<PrLayoutNode> scrollables;     // the nodes that a round made scrollable, until they no longer are
     UiScrollbarPointer scrollbar;           // the scrollbar that the pointer is on, and the drag of a thumb
@@ -1543,46 +1547,55 @@ void commit(Ui* ui) {
             s->scrollable = false;
     }
     ui->scrollables.count = kept;
-    const PrLayoutScene* scene = prLayoutTreeScene(ui->tree);
-    ui->scrollOffsets.resize(prLayoutSceneScrolls(ui->tree, scene, nullptr, 0));
-    prLayoutSceneScrolls(ui->tree, scene, ui->scrollOffsets.data, ui->scrollOffsets.count);
-    // The scene is committed in px. Each window's frame scales it to the pixels of its target.
-    PrLayoutCommit commit{
-        .scene = scene,
-        .transform = prAffine2Identity(),
-        .scrolls = ui->scrollOffsets.data,
-        .scrollCount = ui->scrollOffsets.count,
-    };
-    prLayoutCompositorCommit(ui->compositor, &commit);
-    prLayoutSceneRelease(scene);
-    // The root of each portal that shows in a viewport of its own is a content of its own, for its viewport, in px: the
-    // viewport's window plays it at its own display's pixel ratio (prLayoutCompositorPlay).
+    // The main scene and the roots of the portals go in one commit, so that no frame shows one without the others. The
+    // scenes are in px: the root of each portal that shows in a viewport of its own is a content of its own, for its
+    // viewport, which its window plays at its own display's pixel ratio (prLayoutCompositorPlay).
+    ui->commitScenes.clear();
+    ui->commitScrolls.clear();
+    ui->commitScrollStarts.clear();
     ui->committingPortals.clear();
+    auto add = [&](uint64_t embed, const PrLayoutScene* scene) {
+        uint32_t count = prLayoutSceneScrolls(ui->tree, scene, nullptr, 0);
+        uint32_t start = ui->commitScrolls.count;
+        ui->commitScrollStarts.push(start);
+        ui->commitScrolls.resize(start + count);
+        prLayoutSceneScrolls(ui->tree, scene, ui->commitScrolls.data + start, count);
+        ui->commitScenes.push(PrLayoutCommitScene{
+            .embed = embed,
+            .scene = scene,
+            .transform = prAffine2Identity(),
+            .scrollCount = count,
+        });
+    };
+    add(0, prLayoutTreeScene(ui->tree));
     for (uint32_t i = 0; i < ui->portals.count; ++i) {
         const UiPortal& portal = ui->portals.data[i];
         const PrLayoutScene* rooted = portal.root != kPrLayoutNodeNone ? prLayoutNodeScene(ui->tree, portal.root) : nullptr;
         if (rooted == nullptr)
             continue;
-        ui->scrollOffsets.resize(prLayoutSceneScrolls(ui->tree, rooted, nullptr, 0));
-        prLayoutSceneScrolls(ui->tree, rooted, ui->scrollOffsets.data, ui->scrollOffsets.count);
-        PrLayoutCommit shown{
-            .embed = portal.key,
-            .scene = rooted,
-            .transform = prAffine2Identity(),
-            .scrolls = ui->scrollOffsets.data,
-            .scrollCount = ui->scrollOffsets.count,
-        };
-        prLayoutCompositorCommit(ui->compositor, &shown);
-        prLayoutSceneRelease(rooted);
+        add(portal.key, rooted);
         ui->committingPortals.push(portal.key);
     }
+    // The offsets are placed once the array that holds them stops growing.
+    for (uint32_t i = 0; i < ui->commitScenes.count; ++i)
+        ui->commitScenes.data[i].scrolls = ui->commitScrolls.data + ui->commitScrollStarts.data[i];
+    ui->droppedPortals.clear();
     for (uint32_t i = 0; i < ui->committedPortals.count; ++i) {
         bool shows = false;
         for (uint32_t k = 0; k < ui->committingPortals.count && !shows; ++k)
             shows = ui->committingPortals.data[k] == ui->committedPortals.data[i];
         if (!shows)
-            prLayoutCompositorRemove(ui->compositor, ui->committedPortals.data[i]);
+            ui->droppedPortals.push(ui->committedPortals.data[i]);
     }
+    PrLayoutCommit commit{
+        .scenes = ui->commitScenes.data,
+        .sceneCount = ui->commitScenes.count,
+        .removed = ui->droppedPortals.data,
+        .removedCount = ui->droppedPortals.count,
+    };
+    prLayoutCompositorCommit(ui->compositor, &commit);
+    for (const PrLayoutCommitScene& committed : ui->commitScenes)
+        prLayoutSceneRelease(committed.scene);
     RawArray<PrUiViewport> committed = ui->committedPortals;
     ui->committedPortals = ui->committingPortals;
     ui->committingPortals = committed;
@@ -3419,9 +3432,12 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     ui->deferred.reset();
     prLayoutScrollerDestroy(ui->scroller);
     ui->chain.reset();
-    ui->scrollOffsets.reset();
     ui->committedPortals.reset();
     ui->committingPortals.reset();
+    ui->commitScenes.reset();
+    ui->commitScrolls.reset();
+    ui->commitScrollStarts.reset();
+    ui->droppedPortals.reset();
     ui->scrollables.reset();
     ui->slots.reset();
     ui->states.reset();

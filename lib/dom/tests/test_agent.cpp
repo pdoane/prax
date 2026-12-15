@@ -74,10 +74,6 @@ PrDomAgentScript scriptOf(Posts* posts) {
     return {.running = running, .checkpointed = checkpointed, .context = posts};
 }
 
-void update(void* PR_NULLABLE context) {
-    static_cast<Posts*>(context)->ran.append('u');
-}
-
 void stopFromThread(void* PR_NULLABLE context) {
     prDomAgentStop(static_cast<Posts*>(context)->agent);
 }
@@ -137,13 +133,12 @@ TEST_CASE("an agent runs the tasks posted to it that have not run when it is des
     CHECK(posts.ran == "a");
 }
 
-TEST_CASE("an agent's loop waits for a posted task, runs it with its checkpoints, then updates, until it stops" *
+TEST_CASE("an agent's loop waits for a posted task, and runs it with its checkpoints, until it stops" *
         doctest::skip(!prThreadSupported())) {
     Posts posts{};
     posts.agent = prDomAgentCreate(manualClock(), nullptr);
     PrDomAgentScript script = scriptOf(&posts);
     prDomAgentAddScript(posts.agent, &script);
-    prDomAgentAddUpdate(posts.agent, update, &posts);
     // A wait with nothing to run lasts its time.
     CHECK(prDomAgentWait(posts.agent, 5));
     PrThread thread{};
@@ -151,17 +146,17 @@ TEST_CASE("an agent's loop waits for a posted task, runs it with its checkpoints
     prThreadJoin(&thread);
     CHECK(prDomAgentWait(posts.agent, -1));
     prDomAgentRun(posts.agent, 1000);
-    CHECK(posts.ran == "acbcu");
-    // A removed hook is no longer called, and a run with no task still updates.
+    CHECK(posts.ran == "acbc");
+    // A removed engine's step is no longer called.
     prDomAgentRemoveScript(posts.agent, &posts);
     posts.ran.clear();
+    prDomAgentPost(posts.agent, appendA, &posts);
     prDomAgentRun(posts.agent, 1000);
-    CHECK(posts.ran == "u");
+    CHECK(posts.ran == "a");
     prThreadStart(&thread, stopFromThread, &posts);
     prThreadJoin(&thread);
     CHECK_FALSE(prDomAgentWait(posts.agent, -1));
     CHECK_FALSE(prDomAgentWait(posts.agent, 0));
-    prDomAgentRemoveUpdate(posts.agent, update, &posts);
     prDomAgentDestroy(posts.agent);
 }
 

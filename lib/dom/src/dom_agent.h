@@ -1,16 +1,15 @@
 // Agents (html/#similar-origin-window-agent): the state that the windows of one event loop share.
 //
-// An agent holds its custom element reactions stack, its event loop and the rendering pipeline of its documents. The
-// event loop (html/#event-loop) runs the tasks of every global object on it in turn. The rendering pipeline consists of
-// the threads that a restyle divides its work among while the agent's thread waits for them, and the layout worker that
-// lays out the documents and records their scenes while the agent's thread continues. Every window of the agent,
-// including the window of an iframe, shares them, so adding documents adds neither event loops nor pipeline threads.
+// An agent holds its custom element reactions stack, its event loop, and the threads that a restyle of its documents
+// divides its work among while the agent's thread waits for them. The event loop (html/#event-loop) runs the tasks of
+// every global object on it in turn, and its rendering updates style, lay out and record its documents on its own
+// thread. Every window of the agent, including the window of an iframe, shares them, so adding documents adds neither
+// event loops nor threads.
 
 #pragma once
 
 #include "pr/atomic.h"
 #include "pr/dom.h"
-#include "pr/layout_worker.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
 #include "pr/thread.h"
@@ -86,9 +85,6 @@ struct DomAgent {
 
     const PrClock* clock;                   // the clock that the event loop runs on
     PrDomAgentOptions options;
-    PrLayoutWorker* PR_NULLABLE worker;     // created by the first job that a presentation posts
-    PrDomAgentLayoutDoneFn PR_NULLABLE layoutDone;
-    void* PR_NULLABLE layoutDoneContext;
 
     // The tasks that threads post. `postMutex` guards `posted` and the wake function, which other threads reach. The
     // agent's thread takes the posted tasks into `taken` and runs them from `takenAt`. `postedCount` counts the tasks
@@ -101,8 +97,8 @@ struct DomAgent {
     uint32_t takenAt;
     Atomic<uint32_t> postedCount;
 
-    // The agent's wait (prDomAgentWait). `postMutex` guards these too: `signaled` is set by a post, a finished layout
-    // job and a wake, and cleared by the wait that it ends.
+    // The agent's wait (prDomAgentWait). `postMutex` guards these too: `signaled` is set by a post and a wake, and
+    // cleared by the wait that it ends.
     PrCondition woken;
     bool signaled;
     bool stopped;
@@ -132,10 +128,6 @@ bool domAgentSpinTask(PrDomAgent* agent);
 void domAgentPost(PrDomAgent* agent, PrDomAgentTaskFn fn, void* PR_NULLABLE context);
 void domAgentSetWake(PrDomAgent* agent, PrDomAgentWakeFn PR_NULLABLE wake, void* PR_NULLABLE context);
 
-// Adds a hook to `hooks`, or removes the hook with `fn` and `context`.
-void domAgentAddHook(RawArray<DomAgentTask>* hooks, PrDomAgentHookFn fn, void* PR_NULLABLE context);
-void domAgentRemoveHook(RawArray<DomAgentTask>* hooks, PrDomAgentHookFn fn, void* PR_NULLABLE context);
-
 // Queue a microtask and perform a microtask checkpoint. prDomAgentQueueMicrotask and
 // prDomAgentPerformMicrotaskCheckpoint describe their contracts.
 void domAgentQueueMicrotask(PrDomAgent* agent, PrDomMicrotaskFn run, PrDomMicrotaskFn PR_NULLABLE drop,
@@ -159,9 +151,6 @@ uint32_t domAgentRestyleWidth(PrDomAgent* agent);
 // Returns the pool whose threads a restyle divides its work among, or null if a restyle runs on the agent's thread
 // alone.
 PrTaskPool* PR_NULLABLE domAgentRestylePool(PrDomAgent* agent);
-
-// Returns the layout worker of the agent's documents, creating it on first use.
-PrLayoutWorker* domAgentLayoutWorker(PrDomAgent* agent);
 
 // Runs the tasks posted to the agent that have not run, then frees the agent and its threads, and drops its queued
 // microtasks and the reactions on its backup element queue. The agent's reactions stack must be empty, no synchronous
