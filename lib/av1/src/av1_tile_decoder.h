@@ -66,11 +66,11 @@ struct Av1TileDecoder {
 };
 
 // Returns the bytes of the storage that av1TileDecoderAllocate lays out for a frame of `header`.
-uint64_t av1TileDecoderBytes(const Av1FrameHeader& header);
+uint64_t av1TileDecoderBytes(const PrAv1FrameHeader& header);
 
 // Lays out the decoder's contexts for a frame of `header`, reusing their storage if it is large enough, and otherwise
 // replacing it with storage that `budget` counts. Returns Limit if the storage does not fit the budget.
-PrStatus av1TileDecoderAllocate(Av1TileDecoder& decoder, const Av1FrameHeader& header, Av1Budget& budget);
+PrStatus av1TileDecoderAllocate(Av1TileDecoder& decoder, const PrAv1FrameHeader& header, Av1Budget& budget);
 
 // Frees the decoder's storage and returns its bytes to `budget`.
 void av1TileDecoderFree(Av1TileDecoder& decoder, Av1Budget& budget);
@@ -79,8 +79,8 @@ void av1TileDecoderFree(Av1TileDecoder& decoder, Av1Budget& budget);
 // exit_symbol) into `state`, whose frame av1TileDecoderAllocate laid out the decoder for, and predicts and reconstructs
 // its blocks through `reconstructor`. Returns InvalidData for a tile that breaks the specification, and Truncated for
 // one whose symbols need more bytes than it holds.
-PrStatus av1TileDecode(Av1TileDecoder& decoder, const Av1Tile& tile, const Av1SequenceHeader& sequence,
-    const Av1FrameHeader& header, Av1FrameState& state, Av1Reconstructor& reconstructor);
+PrStatus av1TileDecode(Av1TileDecoder& decoder, const PrAv1Tile& tile, const PrAv1SequenceHeader& sequence,
+    const PrAv1FrameHeader& header, Av1FrameState& state, Av1Reconstructor& reconstructor);
 
 } // namespace pr_impl
 

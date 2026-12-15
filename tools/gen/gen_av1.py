@@ -13,6 +13,15 @@ from tools.gen.gen_common import ROOT, banner, namespaced, write
 SPEC = os.path.join(ROOT, "third_party", "av1-spec")
 SPEC_URL = "https://github.com/AOMediaCodec/av1-spec"
 OUT = os.path.join(ROOT, "lib", "av1", "src")
+PUBLIC_HEADER = os.path.join(ROOT, "lib", "av1", "include", "pr", "av1.h")
+
+# The constants of section 3 that the public header defines, as kPrAv1<CamelCase>, for the syntax that it holds. The
+# generated code names them so, and the generator checks the header's values against the specification's.
+PUBLIC_CONSTANTS = {
+    "REFS_PER_FRAME", "NUM_REF_FRAMES", "TOTAL_REFS_PER_FRAME", "PRIMARY_REF_NONE", "MAX_SEGMENTS", "SEG_LVL_MAX",
+    "MAX_TILE_COLS", "MAX_TILE_ROWS", "SELECT_SCREEN_CONTENT_TOOLS", "SELECT_INTEGER_MV", "WARPEDMODEL_PREC_BITS",
+    "SUPERRES_NUM",
+}
 
 # The specification's markdown files, each with the number of the section that it holds.
 FILES = (("03.symbols.md", 3), ("06.bitstream.syntax.md", 5), ("07.bitstream.semantics.md", 6),
@@ -21,7 +30,8 @@ FILES = (("03.symbols.md", 3), ("06.bitstream.syntax.md", 5), ("07.bitstream.sem
 # The enumerations: each type's name, its comment, and where its values come from. A value comes from the rows of the
 # tables whose first header cell is one of `tables`, with its name in the column headed "Name of ..." and its value in
 # `column`, or the first column. A name loses `prefix` and `suffix` and becomes the member <type>_<CamelCase>. `symbols`
-# adds constants of section 3 that belong to the enumeration.
+# adds constants of section 3 that belong to the enumeration. An enumeration that is `public` is the public header's
+# Pr<type>, whose members the generator checks against the specification's.
 ENUMS = (
     dict(type="Av1ObuType", tables=("obu_type",), prefix="OBU_",
          comment="The types of OBU."),
@@ -33,11 +43,11 @@ ENUMS = (
          comment="The matrix coefficients of Rec. ITU-T H.273 that the specification names."),
     dict(type="Av1ChromaSamplePosition", tables=("chroma_sample_position",), prefix="CSP_",
          comment="The positions of subsampled chroma samples."),
-    dict(type="Av1FrameType", tables=("frame_type",), suffix="_FRAME",
+    dict(type="Av1FrameType", public=True, tables=("frame_type",), suffix="_FRAME",
          comment="The types of frame."),
-    dict(type="Av1InterpFilter", tables=("interpolation_filter",),
+    dict(type="Av1InterpFilter", public=True, tables=("interpolation_filter",),
          comment="The filters of inter prediction, which a block copied within its frame uses too."),
-    dict(type="Av1TxMode", tables=("TxMode",), prefix="TX_MODE_",
+    dict(type="Av1TxMode", public=True, tables=("TxMode",), prefix="TX_MODE_",
          comment="How a frame chooses the sizes of its transforms."),
     dict(type="Av1Partition", tables=("partition",), prefix="PARTITION_",
          comment="The ways that a block divides."),
@@ -50,9 +60,9 @@ ENUMS = (
          comment="The sizes of transform, width by height in samples."),
     dict(type="Av1FilterIntraMode", tables=("filter_intra_mode",), prefix="FILTER_", suffix="_PRED",
          comment="The modes of recursive intra prediction."),
-    dict(type="Av1RefFrame", tables=("RefFrame[ 0 ]", "RefFrame[ 1 ]"), suffix="_FRAME",
+    dict(type="Av1RefFrame", public=True, tables=("RefFrame[ 0 ]", "RefFrame[ 1 ]"), suffix="_FRAME",
          comment="The frames that a block predicts from: none, its own frame, or a reference."),
-    dict(type="Av1RestorationType", tables=("lr_type",), column=1, prefix="RESTORE_",
+    dict(type="Av1RestorationType", public=True, tables=("lr_type",), column=1, prefix="RESTORE_",
          comment="The types of loop restoration."),
     dict(type="Av1MvJoint", tables=("mv_joint",), prefix="MV_JOINT_",
          comment="The components of a motion vector difference that are not zero."),
@@ -66,6 +76,8 @@ ENUMS = (
                                     "FLIPADST_FLIPADST", "ADST_FLIPADST", "FLIPADST_ADST", "IDTX", "V_DCT", "H_DCT",
                                     "V_ADST", "H_ADST", "V_FLIPADST", "H_FLIPADST"),
          comment="The types of 2D transform, as the vertical then the horizontal 1D transform."),
+    dict(type="Av1Warp", public=True, symbols=("IDENTITY", "TRANSLATION", "ROTZOOM", "AFFINE"),
+         comment="The types of warp of global motion and of warped motion."),
     dict(type="Av1TxClass", symbols=("TX_CLASS_2D", "TX_CLASS_HORIZ", "TX_CLASS_VERT"), prefix="TX_CLASS_",
          comment="The classes of transform type, by the directions that they transform."),
 )
@@ -75,9 +87,11 @@ ENUMS = (
 INLINE = {"Cos128_Lookup", "Mag_Ref_Offset_With_Tx_Class", "Sig_Ref_Diff_Offset"}
 
 # The tables that only inter prediction reads, which a decoder of intra frames leaves out. A block that intra block copy
-# predicts is an inter block of an intra frame, so the tables of motion vectors and of inter transform types stay.
+# predicts is an inter block of an intra frame, so the tables of motion vectors and of inter transform types stay, and
+# so do those that the headers of inter frames read: Ref_Frame_List for their references, and Div_Lut for the validity
+# of their global motion.
 INTER_ONLY = {
-    "Compound_Mode_Ctx_Map", "Ref_Frame_List", "Div_Mult", "Div_Lut", "Obmc_Mask_2", "Obmc_Mask_4", "Obmc_Mask_8",
+    "Compound_Mode_Ctx_Map", "Div_Mult", "Obmc_Mask_2", "Obmc_Mask_4", "Obmc_Mask_8",
     "Obmc_Mask_16", "Obmc_Mask_32", "Wedge_Master_Oblique_Odd", "Wedge_Master_Oblique_Even", "Wedge_Master_Vertical",
     "Wedge_Codebook", "Ii_Weights_1d", "Quant_Dist_Weight", "Quant_Dist_Lookup", "Warped_Filters", "Wedge_Bits",
     "Default_Y_Mode_Cdf", "Default_Segment_Id_Predicted_Cdf", "Default_New_Mv_Cdf", "Default_Zero_Mv_Cdf",
@@ -200,7 +214,26 @@ def camel(words):
 
 
 def constant_name(name):
-    return "kAv1" + camel(name)
+    return ("kPrAv1" if name in PUBLIC_CONSTANTS else "kAv1") + camel(name)
+
+
+def enum_type(spec):
+    return "Pr" + spec["type"] if spec.get("public") else spec["type"]
+
+
+def check_public(constants, groups):
+    """Checks that the public header defines each public constant and enumeration member with the specification's
+    value."""
+    with open(PUBLIC_HEADER) as f:
+        header = f.read()
+    defined = {name: int(value) for name, value in re.findall(r"\b((?:kPrAv1|PrAv1)\w+)\s*=\s*(-?\d+)", header)}
+    expected = {constant_name(name): value for name, value, _ in constants if name in PUBLIC_CONSTANTS}
+    for spec, members, _ in groups:
+        if spec.get("public"):
+            expected.update({c: value for _, c, value in members})
+    for name, value in sorted(expected.items()):
+        if defined.get(name) != value:
+            fail("%s defines %s as %s, and the specification as %d" % (PUBLIC_HEADER, name, defined.get(name), value))
 
 
 def table_name(name):
@@ -223,7 +256,7 @@ def enums(texts, numbers, constants):
                 stem = stem[len(spec["prefix"]):]
             if spec.get("suffix") and stem.endswith(spec["suffix"]):
                 stem = stem[:-len(spec["suffix"])]
-            members[name] = ("%s_%s" % (spec["type"], camel(stem)), value)
+            members[name] = ("%s_%s" % (enum_type(spec), camel(stem)), value)
 
         for first in spec.get("tables", ()):
             for line, rows in markdown_tables(texts[2], first):
@@ -420,6 +453,7 @@ def main():
         base = next(t for t in found if t[0] == source)
         found.append((name, base[1], base[2], [str(factor * evaluate(v, values)) for v in base[3]], base[4]))
 
+    check_public(constants, groups)
     taken = set(names.values())
     for name, *_ in found:
         if table_name(name) in taken:
@@ -428,10 +462,12 @@ def main():
 
     header_body = []
     for name, value, description in constants:
-        if name in claimed:
+        if name in claimed or name in PUBLIC_CONSTANTS:
             continue
         header_body.append("\n// %s (AV1 3).\nconstexpr int32_t %s = %d;\n" % (description, constant_name(name), value))
     for spec, members, section in groups:
+        if spec.get("public"):
+            continue
         width = max(len(c) for _, c, _ in members)
         kind = "int8_t" if min(value for _, _, value in members) < 0 else "uint8_t"
         header_body.append("\n// %s (AV1 %s).\nenum {\n" % (spec["comment"][:-1], section))
@@ -458,7 +494,7 @@ def main():
     header = namespaced([generated, "\n// The constants, enumerations and tables of AV1 decoding (AV1 3, 6 and 9), named",
                          " as the specification names them. Each table is the specification's table of the name that",
                          " its comment gives, and the section that defines it.\n",
-                         '\n#pragma once\n\n#include "pr/base.h"\n'], header_body)
+                         '\n#pragma once\n\n#include "pr/av1.h"\n#include "pr/base.h"\n'], header_body)
     write(os.path.join(OUT, "av1_tables.h"), header)
     source = [generated, '\n#include "av1/src/av1_tables.h"\n', "\nnamespace pr_impl {\n"] + source_body + [
         "\n} // namespace pr_impl\n"]

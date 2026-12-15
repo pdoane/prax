@@ -358,7 +358,7 @@ Bytes sequenceHeader(const Sequence& s) {
 
 // The features of an intra frame's header that the tests vary.
 struct Frame {
-    uint32_t type = Av1FrameType_Key;
+    uint32_t type = PrAv1FrameType_Key;
     bool show = true;
     bool showable = false;
     bool errorResilient = false;
@@ -487,7 +487,7 @@ uint32_t frameHeader(Bits& b, const Sequence& s, const Frame& f) {
             b.put(0, 7);
         if (!f.show)
             b.flag(f.showable);
-        if (f.type != Av1FrameType_Key || !f.show)
+        if (f.type != PrAv1FrameType_Key || !f.show)
             b.flag(f.errorResilient);
     }
     b.flag(f.disableCdfUpdate);
@@ -505,7 +505,7 @@ uint32_t frameHeader(Bits& b, const Sequence& s, const Frame& f) {
         b.put(0, 7);
     if (s.timing)
         b.flag(false);
-    const bool keyShown = f.type == Av1FrameType_Key && f.show;
+    const bool keyShown = f.type == PrAv1FrameType_Key && f.show;
     const uint32_t refresh = keyShown ? 0xFF : f.refresh;
     if (!keyShown)
         b.put(refresh, 8);
@@ -650,8 +650,8 @@ uint32_t frameHeader(Bits& b, const Sequence& s, const Frame& f) {
             b.flag(f.lfDeltaUpdate);
             if (f.lfDeltaUpdate) {
                 for (uint32_t i = 0; i < 8; ++i) {
-                    b.flag(i == Av1RefFrame_Last2);
-                    if (i == Av1RefFrame_Last2)
+                    b.flag(i == PrAv1RefFrame_Last2);
+                    if (i == PrAv1RefFrame_Last2)
                         b.putSigned(-5, 7);
                 }
                 b.flag(true);
@@ -711,21 +711,22 @@ void putTiles(Bits& b, uint32_t first, uint32_t last, uint32_t tileSizeBytes) {
     }
 }
 
-Av1SequenceHeader readSequence(const Sequence& s) {
-    Av1SequenceHeader header = {};
+PrAv1SequenceHeader readSequence(const Sequence& s) {
+    PrAv1SequenceHeader header = {};
     REQUIRE(av1SequenceHeaderRead(view(sequenceHeader(s)), &header) == PrStatus_Ok);
     return header;
 }
 
 // Reads the header of the frame that `f` describes, of the sequence that `s` describes, and checks that the header ends
 // where the writer ended it.
-PrStatus readFrame(const Sequence& s, const Frame& f, Av1FrameHeader* out) {
-    const Av1SequenceHeader sequence = readSequence(s);
+PrStatus readFrame(const Sequence& s, const Frame& f, PrAv1FrameHeader* out) {
+    const PrAv1SequenceHeader sequence = readSequence(s);
     Bits b;
     frameHeader(b, s, f);
     b.trailing();
     Av1BitReader reader = av1BitReaderCreate(view(b.bytes));
-    const PrStatus status = av1FrameHeaderRead(reader, sequence, Av1ObuHeader{}, out);
+    Av1References references = {};
+    const PrStatus status = av1FrameHeaderRead(reader, sequence, Av1ObuHeader{}, references, out);
     if (status == PrStatus_Ok)
         CHECK(av1BitsTrailing(reader));
     return status;
@@ -742,9 +743,9 @@ Array<Bytes> skipTiles(const Sequence& s, const Frame& f) {
     REQUIRE_FALSE(f.deltaQ);
     for (uint32_t plane = 0; plane < 3; ++plane)
         REQUIRE(f.lrTypes[plane] == 0);
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, f, &header) == PrStatus_Ok);
-    const Av1TileInfo& info = header.tileInfo;
+    const PrAv1TileInfo& info = header.tileInfo;
     Array<Bytes> tiles;
     for (uint32_t tileRow = 0; tileRow < info.rows; ++tileRow) {
         for (uint32_t tileCol = 0; tileCol < info.cols; ++tileCol) {
@@ -763,7 +764,7 @@ Array<Bytes> skipTiles(const Sequence& s, const Frame& f) {
                     w.symbol(Av1PredictionMode_Dc, cdfs.intraFrameYMode[0][0]);
                     if (!s.mono)
                         w.symbol(Av1PredictionMode_Dc, cdfs.uvModeCflNotAllowed[Av1PredictionMode_Dc]);
-                    if (header.txMode == Av1TxMode_Select)
+                    if (header.txMode == PrAv1TxMode_Select)
                         w.symbol(0, cdfs.tx64x64[neighbors]);
                 }
             }
@@ -1030,7 +1031,7 @@ TEST_CASE("a reduced still picture header gives its sequence's features") {
     s.use128 = true;
     s.superres = true;
     s.restoration = false;
-    const Av1SequenceHeader header = readSequence(s);
+    const PrAv1SequenceHeader header = readSequence(s);
     CHECK(header.reducedStillPictureHeader);
     CHECK(header.stillPicture);
     CHECK(header.operatingPointCount == 1);
@@ -1042,8 +1043,8 @@ TEST_CASE("a reduced still picture header gives its sequence's features") {
     CHECK(header.enableSuperres);
     CHECK(header.enableCdef);
     CHECK_FALSE(header.enableRestoration);
-    CHECK(header.forceScreenContentTools == kAv1SelectScreenContentTools);
-    CHECK(header.forceIntegerMv == kAv1SelectIntegerMv);
+    CHECK(header.forceScreenContentTools == kPrAv1SelectScreenContentTools);
+    CHECK(header.forceIntegerMv == kPrAv1SelectIntegerMv);
     CHECK(header.orderHintBits == 0);
     CHECK(header.color.bitDepth == 8);
     CHECK(header.color.planeCount == 3);
@@ -1065,7 +1066,7 @@ TEST_CASE("a full sequence header skips its timing and decoder model, and gives 
     s.frameIds = true;
     s.orderHint = true;
     s.screenContent = 1;
-    const Av1SequenceHeader header = readSequence(s);
+    const PrAv1SequenceHeader header = readSequence(s);
     CHECK_FALSE(header.stillPicture);
     CHECK(header.timingInfoPresent);
     CHECK(header.decoderModelInfoPresent);
@@ -1084,7 +1085,7 @@ TEST_CASE("a full sequence header skips its timing and decoder model, and gives 
     CHECK(header.enableOrderHint);
     CHECK(header.orderHintBits == 7);
     CHECK(header.forceScreenContentTools == 1);
-    CHECK(header.forceIntegerMv == kAv1SelectIntegerMv);
+    CHECK(header.forceIntegerMv == kPrAv1SelectIntegerMv);
 }
 
 TEST_CASE("a sequence header's color config follows its profile") {
@@ -1100,7 +1101,7 @@ TEST_CASE("a sequence header's color config follows its profile") {
     twelve.matrix = 9;
     twelve.fullRange = true;
     twelve.separateUvDeltaQ = true;
-    const Av1SequenceHeader deep = readSequence(twelve);
+    const PrAv1SequenceHeader deep = readSequence(twelve);
     CHECK(deep.color.bitDepth == 12);
     CHECK(deep.color.subsamplingX == 0);
     CHECK(deep.color.subsamplingY == 0);
@@ -1113,7 +1114,7 @@ TEST_CASE("a sequence header's color config follows its profile") {
     mono.bitDepth = 10;
     mono.mono = true;
     mono.fullRange = true;
-    const Av1SequenceHeader gray = readSequence(mono);
+    const PrAv1SequenceHeader gray = readSequence(mono);
     CHECK(gray.color.monochrome);
     CHECK(gray.color.planeCount == 1);
     CHECK(gray.color.bitDepth == 10);
@@ -1128,7 +1129,7 @@ TEST_CASE("a sequence header's color config follows its profile") {
     srgb.primaries = 1;
     srgb.transfer = 13;
     srgb.matrix = 0;
-    const Av1SequenceHeader rgb = readSequence(srgb);
+    const PrAv1SequenceHeader rgb = readSequence(srgb);
     CHECK(rgb.color.fullRange);
     CHECK(rgb.color.subsamplingX == 0);
     CHECK(rgb.color.matrix == Av1MatrixCoefficients_Identity);
@@ -1139,7 +1140,7 @@ TEST_CASE("a sequence header's color config follows its profile") {
 }
 
 TEST_CASE("a sequence header that breaks the specification is refused") {
-    Av1SequenceHeader header = {};
+    PrAv1SequenceHeader header = {};
     Sequence profile;
     profile.profile = 3;
     CHECK(av1SequenceHeaderRead(view(sequenceHeader(profile)), &header) == PrStatus_InvalidData);
@@ -1331,13 +1332,13 @@ TEST_CASE("a key frame's header gives its size, quantizers and filters") {
     f.lrExtraShift = 1;
     f.lrUvShift = 1;
     f.reducedTxSet = true;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, f, &header) == PrStatus_Ok);
-    CHECK(header.frameType == Av1FrameType_Key);
+    CHECK(header.frameType == PrAv1FrameType_Key);
     CHECK(header.showFrame);
     CHECK(header.errorResilientMode);
     CHECK(header.refreshFrameFlags == 0xFF);
-    CHECK(header.primaryRefFrame == kAv1PrimaryRefNone);
+    CHECK(header.primaryRefFrame == kPrAv1PrimaryRefNone);
     CHECK(header.frameWidth == 300);
     CHECK(header.upscaledWidth == 300);
     CHECK(header.frameHeight == 200);
@@ -1354,8 +1355,10 @@ TEST_CASE("a key frame's header gives its size, quantizers and filters") {
     CHECK(header.quantization.deltaQVDc == 5);
     CHECK(header.quantization.deltaQVAc == 6);
     CHECK(header.quantization.qmV == 6);
-    CHECK(header.segQmLevels[0][3] == 4);
-    CHECK(header.segQmLevels[2][0] == 6);
+    Av1Segments segments = {};
+    av1SegmentsDerive(readSequence(s), header, &segments);
+    CHECK(segments.qmLevels[0][3] == 4);
+    CHECK(segments.qmLevels[2][0] == 6);
     CHECK(header.delta.qPresent);
     CHECK(header.delta.qRes == 2);
     CHECK(header.delta.lfPresent);
@@ -1365,9 +1368,9 @@ TEST_CASE("a key frame's header gives its size, quantizers and filters") {
     CHECK(header.loopFilter.levels[0] == 10);
     CHECK(header.loopFilter.levels[3] == 4);
     CHECK(header.loopFilter.sharpness == 2);
-    CHECK(header.loopFilter.refDeltas[Av1RefFrame_Intra] == 1);
-    CHECK(header.loopFilter.refDeltas[Av1RefFrame_Last2] == -5);
-    CHECK(header.loopFilter.refDeltas[Av1RefFrame_Golden] == -1);
+    CHECK(header.loopFilter.refDeltas[PrAv1RefFrame_Intra] == 1);
+    CHECK(header.loopFilter.refDeltas[PrAv1RefFrame_Last2] == -5);
+    CHECK(header.loopFilter.refDeltas[PrAv1RefFrame_Golden] == -1);
     CHECK(header.loopFilter.modeDeltas[0] == 3);
     CHECK(header.cdef.damping == 5);
     CHECK(header.cdef.bits == 1);
@@ -1376,17 +1379,17 @@ TEST_CASE("a key frame's header gives its size, quantizers and filters") {
     CHECK(header.cdef.uvSecondaryStrengths[0] == 2);
     CHECK(header.cdef.ySecondaryStrengths[1] == 1);
     CHECK(header.restoration.usesLr);
-    CHECK(header.restoration.types[0] == Av1RestorationType_Switchable);
-    CHECK(header.restoration.types[1] == Av1RestorationType_None);
-    CHECK(header.restoration.types[2] == Av1RestorationType_Sgrproj);
+    CHECK(header.restoration.types[0] == PrAv1RestorationType_Switchable);
+    CHECK(header.restoration.types[1] == PrAv1RestorationType_None);
+    CHECK(header.restoration.types[2] == PrAv1RestorationType_Sgrproj);
     CHECK(header.restoration.unitSizes[0] == 256);
     CHECK(header.restoration.unitSizes[2] == 128);
-    CHECK(header.txMode == Av1TxMode_Select);
+    CHECK(header.txMode == PrAv1TxMode_Select);
     CHECK(header.reducedTxSet);
     // The quantizers of the frame's base index (AV1 7.12.2).
-    CHECK(header.dequantizers[0].dc[0] == av1DcQ(8, 77));
-    CHECK(header.dequantizers[0].ac[0] == kAv1AcQlookup[0][80]);
-    CHECK(header.dequantizers[0].ac[2] == kAv1AcQlookup[0][86]);
+    CHECK(segments.dequantizers[0].dc[0] == av1DcQ(8, 77));
+    CHECK(segments.dequantizers[0].ac[0] == kAv1AcQlookup[0][80]);
+    CHECK(segments.dequantizers[0].ac[2] == kAv1AcQlookup[0][86]);
 }
 
 TEST_CASE("superres codes a frame narrower than its upscaled width") {
@@ -1397,7 +1400,7 @@ TEST_CASE("superres codes a frame narrower than its upscaled width") {
     Frame f;
     f.superresDenom = 16;
     f.screenContent = true;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, f, &header) == PrStatus_Ok);
     CHECK(header.useSuperres);
     CHECK(header.superresDenom == 16);
@@ -1444,10 +1447,10 @@ TEST_CASE("tile info divides the frame uniformly or by the sizes that it gives")
     uniform.rowIncrements = 1;
     uniform.contextUpdateTileId = 5;
     uniform.tileSizeBytes = 2;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, uniform, &header) == PrStatus_Ok);
     // 32 superblocks across in 4 columns of 8, and 16 down in 2 rows of 8.
-    const Av1TileInfo& tiles = header.tileInfo;
+    const PrAv1TileInfo& tiles = header.tileInfo;
     CHECK(tiles.cols == 4);
     CHECK(tiles.colsLog2 == 2);
     CHECK(tiles.rows == 2);
@@ -1496,7 +1499,7 @@ TEST_CASE("segmentation gives each segment its features, quantizers and lossless
     f.featureData[2][1] = -64;
     f.qm = true;
     f.qmY = 3;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, f, &header) == PrStatus_Ok);
     CHECK(header.segmentation.enabled);
     CHECK(header.segmentation.updateMap);
@@ -1508,15 +1511,17 @@ TEST_CASE("segmentation gives each segment its features, quantizers and lossless
     CHECK_FALSE(av1SegmentFeatureActive(header, 1, kAv1SegLvlSkip));
     // A feature's value is clipped to its range.
     CHECK(header.segmentation.featureData[2][1] == -63);
-    CHECK(header.lossless[1]);
-    CHECK_FALSE(header.lossless[0]);
+    Av1Segments segments = {};
+    av1SegmentsDerive(readSequence(s), header, &segments);
+    CHECK(segments.lossless[1]);
+    CHECK_FALSE(segments.lossless[0]);
     CHECK_FALSE(header.codedLossless);
-    CHECK(header.segQmLevels[0][1] == 15);
-    CHECK(header.segQmLevels[0][2] == 3);
+    CHECK(segments.qmLevels[0][1] == 15);
+    CHECK(segments.qmLevels[0][2] == 3);
     CHECK(av1QIndex(header, 2, 20, true) == 50);
     CHECK(av1QIndex(header, 0, 20, true) == 20);
-    CHECK(header.dequantizers[1].ac[0] == kAv1AcQlookup[0][0]);
-    CHECK(header.dequantizers[2].ac[0] == kAv1AcQlookup[0][50]);
+    CHECK(segments.dequantizers[1].ac[0] == kAv1AcQlookup[0][0]);
+    CHECK(segments.dequantizers[2].ac[0] == kAv1AcQlookup[0][50]);
 
     // A frame whose every segment is lossless codes only 4x4 transforms, and filters nothing.
     Frame lossless;
@@ -1524,7 +1529,7 @@ TEST_CASE("segmentation gives each segment its features, quantizers and lossless
     REQUIRE(readFrame(s, lossless, &header) == PrStatus_Ok);
     CHECK(header.codedLossless);
     CHECK(header.allLossless);
-    CHECK(header.txMode == Av1TxMode_Only4x4);
+    CHECK(header.txMode == PrAv1TxMode_Only4x4);
     CHECK(header.loopFilter.levels[0] == 0);
     CHECK_FALSE(header.delta.qPresent);
 }
@@ -1536,7 +1541,7 @@ TEST_CASE("a block's quantizer index follows its superblock's when the frame let
     f.segmentation = true;
     f.featureMasks[3] = 1;
     f.featureData[3][0] = 10;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, f, &header) == PrStatus_Ok);
     CHECK(av1QIndex(header, 0, 60, false) == 60);
     CHECK(av1QIndex(header, 0, 60, true) == 100);
@@ -1552,9 +1557,9 @@ TEST_CASE("film grain params are read, and checked against the specification's b
     s.filmGrain = true;
     Frame f;
     f.grain = true;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, f, &header) == PrStatus_Ok);
-    const Av1FilmGrainParams& grain = header.filmGrain;
+    const PrAv1FilmGrain& grain = header.filmGrain;
     CHECK(grain.applyGrain);
     CHECK(grain.grainSeed == 1234);
     CHECK(grain.yPointCount == 2);
@@ -1595,30 +1600,33 @@ TEST_CASE("film grain params are read, and checked against the specification's b
     b.put(40, 8);
     b.put(0, 64);
     Av1BitReader reader = av1BitReaderCreate(view(b.bytes));
-    CHECK(av1FrameHeaderRead(reader, readSequence(s), Av1ObuHeader{}, &header) == PrStatus_InvalidData);
+    Av1References references = {};
+    CHECK(av1FrameHeaderRead(reader, readSequence(s), Av1ObuHeader{}, references, &header) == PrStatus_InvalidData);
 }
 
-TEST_CASE("an intra-only frame refreshes some references, and frames that need others are not supported") {
+TEST_CASE("an intra-only frame refreshes some references, and frames of slots that hold no frame do not read") {
     Sequence s;
     s.reduced = false;
     Frame intraOnly;
-    intraOnly.type = Av1FrameType_IntraOnly;
+    intraOnly.type = PrAv1FrameType_IntraOnly;
     intraOnly.refresh = 0x0F;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, intraOnly, &header) == PrStatus_Ok);
-    CHECK(header.frameType == Av1FrameType_IntraOnly);
+    CHECK(header.frameType == PrAv1FrameType_IntraOnly);
     CHECK(header.refreshFrameFlags == 0x0F);
     CHECK(header.showableFrame);
     intraOnly.refresh = 0xFF;
     CHECK(readFrame(s, intraOnly, &header) == PrStatus_InvalidData);
 
-    const Av1SequenceHeader sequence = readSequence(s);
-    const uint8_t inter[] = {0x30};          // show_existing_frame 0, frame_type INTER_FRAME
+    // An inter frame, and a frame that shows an existing one, name slots that no frame was decoded into.
+    const PrAv1SequenceHeader sequence = readSequence(s);
+    Av1References references = {};
+    const uint8_t inter[] = {0x30, 0, 0, 0, 0, 0, 0, 0};    // show_existing_frame 0, frame_type INTER_FRAME
     Av1BitReader reader = av1BitReaderCreate(view(inter));
-    CHECK(av1FrameHeaderRead(reader, sequence, Av1ObuHeader{}, &header) == PrStatus_NotSupported);
+    CHECK(av1FrameHeaderRead(reader, sequence, Av1ObuHeader{}, references, &header) == PrStatus_InvalidState);
     const uint8_t existing[] = {0x80};       // show_existing_frame 1
     Av1BitReader shown = av1BitReaderCreate(view(existing));
-    CHECK(av1FrameHeaderRead(shown, sequence, Av1ObuHeader{}, &header) == PrStatus_NotSupported);
+    CHECK(av1FrameHeaderRead(shown, sequence, Av1ObuHeader{}, references, &header) == PrStatus_InvalidState);
 }
 
 TEST_CASE("tile groups locate each tile's data") {
@@ -1631,10 +1639,10 @@ TEST_CASE("tile groups locate each tile's data") {
     f.colIncrements = 1;
     f.rowIncrements = 1;
     f.tileSizeBytes = 1;
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     REQUIRE(readFrame(s, f, &header) == PrStatus_Ok);
     REQUIRE(header.tileInfo.cols * header.tileInfo.rows == 4);
-    Av1Tile tiles[4] = {};
+    PrAv1Tile tiles[4] = {};
     // Tiles 0 and 1, then tiles 2 and 3.
     Bits first;
     first.flag(true);
@@ -1697,8 +1705,8 @@ TEST_CASE("a temporal unit's frame is parsed whole, from a frame OBU or a frame 
     TestDecoder one;
     const Bytes unit = temporalUnit(s, f);
     CHECK(one.decode(view(unit)) == PrStatus_Ok);
-    REQUIRE(one.decoder.tiles.count == 4);
-    CHECK(one.decoder.tiles.data[2].data.size == tiles[2].count());
+    REQUIRE(one.decoder.walk.tiles.count == 4);
+    CHECK(one.decoder.walk.tiles.data[2].data.size == tiles[2].count());
     CHECK(one.decoder.state.miCols == 128);
     CHECK(one.decoder.current.planes[0].width == 512);
     CHECK(one.decoder.current.planes[1].height == 128);
@@ -1727,9 +1735,9 @@ TEST_CASE("a temporal unit's frame is parsed whole, from a frame OBU or a frame 
     TestDecoder groups;
     const Bytes all = cat(parts);
     CHECK(groups.decode(view(all)) == PrStatus_Ok);
-    REQUIRE(groups.decoder.tiles.count == 4);
-    CHECK(groups.decoder.tiles.data[3].data.size == tiles[3].count());
-    CHECK(groups.decoder.tiles.data[3].data.data[0] == tiles[3][0]);
+    REQUIRE(groups.decoder.walk.tiles.count == 4);
+    CHECK(groups.decoder.walk.tiles.data[3].data.size == tiles[3].count());
+    CHECK(groups.decoder.walk.tiles.data[3].data.data[0] == tiles[3][0]);
 
     // A unit that ends before its last tile group is truncated, and one with no frame is invalid.
     const Bytes partial[] = {parts[0], parts[1], parts[2]};
@@ -1783,7 +1791,7 @@ TEST_CASE("the sequence header may come from the container's configuration OBUs"
     const Bytes frame = obu(Av1ObuType_Frame, framePayload(s, f));
     TestDecoder decoder;
     CHECK(decoder.decode(view(frame), view(config)) == PrStatus_Ok);
-    CHECK(decoder.decoder.header.frameWidth == 64);
+    CHECK(decoder.decoder.walk.header.frameWidth == 64);
     // Configuration OBUs hold no frames.
     CHECK(decoder.decode(view(frame), view(frame)) == PrStatus_InvalidData);
     // A temporal delimiter before the sequence header carries nothing, and is taken.
@@ -1806,10 +1814,10 @@ TEST_CASE("an operating point selects the layers that the decode reads") {
     const Bytes unit = cat(parts);
     TestDecoder decoder;
     CHECK(decoder.decode(view(unit), {}, 0) == PrStatus_Ok);
-    CHECK(decoder.decoder.operatingPointIdc == 0x103);
+    CHECK(decoder.decoder.walk.operatingPointIdc == 0x103);
     // Operating point 1 drops both, and so has no frame.
     CHECK(decoder.decode(view(unit), {}, 1) == PrStatus_InvalidData);
-    CHECK(decoder.decoder.operatingPointIdc == 0x101);
+    CHECK(decoder.decoder.walk.operatingPointIdc == 0x101);
     CHECK(decoder.decode(view(unit), {}, 2) == PrStatus_InvalidData);
 }
 
@@ -1840,41 +1848,41 @@ TEST_CASE("a frame past the limits is refused") {
 TEST_CASE("aomenc's still picture parses to its frame") {
     TestDecoder decoder;
     CHECK(decoder.decode(view(kStillObus)) == PrStatus_Ok);
-    const Av1SequenceHeader& sequence = decoder.decoder.sequence;
+    const PrAv1SequenceHeader& sequence = decoder.decoder.walk.sequence;
     CHECK(sequence.reducedStillPictureHeader);
     CHECK(sequence.color.bitDepth == 8);
     CHECK(sequence.maxFrameWidth == 64);
     CHECK(sequence.maxFrameHeight == 48);
-    const Av1FrameHeader& header = decoder.decoder.header;
-    CHECK(header.frameType == Av1FrameType_Key);
+    const PrAv1FrameHeader& header = decoder.decoder.walk.header;
+    CHECK(header.frameType == PrAv1FrameType_Key);
     CHECK(header.frameWidth == 64);
     CHECK(header.frameHeight == 48);
     CHECK(header.renderWidth == 64);
     CHECK(header.quantization.baseQIdx > 0);
-    REQUIRE(decoder.decoder.tiles.count == 1);
-    CHECK(decoder.decoder.tiles.data[0].data.size > 0);
-    CHECK(decoder.decoder.tiles.data[0].miColEnd == 16);
-    CHECK(decoder.decoder.tiles.data[0].miRowEnd == 12);
+    REQUIRE(decoder.decoder.walk.tiles.count == 1);
+    CHECK(decoder.decoder.walk.tiles.data[0].data.size > 0);
+    CHECK(decoder.decoder.walk.tiles.data[0].miColEnd == 16);
+    CHECK(decoder.decoder.walk.tiles.data[0].miRowEnd == 12);
 }
 
 TEST_CASE("aomenc's tiled frame with film grain parses to its tiles and its grain") {
     TestDecoder decoder;
     CHECK(decoder.decode(view(kTiledGrainObus)) == PrStatus_Ok);
-    const Av1SequenceHeader& sequence = decoder.decoder.sequence;
+    const PrAv1SequenceHeader& sequence = decoder.decoder.walk.sequence;
     CHECK_FALSE(sequence.reducedStillPictureHeader);
     CHECK(sequence.color.bitDepth == 10);
     CHECK(sequence.filmGrainParamsPresent);
-    const Av1FrameHeader& header = decoder.decoder.header;
+    const PrAv1FrameHeader& header = decoder.decoder.walk.header;
     CHECK(header.frameWidth == 160);
     CHECK(header.frameHeight == 136);
     CHECK(header.tileInfo.cols == 2);
     CHECK(header.tileInfo.rows == 2);
     CHECK(header.filmGrain.applyGrain);
-    REQUIRE(decoder.decoder.tiles.count == 4);
+    REQUIRE(decoder.decoder.walk.tiles.count == 4);
     for (uint32_t i = 0; i < 4; ++i)
-        CHECK(decoder.decoder.tiles.data[i].data.size > 0);
-    CHECK(decoder.decoder.tiles.data[3].miColStart == 32);
-    CHECK(decoder.decoder.tiles.data[3].miRowEnd == 34);
+        CHECK(decoder.decoder.walk.tiles.data[i].data.size > 0);
+    CHECK(decoder.decoder.walk.tiles.data[3].miColStart == 32);
+    CHECK(decoder.decoder.walk.tiles.data[3].miRowEnd == 34);
 }
 
 TEST_CASE("aomenc's tiled frame with film grain decodes to dav1d's picture") {
@@ -1886,14 +1894,14 @@ TEST_CASE("aomenc's tiled frame with film grain decodes to dav1d's picture") {
 TEST_CASE("aomenc's superres frame decodes to dav1d's picture") {
     TestDecoder decoder;
     REQUIRE(decoder.decode(view(kSuperresObus)) == PrStatus_Ok);
-    const Av1FrameHeader& header = decoder.decoder.header;
+    const PrAv1FrameHeader& header = decoder.decoder.walk.header;
     // The frame is coded at half its width, and restored after upscaling in stripes whose boundaries read the upscaled
     // rows of the frame before CDEF.
     CHECK(header.useSuperres);
     CHECK(header.frameWidth == 48);
     CHECK(header.upscaledWidth == 96);
     CHECK(header.frameHeight > 64);
-    CHECK(av1CdefIsOn(header, decoder.decoder.sequence.color.planeCount));
+    CHECK(av1CdefIsOn(header, decoder.decoder.walk.sequence.color.planeCount));
     CHECK(header.restoration.usesLr);
     CHECK(decoder.decoder.output == &decoder.decoder.upscaled);
     const PictureCrcs expected = {.extent = {96, 80}, .crcs = {0x883544D5u, 0x726C4C08u, 0x7FF1128Du}};
@@ -1906,18 +1914,18 @@ TEST_CASE("a decoder holds the storage of the picture that it decodes, within it
     const PrByteView units[] = {view(kTiledGrainObus), view(kSuperresObus), view(kStillObus), view(kTiledGrainObus)};
     TestDecoder decoder;
     for (PrByteView unit : units) {
-        PrAv1Sequence sequence = {};
-        REQUIRE(prAv1SequenceRead({}, unit, &sequence) == PrStatus_Ok);
+        PrAv1SequenceHeader sequence = {};
+        REQUIRE(prAv1SequenceHeaderRead({}, unit, &sequence) == PrStatus_Ok);
         REQUIRE(decoder.decode(unit) == PrStatus_Ok);
-        CHECK(sizeof(Av1Decoder) + decoder.decoder.budget.used <= sequence.workingBytes);
+        CHECK(sizeof(Av1Decoder) + decoder.decoder.budget.used <= prAv1DecoderWorkingBytes(&sequence));
     }
     // A decoder whose limit is the largest of the sequences' working bytes decodes each of them, in any order.
     PrAv1Limits limits = prAv1LimitsDefault();
     limits.workingBytes = 0;
     for (PrByteView unit : units) {
-        PrAv1Sequence sequence = {};
-        REQUIRE(prAv1SequenceRead({}, unit, &sequence) == PrStatus_Ok);
-        limits.workingBytes = max(limits.workingBytes, sequence.workingBytes);
+        PrAv1SequenceHeader sequence = {};
+        REQUIRE(prAv1SequenceHeaderRead({}, unit, &sequence) == PrStatus_Ok);
+        limits.workingBytes = max(limits.workingBytes, prAv1DecoderWorkingBytes(&sequence));
     }
     PrAv1Decoder* bounded = prAv1DecoderCreate(&limits);
     for (PrByteView unit : units) {
@@ -1932,7 +1940,7 @@ TEST_CASE("aomenc's two frames decode the key frame, and the inter frame is not 
     TestDecoder decoder;
     // The key frame turns off every post filter, so its picture is the frame that tile decoding writes.
     CHECK(decoder.decode(all) == PrStatus_Ok);
-    CHECK(decoder.decoder.header.frameType == Av1FrameType_Key);
+    CHECK(decoder.decoder.walk.header.frameType == PrAv1FrameType_Key);
     CHECK(decoder.decoder.output == &decoder.decoder.current);
     CHECK(decoder.decoder.current.planes[0].bytes != nullptr);
     // The second temporal unit's frame predicts from the first, after the first's sequence header.

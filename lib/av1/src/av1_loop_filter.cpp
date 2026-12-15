@@ -15,7 +15,7 @@ namespace {
 // The levels of the edges of a frame, and the limits of each level, which the edges of every plane share.
 struct LoopFilter {
     const Av1FrameState* state;
-    const Av1FrameHeader* header;
+    const PrAv1FrameHeader* header;
     uint32_t bitDepth;
 
     // A level's limit (AV1 7.14.4) is the level shifted right by `limitShift`, within 1 and `limitMax`.
@@ -27,7 +27,7 @@ struct LoopFilter {
     // block's segment is 0, so that the level of each plane and direction is that of segment 0, for every block.
     bool levelsBySegment;
     bool levelsByPlane;
-    uint8_t segmentLevels[3][2][kAv1MaxSegments];
+    uint8_t segmentLevels[3][2][kPrAv1MaxSegments];
 };
 
 // The lanes of a group of edge segments side by side along their edge, MI_SIZE lanes each, of samples of type Pixel, in
@@ -451,7 +451,7 @@ void filterPlane(const LoopFilter& lf, const Av1PlaneView<Pixel>& buffer, uint32
     // A horizontal edge's groups are rows of a vector of two blocks.
     constexpr uint32_t WideSegments = kSegments<WideGroupLanes<Pixel>>;
     const Av1FrameState& state = *lf.state;
-    const Av1FrameHeader& header = *lf.header;
+    const PrAv1FrameHeader& header = *lf.header;
     if (lf.levelsByPlane && lf.segmentLevels[plane][pass][0] == 0)
         return;
     // The 4x4 blocks within the frame, in the plane's units.
@@ -550,13 +550,13 @@ void filterPlane(const LoopFilter& lf, const Av1PlaneView<Pixel>& buffer, uint32
 
 } // namespace
 
-bool av1LoopFilterIsOn(const Av1FrameHeader& header) {
+bool av1LoopFilterIsOn(const PrAv1FrameHeader& header) {
     return header.loopFilter.levels[0] != 0 || header.loopFilter.levels[1] != 0;
 }
 
-uint32_t av1LoopFilterLevel(const Av1FrameHeader& header, uint32_t segmentId, const int8_t (&deltaLf)[kAv1FrameLfCount],
-        uint32_t plane, uint32_t pass) {
-    const Av1LoopFilterParams& params = header.loopFilter;
+uint32_t av1LoopFilterLevel(const PrAv1FrameHeader& header, uint32_t segmentId,
+        const int8_t (&deltaLf)[kAv1FrameLfCount], uint32_t plane, uint32_t pass) {
+    const PrAv1LoopFilter& params = header.loopFilter;
     const uint32_t i = plane == 0 ? pass : plane + 1;
     const int32_t delta = header.delta.lfMulti ? deltaLf[i] : deltaLf[0];
     int32_t level = clamp(delta + int32_t(params.levels[i]), 0, kAv1MaxLoopFilter);
@@ -566,7 +566,7 @@ uint32_t av1LoopFilterLevel(const Av1FrameHeader& header, uint32_t segmentId, co
     if (params.deltaEnabled) {
         // An intra block adds its reference's delta, and no mode's.
         const int32_t shift = level >> 5;
-        level = clamp(level + params.refDeltas[Av1RefFrame_Intra] * (1 << shift), 0, kAv1MaxLoopFilter);
+        level = clamp(level + params.refDeltas[PrAv1RefFrame_Intra] * (1 << shift), 0, kAv1MaxLoopFilter);
     }
     return uint32_t(level);
 }
@@ -636,7 +636,8 @@ Av1EdgeMasks av1EdgeMasks(const Pixel* samples, ptrdiff_t step, uint32_t filterS
     return masks;
 }
 
-void av1LoopFilter(Av1Frame& frame, const Av1FrameState& state, const Av1FrameHeader& header, const Av1ColorConfig& color) {
+void av1LoopFilter(Av1FrameBuffer& frame, const Av1FrameState& state, const PrAv1FrameHeader& header,
+        const PrAv1ColorConfig& color) {
     const uint32_t sharpness = header.loopFilter.sharpness;
     LoopFilter lf = {
         .state = &state,
@@ -649,7 +650,7 @@ void av1LoopFilter(Av1Frame& frame, const Av1FrameState& state, const Av1FrameHe
     lf.levelsByPlane = lf.levelsBySegment && !header.segmentation.enabled;
     if (lf.levelsBySegment) {
         const int8_t noDeltas[kAv1FrameLfCount] = {};
-        for (uint32_t segment = 0; segment < uint32_t(kAv1MaxSegments); ++segment) {
+        for (uint32_t segment = 0; segment < uint32_t(kPrAv1MaxSegments); ++segment) {
             for (uint32_t plane = 0; plane < 3; ++plane) {
                 for (uint32_t pass = 0; pass < 2; ++pass) {
                     lf.segmentLevels[plane][pass][segment] =

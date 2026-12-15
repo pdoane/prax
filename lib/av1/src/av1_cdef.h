@@ -22,7 +22,7 @@ struct Av1CdefDirection {
 
 // Returns true if CDEF changes a frame of `header` with `planeCount` planes: some preset has a strength that is not
 // zero (AV1 7.15.1). Otherwise CdefFrame is CurrFrame.
-bool av1CdefIsOn(const Av1FrameHeader& header, uint32_t planeCount);
+bool av1CdefIsOn(const PrAv1FrameHeader& header, uint32_t planeCount);
 
 // Returns the direction of the 8x8 block of luma samples of `bitDepth` at `samples`, in rows of `stride` samples (AV1
 // 7.15.2).
@@ -32,7 +32,7 @@ Av1CdefDirection av1CdefDirection(const Pixel* PR_NONNULL samples, size_t stride
 // Filters `frame`, which is CurrFrame after the loop filter, in place into CdefFrame (AV1 7.15). The filter of each
 // block reads only samples that the filter has not yet written, as the spec's separate frames give them. The caller
 // runs it only if av1CdefIsOn.
-void av1Cdef(Av1Frame& frame, const Av1FrameState& state, const Av1FrameHeader& header, const Av1ColorConfig& color);
+void av1Cdef(Av1FrameBuffer& frame, const Av1FrameState& state, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color);
 
 } // namespace pr_impl
 

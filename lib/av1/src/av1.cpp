@@ -1,4 +1,4 @@
-// AV1 sequences and pictures.
+// AV1 sequences, the parser of frames, and pictures.
 
 #include "pr/av1.h"
 
@@ -8,13 +8,14 @@
 
 #include "av1/src/av1_decoder.h"
 #include "av1/src/av1_obu.h"
+#include "av1/src/av1_walk.h"
 
 namespace pr_impl {
 
 namespace {
 
 // Finds the first sequence header OBU of `bytes` and reads it into `*out`. Returns NotFound if `bytes` has none.
-PrStatus findSequenceHeader(PrByteView bytes, Av1SequenceHeader* out) {
+PrStatus findSequenceHeader(PrByteView bytes, PrAv1SequenceHeader* out) {
     Av1ObuReader reader = {.bytes = bytes};
     for (;;) {
         Av1Obu obu = {};
@@ -33,6 +34,7 @@ PrStatus findSequenceHeader(PrByteView bytes, Av1SequenceHeader* out) {
 using namespace pr_impl;
 
 // C opaque types
+struct PrAv1Parser : Av1Walk {};
 struct PrAv1Decoder : Av1Decoder {};
 
 bool prAv1ConfigRead(PrByteView payload, PrAv1Config* out) {
@@ -56,36 +58,58 @@ bool prAv1ConfigRead(PrByteView payload, PrAv1Config* out) {
     return true;
 }
 
-PrStatus prAv1SequenceRead(PrByteView config, PrByteView obus, PrAv1Sequence* out) {
+PrStatus prAv1SequenceHeaderRead(PrByteView config, PrByteView obus, PrAv1SequenceHeader* out) {
     *out = {};
-    Av1SequenceHeader sequence = {};
-    PrStatus status = findSequenceHeader(config, &sequence);
-    if (status == PrStatus_NotFound)
-        status = findSequenceHeader(obus, &sequence);
+    const PrStatus status = findSequenceHeader(config, out);
+    if (status != PrStatus_NotFound)
+        return status;
+    return findSequenceHeader(obus, out);
+}
+
+PrAv1Parser* prAv1ParserCreate(void) {
+    return allocZeroed<PrAv1Parser>();
+}
+
+void prAv1ParserDestroy(PrAv1Parser* PR_NULLABLE parser) {
+    if (parser == nullptr)
+        return;
+    av1WalkFree(*parser);
+    prMemoryFree(parser);
+}
+
+void prAv1ParserForget(PrAv1Parser* parser) {
+    av1WalkForget(*parser);
+}
+
+void prAv1ParserBegin(PrAv1Parser* parser, PrByteView config, PrByteView obus, uint32_t operatingPoint) {
+    av1WalkBegin(*parser, config, obus, operatingPoint);
+}
+
+PrStatus prAv1ParserNext(PrAv1Parser* parser, PrAv1Frame* out) {
+    *out = {};
+    const PrStatus status = av1WalkNext(*parser);
     if (status != PrStatus_Ok)
         return status;
-    const Av1ColorConfig& color = sequence.color;
-    *out = PrAv1Sequence{
-        .profile = sequence.profile,
-        .bitDepth = color.bitDepth,
-        .monochrome = color.monochrome,
-        .subsampling = {color.subsamplingX, color.subsamplingY},
-        .chromaSamplePosition = color.chromaSamplePosition,
-        .color = {
-            .primaries = color.primaries,
-            .transfer = color.transfer,
-            .matrix = color.matrix,
-            .fullRange = color.fullRange,
-        },
-        .operatingPointCount = sequence.operatingPointCount,
-        .maxExtent = {sequence.maxFrameWidth, sequence.maxFrameHeight},
-        .workingBytes = av1DecoderWorkingBytes(sequence),
+    *out = PrAv1Frame{
+        .sequence = &parser->sequence,
+        .header = &parser->header,
+        .headerOffset = parser->headerOffset,
+        .temporalId = parser->headerObu.temporalId,
+        .spatialId = parser->headerObu.spatialId,
+        .tiles = parser->tiles.count != 0 ? parser->tiles.data : nullptr,
+        .tileCount = parser->tiles.count,
     };
+    for (uint32_t i = 0; i < uint32_t(kPrAv1NumRefFrames); ++i)
+        out->references[i] = &parser->references.frames[i];
     return PrStatus_Ok;
 }
 
 PrAv1Limits prAv1LimitsDefault(void) {
     return PrAv1Limits{.pixels = 64u * 1024u * 1024u, .workingBytes = 1024u * 1024u * 1024u};
+}
+
+uint64_t prAv1DecoderWorkingBytes(const PrAv1SequenceHeader* sequence) {
+    return av1DecoderWorkingBytes(*sequence);
 }
 
 PrAv1Decoder* prAv1DecoderCreate(const PrAv1Limits* PR_NULLABLE limits) {
@@ -108,25 +132,16 @@ PrStatus prAv1DecoderDecode(PrAv1Decoder* decoder, PrByteView config, PrByteView
     const PrStatus status = av1DecoderDecode(*decoder, config, obus, operatingPoint);
     if (status != PrStatus_Ok)
         return status;
-    const Av1SequenceHeader& sequence = decoder->sequence;
-    const Av1ColorConfig& color = sequence.color;
-    const Av1FrameHeader& header = decoder->header;
+    const PrAv1SequenceHeader& sequence = decoder->walk.sequence;
+    const PrAv1ColorConfig& color = sequence.color;
+    const PrAv1FrameHeader& header = decoder->walk.header;
     PR_ASSERT(decoder->output != nullptr);
-    const Av1Frame& frame = *decoder->output;
+    const Av1FrameBuffer& frame = *decoder->output;
     *out = PrAv1Picture{
         .extent = {header.upscaledWidth, header.frameHeight},
         .renderExtent = {header.renderWidth, header.renderHeight},
-        .bitDepth = color.bitDepth,
-        .monochrome = color.monochrome,
-        .subsampling = {color.subsamplingX, color.subsamplingY},
-        .chromaSamplePosition = color.chromaSamplePosition,
-        .color = {
-            .primaries = color.primaries,
-            .transfer = color.transfer,
-            .matrix = color.matrix,
-            .fullRange = color.fullRange,
-        },
-        .spatialId = decoder->spatialId,
+        .color = color,
+        .spatialId = decoder->walk.headerObu.spatialId,
         .sampleBytes = uint8_t(frame.format.sampleBytes),
     };
     for (uint32_t plane = 0; plane < color.planeCount; ++plane) {

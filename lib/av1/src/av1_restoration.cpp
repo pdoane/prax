@@ -503,7 +503,8 @@ void selfGuidedFilter(Av1RestorationScratch& scratch, const Av1RestorationUnit& 
 // Copies the `width` by `height` samples at `x` and `y` of `source` to the same samples of `destination`. Saves the
 // rows of each stripe boundary of `deblocked`, as av1RestorationSaveBoundaries does, for samples of type `Pixel`.
 template <typename Pixel>
-void saveBoundaries(Av1Frame& boundaries, const Av1Frame& deblocked, const Av1FrameHeader& header, const Av1ColorConfig& color) {
+void saveBoundaries(Av1FrameBuffer& boundaries, const Av1FrameBuffer& deblocked, const PrAv1FrameHeader& header,
+        const PrAv1ColorConfig& color) {
     const int32_t count = int32_t(av1RestorationBoundaryRows(header)) / kBoundaryRows;
     for (uint32_t plane = 0; plane < deblocked.format.planeCount; ++plane) {
         const uint32_t subX = plane == 0 ? 0 : color.subsamplingX;
@@ -534,8 +535,8 @@ void saveBoundaries(Av1Frame& boundaries, const Av1Frame& deblocked, const Av1Fr
 
 // Restores each plane of `frame` in place, as av1Restoration does, for samples of type `Pixel`.
 template <typename Pixel>
-void restore(Av1Frame& frame, const Av1Frame& boundaries, const Av1FrameState& state, const Av1FrameHeader& header,
-        const Av1ColorConfig& color, Av1RestorationScratch& scratch) {
+void restore(Av1FrameBuffer& frame, const Av1FrameBuffer& boundaries, const Av1FrameState& state,
+        const PrAv1FrameHeader& header, const PrAv1ColorConfig& color, Av1RestorationScratch& scratch) {
     // The columns left of the current block, and those that the next block reads, by stripe row.
     Pixel saved[2][kStripeHeight * kAv1RestorationBorder];
     for (uint32_t plane = 0; plane < frame.format.planeCount; ++plane) {
@@ -544,7 +545,7 @@ void restore(Av1Frame& frame, const Av1Frame& boundaries, const Av1FrameState& s
         const int32_t planeWidth = int32_t((header.upscaledWidth + subX) >> subX);
         const int32_t planeHeight = int32_t((header.frameHeight + subY) >> subY);
         const Av1PlaneView<Pixel> samples = av1PlaneView<Pixel>(frame.planes[plane]);
-        if (header.restoration.types[plane] == Av1RestorationType_None)
+        if (header.restoration.types[plane] == PrAv1RestorationType_None)
             continue;
         const int32_t unitSize = header.restoration.unitSizes[plane];
         const int32_t unitRows = int32_t(state.restorationRows[plane]);
@@ -574,7 +575,7 @@ void restore(Av1Frame& frame, const Av1Frame& boundaries, const Av1FrameState& s
                 const int32_t unitEnd = unitCol == unitCols - 1 ? planeWidth : min(planeWidth, unitStart + unitSize);
                 // A Wiener filter runs on the unit's span whole, unless it is narrower than a vector, and the rest of
                 // the filters on tiles of it.
-                const bool span = unit.type == Av1RestorationType_Wiener;
+                const bool span = unit.type == PrAv1RestorationType_Wiener;
                 const int32_t step = span ? unitEnd - unitStart : kAv1RestorationTileMax;
                 for (int32_t x = unitStart; x < unitEnd; x += step) {
                     const int32_t width = min(step, unitEnd - x);
@@ -592,7 +593,7 @@ void restore(Av1Frame& frame, const Av1Frame& boundaries, const Av1FrameState& s
                         wienerFilterSpan(scratch, unit, stripe, x, y, width, height, color.bitDepth);
                         continue;
                     }
-                    if (unit.type == Av1RestorationType_Sgrproj) {
+                    if (unit.type == PrAv1RestorationType_Sgrproj) {
                         loadWindow(scratch, stripe, x, y, width, height);
                         selfGuidedFilter(scratch, unit, width, height, color.bitDepth, block, samples.stride);
                     }
@@ -604,21 +605,21 @@ void restore(Av1Frame& frame, const Av1Frame& boundaries, const Av1FrameState& s
 
 } // namespace
 
-uint32_t av1RestorationBoundaryRows(const Av1FrameHeader& header) {
+uint32_t av1RestorationBoundaryRows(const PrAv1FrameHeader& header) {
     // Stripe k > 0 starts at luma row 64 * k - 8.
     return (header.frameHeight + kStripeOffset) / kStripeHeight * kBoundaryRows;
 }
 
-void av1RestorationSaveBoundaries(Av1Frame& boundaries, const Av1Frame& deblocked, const Av1FrameHeader& header,
-        const Av1ColorConfig& color) {
+void av1RestorationSaveBoundaries(Av1FrameBuffer& boundaries, const Av1FrameBuffer& deblocked, const PrAv1FrameHeader& header,
+        const PrAv1ColorConfig& color) {
     if (deblocked.format.sampleBytes == 1)
         saveBoundaries<uint8_t>(boundaries, deblocked, header, color);
     else
         saveBoundaries<uint16_t>(boundaries, deblocked, header, color);
 }
 
-void av1Restoration(Av1Frame& frame, const Av1Frame& boundaries, const Av1FrameState& state,
-        const Av1FrameHeader& header, const Av1ColorConfig& color, Av1RestorationScratch& scratch) {
+void av1Restoration(Av1FrameBuffer& frame, const Av1FrameBuffer& boundaries, const Av1FrameState& state,
+        const PrAv1FrameHeader& header, const PrAv1ColorConfig& color, Av1RestorationScratch& scratch) {
     if (frame.format.sampleBytes == 1)
         restore<uint8_t>(frame, boundaries, state, header, color, scratch);
     else

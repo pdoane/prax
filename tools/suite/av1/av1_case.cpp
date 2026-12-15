@@ -140,10 +140,10 @@ PrByteView sequenceHeaderOf(PrByteView unit) {
 
 void pictureFromPrax(const PrAv1Picture& from, Picture* out) {
     out->extent = from.extent;
-    out->bitDepth = from.bitDepth;
-    out->monochrome = from.monochrome;
-    out->subsampling = from.subsampling;
-    out->planeCount = from.monochrome ? 1 : 3;
+    out->bitDepth = from.color.bitDepth;
+    out->monochrome = from.color.monochrome;
+    out->subsampling = {from.color.subsamplingX, from.color.subsamplingY};
+    out->planeCount = from.color.planeCount;
     for (uint32_t p = 0; p < out->planeCount; ++p) {
         const PrAv1Plane& plane = from.planes[p];
         out->extents[p] = plane.extent;

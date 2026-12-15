@@ -82,9 +82,9 @@ void forwardWalshHadamard(int32_t* t, size_t stride) {
 // A frame of one 8-bit plane of 64x64 samples, all `value`.
 struct TestFrame {
     Av1Budget budget = {.limit = 1u << 20};
-    Av1Frame frame = {};
-    Av1SequenceHeader sequence = {};
-    Av1FrameHeader header = {};
+    Av1FrameBuffer frame = {};
+    PrAv1SequenceHeader sequence = {};
+    PrAv1FrameHeader header = {};
     Av1Reconstructor reconstructor = {};
 
     explicit TestFrame(uint8_t value) {

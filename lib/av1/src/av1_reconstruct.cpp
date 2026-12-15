@@ -288,7 +288,7 @@ void predictChromaFromLuma(Av1Reconstructor& reconstructor, const Av1CflPredicti
 
 template <typename Pixel>
 void predictBlockCopy(Av1Reconstructor& reconstructor, const Av1BlockCopy& copy) {
-    const Av1FrameHeader& header = *reconstructor.header;
+    const PrAv1FrameHeader& header = *reconstructor.header;
     const Av1PlaneView<Pixel> plane = av1PlaneView<Pixel>(reconstructor.frame->planes[copy.plane]);
     const uint32_t bitDepth = reconstructor.sequence->color.bitDepth;
     const uint32_t subX = subsamplingX(reconstructor, copy.plane);
@@ -323,7 +323,7 @@ void predictBlockCopy(Av1Reconstructor& reconstructor, const Av1BlockCopy& copy)
     // and 4. The prediction reads the mode info area of the frame, which is not cropped to the frame's extent.
     const int32_t lastX = int32_t(((header.miCols * uint32_t(kAv1MiSize) + subX) >> subX) - 1);
     const int32_t lastY = int32_t(((header.miRows * uint32_t(kAv1MiSize) + subY) >> subY) - 1);
-    const int16_t(*filters)[8] = kAv1SubpelFilters[Av1InterpFilter_Bilinear];
+    const int16_t(*filters)[8] = kAv1SubpelFilters[PrAv1InterpFilter_Bilinear];
     const auto horizontal = [&](int32_t row, uint32_t c) {
         const Pixel* samples = plane.row(uint32_t(clamp(row, 0, lastY)));
         const int32_t p = startX + stepX * int32_t(c);

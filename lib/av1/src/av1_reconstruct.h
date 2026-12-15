@@ -36,9 +36,9 @@ struct Av1CflAc {
 // planes cover the frame's mode info grid (MiCols by MiRows, in 4x4 blocks of luma samples) rounded up to whole
 // superblocks, and the calls may write any sample of a block that lies within them.
 struct Av1Reconstructor {
-    Av1Frame* frame;
-    const Av1SequenceHeader* sequence;      // BitDepth, subsampling and enable_intra_edge_filter
-    const Av1FrameHeader* header;           // MiCols, MiRows and the frame's extents
+    Av1FrameBuffer* frame;
+    const PrAv1SequenceHeader* sequence;      // BitDepth, subsampling and enable_intra_edge_filter
+    const PrAv1FrameHeader* header;           // MiCols, MiRows and the frame's extents
 
     Av1CflAc cflAc;                         // a reconstructor of a new frame starts without one
 };

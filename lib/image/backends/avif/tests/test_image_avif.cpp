@@ -270,10 +270,10 @@ Array<uint8_t> expected(PrByteView obus, PrUVec2 origin, PrUVec2 extent, const A
     REQUIRE(prAv1DecoderDecode(decoder, {}, obus, 0, &picture) == PrStatus_Ok);
     AvifPlanes planes = {
         .extent = picture.extent,
-        .subsampling = picture.subsampling,
-        .bitDepth = picture.bitDepth,
+        .subsampling = {picture.color.subsamplingX, picture.color.subsamplingY},
+        .bitDepth = picture.color.bitDepth,
         .sampleBytes = picture.sampleBytes,
-        .planeCount = uint8_t(picture.monochrome ? 1 : 3),
+        .planeCount = picture.color.planeCount,
     };
     for (uint32_t plane = 0; plane < planes.planeCount; ++plane) {
         planes.data[plane] = picture.planes[plane].bytes;

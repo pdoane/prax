@@ -26,7 +26,7 @@ struct Av1Cdfs {
     uint16_t partitionW32[kAv1PartitionContexts][11];
     uint16_t partitionW64[kAv1PartitionContexts][11];
     uint16_t partitionW128[kAv1PartitionContexts][9];
-    uint16_t segmentId[kAv1SegmentIdContexts][kAv1MaxSegments + 1];
+    uint16_t segmentId[kAv1SegmentIdContexts][kPrAv1MaxSegments + 1];
     uint16_t tx8x8[kAv1TxSizeContexts][kAv1MaxTxDepth + 1];
     uint16_t tx16x16[kAv1TxSizeContexts][kAv1MaxTxDepth + 2];
     uint16_t tx32x32[kAv1TxSizeContexts][kAv1MaxTxDepth + 2];
@@ -70,7 +70,7 @@ struct Av1Cdfs {
     uint16_t cflAlpha[kAv1CflAlphaContexts][kAv1CflAlphabetSize + 1];
     uint16_t useWiener[2 + 1];
     uint16_t useSgrproj[2 + 1];
-    uint16_t restorationType[Av1RestorationType_Switchable + 1];
+    uint16_t restorationType[PrAv1RestorationType_Switchable + 1];
 
     uint16_t txbSkip[kAv1TxSizes][kAv1TxbSkipContexts][3];
     uint16_t eobPt16[kAv1PlaneTypes][2][6];

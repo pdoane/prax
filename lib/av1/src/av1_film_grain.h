@@ -39,11 +39,12 @@ struct Av1FilmGrainScratch {
 
 // Returns true if film grain synthesis applies to some plane of a frame of `header` and `color` (AV1 7.18.3.5). A plane
 // that it applies to takes noise and is clipped to the range that the parameters give, even if its scaling is zero.
-bool av1FilmGrainIsOn(const Av1FrameHeader& header, const Av1ColorConfig& color);
+bool av1FilmGrainIsOn(const PrAv1FrameHeader& header, const PrAv1ColorConfig& color);
 
 // Adds film grain to `frame`, the frame that the decoder shows, in place, at the frame's upscaled width (AV1 7.18.3).
 // The caller runs it only if av1FilmGrainIsOn.
-void av1FilmGrain(Av1Frame& frame, const Av1FrameHeader& header, const Av1ColorConfig& color, Av1FilmGrainScratch& scratch);
+void av1FilmGrain(Av1FrameBuffer& frame, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color,
+    Av1FilmGrainScratch& scratch);
 
 } // namespace pr_impl
 
