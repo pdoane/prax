@@ -1535,3 +1535,8 @@ from, and the scene plays the layer inside what it resolves to.
   client adds to its own offset, wherever the client has since moved it. A frame shows the client's committed offset
   with the movement that no commit has carried yet on top, within the container's range: a commit says which movement
   the client applied before recording its scene.
+- A compositor moves no container that the client names as dependent (`prLayoutTreeSetDependentScrolls`): one whose
+  offset drives what the compositor cannot compute from the scene. A frame shows such a container at the client's
+  committed offset, which the rest of the scene was drawn at. What it takes of a user's scroll, or of a smooth scroll
+  that ran as it became dependent, waits for the client to take it (`PrLayoutScroll`), as the compositor's own
+  movement of other containers does.

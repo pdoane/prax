@@ -4489,6 +4489,179 @@ TEST_CASE("over a positioned box that lies over a scroll container, the wheel wa
     prLayoutCompositorDestroy(compositor);
 }
 
+TEST_CASE("a compositor hands the client the scrolls of a container whose offset drives what it cannot compute") {
+    // A container that shows red at its top and green below, with 20px of range, over 40px of the viewport's range.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle scroller = block(20);
+    scroller.overflowY = PrLayoutOverflow_Auto;
+    PrLayoutNode container = f.element(root, scroller);
+    PrLayoutDecorationStyle red = background(PrColor{1, 0, 0, 1});
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    f.element(container, block(10), &red);
+    f.element(container, block(30), &green);
+    f.element(root, block(40));
+    f.layout(px(20, 20));
+    Host host;
+    PrLayoutCompositorDesc desc{
+        .context = &host,
+        .clock = &host.clock,
+        .present = hostPresent,
+        .target = hostTarget,
+        .wantFrame = hostWantFrame,
+    };
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    Array<PrLayoutScroll> handed;
+    PrLayoutScrollFn apply = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
+        static_cast<Array<PrLayoutScroll>*>(context)->push(*scroll);
+    };
+    uint32_t applied = 0;
+    // The client takes the compositor's scrolls, adds them to its offsets, and commits.
+    auto update = [&] {
+        handed.clear();
+        applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, &handed);
+        for (const PrLayoutScroll& scroll : handed)
+            addScroll(f.tree, &scroll);
+        f.layout(px(20, 20));
+        const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+        commitTree(compositor, f.tree, scene, 0, applied);
+        prLayoutSceneRelease(scene);
+    };
+    // What the client took for `node`, which is all of the container's if it is dependent.
+    auto handedTo = [&](PrLayoutNode node) {
+        for (const PrLayoutScroll& scroll : handed) {
+            if (scroll.node == node)
+                return scroll;
+        }
+        return PrLayoutScroll{.node = node};
+    };
+    auto shown = [&] {
+        prLayoutCompositorFrame(compositor);
+        return pixel(host.pixels, 20, 5, 5);
+    };
+    update();
+
+    // The compositor scrolls the container, and the client comes to depend on its offset before it takes the scroll.
+    // Frames show the client's offset, which the rest of its scene is drawn at, until the client takes the scroll and
+    // commits it.
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    CHECK(shown() == "0 255 0 255");
+    prLayoutTreeSetDependentScrolls(f.tree, &container, 1);
+    f.layout(px(20, 20));
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, applied);
+    prLayoutSceneRelease(scene);
+    CHECK(shown() == "255 0 0 255");
+    update();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 10);
+    CHECK(shown() == "0 255 0 255");
+
+    // A wheel over the container does not wait. The container takes what it can of the scroll for the client, which no
+    // frame shows until the client commits it, and the rest passes on to the viewport, which the compositor moves.
+    host.now = 1000;
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    CHECK(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
+    CHECK(shown() == "0 255 0 255");
+    update();
+    CHECK(handedTo(container).delta == px(0, 10));
+    CHECK_FALSE(handedTo(container).smooth);
+    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, 5));
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 20);
+    host.now = 2000;
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    update();
+    CHECK(handedTo(container).delta == px(0, 0));
+    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, 15));
+    CHECK(prLayoutCompositorScroll(compositor, 0, container, px(0, -5)) == px(0, -5));
+    CHECK(prLayoutCompositorScroll(compositor, 0, kPrLayoutNodeNone, px(0, -20)) == px(0, -20));
+    update();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 15);
+
+    // A smooth scroll of the container that runs as it becomes dependent hands the client the rest of it, which the
+    // client goes on with smoothly.
+    prLayoutTreeSetDependentScrolls(f.tree, nullptr, 0);
+    update();
+    host.now = 3000;
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, -15), PrLayoutWheelPhase_Unknown, true,
+        prClockNow(&host.clock)));
+    host.now = 3020;
+    prLayoutCompositorFrame(compositor);
+    update();
+    PrLayoutVec glided = handedTo(container).delta;
+    CHECK(glided.y < PrLayoutUnit{});
+    CHECK(glided.y > px(0, -15).y);
+    prLayoutTreeSetDependentScrolls(f.tree, &container, 1);
+    update();
+    // The frame that hands the rest over asks the host for another, whose update takes it.
+    host.now = 3040;
+    uint32_t wanted = host.wanted;
+    prLayoutCompositorFrame(compositor);
+    CHECK(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
+    CHECK(host.wanted > wanted);
+    update();
+    CHECK(handedTo(container).smooth);
+    CHECK(glided + handedTo(container).delta == px(0, -15));
+    host.now = 4000;
+    prLayoutCompositorFrame(compositor);
+    CHECK_FALSE(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
+
+    // A smooth scroll handed over to a container that the client no longer depends on by its next commit shows in the
+    // compositor's frames at once, so the client applies it at once.
+    host.now = 5000;
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, true,
+        prClockNow(&host.clock)));
+    prLayoutTreeSetDependentScrolls(f.tree, nullptr, 0);
+    f.layout(px(20, 20));
+    scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, applied);
+    prLayoutSceneRelease(scene);
+    CHECK(shown() == "0 255 0 255");
+    update();
+    CHECK(handedTo(container).delta == px(0, 10));
+    CHECK_FALSE(handedTo(container).smooth);
+
+    // Movement that waits for the client keeps within a range that shrinks before the client takes it, and a later
+    // scroll goes on from the container's end, chaining all of itself past it.
+    prLayoutTreeSetDependentScrolls(f.tree, &container, 1);
+    update();
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 10);
+    CHECK(prLayoutCompositorScroll(compositor, 0, container, px(0, 10)) == px(0, 10));
+    PrLayoutBoxStyle shorter = block(15);
+    prLayoutNodeSetStyle(f.tree, prLayoutNodeLastChild(f.tree, container), f.style(shorter));
+    f.layout(px(20, 20));
+    scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, applied);
+    prLayoutSceneRelease(scene);
+    host.now = 6000;
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 4), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    update();
+    CHECK(handedTo(container).delta == px(0, 0));
+    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, 4));
+    PrLayoutScrollInfo info{};
+    REQUIRE(prLayoutNodeScrollInfo(f.tree, container, &info));
+    CHECK(prLayoutUnitToPx(info.offset.y) == 5);
+
+    // A dependent viewport takes what its containers pass on for the client, and the compositor moves the containers.
+    PrLayoutNode viewport = kPrLayoutNodeNone;
+    prLayoutTreeSetDependentScrolls(f.tree, &viewport, 1);
+    update();
+    host.now = 7000;
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, -10), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    update();
+    CHECK(handedTo(container).delta == px(0, -5));
+    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, -4));
+    prLayoutCompositorDestroy(compositor);
+}
+
 TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps what it cannot take from the viewport") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());

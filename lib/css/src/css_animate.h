@@ -75,21 +75,30 @@ const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const P
     const CssComputedStyle* base, bool composited, const CssColorEnvironment& environment);
 
 // What the effects of a target require of its box while they are current or in effect (web-animations-1/#current,
-// web-animations-1/#in-effect).
+// web-animations-1/#in-effect), and while a scroll alone can bring a composited effect back into effect.
 struct CssAnimateSideEffects {
-    bool layer;                 // true if the compositor runs one of the effects, which makes the box a layer
+    // True if the compositor runs one of the effects, which makes the box a layer. A composited effect on a
+    // progress-based timeline keeps the layer while its animation plays or finished, current or not, so that the
+    // compositor shows it from its track wherever it scrolls, and the box stacks the same at every offset.
+    bool layer;
 
     // The effects that will-change would request for the properties that the effects animate
     // (web-animations-1/#side-effects-section).
     CssWillChangeFlags will;
 };
 
-// Returns what the target's current and in-effect effects require of its box.
+// Returns what the target's effects require of its box (CssAnimateSideEffects).
 CssAnimateSideEffects cssAnimateSideEffects(const PrCssPresentation* presentation, const PrDomNode* target);
 
 // Return the layout node that presents a target, and the style of the target without its animations.
 typedef PrLayoutNode (*AnimationNodeFn)(const PrCssPresentation* presentation, const PrDomNode* target);
 typedef const CssComputedStyle* PR_NULLABLE (*AnimationBaseFn)(const PrCssPresentation* presentation, const PrDomNode* target);
+
+// Writes to `out` the scroll containers whose offsets drive an effect that no track plays (cssAnimateTracks): the
+// containers of the progress-based timelines of the animations that play or finished, whose effects the cascade
+// computes, as `layoutNode` gives the targets that a compositor shows composited effects on. A container is the layout
+// node of an element, or kPrLayoutNodeNone for the viewport, once each, in order.
+void cssAnimateDependentScrolls(PrCssPresentation* presentation, AnimationNodeFn layoutNode, RawArray<PrLayoutNode>* out);
 
 // Makes a track of each composited effect on the box of its target's layout node, which `layoutNode` gives. Each value
 // is computed against the target's base style, which `baseOf` gives. Returns the tracks, which stay valid until the

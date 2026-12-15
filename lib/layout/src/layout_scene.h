@@ -202,6 +202,9 @@ struct LayoutScene {
     // Whether a wheel anywhere over the viewport waits, as the tree's value was set (prLayoutTreeViewportWheelEvents).
     PrLayoutWheelEvents viewportWheelEvents;
 
+    // The scroll containers that no compositor scrolls, as the tree's were set (prLayoutTreeSetDependentScrolls).
+    RawArray<PrLayoutNode> dependentScrolls;
+
     // Whether the scrollbars show only while their container is active (prLayoutTreeScrollbarsWhileActive).
     bool scrollbarsWhileActive;
 
@@ -299,6 +302,10 @@ LayoutScrollHit layoutSceneScrollAt(const LayoutScene* scene, PrLayoutVec point,
 // around it in the scene, across its layers, or the viewport for a container that none holds, such as a fixed box's.
 // Returns kPaintScrollNone past the viewport.
 uint32_t layoutSceneScrollNext(const LayoutScene* scene, uint32_t scroll);
+
+// Returns true if the container `scroll` of the scene is one that no compositor scrolls
+// (prLayoutTreeSetDependentScrolls).
+bool layoutSceneScrollDepends(const LayoutScene* scene, uint32_t scroll);
 
 } // namespace pr_impl
 

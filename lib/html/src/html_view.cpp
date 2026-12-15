@@ -307,7 +307,8 @@ PrDomDocument* PR_NULLABLE shownDocument(const HtmlView* v, uint64_t embed) {
 }
 
 // Moves a container of the window's document or a frame's document by a scroll of the compositor's, from wherever the
-// document has since scrolled it. A scroll of a document that a navigation has since replaced is dropped.
+// document has since scrolled it. A scroll that the compositor handed over smoothly glides on from where the container
+// is heading. A scroll of a document that a navigation has since replaced is dropped.
 void applyScroll(void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
     HtmlView* v = static_cast<HtmlView*>(context);
     PrCssPresentation* presentation = presentationOfEmbed(v, scroll->embed);
@@ -316,7 +317,13 @@ void applyScroll(void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
     PrLayoutTree* tree = prCssPresentationTree(presentation);
     if (scroll->node != kPrLayoutNodeNone && !prLayoutNodeIsValid(tree, scroll->node))
         return;
-    prCssPresentationSetScroll(presentation, scroll->node, prLayoutNodeScroll(tree, scroll->node) + scroll->delta);
+    if (!scroll->smooth) {
+        prCssPresentationSetScroll(presentation, scroll->node, prLayoutNodeScroll(tree, scroll->node) + scroll->delta);
+        return;
+    }
+    PrLayoutVec heading = prLayoutNodeScroll(tree, scroll->node);
+    prCssPresentationScrollTarget(presentation, scroll->node, &heading);
+    cssPresentationScrollTo(presentation, scroll->node, heading + scroll->delta, true);
 }
 
 // Moves the documents' containers by the compositor's scrolls since they were last taken. A scroll under the pointer
@@ -2853,8 +2860,8 @@ void present(HtmlView* v) {
         }
         if (!committed)
             continue;
-        // No script runs after the update's last settle, which this finds the document as it left, at no cost. It keeps
-        // what the view's own steps change from reaching a frame unsettled.
+        // No script runs after the update's last settle, so this finds the document settled unless the view's own steps
+        // changed it, and keeps those changes from reaching a frame unsettled.
         prCssPresentationSettle(shown);
         if (i == 0)
             showTextControl(v);

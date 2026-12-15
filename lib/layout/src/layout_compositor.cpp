@@ -52,6 +52,7 @@ struct CompositorScroll {
     PrLayoutVec pending;            // the compositor's own movement that the client has yet to take
     PrLayoutVec taken;              // movement that the client took, which no commit has yet applied
     uint32_t takenAt;               // the take that last took movement (prLayoutCompositorTakeScrolls)
+    bool smooth;                    // the pending movement was handed over from a smooth scroll (PrLayoutScroll)
 };
 
 // Returns true if the offset that frames show for the container includes the compositor's own movement.
@@ -109,6 +110,8 @@ struct LayoutCompositor {
     // the contents by their embeds, and the chain of a wheel. The scroller's callbacks run with the mutex held.
     PrLayoutScroller* scroller;
     RawArray<PrLayoutScrollLink> chain;
+    bool smoothly;                  // the scroller runs a smooth scroll now, so a dependent container's client glides
+    bool handed;                    // a dependent container took movement for the client since the flag was cleared
 
     bool moving;                    // a track of the last frame's scenes changes as the clock advances
     bool ending;
@@ -148,8 +151,11 @@ uint32_t containerOfNode(const LayoutScene* scene, PrLayoutNode node);
 
 // Sets the client's offsets of `embed`, which include the movement that the client took up to the take `applied`, and
 // moves each by the compositor's own movement that they do not include, within the container's range in `scene`, which
-// the movement that the client has yet to take shrinks to. Drops the offsets of containers that `scene` does not have.
-// Returns true if an offset that a frame shows changed. The mutex is held.
+// the movement that the client has yet to take shrinks to. A dependent container (prLayoutTreeSetDependentScrolls)
+// shows the client's offset alone, which the rest of the scene was drawn at, and its movement waits for the client to
+// take it. A container that becomes dependent while the compositor moves it so shows the client's offset until the
+// client takes the movement. Drops the offsets of containers that `scene` does not have. Returns true if an offset that
+// a frame shows changed. The mutex is held.
 bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLABLE scene,
         const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count, uint32_t applied) {
     bool changed = false;
@@ -172,6 +178,10 @@ bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLA
             base = layoutScrollClamp(base, range);
             offset = layoutScrollClamp(base + own->pending, range);
             own->pending = offset - base;
+            if (layoutSceneScrollDepends(scene, container))
+                offset = layoutScrollClamp(scrolls[i].offset, range);
+            else
+                own->smooth = false;   // frames show the movement now, so the client applies it at once
         }
         changed = changed || own->offset != offset;
         own->offset = offset;
@@ -187,7 +197,8 @@ bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLA
 }
 
 // Describes a scroll container of a content for the scroller (PrLayoutScrollerHost::describe), at the compositor's
-// offset for it. The mutex is held.
+// offset for it. A dependent container (prLayoutTreeSetDependentScrolls) is a taker, whose movement the client applies
+// (takeLink). The mutex is held.
 bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollLinkInfo* out) {
     LayoutCompositor* c = static_cast<LayoutCompositor*>(context);
     const CompositorContent* content = contentOf(c, link.owner);
@@ -195,6 +206,14 @@ bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutSc
     if (scroll == kPaintScrollNone)
         return false;
     const LayoutSceneContainer& s = content->scene->scrolls.data[scroll];
+    if (layoutSceneScrollDepends(content->scene, scroll)) {
+        *out = PrLayoutScrollLinkInfo{
+            .kind = PrLayoutScrollLinkKind_Taker,
+            .userAxes = s.userAxes,
+            .chainAxes = s.chainAxes,
+        };
+        return true;
+    }
     const CompositorScroll* own = scrollOf(c, link.owner, link.node);
     *out = PrLayoutScrollLinkInfo{
         .kind = PrLayoutScrollLinkKind_Container,
@@ -217,6 +236,27 @@ void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec of
     }
     own->pending = own->pending + (offset - own->offset);
     own->offset = offset;
+}
+
+// Hands what a dependent container takes of a scroll to its client (PrLayoutScrollerHost::take): as much as its range
+// lets it move from where the client will have it once it applies what it took and what waits for it. Frames show the
+// container where the client last committed it until a commit applies the movement. The mutex is held.
+PrLayoutVec takeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec delta) {
+    LayoutCompositor* c = static_cast<LayoutCompositor*>(context);
+    const CompositorContent* content = contentOf(c, link.owner);
+    uint32_t scroll = content != nullptr ? containerOfNode(content->scene, link.node) : kPaintScrollNone;
+    CompositorScroll* own = scrollOf(c, link.owner, link.node);
+    if (scroll == kPaintScrollNone || own == nullptr)
+        return kLayoutVecZero;
+    const PrLayoutRect& range = content->scene->scrolls.data[scroll].range;
+    // Each commit keeps the pending movement within the range from the client's offset (setScrolls), and so does each
+    // take.
+    PrLayoutVec at = layoutScrollClamp(own->offset + own->taken, range) + own->pending;
+    PrLayoutVec handed = layoutScrollClamp(at + delta, range) - at;
+    own->pending = own->pending + handed;
+    own->smooth = own->smooth || (c->smoothly && handed != kLayoutVecZero);
+    c->handed = c->handed || handed != kLayoutVecZero;
+    return handed;
 }
 
 // Appends to the compositor's chain the scroll containers that a user's scroll at `point` in the scene of `content`
@@ -321,6 +361,13 @@ PrAffine2 presentTarget(const LayoutCompositor* c) {
     return c->desc.present != nullptr ? c->desc.target(c->desc.context) : prAffine2Identity();
 }
 
+// Tells the host that the compositor wants a frame, if `wanted`. The caller does not hold the mutex, so that the host
+// may call the compositor.
+void notifyWanted(const LayoutCompositor* c, bool wanted) {
+    if (wanted && c->desc.wantFrame != nullptr)
+        c->desc.wantFrame(c->desc.context);
+}
+
 // Makes a frame at the clock's time of the content committed for `start`, which `target` maps from the scene's px to
 // the space of the list. Records it into `into` if it is not null, and otherwise into the compositor's list, which it
 // presents. Returns the frame's canvas color, or transparent while nothing is committed for `start`.
@@ -328,10 +375,17 @@ PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t star
     PR_PERF_SCOPE("layout.compositor.frame");
     PrClockTime time = prClockNow(c->desc.clock);
     prMutexLock(&c->mutex);
-    // The smooth scrolls move to where they are at the frame's time.
+    // The smooth scrolls move to where they are at the frame's time. One whose container has become dependent hands the
+    // rest of it to the client, which goes on smoothly.
+    c->smoothly = true;
+    c->handed = false;
     prLayoutScrollerStep(c->scroller, time, nullptr, nullptr);
+    c->smoothly = false;
+    // Movement handed to the client asks the host for a frame, whose rendering update takes it.
+    bool handed = c->handed;
     if (contentOf(c, start) == nullptr) {
         prMutexUnlock(&c->mutex);
+        notifyWanted(c, handed);
         return PrColor16{};
     }
     // Gathers, for each content, its scene, its transform, the values of its tracks at the time of the frame, and its
@@ -425,6 +479,7 @@ PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t star
     c->stats.sampled = sampled;
     c->stats.scrolled = scrolled;
     prMutexUnlock(&c->mutex);
+    notifyWanted(c, handed);
     return canvas;
 }
 
@@ -507,13 +562,6 @@ void updateReached(LayoutCompositor* c) {
     reach(c, 0, 0);
 }
 
-// Tells the host that the compositor wants a frame, if `wanted`. The caller does not hold the mutex, so that the host
-// may call the compositor.
-void notifyWanted(const LayoutCompositor* c, bool wanted) {
-    if (wanted && c->desc.wantFrame != nullptr)
-        c->desc.wantFrame(c->desc.context);
-}
-
 } // namespace pr_impl
 
 using namespace pr_impl;
@@ -526,7 +574,12 @@ PrLayoutCompositor* prLayoutCompositorCreate(const PrLayoutCompositorDesc* desc)
     PrLayoutCompositor* c = allocZeroed<PrLayoutCompositor>();
     c->desc = *desc;
     PR_ASSERT(desc->clock != nullptr);
-    PrLayoutScrollerHost host{.context = static_cast<LayoutCompositor*>(c), .describe = describeLink, .move = moveLink};
+    PrLayoutScrollerHost host{
+        .context = static_cast<LayoutCompositor*>(c),
+        .describe = describeLink,
+        .move = moveLink,
+        .take = takeLink,
+    };
     c->scroller = prLayoutScrollerCreate(&host);
     c->list = prDrawListCreate();
     prMutexInit(&c->mutex);
@@ -650,16 +703,24 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
     PrLayoutVec moved = kLayoutVecZero;
     PrLayoutScrollLink link{.owner = embed, .node = node};
     PrLayoutScrollLinkInfo info{};
-    if (describeLink(compositor, link, &info)) {
+    bool handed = false;
+    bool described = describeLink(compositor, link, &info);
+    if (described && info.kind == PrLayoutScrollLinkKind_Taker) {
+        moved = takeLink(compositor, link, delta);
+        handed = true;
+    } else if (described) {
         PrClockTime now = prClockNow(compositor->desc.clock);
         prLayoutScrollerScrollTo(compositor->scroller, link, info.offset + delta, false, now);
         PrLayoutScrollLinkInfo after{};
         describeLink(compositor, link, &after);
         moved = after.offset - info.offset;
     }
+    // Movement that the compositor hands to the client shows in no frame until the client commits it. Movement handed
+    // to the client asks the host for a frame, whose rendering update takes it.
+    bool shown = moved != kLayoutVecZero && !handed;
     const CompositorContent* content = contentOf(compositor, embed);
-    compositor->stats.scrolls += moved != kLayoutVecZero && content != nullptr && shows(*content) ? 1 : 0;
-    bool wanted = markContentUnshown(compositor, embed, moved != kLayoutVecZero);
+    compositor->stats.scrolls += shown && content != nullptr && shows(*content) ? 1 : 0;
+    bool wanted = markContentUnshown(compositor, embed, shown) || (handed && moved != kLayoutVecZero);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);
     return moved;
@@ -671,8 +732,10 @@ bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, uint64_t embed, 
     compositor->chain.clear();
     if (const CompositorContent* root = contentOf(compositor, embed))
         chainAt(compositor, *root, point, 0);
+    compositor->smoothly = smooth;
     PrLayoutScrolled scrolled = prLayoutScrollerWheel(compositor->scroller, compositor->chain.data,
         compositor->chain.count, point, delta, phase, smooth ? PrLayoutScrollerFlag_Smooth : 0, time);
+    compositor->smoothly = false;
     bool any = scrolled.moved;
     if (any)
         prLayoutWheelSequenceMoved(&compositor->wheels);
@@ -730,9 +793,10 @@ uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uin
             owned = embeds[k] == own.embed;
         if (!owned)
             continue;
-        taking.push(PrLayoutScroll{own.embed, own.node, own.pending});
+        taking.push(PrLayoutScroll{.embed = own.embed, .node = own.node, .delta = own.pending, .smooth = own.smooth});
         own.taken = own.taken + own.pending;
         own.pending = kLayoutVecZero;
+        own.smooth = false;
         own.takenAt = take;
     }
     if (taking.count != 0)

@@ -832,6 +832,29 @@ PrDomEventListener startRecorder(HeardStarts* heard) {
     };
 }
 
+// The embed of the scene that a view presents.
+constexpr uint64_t kPresented = 0;
+
+// A 20px scroll container, lime for its first 30px and blue for the 90px below, whose timeline animates the box #m
+// fixed below it, by `keyframes`.
+String timelinePage(const char* keyframes) {
+    return format("<style>body {{ margin: 0 }} #s {{ overflow: auto; height: 20px; scroll-timeline: --t }}"
+        "#a {{ height: 30px; background: lime }} #b {{ height: 90px; background: blue }}"
+        "@keyframes k {{ {} }} #m {{ position: fixed; top: 25px; left: 0; margin: 0; width: 20px; "
+        "height: 10px; background: red; animation: k linear; animation-timeline: --t }}</style>"
+        "<div id=s><p id=m></p><div id=a></div><div id=b></div></div><div style='height: 5000px'></div>",
+        keyframes);
+}
+
+// Returns the 40 by 40 pixels of the compositor's frame now, which no rendering update runs before.
+Array<uint8_t> composited(Viewed& page) {
+    PrDrawList* list = prDrawListCreate();
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
+    Array<uint8_t> drawn = presentation(list);
+    prDrawListRelease(list);
+    return drawn;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -4644,6 +4667,61 @@ TEST_CASE("a compositor's frame shows a scroll-driven animation at the offset th
     CHECK_FALSE(prLayoutCompositorWantsFrame(page.compositor));
 }
 
+TEST_CASE("a compositor hands the document the scrolls of a container whose offset drives what it does not animate") {
+    // The container's timeline drives #m's color, which only the document computes, from red to blue over the
+    // container's 100px range.
+    Viewed page(timelinePage("from { background-color: rgb(255, 0, 0) } to { background-color: rgb(0, 0, 255) }"));
+    page.reduceMotion();
+    page.frame();
+    PrLayoutNode container = prCssPresentationLayoutNode(prHtmlPagePresentation(page.page),
+        prDomElementAsNode(page.byId("s")));
+    CHECK(rgbAt(page.paint(), 5, 5) == 0x00ff00);
+    CHECK(redAt(composited(page), 5, 30) == 255);
+
+    // The compositor takes the scroll for the document, and its frames show the container where the document drew it,
+    // with the color that drew it, until the next rendering update commits both.
+    CHECK(prLayoutCompositorScroll(page.compositor, 0, container, prLayoutVecFromPx(PrVec2{0, 50})) ==
+        prLayoutVecFromPx(PrVec2{0, 50}));
+    Array<uint8_t> waiting = composited(page);
+    CHECK(rgbAt(waiting, 5, 5) == 0x00ff00);
+    CHECK(redAt(waiting, 5, 30) == 255);
+    CHECK(prLayoutCompositorHasScrolls(page.compositor, &kPresented, 1));
+    page.frame();
+    CHECK(prCssElementScrollTop(page.byId("s")) == 50.0);
+    Array<uint8_t> shown = composited(page);
+    CHECK(rgbAt(shown, 5, 5) == 0x0000ff);
+    CHECK(redAt(shown, 5, 30) > 120);
+    CHECK(redAt(shown, 5, 30) < 136);
+
+    // A wheel over the container does not wait for the document, which learns of the scroll at once.
+    PrAppEvent event = wheelAt(PrVec2{5, 5}, -20, page.clock.at(0));
+    CHECK(prHtmlViewEvent(page.view, &event) == PrHtmlViewEventResult_Handled);
+    CHECK(prCssElementScrollTop(page.byId("s")) == 30.0);
+    CHECK(redAt(composited(page), 5, 30) > 120);
+    page.frame();
+    shown = composited(page);
+    CHECK(redAt(shown, 5, 30) > 171);
+    CHECK(redAt(shown, 5, 30) < 187);
+
+    // A paused animation stays where it is as the container scrolls, so the compositor scrolls the container.
+    prDomElementSetAttribute(page.byId("m"), "style", "animation-play-state: paused");
+    page.frame();
+    prLayoutCompositorScroll(page.compositor, 0, container, prLayoutVecFromPx(PrVec2{0, -30}));
+    CHECK(rgbAt(composited(page), 5, 5) == 0x00ff00);
+}
+
+TEST_CASE("a compositor scrolls a container whose timeline drives only what it animates itself") {
+    Viewed page(timelinePage("from { opacity: 1 } to { opacity: 0 }"));
+    page.frame();
+    PrLayoutNode container = prCssPresentationLayoutNode(prHtmlPagePresentation(page.page),
+        prDomElementAsNode(page.byId("s")));
+    prLayoutCompositorScroll(page.compositor, 0, container, prLayoutVecFromPx(PrVec2{0, 50}));
+    Array<uint8_t> shown = composited(page);
+    CHECK(rgbAt(shown, 5, 5) == 0x0000ff);
+    CHECK(redAt(shown, 5, 30) > 120);
+    CHECK(redAt(shown, 5, 30) < 136);
+}
+
 TEST_CASE("a scroll-driven animation that the document finished plays again on the compositor as it scrolls back") {
     Viewed page("<p>");
     REQUIRE(prHtmlPageLoad(page.page, "<style>body { margin: 0 } div { height: 1040px }"
@@ -4681,9 +4759,11 @@ TEST_CASE("a scroll-driven animation that the document finished plays again on t
     // Back at a quarter, halfway through their range, the compositor shows both half faded before the document updates,
     // and so do the document's styles after it.
     prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, -500}));
-    uint8_t filled = redAt(paint(), 15, 10);
-    CHECK(filled > 120);
-    CHECK(filled < 136);
+    Array<uint8_t> scrolled = composited(page);
+    CHECK(redAt(scrolled, 5, 10) > 120);
+    CHECK(redAt(scrolled, 5, 10) < 136);
+    CHECK(redAt(scrolled, 15, 10) > 120);
+    CHECK(redAt(scrolled, 15, 10) < 136);
     update();
     Array<uint8_t> back = paint();
     CHECK(redAt(back, 5, 10) > 120);

@@ -16,6 +16,7 @@ struct SmoothScroll {
     PrLayoutScrollLink link;
     PrLayoutVec from;
     PrLayoutVec to;
+    PrLayoutVec at;                 // where the scroll last moved the container
     PrClockTime start;
     double duration;
 };
@@ -86,7 +87,7 @@ void startSmooth(LayoutScroller* s, PrLayoutScrollLink link, PrLayoutVec from, P
         s->host.glide(s->host.context, link, to);
         return;
     }
-    SmoothScroll scroll{link, from, to, time, prLayoutSmoothScrollTime(from, to)};
+    SmoothScroll scroll{link, from, to, from, time, prLayoutSmoothScrollTime(from, to)};
     if (SmoothScroll* running = scrollOf(s, link))
         *running = scroll;
     else
@@ -301,6 +302,7 @@ bool prLayoutScrollerStep(PrLayoutScroller* scroller, PrClockTime time, PrLayout
     struct Stepped {
         PrLayoutScrollLink link;
         PrLayoutVec offset;
+        PrLayoutVec rest;           // what the scroll had yet to move before the step
         bool arrived;
     };
     RawArray<Stepped> stepped;
@@ -314,12 +316,26 @@ bool prLayoutScrollerStep(PrLayoutScroller* scroller, PrClockTime time, PrLayout
         PrLayoutVec offset = done ? scroll.to : between(scroll.from, scroll.to, prLayoutEase(&ease, input, false));
         if (!done)
             s->scrolls.data[kept++] = scroll;
-        stepped.push(Stepped{scroll.link, offset, done});
+        stepped.push(Stepped{scroll.link, offset, scroll.to - scroll.at, done});
     }
     s->scrolls.count = kept;
     for (const Stepped& step : stepped) {
         PrLayoutScrollLinkInfo info{};
-        if (s->host.describe(s->host.context, step.link, &info) && info.offset != step.offset)
+        bool there = s->host.describe(s->host.context, step.link, &info);
+        // A container that is gone stops its scroll, and one that has since become a taker takes the rest of it. Either
+        // arrives where it stops.
+        if (!there || info.kind != PrLayoutScrollLinkKind_Container) {
+            cancelSmooth(s, step.link);
+            if (there && s->host.take != nullptr && step.rest != PrLayoutVec{})
+                s->host.take(s->host.context, step.link, step.rest);
+            if (arrived != nullptr)
+                arrived(context, step.link);
+            continue;
+        }
+        // The host's move may start another scroll of the container, which goes on from where this one moved it.
+        if (SmoothScroll* running = scrollOf(s, step.link))
+            running->at = step.offset;
+        if (info.offset != step.offset)
             s->host.move(s->host.context, step.link, clampOffset(step.offset, info.range));
         if (step.arrived && arrived != nullptr)
             arrived(context, step.link);
