@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Supporting a selector</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports selector(:is(a, b)) { #f1 { background: #4f81bd; color: white; } }
+  @supports selector(:is(a, :unknown)) { #f2 { background: #4f81bd; color: white; } }
+  @supports selector(:where(:unknown)) { #f3 { background: #4f81bd; color: white; } }
+  @supports selector(::-webkit-unknown) { #w1 { background: #4f81bd; color: white; } }
+  :is(.x, :unknown) { background: #4f81bd; color: white; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 4 · 2.1 Extensions to the definition of support</div>
+  <h1>Supporting a selector</h1>
+  <p class=pr-lede><q>A CSS processor is considered to support a CSS selector if it accepts that all aspects of that
+  selector, recursively, (rather than considering any of its syntax to be unknown or invalid) and that selector
+  doesn't contain unknown -webkit- pseudo-elements.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-4/#support-definition-ext">CSS Conditional Rules 4 §2.1</a></span>
+  A rule that applies turns its box blue.</p>
+</header>
+
+<section>
+  <h2>Forgiving selectors</h2>
+  <p><q>Some functional selectors are parsed forgivingly, i.e. if some arguments are unknown/invalid, the selector
+  itself is not invalidated. These are nonetheless unsupported</q></p>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=f1>selector(:is(a, b))</div><div class=t id=f2>selector(:is(a, :unknown))</div><div class=t id=f3>selector(:where(:unknown))</div></div>
+    <figcaption>Blue, then grey and grey: an argument is unknown.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="t x">:is(.x, :unknown)</div></div>
+    <figcaption>In a style rule, the same forgiving list matches by its known argument: blue.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>-webkit- pseudo-elements</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=w1>selector(::-webkit-unknown)</div></div>
+    <figcaption>Grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

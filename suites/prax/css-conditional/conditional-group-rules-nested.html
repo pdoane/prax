@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Nested and changing conditions</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; }
+  @media all { @supports (display: block) { #n1 { background: #4f81bd; color: white; } } }
+  @media all { @media not all { #n2 { background: #4f81bd; color: white; } } }
+  @supports (display: block) { @media not all { #n3 { background: #4f81bd; color: white; } } }
+
+  @keyframes widen { from { width: 100px; } to { width: 200px; } }
+  .view { height: 40px; animation: widen 4s linear infinite alternate; animation-delay: -3s; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 3 · 2 Processing of conditional group rules</div>
+  <h1>Nested and changing conditions</h1>
+  <p class=pr-lede><q>This means that when multiple conditional group rules are nested, a rule inside of both of them
+  applies only when all of the rules' conditions are true.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-3/#processing">CSS Conditional Rules 3 §2</a></span>
+  A rule that applies turns its box blue; grey is a box no rule in a group reached.</p>
+</header>
+
+<section>
+  <h2>Nested groups</h2>
+  <figure>
+    <div class=pr-stage><div class=t id=n1>all, then (display: block)</div><div class=t id=n2>all, then not all</div><div class=t id=n3>(display: block), then not all</div></div>
+    <figcaption>The first blue, both inner and outer true; the others grey.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>A condition that changes</h2>
+  <p><q>When the condition for a conditional group rule changes, CSS processors must reflect that the rules now apply
+  or no longer apply</q>.</p>
+  <figure>
+    <div class="pr-stage pr-motion"><iframe class="pr-view view" srcdoc="<style>body { margin: 0; font: 12px/20px sans-serif } div { padding: 0 6px; background: #e4e7ec } @media (min-width: 150px) { div { background: #4f81bd; color: white } }</style><div>@media (min-width: 150px)</div>"></iframe></div>
+    <figcaption>A frame 175 wide, its document's viewport: blue. As the frame narrows to 100 and widens to 200 again,
+    the box turns grey below 150 and blue at 150 and over.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>env() in @supports</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports env(safe-area-inset-top) { #e1 { background: #4f81bd; color: white; } }
+  @supports env(safe-area-inset-left) { #e2 { background: #4f81bd; color: white; } }
+  @supports env(unknown-variable) { #e3 { background: #4f81bd; color: white; } }
+  @supports not env(unknown-variable) { #e4 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 2.1.5 Environment variables</div>
+  <h1>env() in @supports</h1>
+  <p class=pr-lede><q>A CSS processor is considered to support an environment variable if the &lt;ident> is a
+  supported environment variable.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#support-definition-env">CSS Conditional Rules 5 §2.1.5</a></span>
+  A rule that applies turns its box blue.</p>
+</header>
+
+<section>
+  <h2>A variable as the condition</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=e1>env(safe-area-inset-top)</div><div class=t id=e2>env(safe-area-inset-left)</div></div>
+    <figcaption>Two variables of CSS Environment Variables 1: blue and blue. <span class=pr-flag>Chrome</span>
+    <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> grey and grey.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=e3>env(unknown-variable)</div><div class=t id=e4>not env(unknown-variable)</div></div>
+    <figcaption>Grey, then blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

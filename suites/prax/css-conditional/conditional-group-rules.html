@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Conditional group rules</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; }
+  @media all { #m1 { background: #4f81bd; color: white; } }
+  @media not all { #m2 { background: #4f81bd; color: white; } }
+  @supports (display: block) { #s1 { background: #4f81bd; color: white; } }
+  @supports not (display: block) { #s2 { background: #4f81bd; color: white; } }
+
+  #o1 { background: #d68a3c; color: white; }
+  @media all { #o1 { background: #4f81bd; } }
+  @media all { #o2 { background: #4f81bd; color: white; } }
+  #o2 { background: #d68a3c; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 3 · 2 Processing of conditional group rules</div>
+  <h1>Conditional group rules</h1>
+  <p class=pr-lede><q>When the condition is true, CSS processors must apply the rules inside the group rule as though
+  they were at the group rule's location; when the condition is false, CSS processors must not apply any of rules
+  inside the group rule.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-3/#processing">CSS Conditional Rules 3 §2</a></span>
+  A rule that applies turns its box blue; grey is a box no rule in a group reached.</p>
+</header>
+
+<section>
+  <h2>A true condition applies its rules, a false one does not</h2>
+  <figure>
+    <div class=pr-stage><div class=t id=m1>@media all</div><div class=t id=m2>@media not all</div></div>
+    <figcaption>The first blue, the second grey.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class=t id=s1>@supports (display: block)</div><div class=t id=s2>@supports not (display: block)</div></div>
+    <figcaption>The first blue, the second grey.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>At the group rule's location</h2>
+  <p>Each box has an orange rule and a blue one in <code>@media all</code>, of the same specificity.</p>
+  <figure>
+    <div class=pr-stage><div class=t id=o1>orange, then the group</div></div>
+    <figcaption>The group comes last, and wins: blue.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class=t id=o2>the group, then orange</div></div>
+    <figcaption>The orange rule comes last, and wins: orange.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

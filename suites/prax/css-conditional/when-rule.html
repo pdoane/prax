@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The @when rule</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @when media(min-width: 0px) { #w1 { background: #4f81bd; color: white; } }
+  @when supports(display: block) { #w2 { background: #4f81bd; color: white; } }
+  @when media(min-width: 9999px) { #w3 { background: #4f81bd; color: white; } }
+  @when media(min-width: 0px) and supports(display: block) { #w4 { background: #4f81bd; color: white; } }
+  @when media(min-width: 9999px) or supports(display: block) { #w5 { background: #4f81bd; color: white; } }
+  @when not supports(colour: red) { #w6 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 3 Generalized Conditional Rules: the @when rule</div>
+  <h1>The @when rule</h1>
+  <p class=pr-lede><q>The @when at-rule is a conditional group rule that generalizes the individual conditional group
+  rules such as @media and @supports.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#when-rule">CSS Conditional Rules 5 §3</a></span>
+  A rule that applies turns its box blue. The page is far narrower than 9999px.</p>
+</header>
+
+<section>
+  <h2>media() and supports()</h2>
+  <p><q>A media() or supports() function is associated with the boolean result that its contained condition is
+  associated with.</q></p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=w1>media(min-width: 0px)</div><div class=t id=w2>supports(display: block)</div><div class=t id=w3>media(min-width: 9999px)</div></div>
+    <figcaption>Blue, blue, grey. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span>
+    <span class=pr-flag>Firefox</span> grey for all three.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Combined</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide" style="width: 340px"><div class=t id=w4>media(min-width: 0px) and supports(display: block)</div><div class=t id=w5>media(min-width: 9999px) or supports(display: block)</div><div class=t id=w6>not supports(colour: red)</div></div>
+    <figcaption>Blue for each. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span>
+    <span class=pr-flag>Firefox</span> grey for each.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

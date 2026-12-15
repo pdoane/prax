@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The @supports-condition rule</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+@supports-condition --underlines {
+  text-decoration-thickness: 0.2em;
+  text-underline-offset: 0.3em;
+}
+@supports-condition --rainbow {
+  color: red;
+  color: rainbow;
+}
+@supports-condition --replaced { color: red; }
+@supports-condition --replaced { color: rainbow; }
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports (--underlines) { #s1 { background: #4f81bd; color: white; } }
+  @supports (--rainbow) { #s2 { background: #4f81bd; color: white; } }
+  @supports (--undefined) { #s3 { background: #4f81bd; color: white; } }
+  @supports (--replaced) { #s4 { background: #4f81bd; color: white; } }
+  @supports not (--replaced) { #s5 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 8 Defining Custom Support Queries: the @supports-condition rule</div>
+  <h1>The @supports-condition rule</h1>
+  <p class=pr-lede><q>Anything inside the block is evaluated to test whether the user agent supports the features
+  used.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#supports-condition-rule">CSS Conditional Rules 5 §8</a></span>
+  A rule that applies turns its box blue. <code>--underlines</code> holds two supported declarations,
+  <code>--rainbow</code> a supported one and <code>color: rainbow</code>.</p>
+</header>
+
+<section>
+  <h2>A named condition</h2>
+  <p><q>The result is true if the UA supports the named condition. If the name is not recognized, the result is
+  false.</q></p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=s1>(--underlines)</div><div class=t id=s2>(--rainbow)</div><div class=t id=s3>(--undefined)</div></div>
+    <figcaption>Blue, grey, grey. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span>
+    <span class=pr-flag>Firefox</span> grey for all three.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>The last of a name</h2>
+  <p><q>If multiple @supports-condition rules are defined with the same name, the last one in document order wins, and
+  all preceding ones are ignored.</q> <code>--replaced</code> is <code>color: red</code>, then <code>color:
+  rainbow</code>.</p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=s4>(--replaced)</div><div class=t id=s5>not (--replaced)</div></div>
+    <figcaption>Grey, then blue. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span>
+    <span class=pr-flag>Firefox</span> grey and grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

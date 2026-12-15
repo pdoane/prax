@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The @supports rule</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports (color: red) { #d1 { background: #4f81bd; color: white; } }
+  @supports (color: rainbow) { #d2 { background: #4f81bd; color: white; } }
+  @supports (colour: red) { #d3 { background: #4f81bd; color: white; } }
+  @supports (color: red !important) { #d4 { background: #4f81bd; color: white; } }
+  @supports not (color: rainbow) { #b1 { background: #4f81bd; color: white; } }
+  @supports (color: red) and (colour: red) { #b2 { background: #4f81bd; color: white; } }
+  @supports (color: red) or (colour: red) { #b3 { background: #4f81bd; color: white; } }
+  @supports ((color: red) or (colour: red)) and (color: red) { #b4 { background: #4f81bd; color: white; } }
+  @supports ((color: red)) { #b5 { background: #4f81bd; color: white; } }
+  @supports (color: red) or unknown(color: red) { #g1 { background: #4f81bd; color: white; } }
+  @supports not unknown(color: red) { #g2 { background: #4f81bd; color: white; } }
+  @supports (color: red) and unknown(color: red) { #g3 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 3 · 6 Feature queries: the @supports rule</div>
+  <h1>The @supports rule</h1>
+  <p class=pr-lede><q>The @supports rule is a conditional group rule whose condition tests whether the user agent
+  supports CSS property:value pairs.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-3/#at-supports">CSS Conditional Rules 3 §6</a></span>
+  A rule that applies turns its box blue. <code>rainbow</code> is not a color, and <code>colour</code> not a property.</p>
+</header>
+
+<section>
+  <h2>A declaration</h2>
+  <p><q>The result is true if the UA supports the declaration within the parentheses.</q></p>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=d1>(color: red)</div><div class=t id=d2>(color: rainbow)</div><div class=t id=d3>(colour: red)</div><div class=t id=d4>(color: red !important)</div></div>
+    <figcaption>Blue, grey, grey, blue: <q>A trailing !important on a declaration being tested is allowed</q>.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>not, and, or</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=b1>not (color: rainbow)</div><div class=t id=b2>(color: red) and (colour: red)</div><div class=t id=b3>(color: red) or (colour: red)</div><div class=t id=b4>((color: red) or (colour: red)) and (color: red)</div><div class=t id=b5>((color: red))</div></div>
+    <figcaption>Blue, grey, blue, blue, and blue: extra parentheses change nothing.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=g1>(color: red) or unknown(color: red)</div><div class=t id=g2>not unknown(color: red)</div><div class=t id=g3>(color: red) and unknown(color: red)</div></div>
+    <figcaption><q>&lt;general-enclosed> The result is false.</q> Blue, blue, grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>
