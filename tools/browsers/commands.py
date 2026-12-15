@@ -19,7 +19,7 @@ USAGE = {
     the engine and, with --safari, Safari, with Chrome given macOS's editing commands unless --no-key-commands. --root
     serves that directory at / in place of the checkout, to every column, the engine too, for a page that names its
     resources from the root, as third_party/MathFonts's pages do with --root third_party, and --query is the query of
-    the page's URL, as fontFamily=NewComputerModern""",
+    the page's URL, as fontFamily=NewComputerModern. A page that is a URL of the web shows only in screenshots""",
 }
 
 
