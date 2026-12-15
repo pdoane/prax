@@ -928,6 +928,15 @@ TEST_CASE("a response opts out of sniffing if its first X-Content-Type-Options v
     CHECK_FALSE(prFetchIsNoSniff("\"nosniff,\" x"));
 }
 
+TEST_CASE("the fetch schemes are the local schemes, file and HTTP(S)") {
+    const char* fetched[] = {"about", "blob", "data", "file", "http", "https"};
+    for (const char* scheme : fetched)
+        CHECK(prFetchSchemeIsFetch(scheme));
+    const char* others[] = {"javascript", "mailto", "ftp", "ws", ""};
+    for (const char* scheme : others)
+        CHECK_FALSE(prFetchSchemeIsFetch(scheme));
+}
+
 TEST_CASE("getting a header combines the values of every header of its name") {
     const PrFetchHeader headers[] = {{"A", "1"}, {"b", "2"}, {"a", "3, 4"}};
     CHECK(String::adopt(prFetchHeaderListCombined(headers, 3, "a")) == "1, 3, 4");

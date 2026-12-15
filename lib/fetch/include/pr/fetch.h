@@ -559,6 +559,10 @@ bool prFetchExtractMimeType(PrStringView values, PrMimeType* PR_NULLABLE* PR_NON
 // Returns true if `scheme` is a local scheme (fetch/#local-scheme): about, blob or data.
 bool prFetchSchemeIsLocal(PrStringView scheme);
 
+// Returns true if `scheme` is a fetch scheme (fetch/#fetch-scheme): a local scheme, file, http or https. A fetch of a
+// URL of any other scheme is a network error (fetch/#scheme-fetch).
+bool prFetchSchemeIsFetch(PrStringView scheme);
+
 // Returns true if the response opts out of sniffing (fetch/#determine-nosniff), which it does if the first value is
 // nosniff. `value` holds the values of the X-Content-Type-Options headers combined, or is the null view if there are
 // none.

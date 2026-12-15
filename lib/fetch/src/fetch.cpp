@@ -643,6 +643,10 @@ bool prFetchSchemeIsLocal(PrStringView scheme) {
     return scheme == "about" || scheme == "blob" || scheme == "data";
 }
 
+bool prFetchSchemeIsFetch(PrStringView scheme) {
+    return prFetchSchemeIsLocal(scheme) || scheme == "file" || scheme == "http" || scheme == "https";
+}
+
 bool prFetchIsNoSniff(PrStringView value) {
     if (value.data == nullptr)
         return false;

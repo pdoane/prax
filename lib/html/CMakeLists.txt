@@ -24,6 +24,7 @@ pr_library(html INCLUDE include
     src/html_mail.cpp
     src/html_markdown.cpp
     src/html_parser.cpp
+    src/html_pdf.cpp
     src/html_render_blocking.cpp
     src/html_serialize.cpp
     src/html_storage.cpp
@@ -42,7 +43,8 @@ pr_library(html INCLUDE include
 target_link_libraries(pr_html PUBLIC prax::file prax::texture prax::text_edit prax::unicode prax::audio
                                       prax::app prax::color prax::canvas prax::gpu prax::charset prax::css prax::dom
                                       prax::fetch prax::svg prax::url prax::image prax::media prax::draw prax::layout
-                                     prax::markdown prax::mime prax::net prax::semantic prax::storage prax::task
+                                     prax::markdown prax::mime prax::net prax::pdf prax::semantic prax::storage
+                                     prax::task
                               PRIVATE prax::core_cpp prax::mathml prax::html_entity prax::text prax::locale
                                       prax::structured_field)
 
@@ -117,7 +119,7 @@ if (PR_DEVELOP)
     target_link_libraries(html_tests PRIVATE prax::text_harfbuzz)
     target_link_libraries(html_tests PRIVATE prax::task_builtin prax::task_select)
     target_link_libraries(html_tests PRIVATE harness_textures)
-    target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::draw_select prax::fetch)
+    target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::draw_select prax::fetch prax::pdf)
     target_link_libraries(html_tests PRIVATE harness_files test_files)
     target_link_libraries(html_tests PRIVATE prax::semantic)
     target_link_libraries(html_tests PRIVATE prax::file)

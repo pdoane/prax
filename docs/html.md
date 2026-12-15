@@ -255,6 +255,21 @@ as its own document and drawn by `lib/svg` at the size that the box shows it ([s
 If there is no image, the box draws nothing. A new image tells the presentation that what the element shows has changed,
 which sets the box's natural size and content without a restyle.
 
+A navigable whose response is a PDF shows it in the PDF viewer's document (`html/src/html_pdf.h`): a section and an
+embed for each page, down one scroll. The viewer is the model of a reader's interface, which a host presents in its own
+(`pr/html_pdf.h`), for every viewer, a frame's as well as a tab's:
+
+- **The page most in view** is found in each rendering update, once the update has laid the document out: a search
+  through the pages' boxes, which go down the document in order, for those that show, whose cost follows the pages
+  that show and not the document's length. A host reads it, so that what shows the current page follows a scroll at the
+  cost of a read.
+- **Moves** to a page or to a destination, such as an outline item's (`pr/pdf_outline.h`), scroll the document, and the
+  zoom stays the page's.
+- **The PDF** is counted by references and read from any thread, so that a host shows its outline and its pages'
+  thumbnails from its own. A thumbnail is the page's recording, drawn on demand and kept for the thumbnails asked for
+  most recently, a bounded number, which a host shows as a list source that its renderer renders once at the
+  thumbnail's size.
+
 ## Button layout
 
 A `button` is laid out by HTML's button layout (html/#button-layout), which the presentation applies when it projects
@@ -338,6 +353,8 @@ selection alive, as the selection holds its range only weakly.
   its press started and fires none.
 - **Painting.** The presentation marks the text boxes that the selection covers with highlights in the colors of
   their element's `::selection`, again when the selection or the boxes change.
+
+A PDF viewer's selection is its own, over the PDF's text (`html/src/html_pdf.h`).
 
 ## Semantics
 

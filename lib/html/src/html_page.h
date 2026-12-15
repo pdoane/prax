@@ -399,6 +399,7 @@ struct HtmlPage {
     bool streamQueued;             // true if a task to parse more is queued
     bool streamSniffed;            // true once the charset of the input is known
     bool streamFlushed;            // true once the decoder has read the end of the input
+    bool streamPdf;                // true if the input is a PDF, which the PDF viewer reads once it has all arrived
 
     // The decoding of the bytes of a load (html/#the-input-byte-stream), and how certain the parse is of their charset.
     // The document's charset is the decoder's.
@@ -461,6 +462,11 @@ struct HtmlPage {
     RawArray<HtmlPointer> pointers;
 
     RawArray<HtmlElementEvent> elementEvents;     // events for its document's embedded content, in the order queued
+
+    // The embed elements of its document that are potentially active but for not being rendered, each held, whose setup
+    // steps run once a rendering update finds them rendered (htmlPageRenderEmbeds).
+    RawArray<PrDomElement*> unrenderedEmbeds;
+
     RawArray<HtmlAvailableImage> availableImages; // the images of its document that an img shows at once
 
     // The image requests that wait for their microtask to fetch or to wait lazily (ImageRequest), each of which delays
@@ -487,6 +493,10 @@ PrStatus htmlDocumentClose(PrDomDocument* document);
 // Appends to `out` the browsing contexts of the iframes of the context's window that show their content, in the order
 // in which the window holds them.
 void htmlPageFrames(PrHtmlPage* page, RawArray<PrHtmlPage*>* out);
+
+// Runs the setup steps of each embed element of the page's document that waited to be rendered and now is, in a
+// rendering update (html/#concept-embed-active).
+void htmlPageRenderEmbeds(PrHtmlPage* page);
 
 // Returns the browsing context whose current document is `document`, or null for any other document.
 PrHtmlPage* PR_NULLABLE htmlDocumentPage(const PrDomDocument* document);

@@ -1173,6 +1173,12 @@ class ImplementationNames(unittest.TestCase):
         self.assertNotIn(lint.backend_of(os.path.join(lint.ROOT, 'lib/text/backends/harfbuzz/src/x.cpp'))
                          .split('/')[-1], lint.OWN_BACKENDS)
 
+    def test_platform_values(self):
+        self.assertEqual(self.problems('constexpr PrStringView kName = "Gecko";\n'), [])
+        self.assertEqual(self.problems('CHECK(names == "PDF Viewer,Chrome PDF Viewer,WebKit built-in PDF");\n'), [])
+        self.assertEqual(len(self.problems('// The Chrome PDF Viewer.\n')), 1)
+        self.assertEqual(len(self.problems('CHECK(run("as Chrome PDF Viewer and Chrome do"));\n')), 1)
+
     def test_vendor_prefixes_and_code(self):
         self.assertEqual(self.problems('// The -webkit-box-decoration-break alias.\n'), [])
         self.assertEqual(self.problems('CHECK(parse("::-WebKit-Thing"));\n'), [])

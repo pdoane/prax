@@ -42,6 +42,8 @@ constexpr uint32_t kInternalUserActivation = 0;
 constexpr uint32_t kInternalPreferences = 1;
 constexpr uint32_t kInternalLanguages = 2;
 constexpr uint32_t kInternalLanguagesText = 3;
+constexpr uint32_t kInternalPlugins = 4;
+constexpr uint32_t kInternalMimeTypes = 5;
 
 // The internal value of a PopStateEvent's wrapper: its state.
 constexpr uint32_t kInternalPopState = kPrDomJsInternalCount;
@@ -571,9 +573,9 @@ bool navigatorLanguages(void* PR_NULLABLE context, PrJsCall* call) {
     return prJsCallReturn(call, value);
 }
 
-// The boolean attributes, by `Value`: onLine (html/#dom-navigator-online) and cookieEnabled
-// (html/#dom-navigator-cookieenabled) are true, and pdfViewerEnabled (html/#dom-navigator-pdfviewerenabled) and
-// webdriver false, as the window is online and keeps cookies, and has neither a PDF viewer nor automation.
+// The boolean attributes, by `Value`: onLine (html/#dom-navigator-online), cookieEnabled
+// (html/#dom-navigator-cookieenabled) and pdfViewerEnabled (html/#dom-navigator-pdfviewerenabled) are true, and
+// webdriver false, as the window is online, keeps cookies and views PDFs inline, and has no automation.
 template <bool Value>
 bool navigatorFlag(void* PR_NULLABLE context, PrJsCall* call) {
     (void)context;
@@ -620,6 +622,230 @@ bool navigatorSendBeacon(void* PR_NULLABLE context, PrJsCall* call) {
 bool navigatorMaxTouchPoints(void* PR_NULLABLE context, PrJsCall* call) {
     (void)context;
     return thisViewWindow(call, &kNavigatorClass) != nullptr && prJsCallReturn(call, prJsNumber(0));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PluginArray, MimeTypeArray, Plugin and MimeType (html/#pdf-viewing-support)
+//
+// The engine's PDF viewer supported is true, so each window's PDF viewer plugin objects and PDF viewer mime type
+// objects are those that HTML lists: a Plugin of each PDF viewer plugin name and a MimeType of each PDF viewer mime
+// type. The window's wrapper keeps each, as the window's own, from kHtmlJsWindowPdfViewer on, plugins first. A
+// PluginArray, a MimeTypeArray and a Plugin are views of the window whose lists they give.
+
+constexpr PrStringView kPdfViewerPluginNames[] = {
+    "PDF Viewer", "Chrome PDF Viewer", "Chromium PDF Viewer", "Microsoft Edge PDF Viewer", "WebKit built-in PDF",
+};
+constexpr PrStringView kPdfViewerMimeTypes[] = {"application/pdf", "text/pdf"};
+constexpr uint32_t kPdfViewerPluginCount = countOf(kPdfViewerPluginNames);
+constexpr uint32_t kPdfViewerMimeTypeCount = countOf(kPdfViewerMimeTypes);
+
+// A Plugin or a MimeType: its window, and its position in the window's list.
+struct PdfViewerObject {
+    PrHtmlWindow* window;
+    uint32_t index;
+};
+
+PdfViewerObject* pdfViewerObjectOf(void* handle) {
+    return static_cast<PdfViewerObject*>(handle);
+}
+
+void pdfViewerObjectRelease(void* handle) {
+    prDomEventTargetRelease(prHtmlWindowAsEventTarget(pdfViewerObjectOf(handle)->window));
+    prMemoryFree(handle);
+}
+
+PrJsOpaqueRoot pdfViewerObjectRoot(void* handle) {
+    return prDomJsTargetRoot(prHtmlWindowAsEventTarget(pdfViewerObjectOf(handle)->window));
+}
+
+bool pluginArrayIndex(PrJsRealm* realm, void* handle, uint32_t index, PrJsValue* out);
+bool pluginArrayNamed(PrJsRealm* realm, void* handle, PrStringView name, PrJsValue* out);
+void pluginArrayNames(PrJsRealm* realm, void* handle, PrJsNameFn add, void* PR_NULLABLE context);
+bool mimeTypesIndex(PrJsRealm* realm, void* handle, uint32_t index, PrJsValue* out);
+bool mimeTypesNamed(PrJsRealm* realm, void* handle, PrStringView name, PrJsValue* out);
+void mimeTypesNames(PrJsRealm* realm, void* handle, PrJsNameFn add, void* PR_NULLABLE context);
+
+constexpr PrJsHostClass kPluginArrayClass = {
+    .name = "PluginArray",
+    .releaseFn = viewRelease,
+    .rootFn = viewRoot,
+    .indexFn = pluginArrayIndex,
+    .namedFn = pluginArrayNamed,
+    .namesFn = pluginArrayNames,
+    .namedFlags = PrJsNamedFlag_Unenumerable,
+};
+constexpr PrJsHostClass kMimeTypeArrayClass = {
+    .name = "MimeTypeArray",
+    .releaseFn = viewRelease,
+    .rootFn = viewRoot,
+    .indexFn = mimeTypesIndex,
+    .namedFn = mimeTypesNamed,
+    .namesFn = mimeTypesNames,
+    .namedFlags = PrJsNamedFlag_Unenumerable,
+};
+
+// A Plugin's indexed and named properties are the window's MimeTypes, as a MimeTypeArray's are.
+constexpr PrJsHostClass kPluginClass = {
+    .name = "Plugin",
+    .releaseFn = pdfViewerObjectRelease,
+    .rootFn = pdfViewerObjectRoot,
+    .indexFn = mimeTypesIndex,
+    .namedFn = mimeTypesNamed,
+    .namesFn = mimeTypesNames,
+    .namedFlags = PrJsNamedFlag_Unenumerable,
+};
+
+constexpr PrJsHostClass kMimeTypeClass = {
+    .name = "MimeType",
+    .releaseFn = pdfViewerObjectRelease,
+    .rootFn = pdfViewerObjectRoot,
+};
+
+// The window of a PluginArray, a MimeTypeArray, or a Plugin, whose handles each begin with it.
+PrHtmlWindow* pdfViewerWindowOf(void* handle) {
+    static_assert(offsetof(PdfViewerObject, window) == offsetof(WindowView, window));
+    return viewOf(handle)->window;
+}
+
+// The window's Plugin at `index`, or its MimeType at `index` if `plugin` is false, which the window's wrapper keeps, of
+// the window's realm. `realm` is any realm of the engine, which finds the window's wrapper.
+PrJsValue pdfViewerObject(PrJsRealm* realm, PrHtmlWindow* window, bool plugin, uint32_t index) {
+    HtmlJsRealm* engineRealm = htmlJsRealmOf(realm);
+    PR_ASSERT(engineRealm != nullptr);
+    PrJsObject* owner = windowWrapper(engineRealm, window);
+    uint32_t internal = kHtmlJsWindowPdfViewer + (plugin ? 0 : kPdfViewerPluginCount) + index;
+    return jsSameObject(owner, internal, [&](PrJsRealm* home) {
+        PdfViewerObject* object = allocZeroed<PdfViewerObject>();
+        *object = {.window = window, .index = index};
+        prDomEventTargetRetain(prHtmlWindowAsEventTarget(window));
+        return prJsObjectValue(prJsWrap(home, plugin ? &kPluginClass : &kMimeTypeClass, object));
+    });
+}
+
+// Writes the window's object of the list that `plugin` picks at `index`, and returns true, or returns false past its
+// last.
+bool pdfViewerIndex(PrJsRealm* realm, void* handle, bool plugin, uint32_t index, PrJsValue* out) {
+    if (index >= (plugin ? kPdfViewerPluginCount : kPdfViewerMimeTypeCount))
+        return false;
+    *out = pdfViewerObject(realm, pdfViewerWindowOf(handle), plugin, index);
+    return true;
+}
+
+// Writes the window's object of the list that `plugin` picks whose name or type is `name`, and returns true, or returns
+// false if it has none.
+bool pdfViewerNamed(PrJsRealm* realm, void* handle, bool plugin, PrStringView name, PrJsValue* out) {
+    const PrStringView* names = plugin ? kPdfViewerPluginNames : kPdfViewerMimeTypes;
+    uint32_t count = plugin ? kPdfViewerPluginCount : kPdfViewerMimeTypeCount;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (names[i] == name)
+            return pdfViewerIndex(realm, handle, plugin, i, out);
+    }
+    return false;
+}
+
+bool pluginArrayIndex(PrJsRealm* realm, void* handle, uint32_t index, PrJsValue* out) {
+    return pdfViewerIndex(realm, handle, true, index, out);
+}
+
+bool pluginArrayNamed(PrJsRealm* realm, void* handle, PrStringView name, PrJsValue* out) {
+    return pdfViewerNamed(realm, handle, true, name, out);
+}
+
+void pluginArrayNames(PrJsRealm* realm, void* handle, PrJsNameFn add, void* PR_NULLABLE context) {
+    (void)realm;
+    (void)handle;
+    for (PrStringView name : kPdfViewerPluginNames)
+        add(context, name);
+}
+
+bool mimeTypesIndex(PrJsRealm* realm, void* handle, uint32_t index, PrJsValue* out) {
+    return pdfViewerIndex(realm, handle, false, index, out);
+}
+
+bool mimeTypesNamed(PrJsRealm* realm, void* handle, PrStringView name, PrJsValue* out) {
+    return pdfViewerNamed(realm, handle, false, name, out);
+}
+
+void mimeTypesNames(PrJsRealm* realm, void* handle, PrJsNameFn add, void* PR_NULLABLE context) {
+    (void)realm;
+    (void)handle;
+    for (PrStringView type : kPdfViewerMimeTypes)
+        add(context, type);
+}
+
+// The handle of the call's `this` if it is of `hostClass`, or null after throwing a TypeError.
+void* PR_NULLABLE pdfViewerThis(PrJsCall* call, const PrJsHostClass* hostClass) {
+    return prJsCallThisHandle(call, hostClass);
+}
+
+// length, by `Class`, whose list `Plugin` picks.
+template <const PrJsHostClass* Class, bool Plugin>
+bool pdfViewerLength(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    return pdfViewerThis(call, Class) != nullptr &&
+        prJsCallReturn(call, prJsNumber(Plugin ? kPdfViewerPluginCount : kPdfViewerMimeTypeCount));
+}
+
+// item(index), by `Class`, whose list `Plugin` picks: the object at the index, or null past the last.
+template <const PrJsHostClass* Class, bool Plugin>
+bool pdfViewerItem(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrJsRealm* realm = prJsCallRealm(call);
+    void* handle = pdfViewerThis(call, Class);
+    double index = 0;
+    if (handle == nullptr || !webIdlJsToInteger(realm, prJsCallArg(call, 0), 32, false, &index))
+        return false;
+    PrJsValue value = prJsNull();
+    pdfViewerIndex(realm, handle, Plugin, uint32_t(index), &value);
+    return prJsCallReturn(call, value);
+}
+
+// namedItem(name), by `Class`, whose list `Plugin` picks: the object of the name, or null for none.
+template <const PrJsHostClass* Class, bool Plugin>
+bool pdfViewerNamedItem(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrJsRealm* realm = prJsCallRealm(call);
+    void* handle = pdfViewerThis(call, Class);
+    PrStringView name = {};
+    if (handle == nullptr || !prJsValueToString(realm, prJsCallArg(call, 0), &name))
+        return false;
+    PrJsValue value = prJsNull();
+    pdfViewerNamed(realm, handle, Plugin, name, &value);
+    return prJsCallReturn(call, value);
+}
+
+// refresh() (html/#dom-pluginarray-refresh), which does nothing.
+bool pluginArrayRefresh(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    return pdfViewerThis(call, &kPluginArrayClass) != nullptr;
+}
+
+// A Plugin's name (html/#dom-plugin-name), or a MimeType's type (html/#dom-mimetype-type), by `Plugin`.
+template <bool Plugin>
+bool pdfViewerName(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    void* handle = pdfViewerThis(call, Plugin ? &kPluginClass : &kMimeTypeClass);
+    if (handle == nullptr)
+        return false;
+    uint32_t index = pdfViewerObjectOf(handle)->index;
+    PrStringView name = Plugin ? kPdfViewerPluginNames[index] : kPdfViewerMimeTypes[index];
+    return prJsCallReturn(call, text(prJsCallRealm(call), name));
+}
+
+// The fixed string attributes of a Plugin or a MimeType, by `Class`: description (html/#dom-plugin-description,
+// html/#dom-mimetype-description), filename (html/#dom-plugin-filename) and suffixes (html/#dom-mimetype-suffixes).
+template <const PrJsHostClass* Class, JsName Value>
+bool pdfViewerFixed(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    return pdfViewerThis(call, Class) != nullptr && prJsCallReturn(call, text(prJsCallRealm(call), Value.view()));
+}
+
+// enabledPlugin (html/#dom-mimetype-enabledplugin): the window's first Plugin, the generic PDF Viewer.
+bool mimeTypeEnabledPlugin(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    void* handle = pdfViewerThis(call, &kMimeTypeClass);
+    return handle != nullptr &&
+        prJsCallReturn(call, pdfViewerObject(prJsCallRealm(call), pdfViewerObjectOf(handle)->window, true, 0));
 }
 
 // A Navigator's attribute that is a view of its window, by `Class`, which the Navigator's wrapper keeps at `Internal`.
@@ -1088,7 +1314,9 @@ constexpr PrJsMember kNavigatorMembers[] = {
     jsAttribute("onLine", navigatorFlag<true>),
     jsAttribute("userActivation", navigatorView<&kUserActivationClass, kInternalUserActivation>),
     jsAttribute("cookieEnabled", navigatorFlag<true>),
-    jsAttribute("pdfViewerEnabled", navigatorFlag<false>),
+    jsAttribute("plugins", navigatorView<&kPluginArrayClass, kInternalPlugins>),
+    jsAttribute("mimeTypes", navigatorView<&kMimeTypeArrayClass, kInternalMimeTypes>),
+    jsAttribute("pdfViewerEnabled", navigatorFlag<true>),
     jsAttribute("webdriver", navigatorFlag<false>),
     jsOperation("javaEnabled", 0, navigatorJavaEnabled),
     jsAttribute("hardwareConcurrency", navigatorHardwareConcurrency),
@@ -1096,6 +1324,35 @@ constexpr PrJsMember kNavigatorMembers[] = {
     jsOperation("sendBeacon", 1, navigatorSendBeacon),
     jsAttribute("preferences", navigatorView<&kPreferenceManagerClass, kInternalPreferences>, nullptr,
         PrJsMemberFlag_SecureContext),
+};
+
+constexpr PrJsMember kPluginArrayMembers[] = {
+    jsOperation("refresh", 0, pluginArrayRefresh),
+    jsAttribute("length", pdfViewerLength<&kPluginArrayClass, true>),
+    jsOperation("item", 1, pdfViewerItem<&kPluginArrayClass, true>),
+    jsOperation("namedItem", 1, pdfViewerNamedItem<&kPluginArrayClass, true>),
+};
+
+constexpr PrJsMember kMimeTypeArrayMembers[] = {
+    jsAttribute("length", pdfViewerLength<&kMimeTypeArrayClass, false>),
+    jsOperation("item", 1, pdfViewerItem<&kMimeTypeArrayClass, false>),
+    jsOperation("namedItem", 1, pdfViewerNamedItem<&kMimeTypeArrayClass, false>),
+};
+
+constexpr PrJsMember kPluginMembers[] = {
+    jsAttribute("name", pdfViewerName<true>),
+    jsAttribute("description", pdfViewerFixed<&kPluginClass, "Portable Document Format">),
+    jsAttribute("filename", pdfViewerFixed<&kPluginClass, "internal-pdf-viewer">),
+    jsAttribute("length", pdfViewerLength<&kPluginClass, false>),
+    jsOperation("item", 1, pdfViewerItem<&kPluginClass, false>),
+    jsOperation("namedItem", 1, pdfViewerNamedItem<&kPluginClass, false>),
+};
+
+constexpr PrJsMember kMimeTypeMembers[] = {
+    jsAttribute("type", pdfViewerName<false>),
+    jsAttribute("description", pdfViewerFixed<&kMimeTypeClass, "Portable Document Format">),
+    jsAttribute("suffixes", pdfViewerFixed<&kMimeTypeClass, "pdf">),
+    jsAttribute("enabledPlugin", mimeTypeEnabledPlugin),
 };
 
 constexpr PrJsMember kUserActivationMembers[] = {
@@ -1215,6 +1472,10 @@ constexpr PrJsClassDesc kInterfaces[] = {
     viewDesc(&kLocationClass, kLocationMembers),
     viewDesc(&kHistoryClass, kHistoryMembers),
     viewDesc(&kNavigatorClass, kNavigatorMembers),
+    viewDesc(&kPluginArrayClass, kPluginArrayMembers),
+    viewDesc(&kMimeTypeArrayClass, kMimeTypeArrayMembers),
+    viewDesc(&kPluginClass, kPluginMembers),
+    viewDesc(&kMimeTypeClass, kMimeTypeMembers),
     viewDesc(&kUserActivationClass, kUserActivationMembers),
     viewDesc(&kPreferenceManagerClass, kPreferenceManagerMembers, PrJsClassFlag_SecureContext),
     viewDesc(&kScreenClass, kScreenMembers),

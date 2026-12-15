@@ -9,6 +9,7 @@
 #include "pr/html.h"
 #include "pr/html_forms.h"
 #include "pr/html_page.h"
+#include "pr/html_pdf.h"
 #include "pr/html_pointer.h"
 #include "pr/html_semantics.h"
 #include "pr/html_view.h"
@@ -18,6 +19,7 @@
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/mem.h"
+#include "pr/pdf_outline.h"
 #include "pr/semantic.h"
 #include "pr/string_ops.h"
 #include "pr/svg_element.h"
@@ -113,6 +115,7 @@ struct Viewed {
     PrTextShaper* shaper = prTextHarfBuzzCreate();
     PrTextFont* defaultFont = nullptr;
     PrDrawRenderer* renderer = harnessMemoryRenderer();
+    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrHtmlPage* page = nullptr;
     PrLayoutCompositor* compositor = nullptr;
     PrHtmlView* view = nullptr;
@@ -157,6 +160,7 @@ struct Viewed {
         host.shaper = shaper;
         host.images = images;
         host.renderer = renderer;
+        host.compress = compress;
         host.textures = textures != nullptr ? textures : harnessMemoryTextures();
         if (resource != nullptr)
             host.fetcher = fetcher.fetcher;
@@ -187,6 +191,7 @@ struct Viewed {
         prHtmlViewDestroy(view);
         prLayoutCompositorDestroy(compositor);
         prHtmlPageDestroy(page);
+        prCompressCodecSetDestroy(compress);
         prDrawRendererDestroy(renderer);
         prTextFontRelease(defaultFont);
         prTextShaperDestroy(shaper);
@@ -606,6 +611,81 @@ struct PointerLog {
         return joined;
     }
 };
+
+// Returns a PDF of `pages` pages, each `width` by `height` points, whose content fills the page with red, and the lower
+// half of the second page's with blue.
+String redPdf(uint32_t pages, float width, float height) {
+    String pdf = "%PDF-1.7\n";
+    Array<uint32_t> offsets;
+    auto object = [&](const String& body) {
+        offsets.push(pdf.count());
+        pdf.append(format("{} 0 obj\n{}\nendobj\n", offsets.count(), body));
+    };
+    String kids;
+    for (uint32_t i = 0; i < pages; ++i)
+        kids.append(format("{} 0 R ", 3 + 2 * i));
+    object("<< /Type /Catalog /Pages 2 0 R >>");
+    object(format("<< /Type /Pages /Kids [{}] /Count {} >>", kids, pages));
+    for (uint32_t i = 0; i < pages; ++i) {
+        object(format("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Contents {} 0 R >>", width, height, 4 + 2 * i));
+        String content = format("1 0 0 rg 0 0 {} {} re f", width, height);
+        if (i == 1)
+            content.append(format(" 0 0 1 rg 0 0 {} {} re f", width, height / 2));
+        object(format("<< /Length {} >>\nstream\n{}\nendstream", content.count(), content));
+    }
+    uint32_t xref = pdf.count();
+    pdf.append(format("xref\n0 {}\n0000000000 65535 f \n", offsets.count() + 1));
+    for (uint32_t offset : offsets)
+        pdf.append(format("{:010} 00000 n \n", offset));
+    pdf.append(format("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", offsets.count() + 1, xref));
+    return pdf;
+}
+
+// The resource of a Viewed whose fetches wait for answer(name, body, type).
+const Array<uint8_t> kHeld;
+
+// Runs the page's event loop for `milliseconds` of its clock, which runs its rendering updates, and the updates of the
+// view that follow them.
+void runFor(Viewed& page, double milliseconds) {
+    for (double until = page.now + milliseconds; page.now < until && page.runNextTask();)
+        page.settle();
+    page.settle();
+}
+
+// The document of the content navigable of the element with `id`.
+PrDomDocument* contentDocument(Viewed& page, const char* id) {
+    PrHtmlElement* element = prHtmlElementQuery(prDomElementAsEventTarget(page.byId(id)));
+    REQUIRE(element != nullptr);
+    PrHtmlWindow* window = prHtmlElementContentWindow(element);
+    REQUIRE(window != nullptr);
+    return prHtmlWindowDocument(window);
+}
+
+// Returns the embed element of the page at `index` of a PDF viewer's document.
+PrDomElement* pdfPage(PrDomDocument* document, uint32_t index) {
+    PrDomElement* body = prDomDocumentBody(document);
+    REQUIRE(body != nullptr);
+    PrDomElement* section = prDomNodeFirstElementChild(prDomElementAsNode(body));
+    for (uint32_t i = 0; i < index && section != nullptr; ++i)
+        section = prDomNodeNextElementSibling(prDomElementAsNode(section));
+    REQUIRE(section != nullptr);
+    PrDomElement* embed = prDomNodeFirstElementChild(prDomElementAsNode(section));
+    REQUIRE(embed != nullptr);
+    return embed;
+}
+
+// Returns the sections of a PDF viewer's document, which each hold a page.
+uint32_t pdfPages(PrDomDocument* document) {
+    PrDomElement* body = prDomDocumentBody(document);
+    REQUIRE(body != nullptr);
+    uint32_t count = 0;
+    for (PrDomElement* child = prDomNodeFirstElementChild(prDomElementAsNode(body)); child != nullptr;
+            child = prDomNodeNextElementSibling(prDomElementAsNode(child))) {
+        if (prDomElementLocalName(child) == "section")
+            ++count;
+    }
+    return count;
+}
 
 // The selection of a document's text.
 
@@ -2791,6 +2871,576 @@ TEST_CASE("an object of an image type is replaced by its image, and shows its fa
     }
     prImageCodecSetDestroy(images);
     prCompressCodecSetDestroy(compress);
+}
+
+TEST_CASE("an iframe, an embed and an object of a PDF show its pages in the PDF viewer, centered on gray") {
+    // A page of 12 points is 16px, centered in the 40px frame inside the viewer's 12px gutter.
+    const char* kCases[] = {
+        "<iframe id=c src=http://test/a.pdf width=40 height=40></iframe>",
+        "<embed id=c src=http://test/a.pdf width=40 height=40>",
+        "<object id=c data=http://test/a.pdf width=40 height=40></object>",
+    };
+    String pdf = redPdf(1, 12, 12);
+    for (const char* html : kCases) {
+        CAPTURE(html);
+        Viewed page(format("<style>body {{ margin: 0 }} iframe, embed, object {{ display: block; border: 0; "
+            "width: 40px; height: 40px }}</style>{}", html), nullptr, &kHeld, true, "http://test/");
+        page.answer("a.pdf", pdf.data(), "application/pdf");
+        PrDomDocument* document = contentDocument(page, "c");
+        CHECK(prDomDocumentContentType(document) == "text/html");
+        CHECK(pdfPages(document) == 1);
+        PrRawString title = prDomDocumentTitle(document);
+        CHECK(prRawStringView(&title) == "a.pdf");
+        prRawStringReset(&title);
+        // The frame's viewer navigates as a top-level one does.
+        PrHtmlPdfViewer* viewer = prHtmlWindowPdfViewer(prHtmlDocumentDefaultView(document));
+        REQUIRE(viewer != nullptr);
+        CHECK(prPdfDocumentPageCount(prHtmlPdfDocument(prHtmlPdfViewerPdf(viewer))) == 1);
+        runFor(page, 100);
+        Array<uint8_t> pixels = page.paint();
+        CHECK(rgbAt(pixels, 20, 20) == 0xff0000);
+        CHECK(rgbAt(pixels, 4, 20) == 0x525659);
+        CHECK(rgbAt(pixels, 20, 4) == 0x525659);
+    }
+}
+
+TEST_CASE("an embed shows what an object would, as an image or in its content navigable, and fires load for it") {
+    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
+    PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
+    Array<uint8_t> red(4 * 2 * 4, 255);
+    PrPixelView pixels{red.data(), 16, {4, 2}};
+    size_t size = 0;
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, nullptr, 0, &size) == PrStatus_Ok);
+    Array<uint8_t> png(size);
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, png.data(), size, &size) == PrStatus_Ok);
+    String pdf = redPdf(1, 12, 12);
+    {
+        Viewed page("<embed id=h src=http://test/h.html><embed id=t src=http://test/t.txt>"
+            "<embed id=i src=http://test/i.png><embed id=z src=http://test/z.zip>"
+            "<embed id=b src=http://test/b.bin type=application/pdf><embed id=m src=http://test/m.html>"
+            "<embed id=y src=http://test/y.html type=application/zip><embed id=n type=application/pdf>",
+            images, &kHeld, true, "http://test/");
+        PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
+        Heard heard[8];
+        PrDomEventListener listeners[8];
+        const char* ids[] = {"h", "t", "i", "z", "b", "m", "y", "n"};
+        for (uint32_t k = 0; k < 8; ++k) {
+            listeners[k] = recorder(&heard[k]);
+            prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId(ids[k])), "load", &listeners[k], nullptr);
+        }
+        runFor(page, 100);
+        // An embed whose type attribute names a type that it would not show fetches nothing, and nor does one with only
+        // a type.
+        CHECK(page.fetcher.waiting() == 6);
+        page.answer("h.html", "<p>HTML", "text/html");
+        page.answer("t.txt", "text", "text/plain");
+        REQUIRE(page.fetcher.respond("i.png", PrStringView{reinterpret_cast<const char*>(png.data()), png.count()},
+            200, "image/png"));
+        page.answer("z.zip", "PK", "application/zip");
+        // The response's own type outweighs the type attribute's, which names no image.
+        REQUIRE(page.fetcher.respond("b.bin", pdf.view(), 200, "application/octet-stream"));
+        // A response that is not ok still shows.
+        REQUIRE(page.fetcher.respond("m.html", "<p>Missing", 404, "text/html"));
+        page.fetcher.settle(prHtmlPageAgent(page.page));
+        runFor(page, 100);
+        auto kind = [&](const char* id) {
+            PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(page.byId(id)));
+            return prLayoutNodeKind(prCssPresentationTree(presentation), node);
+        };
+        auto window = [&](const char* id) {
+            return prHtmlElementContentWindow(prHtmlElementQuery(prDomElementAsEventTarget(page.byId(id))));
+        };
+        const char* navigated[] = {"h", "t", "m"};
+        for (const char* id : navigated) {
+            CAPTURE(id);
+            CHECK(window(id) != nullptr);
+            CHECK(kind(id) == PrLayoutNodeKind_Replaced);
+        }
+        CHECK(window("i") == nullptr);
+        CHECK(kind("i") == PrLayoutNodeKind_Replaced);
+        CHECK(prCssElementGetBoundingClientRect(page.byId("i")).width == 4.0);
+        const char* nothing[] = {"z", "b", "y", "n"};
+        for (const char* id : nothing) {
+            CAPTURE(id);
+            CHECK(window(id) == nullptr);
+            CHECK(kind(id) != PrLayoutNodeKind_Replaced);
+        }
+        // What shows fires load once, and what does not fires nothing.
+        uint32_t loads[] = {1, 1, 1, 0, 0, 1, 0, 0};
+        for (uint32_t k = 0; k < 8; ++k) {
+            CAPTURE(ids[k]);
+            CHECK(heard[k].types.count() == loads[k]);
+        }
+
+        // An embed without a src or a type unloads its content.
+        prDomElementRemoveAttribute(page.byId("h"), "src");
+        prDomElementRemoveAttribute(page.byId("i"), "src");
+        runFor(page, 100);
+        CHECK(kind("h") != PrLayoutNodeKind_Replaced);
+        CHECK(kind("i") != PrLayoutNodeKind_Replaced);
+    }
+    prImageCodecSetDestroy(images);
+    prCompressCodecSetDestroy(compress);
+}
+
+TEST_CASE("an embed loads once it is rendered, and inside an object once the object shows its fallback content") {
+    Viewed page("<embed id=h src=http://test/h.html style='display: none'>"
+        "<object id=o data=http://test/o.zip><embed id=f src=http://test/f.html></object>",
+        nullptr, &kHeld, true, "http://test/");
+    runFor(page, 100);
+    // Neither embed fetches: one is not rendered, and the other's object has yet to fall back.
+    CHECK(page.fetcher.waiting() == 1);
+    page.answer("o.zip", "PK", "application/zip");
+    runFor(page, 100);
+    page.answer("f.html", "<p>Fallback", "text/html");
+    auto window = [&](const char* id) {
+        return prHtmlElementContentWindow(prHtmlElementQuery(prDomElementAsEventTarget(page.byId(id))));
+    };
+    runFor(page, 100);
+    CHECK(window("f") != nullptr);
+    CHECK(window("h") == nullptr);
+
+    prDomElementRemoveAttribute(page.byId("h"), "style");
+    runFor(page, 100);
+    page.answer("h.html", "<p>Shown", "text/html");
+    runFor(page, 100);
+    CHECK(window("h") != nullptr);
+}
+
+TEST_CASE("a navigation to a PDF shows the viewer's document of an opaque origin, which draws the pages near the view") {
+    Viewed page("<p>before", nullptr, &kHeld, true, "http://test/");
+    // The view is 40px tall, and wide enough for its scrollbar beside a page's width and its gutters.
+    prHtmlViewSetViewport(page.view, PrVec2{64, 40});
+    PrHtmlPage* viewerPage = page.page;
+    String pdf = redPdf(12, 12, 12);
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    REQUIRE(prHtmlPageLoad(viewerPage, pdf.view(), "http://test/doc.pdf", &headers) == PrStatus_Ok);
+    PrHtmlWindow* window = prHtmlPageWindow(viewerPage);
+    PrDomDocument* document = prHtmlWindowDocument(window);
+    CHECK(prDomDocumentContentType(document) == "text/html");
+    PrRawString origin = prHtmlWindowOrigin(window);
+    CHECK(prRawStringView(&origin) == "null");
+    prRawStringReset(&origin);
+    CHECK(pdfPages(document) == 12);
+    runFor(page, 100);
+    PrDomRect first = prCssElementGetBoundingClientRect(pdfPage(document, 0));
+    CHECK(first.y == 12.0);
+    CHECK(first.width == 16.0);
+    CHECK(first.height == 16.0);
+    CHECK(rgbAt(page.paint(), uint32_t(first.x + 8), 20) == 0xff0000);
+
+    // Each page is 16px and 12px from the next, in a view 40px tall: the pages within a view's height of it have
+    // painters, and those past them do not.
+    PrCssPresentation* presentation = prHtmlPagePresentation(viewerPage);
+    auto drawn = [&](uint32_t index) {
+        PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(pdfPage(document, index)));
+        PrLayoutTree* tree = prCssPresentationTree(presentation);
+        REQUIRE(prLayoutNodeKind(tree, node) == PrLayoutNodeKind_Replaced);
+        return prLayoutNodeContent(tree, node).kind == PrLayoutContentKind_Painter;
+    };
+    CHECK(drawn(0));
+    CHECK(drawn(1));
+    CHECK_FALSE(drawn(11));
+
+    // Scrolled to the end, the last pages are drawn, and the first are not.
+    PrCssScrollToOptions end{.hasTop = true, .behavior = PrCssScrollBehavior_Instant, .top = 10000};
+    prHtmlWindowScroll(window, &end);
+    runFor(page, 100);
+    CHECK_FALSE(drawn(0));
+    CHECK(drawn(11));
+
+    // The structure names each page as a region.
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
+    prHtmlSemanticsAppend(viewerPage, structure, kPrSemanticRoot, 0);
+    PrRawString dump = prSemanticTreeDump(structure);
+    CHECK(prStringContains(prRawStringView(&dump), "Page 12"));
+    prRawStringReset(&dump);
+    prSemanticTreeDestroy(structure);
+}
+
+TEST_CASE("a PDF viewer's semantics are its PDF's structure, each page where its embed shows it") {
+    Viewed page("<p>before", nullptr, &kHeld, true, "http://test/");
+    prHtmlViewSetViewport(page.view, PrVec2{400, 200});
+    // Two tagged pages of 150 points: a heading and a paragraph on the first, a paragraph on the second.
+    String first = "/H1 << /MCID 0 >> BDC BT /F 10 Tf 10 130 Td (Title) Tj ET EMC "
+        "/P << /MCID 1 >> BDC BT /F 10 Tf 10 110 Td (Body) Tj ET EMC";
+    String second = "/P << /MCID 0 >> BDC BT /F 10 Tf 10 130 Td (Later) Tj ET EMC";
+    String pdf = format("%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /Lang (en) >>\nendobj\n"
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 >>\nendobj\n"
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 150 150] /Contents 4 0 R "
+        "/Resources << /Font << /F 5 0 R >> >> /StructParents 0 >>\nendobj\n"
+        "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n"
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n"
+        "6 0 obj\n<< /Type /StructTreeRoot /K [7 0 R 8 0 R 9 0 R] >>\nendobj\n"
+        "7 0 obj\n<< /Type /StructElem /S /H1 /P 6 0 R /Pg 3 0 R /K 0 >>\nendobj\n"
+        "8 0 obj\n<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 1 >>\nendobj\n"
+        "9 0 obj\n<< /Type /StructElem /S /P /P 6 0 R /Pg 10 0 R /K 0 >>\nendobj\n"
+        "10 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 150 150] /Contents 11 0 R "
+        "/Resources << /Font << /F 5 0 R >> >> /StructParents 1 >>\nendobj\n"
+        "11 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n"
+        "trailer\n<< /Root 1 0 R >>\n%%EOF\n", first.count(), first, second.count(), second);
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    REQUIRE(prHtmlPageLoad(page.page, pdf.view(), "http://test/doc.pdf", &headers) == PrStatus_Ok);
+    runFor(page, 100);
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page.page));
+    PrDomRect box = prCssElementGetBoundingClientRect(pdfPage(document, 0));
+    double scale = box.width / 150;
+
+    PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
+    prHtmlSemanticsAppend(page.page, tree, kPrSemanticRoot, PrHtmlSemanticsFlag_Bounds);
+    // The first page shows, and is read; the second, below the view, is not.
+    PrRawString out = prRawStringEmpty();
+    PrSemanticWriteDesc desc{.root = kPrSemanticRoot, .flags = 0};
+    prSemanticTreeWriteOutline(tree, &desc, &out);
+    String outline(prRawStringView(&out));
+    prRawStringReset(&out);
+    CHECK(prStringStartsWith(outline.view(), "document\n  document "));
+    CHECK(prStringContains(outline.view(), "\n    heading 1\n      \"Title\"\n    paragraph\n      \"Body\"\n    paragraph\n"));
+    CHECK(!prStringContains(outline.view(), "Later"));
+    // The heading shows where its text does on its page: 20 points from the page's top, at the page's scale.
+    PrSemanticNode heading = kPrSemanticNodeNone;
+    PrSemanticQuery query{.role = PrSemanticRole_Heading};
+    REQUIRE(prSemanticTreeFind(tree, kPrSemanticRoot, &query, &heading) == 1);
+    PrSemanticItem title = prSemanticTreeItem(tree, heading, 0);
+    // The heading's line ends with it, which its text shows as a space.
+    CHECK(title.text == "Title ");
+    CHECK(title.bounds.left == doctest::Approx(box.x + 10 * scale).epsilon(0.01));
+    CHECK(title.bounds.bottom > float(box.y + 10 * scale));
+    CHECK(title.bounds.top < float(box.y + 25 * scale));
+    // The document is the scope of the PDF's keys, and takes its language.
+    PrSemanticNodeDesc scope = prSemanticTreeNodeDesc(tree, 1);
+    CHECK(scope.scope);
+    CHECK(scope.language == "en");
+    CHECK(prSemanticTreeNodeAt(tree, 0, PrVec2{title.bounds.left + 1, title.bounds.top + 1}) == heading);
+    prSemanticTreeDestroy(tree);
+}
+
+TEST_CASE("a PDF viewer scrolls to the page that its URL's fragment names") {
+    Viewed page("<p>before", nullptr, &kHeld, true, "http://test/");
+    prHtmlViewSetViewport(page.view, PrVec2{64, 40});
+    String pdf = redPdf(6, 12, 12);
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    REQUIRE(prHtmlPageLoad(page.page, pdf.view(), "http://test/doc.pdf#zoom=50&page=3", &headers) == PrStatus_Ok);
+    runFor(page, 100);
+    PrHtmlWindow* window = prHtmlPageWindow(page.page);
+    uint32_t x = uint32_t(prCssElementGetBoundingClientRect(pdfPage(prHtmlWindowDocument(window), 0)).x + 8);
+    // The third page begins 12px below the top of the document and two pages and their gaps of 28px each, and shows at
+    // the top of the view.
+    CHECK(prHtmlWindowScrollY(window) == 68.0);
+    CHECK(rgbAt(page.paint(), x, 4) == 0xff0000);
+
+    // A fragment navigation to another page scrolls to it.
+    CHECK(prHtmlWindowSetLocation(window, window, PrUrlComponent_Hash, "page=2", PrHtmlHistoryHandling_Push) ==
+        PrStatus_Ok);
+    runFor(page, 100);
+    // The second page is blue in its lower half.
+    CHECK(prHtmlWindowScrollY(window) == 40.0);
+    CHECK(rgbAt(page.paint(), x, 14) == 0x0000ff);
+
+    // A page past the last names none.
+    CHECK(prHtmlWindowSetLocation(window, window, PrUrlComponent_Hash, "page=7", PrHtmlHistoryHandling_Push) ==
+        PrStatus_Ok);
+    runFor(page, 100);
+    CHECK(prHtmlWindowScrollY(window) == 40.0);
+}
+
+TEST_CASE("a PDF viewer finds the page most in view as its document scrolls, and goes to a page") {
+    Viewed page("<p>before", nullptr, &kHeld, true, "http://test/");
+    CHECK(prHtmlWindowPdfViewer(prHtmlPageWindow(page.page)) == nullptr);
+    // Each page is 16px and 12px from the next, in a view 40px tall: page i spans 12 + 28i to 28 + 28i.
+    prHtmlViewSetViewport(page.view, PrVec2{64, 40});
+    String pdf = redPdf(12, 12, 12);
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    REQUIRE(prHtmlPageLoad(page.page, pdf.view(), "http://test/doc.pdf", &headers) == PrStatus_Ok);
+    runFor(page, 100);
+    PrHtmlWindow* window = prHtmlPageWindow(page.page);
+    PrHtmlPdfViewer* viewer = prHtmlWindowPdfViewer(window);
+    REQUIRE(viewer != nullptr);
+    CHECK(prPdfDocumentPageCount(prHtmlPdfDocument(prHtmlPdfViewerPdf(viewer))) == 12);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 0);
+
+    // At 100, the fourth page shows its last 12px, and the fifth shows whole, which makes it current.
+    auto scrollTo = [&](double top) {
+        PrCssScrollToOptions options{.hasTop = true, .behavior = PrCssScrollBehavior_Instant, .top = top};
+        prHtmlWindowScroll(window, &options);
+        runFor(page, 100);
+    };
+    scrollTo(100);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 4);
+    // At 116, the fifth page still shows whole, which keeps it current.
+    scrollTo(116);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 4);
+    // At 130, the fifth shows 10px and the sixth all 16.
+    scrollTo(130);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 5);
+    // At 165, the sixth shows its last 3px and the seventh shows whole.
+    scrollTo(165);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 6);
+
+    // Going to a page shows its top at the top of the view, and makes it current.
+    prHtmlPdfViewerGoToPage(viewer, 9);
+    CHECK(prHtmlWindowScrollY(window) == 264.0);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 9);
+    runFor(page, 100);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 9);
+    // The last page cannot reach the top, since the document scrolls no further, and it stays current while it shows
+    // whole.
+    prHtmlPdfViewerGoToPage(viewer, 11);
+    CHECK(prHtmlWindowScrollY(window) == 308.0);
+    runFor(page, 100);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 11);
+    // A fragment that names a page makes it current too.
+    CHECK(prHtmlWindowSetLocation(window, window, PrUrlComponent_Hash, "page=3", PrHtmlHistoryHandling_Push) ==
+        PrStatus_Ok);
+    runFor(page, 100);
+    CHECK(prHtmlWindowScrollY(window) == 68.0);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 2);
+}
+
+TEST_CASE("a PDF viewer goes to the destinations of its PDF's outline") {
+    Viewed page("<p>before", nullptr, &kHeld, true, "http://test/");
+    prHtmlViewSetViewport(page.view, PrVec2{64, 40});
+    // Three pages of 12 points, shown at 16px: an item that fits the second page's width at 6 points from its top, and
+    // one that goes to the third page and keeps the left and the top.
+    String pdf = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>\nendobj\n"
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 12 12] >>\nendobj\n"
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n"
+        "4 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n"
+        "5 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n"
+        "6 0 obj\n<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 2 >>\nendobj\n"
+        "7 0 obj\n<< /Title (Second) /Parent 6 0 R /Next 8 0 R /Dest [4 0 R /FitH 6] >>\nendobj\n"
+        "8 0 obj\n<< /Title (Third) /Parent 6 0 R /Prev 7 0 R /Dest [5 0 R /XYZ null null 0] >>\nendobj\n"
+        "trailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    REQUIRE(prHtmlPageLoad(page.page, pdf.view(), "http://test/doc.pdf", &headers) == PrStatus_Ok);
+    runFor(page, 100);
+    PrHtmlWindow* window = prHtmlPageWindow(page.page);
+    PrHtmlPdfViewer* viewer = prHtmlWindowPdfViewer(window);
+    REQUIRE(viewer != nullptr);
+    const PrPdfDocument* document = prHtmlPdfDocument(prHtmlPdfViewerPdf(viewer));
+    uint32_t count = 0;
+    const PrPdfOutlineItem* items = prPdfDocumentOutline(document, &count);
+    REQUIRE(count == 2);
+    CHECK(items[0].title == "Second");
+    // The second page starts at 40px, and 6 points below its top are 8px.
+    prHtmlPdfViewerGoTo(viewer, &items[0].action.destination);
+    CHECK(prHtmlWindowScrollY(window) == 48.0);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 1);
+    CHECK(prPdfDocumentOutlineItemAt(document, prHtmlPdfViewerCurrentPage(viewer)) == 0);
+    // The third page's top, which the document scrolls only as far as it can toward.
+    prHtmlPdfViewerGoTo(viewer, &items[1].action.destination);
+    CHECK(prHtmlWindowScrollY(window) == 56.0);
+    CHECK(prHtmlPdfViewerCurrentPage(viewer) == 2);
+    CHECK(prPdfDocumentOutlineItemAt(document, 2) == 1);
+}
+
+TEST_CASE("a PDF keeps the recordings of the thumbnails asked for most recently, as many as it bounds them to") {
+    Viewed page("<p>before", nullptr, &kHeld, true, "http://test/");
+    prHtmlViewSetViewport(page.view, PrVec2{64, 40});
+    uint32_t pages = kPrHtmlPdfThumbnails + 6;
+    String pdf = redPdf(pages, 12, 12);
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    REQUIRE(prHtmlPageLoad(page.page, pdf.view(), "http://test/doc.pdf", &headers) == PrStatus_Ok);
+    runFor(page, 100);
+    PrHtmlPdfViewer* viewer = prHtmlWindowPdfViewer(prHtmlPageWindow(page.page));
+    REQUIRE(viewer != nullptr);
+    PrHtmlPdf* shown = prHtmlPdfViewerPdf(viewer);
+    // A host holds the PDF for as long as it shows its thumbnails.
+    prHtmlPdfRetain(shown);
+    bool current = true;
+    CHECK(prHtmlPdfThumbnail(shown, 0, &current) == nullptr);
+    CHECK_FALSE(current);
+    // A drawn thumbnail is current, and draws the page: red, the second's lower half blue.
+    prHtmlPdfThumbnailDraw(shown, 1);
+    PrDrawList* second = prHtmlPdfThumbnail(shown, 1, &current);
+    REQUIRE(second != nullptr);
+    CHECK(current);
+    CHECK(prDrawListBounds(second).right == doctest::Approx(12));
+    prDrawListRelease(second);
+
+    // Past the bound, the thumbnail asked for least recently goes first: the first page's, and not the second's, which
+    // was asked for again once the PDF kept as many as it bounds them to.
+    for (uint32_t i = 0; i < pages; ++i) {
+        prHtmlPdfThumbnailDraw(shown, i);
+        if (i == kPrHtmlPdfThumbnails - 1) {
+            prDrawListRelease(prHtmlPdfThumbnail(shown, 1, &current));
+            CHECK(current);
+        }
+    }
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < pages; ++i) {
+        PrDrawList* recording = prHtmlPdfThumbnail(shown, i, &current);
+        kept += recording != nullptr ? 1 : 0;
+        prDrawListRelease(recording);
+    }
+    CHECK(kept == kPrHtmlPdfThumbnails);
+    CHECK(prHtmlPdfThumbnail(shown, 0, &current) == nullptr);
+    second = prHtmlPdfThumbnail(shown, 1, &current);
+    CHECK(second != nullptr);
+    prDrawListRelease(second);
+
+    // The PDF outlives its viewer's document for its host.
+    PrHtmlResponseHeaders html{.contentType = "text/html"};
+    REQUIRE(prHtmlPageLoad(page.page, "<p>after", "http://test/after.html", &html) == PrStatus_Ok);
+    runFor(page, 100);
+    CHECK(prHtmlWindowPdfViewer(prHtmlPageWindow(page.page)) == nullptr);
+    second = prHtmlPdfThumbnail(shown, 1, &current);
+    CHECK(second != nullptr);
+    prDrawListRelease(second);
+    prHtmlPdfRelease(shown);
+}
+
+TEST_CASE("a PDF viewer selects its pages' text with the pointer, highlights what it selects, and copies it") {
+    // An application whose clipboard is a string.
+    static String clipboard;
+    static PrApp app;
+    app = PrApp{};
+    app.dataWriteFn = [](PrApp*, PrAppDataSource, const PrAppDataContent* content) -> PrStatus {
+        clipboard = String(content->text);
+        return PrStatus_Ok;
+    };
+    app.cancelFn = [](PrApp*, void* PR_NULLABLE) {};
+    PrAppWindow window{};
+    window.appFn = [](const PrAppWindow*) -> PrApp* { return &app; };
+    window.requestFrameFn = [](PrAppWindow*) {};
+    // A page of 150 points whose two lines of Courier, 6 points to the character, start at 10 points from its left.
+    String content = "BT /F 10 Tf 10 130 Td (Hello world) Tj ET BT /F 10 Tf 10 118 Td (second line) Tj ET";
+    String pdf = format("%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 150 150] /Contents 4 0 R "
+        "/Resources << /Font << /F 5 0 R >> >> >>\nendobj\n"
+        "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n"
+        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>\nendobj\n"
+        "trailer\n<< /Root 1 0 R >>\n%%EOF\n", content.count(), content);
+    Viewed page("<style>body { margin: 0 } iframe { display: block; border: 0; width: 300px; height: 300px }</style>"
+        "<iframe id=c src=http://test/a.pdf></iframe>", nullptr, &kHeld, true, "http://test/");
+    prHtmlViewSetWindow(page.view, &window);
+    page.answer("a.pdf", pdf.data(), "application/pdf");
+    runFor(page, 100);
+    PrDomDocument* document = contentDocument(page, "c");
+    PrDomRect box = prCssElementGetBoundingClientRect(pdfPage(document, 0));
+    double scale = box.width / 150;
+    // The point (x, y) of the page, in points from its top left, in the view.
+    auto at = [&](double x, double y) { return PrVec2{float(box.x + x * scale), float(box.y + y * scale)}; };
+    auto press = [&](PrVec2 point, uint32_t clicks, PrVec2 to) {
+        PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = point}};
+        page.input(event);
+        prHtmlViewUpdate(page.view);
+        event.kind = PrAppEventKind_PointerDown;
+        event.pointer.clicks = clicks;
+        page.input(event);
+        event.kind = PrAppEventKind_PointerMove;
+        event.pointer.position = to;
+        page.input(event);
+        event.kind = PrAppEventKind_PointerUp;
+        page.input(event);
+    };
+    auto command = [&](PrAppKey key) {
+        PrAppEvent event{.kind = PrAppEventKind_KeyDown, .modifiers = PrAppModifierFlag_Super, .keyboard = {.key = key}};
+        page.input(event);
+        event.kind = PrAppEventKind_KeyUp;
+        page.input(event);
+    };
+
+    // A double press selects the word under it, which a copy writes, and which shows highlighted. The highlight lies
+    // above the o of world, which is no taller than an x.
+    press(at(58, 17), 1, at(58, 17));
+    press(at(58, 17), 2, at(58, 17));
+    command('C');
+    CHECK(clipboard == "world");
+    runFor(page, 100);
+    // The 40 by 40 pixels of the view from the point (40, 0) of the page.
+    PrVec2 corner = at(40, 0);
+    auto paint = [&] {
+        PrDrawList* list = prDrawListCreate();
+        prHtmlViewFlush(page.view);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Translate(PrVec2{-corner.x, -corner.y}), list);
+        Array<uint8_t> drawn = presentation(list);
+        prDrawListRelease(list);
+        return drawn;
+    };
+    auto shown = [&](const Array<uint8_t>& pixels, PrVec2 point) {
+        return rgbAt(pixels, uint32_t(point.x - corner.x), uint32_t(point.y - corner.y));
+    };
+    Array<uint8_t> pixels = paint();
+    CHECK(shown(pixels, at(55, 14)) == 0xb3d7ff);
+    CHECK(shown(pixels, at(42, 14)) == 0xffffff);
+
+    // A drag selects from where it starts to where it ends, across the lines.
+    press(at(10.5, 17), 1, at(46, 29));
+    command('C');
+    CHECK(clipboard == "Hello world\nsecond");
+
+    // A press beside the page empties the selection, which copies nothing, and select-all selects the page's text.
+    clipboard = String("kept");
+    press(PrVec2{float(box.x - 5), float(box.y + 5)}, 1, PrVec2{float(box.x - 5), float(box.y + 5)});
+    command('C');
+    CHECK(clipboard == "kept");
+    runFor(page, 100);
+    CHECK(shown(paint(), at(55, 14)) == 0xffffff);
+    command('A');
+    command('C');
+    CHECK(clipboard == "Hello world\nsecond line");
+    prHtmlViewSetWindow(page.view, nullptr);
+}
+
+TEST_CASE("a PDF that does not read shows the viewer's error document") {
+    Viewed page("<iframe id=c src=http://test/bad.pdf></iframe>", nullptr, &kHeld, true, "http://test/");
+    page.answer("bad.pdf", "This is not a PDF.", "application/pdf");
+    PrDomDocument* document = contentDocument(page, "c");
+    CHECK(pdfPages(document) == 0);
+    PrDomElement* body = prDomDocumentBody(document);
+    REQUIRE(body != nullptr);
+    PrRawString text = prDomNodeTextContent(prDomElementAsNode(body));
+    CHECK(prStringContains(prRawStringView(&text), "cannot be shown"));
+    prRawStringReset(&text);
+}
+
+TEST_CASE("a sandboxed document shows no PDF: its navigable shows an error, an object its fallback, an embed nothing") {
+    Viewed page("<iframe id=c sandbox src=http://test/a.pdf></iframe>"
+        "<iframe id=s sandbox=allow-same-origin srcdoc='<object id=o data=http://test/b.pdf>Fallback</object>"
+        "<embed id=e src=http://test/b.pdf><object id=h data=http://test/h.html></object>'></iframe>",
+        nullptr, &kHeld, true, "http://test/");
+    String pdf = redPdf(1, 12, 12);
+    page.answer("a.pdf", pdf.data(), "application/pdf");
+    PrDomDocument* viewer = contentDocument(page, "c");
+    CHECK(pdfPages(viewer) == 0);
+    PrRawString text = prDomNodeTextContent(prDomElementAsNode(prDomDocumentBody(viewer)));
+    CHECK(prStringContains(prRawStringView(&text), "sandboxed"));
+    prRawStringReset(&text);
+
+    runFor(page, 100);
+    page.answer("b.pdf", pdf.data(), "application/pdf");
+    page.answer("b.pdf", pdf.data(), "application/pdf");
+    page.answer("h.html", "<p>HTML", "text/html");
+    runFor(page, 100);
+    PrDomNode* inner = prDomDocumentAsNode(contentDocument(page, "s"));
+    auto window = [&](const char* id) {
+        PrDomElement* element = prDomNodeGetElementById(inner, id);
+        REQUIRE(element != nullptr);
+        return prHtmlElementContentWindow(prHtmlElementQuery(prDomElementAsEventTarget(element)));
+    };
+    CHECK(window("o") == nullptr);
+    CHECK(window("e") == nullptr);
+    // A document of another type still shows.
+    CHECK(window("h") != nullptr);
+}
+
+TEST_CASE("an embed whose src is not of a fetch scheme fetches nothing and fires no load") {
+    Viewed page("<embed id=j src='javascript:\"foo\"'><embed id=n src=nonsense:x><embed id=f src=http://test/f>",
+        nullptr, &kHeld, true, "http://test/");
+    Heard heard;
+    PrDomEventListener listener = recorder(&heard);
+    const char* ids[] = {"j", "n", "f"};
+    for (const char* id : ids)
+        prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId(id)), "load", &listener, nullptr);
+    runFor(page, 100);
+    // Only the embed of http fetches, and its network error fires load.
+    REQUIRE(page.fetcher.waiting() == 1);
+    page.fetcher.failTo(page.fetcher.held[0]);
+    page.fetcher.settle(prHtmlPageAgent(page.page));
+    runFor(page, 100);
+    CHECK(heard.types.count() == 1);
 }
 
 TEST_CASE("an svg element in HTML is a replaced box that draws its content, again when its box is resized") {

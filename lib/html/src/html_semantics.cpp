@@ -30,6 +30,7 @@
 #include "html/src/html_focus.h"
 #include "html/src/html_forms.h"
 #include "html/src/html_page.h"
+#include "html/src/html_pdf.h"
 
 namespace pr_impl {
 
@@ -1560,6 +1561,43 @@ void appendMarginLinks(StructurePass& pass, PrSemanticNode parent) {
     title.reset();
 }
 
+// Appends the semantics of a PDF viewer document, whose tree is `pdf`, to `parent`: a document whose key is the body's,
+// which is the scope of the PDF's keys, and below it the PDF's tree, each page placed where its embed shows it. The
+// pages that show in the viewport are read, and the others keep what was read of them.
+void appendPdf(StructurePass& pass, PrSemanticNode parent, PrSemanticTree* pdf) {
+    PrDomElement* body = prDomDocumentBody(pass.document);
+    PrSemanticNodeDesc root = prSemanticTreeNodeDesc(pdf, kPrSemanticRoot);
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_Document);
+    desc.name = root.name;
+    desc.language = root.language;
+    desc.key = body != nullptr ? keyOf(asNode(body)) : 0;
+    bool bounded = (pass.flags & PrHtmlSemanticsFlag_Bounds) != 0;
+    if (bounded && body != nullptr)
+        desc.bounds = viewportBounds(pass, body);
+    PrSemanticNode node = prSemanticTreeAppendNode(pass.structure, parent, &desc);
+    uint32_t pages = prSemanticTreePageCount(pdf);
+    RawArray<PrSemanticPlacement> placements;
+    for (uint32_t i = 0; i < pages; ++i) {
+        PrVec2 extent{};
+        PrDomElement* embed = htmlPdfPageElement(pass.window, i, &extent);
+        PrSemanticPlacement placement{.offset = {}, .scale = 1, .clip = PrRect{}};
+        if (embed != nullptr && extent.x > 0) {
+            PrDomRect box = prCssElementGetBoundingClientRect(embed);
+            PrRect shown = inViewport(pass, box);
+            if (!prRectIsEmpty(shown))
+                prSemanticTreeReadPage(pdf, i + 1);
+            placement.offset = PrVec2{float(box.x), float(box.y)};
+            placement.scale = float(box.width / double(extent.x));
+            placement.clip = bounded ? shown : PrRect{};
+        }
+        placements.push(placement);
+    }
+    if (pages == 0)
+        placements.push(PrSemanticPlacement{.offset = {}, .scale = 1, .clip = PrRect{}});
+    prSemanticTreeAppendTree(pass.structure, node, pdf, placements.data, placements.count);
+    placements.reset();
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -1582,7 +1620,10 @@ void prHtmlSemanticsAppend(PrHtmlPage* page, PrSemanticTree* tree, PrSemanticNod
     pass.documentUrl = prRawStringCopy(PrStringView{view.data, hash});
     prRawStringReset(&url);
     PrDomElement* root = prDomDocumentElement(pass.document);
-    if (root != nullptr) {
+    PrSemanticTree* pdf = htmlPdfSemantics(pass.window);
+    if (pdf != nullptr) {
+        appendPdf(pass, parent, pdf);
+    } else if (root != nullptr) {
         collectOwned(pass, prDomDocumentAsNode(pass.document));
         // The document's language is its root's (html/#language): the one that the root declares, or else the
         // document's default, which a content-language pragma or the Content-Language header gives.
