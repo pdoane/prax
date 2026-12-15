@@ -49,10 +49,12 @@ namespace pr_impl {
     X(GetDeviceProcAddr) \
     X(GetPhysicalDeviceFeatures2) \
     X(GetPhysicalDeviceFormatProperties) \
+    X(GetPhysicalDeviceImageFormatProperties2) \
     X(GetPhysicalDeviceMemoryProperties) \
     X(GetPhysicalDeviceProperties) \
     X(GetPhysicalDeviceProperties2) \
     X(GetPhysicalDeviceQueueFamilyProperties) \
+    X(GetPhysicalDeviceQueueFamilyProperties2) \
     X(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(GetPhysicalDeviceSurfaceFormatsKHR) \
     X(GetPhysicalDeviceSurfacePresentModesKHR) \
@@ -223,6 +225,7 @@ enum {
     VulkanMemorySource_Application,     // the application's functions (PrGpuVulkanOptions::allocate)
     VulkanMemorySource_Dedicated,       // an allocation of the device's for this resource alone
     VulkanMemorySource_Block,           // a range of a block of one of the device's pools
+    VulkanMemorySource_Imported,        // an allocation over memory that another API shares, for this image alone
 };
 typedef uint8_t VulkanMemorySource;
 
@@ -269,11 +272,15 @@ struct VulkanMemoryPool {
 
 // An image and its memory, held by the texture that made it and by each view of it, and freed with the last of them.
 // The image of a swap chain or of the application is not the device's to free.
+//
+// An image over memory that another API shares (PrGpuNativeTextureKind_Win32Handle) is only sampled, and stays in the
+// general layout, which every access of it takes, so that the other API writes it again without a transition.
 struct VulkanImage {
     VkImage image;
     VulkanMemory memory;
     uint32_t references;
     bool owned;
+    bool shared;
     PrGpuReleaseFn PR_NULLABLE release; // called when an adopted image's last reference is released
     void* PR_NULLABLE releaseContext;
 };
@@ -322,6 +329,10 @@ struct VulkanResource {
     bool presentable;           // an image of a swap chain, which alone takes the layout of a present
     RawArray<VulkanAttachmentView> attachments;
 
+    // The textures of a planar texture's planes, which go with it. A planar texture has no views of its own, and each
+    // plane's texture views its plane of the same image (`aspect`).
+    uint32_t planes[3];
+
     // An adopted buffer's release callback, called once it is freed.
     PrGpuReleaseFn PR_NULLABLE release;
     void* PR_NULLABLE releaseContext;
@@ -359,6 +370,7 @@ enum {
     VulkanUploadKind_Copy,          // copies from the staging's open block into a buffer or a texture
     VulkanUploadKind_Fill,          // fills a new buffer with zeros
     VulkanUploadKind_Initialize,    // moves a new texture into the layout of shader reads
+    VulkanUploadKind_Acquire,       // acquires a texture that another API shares from the external queue family
 };
 typedef uint8_t VulkanUploadKind;
 
@@ -520,6 +532,21 @@ struct VulkanDevice : GpuSharedDevice {
     VkDevice device;
     VkQueue queue;
     uint32_t queueFamily;
+
+    // The queue that decodes video (pr/gpu_video.h), its family, and the codec operations that it decodes, or none.
+    // Submissions to it hold `decodeLock`, as its decoders submit from the threads that they are used on, and each
+    // signals `decodeTimeline` with the next `decodeIssued`, so that the values rise in the order of the submissions.
+    VkQueue decodeQueue;
+    uint32_t decodeQueueFamily;
+    VkVideoCodecOperationFlagsKHR decodeOperations;
+    PrMutex decodeLock;
+    VkSemaphore decodeTimeline;
+    uint64_t decodeIssued;
+
+    // The value of `decodeTimeline` that the next submission to `queue` waits for, where a decoded picture is handed
+    // over (vulkanWaitForDecode), and the value that a submission waited for last. Guarded by `mutex`.
+    uint64_t decodeAwaited;
+    uint64_t decodeWaited;
     VkDebugUtilsMessengerEXT messenger;
     Atomic<bool> lost;
     char adapter[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
@@ -531,6 +558,8 @@ struct VulkanDevice : GpuSharedDevice {
     VulkanExtensionFlags extensions;
     VulkanFeatures enabled;
     bool localRead;                 // true if a draw reads its target as an input attachment
+    bool importsShared;             // imports the memory of textures that Direct3D shares by handle
+    bool importsSharedPlanar;       // and of those of planar formats
     bool bindless;                  // has PrGpuFeatureFlag_Bindless
     uint32_t scratchAlignment;      // of an acceleration structure build's scratch, with PrGpuFeatureFlag_RayQuery
 

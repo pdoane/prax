@@ -19,6 +19,7 @@
 
 #include "gpu/backends/vulkan/src/vulkan_commands.h"
 #include "gpu/backends/vulkan/src/vulkan_memory.h"
+#include "gpu/backends/vulkan/src/vulkan_platform.h"
 
 namespace pr_impl {
 
@@ -27,10 +28,12 @@ namespace {
 // The alignment of an upload within its staging block, which a copy into a texture of any format accepts.
 constexpr uint64_t kUploadAlignment = 16;
 
-void writeImage(VulkanDevice* d, uint32_t slot, VkImageView view, bool storage) {
+// Writes the descriptor of a view into `slot`: a storage image, which is in the general layout, or a sampled image, in
+// the read-only layout unless its image is `shared` (VulkanImage::shared).
+void writeImage(VulkanDevice* d, uint32_t slot, VkImageView view, bool storage, bool shared) {
     VkDescriptorImageInfo image{};
     image.imageView = view;
-    image.imageLayout = storage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+    image.imageLayout = storage || shared ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
     VkWriteDescriptorSet write{};
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     write.dstSet = d->set;
@@ -64,6 +67,13 @@ void releaseImage(VulkanDevice* d, VulkanImage* held) {
 
 // Frees what a slot holds, and the slot. Called with the device's mutex held.
 void freeSlot(VulkanDevice* d, uint32_t slot) {
+    // A planar texture's planes go with it.
+    uint32_t planes[3] = {};
+    prMemCopy(planes, vulkanResourceAt(d, slot).planes, sizeof(planes));
+    for (uint32_t plane : planes) {
+        if (plane != 0)
+            freeSlot(d, plane);
+    }
     VulkanResource& r = vulkanResourceAt(d, slot);
     for (uint32_t i = 0; i < r.attachments.count; ++i)
         d->vk.DestroyImageView(d->device, r.attachments.data[i].view, nullptr);
@@ -166,16 +176,21 @@ VkComponentMapping componentsOf(PrGpuFormat format) {
     }
 }
 
-VkResult createView(VulkanDevice* d, VkImage image, PrGpuFormat format, VkImageViewType type, uint32_t firstLevel,
-        uint32_t levels, uint32_t firstLayer, uint32_t layers, VkImageView* out) {
+// Creates a view of `format` of the aspects `aspect` of an image: the color of most images, the depth of an image with
+// depth, and a plane of a planar image. The view is used for `usage` alone, rather than for every usage of the image,
+// some of which its format may not support, as a plane's format does not support an adopted picture's video decoding.
+VkResult createView(VulkanDevice* d, VkImage image, PrGpuFormat format, VkImageAspectFlags aspect,
+        VkImageViewType type, uint32_t firstLevel, uint32_t levels, uint32_t firstLayer, uint32_t layers,
+        VkImageUsageFlags usage, VkImageView* out) {
+    VkImageViewUsageCreateInfo viewUsage{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = usage};
     VkImageViewCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.pNext = &viewUsage;
     info.image = image;
     info.viewType = type;
     info.format = vulkanFormat(format);
     info.components = componentsOf(format);
     // A view that shaders read takes the depth of a format with depth and stencil.
-    VkImageAspectFlags aspect = vulkanAspect(format);
     if ((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0)
         info.subresourceRange.aspectMask = VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT);
     else
@@ -187,17 +202,51 @@ VkResult createView(VulkanDevice* d, VkImage image, PrGpuFormat format, VkImageV
     return d->vk.CreateImageView(d->device, &info, nullptr, out);
 }
 
-// Writes a texture's views and descriptors into its slots. Returns Limit if no slot is left for its storage image.
-// Called with the device's mutex held.
+// Makes the textures of the planes of the planar texture at `slot`: for each, a slot that holds a reference to the
+// image, with a view of its plane in the plane's format. The planes go with the texture, also when this fails. Called
+// with the device's mutex held.
+PrStatus describePlanes(VulkanDevice* d, uint32_t slot) {
+    PrGpuTextureDesc desc = vulkanResourceAt(d, slot).textureDesc;
+    for (uint32_t plane = 0; plane < prGpuFormatPlaneCount(desc.format); ++plane) {
+        uint32_t view = vulkanSlotTake(d);
+        if (view == 0)
+            return PrStatus_Limit;
+        VulkanResource& parent = vulkanResourceAt(d, slot);
+        parent.planes[plane] = view;
+        ++parent.held->references;
+        PrUVec2 shift = prGpuFormatPlaneShift(desc.format, plane);
+        PrUVec2 extent{
+            (desc.extent.width + (1u << shift.x) - 1) >> shift.x,
+            (desc.extent.height + (1u << shift.y) - 1) >> shift.y,
+        };
+        VulkanResource& r = vulkanResourceAt(d, view);
+        r.kind = VulkanSlotKind_Texture;
+        r.held = parent.held;
+        r.image = parent.image;
+        r.aspect = VkImageAspectFlags(VK_IMAGE_ASPECT_PLANE_0_BIT << plane);
+        r.textureDesc = prGpuTextureDesc2d(prGpuFormatPlane(desc.format, plane), extent, PrGpuTextureUsageFlag_Sampled);
+        if (!vulkanCheck(d, createView(d, r.image, r.textureDesc.format, r.aspect, VK_IMAGE_VIEW_TYPE_2D, 0, 1, 0, 1,
+                VK_IMAGE_USAGE_SAMPLED_BIT, &r.view)))
+            return PrStatus_Limit;
+        writeImage(d, view, r.view, false, r.held->shared);
+    }
+    return PrStatus_Ok;
+}
+
+// Writes a texture's views and descriptors into its slots, or for a planar texture, makes the textures of its planes,
+// which have them. Returns Limit if no slot is left for its storage image or its planes. Called with the device's mutex
+// held.
 PrStatus describeTexture(VulkanDevice* d, uint32_t slot) {
     VulkanResource& r = vulkanResourceAt(d, slot);
     const PrGpuTextureDesc& desc = r.textureDesc;
+    if (prGpuFormatFamily(desc.format) == PrGpuFormatFamily_Planar)
+        return describePlanes(d, slot);
     uint32_t layers = desc.kind == PrGpuTextureKind_3d ? 1 : desc.extent.depth;
     if ((desc.usage & PrGpuTextureUsageFlag_Sampled) != 0) {
-        if (!vulkanCheck(d, createView(d, r.image, desc.format, viewTypeOf(desc.kind), r.firstLevel, desc.levels,
-                r.firstLayer, layers, &r.view)))
+        if (!vulkanCheck(d, createView(d, r.image, desc.format, r.aspect, viewTypeOf(desc.kind), r.firstLevel,
+                desc.levels, r.firstLayer, layers, VK_IMAGE_USAGE_SAMPLED_BIT, &r.view)))
             return PrStatus_Limit;
-        writeImage(d, slot, r.view, false);
+        writeImage(d, slot, r.view, false, r.held->shared);
     }
     if ((desc.usage & PrGpuTextureUsageFlag_Storage) != 0) {
         uint32_t storage = vulkanSlotTake(d);
@@ -211,13 +260,14 @@ PrStatus describeTexture(VulkanDevice* d, uint32_t slot) {
             type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         else
             type = viewTypeOf(desc.kind);
-        VkResult result = createView(d, r.image, desc.format, type, r.firstLevel, 1, r.firstLayer, layers, &s.view);
+        VkResult result = createView(d, r.image, desc.format, r.aspect, type, r.firstLevel, 1, r.firstLayer, layers,
+            VK_IMAGE_USAGE_STORAGE_BIT, &s.view);
         if (!vulkanCheck(d, result)) {
             releaseSlot(d, storage);
             return PrStatus_Limit;
         }
         vulkanResourceAt(d, slot).storage = storage;
-        writeImage(d, storage, s.view, true);
+        writeImage(d, storage, s.view, true, false);
     }
     return PrStatus_Ok;
 }
@@ -419,6 +469,10 @@ PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuT
         info.pNext = &formats;
         info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     }
+    // A planar image is viewed through its planes, each in the format of its plane, whose usage the planar format may
+    // lack.
+    if (prGpuFormatFamily(desc->format) == PrGpuFormatFamily_Planar)
+        info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
     VkImage image = VK_NULL_HANDLE;
     if (!vulkanCheck(d, d->vk.CreateImage(d->device, &info, nullptr, &image)))
         return PrStatus_Limit;
@@ -532,19 +586,108 @@ bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTexture
     return true;
 }
 
-// Adopts an application's VkImage without taking ownership, and creates its own views of it.
+// Makes an image of `desc` over the memory of the Direct3D texture that the NT handle `handle` shares, into `out`.
+// Returns NotSupported if the device cannot import the texture's memory.
+PrStatus importShared(VulkanDevice* d, void* handle, const PrGpuTextureDesc* desc, VulkanImage* out) {
+    VkExternalMemoryImageCreateInfo external{
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT,
+    };
+    VkImageCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .pNext = &external,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = vulkanFormat(desc->format),
+        .extent = VkExtent3D{desc->extent.width, desc->extent.height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = imageUsageOf(desc->usage),
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    // A planar image is viewed through its planes, as a planar texture that the device makes is.
+    if (prGpuFormatFamily(desc->format) == PrGpuFormatFamily_Planar)
+        info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+    // The image's format and usage import the texture's memory only where the adapter says so.
+    VkPhysicalDeviceExternalImageFormatInfo externalInfo{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT,
+    };
+    VkPhysicalDeviceImageFormatInfo2 formatInfo{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+        .pNext = &externalInfo,
+        .format = info.format,
+        .type = info.imageType,
+        .tiling = info.tiling,
+        .usage = info.usage,
+        .flags = info.flags,
+    };
+    VkExternalImageFormatProperties externalProperties{.sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+    VkImageFormatProperties2 properties{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+        .pNext = &externalProperties,
+    };
+    VkResult supported = d->vk.GetPhysicalDeviceImageFormatProperties2(d->physical, &formatInfo, &properties);
+    if (supported != VK_SUCCESS || (externalProperties.externalMemoryProperties.externalMemoryFeatures &
+            VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0)
+        return PrStatus_NotSupported;
+    VkImage image = VK_NULL_HANDLE;
+    if (!vulkanCheck(d, d->vk.CreateImage(d->device, &info, nullptr, &image)))
+        return PrStatus_NotSupported;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    if (!vulkanCheck(d, vulkanSharedMemoryImport(d, handle, image, &memory))) {
+        d->vk.DestroyImage(d->device, image, nullptr);
+        return PrStatus_NotSupported;
+    }
+    *out = VulkanImage{
+        .image = image,
+        .memory = VulkanMemory{.memory = memory, .source = VulkanMemorySource_Imported},
+        .owned = true,
+        .shared = true,
+    };
+    return PrStatus_Ok;
+}
+
+// Adopts an application's VkImage without taking ownership, or imports a texture that Direct3D shares, and creates its
+// own views of it: of its planes, for an image of a planar format. A shared texture is acquired from the external queue
+// family by the next command buffer.
 PrStatus textureAdopt(PrGpuDevice* device, const PrGpuNativeTexture* native, const PrGpuTextureDesc* desc,
         PrGpuReleaseFn PR_NULLABLE release, void* PR_NULLABLE context, PrGpuTexture* out) {
     VulkanDevice* d = vulkanDevice(device);
+    *out = PrGpuTexture{};
+    bool shared = native->kind == PrGpuNativeTextureKind_Win32Handle;
+    bool planar = prGpuFormatFamily(desc->format) == PrGpuFormatFamily_Planar;
+    if (shared && planar && !d->importsSharedPlanar)
+        return PrStatus_NotSupported;
+    if ((planar || shared) && (desc->kind != PrGpuTextureKind_2d || desc->levels != 1 || desc->samples != 1 ||
+            (desc->usage & ~PrGpuTextureUsageFlag_Sampled) != 0 ||
+            !prGpuDeviceSupportsFormat(device, desc->format, desc->usage)))
+        return PrStatus_NotSupported;
+    VulkanImage image{.image = reinterpret_cast<VkImage>(native->vulkan)};
+    if (shared) {
+        PrStatus status = importShared(d, native->win32Handle, desc, &image);
+        if (status != PrStatus_Ok)
+            return status;
+    }
+    image.release = release;
+    image.releaseContext = context;
     prMutexLock(&d->mutex);
-    uint32_t slot = vulkanTextureAdd(d, reinterpret_cast<VkImage>(native->vulkan), desc);
-    if (slot != 0) {
-        vulkanResourceAt(d, slot).held->release = release;
-        vulkanResourceAt(d, slot).held->releaseContext = context;
+    uint32_t slot = vulkanTextureAdd(d, image, desc);
+    if (slot != 0 && shared) {
+        VulkanUpload acquire{};
+        acquire.kind = VulkanUploadKind_Acquire;
+        acquire.target = slot;
+        d->uploads.push(acquire);
     }
     prMutexUnlock(&d->mutex);
     *out = PrGpuTexture{slot};
     return slot != 0 ? PrStatus_Ok : PrStatus_Limit;
+}
+
+// A planar texture's plane is the slot of the texture over it.
+PrGpuTexture texturePlane(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane) {
+    return PrGpuTexture{vulkanResourceAt(vulkanDevice(device), texture.id).planes[plane]};
 }
 
 // A buffer's native object is its VkBuffer.
@@ -589,6 +732,13 @@ void textureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTexture
         uint32_t rowBytes, uint32_t layerBytes) {
     VulkanDevice* d = vulkanDevice(device);
     const VulkanResource& r = vulkanResourceAt(d, texture.id);
+    // A region of a planar texture is in the texture over its plane.
+    if (prGpuFormatFamily(r.textureDesc.format) == PrGpuFormatFamily_Planar) {
+        PrGpuTextureRegion inPlane = *region;
+        inPlane.plane = 0;
+        textureUpload(device, PrGpuTexture{r.planes[region->plane]}, &inPlane, data, rowBytes, layerBytes);
+        return;
+    }
     PrGpuFormatBlock block = prGpuFormatBlock(r.textureDesc.format);
     uint32_t blockRows = (region->extent.height + block.height - 1) / block.height;
     uint32_t blockColumns = (region->extent.width + block.width - 1) / block.width;
@@ -690,8 +840,9 @@ bool supportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureU
     const VulkanDevice* d = vulkanDevice(device);
     if (vulkanFormat(format) == VK_FORMAT_UNDEFINED)
         return false;
-    bool compressed = prGpuFormatIsCompressed(format);
-    if (compressed && (usage & ~PrGpuTextureUsageFlag_Sampled))
+    // A compressed or planar texture is only sampled.
+    bool sampledOnly = prGpuFormatIsCompressed(format) || prGpuFormatFamily(format) == PrGpuFormatFamily_Planar;
+    if (sampledOnly && (usage & ~PrGpuTextureUsageFlag_Sampled))
         return false;
     bool depth = prGpuFormatIsDepthStencil(format);
     if ((usage & PrGpuTextureUsageFlag_DepthStencil) && !depth)
@@ -741,6 +892,14 @@ void vulkanName(VulkanDevice* d, VkObjectType type, uint64_t handle, PrStringVie
 
 VkFormat vulkanFormat(PrGpuFormat format) {
     switch (prGpuFormatStored(format)) {
+        case PrGpuFormat_Gbr8Biplanar420:
+            return VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+        case PrGpuFormat_Gbr10Biplanar420:
+            return VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
+        case PrGpuFormat_Gbr16Biplanar420:
+            return VK_FORMAT_G16_B16R16_2PLANE_420_UNORM;
+        case PrGpuFormat_Gbr8Triplanar420:
+            return VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
         case PrGpuFormat_R8:
             return VK_FORMAT_R8_UNORM;
         case PrGpuFormat_Rg8:
@@ -941,6 +1100,12 @@ VkImageAspectFlags vulkanAspect(PrGpuFormat format) {
             return VK_IMAGE_ASPECT_DEPTH_BIT;
         case PrGpuFormat_D32FS8:
             return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+        case PrGpuFormat_Gbr8Biplanar420:
+        case PrGpuFormat_Gbr10Biplanar420:
+        case PrGpuFormat_Gbr16Biplanar420:
+            return VK_IMAGE_ASPECT_PLANE_0_BIT | VK_IMAGE_ASPECT_PLANE_1_BIT;
+        case PrGpuFormat_Gbr8Triplanar420:
+            return VK_IMAGE_ASPECT_PLANE_0_BIT | VK_IMAGE_ASPECT_PLANE_1_BIT | VK_IMAGE_ASPECT_PLANE_2_BIT;
         default:
             return VK_IMAGE_ASPECT_COLOR_BIT;
     }
@@ -970,6 +1135,14 @@ VkImageLayout vulkanImageLayout(PrGpuAccessFlags access, bool presentable) {
     if ((access & ~uint32_t(PrGpuAccessFlag_Discard)) == PrGpuAccessFlag_Present && !presentable)
         return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     return vulkanLayoutFromAccess(access);
+}
+
+VkImageLayout vulkanTextureLayout(const VulkanResource& r, PrGpuAccessFlags access) {
+    if (r.held->shared)
+        return VK_IMAGE_LAYOUT_GENERAL;
+    if ((access & PrGpuAccessFlag_Discard) != 0)
+        return VK_IMAGE_LAYOUT_UNDEFINED;
+    return vulkanImageLayout(access, r.presentable);
 }
 
 uint32_t vulkanSlotTake(VulkanDevice* d) {
@@ -1077,6 +1250,18 @@ void vulkanUploadsRecord(VulkanDevice* d, VulkanCommands* c, VkCommandBuffer buf
         imageDependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
         imageDependency.imageMemoryBarrierCount = 1;
         imageDependency.pImageMemoryBarriers = &barrier;
+        if (upload.kind == VulkanUploadKind_Acquire) {
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+            barrier.dstQueueFamilyIndex = d->queueFamily;
+            barrier.subresourceRange = VkImageSubresourceRange{target.aspect, 0, 1, 0, 1};
+            d->vk.CmdPipelineBarrier2(buffer, &imageDependency);
+            continue;
+        }
         if (upload.kind == VulkanUploadKind_Initialize) {
             barrier.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
             barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -1180,18 +1365,19 @@ VkImageView vulkanAttachmentView(VulkanDevice* d, uint32_t slot, uint8_t level, 
     return view.view;
 }
 
-uint32_t vulkanTextureAdd(VulkanDevice* d, VkImage image, const PrGpuTextureDesc* desc) {
+uint32_t vulkanTextureAdd(VulkanDevice* d, const VulkanImage& image, const PrGpuTextureDesc* desc) {
     VulkanImage* held = alloc<VulkanImage>();
-    *held = VulkanImage{.image = image, .references = 1};
+    *held = image;
+    held->references = 1;
     uint32_t slot = vulkanSlotTake(d);
     if (slot == 0) {
-        prMemoryFree(held);
+        releaseImage(d, held);
         return 0;
     }
     VulkanResource& r = vulkanResourceAt(d, slot);
     r.kind = VulkanSlotKind_Texture;
     r.held = held;
-    r.image = image;
+    r.image = image.image;
     r.aspect = vulkanAspect(desc->format);
     r.textureDesc = *desc;
     r.textureDesc.name = PrStringView{};
@@ -1260,6 +1446,7 @@ void vulkanResourceFunctions(VulkanDevice* d) {
     d->textureStorageHandleFn = textureStorageHandle;
     d->textureNativeFn = textureNative;
     d->textureAdoptFn = textureAdopt;
+    d->texturePlaneFn = texturePlane;
     d->bufferNativeFn = bufferNative;
     d->bufferAdoptFn = bufferAdopt;
     d->textureUploadFn = textureUpload;

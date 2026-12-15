@@ -133,10 +133,16 @@ struct GpuMetalResource {
         PrGpuBufferDesc buffer;
         PrGpuTextureDesc texture;
     };
-    id PR_NULLABLE object;              // id<MTLBuffer> or id<MTLTexture>, retained
+    id PR_NULLABLE object;              // id<MTLBuffer> or id<MTLTexture>, retained, or nil for a planar texture
 
     // An adopted texture's release callback, called once the texture and its views are freed. Each holds a reference.
     GpuSharedAdoption* PR_NULLABLE adoption;
+
+    // A texture of a planar format: its IOSurfaceRef, retained, the id<MTLTexture> over each of its planes, retained,
+    // which uploads write, and the slot of each, which shaders sample.
+    id PR_NULLABLE surface;
+    id PR_NULLABLE planes[3];
+    uint32_t planeIds[3];               // the slots of the textures of its planes, which go with it
 };
 
 // A pipeline of either kind, with the state that a render encoder sets for it.

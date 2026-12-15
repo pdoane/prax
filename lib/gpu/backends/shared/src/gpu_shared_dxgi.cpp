@@ -310,6 +310,9 @@ DXGI_FORMAT gpuDxgiFormat(PrGpuFormat format) {
         case PrGpuFormat_Bc6HSfloat: return DXGI_FORMAT_BC6H_SF16;
         case PrGpuFormat_Bc7: return DXGI_FORMAT_BC7_UNORM;
         case PrGpuFormat_Bc7Srgb: return DXGI_FORMAT_BC7_UNORM_SRGB;
+        case PrGpuFormat_Gbr8Biplanar420: return DXGI_FORMAT_NV12;
+        case PrGpuFormat_Gbr10Biplanar420: return DXGI_FORMAT_P010;
+        case PrGpuFormat_Gbr16Biplanar420: return DXGI_FORMAT_P016;
         default: return DXGI_FORMAT_UNKNOWN;
     }
 }
@@ -320,6 +323,10 @@ PrGpuFormat gpuDxgiFormatFromDxgi(DXGI_FORMAT format) {
             return PrGpuFormat(f);
     }
     return PrGpuFormat_None;
+}
+
+bool gpuDxgiIsPlanar(DXGI_FORMAT format) {
+    return format == DXGI_FORMAT_NV12 || format == DXGI_FORMAT_P010 || format == DXGI_FORMAT_P016;
 }
 
 DXGI_FORMAT gpuDxgiVertexFormat(PrGpuVertexFormat format) {

@@ -186,9 +186,11 @@ void gpuSharedDeviceInit(GpuSharedDevice* device) {
     prMutexInit(&device->mutex);
     prMutexInit(&device->stageMutex);
     prConditionInit(&device->stageSignal);
+    prGpuDeviceWorkInit(device);
 }
 
 void gpuSharedDeviceReset(GpuSharedDevice* device) {
+    prGpuDeviceWorkReset(device);
     for (uint32_t i = 0; i < device->mipmapPipelines.count; ++i)
         device->pipelineReleaseFn(device, device->mipmapPipelines.data[i].pipeline);
     device->mipmapPipelines.reset();

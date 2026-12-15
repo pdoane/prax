@@ -415,6 +415,19 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
     return true;
 }
 
+// Adds to `waits` the wait for the decode timeline that the next submission owes, if any. Called with the mutex held.
+void takeDecodeWait(VulkanDevice* d, RawArray<VkSemaphoreSubmitInfo>& waits) {
+    if (d->decodeAwaited <= d->decodeWaited)
+        return;
+    VkSemaphoreSubmitInfo decoded{};
+    decoded.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+    decoded.semaphore = d->decodeTimeline;
+    decoded.value = d->decodeAwaited;
+    decoded.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    waits.push(decoded);
+    d->decodeWaited = d->decodeAwaited;
+}
+
 PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
@@ -452,6 +465,7 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
         gpuSharedStagingSubmitted(&d->staging, c->fence);
     RawArray<VkSemaphoreSubmitInfo> waits;
     RawArray<VkSemaphoreSubmitInfo> signals;
+    takeDecodeWait(d, waits);
     VkSemaphoreSubmitInfo timeline{};
     timeline.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
     timeline.semaphore = d->timeline;
@@ -518,12 +532,17 @@ void commandsCancel(PrGpuCommands* commands) {
     timeline.semaphore = d->timeline;
     timeline.value = c->fence;
     timeline.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    RawArray<VkSemaphoreSubmitInfo> waits;
+    takeDecodeWait(d, waits);
     VkSubmitInfo2 submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.waitSemaphoreInfoCount = waits.count;
+    submit.pWaitSemaphoreInfos = waits.data;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &timeline;
     if (!d->lost.load())
         vulkanCheck(d, d->vk.QueueSubmit2(d->queue, 1, &submit, VK_NULL_HANDLE));
+    waits.reset();
     vulkanPend(d, c);
     prMutexUnlock(&d->mutex);
 }
@@ -599,8 +618,9 @@ void commandsSetTexture(PrGpuCommands* commands, uint32_t slot, PrGpuTexture tex
     VulkanDevice* d = vulkanDevice(c->device);
     c->slots.textures[slot] = VkDescriptorImageInfo{};
     if (texture.id != 0) {
-        VkImageView view = vulkanResourceAt(d, texture.id).view;
-        c->slots.textures[slot] = VkDescriptorImageInfo{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL};
+        const VulkanResource& r = vulkanResourceAt(d, texture.id);
+        VkImageLayout layout = vulkanTextureLayout(r, PrGpuAccessFlag_ShaderRead);
+        c->slots.textures[slot] = VkDescriptorImageInfo{VK_NULL_HANDLE, r.view, layout};
     }
     c->slots.samplers[slot] = VkDescriptorImageInfo{};
     if (sampler.id != 0)
@@ -695,8 +715,8 @@ void commandsCopyTexture(PrGpuCommands* commands, PrGpuTexture source,
     copy.dstSubresource = layersOf(to, *targetRegion);
     copy.dstOffset = offsetOf(to, *targetRegion);
     copy.extent = extentOf(from, *sourceRegion);
-    d->vk.CmdCopyImage(vulkanCommands(commands)->buffer, from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to.image,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    d->vk.CmdCopyImage(vulkanCommands(commands)->buffer, from.image,
+        vulkanTextureLayout(from, PrGpuAccessFlag_CopyRead), to.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 }
 
 VkBufferImageCopy bufferCopyOf(const VulkanResource& texture, const PrGpuTextureRegion& region, uint64_t offset,
@@ -732,8 +752,8 @@ void commandsCopyTextureToBuffer(PrGpuCommands* commands, PrGpuTexture source,
     VulkanDevice* d = vulkanDevice(device);
     const VulkanResource& from = vulkanResourceAt(d, source.id);
     VkBufferImageCopy copy = bufferCopyOf(from, *sourceRegion, targetOffset, rowBytes, layerBytes);
-    d->vk.CmdCopyImageToBuffer(vulkanCommands(commands)->buffer, from.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        vulkanResourceAt(d, target.id).buffer, 1, &copy);
+    d->vk.CmdCopyImageToBuffer(vulkanCommands(commands)->buffer, from.image,
+        vulkanTextureLayout(from, PrGpuAccessFlag_CopyRead), vulkanResourceAt(d, target.id).buffer, 1, &copy);
 }
 
 void commandsOnDone(PrGpuCommands* commands, PrGpuDoneFn done, void* PR_NULLABLE context) {
@@ -850,11 +870,8 @@ void commandsTextureBarrier(PrGpuCommands* commands, PrGpuTexture texture,
     barrier.srcAccessMask = writesOf(source.accesses);
     barrier.dstStageMask = target.stages;
     barrier.dstAccessMask = target.accesses;
-    if ((before & PrGpuAccessFlag_Discard) != 0)
-        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    else
-        barrier.oldLayout = vulkanImageLayout(before, r.presentable);
-    barrier.newLayout = vulkanImageLayout(after, r.presentable);
+    barrier.oldLayout = vulkanTextureLayout(r, before);
+    barrier.newLayout = vulkanTextureLayout(r, after & ~uint32_t(PrGpuAccessFlag_Discard));
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = r.image;
@@ -1608,15 +1625,31 @@ void vulkanUploadsSubmit(VulkanDevice* d) {
     timeline.semaphore = d->timeline;
     timeline.value = c->fence;
     timeline.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    RawArray<VkSemaphoreSubmitInfo> waits;
+    takeDecodeWait(d, waits);
     VkSubmitInfo2 submit{};
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.waitSemaphoreInfoCount = waits.count;
+    submit.pWaitSemaphoreInfos = waits.data;
     submit.commandBufferInfoCount = 1;
     submit.pCommandBufferInfos = &buffer;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &timeline;
     if (!d->lost.load())
         vulkanCheck(d, d->vk.QueueSubmit2(d->queue, 1, &submit, VK_NULL_HANDLE));
+    waits.reset();
     vulkanPend(d, c);
+}
+
+void vulkanWaitForDecode(VulkanDevice* d, uint64_t value) {
+    prMutexLock(&d->mutex);
+    if (value > d->decodeAwaited)
+        d->decodeAwaited = value;
+    prMutexUnlock(&d->mutex);
+}
+
+VkCommandBuffer vulkanCommandBuffer(PrGpuCommands* commands) {
+    return vulkanCommands(commands)->buffer;
 }
 
 void vulkanCompletionRun(void* PR_NULLABLE context) {
