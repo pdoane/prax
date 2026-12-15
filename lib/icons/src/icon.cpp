@@ -229,6 +229,7 @@ inline constexpr IconData kIconData[PrIconKind_Count] = {
     {"window-minimize", "M3 12h18", false},
     {"window-maximize", "M3 3h18v18H3z", false},
     {"window-restore", "M3 7h14v14H3zM7 7V3h14v14h-4", false},
+    {"panel-left", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18", false},
 };
 
 } // namespace

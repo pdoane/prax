@@ -1,5 +1,5 @@
-// Studio Kit's images: pictures fitted into their boxes. A picture is an image's texture source, or a texture on the
-// GPU device that renders the window, such as the color of a 3D view.
+// Studio Kit's images: pictures fitted into their boxes. A picture is an image's texture source, a texture on the GPU
+// device that renders the window, such as the color of a 3D view, or a drawing, such as a page of a document.
 
 #pragma once
 
@@ -78,6 +78,22 @@ typedef struct PrKitTexture {
 // Creates a texture widget under `parent`. It is styled as an image widget is. The texture is fitted into its box and
 // clipped to it. It is layered, scrolled and clipped with the rest of the tree, as any image is.
 PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture, PrKitImageStyle style);
+
+// The content of a drawing widget: a frozen list that draws a picture over `extent`, from the origin, such as a page of
+// a document that a list of thumbnails shows, over `background`, which fills the extent, as a page's paper, unless it
+// is transparent. Without a list, the widget shows the background alone, as for a page not drawn yet.
+typedef struct PrKitDrawing {
+    PrUiKey key;
+    PrDrawList* PR_NULLABLE list;
+    PrVec2 extent;
+    PrColor background;
+} PrKitDrawing;
+
+// Creates a drawing widget under `parent`, which holds a reference to the list while it shows it. It is styled as an
+// image widget is, whose image is `extent` px. The widget shows the list as a list source (prDrawSourceList): a
+// renderer renders the list once at the size that the widget shows it, and draws that rendering while the list and the
+// size stay the same, so that a drawing of much detail, shown small, costs a picture's draw in each frame.
+PrLayoutNode prKitDrawing(PrKit* kit, PrLayoutNode parent, PrKitDrawing drawing, PrKitImageStyle style);
 
 #if defined(__cplusplus)
 }

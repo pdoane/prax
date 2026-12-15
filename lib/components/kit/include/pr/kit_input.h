@@ -165,6 +165,7 @@ typedef struct PrKitTextField {
     PrStringView text;
     PrTextEditBuffer* PR_NULLABLE buffer; // holds the text instead of `text`, for a caller that owns a buffer
     PrStringView placeholder;             // shown faint while the text is empty; names the field if nothing else does
+    PrStringView name;                    // the accessible name, in place of the label of the row that holds the field
     PrIconKind icon;                      // before the text, or none
 
     // Earlier lines, oldest first, that Up and Down recall into the field, as a console's history.

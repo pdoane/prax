@@ -728,6 +728,16 @@ void tooltipIfCut(PrKit& kit, PrLayoutNode label, PrStringView text) {
         prKitTooltip(&kit, label, {.text = text});
 }
 
+// Returns the scroll offset of a view whose rows are `rowHeight` px high, `tiles` to a row, that brings the row of
+// `index` into a scrollport `port` px high, scrolled to `offset`, by the smallest scroll: `offset` itself if the row
+// shows whole.
+float revealOffset(float offset, float port, float rowHeight, uint32_t tiles, uint32_t index) {
+    float top = rowHeight * float(index / tiles);
+    if (top < offset)
+        return top;
+    return top + rowHeight > offset + port ? top + rowHeight - port : offset;
+}
+
 // Returns the space that a row keeps clear inside its end for an overlay scrollbar, which would otherwise cover its
 // last cell, while its view can scroll vertically, or zero if scrollbars take up their own space. The row itself still
 // spans the whole view.
@@ -803,8 +813,7 @@ PrLayoutNode listView(PrKit& kit, PrLayoutNode parent, PrUiKey key, uint32_t cou
         // Scroll by the smallest amount that brings the lead's row into the window, even if the key left the lead where
         // it was, as Up does at the first row.
         if (v.edit.op != PrKitSelectionOp_None && measured && reveal) {
-            float top = rowHeight * float(v.selection->lead / tiles);
-            float to = top < offset ? top : top + rowHeight > offset + port ? top + rowHeight - port : offset;
+            float to = revealOffset(offset, port, rowHeight, tiles, v.selection->lead);
             if (to != offset) {
                 offset = to;
                 prLayoutNodeSetScroll(tree, view, PrLayoutVec{scroll.x, prLayoutUnitFromPx(offset)});
@@ -899,6 +908,7 @@ PrLayoutNode rowOf(PrKit* kit, View& v, const PrKitRow& row, PrLayoutNode* PR_NU
     }
     PrSemanticRole role = place != nullptr ? PrSemanticRole_TreeItem : PrSemanticRole_Option;
     PrSemanticNodeDesc desc = prSemanticNodeDescDefault(role);
+    desc.name = row.name;
     desc.states = PrSemanticStateFlag_Selectable | (row.selected ? PrSemanticStateFlag_Selected : 0);
     desc.actions = PrSemanticActionFlag_Select;
     if (place != nullptr) {
@@ -933,7 +943,7 @@ PrLayoutNode prKitListView(PrKit* kit, PrLayoutNode parent, PrKitListView list, 
     View v{.selection = list.selection};
     PrLayoutNode view = listView(k, parent, list.key, list.count, style, ViewShape{.place = style.place}, v);
     kitProvide<View>(k, view, KitContext_View) = v;
-    kitDeclare(k, view, PrSemanticRole_Listbox);
+    kitDeclare(k, view, PrSemanticRole_Listbox, list.name);
     return view;
 }
 
@@ -941,6 +951,22 @@ PrKitRowWindow prKitListWindow(const PrKit* kit, PrLayoutNode view) {
     const View* v = findView(*kit, view);
     PR_ASSERT(v != nullptr);
     return PrKitRowWindow{.first = v->first, .count = v->count};
+}
+
+bool prKitListReveal(PrKit* kit, PrLayoutNode view, uint32_t index) {
+    const View* v = findView(*kit, view);
+    PR_ASSERT(v != nullptr);
+    PrVec2 port{};
+    if (!prUiScrollport(kit->ui, view, PrUiAxisFlag_Y, &port))
+        return false;
+    PrLayoutVec scroll = prLayoutNodeScroll(kit->tree, view);
+    float offset = prLayoutUnitToPx(scroll.y);
+    float to = revealOffset(offset, port.y, v->rowHeight, v->tiles, index);
+    if (to == offset)
+        return true;
+    prLayoutNodeSetScroll(kit->tree, view, PrLayoutVec{scroll.x, prLayoutUnitFromPx(to)});
+    prUiRequestRound(kit->ui, PrUiRoundTiming_ThisFrame);
+    return true;
 }
 
 bool prKitSelectionEdited(const PrKit* kit, PrLayoutNode view, PrKitSelectionEdit* edit) {
@@ -994,6 +1020,11 @@ PrLayoutNode prKitListTile(PrKit* kit, PrLayoutNode view, PrKitTile tile) {
     prLayoutTreeFrameSetStyle(tree, node, record);
     kitProvide<ItemCell>(k, node, KitContext_Item).selected = tile.selected;
     applyClick(k, v, tile.index, node);
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(PrSemanticRole_Option);
+    desc.name = tile.name;
+    desc.states = PrSemanticStateFlag_Selectable | (tile.selected ? PrSemanticStateFlag_Selected : 0);
+    desc.actions = PrSemanticActionFlag_Select;
+    prUiSetSemantics(ui, node, &desc);
     return node;
 }
 
@@ -1061,7 +1092,7 @@ PrLayoutNode prKitTreeView(PrKit* kit, PrLayoutNode parent, PrKitTreeView tree, 
     View v{.selection = tree.selection, .items = tree.items, .dragKind = tree.dragKind};
     PrLayoutNode view = listView(k, parent, tree.key, tree.count, style, ViewShape{.place = style.place}, v);
     kitProvide<View>(k, view, KitContext_View) = v;
-    kitDeclare(k, view, PrSemanticRole_Tree);
+    kitDeclare(k, view, PrSemanticRole_Tree, tree.name);
     return view;
 }
 
@@ -1269,7 +1300,7 @@ PrLayoutNode prKitTableRow(PrKit* kit, PrLayoutNode table, PrKitRow row) {
     PR_ASSERT(v.table.columns != nullptr && row.index < v.first + v.count);
     PrLayoutNode node = rowElement(*kit, v, row, kRowInset);
     PrSemanticStateFlags selected = PrSemanticStateFlag_Selectable | (row.selected ? PrSemanticStateFlag_Selected : 0);
-    kitDeclare(*kit, node, PrSemanticRole_Row, {}, selected, PrSemanticActionFlag_Select);
+    kitDeclare(*kit, node, PrSemanticRole_Row, row.name, selected, PrSemanticActionFlag_Select);
     return node;
 }
 

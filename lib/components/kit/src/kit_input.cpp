@@ -1102,13 +1102,13 @@ PrLayoutNode textField(PrKit* kit, PrLayoutNode parent, const PrKitTextField& fi
     bool disabled = false;
     PrUiFlags editing = editFlags(PrUiFlag_Pressable | PrUiFlag_Focusable, field.disabled);
     PrLayoutNode node = control(*kit, parent, field.key, editing, &disabled);
-    // A field is named by the row that holds it, or else by its placeholder, as an input is named by its placeholder
-    // when nothing else names it (html-aam-1.0/#input-type-text).
+    // A field is named by its own name, or else by the row that holds it, or else by its placeholder, as an input is
+    // named by its placeholder when nothing else names it (html-aam-1.0/#input-type-text).
     PrSemanticNodeDesc textbox = prSemanticNodeDescDefault(PrSemanticRole_Textbox);
-    PrStringView rowLabel = kitRowLabel(*kit, node);
-    textbox.name = rowLabel.size != 0 ? rowLabel : field.placeholder;
+    PrStringView name = field.name.size != 0 ? field.name : kitRowLabel(*kit, node);
+    textbox.name = name.size != 0 ? name : field.placeholder;
     textbox.value = text;
-    textbox.description = rowLabel.size != 0 ? field.placeholder : PrStringView{};
+    textbox.description = name.size != 0 ? field.placeholder : PrStringView{};
     textbox.actions = PrSemanticActionFlag_SetValue | PrSemanticActionFlag_Focus;
     prUiSetSemantics(kit->ui, node, &textbox);
     TextState* state = static_cast<TextState*>(prUiState(kit->ui, node, &kKitOwner, StateKey_Text, sizeof(TextState)));
