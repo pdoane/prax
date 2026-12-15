@@ -17,8 +17,9 @@ extern "C" {
 
 // What prHtmlSemanticsAppend adds beside the structure.
 enum {
-    // Each element's bounds, in CSS px of the viewport, clipped to it, and empty for an element outside it, as a view
-    // shows the document.
+    // Where the content shows, in CSS px of the viewport as painted, clipped to it, and empty for content outside it,
+    // as a view shows the document, its pages included: each element's bounds, each text's own boxes, and for a node of
+    // no element, as a paragraph that gathers inline content, the bounds of what it holds.
     PrHtmlSemanticsFlag_Bounds = 1u << 0,
 };
 typedef uint32_t PrHtmlSemanticsFlags;

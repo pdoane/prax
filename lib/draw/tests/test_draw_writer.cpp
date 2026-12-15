@@ -97,18 +97,19 @@ TEST_CASE("a structure holds its nodes and keys in reading order") {
     PrSemanticNodeDesc root = structureDesc(PrSemanticStructure_Document);
     root.language = "en";
     PrSemanticTree* structure = prSemanticTreeCreate(&root);
-    PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_H1);
+    PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_Hn);
+    heading.level = 1;
     heading.title = "Intro";
     PrSemanticNode h1 = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &heading);
-    prSemanticTreeAppendKey(structure, h1, 10, {}, PrRect{});
+    prSemanticTreeAppendKey(structure, h1, 10, {}, 0, PrRect{});
     PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
     PrSemanticNode p = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph);
-    prSemanticTreeAppendKey(structure, p, 11, {}, PrRect{});
+    prSemanticTreeAppendKey(structure, p, 11, {}, 0, PrRect{});
     PrSemanticNodeDesc link = structureDesc(PrSemanticStructure_Link);
     link.uri = "https://example.com/";
     PrSemanticNode a = prSemanticTreeAppendNode(structure, p, &link);
-    prSemanticTreeAppendKey(structure, a, 12, {}, PrRect{});
-    prSemanticTreeAppendKey(structure, p, 13, {}, PrRect{});
+    prSemanticTreeAppendKey(structure, a, 12, {}, 0, PrRect{});
+    prSemanticTreeAppendKey(structure, p, 13, {}, 0, PrRect{});
     PrSemanticNodeDesc figure = structureDesc(PrSemanticStructure_Figure);
     figure.name = "A chart";
     prSemanticTreeAppendNode(structure, p, &figure);
@@ -117,12 +118,10 @@ TEST_CASE("a structure holds its nodes and keys in reading order") {
     CHECK(prSemanticTreeNodeParent(structure, kPrSemanticRoot) == kPrSemanticNodeNone);
     CHECK(prSemanticTreeItemCount(structure, p) == 4);
     CHECK(prSemanticTreeNodeDesc(structure, a).uri == "https://example.com/");
-    CHECK(prSemanticStructureHeadingLevel(PrSemanticStructure_H3) == 3);
-    CHECK(prSemanticStructureHeadingLevel(PrSemanticStructure_P) == 0);
     CHECK(prSemanticStructureIsLegacy(PrSemanticStructure_Code));
     CHECK(!prSemanticStructureIsLegacy(PrSemanticStructure_Aside));
     CHECK(text(prSemanticTreeDump(structure)) == "generic/Document lang=\"en\"\n"
-        "  generic/H1 title=\"Intro\"\n"
+        "  generic/H1 level=1 title=\"Intro\"\n"
         "    key 10\n"
         "  generic/P\n"
         "    key 11\n"

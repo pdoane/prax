@@ -4926,3 +4926,83 @@ TEST_CASE("a view's semantic tree has its controls' states, values, actions and 
     CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, keyOf(go), PrSemanticActionFlag_Press, "", v.clock.at(0)));
     CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, 12345, PrSemanticActionFlag_Press, "", v.clock.at(0)));
 }
+
+TEST_CASE("a paged view's semantic tree shows its content where its pages show it, its text and paragraphs too") {
+    // Two pages 200 by 300 with margins of 20, 10 apart, centered across a viewport 400 wide and 200 tall, which the
+    // wheel scrolls to the second page. Text directly in a div gathers into a paragraph of its own.
+    Viewed v(R"(<style>@page { size: 200px 300px; margin: 20px } html, body, p, div { margin: 0 }
+        p { height: 100px } div { height: 50px } #c { break-before: page }</style>
+        <p id=a>A</p><p id=c>C</p><div id=g>Gathered</div>)");
+    PrLayoutPageBox initial = prLayoutPageBoxDefault();
+    prHtmlViewSetPaged(v.view, &initial, 10);
+    prHtmlViewSetViewport(v.view, PrVec2{400, 200});
+    REQUIRE(prHtmlViewPageCount(v.view) == 2);
+    prHtmlViewUpdate(v.view);
+    v.settle();
+    prLayoutCompositorFrame(v.compositor);
+    prLayoutCompositorScrollAt(v.compositor, 0, prLayoutVecFromPx(PrVec2{200, 100}), prLayoutVecFromPx(PrVec2{0, 300}),
+        PrLayoutWheelPhase_Unknown, false, v.clock.at(v.now));
+    prHtmlViewUpdate(v.view);
+    v.settle();
+    prLayoutCompositorFrame(v.compositor);
+    prHtmlViewPageCount(v.view);
+    REQUIRE(prHtmlWindowScrollY(prHtmlPageWindow(v.page)) == 300);
+
+    PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
+    prHtmlSemanticsAppend(v.page, tree, kPrSemanticRoot, PrHtmlSemanticsFlag_Bounds);
+    auto keyOf = [](PrDomNode* node) { return uint64_t(uintptr_t(node)); };
+    auto textOf = [&](const char* id) { return keyOf(prDomNodeFirstChild(prDomElementAsNode(v.byId(id)))); };
+    // Returns the node that holds the key, as a node of its own or among its items, and the key's bounds.
+    auto find = [&](uint64_t key, PrRect* bounds) {
+        for (PrSemanticNode node = 0; node < prSemanticTreeNodeCount(tree); ++node) {
+            PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(tree, node);
+            if (desc.key == key) {
+                *bounds = desc.bounds;
+                return node;
+            }
+            for (uint32_t i = 0; i < prSemanticTreeItemCount(tree, node); ++i) {
+                PrSemanticItem item = prSemanticTreeItem(tree, node, i);
+                if (item.node == kPrSemanticNodeNone && item.key == key) {
+                    *bounds = item.bounds;
+                    return node;
+                }
+            }
+        }
+        FAIL("no node holds the key");
+        return kPrSemanticNodeNone;
+    };
+    // The second page's sheet is at 100, 310 of the viewport's content, its area 20 inside it, and the viewport shows
+    // the content from 300 down: the paragraph on it is at 120, 30.
+    PrRect c{};
+    find(keyOf(prDomElementAsNode(v.byId("c"))), &c);
+    CHECK(c.left == 120);
+    CHECK(c.top == 30);
+    CHECK(c.right == 280);
+    CHECK(c.bottom == 130);
+    // Its text shows where its own boxes do, on its line, not over the whole paragraph.
+    PrRect text{};
+    find(textOf("c"), &text);
+    CHECK(text.left == 120);
+    CHECK(text.top == 30);
+    CHECK(text.right < 280);
+    CHECK(text.bottom < 130);
+    // The first page shows nowhere in the viewport.
+    PrRect a{};
+    find(keyOf(prDomElementAsNode(v.byId("a"))), &a);
+    CHECK(prRectIsEmpty(a));
+    // The paragraph that gathers the div's text shows where the text does.
+    PrRect gathered{};
+    PrSemanticNode paragraph = find(textOf("g"), &gathered);
+    PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(tree, paragraph);
+    CHECK(desc.role == PrSemanticRole_Paragraph);
+    CHECK(desc.key == 0);
+    CHECK(gathered.top == 130);
+    CHECK(desc.bounds.left == gathered.left);
+    CHECK(desc.bounds.top == gathered.top);
+    CHECK(desc.bounds.right == gathered.right);
+    CHECK(desc.bounds.bottom == gathered.bottom);
+    // A point on the gathered text finds its paragraph.
+    CHECK(prSemanticTreeNodeAt(tree, 0, PrVec2{gathered.left + 1, gathered.top + 1}) == paragraph);
+    prSemanticTreeDestroy(tree);
+    prHtmlViewSetPaged(v.view, nullptr, 0);
+}

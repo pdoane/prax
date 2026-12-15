@@ -276,7 +276,12 @@ void semantics(void* context, PrAppSemanticsFn done, void* doneContext) {
             continue;
         PrSemanticTree* page = prSemanticTreeCreate(nullptr);
         prHtmlSemanticsAppend(e.page, page, kPrSemanticRoot, PrHtmlSemanticsFlag_Bounds);
-        prSemanticTreeAppendTree(tree, node, page, PrVec2{e.view.canvasBounds.left, e.view.canvasBounds.top}, 1);
+        PrSemanticPlacement placement{
+            .offset = PrVec2{e.view.canvasBounds.left, e.view.canvasBounds.top},
+            .scale = 1,
+            .clip = e.view.canvasBounds,
+        };
+        prSemanticTreeAppendTree(tree, node, page, &placement, 1);
         prSemanticTreeDestroy(page);
         break;
     }

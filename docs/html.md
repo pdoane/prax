@@ -314,9 +314,9 @@ and reads style and layout only to learn what is hidden.
 - **Roles.** Each element's role is its `role` attribute's first token that names a WAI-ARIA role, or else its implicit
   role, as HTML-AAM's element role mappings give it. The node takes the role, and the structure type that the element
   maps to, which says more than the role for ruby, quotations and description lists: headings by their level
-  (`aria-level`, or the element's rank), paragraphs, lists and their items, tables, rows, header and data cells, figures
-  and images, links, block quotes, code. An element whose role is generic, none or presentation adds no node, and its
-  children join its parent's. So does a role that has no structure type of its own.
+  (`aria-level`, at any depth, or the element's rank), paragraphs, lists and their items, tables, rows, header and
+  data cells, figures and images, links, block quotes, code. An element whose role is generic, none or presentation
+  adds no node, and its children join its parent's. So does a role that has no structure type of its own.
 - **Content.** A text node is a key child of the node of its nearest element that adds one. An image, and any element
   whose role is img, is a figure whose alternate text is its accessible name (accname-1.2/#computation-steps), and its
   own key is its child, since layout marks a replaced element by its element. Its descendants add nothing.
@@ -334,6 +334,7 @@ and reads style and layout only to learn what is hidden.
   the presentation lists with its link, and the structure makes a link of each copy, after the document's content, so
   that the link stays a link on every page. The running element itself, which no box shows where it is, is left out.
 - **Names and text.** A link's URI is its `href`, resolved against the document's base URL. A link to a fragment of the
-  document goes to the first key of the element that the fragment indicates, in tree order. A heading's title is its
-  text content, which the outline shows. An `abbr`'s `title` is its expansion. An element's `lang` is its node's
-  language when it differs from its parent's, and the document's language is the root's.
+  document goes to the first key of the element that the fragment indicates, in tree order, and keeps the fragment
+  as its name. A cell's `headers` names its header cells by ID. A heading's title is its text content, which the
+  outline shows. An `abbr`'s `title` is its expansion. An element's `lang` is its node's language when it differs from
+  its parent's, and the document's language is the root's.

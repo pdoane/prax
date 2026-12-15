@@ -7,6 +7,7 @@
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/raw_array.h"
+#include "pr/span.h"
 
 namespace pr_impl {
 
@@ -24,13 +25,34 @@ constexpr PrStringView kRoleNames[PrSemanticRole_Count] = {
 };
 
 constexpr PrStringView kStructureNames[PrSemanticStructure_Count] = {
-    "", "Document", "DocumentFragment", "Part", "Sect", "Div", "Aside", "NonStruct", "P", "H1", "H2", "H3", "H4", "H5",
-    "H6", "Title", "FENote", "Sub", "Lbl", "Span", "Em", "Strong", "Link", "Annot", "Form", "Ruby", "RB", "RT", "RP",
-    "L", "LI", "LBody", "Table", "TR", "TH", "TD", "THead", "TBody", "TFoot", "Caption", "Figure", "Formula", "Artifact",
-    "BlockQuote", "Quote", "Code", "Note", "Reference", "BibEntry", "Index", "TOC", "TOCI",
+    "", "Document", "DocumentFragment", "Part", "Sect", "Div", "Aside", "NonStruct", "P", "H", "Hn", "Title", "FENote",
+    "Sub", "Lbl", "Span", "Em", "Strong", "Link", "Annot", "Form", "Ruby", "RB", "RT", "RP", "Warichu", "WT", "WP", "L",
+    "LI", "LBody", "Table", "TR", "TH", "TD", "THead", "TBody", "TFoot", "Caption", "Figure", "Formula", "Artifact", "Art",
+    "BlockQuote", "Quote", "Code", "Note", "Reference", "BibEntry", "Index", "TOC", "TOCI", "Private",
 };
 
-// The structure type of each role, a heading's by its level instead.
+// The names of the headings of each level, H1 through H255, which Hn's nodes are named by.
+struct HeadingNames {
+    char names[kPrSemanticMaxLevel + 1][4];
+    uint8_t sizes[kPrSemanticMaxLevel + 1];
+
+    constexpr HeadingNames() : names{}, sizes{} {
+        for (uint32_t level = 1; level <= kPrSemanticMaxLevel; ++level) {
+            char* name = names[level];
+            uint8_t size = 0;
+            name[size++] = 'H';
+            if (level >= 100)
+                name[size++] = char('0' + level / 100);
+            if (level >= 10)
+                name[size++] = char('0' + level / 10 % 10);
+            name[size++] = char('0' + level % 10);
+            sizes[level] = size;
+        }
+    }
+};
+constexpr HeadingNames kHeadingNames;
+
+// The structure type of each role, a heading's being Hn.
 constexpr PrSemanticStructure kRoleStructures[PrSemanticRole_Count] = {
     PrSemanticStructure_Div,        // generic
     PrSemanticStructure_Div,        // alert
@@ -59,7 +81,7 @@ constexpr PrSemanticStructure kRoleStructures[PrSemanticRole_Count] = {
     PrSemanticStructure_Table,      // grid
     PrSemanticStructure_TD,         // gridcell
     PrSemanticStructure_Div,        // group
-    PrSemanticStructure_H2,         // heading
+    PrSemanticStructure_Hn,         // heading
     PrSemanticStructure_Figure,     // img
     PrSemanticStructure_Span,       // insertion
     PrSemanticStructure_Link,       // link
@@ -118,41 +140,157 @@ enum {
     Text_Name,
     Text_Description,
     Text_Value,
+    Text_TypeName,
     Text_ActualText,
     Text_Expansion,
     Text_Language,
     Text_Title,
     Text_Uri,
+    Text_Destination,
     Text_Count,
 };
 typedef uint8_t Text;
 
-// A string of a node or an item, as an offset and a size in the tree's text.
+// A string of a node or a key, as an offset and a size in the tree's text.
 struct TextRange {
     uint32_t start;
     uint32_t size;
 };
 
+// A key among the children of a node, with the text that its marks show and where they show.
+struct Key {
+    uint64_t key;
+    PrRect bounds;
+    TextRange text;
+    uint32_t page;
+};
+
+// A child of a node as the node's run of children holds it: a node, or with kKeyChild a key of the tree's keys.
+typedef uint32_t Child;
+constexpr Child kKeyChild = 0x80000000u;
+
 // A child of a node, whose text is in the tree's text.
 struct Item {
     PrSemanticNode node;
+    uint32_t page;
     uint64_t key;
     TextRange text;
     PrRect bounds;
 };
 
-// A node, with its strings in the tree's text and its children in the tree's items.
-struct Node {
-    PrSemanticNodeDesc desc;        // its strings are in the tree's text
-    PrSemanticNode parent;
-    RawArray<Item> items;
+// A run of an array of the tree that one node owns: `count` of `capacity` elements from `start`.
+struct Run {
+    uint32_t start;
+    uint32_t count;
+    uint32_t capacity;
 };
+
+// What few nodes describe: a ranged value, a destination, and a cell's scope and spans.
+struct Extra {
+    PrSemanticRange range;
+    uint64_t destinationKey;
+    PrVec2 destinationPoint;
+    uint32_t destinationPage;
+    uint32_t rowSpan;
+    uint32_t columnSpan;
+    PrSemanticScope headerScope;
+};
+
+// A node. Its strings are runs of the tree's strings, one for each bit of `stringMask` in the order of the Text_ kinds;
+// its children are a run of the tree's children; what few nodes describe is an extra of the tree's, if it has one; and
+// its header cells are a run of the tree's headers.
+struct Node {
+    PrRect bounds;
+    uint64_t key;
+    PrSemanticNode parent;
+    uint32_t page;
+    PrSemanticStateFlags states;
+    uint32_t strings;
+    uint32_t extra;                 // or kNoExtra
+    uint32_t headersStart;
+    uint32_t headersCount;
+    Run items;
+    PrSemanticActionFlags actions;
+    uint16_t stringMask;
+    PrSemanticRole role;
+    uint8_t level;
+    PrSemanticStructure structure;
+    bool scope;
+};
+
+constexpr uint32_t kNoExtra = 0xffffffffu;
+
+// By node, where its subtree shows on one page: the union of its bounds, its keys' bounds and its children's extents
+// there, as the tree was at `revision`.
+struct Extents {
+    RawArray<PrRect> rects;
+    uint32_t page;
+    uint64_t revision;
+    uint64_t used;                  // when a query last read them, which the least recent gives way by
+};
+
+// The pages whose extents a tree keeps, as those that a viewer shows at once, which its queries move between.
+constexpr uint32_t kExtentsPages = 4;
 
 struct Tree {
     RawArray<Node> nodes;
-    RawArray<char> text;                // every string of every node
-    RawArray<TextRange> ranges;         // by node, Text_Count for each
+    RawArray<char> text;                // every string of every node and key
+    RawArray<TextRange> strings;        // the strings of every node, each node's in a run of its own
+    RawArray<Child> children;           // the children of every node, each node's in a run of its own
+    RawArray<Key> keys;
+    RawArray<Extra> extras;
+    RawArray<PrSemanticNode> headers;   // the header cells of every node, each node's in a run of its own
+    uint64_t revision;
+
+    // The pages of a paged tree, whether each is read, and what reads them.
+    uint32_t pageCount;
+    RawArray<bool> pagesRead;
+    PrSemanticPageReader reader;
+
+    // The extents of the pages that point queries asked for last (prSemanticTreeNodeAt). A change to the tree makes
+    // them stale, and the next query of a page computes its extents again.
+    Extents extents[kExtentsPages];
+    uint64_t extentsUses;
 };
+
+// Returns the children of `node`.
+Span<const Child> childrenOf(const Tree& t, PrSemanticNode node) {
+    const Run& run = t.nodes.data[node].items;
+    return Span<const Child>(t.children.data + run.start, run.count);
+}
+
+// Returns the child `child` of a node as an item.
+Item itemOf(const Tree& t, Child child) {
+    if ((child & kKeyChild) == 0)
+        return Item{.node = child};
+    const Key& key = t.keys.data[child & ~kKeyChild];
+    return Item{.node = kPrSemanticNodeNone, .page = key.page, .key = key.key, .text = key.text, .bounds = key.bounds};
+}
+
+// Appends `child` to the children of `node`. A run that is full moves to the end of the children with twice its
+// capacity, unless it is at the end already, where it grows in place.
+void appendChild(Tree& t, PrSemanticNode node, Child child) {
+    Run& run = t.nodes.data[node].items;
+    if (run.count == run.capacity) {
+        uint32_t capacity = run.capacity != 0 ? run.capacity * 2 : 1;
+        if (run.capacity != 0 && run.start + run.capacity == t.children.count) {
+            t.children.resize(run.start + capacity);
+        } else {
+            uint32_t start = t.children.count;
+            t.children.resize(start + capacity);
+            for (uint32_t i = 0; i < run.count; ++i)
+                t.children.data[start + i] = t.children.data[run.start + i];
+            run.start = start;
+        }
+        run.capacity = capacity;
+    }
+    t.children.data[run.start + run.count++] = child;
+}
+
+// Records a change to the tree.
+void changed(Tree& t) {
+    t.revision += 1;
+}
 
 // Stores `text` in `scratch`, at the offset that it takes once `scratch` follows the tree's text.
 TextRange store(const Tree& t, RawArray<char>& scratch, PrStringView text) {
@@ -168,91 +306,307 @@ PrStringView viewOf(const Tree& t, TextRange range) {
     return PrStringView{t.text.data + range.start, range.size};
 }
 
-// Stores the description's strings for `node`, whose ranges exist, and keeps the rest of it.
+// Returns true if the description says what few nodes do, which an extra holds.
+bool needsExtra(const PrSemanticNodeDesc& desc) {
+    return desc.range.now != 0 || desc.range.min != 0 || desc.range.max != 0 || desc.destination.key != 0 ||
+        desc.destination.page != kPrSemanticPageNone || desc.rowSpan != 0 || desc.columnSpan != 0 ||
+        desc.headerScope != PrSemanticScope_None;
+}
+
+// Stores the description of `node`: its strings in the tree's text, in a run of strings of their own.
 void setDesc(Tree& t, PrSemanticNode node, const PrSemanticNodeDesc& desc) {
     PR_ASSERT(desc.role < PrSemanticRole_Count && desc.structure < PrSemanticStructure_Count);
+    changed(t);
     Node& n = t.nodes.data[node];
-    n.desc = desc;
-    n.desc.name = n.desc.description = n.desc.value = n.desc.actualText = n.desc.expansion = n.desc.language =
-        n.desc.title = n.desc.uri = PrStringView{};
+    n.bounds = desc.bounds;
+    n.key = desc.key;
+    n.page = desc.page;
+    n.states = desc.states;
+    n.actions = desc.actions;
+    n.role = desc.role;
+    n.level = desc.level;
+    n.structure = desc.structure;
+    n.scope = desc.scope;
+    if (needsExtra(desc)) {
+        if (n.extra == kNoExtra) {
+            n.extra = t.extras.count;
+            t.extras.emplace();
+        }
+        t.extras.data[n.extra] = Extra{
+            .range = desc.range,
+            .destinationKey = desc.destination.key,
+            .destinationPoint = desc.destination.point,
+            .destinationPage = desc.destination.page,
+            .rowSpan = desc.rowSpan,
+            .columnSpan = desc.columnSpan,
+            .headerScope = desc.headerScope,
+        };
+    } else if (n.extra != kNoExtra) {
+        // The extra stays the node's, describing nothing, for a description that needs one again.
+        t.extras.data[n.extra] = Extra{};
+    }
     // The strings may be the tree's own, as a description that the tree returned is, so they are gathered apart first.
+    const PrStringView views[Text_Count] = {
+        desc.name, desc.description, desc.value, desc.typeName, desc.actualText,
+        desc.expansion, desc.language, desc.title, desc.uri, desc.destination.name,
+    };
     RawArray<char> scratch;
-    TextRange* ranges = t.ranges.data + node * Text_Count;
-    ranges[Text_Name] = store(t, scratch, desc.name);
-    ranges[Text_Description] = store(t, scratch, desc.description);
-    ranges[Text_Value] = store(t, scratch, desc.value);
-    ranges[Text_ActualText] = store(t, scratch, desc.actualText);
-    ranges[Text_Expansion] = store(t, scratch, desc.expansion);
-    ranges[Text_Language] = store(t, scratch, desc.language);
-    ranges[Text_Title] = store(t, scratch, desc.title);
-    ranges[Text_Uri] = store(t, scratch, desc.uri);
+    TextRange ranges[Text_Count];
+    uint16_t mask = 0;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < Text_Count; ++i) {
+        if (views[i].size == 0)
+            continue;
+        mask = uint16_t(mask | (1u << i));
+        ranges[count++] = store(t, scratch, views[i]);
+    }
     if (scratch.count != 0)
         t.text.append(scratch.data, scratch.count);
     scratch.reset();
+    // New strings that do not fit in the node's run take a run of their own, after every other.
+    uint32_t had = 0;
+    for (uint32_t i = 0; i < Text_Count; ++i)
+        had += (n.stringMask >> i) & 1u;
+    if (count > had) {
+        n.strings = t.strings.count;
+        t.strings.resize(t.strings.count + count);
+    }
+    for (uint32_t i = 0; i < count; ++i)
+        t.strings.data[n.strings + i] = ranges[i];
+    n.stringMask = mask;
 }
 
 PrSemanticNode append(Tree& t, PrSemanticNode parent, const PrSemanticNodeDesc& desc) {
     PrSemanticNode node = t.nodes.count;
+    PR_ASSERT(node < kKeyChild);
     Node& made = t.nodes.emplace();
-    made = Node{};
-    made.parent = parent;
-    t.ranges.resize(t.ranges.count + Text_Count);
+    made = Node{.parent = parent, .extra = kNoExtra};
     setDesc(t, node, desc);
     if (parent != kPrSemanticNodeNone)
-        t.nodes.data[parent].items.push(Item{.node = node});
+        appendChild(t, parent, node);
     return node;
 }
 
-// Appends a key with its text to the children of `parent`. The text may be the tree's own.
-void appendKey(Tree& t, PrSemanticNode parent, uint64_t key, PrStringView text, PrRect bounds) {
+// Stores `text` in the tree's text, which it may be part of already.
+TextRange storeText(Tree& t, PrStringView text) {
     RawArray<char> scratch;
     TextRange range = store(t, scratch, text);
     if (scratch.count != 0)
         t.text.append(scratch.data, scratch.count);
     scratch.reset();
-    t.nodes.data[parent].items.push(Item{.node = kPrSemanticNodeNone, .key = key, .text = range, .bounds = bounds});
+    return range;
+}
+
+// Appends a key with its text to the children of `parent`. The text may be the tree's own.
+void appendKey(Tree& t, PrSemanticNode parent, uint64_t key, PrStringView text, uint32_t page, PrRect bounds) {
+    TextRange range = storeText(t, text);
+    PR_ASSERT(t.keys.count < kKeyChild);
+    appendChild(t, parent, kKeyChild | t.keys.count);
+    t.keys.push(Key{.key = key, .bounds = bounds, .text = range, .page = page});
+    changed(t);
+}
+
+// Returns true if content of `page` shows on the page `on`: always in a tree that is not paged.
+bool onPage(const Tree& t, uint32_t page, uint32_t on) {
+    return t.pageCount == 0 || page == on;
+}
+
+// Returns true if the content of `page` is not known yet, as the page is not read.
+bool unread(const Tree& t, uint32_t page) {
+    return t.pageCount != 0 && page != kPrSemanticPageNone && page <= t.pageCount && !t.pagesRead.data[page - 1];
+}
+
+// Returns true if the node's own bounds, or those of one of its keys, on `page`, hold `point`.
+bool showsAt(const Tree& t, PrSemanticNode node, uint32_t page, PrVec2 point) {
+    const Node& n = t.nodes.data[node];
+    if (onPage(t, n.page, page) && prRectContains(n.bounds, point))
+        return true;
+    for (Child child : childrenOf(t, node)) {
+        if ((child & kKeyChild) == 0)
+            continue;
+        const Key& key = t.keys.data[child & ~kKeyChild];
+        if (onPage(t, key.page, page) && prRectContains(key.bounds, point))
+            return true;
+    }
+    return false;
+}
+
+// Computes each node's extent on `page` into `extents`. A node's descendants come after it, so that a pass from the
+// last node to the first has every child's extent before its parent takes it in.
+void computeExtents(const Tree& t, uint32_t page, Extents& extents) {
+    RawArray<PrRect>& rects = extents.rects;
+    rects.resize(t.nodes.count);
+    for (uint32_t node = 0; node < t.nodes.count; ++node) {
+        const Node& n = t.nodes.data[node];
+        PrRect extent = onPage(t, n.page, page) ? n.bounds : PrRect{};
+        for (Child child : childrenOf(t, node)) {
+            if ((child & kKeyChild) == 0)
+                continue;
+            const Key& key = t.keys.data[child & ~kKeyChild];
+            if (onPage(t, key.page, page))
+                extent = prRectUnion(extent, key.bounds);
+        }
+        rects.data[node] = extent;
+    }
+    for (uint32_t node = t.nodes.count; node-- > 1;) {
+        PrSemanticNode parent = t.nodes.data[node].parent;
+        rects.data[parent] = prRectUnion(rects.data[parent], rects.data[node]);
+    }
+    extents.page = page;
+    extents.revision = t.revision;
+}
+
+// Returns the extents of `page`: those kept for it, or else computed in place of the page's whose query is least
+// recent. The extents are a cache of what the tree holds, which a query of a tree that its owner reads may compute.
+const RawArray<PrRect>& extentsOn(const Tree& tree, uint32_t page) {
+    Tree& t = const_cast<Tree&>(tree);
+    if (t.pageCount == 0)
+        page = kPrSemanticPageNone;
+    Extents* chosen = &t.extents[0];
+    for (Extents& extents : t.extents) {
+        if (extents.page == page && extents.revision == t.revision && extents.rects.count == t.nodes.count) {
+            chosen = &extents;
+            break;
+        }
+        if (extents.used < chosen->used)
+            chosen = &extents;
+    }
+    if (chosen->page != page || chosen->revision != t.revision || chosen->rects.count != t.nodes.count)
+        computeExtents(t, page, *chosen);
+    chosen->used = ++t.extentsUses;
+    return chosen->rects;
+}
+
+// Returns the deepest node of the subtree of `node`, whose extent on `page` in `extents` holds `point`, that shows at
+// the point on `page`, or kPrSemanticNodeNone.
+PrSemanticNode nodeAt(const Tree& t, const RawArray<PrRect>& extents, PrSemanticNode node, uint32_t page, PrVec2 point) {
+    Span<const Child> children = childrenOf(t, node);
+    for (uint32_t i = children.count(); i-- > 0;) {
+        PrSemanticNode child = children[i];
+        if ((child & kKeyChild) != 0 || !prRectContains(extents.data[child], point))
+            continue;
+        PrSemanticNode found = nodeAt(t, extents, child, page, point);
+        if (found != kPrSemanticNodeNone)
+            return found;
+    }
+    return showsAt(t, node, page, point) ? node : kPrSemanticNodeNone;
 }
 
 PrSemanticNodeDesc descOf(const Tree& t, PrSemanticNode node) {
     PR_ASSERT(node < t.nodes.count);
-    PrSemanticNodeDesc desc = t.nodes.data[node].desc;
-    const TextRange* ranges = t.ranges.data + node * Text_Count;
-    desc.name = viewOf(t, ranges[Text_Name]);
-    desc.description = viewOf(t, ranges[Text_Description]);
-    desc.value = viewOf(t, ranges[Text_Value]);
-    desc.actualText = viewOf(t, ranges[Text_ActualText]);
-    desc.expansion = viewOf(t, ranges[Text_Expansion]);
-    desc.language = viewOf(t, ranges[Text_Language]);
-    desc.title = viewOf(t, ranges[Text_Title]);
-    desc.uri = viewOf(t, ranges[Text_Uri]);
+    const Node& n = t.nodes.data[node];
+    PrSemanticNodeDesc desc = prSemanticNodeDescDefault(n.role);
+    desc.level = n.level;
+    desc.structure = n.structure;
+    desc.states = n.states;
+    desc.actions = n.actions;
+    desc.page = n.page;
+    desc.bounds = n.bounds;
+    desc.key = n.key;
+    desc.scope = n.scope;
+    if (n.extra != kNoExtra) {
+        const Extra& extra = t.extras.data[n.extra];
+        desc.range = extra.range;
+        desc.destination.key = extra.destinationKey;
+        desc.destination.page = extra.destinationPage;
+        desc.destination.point = extra.destinationPoint;
+        desc.rowSpan = extra.rowSpan;
+        desc.columnSpan = extra.columnSpan;
+        desc.headerScope = extra.headerScope;
+    }
+    PrStringView views[Text_Count] = {};
+    uint32_t at = n.strings;
+    for (uint32_t i = 0; i < Text_Count; ++i) {
+        if ((n.stringMask & (1u << i)) != 0)
+            views[i] = viewOf(t, t.strings.data[at++]);
+    }
+    desc.name = views[Text_Name];
+    desc.description = views[Text_Description];
+    desc.value = views[Text_Value];
+    desc.typeName = views[Text_TypeName];
+    desc.actualText = views[Text_ActualText];
+    desc.expansion = views[Text_Expansion];
+    desc.language = views[Text_Language];
+    desc.title = views[Text_Title];
+    desc.uri = views[Text_Uri];
+    desc.destination.name = views[Text_Destination];
     return desc;
 }
 
-// Returns `bounds` scaled by `scale` and moved by `offset`, or empty bounds as they are.
-PrRect placed(PrRect bounds, PrVec2 offset, float scale) {
-    if (!(bounds.right > bounds.left && bounds.bottom > bounds.top))
-        return bounds;
-    return PrRect{
-        offset.x + bounds.left * scale,
-        offset.y + bounds.top * scale,
-        offset.x + bounds.right * scale,
-        offset.y + bounds.bottom * scale,
-    };
-}
+// What places the content of an embedded tree in the tree that embeds it: a placement for each page of a paged tree, or
+// one for the whole of a tree that is not paged.
+struct Placing {
+    const PrSemanticPlacement* placements;
+    uint32_t count;
+    bool paged;                     // the embedded tree is paged
 
-// Copies the children of `from` in `other` to the children of `to` in `t`, their bounds scaled by `scale` and moved by
-// `offset`.
-void copyChildren(Tree& t, PrSemanticNode to, const Tree& other, PrSemanticNode from, PrVec2 offset, float scale) {
-    const RawArray<Item>& items = other.nodes.data[from].items;
-    for (uint32_t i = 0; i < items.count; ++i) {
-        if (items.data[i].node == kPrSemanticNodeNone) {
-            appendKey(t, to, items.data[i].key, viewOf(other, items.data[i].text), placed(items.data[i].bounds, offset, scale));
+    // Returns the placement of what shows on `page` of the embedded tree, or null for what shows on no page of a paged
+    // tree, which shows nowhere.
+    const PrSemanticPlacement* PR_NULLABLE of(uint32_t page) const {
+        if (!paged)
+            return &placements[0];
+        return page != kPrSemanticPageNone && page <= count ? &placements[page - 1] : nullptr;
+    }
+
+    // Returns the page in the tree that embeds of what shows on `page` of the embedded tree.
+    uint32_t page(uint32_t page) const {
+        const PrSemanticPlacement* p = of(page);
+        return p != nullptr ? p->page : kPrSemanticPageNone;
+    }
+
+    // Returns `bounds` on `page` as they show in the tree, or empty if they show nowhere.
+    PrRect bounds(uint32_t page, PrRect bounds) const {
+        const PrSemanticPlacement* p = of(page);
+        if (p == nullptr || prRectIsEmpty(bounds))
+            return PrRect{};
+        PrRect placed{
+            p->offset.x + bounds.left * p->scale,
+            p->offset.y + bounds.top * p->scale,
+            p->offset.x + bounds.right * p->scale,
+            p->offset.y + bounds.bottom * p->scale,
+        };
+        placed = prRectIntersect(placed, p->clip);
+        return prRectIsEmpty(placed) ? PrRect{} : placed;
+    }
+
+    // Returns `destination`, a position of the embedded tree, as it is in the tree, which is paged if `into` is: placed
+    // as its page is, NaN coordinates kept, on the page of the tree that its page shows on, or on the one page of a
+    // tree that is not paged.
+    PrSemanticDestination destination(PrSemanticDestination destination, bool into) const {
+        const PrSemanticPlacement* p = of(destination.page);
+        if (p == nullptr) {
+            destination.page = kPrSemanticPageNone;
+            return destination;
+        }
+        destination.point = PrVec2{
+            prF32IsNan(destination.point.x) ? destination.point.x : p->offset.x + destination.point.x * p->scale,
+            prF32IsNan(destination.point.y) ? destination.point.y : p->offset.y + destination.point.y * p->scale,
+        };
+        destination.page = into ? p->page : 1;
+        return destination;
+    }
+};
+
+// Copies the children of `from` in `other` to the children of `to` in `t`, placed by `placing`, and records the copy of
+// each node of `other` in `copies`.
+void copyChildren(Tree& t, PrSemanticNode to, const Tree& other, PrSemanticNode from, const Placing& placing,
+        RawArray<PrSemanticNode>& copies) {
+    bool paged = t.pageCount != 0;
+    for (Child child : childrenOf(other, from)) {
+        Item item = itemOf(other, child);
+        if (item.node == kPrSemanticNodeNone) {
+            uint32_t page = paged ? placing.page(item.page) : kPrSemanticPageNone;
+            appendKey(t, to, item.key, viewOf(other, item.text), page, placing.bounds(item.page, item.bounds));
             continue;
         }
-        PrSemanticNodeDesc desc = descOf(other, items.data[i].node);
-        desc.bounds = placed(desc.bounds, offset, scale);
+        PrSemanticNodeDesc desc = descOf(other, item.node);
+        desc.bounds = placing.bounds(desc.page, desc.bounds);
+        if (desc.destination.page != kPrSemanticPageNone)
+            desc.destination = placing.destination(desc.destination, paged);
+        desc.page = paged ? placing.page(desc.page) : kPrSemanticPageNone;
         PrSemanticNode copied = append(t, to, desc);
-        copyChildren(t, copied, other, items.data[i].node, offset, scale);
+        copies.data[item.node] = copied;
+        copyChildren(t, copied, other, item.node, placing, copies);
     }
 }
 
@@ -334,17 +688,17 @@ void writeString(PrJsonWriter* writer, PrStringView key, PrStringView value) {
 
 PrSemanticAddress addressOf(const Tree& t, PrSemanticNode node) {
     PrSemanticAddress address{};
-    address.key = t.nodes.data[node].desc.key;
+    address.key = t.nodes.data[node].key;
     if (address.key == 0)
         return address;
     // The scopes are gathered innermost first, then reversed.
     for (PrSemanticNode n = t.nodes.data[node].parent; n != kPrSemanticNodeNone; n = t.nodes.data[n].parent) {
-        const PrSemanticNodeDesc& desc = t.nodes.data[n].desc;
-        if (!desc.scope)
+        const Node& above = t.nodes.data[n];
+        if (!above.scope)
             continue;
-        if (address.scopeCount == kPrSemanticAddressMaxScopes || desc.key == 0)
+        if (address.scopeCount == kPrSemanticAddressMaxScopes || above.key == 0)
             return PrSemanticAddress{};
-        address.scopes[address.scopeCount++] = desc.key;
+        address.scopes[address.scopeCount++] = above.key;
     }
     for (uint32_t i = 0; i < address.scopeCount / 2; ++i) {
         uint64_t outer = address.scopes[address.scopeCount - 1 - i];
@@ -390,8 +744,8 @@ struct Writing {
 
 // Returns true if the writing leaves out the node and everything below it.
 bool omitted(const Writing& w, const PrSemanticNodeDesc& desc) {
-    bool empty = !(desc.bounds.right > desc.bounds.left && desc.bounds.bottom > desc.bounds.top);
-    return (w.desc.flags & PrSemanticWriteFlag_Shown) != 0 && desc.key != 0 && empty;
+    return (w.desc.flags & PrSemanticWriteFlag_Shown) != 0 && desc.key != 0 && prRectIsEmpty(desc.bounds) &&
+        !unread(w.tree, desc.page);
 }
 
 // Writes the children of `node` at `level`: each node that the writing keeps, the children of each that it passes over,
@@ -411,11 +765,11 @@ void writeChildren(Writing& w, PrSemanticNode node, uint32_t level, bool skipTex
         text.clear();
     };
     bool actionable = (w.desc.flags & PrSemanticWriteFlag_Actionable) != 0;
-    const RawArray<Item>& items = w.tree.nodes.data[node].items;
-    for (const Item& item : items) {
+    for (Child child : childrenOf(w.tree, node)) {
+        Item item = itemOf(w.tree, child);
         if (item.node == kPrSemanticNodeNone) {
-            bool shows = item.bounds.right > item.bounds.left && item.bounds.bottom > item.bounds.top;
-            bool hidden = (w.desc.flags & PrSemanticWriteFlag_Shown) != 0 && !shows;
+            bool hidden = (w.desc.flags & PrSemanticWriteFlag_Shown) != 0 && prRectIsEmpty(item.bounds) &&
+                !unread(w.tree, item.page);
             if (!skipText && !actionable && !hidden) {
                 if (text.count != 0)
                     text.push(' ');
@@ -488,7 +842,11 @@ void jsonNode(Writing& w, PrSemanticNode node, uint32_t level) {
     states &= ~uint32_t(PrSemanticStateFlag_Ranged);
     writeFlags(writer, "states", states, kStateNames, countOf(kStateNames));
     writeFlags(writer, "actions", desc.actions, kActionNames, countOf(kActionNames));
-    if (desc.bounds.right > desc.bounds.left && desc.bounds.bottom > desc.bounds.top) {
+    if (!prRectIsEmpty(desc.bounds)) {
+        if (t.pageCount != 0) {
+            prJsonWriterKey(writer, "page");
+            prJsonWriterNumber(writer, double(desc.page));
+        }
         prJsonWriterKey(writer, "bounds");
         prJsonWriterBeginArray(writer);
         prJsonWriterNumber(writer, double(prF32Round(desc.bounds.left)));
@@ -614,8 +972,13 @@ void outlineNode(Writing& w, PrSemanticNode node, uint32_t level) {
         prRawStringAppend(out, " @");
         prSemanticAddressFormat(&address, out);
     }
-    if (desc.bounds.right > desc.bounds.left && desc.bounds.bottom > desc.bounds.top) {
+    if (!prRectIsEmpty(desc.bounds)) {
         prRawStringAppend(out, " ");
+        if (w.tree.pageCount != 0) {
+            prRawStringAppend(out, "p");
+            prRawStringAppendU64(out, desc.page, 10);
+            prRawStringAppend(out, ":");
+        }
         outlineNumber(out, double(prF32Round(desc.bounds.left)));
         prRawStringAppend(out, ",");
         outlineNumber(out, double(prF32Round(desc.bounds.top)));
@@ -635,16 +998,25 @@ void outlineText(Writing& w, PrStringView text, uint32_t level) {
     prRawStringAppend(out, "\n");
 }
 
+// Appends the page of content in a paged tree, as p and its number.
+void dumpPage(const Tree& t, uint32_t page, PrRawString* out) {
+    if (t.pageCount == 0)
+        return;
+    prRawStringAppend(out, "p");
+    prRawStringAppendU64(out, page, 10);
+}
+
 void dumpNode(const Tree& t, PrSemanticNode node, uint32_t depth, PrRawString* out) {
     indent(out, depth);
     PrSemanticNodeDesc desc = descOf(t, node);
     prRawStringAppend(out, kRoleNames[desc.role]);
     if (desc.structure != PrSemanticStructure_None) {
         prRawStringAppend(out, "/");
-        prRawStringAppend(out, kStructureNames[desc.structure]);
+        prRawStringAppend(out, prSemanticNodeStructureName(&desc));
     }
     if (desc.level != 0)
         dumpNumber(out, "level", desc.level);
+    dumpString(out, "type", desc.typeName);
     dumpString(out, "name", desc.name);
     dumpString(out, "description", desc.description);
     dumpString(out, "value", desc.value);
@@ -653,12 +1025,33 @@ void dumpNode(const Tree& t, PrSemanticNode node, uint32_t depth, PrRawString* o
     dumpString(out, "lang", desc.language);
     dumpString(out, "title", desc.title);
     dumpString(out, "uri", desc.uri);
-    if (desc.destination != 0)
-        dumpNumber(out, "destination", desc.destination);
+    if (desc.destination.key != 0)
+        dumpNumber(out, "destination", desc.destination.key);
+    if (desc.destination.page != kPrSemanticPageNone) {
+        prRawStringAppend(out, " to=");
+        dumpPage(t, desc.destination.page, out);
+        prRawStringAppend(out, t.pageCount != 0 ? ":" : "");
+        outlineNumber(out, double(desc.destination.point.x));
+        prRawStringAppend(out, ",");
+        outlineNumber(out, double(desc.destination.point.y));
+    }
+    dumpString(out, "named", desc.destination.name);
+    if (desc.headerScope != PrSemanticScope_None) {
+        constexpr PrStringView kScopes[] = {"", "row", "column", "both"};
+        prRawStringAppend(out, " scope=");
+        prRawStringAppend(out, kScopes[desc.headerScope]);
+    }
+    const Node& n = t.nodes.data[node];
+    for (uint32_t i = 0; i < n.headersCount; ++i) {
+        prRawStringAppend(out, i == 0 ? " headers=" : ",");
+        prRawStringAppendU64(out, t.headers.data[n.headersStart + i], 10);
+    }
     dumpFlags(out, "states", desc.states, kStateNames, countOf(kStateNames));
     dumpFlags(out, "actions", desc.actions, kActionNames, countOf(kActionNames));
-    if (desc.bounds.right > desc.bounds.left && desc.bounds.bottom > desc.bounds.top) {
+    if (!prRectIsEmpty(desc.bounds)) {
         prRawStringAppend(out, " bounds=");
+        dumpPage(t, desc.page, out);
+        prRawStringAppend(out, t.pageCount != 0 ? ":" : "");
         const float edges[] = {desc.bounds.left, desc.bounds.top, desc.bounds.right, desc.bounds.bottom};
         for (uint32_t i = 0; i < 4; ++i) {
             if (i != 0)
@@ -673,18 +1066,22 @@ void dumpNode(const Tree& t, PrSemanticNode node, uint32_t depth, PrRawString* o
     if (desc.scope)
         prRawStringAppend(out, " scope");
     prRawStringAppend(out, "\n");
-    const RawArray<Item>& items = t.nodes.data[node].items;
-    for (uint32_t i = 0; i < items.count; ++i) {
-        if (items.data[i].node != kPrSemanticNodeNone) {
-            dumpNode(t, items.data[i].node, depth + 1, out);
+    for (Child child : childrenOf(t, node)) {
+        Item item = itemOf(t, child);
+        if (item.node != kPrSemanticNodeNone) {
+            dumpNode(t, item.node, depth + 1, out);
             continue;
         }
         indent(out, depth + 1);
         prRawStringAppend(out, "key ");
-        prRawStringAppendU64(out, items.data[i].key, 10);
-        if (items.data[i].text.size != 0) {
+        prRawStringAppendU64(out, item.key, 10);
+        if (t.pageCount != 0) {
             prRawStringAppend(out, " ");
-            quoted(out, viewOf(t, items.data[i].text));
+            dumpPage(t, item.page, out);
+        }
+        if (item.text.size != 0) {
+            prRawStringAppend(out, " ");
+            quoted(out, viewOf(t, item.text));
         }
         prRawStringAppend(out, "\n");
     }
@@ -744,14 +1141,31 @@ PrStringView prSemanticStructureName(PrSemanticStructure structure) {
     return structure < PrSemanticStructure_Count ? kStructureNames[structure] : PrStringView{};
 }
 
-bool prSemanticStructureIsLegacy(PrSemanticStructure structure) {
-    return structure >= PrSemanticStructure_BlockQuote && structure < PrSemanticStructure_Count;
+PrSemanticStructure prSemanticStructureFromName(PrStringView name, uint32_t* level) {
+    *level = 0;
+    // H and its digits, the first of which is not 0, is a heading of that level, which a level past the most saturates.
+    if (name.size >= 2 && name.data[0] == 'H' && name.data[1] >= '1' && name.data[1] <= '9') {
+        uint32_t value = 0;
+        size_t at = 1;
+        for (; at < name.size && name.data[at] >= '0' && name.data[at] <= '9'; ++at) {
+            value = value * 10 + uint32_t(name.data[at] - '0');
+            if (value > kPrSemanticMaxLevel)
+                value = kPrSemanticMaxLevel;
+        }
+        if (at != name.size)
+            return PrSemanticStructure_None;
+        *level = value;
+        return PrSemanticStructure_Hn;
+    }
+    for (uint32_t structure = 1; structure < PrSemanticStructure_Count; ++structure) {
+        if (structure != PrSemanticStructure_Hn && kStructureNames[structure] == name)
+            return PrSemanticStructure(structure);
+    }
+    return PrSemanticStructure_None;
 }
 
-uint32_t prSemanticStructureHeadingLevel(PrSemanticStructure structure) {
-    if (structure >= PrSemanticStructure_H1 && structure <= PrSemanticStructure_H6)
-        return uint32_t(structure - PrSemanticStructure_H1) + 1;
-    return 0;
+bool prSemanticStructureIsLegacy(PrSemanticStructure structure) {
+    return structure >= PrSemanticStructure_Art && structure < PrSemanticStructure_Count;
 }
 
 PrStringView prSemanticStateName(PrSemanticStateFlags state) {
@@ -771,20 +1185,22 @@ PrSemanticActionFlags prSemanticActionFromName(PrStringView name) {
 }
 
 PrSemanticNodeDesc prSemanticNodeDescDefault(PrSemanticRole role) {
-    PrSemanticNodeDesc desc{};
-    desc.role = role;
-    return desc;
+    return PrSemanticNodeDesc{.role = role};
 }
 
 PrSemanticStructure prSemanticNodeStructure(const PrSemanticNodeDesc* desc) {
     if (desc->structure != PrSemanticStructure_None)
         return desc->structure;
-    if (desc->role == PrSemanticRole_Heading) {
-        // A heading without a level is of level 2 (wai-aria-1.2/#heading), and one past 6 is an H6.
-        uint32_t level = desc->level == 0 ? 2 : desc->level > 6 ? 6 : desc->level;
-        return PrSemanticStructure(PrSemanticStructure_H1 + level - 1);
-    }
     return desc->role < PrSemanticRole_Count ? kRoleStructures[desc->role] : PrSemanticStructure_Div;
+}
+
+PrStringView prSemanticNodeStructureName(const PrSemanticNodeDesc* desc) {
+    PrSemanticStructure structure = prSemanticNodeStructure(desc);
+    if (structure != PrSemanticStructure_Hn)
+        return kStructureNames[structure];
+    // A heading without a level is of level 2 (wai-aria-1.2/#heading).
+    uint32_t level = desc->level != 0 ? desc->level : 2;
+    return PrStringView{kHeadingNames.names[level], kHeadingNames.sizes[level]};
 }
 
 PrSemanticTree* prSemanticTreeCreate(const PrSemanticNodeDesc* PR_NULLABLE root) {
@@ -797,11 +1213,16 @@ PrSemanticTree* prSemanticTreeCreate(const PrSemanticNodeDesc* PR_NULLABLE root)
 void prSemanticTreeDestroy(PrSemanticTree* PR_NULLABLE tree) {
     if (tree == nullptr)
         return;
-    for (uint32_t i = 0; i < tree->nodes.count; ++i)
-        tree->nodes.data[i].items.reset();
     tree->nodes.reset();
     tree->text.reset();
-    tree->ranges.reset();
+    tree->strings.reset();
+    tree->children.reset();
+    tree->keys.reset();
+    tree->extras.reset();
+    tree->headers.reset();
+    tree->pagesRead.reset();
+    for (Extents& extents : tree->extents)
+        extents.rects.reset();
     prMemoryFree(tree);
 }
 
@@ -810,20 +1231,88 @@ PrSemanticNode prSemanticTreeAppendNode(PrSemanticTree* tree, PrSemanticNode par
     return append(*tree, parent, *desc);
 }
 
-void prSemanticTreeAppendKey(PrSemanticTree* tree, PrSemanticNode parent, uint64_t key, PrStringView text, PrRect bounds) {
+void prSemanticTreeAppendKey(PrSemanticTree* tree, PrSemanticNode parent, uint64_t key, PrStringView text, uint32_t page,
+        PrRect bounds) {
     PR_ASSERT(parent < tree->nodes.count && key != 0);
-    appendKey(*tree, parent, key, text, bounds);
+    PR_ASSERT(tree->pageCount == 0 ? page == kPrSemanticPageNone : page <= tree->pageCount);
+    appendKey(*tree, parent, key, text, page, bounds);
 }
 
-void prSemanticTreeAppendTree(PrSemanticTree* tree, PrSemanticNode parent, const PrSemanticTree* other, PrVec2 offset,
-        float scale) {
+void prSemanticTreeSetKeyContent(PrSemanticTree* tree, PrSemanticNode node, uint32_t index, PrStringView text, PrRect bounds) {
+    PR_ASSERT(node < tree->nodes.count && index < tree->nodes.data[node].items.count);
+    Child child = childrenOf(*tree, node)[index];
+    PR_ASSERT((child & kKeyChild) != 0);
+    TextRange range = storeText(*tree, text);
+    Key& key = tree->keys.data[child & ~kKeyChild];
+    key.text = range;
+    key.bounds = bounds;
+    changed(*tree);
+}
+
+void prSemanticTreeAppendTree(PrSemanticTree* tree, PrSemanticNode parent, const PrSemanticTree* other,
+        const PrSemanticPlacement* placements, uint32_t placementCount) {
     PR_ASSERT(parent < tree->nodes.count && tree != other);
-    tree->nodes.data[parent].desc.scope = true;
-    copyChildren(*tree, parent, *other, kPrSemanticRoot, offset, scale);
+    PR_ASSERT(placementCount == (other->pageCount != 0 ? other->pageCount : 1));
+    tree->nodes.data[parent].scope = true;
+    changed(*tree);
+    RawArray<PrSemanticNode> copies;
+    copies.resize(other->nodes.count);
+    for (uint32_t i = 0; i < copies.count; ++i)
+        copies.data[i] = kPrSemanticNodeNone;
+    copyChildren(*tree, parent, *other, kPrSemanticRoot, Placing{placements, placementCount, other->pageCount != 0}, copies);
+    // The header cells, once every node has its copy.
+    RawArray<PrSemanticNode> headers;
+    for (uint32_t node = 0; node < other->nodes.count; ++node) {
+        const Node& n = other->nodes.data[node];
+        if (n.headersCount == 0 || copies.data[node] == kPrSemanticNodeNone)
+            continue;
+        headers.clear();
+        for (uint32_t i = 0; i < n.headersCount; ++i) {
+            PrSemanticNode copied = copies.data[other->headers.data[n.headersStart + i]];
+            if (copied != kPrSemanticNodeNone)
+                headers.push(copied);
+        }
+        prSemanticTreeNodeSetHeaders(tree, copies.data[node], headers.data, headers.count);
+    }
+    headers.reset();
+    copies.reset();
 }
 
 uint32_t prSemanticTreeNodeCount(const PrSemanticTree* tree) {
     return tree->nodes.count;
+}
+
+uint64_t prSemanticTreeRevision(const PrSemanticTree* tree) {
+    return tree->revision;
+}
+
+void prSemanticTreeSetPages(PrSemanticTree* tree, uint32_t count, const PrSemanticPageReader* PR_NULLABLE reader) {
+    tree->pageCount = count;
+    tree->reader = reader != nullptr ? *reader : PrSemanticPageReader{};
+    tree->pagesRead.resize(count);
+    for (uint32_t i = 0; i < count; ++i)
+        tree->pagesRead.data[i] = reader == nullptr;
+    changed(*tree);
+}
+
+uint32_t prSemanticTreePageCount(const PrSemanticTree* tree) {
+    return tree->pageCount;
+}
+
+bool prSemanticTreePageIsRead(const PrSemanticTree* tree, uint32_t page) {
+    PR_ASSERT(page != kPrSemanticPageNone && page <= tree->pageCount);
+    return tree->pagesRead.data[page - 1];
+}
+
+void prSemanticTreeReadPage(PrSemanticTree* tree, uint32_t page) {
+    PR_ASSERT(page != kPrSemanticPageNone && page <= tree->pageCount);
+    if (tree->pagesRead.data[page - 1])
+        return;
+    // The page counts as read before its reader runs, so that a reader that asks for it again is not called again.
+    tree->pagesRead.data[page - 1] = true;
+    changed(*tree);
+    if (tree->reader.read != nullptr)
+        tree->reader.read(tree->reader.context, tree, page);
 }
 
 PrSemanticNodeDesc prSemanticTreeNodeDesc(const PrSemanticTree* tree, PrSemanticNode node) {
@@ -847,8 +1336,50 @@ uint32_t prSemanticTreeItemCount(const PrSemanticTree* tree, PrSemanticNode node
 
 PrSemanticItem prSemanticTreeItem(const PrSemanticTree* tree, PrSemanticNode node, uint32_t index) {
     PR_ASSERT(node < tree->nodes.count && index < tree->nodes.data[node].items.count);
-    const Item& item = tree->nodes.data[node].items.data[index];
-    return PrSemanticItem{.node = item.node, .key = item.key, .text = viewOf(*tree, item.text), .bounds = item.bounds};
+    Item item = itemOf(*tree, childrenOf(*tree, node)[index]);
+    return PrSemanticItem{
+        .node = item.node,
+        .key = item.key,
+        .text = viewOf(*tree, item.text),
+        .page = item.page,
+        .bounds = item.bounds,
+    };
+}
+
+void prSemanticTreeNodeSetHeaders(PrSemanticTree* tree, PrSemanticNode node, const PrSemanticNode* PR_NULLABLE headers,
+        uint32_t count) {
+    PR_ASSERT(node < tree->nodes.count);
+    Node& n = tree->nodes.data[node];
+    // New headers that do not fit in the node's run take a run of their own, after every other.
+    if (count > n.headersCount) {
+        n.headersStart = tree->headers.count;
+        tree->headers.resize(tree->headers.count + count);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        PR_ASSERT(headers[i] < tree->nodes.count);
+        tree->headers.data[n.headersStart + i] = headers[i];
+    }
+    n.headersCount = count;
+    changed(*tree);
+}
+
+const PrSemanticNode* PR_NULLABLE prSemanticTreeNodeHeaders(const PrSemanticTree* tree, PrSemanticNode node, uint32_t* count) {
+    PR_ASSERT(node < tree->nodes.count);
+    const Node& n = tree->nodes.data[node];
+    *count = n.headersCount;
+    return n.headersCount != 0 ? tree->headers.data + n.headersStart : nullptr;
+}
+
+PrSemanticNode prSemanticTreeNodeAt(const PrSemanticTree* tree, uint32_t page, PrVec2 point) {
+    const RawArray<PrRect>& extents = extentsOn(*tree, page);
+    if (unread(*tree, page) || !prRectContains(extents.data[kPrSemanticRoot], point))
+        return kPrSemanticNodeNone;
+    return nodeAt(*tree, extents, kPrSemanticRoot, tree->pageCount != 0 ? page : kPrSemanticPageNone, point);
+}
+
+PrRect prSemanticTreeNodeExtent(const PrSemanticTree* tree, PrSemanticNode node, uint32_t page) {
+    PR_ASSERT(node < tree->nodes.count);
+    return extentsOn(*tree, page).data[node];
 }
 
 PrRawString prSemanticTreeDump(const PrSemanticTree* tree) {
@@ -875,7 +1406,7 @@ PrSemanticAddress prSemanticTreeNodeAddress(const PrSemanticTree* tree, PrSemant
 
 PrSemanticNode prSemanticTreeFindAddress(const PrSemanticTree* tree, const PrSemanticAddress* address) {
     for (PrSemanticNode node = 0; node < tree->nodes.count; ++node) {
-        if (tree->nodes.data[node].desc.key != address->key)
+        if (tree->nodes.data[node].key != address->key)
             continue;
         PrSemanticAddress found = addressOf(*tree, node);
         if (found.scopeCount != address->scopeCount)
