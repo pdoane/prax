@@ -59,6 +59,10 @@
 //     PR_GPU_TEXTURE(Texture2D<float4>, image, 0);            // a Texture slot, and its sampler as imageSampler
 //     PR_GPU_RW_TEXTURE(WTexture2D<float4>, written, 0);      // an RwTexture slot, written
 //
+// A vertex shader only reads its buffers, through ByteAddressBuffer, which compiles read-only (NonWritable in SPIR-V),
+// since some devices store only from the fragment and compute stages (prGpuPipelineCreateGraphics). Slang compiles a
+// RWByteAddressBuffer writable even where the shader only reads it.
+//
 // A Buffer slot is a ByteAddressBuffer, and an RwBuffer slot is a RWByteAddressBuffer. Direct3D 11 views a buffer as
 // structured only if the buffer was created for one stride, which a buffer of pr/gpu.h is not. A texture is any texture
 // type. An RwTexture slot that a shader only writes is of a write-only type, such as WTexture2D, which every format
