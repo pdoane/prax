@@ -320,10 +320,17 @@ bool resolveSource(Walk& w, const PrDrawSource& source, PrRect tile, PrVec2 scal
         return false;
     switch (source.kind) {
         case PrDrawSourceKind_Texture: {
+            // What the texture holds as the walk draws it.
+            PrDrawSampled sampled{};
             PrGpuNativeTexture held{};
-            if (!prGpuTextureNative(w.backend->device, source.texture, PrGpuNativeTextureKind_Canvas, &held))
+            if (!prDrawSourceSampled(source, &sampled) ||
+                    !prGpuTextureNative(w.backend->device, sampled.view.texture, PrGpuNativeTextureKind_Canvas, &held))
                 return false;
-            *out = Source{.words = {CanvasSource_Texture, held.canvas}, .texels = source.rect, .extent = source.extent};
+            *out = Source{
+                .words = {CanvasSource_Texture, held.canvas},
+                .texels = sampled.rect,
+                .extent = sampled.view.extent,
+            };
             return true;
         }
         default: {

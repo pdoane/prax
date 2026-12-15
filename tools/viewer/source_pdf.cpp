@@ -163,13 +163,15 @@ void drawPdf(PdfSource& pdf, PrDrawList* list, float width, float height, float 
         PrUVec2 extent = prTextureSourceDesc(pdf.rasters[i])->extent;
         // A later draw may release the raster while a pane still renders this list, so the list holds it, and awaits a
         // texture that has not arrived.
-        PrTextureRegion region{};
+        const PrTexture* texture = nullptr;
         PrTextureCacheState state = PrTextureCacheState_Pending;
         if (pdf.textures != nullptr)
-            state = prDrawListRealize(list, pdf.textures, pdf.rasters[i], prTextureCacheAskEncoded(0), &region);
+            state = prDrawListRealize(list, pdf.textures, pdf.rasters[i], prTextureCacheAskEncoded(0), &texture);
+        // The cache holds the texture until the list does.
+        prTextureRelease(texture);
         if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
             continue;
-        PrDrawSource source = prDrawSourceRegion(&region, PrRect{0, 0, float(extent.x), float(extent.y)}, 0);
+        PrDrawSource source = prDrawSourceTexture(texture, PrRect{0, 0, float(extent.x), float(extent.y)}, 0);
         PrDrawBrush brush = prDrawBrushImage(source, placed, PrDrawSampling_Linear);
         prDrawListRect(list, placed, {.brush = &brush});
     }

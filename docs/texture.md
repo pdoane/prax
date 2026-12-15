@@ -210,7 +210,7 @@ The cache chooses the texture from the source, the ask and the device. A consume
 - **Format.** Blocks stay blocks if the device samples them. Basis Universal transcodes to the best format that the
   device has.
 - **Mip levels.** The cache makes mip levels only if the consumer samples them and the version that it realizes has
-  more texels than the consumer shows. The region says how many levels the texture has (`PrTextureRegion::levelCount`),
+  more texels than the consumer shows. The texture's view says how many levels it has (`PrTextureView::levelCount`),
   and the consumer samples accordingly.
 - **Sharing.** Asks that need the same texture share it, so a material and a UI that read one image alike use one
   texture.
@@ -222,13 +222,16 @@ or one of its previews.
 
 - An ask returns `Ready` with the region of that version once it has arrived. A larger version that the cache already
   holds also serves the ask.
-- An ask returns `Partial` if the needed version has not arrived and a smaller one has. The region holds the smaller
-  version. The consumer draws it and asks again when the cache reports an arrival.
+- An ask returns `Partial` if the needed version has not arrived and a smaller one has. The texture holds the smaller
+  version until the needed one arrives, and then holds that.
 - An ask returns `Pending` if nothing of the source has arrived, and `Failed` if the source does not read.
 
-A region (`PrTextureRegion`) holds the whole picture in the texels of the version that was realized. A consumer that
-addresses the picture in the source's texels converts with `prTextureRegionRect`. lib/draw does this when it makes a
-source from a region ([draw.md](draw.md#images)), so a drawing looks the same whichever version it draws.
+Every ask answers with a texture (`PrTexture`), the same for the same source and ask, which the cache keeps current: a
+consumer that keeps it, as a draw list does, draws what it holds when it draws, and need not ask again for it to
+change. Its view (`PrTextureView`) holds the whole picture in the texels of the version that the texture holds. A
+consumer that addresses the picture in the source's texels converts with `prTextureViewRect`. lib/draw does this when
+it draws a Texture source ([draw.md](draw.md#images)), so a drawing looks the same whichever version it draws. The
+texture's notifier counts its changes, which a renderer that keeps work made from it compares.
 
 ### Order and cancellation
 
@@ -259,9 +262,9 @@ A realization that has started is not cancelled. Its read runs to completion.
 ### Playing
 
 The host gives the cache the time of each frame that it draws (`prTextureCacheSetTime`). A consumer that plays asks
-with `prTextureCachePlay` and the timeline that it plays on. The answer for a source whose picture changes is the region
-of the picture that the source shows at the timeline's time then, marked as playing (`PrTextureRegion::playing`), and
-the source of that picture.
+with `prTextureCachePlay` and the timeline that it plays on. The answer for a source whose picture changes is a texture
+that holds the picture that the source shows at the timeline's time, and follows the timeline from then on: the cache
+moves it to each next picture at the host's frame times and after the source notifies.
 
 - **The consumer owns the timeline.** A widget pauses or seeks its own, and asks with it as it is now. A consumer that
   keeps none passes null and plays on the cache's own timeline of the source, which starts at the first such ask.

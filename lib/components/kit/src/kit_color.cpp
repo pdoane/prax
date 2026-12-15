@@ -595,14 +595,16 @@ bool drawSampled(PrKit& kit, PrLayoutNode node, uint64_t key, PrDrawList* list, 
         PrColorSpace gamut) {
     const PrTextureSource* image = sampledImage(kit, node, key, plane, gamut);
     PrRect rect{0, 0, extent.x, extent.y};
-    PrTextureRegion region{};
+    const PrTexture* texture = nullptr;
     PrTextureCacheState state = PrTextureCacheState_Pending;
     if (kit.textures != nullptr)
-        state = prDrawListRealize(list, kit.textures, image, prTextureCacheAskEncoded(0), &region);
+        state = prDrawListRealize(list, kit.textures, image, prTextureCacheAskEncoded(0), &texture);
+    // The cache holds the texture until the list does.
+    prTextureRelease(texture);
     bool drawn = state == PrTextureCacheState_Ready;
     if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial) {
-        PrDrawBrush brush = prDrawBrushImage(prDrawSourceRegion(&region, PrRect{0, 0, float(kSamples), float(kSamples)}, 0),
-            rect, PrDrawSampling_Linear);
+        PrRect samples{0, 0, float(kSamples), float(kSamples)};
+        PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, samples, 0), rect, PrDrawSampling_Linear);
         prDrawListRect(list, rect, {.brush = &brush});
     }
     // An edge is where each column, walked up, first leaves a gamut.

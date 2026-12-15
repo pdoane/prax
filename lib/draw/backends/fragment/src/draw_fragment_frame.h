@@ -263,6 +263,23 @@ struct FragmentTextureRequest {
     PrPixelView texels;                     // Create: the size and the texels; Update: the region's texels
 };
 
+// A texture of Y'CbCr of the host's that the frame reads where its paints cannot sample the planes. The driver resolves
+// it into an RGB texture of its own as it prepares the frame, which entry `entry` of the frame's table reads, and frees
+// that texture once the frame's work no longer reads it. An entry of kArrayMissing is one that no paint reads resolved.
+struct FragmentYcbcr {
+    PrTextureView texture;                  // of a planar format
+    PrUVec2 extent;
+    uint32_t entry;                         // the index in the frame's textures
+};
+
+// A plane of a texture of Y'CbCr of the host's that a paint samples. Entry `entry` of the frame's table names the
+// texture as a host texture, and the driver reads the texture of plane `plane` there instead (prGpuTexturePlane).
+struct FragmentPlane {
+    PrGpuTexture texture;
+    uint32_t plane;
+    uint32_t entry;                         // the index in the frame's textures
+};
+
 // The data that preparing builds for the driver. The driver carries out the requests first. It then runs the passes in
 // order: the passes into layers while preparing, and the passes into the target while rendering. A frame stays valid
 // until the PrDrawFrame that holds it is destroyed. The requests' texels stay valid until the next prepare.
@@ -274,6 +291,10 @@ struct FragmentFrame {
     uint32_t textureCount;
     const PrGpuTexture* PR_NULLABLE hostTextures;  // the host's textures that the frame reads
     uint32_t hostTextureCount;
+    const FragmentYcbcr* PR_NULLABLE ycbcrs;       // the host's textures of Y'CbCr that the frame resolves
+    uint32_t ycbcrCount;
+    const FragmentPlane* PR_NULLABLE planes;       // the planes of the host's textures that the frame samples
+    uint32_t planeCount;
 
     // The gradients' ramps. A ramp's table holds its colors at the kFragmentRampResolution + 1 even steps of the
     // parameter from 0 to 1, premultiplied, which a shader interpolates between within a step. A ramp's cells hold, for

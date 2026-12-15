@@ -47,23 +47,22 @@ PrDrawSource prDrawSourceList(PrDrawList* list, PrRect rect) {
     return source;
 }
 
-PrDrawSource prDrawSourceTexture(PrTexture texture, PrUVec2 extent, PrRect rect) {
+PrDrawSource prDrawSourceTexture(const PrTexture* texture, PrRect rect, PrTextureOrientationFlags orientation) {
     PrDrawSource source{};
     source.kind = PrDrawSourceKind_Texture;
-    source.alpha = texture.alpha;
+    source.orientation = orientation;
     source.rect = rect;
-    source.extent = extent;
-    source.texture = texture.texture;
+    source.texture = texture;
     return source;
 }
 
-PrDrawSource prDrawSourceRegion(const PrTextureRegion* region, PrRect rect, PrTextureOrientationFlags orientation) {
+bool prDrawSourceSampled(PrDrawSource source, PrDrawSampled* out) {
+    PR_ASSERT(source.kind == PrDrawSourceKind_Texture);
+    prTextureView(source.texture, &out->view);
     // A source names one layer of its texture, the first.
-    PR_ASSERT(region->layer == 0);
-    PrRect texels = prTextureRegionRect(region, rect, orientation);
-    PrDrawSource source = prDrawSourceTexture(region->texture, region->extent, texels);
-    source.settled = !region->playing;
-    return source;
+    PR_ASSERT(out->view.layer == 0);
+    out->rect = prTextureViewRect(&out->view, source.rect, source.orientation);
+    return out->view.texture.id != 0;
 }
 
 bool prDrawSourceIsValid(PrDrawSource source) {
@@ -71,7 +70,7 @@ bool prDrawSourceIsValid(PrDrawSource source) {
         return false;
     switch (source.kind) {
         case PrDrawSourceKind_List: return source.list != nullptr;
-        case PrDrawSourceKind_Texture: return source.texture.id != 0;
+        case PrDrawSourceKind_Texture: return source.texture != nullptr;
     }
     return false;
 }
@@ -128,6 +127,7 @@ void prDrawBrushImageUpright(PrDrawBrush* brush, PrTextureOrientationFlags orien
         rect = PrRect{rect.top, rect.left, rect.bottom, rect.right};
     brush->image.source.rect =
         PrRect{rect.left + region.left, rect.top + region.top, rect.right + region.left, rect.bottom + region.top};
+    brush->image.source.orientation = 0;
     // The stored texels span a tile at the same origin as the displayed tile. It has the displayed tile's size, with
     // the width and height exchanged if the orientation transposes. The transform maps a point of the stored tile onto
     // the displayed tile as the orientation moves it: transposed, then mirrored within the tile.

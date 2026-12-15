@@ -71,7 +71,10 @@ PrDrawSource prDrawSourceHostTexture(PrDrawList* list, PrDrawHostTexture* textur
     prDrawListHold(list, [](void* PR_NULLABLE held) {
         prDrawHostTextureRelease(static_cast<PrDrawHostTexture*>(held));
     }, texture);
+    // The source samples a texture that holds the whole of the host's, which the list holds while it draws.
+    PrTextureView view = prTextureViewWhole(texture->device, texture->texture, texture->alpha);
+    PrTexture* sampled = prTextureCreate(texture->device, &view);
+    prDrawListHold(list, [](void* PR_NULLABLE held) { prTextureRelease(static_cast<PrTexture*>(held)); }, sampled);
     PrUVec2 extent = prDrawHostTextureExtent(texture);
-    return prDrawSourceTexture(PrTexture{.texture = texture->texture, .alpha = texture->alpha}, extent,
-        PrRect{0, 0, float(extent.x), float(extent.y)});
+    return prDrawSourceTexture(sampled, PrRect{0, 0, float(extent.x), float(extent.y)}, 0);
 }

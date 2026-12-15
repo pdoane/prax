@@ -109,23 +109,25 @@ PrVec2 ellipseRadii(PrVec2 viewport, const SvgEllipseShape& s) {
 }
 
 // Writes a brush that shows the raster upright, placed and repeated as `tiles` specifies. `list` is the list that the
-// brush is drawn on. `list` holds the raster, so that the texture cache keeps the region while the list may draw it,
-// and awaits a texture that has not arrived (prDrawListRealize). Returns false if the raster has no texture yet.
+// brush is drawn on, which holds the raster's texture once it records the brush, and awaits a texture that has not
+// arrived (prDrawListRealize). Returns false if the raster has no texture yet.
 bool rasterBrush(const SvgDrawer& d, const PrTextureSource* raster, const PrDrawTiles& tiles, PrDrawSampling sampling,
         PrDrawList* list, PrDrawBrush* out) {
-    PrTextureRegion region{};
     if (d.tree->textures == nullptr)
         return false;
-    PrTextureCacheState state = prDrawListRealize(list, d.tree->textures, raster, prTextureCacheAskEncoded(0), &region);
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prDrawListRealize(list, d.tree->textures, raster, prTextureCacheAskEncoded(0), &texture);
+    // The cache holds the texture until the list does.
+    prTextureRelease(texture);
     if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
         return false;
     const PrTextureDesc& desc = *prTextureSourceDesc(raster);
     PrUVec2 texels = prTextureDescDisplayedExtent(&desc);
     PrRect shown{0, 0, float(texels.x), float(texels.y)};
-    *out = prDrawBrushImage(prDrawSourceRegion(&region, shown, desc.orientation), tiles.tile, sampling);
+    *out = prDrawBrushImage(prDrawSourceTexture(texture, shown, desc.orientation), tiles.tile, sampling);
     out->image.tiles = tiles;
     // The orientation applies to the finished tiles, because it swaps the axes that repeat.
-    prDrawBrushImageUpright(out, desc.orientation, region.rect);
+    prDrawBrushImageUpright(out, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
     return true;
 }
 

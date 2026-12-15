@@ -125,12 +125,12 @@ PrTextureCacheAsk askOf(PrTextureValues values, PrTextureChannelFlags channels =
 
 // Returns the description of the texture that `cache` realizes from `source` for `ask`. The realization must arrive.
 PrGpuTextureDesc realized(PrTextureCache* cache, const PrTextureSource* source, PrTextureCacheAsk ask,
-        PrTextureRegion* out = nullptr) {
-    PrTextureRegion region{};
+        PrTextureView* out = nullptr) {
+    PrTextureView region{};
     REQUIRE(textureCacheAwait(cache, source, ask, &region) == PrTextureCacheState_Ready);
     if (out != nullptr)
         *out = region;
-    return prGpuTextureDesc(prTextureCacheDevice(cache), region.texture.texture);
+    return prGpuTextureDesc(prTextureCacheDevice(cache), region.texture);
 }
 
 // Returns the device on which a test samples blocks, or null in a run without a GPU (harness::gpuTests). In a run with
@@ -165,13 +165,13 @@ TEST_CASE("color gets the Srgb form of the pixels, and data gets their stored va
     const PrTextureSource* source = fake.source();
     PrGpuDevice* device = prGpuMemoryCreate(nullptr);
     PrTextureCache* cache = cacheOn(device);
-    PrTextureRegion color{};
-    PrTextureRegion data{};
+    PrTextureView color{};
+    PrTextureView data{};
     PrGpuTextureDesc colorDesc = realized(cache, source, askOf(PrTextureValues_Color), &color);
     PrGpuTextureDesc dataDesc = realized(cache, source, askOf(PrTextureValues_Data), &data);
     CHECK(colorDesc.format == PrGpuFormat_Rgba8Srgb);
     CHECK(dataDesc.format == PrGpuFormat_Rgba8);
-    CHECK(color.texture.texture.id != data.texture.texture.id);
+    CHECK(color.texture.id != data.texture.id);
     // Each texture has every level, and each realization read the bits of the source for itself.
     CHECK(colorDesc.levels == 3);
     CHECK(dataDesc.levels == 3);
@@ -190,18 +190,18 @@ TEST_CASE("encoded 8-bit values share the color texture through its plain form, 
     PrTextureCache* cache = prTextureCacheCreate(&desc);
     // First the color of a material, with every level. Then the encoded color of a drawing, with one level and
     // premultiplied alpha.
-    PrTextureRegion color{};
+    PrTextureView color{};
     CHECK(realized(cache, source, askOf(PrTextureValues_Color), &color).format == PrGpuFormat_Rgba8Srgb);
-    PrTextureRegion drawn{};
-    REQUIRE(prTextureCacheRealize(cache, source, prTextureCacheAskEncoded(0), &drawn) == PrTextureCacheState_Ready);
-    PrGpuTextureDesc plain = prGpuTextureDesc(device, drawn.texture.texture);
+    PrTextureView drawn{};
+    REQUIRE(textureCacheView(cache, source, prTextureCacheAskEncoded(0), &drawn) == PrTextureCacheState_Ready);
+    PrGpuTextureDesc plain = prGpuTextureDesc(device, drawn.texture);
     CHECK(plain.format == PrGpuFormat_Rgba8);
     CHECK(plain.levels == 3);
-    CHECK(drawn.texture.texture.id != color.texture.texture.id);
+    CHECK(drawn.texture.id != color.texture.id);
     CHECK(prTextureCacheInfo(cache).textures == 1);
     CHECK(fake.reads == 1);
     // Data is read as stored, and its levels average the stored values. It therefore has a texture of its own.
-    PrTextureRegion data{};
+    PrTextureView data{};
     CHECK(realized(cache, source, askOf(PrTextureValues_Data), &data).format == PrGpuFormat_Rgba8);
     CHECK(prTextureCacheInfo(cache).textures == 2);
     prTextureCacheDestroy(cache);
@@ -257,14 +257,14 @@ TEST_CASE("data gets pixels of a Srgb form in the plain form, with their bits un
     const PrTextureSource* source = fake.source();
     PrGpuDevice* device = prGpuMemoryCreate(nullptr);
     PrTextureCache* cache = cacheOn(device);
-    PrTextureRegion data{};
-    PrTextureRegion color{};
+    PrTextureView data{};
+    PrTextureView color{};
     CHECK(realized(cache, source, askOf(PrTextureValues_Data), &data).format == PrGpuFormat_Rgba8);
     CHECK(realized(cache, source, askOf(PrTextureValues_Color), &color).format == PrGpuFormat_Rgba8Srgb);
     PrGpuNativeTexture first{};
     PrGpuNativeTexture second{};
-    REQUIRE(prGpuTextureNative(device, data.texture.texture, PrGpuNativeTextureKind_Pixels, &first));
-    REQUIRE(prGpuTextureNative(device, color.texture.texture, PrGpuNativeTextureKind_Pixels, &second));
+    REQUIRE(prGpuTextureNative(device, data.texture, PrGpuNativeTextureKind_Pixels, &first));
+    REQUIRE(prGpuTextureNative(device, color.texture, PrGpuNativeTextureKind_Pixels, &second));
     CHECK(prMemEquals(first.pixels.pixels.data, second.pixels.pixels.data, 64));
     prTextureCacheDestroy(cache);
     prTextureSourceRelease(source);

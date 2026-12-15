@@ -2555,8 +2555,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     // a preview of about the box's size. If the rendering is Auto, the image is minified from mip levels if the cache
     // made them. Returns false if no texture of the image has arrived. The caller holds the image on the list that it
     // records the brush into.
-    bool imageBrush(const LayoutReplaced& n, PrRect covered, PrDrawBrush* out,
-            const PrTextureSource* PR_NULLABLE* PR_NONNULL picture) const {
+    bool imageBrush(const LayoutReplaced& n, PrRect covered, PrDrawBrush* out) const {
         const PrTextureDesc& desc = *prTextureSourceDesc(n.image);
         PrUVec2 texels = n.upright ? prTextureDescDisplayedExtent(&desc) : desc.extent;
         float ratio = tree->styles->targetPixelRatio > 0 ? tree->styles->targetPixelRatio : 1;
@@ -2566,20 +2565,25 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         PrTextureCacheAsk ask = prTextureCacheAskEncoded(smooth ? PrTextureCacheFlag_Levels : 0);
         ask.priority = n.priority;
         ask.detail = uint32_t(prF32Ceil(prF32Max(prF32Max(shown.x, shown.y), 1)));
-        PrTextureRegion region{};
         PrTextureTimeline timeline = n.timeline;
         const PrTextureTimeline* plays = n.timeline.id != 0 ? &timeline : nullptr;
-        if (!layoutTextureOf(tree->textures, n.image, ask, !n.still, plays, &region, picture))
+        const PrTexture* texture = nullptr;
+        if (!layoutTextureOf(tree->textures, n.image, ask, !n.still, plays, &texture))
             return false;
-        bool minified = smooth && region.levelCount > 1;
+        PrTextureView view{};
+        prTextureView(texture, &view);
+        // The list that records the brush holds the texture.
+        prTextureRelease(texture);
+        bool minified = smooth && view.levelCount > 1;
         PrDrawSampling sampling = PrDrawSampling_Nearest;
         if (n.rendering == PrLayoutImageRendering_Auto)
             sampling = minified ? PrDrawSampling_Mipmap : PrDrawSampling_Linear;
-        PrDrawBrush brush = prDrawBrushImage(prDrawSourceRegion(&region, PrRect{0, 0, float(texels.x), float(texels.y)},
+        PrRect whole{0, 0, float(texels.x), float(texels.y)};
+        PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, whole,
             n.upright ? desc.orientation : PrTextureOrientationFlags(0)), covered, sampling);
         brush.image.limit = n.limit;
         if (n.upright)
-            prDrawBrushImageUpright(&brush, desc.orientation, region.rect);
+            prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
         *out = brush;
         return true;
     }
@@ -2670,14 +2674,10 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         if (n.contentKind == PrLayoutContentKind_Image) {
             PrVec2 extent = prLayoutVecToPx(space);
             PrRect drawn{placed.e, placed.f, placed.e + extent.x * placed.a, placed.f + extent.y * placed.d};
-            // The list holds the source whose texture the brush draws: the image, or the picture of it that shows.
+            // The list holds the texture that the brush draws, which follows the picture that the image shows.
             PrDrawBrush brush{};
-            const PrTextureSource* picture = nullptr;
-            if (imageBrush(n, drawn, &brush, &picture)) {
-                prDrawListHoldSource(into, picture);
-                prTextureSourceRelease(picture);
+            if (imageBrush(n, drawn, &brush))
                 prDrawListRect(into, drawn, {.brush = &brush, .edges = PrDrawEdges_Snapped});
-            }
         } else if (n.contentKind == PrLayoutContentKind_Path) {
             // The view box is scaled over the natural space as an image is.
             PrVec2 extent = prLayoutVecToPx(space);

@@ -70,6 +70,10 @@ void describe(const FragmentFrameStorage* b, uint32_t width, uint32_t height, Fr
     out->textureCount = b->textures.count;
     out->hostTextures = b->hostTextures.data;
     out->hostTextureCount = b->hostTextures.count;
+    out->ycbcrs = b->ycbcrs.data;
+    out->ycbcrCount = b->ycbcrs.count;
+    out->planes = b->planes.data;
+    out->planeCount = b->planes.count;
     out->rampTables = b->rampTables.data;
     out->rampCells = b->rampCells.data;
     out->rampCount = b->rampTables.count / (kFragmentRampResolution + 1);
@@ -245,6 +249,8 @@ void storageDestroy(Fragment* f, FragmentFrameStorage* b) {
     b->rampColors.reset();
     b->textures.reset();
     b->hostTextures.reset();
+    b->ycbcrs.reset();
+    b->planes.reset();
     b->layers.reset();
     b->atlases.reset();
     b->passes.reset();
@@ -285,6 +291,8 @@ void fragmentBuild(Fragment* f, const PrDrawList* list, const PrDrawPart& part, 
     b->rampColors.clear();
     b->textures.clear();
     b->hostTextures.clear();
+    b->ycbcrs.clear();
+    b->planes.clear();
     b->layers.clear();
     b->atlases.clear();
     b->passes.clear();
@@ -430,13 +438,18 @@ void releaseHostTextures(FragmentDrawFrame* frame, uint32_t count) {
     frame->held.erase(0, count);
 }
 
-// Replaces the references that the frame holds with references to the host's textures that its build reads. The new
-// references are taken before the old ones are released. A texture that only the frame held therefore stays alive if
-// the frame draws it again.
+// Replaces the references that the frame holds with references to the host's textures that its build reads, those that
+// it resolves among them. The new references are taken before the old ones are released. A texture that only the frame
+// held therefore stays alive if the frame draws it again.
 void holdHostTextures(FragmentDrawFrame* frame) {
     uint32_t old = frame->held.count;
     for (uint32_t i = 0; i < frame->built.hostTextureCount; ++i) {
         PrGpuTexture texture = frame->built.hostTextures[i];
+        prGpuTextureRetain(frame->renderer->device, texture);
+        frame->held.push(texture);
+    }
+    for (uint32_t i = 0; i < frame->built.ycbcrCount; ++i) {
+        PrGpuTexture texture = frame->built.ycbcrs[i].texture.texture;
         prGpuTextureRetain(frame->renderer->device, texture);
         frame->held.push(texture);
     }

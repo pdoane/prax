@@ -37,15 +37,43 @@ bool awaitUntil(const char* what, Done done) {
     return true;
 }
 
-// Asks the cache for `source` at High priority until the ask is Ready or Failed, and returns that state. Writes the
-// region of a Ready ask. Returns Pending if the bound passes first. A source whose bytes are still arriving is Ready
-// only once the test has delivered them.
+// Writes what `texture` holds to `*out`, and releases the caller's reference to it. A null texture holds nothing. The
+// view stays valid while the cache keeps the realization, as it does while the source is held.
+inline void textureTakeView(const PrTexture* PR_NULLABLE texture, PrTextureView* out) {
+    *out = PrTextureView{};
+    if (texture == nullptr)
+        return;
+    prTextureView(texture, out);
+    prTextureRelease(texture);
+}
+
+// Asks as prTextureCacheRealize does, and writes what the answer's texture holds to `*out`.
+inline PrTextureCacheState textureCacheView(PrTextureCache* cache, const PrTextureSource* source, PrTextureCacheAsk ask,
+        PrTextureView* out) {
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prTextureCacheRealize(cache, source, ask, &texture);
+    textureTakeView(texture, out);
+    return state;
+}
+
+// Asks as prTextureCachePlay does, and writes what the answer's texture holds to `*out`.
+inline PrTextureCacheState textureCachePlayView(PrTextureCache* cache, const PrTextureSource* source,
+        PrTextureCacheAsk ask, const PrTextureTimeline* PR_NULLABLE timeline, PrTextureView* out) {
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prTextureCachePlay(cache, source, ask, timeline, &texture);
+    textureTakeView(texture, out);
+    return state;
+}
+
+// Asks the cache for `source` at High priority until the ask is Ready or Failed, and returns that state. Writes what
+// the texture of a Ready ask holds. Returns Pending if the bound passes first. A source whose bytes are still arriving
+// is Ready only once the test has delivered them.
 inline PrTextureCacheState textureCacheAwait(PrTextureCache* cache, const PrTextureSource* source,
-        PrTextureCacheAsk ask, PrTextureRegion* out) {
+        PrTextureCacheAsk ask, PrTextureView* out) {
     ask.priority = PrTextureCachePriority_High;
     PrTextureCacheState state = PrTextureCacheState_Pending;
     bool settled = awaitUntil("a texture", [&] {
-        state = prTextureCacheRealize(cache, source, ask, out);
+        state = textureCacheView(cache, source, ask, out);
         return state == PrTextureCacheState_Ready || state == PrTextureCacheState_Failed;
     });
     return settled ? state : PrTextureCacheState_Pending;
@@ -71,7 +99,7 @@ struct TextureAwaited {
     Atomic<bool> done;
     PrStatus status = PrStatus_Ok;
     const PrTextureSource* PR_NULLABLE source = nullptr;
-    PrTexture texture{};
+    PrTextureView texture{};
 };
 
 // Opens `bytes` as prTextureFormatSetOpen does and waits for the source. Returns the open's status, or Limit if the
@@ -98,18 +126,18 @@ inline PrStatus textureOpenAwait(const PrTextureFormatSet* set, const PrBlobSour
 }
 
 // Uploads `source` as prTextureUpload does and waits for the texture. Returns the upload's status, or Limit if the
-// bound passes first. On failure, `*out` is zero.
+// bound passes first. On failure, `*out` has no GPU texture.
 inline PrStatus textureUploadAwait(PrGpuDevice* device, const PrTextureSource* source, PrTextureUploadFlags flags,
-        PrStringView name, PrTexture* out) {
+        PrStringView name, PrTextureView* out) {
     TextureAwaited* awaited = new TextureAwaited{};
     awaited->done.store(false);
-    prTextureUpload(device, source, flags, name, [](void* PR_NULLABLE context, PrStatus status, PrTexture texture) {
+    prTextureUpload(device, source, flags, name, [](void* PR_NULLABLE context, PrStatus status, const PrTextureView* texture) {
         TextureAwaited& a = *static_cast<TextureAwaited*>(context);
         a.status = status;
-        a.texture = texture;
+        a.texture = *texture;
         a.done.store(true);
     }, awaited);
-    *out = PrTexture{};
+    *out = PrTextureView{};
     if (!awaitUntil("a texture upload", [&] { return awaited->done.load(); }))
         return PrStatus_Limit;
     *out = awaited->texture;

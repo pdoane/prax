@@ -23,11 +23,14 @@ enum {
 };
 typedef uint8_t PrKitImageFit;
 
-// The content of an image widget: the image that it shows. The image is shown upright, as its orientation says
+// The content of an image widget: the image that it shows, and the timeline that an image whose picture changes plays
+// on, such as a video that its client pauses while it waits for more of its bytes. A zero timeline plays the image on
+// the texture cache's own timeline of it. The image is shown upright, as its orientation says
 // (PrTextureDesc::orientation).
 typedef struct PrKitImage {
     PrUiKey key;
     const PrTextureSource* image;
+    PrTextureTimeline timeline;
 } PrKitImage;
 
 // The style of an image widget: the image fitted into its box as `fit` says, at `alignX` and `alignY` in the room that
@@ -62,16 +65,14 @@ typedef struct PrKitAvatarStyle {
 // Creates an avatar under `parent`.
 PrLayoutNode prKitAvatar(PrKit* kit, PrLayoutNode parent, PrKitAvatar avatar, PrKitAvatarStyle style);
 
-// The content of a texture widget: a texture of `extent` texels on the device that renders the window's list.
+// The content of a texture widget: a texture (PrTexture) on the device that renders the window's list, which the widget
+// holds while it shows it.
 //
-// The widget draws the texture's texels as they are when the list renders. A texture that the application renders into
-// every frame therefore shows each frame's texels. `revision` is a number that the application changes when the texels
-// change and nothing else does, so that the window draws another frame.
+// The widget draws what the texture holds when the list renders. A texture that the application renders into every
+// frame therefore shows each frame's texels, once the application notifies that they changed (prTextureChanged).
 typedef struct PrKitTexture {
     PrUiKey key;
-    PrTexture texture;
-    PrUVec2 extent;
-    uint64_t revision;
+    const PrTexture* texture;
 } PrKitTexture;
 
 // Creates a texture widget under `parent`. It is styled as an image widget is. The texture is fitted into its box and

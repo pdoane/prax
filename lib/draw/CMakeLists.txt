@@ -48,7 +48,8 @@ pr_backend(draw fragment SHARED atlas INCLUDE backends/fragment/include SOURCES
     backends/fragment/src/draw_fragment_group.cpp
     backends/fragment/src/draw_fragment_kept.cpp
     backends/fragment/src/draw_fragment_reference.cpp
-    backends/fragment/src/draw_fragment_walk.cpp LINK prax::color prax::geom prax::image prax::path PUBLIC prax::gpu)
+    backends/fragment/src/draw_fragment_walk.cpp LINK prax::color prax::geom prax::image prax::path prax::texture
+    PUBLIC prax::gpu)
 
 # Writers. A writer rasterizes what its format cannot express with the renderer that its caller provides.
 pr_backend(draw pdf SHARED writer INCLUDE backends/pdf/include SOURCES backends/pdf/src/draw_pdf.cpp LINK prax::font)
