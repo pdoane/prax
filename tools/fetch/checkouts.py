@@ -96,6 +96,54 @@ class Files:
                 f.write(self.stamp[1] + "\n")
 
 
+class Encodes:
+    """Videos that ffmpeg encodes into `directory`, each by its name from the arguments that make it: its input, a file
+    under third_party (`{third_party}` in an argument) or a URL that ffmpeg reads the part of that it needs, and the
+    encoder's. The videos encode in order, so one may read another. Their recipe is stamped, and a change to it encodes
+    them all again; a newer ffmpeg alone does not. A machine without ffmpeg, or whose ffmpeg lacks an encoder that the
+    recipe names, fails the fetch."""
+
+    def __init__(self, directory, videos):
+        self.directory = directory
+        self.videos = videos
+
+    def fetch(self):
+        directory = os.path.join(THIRD_PARTY, self.directory)
+        os.makedirs(directory, exist_ok=True)
+        recipe = hashlib.sha256(repr(self.videos).encode()).hexdigest()
+        stamp_file = os.path.join(directory, "recipe")
+        try:
+            with open(stamp_file) as f:
+                current = f.read().strip()
+        except FileNotFoundError:
+            current = None
+        if current != recipe:
+            for name, _ in self.videos:
+                path = os.path.join(directory, name)
+                if os.path.exists(path):
+                    os.remove(path)
+        ffmpeg = shutil.which("ffmpeg")
+        for name, args in self.videos:
+            path = os.path.join(directory, name)
+            if os.path.exists(path):
+                continue
+            if ffmpeg is None:
+                dev.fail("encoding %s/%s needs ffmpeg on the PATH" % (self.directory, name))
+            print("encoding %s/%s" % (self.directory, name), flush=True)
+            # A failed encode leaves nothing.
+            handle, temporary = tempfile.mkstemp(dir=directory, suffix=os.path.splitext(name)[1])
+            os.close(handle)
+            command = [ffmpeg, "-v", "error", "-y"] + [arg.format(third_party=THIRD_PARTY) for arg in args]
+            # SVT-AV1 prints its configuration to the console unless its log level is that of errors.
+            if dev.run(command + [temporary], env={"SVT_LOG": "1"}, check=False) != 0:
+                os.remove(temporary)
+                dev.fail("ffmpeg could not encode %s/%s: it needs libx265, libsvtav1 and libvpx" %
+                         (self.directory, name))
+            os.replace(temporary, path)
+        with open(stamp_file, "w") as f:
+            f.write(recipe + "\n")
+
+
 class Captures:
     """The pages of a checkout, each a path under `checkout`, captured into `directory` by tools/pages/pages.py with
     what they load from other origins, so that they load the same on every run and without the network. A capture is
@@ -383,6 +431,47 @@ MATH_TEST_FONTS = (
 )
 
 
+# The videos of the examples (examples/video, examples/incremental), whose sources and licenses tools/fetch/NOTICES.md
+# names. The sources are a ginger cat on a side table (public domain), Blender's trailer of Sintel, and a shot of
+# Blender's Cosmos Laundromat from its HDR master, which Netflix's open content keeps for AOM's tests: 163 frames of
+# 4096 by 2160 in JPEG 2000, 12 bits of RGB in PQ and P3-D65. ffmpeg encodes the trailer in every format that the
+# decoders take, at 8 and 10 bits, and the shot in each at 10 bits, as Y'CbCr of BT.2020's matrix, tagged as the PQ of
+# P3-D65 that it is. Each format's file names its codec and depth: sintel-hevc10.mp4, cosmos-av1.mp4.
+SINTEL_TRAILER = "https://download.blender.org/durian/trailer/sintel_trailer-1080p.mp4"
+COSMOS_HDR = "https://s3.amazonaws.com/download.opencontent.netflix.com/aom_test_materials/HDR/cosmos/12916-13078.zip"
+SDR_TAGS = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+PQ_YCBCR = ("scale=1920:-2:out_color_matrix=bt2020:out_range=tv,format=yuv420p10le,"
+            "setparams=color_primaries=smpte432:color_trc=smpte2084:colorspace=bt2020nc")
+# The encoders of each format, by the name that its files take, at 8 bits; the 10-bit encodes add their pixel format.
+VIDEO_ENCODERS = {
+    "hevc": ["-c:v", "libx265", "-preset", "fast", "-crf", "24", "-tag:v", "hvc1", "-x265-params", "log-level=error"],
+    "av1": ["-c:v", "libsvtav1", "-preset", "8", "-crf", "32"],
+    "vp9": ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "33", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1"],
+}
+
+
+def videos():
+    sintel = ["-i", "{third_party}/videos/sintel.mp4", "-c:a", "copy"]
+    cosmos = ["-framerate", "24", "-i", "{third_party}/videos/cosmos/HDR/cosmos/12916-13078/frame%08d.j2k",
+              "-vf", PQ_YCBCR]
+    encodes = []
+    for codec, encoder in VIDEO_ENCODERS.items():
+        deep = ["-pix_fmt", "yuv420p10le"] + (["-profile:v", "2"] if codec == "vp9" else [])
+        encodes += [
+            ("sintel-%s.mp4" % codec, sintel + ["-vf", SDR_TAGS] + encoder + ["-pix_fmt", "yuv420p"]),
+            ("sintel-%s10.mp4" % codec, sintel + ["-vf", SDR_TAGS] + encoder + deep),
+            ("cosmos-%s.mp4" % codec, cosmos + encoder + deep),
+        ]
+    return [
+        Files("videos", [
+            ("cat.mp4", "https://archive.org/download/the-table-and-the-kitten/The%20Table%20And%20The%20Kitten.mp4"),
+            ("sintel.mp4", SINTEL_TRAILER),
+        ], digests={"sintel.mp4": "34bbd52a4b89fdf63c8ace50b268da26653a59508288100cd3c23de276db7931"}),
+        Zip("videos/cosmos", COSMOS_HDR, "b9446b90c7451732dc8cf56340de41430acec78e6f3f02b4b03f6feb9bd20b0e"),
+        Encodes("videos/formats", [(name, args + ["-movflags", "+faststart"]) for name, args in encodes]),
+    ]
+
+
 def fonts():
     """The fonts that the suites, the benchmarks and the viewer draw with, each chosen for what it carries: scripts,
     color glyphs, variation axes, vertical metrics and baseline tables. The color-fonts project's test glyphs exercise
@@ -629,17 +718,13 @@ CHECKOUTS = {
     # release; a benchmark records the hash of the copy it read, so runs compare only on the same one.
     "docs": lambda: [Files("docs", [("vulkan.html",
                                      "https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html")])],
-    # The video example's video (examples/video): a ginger cat on a side table, from the Internet Archive under the
-    # Public Domain Mark 1.0 (archive.org/details/the-table-and-the-kitten). H.264 High in MP4, 720 by 1280, BT.709,
-    # 30 seconds, which every platform's media backend and every browser plays.
-    "videos": lambda: [Files("videos", [
-        ("cat.mp4", "https://archive.org/download/the-table-and-the-kitten/The%20Table%20And%20The%20Kitten.mp4"),
-    ])],
+    # The examples' videos (videos), and their encodes in each format.
+    "videos": videos,
     # The pictures that the incremental example streams (examples/incremental), each some tens of kilobytes with detail
-    # to watch arrive: a baseline JPEG photograph of clouds from prince-samples' magic8 sample (CC BY 4.0, YesLogic), a
-    # progressive JPEG screenshot of the Khronos glTF sample DragonDispersion, and an animated GIF screenshot of the
-    # sample MorphStressTest (each CC BY 4.0, as their LICENSE.md files say). The example encodes its PNGs from the
-    # first. Each is pinned to its commit and its digest.
+    # to watch arrive: a baseline JPEG photograph of clouds from prince-samples' magic8 sample, a progressive JPEG
+    # screenshot of the Khronos glTF sample DragonDispersion, and an animated GIF screenshot of the sample
+    # MorphStressTest, whose licenses tools/fetch/NOTICES.md gives. The example encodes its PNGs from the first. Each is
+    # pinned to its commit and its digest.
     "incremental": lambda: [Files("incremental", [
         ("baseline.jpg", "https://raw.githubusercontent.com/yeslogic/prince-samples/%s/magic8/blue-sky-m.jpg"
          % PRINCE_SAMPLES_COMMIT),

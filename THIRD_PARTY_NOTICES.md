@@ -6,7 +6,8 @@ its own license. Each entry names the work, where its material is in this reposi
 under; the license texts follow. A generated file is named by its path in the build's tree of generated sources, which
 the build writes from the generators under `tools/gen`, except a public header (`include/pr`), which the repository
 holds. Dependencies that the build fetches into `third_party` (FreeType, HarfBuzz and the others) are not part of this
-repository and carry their own notices.
+repository and carry their own notices, and the media that `./dev.sh fetch` brings for the examples is listed in
+`tools/fetch/NOTICES.md`.
 
 ## Unicode data
 
