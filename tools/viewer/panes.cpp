@@ -29,6 +29,7 @@ void releaseSlot(Slot& slot) {
         prGpuTextureRelease(slot.device, slot.texture);
     slot.texture = PrGpuTexture{};
     slot.shown.clear();
+    slot.version = 0;
 }
 
 namespace {
@@ -199,15 +200,23 @@ Rendered renderSlot(Slot& slot, const std::vector<RendererConfig>& configs, uint
 void SharedClock::set(double seconds, bool running) {
     std::lock_guard<std::mutex> lock(mutex_);
     base_ = seconds;
-    at_ = std::chrono::steady_clock::now();
+    at_ = frame_;
     running_ = running;
+}
+
+void SharedClock::tick(PrClockTime frameTime) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    frame_ = frameTime;
+    // A clock set before the first frame runs on from that frame.
+    if (prClockTimeIsNone(at_))
+        at_ = frameTime;
 }
 
 double SharedClock::now() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!running_)
+    if (!running_ || prClockTimeIsNone(at_))
         return base_;
-    return base_ + std::chrono::duration<double>(std::chrono::steady_clock::now() - at_).count();
+    return base_ + std::max(frame_ - at_, 0.0) / 1000;
 }
 
 bool SharedClock::running() {
@@ -216,8 +225,12 @@ bool SharedClock::running() {
 }
 
 double FpsMeter::done() {
+    times_.push_back(std::chrono::steady_clock::now());
+    return rate();
+}
+
+double FpsMeter::rate() {
     std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-    times_.push_back(now);
     size_t old = 0;
     while (old < times_.size() && now - times_[old] > std::chrono::seconds(1))
         ++old;
@@ -264,13 +277,21 @@ void Pane::show(PaneSource source) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (changed)
-            ++version_;
+            settles_ = ++version_;
         wanted_ = std::move(source);
     }
     changed_.notify_one();
 }
 
 void Pane::touch() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        settles_ = ++version_;
+    }
+    changed_.notify_one();
+}
+
+void Pane::advance() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ++version_;
@@ -283,10 +304,14 @@ const Slot& Pane::take(uint64_t frame, PrPixelFormat format) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const Slot& latest = slots_[latest_];
+        uint32_t was = shown_;
         if (!wanted_.url.empty() || latest.texture.id == 0 ||
                 prGpuTextureDesc(latest.device, latest.texture).format == prGpuFormatFromPixelFormat(format))
             shown_ = latest_;
+        // The pane's frame rate is that of the new renders that the window presents.
+        double fps = shown_ != was ? presented_.done() : presented_.rate();
         slots_[shown_].frame = frame;
+        slots_[shown_].rendered.fps = fps;
         taken = &slots_[shown_];
     }
     changed_.notify_one();
@@ -295,20 +320,20 @@ const Slot& Pane::take(uint64_t frame, PrPixelFormat format) {
 
 bool Pane::settled() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (shown_ != latest_)
-        return false;
     if (wanted_.stem.empty())
-        return !rendering_;
+        return shown_ == latest_ && !rendering_;
     // A pane that renders continuously still holds what it shows while it renders the same source again.
+    const Slot& shown = slots_[shown_];
     double time = context_.clock->now();
-    return latestVersion_ == version_ && slots_[latest_].shown == shownAt(wanted_.stem, time);
+    return shown.version >= settles_ && shown.shown == shownAt(wanted_.stem, time);
 }
 
 bool Pane::current() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (wanted_.stem.empty() || !wanted_.url.empty())
         return true;
-    return shown_ == latest_ && latestVersion_ == version_ && !slots_[latest_].shown.empty();
+    const Slot& shown = slots_[shown_];
+    return shown.version >= settles_ && !shown.shown.empty();
 }
 
 bool Pane::holds(const std::string& shown) {
@@ -353,6 +378,7 @@ void Pane::publish(uint32_t index, uint64_t version) {
         std::lock_guard<std::mutex> lock(mutex_);
         latest_ = index;
         latestVersion_ = version;
+        slots_[index].version = version;
         rendering_ = false;
     }
     prAppWake(context_.app);
@@ -369,9 +395,10 @@ void Pane::run() {
                 if (stopping_)
                     return;
                 // The browser fills a pane that shows a page. The thread renders the rest: a changed source at once,
-                // and otherwise once the viewer has taken the latest render, or at once if it renders back to back.
+                // and otherwise once the viewer has taken the latest render, or at once if it renders back to back, so
+                // that a source that moves on with time renders no more often than the window presents it.
                 if (!wanted_.stem.empty() && wanted_.url.empty() &&
-                        (latestVersion_ != version_ || shown_ == latest_ || wanted_.backToBack)) {
+                        (latestVersion_ < settles_ || shown_ == latest_ || wanted_.backToBack)) {
                     time = context_.clock->now();
                     break;
                 }
@@ -428,7 +455,13 @@ void Pane::render(const PaneSource& source, double time, Slot& slot) {
             inMemory = true;
         }
     } else {
-        r.status = PrStatus_NotSupported;
+        // Nothing renders, so the slot shows nothing rather than what it last held.
+        uint64_t frame = slot.frame;
+        releaseSlot(slot);
+        slot.frame = frame;
+        r.status = source.status;
+        r.reason = source.reason;
+        r.converting = source.converting;
     }
     if (inMemory) {
         if (sizeSlot(c.device, slot, source.width, source.height, output.format) == PrStatus_Ok) {
@@ -464,7 +497,6 @@ void Pane::render(const PaneSource& source, double time, Slot& slot) {
         slot.prepared = list;
     }
     r.ms = millisSince(begin);
-    r.fps = fps_.done();
     slot.rendered = r;
     slot.shown = shown;
     slot.at = source.at;

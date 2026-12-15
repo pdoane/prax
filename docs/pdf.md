@@ -149,6 +149,11 @@ libraries of their own, as every image format is.
   activating it does (a destination, resolved, a URI or a named action), and a widget's field, its fully qualified
   name through Parent, type, flags and value, a choice's as the text that its option shows. A viewer draws one alone
   (`prPdfAnnotationDraw`) and asks whether it shows (`prPdfAnnotationShows`).
+- **The outline is a list of its items** (`pr/pdf_outline.h`), read whole the first time that it is asked for and kept
+  by the document: each item's title, what activating it does, as an annotation's action, its parent, its depth, the
+  end of its subtree and whether it shows its children at first, in the order of the outline's walk, each item before
+  its subtree. A viewer asks which item's section a page is in (`prPdfDocumentOutlineItemAt`), as it highlights the
+  current section, and where a destination leads in the page's space (`prPdfDestinationPoint`).
 - **Each glyph knows its text**: from ActualText, else as 9.10.2 orders the methods: ToUnicode; for a simple font, the
   glyph name by the Adobe Glyph List; for a composite font, the CID by its character collection's CMap to Unicode, the
   collection that its CMap declares or else its CIDFont's. Selection and copying read it.
@@ -185,7 +190,8 @@ read, and which a viewer places page by page where it shows them.
 - **Links.** A link leads to a URI, or to a page and a position on it: an explicit destination, or one that a name or a
   string names (12.3.2.3), resolved, keeping its name. A position that a destination leaves to the reader, as /FitH
   leaves x, is NaN.
-- **The outline** follows the content as a navigation: a list of links to its items' destinations, nested as they are.
+- **The outline** (`pr/pdf_outline.h`) follows the content as a navigation: a list of links to its items'
+  destinations, nested as they are.
 - **An untagged document** is its pages: a region for each, named by its number, which holds a paragraph for each block
   of its text, whose keys are its lines as the text's geometry numbers them, and a link for each link annotation and
   a control for each widget of a form field, with its value, each keyed by its annotation.
@@ -251,6 +257,14 @@ says why, and a fragment that names a page (`#page=N`, RFC 8118) scrolls to it. 
 the viewer does not honor the sandbox: its navigable shows a document that says so, an `<object>` its fallback content,
 and an `<embed>` nothing (whatwg/html#3958).
 
+The draw viewer (`tools/viewer`) shows a PDF the same way, drawn by `lib/pdf` on every platform. A pane of the viewer
+shows a pipeline: one of a document's inputs, the files that represent it, an optional conversion, and a renderer. A
+PDF input, and Prax's conversion of any input it draws into PDF, renders by Prax, through `lib/pdf`, or by the
+system's browser, whose PDF viewer is the platform's renderer. A PDF that another program wrote is an input of its own,
+which `lib/pdf` reads as a test input: each sample of the viewer's Prince collection has its HTML and Prince's PDF of
+it as inputs, so that Prax's PDF of the page, the browser's, and Prince's all show drawn by `lib/pdf`, and Prince's PDF
+also shows in the browser's PDF viewer, so that what `lib/pdf` draws wrong is not taken for Prince's output.
+
 ## Testing
 
 Each corpus is a suite ([testing.md](testing.md)):
@@ -268,4 +282,10 @@ Each corpus is a suite ([testing.md](testing.md)):
   veraPDF runs live, on Java, since a recorded report would describe output that the next change replaces. A document
   that lacks what only its producer can give, as a title or a figure's alternate text, makes a PDF that does not claim
   PDF/UA-2, which passes if it fails only the rules that need those.
-- On macOS, the platform's PDF renderer is a comparison (`compare/`).
+
+The viewer's PDFium collection shows each pixel test, every page drawn by `lib/pdf`, beside its other input, PDFium's
+images of its pages shown as pages, or the system's browser, for a person to decide what the comparison finds. It
+shows a template as the file that the suite's runner expands, which `./dev.sh viewer` expands first.
+
+The viewer's pdf.js collection shows each entry of the pdfjs suite, every page of its file drawn by `lib/pdf`, beside
+pdf.js's images of the pages that the suite compares, shown as pages, with a blank page for each that it does not.

@@ -98,7 +98,7 @@ std::vector<Document> pages() {
     std::vector<Document> documents;
     auto add = [&](const std::string& directory, const std::string& page, const std::string& section) {
         fs::path file = root() / directory / page;
-        Document d{directory + "/" + page, htmlTitle(file), fileSource(file)};
+        Document d{directory + "/" + page, htmlTitle(file), {formatInput(fileSource(file))}};
         d.folders = {directory};
         if (!section.empty())
             d.folders.push_back(section);

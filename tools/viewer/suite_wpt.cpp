@@ -1,7 +1,7 @@
 // WPT's reftests (suite_wpt.h), selected as tools/suite/wpt/wpt.py selects the reftests that it renders: a page that
 // WPT's manifest treats as a reftest, whose document and references can each be rendered. An HTML or XHTML page is
-// drawable unless it is for print, and an SVG document is drawable unless it is dynamic. Each is compared with its
-// first reference.
+// drawable unless it is for print, and an SVG document is drawable unless it is dynamic. Each test is a document of two
+// inputs: the test, and its first reference, which the comparison renders beside it.
 //
 // The SVG 1.1 suite, which WPT imports into svg/import as tests that a person runs, has no references: each document is
 // compared with the browser, and its description is the pass criteria that it states.
@@ -239,9 +239,8 @@ std::vector<Document> wpt() {
         Document d{
             relative.generic_string(),
             refs[0].match ? "WPT reftest, against its reference" : "WPT reftest, against the reference it must differ from",
-            fileSource(test),
+            {Input{"Test", fileSource(test)}, Input{"Reference", fileSource(refs[0].path)}},
         };
-        d.references.push_back(Reference{"Corpus", fileSource(refs[0].path)});
         documents.push_back(std::move(d));
     }
     return documents;
@@ -294,7 +293,9 @@ std::vector<Document> svg11() {
         if (name.ends_with("-manual"))
             name.resize(name.size() - 7);
         std::string criteria = passCriteria(pageText(test));
-        Document d{name, criteria.empty() ? "SVG 1.1 test, against the browser" : criteria, fileSource(test)};
+        Document d{
+            name, criteria.empty() ? "SVG 1.1 test, against the browser" : criteria, {formatInput(fileSource(test))},
+        };
         d.folders = {name.substr(0, name.find('-'))};
         documents.push_back(std::move(d));
     }
@@ -306,7 +307,10 @@ std::vector<Document> svg11() {
 std::vector<Collection> wptCollections() {
     std::vector<Collection> collections;
     if (fs::exists(checkout()) && wptServed()) {
-        collections.push_back(Collection{"WPT", 800, 600, wpt});
+        Collection reftests{"WPT", 800, 600, wpt};
+        reftests.panes[0] = Pipeline{.input = "Test"};
+        reftests.panes[1] = Pipeline{.input = "Reference"};
+        collections.push_back(reftests);
         collections.push_back(Collection{"SVG 1.1", 480, 360, svg11});
     }
     return collections;

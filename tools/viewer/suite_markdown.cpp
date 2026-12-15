@@ -1,8 +1,8 @@
 // The examples of the Markdown suites (suite_markdown.h), read from their spec files as
-// tools/suite/markdown/markdown_spec.py reads them. Each example is written to the viewer's cache as a Markdown file,
-// which the engine loads as a text/markdown document, beside an HTML file of the HTML that the example expects, which
-// is the example's reference. A headers file names the variant of Markdown that the example's extensions call for,
-// which the load parses.
+// tools/suite/markdown/markdown_spec.py reads them. Each example is a document of two inputs, written to the viewer's
+// cache: a Markdown file, which the engine loads as a text/markdown document, and an HTML file of the HTML that the
+// example gives for it. A headers file names the variant of Markdown that the example's extensions call for, which the
+// load parses.
 
 #include "tools/viewer/suite_markdown.h"
 
@@ -106,8 +106,8 @@ void writeIfChanged(const fs::path& path, const std::string& text) {
     std::ofstream(path, std::ios::binary) << text;
 }
 
-// Returns the examples of the spec files, each written to the cache under `suite` as a Markdown document against an
-// HTML page of its expected HTML.
+// Returns the examples of the spec files, each written to the cache under `suite` as a Markdown document beside an HTML
+// page of the HTML that it gives.
 std::vector<Document> examples(const char* suite, const std::vector<fs::path>& files) {
     std::vector<Document> documents;
     fs::path cache = viewerCache() / "markdown" / suite;
@@ -131,10 +131,11 @@ std::vector<Document> examples(const char* suite, const std::vector<fs::path>& f
             std::string description = "Example " + std::to_string(example.number) + " of " + stem + ".txt";
             if (!example.extensions.empty())
                 description += ", with" + example.extensions;
-            Document d{stem + ":" + std::to_string(example.number), description, fileSource(markdown)};
-            Reference expected{"expected", fileSource(html)};
-            d.references.push_back(std::move(expected));
-            d.references.push_back(Reference{"Browser", {}, fileUrl(html), {}, true});
+            Document d{
+                stem + ":" + std::to_string(example.number),
+                description,
+                {formatInput(fileSource(markdown)), formatInput(fileSource(html))},
+            };
             d.folders = {stem, example.section};
             documents.push_back(std::move(d));
         }
@@ -146,27 +147,21 @@ std::vector<Document> examples(const char* suite, const std::vector<fs::path>& f
 
 std::vector<Collection> markdownCollections() {
     std::vector<Collection> collections;
+    // Each example's Markdown is compared with Prax's render of the HTML that it gives.
+    auto add = [&](const char* name, std::function<std::vector<Document>()> list) {
+        Collection collection{name, 800, 600, std::move(list)};
+        collection.panes[0] = Pipeline{.input = "Markdown"};
+        collection.panes[1] = Pipeline{.input = "HTML"};
+        collections.push_back(std::move(collection));
+    };
     std::error_code error;
     fs::path commonmark = fs::path(kThirdParty) / "commonmark-spec" / "spec.txt";
-    if (fs::exists(commonmark, error)) {
-        collections.push_back(Collection{
-            "CommonMark",
-            800,
-            600,
-            [commonmark] {
-                return examples("commonmark", {commonmark});
-            },
-        });
-    }
+    if (fs::exists(commonmark, error))
+        add("CommonMark", [commonmark] { return examples("commonmark", {commonmark}); });
     fs::path gfm = fs::path(kThirdParty) / "cmark-gfm" / "test";
     if (fs::exists(gfm / "spec.txt", error)) {
-        collections.push_back(Collection{
-            "GFM",
-            800,
-            600,
-            [gfm] {
-                return examples("gfm", {gfm / "spec.txt", gfm / "extensions.txt", gfm / "regression.txt"});
-            },
+        add("GFM", [gfm] {
+            return examples("gfm", {gfm / "spec.txt", gfm / "extensions.txt", gfm / "regression.txt"});
         });
     }
     return collections;

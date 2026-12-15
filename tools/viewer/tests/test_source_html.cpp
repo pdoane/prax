@@ -19,6 +19,12 @@ using namespace viewer;
 
 namespace {
 
+// The rasterizer that conversions write with: a renderer in memory, as the viewer's reference configuration is, which a
+// page printed afresh requires.
+Rasterizer inMemory() {
+    return Rasterizer{.renderer = harnessRasterizer(), .textures = harnessMemoryTextures()};
+}
+
 // Writes `html` to a file of its own, and returns its path.
 std::filesystem::path pageFile(const char* name, const char* html) {
     std::filesystem::path path = std::filesystem::temp_directory_path() / name;
@@ -58,32 +64,51 @@ TEST_CASE("a page loads on its own clock and draws for the screen, and for print
     CHECK(loaded(*print));
     CHECK(drawn.right - drawn.left >= 816);
     CHECK(drawn.right - drawn.left <= 818);
-    // A printed reference prints the document that the viewer shows, which then shows as it did.
-    Reference reference{"Prax PDF", source};
-    reference.printed = Printed{.path = std::filesystem::temp_directory_path() / "viewer-page.pdf"};
-    std::filesystem::remove(reference.printed.path);
-    CHECK(viewer::print(*screen, reference));
-    CHECK(std::filesystem::file_size(reference.printed.path) > 0);
-    CHECK(drawLoaded(*screen).right - drawLoaded(*screen).left < 816);
+    // Prax converts the page for print media into its printed pages, which show as a PDF's pages, and for the screen
+    // into one page of its viewport.
+    std::filesystem::path printed = std::filesystem::temp_directory_path() / "viewer-page.pdf";
+    std::filesystem::remove(printed);
+    ConversionSettings settings{.media = Media_Print, .viewport = PrVec2{600, 800}};
+    REQUIRE(convert(source, PrDrawWriterBackend_Pdf, settings, inMemory(), printed) == PrStatus_Ok);
+    std::shared_ptr<Loaded> pdf = load(writtenSource(printed, PrDrawWriterBackend_Pdf, true), TextBackends{},
+        Media_Screen, nullptr, nullptr);
+    // A list's bounds reach two pixels past what it draws on each side.
+    drawn = drawLoaded(*pdf);
+    CHECK(drawn.right - drawn.left >= 816);
+    CHECK(drawn.right - drawn.left <= 820);
+    settings.media = Media_Screen;
+    REQUIRE(convert(source, PrDrawWriterBackend_Pdf, settings, inMemory(), printed) == PrStatus_Ok);
+    pdf = load(writtenSource(printed, PrDrawWriterBackend_Pdf, false), TextBackends{}, Media_Screen, nullptr, nullptr);
+    drawn = drawLoaded(*pdf);
+    CHECK(drawn.right - drawn.left >= 600);
+    CHECK(drawn.right - drawn.left <= 604);
+    // A page printed into SVG writes a file for each page, which show as pages.
+    std::filesystem::path svg = std::filesystem::temp_directory_path() / "viewer-page.svg";
+    settings.media = Media_Print;
+    REQUIRE(convert(source, PrDrawWriterBackend_Svg, settings, inMemory(), svg) == PrStatus_Ok);
+    Source pages = writtenSource(svg, PrDrawWriterBackend_Svg, true);
+    CHECK(pages.pages);
+    std::shared_ptr<Loaded> shown = load(pages, TextBackends{}, Media_Screen, nullptr, nullptr);
+    drawn = drawLoaded(*shown);
+    CHECK(drawn.right - drawn.left >= 816);
+    CHECK(drawn.right - drawn.left <= 820);
 }
 
-TEST_CASE("a printed page's images are read in memory from the device of the renderer that presents it") {
+TEST_CASE("a converted page's images are read in memory from the device of the renderer that presents it") {
     // A red pixel, as a PNG.
     std::filesystem::path path = pageFile("viewer-image.html",
         "<style>body { margin: 0 } img { width: 40px; height: 40px }</style><img src='data:image/png;base64,"
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='>");
     Source source = fileSource(path);
-    // As the viewer's reference configuration presents a page that it prints: a renderer in memory, and its cache.
+    // As the viewer's conversions write a page: presented by a renderer in memory, with its cache.
     PrDrawRenderer* renderer = harnessRasterizer();
     REQUIRE(prDrawRendererRendersInMemory(renderer));
-    std::shared_ptr<Loaded> page = load(source, TextBackends{}, Media_Screen, renderer, harnessMemoryTextures());
-    drawLoaded(*page);
-    REQUIRE(loaded(*page));
-    Reference reference{"Prax PDF", source};
-    reference.printed = Printed{.path = std::filesystem::temp_directory_path() / "viewer-image.pdf"};
-    std::filesystem::remove(reference.printed.path);
-    CHECK(viewer::print(*page, reference));
-    std::ifstream in(reference.printed.path, std::ios::binary);
+    std::filesystem::path printed = std::filesystem::temp_directory_path() / "viewer-image.pdf";
+    std::filesystem::remove(printed);
+    ConversionSettings settings{.media = Media_Print, .viewport = PrVec2{600, 800}};
+    REQUIRE(convert(source, PrDrawWriterBackend_Pdf, settings, Rasterizer{renderer, harnessMemoryTextures()}, printed) ==
+        PrStatus_Ok);
+    std::ifstream in(printed, std::ios::binary);
     std::string pdf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(pdf.find("/Subtype /Image") != std::string::npos);
 }

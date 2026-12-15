@@ -10,8 +10,8 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace viewer {
 
-// Returns the samples of yeslogic/prince-samples that dev.sh fetches: documents written for print, each compared with
-// the PDF that Prince made of it and with the engine's own PDF and SVG. Returns an empty list if the samples are not
+// Returns the collection of the samples of yeslogic/prince-samples that dev.sh fetches: documents written for print,
+// each with its page and the PDF that Prince made of it as inputs. Returns an empty list if the samples are not
 // fetched.
 std::vector<Collection> princeCollections();
 

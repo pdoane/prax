@@ -52,7 +52,7 @@ fs::path resvgRoot() {
     return fs::path(kThirdParty) / "resvg" / "crates" / "resvg" / "tests";
 }
 
-// Returns resvg's tests, each against its PNG.
+// Returns resvg's tests, each a document of two inputs: its SVG, and its PNG, resvg's render of it.
 std::vector<Document> resvg() {
     std::vector<Document> documents;
     fs::path root = resvgRoot() / "tests";
@@ -65,9 +65,11 @@ std::vector<Document> resvg() {
         // fonts.
         Document d{
             fs::relative(svg, root).string(), "the resvg test suite, against its PNG",
-            Source{.path = imagePage(svg), .settings = settingsOf("resvg")},
+            {
+                formatInput(Source{.format = Format_Svg, .path = svg, .settings = settingsOf("resvg"), .fitted = true}),
+                Input{"resvg PNG", fileSource(png)},
+            },
         };
-        d.references.push_back(Reference{"Corpus", fileSource(png)});
         documents.push_back(std::move(d));
     }
     return documents;
@@ -77,8 +79,12 @@ std::vector<Document> resvg() {
 
 std::vector<Collection> svgCollections() {
     std::vector<Collection> collections;
-    if (fs::exists(resvgRoot()))
-        collections.push_back(Collection{"resvg", 500, 500, resvg});
+    if (fs::exists(resvgRoot())) {
+        Collection collection{"resvg", 500, 500, resvg};
+        collection.panes[0] = Pipeline{.input = "SVG"};
+        collection.panes[1] = Pipeline{.input = "resvg PNG"};
+        collections.push_back(collection);
+    }
     return collections;
 }
 
