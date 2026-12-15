@@ -339,10 +339,12 @@ public:
     // box is `pageBox`, as a printer's paper and margins give it, until the document's @page rules change it. The
     // screen is laid out in a viewport of `viewport` CSS pixels. Either renders on the default display for the host's
     // user preferences. The document is tagged with the document's structure (pr/html_semantics.h) if its format tags
-    // content, its streams are compressed, and the writer shares the host's workers. A format without pages writes a
-    // file for each page, named as documentFiles names them (tools/shell/document_files.h), and removes the files of an
-    // earlier write that this one does not replace. Returns false, saying why on stderr, if the page has no rendering
-    // or a file cannot be written. With `timings`, the call reports what it made and how long each phase took.
+    // content, its streams are compressed, and the writer shares the host's workers. The host's renderer, if it has
+    // one, renders in memory (prDrawRendererRendersInMemory), since the writer rasterizes with it and reads the page's
+    // textures on its device. A format without pages writes a file for each page, named as documentFiles names them
+    // (tools/shell/document_files.h), and removes the files of an earlier write that this one does not replace. Returns
+    // false, saying why on stderr, if the page has no rendering or a file cannot be written. With `timings`, the call
+    // reports what it made and how long each phase took.
     bool writeDocument(Page* page, Media media, const PrLayoutPageBox& pageBox, PrVec2 viewport,
         PrDrawWriterBackend backend, const std::filesystem::path& path, DocumentTimings* PR_NULLABLE timings = nullptr);
 

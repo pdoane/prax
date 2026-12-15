@@ -103,8 +103,10 @@ bool htmlLoaded(HtmlSource& html);
 
 // Prints the page's document to `out` by the writer `format`, as a user prints the page that they see: lays it out for
 // print media on US letter paper, writes its pages (prHtmlViewWriteDocument), and lays it out for its own media again.
-// A format without pages writes a file for each page (tools/shell/document_files.h). Returns false, saying why on
-// stderr, if the page has no rendering or the document cannot be written.
+// The writer rasterizes with the page's renderer, which renders in memory (prDrawRendererRendersInMemory), and reads
+// the page's images in place on its device. A page without a renderer is written without what the writer rasterizes and
+// without its images. A format without pages writes a file for each page (tools/shell/document_files.h). Returns false,
+// saying why on stderr, if the page has no rendering or the document cannot be written.
 bool printHtml(HtmlSource& html, const std::filesystem::path& out, PrDrawWriterBackend format);
 
 } // namespace viewer

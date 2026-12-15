@@ -61,6 +61,6 @@ if (APPLE OR WIN32)
     # The tests of the viewer's own logic.
     add_executable(viewer_tests tests/test_source_html.cpp tests/test_zoom.cpp)
     target_link_libraries(viewer_tests PRIVATE test_main viewer_documents prax::draw prax::core prax::core_cpp
-                                               pr_warnings)
+                                               harness_clock harness_textures pr_warnings)
     pr_add_tests(viewer_tests)
 endif()

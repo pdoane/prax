@@ -416,8 +416,8 @@ bool printHtml(HtmlSource& html, const fs::path& out, PrDrawWriterBackend format
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = html.compress;
     options.images = html.images;
-    // The writer rasterizes what its format cannot express with the renderer that presents the pages, and reads the
-    // pages' textures from that renderer's device.
+    // The writer rasterizes what its format cannot express with the renderer that presents the pages, which renders in
+    // memory, and reads the pages' textures in place on its device.
     options.rasterizer = html.renderer;
     PrDrawWriter* writer = nullptr;
     std::vector<std::string> outputs;

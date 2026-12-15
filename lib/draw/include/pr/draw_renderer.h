@@ -219,6 +219,12 @@ PrStringView prDrawRendererName(const PrDrawRenderer* renderer);
 // Returns the device that the renderer renders on.
 PrGpuDevice* prDrawRendererDevice(const PrDrawRenderer* renderer);
 
+// Returns true if the renderer renders in memory: its device draws into pixels (PrGpuNativeTargetKind_Pixels), wraps
+// the caller's pixels in textures, and holds the texels of its textures in memory (PrGpuNativeTextureKind_Pixels), as a
+// memory device does. Such a renderer renders over the caller's pixels (prDrawRendererRenderPixels), and the texels of
+// the textures that its lists draw are read in place, at once, on any platform.
+bool prDrawRendererRendersInMemory(const PrDrawRenderer* renderer);
+
 // Releases every resource that the renderer created on the device for its frames, such as textures and buffers, so that
 // the device's memory is given back. The next prepare recreates the resources that it draws with. The renderer's frames
 // must be destroyed first. A lost device is not recovered this way: its renderer is destroyed with it.
@@ -251,10 +257,9 @@ PrDrawStats prDrawFrameStats(const PrDrawFrame* frame);
 // pass's viewport and scissor over the whole attachments, and any other state as the renderer set it.
 void prDrawFrameRender(PrDrawFrame* frame, PrGpuPass* pass, PrIVec2 origin);
 
-// Renders the list over the caller's `pixels` in place. The renderer's device must draw into pixels
-// (PrGpuNativeTargetKind_Pixels), as a memory device does. The pixels hold the result when the call returns. They are
-// premultiplied, encoded, extended sRGB, in Rgba8, Bgra8 or RgbaF16. Returns NotSupported if the renderer is on any
-// other kind of device, and otherwise the status of preparing the list.
+// Renders the list over the caller's `pixels` in place. The pixels hold the result when the call returns. They are
+// premultiplied, encoded, extended sRGB, in Rgba8, Bgra8 or RgbaF16. Returns NotSupported if the renderer does not
+// render in memory (prDrawRendererRendersInMemory), and otherwise the status of preparing the list.
 PrStatus prDrawRendererRenderPixels(PrDrawRenderer* renderer, const PrDrawList* list, PrPixels pixels, PrPixelFormat format);
 
 // Renders a part of the list over `pixels` as prDrawRendererRenderPixels renders a whole list, and returns what it

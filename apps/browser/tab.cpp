@@ -224,8 +224,10 @@ void printPage(Browser& b, Tab& tab, PrAppDataSource file) {
     options.compress = b.compress;
     options.images = b.images;
     // The writer rasterizes what its format cannot express with the renderer that presents the pages, and reads the
-    // pages' textures from that renderer's device.
-    options.rasterizer = b.renderer;
+    // pages' textures in place on that renderer's device, if it renders in memory. A page presented on the GPU holds
+    // its textures there, so its document is written without what the writer would rasterize and without its images.
+    if (b.renderer != nullptr && prDrawRendererRendersInMemory(b.renderer))
+        options.rasterizer = b.renderer;
     options.tasks = b.workers;
     PrDrawWriter* writer = nullptr;
     Array<uint8_t> bytes;

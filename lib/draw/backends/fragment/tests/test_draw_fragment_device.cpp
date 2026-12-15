@@ -975,6 +975,26 @@ TEST_CASE("the fragment header compiles as C") {
 // The tests that draw on the platform's GPU, which a run without one skips (harness::gpuTests).
 TEST_SUITE_BEGIN("gpu" * doctest::skip(!gpuTests()));
 
+TEST_CASE("a renderer on the GPU does not render in memory, and renders over no caller's pixels") {
+    onEachTier([&](PrGpuDevice* gpuDevice) {
+        PrDrawRenderer* gpu = createRenderer(gpuDevice);
+        PrDrawRenderer* cpu = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
+        CHECK_FALSE(prDrawRendererRendersInMemory(gpu));
+        CHECK(prDrawRendererRendersInMemory(cpu));
+        PrDrawList* list = prDrawListCreate();
+        prDrawListRect(list, PrRect{0, 0, 2, 2}, {.color = PrColor{1, 0, 0, 1}});
+        uint8_t texels[2 * 2 * 4] = {};
+        PrPixels pixels{texels, 2 * 4, {2, 2}};
+        CHECK(prDrawRendererRenderPixels(gpu, list, pixels, PrPixelFormat_Rgba8) == PrStatus_NotSupported);
+        CHECK(texels[0] == 0);
+        CHECK(prDrawRendererRenderPixels(cpu, list, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok);
+        CHECK(texels[0] == 255);
+        prDrawListRelease(list);
+        prDrawRendererDestroy(cpu);
+        prDrawRendererDestroy(gpu);
+    });
+}
+
 TEST_CASE("the fragment renderer evaluates superellipse corners as the cpu backend does, in fills and clips") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 96, 64);

@@ -63,6 +63,13 @@ PrGpuDevice* prDrawRendererDevice(const PrDrawRenderer* renderer) {
     return renderer->deviceFn(renderer);
 }
 
+bool prDrawRendererRendersInMemory(const PrDrawRenderer* renderer) {
+    const PrGpuDevice* device = prDrawRendererDevice(renderer);
+    return prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Pixels) &&
+        prGpuDeviceAdoptsTexture(device, PrGpuNativeTextureKind_Pixels) &&
+        prGpuDeviceHasNativeTexture(device, PrGpuNativeTextureKind_Pixels);
+}
+
 void prDrawRendererDropResources(PrDrawRenderer* renderer) {
     if (renderer->dropResourcesFn != nullptr)
         renderer->dropResourcesFn(renderer);
@@ -117,17 +124,15 @@ PrStatus prDrawRendererRenderPartPixels(PrDrawRenderer* renderer, const PrDrawLi
         PrPixels pixels, PrPixelFormat format) {
     PR_ASSERT(format == PrPixelFormat_Rgba8 || format == PrPixelFormat_Bgra8 || format == PrPixelFormat_RgbaF16);
     PR_ASSERT(size_t(pixels.extent.x) * prPixelFormatSize(format) <= pixels.stride);
-    PrGpuDevice* device = prDrawRendererDevice(renderer);
-    if (!prGpuDeviceHasNativeTarget(device, PrGpuNativeTargetKind_Pixels))
+    if (!prDrawRendererRendersInMemory(renderer))
         return PrStatus_NotSupported;
+    PrGpuDevice* device = prDrawRendererDevice(renderer);
     PrGpuFormat gpuFormat = prGpuFormatFromPixelFormat(format);
     PrGpuNativeTexture native{.kind = PrGpuNativeTextureKind_Pixels, .pixels = {pixels, gpuFormat}};
     PrGpuTextureDesc described = prGpuTextureDesc2d(gpuFormat, pixels.extent,
         PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
     PrGpuTexture texture{};
-    PrStatus status = PrStatus_NotSupported;
-    if (prGpuDeviceAdoptsTexture(device, PrGpuNativeTextureKind_Pixels))
-        status = prGpuTextureAdopt(device, &native, &described, nullptr, nullptr, &texture);
+    PrStatus status = prGpuTextureAdopt(device, &native, &described, nullptr, nullptr, &texture);
     PrGpuCommands* commands = nullptr;
     if (status == PrStatus_Ok && !prGpuCommandsBegin(device, nullptr, &commands))
         status = PrStatus_Lost;

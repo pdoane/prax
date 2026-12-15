@@ -51,7 +51,8 @@
 // printed for print media, as the pages of the page boxes that its @page rules give. --snapshot, before the next page,
 // writes it instead as it renders in the viewport, as one page of the viewport's size. A PDF is tagged with the
 // document's structure (pr/html_semantics.h), and its streams are compressed. An SVG of several pages is a file for
-// each page (documentFiles in tools/shell/document_files.h).
+// each page (documentFiles in tools/shell/document_files.h). The writer reads the page's images in memory, so a page
+// that is written draws with a renderer in memory, as the cpu renderer is (prDrawRendererRendersInMemory).
 //
 // --page-size WxH and --page-margin <px> set the page box that a printed document starts from before its @page rules
 // apply, as a printer's paper and margins give it, in CSS pixels: a US letter page with no margins
@@ -875,8 +876,14 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                     run.ok = host.addCapture(value, &page);
                 // The page and its references draw with the run's renderer, so their images realize on its device, and
                 // their canvases are bitmaps there.
+                PrDrawRenderer* renderer = rendererOf(renderers, run.renderer);
                 host.setTextures(texturesOf(renderers, run.renderer));
-                host.setRenderer(rendererOf(renderers, run.renderer));
+                host.setRenderer(renderer);
+                if ((!run.pdf.empty() || !run.svg.empty()) && renderer != nullptr &&
+                        !prDrawRendererRendersInMemory(renderer)) {
+                    fprintf(stderr, "--pdf and --svg write a page that a renderer in memory draws, as cpu does\n");
+                    run.ok = false;
+                }
                 // A page that is captured, or compared with references, waits until it is ready, as a reftest does.
                 page_host::Capture capture = page_host::Capture_None;
                 if (!run.screenshot.empty() || !run.drawList.empty() || !run.references.empty() || !run.write.empty() ||

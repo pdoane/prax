@@ -1860,8 +1860,8 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = state_->compress;
     options.images = state_->images;
-    // The writer rasterizes what its format cannot express with the renderer that presents the pages, and reads the
-    // pages' textures from that renderer's device.
+    // The writer rasterizes what its format cannot express with the renderer that presents the pages, which renders in
+    // memory, and reads the pages' textures in place on its device.
     options.rasterizer = state_->renderer;
     options.tasks = state_->workers;
     PrDrawWriter* writer = nullptr;

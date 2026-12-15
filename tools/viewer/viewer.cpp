@@ -275,9 +275,12 @@ enum {
 };
 typedef uint8_t PrintState;
 
-// A print of a printed reference, which waits until the document that the first pane loaded has loaded.
+// A print of a printed reference, of a page of its own that the reference configuration presents, whatever the panes
+// render with: the writer reads the page's images in memory (PrDrawWriterOptions::rasterizer). The print waits until
+// the page has loaded, and then lets the page go.
 struct PrintJob {
     Reference reference;
+    std::shared_ptr<Loaded> page;
     PrintState state = PrintState_Pending;
 };
 
@@ -712,8 +715,8 @@ Opened& shownDocument(Viewer& v) {
         v.open = std::make_shared<Opened>();
         v.open->references = referencesOf(listed);
         v.choices.scroll = PrVec2{0, 0};
-        // Each opening prints the printed references again, once the first pane's document has loaded, so that the
-        // document shows the engine and the page as they are.
+        // Each opening prints the printed references again, each from a page that it loads in the reference
+        // configuration (PrintJob), so that the document shows the engine and the page as they are.
         for (const Reference& reference : v.open->references) {
             bool printed = !reference.printed.path.empty();
             bool drawn = reference.url.empty() && !printed;
@@ -722,7 +725,15 @@ Opened& shownDocument(Viewer& v) {
                 loaded = load(reference.source, TextBackends{}, Media_Screen, nullptr,
                     v.configs[kReferenceConfig].textures);
             v.open->loaded.push_back(std::move(loaded));
-            v.open->prints.push_back(printed ? std::make_shared<PrintJob>(PrintJob{reference}) : nullptr);
+            std::shared_ptr<PrintJob> job;
+            if (printed) {
+                job = std::make_shared<PrintJob>(PrintJob{
+                    .reference = reference,
+                    .page = load(reference.source, TextBackends{}, Media_Screen, v.configs[kReferenceConfig].renderer,
+                        v.configs[kReferenceConfig].textures),
+                });
+            }
+            v.open->prints.push_back(std::move(job));
         }
         // Finds a reference named on the command line that belongs to the document rather than to a renderer.
         for (uint32_t r = 0; v.referenceName != nullptr && r < v.open->references.size(); ++r) {
@@ -756,18 +767,27 @@ std::shared_ptr<Loaded> paneDocument(Viewer& v, Opened& document, uint32_t index
     return pane.loaded;
 }
 
-// Prints the printed references that wait, once the document that the first pane loaded has loaded, as a user prints
-// the page that they see.
+// Runs the page of each printed reference that waits, and draws it as a pane would, without showing it, until it has
+// loaded. Then prints it, as a user prints the page that they see.
 void runPrints(Viewer& v) {
     if (v.open == nullptr)
         return;
+    const Collection& collection = allCollections()[v.openCollection];
+    double time = v.clock.now();
     for (const std::shared_ptr<PrintJob>& job : v.open->prints) {
         if (job == nullptr || job->state != PrintState_Pending)
             continue;
-        std::shared_ptr<Loaded> page = v.open->panes[0].loaded;
-        if (page == nullptr || !loaded(*page))
-            return;
-        job->state = print(*page, job->reference) ? PrintState_Printed : PrintState_Failed;
+        Loaded& page = *job->page;
+        update(page, time);
+        PrDrawList* list = prDrawListCreate();
+        draw(page, list, collection.width, collection.height, v.display, v.preferences);
+        prDrawListRelease(list);
+        if (!loaded(page))
+            continue;
+        // The writer rasterizes with the reference configuration's renderer, which the panes' threads also use.
+        std::lock_guard<std::mutex> lock(*v.configLocks[kReferenceConfig]);
+        job->state = print(page, job->reference) ? PrintState_Printed : PrintState_Failed;
+        job->page.reset();
     }
 }
 
