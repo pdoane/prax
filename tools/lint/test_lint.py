@@ -1578,17 +1578,24 @@ class Wrappers(unittest.TestCase):
         self.assertEqual(sum(len(paths) for paths in groups), len(lint.WRAPPERS))
 
 
-class BackendHeaders(unittest.TestCase):
-    def problems(self, path, text):
+class ProgramHeaders(unittest.TestCase):
+    HEADERS = {"draw_cpu.h": ("lib/draw/backends/cpu/", "lib/draw/select/"),
+               "text_select.h": ("lib/text/select/",),
+               "font_bundle.h": ("lib/font_bundle/",)}
+
+    def problems(self, path, text, headers=None):
         report = lint.Report()
-        lint.check_backend_headers(report, os.path.join(lint.ROOT, path), text,
-                                   {"draw_cpu.h": "lib/draw/backends/cpu/"})
+        lint.check_program_headers(report, os.path.join(lint.ROOT, path), text,
+                                   self.HEADERS if headers is None else headers)
         return [message for _, _, _, message in report.problems]
+
+    def refused(self, header, owner):
+        return ["pr/%s is %s's, which only programs include; a library takes the object from its caller" %
+                (header, owner)]
 
     def test_only_a_backend_and_its_selector_include_its_header(self):
         include = '#include "pr/draw_cpu.h"\n'
-        refused = ["pr/draw_cpu.h belongs to the backend lib/draw/backends/cpu; a library takes the object from its "
-                   "caller"]
+        refused = self.refused("draw_cpu.h", "lib/draw/backends/cpu")
         self.assertEqual(self.problems('lib/draw/backends/cpu/src/draw_cpu.cpp', include), [])
         self.assertEqual(self.problems('lib/draw/select/src/draw_select.cpp', include), [])
         self.assertEqual(self.problems('lib/canvas/src/canvas.cpp', '#include "pr/draw_renderer.h"\n'), [])
@@ -1599,37 +1606,35 @@ class BackendHeaders(unittest.TestCase):
         self.assertEqual(self.problems('lib/canvas/src/canvas.cpp', include), refused)
 
     def test_a_library_includes_no_selector(self):
-        report = lint.Report()
-        selectors = {"text_select.h": "lib/text/"}
         include = '#include "pr/text_select.h"\n'
-        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/terminal/src/terminal.cpp'), include, {},
-                                   selectors)
-        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/text/select/src/text_select.cpp'), include, {},
-                                   selectors)
-        self.assertEqual([message for _, _, _, message in report.problems],
-                         ["pr/text_select.h is lib/text/select's; a library takes the object from its caller"])
+        self.assertEqual(self.problems('lib/terminal/src/terminal.cpp', include),
+                         self.refused("text_select.h", "lib/text/select"))
+        self.assertEqual(self.problems('lib/text/select/src/text_select.cpp', include), [])
+
+    def test_a_library_includes_no_font_bundle(self):
+        include = '#include "pr/font_bundle.h"\n'
+        self.assertEqual(self.problems('lib/pdf/src/pdf_font.cpp', include),
+                         self.refused("font_bundle.h", "lib/font_bundle"))
+        self.assertEqual(self.problems('lib/font_bundle/src/font_bundle.cpp', include), [])
 
     def test_core_binds_its_backends_at_compile_time(self):
-        report = lint.Report()
-        lint.check_backend_headers(report, os.path.join(lint.ROOT, 'lib/core/src/config.h'),
-                                   '#include "pr/core_posix_thread.h"\n', lint.backend_headers())
-        self.assertEqual(report.problems, [])
+        self.assertEqual(self.problems('lib/core/src/config.h', '#include "pr/core_posix_thread.h"\n',
+                                       lint.program_headers()), [])
 
-    def test_the_backend_headers_are_found_in_the_tree(self):
-        headers = lint.backend_headers()
-        self.assertEqual(headers.get("draw_cpu.h"), "lib/draw/backends/cpu/")
+    def test_the_program_headers_are_found_in_the_tree(self):
+        headers = lint.program_headers()
+        self.assertEqual(headers.get("draw_cpu.h"), ("lib/draw/backends/cpu/", "lib/draw/select/"))
+        self.assertEqual(headers.get("text_select.h"), ("lib/text/select/",))
+        self.assertEqual(headers.get("font_bundle.h"), ("lib/font_bundle/",))
         self.assertNotIn("draw_shared_atlas.h", headers)
         # A platform's helpers are core's, not a backend's.
         self.assertNotIn("windows_string.h", headers)
 
     def test_another_librarys_backend_does_not_include_cores_backends(self):
-        report = lint.Report()
-        path = os.path.join(lint.ROOT, 'lib/webview/backends/webview2/src/webview_webview2.cpp')
-        lint.check_backend_headers(report, path, '#include "pr/core_windows_stdio.h"\n#include "pr/windows_string.h"\n',
-                                   lint.backend_headers())
-        self.assertEqual([message for _, _, _, message in report.problems],
-                         ["pr/core_windows_stdio.h belongs to the backend %s; a library takes the object from its "
-                          "caller" % lint.backend_headers()["core_windows_stdio.h"][:-1]])
+        headers = lint.program_headers()
+        self.assertEqual(self.problems('lib/webview/backends/webview2/src/webview_webview2.cpp',
+                                       '#include "pr/core_windows_stdio.h"\n#include "pr/windows_string.h"\n', headers),
+                         self.refused("core_windows_stdio.h", headers["core_windows_stdio.h"][0][:-1]))
 
 
 class SharedImplementation(unittest.TestCase):
