@@ -61,9 +61,9 @@ bool showsWebPage(const Tab* PR_NULLABLE tab) {
     return tab != nullptr && !addressIsBlank(tab->info.url) && !addressIsBrowserPage(tab->info.url);
 }
 
-// Asks where to save the active tab's document as a PDF, and prints it there. The tab may close while the dialog is
-// open.
-void printActive(Browser& b) {
+// Asks where to save the active tab's document as a PDF, and prints it there, for archiving as PDF/A-4 if `archival`.
+// The tab may close while the dialog is open.
+void printActive(Browser& b, bool archival) {
     Tab* tab = browserActiveTab(b);
     String name = tab->info.title.isEmpty() ? String("page") : tab->info.title;
     name.append(".pdf");
@@ -71,7 +71,7 @@ void printActive(Browser& b) {
     PrAppFileDialogDesc dialog{
         .kind = PrAppFileDialogKind_Save,
         .parent = b.window,
-        .title = "Print",
+        .title = archival ? "Print for Archiving" : "Print",
         .name = name,
         .types = &pdf,
         .typeCount = 1,
@@ -79,14 +79,15 @@ void printActive(Browser& b) {
     struct Asked {
         Browser* browser;
         uint64_t tab;
+        bool archival;
     };
     prAppFileDialog(b.app, &dialog, [](void* PR_NULLABLE context, PrStatus status, PrAppDataSource file) {
         Asked* asked = static_cast<Asked*>(context);
         Tab* printed = tabFromId(asked->tab);
         if (status == PrStatus_Ok && file != kPrAppDataSourceNone && printed != nullptr)
-            tabPrint(*asked->browser, *printed, file);
+            tabPrint(*asked->browser, *printed, file, asked->archival);
         delete asked;
-    }, new Asked{&b, tabId(*tab)});
+    }, new Asked{&b, tabId(*tab), archival});
 }
 
 // Adds the active tab's page to the favorites, or removes it if it is one, and saves the favorites.
@@ -308,9 +309,16 @@ constexpr CommandSpec kSpecs[] = {
         .id = kCommandPrint,
         .title = "Print\xe2\x80\xa6",
         .category = "Page",
-        .run = printActive,
+        .run = [](Browser& b) { printActive(b, false); },
         .state = [](const Browser& b) { return disabledUnless(showsWebPage(browserActiveTab(b))); },
         .chords = {"Cmd P"},
+    },
+    {
+        .id = kCommandPrintArchival,
+        .title = "Print for Archiving\xe2\x80\xa6",
+        .category = "Page",
+        .run = [](Browser& b) { printActive(b, true); },
+        .state = [](const Browser& b) { return disabledUnless(showsWebPage(browserActiveTab(b))); },
     },
 
     // Favorites.

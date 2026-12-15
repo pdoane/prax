@@ -61,11 +61,16 @@ void tabNavigate(Browser& b, Tab& tab, PrStringView url);
 // Traverses the tab's session history by `delta` entries, or reloads it for zero.
 void tabTraverse(Tab& tab, int32_t delta);
 
-// Prints the tab's document as a PDF to `file`, the file that a Save dialog answered, as a user prints the page they
-// see: the page's thread lays the document out for print media on US letter paper, writes its pages, and lays it out
-// for the screen again, in one task, so that the screen never shows the print. The window's thread saves the document
-// as it takes what the page's thread published (tabsRefresh).
-void tabPrint(Browser& b, Tab& tab, PrAppDataSource file);
+// Prints the tab's document as a PDF to `file`, the file that a Save dialog answered. The print starts from scratch:
+// the page's thread loads the URL of the tab's document again in a print of its own (pr/html_print.h), whose page
+// nobody sees, laid out for print media on US letter paper and presented by the prints' renderer in memory, so that the
+// PDF holds its images whatever renderer the window has. Nothing of the page that the tab shows carries over: not its
+// scroll offsets, its form controls' values, nor what its scripts changed. The tab's page goes on as it was. The print
+// runs on the agent's event loop with the pages, and once it has loaded with every image of its pages, it writes the
+// PDF and publishes it; the window's thread saves it as it takes what the page's thread published (tabsRefresh). A
+// print that is not ready yet gives way to the tab's next print, and to its closing. An archival print is a PDF/A-4
+// document (PrDrawWriterOptions::archival).
+void tabPrint(Browser& b, Tab& tab, PrAppDataSource file, bool archival);
 
 // Takes what the page's thread published of each tab since the last call, and records in the history each document that
 // loaded. Returns true if anything changed.
