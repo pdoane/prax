@@ -230,6 +230,67 @@ def long_doc(args):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# pdf-doc
+
+# The long PDFs that pdf-doc reads. vulkan.pdf is the long specification of long-doc (third_party/docs/vulkan.html),
+# printed by the working tree's release pr_shell as `./dev.sh document` prints it, and kept under the release build: it
+# is printed again only once it is missing or older than the page, so that both sides of an A/B read the same bytes, and
+# a writer that prints it differently is measured once its copy is deleted. pdf.pdf is pdf.js's copy of the PDF 1.7
+# specification, a long PDF that another writer made.
+PDF_DOCS = {
+    "vulkan": os.path.join(DOCS, "vulkan.html"),
+    "pdf": os.path.join(common.ROOT, "third_party", "pdf.js-links", "pdf.pdf"),
+}
+
+
+def pdf_doc_options(parser):
+    parser.add_argument("--scroll", default="500", metavar="PAGES",
+                        help="the pages that the scroll draws, from the first; 500 by default")
+    parser.add_argument("documents", nargs="*", help="documents by name (%s); all by default" % ", ".join(PDF_DOCS))
+
+
+def printed_pdf(page):
+    """Returns the PDF of the HTML page `page` that the release pr_shell prints, printing it if it is missing or older
+    than the page."""
+    out = os.path.join(common.RELEASE, "bench-pdfs", os.path.splitext(os.path.basename(page))[0] + ".pdf")
+    if os.path.exists(out) and os.path.getmtime(out) >= os.path.getmtime(page):
+        return out
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    partial = out + ".partial"
+    print("printing %s to %s" % (page, out), file=sys.stderr)
+    subprocess.run([common.binary(common.RELEASE, "pr_shell"), "--pdf", partial, "--html", page], check=True,
+                   stdout=subprocess.DEVNULL)
+    os.replace(partial, out)
+    return out
+
+
+def pdf_doc(args):
+    """Each row is a measure of a long PDF: read through lib/pdf, as a reader opens, shows, jumps through, reads and
+    searches it (tools/bench/pdf_bench.cpp), and shown in the browser's PDF viewer, whose rows are long-doc's under
+    "viewer" (tools/bench/doc_bench.cpp)."""
+    harness = common.binary(args.bin, "pdf_bench")
+    viewer = common.binary(args.bin, "doc_bench")
+    names = args.documents or list(PDF_DOCS)
+    unknown = [name for name in names if name not in PDF_DOCS]
+    if unknown:
+        sys.exit("no PDF document named %s; the documents are %s" % (", ".join(unknown), ", ".join(PDF_DOCS)))
+    documents = []
+    for name in names:
+        source = PDF_DOCS[name]
+        if not os.path.exists(source):
+            sys.exit("no %s; run ./dev.sh fetch docs pdf_corpora" % source)
+        documents.append(printed_pdf(source) if source.endswith(".html") else source)
+    rows = []
+    for document in documents:
+        rows += common.run_json([harness, document, "--scroll", args.scroll], "pdf_bench")
+        name = os.path.basename(document)
+        for row in common.run_json([viewer, document], "doc_bench"):
+            row["name"] = name + " viewer " + row["name"]
+            rows.append(row)
+    return {"prax": rows}, documents
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # draw
 
 

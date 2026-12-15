@@ -14,6 +14,7 @@ using namespace pr;
 
 #elif defined(_WIN32)
 #include <windows.h>
+#include <psapi.h>
 #endif
 
 namespace harness {
@@ -52,6 +53,20 @@ CpuCounters cpuCounters() {
     }
 #endif
     return counters;
+}
+
+uint64_t processMemory() {
+#if defined(__APPLE__) && TARGET_OS_OSX
+    rusage_info_v6 usage{};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V6, reinterpret_cast<rusage_info_t*>(&usage)) == 0)
+        return usage.ri_phys_footprint;
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters),
+            sizeof(counters)))
+        return counters.PrivateUsage;
+#endif
+    return 0;
 }
 
 } // namespace harness

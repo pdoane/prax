@@ -84,6 +84,9 @@ typedef HarnessCollections (*HarnessCollectedFn)(void* PR_NULLABLE context);
 // Returns the current counters.
 HarnessCounters harnessCounters();
 
+// Returns the memory that the process holds now, in bytes, or zero if the system does not say (processMemory).
+uint64_t harnessMemory();
+
 // Return what was spent between two readings, the sum of two spends, and one spend divided among `count` calls.
 HarnessCounters harnessSpent(const HarnessCounters& from, const HarnessCounters& to);
 HarnessCounters harnessSum(const HarnessCounters& a, const HarnessCounters& b);

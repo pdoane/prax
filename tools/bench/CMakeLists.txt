@@ -88,13 +88,13 @@ pr_font_bundle_resources(editor_bench Complete)
 
 # What a long document costs to load, scroll, hover, navigate and resize. ./dev.sh bench long-doc runs it.
 add_executable(doc_bench doc_bench.cpp)
-target_link_libraries(doc_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::html
+target_link_libraries(doc_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::html prax::app
                                         prax::draw prax::gpu harness prax::font_bundle prax::font prax::css
                                         prax::layout prax::fetch prax::fetch_select prax::task pr_warnings)
 target_link_libraries(doc_bench PRIVATE prax::font_select)
 target_link_libraries(doc_bench PRIVATE prax::text_harfbuzz)
 target_link_libraries(doc_bench PRIVATE prax::net_null)
-target_link_libraries(doc_bench PRIVATE prax::task_select)
+target_link_libraries(doc_bench PRIVATE prax::task_select prax::semantic)
 target_link_libraries(doc_bench PRIVATE prax::draw_fragment)
 target_link_libraries(doc_bench PRIVATE harness_clock harness_files harness_resources)
 pr_font_bundle_resources(doc_bench Complete)
@@ -119,3 +119,8 @@ target_link_libraries(limits_bench PRIVATE prax::dom prax::draw prax::font prax:
 target_link_libraries(limits_bench PRIVATE prax::text_harfbuzz)
 target_link_libraries(limits_bench PRIVATE prax::file harness_clock harness_files)
 target_compile_definitions(limits_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
+
+# What a long PDF costs to open, show, jump through, search and read through lib/pdf, which ./dev.sh bench pdf-doc runs.
+pr_harness(pdf_bench prax::pdf pdf_bench.cpp)
+target_link_libraries(pdf_bench PRIVATE harness_files prax::file prax::compress_select prax::image_select prax::font
+                                        prax::font_select prax::draw prax::semantic)
