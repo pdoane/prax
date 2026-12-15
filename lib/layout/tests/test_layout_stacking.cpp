@@ -1164,6 +1164,77 @@ TEST_CASE("boxes held outside a declined container hit in the painting order of 
     CHECK(hits(110) == Array<PrLayoutNode>({inNested, s.stage, s.root}));
 }
 
+TEST_CASE("a long list is hit and searched for text near a point through the boxes near it, after a move and an effect") {
+    // The stage holds 60 rows of 40px, each a relative block holding text, except that every tenth from the fifth is a
+    // static block holding a relative span, and the thirtieth is translated 50px right.
+    Stage s;
+    constexpr uint32_t kRows = 60;
+    PrLayoutNode rows[kRows];
+    PrLayoutNode texts[kRows];
+    PrLayoutEffectStyle moved = prLayoutEffectStyleDefault();
+    moved.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{50, 0}));
+    PrLayoutBoxStyle transformed = positioned(sized(block(), 200, 40));
+    transformed.transformed = 1;
+    for (uint32_t i = 0; i < kRows; ++i) {
+        if (i % 10 == 5) {
+            PrLayoutNode line = s.add(s.stage, sized(block(), 200, 40));
+            rows[i] = s.add(line, positioned(inlineBox()));
+        } else if (i == 30) {
+            rows[i] = s.add(s.stage, transformed, &moved);
+        } else {
+            rows[i] = s.add(s.stage, positioned(sized(block(), 200, 40)));
+        }
+        texts[i] = s.text(rows[i], "ab");
+    }
+    s.layout();
+    PrRect o = s.stageBounds();
+    auto hits = [&](float x, float y) {
+        PrLayoutNode out[8];
+        uint32_t count = prLayoutTreeHitTest(s.f.tree, prLayoutVecFromPx(PrVec2{o.left + x, o.top + y}), out, 8);
+        Array<PrLayoutNode> nodes;
+        for (uint32_t i = 0; i < count && i < 8; ++i) {
+            if (prLayoutNodeKind(s.f.tree, out[i]) != PrLayoutNodeKind_Text)
+                nodes.push(out[i]);
+        }
+        return nodes;
+    };
+    auto nearest = [&](float x, float y) {
+        PrLayoutTextPosition position{};
+        REQUIRE(prLayoutTextPositionFromPoint(s.f.tree, s.root, prLayoutVecFromPx(PrVec2{o.left + x, o.top + y}),
+            PrLayoutCoordinates_Viewport, nullptr, &position));
+        return position.node;
+    };
+    for (uint32_t i = 0; i < kRows; ++i) {
+        CAPTURE(i);
+        float y = float(i) * 40 + 20;
+        float x = i == 30 ? 55.0f : 5.0f;
+        CHECK(hits(x, y).data()[0] == rows[i]);
+        // Right of the stage, the text on the line across from the point is the nearest.
+        CHECK(nearest(390 - o.left, y) == texts[i]);
+    }
+    // The text of the translated row is where it paints.
+    CHECK(nearest(50, 30 * 40 + 20) == texts[30]);
+    CHECK(hits(25, 30 * 40 + 20).count() == 2);
+
+    // An effect moves the translated row past the last, out of the stage.
+    moved.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{0, kRows * 40}));
+    s.set(rows[30], transformed, &moved);
+    s.layout();
+    CHECK(hits(100, (kRows + 30) * 40 + 20) == Array<PrLayoutNode>({rows[30]}));
+    CHECK(nearest(5, (kRows + 30) * 40 + 20) == texts[30]);
+    CHECK(hits(100, 30 * 40 + 20) == Array<PrLayoutNode>({s.stage, s.root}));
+
+    // A layout moves the first row down past the last, out of the stage.
+    PrLayoutBoxStyle lowered = positioned(sized(block(), 200, 40));
+    lowered.inset[PrRectSide_Top] = prLayoutLengthPx(kRows * 40);
+    s.set(rows[0], lowered);
+    s.layout();
+    CHECK(hits(100, kRows * 40 + 20) == Array<PrLayoutNode>({rows[0]}));
+    CHECK(nearest(5, kRows * 40 + 20) == texts[0]);
+    CHECK(hits(100, 20) == Array<PrLayoutNode>({s.stage, s.root}));
+    CHECK(nearest(5, 20) == texts[1]);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Painting
 

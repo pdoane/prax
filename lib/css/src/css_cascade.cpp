@@ -1487,6 +1487,7 @@ const CssComputedStyle* withLocale(const CssComputedStyle* style, PrLocale local
     copy->staticInline = style->staticInline;
     copy->childrenAreItems = style->childrenAreItems;
     copy->legacyItems = style->legacyItems;
+    copy->highlightColors = style->highlightColors;
     copy->font = style->font;
     return copy;
 }
@@ -1514,6 +1515,7 @@ const CssComputedStyle* rebased(const CssMatchedStyle& cached, const CssComputed
     copy->staticInline = style->staticInline;
     copy->childrenAreItems = style->childrenAreItems;
     copy->legacyItems = style->legacyItems;
+    copy->highlightColors = style->highlightColors;
     copy->font = (cached.passThrough & (1u << CssStyleGroup_Font)) != 0 ? parent->font : style->font;
     return copy;
 }
@@ -2658,11 +2660,28 @@ int32_t computedMathDepth(CssValueRun run, const CssComputedStyle* PR_NULLABLE p
     return integerOf(run, 0, inherited);
 }
 
+// Returns true if the specified color that `cascaded` gives is the inherited one: no declaration, inherit, unset, or
+// currentcolor, which is inherit for color (css-color-4/#resolving-color-values).
+bool inheritsColor(CssCascadeScratch& s, const CssCascaded& cascaded, const CssCustomProperties* PR_NULLABLE custom) {
+    if (cascaded.declaration == nullptr)
+        return true;
+    CssValueRun run = declaredValue(s, cascaded, custom);
+    PrCssKeyword keyword = run.count == 0 ? PrCssKeyword_Unset : wideKeyword(run);
+    return keyword == PrCssKeyword_Inherit || keyword == PrCssKeyword_Unset ||
+        (run.count == 1 && cssValueIsKeyword(run.values, PrCssKeyword_Currentcolor));
+}
+
+// Returns true if the properties of `group` inherit in the style that `input` computes. Every property of a highlight
+// inherits from its parent's highlight (css-pseudo-4/#highlight-cascade).
+bool groupInherits(CssStyleGroup group, const CssCascadeInput& input) {
+    return cssStyleGroupInherited(group) || input.highlight == CssHighlightParent_Highlight;
+}
+
 // Computes one group of the element's style.
 const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s, CssStyleGroup group,
         const CssCascadeInput& input, CssStyleContext& context, const CssCustomProperties* PR_NULLABLE custom) {
     CssStyleGroupProperties properties = cssStyleGroupProperties(group);
-    bool inherited = cssStyleGroupInherited(group);
+    bool inherited = groupInherits(group, input);
     bool any = false;
     for (uint32_t i = 0; i < properties.count && !any && (s.declaredGroups & (1u << group)) != 0; ++i)
         any = s.winners.data[properties.properties[i]].declaration != nullptr;
@@ -2675,7 +2694,10 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
     bool legacyItems = !root && group == CssStyleGroup_Flex && input.parent->legacyItems != CssLegacyItems_None;
     if (!any && legacyItems)
         return cssStyleLegacyFlex(builder, input.parent->legacyItems);
-    if (!any && !((root || item) && group == CssStyleGroup_Box) && !(generates && group == CssStyleGroup_Generated)) {
+    // The root element's highlight inherits color as currentcolor, which its color group computes, declared or not.
+    bool currentColor = input.highlight == CssHighlightParent_Element && group == CssStyleGroup_Color;
+    if (!any && !currentColor && !((root || item) && group == CssStyleGroup_Box) &&
+            !(generates && group == CssStyleGroup_Generated)) {
         const CssStyleValues* shared;
         if (inherited && input.parent != nullptr)
             shared = input.parent->groups[group];
@@ -2726,6 +2748,11 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
         if (positioned && property == PrCssProperty_Float) {
             CssValueNode none = cssKeywordValue(PrCssKeyword_None);
             cssStyleAddValue(builder, CssValueRun{&none, 1, nullptr});
+            return;
+        }
+        if (currentColor && property == PrCssProperty_Color && inheritsColor(s, cascaded, custom)) {
+            CssValueNode current = cssKeywordValue(PrCssKeyword_Currentcolor);
+            cssStyleAddValue(builder, CssValueRun{&current, 1, nullptr});
             return;
         }
         if (cascaded.declaration == nullptr) {
@@ -2897,10 +2924,10 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     // most such groups.
     bool special = group == CssStyleGroup_Box || group == CssStyleGroup_Generated ||
         (group == CssStyleGroup_Flex && input.parent != nullptr && input.parent->legacyItems != CssLegacyItems_None);
-    if ((s.declaredGroups & (1u << group)) == 0 && !cssStyleGroupInherited(group) && !special)
+    if ((s.declaredGroups & (1u << group)) == 0 && !groupInherits(group, input) && !special)
         return cssStyleInitial(builder, group);
     CssStyleGroupProperties properties = cssStyleGroupProperties(group);
-    bool inherited = cssStyleGroupInherited(group);
+    bool inherited = groupInherits(group, input);
     bool any = false;
     for (uint32_t i = 0; i < properties.count && !any && (s.declaredGroups & (1u << group)) != 0; ++i)
         any = s.winners.data[properties.properties[i]].declaration != nullptr;
@@ -3402,10 +3429,12 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     // An element's used appearance follows from its entries and its kind of widget, and a pseudo-element's from what
     // originates it.
     DomWidget widget = input.pseudo == CssPseudo_None ? domElementWidget(input.element) : DomWidget(DomWidget_None);
-    CssAppearance parentAppearance = input.pseudo == CssPseudo_None ? CssAppearance_None : input.parent->appearance;
+    // A highlight's parent is another highlight, so what originates it is its originating element.
+    const CssComputedStyle* origin = input.highlight != CssHighlightParent_None ? input.originating : input.parent;
+    CssAppearance parentAppearance = input.pseudo == CssPseudo_None ? CssAppearance_None : origin->appearance;
 
     // An element whose declarations all come from the rule set uses a style cached for the same entries.
-    PrLocale locale = input.pseudo == CssPseudo_None ? localeOf(input) : input.parent->locale;
+    PrLocale locale = input.pseudo == CssPseudo_None ? localeOf(input) : origin->locale;
     CssMatchedStyle* slot = nullptr;
     uint32_t hash = 0;
     // A style that reads attributes through attr() depends on more than the entries. Entries for one appearance apply
@@ -3418,7 +3447,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         conditions |= entry.appearance != CssAppearance_None ? 1u << entry.appearance : 0;
     }
     bool cacheable = !input.fresh && !input.userAgentOnly && inlineStyle == nullptr && hints == nullptr &&
-        animated == nullptr && !attributes;
+        animated == nullptr && !attributes && input.highlight == CssHighlightParent_None;
     CssCascadeMemo* memo = cacheable ? input.memo : nullptr;
     if (input.memo != nullptr && memo == nullptr)
         cssCascadeMemoClear(input.memo);
@@ -3513,7 +3542,8 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
 
     CssComputedStyle* style = allocZeroed<CssComputedStyle>();
     style->references.storeRelaxed(1);
-    style->custom = customProperties(s, builder->table, input.parent != nullptr ? input.parent->custom : nullptr);
+    // A highlight's custom properties inherit from its originating element (css-pseudo-4/#highlight-cascade).
+    style->custom = customProperties(s, builder->table, origin != nullptr ? origin->custom : nullptr);
 
     // An element's used appearance comes from the declarations that apply under every appearance, which decide
     // appearance and devolution alone. The entries for its appearance then apply in their place in the cascade, which
@@ -3534,6 +3564,11 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     bool readsFont = false;
     bool readsViewport = false;
     computeGroups(builder, s, input, style, &readsFont, &readsViewport);
+    if (input.highlight != CssHighlightParent_None) {
+        style->highlightColors = s.winners.data[PrCssProperty_Color].declaration != nullptr ||
+            s.winners.data[PrCssProperty_BackgroundColor].declaration != nullptr ||
+            (input.highlight == CssHighlightParent_Highlight && input.parent->highlightColors);
+    }
     // A style that measured a font depends on what the fonts held when it was computed, so no other element takes it,
     // and the element computes it again.
     bool measured = style->readsFontMetrics || style->readsRootMetrics;
@@ -3598,15 +3633,15 @@ void cssCascadeDeclaredValues(CssCascadeScratch* scratch, const CssDeclarationBl
     }
 }
 
-uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element) {
+uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element, uint32_t pseudos) {
     CssCascadeScratch& s = *scratch;
-    const CssRuleIndex* indexes[] = {&set->filed[CssPseudo_FirstLine], &set->filed[CssPseudo_FirstLetter]};
     uint32_t originating = 0;
     const PrDomNode* tree = nullptr;
     bool followed = false;
     bool filtered = false;
-    for (const CssRuleIndex* filed : indexes) {
-        if (cssRuleIndexIsEmpty(*filed))
+    for (uint32_t pseudo = 0; pseudo < CssPseudo_Count; ++pseudo) {
+        const CssRuleIndex* filed = &set->filed[pseudo];
+        if ((pseudos & (1u << pseudo)) == 0 || cssRuleIndexIsEmpty(*filed))
             continue;
         if (!followed) {
             follow(s, set);

@@ -5,6 +5,7 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/atomic.h"
+#include "pr/css_view.h"
 #include "pr/draw_list.h"
 #include "pr/html.h"
 #include "pr/html_forms.h"
@@ -26,14 +27,18 @@
 #include "css/src/css_presentation.h"
 #include "css/src/css_presentation_hooks.h"
 #include "css/src/css_presentation_page.h"
+#include "css/src/css_selection.h"
 #include "css/src/css_serialize.h"
 #include "dom/src/dom_agent.h"
 #include "dom/src/dom_control.h"
 #include "dom/src/dom_element_state.h"
 #include "dom/src/dom_event.h"
 #include "dom/src/dom_node.h"
+#include "dom/src/dom_range.h"
+#include "dom/src/dom_selection.h"
 #include "html/src/html_focus.h"
 #include "html/src/html_forms.h"
+#include "html/src/html_interface.h"
 #include "html/src/html_page.h"
 #include "html/src/html_window.h"
 
@@ -114,6 +119,7 @@ struct HtmlView {
     bool hoverDue;                  // true if the pointer moved, or the document scrolled under it, since last hovering
     bool moved;                     // true if the pointer moved since last hovering, which reports it with mousemove
     PrAppEvent lastMove;            // the last move of the pointer, without its text
+    bool dragDue;                   // true if the pointer moved with the primary button held since the last drag
     PrDomElement* PR_NULLABLE hovered;
     PrDomElement* PR_NULLABLE pressed;
     uint16_t buttons;               // the buttons held, as bits of MouseEvent's buttons
@@ -152,6 +158,19 @@ struct HtmlView {
     uint32_t unitLow;
     uint32_t unitHigh;
 
+    // The selection of a document's text that the user's presses, drags and keys make (selection-api): the document
+    // whose selection the view last set (held), the range that the view gave that selection, which the selection holds
+    // only weakly (held), and the unit that the press selected (`unit`), which a drag keeps whole (held). `selecting`
+    // is true from a press that selects until its button is up. Motion between lines keeps the goal of the motion
+    // before it while the selection's focus is where that motion left it, at `goalFocus`, which is compared only.
+    PrDomDocument* PR_NULLABLE selectionDocument;
+    PrDomRange* PR_NULLABLE selectionRange;
+    PrDomRange* PR_NULLABLE selectionUnit;
+    bool selecting;
+    bool hasSelectionGoal;
+    float selectionGoal;
+    DomBoundary goalFocus;
+
     PrAppWindow* PR_NULLABLE window; // whose application's clipboard the view reads and writes
 
     bool typing;                    // true from a keydown that no listener canceled until its text or its release
@@ -188,6 +207,19 @@ PrDomDocument* documentOf(HtmlView* v) {
     return prHtmlWindowDocument(prHtmlPageWindow(v->page));
 }
 
+// Lets go of the selection that the view made, which its document keeps until a script or the user changes it.
+void dropSelection(HtmlView* v) {
+    prDomRangeRelease(v->selectionRange);
+    prDomRangeRelease(v->selectionUnit);
+    if (v->selectionDocument != nullptr)
+        prDomNodeRelease(prDomDocumentAsNode(v->selectionDocument));
+    v->selectionRange = nullptr;
+    v->selectionUnit = nullptr;
+    v->selectionDocument = nullptr;
+    v->selecting = false;
+    v->hasSelectionGoal = false;
+}
+
 void pageBoxOf(void* PR_NULLABLE context, const PrLayoutPageContext* page, PrLayoutPageBox* box);
 
 // Returns the browsing context's presentation, which a navigation replaces along with the document, with the view's job
@@ -196,6 +228,7 @@ PrCssPresentation* PR_NULLABLE presentationOf(HtmlView* v) {
     PrCssPresentation* presentation = prHtmlPagePresentation(v->page);
     PrDomDocument* document = documentOf(v);
     if (document != v->presented) {
+        dropSelection(v);
         if (document != nullptr)
             prDomNodeRetain(prDomDocumentAsNode(document));
         if (v->presented != nullptr)
@@ -531,21 +564,6 @@ PrCssKeyword cursorKeyword(CssValueRun value) {
     return keyword;
 }
 
-// Returns true if the used value of the element's user-select is not none (css-ui-4/#content-selection). The value auto
-// takes the parent's used value, so the nearest value along the ancestors that is not auto decides.
-bool selectable(const PrCssPresentation* presentation, const PrDomElement* element) {
-    for (const PrDomNode* at = element; at != nullptr; at = domShadowIncludingParent(at)) {
-        const PrDomElement* ancestor = domElementFromNode(at);
-        const CssComputedStyle* style = ancestor != nullptr ? cssPresentationStyle(presentation, ancestor) : nullptr;
-        if (style == nullptr)
-            continue;
-        PrCssKeyword value = cssComputedFirstKeyword(style, PrCssProperty_UserSelect);
-        if (value != PrCssKeyword_Auto)
-            return value != PrCssKeyword_None;
-    }
-    return true;
-}
-
 // Returns true if an element whose box is hit is part of a widget other than a text control, such as a button's label.
 // The text of such a widget is not selectable as a document's text is.
 bool inWidget(const PrCssPresentation* presentation, const PrDomElement* element) {
@@ -579,7 +597,8 @@ PrAppCursor cursorOf(const ViewHit& hit) {
     PrCssKeyword keyword = cursorKeyword(cssComputedValue(style, PrCssProperty_Cursor));
     if (keyword != PrCssKeyword_Auto)
         return cursorFromKeyword(keyword);
-    bool text = hit.text && selectable(hit.presentation, hit.element) && !inWidget(hit.presentation, hit.element);
+    bool text = hit.text && cssPresentationSelectable(hit.presentation, hit.element) &&
+        !inWidget(hit.presentation, hit.element);
     if (!text && !inEditable(hit.element))
         return PrAppCursor_Arrow;
     switch (cssComputedFirstKeyword(style, PrCssProperty_WritingMode)) {
@@ -1277,6 +1296,9 @@ void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* P
 }
 
 void pressText(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event);
+void pressDocument(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event);
+void collapseBefore(HtmlView* v, PrDomElement* element);
+bool selectionKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event);
 
 // Presses a button of the host's pointer of `event` (pointerevents4/#dfn-pointerdown). The first button that goes down
 // fires a pointerdown, and a further one a pointermove (pointerevents4/#chorded-button-interactions). A pointerdown
@@ -1328,6 +1350,8 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     if (connected)
         designate(view, element, prHtmlDocumentSetActive);
     if (button == 0) {
+        // A press ends the drag of the press before it, and starts one only if it selects.
+        view->selecting = false;
         // A multi-click continues only on the element that it began on.
         view->presses = element == view->pressElement && event->pointer.clicks > 1 ? event->pointer.clicks : 1;
         view->pressElement = element;
@@ -1338,8 +1362,12 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
         proceed = fireMouse(view, "mousedown", target, hit.point, event);
     if (proceed && connected) {
         htmlFocusPress(element);
-        if (button == 0 && htmlTextControlIsEditable(element))
+        if (button == 0 && htmlTextControlIsEditable(element)) {
+            collapseBefore(view, element);
             pressText(view, element, hit.point, event);
+        } else if (button == 0) {
+            pressDocument(view, element, hit.point, event);
+        }
     }
     if (button == 0) {
         release(view);
@@ -1751,6 +1779,23 @@ bool moveCaret(PrLayoutTree* PR_NULLABLE tree, PrLayoutNode node, PrDomElement* 
     return motion != PrTextMotion_None;
 }
 
+// Fires a copy, or a cut, at `target` at `time`, whose selection is `text`, and writes the clipboard: with `text`,
+// unless a listener cancels the event, and then with the text that the listener sets in its data, if any
+// (clipboard-apis/#copy-action). Returns true if no listener canceled it.
+bool copyText(HtmlView* v, PrDomElement* target, PrClockTime time, bool cut, PrStringView text) {
+    PrDomEventInit init = clipboardInit(time);
+    PrDomClipboardEvent* fired = prDomClipboardEventCreate(cut ? "cut" : "copy", &init, PrStringView{});
+    PrDomEventTarget* at = prDomNodeAsEventTarget(prDomElementAsNode(target));
+    bool proceed = dispatchTrusted(at, prDomClipboardEventAsEvent(fired));
+    PrDomDataTransfer* data = prDomClipboardEventClipboardData(fired);
+    if (v->window != nullptr && proceed)
+        prAppDataWriteText(prAppWindowApp(v->window), kPrAppDataSourceClipboard, text);
+    else if (v->window != nullptr && prDomDataTransferHasText(data))
+        prAppDataWriteText(prAppWindowApp(v->window), kPrAppDataSourceClipboard, prDomDataTransferText(data));
+    prDomEventRelease(prDomClipboardEventAsEvent(fired));
+    return proceed;
+}
+
 // Posts the clipboard's text to the view's agent as a Paste event, and requests the frame that shows it. The read
 // answers on the window's thread. A read that fails pastes nothing.
 void pasteRead(void* PR_NULLABLE context, PrStatus status, PrStringView text) {
@@ -1816,23 +1861,9 @@ bool editKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event) {
             if (!selected || secret)
                 break;
             {
-                // A listener that cancels the event writes the clipboard itself, through its data, and a cut leaves the
-                // selection alone (clipboard-apis/#copy-action).
+                // A cut that a listener cancels leaves the selection alone.
                 bool cut = command == PrTextEditCommand_Cut;
-                PrStringView type = cut ? "cut" : "copy";
-                PrDomEventInit init = clipboardInit(event->time);
-                PrDomClipboardEvent* fired = prDomClipboardEventCreate(type, &init, PrStringView{});
-                bool proceed = dispatchTrusted(prDomNodeAsEventTarget(prDomElementAsNode(target)),
-                    prDomClipboardEventAsEvent(fired));
-                PrDomDataTransfer* data = prDomClipboardEventClipboardData(fired);
-                if (v->window != nullptr && proceed)
-                    prAppDataWriteText(prAppWindowApp(v->window), kPrAppDataSourceClipboard,
-                        PrStringView{text.data + low, high - low});
-                else if (v->window != nullptr && prDomDataTransferHasText(data))
-                    prAppDataWriteText(prAppWindowApp(v->window), kPrAppDataSourceClipboard,
-                        prDomDataTransferText(data));
-                prDomEventRelease(prDomClipboardEventAsEvent(fired));
-                if (proceed && cut)
+                if (copyText(v, target, event->time, cut, PrStringView{text.data + low, high - low}) && cut)
                     htmlTextControlDelete(target, s.caret, "deleteByCut");
             }
             break;
@@ -1884,6 +1915,8 @@ PrHtmlViewEventResult keyDefault(HtmlView* v, PrDomElement* target, const PrAppE
     PrDomModifiers modifiers = modifiersOf(event->modifiers);
     bool focused = target == target->document->focused;
     if (focused && htmlTextControlIsEditable(target) && editKey(v, target, event))
+        return PrHtmlViewEventResult_Handled;
+    if (selectionKey(v, target, event))
         return PrHtmlViewEventResult_Handled;
     if (event->keyboard.key == PrAppKey_Tab &&
             (event->modifiers & (PrAppModifierFlag_Control | PrAppModifierFlag_Alt | PrAppModifierFlag_Super)) == 0) {
@@ -2274,6 +2307,383 @@ void dragText(HtmlView* v, PrDomElement* element, PrVec2 point, PrClockTime time
     caretMoved(v, time);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The selection of a document's text (selection-api)
+//
+// A press, a drag and the keys select the text that the user can select (css-ui-4/#content-selection) over the geometry
+// of the text boxes that show it, and the view writes the result into the document's selection, as boundary points of
+// the document tree. A point in a shadow tree stands at its host's edge there, as the selection takes no point outside
+// the document tree.
+
+// The text that a selection of a document moves over: the boxes under `root` that show text the user can select, and
+// their geometry, in layout coordinates.
+struct SelectableText {
+    PrCssPresentation* presentation;
+    PrLayoutTree* tree;
+    PrLayoutNode root;
+    PrLayoutNodeFilter filter;
+    PrTextGeometry geometry;
+};
+
+// Returns the editing host that holds the element (html/#editing-host): the outermost element of the editable content
+// around it. Returns null if the element is not editable.
+PrDomElement* PR_NULLABLE editingHost(PrDomElement* element) {
+    if (!domElementIsEditable(element))
+        return nullptr;
+    PrDomElement* host = element;
+    for (PrDomElement* at = domElementFromNode(element->parent); at != nullptr && domElementIsEditable(at);
+            at = domElementFromNode(at->parent))
+        host = at;
+    return host;
+}
+
+// Opens the text of `document` that a selection that `element` holds moves over: the text of the element's editing host
+// if it is in one, which a selection in it stays within, and the document's otherwise. Returns false if the document is
+// not laid out. The caller resets the geometry.
+bool openText(HtmlView* v, PrDomDocument* document, PrDomElement* PR_NULLABLE element, SelectableText* out) {
+    PrCssPresentation* presentation = presentationOfDocument(v, document);
+    PrLayoutTree* tree = presentation != nullptr ? prCssPresentationTree(presentation) : nullptr;
+    if (tree == nullptr)
+        return false;
+    PrDomElement* host = element != nullptr ? editingHost(element) : nullptr;
+    PrLayoutNode root = host != nullptr ? cssPresentationBox(presentation, host) : PrLayoutNode(kPrLayoutNodeNone);
+    if (root == kPrLayoutNodeNone)
+        root = prLayoutTreeRoot(tree);
+    *out = SelectableText{
+        .presentation = presentation,
+        .tree = tree,
+        .root = root,
+        .filter = cssPresentationTextFilter(presentation, CssText_Selectable),
+        .geometry = {},
+    };
+    out->geometry = prLayoutTextGeometry(tree, root, &out->filter);
+    return true;
+}
+
+// Writes `point`, in the viewport of the text's document, to `out` in the geometry's space: it maps through the
+// transforms and scrolls of the text box nearest the point. Returns false if no text is near it.
+bool geometryPoint(const SelectableText& text, PrVec2 point, PrVec2* out) {
+    PrLayoutVec at = prLayoutVecFromPx(point);
+    PrLayoutTextPosition near{};
+    PrLayoutVec local{};
+    PrLayoutRect box{};
+    if (!prLayoutTextPositionFromPoint(text.tree, text.root, at, PrLayoutCoordinates_Viewport, &text.filter, &near) ||
+            !prLayoutNodeLocalPoint(text.tree, near.node, at, &local) ||
+            prLayoutNodeBoxes(text.tree, near.node, PrLayoutCoordinates_Layout, &box, 1) == 0)
+        return false;
+    *out = prLayoutVecToPx(PrLayoutVec{box.left + local.x, box.top + local.y});
+    return true;
+}
+
+// Writes to `out` the position of the text that the boundary point `at` stands at, or else the nearest after it, or
+// else before it. Returns false if the text has none.
+bool textPositionAt(const SelectableText& text, DomBoundary at, PrTextPosition* out) {
+    PrLayoutTextPosition position{};
+    if (!cssPresentationTextPosition(text.presentation, at, true, CssText_Selectable, nullptr, &position) &&
+            !cssPresentationTextPosition(text.presentation, at, false, CssText_Selectable, nullptr, &position))
+        return false;
+    *out = PrTextPosition{position.node, position.offset, PrTextAffinity_Downstream};
+    return true;
+}
+
+// Writes to `out` the selection of the text that the range from `start` to `end` holds, its anchor at the start unless
+// `backward`. A range that holds no text is the position at its start. Returns false if the text has no position.
+bool textSelectionOf(const SelectableText& text, DomBoundary start, DomBoundary end, bool backward, PrTextSelection* out) {
+    PrLayoutTextPosition low{};
+    PrLayoutTextPosition high{};
+    *out = PrTextSelection{};
+    bool collapsed = start.node == end.node && start.offset == end.offset;
+    if (collapsed || !cssPresentationTextRange(text.presentation, start, end, CssText_Selectable, &low, &high)) {
+        if (!textPositionAt(text, start, &out->anchor))
+            return false;
+        out->focus = out->anchor;
+        return true;
+    }
+    PrTextPosition first{low.node, low.offset, PrTextAffinity_Downstream};
+    PrTextPosition last{high.node, high.offset, PrTextAffinity_Downstream};
+    out->anchor = backward ? last : first;
+    out->focus = backward ? first : last;
+    return true;
+}
+
+// Writes to `out` the boundary point of the document tree that a position of the text stands at. A position in a shadow
+// tree stands at its host's start or, if `end`, its end. Returns false if the position shows no Text node's data.
+bool boundaryOf(const SelectableText& text, PrTextPosition at, bool end, DomBoundary* out) {
+    if (!cssPresentationBoundary(text.presentation, PrLayoutTextPosition{PrLayoutNode(at.node), at.offset}, out))
+        return false;
+    for (const PrDomShadowRoot* shadow = domNodeShadowRoot(domNodeRoot(out->node));
+            shadow != nullptr && shadow->host->parent != nullptr; shadow = domNodeShadowRoot(domNodeRoot(out->node))) {
+        *out = DomBoundary{shadow->host->parent, domNodeIndex(shadow->host) + (end ? 1 : 0)};
+    }
+    return true;
+}
+
+// Writes the anchor and the focus of the document tree that a selection of the text stands at. Returns false as
+// boundaryOf does.
+bool boundariesOf(const SelectableText& text, PrTextSelection selection, DomBoundary* anchor, DomBoundary* focus) {
+    PrTextPosition start{};
+    PrTextPosition end{};
+    prTextSelectionRange(&text.geometry, selection, &start, &end);
+    bool backward = start.node != selection.anchor.node || start.offset != selection.anchor.offset;
+    DomBoundary low{};
+    DomBoundary high{};
+    if (!boundaryOf(text, start, false, &low) || !boundaryOf(text, end, true, &high))
+        return false;
+    *anchor = backward ? high : low;
+    *focus = backward ? low : high;
+    return true;
+}
+
+// Returns a new live range of `document` from `start` to `end`, which the caller releases, or null if either is not a
+// boundary point of the document any longer.
+PrDomRange* PR_NULLABLE newRange(PrDomDocument* document, DomBoundary start, DomBoundary end) {
+    PrDomRange* range = prDomRangeCreate(document);
+    if (prDomRangeSetStart(range, start.node, start.offset) != PrStatus_Ok ||
+            prDomRangeSetEnd(range, end.node, end.offset) != PrStatus_Ok) {
+        prDomRangeRelease(range);
+        return nullptr;
+    }
+    return range;
+}
+
+// Makes the view's selection that of `document`, emptying that of the document that held it before, which the user
+// selects in no longer.
+void selectIn(HtmlView* v, PrDomDocument* document) {
+    if (v->selectionDocument == document)
+        return;
+    if (v->selectionDocument != nullptr)
+        prDomSelectionRemoveAllRanges(prDomDocumentSelection(v->selectionDocument));
+    dropSelection(v);
+    v->selectionDocument = document;
+    prDomNodeRetain(prDomDocumentAsNode(document));
+}
+
+// Gives the selection of `document` a new range from `anchor` to `focus`, which the view holds. Returns false if either
+// is no longer a boundary point of the document.
+bool setSelection(HtmlView* v, PrDomDocument* document, DomBoundary anchor, DomBoundary focus) {
+    selectIn(v, document);
+    PrDomRange* range = prDomRangeCreate(document);
+    PrDomSelection* selection = prDomDocumentSelection(document);
+    if (prDomSelectionSetBaseAndExtent(selection, anchor.node, anchor.offset, focus.node, focus.offset, range) !=
+            PrStatus_Ok) {
+        prDomRangeRelease(range);
+        return false;
+    }
+    prDomRangeRelease(v->selectionRange);
+    v->selectionRange = range;
+    return true;
+}
+
+// Selects from `anchor` to `focus` in `document` as the user asks to at `time`. A selection that is empty or collapsed
+// first fires selectstart at the node where the new selection starts, and stays as it is if a listener cancels it
+// (selection-api/#selectstart-event). Returns true if the selection changed.
+bool userSelect(HtmlView* v, PrDomDocument* document, DomBoundary anchor, DomBoundary focus, PrClockTime time) {
+    if (prDomSelectionIsCollapsed(prDomDocumentSelection(document))) {
+        DomBoundary start = domBoundaryCompare(anchor, focus) <= 0 ? anchor : focus;
+        PrDomNode* target = start.node;
+        prDomNodeRetain(target);
+        PrDomEventInit init{.bubbles = true, .cancelable = true, .timeStamp = time};
+        PrDomEvent* event = prDomEventCreate("selectstart", &init);
+        bool proceed = dispatchTrusted(prDomNodeAsEventTarget(target), event);
+        prDomEventRelease(event);
+        prDomNodeRelease(target);
+        if (!proceed)
+            return false;
+    }
+    return setSelection(v, document, anchor, focus);
+}
+
+// Collapses the document's selection before a text control that a press goes into, which selects in the control and not
+// in the document, as focusing the control does in browsers.
+void collapseBefore(HtmlView* v, PrDomElement* element) {
+    PrDomNode* parent = element->parent;
+    if (parent == nullptr || domNodeShadowRoot(domNodeRoot(element)) != nullptr)
+        return;
+    DomBoundary before{parent, domNodeIndex(element)};
+    v->selecting = false;
+    setSelection(v, element->document, before, before);
+}
+
+// Returns true if a press on `element` leaves its document's selection alone: on a link, an image or a draggable
+// element, which a drag would move rather than select in, on replaced content such as a canvas, which holds no text, on
+// a widget other than a text control, or on text that user-select keeps from being selected.
+bool pressKeepsSelection(PrCssPresentation* presentation, const PrDomElement* element) {
+    PrLayoutTree* tree = prCssPresentationTree(presentation);
+    PrLayoutNode box = cssPresentationBox(presentation, element);
+    if (tree != nullptr && box != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, box) &&
+            prLayoutNodeKind(tree, box) == PrLayoutNodeKind_Replaced)
+        return true;
+    for (const PrDomNode* at = element; at != nullptr; at = domShadowIncludingParent(at)) {
+        const PrDomElement* ancestor = domElementFromNode(at);
+        if (ancestor == nullptr)
+            continue;
+        if (isLink(ancestor) || (ancestor->space == PrDomNamespace_Html &&
+                prHtmlElementDraggable(static_cast<const PrHtmlElement*>(ancestor))))
+            return true;
+    }
+    return inWidget(presentation, element) || !cssPresentationSelectable(presentation, element);
+}
+
+// Runs a press of the primary button at `point` of the viewport of `element`'s document on its text: one press places a
+// caret, two select a word, and three a paragraph. Shift extends the selection from its anchor. A drag from the press
+// goes on to select (dragDocument).
+void pressDocument(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event) {
+    v->selecting = false;
+    PrDomDocument* document = element->document;
+    PrCssPresentation* presentation = presentationOfDocument(v, document);
+    if (presentation == nullptr || pressKeepsSelection(presentation, element))
+        return;
+    SelectableText text{};
+    if (!openText(v, document, element, &text))
+        return;
+    PrDomSelection* selection = prDomDocumentSelection(document);
+    PrDomRange* current = prDomSelectionRangeCount(selection) != 0 ? prDomSelectionRange(selection) : nullptr;
+    bool extend = (event->modifiers & PrAppModifierFlag_Shift) != 0 && current != nullptr;
+    PrTextUnit unit = PrTextUnit_Character;
+    if (!extend && v->presses == 2)
+        unit = PrTextUnit_Word;
+    else if (!extend && v->presses >= 3)
+        unit = PrTextUnit_Paragraph;
+    PrVec2 at{};
+    PrTextSelection pressed{};
+    PrTextSelection made{};
+    bool found = geometryPoint(text, point, &at);
+    if (found && extend) {
+        // A press with Shift keeps the anchor, which a drag after it keeps too.
+        PrTextSelection now{};
+        bool backward = prDomSelectionDirection(selection) == PrDomSelectionDirection_Backwards;
+        found = textSelectionOf(text, current->start, current->end, backward, &now);
+        pressed = PrTextSelection{.anchor = now.anchor, .focus = now.anchor};
+        found = found && prTextSelectionExtendToPoint(&text.geometry, pressed, at, unit, &made);
+    } else if (found) {
+        found = prTextSelectionAtPoint(&text.geometry, at, unit, &made);
+        pressed = made;
+    }
+    DomBoundary anchor{};
+    DomBoundary focus{};
+    DomBoundary low{};
+    DomBoundary high{};
+    if (!found || !boundariesOf(text, made, &anchor, &focus) || !boundariesOf(text, pressed, &low, &high)) {
+        // A document with no text to select has an empty selection.
+        if (!found && current != nullptr && !extend)
+            prDomSelectionRemoveAllRanges(selection);
+        prTextGeometryReset(&text.geometry);
+        return;
+    }
+    prTextGeometryReset(&text.geometry);
+    if (domBoundaryCompare(low, high) > 0) {
+        DomBoundary swap = low;
+        low = high;
+        high = swap;
+    }
+    if (!userSelect(v, document, anchor, focus, event->time))
+        return;
+    prDomRangeRelease(v->selectionUnit);
+    v->selectionUnit = newRange(document, low, high);
+    v->unit = unit;
+    v->selecting = v->selectionUnit != nullptr;
+    v->hasSelectionGoal = false;
+}
+
+// Extends the selection that a press in a document's text began to `position`, a point of the view's viewport, keeping
+// whole the unit that the press selected.
+void dragDocument(HtmlView* v, PrVec2 position) {
+    PrDomDocument* document = v->selectionDocument;
+    if (!v->selecting || document == nullptr || v->selectionUnit == nullptr)
+        return;
+    // The point is in the viewport of the document that the press selects in, which a frame's lies inside.
+    PrVec2 point = position;
+    if (document != documentOf(v)) {
+        ViewHit hit = hitAt(v, position);
+        if (hit.element == nullptr || hit.element->document != document)
+            return;
+        point = hit.point;
+    }
+    PrDomElement* pressed = v->pressed != nullptr && v->pressed->document == document ? v->pressed : nullptr;
+    SelectableText text{};
+    if (!openText(v, document, pressed, &text))
+        return;
+    PrVec2 at{};
+    PrTextSelection initial{};
+    PrTextSelection made{};
+    DomBoundary anchor{};
+    DomBoundary focus{};
+    const PrDomRange* unit = v->selectionUnit;
+    bool found = geometryPoint(text, point, &at) && textSelectionOf(text, unit->start, unit->end, false, &initial) &&
+        prTextSelectionExtendToPoint(&text.geometry, initial, at, v->unit, &made) && boundariesOf(text, made, &anchor, &focus);
+    prTextGeometryReset(&text.geometry);
+    if (found)
+        setSelection(v, document, anchor, focus);
+}
+
+// Runs what a key does to the selection of the document's text, and returns true if it does anything: the shortcut that
+// selects all selects the editing host's children or the body's, the one that copies writes the selection's text as
+// rendered to the clipboard, and an arrow with Shift extends the selection as the motion moves its focus.
+bool selectionKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event) {
+    bool extend = false;
+    PrTextEditCommand command = prTextEditCommandFromKey(event, &extend);
+    PrDomDocument* document = target->document;
+    PrDomSelection* selection = prDomDocumentSelection(document);
+    if (command == PrTextEditCommand_SelectAll) {
+        PrDomElement* host = editingHost(target);
+        PrDomElement* scope = host != nullptr ? host : domDocumentBody(document);
+        if (scope == nullptr)
+            scope = domDocumentElement(document);
+        if (scope == nullptr)
+            return false;
+        DomBoundary start{scope, 0};
+        DomBoundary end{scope, domNodeLength(scope)};
+        if (userSelect(v, document, start, end, event->time))
+            v->hasSelectionGoal = false;
+        return true;
+    }
+    if (command == PrTextEditCommand_Copy) {
+        if (prDomSelectionIsCollapsed(selection))
+            return false;
+        PrRawString text = prCssSelectionToString(selection);
+        copyText(v, target, event->time, false, prRawStringView(&text));
+        prRawStringReset(&text);
+        return true;
+    }
+    PrDomRange* current = prDomSelectionRangeCount(selection) != 0 ? prDomSelectionRange(selection) : nullptr;
+    if (!extend || current == nullptr)
+        return false;
+    DomBoundary anchorAt{};
+    DomBoundary focusAt{};
+    domSelectionAnchor(selection, &anchorAt);
+    domSelectionFocus(selection, &focusAt);
+    SelectableText text{};
+    if (!openText(v, document, domElementFromNode(focusAt.node), &text))
+        return false;
+    bool backward = prDomSelectionDirection(selection) == PrDomSelectionDirection_Backwards;
+    PrTextSelection now{};
+    bool moved = false;
+    DomBoundary shownAnchor{};      // where the text stands the anchor, which the selection keeps as it was
+    DomBoundary focus{};
+    if (textSelectionOf(text, current->start, current->end, backward, &now)) {
+        bool sameFocus = focusAt.node == v->goalFocus.node && focusAt.offset == v->goalFocus.offset;
+        now.hasGoal = v->hasSelectionGoal && sameFocus;
+        now.goal = v->selectionGoal;
+        PrTextMotion motion = prTextEditMotionFromCommand(&text.geometry, now.focus, command,
+            PrTextEditArrowMotion_Logical);
+        if (motion != PrTextMotion_None) {
+            PrTextSelection next = prTextSelectionMove(&text.geometry, now, motion, PrTextSelectionMove_Extend);
+            moved = boundariesOf(text, next, &shownAnchor, &focus);
+            v->selectionGoal = next.goal;
+            v->hasSelectionGoal = next.hasGoal;
+        }
+    }
+    prTextGeometryReset(&text.geometry);
+    if (!moved)
+        return false;
+    // A motion that leaves the focus where it was, at the edge of the text, changes nothing.
+    if (focus.node == focusAt.node && focus.offset == focusAt.offset)
+        return true;
+    if (userSelect(v, document, anchorAt, focus, event->time))
+        v->goalFocus = focus;
+    return true;
+}
+
 // Returns the presentation that shows the caret, or null if no caret is shown or its document's presentation is gone.
 PrCssPresentation* PR_NULLABLE caretPresentationOf(const HtmlView* v) {
     return v->caretDocument != nullptr ? cssPresentationOf(v->caretDocument) : nullptr;
@@ -2408,8 +2818,28 @@ void prepare(HtmlView* view) {
     view->posted = false;
 }
 
-// Handles an event that the compositor treated as `flags` say, as prHtmlViewEvent describes.
+// Extends the selection that a press of the primary button began to where the pointer moved since, once for all of its
+// moves since the last drag, as their pointermove is fired once (hover). A drag from a press in an editable text
+// control, or in a document's text extends its selection.
+void drag(HtmlView* view) {
+    if (!view->dragDue)
+        return;
+    view->dragDue = false;
+    PrDomElement* pressed = view->pressed;
+    if ((view->buttons & buttonBit(0)) == 0 || pressed == nullptr)
+        return;
+    PrVec2 position = view->lastMove.pointer.position;
+    if (htmlTextControlIsEditable(pressed))
+        dragText(view, pressed, position, view->lastMove.time);
+    else
+        dragDocument(view, position);
+}
+
+// Handles an event that the compositor treated as `flags` say, as prHtmlViewEvent describes. Input other than a move
+// sees the selection that the moves before it dragged.
 PrHtmlViewEventResult handleEvent(HtmlView* view, const PrAppEvent* event, ViewEventFlags flags) {
+    if (event->kind != PrAppEventKind_PointerMove)
+        drag(view);
     switch (event->kind) {
         case PrAppEventKind_KeyDown:
             return keyDown(view, event);
@@ -2436,10 +2866,7 @@ PrHtmlViewEventResult handleEvent(HtmlView* view, const PrAppEvent* event, ViewE
             view->moved = true;
             view->lastMove = *event;
             prAppEventSetText(&view->lastMove, PrStringView{nullptr, 0});
-            // A drag from a press in an editable text control extends its selection.
-            if ((view->buttons & buttonBit(0)) != 0 && view->pressed != nullptr &&
-                    htmlTextControlIsEditable(view->pressed))
-                dragText(view, view->pressed, event->pointer.position, event->time);
+            view->dragDue = view->dragDue || ((view->buttons & buttonBit(0)) != 0 && view->pressed != nullptr);
             return PrHtmlViewEventResult_Handled;
         case PrAppEventKind_Scroll:
             return wheel(view, event, flags);
@@ -2527,6 +2954,7 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
     prHtmlViewWait(view);
     release(view);
     releaseSpaced(view);
+    dropSelection(view);
     endWheel(view);
     endScrollbar(view);
     if (view->hovered != nullptr)
@@ -2596,7 +3024,9 @@ PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view) {
         return update;
     }
     paginate(view, presentation);
-    // The moves since the last update, and the scrolls under the pointer, cause one hover, in the next job.
+    // The moves since the last update cause one drag, and with the scrolls under the pointer, one hover, in the next
+    // job.
+    drag(view);
     if (view->hoverDue)
         hover(view);
     // The documents' own scrolls go to the compositor as they are, with no job, before any scene. The scenes' offsets

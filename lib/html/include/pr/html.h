@@ -93,6 +93,11 @@ PrStatus prHtmlSerializeFragment(const PrDomNode* node, bool requireWellFormed, 
 // Syntax, and changes nothing, for XML that is not well-formed, and InvalidState for any other node.
 PrStatus prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup);
 
+// Replaces the children of `node`, an element or a shadow root, with `markup` parsed as prHtmlSetInnerHtml parses it,
+// but with declarative shadow roots allowed (html/#dom-element-sethtmlunsafe): a template with a shadowrootmode
+// attribute attaches a shadow root to its parent. A template's children are its contents.
+PrStatus prHtmlSetHtmlUnsafe(PrDomNode* node, PrStringView markup);
+
 // Writes to `out` the serialization of the element itself (html/#dom-element-outerhtml), HTML's in an HTML document and
 // otherwise XML's, which must be well-formed: returns InvalidState, with the null string, for one that is not. The
 // caller resets the string.

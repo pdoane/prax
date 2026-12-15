@@ -755,6 +755,7 @@ bool svgPresentationUpdate(PrCssPresentation* presentation) {
     SvgPresentation* state = static_cast<SvgPresentation*>(presentation->svgState);
     state->reprojected = false;
     state->updating = true;
+    presentation->svgStale = false;
     uint32_t noteCount = 0;
     const CssPresentationSvgNote* notes = cssPresentationSvgNotes(presentation, &noteCount);
     for (uint32_t i = 0; i < noteCount; ++i) {
@@ -767,6 +768,7 @@ bool svgPresentationUpdate(PrCssPresentation* presentation) {
     uint32_t count = 0;
     CssPresentationSvg* const* svgs = cssPresentationSvgs(presentation, &count);
     RawArray<CssPresentationSvgForeignObject> foreign;
+    presentation->accrued.svgsVisited += count;
     for (uint32_t i = 0; i < count; ++i) {
         CssPresentationSvg* svg = svgs[i];
         if (svg->content == nullptr) {
@@ -783,6 +785,12 @@ bool svgPresentationUpdate(PrCssPresentation* presentation) {
         foreign.clear();
         CssPresentationSvgUpdate update = contentUpdate(content, cssPresentationSvgExtent(presentation, svg), &foreign);
         cssPresentationSvgUpdated(presentation, svg, update);
+    }
+    // A change that the update itself noted in content that it had already brought up to date waits for the next.
+    for (uint32_t i = 0; i < count; ++i) {
+        const SvgContent* content = static_cast<const SvgContent*>(svgs[i]->content);
+        if (svgs[i]->stale || (content != nullptr && contentPending(content)))
+            presentation->svgStale = true;
     }
     foreign.reset();
     state->updating = false;

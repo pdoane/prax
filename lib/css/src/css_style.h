@@ -288,6 +288,12 @@ struct CssComputedStyle {
     // The position of the element's justify-items if it is legacy, which its children's plain legacy computes to.
     CssLegacyItems legacyItems;
 
+    // A highlight pseudo-element's color or background-color has a cascaded value, or inherits one through the
+    // highlights of its originating element's ancestors. A highlight without one shows the paired default highlight
+    // colors (css-pseudo-4/#paired-defaults). The user agent declares no highlight colors, so every cascaded value is
+    // an author's.
+    bool highlightColors;
+
     // A value read a metric of the element's or its parent's font, or of the root's (CssFontMetrics). A change of the
     // fonts that the style's font may come from restyles such an element.
     bool readsFontMetrics;

@@ -46,7 +46,8 @@ W3C = {"uievents": "main/index.bs", "uievents-key": "gh-pages/index.html", "uiev
        "server-timing": "main/index.bs", "file-api": "main/index.bs", "media-source-2": "main/media-source-respec.html",
        "mse-byte-stream-format-isobmff": "gh-pages/index.html", "mathml-core": "main/spec.html",
        "mathml4": "main/spec.html", "pointerlock-2": "gh-pages/index.html", "accname": "main/accname/index.html",
-       "html-aam": "main/html-aam/index.html", "core-aam": "main/core-aam/index.html", "wai-aria": "main/index.html"}
+       "html-aam": "main/html-aam/index.html", "core-aam": "main/core-aam/index.html", "wai-aria": "main/index.html",
+       "selection-api": "gh-pages/index.html"}
 
 # The repositories of the W3C specifications whose repository is not named for the specification.
 W3C_REPOSITORIES = {"intersection-observer": "IntersectionObserver", "file-api": "FileAPI",

@@ -1959,9 +1959,6 @@ void prDomSelectionDeleteFromDocument(PrDomSelection* selection);
 // (selection-api/#dom-selection-containsnode).
 bool prDomSelectionContainsNode(const PrDomSelection* selection, PrDomNode* node, bool allowPartialContainment);
 
-// Returns the text within the selection's range, or the empty string if there is no range.
-PrRawString prDomSelectionToString(const PrDomSelection* selection);
-
 // Writes the range with each boundary point moved out of the shadow trees whose roots are not in `roots`, as a static
 // range that the caller holds (selection-api/#dom-selection-getcomposedranges). Writes none for an empty selection.
 // Returns the number written, which is zero or one.

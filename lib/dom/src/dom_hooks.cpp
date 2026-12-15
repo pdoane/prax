@@ -43,6 +43,8 @@ void updateFollowers(PrDomDocument* document) {
             document->followers[DomHook_ResourceLoaded] |= bit;
         if (hooks->readinessChanged != nullptr)
             document->followers[DomHook_ReadinessChanged] |= bit;
+        if (hooks->selectionChanged != nullptr)
+            document->followers[DomHook_SelectionChanged] |= bit;
         if (hooks->colorValue != nullptr)
             document->followers[DomHook_ColorValue] |= bit;
         if (hooks->styleBlockUpdate != nullptr)

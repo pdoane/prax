@@ -186,7 +186,7 @@ struct Tree {
         second = f.text(f.element(paragraph, span, &font), b);
         third = f.text(f.element(root, blockBox(), &font), c);
         f.layout();
-        geometry = prLayoutTextGeometry(f.tree, root);
+        geometry = prLayoutTextGeometry(f.tree, root, nullptr);
     }
 
     ~Tree() { prTextGeometryReset(&geometry); }

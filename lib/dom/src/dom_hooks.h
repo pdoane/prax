@@ -74,6 +74,10 @@ struct DomDocumentHooks {
     // event fires.
     void (*PR_NULLABLE readinessChanged)(void* PR_NULLABLE context, PrDomDocument* document);
 
+    // The document's selection changed: it has another range, or none, or a script moved a boundary point of its range.
+    // A mutation of the tree that moves a boundary point is reported as that mutation alone.
+    void (*PR_NULLABLE selectionChanged)(void* PR_NULLABLE context, PrDomDocument* document);
+
     // Appends a color input's value after the steps of html/#update-a-color-well-control-color, given `text`, the value
     // or value attribute that the steps start from. The first subscriber that has it gives the value.
     void (*PR_NULLABLE colorValue)(void* PR_NULLABLE context, const PrDomElement* input, PrStringView text,
@@ -129,6 +133,7 @@ enum : uint8_t {
     DomHook_MetaChanged,
     DomHook_ResourceLoaded,
     DomHook_ReadinessChanged,
+    DomHook_SelectionChanged,
     DomHook_ColorValue,
     DomHook_StyleBlockUpdate,
     DomHook_LinkUpdate,
@@ -299,6 +304,15 @@ inline void domNotifyReadinessChanged(PrDomDocument* document) {
         return;
     domEachFollower(document, DomHook_ReadinessChanged, [&](const DomDocumentHooks& hooks, void* PR_NULLABLE context) {
         hooks.readinessChanged(context, document);
+    });
+}
+
+// Reports that the document's selection changed.
+inline void domNotifySelectionChanged(PrDomDocument* document) {
+    if (document->followers[DomHook_SelectionChanged] == 0)
+        return;
+    domEachFollower(document, DomHook_SelectionChanged, [&](const DomDocumentHooks& hooks, void* PR_NULLABLE context) {
+        hooks.selectionChanged(context, document);
     });
 }
 

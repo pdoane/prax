@@ -75,7 +75,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
 | css/css-cascade                  |     158/158 |     1150/1457 |   78.9% |
-| css/css-color                    |     376/376 |   11658/12968 |   89.8% |
+| css/css-color                    |     376/376 |   11660/12968 |   89.9% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
 | css/css-conditional              |     466/467 |     2479/3459 |   71.6% |
@@ -92,7 +92,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-forms                    |       23/23 |         64/81 |   79.0% |
 | css/css-gaps                     |     549/549 |     3645/4622 |   78.8% |
 | css/css-grid                     |   1354/1354 |   11986/12793 |   93.6% |
-| css/css-highlight-api            |     134/134 |       176/290 |   60.6% |
+| css/css-highlight-api            |     134/134 |       175/290 |   60.3% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
 | css/css-images                   |     507/508 |     2686/4061 |   66.1% |
 | css/css-inline                   |     251/251 |      726/1047 |   69.3% |
@@ -109,7 +109,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
 | css/css-position                 |     376/388 |     1657/1770 |   93.6% |
 | css/css-properties-values-api    |     123/123 |      692/1393 |   49.6% |
-| css/css-pseudo                   |     339/342 |      739/1126 |   65.6% |
+| css/css-pseudo                   |     339/342 |      755/1126 |   67.0% |
 | css/css-ruby                     |     178/178 |       118/247 |   47.7% |
 | css/css-scroll-anchoring         |       77/78 |         92/98 |   93.8% |
 | css/css-scroll-snap              |     182/197 |       489/838 |   58.3% |
@@ -121,12 +121,12 @@ their rows; the diff of a change to it is what the change did.
 | css/css-style-attr               |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
 | css/css-tables                   |     340/340 |      946/1113 |   84.9% |
-| css/css-text                     |   1866/1877 |     4656/6185 |   75.2% |
+| css/css-text                     |   1877/1877 |     4835/7222 |   66.9% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5578/6326 |   88.1% |
 | css/css-transitions              |     141/142 |     3197/3453 |   92.5% |
 | css/css-typed-om                 |     370/372 |    9295/12919 |   71.9% |
-| css/css-ui                       |   1076/1076 |     2743/2899 |   94.6% |
+| css/css-ui                       |   1076/1076 |     2745/2899 |   94.6% |
 | css/css-values                   |     512/512 |    5769/10374 |   55.6% |
 | css/css-variables                |     249/249 |       601/774 |   77.6% |
 | css/css-view-transitions         |     429/494 |     1205/1753 |   68.7% |
@@ -134,8 +134,8 @@ their rows; the diff of a change to it is what the change did.
 | css/css-will-change              |       53/53 |       221/221 |  100.0% |
 | css/css-writing-modes            |   1234/1234 |     1295/1555 |   83.2% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
-| css/cssom                        |     283/283 |     3508/4403 |   79.6% |
-| css/cssom-view                   |     237/239 |     1998/2612 |   76.4% |
+| css/cssom                        |     283/283 |     3521/4403 |   79.9% |
+| css/cssom-view                   |     238/239 |     2036/2615 |   77.8% |
 | css/fetching                     |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                  |       11/11 |       374/410 |   91.2% |
 | css/filter-effects               |     392/392 |     3151/3308 |   95.2% |
@@ -143,7 +143,7 @@ their rows; the diff of a change to it is what the change did.
 | css/mediaqueries                 |       94/94 |       445/478 |   93.0% |
 | css/motion                       |     148/148 |     4810/5061 |   95.0% |
 | css/printing                     |       31/31 |         22/31 |   70.9% |
-| css/selectors                    |     518/527 |     5782/6069 |   95.2% |
+| css/selectors                    |     518/527 |     5783/6069 |   95.2% |
 | resize-observer                  |       37/39 |       122/135 |   90.3% |
 | web-animations                   |         1/1 |       166/218 |   76.1% |
 | web-animations/animation-model   |       34/34 |     2253/2792 |   80.6% |
@@ -152,7 +152,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32336/32504 | 178167/214413 |   83.0% |
+| **total**                        | 32348/32504 | 178417/215453 |   82.8% |
 
 ## dom
 
@@ -178,21 +178,21 @@ their rows; the diff of a change to it is what the change did.
 | pointerevents/parsing            |       3/3 |          9/15 |   60.0% |
 | pointerevents/persistentDeviceId |       2/3 |           4/4 |  100.0% |
 | pointerevents/pointerlock        |       1/8 |           0/8 |    0.0% |
-| selection                        |     93/95 |   33744/33845 |   99.7% |
+| selection                        |     93/95 |   33758/33845 |   99.7% |
 | selection/anonymous              |       3/3 |         13/13 |  100.0% |
 | selection/bidi                   |       3/3 |         18/92 |   19.5% |
 | selection/caret                  |       7/7 |         13/31 |   41.9% |
-| selection/contenteditable        |     12/12 |        18/252 |    7.1% |
+| selection/contenteditable        |     12/12 |        21/252 |    8.3% |
 | selection/crashtests             |     34/35 |         34/35 |   97.1% |
-| selection/shadow-dom             |     23/23 |        81/120 |   67.5% |
+| selection/shadow-dom             |     23/23 |        76/120 |   63.3% |
 | selection/textcontrols           |       7/9 |         27/75 |   36.0% |
-| shadow-dom                       |    98/100 |       677/788 |   85.9% |
+| shadow-dom                       |    98/100 |       690/788 |   87.5% |
 | shadow-dom/crashtests            |     24/25 |         24/25 |   96.0% |
-| shadow-dom/declarative           |     47/57 |      141/7791 |    1.8% |
-| shadow-dom/focus                 |     40/40 |       100/112 |   89.2% |
+| shadow-dom/declarative           |     47/57 |      645/7791 |    8.2% |
+| shadow-dom/focus                 |     40/40 |       105/112 |   93.7% |
 | shadow-dom/focus-navigation      |     45/45 |         43/89 |   48.3% |
-| shadow-dom/leaktests             |       4/4 |         12/16 |   75.0% |
-| shadow-dom/reference-target      |     14/15 |         3/680 |    0.4% |
+| shadow-dom/leaktests             |       4/4 |         13/16 |   81.2% |
+| shadow-dom/reference-target      |     14/15 |       560/680 |   82.3% |
 | shadow-dom/untriaged             |     59/59 |       245/256 |   95.7% |
 | uievents                         |       4/4 |       154/174 |   88.5% |
 | uievents/click                   |       4/7 |           4/9 |   44.4% |
@@ -202,12 +202,12 @@ their rows; the diff of a change to it is what the change did.
 | uievents/keyboard                |       6/6 |         17/17 |  100.0% |
 | uievents/legacy                  |       1/1 |           4/4 |  100.0% |
 | uievents/legacy-domevents-tests  |       4/4 |           5/5 |  100.0% |
-| uievents/mouse                   |     22/23 |        96/146 |   65.7% |
+| uievents/mouse                   |     22/23 |        97/146 |   66.4% |
 | uievents/order-of-events         |     13/16 |         11/17 |   64.7% |
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       179/192 |   93.2% |
 | webidl/ecmascript-binding        |     43/43 |       281/314 |   89.4% |
-| **total**                        | 1752/1878 | 101555/116700 |   87.0% |
+| **total**                        | 1752/1878 | 102648/116700 |   87.9% |
 
 ## encoding
 
@@ -231,7 +231,7 @@ their rows; the diff of a change to it is what the change did.
 | custom-elements/htmlconstructor                     |       1/1 |          2/10 |   20.0% |
 | custom-elements/parser                              |     10/11 |         21/32 |   65.6% |
 | custom-elements/reactions                           |     29/29 |       208/331 |   62.8% |
-| custom-elements/registries                          |     32/39 |     1941/2312 |   83.9% |
+| custom-elements/registries                          |     32/39 |     1942/2312 |   83.9% |
 | custom-elements/state                               |       5/5 |         27/28 |   96.4% |
 | custom-elements/upgrading                           |       4/5 |         20/23 |   86.9% |
 | focus                                               |     40/43 |         25/56 |   44.6% |
@@ -241,7 +241,7 @@ their rows; the diff of a change to it is what the change did.
 | html/canvas                                         | 2652/2876 |     1776/5247 |   33.8% |
 | html/cross-origin-embedder-policy                   |     64/74 |       207/472 |   43.8% |
 | html/cross-origin-opener-policy                     |   158/160 |       475/642 |   73.9% |
-| html/dom                                            |   350/353 |   62512/66771 |   93.6% |
+| html/dom                                            |   350/353 |   62518/66771 |   93.6% |
 | html/editing                                        |   122/254 |       525/845 |   62.1% |
 | html/embedded-content                               |       1/1 |           0/2 |    0.0% |
 | html/infrastructure                                 |   130/148 |      862/1146 |   75.2% |
@@ -252,12 +252,12 @@ their rows; the diff of a change to it is what the change did.
 | html/rendering                                      |   487/490 |   10943/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
-| html/semantics                                      | 2600/2913 |   11789/20599 |   57.2% |
+| html/semantics                                      | 2600/2913 |   11810/20599 |   57.3% |
 | html/syntax                                         |   311/311 |     8768/8847 |   99.1% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     20/21 |         32/46 |   69.5% |
-| html/webappapis                                     |   312/329 |     2405/2915 |   82.5% |
-| inert                                               |     27/29 |        57/112 |   50.8% |
+| html/webappapis                                     |   311/329 |     2419/2903 |   83.3% |
+| inert                                               |     27/29 |        69/112 |   61.6% |
 | png                                                 |       4/4 |           3/4 |   75.0% |
 | png/apng                                            |     29/29 |         10/29 |   34.4% |
 | png/errors                                          |       3/3 |           3/3 |  100.0% |
@@ -286,7 +286,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8869/9841 | 134537/161168 |   83.4% |
+| **total**                                           | 8868/9841 | 134591/161156 |   83.5% |
 
 ## infrastructure
 
@@ -313,8 +313,8 @@ their rows; the diff of a change to it is what the change did.
 | mathml                     |     1/1 |     88/89 |   98.8% |
 | mathml/crashtests          | 114/114 |   114/114 |  100.0% |
 | mathml/presentation-markup | 305/305 | 1009/1047 |   96.3% |
-| mathml/relations           | 175/176 | 2455/2715 |   90.4% |
-| **total**                  | 595/596 | 3666/3965 |   92.4% |
+| mathml/relations           | 175/176 | 2567/2715 |   94.5% |
+| **total**                  | 595/596 | 3778/3965 |   95.2% |
 
 ## media-source
 
@@ -438,10 +438,10 @@ their rows; the diff of a change to it is what the change did.
 | svg/struct             |     76/78 |   139/142 |   97.8% |
 | svg/styling            |     75/75 |   461/469 |   98.2% |
 | svg/svg-in-svg         |       1/1 |       1/1 |  100.0% |
-| svg/text               |   125/126 |   246/267 |   92.1% |
+| svg/text               |   126/126 |   246/272 |   90.4% |
 | svg/top-level-document |       1/1 |       1/1 |  100.0% |
 | svg/types              |     98/98 | 1111/1118 |   99.3% |
-| **total**              | 1342/1346 | 6626/6732 |   98.4% |
+| **total**              | 1343/1346 | 6626/6737 |   98.3% |
 
 ## url
 

@@ -52,6 +52,7 @@
 #include "css/src/css_presentation_hooks.h"
 #include "css/src/css_presentation_page.h"
 #include "css/src/css_root.h"
+#include "css/src/css_selection.h"
 #include "css/src/css_serialize.h"
 #include "css/src/css_shape.h"
 #include "css/src/css_unit.h"
@@ -3402,6 +3403,7 @@ CssPresentationSvg* PR_NULLABLE svgOf(PrCssPresentation* r, const PrDomElement* 
     svg->natural = prLayoutNaturalSizeNone();
     svg->stale = true;
     r->svgs.push(svg);
+    r->svgStale = true;
     return svg;
 }
 
@@ -4357,12 +4359,73 @@ bool stylesFirsts(const PrCssPresentation* r) {
     return !cssRuleIndexIsEmpty(line) || !cssRuleIndexIsEmpty(letter);
 }
 
+// Returns the style of the highlight pseudo-element `pseudo` of `element`, which inherits as `highlight` says from
+// `parent`, with `originating` the element's own style. The caller owns a reference to the style.
+const CssComputedStyle* cascadeHighlight(PrCssPresentation* r, const PrDomElement* element, CssPseudo pseudo,
+        CssHighlightParent highlight, const CssComputedStyle* parent, const CssComputedStyle* originating) {
+    startThreads(r);
+    CssCascadeInput input{
+        .element = element,
+        .parent = parent,
+        .rootFont = r->rootFont,
+        .viewport = viewportOf(r),
+        .fresh = false,
+        .matched = nullptr,
+        .pseudo = pseudo,
+        .highlight = highlight,
+        .originating = originating,
+    };
+    return cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, input);
+}
+
+// Returns the style of the highlight pseudo-element `pseudo` of `element` (css-pseudo-4/#highlight-cascade), or null if
+// no rule styles the highlight of the element or of an ancestor, or the element has no style. The caller owns a
+// reference to the style. The highlight of an ancestor that no rule matches inherits each property of its parent's, so
+// only the highlights that a rule matches are cascaded, under the root element's.
+const CssComputedStyle* PR_NULLABLE highlightStyle(PrCssPresentation* r, const PrDomElement* element, CssPseudo pseudo) {
+    if (cssRuleIndexIsEmpty(r->rules.filed[pseudo]))
+        return nullptr;
+    auto styleOf = [&](const PrDomElement* at) -> const CssComputedStyle* {
+        uint32_t entry = cssPresentationNodeEntry(r, at);
+        return entry != kHashMissing ? r->entries.data[entry].style : nullptr;
+    };
+    if (styleOf(element) == nullptr)
+        return nullptr;
+    startThreads(r);
+    CssCascadeScratch* scratch = &r->threads.data[0].scratch;
+    // The element and the ancestors whose highlights a rule matches, from the element up, and the outermost ancestor.
+    RawArray<const PrDomElement*> matched;
+    const PrDomElement* root = element;
+    for (const PrDomElement* at = element; at != nullptr && styleOf(at) != nullptr;
+            at = domElementFromNode(domFlatParent(at))) {
+        if (cssCascadeOriginating(&r->rules, scratch, at, 1u << pseudo) != 0)
+            matched.push(at);
+        root = at;
+    }
+    if (matched.count == 0)
+        return nullptr;
+    const CssComputedStyle* rootStyle = styleOf(root);
+    const CssComputedStyle* style = cascadeHighlight(r, root, pseudo, CssHighlightParent_Element, rootStyle, rootStyle);
+    for (uint32_t i = matched.count; i-- > 0;) {
+        const PrDomElement* at = matched.data[i];
+        if (at == root)
+            continue;
+        const CssComputedStyle* inner =
+            cascadeHighlight(r, at, pseudo, CssHighlightParent_Highlight, style, styleOf(at));
+        cssComputedStyleRelease(style);
+        style = inner;
+    }
+    matched.reset();
+    return style;
+}
+
 // Brings the ::first-line and ::first-letter styles of the element at `at` up to date under `style`, its style as
 // presented. A change to them is noted for the SVG content that reads them. It also marks the element's boxes, so that
 // applyFirsts gives them the new styles.
 void restyleFirsts(PrCssPresentation* r, uint32_t at, PrDomElement* element, const CssComputedStyle* style) {
     startThreads(r);
-    uint32_t originating = cssCascadeOriginating(&r->rules, &r->threads.data[0].scratch, element);
+    uint32_t originating = cssCascadeOriginating(&r->rules, &r->threads.data[0].scratch, element,
+        (1u << CssPseudo_FirstLine) | (1u << CssPseudo_FirstLetter));
     const CssComputedStyle* line = nullptr;
     if ((originating & (1u << CssPseudo_FirstLine)) != 0)
         line = cascadeFirst(r, element, CssPseudo_FirstLine, style);
@@ -4762,6 +4825,7 @@ void applyFirsts(PrCssPresentation* r) {
         }
         letters.data[i] = style;
         firsts.letterFull.append(letter.text.data, uint32_t(letter.text.size));
+        firsts.letterStart = uint32_t(letter.start);
         firsts.letterEnd = uint32_t(letter.end);
         firsts.letterSource = letter.box;
         firsts.letterBox = prLayoutNodeCreateElement(r->tree, kPrLayoutNodeNone, record);
@@ -7455,6 +7519,7 @@ PrLayoutWheelEvents viewportWheelEvents(const PrCssPresentation* r) {
 // what the canvas takes. The tree's target pixel ratio is the media environment's resolution, which font metrics,
 // border widths and painting snap to.
 void applyBoxes(PrCssPresentation* r) {
+    bool boxesChanged = r->boxQueue.count != 0;
     prLayoutTreeSetTargetPixelRatio(r->tree, cssMediaEnvironmentPixelRatio(r->document->media));
     prLayoutTreeSetScrollbarKind(r->tree, cssMediaEnvironmentScrollbarKind(r->document->media));
     prLayoutTreeSetScrollbarsWhileActive(r->tree, cssMediaEnvironmentScrollbarsWhileActive(r->document->media));
@@ -7573,6 +7638,7 @@ void applyBoxes(PrCssPresentation* r) {
     for (uint32_t i = 0; i < r->retiredSvgs.count; ++i)
         freeSvg(r->retiredSvgs.data[i]);
     r->retiredSvgs.clear();
+    cssPresentationMarkSelection(r, boxesChanged);
 }
 
 // Appends to `out` the roots that the presentation lays out: the box of the document's root in the viewport of
@@ -7997,7 +8063,7 @@ void cssPresentationFlush(PrCssPresentation* presentation) {
 void cssPresentationUpdateBoxes(PrCssPresentation* presentation, PrLayoutVec extent) {
     own(presentation);
     restyle(presentation, extent, RestyleReach_All);
-    if (presentation->layoutStale)
+    if (presentation->layoutStale || presentation->selectionStale)
         applyBoxes(presentation);
 }
 
@@ -8120,6 +8186,61 @@ const PrDomNode* PR_NULLABLE cssPresentationBoxNode(const PrCssPresentation* pre
     return node != nullptr && !isPseudo(node) ? node : nullptr;
 }
 
+const PrDomNode* PR_NULLABLE cssPresentationTextSource(const PrCssPresentation* presentation, PrLayoutNode text,
+        uint32_t* start) {
+    *start = 0;
+    PrLayoutTree* tree = presentation->tree;
+    const PrDomNode* node = presented(presentation, text);
+    if (node != nullptr) {
+        if (!domIsText(node))
+            return nullptr;
+        for (const CssPresentationFirsts& firsts : presentation->firsts) {
+            if (firsts.letterSource == text && firsts.letterBox != kPrLayoutNodeNone)
+                *start = firsts.letterEnd;
+        }
+        return node;
+    }
+    // A first letter's text has no key: its box's parent is the letter's box.
+    PrLayoutNode parent = prLayoutNodeIsValid(tree, text) ? prLayoutNodeParent(tree, text) : kPrLayoutNodeNone;
+    for (const CssPresentationFirsts& firsts : presentation->firsts) {
+        if (parent == kPrLayoutNodeNone || firsts.letterBox != parent)
+            continue;
+        const PrDomNode* source = presented(presentation, firsts.letterSource);
+        if (source == nullptr || !domIsText(source))
+            return nullptr;
+        *start = firsts.letterStart;
+        return source;
+    }
+    return nullptr;
+}
+
+bool cssPresentationTextBox(const PrCssPresentation* presentation, const PrDomNode* text, uint32_t offset, bool upstream,
+        PrLayoutTextPosition* out) {
+    PrLayoutTree* tree = presentation->tree;
+    PrLayoutNode box = layoutNodeOf(presentation, text);
+    bool shows = box != kPrLayoutNodeNone && prLayoutNodeIsValid(tree, box) &&
+        prLayoutNodeKind(tree, box) == PrLayoutNodeKind_Text;
+    if (!shows)
+        return false;
+    for (const CssPresentationFirsts& firsts : presentation->firsts) {
+        if (firsts.letterSource != box || firsts.letterBox == kPrLayoutNodeNone ||
+                !prLayoutNodeIsValid(tree, firsts.letterBox))
+            continue;
+        if (offset > firsts.letterEnd || (offset == firsts.letterEnd && !upstream)) {
+            *out = PrLayoutTextPosition{box, offset - firsts.letterEnd};
+            return true;
+        }
+        PrLayoutNode letter = prLayoutNodeFirstChild(tree, firsts.letterBox);
+        if (letter == kPrLayoutNodeNone)
+            return false;
+        uint32_t at = offset > firsts.letterStart ? offset - firsts.letterStart : 0;
+        *out = PrLayoutTextPosition{letter, at};
+        return true;
+    }
+    *out = PrLayoutTextPosition{box, offset};
+    return true;
+}
+
 const CssComputedStyle* cssPresentationStyleUnder(PrCssPresentation* presentation, const PrDomElement* element,
         const CssComputedStyle* PR_NULLABLE parent) {
     startThreads(presentation);
@@ -8147,8 +8268,7 @@ const CssComputedStyle* PR_NULLABLE cssPresentationPseudoStyleUnder(PrCssPresent
     startThreads(presentation);
     cssStylePrepare(const_cast<PrDomElement*>(element));
     cssCascadeScratchForget(&presentation->threads.data[0].scratch);
-    uint32_t originating = cssCascadeOriginating(&presentation->rules, &presentation->threads.data[0].scratch, element);
-    if ((originating & (1u << pseudo)) == 0)
+    if (cssCascadeOriginating(&presentation->rules, &presentation->threads.data[0].scratch, element, 1u << pseudo) == 0)
         return nullptr;
     return cascadeFirst(presentation, element, pseudo, parent);
 }
@@ -8676,6 +8796,7 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     for (uint32_t i = 0; i < r->scrolled.count; ++i)
         domNodeUnhold(r->scrolled.data[i]);
     r->scrolled.reset();
+    r->selected.reset();
     r->anchorMoves.reset();
     r->pendingScrolls.reset();
     r->documentScrolls.reset();
@@ -8925,19 +9046,29 @@ void prCssPresentationSelectionColors(PrCssPresentation* presentation, const PrD
     *color = PrColor16{};
     *background = PrColor16{};
     uint32_t at = cssPresentationNodeEntry(presentation, element);
-    const CssComputedStyle* parent = at != kHashMissing ? presentation->entries.data[at].style : nullptr;
-    if (parent == nullptr)
-        return;
-    const CssComputedStyle* style = cascadeFirst(presentation, element, CssPseudo_Selection, parent);
-    if (style == nullptr)
+    const CssComputedStyle* own = at != kHashMissing ? presentation->entries.data[at].style : nullptr;
+    if (own == nullptr)
         return;
     CssColorEnvironment environment = colorEnvironmentOf(presentation, 0, nullptr);
-    *color = prColor16FromColor(cssStyleColor(style, environment));
+    // The highlight's currentcolor, which its color inherits from the root's highlight, is the element's color.
+    CssColorContext colors = cssStyleColorContext(own, environment);
+    const CssComputedStyle* style = highlightStyle(presentation, element, CssPseudo_Selection);
     PrColor fill{};
-    CssColorContext colors = cssStyleColorContext(style, environment);
-    if (cssResolveColor(cssComputedValue(style, PrCssProperty_BackgroundColor), 0, colors, &fill))
-        *background = prColor16FromColor(fill);
-    cssComputedStyleRelease(style);
+    if (style == nullptr || !style->highlightColors) {
+        // The paired default highlight colors (css-pseudo-4/#highlight-ua-styles), in the element's color scheme.
+        CssValueNode text = cssKeywordValue(PrCssKeyword_Highlighttext);
+        CssValueNode highlight = cssKeywordValue(PrCssKeyword_Highlight);
+        cssResolveColor(CssValueRun{&text, 1, nullptr}, 0, colors, &colors.current);
+        cssResolveColor(CssValueRun{&highlight, 1, nullptr}, 0, colors, &fill);
+    } else {
+        cssResolveColor(cssComputedValue(style, PrCssProperty_Color), 0, colors, &colors.current);
+        colors.style = style;
+        cssResolveColor(cssComputedValue(style, PrCssProperty_BackgroundColor), 0, colors, &fill);
+    }
+    *color = prColor16FromColor(colors.current);
+    *background = prColor16FromColor(fill);
+    if (style != nullptr)
+        cssComputedStyleRelease(style);
 }
 
 PrColor16 prCssPresentationCaretColor(PrCssPresentation* presentation, const PrDomElement* element) {

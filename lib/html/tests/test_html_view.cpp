@@ -607,6 +607,132 @@ struct PointerLog {
     }
 };
 
+// The selection of a document's text.
+
+// The first child of the element whose ID is `id`.
+PrDomNode* firstChildOf(Viewed& page, const char* id) {
+    PrDomNode* child = prDomNodeFirstChild(prDomElementAsNode(page.byId(id)));
+    REQUIRE(child != nullptr);
+    return child;
+}
+
+// The text of the selection of the page's document, as it renders.
+String selectedText(Viewed& page) {
+    PrRawString text = prCssSelectionToString(prDomDocumentSelection(page.document()));
+    String out(prRawStringView(&text));
+    prRawStringReset(&text);
+    return out;
+}
+
+// The selection of a page's document that a test sets, with the range that the test holds for it.
+struct Selecting {
+    Viewed& page;
+    PrDomRange* range = nullptr;
+
+    explicit Selecting(Viewed& page) : page(page) {}
+    ~Selecting() { prDomRangeRelease(range); }
+
+    PrDomRange* fresh() {
+        prDomRangeRelease(range);
+        range = prDomRangeCreate(page.document());
+        return range;
+    }
+
+    void select(PrDomNode* anchor, uint32_t anchorOffset, PrDomNode* focus, uint32_t focusOffset) {
+        PrDomSelection* selection = prDomDocumentSelection(page.document());
+        REQUIRE(prDomSelectionSetBaseAndExtent(selection, anchor, anchorOffset, focus, focusOffset, fresh()) ==
+            PrStatus_Ok);
+    }
+
+    void selectChildren(const char* id) {
+        PrDomSelection* selection = prDomDocumentSelection(page.document());
+        REQUIRE(prDomSelectionSelectAllChildren(selection, prDomElementAsNode(page.byId(id)), fresh()) == PrStatus_Ok);
+    }
+};
+
+// A user's input to a page's view: presses and drags of the primary button, keys, and a clipboard that holds text. One
+// input is current at a time, whose application the window's answers.
+struct Input {
+    static inline Input* current = nullptr;
+
+    Viewed& page;
+    PrApp app{};
+    PrAppWindow window{};
+    String clipboard;
+
+    explicit Input(Viewed& page) : page(page) {
+        current = this;
+        app.dataWriteFn = [](PrApp*, PrAppDataSource, const PrAppDataContent* content) -> PrStatus {
+            current->clipboard = String(content->text);
+            return PrStatus_Ok;
+        };
+        app.cancelFn = [](PrApp*, void* PR_NULLABLE) {};
+        window.appFn = [](const PrAppWindow*) { return &current->app; };
+        window.requestFrameFn = [](PrAppWindow*) {};
+        prHtmlViewSetWindow(page.view, &window);
+    }
+    ~Input() {
+        prHtmlViewSetWindow(page.view, nullptr);
+        current = nullptr;
+    }
+
+    // Presses the primary button at `point` as press `clicks` of a sequence, moves it to `to`, and releases it there.
+    void drag(PrVec2 point, PrVec2 to, uint32_t clicks = 1, PrAppModifierFlags modifiers = 0) {
+        PrAppEvent event{.kind = PrAppEventKind_PointerMove, .modifiers = modifiers, .pointer = {.position = point}};
+        page.input(event);
+        prHtmlViewUpdate(page.view);
+        event.kind = PrAppEventKind_PointerDown;
+        event.pointer.clicks = clicks;
+        page.input(event);
+        event.kind = PrAppEventKind_PointerMove;
+        event.pointer.position = to;
+        page.input(event);
+        event.kind = PrAppEventKind_PointerUp;
+        page.input(event);
+    }
+
+    void press(PrVec2 point, uint32_t clicks = 1, PrAppModifierFlags modifiers = 0) {
+        drag(point, point, clicks, modifiers);
+    }
+
+    void key(PrAppKey key, PrAppModifierFlags modifiers = 0) {
+        PrAppEvent event{.kind = PrAppEventKind_KeyDown, .modifiers = modifiers, .keyboard = {.key = key}};
+        page.input(event);
+        event.kind = PrAppEventKind_KeyUp;
+        page.input(event);
+    }
+};
+
+// The point of the viewport just after the caret at `offset` in the Text node `text`, half way down its line.
+PrVec2 caretPoint(PrDomNode* text, uint32_t offset) {
+    PrDomRect rect{};
+    REQUIRE(prCssCaretPositionGetClientRect(PrCssCaretPosition{text, offset}, &rect));
+    return PrVec2{float(rect.x + 0.5), float(rect.y + rect.height / 2)};
+}
+
+// The selectstart events heard, each as the kind of its target's node.
+struct HeardStarts {
+    Array<String> targets;
+    bool cancel = false;
+};
+
+PrDomEventListener startRecorder(HeardStarts* heard) {
+    return PrDomEventListener{
+        [](void* context, PrDomEvent* event) {
+            HeardStarts* starts = static_cast<HeardStarts*>(context);
+            PrDomNode* target = prDomNodeQuery(prDomEventTarget(event));
+            bool text = target != nullptr && prDomNodeType(target) == PrDomNodeType_Text;
+            starts->targets.emplace(text ? "#text" : "node");
+            if (starts->cancel)
+                prDomEventPreventDefault(event);
+        },
+        heard,
+        0,
+        nullptr,
+        nullptr,
+    };
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -1042,6 +1168,7 @@ TEST_CASE("a drag in a textarea extends its selection from the press") {
     event.kind = PrAppEventKind_PointerMove;
     event.pointer.position = PrVec2{60, 8};
     e.page.input(event);
+    prHtmlViewUpdate(e.page.view);
     CHECK(prHtmlTextControlSelectionStart(e.area) == start);
     CHECK(prHtmlTextControlSelectionEnd(e.area) > start);
 }
@@ -1223,6 +1350,52 @@ TEST_CASE("::selection colors what a text control has selected") {
     CHECK(red.b == doctest::Approx(0));
     CHECK(blue.b == doctest::Approx(1));
     CHECK(blue.r == doctest::Approx(0));
+}
+
+TEST_CASE("::selection inherits through the highlights of the ancestors, with paired defaults") {
+    // The colors of a selection, as 0xRRGGBB, or 0xff000000 for transparent.
+    struct Colors {
+        uint32_t color;
+        uint32_t background;
+        bool operator==(const Colors&) const = default;
+    };
+    auto colorsOf = [](Viewed& page, const char* id) {
+        PrColor16 color{};
+        PrColor16 background{};
+        prCssPresentationSelectionColors(prHtmlPagePresentation(page.page), page.byId(id), &color, &background);
+        auto rgb = [](PrColor16 c) {
+            PrColor f = prColorFromColor16(c);
+            auto channel = [](float v) { return uint32_t(v * 255 + 0.5f); };
+            return f.a == 0 ? 0xff000000u : channel(f.r) << 16 | channel(f.g) << 8 | channel(f.b);
+        };
+        return Colors{rgb(color), rgb(background)};
+    };
+    SUBCASE("without a rule, the paired defaults: HighlightText on Highlight") {
+        Viewed page("<p id=p>text</p>");
+        page.settle();
+        CHECK(colorsOf(page, "p") == Colors{0x000000, 0xb3d7ff});
+    }
+    SUBCASE("every property inherits from the parent's highlight, whether it inherits or not") {
+        Viewed page("<style>div::selection { color: rgb(255, 0, 0); background-color: rgb(0, 0, 255) }"
+            " em::selection { color: rgb(0, 255, 0) }</style><div><p><em id=em>text</em></p></div>");
+        page.settle();
+        CHECK(colorsOf(page, "em") == Colors{0x00ff00, 0x0000ff});
+    }
+    SUBCASE("an author's color drops the default background, and the root's color is currentcolor") {
+        Viewed page("<style>p { color: rgb(0, 128, 0) } :root::selection { color: currentcolor }"
+            " em::selection { background-color: rgb(0, 0, 255) }</style><p id=p>a <em id=em>b</em></p>");
+        page.settle();
+        CHECK(colorsOf(page, "p") == Colors{0x008000, 0xff000000});
+        CHECK(colorsOf(page, "em") == Colors{0x008000, 0x0000ff});
+    }
+    SUBCASE("custom properties come from the originating element") {
+        Viewed page("<style>p { --c: rgb(0, 0, 255) } p::selection { --c: red; background-color: var(--c) }"
+            " em { --c: rgb(0, 255, 0) } em::selection { background-color: var(--c) }</style>"
+            "<p id=p>a <em id=em>b</em></p>");
+        page.settle();
+        CHECK(colorsOf(page, "p").background == 0xff0000);
+        CHECK(colorsOf(page, "em").background == 0x00ff00);
+    }
 }
 
 TEST_CASE("cut, copy and paste use the clipboard, and fire events that can take them over") {
@@ -2860,10 +3033,18 @@ TEST_CASE("a foreignObject clips its content to its rectangle unless its overflo
     CHECK(rgbAt(page.paint(), 5, 15) == 0xff0000);
 }
 
-TEST_CASE("a change outside every svg element builds no node of their SVG trees") {
-    ViewedSvg page("<div id=d></div><svg width=40 height=40><rect width=10 height=10 fill=red /></svg>");
-    page.set("d", "class", "x");
+TEST_CASE("a change outside every svg element builds no node of their SVG trees, nor looks at the svg elements") {
+    ViewedSvg page("<div id=d></div><svg id=s width=40 height=40><rect width=10 height=10 fill=red /></svg>");
+    PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
+    page.set("d", "style", "height: 10px");
     CHECK(page.update() == 0);
+    page.set("d", "style", "height: 20px");
+    CHECK(page.update() == 0);
+    CHECK(prCssPresentationStats(presentation).svgsVisited == 0);
+    // A change to one looks at them.
+    page.set("s", "width", "30");
+    page.update();
+    CHECK(prCssPresentationStats(presentation).svgsVisited != 0);
 }
 
 TEST_CASE("an SVG image element draws the image that it names once the image has loaded") {
@@ -5033,4 +5214,470 @@ TEST_CASE("a paged view's semantic tree shows its content where its pages show i
     CHECK(prSemanticTreeNodeAt(tree, 0, PrVec2{gathered.left + 1, gathered.top + 1}) == paragraph);
     prSemanticTreeDestroy(tree);
     prHtmlViewSetPaged(v.view, nullptr, 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The selection of a document's text
+
+TEST_CASE("a selection's text is its range's text as the page renders it") {
+    Viewed page("<style>.b::before { content: 'PRE' } .n { user-select: none }</style>"
+        "<p id=ws>  one   two  </p><p id=tt style='text-transform: uppercase'>abc</p><p id=gc class=b>x</p>"
+        "<p id=br>a<br>b</p><p id=dn>a<span style='display: none'>HIDDEN</span>b</p>"
+        "<p id=ib>a<span style='display: inline-block'>mid</span>b</p>"
+        "<p id=us>alpha <span class=n>gamma</span> delta</p><p id=part>abc<b>def</b>ghi</p>"
+        "<div id=none style='display: none'>gone</div>");
+    page.settle();
+    Selecting s(page);
+    struct Case {
+        const char* id;
+        const char* text;
+    };
+    // Spaces collapse, text-transform applies, generated content and hidden text are left out, a br breaks the line, an
+    // inline-block's text runs in its line, and text that user-select keeps from being selected is left out, though the
+    // space before it stays, as in browsers.
+    const Case kCases[] = {
+        {"ws", "one two"}, {"tt", "ABC"}, {"gc", "x"}, {"br", "a\nb"}, {"dn", "ab"}, {"ib", "amidb"},
+        {"us", "alpha  delta"}, {"none", ""},
+    };
+    for (const Case& c : kCases) {
+        CAPTURE(c.id);
+        s.selectChildren(c.id);
+        CHECK(selectedText(page) == c.text);
+    }
+    // A range from inside one Text node to inside another holds the parts of each, and the text between.
+    PrDomNode* part = prDomElementAsNode(page.byId("part"));
+    s.select(prDomNodeFirstChild(part), 1, prDomNodeLastChild(part), 2);
+    CHECK(selectedText(page) == "bcdefgh");
+    // Backward, it holds the same text.
+    s.select(prDomNodeLastChild(part), 2, prDomNodeFirstChild(part), 1);
+    CHECK(selectedText(page) == "bcdefgh");
+    // A collapsed selection holds none.
+    s.select(prDomNodeFirstChild(part), 1, prDomNodeFirstChild(part), 1);
+    CHECK(selectedText(page) == "");
+}
+
+TEST_CASE("a range's client rects are its text's boxes and its elements' border boxes, and a point finds a caret") {
+    Viewed page("<style>body { margin: 0; font: 20px/20px Tinos } p { margin: 0 }</style><p id=p>hello world</p>"
+        "<div id=d style='width: 10px; height: 10px'></div><input id=i value=field style='margin: 0; font: 20px Tinos'>");
+    page.settle();
+    PrDomNode* text = firstChildOf(page, "p");
+    PrDomRange* range = prDomRangeCreate(page.document());
+    REQUIRE(prDomRangeSetStart(range, text, 0) == PrStatus_Ok);
+    REQUIRE(prDomRangeSetEnd(range, text, 5) == PrStatus_Ok);
+    PrDomRect rects[4]{};
+    // The part of the Text node is one box, on the first line.
+    REQUIRE(prCssRangeGetClientRects(range, rects, 4) == 1);
+    PrDomRect hello = rects[0];
+    CHECK(hello.x == 0);
+    CHECK(hello.width > 20);
+    CHECK(hello.height > 15);
+    CHECK(hello.y < 5);
+    // The whole text is wider, and its bounds hold the part.
+    REQUIRE(prDomRangeSetEnd(range, text, 11) == PrStatus_Ok);
+    PrDomRect all = prCssRangeGetBoundingClientRect(range);
+    CHECK(all.width > hello.width);
+    CHECK(all.x == hello.x);
+    // A collapsed range in text is a caret, at the end of the part before it.
+    REQUIRE(prDomRangeSetStart(range, text, 5) == PrStatus_Ok);
+    REQUIRE(prDomRangeSetEnd(range, text, 5) == PrStatus_Ok);
+    REQUIRE(prCssRangeGetClientRects(range, rects, 4) == 1);
+    CHECK(rects[0].width == 0);
+    CHECK(rects[0].x == doctest::Approx(hello.x + hello.width));
+    // A range that contains an element has the element's border box.
+    REQUIRE(prDomRangeSelectNode(range, prDomElementAsNode(page.byId("d"))) == PrStatus_Ok);
+    REQUIRE(prCssRangeGetClientRects(range, rects, 4) == 1);
+    CHECK(rects[0].width == 10);
+    CHECK(rects[0].height == 10);
+    CHECK(rects[0].y == 20);
+    prDomRangeRelease(range);
+
+    // A point on the text finds the caret nearest it, whose rectangle is the collapsed range's.
+    PrVec2 after = caretPoint(text, 3);
+    PrCssCaretPosition caret{};
+    REQUIRE(prCssDocumentCaretPositionFromPoint(page.document(), double(after.x), double(after.y), nullptr, 0, &caret));
+    CHECK(caret.node == text);
+    CHECK(caret.offset == 3);
+    // A point on a text control finds the caret in its value.
+    PrDomRect field = prCssElementGetBoundingClientRect(page.byId("i"));
+    REQUIRE(prCssDocumentCaretPositionFromPoint(page.document(), field.x + 3, field.y + field.height / 2, nullptr, 0, &caret));
+    CHECK(caret.node == prDomElementAsNode(page.byId("i")));
+    CHECK(caret.offset == 0);
+    // A point outside the viewport finds none.
+    CHECK(!prCssDocumentCaretPositionFromPoint(page.document(), -1, 5, nullptr, 0, &caret));
+}
+
+TEST_CASE("a press, a drag, multi-clicks, Shift and the keys select a document's text, which a copy writes") {
+    Viewed page("<style>body { margin: 0; font: 20px/20px Tinos } p { margin: 0 }</style>"
+        "<p id=p>hello world</p><p id=q>second line</p>");
+    page.settle();
+    Input input(page);
+    PrDomNode* p = firstChildOf(page, "p");
+    PrDomNode* q = firstChildOf(page, "q");
+    PrDomSelection* selection = prDomDocumentSelection(page.document());
+
+    // A drag selects from the press to where it ends, either way.
+    input.drag(caretPoint(p, 1), caretPoint(p, 4));
+    CHECK(selectedText(page) == "ell");
+    CHECK(prDomSelectionAnchorNode(selection) == p);
+    CHECK(prDomSelectionAnchorOffset(selection) == 1);
+    CHECK(prDomSelectionFocusOffset(selection) == 4);
+    input.drag(caretPoint(p, 4), caretPoint(p, 1));
+    CHECK(selectedText(page) == "ell");
+    CHECK(prDomSelectionDirection(selection) == PrDomSelectionDirection_Backwards);
+    // Across paragraphs, it holds the separation between them.
+    input.drag(caretPoint(p, 6), caretPoint(q, 6));
+    CHECK(selectedText(page) == "world\n\nsecond");
+
+    // A press collapses the selection where it is.
+    input.press(caretPoint(p, 2));
+    CHECK(prDomSelectionType(selection) == PrDomSelectionType_Caret);
+    CHECK(prDomSelectionFocusOffset(selection) == 2);
+
+    // A double press selects the word, a triple press the paragraph, and a drag after a double press keeps words whole.
+    input.press(caretPoint(p, 8));
+    input.press(caretPoint(p, 8), 2);
+    CHECK(selectedText(page) == "world");
+    input.press(caretPoint(p, 8), 3);
+    CHECK(selectedText(page) == "hello world");
+    input.press(caretPoint(p, 2));
+    input.drag(caretPoint(p, 2), caretPoint(p, 8), 2);
+    CHECK(selectedText(page) == "hello world");
+
+    // A press with Shift extends the selection from its anchor, and so do the arrows with Shift.
+    input.press(caretPoint(p, 1));
+    input.press(caretPoint(p, 4), 1, PrAppModifierFlag_Shift);
+    CHECK(selectedText(page) == "ell");
+    input.key(PrAppKey_Right, PrAppModifierFlag_Shift);
+    CHECK(selectedText(page) == "ello");
+    input.key(PrAppKey_Down, PrAppModifierFlag_Shift);
+    CHECK(prDomSelectionAnchorOffset(selection) == 1);
+    CHECK(prDomSelectionFocusNode(selection) == q);
+
+    // Select-all selects the body's text, and a copy writes it.
+    input.key(PrAppKey('A'), PrAppModifierFlag_Super);
+    CHECK(selectedText(page) == "hello world\n\nsecond line");
+    input.key(PrAppKey('C'), PrAppModifierFlag_Super);
+    CHECK(input.clipboard == "hello world\n\nsecond line");
+    input.drag(caretPoint(p, 6), caretPoint(p, 11));
+    input.key(PrAppKey('C'), PrAppModifierFlag_Super);
+    CHECK(input.clipboard == "world");
+}
+
+TEST_CASE("a selection's highlights follow its range as it grows, shrinks, moves and jumps, and as it ends") {
+    Viewed page("<style>body { margin: 0; font: 20px/20px Tinos } p { margin: 0 }</style>"
+        "<p id=a>alpha</p><p id=b>bravo</p><p id=c>charlie</p><p id=d>delta</p><p id=e>echo</p><p id=f>foxtrot</p>");
+    page.settle();
+    Selecting s(page);
+    const char* ids[] = {"a", "b", "c", "d", "e", "f"};
+    PrDomNode* texts[6];
+    for (uint32_t i = 0; i < 6; ++i)
+        texts[i] = firstChildOf(page, ids[i]);
+    PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
+    PrLayoutTree* tree = prCssPresentationTree(presentation);
+    // Returns the highlighted bytes of each text, as "from-to", or "" for none, joined by spaces.
+    auto shown = [&]() {
+        String out;
+        for (uint32_t i = 0; i < 6; ++i) {
+            PrLayoutNode node = prCssPresentationLayoutNode(presentation, texts[i]);
+            PrLayoutHighlight highlight{};
+            uint32_t count = prLayoutNodeHighlights(tree, node, &highlight, 1);
+            String part = count == 0 ? String("") : format("{}-{}", highlight.start, highlight.end);
+            out = format("{}{}{}", out, i == 0 ? "" : " ", part);
+        }
+        return out;
+    };
+    auto select = [&](uint32_t from, uint32_t fromOffset, uint32_t to, uint32_t toOffset) {
+        s.select(texts[from], fromOffset, texts[to], toOffset);
+        page.settle();
+        return shown();
+    };
+    CHECK(select(1, 2, 2, 3) == " 2-5 0-3   ");
+    // The end moves on, then back, then before the start's text ends.
+    CHECK(select(1, 2, 4, 1) == " 2-5 0-7 0-5 0-1 ");
+    CHECK(select(1, 2, 3, 2) == " 2-5 0-7 0-2  ");
+    CHECK(select(1, 2, 1, 4) == " 2-4    ");
+    // The start moves back, then on past where the range started.
+    CHECK(select(0, 1, 3, 2) == "1-5 0-5 0-7 0-2  ");
+    CHECK(select(2, 4, 3, 2) == "  4-7 0-2  ");
+    // The range jumps past its old end, and back before its old start.
+    CHECK(select(4, 1, 5, 3) == "    1-4 0-3");
+    CHECK(select(0, 0, 1, 1) == "0-5 0-1    ");
+    // Backward, the same.
+    CHECK(select(3, 2, 1, 1) == " 1-5 0-7 0-2  ");
+    // A collapsed selection highlights nothing.
+    CHECK(select(2, 2, 2, 2) == "     ");
+    CHECK(select(0, 2, 5, 7) == "2-5 0-5 0-7 0-5 0-4 0-7");
+}
+
+TEST_CASE("a drag off text selects to the text of the box under the pointer, not of a column beside it level with it") {
+    // A navigation column out of flow on the left, with a line every 20px down to 200px, and the main column on the
+    // right, whose paragraphs are 20px high and 30px apart, ending at 120px.
+    Viewed page("<style>body { margin: 0; font: 20px/20px Tinos } p { margin: 0 }"
+        "#nav { position: absolute; left: 0; top: 0; width: 100px } #main { margin-left: 150px; width: 200px }"
+        "#main p { margin-bottom: 30px } #main p:last-child { margin-bottom: 0 }</style>"
+        "<div id=nav><p>n1</p><p>n2</p><p>n3</p><p>n4</p><p>n5</p><p>n6</p><p>n7</p><p>n8</p><p>n9</p><p>n10</p></div>"
+        "<div id=main><p id=a>alpha</p><p id=b>bravo</p><p id=c>charlie</p></div>");
+    prHtmlViewSetViewport(page.view, PrVec2{400, 400});
+    page.settle();
+    Input input(page);
+    PrDomNode* a = firstChildOf(page, "a");
+    PrDomNode* b = firstChildOf(page, "b");
+    PrDomNode* c = firstChildOf(page, "c");
+    PrDomSelection* selection = prDomDocumentSelection(page.document());
+    PrVec2 from = caretPoint(b, 2);
+    auto focus = [&](PrVec2 to) {
+        input.drag(from, to);
+        prHtmlViewUpdate(page.view);
+        page.settle();
+        return prDomSelectionFocusNode(selection);
+    };
+    // Between two paragraphs, level with a line of the other column, the nearer paragraph.
+    CHECK(focus(PrVec2{200, 32}) == a);
+    CHECK(prDomSelectionFocusOffset(selection) == 5);
+    CHECK(focus(PrVec2{152, 45}) == b);
+    CHECK(prDomSelectionFocusOffset(selection) == 0);
+    // Beside a line, in its paragraph's box, the line's end.
+    CHECK(focus(PrVec2{340, 110}) == c);
+    CHECK(prDomSelectionFocusOffset(selection) == 7);
+    // In the margin between the columns, and below the main column's end, the main column's text, which is in flow.
+    CHECK(focus(PrVec2{120, 60}) == b);
+    CHECK(focus(PrVec2{200, 190}) == c);
+    CHECK(prDomSelectionFocusOffset(selection) == 7);
+    // Over the navigation column, its text.
+    CHECK(focus(PrVec2{10, 190}) != c);
+}
+
+// Two columns side by side in flow: a navigation column on the left, with a line every 20px down to 200px, and the main
+// column at 150px, whose paragraphs are 20px high and 30px apart, styled by `main`.
+struct Columns {
+    Viewed page;
+    PrDomNode* a;
+    PrDomNode* b;
+    PrDomNode* c;
+
+    explicit Columns(PrStringView main) : page(format("<style>body {{ margin: 0; font: 20px/20px Tinos }} p {{ margin: 0 }}"
+            "#cols {{ display: flex; align-items: start }} #nav {{ width: 100px; margin-right: 50px }}"
+            "#main {{ width: 200px; {} }} #main p {{ margin-bottom: 30px }} #main p:last-child {{ margin-bottom: 0 }}"
+            "</style><div id=cols><div id=nav><p>n1</p><p>n2</p><p>n3</p><p>n4</p><p>n5</p><p>n6</p><p>n7</p>"
+            "<p>n8</p><p>n9</p><p>n10</p></div><div id=main><p id=a>alpha</p><p id=b>bravo</p><p id=c>charlie</p>"
+            "</div></div>", main)) {
+        prHtmlViewSetViewport(page.view, PrVec2{800, 600});
+        page.settle();
+        a = firstChildOf(page, "a");
+        b = firstChildOf(page, "b");
+        c = firstChildOf(page, "c");
+    }
+
+    // Returns the position of the text of the columns nearest `point`, in layout coordinates.
+    PrLayoutTextPosition nearestLaid(PrVec2 point) {
+        PrCssPresentation* presentation = prHtmlPagePresentation(page.page);
+        PrLayoutTree* tree = prCssPresentationTree(presentation);
+        PrLayoutNode root = prCssPresentationLayoutNode(presentation, prDomElementAsNode(page.byId("cols")));
+        PrLayoutTextPosition position{};
+        REQUIRE(prLayoutTextPositionFromPoint(tree, root, prLayoutVecFromPx(point), PrLayoutCoordinates_Layout, nullptr,
+            &position));
+        return position;
+    }
+
+    // Returns the DOM node of `position`'s text.
+    PrDomNode* PR_NULLABLE domOf(PrLayoutTextPosition position) {
+        return prCssPresentationNode(prHtmlPagePresentation(page.page), position.node);
+    }
+};
+
+TEST_CASE("in layout coordinates, the text nearest a point is in the box laid out under it, though a transform moves it") {
+    Columns cols("transform: translate(300px, 200px) rotate(10deg)");
+    // Between two paragraphs, level with a line of the other column, the nearer paragraph's end.
+    PrLayoutTextPosition position = cols.nearestLaid(PrVec2{200, 32});
+    CHECK(cols.domOf(position) == cols.a);
+    CHECK(position.offset == 5);
+    position = cols.nearestLaid(PrVec2{200, 82});
+    CHECK(cols.domOf(position) == cols.b);
+    CHECK(position.offset == 5);
+}
+
+TEST_CASE("in layout coordinates, the text nearest a point is that of the scroll container whose content lies there") {
+    Columns cols("overflow: auto; height: 60px");
+    prCssElementSetScrollTop(cols.page.byId("main"), 40);
+    cols.page.settle();
+    REQUIRE(prCssElementScrollTop(cols.page.byId("main")) == 40.0);
+    // In layout coordinates, the content of a scroll container is where it lies before any scroll, below the
+    // container's box here.
+    PrLayoutTextPosition position = cols.nearestLaid(PrVec2{200, 82});
+    CHECK(cols.domOf(position) == cols.b);
+    CHECK(position.offset == 5);
+    position = cols.nearestLaid(PrVec2{200, 98});
+    CHECK(cols.domOf(position) == cols.c);
+    CHECK(position.offset == 7);
+}
+
+TEST_CASE("a drag off text in a scrolled or transformed column selects to that column's text, not its neighbor's") {
+    SUBCASE("scrolled") {
+        Columns cols("overflow: auto; height: 60px");
+        prCssElementSetScrollTop(cols.page.byId("main"), 40);
+        cols.page.settle();
+        Input input(cols.page);
+        // The paragraphs show at -40, 10 and 60px; between the second and the third, level with a line of the other
+        // column, the second's end.
+        input.drag(caretPoint(cols.b, 2), PrVec2{200, 42});
+        PrDomSelection* selection = prDomDocumentSelection(cols.page.document());
+        CHECK(prDomSelectionFocusNode(selection) == cols.b);
+        CHECK(prDomSelectionFocusOffset(selection) == 5);
+    }
+    SUBCASE("transformed") {
+        Columns cols("transform: translateY(300px)");
+        Input input(cols.page);
+        // The paragraphs show at 300, 350 and 400px.
+        input.drag(caretPoint(cols.b, 2), PrVec2{200, 382});
+        PrDomSelection* selection = prDomDocumentSelection(cols.page.document());
+        CHECK(prDomSelectionFocusNode(selection) == cols.b);
+        CHECK(prDomSelectionFocusOffset(selection) == 5);
+    }
+}
+
+TEST_CASE("the arrows with Shift move a selection's focus between the lines of a scrolled or transformed column") {
+    auto check = [](Columns& cols) {
+        Input input(cols.page);
+        input.press(caretPoint(cols.b, 2));
+        input.key(PrAppKey_Up, PrAppModifierFlag_Shift);
+        PrDomSelection* selection = prDomDocumentSelection(cols.page.document());
+        CHECK(prDomSelectionAnchorNode(selection) == cols.b);
+        CHECK(prDomSelectionFocusNode(selection) == cols.a);
+        CHECK(prDomSelectionFocusOffset(selection) == 2);
+        input.key(PrAppKey_Down, PrAppModifierFlag_Shift);
+        input.key(PrAppKey_Down, PrAppModifierFlag_Shift);
+        CHECK(prDomSelectionFocusNode(selection) == cols.c);
+        CHECK(prDomSelectionFocusOffset(selection) == 2);
+    };
+    SUBCASE("scrolled") {
+        Columns cols("overflow: auto; height: 60px");
+        prCssElementSetScrollTop(cols.page.byId("main"), 40);
+        cols.page.settle();
+        check(cols);
+    }
+    SUBCASE("transformed") {
+        Columns cols("transform: translate(300px, 200px)");
+        check(cols);
+    }
+}
+
+TEST_CASE("a drag's moves between two updates extend the selection once, to the last, before the input after them") {
+    Viewed page("<style>body { margin: 0; font: 20px/20px Tinos } p { margin: 0 }</style>"
+        "<p id=p>hello world</p><p id=q>second line</p>");
+    page.settle();
+    Input input(page);
+    PrDomNode* p = firstChildOf(page, "p");
+    PrDomNode* q = firstChildOf(page, "q");
+    PrDomSelection* selection = prDomDocumentSelection(page.document());
+    uint32_t changes = 0;
+    PrDomEventListener counter{[](void* context, PrDomEvent*) { ++*static_cast<uint32_t*>(context); }, &changes};
+    prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomDocumentAsNode(page.document())), "selectionchange",
+        &counter, nullptr);
+    // Runs the tasks that are due, which fire selectionchange.
+    auto run = [&] {
+        for (double until = page.now + 1; page.now < until && page.runNextTask();)
+            page.settle();
+        page.settle();
+    };
+    auto send = [&](PrAppEventKind kind, PrVec2 point) {
+        PrAppEvent event{.kind = kind, .pointer = {.position = point, .clicks = 1}};
+        page.input(event);
+    };
+    send(PrAppEventKind_PointerMove, caretPoint(p, 1));
+    send(PrAppEventKind_PointerDown, caretPoint(p, 1));
+    prHtmlViewUpdate(page.view);
+    run();
+    changes = 0;
+
+    // The moves wait for the update, which drags once, to where the pointer is.
+    send(PrAppEventKind_PointerMove, caretPoint(p, 3));
+    send(PrAppEventKind_PointerMove, caretPoint(q, 2));
+    send(PrAppEventKind_PointerMove, caretPoint(p, 4));
+    CHECK(prDomSelectionIsCollapsed(selection));
+    prHtmlViewUpdate(page.view);
+    run();
+    CHECK(selectedText(page) == "ell");
+    CHECK(changes == 1);
+
+    // Input other than a move sees the selection that the moves before it made.
+    send(PrAppEventKind_PointerMove, caretPoint(p, 6));
+    send(PrAppEventKind_PointerUp, caretPoint(p, 6));
+    CHECK(selectedText(page) == "ello ");
+    prDomEventTargetRemoveEventListener(prDomNodeAsEventTarget(prDomDocumentAsNode(page.document())), "selectionchange",
+        &counter, nullptr);
+}
+
+TEST_CASE("a press selects as user-select, links and text controls allow, after a selectstart that can cancel it") {
+    Viewed page("<style>body { margin: 0; font: 20px/20px Tinos } p { margin: 0 } .n { user-select: none }</style>"
+        "<p id=p>hello world</p><p id=n class=n>gray text</p><p><a id=a href=#x>link text</a></p>"
+        "<div id=box>before <input id=i value=field style='font: 20px Tinos'></div>"
+        "<p id=b><button>button</button></p>");
+    page.settle();
+    Input input(page);
+    HeardStarts heard;
+    PrDomEventListener listener = startRecorder(&heard);
+    prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomDocumentAsNode(page.document())), "selectstart",
+        &listener, nullptr);
+    PrDomNode* p = firstChildOf(page, "p");
+    PrDomSelection* selection = prDomDocumentSelection(page.document());
+
+    // A listener that cancels selectstart keeps the selection as it was.
+    heard.cancel = true;
+    input.drag(caretPoint(p, 1), caretPoint(p, 4));
+    CHECK(prDomSelectionType(selection) == PrDomSelectionType_None);
+    REQUIRE(heard.targets.count() == 1);
+    CHECK(heard.targets[0] == "#text");
+    // Otherwise the press selects, firing selectstart at the Text node where the new selection starts, and the drag
+    // continues what the press started.
+    heard.cancel = false;
+    heard.targets.clear();
+    input.drag(caretPoint(p, 1), caretPoint(p, 4));
+    CHECK(selectedText(page) == "ell");
+    CHECK(heard.targets.count() == 1);
+    // A press while the selection holds text fires none.
+    input.press(caretPoint(p, 2));
+    CHECK(heard.targets.count() == 1);
+
+    // A press on text that user-select keeps from being selected, on a link, or on a button leaves the selection alone.
+    input.drag(caretPoint(p, 1), caretPoint(p, 4));
+    PrDomNode* gray = firstChildOf(page, "n");
+    input.drag(caretPoint(gray, 1), caretPoint(gray, 4));
+    CHECK(selectedText(page) == "ell");
+    PrDomNode* link = firstChildOf(page, "a");
+    input.drag(caretPoint(link, 1), caretPoint(link, 4));
+    CHECK(selectedText(page) == "ell");
+    PrDomNode* buttonNode = prDomNodeFirstChild(prDomElementAsNode(page.byId("b")));
+    PrDomRect button = prCssElementGetBoundingClientRect(prDomElementQuery(prDomNodeAsEventTarget(buttonNode)));
+    input.press(PrVec2{float(button.x + 3), float(button.y + button.height / 2)});
+    CHECK(selectedText(page) == "ell");
+
+    // A press in a text control selects in the control, and collapses the document's selection before it.
+    PrDomRect field = prCssElementGetBoundingClientRect(page.byId("i"));
+    float middle = float(field.y + field.height / 2);
+    input.drag(PrVec2{float(field.x + 3), middle}, PrVec2{float(field.x + field.width - 3), middle});
+    CHECK(prDomSelectionType(selection) == PrDomSelectionType_Caret);
+    CHECK(prDomSelectionAnchorNode(selection) == prDomElementAsNode(page.byId("box")));
+    CHECK(prDomSelectionAnchorOffset(selection) == 1);
+    CHECK(prHtmlTextControlSelectionEnd(page.byId("i")) > prHtmlTextControlSelectionStart(page.byId("i")));
+}
+
+TEST_CASE("the selection of a document's text is painted in the ::selection colors") {
+    Viewed page("<style>body { margin: 0; font: 40px/40px Tinos } p { margin: 0 }"
+        " ::selection { color: rgb(255, 0, 0); background-color: rgb(0, 0, 255) }</style><p id=p>M M</p>");
+    page.settle();
+    Input input(page);
+    PrDomNode* p = firstChildOf(page, "p");
+    // A point in the space, where only the background shows.
+    PrVec2 before = caretPoint(p, 1);
+    PrVec2 after = caretPoint(p, 2);
+    uint32_t x = uint32_t((before.x + after.x) / 2);
+    uint32_t y = uint32_t(before.y);
+    CHECK(rgbAt(page.paint(), x, y) != 0x0000ff);
+    input.drag(caretPoint(p, 0), caretPoint(p, 3));
+    page.settle();
+    CHECK(rgbAt(page.paint(), x, y) == 0x0000ff);
+    // A press that collapses the selection takes the highlight away.
+    input.press(caretPoint(p, 0));
+    page.settle();
+    CHECK(rgbAt(page.paint(), x, y) != 0x0000ff);
 }

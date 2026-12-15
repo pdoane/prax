@@ -314,7 +314,7 @@ enum {
     CssPseudo_FirstLine,
     CssPseudo_FirstLetter,
     CssPseudo_Placeholder,          // what a text control's ::field-content takes while its placeholder shows
-    CssPseudo_Selection,            // the colors of what a text control has selected
+    CssPseudo_Selection,            // the colors of what the user has selected, in a document or a text control
     CssPseudo_Count,
 };
 typedef uint8_t CssPseudo;

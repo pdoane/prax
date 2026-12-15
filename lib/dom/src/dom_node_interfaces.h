@@ -306,7 +306,7 @@ struct DomDocumentSubscriber {
 constexpr uint32_t kDomDocumentSubscribers = 7;
 
 // The number of entries of DomDocumentHooks (DomHook_Count).
-constexpr uint32_t kDomDocumentHooks = 24;
+constexpr uint32_t kDomDocumentHooks = 25;
 
 // The document that a node was made in, while the node belongs to another. Script finds the node's realm by it
 // (html/#concept-relevant-realm), which adoption does not change.

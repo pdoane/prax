@@ -15,10 +15,11 @@ extern "C" {
 // Returns the flow of the lines of a writing mode.
 PrTextFlow prLayoutTextFlow(PrLayoutWritingMode mode);
 
-// Creates the geometry of the text nodes of `root` and its descendants as the last layout of `tree` placed them. The
-// tree must stay valid while the geometry is in use, and a position's node is a PrLayoutNode. Nodes that a block
-// boundary, a br or a replaced element divides are separated by a line.
-PrTextGeometry prLayoutTextGeometry(PrLayoutTree* tree, PrLayoutNode root);
+// Creates the geometry of the text nodes of `root` and its descendants as the last layout of `tree` placed them,
+// without those that `filter` skips. The tree and the filter's context must stay valid while the geometry is in use,
+// and a position's node is a PrLayoutNode. Nodes that a block boundary, a br or a replaced element divides are
+// separated by a line. Finding the line near a point costs as much as one prLayoutTextPositionFromPoint.
+PrTextGeometry prLayoutTextGeometry(PrLayoutTree* tree, PrLayoutNode root, const PrLayoutNodeFilter* PR_NULLABLE filter);
 
 // Creates the geometry of the flat text `text`, which the one text node `node` shows, perhaps with more after it so
 // that a line has somewhere to place a caret. A position's node is `node`. No stop lies past the end of `text`, which

@@ -133,6 +133,48 @@ uint32_t prCssDocumentElementsFromPoint(PrDomDocument* document, double x, doubl
 // Returns the first of the elements at (`x`, `y`), or null (cssom-view-1/#dom-document-elementfrompoint).
 PrDomElement* PR_NULLABLE prCssDocumentElementFromPoint(PrDomDocument* document, double x, double y);
 
+// A caret position (cssom-view-1/#caret-position): a node, and an offset in it. The offset is in UTF-16 code units for
+// character data and a text control, whose value it counts in, and in children for any other node.
+typedef struct PrCssCaretPosition {
+    PrDomNode* node;
+    uint32_t offset;
+} PrCssCaretPosition;
+
+// Writes the caret position at (`x`, `y`) (cssom-view-1/#dom-document-caretpositionfrompoint) to `out`, and returns
+// false for none: in a document with no viewport, or at a point outside the viewport. Over a text control, it is in the
+// control's value. Elsewhere, it is in the nearest text of the document's Text nodes in the element under the point,
+// whatever the element's user-select, or at the start of the element if it holds none. A position in a shadow tree
+// whose root is not one of `shadowRoots` or an ancestor of one moves out of it to its host, before the host.
+bool prCssDocumentCaretPositionFromPoint(PrDomDocument* document, double x, double y,
+    PrDomShadowRoot* const PR_NONNULL* PR_NULLABLE shadowRoots, uint32_t count, PrCssCaretPosition* out);
+
+// Writes the caret's rectangle, no wider than nothing, to `out` (cssom-view-1/#dom-caretposition-getclientrect): in a
+// text control at the offset in its value, and elsewhere the bounds of a collapsed range at the position. Returns false
+// for a text control that is not being rendered.
+bool prCssCaretPositionGetClientRect(PrCssCaretPosition position, PrDomRect* out);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Range (cssom-view)
+
+// Writes the rectangles of a live range (cssom-view-1/#dom-range-getclientrects), in content order: the client
+// rectangles of each element that the range contains whose parent it does not, and the boxes of the part of each Text
+// node that it holds part of, which for a part with no characters is a caret's. There are none for a range that is not
+// in the document. Writes up to `capacity` rectangles to `out` and returns the total count.
+uint32_t prCssRangeGetClientRects(PrDomRange* range, PrDomRect* PR_NULLABLE out, uint32_t capacity);
+
+// Returns the bounds of the range's rectangles that have an area, or the first if none has, or an empty rectangle if
+// there is none (cssom-view-1/#dom-range-getboundingclientrect).
+PrDomRect prCssRangeGetBoundingClientRect(PrDomRange* range);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Selection (selection-api)
+
+// Returns the selection's text as rendered (selection-api/#dom-selection-stringifier): the text of its range that the
+// user can select, as an element's innerText reads it (html/#rendered-text-collection-steps), which leaves out the text
+// that user-select keeps from being selected. A document that is not being rendered has the text of the range's Text
+// nodes. Returns the empty string for a selection with no range. The caller releases the string.
+PrRawString prCssSelectionToString(PrDomSelection* selection);
+
 #if defined(__cplusplus)
 }
 #endif
