@@ -11,7 +11,10 @@
 // - app.quit stops the application.
 // - app.windows lists the windows that the host created.
 // - app.screenshot answers with a PNG of a window once it is ready to draw: of its first frame from now on that is not
-//   settling (PrAppOutput::settling), whose content shows everything that came before it.
+//   settling (PrAppOutput::settling), whose content shows everything that came before it. The frame is what the
+//   application draws in the window. What the system composites with it is not in the frame: a window of its own, as
+//   a Desktop application's popup or dialog is (PR_APP_WINDOW_MODEL caps the model so that they draw in the frame),
+//   and a native view shown over the window, as a web view's live page is (prWebViewShow).
 // - app.inspect answers with what a window shows, its semantic tree (prAppWindowSetSemantics) as an outline or in JSON,
 //   whole or from a node, to a depth, and only what acts or what shows, and app.act has a node of the tree do one of
 //   its actions, as the user's input would. A call names a node by its address, which holds while the application

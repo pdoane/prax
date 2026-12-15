@@ -2,6 +2,8 @@
 
 #include "pr/app_select.h"
 
+#include "pr/environment.h"
+
 #if defined(PR_APP_HAS_APPKIT)
 #include "pr/app_appkit.h"
 #endif
@@ -53,6 +55,18 @@ constexpr PrBackendInterface kInterface{
     .built = builtMask(),
 };
 
+// Returns `asked`, at most the window model that PR_APP_WINDOW_MODEL names. A value that names no model caps nothing.
+PrAppWindowModel cappedWindowModel(PrAppWindowModel asked) {
+    PrRawString named = prEnvironmentVariable("PR_APP_WINDOW_MODEL");
+    PrAppWindowModel model = asked;
+    for (uint32_t cap = PrAppWindowModel_Single; cap < asked; ++cap) {
+        if (prRawStringView(&named) == prAppWindowModelName(PrAppWindowModel(cap)))
+            model = PrAppWindowModel(cap);
+    }
+    prRawStringReset(&named);
+    return model;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -65,6 +79,7 @@ const PrBackendInterface* prAppSelectInterface(void) {
 
 PrApp* PR_NULLABLE prAppCreate(PrAppBackend backend, const PrAppOptions* PR_NULLABLE options) {
     PrAppOptions chosen = options != nullptr ? *options : prAppOptionsDefault();
+    chosen.windowModel = cappedWindowModel(chosen.windowModel);
     // A build without a backend has no use for the options.
     (void)chosen;
     if (backend == PrAppBackend_Default) {

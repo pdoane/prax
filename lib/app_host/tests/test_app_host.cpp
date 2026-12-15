@@ -8,6 +8,7 @@
 #include "pr/http.h"
 #include "pr/http_select.h"
 #include "pr/json.h"
+#include "pr/mem.h"
 #include "pr/net_sockets.h"
 #include "pr/semantic.h"
 #include "pr/string.h"
@@ -181,10 +182,27 @@ struct Seen {
     uint32_t counted = 0;
     uint32_t pinged = 0;
     Array<String> acts;             // each action that the window's tree was asked for, as its address and action
+    bool settling = false;          // the window's frames settle until it delivered kSettlingCaptures captures
+    uint32_t settlingCaptures = 0;  // the captures of settling frames that the window delivered
+
+    // True if the window's next captured frame settles, and its capture arrives during the frame after it, which has
+    // settled, as a device's thread may hand over a frame's pixels once the window has moved on.
+    bool lagging = false;
+    PrAppCapturedFn PR_NULLABLE heldCaptured = nullptr;
+    void* PR_NULLABLE heldContext = nullptr;
+    uint8_t held[4 * 2 * 4] = {};
+
+    // The capture of the window's next frame, if one was asked for.
+    PrAppCapturedFn PR_NULLABLE captured = nullptr;
+    void* PR_NULLABLE capturedContext = nullptr;
 };
 
-// The application under test: a window that records what it sees, captures a picture of 4 by 2 red pixels, describes a
-// button of key 3 that presses, and has a command of its own that pings, and a command of the application that counts.
+// The captures that a settling window delivers, each of a frame that is not ready, before its frames settle.
+constexpr uint32_t kSettlingCaptures = 3;
+
+// The application under test: a window that records what it sees, captures a picture of 4 by 2 red pixels, or blue ones
+// while its frames are settling, describes a button of key 3 that presses, and has a command of its own that pings, and
+// commands of the application that count, that settle the window's frames, and that lag a capture of a settling frame.
 struct Test {
     FakeApp fake{};
     PrCommandRegistry* commands = prCommandRegistryCreate();
@@ -215,7 +233,37 @@ void windowEvent(void* PR_NULLABLE context, PrAppWindow*, const PrAppEvent* even
 PrAppOutput windowFrame(void* PR_NULLABLE context, PrAppWindow*, const PrAppFrame* frame) {
     Seen& seen = static_cast<Test*>(context)->seen;
     seen.events.push(String(frame->drain ? "Frame drain" : "Frame"));
-    return PrAppOutput{};
+    // A capture held from the frame before arrives now, once that frame is over.
+    if (PrAppCapturedFn held = seen.heldCaptured) {
+        seen.heldCaptured = nullptr;
+        held(seen.heldContext, PrPixelView{seen.held, 16, {4, 2}});
+    }
+    // As a presenter would, the window captures the frame that it presents, of red pixels, or of blue ones while it
+    // settles. It settles until it delivered a few captures, each of which the host asks again for.
+    bool settling = seen.settling;
+    if (PrAppCapturedFn captured = seen.captured) {
+        seen.captured = nullptr;
+        bool lag = seen.lagging;
+        seen.lagging = false;
+        settling = settling || lag;
+        uint8_t pixels[4 * 2 * 4];
+        for (uint32_t i = 0; i < 4 * 2; ++i) {
+            pixels[i * 4 + 0] = settling ? 0 : 255;
+            pixels[i * 4 + 1] = 0;
+            pixels[i * 4 + 2] = settling ? 255 : 0;
+            pixels[i * 4 + 3] = 255;
+        }
+        if (seen.settling && ++seen.settlingCaptures == kSettlingCaptures)
+            seen.settling = false;
+        if (lag) {
+            prMemCopy(seen.held, pixels, sizeof(pixels));
+            seen.heldCaptured = captured;
+            seen.heldContext = seen.capturedContext;
+        } else {
+            captured(seen.capturedContext, PrPixelView{pixels, 16, {4, 2}});
+        }
+    }
+    return PrAppOutput{.wantsFrame = settling, .settling = settling};
 }
 
 // Answers MCP calls over HTTP from the client's thread, each waited for.
@@ -324,6 +372,13 @@ void runClient(void* PR_NULLABLE context) {
     test->replies.push(callTool(client, "app.input.click", R"({"x":10,"y":20})"));
     test->replies.push(callTool(client, "test.count"));
     test->replies.push(callTool(client, "app.screenshot"));
+    // A screenshot of a settling window waits for a settled frame, and shows only that one.
+    test->replies.push(callTool(client, "test.settle"));
+    test->replies.push(callTool(client, "app.screenshot"));
+    // A capture of a settling frame that arrives once a later frame has settled is still of a frame that settles, so
+    // the screenshot waits for the capture of a settled frame.
+    test->replies.push(callTool(client, "test.lag"));
+    test->replies.push(callTool(client, "app.screenshot"));
     test->replies.push(callTool(client, "app.windows"));
     test->replies.push(callTool(client, "nothing.here"));
     test->replies.push(callTool(client, "window.ping", R"({"window":0})"));
@@ -367,14 +422,12 @@ bool start(void* PR_NULLABLE context, PrApp* app) {
     if (prAppWindowCreate(app, &desc, &test->window) != PrStatus_Ok)
         return false;
     prAppWindowSetCommands(test->window, test->windowCommands);
-    // As a presenter would, the window's capture hands over a frame of red pixels.
-    prAppWindowSetCapture(test->window, [](void* PR_NULLABLE, PrAppCapturedFn captured, void* PR_NULLABLE context) {
-        const uint8_t red[4 * 2 * 4] = {
-            255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
-            255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
-        };
-        captured(context, PrPixelView{red, 16, {4, 2}});
-    }, nullptr);
+    // The window's next frame delivers the capture.
+    prAppWindowSetCapture(test->window, [](void* PR_NULLABLE window, PrAppCapturedFn captured, void* PR_NULLABLE context) {
+        Seen& seen = static_cast<Test*>(window)->seen;
+        seen.captured = captured;
+        seen.capturedContext = context;
+    }, test);
     auto semantics = [](void* PR_NULLABLE, PrAppSemanticsFn done, void* PR_NULLABLE doneContext) {
         PrSemanticNodeDesc root = prSemanticNodeDescDefault(PrSemanticRole_Application);
         PrSemanticTree* tree = prSemanticTreeCreate(&root);
@@ -436,6 +489,20 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
         .context = &test,
     };
     prCommandRegistryAdd(test.commands, &count);
+    PrCommandDesc settle{
+        .id = "test.settle",
+        .title = "Settle",
+        .run = [](void* PR_NULLABLE context, PrCommandCall*) { static_cast<Test*>(context)->seen.settling = true; },
+        .context = &test,
+    };
+    prCommandRegistryAdd(test.commands, &settle);
+    PrCommandDesc lag{
+        .id = "test.lag",
+        .title = "Lag",
+        .run = [](void* PR_NULLABLE context, PrCommandCall*) { static_cast<Test*>(context)->seen.lagging = true; },
+        .context = &test,
+    };
+    prCommandRegistryAdd(test.commands, &lag);
     PrCommandDesc ping{
         .id = "window.ping",
         .title = "Ping",
@@ -462,7 +529,7 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
     prEnvironmentRemoveVariable("PR_AUTOMATION_DIRECTORY");
 
     const Array<String>& r = test.replies;
-    REQUIRE(r.count() == 15);
+    REQUIRE(r.count() == 19);
     auto has = [](const String& text, PrStringView part) { return prStringFind(text, part) < text.count(); };
     CHECK(r[0] == "host test");
     CHECK(has(r[1], R"("name":"app.screenshot")"));
@@ -492,17 +559,32 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
     CHECK(has(r[6], R"({"type":"image","data":"iVBORw0KGgo)"));
     CHECK(has(r[6], R"("mimeType":"image/png")"));
     CHECK(has(r[6], R"("structuredContent":{"width":4,"height":2})"));
-    CHECK(has(r[7], R"("title":"Host Test")"));
-    CHECK(has(r[8], R"("error":{"code":-32602)"));
-    // A window's command is a tool too, which takes the window to run on, and runs there.
+    // The screenshot of the settling window shows its settled frame, the red one of before, and nothing of the blue
+    // frames that it delivered while settling.
+    CHECK(has(r[7], R"("isError":false)"));
+    CHECK(test.seen.settlingCaptures == kSettlingCaptures);
+    auto image = [](const String& reply) {
+        PrStringView text = reply;
+        size_t from = prStringFind(text, R"("data":")") + 8;
+        size_t to = prStringFind(PrStringView{text.data + from, text.size - from}, "\"");
+        return String(PrStringView{text.data + from, to});
+    };
+    CHECK(has(r[8], R"("structuredContent":{"width":4,"height":2})"));
+    CHECK(image(r[8]) == image(r[6]));
+    // The screenshot after the lagging capture shows the settled frame that the host asked for again.
     CHECK(has(r[9], R"("isError":false)"));
+    CHECK(image(r[10]) == image(r[6]));
+    CHECK(has(r[11], R"("title":"Host Test")"));
+    CHECK(has(r[12], R"("error":{"code":-32602)"));
+    // A window's command is a tool too, which takes the window to run on, and runs there.
+    CHECK(has(r[13], R"("isError":false)"));
     CHECK(test.seen.pinged == 1);
     // The window's tree, and an action of one of its nodes by its address.
-    CHECK(has(r[10], R"("text":"application\n  button \"Go\" [press] @3\n")"));
-    CHECK(has(r[11], R"("isError":false)"));
+    CHECK(has(r[14], R"("text":"application\n  button \"Go\" [press] @3\n")"));
+    CHECK(has(r[15], R"("isError":false)"));
     CHECK(test.seen.acts == Array<String>({"3 press"}));
-    CHECK(has(r[12], R"("isError":true)"));
-    CHECK(has(r[13], R"("name":"window.ping")"));
-    CHECK(has(r[13], R"("window":{"type":"integer")"));
-    CHECK(has(r[14], R"("isError":false)"));
+    CHECK(has(r[16], R"("isError":true)"));
+    CHECK(has(r[17], R"("name":"window.ping")"));
+    CHECK(has(r[17], R"("window":{"type":"integer")"));
+    CHECK(has(r[18], R"("isError":false)"));
 }
