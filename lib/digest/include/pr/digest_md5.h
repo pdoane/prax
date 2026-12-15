@@ -12,16 +12,16 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// The size of an MD5 digest in bytes.
-enum { kPrDigestMd5Bytes = 16 };
+// The size in bytes of an MD5 digest, and of the blocks that it processes.
+enum { kPrDigestMd5Bytes = 16, kPrDigestMd5BlockBytes = 64 };
 
 // An incremental digest: the state after the complete blocks so far, and the bytes of the partial block.
 // prDigestMd5Begin initializes it, prDigestMd5Update adds bytes, and prDigestMd5End finishes it. A copy continues
 // independently of the original.
 typedef struct PrDigestMd5 {
     uint32_t state[4];
-    uint64_t length;    // total bytes added
-    uint8_t block[64];  // the partial block, in its first length % 64 bytes
+    uint64_t length;                            // total bytes added
+    uint8_t block[kPrDigestMd5BlockBytes];      // the partial block, in its first length % kPrDigestMd5BlockBytes
 } PrDigestMd5;
 
 // Initializes an empty digest.
