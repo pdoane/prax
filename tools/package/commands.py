@@ -44,7 +44,7 @@ def package(argv):
     launcher = builds.compiler_launcher()
     dev.run(["cmake", "-S", ".", "-B", library, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
              "-DCMAKE_INSTALL_PREFIX=" + prefix, "-DPR_INTL_LANGUAGES=" + ";".join(languages), *strict, *launcher,
-             downloads])
+             "-DPR_SHADER_CACHE=" + builds.SHADER_CACHE.replace("\\", "/"), downloads])
     dev.run(["cmake", "--build", library])
     if languages and dev.has("size"):
         sizes.report(library, icu=False)

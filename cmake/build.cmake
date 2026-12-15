@@ -42,6 +42,21 @@ if (PR_DEVELOP)
     )
 endif()
 
+# Marks `target` as the unit tests' own code, which every configuration compiles without optimization, as a Debug build
+# compiles everything. The code that the tests check is the libraries', which keep their configuration's optimization,
+# so the tests check what the configuration ships, and the time that their cases take is mostly the libraries'. A case
+# is a function that runs once, which costs much more to optimize than optimizing it saves. The stress tests, whose
+# cases loop over many inputs, are optimized as the configuration is. MSVC's optimization is each target's own
+# (PR_BUILD_COMPILE_OPTIONS), which reads the target's PR_TEST_CODE; the other compilers take the last option given.
+#
+#   pr_test_code(<target>)
+function(pr_test_code target)
+    set_target_properties(${target} PROPERTIES PR_TEST_CODE TRUE)
+    if (NOT MSVC)
+        target_compile_options(${target} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O0>)
+    endif()
+endfunction()
+
 # Links the JavaScript library `file` (Emscripten's --js-library) into every program that links the library `target`,
 # from the source tree in a build and from the package once installed.
 #
@@ -164,6 +179,10 @@ endfunction()
 # the build generates. DEFINES names macros that the source is compiled with, each defined to 1, so that one source
 # compiles into several libraries, each with a VARIABLE of its own.
 #
+# The library compiles in a target of its own, pr_slang_<VARIABLE>, which `target` depends on. It depends on nothing
+# that the build compiles, so it starts as the build does, rather than once every library that `target` links is built,
+# as a command of `target` itself would. A library that PR_SHADER_CACHE holds is copied from there.
+#
 #   pr_slang(<target> <source> VARIABLE <name> [INCLUDE <directory>...] [DEPENDS <file>...] [DEFINES <macro>...])
 function(pr_slang target source)
     cmake_parse_arguments(PARSE_ARGV 2 SLANG "" "VARIABLE" "INCLUDE;DEPENDS;DEFINES")
@@ -182,6 +201,7 @@ function(pr_slang target source)
             -DHEADER=${header}
             -DDEPFILE=${header}.d
             -DSCRATCH=${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE} -DROOT=${PROJECT_SOURCE_DIR}
+            -DCACHE=${PR_SHADER_CACHE} -DCOMPILER=${PR_SHADER_COMPILER}
             -P ${PROJECT_SOURCE_DIR}/cmake/shader_library.cmake
         DEPENDS ${source} ${PROJECT_SOURCE_DIR}/cmake/shader_library.cmake
             ${PROJECT_SOURCE_DIR}/cmake/shader_reflect.cmake
@@ -189,7 +209,8 @@ function(pr_slang target source)
         DEPFILE ${header}.d
         COMMENT "Compiling ${relative}"
         VERBATIM)
-    target_sources(${target} PRIVATE ${header})
+    add_custom_target(pr_slang_${SLANG_VARIABLE} DEPENDS ${header})
+    add_dependencies(${target} pr_slang_${SLANG_VARIABLE})
     target_include_directories(${target} PRIVATE ${PROJECT_BINARY_DIR}/slang)
 endfunction()
 
@@ -330,6 +351,7 @@ function(pr_module_tests module)
         set(tested ${module})
     endif()
     target_link_libraries(${module}_tests PRIVATE ${tested} prax::core_cpp test_main pr_warnings)
+    pr_test_code(${module}_tests)
     pr_add_tests(${module}_tests ENVIRONMENT ${MODULE_ENVIRONMENT})
 endfunction()
 
@@ -375,6 +397,7 @@ function(pr_page_tests module)
         endif()
     endif()
     target_link_libraries(${name} PRIVATE ${tested} prax::core_cpp test_main pr_warnings)
+    pr_test_code(${name})
     set(shell ${PROJECT_SOURCE_DIR}/tools/harness/page_tests.html)
     set_target_properties(${name} PROPERTIES SUFFIX ".html" PR_WEB_PAGE TRUE)
     # The tests wait for the page's work as they wait for a device's anywhere, so the program suspends while the page

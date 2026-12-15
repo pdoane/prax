@@ -22,6 +22,10 @@ constexpr uint32_t kMaxEntries = 64 * 64;
 // them stay below 2^31, and wider ranges compute in 64.
 constexpr uint32_t kNarrowRange = 18;
 
+// The least N whose DCT of 2^N entries is a function of its own for each type of registers or arrays
+// (dctLevelsOutOfLine).
+constexpr uint32_t kDctOutOfLine = 5;
+
 template <typename Acc>
 int32_t round2(Acc value, uint32_t bits) {
     if (bits == 0)
@@ -554,6 +558,9 @@ PR_NOINLINE void dctOddLevelOutOfLine(const A& a) {
     dctOddLevel<M>(a);
 }
 
+template <uint32_t N, typename A>
+void dctLevelsOutOfLine(const A& a);
+
 // The DCT of 2^N entries, for N from 2 to 6: the levels from the smallest up.
 template <uint32_t N, typename A>
 PR_FORCE_INLINE void dctLevels(const A& a) {
@@ -563,7 +570,10 @@ PR_FORCE_INLINE void dctLevels(const A& a) {
         });
         unroll<2>([&](uint32_t i) PR_FORCE_INLINE_LAMBDA { hadamard(a, i, 3 - i, false); });
     } else {
-        dctLevels<N - 1>(a);
+        if constexpr (N - 1 >= kDctOutOfLine)
+            dctLevelsOutOfLine<N - 1>(a);
+        else
+            dctLevels<N - 1>(a);
         if constexpr (N == 6)
             dctOddLevelOutOfLine<N>(a);
         else
@@ -571,6 +581,16 @@ PR_FORCE_INLINE void dctLevels(const A& a) {
         constexpr uint32_t kHalf = 1u << (N - 1);
         unroll<kHalf>([&](uint32_t i) PR_FORCE_INLINE_LAMBDA { hadamard(a, i, 2 * kHalf - 1 - i, false); });
     }
+}
+
+// The DCT of 2^N entries, out of line, for N of kDctOutOfLine and up. Like the odd level of 64 entries, their entries
+// outnumber any processor's registers, so they live in memory whether or not the DCT inlines. Each pass that runs one
+// calls this one copy for its registers' type rather than inlining its own, since the optimizer's time grows faster
+// than the size of what it compiles, and the DCTs of these sizes are the largest functions that the passes would
+// inline.
+template <uint32_t N, typename A>
+PR_NOINLINE void dctLevelsOutOfLine(const A& a) {
+    dctLevels<N>(a);
 }
 
 // The lattices of the 1D transforms of 2^N entries, as types: a pass that runs one is instantiated for it alone, and a
@@ -581,7 +601,10 @@ struct DctLattice {
 
     template <typename A>
     PR_FORCE_INLINE void operator()(const A& a) const {
-        dctLevels<N>(a);
+        if constexpr (N >= kDctOutOfLine)
+            dctLevelsOutOfLine<N>(a);
+        else
+            dctLevels<N>(a);
     }
 };
 
@@ -604,7 +627,7 @@ struct AdstLattice {
 // Runs the DCT lattice of 2^N entries on arrays, a function of its own for each size and type of arrays.
 template <uint32_t N, typename A>
 PR_NOINLINE void dctArrays(const A& a) {
-    dctLevels<N>(a);
+    DctLattice<N>{}(a);
 }
 
 // The DCT and the ADST of `permuted` arrays skip their input permutation, which inputOrder( ) gave them already.

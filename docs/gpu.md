@@ -196,7 +196,9 @@ platform builds, which a header embeds (`pr_slang` in `cmake/build.cmake`). The 
 and, for compute, its group size, which the reflection gives, so a dispatch and its shader cannot disagree. Metal and
 SPIR-V hold every entry point in one module. Direct3D 12 takes DXIL for each entry point on its own, and Direct3D 11
 takes DXBC of shader model 5.0. An entry point that reaches a resource by handle has no DXBC, so a Direct3D 11 device
-refuses a pipeline of it, as a WebGPU device does.
+refuses a pipeline of it, as a WebGPU device does. A library that a build compiled is kept in the shader cache
+(`PR_SHADER_CACHE`), which every worktree's builds share, and CI keeps with its compiler cache; a build whose source,
+includes and compilers match a cached library's copies it rather than compiling it again.
 
 A device without bindless runs only the entry points that reach their resources through slots. A renderer that
 reaches resources by handle where it can compiles its source a second time for such devices, with a macro of its own

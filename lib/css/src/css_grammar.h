@@ -121,14 +121,18 @@ constexpr uint32_t kCssGrammarTypeBits = 4;
 constexpr uint32_t kCssGrammarModifierBits = 6;
 constexpr uint32_t kCssGrammarNextBits = 8;
 
-// The positions of a node's fields, and the node made of them.
+// The positions of a node's fields.
 constexpr uint32_t kCssGrammarShiftModifier = kCssGrammarTypeBits;
 constexpr uint32_t kCssGrammarShiftNext = kCssGrammarShiftModifier + kCssGrammarModifierBits;
 constexpr uint32_t kCssGrammarShiftValue = kCssGrammarShiftNext + kCssGrammarNextBits;
-#define CSS_GRAMMAR_NODE(type, modifier, next, value)                    \
-    (uint32_t(type) | (uint32_t(modifier) << kCssGrammarShiftModifier) \
-     | (uint32_t(next) << kCssGrammarShiftNext)                        \
-     | (uint32_t(value) << kCssGrammarShiftValue))
+
+// The node made of its fields. Its casts are static_cast, not functional casts such as uint32_t(type): MSVC's time to
+// parse a table whose elements each open with a functional cast grows with the square of its length, which the
+// thousands of kCssGrammarNodes make tens of seconds.
+#define CSS_GRAMMAR_NODE(type, modifier, next, value)                                             \
+    (static_cast<uint32_t>(type) | (static_cast<uint32_t>(modifier) << kCssGrammarShiftModifier) \
+     | (static_cast<uint32_t>(next) << kCssGrammarShiftNext)                                      \
+     | (static_cast<uint32_t>(value) << kCssGrammarShiftValue))
 
 // Returns the fields of a node.
 inline CssGrammarType cssGrammarType(CssGrammarNode node) {
