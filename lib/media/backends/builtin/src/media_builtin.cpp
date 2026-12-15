@@ -503,7 +503,9 @@ void decoderDestroy(PrMediaDecoder* decoder) {
     prMemoryFree(static_cast<BuiltinDecoder*>(decoder));
 }
 
-PrStatus decoderCreate(PrMediaCodec*, const PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
+// The codec reads what a resource holds, and decodes nothing of it, whatever the caller asks to decode.
+PrStatus decoderCreate(PrMediaCodec*, const PrBlob* blob, PrMediaDecodeFlags, PrGpuDevice* PR_NULLABLE,
+        PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info) {
     info->duration = kPrF64Nan;
     // The bytes say what the resource is, whatever type it was served as
     // (mimesniff/#sniffing-in-an-audio-or-video-context).

@@ -10,11 +10,12 @@
 #include "pr/blob.h"
 #include "pr/byte_view.h"
 #include "pr/gpu.h"
+#include "pr/media_frames.h"
 #include "pr/media_segment.h"
 #include "pr/media_source.h"
-#include "pr/pixels.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
+#include "pr/texture.h"
 #include "pr/vec.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -41,20 +42,42 @@ typedef uint8_t PrMediaSupport;
 typedef struct PrMediaInfo {
     double duration;        // in seconds, or NaN if the container does not give it
     PrUVec2 videoExtent;    // the extent of the first video track as it displays, or zero if the resource has none
+
+    // How the first video track's frames, which are stored as they were coded, display: a phone's portrait video is
+    // stored on its side and turned a quarter. The frames' stored extent is `videoExtent` with its axes swapped if the
+    // orientation transposes.
+    PrTextureOrientationFlags videoOrientation;
     bool hasVideo;
     bool hasAudio;
+
+    // What decodes the video, for messages, such as VideoToolbox, Direct3D 12 Video or Media Foundation, or empty if
+    // the decoder decodes none.
+    PrStringView videoDecoder;
 } PrMediaInfo;
 
-// A decoded video frame: opaque, in sRGB. Its image is in the decoder's own format, such as a CVPixelBuffer, and the
-// decoder turns it into a texture for a device (prMediaFrameTexture).
+// A decoded video frame.
+//
+// Its picture is a still texture source (pr/texture.h) of the frame in the form that the decoder produced, Y'CbCr (a
+// planar format) or RGB, which holds the decoded frame for as long as it lives. Where the decoder's frames are on the
+// GPU already, such as VideoToolbox's IOSurfaces, the picture provides them as textures without a copy
+// (PrTextureSourceFlag_ProvidesTextures) on a device that samples them, and answers other needs with a form that it
+// reads into memory (prTextureSourceAnswer). It has the extent of the frame as it displays.
 typedef struct PrMediaFrame {
-    void* image;
+    const PrTextureSource* PR_NULLABLE picture;
     double time;            // when the frame starts to show, in seconds on the resource's timeline
-    uint64_t serial;        // distinct for each frame that a decoder returns
+    uint64_t serial;        // distinct for each frame that a decoder returns, and the same for each return of a frame
+
+    // When the next frame starts to show: its time once it is decoded, kPrF64Infinity if no frame follows, or NaN until
+    // the decoder knows. The decoder notifies its video's notifier once it knows.
+    double end;
 
     // The frame is the one that shows at the time that was asked for, rather than the last that the decoder reached on
     // its way there.
     bool current;
+
+    // What decoded the frame, for messages, as PrMediaInfo::videoDecoder names it, or empty where the decoder does not
+    // say. A decoder that hands its video to another decoder as it goes names the one that decoded each frame.
+    PrStringView decoder;
 } PrMediaFrame;
 
 // Samples of a resource's audio that one read gave.
@@ -75,21 +98,39 @@ PrMediaSupport prMediaCodecSupportsType(PrMediaCodec* codec, PrStringView type);
 // one coded frame at a time.
 PrMediaSupport prMediaCodecSupportsSourceType(PrMediaCodec* codec, PrStringView type);
 
-// Opens the resource in `blob`, and writes what it holds to `info`. The decoder retains the blob for as long as it
-// reads it, or copies what it reads where its platform takes only bytes of its own. Returns NotSupported if the codec
-// does not read the resource, and InvalidData if the resource is corrupt. On failure, `*out` is null.
-PrStatus prMediaDecoderCreate(PrMediaCodec* codec, const PrBlob* blob, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
+// What a decoder decodes: the frames of its resource's video (PrMediaVideo decodes those), its audio, both, or neither,
+// for a decoder that only reads what the resource holds. A decoder that does not decode something spends nothing on it.
+// The frames decode on the device's own video API where it decodes them (prMediaSampleDecoderCreateGpu), and otherwise
+// on the codec's decoders; with PlatformFrames, they decode on the codec's alone.
+enum {
+    PrMediaDecodeFlag_Frames = 1u << 0,
+    PrMediaDecodeFlag_Audio = 1u << 1,
+    PrMediaDecodeFlag_PlatformFrames = 1u << 2,
+    PrMediaDecodeFlag_All = PrMediaDecodeFlag_Frames | PrMediaDecodeFlag_Audio,
+};
+typedef uint8_t PrMediaDecodeFlags;
+
+// Opens the resource in `blob`, and writes what it holds to `info`. The decoder decodes what `decodes` names of it.
+// `device` is the device that draws the frames, which a codec that decodes on a GPU decodes on, so that a frame's
+// picture provides a texture of it without a copy (PrMediaFrame::picture), or null for frames in memory. The decoder
+// retains the blob for as long as it reads it, or copies what it reads where its platform takes only bytes of its own.
+// Returns NotSupported if the codec does not read the resource, and InvalidData if the resource is corrupt. On failure,
+// `*out` is null.
+PrStatus prMediaDecoderCreate(PrMediaCodec* codec, const PrBlob* blob, PrMediaDecodeFlags decodes,
+    PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
+
+// Creates a decoder of the tracks of coded frames of `sources`, such as a media source's buffers or a movie: the first
+// video track among them, and the first audio track. The decoder reads their frames as they come, on threads of its
+// own, and decodes them with the codec's sample decoders, what `decodes` names of them. A codec that decodes no samples
+// gives a decoder that decodes no frames and no audio. The sources must outlive the decoder. Writes what the tracks
+// hold to `info`, with a duration of NaN.
+PrStatus prMediaDecoderCreateFromFrames(PrMediaCodec* codec, const PrMediaFrameSource* sources, uint32_t count,
+    PrMediaDecodeFlags decodes, PrGpuDevice* PR_NULLABLE device, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out,
     PrMediaInfo* info);
 
-// Creates a decoder of the media source whose track buffers are `buffers`: the first video track among them, and the
-// first audio track. The decoder reads their frames as script appends them, on threads of its own, and decodes them
-// with the codec's sample decoders. A codec that decodes no samples gives a decoder that decodes no frames and no
-// audio. The buffers must outlive the decoder. Writes what the tracks hold to `info`, with a duration of NaN.
-PrStatus prMediaDecoderCreateFromSource(PrMediaCodec* codec, PrMediaSourceBuffer* PR_NONNULL const* PR_NONNULL buffers,
-    uint32_t count, PrMediaDecoder* PR_NULLABLE* PR_NONNULL out, PrMediaInfo* info);
-
-// Tells a decoder of a media source whether the source has ended (media-source-2/#end-of-stream-algorithm). Once it
-// has, the decoder's audio ends where the buffered audio does. Does nothing for any other decoder.
+// Tells a decoder of frames whether its sources have ended, as a media source does once script ends its stream
+// (media-source-2/#end-of-stream-algorithm) and a movie has from its start. Once they have, the decoder's audio ends
+// where the sources' audio does. Does nothing for any other decoder.
 void prMediaDecoderSetSourceEnded(PrMediaDecoder* decoder, bool ended);
 
 // Frees the decoder.
@@ -99,23 +140,12 @@ void prMediaDecoderDestroy(PrMediaDecoder* PR_NULLABLE decoder);
 bool prMediaDecoderHasFrames(const PrMediaDecoder* decoder);
 
 // Writes the frame of the video that shows at `seconds`, the last that starts at or before it, to `out`, or if that
-// frame is not decoded yet, the last frame that the decoder reached on its way there. The image is valid until the next
-// call on the decoder. Returns false if the decoder has no frame to write, or decodes no frames. In that case, the call
-// sets `out->current` if no frame will come. The call does not wait: the decoder decodes toward `seconds` on its own
-// threads, so that a later call returns the frame that shows there. A time before what the decoder kept, or far past
-// what it reached, seeks.
+// frame is not decoded yet, the last frame that the decoder reached on its way there. The caller holds a reference to
+// `out->picture`. Returns false if the decoder has no frame to write, or decodes no frames. In that case, the call sets
+// `out->current` if no frame will come. The call does not wait: the decoder decodes toward `seconds` on its own
+// threads, so that a later call returns the frame that shows there, and notifies its video's notifier when it does. A
+// time before what the decoder kept, or far past what it reached, seeks.
 bool prMediaDecoderFrame(PrMediaDecoder* decoder, double seconds, PrMediaFrame* out);
-
-// Makes `*texture` a 2D texture of one level on `device` that shows `frame`, the frame that the decoder wrote most
-// recently, and returns Ok. `*texture` is zero, or a texture made by an earlier call on the same device for a frame
-// from this decoder. The call writes the frame into that texture, or releases it and makes a new one. Work submitted
-// before the call sees the texture's previous contents.
-//
-// If the device can adopt the decoder's images (prGpuTextureAdopt), the texture wraps the image without a copy.
-// Otherwise the decoder copies the frame's texels into the texture, or draws the frame into it with a native draw.
-// Returns NotSupported if the device supports none of these, and the device's status if it cannot create the texture.
-// On failure, `*texture` is unchanged.
-PrStatus prMediaFrameTexture(PrMediaDecoder* decoder, const PrMediaFrame* frame, PrGpuDevice* device, PrGpuTexture* texture);
 
 // Starts decoding the resource's first audio track from `seconds` on a thread of the decoder's own, converted to
 // `sampleRate` and `channels`. A decoder starts at most once. Returns false if the codec decodes no audio, or the

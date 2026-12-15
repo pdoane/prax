@@ -19,6 +19,8 @@
 #include "pr/mime.h"
 #include "pr/raw_array.h"
 
+#include "media/src/media_tracks.h"
+
 namespace pr_impl {
 
 namespace {
@@ -30,137 +32,15 @@ constexpr uint32_t type(const char (&code)[5]) {
 // The longest box that the parser keeps whole, in bytes. A longer box is taken as a corrupt stream.
 constexpr uint64_t kMaxBoxBytes = uint64_t(1) << 30;
 
-// What the parser derives from a track of the movie to describe it as MSE does.
-struct MediaSegmentTrack {
-    PrMediaTrackKind kind;
-    uint32_t codecAt;               // the codecs parameter in the parser's text, as an offset and a length
-    uint32_t codecSize;
-    PrByteView config;              // in the movie's bytes
-    double timeOffset;              // in seconds, which the track's edit list moves its timestamps by
-};
-
 struct MediaSegmentParser {
     PrMediaByteStream format;
     RawArray<uint8_t> pending;      // bytes that the parser has not consumed
     uint64_t pendingAt;             // the position of the pending bytes in the stream
     PrIsobmffMovie* movie;          // the movie of the last initialization segment, or null before one
     PrIsobmffFragmentReader* fragments;
-    RawArray<MediaSegmentTrack> tracks;     // by track of the movie
-    RawArray<char> text;
-    RawArray<PrMediaTrackInfo> infos;
+    MediaTracks tracks;             // of the movie
     RawArray<PrMediaCodedFrame> frames;
 };
-
-// Appends `text` to the parser's text and returns its offset.
-uint32_t addText(MediaSegmentParser* p, PrStringView text) {
-    uint32_t at = p->text.count;
-    p->text.append(text.data, uint32_t(text.size));
-    return at;
-}
-
-void addHex(MediaSegmentParser* p, uint8_t value, bool upper) {
-    const char* digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    p->text.push(digits[value >> 4]);
-    p->text.push(digits[value & 15]);
-}
-
-void addDecimal(MediaSegmentParser* p, uint32_t value) {
-    char digits[kPrU64TextMaxBytes];
-    p->text.append(digits, uint32_t(prU64Format(value, digits, 10)));
-}
-
-// Reads the length of an MPEG-4 descriptor (ISO/IEC 14496-1, 8.3.3), in up to four bytes of seven bits each. Returns
-// false if `bytes` end first.
-bool descriptorLength(PrByteView bytes, size_t* at, uint32_t* length) {
-    *length = 0;
-    for (int i = 0; i < 4; ++i) {
-        if (*at >= bytes.size)
-            return false;
-        uint8_t byte = bytes.data[(*at)++];
-        *length = *length << 7 | (byte & 0x7f);
-        if ((byte & 0x80) == 0)
-            break;
-    }
-    return true;
-}
-
-// Reads an esds box's ES descriptor: the object type of its decoder and its decoder specific info, which for AAC is an
-// AudioSpecificConfig. Names the codec as the codecs parameter does (mp4a.40.2), and sets the track's config.
-void readEsds(MediaSegmentParser* p, PrByteView esds, MediaSegmentTrack* track) {
-    PrIsobmffFullBox box{};
-    if (!prIsobmffFullBoxRead(esds, &box))
-        return;
-    PrByteView d = box.fields;
-    size_t at = 0;
-    uint32_t length = 0;
-    if (d.size < 1 || d.data[at++] != 3 || !descriptorLength(d, &at, &length) || d.size - at < 3)
-        return;
-    at += 2;
-    uint8_t flags = d.data[at++];
-    at += (flags & 0x80) != 0 ? 2 : 0;
-    if ((flags & 0x40) != 0 && at < d.size)
-        at += 1 + d.data[at];
-    at += (flags & 0x20) != 0 ? 2 : 0;
-    if (at >= d.size || d.data[at++] != 4 || !descriptorLength(d, &at, &length) || at >= d.size)
-        return;
-    uint8_t objectType = d.data[at++];
-    at += 12;
-    track->codecAt = addText(p, "mp4a.");
-    addHex(p, objectType, false);
-    if (at < d.size && d.data[at++] == 5 && descriptorLength(d, &at, &length) && length != 0 && length <= d.size - at) {
-        track->config = PrByteView{d.data + at, length};
-        // The audio object type, five bits, or six more past 31 (ISO/IEC 14496-3, 1.6.2.1).
-        uint32_t audioType = d.data[at] >> 3;
-        if (audioType == 31 && length >= 2)
-            audioType = 32 + ((uint32_t(d.data[at] & 7) << 3) | (d.data[at + 1] >> 5));
-        if (objectType == 0x40) {
-            p->text.push('.');
-            addDecimal(p, audioType);
-        }
-    }
-    track->codecSize = p->text.count - track->codecAt;
-}
-
-// Describes a track by its first sample entry: the codecs parameter that names it and its configuration record.
-void describeEntry(MediaSegmentParser* p, const PrIsobmffSampleEntry& entry, MediaSegmentTrack* track) {
-    char name[4] = {char(entry.format >> 24), char(entry.format >> 16), char(entry.format >> 8), char(entry.format)};
-    PrIsobmffBox child{};
-    if ((entry.format == type("avc1") || entry.format == type("avc3")) &&
-            prIsobmffBoxFind(entry.children, type("avcC"), &child) && child.payload.size >= 4) {
-        track->codecAt = addText(p, PrStringView{name, 4});
-        p->text.push('.');
-        for (int i = 1; i <= 3; ++i)
-            addHex(p, child.payload.data[i], true);
-        track->codecSize = p->text.count - track->codecAt;
-        track->config = child.payload;
-        return;
-    }
-    if (entry.format == type("mp4a") && prIsobmffBoxFind(entry.children, type("esds"), &child)) {
-        readEsds(p, child.payload, track);
-        if (track->codecSize != 0)
-            return;
-    }
-    // Any other codec is named by its sample entry's type, in lowercase.
-    track->codecAt = p->text.count;
-    for (char c : name)
-        p->text.push(prAsciiLower(c));
-    track->codecSize = 4;
-}
-
-// Returns the seconds by which a track's edit list moves its timestamps (ISO/IEC 14496-12, 8.6.6): the empty edits
-// before its first edit of media delay it, and that edit's media time advances it.
-double timeOffsetOf(const PrIsobmffTrack& track, uint32_t movieTimescale) {
-    uint64_t empty = 0;
-    for (uint32_t i = 0; i < track.editCount; ++i) {
-        const PrIsobmffEdit& edit = track.edits[i];
-        if (edit.mediaTime == -1) {
-            empty += edit.duration;
-            continue;
-        }
-        return double(empty) / movieTimescale - double(edit.mediaTime) / track.timescale;
-    }
-    return double(empty) / movieTimescale;
-}
 
 // Reads a moov box into the parser's movie and reports its tracks as an initialization segment. Returns false if the
 // box is not a movie.
@@ -176,43 +56,13 @@ bool readMovie(MediaSegmentParser* p, PrByteView payload, const PrMediaSegmentHa
     prIsobmffMovieDestroy(p->movie);
     p->movie = movie;
     p->fragments = prIsobmffFragmentReaderCreate(movie, nullptr);
-    p->tracks.clear();
-    p->text.clear();
-    p->infos.clear();
+    mediaTracksDescribe(&p->tracks, movie);
     const PrIsobmffMovieInfo* info = prIsobmffMovieInfo(movie);
-    for (uint32_t i = 0; i < prIsobmffMovieTrackCount(movie); ++i) {
-        const PrIsobmffTrack* track = prIsobmffMovieTrack(movie, i);
-        MediaSegmentTrack& described = p->tracks.emplace();
-        described = MediaSegmentTrack{.timeOffset = timeOffsetOf(*track, info->timescale)};
-        if (track->handler == type("vide"))
-            described.kind = PrMediaTrackKind_Video;
-        else if (track->handler == type("soun"))
-            described.kind = PrMediaTrackKind_Audio;
-        describeEntry(p, track->entries[0], &described);
-    }
-    for (uint32_t i = 0; i < p->tracks.count; ++i) {
-        const PrIsobmffTrack* track = prIsobmffMovieTrack(movie, i);
-        const MediaSegmentTrack& described = p->tracks.data[i];
-        const PrIsobmffSampleEntry& entry = track->entries[0];
-        // und, for undetermined, is no language.
-        PrStringView language{track->language, 3};
-        bool undetermined = language == "und" || track->language[0] == 0x60;
-        p->infos.push(PrMediaTrackInfo{
-            .id = track->id,
-            .kind = described.kind,
-            .codec = PrStringView{p->text.data + described.codecAt, described.codecSize},
-            .language = undetermined ? PrStringView{} : language,
-            .config = described.config,
-            .extent = described.kind == PrMediaTrackKind_Video ? entry.extent : PrUVec2{},
-            .sampleRate = described.kind == PrMediaTrackKind_Audio ? uint32_t(entry.sampleRate) : 0,
-            .channels = described.kind == PrMediaTrackKind_Audio ? entry.channels : 0,
-        });
-    }
     uint64_t duration = info->fragmentDuration != 0 ? info->fragmentDuration : info->duration;
     PrMediaInitSegment segment{
         .duration = duration != 0 ? double(duration) / info->timescale : kPrF64Nan,
-        .trackCount = p->infos.count,
-        .tracks = p->infos.data,
+        .trackCount = p->tracks.infos.count,
+        .tracks = p->tracks.infos.data,
     };
     handlers->initSegment(handlers->context, &segment);
     return true;
@@ -229,20 +79,17 @@ bool readFragment(MediaSegmentParser* p, size_t at, size_t end, PrByteView paylo
     for (uint32_t i = 0; i < prIsobmffFragmentReaderTrackCount(p->fragments); ++i) {
         const PrIsobmffFragmentTrack* fragment = prIsobmffFragmentReaderTrack(p->fragments, i);
         const PrIsobmffTrack* track = prIsobmffMovieTrack(p->movie, fragment->track);
-        const MediaSegmentTrack& described = p->tracks.data[fragment->track];
-        double timescale = track->timescale;
         for (uint32_t k = 0; k < fragment->sampleCount; ++k) {
             const PrIsobmffSample& sample = fragment->samples[k];
             if (sample.offset < start || sample.offset - start > end - at || sample.size > end - at - (sample.offset - start))
                 return false;
-            double decode = double(sample.decodeTime) / timescale + described.timeOffset;
+            MediaSampleTimes times = mediaTracksSampleTimes(&p->tracks, p->movie, fragment->track, sample);
             p->frames.push(PrMediaCodedFrame{
                 .track = track->id,
-                .presentation = decode + double(sample.compositionOffset) / timescale,
-                .decode = decode,
-                .duration = double(sample.duration) / timescale,
-                // Every audio frame decodes on its own.
-                .key = described.kind == PrMediaTrackKind_Audio || prIsobmffSampleIsSync(&sample),
+                .presentation = times.presentation,
+                .decode = times.decode,
+                .duration = times.duration,
+                .key = times.key,
                 .bytes = PrByteView{p->pending.data + at + (sample.offset - start), sample.size},
             });
         }
@@ -356,9 +203,7 @@ void prMediaSegmentParserDestroy(PrMediaSegmentParser* PR_NULLABLE parser) {
     prIsobmffFragmentReaderDestroy(parser->fragments);
     prIsobmffMovieDestroy(parser->movie);
     parser->pending.reset();
-    parser->tracks.reset();
-    parser->text.reset();
-    parser->infos.reset();
+    mediaTracksReset(&parser->tracks);
     parser->frames.reset();
     prMemoryFree(parser);
 }
