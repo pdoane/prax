@@ -35,8 +35,9 @@ constexpr uint32_t kMvStackSize = kAv1MaxRefMvStackSize;
 struct Tile {
     Av1TileDecoder& decoder;
     Av1SymbolDecoder symbols;
-    const Av1SequenceHeader& sequence;
-    const Av1FrameHeader& header;
+    const PrAv1SequenceHeader& sequence;
+    const PrAv1FrameHeader& header;
+    const Av1Segments& segments;
     Av1FrameState& state;
     Av1Reconstructor& reconstructor;
 
@@ -277,17 +278,17 @@ int32_t decodeSignedSubexpWithRefBool(Tile& t, int32_t low, int32_t high, uint32
 // Reads read_lr_unit( plane, unitRow, unitCol ).
 void readLrUnit(Tile& t, uint32_t plane, uint32_t unitRow, uint32_t unitCol) {
     Av1Cdfs& cdfs = t.decoder.cdfs;
-    const Av1RestorationType frameType = t.header.restoration.types[plane];
-    Av1RestorationType type = Av1RestorationType_None;
-    if (frameType == Av1RestorationType_Wiener)
-        type = readSymbol(t, cdfs.useWiener) != 0 ? Av1RestorationType_Wiener : Av1RestorationType_None;
-    else if (frameType == Av1RestorationType_Sgrproj)
-        type = readSymbol(t, cdfs.useSgrproj) != 0 ? Av1RestorationType_Sgrproj : Av1RestorationType_None;
+    const PrAv1RestorationType frameType = t.header.restoration.types[plane];
+    PrAv1RestorationType type = PrAv1RestorationType_None;
+    if (frameType == PrAv1RestorationType_Wiener)
+        type = readSymbol(t, cdfs.useWiener) != 0 ? PrAv1RestorationType_Wiener : PrAv1RestorationType_None;
+    else if (frameType == PrAv1RestorationType_Sgrproj)
+        type = readSymbol(t, cdfs.useSgrproj) != 0 ? PrAv1RestorationType_Sgrproj : PrAv1RestorationType_None;
     else
-        type = Av1RestorationType(readSymbol(t, cdfs.restorationType));
+        type = PrAv1RestorationType(readSymbol(t, cdfs.restorationType));
     Av1RestorationUnit& unit = t.state.restorationUnits[plane][size_t(unitRow) * t.state.restorationCols[plane] + unitCol];
     unit = Av1RestorationUnit{.type = type};
-    if (type == Av1RestorationType_Wiener) {
+    if (type == PrAv1RestorationType_Wiener) {
         for (uint32_t pass = 0; pass < 2; ++pass) {
             const uint32_t firstCoeff = plane > 0 ? 1 : 0;
             for (uint32_t j = firstCoeff; j < uint32_t(kAv1WienerCoeffs); ++j) {
@@ -297,7 +298,7 @@ void readLrUnit(Tile& t, uint32_t plane, uint32_t unitRow, uint32_t unitCol) {
                 t.refLrWiener[plane][pass][j] = int8_t(v);
             }
         }
-    } else if (type == Av1RestorationType_Sgrproj) {
+    } else if (type == PrAv1RestorationType_Sgrproj) {
         const uint32_t set = readLiteral(t, kAv1SgrprojParamsBits);
         unit.sgrSet = uint8_t(set);
         for (uint32_t i = 0; i < 2; ++i) {
@@ -317,13 +318,13 @@ void readLrUnit(Tile& t, uint32_t plane, uint32_t unitRow, uint32_t unitCol) {
 
 // Reads read_lr( r, c, bSize ): the loop restoration units whose top-left sample lies in the superblock.
 void readLr(Tile& t, uint32_t row, uint32_t col, Av1BlockSize size) {
-    const Av1FrameHeader& h = t.header;
+    const PrAv1FrameHeader& h = t.header;
     if (h.allowIntrabc)
         return;
     const uint32_t w = kAv1Num4x4BlocksWide[size];
     const uint32_t hgt = kAv1Num4x4BlocksHigh[size];
     for (uint32_t plane = 0; plane < t.planeCount; ++plane) {
-        if (h.restoration.types[plane] == Av1RestorationType_None)
+        if (h.restoration.types[plane] == PrAv1RestorationType_None)
             continue;
         const uint32_t subX = plane > 0 ? t.subsamplingX : 0;
         const uint32_t subY = plane > 0 ? t.subsamplingY : 0;
@@ -336,7 +337,7 @@ void readLr(Tile& t, uint32_t row, uint32_t col, Av1BlockSize size) {
         uint32_t denominator = unitSize;
         if (h.useSuperres) {
             numerator = (uint32_t(kAv1MiSize) >> subX) * h.superresDenom;
-            denominator = unitSize * uint32_t(kAv1SuperresNum);
+            denominator = unitSize * uint32_t(kPrAv1SuperresNum);
         }
         const uint32_t unitColStart = (col * numerator + denominator - 1) / denominator;
         const uint32_t unitColEnd = min(unitCols, ((col + w) * numerator + denominator - 1) / denominator);
@@ -374,7 +375,7 @@ int32_t negDeinterleave(int32_t diff, int32_t ref, int32_t max) {
 
 // Reads intra_segment_id( ) (AV1 5.11.8, 5.11.9). Returns false for a segment past LastActiveSegId.
 bool readIntraSegmentId(Tile& t, Block& b) {
-    const Av1SegmentationParams& seg = t.header.segmentation;
+    const PrAv1Segmentation& seg = t.header.segmentation;
     b.segmentId = 0;
     if (seg.enabled) {
         const int32_t prevUL = b.availU && b.availL ? modeInfo(t, b.miRow - 1, b.miCol - 1).segmentId : -1;
@@ -403,7 +404,7 @@ bool readIntraSegmentId(Tile& t, Block& b) {
             return false;
         b.segmentId = uint8_t(segmentId);
     }
-    b.lossless = t.header.lossless[b.segmentId];
+    b.lossless = t.segments.lossless[b.segmentId];
     return true;
 }
 
@@ -424,7 +425,7 @@ void readSkip(Tile& t, Block& b) {
 // Reads read_cdef( ) (AV1 5.11.56): the CDEF preset of the 64x64 block that the block starts, which covers each 64x64
 // block of a larger one.
 void readCdef(Tile& t, const Block& b) {
-    const Av1FrameHeader& h = t.header;
+    const PrAv1FrameHeader& h = t.header;
     if (b.skip || h.codedLossless || !t.sequence.enableCdef || h.allowIntrabc)
         return;
     Av1FrameState& s = t.state;
@@ -465,7 +466,7 @@ void readDeltaQIndex(Tile& t, const Block& b) {
 
 // Reads read_delta_lf( ) (AV1 5.11.13).
 void readDeltaLf(Tile& t, const Block& b) {
-    const Av1DeltaParams& delta = t.header.delta;
+    const PrAv1Delta& delta = t.header.delta;
     if ((b.size == t.sbSize && b.skip) || !t.readDeltas || !delta.lfPresent)
         return;
     uint32_t frameLfCount = 1;
@@ -893,7 +894,7 @@ bool assignMv(Tile& t, Block& b) {
 
 // Reads intra_frame_mode_info( ) (AV1 5.11.7).
 bool readIntraFrameModeInfo(Tile& t, Block& b) {
-    const Av1FrameHeader& h = t.header;
+    const PrAv1FrameHeader& h = t.header;
     Av1Cdfs& cdfs = t.decoder.cdfs;
     b.skip = false;
     if (h.segmentation.segIdPreSkip && !readIntraSegmentId(t, b))
@@ -1098,7 +1099,7 @@ void readTxSize(Tile& t, Block& b, bool allowSelect) {
     const Av1TxSize maxRectTxSize = kAv1MaxTxSizeRect[b.size];
     const uint32_t maxTxDepth = kAv1BlockMaxTxDepth[b.size];
     b.txSize = maxRectTxSize;
-    if (b.size == Av1BlockSize_4x4 || !allowSelect || t.header.txMode != Av1TxMode_Select)
+    if (b.size == Av1BlockSize_4x4 || !allowSelect || t.header.txMode != PrAv1TxMode_Select)
         return;
     const uint32_t maxTxWidth = kAv1TxWidth[maxRectTxSize];
     const uint32_t maxTxHeight = kAv1TxHeight[maxRectTxSize];
@@ -1160,7 +1161,7 @@ void readVarTxSize(Tile& t, Block& b, uint32_t row, uint32_t col, Av1TxSize txSi
 
 // Reads read_block_tx_size( ) (AV1 5.11.16).
 void readBlockTxSize(Tile& t, Block& b) {
-    if (t.header.txMode == Av1TxMode_Select && b.size > Av1BlockSize_4x4 && b.isInter && !b.skip && !b.lossless) {
+    if (t.header.txMode == PrAv1TxMode_Select && b.size > Av1BlockSize_4x4 && b.isInter && !b.skip && !b.lossless) {
         const Av1TxSize maxTxSize = kAv1MaxTxSizeRect[b.size];
         const uint32_t txW4 = kAv1TxWidth[maxTxSize] / uint32_t(kAv1MiSize);
         const uint32_t txH4 = kAv1TxHeight[maxTxSize] / uint32_t(kAv1MiSize);
@@ -1246,7 +1247,7 @@ void setTxTypes(Tile& t, uint32_t x4, uint32_t y4, Av1TxSize txSize, Av1TxType t
 // Reads transform_type( x4, y4, txSz ) (AV1 5.11.47).
 void readTransformType(Tile& t, const Block& b, uint32_t x4, uint32_t y4, Av1TxSize txSize) {
     const Av1TxSet set = txSet(t, b, txSize);
-    const Av1FrameHeader& h = t.header;
+    const PrAv1FrameHeader& h = t.header;
     uint32_t qindex = h.quantization.baseQIdx;
     if (h.segmentation.enabled)
         qindex = av1QIndex(h, b.segmentId, t.currentQIndex, true);
@@ -1747,7 +1748,7 @@ bool readCoeffs(Tile& t, const Block& b, uint32_t plane, uint32_t startX, uint32
             readTransformType(t, b, x4, y4, txSize);
         planeTxType = computeTxType(t, b, plane, txSize, x4, y4);
         const Av1TxClass tc = txClass(planeTxType);
-        const uint8_t qmLevel = t.header.quantization.usingQmatrix ? t.header.segQmLevels[plane][b.segmentId] : 15;
+        const uint8_t qmLevel = t.header.quantization.usingQmatrix ? t.segments.qmLevels[plane][b.segmentId] : 15;
         const Av1Dequantization dequantization = av1Dequantization(txSize, planeTxType, plane,
             b.dequantizer.dc[plane], b.dequantizer.ac[plane], qmLevel, t.bitDepth);
         scan = coeffScan(txSize, planeTxType);
@@ -2145,11 +2146,11 @@ bool decodeBlock(Tile& t, uint32_t row, uint32_t col, Av1BlockSize size) {
     readBlockTxSize(t, b);
     if (b.skip)
         resetBlockContext(t, b);
-    const Av1FrameHeader& h = t.header;
+    const PrAv1FrameHeader& h = t.header;
     if (h.delta.qPresent)
         b.dequantizer = av1Dequantizer(h, t.bitDepth, b.segmentId, t.currentQIndex);
     else
-        b.dequantizer = h.dequantizers[b.segmentId];
+        b.dequantizer = t.segments.dequantizers[b.segmentId];
 
     // The mode info within the frame. A block past the frame's edge stores none past it, where nothing reads it. The
     // block's prediction and residual read only its modes and references of what it stores, and only the blocks after
@@ -2381,7 +2382,7 @@ bool decodeTile(Tile& t) {
 
 } // namespace
 
-uint64_t av1TileDecoderBytes(const Av1FrameHeader& header) {
+uint64_t av1TileDecoderBytes(const PrAv1FrameHeader& header) {
     const uint32_t columns = header.miCols + kContextPadding;
     const uint32_t rows = header.miRows + kContextPadding;
     const uint64_t contextBytes = alignUp(uint64_t(columns), kArrayAlignment) * 6 +
@@ -2391,7 +2392,7 @@ uint64_t av1TileDecoderBytes(const Av1FrameHeader& header) {
     return contextBytes + paletteBytes;
 }
 
-PrStatus av1TileDecoderAllocate(Av1TileDecoder& decoder, const Av1FrameHeader& header, Av1Budget& budget) {
+PrStatus av1TileDecoderAllocate(Av1TileDecoder& decoder, const PrAv1FrameHeader& header, Av1Budget& budget) {
     const uint32_t columns = header.miCols + kContextPadding;
     const uint32_t rows = header.miRows + kContextPadding;
     const uint64_t total = av1TileDecoderBytes(header);
@@ -2440,16 +2441,19 @@ void av1TileDecoderFree(Av1TileDecoder& decoder, Av1Budget& budget) {
     decoder.rows = 0;
 }
 
-PrStatus av1TileDecode(Av1TileDecoder& decoder, const Av1Tile& tile, const Av1SequenceHeader& sequence,
-        const Av1FrameHeader& header, Av1FrameState& state, Av1Reconstructor& reconstructor) {
+PrStatus av1TileDecode(Av1TileDecoder& decoder, const PrAv1Tile& tile, const PrAv1SequenceHeader& sequence,
+        const PrAv1FrameHeader& header, Av1FrameState& state, Av1Reconstructor& reconstructor) {
     PR_ASSERT(decoder.columns >= header.miCols + kContextPadding && decoder.rows >= header.miRows + kContextPadding);
-    const Av1ColorConfig& color = sequence.color;
+    const PrAv1ColorConfig& color = sequence.color;
     const bool use128 = sequence.use128x128Superblock;
+    Av1Segments segments = {};
+    av1SegmentsDerive(sequence, header, &segments);
     Tile t = {
         .decoder = decoder,
         .symbols = av1SymbolDecoderCreate(tile.data, header.disableCdfUpdate),
         .sequence = sequence,
         .header = header,
+        .segments = segments,
         .state = state,
         .reconstructor = reconstructor,
         .miRowStart = int32_t(tile.miRowStart),

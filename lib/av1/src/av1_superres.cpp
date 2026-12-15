@@ -31,7 +31,7 @@ inline uint16_t clipSum(int32_t sum, int32_t pixelMax) {
 
 // Upscales each plane of `frame`, whose samples are of type `Pixel`, into `out`.
 template <typename Pixel>
-void superres(Av1Frame& out, const Av1Frame& frame, const Av1FrameHeader& header, const Av1ColorConfig& color) {
+void superres(Av1FrameBuffer& out, const Av1FrameBuffer& frame, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color) {
     for (uint32_t plane = 0; plane < frame.format.planeCount; ++plane) {
         const uint32_t subX = plane == 0 ? 0 : color.subsamplingX;
         const uint32_t subY = plane == 0 ? 0 : color.subsamplingY;
@@ -46,7 +46,7 @@ void superres(Av1Frame& out, const Av1Frame& frame, const Av1FrameHeader& header
 
 } // namespace
 
-Av1SuperresPlane av1SuperresPlane(const Av1FrameHeader& header, uint32_t subX) {
+Av1SuperresPlane av1SuperresPlane(const PrAv1FrameHeader& header, uint32_t subX) {
     const int32_t downscaled = int32_t((header.frameWidth + subX) >> subX);
     const int32_t upscaled = int32_t((header.upscaledWidth + subX) >> subX);
     const int32_t stepX = ((downscaled << kAv1SuperresScaleBits) + upscaled / 2) / upscaled;
@@ -99,7 +99,8 @@ template void av1SuperresUpscaleRow<uint8_t>(uint8_t* out, const uint8_t* row, c
 template void av1SuperresUpscaleRow<uint16_t>(uint16_t* out, const uint16_t* row, const Av1SuperresPlane& plane,
     uint32_t bitDepth);
 
-void av1Superres(Av1Frame& out, const Av1Frame& frame, const Av1FrameHeader& header, const Av1ColorConfig& color) {
+void av1Superres(Av1FrameBuffer& out, const Av1FrameBuffer& frame, const PrAv1FrameHeader& header,
+        const PrAv1ColorConfig& color) {
     if (frame.format.sampleBytes == 1)
         superres<uint8_t>(out, frame, header, color);
     else

@@ -30,13 +30,13 @@ struct Av1EdgeMasks {
 };
 
 // Returns true if the frame's loop filter runs (AV1 7.4): it has a level for luma's vertical or horizontal edges.
-bool av1LoopFilterIsOn(const Av1FrameHeader& header);
+bool av1LoopFilterIsOn(const PrAv1FrameHeader& header);
 
 // Returns the level of the filter of a block of `segmentId` and `deltaLf`, its DeltaLFs, across the edges of `plane` in
 // the direction of `pass`, 0 for vertical edges and 1 for horizontal ones (AV1 7.14.4, 7.14.5). Every block of a frame
 // without references is intra.
-uint32_t av1LoopFilterLevel(const Av1FrameHeader& header, uint32_t segmentId, const int8_t (&deltaLf)[kAv1FrameLfCount],
-    uint32_t plane, uint32_t pass);
+uint32_t av1LoopFilterLevel(const PrAv1FrameHeader& header, uint32_t segmentId,
+    const int8_t (&deltaLf)[kAv1FrameLfCount], uint32_t plane, uint32_t pass);
 
 // Returns the limits of a filter at `level` of `sharpness`, for samples of `bitDepth` (AV1 7.14.4).
 Av1EdgeLimits av1EdgeLimits(uint32_t level, uint32_t sharpness, uint32_t bitDepth);
@@ -50,7 +50,8 @@ Av1EdgeMasks av1EdgeMasks(const Pixel* PR_NONNULL samples, ptrdiff_t step, uint3
 
 // Filters the edges of `frame`, which is CurrFrame, in place (AV1 7.14.1): each plane's vertical edges, then its
 // horizontal edges. The caller runs it only if av1LoopFilterIsOn.
-void av1LoopFilter(Av1Frame& frame, const Av1FrameState& state, const Av1FrameHeader& header, const Av1ColorConfig& color);
+void av1LoopFilter(Av1FrameBuffer& frame, const Av1FrameState& state, const PrAv1FrameHeader& header,
+    const PrAv1ColorConfig& color);
 
 } // namespace pr_impl
 

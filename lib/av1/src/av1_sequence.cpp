@@ -9,7 +9,7 @@ namespace pr_impl {
 namespace {
 
 // Reads color_config() (AV1 5.5.2).
-bool readColorConfig(Av1BitReader& reader, uint8_t profile, Av1ColorConfig* out) {
+bool readColorConfig(Av1BitReader& reader, uint8_t profile, PrAv1ColorConfig* out) {
     const bool highBitdepth = av1BitsReadFlag(reader);
     if (profile == 2 && highBitdepth)
         out->bitDepth = av1BitsReadFlag(reader) ? 12 : 10;
@@ -17,7 +17,8 @@ bool readColorConfig(Av1BitReader& reader, uint8_t profile, Av1ColorConfig* out)
         out->bitDepth = highBitdepth ? 10 : 8;
     out->monochrome = profile == 1 ? false : av1BitsReadFlag(reader);
     out->planeCount = out->monochrome ? 1 : 3;
-    if (av1BitsReadFlag(reader)) {
+    out->colorDescriptionPresent = av1BitsReadFlag(reader);
+    if (out->colorDescriptionPresent) {
         out->primaries = Av1ColorPrimaries(av1BitsRead(reader, 8));
         out->transfer = Av1TransferCharacteristics(av1BitsRead(reader, 8));
         out->matrix = Av1MatrixCoefficients(av1BitsRead(reader, 8));
@@ -65,9 +66,9 @@ bool readColorConfig(Av1BitReader& reader, uint8_t profile, Av1ColorConfig* out)
 
 } // namespace
 
-PrStatus av1SequenceHeaderRead(PrByteView payload, Av1SequenceHeader* out) {
+PrStatus av1SequenceHeaderRead(PrByteView payload, PrAv1SequenceHeader* out) {
     Av1BitReader reader = av1BitReaderCreate(payload);
-    Av1SequenceHeader header = {};
+    PrAv1SequenceHeader header = {};
     header.profile = uint8_t(av1BitsRead(reader, 3));
     header.stillPicture = av1BitsReadFlag(reader);
     header.reducedStillPictureHeader = av1BitsReadFlag(reader);
@@ -81,13 +82,17 @@ PrStatus av1SequenceHeaderRead(PrByteView payload, Av1SequenceHeader* out) {
         header.timingInfoPresent = av1BitsReadFlag(reader);
         if (header.timingInfoPresent) {
             // timing_info() (AV1 5.5.3).
-            const uint32_t unitsInDisplayTick = av1BitsRead(reader, 32);
-            const uint32_t timeScale = av1BitsRead(reader, 32);
-            if (unitsInDisplayTick == 0 || timeScale == 0)
+            header.unitsInDisplayTick = av1BitsRead(reader, 32);
+            header.timeScale = av1BitsRead(reader, 32);
+            if (header.unitsInDisplayTick == 0 || header.timeScale == 0)
                 return PrStatus_InvalidData;
             header.equalPictureInterval = av1BitsReadFlag(reader);
-            if (header.equalPictureInterval && av1BitsReadUvlc(reader) == 0xFFFFFFFFu)
-                return PrStatus_InvalidData;
+            if (header.equalPictureInterval) {
+                const uint32_t ticksMinus1 = av1BitsReadUvlc(reader);
+                if (ticksMinus1 == 0xFFFFFFFFu)
+                    return PrStatus_InvalidData;
+                header.ticksPerPicture = ticksMinus1 + 1;
+            }
             header.decoderModelInfoPresent = av1BitsReadFlag(reader);
             if (header.decoderModelInfoPresent) {
                 // decoder_model_info() (AV1 5.5.4).
@@ -97,10 +102,10 @@ PrStatus av1SequenceHeaderRead(PrByteView payload, Av1SequenceHeader* out) {
                 header.framePresentationTimeLength = uint8_t(av1BitsRead(reader, 5) + 1);
             }
         }
-        const bool initialDisplayDelayPresent = av1BitsReadFlag(reader);
+        header.initialDisplayDelayPresent = av1BitsReadFlag(reader);
         header.operatingPointCount = av1BitsRead(reader, 5) + 1;
         for (uint32_t i = 0; i < header.operatingPointCount; ++i) {
-            Av1OperatingPoint& point = header.operatingPoints[i];
+            PrAv1OperatingPoint& point = header.operatingPoints[i];
             point.idc = uint16_t(av1BitsRead(reader, 12));
             for (uint32_t j = 0; j < i; ++j) {
                 if (header.operatingPoints[j].idc == point.idc)
@@ -117,7 +122,7 @@ PrStatus av1SequenceHeaderRead(PrByteView payload, Av1SequenceHeader* out) {
                     av1BitsRead(reader, 1);
                 }
             }
-            if (initialDisplayDelayPresent && av1BitsReadFlag(reader))
+            if (header.initialDisplayDelayPresent && av1BitsReadFlag(reader))
                 av1BitsRead(reader, 4);     // initial_display_delay_minus_1
         }
     }
@@ -136,8 +141,8 @@ PrStatus av1SequenceHeaderRead(PrByteView payload, Av1SequenceHeader* out) {
     header.use128x128Superblock = av1BitsReadFlag(reader);
     header.enableFilterIntra = av1BitsReadFlag(reader);
     header.enableIntraEdgeFilter = av1BitsReadFlag(reader);
-    header.forceScreenContentTools = kAv1SelectScreenContentTools;
-    header.forceIntegerMv = kAv1SelectIntegerMv;
+    header.forceScreenContentTools = kPrAv1SelectScreenContentTools;
+    header.forceIntegerMv = kPrAv1SelectIntegerMv;
     if (!header.reducedStillPictureHeader) {
         header.enableInterintraCompound = av1BitsReadFlag(reader);
         header.enableMaskedCompound = av1BitsReadFlag(reader);

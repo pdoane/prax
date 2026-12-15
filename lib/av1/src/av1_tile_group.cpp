@@ -6,7 +6,8 @@
 
 namespace pr_impl {
 
-PrStatus av1TileGroupRead(PrByteView payload, const Av1TileInfo& tileInfo, bool inFrameObu, uint32_t* nextTile, Av1Tile* tiles) {
+PrStatus av1TileGroupRead(PrByteView payload, const PrAv1TileInfo& tileInfo, bool inFrameObu, uint32_t* nextTile,
+        PrAv1Tile* tiles) {
     Av1BitReader reader = av1BitReaderCreate(payload);
     const uint32_t tileCount = tileInfo.cols * tileInfo.rows;
     uint32_t start = 0;
@@ -42,7 +43,7 @@ PrStatus av1TileGroupRead(PrByteView payload, const Av1TileInfo& tileInfo, bool 
             return PrStatus_InvalidData;
         const uint32_t row = tile / tileInfo.cols;
         const uint32_t col = tile % tileInfo.cols;
-        tiles[tile] = Av1Tile{
+        tiles[tile] = PrAv1Tile{
             .data = {rest.data + at, size},
             .miRowStart = tileInfo.miRowStarts[row],
             .miRowEnd = tileInfo.miRowStarts[row + 1],

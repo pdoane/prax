@@ -24,7 +24,7 @@ struct Av1SuperresPlane {
 };
 
 // Returns the upscaling of the rows of a plane subsampled by `subX` of a frame of `header`, which uses superres.
-Av1SuperresPlane av1SuperresPlane(const Av1FrameHeader& header, uint32_t subX);
+Av1SuperresPlane av1SuperresPlane(const PrAv1FrameHeader& header, uint32_t subX);
 
 // Writes the upscaling of `row`, a row of source samples, to the `plane.width` samples of `out`. Samples are of type
 // `Pixel`, uint8_t or uint16_t, and of `bitDepth` bits.
@@ -33,7 +33,8 @@ void av1SuperresUpscaleRow(Pixel* PR_NONNULL out, const Pixel* PR_NONNULL row, c
 
 // Writes the upscaling of `frame`, which is CdefFrame, to `out`, which is UpscaledCdefFrame and holds the frame at its
 // upscaled width (AV1 7.16). The caller runs it only if the frame uses superres.
-void av1Superres(Av1Frame& out, const Av1Frame& frame, const Av1FrameHeader& header, const Av1ColorConfig& color);
+void av1Superres(Av1FrameBuffer& out, const Av1FrameBuffer& frame, const PrAv1FrameHeader& header,
+    const PrAv1ColorConfig& color);
 
 } // namespace pr_impl
 

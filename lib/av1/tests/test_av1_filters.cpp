@@ -28,10 +28,10 @@ constexpr Av1FrameFormat kMono8 = {.planeCount = 1, .sampleBytes = 1};
 // transform, none skipped.
 struct TestFrame {
     Av1Budget budget = {.limit = 1u << 20};
-    Av1Frame frame = {};
+    Av1FrameBuffer frame = {};
     Av1FrameState state = {};
-    Av1FrameHeader header = {};
-    Av1ColorConfig color = {};
+    PrAv1FrameHeader header = {};
+    PrAv1ColorConfig color = {};
 
     explicit TestFrame(uint8_t value) {
         color.bitDepth = 8;
@@ -103,7 +103,7 @@ EdgeSamples edgeOf(uint16_t p, uint16_t q) {
 using namespace pr_impl;
 
 TEST_CASE("a loop filter level adds the block's delta, its segment's feature and the intra reference's delta") {
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     header.loopFilter.levels[0] = 10;
     header.loopFilter.levels[1] = 20;
     header.loopFilter.levels[2] = 30;
@@ -116,7 +116,7 @@ TEST_CASE("a loop filter level adds the block's delta, its segment's feature and
 
     // The intra reference's delta is scaled by 2 from level 32.
     header.loopFilter.deltaEnabled = true;
-    header.loopFilter.refDeltas[Av1RefFrame_Intra] = 1;
+    header.loopFilter.refDeltas[PrAv1RefFrame_Intra] = 1;
     CHECK(av1LoopFilterLevel(header, 0, deltaLf, 0, 0) == 11);
     CHECK(av1LoopFilterLevel(header, 0, deltaLf, 2, 0) == 42);
     header.loopFilter.deltaEnabled = false;
@@ -281,7 +281,7 @@ TEST_CASE("CDEF filters a block's samples toward their neighbors, except at the 
 }
 
 TEST_CASE("superres keeps a flat row flat, and upscales a ramp to a ramp of twice its length") {
-    Av1FrameHeader header = {};
+    PrAv1FrameHeader header = {};
     header.useSuperres = true;
     header.upscaledWidth = 96;
     header.frameWidth = 48;
@@ -316,19 +316,19 @@ TEST_CASE("loop restoration reads the frame before CDEF above and below each str
     // A frame of one 8-bit plane, 16 by 128 samples: 100 after CDEF, and 200 before it. The stripes are its rows 0 to
     // 55, 56 to 119, and 120 to 127.
     Av1Budget budget = {.limit = 1u << 20};
-    Av1ColorConfig color = {.bitDepth = 8, .monochrome = true, .planeCount = 1};
-    Av1FrameHeader header = {};
+    PrAv1ColorConfig color = {.bitDepth = 8, .monochrome = true, .planeCount = 1};
+    PrAv1FrameHeader header = {};
     header.frameWidth = 16;
     header.upscaledWidth = 16;
     header.frameHeight = 128;
     header.miCols = 4;
     header.miRows = 32;
-    header.restoration.types[0] = Av1RestorationType_Wiener;
+    header.restoration.types[0] = PrAv1RestorationType_Wiener;
     header.restoration.unitSizes[0] = 64;
     header.restoration.usesLr = true;
-    Av1Frame deblocked = {};
-    Av1Frame cdef = {};
-    Av1Frame boundaries = {};
+    Av1FrameBuffer deblocked = {};
+    Av1FrameBuffer cdef = {};
+    Av1FrameBuffer boundaries = {};
     Av1FrameState state = {};
     REQUIRE(av1FrameAllocate(deblocked, 16, 128, kMono8, budget) == PrStatus_Ok);
     REQUIRE(av1FrameAllocate(cdef, 16, 128, kMono8, budget) == PrStatus_Ok);
@@ -346,7 +346,7 @@ TEST_CASE("loop restoration reads the frame before CDEF above and below each str
     // A vertical filter of taps 16, 96 and 16, and no horizontal filter.
     for (uint32_t i = 0; i < 2; ++i) {
         Av1RestorationUnit& unit = state.restorationUnits[0][i];
-        unit.type = Av1RestorationType_Wiener;
+        unit.type = PrAv1RestorationType_Wiener;
         unit.wiener[0][2] = 16;
     }
     Av1RestorationScratch* scratch = alloc<Av1RestorationScratch>();
@@ -372,17 +372,17 @@ TEST_CASE("loop restoration reads the frame before CDEF above and below each str
 
 TEST_CASE("film grain clips luma to the restricted range, though its noise is scaled to nothing") {
     Av1Budget budget = {.limit = 1u << 20};
-    Av1ColorConfig color = {.bitDepth = 8, .monochrome = true, .planeCount = 1};
-    Av1FrameHeader header = {};
+    PrAv1ColorConfig color = {.bitDepth = 8, .monochrome = true, .planeCount = 1};
+    PrAv1FrameHeader header = {};
     header.upscaledWidth = 64;
     header.frameHeight = 4;
-    Av1FilmGrainParams& grain = header.filmGrain;
+    PrAv1FilmGrain& grain = header.filmGrain;
     grain.applyGrain = true;
     grain.grainSeed = 1234;
     grain.yPointCount = 1;
     grain.clipToRestrictedRange = true;
     REQUIRE(av1FilmGrainIsOn(header, color));
-    Av1Frame frame = {};
+    Av1FrameBuffer frame = {};
     REQUIRE(av1FrameAllocate(frame, 64, 4, kMono8, budget) == PrStatus_Ok);
     for (uint32_t y = 0; y < 4; ++y) {
         for (uint32_t x = 0; x < 64; ++x)

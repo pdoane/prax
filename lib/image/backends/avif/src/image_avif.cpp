@@ -50,7 +50,8 @@ struct Coded {
     PrByteView config;
     uint32_t operatingPoint;        // a1op's op_index, or zero
     uint32_t layer;                 // lsel's layer_id, or kLayerAny
-    PrAv1Sequence sequence;
+    PrAv1SequenceHeader sequence;
+    uint64_t workingBytes;          // the most that a decoder holds to decode it
     const PrBlob* data;             // its temporal unit
     uint64_t copiedBytes;           // of its data, if they are a copy and not a slice of the file's bytes
 };
@@ -66,7 +67,7 @@ struct Source {
     uint32_t codedAt;               // its coded image, or its first tile's, in the reader's
     AvifPlanes format;              // of its planes and every tile's, whose data are null
     AvifYcbcr ycbcr;
-    PrAv1Color color;               // the code points of its first coded image's sequence header
+    PrAv1ColorConfig color;         // of its first coded image's sequence header
     uint64_t workingBytes;          // the most that a decoder holds to decode one of its coded images
     uint64_t canvasBytes;           // of a grid's planes, or zero
 };
@@ -143,9 +144,11 @@ PrStatus addCoded(AvifReader& reader, uint32_t index) {
     const PrByteView file = prBlobBytes(reader.bytes);
     if (data.data < file.data || data.data + data.size > file.data + file.size)
         coded.copiedBytes = data.size;
-    status = prAv1SequenceRead(config.obus, data, &coded.sequence);
+    status = prAv1SequenceHeaderRead(config.obus, data, &coded.sequence);
     if (status == PrStatus_NotFound)
         status = PrStatus_InvalidData;
+    if (isOk(status))
+        coded.workingBytes = prAv1DecoderWorkingBytes(&coded.sequence);
     if (isOk(status) && coded.operatingPoint >= coded.sequence.operatingPointCount)
         status = PrStatus_InvalidData;
     if (isOk(status) && coded.copiedBytes > reader.available)
@@ -184,14 +187,14 @@ AvifChroma chromaOf(uint8_t position) {
     }
 }
 
-// The format of the planes of a sequence, whose data are null.
-AvifPlanes formatOf(const PrAv1Sequence& sequence) {
+// The format of the planes of a sequence of `color`, whose data are null.
+AvifPlanes formatOf(const PrAv1ColorConfig& color) {
     return AvifPlanes{
-        .subsampling = sequence.subsampling,
-        .bitDepth = sequence.bitDepth,
-        .sampleBytes = uint8_t(sequence.bitDepth > 8 ? 2 : 1),
-        .planeCount = uint8_t(sequence.monochrome ? 1 : 3),
-        .chroma = chromaOf(sequence.chromaSamplePosition),
+        .subsampling = {color.subsamplingX, color.subsamplingY},
+        .bitDepth = color.bitDepth,
+        .sampleBytes = uint8_t(color.bitDepth > 8 ? 2 : 1),
+        .planeCount = color.planeCount,
+        .chroma = chromaOf(color.chromaSamplePosition),
     };
 }
 
@@ -224,8 +227,8 @@ PrStatus readSource(AvifReader& reader, uint32_t index, bool tileAlphas, Source*
                 return status;
             if (tile.transformCount != 0)
                 return PrStatus_NotSupported;
-            const PrAv1Sequence& sequence = reader.coded.data[reader.coded.count - 1].sequence;
-            const AvifPlanes format = formatOf(sequence);
+            const Coded& coded = reader.coded.data[reader.coded.count - 1];
+            const AvifPlanes format = formatOf(coded.sequence.color);
             if (i == 0) {
                 out->tileExtent = tile.extent;
                 out->format = format;
@@ -235,7 +238,7 @@ PrStatus readSource(AvifReader& reader, uint32_t index, bool tileAlphas, Source*
             }
             if (tile.extent != out->tileExtent || !sameFormat(format, out->format))
                 return PrStatus_InvalidData;
-            out->workingBytes = max(out->workingBytes, sequence.workingBytes);
+            out->workingBytes = max(out->workingBytes, coded.workingBytes);
         }
         const PrHeifGrid& layout = out->layout;
         const PrUVec2 tiles = out->tileExtent;
@@ -256,13 +259,13 @@ PrStatus readSource(AvifReader& reader, uint32_t index, bool tileAlphas, Source*
         const PrStatus status = addCoded(reader, index);
         if (!isOk(status))
             return status;
-        const PrAv1Sequence& sequence = reader.coded.data[out->codedAt].sequence;
+        const Coded& coded = reader.coded.data[out->codedAt];
         out->extent = image.extent;
-        out->format = formatOf(sequence);
-        out->workingBytes = sequence.workingBytes;
+        out->format = formatOf(coded.sequence.color);
+        out->workingBytes = coded.workingBytes;
     }
     // The colr property's code points take precedence over the sequence header's (ISO/IEC 23008-12, 6.5.5.1).
-    const PrAv1Color& coded = reader.coded.data[out->codedAt].sequence.color;
+    const PrAv1ColorConfig& coded = reader.coded.data[out->codedAt].sequence.color;
     out->color = coded;
     if (color.hasCodePoints && (color.matrix > 0xff || color.primaries > 0xff))
         return PrStatus_NotSupported;
@@ -366,15 +369,15 @@ PrStatus decodeCoded(AvifReader& reader, const Coded& coded, PrUVec2 extent, con
     }
     *out = AvifPlanes{
         .extent = picture.extent,
-        .subsampling = picture.subsampling,
-        .bitDepth = picture.bitDepth,
+        .subsampling = {picture.color.subsamplingX, picture.color.subsamplingY},
+        .bitDepth = picture.color.bitDepth,
         .sampleBytes = picture.sampleBytes,
-        .planeCount = uint8_t(picture.monochrome ? 1 : 3),
-        .chroma = chromaOf(picture.chromaSamplePosition),
+        .planeCount = picture.color.planeCount,
+        .chroma = chromaOf(picture.color.chromaSamplePosition),
     };
     if (!sameFormat(*out, format))
         return PrStatus_InvalidData;
-    for (uint32_t plane = 0; plane < (picture.monochrome ? 1u : 3u); ++plane) {
+    for (uint32_t plane = 0; plane < picture.color.planeCount; ++plane) {
         out->data[plane] = picture.planes[plane].bytes;
         out->strides[plane] = picture.planes[plane].stride;
     }

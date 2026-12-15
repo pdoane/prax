@@ -299,7 +299,8 @@ struct PlaneWindow {
 // Filters the `width` by `height` block of `plane` of `frame` at `x0` and `y0`, which lies within the superblock of
 // `window`, in place, padding the superblock's plane first if no block has.
 template <typename Pixel>
-void filterPlaneBlock(Av1Frame& frame, uint32_t plane, const PlaneWindow& window, const Unfiltered<Pixel>& unfiltered,
+void filterPlaneBlock(Av1FrameBuffer& frame, uint32_t plane, const PlaneWindow& window,
+        const Unfiltered<Pixel>& unfiltered,
         PaddedSuperblock& padded, int32_t x0, int32_t y0, int32_t width, int32_t height, const CdefFilter& filter) {
     // A block of no strength keeps its samples.
     if (filter.primary == 0 && filter.secondary == 0)
@@ -390,8 +391,8 @@ void saveColumns(Pixel* columns, const Av1PlaneView<Pixel>& plane, int32_t first
 
 // Filters `frame`, whose samples are of type `Pixel`, in place, as av1Cdef does.
 template <typename Pixel>
-void cdef(Av1Frame& frame, const Av1FrameState& state, const Av1FrameHeader& header, const Av1ColorConfig& color) {
-    const Av1CdefParams& cdef = header.cdef;
+void cdef(Av1FrameBuffer& frame, const Av1FrameState& state, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color) {
+    const PrAv1Cdef& cdef = header.cdef;
     const uint32_t coeffShift = color.bitDepth - 8u;
     const uint32_t subX = color.subsamplingX;
     const uint32_t subY = color.subsamplingY;
@@ -523,8 +524,8 @@ void cdef(Av1Frame& frame, const Av1FrameState& state, const Av1FrameHeader& hea
 
 } // namespace
 
-bool av1CdefIsOn(const Av1FrameHeader& header, uint32_t planeCount) {
-    const Av1CdefParams& cdef = header.cdef;
+bool av1CdefIsOn(const PrAv1FrameHeader& header, uint32_t planeCount) {
+    const PrAv1Cdef& cdef = header.cdef;
     for (uint32_t i = 0; i < (1u << cdef.bits); ++i) {
         if (cdef.yPrimaryStrengths[i] != 0 || cdef.ySecondaryStrengths[i] != 0)
             return true;
@@ -664,7 +665,7 @@ Av1CdefDirection av1CdefDirection(const Pixel* samples, size_t stride, uint32_t 
 template Av1CdefDirection av1CdefDirection<uint8_t>(const uint8_t* samples, size_t stride, uint32_t bitDepth);
 template Av1CdefDirection av1CdefDirection<uint16_t>(const uint16_t* samples, size_t stride, uint32_t bitDepth);
 
-void av1Cdef(Av1Frame& frame, const Av1FrameState& state, const Av1FrameHeader& header, const Av1ColorConfig& color) {
+void av1Cdef(Av1FrameBuffer& frame, const Av1FrameState& state, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color) {
     if (frame.format.sampleBytes == 1)
         cdef<uint8_t>(frame, state, header, color);
     else

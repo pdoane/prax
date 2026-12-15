@@ -39,7 +39,7 @@ struct Av1FrameFormat {
 };
 
 // Returns the format of the frames of a stream whose color config is `color`.
-Av1FrameFormat av1FrameFormat(const Av1ColorConfig& color);
+Av1FrameFormat av1FrameFormat(const PrAv1ColorConfig& color);
 
 // A plane of samples, each of the frame's bit depth in the low bits of a sample of the frame's size, in rows of
 // `stride` samples. The plane's `width` by `height` samples cover the area that its stage writes, which may extend past
@@ -76,7 +76,7 @@ Av1PlaneView<Pixel> av1PlaneView(const Av1PlaneBuffer& buffer) {
 
 // The planes of a frame, of its format. The frame owns one allocation for all of its planes, which it keeps for a later
 // frame that fits it.
-struct Av1Frame {
+struct Av1FrameBuffer {
     Av1PlaneBuffer planes[3];
     Av1FrameFormat format;
     uint8_t* PR_NULLABLE storage;
@@ -89,10 +89,11 @@ uint64_t av1FrameBytes(uint32_t width, uint32_t height, const Av1FrameFormat& fo
 // Lays out the frame's planes for a luma extent of `width` by `height` samples, of `format`. Each plane's rows are
 // padded to a multiple of 64 bytes. Reuses the frame's storage if it is large enough, and otherwise replaces it with
 // storage that `budget` counts. Returns Limit if the storage does not fit the budget. The samples are not initialized.
-PrStatus av1FrameAllocate(Av1Frame& frame, uint32_t width, uint32_t height, const Av1FrameFormat& format, Av1Budget& budget);
+PrStatus av1FrameAllocate(Av1FrameBuffer& frame, uint32_t width, uint32_t height, const Av1FrameFormat& format,
+    Av1Budget& budget);
 
 // Frees the frame's storage and returns its bytes to `budget`.
-void av1FrameFree(Av1Frame& frame, Av1Budget& budget);
+void av1FrameFree(Av1FrameBuffer& frame, Av1Budget& budget);
 
 } // namespace pr_impl
 

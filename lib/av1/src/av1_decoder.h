@@ -24,7 +24,6 @@
 #include "pr/av1.h"
 #include "pr/base.h"
 #include "pr/byte_view.h"
-#include "pr/raw_array.h"
 #include "pr/status.h"
 
 #include "av1/src/av1_film_grain.h"
@@ -35,6 +34,7 @@
 #include "av1/src/av1_sequence.h"
 #include "av1/src/av1_tile_decoder.h"
 #include "av1/src/av1_tile_group.h"
+#include "av1/src/av1_walk.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -52,22 +52,17 @@ struct Av1Decoder {
     PrAv1Limits limits;
     Av1Budget budget;
 
-    // The sequence header that the last decode read, and the operating_point_idc of the operating point it chose.
-    Av1SequenceHeader sequence;
-    bool hasSequence;
-    uint32_t operatingPointIdc;
-
-    Av1FrameHeader header;
-    uint8_t spatialId;                  // spatial_id of the OBUs of the frame that `header` describes
-    RawArray<Av1Tile> tiles;            // by tile number, of the frame that `header` describes
+    // The walk over the temporal unit's frames, whose sequence header, frame header and tiles are those of the frame
+    // that the decoder decodes, and whose tiles the budget counts.
+    Av1Walk walk;
 
     Av1TileDecoder tileDecoder;
     Av1FrameState state;
-    Av1Frame current;                   // CurrFrame: the frame that prediction and reconstruction write
-    Av1Frame upscaled;                  // UpscaledCdefFrame: the frame that upscaling writes
-    Av1Frame boundaries;                // the rows of UpscaledCurrFrame that loop restoration reads
+    Av1FrameBuffer current;                   // CurrFrame: the frame that prediction and reconstruction write
+    Av1FrameBuffer upscaled;                  // UpscaledCdefFrame: the frame that upscaling writes
+    Av1FrameBuffer boundaries;                // the rows of UpscaledCurrFrame that loop restoration reads
     Av1StageScratch* PR_NULLABLE scratch;
-    const Av1Frame* PR_NULLABLE output; // the frame that the last stage wrote, or null before a frame decodes
+    const Av1FrameBuffer* PR_NULLABLE output; // the frame that the last stage wrote, or null before a frame decodes
 };
 
 // Frees what the decoder holds.
@@ -75,7 +70,7 @@ void av1DecoderReset(Av1Decoder& decoder);
 
 // Returns the most bytes that a decoder holds to decode a frame of `sequence`: its own state, and the storage of every
 // stage at the sequence's largest frame. A decoder holds the storage of one frame, whatever it decoded before.
-uint64_t av1DecoderWorkingBytes(const Av1SequenceHeader& sequence);
+uint64_t av1DecoderWorkingBytes(const PrAv1SequenceHeader& sequence);
 
 // Decodes the first frame that `obus` shows, after the configuration OBUs in `config`, as prAv1DecoderDecode does.
 PrStatus av1DecoderDecode(Av1Decoder& decoder, PrByteView config, PrByteView obus, uint32_t operatingPoint);

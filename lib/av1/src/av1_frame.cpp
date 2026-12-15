@@ -41,7 +41,7 @@ void av1BudgetGive(Av1Budget& budget, uint64_t bytes) {
     budget.used -= bytes;
 }
 
-Av1FrameFormat av1FrameFormat(const Av1ColorConfig& color) {
+Av1FrameFormat av1FrameFormat(const PrAv1ColorConfig& color) {
     return Av1FrameFormat{
         .planeCount = color.planeCount,
         .subsamplingX = color.subsamplingX,
@@ -55,7 +55,8 @@ uint64_t av1FrameBytes(uint32_t width, uint32_t height, const Av1FrameFormat& fo
     return layoutPlanes(width, height, format, planes);
 }
 
-PrStatus av1FrameAllocate(Av1Frame& frame, uint32_t width, uint32_t height, const Av1FrameFormat& format, Av1Budget& budget) {
+PrStatus av1FrameAllocate(Av1FrameBuffer& frame, uint32_t width, uint32_t height, const Av1FrameFormat& format,
+        Av1Budget& budget) {
     PR_ASSERT(format.planeCount == 1 || format.planeCount == 3);
     PR_ASSERT(format.sampleBytes == 1 || format.sampleBytes == 2);
     Av1PlaneBuffer planes[3] = {};
@@ -79,7 +80,7 @@ PrStatus av1FrameAllocate(Av1Frame& frame, uint32_t width, uint32_t height, cons
     return PrStatus_Ok;
 }
 
-void av1FrameFree(Av1Frame& frame, Av1Budget& budget) {
+void av1FrameFree(Av1FrameBuffer& frame, Av1Budget& budget) {
     prMemoryFree(frame.storage);
     av1BudgetGive(budget, frame.capacity);
     frame = {};

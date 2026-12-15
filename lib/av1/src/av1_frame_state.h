@@ -40,11 +40,11 @@ struct Av1ModeInfo {
     uint8_t paletteSizes[2];            // by plane type: luma, then chroma
 };
 static_assert(sizeof(Av1ModeInfo) == 8, "a 4x4 block's mode info is a 64-bit word");
-static_assert(kAv1MaxSegments <= 8, "a segment fits the mode info's three bits");
+static_assert(kPrAv1MaxSegments <= 8, "a segment fits the mode info's three bits");
 
 // The Wiener filter or self-guided filter of a loop restoration unit (AV1 5.11.58, 6.10.41).
 struct Av1RestorationUnit {
-    Av1RestorationType type;            // LrType: none, Wiener or self-guided
+    PrAv1RestorationType type;          // LrType: none, Wiener or self-guided
     uint8_t sgrSet;                     // LrSgrSet
     int8_t wiener[2][kAv1WienerCoeffs]; // LrWiener, by pass: vertical, then horizontal
     int16_t sgrXqd[2];                  // LrSgrXqd
@@ -98,13 +98,13 @@ struct Av1FrameState {
 uint32_t av1RestorationUnitCount(uint32_t unitSize, uint32_t frameSize);
 
 // Returns the bytes of the storage that av1FrameStateAllocate lays out for a frame of `header` and `color`.
-uint64_t av1FrameStateBytes(const Av1FrameHeader& header, const Av1ColorConfig& color);
+uint64_t av1FrameStateBytes(const PrAv1FrameHeader& header, const PrAv1ColorConfig& color);
 
 // Lays out the state for a frame of `header` and `color`, reusing its storage if it is large enough, and otherwise
 // replacing it with storage that `budget` counts. The mode info is left as it is: decoding writes each block's before
 // it reads it. Sets each CDEF preset to -1, and each restoration unit to none. Returns Limit if the storage does not
 // fit the budget.
-PrStatus av1FrameStateAllocate(Av1FrameState& state, const Av1FrameHeader& header, const Av1ColorConfig& color,
+PrStatus av1FrameStateAllocate(Av1FrameState& state, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color,
     Av1Budget& budget);
 
 // Frees the state's storage and returns its bytes to `budget`.

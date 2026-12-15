@@ -29,7 +29,7 @@ struct Layout {
     uint64_t total;                 // the bytes of the storage
 };
 
-Layout layoutOf(const Av1FrameHeader& header, const Av1ColorConfig& color) {
+Layout layoutOf(const PrAv1FrameHeader& header, const PrAv1ColorConfig& color) {
     const uint32_t miCols = header.miCols;
     const uint32_t miRows = header.miRows;
     // A 128x128 superblock clears the presets of its four 64x64 blocks, even past the frame's edge (AV1 5.11.55).
@@ -46,7 +46,7 @@ Layout layoutOf(const Av1FrameHeader& header, const Av1ColorConfig& color) {
         layout.lfRows[plane] = (miRows + (1u << subY) - 1) >> subY;
         layout.lfOffsets[plane] = total;
         total += alignUp(uint64_t(miCols) * layout.lfRows[plane] + kAv1LoopFilterTxSlack, kArrayAlignment);
-        if (header.restoration.types[plane] != Av1RestorationType_None) {
+        if (header.restoration.types[plane] != PrAv1RestorationType_None) {
             const uint32_t unitSize = header.restoration.unitSizes[plane];
             layout.restorationRows[plane] = av1RestorationUnitCount(unitSize, (header.frameHeight + subY) >> subY);
             layout.restorationCols[plane] = av1RestorationUnitCount(unitSize, (header.upscaledWidth + subX) >> subX);
@@ -67,11 +67,11 @@ uint32_t av1RestorationUnitCount(uint32_t unitSize, uint32_t frameSize) {
     return max((frameSize + (unitSize >> 1)) / unitSize, 1u);
 }
 
-uint64_t av1FrameStateBytes(const Av1FrameHeader& header, const Av1ColorConfig& color) {
+uint64_t av1FrameStateBytes(const PrAv1FrameHeader& header, const PrAv1ColorConfig& color) {
     return layoutOf(header, color).total;
 }
 
-PrStatus av1FrameStateAllocate(Av1FrameState& state, const Av1FrameHeader& header, const Av1ColorConfig& color,
+PrStatus av1FrameStateAllocate(Av1FrameState& state, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color,
         Av1Budget& budget) {
     const uint32_t miCols = header.miCols;
     const uint32_t miRows = header.miRows;

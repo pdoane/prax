@@ -30,7 +30,7 @@ inline int32_t randomNumber(uint32_t& state, int32_t bits) {
 
 // The values that the steps of the synthesis share.
 struct Grain {
-    const Av1FilmGrainParams* params;
+    const PrAv1FilmGrain* params;
     int32_t bitDepth;
     int32_t grainMin;                   // GrainMin
     int32_t grainMax;                   // GrainMax
@@ -102,8 +102,8 @@ void autoregress(int16_t (*grain)[kAv1GrainWidth], int32_t width, int32_t height
 }
 
 // The generate grain process (AV1 7.18.3.3): fills the templates of each plane.
-void generateGrain(Av1FilmGrainScratch& scratch, const Grain& g, const Av1ColorConfig& color) {
-    const Av1FilmGrainParams& params = *g.params;
+void generateGrain(Av1FilmGrainScratch& scratch, const Grain& g, const PrAv1ColorConfig& color) {
+    const PrAv1FilmGrain& params = *g.params;
     const int32_t lag = params.arCoeffLag;
     const int32_t shift = params.arCoeffShiftMinus6 + 6;
     int16_t (*luma)[kAv1GrainWidth] = scratch.grain[0];
@@ -245,8 +245,9 @@ void noiseRow(int16_t* out, const NoisePlane& plane, const uint8_t (*offsets)[kA
 
 // Synthesizes film grain on `frame`, whose samples are of type `Pixel`, in place, as av1FilmGrain does.
 template <typename Pixel>
-void filmGrain(Av1Frame& frame, const Av1FrameHeader& header, const Av1ColorConfig& color, Av1FilmGrainScratch& scratch) {
-    const Av1FilmGrainParams& params = header.filmGrain;
+void filmGrain(Av1FrameBuffer& frame, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color,
+        Av1FilmGrainScratch& scratch) {
+    const PrAv1FilmGrain& params = header.filmGrain;
     const int32_t bitDepth = color.bitDepth;
     const int32_t grainCenter = 128 << (bitDepth - 8);
     const Grain g = {
@@ -395,15 +396,16 @@ void filmGrain(Av1Frame& frame, const Av1FrameHeader& header, const Av1ColorConf
 
 } // namespace
 
-bool av1FilmGrainIsOn(const Av1FrameHeader& header, const Av1ColorConfig& color) {
-    const Av1FilmGrainParams& params = header.filmGrain;
+bool av1FilmGrainIsOn(const PrAv1FrameHeader& header, const PrAv1ColorConfig& color) {
+    const PrAv1FilmGrain& params = header.filmGrain;
     if (!params.applyGrain)
         return false;
     return params.yPointCount > 0 || (color.planeCount > 1 &&
         (params.cbPointCount > 0 || params.crPointCount > 0 || params.chromaScalingFromLuma));
 }
 
-void av1FilmGrain(Av1Frame& frame, const Av1FrameHeader& header, const Av1ColorConfig& color, Av1FilmGrainScratch& scratch) {
+void av1FilmGrain(Av1FrameBuffer& frame, const PrAv1FrameHeader& header, const PrAv1ColorConfig& color,
+        Av1FilmGrainScratch& scratch) {
     if (frame.format.sampleBytes == 1)
         filmGrain<uint8_t>(frame, header, color, scratch);
     else

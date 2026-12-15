@@ -65,20 +65,20 @@ struct Av1RestorationScratch {
 
 // Returns the number of rows of `boundaries` that av1RestorationSaveBoundaries writes for a frame of `header`: four for
 // each stripe after the first that starts within the frame.
-uint32_t av1RestorationBoundaryRows(const Av1FrameHeader& header);
+uint32_t av1RestorationBoundaryRows(const PrAv1FrameHeader& header);
 
 // Writes the rows of UpscaledCurrFrame that the filters read at the boundaries between stripes to `boundaries`, from
 // `deblocked`, which is CurrFrame after the loop filter. `boundaries` holds av1RestorationBoundaryRows rows of each
 // plane, at the frame's upscaled width. If the frame uses superres, the rows are upscaled (AV1 7.16).
-void av1RestorationSaveBoundaries(Av1Frame& boundaries, const Av1Frame& deblocked, const Av1FrameHeader& header,
-    const Av1ColorConfig& color);
+void av1RestorationSaveBoundaries(Av1FrameBuffer& boundaries, const Av1FrameBuffer& deblocked, const PrAv1FrameHeader& header,
+    const PrAv1ColorConfig& color);
 
 // Restores `frame`, which is UpscaledCdefFrame, in place into LrFrame, at the frame's upscaled width (AV1 7.17). Each
 // block's filter reads only samples that the stage has not yet written, as the spec's separate frames give them.
 // `boundaries` holds the rows that av1RestorationSaveBoundaries wrote. The caller runs it only if the frame uses loop
 // restoration.
-void av1Restoration(Av1Frame& frame, const Av1Frame& boundaries, const Av1FrameState& state,
-    const Av1FrameHeader& header, const Av1ColorConfig& color, Av1RestorationScratch& scratch);
+void av1Restoration(Av1FrameBuffer& frame, const Av1FrameBuffer& boundaries, const Av1FrameState& state,
+    const PrAv1FrameHeader& header, const PrAv1ColorConfig& color, Av1RestorationScratch& scratch);
 
 } // namespace pr_impl
 
