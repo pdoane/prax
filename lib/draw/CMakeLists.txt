@@ -51,7 +51,8 @@ pr_backend(draw fragment SHARED atlas INCLUDE backends/fragment/include SOURCES
     PUBLIC prax::gpu)
 
 # Writers. A writer rasterizes what its format cannot express with the renderer that its caller provides.
-pr_backend(draw pdf SHARED writer INCLUDE backends/pdf/include SOURCES backends/pdf/src/draw_pdf.cpp LINK prax::font)
+pr_backend(draw pdf SHARED writer INCLUDE backends/pdf/include SOURCES backends/pdf/src/draw_pdf.cpp LINK prax::color prax::font
+    prax::pdf)
 pr_backend(draw svg SHARED writer INCLUDE backends/svg/include SOURCES backends/svg/src/draw_svg.cpp)
 
 # Build steps of backends other than compiling their sources.
@@ -102,7 +103,7 @@ if (PR_DEVELOP)
         target_link_libraries(draw_tests PRIVATE prax::draw_fragment)
     endif()
     if (TARGET pr_draw_pdf)
-        target_link_libraries(draw_tests PRIVATE prax::draw_pdf)
+        target_link_libraries(draw_tests PRIVATE prax::draw_pdf prax::pdf)
     endif()
     if (TARGET pr_draw_svg)
         target_link_libraries(draw_tests PRIVATE prax::draw_svg)

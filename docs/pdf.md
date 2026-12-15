@@ -199,5 +199,9 @@ Each corpus is a suite ([testing.md](testing.md)):
 - pdf.js's reftests, as a reftest against pdf.js's images of their pages, which pdf.js does not commit: the pdf.js
   comparison draws them with pdf.js's library in a browser, at a pixel to the point, as the pdf comparison records
   qpdf's readings. An entry that pdf.js draws for print is drawn for print by lib/pdf too.
-- The writer's output, against the Arlington validator, and the PDF/UA corpus of veraPDF for its tagging.
+- The writer's output, against the Arlington validator, and the pdf-conformance suite: veraPDF's validation of the
+  archival, tagged PDFs that the writer makes of documents of every kind that Prax prints, as PDF/UA-2 and PDF/A-4.
+  veraPDF runs live, on Java, since a recorded report would describe output that the next change replaces. A document
+  that lacks what only its producer can give, as a title or a figure's alternate text, makes a PDF that does not claim
+  PDF/UA-2, which passes if it fails only the rules that need those.
 - On macOS, the platform's PDF renderer is a comparison (`compare/`).

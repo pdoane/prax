@@ -347,9 +347,11 @@ public:
     // textures on its device. A format without pages writes a file for each page, named as documentFiles names them
     // (tools/shell/document_files.h), and removes the files of an earlier write that this one does not replace. Returns
     // false, saying why on stderr, if the page has no rendering or a file cannot be written. With `timings`, the call
-    // reports what it made and how long each phase took.
+    // reports what it made and how long each phase took. An archival document is its format's archival standard
+    // (PrDrawWriterOptions::archival).
     bool writeDocument(Page* page, Media media, const PrLayoutPageBox& pageBox, PrVec2 viewport,
-        PrDrawWriterBackend backend, const std::filesystem::path& path, DocumentTimings* PR_NULLABLE timings = nullptr);
+        PrDrawWriterBackend backend, bool archival, const std::filesystem::path& path,
+        DocumentTimings* PR_NULLABLE timings = nullptr);
 
     // The threads that share the work of the host's pages with the thread that runs them, or null for none. Work that
     // the host runs between the pages' tasks, such as writing a document, may share them too.
