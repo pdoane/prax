@@ -2,6 +2,7 @@
 
 #include "pr/html_forms.h"
 #include "pr/html_page.h"
+#include "pr/html_print.h"
 #include "pr/html_view.h"
 
 PrStatus prTestHtmlCApi(PrStringView source);
