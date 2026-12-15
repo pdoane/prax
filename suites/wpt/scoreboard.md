@@ -67,7 +67,7 @@ their rows; the diff of a change to it is what the change did.
 | css/CSS2/zorder                  |         1/1 |           1/1 |  100.0% |
 | css/WOFF2                        |     298/298 |       298/298 |  100.0% |
 | css/compositing                  |       80/81 |       214/233 |   91.8% |
-| css/css-align                    |     296/296 |     4044/5364 |   75.3% |
+| css/css-align                    |     296/296 |     4060/5364 |   75.6% |
 | css/css-anchor-position          |     520/526 |   10449/13918 |   75.0% |
 | css/css-animations               |     206/207 |     1205/1509 |   79.8% |
 | css/css-backgrounds              |     858/859 |     6381/6946 |   91.8% |
@@ -103,7 +103,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-motion-path              |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                 |     717/717 |     1895/2228 |   85.0% |
 | css/css-nesting                  |       47/47 |       105/149 |   70.4% |
-| css/css-overflow                 |     684/686 |      911/1486 |   61.3% |
+| css/css-overflow                 |     684/686 |      918/1486 |   61.7% |
 | css/css-overscroll-behavior      |       12/12 |         96/97 |   98.9% |
 | css/css-page                     |     258/258 |       241/385 |   62.5% |
 | css/css-parser-api               |         1/1 |          5/71 |    7.0% |
@@ -123,7 +123,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-tables                   |     340/340 |      946/1113 |   84.9% |
 | css/css-text                     |   1866/1877 |     4656/6185 |   75.2% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
-| css/css-transforms               |     912/922 |     5582/6326 |   88.2% |
+| css/css-transforms               |     912/922 |     5578/6326 |   88.1% |
 | css/css-transitions              |     141/142 |     3197/3453 |   92.5% |
 | css/css-typed-om                 |     370/372 |    9295/12919 |   71.9% |
 | css/css-ui                       |   1076/1076 |     2743/2899 |   94.6% |
@@ -152,7 +152,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32328/32502 | 177818/214076 |   83.0% |
+| **total**                        | 32328/32502 | 177837/214076 |   83.0% |
 
 ## dom
 
@@ -249,7 +249,7 @@ their rows; the diff of a change to it is what the change did.
 | html/links                                          |       6/7 |           4/7 |   57.1% |
 | html/meta                                           |       0/1 |           0/1 |    0.0% |
 | html/obsolete                                       |     20/20 |         48/60 |   80.0% |
-| html/rendering                                      |   487/490 |   10942/11508 |   95.0% |
+| html/rendering                                      |   487/490 |   10943/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
 | html/semantics                                      | 2561/2913 |   11448/20501 |   55.8% |
@@ -286,7 +286,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8665/9795 | 132033/158996 |   83.0% |
+| **total**                                           | 8665/9795 | 132034/158996 |   83.0% |
 
 ## infrastructure
 
@@ -320,10 +320,10 @@ their rows; the diff of a change to it is what the change did.
 
 | Module                         | Files |   Tests | Passing |
 |--------------------------------|------:|--------:|--------:|
-| media-source                   | 67/72 | 373/470 |   79.3% |
+| media-source                   | 67/72 | 372/470 |   79.1% |
 | media-source/dedicated-worker  |   4/7 |    1/58 |    1.7% |
 | media-source/mse-for-webcodecs |   0/3 |     0/3 |    0.0% |
-| **total**                      | 71/82 | 374/531 |   70.4% |
+| **total**                      | 71/82 | 373/531 |   70.2% |
 
 ## mimesniff
 
