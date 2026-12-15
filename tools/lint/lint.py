@@ -706,7 +706,7 @@ WRAPPERS = {
     "lib/core/backends/posix/src/core_posix_time.cpp": {"time.h"},
     "lib/core/backends/posix/src/core_posix_vmem.cpp": {"sys/mman.h"},
     "lib/core/backends/windows/src/core_windows_environment.cpp": {"stdlib.h", "windows.h"},
-    "lib/core/backends/windows/src/core_windows_fail.cpp": {"stdio.h", "windows.h"},
+    "lib/core/backends/windows/src/core_windows_fail.cpp": {"dbghelp.h", "stdio.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_random.cpp": {"bcrypt.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_stdio.cpp": {"windows.h"},
     "lib/core/backends/windows/src/core_windows_thread.cpp": {"process.h", "stdlib.h", "windows.h"},
