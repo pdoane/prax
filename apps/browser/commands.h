@@ -29,6 +29,8 @@ constexpr const char* kCommandShowHistory = "history.show";
 constexpr const char* kCommandDeleteBrowsingData = "history.deleteBrowsingData";
 constexpr const char* kCommandZoomReset = "view.zoomReset";
 constexpr const char* kCommandToggleStatistics = "view.toggleStatistics";
+constexpr const char* kCommandToggleSidebar = "pdf.toggleSidebar";
+constexpr const char* kCommandGoToPage = "pdf.goToPage";
 
 // Adds the browser's commands to its registry, which the caller made, and creates its keymap, or removes and frees
 // them.

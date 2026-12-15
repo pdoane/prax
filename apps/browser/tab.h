@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/pdf_document.h"
 #include "pr/string_view.h"
 
 #include "apps/browser/browser.h"
@@ -60,6 +61,13 @@ void tabNavigate(Browser& b, Tab& tab, PrStringView url);
 
 // Traverses the tab's session history by `delta` entries, or reloads it for zero.
 void tabTraverse(Tab& tab, int32_t delta);
+
+// Moves the tab's PDF viewer to the page at `index` of its PDF (prHtmlPdfViewerGoToPage), or to `destination`
+// (prHtmlPdfViewerGoTo), on the page's thread, and the chrome shows the page as current at once. The move is for the
+// PDF that the tab's last publication showed (TabInfo::pdf), and nothing moves if the tab shows no PDF, the page is
+// none of its pages, or the tab's document no longer shows it once the page's thread runs the move.
+void tabGoToPage(Browser& b, Tab& tab, uint32_t index);
+void tabGoTo(Browser& b, Tab& tab, const PrPdfDestination& destination);
 
 // Prints the tab's document as a PDF to `file`, the file that a Save dialog answered. The print starts from scratch:
 // the page's thread loads the URL of the tab's document again in a print of its own (pr/html_print.h), whose page

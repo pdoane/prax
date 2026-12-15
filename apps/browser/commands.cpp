@@ -117,6 +117,12 @@ void stepTab(Browser& b, int32_t step) {
     tabsShowActive(b);
 }
 
+// Returns true if the active tab shows a PDF.
+PrCommandStateFlags whenPdf(const Browser& b) {
+    const Tab* tab = browserActiveTab(b);
+    return disabledUnless(tab != nullptr && bool(tab->info.pdf));
+}
+
 PrCommandStateFlags whenOtherTabs(const Browser& b) {
     return disabledUnless(b.tabs.count() > 1);
 }
@@ -403,6 +409,26 @@ constexpr CommandSpec kSpecs[] = {
             return PrCommandStateFlags(b.chrome.statistics ? PrCommandStateFlag_Checked : 0);
         },
         .chords = {"Cmd Alt S"},
+    },
+
+    // A PDF that the active tab shows.
+    {
+        .id = kCommandToggleSidebar,
+        .title = "Show Sidebar",
+        .category = "PDF",
+        .run = [](Browser& b) { b.chrome.pdfSidebar = !b.chrome.pdfSidebar; },
+        .state = [](const Browser& b) {
+            return PrCommandStateFlags(whenPdf(b) | (b.chrome.pdfSidebar ? PrCommandStateFlag_Checked : 0));
+        },
+        .chords = {"Cmd Alt 1", "F4"},
+    },
+    {
+        .id = kCommandGoToPage,
+        .title = "Go to Page\xe2\x80\xa6",
+        .category = "PDF",
+        .run = [](Browser& b) { b.chrome.focusPage = true; },
+        .state = whenPdf,
+        .chords = {"Cmd Alt G"},
     },
 };
 

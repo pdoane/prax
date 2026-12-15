@@ -562,6 +562,7 @@ void browserEvent(Browser& b, PrApp* app, const PrAppEvent* e) {
 }
 
 void browserClose(Browser& b) {
+    chromeClose(b);
     tabsShutdown(b);
     semanticsClose(b);
     // The portals' windows close first, with their presenters.

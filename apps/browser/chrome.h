@@ -17,6 +17,10 @@ using namespace pr;
 // tab's page or its start page.
 void chromeBuild(Browser& b);
 
+// Waits for the thumbnails that workers draw for the chrome, and frees them, as the browser closes before what they
+// draw with goes.
+void chromeClose(Browser& b);
+
 } // namespace browser
 
 PR_ASSUME_NONNULL_END
