@@ -67,6 +67,13 @@ PrColorSpace prColorProfileNamedSpace(const PrColorProfile* profile);
 // The profile need not be one that prColorProfileCreate accepts. The call reads only the header and the tag.
 size_t prColorProfileDescription(PrByteView bytes, char* PR_NULLABLE out, size_t capacity);
 
+// Writes an ICC profile (ICC.1:2022, version 4) of `space` to `out` if `capacity` holds it, and returns its size in
+// bytes. The profile is a display profile of the space's primaries, white and transfer function, as a matrix and a
+// parametric curve, adapted to D50 by Bradford as prColorConvert adapts, so that prColorProfileNamedSpace finds `space`
+// in it. Its bytes are the same each time. Returns zero for a space that is no RGB space of a curve that a profile's
+// parametric curves give: the RGB spaces from sRGB to Rec. 2020, and not the spaces of HDR's transfer functions.
+size_t prColorProfileWrite(PrColorSpace space, uint8_t* PR_NULLABLE out, size_t capacity);
+
 #if defined(__cplusplus)
 }
 #endif

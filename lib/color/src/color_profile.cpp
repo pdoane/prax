@@ -407,6 +407,65 @@ bool readCurveTag(const uint8_t* bytes, uint32_t size, uint32_t name, Curve* out
     return findTag(bytes, size, name, &offset, &length) && readCurve(bytes, offset, length, out, &used);
 }
 
+// The most bytes that a profile that prColorProfileWrite writes takes.
+constexpr uint32_t kWrittenMaxBytes = 1024;
+
+// A profile being written: its bytes, and its tag table, which follows its header.
+struct WrittenProfile {
+    uint8_t bytes[kWrittenMaxBytes];
+    uint32_t size;
+    uint32_t tags;
+
+    void put16(uint32_t value) {
+        bytes[size] = uint8_t(value >> 8);
+        bytes[size + 1] = uint8_t(value);
+        size += 2;
+    }
+    void put32(uint32_t value) {
+        prMemWriteBeU32(bytes + size, value);
+        size += 4;
+    }
+    void s15Fixed16(double value) { put32(uint32_t(int32_t(prF64Round(value * 65536)))); }
+
+    // Starts the data of the tag `name`, which the tag table records, at a multiple of four bytes, as tags start.
+    void beginTag(uint32_t name, uint32_t type) {
+        while (size % 4 != 0)
+            bytes[size++] = 0;
+        uint32_t entry = 132 + tags * 12;
+        prMemWriteBeU32(bytes + entry, name);
+        prMemWriteBeU32(bytes + entry + 4, size);
+        ++tags;
+        put32(type);
+        put32(0);
+    }
+    // Ends the data of the last tag that began, which the tag table records the size of.
+    void endTag() {
+        uint32_t entry = 132 + (tags - 1) * 12;
+        prMemWriteBeU32(bytes + entry + 8, size - prMemReadBeU32(bytes + entry + 4));
+    }
+
+    // Writes a tag of localized text in English, of ASCII `text`.
+    void text(uint32_t name, PrStringView value) {
+        beginTag(name, signature("mluc"));
+        put32(1);
+        put32(12);
+        put16('e' << 8 | 'n');
+        put16('U' << 8 | 'S');
+        put32(uint32_t(value.size) * 2);
+        put32(28);
+        for (char c : value)
+            put16(uint8_t(c));
+        endTag();
+    }
+
+    void xyz(uint32_t name, const double value[3]) {
+        beginTag(name, signature("XYZ "));
+        for (uint32_t i = 0; i < 3; ++i)
+            s15Fixed16(value[i]);
+        endTag();
+    }
+};
+
 } // namespace
 
 } // namespace pr_impl
@@ -629,4 +688,116 @@ size_t prColorProfileDescription(PrByteView bytes, char* PR_NULLABLE out, size_t
         }
     }
     return text.kept;
+}
+
+size_t prColorProfileWrite(PrColorSpace space, uint8_t* PR_NULLABLE out, size_t capacity) {
+    // The transfer function as a parametric curve (ICC.1, 10.18): of type 0, Y = X^g, or of type 3, Y = (aX + b)^g at
+    // and above d and Y = cX below it.
+    uint16_t curveType = 0;
+    double parameters[5] = {1, 0, 0, 0, 0};
+    const char* description = nullptr;
+    bool d50 = false;
+    switch (space) {
+        case PrColorSpace_Srgb:
+        case PrColorSpace_DisplayP3:
+            curveType = 3;
+            parameters[0] = 2.4;
+            parameters[1] = 1 / 1.055;
+            parameters[2] = 0.055 / 1.055;
+            parameters[3] = 1 / 12.92;
+            parameters[4] = 0.04045;
+            description = space == PrColorSpace_Srgb ? "sRGB" : "Display P3";
+            break;
+        case PrColorSpace_SrgbLinear: description = "Linear sRGB"; break;
+        case PrColorSpace_DisplayP3Linear: description = "Linear Display P3"; break;
+        case PrColorSpace_A98Rgb:
+            parameters[0] = 563.0 / 256;
+            description = "A98 RGB";
+            break;
+        case PrColorSpace_ProPhotoRgb:
+            curveType = 3;
+            parameters[0] = 1.8;
+            parameters[1] = 1;
+            parameters[3] = 1.0 / 16;
+            parameters[4] = 16.0 / 512;
+            description = "ProPhoto RGB";
+            d50 = true;
+            break;
+        case PrColorSpace_Rec2020: {
+            constexpr double kAlpha = 1.09929682680944;
+            constexpr double kBeta = 0.018053968510807;
+            curveType = 3;
+            parameters[0] = 1 / 0.45;
+            parameters[1] = 1 / kAlpha;
+            parameters[2] = (kAlpha - 1) / kAlpha;
+            parameters[3] = 1 / 4.5;
+            parameters[4] = 4.5 * kBeta;
+            description = "Rec. 2020";
+            break;
+        }
+        default: return 0;
+    }
+    WrittenProfile p{};
+    constexpr uint32_t kTagCount = 10;
+    p.size = 132 + kTagCount * 12;
+    p.bytes[8] = 0x04;
+    p.bytes[9] = 0x30;
+    prMemWriteBeU32(p.bytes + 12, signature("mntr"));
+    prMemWriteBeU32(p.bytes + 16, signature("RGB "));
+    prMemWriteBeU32(p.bytes + 20, signature("XYZ "));
+    // A fixed date, 2024-01-01, so that a space's profile is the same bytes each time.
+    p.bytes[24] = 2024 >> 8;
+    p.bytes[25] = 2024 & 0xff;
+    p.bytes[27] = 1;
+    p.bytes[29] = 1;
+    prMemWriteBeU32(p.bytes + 36, signature("acsp"));
+    for (uint32_t i = 0; i < 3; ++i)
+        prMemWriteBeU32(p.bytes + 68 + 4 * i, uint32_t(int32_t(prF64Round(kD50[i] * 65536))));
+    prMemWriteBeU32(p.bytes + 128, kTagCount);
+    p.text(signature("desc"), description);
+    p.text(signature("cprt"), "No copyright, use freely");
+    // A display profile's white is the connection space's (ICC.1, 9.2.36), and its adaptation from the space's own
+    // white is chad (9.2.15): Bradford's from D65, as the space's conversion to XYZ under D50 adapts.
+    p.xyz(signature("wtpt"), kD50);
+    p.beginTag(signature("chad"), signature("sf32"));
+    for (uint32_t row = 0; row < 3; ++row) {
+        for (uint32_t column = 0; column < 3; ++column) {
+            double unit[3] = {};
+            unit[column] = 1;
+            double adapted[3];
+            prColorConvert(PrColorSpace_XyzD65, PrColorSpace_XyzD50, unit, adapted);
+            p.s15Fixed16(d50 ? (row == column ? 1 : 0) : adapted[row]);
+        }
+    }
+    p.endTag();
+    // The primaries: each channel at full and the others at none, in XYZ under D50, which no transfer function changes.
+    constexpr const char kPrimaries[3][5] = {"rXYZ", "gXYZ", "bXYZ"};
+    for (uint32_t channel = 0; channel < 3; ++channel) {
+        double unit[3] = {};
+        unit[channel] = 1;
+        double xyz[3];
+        prColorConvert(space, PrColorSpace_XyzD50, unit, xyz);
+        p.xyz(signature(kPrimaries[channel]), xyz);
+    }
+    // The three channels share one curve, as tags may share their data.
+    p.beginTag(signature("rTRC"), signature("para"));
+    p.put16(curveType);
+    p.put16(0);
+    for (uint32_t i = 0; i < (curveType == 3 ? 5u : 1u); ++i)
+        p.s15Fixed16(parameters[i]);
+    p.endTag();
+    for (uint32_t i = 0; i < 2; ++i) {
+        constexpr const char kShared[2][5] = {"gTRC", "bTRC"};
+        uint32_t entry = 132 + p.tags * 12;
+        prMemWriteBeU32(p.bytes + entry, signature(kShared[i]));
+        prMemWriteBeU32(p.bytes + entry + 4, prMemReadBeU32(p.bytes + entry - 12 * (i + 1) + 4));
+        prMemWriteBeU32(p.bytes + entry + 8, prMemReadBeU32(p.bytes + entry - 12 * (i + 1) + 8));
+        ++p.tags;
+    }
+    while (p.size % 4 != 0)
+        p.bytes[p.size++] = 0;
+    prMemWriteBeU32(p.bytes, p.size);
+    if (out != nullptr && capacity >= p.size)
+        prMemCopy(out, p.bytes, p.size);
+    return p.size;
 }

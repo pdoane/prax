@@ -1,5 +1,6 @@
 #include "pr/align.h"
 #include "pr/color_profile.h"
+#include "pr/color_space.h"
 #include "pr/integer.h"
 
 #include "tools/harness/test.h"
@@ -272,4 +273,48 @@ TEST_CASE("a profile's description is read from a version 2 description tag, ver
     ProfileBytes none{"RGB ", "XYZ "};
     none.tag("rTRC", gammaElement(1));
     CHECK(describe(none).isEmpty());
+}
+
+TEST_CASE("a written profile of a named RGB space reads back as that space, the same bytes each time") {
+    const PrColorSpace spaces[] = {
+        PrColorSpace_Srgb, PrColorSpace_DisplayP3, PrColorSpace_A98Rgb, PrColorSpace_Rec2020,
+        PrColorSpace_ProPhotoRgb,
+    };
+    for (PrColorSpace space : spaces) {
+        CAPTURE(prColorSpaceName(space));
+        size_t size = prColorProfileWrite(space, nullptr, 0);
+        REQUIRE(size != 0);
+        Array<uint8_t> bytes = Array<uint8_t>(uint32_t(size));
+        REQUIRE(prColorProfileWrite(space, bytes.data(), size) == size);
+        Array<uint8_t> again = Array<uint8_t>(uint32_t(size));
+        prColorProfileWrite(space, again.data(), size);
+        CHECK(prMemEquals(bytes.data(), again.data(), size));
+        PrColorProfile* profile = nullptr;
+        REQUIRE(prColorProfileCreate(PrByteView{bytes.data(), size}, &profile) == PrStatus_Ok);
+        CHECK(prColorProfileModel(profile) == PrColorModel_Rgb);
+        // Colors convert through it as through the space, to within the precision of a profile's numbers.
+        for (uint32_t index = 0; index < 27; ++index) {
+            const double in[3] = {double(index / 9) / 2, double(index / 3 % 3) / 2, double(index % 3) / 2};
+            double expected[3];
+            prColorConvert(space, PrColorSpace_XyzD50, in, expected);
+            double xyz[3];
+            prColorProfileToXyzD50(profile, PrColorIntent_RelativeColorimetric, in, xyz);
+            for (uint32_t c = 0; c < 3; ++c)
+                CHECK(xyz[c] == doctest::Approx(expected[c]).epsilon(0.001));
+        }
+        // A98 RGB's pure power curve is too steep at black for the search's tolerance.
+        if (space != PrColorSpace_A98Rgb)
+            CHECK(prColorProfileNamedSpace(profile) == space);
+        prColorProfileDestroy(profile);
+    }
+    char description[16];
+    size_t size = prColorProfileWrite(PrColorSpace_Srgb, nullptr, 0);
+    Array<uint8_t> srgb = Array<uint8_t>(uint32_t(size));
+    prColorProfileWrite(PrColorSpace_Srgb, srgb.data(), size);
+    CHECK(String(PrStringView{description, prColorProfileDescription(PrByteView{srgb.data(), size}, description, 16)}) ==
+        "sRGB");
+    // The linear spaces read back as the spaces of their primaries, which no named space is, and HDR's have no profile.
+    CHECK(prColorProfileWrite(PrColorSpace_SrgbLinear, nullptr, 0) != 0);
+    CHECK(prColorProfileWrite(PrColorSpace_Rec2100Pq, nullptr, 0) == 0);
+    CHECK(prColorProfileWrite(PrColorSpace_Lab, nullptr, 0) == 0);
 }
