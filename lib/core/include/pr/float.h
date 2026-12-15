@@ -57,6 +57,7 @@ PR_CRT_IMPORT float __cdecl expf(float x);
 PR_CRT_IMPORT float __cdecl floorf(float x);
 PR_CRT_IMPORT float __cdecl log2f(float x);
 PR_CRT_IMPORT float __cdecl logf(float x);
+PR_CRT_IMPORT float __cdecl nearbyintf(float x);
 PR_CRT_IMPORT float __cdecl roundf(float x);
 PR_CRT_IMPORT float __cdecl sinf(float x);
 PR_CRT_IMPORT float __cdecl sqrtf(float x);
@@ -441,6 +442,11 @@ static inline float prF32Ceil(float value) {
 // Returns `value` rounded to the nearest integer, with halves rounded away from zero.
 static inline float prF32Round(float value) {
     return PR_MATH_BUILTIN(roundf)(value);
+}
+
+// Rounds to the nearest integer, the even one of two that are as near (IEEE 754's roundTiesToEven).
+static inline float prF32RoundEven(float value) {
+    return PR_MATH_BUILTIN(nearbyintf)(value);
 }
 
 // Returns the remainder of `x` divided by `y`, with the sign of `x`, as computed by the C library.
