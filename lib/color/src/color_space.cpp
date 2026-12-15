@@ -765,6 +765,49 @@ PrColorPrimaries prColorSpacePrimaries(PrColorSpace space) {
     }
 }
 
+bool prColorChromaticitiesFromCicp(uint8_t primaries, PrColorChromaticities* out) {
+    constexpr PrVec2 kD65 = {0.3127f, 0.3290f};
+    constexpr PrVec2 kIlluminantC = {0.310f, 0.316f};
+    switch (primaries) {
+        case 1: *out = {{0.640f, 0.330f}, {0.300f, 0.600f}, {0.150f, 0.060f}, kD65}; return true;
+        case 4: *out = {{0.67f, 0.33f}, {0.21f, 0.71f}, {0.14f, 0.08f}, kIlluminantC}; return true;
+        case 5: *out = {{0.64f, 0.33f}, {0.29f, 0.60f}, {0.15f, 0.06f}, kD65}; return true;
+        case 6:
+        case 7: *out = {{0.630f, 0.340f}, {0.310f, 0.595f}, {0.155f, 0.070f}, kD65}; return true;
+        case 8: *out = {{0.681f, 0.319f}, {0.243f, 0.692f}, {0.145f, 0.049f}, kIlluminantC}; return true;
+        case 9: *out = {{0.708f, 0.292f}, {0.170f, 0.797f}, {0.131f, 0.046f}, kD65}; return true;
+        case 10: *out = {{1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f / 3, 1.0f / 3}}; return true;
+        case 11: *out = {{0.680f, 0.320f}, {0.265f, 0.690f}, {0.150f, 0.060f}, {0.314f, 0.351f}}; return true;
+        case 12: *out = {{0.680f, 0.320f}, {0.265f, 0.690f}, {0.150f, 0.060f}, kD65}; return true;
+        case 22: *out = {{0.630f, 0.340f}, {0.295f, 0.605f}, {0.155f, 0.077f}, kD65}; return true;
+        default: return false;
+    }
+}
+
+PrColorSpace prColorSpaceFromCicp(uint8_t primaries, uint8_t transfer) {
+    // Primaries: 1 is BT.709 and sRGB, 9 is BT.2020 and BT.2100, 12 is Display P3. Transfer: 13 is sRGB's, 8 is linear,
+    // 16 is PQ, 18 is HLG, and 1, 6, 14 and 15 are BT.709's and BT.2020's.
+    bool rec709Curve = transfer == 1 || transfer == 6 || transfer == 14 || transfer == 15;
+    switch (primaries) {
+        case 1:
+            return transfer == 13 ? PrColorSpace_Srgb : transfer == 8 ? PrColorSpace_SrgbLinear : PrColorSpace_Count;
+        case 12:
+            if (transfer == 13)
+                return PrColorSpace_DisplayP3;
+            return transfer == 8 ? PrColorSpace_DisplayP3Linear : PrColorSpace_Count;
+        case 9:
+            if (transfer == 16)
+                return PrColorSpace_Rec2100Pq;
+            if (transfer == 18)
+                return PrColorSpace_Rec2100Hlg;
+            if (transfer == 8)
+                return PrColorSpace_Rec2100Linear;
+            return rec709Curve ? PrColorSpace_Rec2020 : PrColorSpace_Count;
+        default:
+            return PrColorSpace_Count;
+    }
+}
+
 PrColorPrimaries prColorPrimariesFromChromaticities(const PrColorChromaticities* chromaticities, float tolerance) {
     for (PrColorPrimaries primaries = 0; primaries < PrColorPrimaries_Count; ++primaries) {
         const PrColorChromaticities& known = kPrimaries[primaries];
