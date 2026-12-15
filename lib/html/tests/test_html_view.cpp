@@ -3997,6 +3997,17 @@ TEST_CASE("an HTML box's fill-box is its border box for mask-origin and its cont
     CHECK(rgbAt(pixels, 20, 2) == 0);
 }
 
+TEST_CASE("a mask's gradient layers keep their stops when its border's gradient has more") {
+    // The border's stops come after the layers' among the presentation's scratch stops, which they grow. Its middle
+    // masks the whole box with opaque black, which changes nothing, and the layer shows the box's left half.
+    ViewedSvg page("<style>div { width: 20px; height: 20px; background: blue;"
+        " mask-image: linear-gradient(to right, black 50%, transparent 50%); mask-border-source: linear-gradient(black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black, black);"
+        " mask-border-slice: 0 fill }</style><div></div>");
+    Array<uint8_t> pixels = page.paint();
+    CHECK(rgbAt(pixels, 5, 10) == 0x0000ff);
+    CHECK(rgbAt(pixels, 15, 10) == 0);
+}
+
 TEST_CASE("an HTML box's filter draws an feImage of an element, moved by the subregion's corner") {
     // The region runs from -4 to 36 across the box, so the image of the rect at 10 lands at 6.
     ViewedSvg page("<svg width=0 height=0><filter id=f x=-10% y=0 width=100% height=100%><feImage href=#g /></filter>"

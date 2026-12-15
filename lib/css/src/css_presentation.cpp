@@ -2723,13 +2723,14 @@ PrLayoutMaskIndex maskOf(PrCssPresentation* r, const CssComputedStyle* style, co
             r->maskLayers.push(layer);
             r->maskSpans.push(spans);
         }
-        for (uint32_t i = 0; i < r->maskLayers.count; ++i)
-            pointImage(r, r->maskLayers.data[i].image, r->maskSpans.data[i]);
-        mask.layerCount = r->maskLayers.count;
-        mask.layers = r->maskLayers.data;
     }
+    // Every image of the mask is resolved before any is pointed into the scratch arrays, which move as they grow.
     CssPresentationImageSpans borderSpans = imageSpansOf(r);
     maskBorderOf(r, style, target, drawing, &mask.border);
+    for (uint32_t i = 0; i < r->maskLayers.count; ++i)
+        pointImage(r, r->maskLayers.data[i].image, r->maskSpans.data[i]);
+    mask.layerCount = r->maskLayers.count;
+    mask.layers = r->maskLayers.count != 0 ? r->maskLayers.data : nullptr;
     pointImage(r, mask.border.image, borderSpans);
     PrLayoutMaskIndex index = prLayoutMaskIntern(r->tree, &mask);
     releaseImageSources(r);
