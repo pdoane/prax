@@ -27,6 +27,10 @@ VkImageLayout vulkanLayoutFromAccess(PrGpuAccessFlags access);
 // a frame into, is in the layout of a copy's source, which the capture's read takes.
 VkImageLayout vulkanImageLayout(PrGpuAccessFlags access, bool presentable);
 
+// Returns the layout of the texture or view `r` in `access`, from which a barrier that discards its texels moves it in
+// the undefined layout. An image that another API shares stays in the general layout (VulkanImage::shared).
+VkImageLayout vulkanTextureLayout(const VulkanResource& r, PrGpuAccessFlags access);
+
 // Returns a free slot of the bindless array, or zero if none is left. Called with the device's mutex held.
 uint32_t vulkanSlotTake(VulkanDevice* d);
 
@@ -47,10 +51,10 @@ void vulkanUploadsRecord(VulkanDevice* d, VulkanCommands* c, VkCommandBuffer buf
 // Returns the view of a texture's `level` and `layer` as an attachment, made the first time that a pass asks for it.
 VkImageView vulkanAttachmentView(VulkanDevice* d, uint32_t slot, uint8_t level, uint16_t layer, uint8_t layers);
 
-// Registers an image that the device does not own, such as a swap chain image or an adopted image, in a new slot as a
-// texture that `desc` describes, with its views. Returns the slot, or zero if no slots are left. Called with the
-// device's mutex held.
-uint32_t vulkanTextureAdd(VulkanDevice* d, VkImage image, const PrGpuTextureDesc* desc);
+// Registers an image that a texture did not make, such as a swap chain image or an adopted image, in a new slot as a
+// texture that `desc` describes, with its views. The slot holds the first reference to a copy of `image`. Returns the
+// slot, or zero if no slots are left, having released the image. Called with the device's mutex held.
+uint32_t vulkanTextureAdd(VulkanDevice* d, const VulkanImage& image, const PrGpuTextureDesc* desc);
 
 // Frees a slot and what it holds at once, for work that is done with it. Called with the device's mutex held.
 void vulkanSlotFree(VulkanDevice* d, uint32_t slot);

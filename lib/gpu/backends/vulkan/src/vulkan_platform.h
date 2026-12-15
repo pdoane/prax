@@ -28,6 +28,13 @@ const char* PR_NULLABLE vulkanSurfaceExtension(void);
 VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
     VkSurfaceKHR PR_NULLABLE* PR_NONNULL out);
 
+// The device extension that imports the memory of textures that another API shares by handle on this system, or null.
+const char* PR_NULLABLE vulkanSharedMemoryExtension(void);
+
+// Allocates the memory of `image`, made for external memory of a Direct3D 11 texture, over the texture that the NT
+// handle `handle` shares, and binds it. The caller keeps the handle. Returns the result of the call that failed.
+VkResult vulkanSharedMemoryImport(VulkanDevice* d, void* handle, VkImage image, VkDeviceMemory PR_NULLABLE* PR_NONNULL out);
+
 #if defined(__APPLE__)
 // Returns the CAMetalLayer that an NSView presents. The layer is the view's backing layer if that is a CAMetalLayer,
 // and otherwise a new layer that the view hosts. `anchor` places the layer's contents in the view. The view retains the

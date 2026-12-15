@@ -6,6 +6,7 @@
 
 #include "pr/base.h"
 #include "pr/gpu.h"
+#include "pr/gpu_video.h"
 #include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -154,6 +155,20 @@ struct PrGpuSwapChain {
     PrGpuSwapChainDesc desc;
 };
 
+// The functions of a video decoder's backend, at the start of its state. Each implements the function of pr/gpu_video.h
+// that it is named for, after pr/gpu_video.h checked that the device is not lost. A decoder of another codec has a null
+// function of the codec.
+struct PrGpuVideoDecoder {
+    PrGpuDevice* device;
+    void (*destroyFn)(PrGpuVideoDecoder* decoder);
+    PrStatus (*PR_NULLABLE decodeH264Fn)(PrGpuVideoDecoder* decoder, const PrGpuH264Picture* picture, PrGpuTexture* out);
+    PrStatus (*PR_NULLABLE decodeH265Fn)(PrGpuVideoDecoder* decoder, const PrGpuH265Picture* picture, PrGpuTexture* out);
+    PrStatus (*PR_NULLABLE decodeAv1Fn)(PrGpuVideoDecoder* decoder, const PrGpuAv1Picture* picture, PrGpuTexture* out);
+};
+
+// lib/gpu's own state of a device's device work (prGpuCommandsBeginDeviceWork).
+typedef struct PrGpuDeviceWork PrGpuDeviceWork;
+
 // The function table of a device backend, at the start of the backend's state. Each function implements the pr/gpu.h
 // function of the same name, after pr/gpu.h has checked the arguments. pr/gpu.h implements the rest of its interface on
 // top of these, such as texture writes and texture reads in a command buffer.
@@ -174,11 +189,20 @@ struct PrGpuSwapChain {
 //
 // A null `nativeFn` means that the device has no graphics API of its own. A null `textureNativeFn` or `bufferNativeFn`
 // means that it hands out no texture or buffer objects. A null `textureAdoptFn` or `bufferAdoptFn` means that it adopts
-// none. Each of these is called only with a kind that the device hands out or adopts.
+// none. Each of these is called only with a kind that the device hands out or adopts. A null `texturePlaneFn` means
+// that the device holds no textures of planar formats. A null `videoDecoderCreateFn` means that the device decodes no
+// video.
 //
 // The backend's constructor fills in the whole table before returning. `stageFn` and `lostStatusFn` may be called from
 // then on. pr/gpu.h calls the other functions only once `stageFn` returns Ready, except `destroyFn`, which waits for
 // the device's creation to finish. `lostStatusFn` returns Ok if the device is not lost.
+//
+// `work` is lib/gpu's state of the device's device work. The backend's constructor makes it (prGpuDeviceWorkInit), and
+// its `destroyFn` frees it (prGpuDeviceWorkReset). prGpuDeviceDestroy cancels the device work that no submission ran
+// before it calls `destroyFn`. A device that runs work as soon as it is submitted sets `runsOnSubmit`, and lib/gpu then
+// submits each block of device work as its outermost block ends: the work submitted before has run by then, and the
+// work submitted after has not, so the block runs ahead of the next submission as for any device. Running the work may
+// record more device work, as a native draw that realizes a texture does, which runs as its own block ends.
 struct PrGpuDevice {
     void (*destroyFn)(PrGpuDevice* device);
     PrGpuDeviceInfo (*infoFn)(const PrGpuDevice* device);
@@ -197,6 +221,7 @@ struct PrGpuDevice {
     uint32_t (*validationErrorsFn)(PrGpuDevice* device);
     bool (*supportsFormatFn)(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureUsageFlags usage);
     bool srgbViews;
+    bool runsOnSubmit;
 
     PrStatus (*bufferCreateFn)(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuffer* out);
     void (*bufferRetainFn)(PrGpuDevice* device, PrGpuBuffer buffer);
@@ -216,6 +241,7 @@ struct PrGpuDevice {
     void (*textureRetainFn)(PrGpuDevice* device, PrGpuTexture texture);
     void (*textureReleaseFn)(PrGpuDevice* device, PrGpuTexture texture);
     PrGpuTextureDesc (*textureDescFn)(const PrGpuDevice* device, PrGpuTexture texture);
+    PrGpuTexture (*PR_NULLABLE texturePlaneFn)(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane);
     uint32_t (*textureStorageHandleFn)(const PrGpuDevice* device, PrGpuTexture texture);
     void (*textureUploadFn)(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTextureRegion* region,
         const void* data, uint32_t rowBytes, uint32_t layerBytes);
@@ -240,6 +266,8 @@ struct PrGpuDevice {
         PrGpuCommands* PR_NULLABLE* PR_NONNULL out);
     PrStatus (*swapChainCreateFn)(PrGpuDevice* device, const PrSurface* surface, const PrGpuSwapChainDesc* desc,
         PrGpuSwapChain* PR_NULLABLE* PR_NONNULL out);
+    PrStatus (*PR_NULLABLE videoDecoderCreateFn)(PrGpuDevice* device, const PrGpuVideoDecoderDesc* desc,
+        PrGpuVideoDecoder* PR_NULLABLE* PR_NONNULL out);
 
     // Called only on a device with PrGpuFeatureFlag_RayQuery.
     PrGpuAccelerationSizes (*PR_NULLABLE bottomLevelSizesFn)(PrGpuDevice* device, const PrGpuTriangles* geometries,
@@ -248,7 +276,12 @@ struct PrGpuDevice {
 
     // Implements prGpuAccelerationStructureHandle, which returns the buffer's id where it is null.
     uint64_t (*PR_NULLABLE accelerationStructureHandleFn)(const PrGpuDevice* device, PrGpuBuffer buffer);
+    PrGpuDeviceWork* PR_NULLABLE work;
 };
+
+// Makes and frees a device's `work`.
+void prGpuDeviceWorkInit(PrGpuDevice* device);
+void prGpuDeviceWorkReset(PrGpuDevice* device);
 
 #if defined(__cplusplus)
 }

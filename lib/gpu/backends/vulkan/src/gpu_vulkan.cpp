@@ -15,6 +15,7 @@
 #include "gpu/backends/vulkan/src/vulkan_platform.h"
 #include "gpu/backends/vulkan/src/vulkan_resources.h"
 #include "gpu/backends/vulkan/src/vulkan_swap_chain.h"
+#include "gpu/backends/vulkan/src/vulkan_video.h"
 
 namespace pr_impl {
 
@@ -36,10 +37,29 @@ constexpr bool kHasSpirvLocalRead = true;
 constexpr bool kHasSpirvLocalRead = false;
 #endif
 
+// The PCI vendor id of NVIDIA's adapters.
+constexpr uint32_t kNvidiaVendor = 0x10de;
+
 // The device extensions that the backend needs, and those that it enables where the adapter has them.
 constexpr VulkanExtensionFlags kRequiredExtensions = vulkanExtensionFlag(VulkanExtension_EXT_mutable_descriptor_type) |
     vulkanExtensionFlag(VulkanExtension_KHR_push_descriptor);
 constexpr VulkanExtensionFlags kOptionalExtensions = vulkanExtensionFlag(VulkanExtension_KHR_swapchain);
+
+// The extensions of video decoding: the queue's, and each codec's with the operation that it decodes. A device decodes
+// video where it has the queue's extensions, a queue family that decodes, and a codec's extension.
+const char* const kVideoQueueExtensions[] = {
+    VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
+    VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
+};
+struct VideoCodecExtension {
+    const char* name;
+    VkVideoCodecOperationFlagBitsKHR operation;
+};
+constexpr VideoCodecExtension kVideoCodecExtensions[] = {
+    {VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR},
+    {VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR},
+    {VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME, VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR},
+};
 
 // Sets the features that the backend needs in `features`.
 void require(VulkanFeatures& features) {
@@ -358,8 +378,69 @@ PrStatus pickAdapter(VulkanDevice* d, int32_t index) {
     return PrStatus_Ok;
 }
 
+// Where a device decodes video: the queue family, the index of its queue, and the codec operations that it decodes
+// whose extensions the adapter has. No operations means that the device decodes no video.
+struct VideoDecodeQueue {
+    uint32_t family;
+    uint32_t index;
+    VkVideoCodecOperationFlagsKHR operations;
+};
+
+// Returns the extensions of the device's adapter.
+RawArray<VkExtensionProperties> extensionsOf(VulkanDevice* d) {
+    uint32_t count = 0;
+    d->vk.EnumerateDeviceExtensionProperties(d->physical, nullptr, &count, nullptr);
+    RawArray<VkExtensionProperties> available;
+    available.resize(count);
+    d->vk.EnumerateDeviceExtensionProperties(d->physical, nullptr, &count, available.data);
+    return available;
+}
+
+// Picks the queue family that decodes video on the device's adapter, whose extensions are `available`: the first that
+// decodes a codec whose extension the adapter has. A family that also draws gives its second queue, and decodes no
+// video if it has one queue, which the device's own work takes.
+VideoDecodeQueue videoDecodeQueueOf(VulkanDevice* d, const RawArray<VkExtensionProperties>& available) {
+    bool queues = true;
+    for (const char* name : kVideoQueueExtensions)
+        queues = queues && hasExtension(available, name);
+    VkVideoCodecOperationFlagsKHR codecs = 0;
+    for (const VideoCodecExtension& codec : kVideoCodecExtensions) {
+        if (hasExtension(available, codec.name))
+            codecs |= codec.operation;
+    }
+    VideoDecodeQueue found{};
+    if (!queues || codecs == 0)
+        return found;
+    uint32_t count = 0;
+    d->vk.GetPhysicalDeviceQueueFamilyProperties2(d->physical, &count, nullptr);
+    RawArray<VkQueueFamilyProperties2> families;
+    RawArray<VkQueueFamilyVideoPropertiesKHR> videos;
+    families.resize(count);
+    videos.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        videos.data[i] = VkQueueFamilyVideoPropertiesKHR{.sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR};
+        families.data[i] = VkQueueFamilyProperties2{
+            .sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2,
+            .pNext = &videos.data[i],
+        };
+    }
+    d->vk.GetPhysicalDeviceQueueFamilyProperties2(d->physical, &count, families.data);
+    for (uint32_t i = 0; i < count && found.operations == 0; ++i) {
+        const VkQueueFamilyProperties& family = families.data[i].queueFamilyProperties;
+        VkVideoCodecOperationFlagsKHR operations = videos.data[i].videoCodecOperations & codecs;
+        bool shared = i == d->queueFamily;
+        if ((family.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) == 0 || operations == 0 || (shared && family.queueCount < 2))
+            continue;
+        found = VideoDecodeQueue{.family = i, .index = shared ? 1u : 0u, .operations = operations};
+    }
+    families.reset();
+    videos.reset();
+    return found;
+}
+
 // Creates the backend's own device on the adapter that it picked, with the extensions and features that it needs, the
-// optional ones that the adapter has, and each group of features that the adapter has whole.
+// optional ones that the adapter has, each group of features that the adapter has whole, and a queue that decodes video
+// where the adapter has one.
 PrStatus createDevice(VulkanDevice* d) {
     d->queueFamily = queueFamilyOf(d, d->physical);
     Adapter adapter = adapterOf(d, d->physical);
@@ -378,31 +459,71 @@ PrStatus createDevice(VulkanDevice* d) {
     }
     d->extensions = extensions;
     vulkanFeaturesLink(enabled, extensions);
-    const char* names[VulkanExtension_Count];
+    const char* names[VulkanExtension_Count + countOf(kVideoQueueExtensions) + countOf(kVideoCodecExtensions) + 1];
     uint32_t nameCount = 0;
     for (VulkanExtension k = 0; k < VulkanExtension_Count; ++k) {
         if ((extensions & vulkanExtensionFlag(k)) != 0)
             names[nameCount++] = vulkanExtensionName(k);
     }
+    // The extensions that the backend's own lists do not name: the one that imports memory that Direct3D shares, and
+    // those of video decoding.
+    RawArray<VkExtensionProperties> available = extensionsOf(d);
+    const char* shared = vulkanSharedMemoryExtension();
+    bool importsShared = shared != nullptr && hasExtension(available, shared);
+    if (importsShared)
+        names[nameCount++] = shared;
+    VideoDecodeQueue video = videoDecodeQueueOf(d, available);
+    available.reset();
+    if (video.operations != 0) {
+        for (const char* name : kVideoQueueExtensions)
+            names[nameCount++] = name;
+        for (const VideoCodecExtension& codec : kVideoCodecExtensions) {
+            if ((video.operations & codec.operation) != 0)
+                names[nameCount++] = codec.name;
+        }
+    }
 
-    float priority = 1;
-    VkDeviceQueueCreateInfo queue{};
-    queue.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    queue.queueFamilyIndex = d->queueFamily;
-    queue.queueCount = 1;
-    queue.pQueuePriorities = &priority;
+    // The device's queue, and the queue that decodes video: the second of the same family, or the first of its own.
+    float priorities[2] = {1, 1};
+    VkDeviceQueueCreateInfo queues[2]{};
+    queues[0].sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    queues[0].queueFamilyIndex = d->queueFamily;
+    queues[0].queueCount = 1;
+    queues[0].pQueuePriorities = priorities;
+    uint32_t queueCount = 1;
+    if (video.operations != 0 && video.family == d->queueFamily) {
+        queues[0].queueCount = 2;
+    } else if (video.operations != 0) {
+        queues[1] = queues[0];
+        queues[1].queueFamilyIndex = video.family;
+        queues[1].queueCount = 1;
+        queueCount = 2;
+    }
     VkDeviceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     info.pNext = &enabled.features;
-    info.queueCreateInfoCount = 1;
-    info.pQueueCreateInfos = &queue;
+    info.queueCreateInfoCount = queueCount;
+    info.pQueueCreateInfos = queues;
     info.enabledExtensionCount = nameCount;
     info.ppEnabledExtensionNames = names;
     if (d->vk.CreateDevice(d->physical, &info, nullptr, &d->device) != VK_SUCCESS)
         return PrStatus_NotSupported;
     d->ownsDevice = true;
     loadDevice(d);
+    // NVIDIA's drivers import a planar texture that Direct3D shares with its second plane elsewhere than Direct3D
+    // placed it, although they report its format as importable.
+    VkPhysicalDeviceProperties properties;
+    d->vk.GetPhysicalDeviceProperties(d->physical, &properties);
+    d->importsShared = importsShared;
+    d->importsSharedPlanar = importsShared && properties.vendorID != kNvidiaVendor;
+    if (importsShared)
+        d->adoptedTextures |= 1u << PrGpuNativeTextureKind_Win32Handle;
     d->vk.GetDeviceQueue(d->device, d->queueFamily, 0, &d->queue);
+    if (video.operations != 0) {
+        d->vk.GetDeviceQueue(d->device, video.family, video.index, &d->decodeQueue);
+        d->decodeQueueFamily = video.family;
+        d->decodeOperations = video.operations;
+    }
     return PrStatus_Ok;
 }
 
@@ -543,6 +664,9 @@ PrStatus createTimelines(VulkanDevice* d) {
     info.pNext = &type;
     if (!vulkanCheck(d, d->vk.CreateSemaphore(d->device, &info, nullptr, &d->timeline)))
         return PrStatus_NotSupported;
+    if (d->decodeQueue != VK_NULL_HANDLE &&
+            !vulkanCheck(d, d->vk.CreateSemaphore(d->device, &info, nullptr, &d->decodeTimeline)))
+        return PrStatus_NotSupported;
     return PrStatus_Ok;
 }
 
@@ -585,6 +709,8 @@ void destroy(GpuSharedDevice* device) {
         prMutexUnlock(&d->mutex);
         vulkanMemoryReset(d);
         d->vk.DestroySemaphore(d->device, d->timeline, nullptr);
+        if (d->decodeTimeline != VK_NULL_HANDLE)
+            d->vk.DestroySemaphore(d->device, d->decodeTimeline, nullptr);
         if (d->ownsDescriptors) {
             d->vk.DestroyPipelineLayout(d->device, d->layout, nullptr);
             d->vk.DestroyDescriptorPool(d->device, d->descriptorPool, nullptr);
@@ -609,6 +735,7 @@ void destroy(GpuSharedDevice* device) {
     prConditionReset(&d->reachedSignal);
     prMutexReset(&d->doneMutex);
     prMutexReset(&d->memoryMutex);
+    prMutexReset(&d->decodeLock);
     prMutexReset(&d->mutex);
     prMemoryFree(d);
 }
@@ -637,6 +764,15 @@ PrStatus initialize(GpuSharedDevice* device) {
     else if (status == PrStatus_Ok)
         status = pickAdapter(d, o.adapter);
     if (status == PrStatus_Ok) {
+        // The adapter's LUID, where the driver gives one, as on Windows.
+        VkPhysicalDeviceIDProperties ids{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &ids};
+        d->vk.GetPhysicalDeviceProperties2(d->physical, &properties2);
+        if (ids.deviceLUIDValid) {
+            uint64_t luid = 0;
+            prMemCopy(&luid, ids.deviceLUID, sizeof(luid));
+            d->info.adapterLuid = luid;
+        }
         VkPhysicalDeviceProperties properties;
         d->vk.GetPhysicalDeviceProperties(d->physical, &properties);
         d->limits = properties.limits;
@@ -729,6 +865,7 @@ PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
             .physicalDevice = d->physical,
             .device = d->device,
             .queue = d->queue,
+            .queueFamily = d->queueFamily,
             .getInstanceProcAddr = reinterpret_cast<void*>(d->vk.GetInstanceProcAddr),
         },
     };
@@ -769,6 +906,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
         d->options.features = nullptr;
     }
     prMutexInit(&d->mutex);
+    prMutexInit(&d->decodeLock);
     prMutexInit(&d->memoryMutex);
     prMutexInit(&d->doneMutex);
     prConditionInit(&d->pendingSignal);
@@ -781,6 +919,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
     vulkanPipelineFunctions(d);
     vulkanCommandsFunctions(d);
     vulkanSwapChainFunctions(d);
+    vulkanVideoFunctions(d);
     d->info.backend = "Vulkan";
     d->nativeFn = deviceNative;
     d->nativeTargets = 1u << PrGpuNativeTargetKind_Vulkan;

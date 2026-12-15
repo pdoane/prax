@@ -39,6 +39,10 @@ namespace pr_impl {
 DXGI_FORMAT gpuDxgiFormat(PrGpuFormat format);
 PrGpuFormat gpuDxgiFormatFromDxgi(DXGI_FORMAT format);
 
+// Returns true for a format of more than one plane: the biplanar Y'CbCr of NV12, P010 and P016, which a resource holds
+// whole, and which views read a plane at a time.
+bool gpuDxgiIsPlanar(DXGI_FORMAT format);
+
 // Returns the DXGI format of a vertex attribute's format, or UNKNOWN.
 DXGI_FORMAT gpuDxgiVertexFormat(PrGpuVertexFormat format);
 

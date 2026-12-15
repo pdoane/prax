@@ -146,4 +146,67 @@ VkResult vulkanSurfaceCreate(VulkanDevice* d, const PrSurface* surface, const Pr
 #endif
 }
 
+const char* PR_NULLABLE vulkanSharedMemoryExtension(void) {
+#if defined(_WIN32)
+    return VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+#else
+    return nullptr;
+#endif
+}
+
+// The memory is the texture's alone, of a type that both the image and the handle allow.
+VkResult vulkanSharedMemoryImport(VulkanDevice* d, void* handle, VkImage image, VkDeviceMemory PR_NULLABLE* PR_NONNULL out) {
+    *out = VK_NULL_HANDLE;
+#if defined(_WIN32)
+    constexpr VkExternalMemoryHandleTypeFlagBits kind = VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT;
+    PFN_vkGetMemoryWin32HandlePropertiesKHR properties = reinterpret_cast<PFN_vkGetMemoryWin32HandlePropertiesKHR>(
+        d->vk.GetDeviceProcAddr(d->device, "vkGetMemoryWin32HandlePropertiesKHR"));
+    if (properties == nullptr)
+        return VK_ERROR_EXTENSION_NOT_PRESENT;
+    VkMemoryWin32HandlePropertiesKHR handleProperties{.sType = VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
+    VkResult result = properties(d->device, kind, handle, &handleProperties);
+    if (result != VK_SUCCESS)
+        return result;
+    VkImageMemoryRequirementsInfo2 requirementsInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
+        .image = image,
+    };
+    VkMemoryRequirements2 requirements{.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2};
+    d->vk.GetImageMemoryRequirements2(d->device, &requirementsInfo, &requirements);
+    uint32_t types = requirements.memoryRequirements.memoryTypeBits & handleProperties.memoryTypeBits;
+    if (types == 0)
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    VkMemoryDedicatedAllocateInfo dedicated{.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = image};
+    VkImportMemoryWin32HandleInfoKHR import{
+        .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
+        .pNext = &dedicated,
+        .handleType = kind,
+        .handle = static_cast<HANDLE>(handle),
+    };
+    VkMemoryAllocateInfo info{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .pNext = &import,
+        .allocationSize = requirements.memoryRequirements.size,
+    };
+    while ((types & (1u << info.memoryTypeIndex)) == 0)
+        ++info.memoryTypeIndex;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    result = d->vk.AllocateMemory(d->device, &info, nullptr, &memory);
+    if (result != VK_SUCCESS)
+        return result;
+    result = d->vk.BindImageMemory(d->device, image, memory, 0);
+    if (result != VK_SUCCESS) {
+        d->vk.FreeMemory(d->device, memory, nullptr);
+        return result;
+    }
+    *out = memory;
+    return VK_SUCCESS;
+#else
+    (void)d;
+    (void)handle;
+    (void)image;
+    return VK_ERROR_EXTENSION_NOT_PRESENT;
+#endif
+}
+
 } // namespace pr_impl

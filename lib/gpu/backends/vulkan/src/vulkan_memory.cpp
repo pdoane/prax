@@ -330,6 +330,9 @@ void vulkanMemoryFree(VulkanDevice* d, VulkanMemory& memory) {
             d->memoryInfo.usedBytes -= memory.size;
             prMutexUnlock(&d->memoryMutex);
             break;
+        case VulkanMemorySource_Imported:
+            d->vk.FreeMemory(d->device, memory.memory, nullptr);
+            break;
         case VulkanMemorySource_Block:
             prMutexLock(&d->memoryMutex);
             rangeGive(d, d->pools[memory.type][memory.content], memory.range);

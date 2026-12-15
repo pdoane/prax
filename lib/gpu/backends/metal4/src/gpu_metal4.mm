@@ -512,12 +512,17 @@ void commandsPopGroup(PrGpuCommands* commands) {
 }
 
 // Holds the stages of every later encoder that `after` names until the stages that `before` names of every earlier
-// encoder are done.
+// encoder are done. A barrier out of accesses that only read waits for every stage of the earlier encoders instead. The
+// barrier that brought the resource into those reads held only their stages, and Metal 4's barriers chain only through
+// an encoder that runs those stages in between, so without the wider wait nothing orders this barrier after the work
+// that wrote the resource, such as a copy in a command buffer committed just before.
 void barrier(Commands* c, PrGpuAccessFlags before, PrGpuAccessFlags after) {
     MTLStages wait = gpuMetalStages(before);
     MTLStages hold = gpuMetalStages(after);
     if (wait == 0 || hold == 0)
         return;
+    if ((before & PrGpuAccessFlag_Write) == 0)
+        wait = kAllStages;
     if (c->compute != nil) {
         c->tail = c->compute;
         c->compute = nil;
@@ -638,10 +643,10 @@ PrGpuNativeDevice deviceNative(const PrGpuDevice* device) {
     };
 }
 
-// A texture's native object is its id<MTLTexture>.
+// A texture's native object is its id<MTLTexture>. A planar texture has none, only the views of its planes.
 bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTextureKind, PrGpuNativeTexture* out) {
     out->metal = gpuMetalTexture(gpuMetalDeviceFrom(device), texture.id);
-    return true;
+    return out->metal != nullptr;
 }
 
 // Points the argument table at the view base of the draws after the call (GpuMetalView).
@@ -948,7 +953,7 @@ PrGpuDevice* prGpuMetal4Create(const PrGpuMetal4Options* PR_NULLABLE options) {
     d->info.backend = "Metal 4";
     d->nativeTargets = 1u << PrGpuNativeTargetKind_Metal4;
     d->nativeTextures = 1u << PrGpuNativeTextureKind_Metal4;
-    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal4;
+    d->adoptedTextures = 1u << PrGpuNativeTextureKind_Metal4 | 1u << PrGpuNativeTextureKind_IoSurface;
     gpuSharedDeviceStart(d, d->options.pool, d->options.ready, d->options.readyContext);
     return d;
 }

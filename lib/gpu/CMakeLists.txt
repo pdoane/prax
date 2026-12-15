@@ -1,6 +1,8 @@
 # GPUs: the interface, and the backends that the build enables, each a separate library.
 pr_library(gpu INCLUDE include
     src/gpu.cpp
+    src/gpu_video.cpp
+    src/gpu_backend.cpp
     src/gpu_graph.cpp
 )
 pr_generated(pr_gpu gpu)
@@ -22,8 +24,8 @@ pr_backend_shared(gpu shared SOURCES
 # presents to an AppKit view on macOS, to a UIKit view on UIKit platforms, and to an immersive session's compositor on
 # visionOS.
 set(metal_shared_sources backends/shared/src/gpu_shared_metal.mm)
-set(metal_shared_links "-framework Metal" "-framework QuartzCore" "-framework CoreVideo" "-framework Foundation"
-                       "-framework CoreFoundation" "-framework CoreGraphics")
+set(metal_shared_links "-framework Metal" "-framework QuartzCore" "-framework CoreVideo" "-framework IOSurface"
+                       "-framework Foundation" "-framework CoreFoundation" "-framework CoreGraphics")
 if (PR_MACOS)
     list(APPEND metal_shared_links "-framework AppKit")
 elseif (PR_UIKIT)
@@ -56,6 +58,7 @@ pr_backend(gpu vulkan SHARED shared INCLUDE backends/vulkan/include SOURCES
     backends/vulkan/src/vulkan_platform.cpp
     backends/vulkan/src/vulkan_resources.cpp
     backends/vulkan/src/vulkan_swap_chain.cpp
+    backends/vulkan/src/vulkan_video.cpp
 )
 if (TARGET pr_gpu_vulkan)
     if (APPLE)
@@ -77,7 +80,8 @@ endif()
 # DirectComposition.
 pr_backend_shared(gpu dxgi_shared SOURCES backends/shared/src/gpu_shared_dxgi.cpp
     LINK prax::gpu prax::gpu_shared dcomp dxgi)
-pr_backend(gpu d3d12 SHARED shared dxgi_shared INCLUDE backends/d3d12/include SOURCES backends/d3d12/src/gpu_d3d12.cpp)
+pr_backend(gpu d3d12 SHARED shared dxgi_shared INCLUDE backends/d3d12/include SOURCES backends/d3d12/src/gpu_d3d12.cpp
+    backends/d3d12/src/gpu_d3d12_video.cpp)
 if (TARGET pr_gpu_d3d12)
     target_link_libraries(pr_gpu_d3d12 PUBLIC d3d12 dxgi)
 endif()
@@ -118,6 +122,7 @@ if (PR_DEVELOP)
         tests/test_gpu_graph.cpp
         tests/test_gpu_passes.cpp
         tests/test_gpu_stress.cpp
+        tests/test_gpu_video.cpp
         tests/test_gpu_c.c
     )
     target_link_libraries(gpu_tests PRIVATE prax::gpu_select prax::surface prax::task)
@@ -137,6 +142,10 @@ if (PR_DEVELOP)
     if (TARGET pr_gpu_metal)
         target_link_libraries(gpu_tests PRIVATE prax::gpu_metal)
     endif()
+    if (TARGET pr_gpu_metal OR TARGET pr_gpu_metal4)
+        # The tests make IOSurfaces of pictures for the Metal devices to adopt.
+        target_link_libraries(gpu_tests PRIVATE "-framework CoreVideo" "-framework IOSurface")
+    endif()
     if (TARGET pr_gpu_metal4)
         target_link_libraries(gpu_tests PRIVATE prax::gpu_metal4)
     endif()
@@ -151,6 +160,14 @@ if (PR_DEVELOP)
     pr_slang(gpu_tests tests/test_gpu_passes.slang VARIABLE kTestGpuPassShaders)
     # Each backend's own tests, which record into the application's command buffers and passes with the same shaders.
     pr_slang(gpu_tests tests/test_gpu_native.slang VARIABLE kTestGpuNativeShaders)
+    if (TARGET pr_gpu_metal OR TARGET pr_gpu_metal4)
+        target_sources(gpu_tests PRIVATE backends/shared/tests/test_gpu_shared_iosurface.mm)
+    endif()
+    if (WIN32 AND (TARGET pr_gpu_d3d11 OR TARGET pr_gpu_d3d12 OR TARGET pr_gpu_vulkan))
+        target_sources(gpu_tests PRIVATE backends/shared/tests/test_gpu_shared_win32_handle.cpp)
+        # The tests make Direct3D 11 textures for the devices to adopt.
+        target_link_libraries(gpu_tests PRIVATE d3d11 dxgi)
+    endif()
     if (TARGET pr_gpu_metal)
         target_sources(gpu_tests PRIVATE backends/metal/tests/test_gpu_metal.mm)
         set_source_files_properties(backends/metal/tests/test_gpu_metal.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)

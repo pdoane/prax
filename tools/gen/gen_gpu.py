@@ -25,9 +25,10 @@ def group(*paragraphs):
     GROUP.extend(paragraphs)
 
 
-def fmt(name, size, family="Plain", width=1, height=1, plain=None, stored=None, swizzle="None", depth=False, note=None):
+def fmt(name, size, family="Plain", width=1, height=1, plain=None, stored=None, swizzle="None", depth=False, note=None,
+        planes=None):
     FORMATS.append(dict(name=name, width=width, height=height, bytes=size, family=family, plain=plain, stored=stored,
-                        swizzle=swizzle, depth=depth, srgb=None, note=note, groups=list(GROUP)))
+                        swizzle=swizzle, depth=depth, srgb=None, note=note, groups=list(GROUP), planes=planes))
     GROUP.clear()
 
 
@@ -154,6 +155,18 @@ for width, height in ((4, 4), (5, 4), (5, 5), (6, 5), (6, 6), (8, 5), (8, 6), (8
     fmt(name + "Srgb", 16, "Astc", width, height, plain=name)
     fmt(name + "Hdr", 16, "AstcHdr", width, height)
 
+group("Planar formats of Y'CbCr, named as their channels sample: G is luma, and B and R are Cb and Cr. A 4:2:0 texture "
+      "has a plane of luma, and planes of chroma at half its width and height, rounded up: one of Cb and Cr "
+      "interleaved (biplanar), or one of Cb and one of Cr (triplanar). Shaders read the texture only through the "
+      "textures of its planes (prGpuTexturePlane), each in the format of its plane (prGpuFormatPlane), and uploads "
+      "write a plane (PrGpuTextureRegion::plane). A block is two by two texels, whose luma and chroma samples are its "
+      "bytes. A texture of a planar format is 2D, of one level and one sample, and only sampled.")
+fmt("Gbr8Biplanar420", 6, "Planar", 2, 2, planes=("R8", "Rg8"), note="planes of R8 and Rg8")
+fmt("Gbr10Biplanar420", 12, "Planar", 2, 2, planes=("R16", "Rg16"),
+    note="planes of R16 and Rg16, each 10-bit value in the high bits of 16")
+fmt("Gbr16Biplanar420", 12, "Planar", 2, 2, planes=("R16", "Rg16"), note="planes of R16 and Rg16")
+fmt("Gbr8Triplanar420", 6, "Planar", 2, 2, planes=("R8", "R8", "R8"), note="planes of R8, R8 and R8")
+
 # The formats that every device that renders to them also filters linearly (prGpuFormatFilters).
 FILTERS = {"R8", "R8Snorm", "R8Srgb", "Rg8", "Rg8Snorm", "Rg8Srgb", "Rgba8", "Rgba8Snorm", "Rgba8Srgb", "Bgra8",
            "Bgra8Srgb", "R16F", "Rg16F", "Rgba16F", "B5G6R5", "Bgr5A1", "Bgra4", "Rgb10A2", "Bgr10A2", "Rg11B10F",
@@ -169,6 +182,8 @@ def check():
         if f["plain"]:
             by_name[f["plain"]]["srgb"] = f["name"]
         assert f["stored"] is None or f["stored"] in by_name, f["name"]
+        assert (f["planes"] is not None) == (f["family"] == "Planar"), f["name"]
+        assert f["planes"] is None or all(plane in by_name for plane in f["planes"]), f["name"]
     assert FILTERS <= set(names)
 
 
@@ -176,9 +191,10 @@ def record(f):
     other = lambda name: "PrGpuFormat_" + (name or "None")
     flags = [flag for flag, on in (("kGpuFormatDepthStencil", f["depth"]), ("kGpuFormatFilters", f["name"] in FILTERS))
              if on]
-    return "    {PrGpuFormat_%s, {%d, %d, %d}, PrGpuFormatFamily_%s, %s, %s, %s, PrGpuSwizzle_%s, %s}," % (
+    planes = tuple(f["planes"] or ()) + (None,) * (3 - len(f["planes"] or ()))
+    return "    {PrGpuFormat_%s, {%d, %d, %d}, PrGpuFormatFamily_%s, %s, %s, %s, PrGpuSwizzle_%s, %s, {%s, %s, %s}}," % (
         f["name"], f["width"], f["height"], f["bytes"], f["family"], other(f["srgb"]), other(f["plain"]),
-        other(f["stored"]), f["swizzle"], " | ".join(flags) or "0")
+        other(f["stored"]), f["swizzle"], " | ".join(flags) or "0", *(other(plane) for plane in planes))
 
 
 # The enumeration's documentation.
@@ -233,6 +249,7 @@ struct GpuFormatInfo {
     PrGpuFormat stored;         // the format whose texels a swizzled format samples, or none for any other
     PrGpuSwizzle swizzle;
     uint8_t flags;
+    PrGpuFormat planes[3];      // a planar format's planes: luma, then chroma at half its width and height
 };
 
 // Each format's properties, by PrGpuFormat.
