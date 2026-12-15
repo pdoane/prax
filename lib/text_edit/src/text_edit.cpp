@@ -432,7 +432,7 @@ void remapSelections(TextEditView* view, const TextEditBuffer* b, const PrTextEd
             s.caret = remapEdited(b, changes, count, s.caret, &touched);
             if (touched) {
                 s.hasGoal = false;
-                s.affinity = PrTextEditAffinity_Downstream;
+                s.affinity = PrTextAffinity_Downstream;
             }
             continue;
         }

@@ -1,10 +1,13 @@
-// What an editor does with a key press, and the units of its text that it moves by and selects. Every editor over a
-// text's bytes shares these, so that the keys and the motions mean one thing everywhere.
+// What an editor does with a key press: the commands of the platform's key bindings, the motions that they ask for
+// (pr/text_motion.h), and what they do to an editor's selection. Every editor over a text's bytes shares these, so that
+// the keys mean one thing everywhere.
 
 #pragma once
 
 #include "pr/app.h"
 #include "pr/string_view.h"
+#include "pr/text_edit.h"
+#include "pr/text_selection.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -12,40 +15,10 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// What an editor moves by and selects in the bytes of its text. `at` is clamped to the text. Words are the word
-// segments of UAX #29 that hold a letter or a number, with a run of Han or of Hiragana taken as one.
-
-// Returns `at` moved back to the start of the code point that it is in.
-uint32_t prTextEditCodePointStart(PrStringView text, uint32_t at);
-
-// Returns the start of the line that holds `at`, after the line feed before it, or its end, at the line feed after it.
-uint32_t prTextEditLineStart(PrStringView text, uint32_t at);
-uint32_t prTextEditLineEnd(PrStringView text, uint32_t at);
-
-// Returns the boundary of the grapheme cluster after or before `at`, or the end of the text.
-uint32_t prTextEditClusterAfter(PrStringView text, uint32_t at);
-uint32_t prTextEditClusterBefore(PrStringView text, uint32_t at);
-
 // Returns where a Backspace at `at` starts to delete: the last code point of the grapheme cluster before it, so that a
 // writer can correct a mark or a vowel. A cluster that means one thing only as a whole goes whole: an emoji sequence, a
 // flag, a keycap, or a character with a variation selector.
 uint32_t prTextEditBackspaceStart(PrStringView text, uint32_t at);
-
-// Returns where a word motion from `at` ends: past what is not a word, and then past the word.
-uint32_t prTextEditWordAfter(PrStringView text, uint32_t at);
-uint32_t prTextEditWordBefore(PrStringView text, uint32_t at);
-
-// The unit that a run of presses selects, and that a drag after it keeps whole.
-enum {
-    PrTextEditUnit_Character,
-    PrTextEditUnit_Word,            // a word segment, within its line
-    PrTextEditUnit_Line,
-    PrTextEditUnit_All,
-};
-typedef uint8_t PrTextEditUnit;
-
-// Writes the bytes of `unit` around `at`.
-void prTextEditUnitAround(PrStringView text, uint32_t at, PrTextEditUnit unit, uint32_t* low, uint32_t* high);
 
 // What a key press asks of the text being edited, by the platform's key bindings.
 enum {
@@ -87,6 +60,32 @@ typedef uint8_t PrTextEditCommand;
 
 // Returns the text command of a KeyDown event, and writes whether a motion extends the selection to `extend`.
 PrTextEditCommand prTextEditCommandFromKey(const PrAppEvent* event, bool* extend);
+
+// How the arrows along a line move through bidi text. Away from a change of direction, the three are the same.
+enum {
+    // Through the text in order, one cluster at a time. The arrow that points the way the paragraph runs goes forward,
+    // so the caret jumps at a change of direction.
+    PrTextEditArrowMotion_Logical,
+
+    // As Logical, with an extra stop where the direction changes, which reaches both of the places that one offset has
+    // there.
+    PrTextEditArrowMotion_LogicalStops,
+
+    // Along the line as it shows, so the caret never jumps, and the offset runs backward through a run against the
+    // paragraph's direction.
+    PrTextEditArrowMotion_Visual,
+};
+typedef uint8_t PrTextEditArrowMotion;
+
+// Returns the motion that `command` asks for at `at`. An arrow runs along the line or between lines as the writing mode
+// of the line lays them out, and `arrowMotion` says how it moves along one. Returns None for a command that is not a
+// motion.
+PrTextMotion prTextEditMotionFromCommand(const PrTextGeometry* geometry, PrTextPosition at, PrTextEditCommand command,
+    PrTextEditArrowMotion arrowMotion);
+
+// Returns the selection of the text of `node` after `motion`, as prTextSelectionMove moves a selection of the one node.
+PrTextEditSelection prTextEditSelectionMove(const PrTextGeometry* geometry, uint64_t node,
+    PrTextEditSelection selection, PrTextMotion motion, PrTextSelectionMove kind);
 
 #if defined(__cplusplus)
 }

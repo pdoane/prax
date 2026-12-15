@@ -247,7 +247,7 @@ float drawByFace(PrDrawList* list, const Families& families, const Array<Tinted>
         .direction = direction,
     };
     prTextLayoutSet(layout, &desc);
-    PrTextLine line = prTextLayoutLine(layout, 0);
+    PrTextLayoutLine line = prTextLayoutLine(layout, 0);
     prDrawListPushTransformAffine2(list, prAffine2Translate(PrVec2{origin.x, origin.y - line.baseline}));
     for (uint32_t i = 0; i < prTextLayoutRunCount(layout); ++i) {
         PrFontGlyphRun run = prTextLayoutRun(layout, i);
@@ -687,7 +687,7 @@ void metricsAndBaselines(PrDrawList* list, float width, float, double) {
 // Text in runs with their own styles, each shaped with the rest of the text as context.
 struct Piece {
     const char* text;
-    PrTextPosition position;
+    PrTextVariantPosition position;
 };
 
 float drawPieces(PrDrawList* list, TextStyle style, const Piece* pieces, uint32_t count, PrVec2 origin) {
@@ -732,10 +732,10 @@ void synthesis(PrDrawList* list, float width, float, double) {
         }
         label("sub and superscripts", PrVec2{40, y + 24});
         const Piece pieces[] = {
-            {"H", PrTextPosition_Normal},      {"2", PrTextPosition_Subscript},
-            {"O and E=mc", PrTextPosition_Normal},
-            {"2", PrTextPosition_Superscript}, {" x", PrTextPosition_Normal},
-            {"i+1", PrTextPosition_Subscript},
+            {"H", PrTextVariantPosition_Normal},      {"2", PrTextVariantPosition_Subscript},
+            {"O and E=mc", PrTextVariantPosition_Normal},
+            {"2", PrTextVariantPosition_Superscript}, {" x", PrTextVariantPosition_Normal},
+            {"i+1", PrTextVariantPosition_Subscript},
         };
         for (uint32_t on = 0; on < 2; ++on) {
             TextStyle style = styleOf(file, 26);

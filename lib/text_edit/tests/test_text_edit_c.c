@@ -1,4 +1,5 @@
 #include "pr/text_edit.h"
+#include "pr/text_edit_command.h"
 
 int prTestTextEditCApi(void);
 

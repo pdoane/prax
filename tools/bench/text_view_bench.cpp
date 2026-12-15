@@ -296,13 +296,13 @@ void renderedAt(Rendering& r, Bench& b, uint32_t line, const char* where) {
     b.caretHidden = false;
     rendered(r, b, "  arrow", [&](uint32_t i) {
         prTextViewRun(b.view, i % 2 == 0 ? PrTextEditCommand_Right : PrTextEditCommand_Left,
-            PrTextEditSelectionMove_Collapse);
+            PrTextSelectionMove_Collapse);
     });
     rendered(r, b, "  keystroke", [&](uint32_t i) {
         if (i % 2 == 0)
             prTextViewInsert(b.view, "x", PrTextEditMerge_None);
         else
-            prTextViewRun(b.view, PrTextEditCommand_DeleteBackward, PrTextEditSelectionMove_Collapse);
+            prTextViewRun(b.view, PrTextEditCommand_DeleteBackward, PrTextSelectionMove_Collapse);
     });
     rendered(r, b, "  scroll", [&](uint32_t i) { prTextViewScrollBy(b.view, PrVec2{0, i % 2 == 0 ? 40.0f : -40.0f}); });
 }
@@ -425,7 +425,7 @@ int measureFile(const char* path) {
         });
         std::string arrow = std::string("arrow at ") + where;
         timed(arrow.c_str(), [&] {
-            prTextViewRun(b.view, PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse);
+            prTextViewRun(b.view, PrTextEditCommand_Right, PrTextSelectionMove_Collapse);
             b.frame();
         });
         b.blink(true);
@@ -499,7 +499,7 @@ int main(int argc, char** argv) {
             b.frame();
         }));
         prTextViewScrollTo(b.view, prTextViewInfo(b.view).documentSize / 2);
-        prTextViewRun(b.view, PrTextEditCommand_TextStart, PrTextEditSelectionMove_Collapse);
+        prTextViewRun(b.view, PrTextEditCommand_TextStart, PrTextSelectionMove_Collapse);
         uint32_t middle = prTextEditBufferLineStart(b.buffer, lines / 2);
         PrTextEditSelection caret{.anchor = middle, .caret = middle};
         prTextEditViewSetSelections(prTextViewEdit(b.view), &caret, 1);
@@ -515,19 +515,19 @@ int main(int argc, char** argv) {
         report("keystroke", harnessMeasure([&] {
             prTextViewInsert(b.view, "x", PrTextEditMerge_None);
             b.frame();
-            prTextViewRun(b.view, PrTextEditCommand_DeleteBackward, PrTextEditSelectionMove_Collapse);
+            prTextViewRun(b.view, PrTextEditCommand_DeleteBackward, PrTextSelectionMove_Collapse);
             b.frame();
         }));
         report("arrow", harnessMeasure([&] {
-            prTextViewRun(b.view, PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse);
+            prTextViewRun(b.view, PrTextEditCommand_Right, PrTextSelectionMove_Collapse);
             b.frame();
-            prTextViewRun(b.view, PrTextEditCommand_Left, PrTextEditSelectionMove_Collapse);
+            prTextViewRun(b.view, PrTextEditCommand_Left, PrTextSelectionMove_Collapse);
             b.frame();
         }));
         report("down", harnessMeasure([&] {
-            prTextViewRun(b.view, PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse);
+            prTextViewRun(b.view, PrTextEditCommand_Down, PrTextSelectionMove_Collapse);
             b.frame();
-            prTextViewRun(b.view, PrTextEditCommand_Up, PrTextEditSelectionMove_Collapse);
+            prTextViewRun(b.view, PrTextEditCommand_Up, PrTextSelectionMove_Collapse);
             b.frame();
         }));
         b.blink(true);

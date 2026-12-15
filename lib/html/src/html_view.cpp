@@ -12,14 +12,13 @@
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_scroller.h"
+#include "pr/layout_text_geometry.h"
 #include "pr/layout_worker.h"
 #include "pr/perf.h"
 #include "pr/raw_array.h"
 #include "pr/text_buffer.h"
 #include "pr/text_edit.h"
 #include "pr/text_edit_command.h"
-#include "pr/text_edit_layout.h"
-#include "pr/text_edit_motion.h"
 #include "pr/unicode_grapheme.h"
 #include "pr/utf8.h"
 
@@ -134,7 +133,7 @@ struct HtmlView {
     uint32_t caretOffset;
     uint32_t caretAnchor;
     uint32_t caretShownAt;          // the caret's offset in the text that the field shows
-    PrLayoutTextAffinity caretAffinity;
+    PrTextAffinity caretAffinity;
     PrRect textInput;
     bool hasTextInput;
 
@@ -149,7 +148,7 @@ struct HtmlView {
     // The presses of the sequence of the last press of the primary button, and what it selected in a text control.
     uint32_t presses;
     const PrDomElement* PR_NULLABLE pressElement;   // compared only: it may be gone
-    PrTextEditUnit unit;
+    PrTextUnit unit;
     uint32_t unitLow;
     uint32_t unitHigh;
 
@@ -1725,31 +1724,31 @@ void caretMoved(HtmlView* v, PrClockTime time) {
 bool moveCaret(PrLayoutTree* PR_NULLABLE tree, PrLayoutNode node, PrDomElement* target, PrStringView text,
         PrTextEditSelection s, PrTextEditCommand command, bool extend, bool multiline, bool secret) {
     bool shown = node != kPrLayoutNodeNone && !secret;
-    PrTextEditGeometry geometry{};
+    PrTextGeometry geometry{};
     if (shown) {
-        geometry = prTextEditGeometryFromLayoutText(tree, node, text);
+        geometry = prLayoutTextGeometryFromText(tree, node, text);
     } else {
         PrLayoutLineInfo info{};
         if (node != kPrLayoutNodeNone)
             prLayoutNodeLineInfo(tree, node, 0, &info);
-        geometry = prTextEditGeometryFromText(text, info.direction);
+        geometry = prTextGeometryFromText(text, node, info.direction);
     }
-    PrTextEditPosition at{node, s.caret, s.affinity};
-    PrTextEditMotion motion = prTextEditMotionFromCommand(&geometry, at, command, PrTextEditArrowMotion_Logical);
+    PrTextPosition at{node, s.caret, s.affinity};
+    PrTextMotion motion = prTextEditMotionFromCommand(&geometry, at, command, PrTextEditArrowMotion_Logical);
     if (secret) {
         switch (motion) {
-            case PrTextEditMotion_WordLeft: motion = PrTextEditMotion_LineLeft; break;
-            case PrTextEditMotion_WordRight: motion = PrTextEditMotion_LineRight; break;
+            case PrTextMotion_WordLeft: motion = PrTextMotion_LineLeft; break;
+            case PrTextMotion_WordRight: motion = PrTextMotion_LineRight; break;
             default: break;
         }
     }
-    bool between = motion == PrTextEditMotion_LinePrevious || motion == PrTextEditMotion_LineNext;
-    if (motion != PrTextEditMotion_None && (multiline || !between)) {
-        PrTextEditSelectionMove kind = extend ? PrTextEditSelectionMove_Extend : PrTextEditSelectionMove_Collapse;
+    bool between = motion == PrTextMotion_LinePrevious || motion == PrTextMotion_LineNext;
+    if (motion != PrTextMotion_None && (multiline || !between)) {
+        PrTextSelectionMove kind = extend ? PrTextSelectionMove_Extend : PrTextSelectionMove_Collapse;
         htmlTextControlSetSelection(target, prTextEditSelectionMove(&geometry, node, s, motion, kind));
     }
-    prTextEditGeometryReset(&geometry);
-    return motion != PrTextEditMotion_None;
+    prTextGeometryReset(&geometry);
+    return motion != PrTextMotion_None;
 }
 
 // Posts the clipboard's text to the view's agent as a Paste event, and requests the frame that shows it. The read
@@ -1794,13 +1793,13 @@ bool editKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event) {
             htmlTextControlDelete(target, prTextEditBackspaceStart(text, s.caret), "deleteContentBackward");
             break;
         case PrTextEditCommand_DeleteForward:
-            htmlTextControlDelete(target, prTextEditClusterAfter(text, s.caret), "deleteContentForward");
+            htmlTextControlDelete(target, prTextClusterAfter(text, s.caret), "deleteContentForward");
             break;
         case PrTextEditCommand_DeleteWordBefore:
-            htmlTextControlDelete(target, secret ? 0 : prTextEditWordBefore(text, s.caret), "deleteWordBackward");
+            htmlTextControlDelete(target, secret ? 0 : prTextWordBefore(text, s.caret), "deleteWordBackward");
             break;
         case PrTextEditCommand_DeleteWordAfter:
-            htmlTextControlDelete(target, secret ? uint32_t(text.size) : prTextEditWordAfter(text, s.caret),
+            htmlTextControlDelete(target, secret ? uint32_t(text.size) : prTextWordAfter(text, s.caret),
                 "deleteWordForward");
             break;
         case PrTextEditCommand_InsertLineBreak:
@@ -2217,32 +2216,32 @@ void pressText(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEven
     PrLayoutTree* tree = nullptr;
     PrLayoutNode node = fieldTextOf(v, element, &tree);
     uint32_t offset = 0;
-    PrLayoutTextAffinity side = 0;
+    PrTextAffinity side = 0;
     if (node == kPrLayoutNodeNone || !prLayoutTextOffsetNear(tree, node, prLayoutVecFromPx(point), &offset, &side))
         return;
     const DomControl* control = domTextControlSync(element);
     PrStringView text = domControlText(control);
     PrCssPresentation* shown = presentationOfDocument(v, element->document);
     bool masked = prCssPresentationFieldMasked(shown, element);
-    uint32_t at = prTextEditCodePointStart(text, valueOffset(masked, text, offset));
+    uint32_t at = prTextCodePointStart(text, valueOffset(masked, text, offset));
     PrTextEditSelection s = prTextEditViewSelections(control->view)[0];
     if ((event->modifiers & PrAppModifierFlag_Shift) != 0) {
-        v->unit = PrTextEditUnit_Character;
+        v->unit = PrTextUnit_Character;
         v->unitLow = v->unitHigh = s.anchor;
         htmlTextControlSetSelection(element, PrTextEditSelection{.anchor = s.anchor, .caret = at, .affinity = side});
     } else {
         bool multiline = domIsHtml(element, PrDomTag_Textarea);
-        v->unit = PrTextEditUnit_All;
+        v->unit = PrTextUnit_All;
         if (v->presses <= 1)
-            v->unit = PrTextEditUnit_Character;
+            v->unit = PrTextUnit_Character;
         else if (masked)
-            v->unit = PrTextEditUnit_All;
+            v->unit = PrTextUnit_All;
         else if (v->presses == 2)
-            v->unit = PrTextEditUnit_Word;
+            v->unit = PrTextUnit_Word;
         else if (v->presses == 3 && multiline)
-            v->unit = PrTextEditUnit_Line;
-        prTextEditUnitAround(text, at, v->unit, &v->unitLow, &v->unitHigh);
-        uint32_t caret = v->unit == PrTextEditUnit_Character ? at : v->unitHigh;
+            v->unit = PrTextUnit_Paragraph;
+        prTextUnitAround(text, at, v->unit, &v->unitLow, &v->unitHigh);
+        uint32_t caret = v->unit == PrTextUnit_Character ? at : v->unitHigh;
         htmlTextControlSetSelection(element, PrTextEditSelection{.anchor = v->unitLow, .caret = caret, .affinity = side});
     }
     caretMoved(v, event->time);
@@ -2254,22 +2253,22 @@ void dragText(HtmlView* v, PrDomElement* element, PrVec2 point, PrClockTime time
     PrLayoutTree* tree = nullptr;
     PrLayoutNode node = fieldTextOf(v, element, &tree);
     uint32_t offset = 0;
-    PrLayoutTextAffinity side = 0;
+    PrTextAffinity side = 0;
     if (node == kPrLayoutNodeNone || !prLayoutTextOffsetNear(tree, node, prLayoutVecFromPx(point), &offset, &side))
         return;
     PrStringView text = domControlText(domTextControlSync(element));
     bool masked = prCssPresentationFieldMasked(presentationOfDocument(v, element->document), element);
-    uint32_t at = prTextEditCodePointStart(text, valueOffset(masked, text, offset));
+    uint32_t at = prTextCodePointStart(text, valueOffset(masked, text, offset));
     uint32_t low = 0;
     uint32_t high = 0;
-    prTextEditUnitAround(text, at, v->unit, &low, &high);
+    prTextUnitAround(text, at, v->unit, &low, &high);
     PrTextEditSelection next{.affinity = side};
     if (at < v->unitLow) {
         next.anchor = v->unitHigh;
         next.caret = low;
     } else {
         next.anchor = v->unitLow;
-        next.caret = v->unit == PrTextEditUnit_Character ? at : high;
+        next.caret = v->unit == PrTextUnit_Character ? at : high;
     }
     htmlTextControlSetSelection(element, next);
     caretMoved(v, time);

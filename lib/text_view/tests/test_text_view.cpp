@@ -277,18 +277,18 @@ TEST_CASE("the height of a wrapped line becomes exact once it is in the window, 
 TEST_CASE("the arrows count in the document, across lines and past the window") {
     Shown s(document(10000));
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().column == 6);
-    prTextViewRun(s.view, PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_Right, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().line == 1);
     CHECK(s.caret().column == 0);
-    prTextViewRun(s.view, PrTextEditCommand_Left, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_Left, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().line == 0);
     for (uint32_t i = 0; i < 200; ++i) {
-        prTextViewRun(s.view, PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse);
+        prTextViewRun(s.view, PrTextEditCommand_Down, PrTextSelectionMove_Collapse);
         s.frame();
     }
     s.settle();
@@ -316,15 +316,15 @@ TEST_CASE("a caret on a line taller than the viewport, far from the window, brin
 TEST_CASE("the ends of the text and a page move past the window, and the caret comes into view") {
     Shown s(document(100000));
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_TextEnd, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_TextEnd, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().line == 99999);
     PrTextViewInfo info = prTextViewInfo(s.view);
     CHECK(info.offset == doctest::Approx(info.documentSize - 400).epsilon(0.001));
-    prTextViewRunPage(s.view, PrTextViewPage_Up, PrTextEditSelectionMove_Collapse);
+    prTextViewRunPage(s.view, PrTextViewPage_Up, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().line == 99999 - 19);
-    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(prTextViewInfo(s.view).offset == 0);
 }
@@ -332,15 +332,15 @@ TEST_CASE("the ends of the text and a page move past the window, and the caret c
 TEST_CASE("edits count in the height index, and line breaks and deletions keep the window right") {
     Shown s(document(1000));
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextSelectionMove_Collapse);
     prTextViewInsert(s.view, "x", PrTextEditMerge_Typing);
     s.settle();
     CHECK(prStringHead(s.text(), 7) == "line 0x");
-    prTextViewRun(s.view, PrTextEditCommand_InsertLineBreak, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_InsertLineBreak, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(prTextViewInfo(s.view).lineCount == 1001);
     CHECK(prTextViewInfo(s.view).documentSize == doctest::Approx(1001 * 20.0).epsilon(0.001));
-    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(prTextViewInfo(s.view).lineCount == 1000);
     CHECK(s.caret().line == 0);
@@ -366,10 +366,10 @@ TEST_CASE("a press lands on the line under it, and a selection shows as a highli
     Shown s(document(100));
     s.settle();
     uint32_t offset = 0;
-    PrTextEditAffinity side = 0;
+    PrTextAffinity side = 0;
     REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{1, 45}, &offset, &side));
     CHECK(prTextEditBufferPointFromOffset(s.buffer, offset).line == 2);
-    prTextViewRun(s.view, PrTextEditCommand_SelectAll, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_SelectAll, PrTextSelectionMove_Collapse);
     PrRawString selected = prTextViewSelectedText(s.view);
     CHECK(prRawStringView(&selected).size == prTextEditBufferSize(s.buffer));
     prRawStringReset(&selected);
@@ -381,7 +381,7 @@ TEST_CASE("without wrap, a long line is one row, and the caret brings it across"
     s.wrap = false;
     s.settle();
     CHECK(prTextViewInfo(s.view).documentSize == doctest::Approx(2 * 20.0).epsilon(0.01));
-    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextSelectionMove_Collapse);
     s.settle();
     PrRect caret{};
     REQUIRE(prTextViewCaretRect(s.view, &caret));
@@ -398,20 +398,20 @@ TEST_CASE("style runs show as inline boxes in their rows, and offsets count in t
     CHECK(prTextViewInfo(s.view).documentSize == doctest::Approx(3 * 20.0));
     // The arrows pass the place where two runs meet once.
     for (uint32_t i = 0; i < 3; ++i) {
-        prTextViewRun(s.view, PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse);
+        prTextViewRun(s.view, PrTextEditCommand_Right, PrTextSelectionMove_Collapse);
         s.settle();
     }
     CHECK(s.caret().column == 3);
     PrRect first{};
     REQUIRE(prTextViewCaretRect(s.view, &first));
     CHECK(first.left > 0);
-    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().column == 10);
 
     // A press past the run's start lands in the line, and a selection reaches through the runs.
     uint32_t offset = 0;
-    PrTextEditAffinity side = 0;
+    PrTextAffinity side = 0;
     REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{first.left + 1, 5}, &offset, &side));
     CHECK(offset == 3);
     PrTextEditSelection across{.anchor = 1, .caret = 9};
@@ -436,11 +436,11 @@ TEST_CASE("every selection moves, types and deletes, and carets that meet join")
     // In a monospaced font, the goal of a caret keeps its column on each line.
     Shown s("one\ntwo\nthree\nfour", "Cousine");
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_EdgeRight, PrTextSelectionMove_Collapse);
     s.settle();
-    prTextViewAddCaretOnLine(s.view, PrTextEditLineStep_Next);
+    prTextViewAddCaretOnLine(s.view, PrTextStep_Next);
     s.settle();
-    prTextViewAddCaretOnLine(s.view, PrTextEditLineStep_Next);
+    prTextViewAddCaretOnLine(s.view, PrTextStep_Next);
     s.settle();
     CHECK(prTextEditViewSelectionCount(prTextViewEdit(s.view)) == 3);
     CHECK(s.caret().line == 2);
@@ -450,11 +450,11 @@ TEST_CASE("every selection moves, types and deletes, and carets that meet join")
     prTextViewInsert(s.view, "!", PrTextEditMerge_Typing);
     s.settle();
     CHECK(prStringHead(s.text(), 9) == "one!\ntwo!");
-    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.text() == "one\ntwo\nthree\nfour");
 
-    prTextViewRun(s.view, PrTextEditCommand_Left, PrTextEditSelectionMove_Extend);
+    prTextViewRun(s.view, PrTextEditCommand_Left, PrTextSelectionMove_Extend);
     s.settle();
     PrRawString selected = prTextViewSelectedText(s.view);
     CHECK(prRawStringView(&selected) == "e\no\nr");
@@ -464,11 +464,11 @@ TEST_CASE("every selection moves, types and deletes, and carets that meet join")
     CHECK(s.text() == "on\ntw\nthee\nfour");
 
     // Motions to one place leave one caret.
-    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(prTextEditViewSelectionCount(prTextViewEdit(s.view)) == 1);
 
-    prTextViewAddCaret(s.view, 3, PrTextEditAffinity_Downstream);
+    prTextViewAddCaret(s.view, 3, PrTextAffinity_Downstream);
     s.settle();
     CHECK(prTextEditViewSelectionCount(prTextViewEdit(s.view)) == 2);
     CHECK(s.caret().line == 1);
@@ -483,7 +483,7 @@ TEST_CASE("deletions at carets side by side remove one range") {
     PrTextEditSelection carets[2] = {{.anchor = 2, .caret = 2}, {.anchor = 3, .caret = 3}};
     prTextEditViewSetSelections(prTextViewEdit(s.view), carets, 2);
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.text() == "adef");
 }
@@ -503,7 +503,7 @@ TEST_CASE("refinement reads the lines outside the window, and the scroll positio
     s.settle();
     PrTextViewInfo before = prTextViewInfo(s.view);
     uint32_t atPoint = 0;
-    PrTextEditAffinity side = 0;
+    PrTextAffinity side = 0;
     REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{1, 5}, &atPoint, &side));
     uint32_t shownBefore = prTextEditBufferPointFromOffset(s.buffer, atPoint).line;
 
@@ -534,7 +534,7 @@ TEST_CASE("a right-to-left view without wrap scrolls toward its line's start and
     s.wrap = false;
     s.direction = PrTextDirection_Rtl;
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_LineEnd, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_LineEnd, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().column == 3000);
     PrRect caret{};
@@ -542,7 +542,7 @@ TEST_CASE("a right-to-left view without wrap scrolls toward its line's start and
     CHECK(caret.left >= 0);
     CHECK(caret.left <= 800);
     CHECK(prLayoutVecToPx(prLayoutNodeScroll(s.tree, s.port)).x < 0);
-    prTextViewRun(s.view, PrTextEditCommand_LineStart, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_LineStart, PrTextSelectionMove_Collapse);
     s.settle();
     REQUIRE(prTextViewCaretRect(s.view, &caret));
     CHECK(caret.left >= 0);
@@ -554,12 +554,12 @@ TEST_CASE("bidi text keeps its offsets through the view") {
     Shown s("abc \xd7\x90\xd7\x91\xd7\x92 def\nnext");
     s.settle();
     for (uint32_t i = 0; i < 5; ++i) {
-        prTextViewRun(s.view, PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse);
+        prTextViewRun(s.view, PrTextEditCommand_Right, PrTextSelectionMove_Collapse);
         s.settle();
     }
     // Logical motion: past the space, then one Hebrew letter of two bytes.
     CHECK(s.caret().column == 6);
-    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_DeleteBackward, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(prStringHead(s.text(), 6) == "abc \xd7\x91");
     CHECK(s.caret().column == 4);
@@ -585,7 +585,7 @@ TEST_CASE("a vertical view stacks its rows along the block axis, and the arrows 
         float scrolled = prLayoutVecToPx(prLayoutNodeScroll(s.tree, s.port)).x;
         CHECK((reversed ? scrolled < 0 : scrolled > 0));
         uint32_t offset = 0;
-        PrTextEditAffinity side = 0;
+        PrTextAffinity side = 0;
         REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{reversed ? 795.0f : 5.0f, 5}, &offset, &side));
         CHECK(prTextEditBufferPointFromOffset(s.buffer, offset).line == 2000);
 
@@ -594,17 +594,17 @@ TEST_CASE("a vertical view stacks its rows along the block axis, and the arrows 
         PrTextEditSelection start{.anchor = lineStart, .caret = lineStart};
         prTextEditViewSetSelections(prTextViewEdit(s.view), &start, 1);
         s.settle();
-        prTextViewRun(s.view, PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse);
+        prTextViewRun(s.view, PrTextEditCommand_Down, PrTextSelectionMove_Collapse);
         s.settle();
         CHECK(s.caret().line == 2000);
         CHECK(s.caret().column == 1);
         prTextViewRun(s.view, reversed ? PrTextEditCommand_Left : PrTextEditCommand_Right,
-            PrTextEditSelectionMove_Collapse);
+            PrTextSelectionMove_Collapse);
         s.settle();
         CHECK(s.caret().line == 2001);
 
         // A caret far off comes into the port.
-        prTextViewRun(s.view, PrTextEditCommand_TextEnd, PrTextEditSelectionMove_Collapse);
+        prTextViewRun(s.view, PrTextEditCommand_TextEnd, PrTextSelectionMove_Collapse);
         s.settle();
         CHECK(s.caret().line == 9999);
         PrRect caret{};
@@ -620,7 +620,7 @@ TEST_CASE("a vertical view wraps at the port's height") {
     Shown s(format("{}\nend", String().append(4000, 'x')));
     s.writingMode = PrLayoutWritingMode_VerticalRl;
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_LineStart, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_LineStart, PrTextSelectionMove_Collapse);
     s.settle();
     // 32000 px of text on lines of 400 px.
     CHECK(prTextViewInfo(s.view).documentSize == doctest::Approx(81 * 20.0).epsilon(0.03));
@@ -659,10 +659,10 @@ TEST_CASE("spans color their text as highlights under the selection's, across ru
     CHECK(marks[1].color.a != 0);
     // Spans change no line, so the text sets as it did.
     CHECK(prTextViewInfo(s.view).documentSize == doctest::Approx(3 * 20.0));
-    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextSelectionMove_Collapse);
     s.settle();
     for (uint32_t i = 0; i < 15; ++i) {
-        prTextViewRun(s.view, PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse);
+        prTextViewRun(s.view, PrTextEditCommand_Right, PrTextSelectionMove_Collapse);
         s.settle();
     }
     CHECK(s.caret().column == 15);
@@ -687,7 +687,7 @@ TEST_CASE("a jump far through a document whose rows hold spans lays out the rows
         prTextViewScrollTo(s.view, double(jump % 3) * 30000 + double(jump) * 700);
         s.settle();
         uint32_t offset = 0;
-        PrTextEditAffinity side = 0;
+        PrTextAffinity side = 0;
         REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{1, 5}, &offset, &side));
         prTextViewInsert(s.view, "x", PrTextEditMerge_None);
         s.settle();
@@ -733,18 +733,18 @@ TEST_CASE("a gutter holds a cell for each row's line, and the text wraps in the 
     CHECK(blockBox.left == doctest::Approx(100.0));
     // A press in the text still finds its line, past the gutter.
     uint32_t offset = 0;
-    PrTextEditAffinity side = 0;
+    PrTextAffinity side = 0;
     REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{101, 25}, &offset, &side));
     CHECK(offset == prTextEditBufferLineStart(s.buffer, 1));
     // Motion between lines keeps its place along them, past the gutter.
-    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextEditSelectionMove_Collapse);
-    prTextViewRun(s.view, PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_TextStart, PrTextSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_Right, PrTextSelectionMove_Collapse);
     s.settle();
-    prTextViewRun(s.view, PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_Down, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().line == 1);
     CHECK(s.caret().column == 1);
-    prTextViewAddCaretOnLine(s.view, PrTextEditLineStep_Next);
+    prTextViewAddCaretOnLine(s.view, PrTextStep_Next);
     s.settle();
     CHECK(s.caret().line == 2);
     CHECK(s.caret().column == 1);
@@ -818,8 +818,8 @@ TEST_CASE("gaps add space before their lines, and after the last, and the reader
     PrRect caret{};
     REQUIRE(prTextViewCaretRect(s.view, &caret));
     CHECK(caret.top >= 30);
-    prTextViewRun(s.view, PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse);
-    prTextViewRun(s.view, PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_Down, PrTextSelectionMove_Collapse);
+    prTextViewRun(s.view, PrTextEditCommand_Down, PrTextSelectionMove_Collapse);
     s.settle();
     CHECK(s.caret().line == 2);
     REQUIRE(prTextViewCaretRect(s.view, &caret));
@@ -830,7 +830,7 @@ TEST_CASE("gaps add space before their lines, and after the last, and the reader
     s.settle();
     double offset = prTextViewInfo(s.view).offset;
     uint32_t at = 0;
-    PrTextEditAffinity side = 0;
+    PrTextAffinity side = 0;
     REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{1, 5}, &at, &side));
     PrTextViewGap more[] = {{0, 30}, {2, 50}, {10, 400}, {5000, 10}};
     prTextViewSetGaps(s.view, more, 4);

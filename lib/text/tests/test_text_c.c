@@ -1,10 +1,14 @@
 #include "pr/text.h"
 #include "pr/text_estimate.h"
 #include "pr/text_font.h"
+#include "pr/text_geometry.h"
 #include "pr/text_itemize.h"
 #include "pr/text_layout.h"
+#include "pr/text_motion.h"
+#include "pr/text_selection.h"
 #include "pr/text_shaping.h"
 #include "pr/text_transform.h"
+#include "pr/text_unit.h"
 
 int prTestTextCApi(void);
 

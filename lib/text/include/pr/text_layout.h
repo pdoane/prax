@@ -56,13 +56,13 @@ typedef struct PrTextLayoutDesc {
     uint32_t featureCount;
     PrTextKerning kerning;
     PrTextCaps caps;
-    PrTextPosition position;
+    PrTextVariantPosition position;
     PrTextSynthesisFlags synthesis;
 } PrTextLayoutDesc;
 
 // One line: its bytes of the text, including its line feed; its position, from the top left of the layout; and its
 // runs.
-typedef struct PrTextLine {
+typedef struct PrTextLayoutLine {
     uint32_t start;
     uint32_t end;
     float top;
@@ -72,7 +72,7 @@ typedef struct PrTextLine {
     float width;                                // the advance of the content, excluding the white space that ends it
     uint32_t runStart;                          // the range of the line's runs, by prTextLayoutRun
     uint32_t runCount;
-} PrTextLine;
+} PrTextLayoutLine;
 
 // Creates an empty layout, or frees one.
 PrTextLayout* prTextLayoutCreate(void);
@@ -88,7 +88,7 @@ PrVec2 prTextLayoutExtent(const PrTextLayout* layout);
 
 // Returns the lines, from the first.
 uint32_t prTextLayoutLineCount(const PrTextLayout* layout);
-PrTextLine prTextLayoutLine(const PrTextLayout* layout, uint32_t index);
+PrTextLayoutLine prTextLayoutLine(const PrTextLayout* layout, uint32_t index);
 
 // Returns the glyph runs of every line, with the runs of each line in order from its left, placed from the top left of
 // the layout. A run stays valid until the layout is set again.

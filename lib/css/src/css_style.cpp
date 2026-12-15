@@ -2773,11 +2773,11 @@ PrTextFeatureSet* PR_NULLABLE cssFontFeatureSet(const CssComputedStyle* style) {
     }
     PrCssKeyword position = keywordOfRun(cssComputedValue(style, PrCssProperty_FontVariantPosition));
     if (position == PrCssKeyword_Sub)
-        desc.position = PrTextPosition_Subscript;
+        desc.position = PrTextVariantPosition_Subscript;
     else if (position == PrCssKeyword_Super)
-        desc.position = PrTextPosition_Superscript;
+        desc.position = PrTextVariantPosition_Superscript;
     else
-        desc.position = PrTextPosition_Normal;
+        desc.position = PrTextVariantPosition_Normal;
     PrCssKeyword kerning = keywordOfRun(cssComputedValue(style, PrCssProperty_FontKerning));
     if (kerning == PrCssKeyword_Normal)
         desc.kerning = PrTextKerning_Normal;
@@ -2817,7 +2817,7 @@ PrTextFeatureSet* PR_NULLABLE cssFontFeatureSet(const CssComputedStyle* style) {
         pushFeature(features,
             PR_FONT_TAG(uint8_t(tag.data[0]), uint8_t(tag.data[1]), uint8_t(tag.data[2]), uint8_t(tag.data[3])), on);
     }
-    bool defaults = desc.caps == PrTextCaps_Normal && desc.position == PrTextPosition_Normal &&
+    bool defaults = desc.caps == PrTextCaps_Normal && desc.position == PrTextVariantPosition_Normal &&
         desc.kerning == PrTextKerning_Auto &&
         desc.synthesis == (PrTextSynthesisFlag_SmallCaps | PrTextSynthesisFlag_Position) && features.count == 0;
     desc.features = features.data;

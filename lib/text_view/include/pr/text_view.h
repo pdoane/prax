@@ -22,7 +22,6 @@
 #include "pr/string_view.h"
 #include "pr/text_edit.h"
 #include "pr/text_edit_command.h"
-#include "pr/text_edit_motion.h"
 #include "pr/vec.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -166,7 +165,7 @@ void prTextViewReveal(PrTextView* view);
 // Carries out a command of a key at every selection: a motion, whose `kind` says what happens to the anchor, a
 // deletion, a line break or selecting all. Selections that meet join. The arrows run as the frame's arrow motion says.
 // Returns false if the view does not carry out such a command, as with the clipboard and undo.
-bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextEditSelectionMove kind);
+bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextSelectionMove kind);
 
 // Moves each caret a viewport's size back, or forward, with the page's scroll, and keeps its goal along the line. Up is
 // toward the start of the document.
@@ -177,7 +176,7 @@ enum {
 typedef uint8_t PrTextViewPage;
 
 // Carries out `page`, with the anchor as `kind` says.
-void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextEditSelectionMove kind);
+void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextSelectionMove kind);
 
 // Replaces each selection with `text`, whose line endings the caller has normalized, as a local transaction.
 void prTextViewInsert(PrTextView* view, PrStringView text, PrTextEditMerge merge);
@@ -190,21 +189,21 @@ void prTextViewEraseSelection(PrTextView* view);
 PrRawString prTextViewSelectedText(const PrTextView* view);
 
 // Adds a caret on the visual line after or before the primary caret, at its goal along the line, which becomes the
-// primary selection. Does nothing if there is no such line, or for PrTextEditLineStep_Same.
-void prTextViewAddCaretOnLine(PrTextView* view, PrTextEditLineStep step);
+// primary selection. Does nothing if there is no such line, or for PrTextStep_Same.
+void prTextViewAddCaretOnLine(PrTextView* view, PrTextStep step);
 
 // Adds a caret at `offset`, which becomes the primary selection, and joins any selection that holds it.
-void prTextViewAddCaret(PrTextView* view, uint32_t offset, PrTextEditAffinity affinity);
+void prTextViewAddCaret(PrTextView* view, uint32_t offset, PrTextAffinity affinity);
 
 // Drops every selection but the primary.
 void prTextViewKeepPrimary(PrTextView* view);
 
 // Writes the offset in the document nearest `point`, in viewport px, and the affinity that puts a caret on the visual
 // line under it. Returns false if the last layout placed no row.
-bool prTextViewOffsetFromPoint(PrTextView* view, PrVec2 point, uint32_t* offset, PrTextEditAffinity* affinity);
+bool prTextViewOffsetFromPoint(PrTextView* view, PrVec2 point, uint32_t* offset, PrTextAffinity* affinity);
 
 // Writes the bytes of the document of `unit` around `offset`.
-void prTextViewUnitAround(PrTextView* view, uint32_t offset, PrTextEditUnit unit, uint32_t* low, uint32_t* high);
+void prTextViewUnitAround(PrTextView* view, uint32_t offset, PrTextUnit unit, uint32_t* low, uint32_t* high);
 
 // Writes the primary caret in viewport px. Returns false if its row is not in the last layout.
 bool prTextViewCaretRect(PrTextView* view, PrRect* out);

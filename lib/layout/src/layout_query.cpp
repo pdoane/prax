@@ -544,14 +544,14 @@ bool textPieces(const LayoutTree* tree, LayoutNodeIndex node, Mapping& m, Fn fn)
 // Returns how far `offset` is from the bytes of the text fragment, in bytes, doubled, plus one if the fragment holds
 // the offset only at the end that `affinity` does not prefer. The least is the fragment that a caret at the offset
 // stands in.
-uint32_t caretDistance(const LayoutFragment* fragment, uint32_t offset, PrLayoutTextAffinity affinity) {
+uint32_t caretDistance(const LayoutFragment* fragment, uint32_t offset, PrTextAffinity affinity) {
     uint32_t start = layoutTextStart(fragment);
     uint32_t end = fragment->text.end;
     if (offset < start)
         return 2 * (start - offset);
     if (offset > end)
         return 2 * (offset - end);
-    bool preferred = affinity == PrLayoutTextAffinity_Downstream ? offset < end : offset > start;
+    bool preferred = affinity == PrTextAffinity_Downstream ? offset < end : offset > start;
     return preferred ? 0 : 1;
 }
 
@@ -796,7 +796,7 @@ void renderedCollectChildren(RenderedWalk& walk, LayoutNodeIndex node) {
         renderedCollect(walk, child);
 }
 
-bool caretPx(PrLayoutTree* tree, PrLayoutNode text, uint32_t offset, PrLayoutTextAffinity affinity, PrRect* out) {
+bool caretPx(PrLayoutTree* tree, PrLayoutNode text, uint32_t offset, PrTextAffinity affinity, PrRect* out) {
     PrLayoutRect rect{};
     if (!prLayoutNodeTextCaret(tree, text, offset, affinity, PrLayoutCoordinates_Viewport, &rect))
         return false;
@@ -883,9 +883,9 @@ void appendLineStops(const PrLayoutTree* tree, const LinePiece& piece, RawArray<
     PrStringView view{all.data, end};
     for (uint32_t b = start;;) {
         if (lone || isLineStop(fragment, all, b)) {
-            PrLayoutTextAffinity affinity = PrLayoutTextAffinity_Downstream;
+            PrTextAffinity affinity = PrTextAffinity_Downstream;
             if (!lone && b == end && b > start)
-                affinity = PrLayoutTextAffinity_Upstream;
+                affinity = PrTextAffinity_Upstream;
             float along = piece.along + layoutTextCaretAlong(tree, fragment, b);
             out.push(PrLayoutLineStop{{name, b}, affinity, along});
         }
@@ -909,7 +909,7 @@ void appendLineStops(const PrLayoutTree* tree, const LinePiece& piece, RawArray<
             after.along = before.along;
         if (before.position.node == after.position.node && before.position.offset == after.position.offset &&
                 before.along == after.along) {
-            out.data[first - 1].affinity = PrLayoutTextAffinity_Downstream;
+            out.data[first - 1].affinity = PrTextAffinity_Downstream;
             for (uint32_t i = first + 1; i < out.count; ++i)
                 out.data[i - 1] = out.data[i];
             --out.count;
@@ -1028,7 +1028,7 @@ bool layoutNodeIsScrollContainer(const LayoutTree* tree, LayoutNodeIndex node) {
 }
 
 const LayoutFragment* PR_NULLABLE layoutCaretFragment(const LayoutTree* tree, LayoutNodeIndex node, uint32_t offset,
-        PrLayoutTextAffinity affinity) {
+        PrTextAffinity affinity) {
     Mapping m{.transform = prDAffine2Identity()};
     const LayoutFragment* best = nullptr;
     uint32_t nearest = UINT32_MAX;
@@ -1336,7 +1336,7 @@ PrLayoutUnit prLayoutNodeBorderWidth(const PrLayoutTree* tree, PrLayoutNode node
     return layoutBoxStyle(t->styles, n.style).border[side];
 }
 
-bool prLayoutNodeTextCaret(PrLayoutTree* tree, PrLayoutNode text, uint32_t offset, PrLayoutTextAffinity affinity,
+bool prLayoutNodeTextCaret(PrLayoutTree* tree, PrLayoutNode text, uint32_t offset, PrTextAffinity affinity,
         PrLayoutCoordinates coordinates, PrLayoutRect* out) {
     if (!prLayoutNodeIsValid(tree, text))
         return false;
@@ -1470,21 +1470,21 @@ bool prLayoutTextPositionFromPoint(PrLayoutTree* tree, PrLayoutNode root, PrLayo
 }
 
 bool prLayoutTextOffsetNear(PrLayoutTree* tree, PrLayoutNode text, PrLayoutVec point, uint32_t* offset,
-        PrLayoutTextAffinity* affinity) {
+        PrTextAffinity* affinity) {
     PrLayoutTextPosition position{};
     if (!prLayoutTextPositionFromPoint(tree, text, point, &position))
         return false;
     *offset = position.offset;
-    *affinity = PrLayoutTextAffinity_Downstream;
+    *affinity = PrTextAffinity_Downstream;
     PrRect down{};
     PrRect up{};
-    if (caretPx(tree, text, position.offset, PrLayoutTextAffinity_Downstream, &down) &&
-            caretPx(tree, text, position.offset, PrLayoutTextAffinity_Upstream, &up) && down.top != up.top) {
+    if (caretPx(tree, text, position.offset, PrTextAffinity_Downstream, &down) &&
+            caretPx(tree, text, position.offset, PrTextAffinity_Upstream, &up) && down.top != up.top) {
         float y = prLayoutUnitToPx(point.y);
         float toDown = (down.top + down.bottom) / 2 - y;
         float toUp = (up.top + up.bottom) / 2 - y;
         if (toUp * toUp < toDown * toDown)
-            *affinity = PrLayoutTextAffinity_Upstream;
+            *affinity = PrTextAffinity_Upstream;
     }
     return true;
 }
@@ -1507,7 +1507,7 @@ void prLayoutNodeLineInfo(const PrLayoutTree* tree, PrLayoutNode text, uint32_t 
 }
 
 uint32_t prLayoutLineStops(PrLayoutTree* tree, PrLayoutNode root, PrLayoutTextPosition position,
-        PrLayoutTextAffinity affinity, PrLayoutLineStep step, PrLayoutLineInfo* PR_NULLABLE info,
+        PrTextAffinity affinity, PrLayoutLineStep step, PrLayoutLineInfo* PR_NULLABLE info,
         PrLayoutLineStop* PR_NULLABLE out, uint32_t capacity) {
     if (!prLayoutNodeIsValid(tree, root) || !prLayoutNodeIsValid(tree, position.node))
         return 0;
@@ -1594,11 +1594,11 @@ uint32_t prLayoutLineStops(PrLayoutTree* tree, PrLayoutNode root, PrLayoutTextPo
             while (rank + 1 < order.count && layoutNodeName(tree, order.data[rank]) != stops.data[i].position.node)
                 ++rank;
             uint64_t key = (uint64_t(rank) << 32) | stops.data[i].position.offset;
-            if (key < lowest || (key == lowest && stops.data[i].affinity == PrLayoutTextAffinity_Downstream)) {
+            if (key < lowest || (key == lowest && stops.data[i].affinity == PrTextAffinity_Downstream)) {
                 lowest = key;
                 startStop = i;
             }
-            if (key > highest || (key == highest && stops.data[i].affinity == PrLayoutTextAffinity_Upstream)) {
+            if (key > highest || (key == highest && stops.data[i].affinity == PrTextAffinity_Upstream)) {
                 highest = key;
                 endStop = i;
             }
@@ -1612,6 +1612,7 @@ uint32_t prLayoutLineStops(PrLayoutTree* tree, PrLayoutNode root, PrLayoutTextPo
                 .writingMode = font.writingMode,
                 .startStop = startStop,
                 .endStop = endStop,
+                .bounds = lines.data[target].rect,
             };
             if (layoutBoxStyle(tree->styles, style).unicodeBidi == PrTextBidi_Plaintext && stops.count != 0)
                 info->direction = plaintextDirection(tree, stops.data[0].position, font.direction);

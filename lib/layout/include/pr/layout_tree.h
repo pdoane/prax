@@ -20,6 +20,7 @@
 #include "pr/layout_style.h"
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
+#include "pr/text_geometry.h"
 #include "pr/texture_cache.h"
 #include "pr/vec.h"
 
@@ -253,14 +254,6 @@ typedef struct PrLayoutTextPosition {
     uint32_t offset;
 } PrLayoutTextPosition;
 
-// Which of two places a position stands at where it ends one part of the text and starts another, as at a soft wrap or
-// a level boundary: the start of the part after it in the order of the text, or the end of the part before it.
-enum {
-    PrLayoutTextAffinity_Downstream,
-    PrLayoutTextAffinity_Upstream,
-};
-typedef uint8_t PrLayoutTextAffinity;
-
 // A highlight of a range of a text node's text, such as a selection (css-pseudo-4/#highlight-pseudos): the bytes from
 // `start` to `end`, whose boxes (prLayoutNodeTextRangeBoxes) are filled with `background` behind the text, and whose
 // glyphs are painted in `color`. A color with zero alpha keeps the text's own color. A highlight may also draw a line
@@ -293,7 +286,7 @@ uint32_t prLayoutNodeHighlights(const PrLayoutTree* tree, PrLayoutNode text, PrL
 // and the text's highlights. A caret is an input of painting and never of layout.
 typedef struct PrLayoutCaret {
     PrLayoutTextPosition position;
-    PrLayoutTextAffinity affinity;
+    PrTextAffinity affinity;
     PrColor16 color;
 } PrLayoutCaret;
 

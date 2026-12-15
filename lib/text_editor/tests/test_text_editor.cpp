@@ -564,12 +564,12 @@ TEST_CASE("text editor: a debugging session stops at a breakpoint, steps, shows 
     String path = writeFile("debugged.c", "int main(void) {\n    int x = 1;\n    x += 1;\n    return x;\n}\n");
     PrTextEditorDocument* document = open(e, path);
     // A breakpoint on the caret's line, line 1.
-    prTextViewRun(prTextEditorDocumentView(document), PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(prTextEditorDocumentView(document), PrTextEditCommand_Down, PrTextSelectionMove_Collapse);
     e.run("debug.toggleBreakpoint");
     CHECK(prTextEditorDocumentBreakpoints(document, nullptr, 0) == 1);
     CHECK(prStringContains(e.textUnder(prTextEditorTextNode(e.editor)), "\xE2\x97\x8F 2"));
     // The caret moves away, so that the stop brings it back.
-    prTextViewRun(prTextEditorDocumentView(document), PrTextEditCommand_TextEnd, PrTextEditSelectionMove_Collapse);
+    prTextViewRun(prTextEditorDocumentView(document), PrTextEditCommand_TextEnd, PrTextSelectionMove_Collapse);
     e.settle();
 
     e.run("debug.continue");

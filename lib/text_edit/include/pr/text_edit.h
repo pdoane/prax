@@ -12,6 +12,7 @@
 #include "pr/base.h"
 #include "pr/clock.h"
 #include "pr/string_view.h"
+#include "pr/text_geometry.h"
 #include "pr/undo.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -206,14 +207,6 @@ bool prTextEditAnchorIsLive(const PrTextEditBuffer* buffer, PrTextEditAnchor anc
 // One user's selections in a buffer. Views of one buffer edit the same text and keep their own selections.
 typedef struct PrTextEditView PrTextEditView;
 
-// Which side of a position a caret stands on, if one offset has two places in what is shown, as at a soft wrap. A
-// downstream caret stands with the text after it, and an upstream caret with the text before it.
-enum {
-    PrTextEditAffinity_Downstream,
-    PrTextEditAffinity_Upstream,
-};
-typedef uint8_t PrTextEditAffinity;
-
 // The bytes between the anchor, where the selection started, and the caret, where it ends. The caret is at the anchor
 // if nothing is selected. Comparing the two gives the direction of the selection.
 typedef struct PrTextEditSelection {
@@ -225,7 +218,7 @@ typedef struct PrTextEditSelection {
     float goal;
     bool hasGoal;
 
-    PrTextEditAffinity affinity;
+    PrTextAffinity affinity;
 } PrTextEditSelection;
 
 // How a local transaction joins the history's last step. The caller says which run of edits a gesture belongs to, and

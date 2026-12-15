@@ -257,6 +257,49 @@ and SVG text break words alike.
   punctuation around it. Every producer that sets the letter apart, as a box or as a styled part of its text, finds
   the same extent.
 
+## Shown text (`pr/text_geometry.h`)
+
+Motion, selection, hit testing, highlighting and copying work over an interface to the geometry of shown text
+(`PrTextGeometry`), so that every source of shown text shares one set of rules, and tables of cases run without a
+window. A geometry's text is a sequence of nodes, and a position is a node, a byte offset in its text, and an affinity,
+the side that a caret takes where one offset has two places, as at a soft wrap or a change of direction. A geometry
+answers:
+
+- **Lines**: the line that holds a position, or the one before or after it, as its stops, the places where a caret can
+  stand, in order along the line. `along` is a coordinate of the geometry's space on the line's axis (x, y, or -y for a
+  line that runs upward), so a goal between lines and a point hit on a line need no other mapping. Where two parts of
+  the text meet, at a change of direction or between two nodes, the line has a stop for each, and the text between two
+  stops of one node is what lies between them. A line has its flow, its paragraph's direction, its first and last stops
+  in the order of the text, and its box.
+- **Nodes**: each node's text, the node before or after it, and what separates the two: nothing within a paragraph, so
+  that a word spans them, a line, or a paragraph. A copy puts nothing, a line feed or an empty line between them, so the
+  source decides where its blocks break.
+- **The line nearest a point**, if the geometry has points to hit.
+
+On top of it, `lib/text` gives:
+
+- **Units** (`pr/text_unit.h`): code points, grapheme clusters, words and paragraphs of a text's bytes. Words are the
+  word segments of UAX #29 that hold a letter or a number, and a run of Han or of Hiragana is one word, since the report
+  ends a word at each of those characters.
+- **Motion** (`pr/text_motion.h`), by cluster, word, line, line boundary and the whole text, in the order of the text or
+  along the line as it shows. Words and the ends of a line go by the paragraph's direction and the order of the text, so
+  the end of a line is its last offset, wherever that shows. No motion stops twice at one place, and a press past a soft
+  wrap moves past the offset. Text that is not shown as it stands moves through its own paragraphs.
+- **Selection** (`pr/text_selection.h`): an anchor and a focus, which motion moves or extends. A collapsing motion goes to
+  the end of the selection on its side, by the paragraph's direction, and between lines moves on from there. A press
+  selects the character, word, line, paragraph or all of the text under a point, and a drag keeps that unit whole as it
+  reaches the unit at the point.
+- **Hit testing**: the caret nearest a point is on the nearest line, at its nearest stop. Of two stops at one place, the
+  side of the point chooses, so a click beside a change of direction lands in the run that it is over.
+- **A range's rectangles**, the highlight of a selection: on each line, a rectangle for each run of the range that shows
+  unbroken along it, across the line's box, so bidi text has several on one line. A range that ends inside a cluster,
+  such as a ligature, covers the part of it that its bytes make.
+- **A range's text**, the text that a copy takes, with what separates its nodes between them.
+
+`pr/layout_text_geometry.h` answers the interface from a layout tree, in layout coordinates, for a tree of nodes or for
+flat text that one node or a run of styled nodes shows. Text that no layout shows as it stands, such as masked text,
+uses its bytes' paragraphs as lines (`prTextGeometryFromText`).
+
 ## Text editing (`pr/text_edit.h`)
 
 `lib/text_edit` holds what editing means, apart from how the text is shown, so form controls, component libraries and
@@ -281,16 +324,20 @@ A text control in a document holds its value in a buffer for its life, and its s
 bytes. Script reads and sets the selection in UTF-16 code units, and the binding converts. `beforeinput` runs ahead of an
 edit, outside the transaction, because a listener may change the control. Its `::field-content` shows the value.
 
-### Commands and units (`pr/text_edit_command.h`)
+### Commands (`pr/text_edit_command.h`)
 
-Every editor shares what a key press asks for and what it moves by, so that keys and motions mean one thing everywhere. A
-key press names a command by the platform's bindings (`prTextEditCommandFromKey`), and the editor decides how to carry it
-out: a text field in lib/ui by its own edit, and a form control by way of `beforeinput`.
+Every editor shares what a key press asks for, so that keys mean one thing everywhere. A key press names a command by
+the platform's bindings (`prTextEditCommandFromKey`), and the editor decides how to carry it out: a text field in lib/ui
+by its own edit, and a form control by way of `beforeinput`. A key names an arrow as it lies on the screen, and the flow
+of the caret's line says whether that arrow runs along the line or between lines (`prTextEditMotionFromCommand`).
 
-Words are the word segments of UAX #29 that hold a letter or a number, and a run of Han or of Hiragana is one word,
-since the report ends a word at each of those characters. Backspace removes one code point of a grapheme cluster, so
-that a writer can correct a mark or a vowel, and takes whole a cluster that means one thing only as a whole: an emoji
-sequence, a flag, a keycap, or a character with a variation selector. Forward Delete and motion take the cluster.
+- **The arrows along a line** have three behaviors in bidi text (`PrTextEditArrowMotion`), which differ only at a change
+  of direction. Logical, the default, runs through the text in order, and the arrow that points the way the paragraph
+  runs goes forward, so the caret jumps at the change. LogicalStops adds a stop there, which reaches both of the places
+  that the offset has. Visual walks the line's stops in order of their place along it.
+- **Backspace** removes one code point of a grapheme cluster, so that a writer can correct a mark or a vowel, and takes
+  whole a cluster that means one thing only as a whole: an emoji sequence, a flag, a keycap, or a character with a
+  variation selector. Forward Delete and motion take the cluster.
 
 ### Styles
 
@@ -301,31 +348,9 @@ back, and a style change is a step of its own that makes no version of the text.
 
 `prUiTextEdit` shows each run of a caller's buffer as an inline box with a text node in it. A run's value indexes a table
 of records that the caller interns in each round, because a record that no node names is freed, and a buffer's values
-outlive it. Offsets stay in the flat text, and `prTextEditGeometryFromLayoutRuns` maps them to the nodes, so that the
+outlive it. Offsets stay in the flat text, and `prLayoutTextGeometryFromRuns` maps them to the nodes, so that the
 place where two runs meet is one place for a caret. Kit's text area gives its styles as roles and tones, and the studio
 gallery's controls section has one to try.
-
-### Motion (`pr/text_edit_motion.h`)
-
-A key names an arrow as it lies on the screen, and the flow of the caret's line says whether that arrow runs along the
-line or between lines. Motion works in positions, a node and an offset, over an interface to geometry
-(`PrTextEditGeometry`), so that flat text and a tree of nodes share one set of rules, and tables of cases run without a
-window.
-
-- **The arrows along a line** have three behaviors in bidi text (`PrTextEditArrowMotion`), which differ only at a change
-  of direction. Logical, the default, runs through the text in order, and the arrow that points the way the paragraph
-  runs goes forward, so the caret jumps at the change. LogicalStops adds a stop there, which reaches both of the places
-  that the offset has. Visual walks the line's stops in order of their place along it. No motion stops twice at one
-  place, and a press past a soft wrap moves past the offset.
-- **Words and the ends of a line** go by the paragraph's direction and the order of the text, so the end of a line is
-  its last offset, wherever that shows. Words span the nodes of a paragraph.
-- **A collapsing motion** goes to the end of the selection on its side, by the paragraph's direction. Between lines, it
-  moves on from there.
-- **Between lines**, the goal is a position along the line in layout coordinates (`prLayoutLineStops`), so it holds under
-  transforms and in every writing mode.
-
-`pr/text_edit_layout.h` answers the interface from a layout tree. Text that no layout shows as it stands, such as masked
-text, uses its bytes' lines (`prTextEditGeometryFromText`).
 
 ### The windowed view (`pr/text_view.h`)
 
@@ -343,7 +368,7 @@ place where two runs meet is one place for a caret. Colored spans, such as the c
 highlights of the rows' text nodes under the selection's, so they cost no node and no layout, and a frame that sets the
 same spans again records nothing.
 
-To motion, each logical line is a node (`PrTextEditGeometry`), so a motion reads one line's text and the window's rows,
+To motion, each logical line is a node (`PrTextGeometry`), so a motion reads one line's text and the window's rows,
 and never the whole document. A line outside the window answers from its own bytes until a row shows it. Commands act at
 every selection, as one transaction for an edit, and selections that meet join. `prUiTextView` connects a view to
 immediate-mode frames, and `apps/scribe` is an editor over it, whose operations are commands (`lib/command`).
