@@ -59,6 +59,9 @@ TEST_CASE("signatures identify images") {
     CHECK(identified({"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0", 18}) == "bmp");
     CHECK(identified(ftyp("avif")) == "avif");
     CHECK(identified(ftyp("heic")) == "heif");
+    CHECK(identified({"\x97JB2\r\n\x1a\n\x01", 9}) == "jbig2");
+    CHECK(identified({"\0\0\0\x0cjP  \r\n\x87\n\0\0\0\x14", 16}) == "jpeg2000");
+    CHECK(identified({"\xff\x4f\xff\x51\0\x29", 6}) == "jpeg2000");
     CHECK(identified("<svg xmlns=\"http://www.w3.org/2000/svg\"/>") == "svg");
     CHECK(identified("<?xml version=\"1.0\"?>\n<!-- drawn -->\n<!DOCTYPE svg>\n<svg>") == "svg");
 }
@@ -78,6 +81,9 @@ TEST_CASE("a targa header is a targa by its name or its footer") {
     bad.append(prStringFrom(file, 3));
     CHECK(identified(bad, "sky.tga") == "data");
     CHECK(prMimeFormatFromFileName("sky.tga") == PrMimeFormat_Tga);
+    CHECK(prMimeFormatFromFileName("scan.jb2") == PrMimeFormat_Jbig2);
+    CHECK(prMimeFormatFromFileName("scan.jp2") == PrMimeFormat_Jpeg2000);
+    CHECK(prMimeFormatFromFileName("tile.j2k") == PrMimeFormat_Jpeg2000);
 }
 
 TEST_CASE("signatures identify fonts, archives and compressed streams") {

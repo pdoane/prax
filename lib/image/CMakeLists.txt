@@ -29,6 +29,8 @@ pr_backend(image builtin SHARED codec INCLUDE backends/png/include SOURCES
     backends/gif/src/image_gif.cpp
     backends/hdr/src/image_hdr.cpp
     backends/ico/src/image_ico.cpp
+    backends/jbig2/src/image_jbig2.cpp
+    backends/jpeg2000/src/image_jpeg2000.cpp
     backends/jpeg/src/image_jpeg.cpp
     backends/ktx/src/image_ktx.cpp
     backends/png/src/image_png.cpp
@@ -38,7 +40,8 @@ pr_backend(image builtin SHARED codec INCLUDE backends/png/include SOURCES
     backends/tiff/src/image_tiff.cpp
     backends/webp/src/image_webp.cpp
     LINK prax::av1 prax::bmp prax::color prax::dds prax::emjc prax::exr prax::gif prax::hdr prax::heif prax::ico
-         prax::isobmff prax::jpeg prax::ktx prax::png prax::psd prax::qoi prax::tga prax::tiff prax::webp
+         prax::isobmff prax::jbig2 prax::jpeg prax::jpeg2000 prax::ktx prax::png prax::psd prax::qoi prax::tga
+         prax::tiff prax::webp
          PUBLIC prax::compress
 )
 if (TARGET pr_image_builtin)
@@ -54,6 +57,8 @@ if (TARGET pr_image_builtin)
     pr_headers(pr_image_builtin PUBLIC backends/gif/include)
     pr_headers(pr_image_builtin PUBLIC backends/hdr/include)
     pr_headers(pr_image_builtin PUBLIC backends/ico/include)
+    pr_headers(pr_image_builtin PUBLIC backends/jbig2/include)
+    pr_headers(pr_image_builtin PUBLIC backends/jpeg2000/include)
     pr_headers(pr_image_builtin PUBLIC backends/jpeg/include)
     pr_headers(pr_image_builtin PUBLIC backends/ktx/include)
     pr_headers(pr_image_builtin PUBLIC backends/psd/include)
@@ -89,6 +94,8 @@ if (PR_DEVELOP)
         backends/gif/tests/test_image_gif.cpp
         backends/hdr/tests/test_image_hdr.cpp
         backends/ico/tests/test_image_ico.cpp
+        backends/jbig2/tests/test_image_jbig2.cpp
+        backends/jpeg2000/tests/test_image_jpeg2000.cpp
         backends/jpeg/tests/test_image_jpeg.cpp
         backends/ktx/tests/test_image_ktx.cpp
         backends/png/tests/test_image_png.cpp

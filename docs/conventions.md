@@ -313,7 +313,7 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   a format reads it. A program links only the codecs that it creates, so a program that names no WebP codec carries no
   WebP decoder. A codec of the platform, such as ImageIO's, is another backend of the same formats. A program puts it
   in a set in place of Prax's own, or beside it. What the format libraries' coders share, such as the copy of an LZ77
-  match, lives in `lib/entropy`.
+  match, lives in `lib/coding`.
 - **Composing a program.** A program is its own composition root: it decides how the pieces fit together, and owns
   each one. Its `main` reads the arguments and returns its application's run, `return prAppRun(app, handler);`, and
   does nothing after it, because on some platforms the run never returns (`lint.py`, `application-run`). The handler's

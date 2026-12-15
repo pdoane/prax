@@ -1,0 +1,12 @@
+# The cases of the jpeg2000 suite that wait on what the engine will build, each with what it needs. An entry is its
+# keys, then its sentence on indented lines, and the entries are sorted by their first key.
+
+file1.jp2
+file2.jp2
+file3.jp2
+file4.jp2
+file6.jp2
+file7.jp2
+file9.jp2
+    LZW compression in lib/tiff: the references are TIFF files compressed with LZW, which lib/tiff does not decode, so
+    the harness cannot read them.

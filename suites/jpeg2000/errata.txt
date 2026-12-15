@@ -1,0 +1,8 @@
+# The cases of the jpeg2000 suite whose answers differ from what the suite expects of a file, each with why. An entry is
+# its keys, then its sentence on indented lines, and the entries are sorted by their first key.
+
+b2_mono.j2c
+e2_colr.j2c
+    The image's area begins past the reference grid's origin, so its first pixels lie before the first sample of a
+    subsampled component. lib/jpeg2000 repeats that sample over them, as it repeats each sample over the pixels after
+    it, and the references leave them zero. Every other pixel is the reference's exactly.

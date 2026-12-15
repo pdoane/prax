@@ -347,53 +347,6 @@ uint8_t paeth(uint8_t left, uint8_t above, uint8_t aboveLeft) {
     return distanceAbove <= distanceAboveLeft ? above : aboveLeft;
 }
 
-// Turns one filtered row into its pixel bytes, reading the row above. For the first row of a pass, the row above is all
-// zeros. Returns false for a filter type that the format does not define (png 9.2).
-bool unfilterRow(uint8_t type, uint8_t* row, const uint8_t* above, size_t size, size_t pixelBytes) {
-    const size_t lead = pixelBytes < size ? pixelBytes : size;
-    switch (type) {
-        case 0:
-            return true;
-        case 1:
-            for (size_t at = pixelBytes; at < size; ++at)
-                row[at] = uint8_t(row[at] + row[at - pixelBytes]);
-            return true;
-        case 2:
-            if (above != nullptr) {
-                for (size_t at = 0; at < size; ++at)
-                    row[at] = uint8_t(row[at] + above[at]);
-            }
-            return true;
-        case 3:
-            for (size_t at = 0; at < lead; ++at)
-                row[at] = uint8_t(row[at] + (above != nullptr ? above[at] : 0) / 2);
-            if (above == nullptr) {
-                for (size_t at = pixelBytes; at < size; ++at)
-                    row[at] = uint8_t(row[at] + row[at - pixelBytes] / 2);
-                return true;
-            }
-            for (size_t at = pixelBytes; at < size; ++at)
-                row[at] = uint8_t(row[at] + (uint32_t(row[at - pixelBytes]) + uint32_t(above[at])) / 2);
-            return true;
-        case 4: {
-            // The first pixel has nothing to its left, so the predictor is the byte above. Without a row above, Paeth
-            // predicts the byte to the left, the same as Sub.
-            for (size_t at = 0; at < lead; ++at)
-                row[at] = uint8_t(row[at] + (above != nullptr ? above[at] : 0));
-            if (above == nullptr) {
-                for (size_t at = pixelBytes; at < size; ++at)
-                    row[at] = uint8_t(row[at] + row[at - pixelBytes]);
-                return true;
-            }
-            for (size_t at = pixelBytes; at < size; ++at)
-                row[at] = uint8_t(row[at] + paeth(row[at - pixelBytes], above[at], above[at - pixelBytes]));
-            return true;
-        }
-        default:
-            return false;
-    }
-}
-
 // Returns the sample at `index` in a row of `depth`-bit samples, in the range of that depth.
 uint32_t sampleOf(const uint8_t* row, uint32_t depth, uint32_t index) {
     if (depth == 16) {
@@ -507,7 +460,7 @@ PrStatus decodePass(const Png& png, uint8_t* filtered, size_t size, size_t* at, 
             return PrStatus_Truncated;
         }
         uint8_t* line = filtered + *at + 1;
-        if (!unfilterRow(filtered[*at], line, above, rowBytes, pixelBytes > 0 ? pixelBytes : 1)) {
+        if (!prPngRowUnfilter(filtered[*at], line, above, rowBytes, pixelBytes > 0 ? pixelBytes : 1)) {
             return PrStatus_InvalidData;
         }
         *at += rowBytes + 1;
@@ -1380,7 +1333,8 @@ PrStatus streamRows(PngRows& r, PrByteView input, uint8_t* pixels, uint64_t& wor
         }
         // The row above is the last row of the same pass, or none for a pass's first row.
         uint8_t* above = r.rows.data + rowSize;
-        if (!unfilterRow(filling[0], filling + 1, r.row == 0 ? nullptr : above, rowSize - 1, pixelBytes > 0 ? pixelBytes : 1))
+        if (!prPngRowUnfilter(filling[0], filling + 1, r.row == 0 ? nullptr : above, rowSize - 1,
+                pixelBytes > 0 ? pixelBytes : 1))
             return PrStatus_InvalidData;
         const uint32_t originX = r.png.interlaced ? kPassOriginX[r.pass] : 0;
         const uint32_t originY = r.png.interlaced ? kPassOriginY[r.pass] : 0;
@@ -1919,4 +1873,50 @@ size_t prPngEncode(PrPixelView rgba8, PrPngEncodeFlags flags, const PrCompressCo
     beginChunk(writer, 0, "IEND");
     endChunk(writer);
     return writer.size;
+}
+
+bool prPngRowUnfilter(uint8_t type, uint8_t* row, const uint8_t* PR_NULLABLE above, size_t size, size_t pixelBytes) {
+    PR_ASSERT(pixelBytes != 0);
+    const size_t lead = pixelBytes < size ? pixelBytes : size;
+    switch (type) {
+        case 0:
+            return true;
+        case 1:
+            for (size_t at = pixelBytes; at < size; ++at)
+                row[at] = uint8_t(row[at] + row[at - pixelBytes]);
+            return true;
+        case 2:
+            if (above != nullptr) {
+                for (size_t at = 0; at < size; ++at)
+                    row[at] = uint8_t(row[at] + above[at]);
+            }
+            return true;
+        case 3:
+            for (size_t at = 0; at < lead; ++at)
+                row[at] = uint8_t(row[at] + (above != nullptr ? above[at] : 0) / 2);
+            if (above == nullptr) {
+                for (size_t at = pixelBytes; at < size; ++at)
+                    row[at] = uint8_t(row[at] + row[at - pixelBytes] / 2);
+                return true;
+            }
+            for (size_t at = pixelBytes; at < size; ++at)
+                row[at] = uint8_t(row[at] + (uint32_t(row[at - pixelBytes]) + uint32_t(above[at])) / 2);
+            return true;
+        case 4: {
+            // The first pixel has nothing to its left, so the predictor is the byte above. Without a row above, Paeth
+            // predicts the byte to the left, the same as Sub.
+            for (size_t at = 0; at < lead; ++at)
+                row[at] = uint8_t(row[at] + (above != nullptr ? above[at] : 0));
+            if (above == nullptr) {
+                for (size_t at = pixelBytes; at < size; ++at)
+                    row[at] = uint8_t(row[at] + row[at - pixelBytes]);
+                return true;
+            }
+            for (size_t at = pixelBytes; at < size; ++at)
+                row[at] = uint8_t(row[at] + paeth(row[at - pixelBytes], above[at], above[at - pixelBytes]));
+            return true;
+        }
+        default:
+            return false;
+    }
 }

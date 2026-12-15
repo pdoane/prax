@@ -12,14 +12,14 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// The number of bytes past the end of a match that prEntropyLzCopyMatch may write.
-enum { kPrEntropyLzMatchSlack = 8 };
+// The number of bytes past the end of a match that prCodingLzCopyMatch may write.
+enum { kPrCodingLzMatchSlack = 8 };
 
 // Copies a match of `length` bytes from `distance` back, to `out`. The copy runs forward, so a match longer than its
-// distance repeats a pattern. It copies eight bytes at a time and may write up to kPrEntropyLzMatchSlack bytes past the
+// distance repeats a pattern. It copies eight bytes at a time and may write up to kPrCodingLzMatchSlack bytes past the
 // match. A match nearer than eight bytes is a pattern with period `distance`. After its first eight bytes, it copies
 // from the nearest multiple of the period that is at least eight bytes back.
-static inline void prEntropyLzCopyMatch(uint8_t* out, uint32_t distance, uint32_t length) {
+static inline void prCodingLzCopyMatch(uint8_t* out, uint32_t distance, uint32_t length) {
     uint32_t at = 0;
     const uint8_t* from = out - distance;
     if (distance >= 8) {

@@ -9,7 +9,7 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
-#include "pr/entropy_lz.h"
+#include "pr/coding_lz.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/min_max.h"
@@ -493,7 +493,7 @@ bool runFast(LzfseState& d, LzfseOutput& out, const uint8_t* literals, size_t li
         prMemCopy(to, from, d.literalLeft);
     }
     if (d.matchLeft != 0)
-        prEntropyLzCopyMatch(to + d.literalLeft, d.distance, d.matchLeft);
+        prCodingLzCopyMatch(to + d.literalLeft, d.distance, d.matchLeft);
     out.written += count;
     d.position += count;
     d.literalAt += d.literalLeft;
@@ -768,7 +768,7 @@ void runLzvnFast(LzfseState& d, LzfseOutput& out) {
             prMemCopy(to, data + from, literals);
         }
         if (match != 0)
-            prEntropyLzCopyMatch(to + literals, command.distance, match);
+            prCodingLzCopyMatch(to + literals, command.distance, match);
         rawLeft -= literals + match;
         written += literals + match;
         last = command.distance;
@@ -872,7 +872,7 @@ bool runLmdFast(LzfseState& d, LzfseOutput& out) {
             prMemCopy(to + at, from + at, 16);
         literalAt += literals;
         if (match != 0)
-            prEntropyLzCopyMatch(to + literals, uint32_t(last), match);
+            prCodingLzCopyMatch(to + literals, uint32_t(last), match);
         written += literals + match;
         position += literals + match;
     }
