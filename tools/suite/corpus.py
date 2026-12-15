@@ -422,6 +422,23 @@ def answers(command, framed, count):
     return [json.loads(line) for line in lines]
 
 
+def answers_past_crashes(command, frames):
+    """Returns the harness's answer to each case of `frames`, a list of framed cases (frame), as answers does, past any
+    case that the harness crashes on: such a case is answered {"status": "crash"}, and the harness runs again on the
+    cases after it. The harness answers each case as it finishes it, so what it answered before it crashed holds."""
+    out = []
+    while len(out) < len(frames):
+        done = subprocess.run(command, input=b"".join(frames[len(out):]), stdout=subprocess.PIPE)
+        text = done.stdout.decode("utf-8", "replace")
+        # A line ends at a line feed alone, as answers reads them, and a line that the crash cut short is no answer.
+        out += [json.loads(line) for line in text.split("\n")[:-1]]
+        if done.returncode == 0 and len(out) < len(frames):
+            sys.exit("%s answered %d of %d cases" % (" ".join(command), len(out), len(frames)))
+        if len(out) < len(frames):
+            out.append({"status": "crash"})
+    return out
+
+
 def outcomes(args, passed, statuses=None):
     """Writes the run's outcomes, if --json asks: `passed`, the number of tests that each case passed by its key, and
     `statuses`, if the runner gives them, how each case ended, by its key, such as OK, or TIMEOUT for a file whose

@@ -8,7 +8,8 @@ case by case (agreement.py), and the run fails on a case that differs unless the
 
 import sys
 
-from compare import av1, browser, compress, exr, flex, font, intl, lottie, markdown, standalone, storage, terminals, vterm
+from compare import (av1, browser, compress, exr, flex, font, intl, lottie, markdown, pdf, pdfjs, standalone,
+                     storage, terminals, vterm)
 from tools import dev
 from tools.bench import perf
 
@@ -52,6 +53,10 @@ DOMAINS = [
            ["av1_avif", "libavif_test_data", "aom_test_vectors"], av1.run),
     Domain("lottie", "rlottie's renders, captured as the rlottie suite's references",
            ["rlottie_reference"], ["lottie_corpora"], lottie.run),
+    Domain("pdf", "qpdf's readings of PDF files, captured as the pdf-objects suite's references",
+           [], ["pdf_corpora"], pdf.run),
+    Domain("pdfjs", "pdf.js's images of the pages of its reftests, captured as the pdfjs suite's references",
+           [], ["pdf_corpora"], pdfjs.run, named=True),
     Domain("font", "lib/font's readers beside FreeType's, over the test fonts", ["font_compare"], ["fonts"], font.run),
     Domain("markdown", "lib/markdown's HTML beside cmark-gfm's",
            ["markdown_spec", "cmark_gfm_reference"], ["cmark_gfm"], markdown.run),

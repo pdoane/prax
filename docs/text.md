@@ -298,7 +298,7 @@ On top of it, `lib/text` gives:
 
 `pr/layout_text_geometry.h` answers the interface from a layout tree, in layout coordinates, for a tree of nodes or for
 flat text that one node or a run of styled nodes shows. Text that no layout shows as it stands, such as masked text,
-uses its bytes' paragraphs as lines (`prTextGeometryFromText`).
+uses its bytes' paragraphs as lines (`prTextGeometryFromText`). `lib/pdf` answers it for a page.
 
 ## Text editing (`pr/text_edit.h`)
 

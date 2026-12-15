@@ -1,4 +1,4 @@
-# The files that the tests read: fonts, and html5lib's encoding tests. Each is fetched by pr_dependency, pinned and
+# The files that the tests read: fonts, html5lib's encoding tests, and PDFs. Each is fetched by pr_dependency, pinned and
 # checked against its hash, into the download cache that the rest of the build's dependencies share, and linked into a
 # directory of the build (pr_dependency_link). A test reads them there by name, so a build has everything its tests
 # read, and nothing a suite or a benchmark reads.
@@ -11,6 +11,7 @@ set(_pr_test_ofl https://raw.githubusercontent.com/google/fonts/23e54b51ddffbc77
 set(_pr_test_color https://raw.githubusercontent.com/googlefonts/color-fonts/0046ea4c3b69e9fbbe464c2594816894e3aa5e4b/fonts)
 set(_pr_test_wpt https://raw.githubusercontent.com/web-platform-tests/wpt/269bca0dd35c303639f3c9cf1d8bcb3d911bdb60)
 set(_pr_test_html5lib https://raw.githubusercontent.com/html5lib/html5lib-tests/224991ec10db04f056a89eed8b0bd8695fd2950e)
+set(_pr_test_prince https://raw.githubusercontent.com/yeslogic/prince-samples/ebf33b86eaacff2df6acd2e3babcba11dd875b82)
 
 # Fonts each chosen for what they carry: color glyphs (COLRv1, sbix and CBDT), CFF2, variation axes, WOFF and WOFF2, and
 # Ahem, whose glyphs are boxes of the em. WPT gives its WOFF2 tests, valid and invalid, and the fonts the valid ones
@@ -256,9 +257,38 @@ set(PR_TEST_HTML5LIB
     "test_html5lib_tests2/tests2.dat"
     "test_html5lib_testyahoojp/test-yahoo-jp.dat")
 
+# PDFs that Prince made, from samples that their READMEs license under CC BY 4.0: a letter, and a paper set in two
+# columns, whose text lib/pdf reads.
+pr_dependency(test_pdf_letter
+    URL ${_pr_test_prince}/letter/letter.pdf
+    URL_HASH SHA256=0db3a5c6c4fe34acb6fec97296271fa3847aa39ef9f49e35c3876cdf0d6d11b3
+    DOWNLOAD_NO_EXTRACT ON
+    DOWNLOAD_NAME letter.pdf)
+pr_dependency(test_pdf_usenix
+    URL ${_pr_test_prince}/usenix/example.pdf
+    URL_HASH SHA256=83a68983203e51467b9ffaf42c1a6728bd7a9c5a2425eb8e26acc2742020bdab
+    DOWNLOAD_NO_EXTRACT ON
+    DOWNLOAD_NAME usenix.pdf)
+
+# A tagged PDF of another producer, pdfTeX's: the abstract of the PDF Association's PDF/UA-1 Reference Suite, as
+# veraPDF's regression tests hold it. The Association makes the suite freely available under CC BY 4.0
+# (https://pdfa.org/resource/pdfua-reference-suite/).
+pr_dependency(test_pdf_ua_abstract
+    URL https://raw.githubusercontent.com/veraPDF/veraPDF-regression-tests/378b4ad4f4476795dc27f286548a0164bf2673d4/WCAG_2_2/1.7/PDFUA-Ref-2-03_AcademicAbstract.pdf
+    URL_HASH SHA256=e61257d371261867926eb006f8895569a95fcfbcb93fca3be04b8b9187cb93a0
+    DOWNLOAD_NO_EXTRACT ON
+    DOWNLOAD_NAME pdfua-abstract.pdf)
+
+set(PR_TEST_PDFS
+    "test_pdf_letter/letter.pdf"
+    "test_pdf_usenix/usenix.pdf"
+    "test_pdf_ua_abstract/pdfua-abstract.pdf")
+
 # The directories that the tests read the files from.
 set(PR_TEST_FONTS_DIR "${PROJECT_BINARY_DIR}/test_data/fonts")
 set(PR_TEST_HTML5LIB_DIR "${PROJECT_BINARY_DIR}/test_data/html5lib")
+set(PR_TEST_PDFS_DIR "${PROJECT_BINARY_DIR}/test_data/pdfs")
 pr_dependency_link("${PR_TEST_FONTS_DIR}" ${PR_TEST_FONTS})
 pr_dependency_link("${PR_TEST_FONTS_DIR}/math" ${PR_TEST_MATH_FONTS})
 pr_dependency_link("${PR_TEST_HTML5LIB_DIR}/encoding" ${PR_TEST_HTML5LIB})
+pr_dependency_link("${PR_TEST_PDFS_DIR}" ${PR_TEST_PDFS})

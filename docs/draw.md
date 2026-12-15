@@ -601,6 +601,15 @@ This table shows how producers' features map to commands.
 | precomps, time remap | their commands in place, clipped; the importer evaluates time |
 | layer blend modes (hard mix included), effects | group blend mode, filter graph |
 | text and its animators | a `Glyphs` run a letter, under the letter's transform |
+| **PDF** | |
+| axial and radial shadings | Linear and Radial brushes, Pad, with a hard stop to transparent at an end that is not extended |
+| function-based shadings | an image brush of the function sampled at the list's resolution |
+| free-form, lattice, Coons and tensor-product mesh shadings | mesh brushes |
+| tiling patterns | an image brush of a list's tile, repeated |
+| stencil masks | an image brush in the fill's color, or a pattern's fill in a group that the mask masks |
+| soft masks | a group mask from a list, Luminance or Alpha |
+| transparency groups, the page group, a fill and stroke in one operator | groups: isolated, knockout |
+| marked content | marks |
 | **XAML** | |
 | brushes (`MappingMode`, `SpreadMethod`, `ColorInterpolationMode`) | brushes: `ObjectBounds` or `User` space, extend, `srgb-linear` interpolation |
 | `ImageBrush`, `VisualBrush`, `DrawingBrush`, `TileBrush` flips | image brushes over images and lists, Reflect tiles |

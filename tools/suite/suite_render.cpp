@@ -4,12 +4,14 @@
 
 #include "pr/array.h"
 #include "pr/file.h"
+#include "pr/font_bundle.h"
 #include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
 
 #include "tools/harness/harness_files.h"
+#include "tools/harness/harness_resources.h"
 
 using namespace harness;
 using namespace pr;
@@ -92,6 +94,29 @@ bool readLine(SuiteRender* out, PrStringView line, PrStringView root) {
         prFontRelease(font);
         return true;
     }
+    if (setting == "bundle") {
+        Array<PrFontBundle> bundles;
+        PrStringView rest = value;
+        while (rest.size != 0) {
+            PrStringView name = rest;
+            if (!split(rest, ' ', &name, &rest))
+                rest = PrStringView{};
+            if (name == "Complete")
+                bundles.push(PrFontBundle_Complete);
+            else if (name == "Standard14")
+                bundles.push(PrFontBundle_Standard14);
+            else if (name == "NotoMono")
+                bundles.push(PrFontBundle_NotoMono);
+            else if (name == "Plex")
+                bundles.push(PrFontBundle_Plex);
+            else if (name == "NerdFontSymbols")
+                bundles.push(PrFontBundle_NerdFontSymbols);
+            else
+                return false;
+        }
+        prFontBundleInstall(fonts, programResources(), bundles.data(), bundles.count());
+        return true;
+    }
     if (setting == "alias") {
         PrStringView name;
         PrStringView family;
@@ -118,6 +143,10 @@ bool readLine(SuiteRender* out, PrStringView line, PrStringView root) {
     }
     if (setting == "svg" && value == "image") {
         out->svgImage = true;
+        return true;
+    }
+    if (setting == "references" && value == "over background") {
+        out->referencesOverBackground = true;
         return true;
     }
     return false;

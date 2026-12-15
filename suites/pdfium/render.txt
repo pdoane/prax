@@ -1,0 +1,8 @@
+# How the suite renders (tools/suite/suite_render.h): each page over white, as pdfium_test renders a page without
+# transparency, and each reference over white too, since pdfium_test leaves a page with transparency over transparent
+# pixels.
+background white
+# The fonts that the suite's files name and do not embed: the standard 14, and the CIDFonts of the CJK character
+# collections, which are drawn in Noto's CJK families.
+bundle Standard14 Complete
+references over background
