@@ -728,6 +728,7 @@ WRAPPERS = {
     "lib/file/backends/windows/src/file_windows.cpp": {"stdio.h", "stdlib.h", "windows.h"},
     "lib/font/backends/coretext/src/font_coretext.cpp": {"CoreText/CoreText.h"},
     "lib/font/backends/directwrite/src/font_directwrite.cpp": {"dwrite_3.h", "windows.h"},
+    "lib/font/backends/android/src/font_android.cpp": {"android/log.h"},
     "lib/gpu/backends/d3d11/src/gpu_d3d11.cpp": {"d3d11_4.h", "stdio.h"},
     "lib/gpu/backends/d3d12/src/gpu_d3d12.cpp": {"d3d12.h", "stdio.h"},
     "lib/gpu/backends/d3d12/src/gpu_d3d12_video.cpp": {"d3d12.h", "d3d12video.h", "dxva.h", "windows.h"},
