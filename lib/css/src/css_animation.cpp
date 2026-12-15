@@ -12,6 +12,7 @@
 #include "pr/mem.h"
 
 #include "css/src/css_color_value.h"
+#include "css/src/css_cross_fade.h"
 #include "css/src/css_keyword.h"
 #include "css/src/css_match.h"
 #include "css/src/css_math.h"
@@ -1580,7 +1581,7 @@ void addFiltersComposite(CssValuePool* out, CssValueRun underlying, CssValueRun 
 // ---------------------------------------------------------------------------------------------------------------------
 // Images
 
-// Returns true if `property` takes a list of <image>s, or one, whose filter() images interpolate.
+// Returns true if `property` takes a list of <image>s, or one, whose filter() and cross-fade() images interpolate.
 bool isImageList(PrCssProperty property) {
     return property == PrCssProperty_BackgroundImage || property == PrCssProperty_MaskImage ||
         property == PrCssProperty_ListStyleImage || property == PrCssProperty_BorderImageSource ||
@@ -1608,18 +1609,56 @@ bool filterImageOf(CssValueRun image, FilterImage* out) {
     return true;
 }
 
+// Appends cross-fade() at `progress` between the cross-fade()s `from` and `to`, or returns false if they do not
+// interpolate, appending nothing. Their components interpolate independently
+// (css-images-4/#interpolating-image-combinations): two cross-fade()s of the same images, in the same order,
+// interpolate their percentages, each within [0%, 100%]. A percentage that both omit stays omitted if both omit the
+// same arguments' percentages, and otherwise each omitted percentage takes its share first.
+bool addCrossFadeBetween(CssValuePool* PR_NULLABLE out, CssValueRun from, CssValueRun to, double progress) {
+    RawArray<CssCrossFadeArgument> a;
+    RawArray<CssCrossFadeArgument> b;
+    bool interpolates = cssCrossFadeArguments(from, a) && cssCrossFadeArguments(to, b) && a.count == b.count;
+    bool sameOmitted = true;
+    for (uint32_t i = 0; interpolates && i < a.count; ++i) {
+        interpolates = cssValueRunEquals(a.data[i].image, b.data[i].image);
+        sameOmitted = sameOmitted && (a.data[i].percentage < 0) == (b.data[i].percentage < 0);
+    }
+    if (interpolates && out != nullptr) {
+        if (!sameOmitted) {
+            cssCrossFadeResolveOmitted(a);
+            cssCrossFadeResolveOmitted(b);
+        }
+        uint32_t at = cssValuePoolAdd(out, from.values[0]);
+        for (uint32_t i = 0; i < a.count; ++i) {
+            if (i != 0)
+                cssValuePoolAdd(out, cssLiteralValue(','));
+            cssValuePoolAddRun(out, a.data[i].image);
+            if (a.data[i].percentage < 0)
+                continue;
+            double percent = a.data[i].percentage + (b.data[i].percentage - a.data[i].percentage) * progress;
+            cssValuePoolAdd(out, cssNumberValue(PrCssValueKind_Percentage, PrCssUnit_Number, prF64Clamp(percent, 0, 100)));
+        }
+        out->values.data[at].next = out->values.count - at;
+    }
+    a.reset();
+    b.reset();
+    return interpolates;
+}
+
 // Appends the image list at `progress` between `from` and `to`, or returns false if the lists interpolate only
-// discretely, appending nothing. Two filter() images of the same input interpolate by their filter lists
-// (filter-effects-1/#interpolating-filter-image). The lists must be of one length, and each other pair of images must
-// be equal. Any other pair is a generic image, which interpolates as cross-fade() would
-// (css-images-4/#interpolating-images), and the engine draws no cross-fade(), so the pair is discrete.
+// discretely, appending nothing. The lists must be of one length, and each pair of their images must be equal, or
+// interpolate as the functions that they are: two filter() images of the same input by their filter lists
+// (filter-effects-1/#interpolating-filter-image), and two cross-fade()s of the same images by their percentages
+// (addCrossFadeBetween). Any other pair is discrete, as the properties' animation type is
+// (css-backgrounds-3/#background-image, css-lists-3/#image-markers, css-masking-1/#the-mask-image), rather than a
+// cross-fade() of the two (css-images-4/#interpolating-images).
 bool addImagesBetween(CssValuePool* PR_NULLABLE out, CssValueRun from, CssValueRun to, double progress,
         const CssColorContext& colors) {
     CssListItems a = cssListItems(from);
     CssListItems b = cssListItems(to);
     if (a.count != b.count || a.count == 0)
         return false;
-    bool filtered = false;
+    bool interpolated = false;
     for (uint32_t i = 0; i < a.count; ++i) {
         CssValueRun x = cssListItem(from, a, i);
         CssValueRun y = cssListItem(to, b, i);
@@ -1627,13 +1666,14 @@ bool addImagesBetween(CssValuePool* PR_NULLABLE out, CssValueRun from, CssValueR
             continue;
         FilterImage p{};
         FilterImage q{};
-        if (!filterImageOf(x, &p) || !filterImageOf(y, &q) || !cssValueRunEquals(p.input, q.input) ||
-                !addFiltersBetween(nullptr, p.filters, q.filters, 0, colors))
+        bool filters = filterImageOf(x, &p) && filterImageOf(y, &q) && cssValueRunEquals(p.input, q.input) &&
+            addFiltersBetween(nullptr, p.filters, q.filters, 0, colors);
+        if (!filters && !addCrossFadeBetween(nullptr, x, y, 0))
             return false;
-        filtered = true;
+        interpolated = true;
     }
-    if (!filtered || out == nullptr)
-        return filtered;
+    if (!interpolated || out == nullptr)
+        return interpolated;
     for (uint32_t i = 0; i < a.count; ++i) {
         if (i != 0)
             cssValuePoolAdd(out, cssLiteralValue(','));
@@ -1641,15 +1681,17 @@ bool addImagesBetween(CssValuePool* PR_NULLABLE out, CssValueRun from, CssValueR
         CssValueRun y = cssListItem(to, b, i);
         FilterImage p{};
         FilterImage q{};
-        if (cssValueRunEquals(x, y) || !filterImageOf(x, &p) || !filterImageOf(y, &q)) {
+        if (cssValueRunEquals(x, y)) {
             cssValuePoolAddRun(out, x);
-            continue;
+        } else if (filterImageOf(x, &p) && filterImageOf(y, &q)) {
+            uint32_t at = cssValuePoolAdd(out, x.values[0]);
+            cssValuePoolAddRun(out, p.input);
+            cssValuePoolAdd(out, cssLiteralValue(','));
+            addFiltersBetween(out, p.filters, q.filters, progress, colors);
+            out->values.data[at].next = out->values.count - at;
+        } else {
+            addCrossFadeBetween(out, x, y, progress);
         }
-        uint32_t at = cssValuePoolAdd(out, x.values[0]);
-        cssValuePoolAddRun(out, p.input);
-        cssValuePoolAdd(out, cssLiteralValue(','));
-        addFiltersBetween(out, p.filters, q.filters, progress, colors);
-        out->values.data[at].next = out->values.count - at;
     }
     return true;
 }

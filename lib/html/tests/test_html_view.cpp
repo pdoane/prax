@@ -88,6 +88,12 @@ uint32_t rgbAt(const Array<uint8_t>& pixels, uint32_t x, uint32_t y) {
     return uint32_t(p[0]) << 16 | uint32_t(p[1]) << 8 | p[2];
 }
 
+// Returns the URL of an SVG image of `width` by `height` filled with `fill`, a color in hex without its #.
+String squareImage(uint32_t width, uint32_t height, const char* fill) {
+    return format("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='{0}' height='{1}'%3E%3Crect "
+        "width='{0}' height='{1}' fill='%23{2}'/%3E%3C/svg%3E", width, height, fill);
+}
+
 // Returns `png` with an eXIf chunk after its header chunk, which gives the EXIF orientation `orientation`.
 Array<uint8_t> withOrientation(const Array<uint8_t>& png, uint8_t orientation) {
     // The chunk's type and a big-endian TIFF directory of one entry, the orientation tag.
@@ -4261,6 +4267,289 @@ TEST_CASE("an SVG image's media queries read the user preferences of the page th
     Array<uint8_t> after = page.paint();
     CHECK(rgbAt(after, 5, 5) == 0x00ff00);
     CHECK(rgbAt(after, 5, 25) == 0x00ff00);
+}
+
+TEST_CASE("image-set() draws the option that the display's pixel ratio chooses, and again when the ratio changes") {
+    // The options name their images directly, by a string, and through var(). At a ratio of 1, each box shows its 1x
+    // image, which is red, and at 2 its 2x image, which is blue. A type that the browsing context does not decode
+    // leaves its option out.
+    String red = squareImage(10, 10, "ff0000");
+    String blue = squareImage(10, 10, "0000ff");
+    String markup = format("<style>body {{ margin: 0 }} div {{ height: 10px; background-size: 100% 100% }} "
+        ":root {{ --red: url(\"{0}\"); --blue: url(\"{1}\") }} "
+        "#u {{ background-image: image-set(url(\"{0}\") 1x, url(\"{1}\") 2x) }} "
+        "#s {{ background-image: image-set(\"{1}\" 2dppx, \"{0}\" 96dpi) }} "
+        "#v {{ background-image: image-set(var(--red) 1x, var(--blue) 2x) }} "
+        "#t {{ background-image: image-set(url(\"{1}\") 1x type('image/unknown'), url(\"{0}\") 1x type('image/svg+xml')) }}"
+        "</style><div id=u></div><div id=s></div><div id=v></div><div id=t></div>", red, blue);
+    Viewed page(markup);
+    page.frame();
+    Array<uint8_t> at1 = page.paint();
+    CHECK(rgbAt(at1, 5, 5) == 0xff0000);
+    CHECK(rgbAt(at1, 5, 15) == 0xff0000);
+    CHECK(rgbAt(at1, 5, 25) == 0xff0000);
+    CHECK(rgbAt(at1, 5, 35) == 0xff0000);
+    PrAppDisplay display = prAppDisplayDefault();
+    display.pixelRatio = 2;
+    prHtmlPageSetDisplay(page.page, &display);
+    page.frame();
+    Array<uint8_t> at2 = page.paint();
+    CHECK(rgbAt(at2, 5, 2) == 0x0000ff);
+    CHECK(rgbAt(at2, 5, 12) == 0x0000ff);
+    CHECK(rgbAt(at2, 5, 22) == 0x0000ff);
+    CHECK(rgbAt(at2, 5, 32) == 0xff0000);
+}
+
+TEST_CASE("image-set() gives a chosen raster image the option's resolution, which sizes it, and no resolution draws nothing") {
+    // A 10 by 10 PNG at 0.5x is 20 by 20 px, and at 2x is 5 by 5. A vector image has no natural resolution, so a 10 by
+    // 10 SVG image at 2x stays 10 by 10 (css-images-4/#the-image-resolution). An option of 0x, or of only types that
+    // the browsing context does not decode, is an invalid image, and the layer draws nothing.
+    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
+    PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
+    Array<uint8_t> red(10 * 10 * 4);
+    for (uint32_t i = 0; i < red.count(); i += 4) {
+        red[i] = 255;
+        red[i + 3] = 255;
+    }
+    PrPixelView pixels{red.data(), 40, {10, 10}};
+    size_t size = 0;
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, nullptr, 0, &size) == PrStatus_Ok);
+    Array<uint8_t> png(size);
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, png.data(), size, &size) == PrStatus_Ok);
+    {
+        String vector = squareImage(10, 10, "ff0000");
+        String markup = format("<style>body {{ margin: 0 }} div {{ height: 10px; background-repeat: no-repeat }} "
+            "#half {{ height: 20px; background-image: image-set(url(http://test/red.png) 0.5x) }} "
+            "#two {{ background-image: image-set(url(http://test/red.png) 2x) }} "
+            "#svg {{ background-image: image-set(url(\"{0}\") 2x) }} "
+            "#zero, #none {{ position: absolute; left: 24px; width: 16px }} #zero {{ top: 20px }} #none {{ top: 30px }} "
+            "#zero {{ background-image: image-set(url(http://test/red.png) 0x) }} "
+            "#none {{ background-image: image-set(url(http://test/red.png) type('image/unknown')) }}"
+            "</style><div id=half></div><div id=two></div><div id=svg></div><div id=zero></div><div id=none></div>",
+            vector);
+        Viewed page(markup, images, &png);
+        page.frame();
+        page.fetcher.settle(prHtmlPageAgent(page.page));
+        page.frame();
+        Array<uint8_t> drawn = page.paint();
+        CHECK(rgbAt(drawn, 18, 18) == 0xff0000);
+        CHECK(rgbAt(drawn, 22, 5) == 0);
+        CHECK(rgbAt(drawn, 4, 24) == 0xff0000);
+        CHECK(rgbAt(drawn, 6, 24) == 0);
+        CHECK(rgbAt(drawn, 8, 34) == 0xff0000);
+        CHECK(rgbAt(drawn, 12, 34) == 0);
+        CHECK(rgbAt(drawn, 26, 24) == 0);
+        CHECK(rgbAt(drawn, 26, 34) == 0);
+    }
+    prImageCodecSetDestroy(images);
+    prCompressCodecSetDestroy(compress);
+}
+
+TEST_CASE("cross-fade() draws the average of its images and colors by their percentages, with var() arguments") {
+    // Red and blue at 50% each, written directly and through var(), are purple. A color is a solid image, and an
+    // omitted percentage takes what the others leave. Percentages that sum past 100% scale down to it, and those that
+    // sum below leave the rest transparent.
+    String red = squareImage(10, 10, "ff0000");
+    String blue = squareImage(10, 10, "0000ff");
+    String markup = format("<style>body {{ margin: 0 }} div {{ height: 8px; background-size: 100% 100% }} "
+        ":root {{ --red: url(\"{0}\"); --blue: url(\"{1}\") }} "
+        "#u {{ background-image: cross-fade(url(\"{1}\") 50%, url(\"{0}\")) }} "
+        "#v {{ background-image: cross-fade(var(--blue) 50%, var(--red)) }} "
+        "#c {{ background-image: cross-fade(url(\"{0}\") 25%, blue) }} "
+        "#o {{ background-image: cross-fade(100% url(\"{0}\"), 100% url(\"{1}\")) }} "
+        "#l {{ background-color: white; background-image: cross-fade(url(\"{1}\") 50%) }}"
+        "</style><div id=u></div><div id=v></div><div id=c></div><div id=o></div><div id=l></div>", red, blue);
+    Viewed page(markup);
+    page.frame();
+    Array<uint8_t> pixels = page.paint();
+    auto near = [&](uint32_t y, uint32_t expected) {
+        uint32_t got = rgbAt(pixels, 20, y);
+        for (uint32_t shift = 0; shift <= 16; shift += 8) {
+            int32_t a = int32_t((got >> shift) & 0xff);
+            int32_t b = int32_t((expected >> shift) & 0xff);
+            if (a - b > 2 || b - a > 2)
+                return false;
+        }
+        return true;
+    };
+    CHECK(near(4, 0x800080));
+    CHECK(near(12, 0x800080));
+    CHECK(near(20, 0x4000bf));
+    CHECK(near(28, 0x800080));
+    CHECK(near(36, 0x8080ff));
+}
+
+TEST_CASE("cross-fade() reads registered custom properties: their initial values, and their animated values") {
+    // #i reads the initial value of --stat, 25%, and #s sets --night to 50% itself. #m animates --night from 0% to
+    // 100%, which is 50% halfway: purple, as #s draws it.
+    String red = squareImage(10, 10, "ff0000");
+    String blue = squareImage(10, 10, "0000ff");
+    String markup = format("<style>body {{ margin: 0 }} div {{ height: 8px; background-size: 100% 100% }} "
+        "@property --night {{ syntax: '<percentage>'; inherits: false; initial-value: 0% }} "
+        "@property --stat {{ syntax: '<percentage>'; inherits: false; initial-value: 25% }} "
+        "@keyframes k {{ from {{ --night: 0% }} to {{ --night: 100% }} }} "
+        "#i {{ background-image: cross-fade(url(\"{1}\") var(--stat), url(\"{0}\")) }} "
+        "#s {{ --night: 50%; background-image: cross-fade(url(\"{1}\") var(--night), url(\"{0}\")) }} "
+        "#m {{ background-image: cross-fade(url(\"{1}\") var(--night), url(\"{0}\")); animation: k 1000ms linear }}"
+        "</style><div id=i></div><div id=s></div><div id=m></div>", red, blue);
+    Viewed page(markup);
+    auto near = [&](const Array<uint8_t>& pixels, uint32_t y, uint32_t expected) {
+        uint32_t got = rgbAt(pixels, 20, y);
+        for (uint32_t shift = 0; shift <= 16; shift += 8) {
+            int32_t a = int32_t((got >> shift) & 0xff);
+            int32_t b = int32_t((expected >> shift) & 0xff);
+            if (a - b > 2 || b - a > 2)
+                return false;
+        }
+        return true;
+    };
+    page.frame();
+    Array<uint8_t> start = page.paint();
+    CHECK(near(start, 4, 0xbf0040));
+    CHECK(near(start, 12, 0x800080));
+    CHECK(near(start, 20, 0xff0000));
+    // The frame made the animation ready, and it plays from its time.
+    page.now += 500;
+    page.frame();
+    Array<uint8_t> half = page.paint();
+    CHECK(near(half, 20, 0x800080));
+}
+
+TEST_CASE("cross-fade() masks as the average of its images, and a cross-fade() within one is an image of it") {
+    // Black at 50% leaves half the mask, and half of that within a cross-fade() whose other half is black leaves three
+    // quarters. The red boxes draw on a transparent canvas, so their red is their coverage.
+    Viewed page("<style>body { margin: 0 } div { height: 20px; background: red } #half { mask-image: cross-fade(black 50%) } "
+        "#nested { mask-image: cross-fade(cross-fade(black 50%) 50%, linear-gradient(black, black) 50%) }"
+        "</style><div id=half></div><div id=nested></div>");
+    page.frame();
+    Array<uint8_t> pixels = page.paint();
+    auto red = [&](uint32_t y) { return int32_t(redAt(pixels, 20, y)); };
+    CHECK(red(10) >= 126);
+    CHECK(red(10) <= 130);
+    CHECK(red(30) >= 190);
+    CHECK(red(30) <= 193);
+}
+
+TEST_CASE("cross-fade() has the average of its images' natural sizes, weighted by their percentages") {
+    // 75% of 40 by 20 and 25% of 20 by 40 is 35 by 25. The colors have no size and take no part.
+    String wide = squareImage(40, 20, "ff0000");
+    String tall = squareImage(20, 40, "ff0000");
+    String markup = format("<style>body {{ margin: 0 }} div {{ height: 40px; background-repeat: no-repeat; "
+        "background-image: cross-fade(url(\"{0}\") 37.5%, url(\"{1}\") 12.5%, red) }}</style><div></div>", wide, tall);
+    Viewed page(markup);
+    page.frame();
+    Array<uint8_t> pixels = page.paint();
+    CHECK(rgbAt(pixels, 34, 24) == 0xff0000);
+    CHECK(rgbAt(pixels, 36, 10) == 0);
+    CHECK(rgbAt(pixels, 10, 26) == 0);
+}
+
+TEST_CASE("image() of a color is a solid image of no natural size, alone and within cross-fade()") {
+    // A solid image fills the area that sizes it. Green at half and transparent at half is half-transparent green.
+    Viewed page("<style>body { margin: 0 } div { height: 10px; background-repeat: no-repeat } "
+        "#solid { background-image: image(rgb(0, 128, 0)) } "
+        "#faded { background-color: white; background-image: cross-fade(image(rgb(0, 0, 255)) 50%, transparent) }"
+        "</style><div id=solid></div><div id=faded></div>");
+    page.frame();
+    Array<uint8_t> pixels = page.paint();
+    CHECK(rgbAt(pixels, 35, 5) == 0x008000);
+    uint32_t faded = rgbAt(pixels, 35, 15);
+    CHECK((faded >> 16) >= 126);
+    CHECK((faded >> 16) <= 129);
+    CHECK((faded & 0xff) == 0xff);
+}
+
+TEST_CASE("generated content and markers show image-set() and cross-fade() at their natural sizes, once they load") {
+    // The PNG is 10 by 10 red, and loads after the first frame, which projects each pseudo-element again. Until then,
+    // image-set() has no box, as a missing image has none. In ::before, image-set() at 0.5x makes it 20 by 20, and
+    // cross-fade() of it alone at 100% is 10 by 10. A marker's image-set() at 2x is 5 by 5.
+    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
+    PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
+    Array<uint8_t> red(10 * 10 * 4);
+    for (uint32_t i = 0; i < red.count(); i += 4) {
+        red[i] = 255;
+        red[i + 3] = 255;
+    }
+    PrPixelView pixels{red.data(), 40, {10, 10}};
+    size_t size = 0;
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, nullptr, 0, &size) == PrStatus_Ok);
+    Array<uint8_t> png(size);
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, png.data(), size, &size) == PrStatus_Ok);
+    {
+        Viewed page("<style>body { margin: 0; line-height: 0 } div, ul { margin: 0; padding: 0 } "
+            "#fade::before { content: cross-fade(url(http://test/red.png) 100%) } "
+            "#set::before { content: image-set(url(http://test/red.png) 0.5x) } "
+            "li { list-style: image-set(url(http://test/red.png) 2x) inside; font-size: 0 }"
+            "</style><div id=set></div><ul id=list><li></li></ul><div id=fade></div>", images, &png, true);
+        page.frame();
+        CHECK(prCssElementGetBoundingClientRect(page.byId("list")).y == 0.0);
+        CHECK(verified(prHtmlPagePresentation(page.page)));
+        page.answer();
+        page.frame();
+        CHECK(prCssElementGetBoundingClientRect(page.byId("list")).y == 20.0);
+        Array<uint8_t> drawn = page.paint();
+        CHECK(rgbAt(drawn, 18, 15) == 0xff0000);
+        CHECK(rgbAt(drawn, 22, 15) == 0);
+        CHECK(rgbAt(drawn, 2, 22) == 0xff0000);
+        CHECK(rgbAt(drawn, 7, 22) == 0);
+        CHECK(rgbAt(drawn, 5, 30) == 0xff0000);
+        CHECK(rgbAt(drawn, 12, 30) == 0);
+        CHECK(verified(prHtmlPagePresentation(page.page)));
+    }
+    prImageCodecSetDestroy(images);
+    prCompressCodecSetDestroy(compress);
+}
+
+TEST_CASE("a mask border of image-set() slices its raster image in pixels, and its auto widths are their size in px") {
+    // The PNG is 10 by 10: a transparent frame 2 pixels wide around opaque red. Sliced 2 in, at 2x, each auto width is
+    // 1px, so the frame masks the outer px of the box and the middle shows from 1px in. At 1x, the frame masks 2px.
+    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
+    PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
+    Array<uint8_t> framed(10 * 10 * 4);
+    for (uint32_t y = 2; y < 8; ++y) {
+        for (uint32_t x = 2; x < 8; ++x) {
+            framed[(y * 10 + x) * 4] = 255;
+            framed[(y * 10 + x) * 4 + 3] = 255;
+        }
+    }
+    PrPixelView pixels{framed.data(), 40, {10, 10}};
+    size_t size = 0;
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, nullptr, 0, &size) == PrStatus_Ok);
+    Array<uint8_t> png(size);
+    REQUIRE(prImageCodecSetEncode(images, "image/png", pixels, png.data(), size, &size) == PrStatus_Ok);
+    {
+        Viewed page("<style>body { margin: 0 } div { width: 20px; height: 20px; background: red; "
+            "mask-border-slice: 2 fill } #two { mask-border-source: image-set(url(http://test/a.png) 2x) } "
+            "#one { mask-border-source: url(http://test/a.png) }</style><div id=two></div><div id=one></div>",
+            images, &png);
+        page.frame();
+        page.fetcher.settle(prHtmlPageAgent(page.page));
+        page.frame();
+        Array<uint8_t> drawn = page.paint();
+        CHECK(rgbAt(drawn, 0, 10) == 0);
+        CHECK(rgbAt(drawn, 1, 10) == 0xff0000);
+        CHECK(rgbAt(drawn, 10, 10) == 0xff0000);
+        CHECK(rgbAt(drawn, 1, 30) == 0);
+        CHECK(rgbAt(drawn, 2, 30) == 0xff0000);
+    }
+    prImageCodecSetDestroy(images);
+    prCompressCodecSetDestroy(compress);
+}
+
+TEST_CASE("a mask's layers and its border point at their images' stops once the border has resolved too") {
+    // The border's cross-fade() of many gradients grows the scratch arrays that the layers' gradients were resolved
+    // into. The layer masks the box's left half, and the border, sliced to nothing, masks nothing.
+    String stops;
+    for (uint32_t i = 0; i < 64; ++i)
+        stops = format("{}, linear-gradient(black, rgb({}, 0, 0) 50%, black) 1%", stops, i);
+    String markup = format("<style>body {{ margin: 0 }} div {{ width: 40px; height: 20px; background: red; "
+        "mask-image: linear-gradient(to right, black 50%, transparent 50%), linear-gradient(transparent, transparent); "
+        "mask-border-source: cross-fade(white{0}); mask-border-slice: 0 }}</style><div></div>", stops);
+    Viewed page(markup);
+    page.frame();
+    Array<uint8_t> drawn = page.paint();
+    CHECK(rgbAt(drawn, 10, 10) == 0xff0000);
+    CHECK(rgbAt(drawn, 30, 10) == 0);
 }
 
 TEST_CASE("an SVG image sets its text in the fonts of the page that shows it") {

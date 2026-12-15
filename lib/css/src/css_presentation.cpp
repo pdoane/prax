@@ -39,6 +39,7 @@
 #include "css/src/css_color_value.h"
 #include "css/src/css_computed.h"
 #include "css/src/css_counter_pass.h"
+#include "css/src/css_cross_fade.h"
 #include "css/src/css_filter.h"
 #include "css/src/css_font_face.h"
 #include "css/src/css_gradient.h"
@@ -2099,29 +2100,42 @@ void gradientOf(PrCssPresentation* r, CssValueRun run, uint32_t index, const Col
 }
 
 bool imageLayerOf(PrCssPresentation* r, CssValueRun image, const ColorTarget& target,
-    CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer);
+    CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer, CssPresentationImageSpans* spans);
 bool filterItemsOf(PrCssPresentation* r, CssValueRun run, const CssColorContext& colors, RawArray<PrLayoutFilter>& out,
     RawArray<PrLayoutSource>& sources);
 void releaseSource(const PrLayoutSource& source);
 
-// Returns where the gradient stops and filter items of the image that is resolved next start in the presentation's
-// scratch arrays.
+// Returns where the gradient stops, filter items and cross-fade items of the image that is resolved next start in the
+// presentation's scratch arrays.
 CssPresentationImageSpans imageSpansOf(const PrCssPresentation* r) {
-    return CssPresentationImageSpans{.stops = r->backgroundStops.count, .filters = r->imageFilters.count};
+    return CssPresentationImageSpans{
+        .stops = r->backgroundStops.count,
+        .filters = r->imageFilters.count,
+        .items = r->crossFadeItems.count,
+    };
 }
 
-// Points the gradient stops and the filter items of `layer` into the presentation's scratch arrays, where `spans` says
-// they start.
-void pointImage(PrCssPresentation* r, PrLayoutBackgroundLayer& layer, CssPresentationImageSpans spans) {
-    if (layer.kind == PrLayoutImageKind_Gradient)
-        layer.gradient.stops = r->backgroundStops.data + spans.stops;
-    layer.filters = layer.filterCount != 0 ? r->imageFilters.data + spans.filters : nullptr;
+// Points the gradient stops, filter items and cross-fade items of `image` into the presentation's scratch arrays, where
+// `spans` says they start, and the images of its cross-fade items where theirs start.
+void pointImage(PrCssPresentation* r, PrLayoutBackgroundLayer& image, CssPresentationImageSpans spans) {
+    if (image.kind == PrLayoutImageKind_Gradient)
+        image.gradient.stops = r->backgroundStops.data + spans.stops;
+    image.filters = image.filterCount != 0 ? r->imageFilters.data + spans.filters : nullptr;
+    if (image.kind != PrLayoutImageKind_CrossFade)
+        return;
+    PrLayoutCrossFadeItem* items = image.crossFade.itemCount != 0 ? r->crossFadeItems.data + spans.items : nullptr;
+    image.crossFade.items = items;
+    for (uint32_t i = 0; i < image.crossFade.itemCount; ++i)
+        pointImage(r, items[i].image, r->crossFadeSpans.data[spans.items + i]);
 }
 
-// Empties the presentation's scratch arrays of images: gradient stops, filter items and the sources that they name.
+// Empties the presentation's scratch arrays of images: gradient stops, filter items, cross-fade items and the sources
+// that the filter items name.
 void clearImages(PrCssPresentation* r) {
     r->backgroundStops.clear();
     r->imageFilters.clear();
+    r->crossFadeItems.clear();
+    r->crossFadeSpans.clear();
     PR_ASSERT(r->imageSources.count == 0);
 }
 
@@ -2163,13 +2177,42 @@ bool isFilterImage(CssValueRun image) {
     return image.count != 0 && cssValueIsFunction(image.values, PrCssKeyword_Filter);
 }
 
-// Returns the position of the comma that ends the input of the computed filter() `image`.
-uint32_t filterInputEnd(CssValueRun image) {
-    uint32_t end = image.values[0].next;
-    uint32_t comma = 1;
-    while (comma < end && !cssValueIsLiteral(&image.values[comma], ','))
-        comma += image.values[comma].next;
+// Returns true if `image` is a computed image-set() (css-images-4/#image-set-notation).
+bool isImageSet(CssValueRun image) {
+    return image.count != 0 && cssValueIsFunction(image.values, PrCssKeyword_ImageSet);
+}
+
+// Returns true if `image` is a computed cross-fade() (css-images-4/#cross-fade-function).
+bool isCrossFade(CssValueRun image) {
+    return image.count != 0 && cssValueIsFunction(image.values, PrCssKeyword_CrossFade);
+}
+
+// Returns the position of the comma that ends the argument of the function `run` that starts at `begin`, or the end of
+// the function's arguments if no comma does.
+uint32_t argumentEnd(CssValueRun run, uint32_t begin) {
+    uint32_t end = run.values[0].next;
+    uint32_t comma = begin;
+    while (comma < end && !cssValueIsLiteral(&run.values[comma], ','))
+        comma += run.values[comma].next;
     return comma;
+}
+
+// Writes to `out` the URL of the computed <url> `run`, or of the <string> that stands for one as filter()'s input does.
+// Returns false for any other value.
+bool imageUrlOf(CssValueRun run, PrStringView* out) {
+    if (run.count != 0 && run.values[0].kind == PrCssValueKind_String) {
+        *out = cssValueText(run, run.values);
+        return true;
+    }
+    return run.count != 0 && urlOf(run, out);
+}
+
+// Returns true if `image` is a computed image() of a color alone, a solid-color image (css-images-4/#image-notation),
+// rather than of an image source (css-images-5/#image-notation).
+bool isColorImage(CssValueRun image) {
+    PrStringView url{};
+    return image.count > 1 && cssValueIsFunction(image.values, PrCssKeyword_Image) &&
+        image.values[0].next == 1 + image.values[1].next && !imageUrlOf(cssValueSubtree(image, 1), &url);
 }
 
 // Sets the image of `layer` from the computed filter() `image`: its input, an image or a string that is the URL of one,
@@ -2177,15 +2220,15 @@ uint32_t filterInputEnd(CssValueRun image) {
 // list filtering nothing, as it does in the filter property (filter-effects-1/#FilterProperty). Returns false if the
 // input cannot be displayed.
 bool filteredImageOf(PrCssPresentation* r, CssValueRun image, const ColorTarget& target,
-        CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer) {
-    uint32_t comma = filterInputEnd(image);
+        CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer, CssPresentationImageSpans* spans) {
+    uint32_t comma = argumentEnd(image, 1);
     CssValueRun input = runBetween(image, 1, comma);
+    PrStringView reference{};
     bool shown;
-    if (input.count != 0 && input.values[0].kind == PrCssValueKind_String)
-        shown = loadedImageOf(r, cssValueText(input, input.values), drawing, layer,
-            target.context.environment.readsOutside);
+    if (imageUrlOf(input, &reference))
+        shown = loadedImageOf(r, reference, drawing, layer, target.context.environment.readsOutside);
     else
-        shown = imageLayerOf(r, input, target, drawing, layer);
+        shown = imageLayerOf(r, input, target, drawing, layer, spans);
     if (!shown)
         return false;
     uint32_t mark = r->imageFilters.count;
@@ -2195,15 +2238,176 @@ bool filteredImageOf(PrCssPresentation* r, CssValueRun image, const ColorTarget&
     return true;
 }
 
-// Sets the image of `layer` from a computed <image>: the URL of an image, a gradient, or filter() of one. Appends a
-// gradient's stops and a filter list's items to the presentation's scratch arrays, which pointImage points the layer
-// at, and the sources that the items name to `imageSources`, which releaseImageSources releases. Returns false if the
-// image cannot be displayed, now or ever: an image that has not loaded, that failed to load, or of a kind that the
-// engine does not draw. When the image loads, the box projects again.
+// An option of a computed image-set() (css-images-4/#image-set-notation): its image, its resolution in dppx, and the
+// string of its type(), or the null view if it has none.
+struct ImageSetOption {
+    CssValueRun image;
+    double resolution;
+    PrStringView type;
+};
+
+// Returns the option of the computed image-set() `set` from `begin` to `end`. Computing gives every option a
+// resolution.
+ImageSetOption imageSetOptionOf(CssValueRun set, uint32_t begin, uint32_t end) {
+    ImageSetOption option{.image = cssValueSubtree(set, begin), .resolution = 1};
+    for (uint32_t i = begin + set.values[begin].next; i < end; i += set.values[i].next) {
+        const CssValueNode* value = &set.values[i];
+        double dppx = 0;
+        if (cssValueIsFunction(value, PrCssKeyword_Type)) {
+            if (value->next > 1 && value[1].kind == PrCssValueKind_String)
+                option.type = cssValueText(set, &value[1]);
+        } else if (cssMathTo(set, i, PrCssUnit_Dppx, &dppx)) {
+            option.resolution = dppx;
+        }
+    }
+    return option;
+}
+
+// Writes to `out` the option of the computed image-set() `set` that the display chooses
+// (css-images-4/#image-set-notation). An option whose type() names a type that the browsing context does not decode is
+// left out. Of the rest, the option with the lowest resolution at least the display's pixel ratio is chosen, as an img
+// chooses from its srcset (html/#select-an-image-source), or else the one with the highest resolution. Of options of
+// one resolution, the first is chosen, as the others are left out. Sets `readsOutside` if the choice read the pixel
+// ratio. Returns false if every option is left out, which makes the image-set() an invalid image.
+bool chosenOptionOf(PrCssPresentation* r, CssValueRun set, ImageSetOption* out, bool* PR_NULLABLE readsOutside) {
+    const DomDocumentHost* host = r->document->host;
+    double ratio = double(cssMediaEnvironmentPixelRatio(r->document->media));
+    uint32_t end = set.values[0].next;
+    uint32_t kept = 0;
+    bool above = false;
+    for (uint32_t begin = 1; begin < end;) {
+        uint32_t comma = argumentEnd(set, begin);
+        ImageSetOption option = imageSetOptionOf(set, begin, comma);
+        begin = comma + 1;
+        bool decoded = option.type.data == nullptr || (host != nullptr && host->decodesImageType != nullptr &&
+            host->decodesImageType(host->context, option.type));
+        if (!decoded)
+            continue;
+        bool enough = option.resolution >= ratio;
+        bool better = kept == 0 || (enough && !above) || (enough && option.resolution < out->resolution) ||
+            (!enough && !above && option.resolution > out->resolution);
+        if (better) {
+            *out = option;
+            above = enough;
+        }
+        ++kept;
+    }
+    if (kept > 1 && readsOutside != nullptr)
+        *readsOutside = true;
+    return kept != 0;
+}
+
+// Returns `natural` with its dimensions divided by `resolution`, in image pixels per px.
+PrLayoutNaturalSize atResolution(PrLayoutNaturalSize natural, double resolution) {
+    if (natural.width.raw >= 0)
+        natural.width = prLayoutUnitFromPx(float(double(prLayoutUnitToPx(natural.width)) / resolution));
+    if (natural.height.raw >= 0)
+        natural.height = prLayoutUnitFromPx(float(double(prLayoutUnitToPx(natural.height)) / resolution));
+    return natural;
+}
+
+// Sets the image of `layer` from the computed image-set() `set`: the image of the option that the display chooses. The
+// option's resolution is the natural resolution of a raster image, which divides its natural dimensions
+// (css-images-4/#image-set-notation). An option of no positive resolution, or none at all, is an invalid image, which
+// cannot be displayed.
+bool imageSetImageOf(PrCssPresentation* r, CssValueRun set, const ColorTarget& target,
+        CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer, CssPresentationImageSpans* spans) {
+    bool* readsOutside = target.context.environment.readsOutside;
+    ImageSetOption option{};
+    if (!chosenOptionOf(r, set, &option, readsOutside) || !(option.resolution > 0))
+        return false;
+    if (!imageLayerOf(r, option.image, target, drawing, layer, spans))
+        return false;
+    if (layer.kind == PrLayoutImageKind_Image)
+        layer.natural = atResolution(layer.natural, option.resolution);
+    return true;
+}
+
+// Sets `image` to a solid-color image of `color`, which has no natural dimensions: a gradient whose stops are all the
+// color, appended to the presentation's scratch array. Layout draws such a gradient as one fill.
+void solidImageOf(PrCssPresentation* r, PrColor color, float cap, PrLayoutBackgroundLayer& image) {
+    if (cap > 0)
+        color = prColorLimit(color, cap);
+    image.kind = PrLayoutImageKind_Gradient;
+    image.gradient = prLayoutGradientDefault();
+    image.gradient.stopCount = 2;
+    PrLayoutColorStop stop{.position = prLayoutLengthPercent(0), .color = prColor16FromColor(color)};
+    r->backgroundStops.push(stop);
+    stop.position = prLayoutLengthPercent(100);
+    r->backgroundStops.push(stop);
+}
+
+// Sets the image of `layer` from the computed cross-fade() `fade` (css-images-4/#cross-fade-function): an item for each
+// argument, a color as a solid-color image, with the argument's normalized percentage as its weight. An image that
+// cannot be displayed is an invalid image, transparent black with no natural dimensions (css-images-4/#invalid-image),
+// so it has no item, and its weight is left to transparent black. The natural dimensions are the averages of those of
+// the images that have both, weighted by their percentages (css-images-4/#cross-fade-sizing). The items, and where
+// their stops, filter items and items start, are appended to the presentation's scratch arrays once every item's image
+// is resolved, and `spans` says where the cross-fade's own start.
+bool crossFadeImageOf(PrCssPresentation* r, CssValueRun fade, const ColorTarget& target,
+        CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer, CssPresentationImageSpans* spans) {
+    RawArray<CssCrossFadeArgument> arguments;
+    cssCrossFadeArguments(fade, arguments);
+    cssCrossFadeNormalize(arguments);
+    RawArray<PrLayoutCrossFadeItem> items;
+    RawArray<CssPresentationImageSpans> itemSpans;
+    double width = 0;
+    double height = 0;
+    double weights = 0;
+    for (const CssCrossFadeArgument& argument : arguments) {
+        PrLayoutCrossFadeItem item{.image = prLayoutBackgroundLayerDefault(), .weight = float(argument.percentage / 100)};
+        CssPresentationImageSpans at = imageSpansOf(r);
+        PrColor color{};
+        if (argument.image.count != 0 && cssResolveColor(argument.image, 0, target.context, &color)) {
+            solidImageOf(r, color, target.cap, item.image);
+        } else if (argument.image.count == 0 || !imageLayerOf(r, argument.image, target, drawing, item.image, &at)) {
+            continue;
+        } else {
+            item.image.limit = target.cap;
+            const PrLayoutNaturalSize& natural = item.image.natural;
+            bool sized = item.image.kind != PrLayoutImageKind_Gradient && natural.width.raw >= 0 && natural.height.raw >= 0;
+            if (sized) {
+                width += double(item.weight * prLayoutUnitToPx(natural.width));
+                height += double(item.weight * prLayoutUnitToPx(natural.height));
+                weights += double(item.weight);
+            }
+        }
+        items.push(item);
+        itemSpans.push(at);
+    }
+    layer.kind = PrLayoutImageKind_CrossFade;
+    layer.rendering = drawing.rendering;
+    layer.natural = prLayoutNaturalSizeNone();
+    if (weights > 0) {
+        layer.natural.width = prLayoutUnitFromPx(float(width / weights));
+        layer.natural.height = prLayoutUnitFromPx(float(height / weights));
+    }
+    *spans = imageSpansOf(r);
+    r->crossFadeItems.append(items.data, items.count);
+    r->crossFadeSpans.append(itemSpans.data, itemSpans.count);
+    layer.crossFade.itemCount = items.count;
+    layer.crossFade.items = nullptr;
+    arguments.reset();
+    items.reset();
+    itemSpans.reset();
+    return true;
+}
+
+// Sets the image of `layer` from a computed <image>: the URL of an image, a gradient, filter() of an image, the image
+// of the option of image-set() that the display chooses, the image that light-dark() picks, cross-fade() of images and
+// colors, or image() of a color. Appends a gradient's stops, a filter list's items and a cross-fade's items to the
+// presentation's scratch arrays, and writes to `spans` where the image's own start, which pointImage points the image
+// at once every image of the value is resolved. Appends the sources that the filter items name to `imageSources`, which
+// releaseImageSources releases. Returns false if the image cannot be displayed, now or ever: an image that has not
+// loaded, that failed to load, or of a kind that the engine does not draw. When the image loads, the box projects
+// again.
 bool imageLayerOf(PrCssPresentation* r, CssValueRun image, const ColorTarget& target,
-        CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer) {
+        CssPresentationImageDrawing drawing, PrLayoutBackgroundLayer& layer, CssPresentationImageSpans* spans) {
+    *spans = imageSpansOf(r);
     PrStringView reference{};
-    if (image.count != 0 && urlOf(image, &reference))
+    if (image.count == 0)
+        return false;
+    if (urlOf(image, &reference))
         return loadedImageOf(r, reference, drawing, layer, target.context.environment.readsOutside);
     if (cssIsGradient(image)) {
         layer.kind = PrLayoutImageKind_Gradient;
@@ -2211,50 +2415,73 @@ bool imageLayerOf(PrCssPresentation* r, CssValueRun image, const ColorTarget& ta
         return true;
     }
     if (isFilterImage(image))
-        return filteredImageOf(r, image, target, drawing, layer);
+        return filteredImageOf(r, image, target, drawing, layer, spans);
+    if (isImageSet(image))
+        return imageSetImageOf(r, image, target, drawing, layer, spans);
+    if (isCrossFade(image))
+        return crossFadeImageOf(r, image, target, drawing, layer, spans);
+    if (isColorImage(image)) {
+        PrColor color{};
+        if (!cssResolveColor(image, 1, target.context, &color))
+            return false;
+        solidImageOf(r, color, target.cap, layer);
+        return true;
+    }
+    if (cssValueIsFunction(image.values, PrCssKeyword_LightDark)) {
+        CssValueRun picked = schemeImageOf(image, target);
+        return cssValueRunFirstKeyword(picked) != PrCssKeyword_None && imageLayerOf(r, picked, target, drawing, layer, spans);
+    }
     return false;
 }
 
-// Returns true if a computed <image> is drawn by the engine rather than decoded: a gradient, or filter().
+// Returns true if a computed <image> is drawn by the engine rather than decoded: a gradient, filter(), image-set(),
+// cross-fade() or image() of a color.
 bool generatedImage(CssValueRun image) {
-    return cssIsGradient(image) || isFilterImage(image);
+    return cssIsGradient(image) || isFilterImage(image) || isImageSet(image) || isCrossFade(image) ||
+        isColorImage(image);
 }
 
-// Returns true if a computed <image> shows, or may once it loads: a gradient, an image that has not failed to load, or
-// filter() of one.
-bool imageShows(PrCssPresentation* r, CssValueRun image) {
-    PrStringView reference{};
-    if (urlOf(image, &reference)) {
-        CssPresentationImage* loaded = imageOf(r, reference);
-        return loaded != nullptr && loaded->state != CssPresentationImageState_Broken;
-    }
-    if (isFilterImage(image)) {
-        CssValueRun input = runBetween(image, 1, filterInputEnd(image));
-        if (input.count != 0 && input.values[0].kind == PrCssValueKind_String) {
-            CssPresentationImage* loaded = imageOf(r, cssValueText(input, input.values));
-            return loaded != nullptr && loaded->state != CssPresentationImageState_Broken;
-        }
-        return imageShows(r, input);
-    }
-    return cssIsGradient(image);
-}
-
-// Returns the natural dimensions of a generated image: none for a gradient, and its input's for filter()
-// (filter-effects-1/#FilterCSSImageValue).
-PrLayoutNaturalSize generatedNaturalOf(PrCssPresentation* r, CssValueRun image, CssPresentationImageDrawing drawing) {
-    if (!isFilterImage(image))
-        return prLayoutNaturalSizeNone();
-    CssValueRun input = runBetween(image, 1, filterInputEnd(image));
-    PrStringView reference{};
-    bool string = input.count != 0 && input.values[0].kind == PrCssValueKind_String;
-    if (string)
-        reference = cssValueText(input, input.values);
-    if (!string && !urlOf(input, &reference))
-        return generatedNaturalOf(r, input, drawing);
+// Returns true if the image that the url() `reference` names may show: it has not failed to load.
+bool referenceShows(PrCssPresentation* r, PrStringView reference) {
     CssPresentationImage* loaded = imageOf(r, reference);
-    if (loaded == nullptr || loaded->state != CssPresentationImageState_Loaded)
-        return prLayoutNaturalSizeNone();
-    return orientedSize(loaded->natural, loaded->image, drawing.oriented);
+    return loaded != nullptr && loaded->state != CssPresentationImageState_Broken;
+}
+
+// Returns true if a computed <image> shows, or may once it loads: a gradient, a cross-fade(), image() of a color, an
+// image that has not failed to load, filter() of one, or image-set() whose chosen option is one. Sets `readsOutside` if
+// an image-set()'s choice read the pixel ratio.
+bool imageShows(PrCssPresentation* r, CssValueRun image, bool* PR_NULLABLE readsOutside) {
+    PrStringView reference{};
+    if (image.count == 0)
+        return false;
+    if (imageUrlOf(image, &reference))
+        return referenceShows(r, reference);
+    if (isFilterImage(image))
+        return imageShows(r, runBetween(image, 1, argumentEnd(image, 1)), readsOutside);
+    if (isImageSet(image)) {
+        ImageSetOption option{};
+        return chosenOptionOf(r, image, &option, readsOutside) && option.resolution > 0 &&
+            imageShows(r, option.image, readsOutside);
+    }
+    return cssIsGradient(image) || isCrossFade(image) || isColorImage(image);
+}
+
+// Returns true if the generated image `image` (generatedImage) can be displayed now, as imageLayerOf says, and writes
+// its natural dimensions to `natural`: none for a gradient, its input's for filter()
+// (filter-effects-1/#FilterCSSImageValue), its chosen option's at the option's resolution for image-set(), and the
+// weighted average of its images' for cross-fade() (crossFadeImageOf). An image that is loading registers the node
+// being projected to project again when it loads.
+bool generatedNaturalOf(PrCssPresentation* r, CssValueRun image, const ColorTarget& target,
+        CssPresentationImageDrawing drawing, PrLayoutNaturalSize* natural) {
+    PrLayoutBackgroundLayer layer = prLayoutBackgroundLayerDefault();
+    CssPresentationImageSpans spans{};
+    clearImages(r);
+    bool shown = imageLayerOf(r, image, target, drawing, layer, &spans);
+    releaseImageSources(r);
+    clearImages(r);
+    bool sized = shown && layer.kind != PrLayoutImageKind_Gradient;
+    *natural = sized ? layer.natural : prLayoutNaturalSizeNone();
+    return shown;
 }
 
 // Returns the background of an anonymous box that shows the generated image `image` as its content: one layer, the
@@ -2267,12 +2494,13 @@ PrLayoutBackgroundIndex generatedBackgroundOf(PrCssPresentation* r, CssValueRun 
     layer.repeatX = PrLayoutBackgroundRepeat_NoRepeat;
     layer.repeatY = PrLayoutBackgroundRepeat_NoRepeat;
     clearImages(r);
-    if (!imageLayerOf(r, image, target, drawing, layer)) {
+    CssPresentationImageSpans spans{};
+    if (!imageLayerOf(r, image, target, drawing, layer, &spans)) {
         releaseImageSources(r);
         return kPrLayoutBackgroundNone;
     }
     layer.limit = target.cap;
-    pointImage(r, layer, CssPresentationImageSpans{});
+    pointImage(r, layer, spans);
     PrLayoutBackgroundIndex index = prLayoutBackgroundIntern(r->tree, &layer, 1);
     releaseImageSources(r);
     return index;
@@ -2317,9 +2545,10 @@ PrLayoutBackgroundIndex backgroundLayersOf(PrCssPresentation* r, const CssComput
     for (uint32_t i = 0; i < imageItems.count; ++i) {
         PrLayoutBackgroundLayer layer = prLayoutBackgroundLayerDefault();
         CssValueRun image = schemeImageOf(cssListItem(images, imageItems, i), target);
-        spans.push(imageSpansOf(r));
-        if (cssValueRunFirstKeyword(image) != PrCssKeyword_None && imageLayerOf(r, image, target, drawing, layer))
+        CssPresentationImageSpans at = imageSpansOf(r);
+        if (cssValueRunFirstKeyword(image) != PrCssKeyword_None && imageLayerOf(r, image, target, drawing, layer, &at))
             layer.limit = target.cap;
+        spans.push(at);
         if (positionItems.count != 0) {
             positionOf(r, cssListItem(positions, positionItems, i), prLayoutLengthPercent(0), &layer.positionX,
                 &layer.positionY);
@@ -2603,11 +2832,11 @@ PrDrawSliceMode sliceModeOf(PrCssKeyword keyword) {
 // Sets `border` from the computed mask border properties (css-masking-1/#mask-borders). A border whose image cannot be
 // displayed masks nothing.
 void maskBorderOf(PrCssPresentation* r, const CssComputedStyle* style, const ColorTarget& target,
-        CssPresentationImageDrawing drawing, PrLayoutMaskBorder* border) {
+        CssPresentationImageDrawing drawing, PrLayoutMaskBorder* border, CssPresentationImageSpans* spans) {
     CssValueRun source = cssComputedValue(style, PrCssProperty_MaskBorderSource);
     if (source.count == 0 || cssValueRunFirstKeyword(source) == PrCssKeyword_None)
         return;
-    if (!imageLayerOf(r, source, target, drawing, border->image)) {
+    if (!imageLayerOf(r, source, target, drawing, border->image, spans)) {
         border->image.kind = PrLayoutImageKind_None;
         border->image.filterCount = 0;
         return;
@@ -2690,7 +2919,7 @@ PrLayoutMaskIndex maskOf(PrCssPresentation* r, const CssComputedStyle* style, co
                     continue;
                 sources.push(layer.source);
             } else if (cssValueRunFirstKeyword(image) != PrCssKeyword_None &&
-                    !imageLayerOf(r, image, target, drawing, layer.image)) {
+                    !imageLayerOf(r, image, target, drawing, layer.image, &spans)) {
                 continue;
             }
             PrCssKeyword mode = cssValueRunFirstKeyword(itemOf(modes, i));
@@ -2726,7 +2955,7 @@ PrLayoutMaskIndex maskOf(PrCssPresentation* r, const CssComputedStyle* style, co
     }
     // Every image of the mask is resolved before any is pointed into the scratch arrays, which move as they grow.
     CssPresentationImageSpans borderSpans = imageSpansOf(r);
-    maskBorderOf(r, style, target, drawing, &mask.border);
+    maskBorderOf(r, style, target, drawing, &mask.border, &borderSpans);
     for (uint32_t i = 0; i < r->maskLayers.count; ++i)
         pointImage(r, r->maskLayers.data[i].image, r->maskSpans.data[i]);
     mask.layerCount = r->maskLayers.count;
@@ -5919,8 +6148,8 @@ void eachGenerated(PrCssPresentation* r, const CssComputedStyle* style, CssPseud
             CssColorEnvironment environment = colorEnvironmentOf(r, r->headroom, readsOutside);
             markerImage = schemeImageOf(markerImage, ColorTarget{cssStyleColorContext(style, environment), 0});
         }
-        bool shown =
-            (scheme && cssValueRunFirstKeyword(markerImage) == PrCssKeyword_None) || imageShows(r, markerImage);
+        bool shown = (scheme && cssValueRunFirstKeyword(markerImage) == PrCssKeyword_None) ||
+            imageShows(r, markerImage, readsOutside);
         if (shown) {
             image(markerImage);
             text(" ");
@@ -5941,7 +6170,7 @@ void eachGenerated(PrCssPresentation* r, const CssComputedStyle* style, CssPseud
         } else if (cssValueIsFunction(item, PrCssKeyword_Counter) || cssValueIsFunction(item, PrCssKeyword_Counters) ||
                 cssValueIsKeyword(item, PrCssKeyword_OpenQuote) || cssValueIsKeyword(item, PrCssKeyword_CloseQuote)) {
             prTextBufferAppend(&run, counterText(next++));
-        } else if (urlOf(cssValueSubtree(content, i), &reference) || isFilterImage(cssValueSubtree(content, i))) {
+        } else if (urlOf(cssValueSubtree(content, i), &reference) || generatedImage(cssValueSubtree(content, i))) {
             if (run.size != 0)
                 text(prTextBufferView(&run));
             prTextBufferClear(&run);
@@ -6035,16 +6264,21 @@ void applyGenerated(PrCssPresentation* r, CssPresentationEntry& entry) {
     PrLayoutStyleIndex record = kPrLayoutStyleNone;
     bool reads = false;
     const PrDomElement* originating = domElementFromNode(pseudo->parent);
+    // An image that is loading projects the pseudo-element again when it loads.
+    r->projecting = node;
     eachGenerated(r, entry.style, pseudo->pseudo, originating, pseudo->counters, &reads,
         [&](PrStringView text) { prLayoutNodeCreateText(r->tree, box, text); }, [&](CssValueRun value) {
-            // A generated image, or a transparent image, which paints nothing.
+            // A generated image, or a transparent image, which paints nothing. A generated image that cannot be
+            // displayed has no box, as a missing image has none.
             bool generated = generatedImage(value);
             if (generated || cssValueRunFirstKeyword(value) == PrCssKeyword_None) {
-                PrLayoutNaturalSize natural;
-                if (generated)
-                    natural = generatedNaturalOf(r, value, imageDrawingOf(r, entry.style));
-                else
-                    natural = prLayoutNaturalSizeNone();
+                PrLayoutNaturalSize natural = prLayoutNaturalSizeNone();
+                if (generated) {
+                    CssColorEnvironment environment = colorEnvironmentOf(r, r->headroom, &reads);
+                    ColorTarget target{cssStyleColorContext(entry.style, environment), 0};
+                    if (!generatedNaturalOf(r, value, target, imageDrawingOf(r, entry.style), &natural))
+                        return;
+                }
                 if (isMarker)
                     natural = markerImageSize(natural, entry.style->font.em);
                 PrLayoutStyleIndex painted = anonymousRecord(r, entry.style, generated ? value : CssValueRun{}, &reads);
@@ -7717,8 +7951,21 @@ bool verifyPseudo(PrCssPresentation* r, PrDomElement* element, uint32_t at, uint
         }, [&](CssValueRun value) {
             PrStringView reference{};
             CssPresentationImage* loaded = urlOf(value, &reference) ? imageOf(r, reference) : nullptr;
-            bool painted = generatedImage(value) || cssValueRunFirstKeyword(value) == PrCssKeyword_None;
-            if (!painted && (loaded == nullptr || loaded->state != CssPresentationImageState_Loaded))
+            bool shown = cssValueRunFirstKeyword(value) == PrCssKeyword_None;
+            if (generatedImage(value)) {
+                // The verification registers no node to wait on an image.
+                const PrDomNode* projecting = r->projecting;
+                r->projecting = nullptr;
+                bool reads = false;
+                CssColorEnvironment environment = colorEnvironmentOf(r, r->headroom, &reads);
+                ColorTarget target{cssStyleColorContext(cached, environment), 0};
+                PrLayoutNaturalSize natural{};
+                shown = generatedNaturalOf(r, value, target, imageDrawingOf(r, cached), &natural);
+                r->projecting = projecting;
+            } else if (!shown) {
+                shown = loaded != nullptr && loaded->state == CssPresentationImageState_Loaded;
+            }
+            if (!shown)
                 return;
             content = content && run != kPrLayoutNodeNone &&
                 prLayoutNodeKind(r->tree, run) == PrLayoutNodeKind_Replaced;
@@ -10238,6 +10485,8 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     r->backgroundStops.reset();
     r->backgroundSpans.reset();
     r->imageFilters.reset();
+    r->crossFadeItems.reset();
+    r->crossFadeSpans.reset();
     r->imageSources.reset();
     domDocumentRelease(r->document);
     prMemoryFree(r);

@@ -655,7 +655,8 @@ void readEffects(SvgBuilder& b, SvgNodeIndex index, const CssComputedStyle* styl
             layer.kind = SvgMaskLayerKind_Gradient;
             readGradient(b, style, image, &layer);
         } else if (!cssValueIsKeyword(image.values, PrCssKeyword_None)) {
-            // An image that the engine does not draw, such as image-set(), is one that cannot be displayed.
+            // An image that an SVG mask layer does not draw, such as image-set() or cross-fade(), is one that cannot be
+            // displayed.
             layer.kind = SvgMaskLayerKind_Error;
         }
         effects.layers.push(layer);

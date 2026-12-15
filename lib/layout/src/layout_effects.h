@@ -47,8 +47,8 @@ enum {
 typedef uint8_t LayoutEffectKind;
 
 // An interned shape, mask or filter list, with the storage it owns: a polygon's points and a path for a shape, the
-// layers and their images' gradient stops and filter items for a mask, and the items for a filter list. `filterCount`
-// counts a filter list's items.
+// layers for a mask, whose images point to copies that the entry owns (layoutImageCopy), and the items for a filter
+// list. `filterCount` counts a filter list's items.
 struct LayoutEffectEntry {
     bool live;                      // false while the entry is free, and for the none entry at index 0
     PrLayoutShape shape;
@@ -57,7 +57,6 @@ struct LayoutEffectEntry {
     uint32_t filterCount;
     PrLayoutShadow* PR_NULLABLE shadows;
     uint32_t shadowCount;
-    PrLayoutColorStop* PR_NULLABLE stops;
     RawArray<uint8_t> key;             // the bytes that equal values share
     uint32_t hash;
     uint32_t references;            // number of compositing groups that name it

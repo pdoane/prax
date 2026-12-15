@@ -12,6 +12,7 @@ pr_library(css INCLUDE include
     src/css_container.cpp
     src/css_counter.cpp
     src/css_counter_pass.cpp
+    src/css_cross_fade.cpp
     src/css_filter.cpp
     src/css_font_face.cpp
     src/css_gradient.cpp

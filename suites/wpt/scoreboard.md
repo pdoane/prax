@@ -90,7 +90,7 @@
 | css/css-grid                        |   1354/1354 |   12009/12793 |   93.8% |
 | css/css-highlight-api               |     134/134 |       175/290 |   60.3% |
 | css/css-image-animation             |       23/23 |         13/27 |   48.1% |
-| css/css-images                      |     507/508 |     3781/4061 |   93.1% |
+| css/css-images                      |     507/508 |     3819/4061 |   94.0% |
 | css/css-inline                      |     251/251 |      739/1047 |   70.5% |
 | css/css-lists                       |     224/224 |     1067/1159 |   92.0% |
 | css/css-logical                     |       91/92 |     1194/1371 |   87.0% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       754/870 |   86.6% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       389/406 |   95.8% |
-| **total**                           | 32633/32780 | 185771/217725 |   85.3% |
+| **total**                           | 32633/32780 | 185809/217725 |   85.3% |
 
 ## dom
 

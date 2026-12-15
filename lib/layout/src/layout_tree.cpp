@@ -960,12 +960,14 @@ PrLayoutNode createStyled(LayoutTree* t, PrLayoutNode parent, PrLayoutStyleIndex
 }
 
 // Calls `visit` with each painter with a revision that the tree holds: the content of its replaced nodes, and the
-// images of the background, mask and mask border layers that its styles intern.
+// images of the background, mask and mask border layers that its styles intern, and of the images that they cross-fade.
 template <typename Visit>
 void eachRevisedPainter(const LayoutTree* tree, Visit visit) {
     auto image = [&](const PrLayoutBackgroundLayer& layer) {
-        if (layer.kind == PrLayoutImageKind_Painter && layer.painter.revision != nullptr)
-            visit(layer.painter);
+        layoutImageEachPainter(layer, [&](const PrLayoutPainter& painter) {
+            if (painter.revision != nullptr)
+                visit(painter);
+        });
     };
     for (uint32_t i = 0; i < tree->replaced.count; ++i) {
         const LayoutReplaced& r = tree->replaced.data[i];
@@ -991,15 +993,21 @@ void eachRevisedPainter(const LayoutTree* tree, Visit visit) {
 
 // Returns true if one of `count` layers paints with a painter whose context is in `changed`.
 bool paintsChanged(const PrLayoutBackgroundLayer* PR_NULLABLE layers, uint32_t count, const RawArray<void*>& changed) {
-    for (uint32_t i = 0; i < count; ++i) {
-        if (layers[i].kind != PrLayoutImageKind_Painter)
-            continue;
-        for (void* context : changed) {
-            if (layers[i].painter.context == context)
-                return true;
-        }
+    bool paints = false;
+    for (uint32_t i = 0; i < count && !paints; ++i) {
+        layoutImageEachPainter(layers[i], [&](const PrLayoutPainter& painter) {
+            for (void* context : changed)
+                paints = paints || painter.context == context;
+        });
     }
-    return false;
+    return paints;
+}
+
+// Returns true if `layer` paints with a painter that is told the size it draws at (PrLayoutPainter::place).
+bool placesPainter(const PrLayoutBackgroundLayer& layer) {
+    bool placed = false;
+    layoutImageEachPainter(layer, [&](const PrLayoutPainter& painter) { placed = placed || painter.place != nullptr; });
+    return placed;
 }
 
 // Tells the painter of each replaced node the extent that its content is placed at, as the content box fits it
@@ -1038,9 +1046,8 @@ void placePainters(LayoutTree* t) {
         const PrLayoutDecorationStyle& decoration = layoutDecorationStyle(styles, style);
         const LayoutBackground& layers = layoutBackgroundAt(&styles->backgrounds, decoration.backgroundLayers);
         bool placed = false;
-        for (uint32_t i = 0; i < layers.count && !placed; ++i) {
-            placed = layers.layers[i].kind == PrLayoutImageKind_Painter && layers.layers[i].painter.place != nullptr;
-        }
+        for (uint32_t i = 0; i < layers.count && !placed; ++i)
+            placed = placesPainter(layers.layers[i]);
         if (!placed)
             continue;
         const LayoutFragment* fragment = layoutCachePlaced(t->cache, index);
@@ -1051,7 +1058,7 @@ void placePainters(LayoutTree* t) {
             layoutBoxStyle(styles, style), PrRect{0, 0, extent.x, extent.y});
         for (uint32_t i = 0; i < layers.count; ++i) {
             const PrLayoutBackgroundLayer& layer = layers.layers[i];
-            if (layer.kind != PrLayoutImageKind_Painter || layer.painter.place == nullptr)
+            if (!placesPainter(layer))
                 continue;
             PrRect area = boxes.boxes[layer.origin];
             PrVec2 room{area.right - area.left, area.bottom - area.top};
@@ -1060,8 +1067,13 @@ void placePainters(LayoutTree* t) {
             if (!(room.x > 0) || !(room.y > 0))
                 continue;
             PrVec2 size = layoutBackgroundTileSize(&styles->compounds, layer, room);
-            if (size.x > 0 && size.y > 0)
-                layer.painter.place(layer.painter.context, size);
+            if (!(size.x > 0) || !(size.y > 0))
+                continue;
+            // A cross-fade draws each of its images stretched to its own size.
+            layoutImageEachPainter(layer, [&](const PrLayoutPainter& painter) {
+                if (painter.place != nullptr)
+                    painter.place(painter.context, size);
+            });
         }
     }
 }
@@ -1496,11 +1508,11 @@ void layoutTreeRepaintContent(LayoutTree* tree, LayoutNodeIndex replaced, uint32
 }
 
 void layoutTreeNotePainter(LayoutTree* tree, const PrLayoutBackgroundLayer& layer) {
-    if (layer.kind != PrLayoutImageKind_Painter)
-        return;
-    layoutTreeNoteRevision(tree, layer.painter);
-    tree->placesBackgrounds = tree->placesBackgrounds || layer.painter.place != nullptr;
-    tree->placePending = tree->placePending || layer.painter.place != nullptr;
+    layoutImageEachPainter(layer, [&](const PrLayoutPainter& painter) {
+        layoutTreeNoteRevision(tree, painter);
+        tree->placesBackgrounds = tree->placesBackgrounds || painter.place != nullptr;
+        tree->placePending = tree->placePending || painter.place != nullptr;
+    });
 }
 
 void layoutTreeNoteRevision(LayoutTree* tree, const PrLayoutPainter& painter) {

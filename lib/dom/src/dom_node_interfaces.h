@@ -197,6 +197,11 @@ struct DomDocumentHost {
     // context decodes no images.
     bool (*PR_NULLABLE decodeImage)(void* PR_NULLABLE context, PrByteView bytes, PrStringView url, DomDecodedImage* out);
 
+    // Returns true if decodeImage decodes images of the MIME type `type`, a string that a style names, as an
+    // image-set()'s type() does (css-images-4/#image-set-notation). False for a string that is not a valid MIME type.
+    // Null if the browsing context decodes no images.
+    bool (*PR_NULLABLE decodesImageType)(void* PR_NULLABLE context, PrStringView type);
+
     // Brings the document's presentation up to date, as a read of its layout needs: its styles and boxes, the content
     // that the browsing context draws in them, such as that of svg elements, and their layout. Null if the
     // presentation's own update suffices (cssPresentationFlush).

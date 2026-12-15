@@ -396,6 +396,18 @@ generated content and as a marker image it is a replaced box that paints the ima
 input's natural dimensions. `css_filter.h` turns a computed filter list into layout's filter functions, for any client.
 A negative argument is invalid, except to hue-rotate() and to the offsets of drop-shadow().
 
+`image-set()`, `cross-fade()` and `image()` of a color are drawn wherever an image is (css-images-4). The presentation
+chooses an image-set() option where the style projects, as an img chooses from its srcset: of the options whose type()
+the browsing context decodes (`DomDocumentHost::decodesImageType`), the lowest resolution at least the display's pixel
+ratio, or else the highest. The choice reads state outside the style, so a new pixel ratio projects the box again. The
+option's resolution is the natural resolution of a raster image, which divides its natural dimensions; a vector image
+has none. A resolution of zero is an invalid image. A cross-fade() projects as a layout image of its own
+(`PrLayoutCrossFade`): an item for each argument, a color as a solid image, weighted by its percentage as
+`css_cross_fade.h` normalizes it. An argument whose image cannot be displayed is transparent, and its weight is left to
+transparent black. Its natural dimensions average those of its images that have both, by weight. image() of a color is
+a solid image of no natural dimensions. Each is a generated image in content and as a marker image, which has no box
+while it cannot be displayed, as a missing image has none.
+
 A basic shape computes with its lengths absolute, its position as two length-percentages, and `xywh()` and `rect()` as
 `inset()` (css-shapes-1/#basic-shape-computed-values). The shape resolves where it is drawn, in a reference box that
 only its user knows (`css_shape.h`): the object bounding box of an SVG element, or a box that layout gives. A
@@ -507,8 +519,10 @@ length interpolate track by track, and repeat()s of one count over lists that do
 its counterpart switches on its own, and line names switch (css-grid-1/#repeat-interpolation). A pair that does not
 interpolate switches at the halfway point, as every pair of a property whose animation type is discrete does, with one
 exception. The properties of images are discrete, but two filter() images of one input interpolate by their filter lists
-(filter-effects-1/#interpolating-filter-image), in lists of images of one length whose other items are equal. Any other
-pair of images would cross-fade (css-images-4), which the engine does not draw, so it switches.
+(filter-effects-1/#interpolating-filter-image), and two cross-fade()s of the same images by their percentages
+(css-images-4/#interpolating-image-combinations), in lists of images of one length whose other items are equal. Any
+other pair of images switches. css-images-4/#interpolating-images would cross-fade it, but the animation type of each
+property of images is discrete, and WPT's interpolation tests of the properties expect the switch.
 
 A keyframe effect's iteration composite operation, when it accumulates, adds the value of its last keyframe to each
 keyframe once for each iteration before the current one, as the effect's keyframes combine with the value under them,

@@ -33,96 +33,35 @@ void appendKey(RawArray<uint8_t>& key, const T& value) {
     key.append(reinterpret_cast<const uint8_t*>(&value), uint32_t(sizeof(T)));
 }
 
-// Appends the bytes that identify `layers`: every field that painting reads, a gradient's stops in place of the pointer
-// to them, an image's or list's address, and a painter's function and context.
+// Appends the bytes that identify `layers`: every field that painting reads, and the bytes of each layer's image
+// (layoutImageKey).
 void backgroundKey(RawArray<uint8_t>& key, const PrLayoutBackgroundLayer* layers, uint32_t count) {
     for (uint32_t i = 0; i < count; ++i) {
         const PrLayoutBackgroundLayer& l = layers[i];
-        uint8_t bytes[] = {
-            l.kind,   l.rendering, l.repeatX, l.repeatY,   l.attachment,
-            l.origin, l.clip,      l.size,    l.blendMode, l.composite, uint8_t(l.upright),
-        };
+        uint8_t bytes[] = {l.repeatX, l.repeatY, l.attachment, l.origin, l.clip, l.size, l.blendMode, l.composite};
         appendKey(key, bytes);
         uint32_t words[] = {l.sizeX.bits, l.sizeY.bits, l.positionX.bits, l.positionY.bits};
         appendKey(key, words);
-        appendKey(key, l.filterCount);
-        layoutFilterKey(key, l.filters, l.filterCount);
-        switch (l.kind) {
-            case PrLayoutImageKind_Image:
-            case PrLayoutImageKind_List:
-            case PrLayoutImageKind_Painter: {
-                int32_t natural[] = {l.natural.width.raw, l.natural.height.raw};
-                appendKey(key, natural);
-                appendKey(key, l.natural.ratio);
-                appendKey(key, l.limit);
-                const void* address = l.painter.context;
-                if (l.kind == PrLayoutImageKind_Image)
-                    address = l.image;
-                else if (l.kind == PrLayoutImageKind_List)
-                    address = l.list;
-                appendKey(key, address);
-                if (l.kind == PrLayoutImageKind_Painter)
-                    appendKey(key, l.painter.paint);
-                break;
-            }
-            case PrLayoutImageKind_Gradient: {
-                const PrLayoutGradient& g = l.gradient;
-                uint8_t fields[] = {g.kind, g.space, g.hueMethod, uint8_t(g.repeating), g.corner, g.shape, g.extent};
-                appendKey(key, fields);
-                appendKey(key, g.angle);
-                uint32_t lengths[] = {g.radiusX.bits, g.radiusY.bits, g.centerX.bits, g.centerY.bits};
-                appendKey(key, lengths);
-                appendKey(key, g.stopCount);
-                for (uint32_t s = 0; s < g.stopCount; ++s)
-                    appendKey(key, g.stops[s]);
-                break;
-            }
-            default:
-                break;
-        }
+        layoutImageKey(key, l);
     }
 }
 
-// Adds `delta` to the references of what the layers name: the compounds of their lengths, their images and lists, and
-// the contexts of their painters that share them.
+// Adds `delta` to the references of what the layers name: the compounds of their lengths, and what their images name
+// (layoutImageCount).
 void countLayers(LayoutCompounds* compounds, const PrLayoutBackgroundLayer* layers, uint32_t count, uint32_t delta) {
     for (uint32_t i = 0; i < count; ++i) {
         const PrLayoutBackgroundLayer& l = layers[i];
         const PrLayoutLength lengths[] = {l.sizeX, l.sizeY, l.positionX, l.positionY};
         for (PrLayoutLength length : lengths)
             layoutCompoundsCount(compounds, length.bits, delta);
-        for (uint32_t f = 0; f < l.filterCount; ++f)
-            layoutSourceCount(l.filters[f].source, delta);
-        if (l.kind == PrLayoutImageKind_Image) {
-            if (delta == 1)
-                prTextureSourceRetain(l.image);
-            else
-                prTextureSourceRelease(l.image);
-        } else if (l.kind == PrLayoutImageKind_List) {
-            if (delta == 1)
-                prDrawListRetain(l.list);
-            else
-                prDrawListRelease(l.list);
-        } else if (l.kind == PrLayoutImageKind_Painter) {
-            if (delta == 1)
-                prLayoutPainterRetain(l.painter);
-            else
-                prLayoutPainterRelease(l.painter);
-        } else if (l.kind == PrLayoutImageKind_Gradient) {
-            const PrLayoutGradient& g = l.gradient;
-            const PrLayoutLength geometry[] = {g.radiusX, g.radiusY, g.centerX, g.centerY};
-            for (PrLayoutLength length : geometry)
-                layoutCompoundsCount(compounds, length.bits, delta);
-            for (uint32_t s = 0; s < g.stopCount; ++s)
-                layoutCompoundsCount(compounds, g.stops[s].position.bits, delta);
-        }
+        layoutImageCount(compounds, l, delta);
     }
 }
 
 void freeEntry(LayoutBackground& entry) {
+    for (uint32_t i = 0; entry.layers != nullptr && i < entry.count; ++i)
+        layoutImageFree(entry.layers[i]);
     prMemoryFree(entry.layers);
-    prMemoryFree(entry.stops);
-    prMemoryFree(entry.filters);
     entry.key.reset();
     entry = LayoutBackground{};
 }
@@ -635,6 +574,45 @@ PrDrawSampling samplingOf(const PrLayoutBackgroundLayer& layer) {
     return PrDrawSampling_Nearest;
 }
 
+// Returns a list that draws `fade` over the rectangle from the origin to `size` (css-images-4/#cross-fade-painting):
+// each item's image stretched over it and added in at its weight. The list is a source, which a backend renders into a
+// layer of its own that starts transparent (PrDrawSourceKind_List), so the layer holds the weighted sum of the images'
+// premultiplied pixels. The weights sum to at most one, so no sum clamps. An unfiltered gradient, which a solid color
+// is, draws as a fill of its own, at its weight, so that its colors reach the sum unrounded. An image whose texture has
+// not arrived adds nothing.
+PrDrawList* crossFadeList(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
+        const PrLayoutCrossFade& fade, PrVec2 size) {
+    PrRect own{0, 0, size.x, size.y};
+    PrDrawList* list = prDrawListCreate();
+    for (uint32_t i = 0; i < fade.itemCount; ++i) {
+        const PrLayoutCrossFadeItem& item = fade.items[i];
+        if (!(item.weight > 0))
+            continue;
+        if (item.image.kind == PrLayoutImageKind_Gradient && item.image.filterCount == 0) {
+            LayoutBackgroundFill fill{};
+            gradientFill(compounds, item.image.gradient, own, own, PrDrawBlendMode_Normal, PrDrawComposite_PlusLighter, &fill);
+            fill.brush.opacity *= item.weight;
+            fill.color.a = prFloat16FromFloat(prFloat16ToFloat(fill.color.a) * item.weight);
+            drawFill(fill, PrDrawEdges_Antialiased, list);
+            layoutBackgroundFillReset(&fill);
+            continue;
+        }
+        PrDrawList* drawn = nullptr;
+        PrDrawSampling sampling = PrDrawSampling_Linear;
+        PrDrawSource source = layoutImageSource(textures, compounds, item.image, size, &drawn, &sampling);
+        if (prDrawSourceIsValid(source)) {
+            PrDrawBrush brush = prDrawBrushImage(source, own, sampling);
+            brush.opacity = item.weight;
+            brush.image.tiles.flags = PrDrawTileFlag_Clamped;
+            if (item.image.kind == PrLayoutImageKind_Image && item.image.filterCount == 0)
+                brush.image.limit = item.image.limit;
+            prDrawListRect(list, own, {.brush = &brush, .composite = PrDrawComposite_PlusLighter});
+        }
+        prDrawListRelease(drawn);
+    }
+    return list;
+}
+
 // Returns the source of a layer's image drawn at `size`, before its filter list, and writes the sampling that draws it
 // to `sampling`. A list that the source reads may be written to `drawn`, which the caller releases. The list that
 // records the source holds its texture or list.
@@ -692,6 +670,9 @@ PrDrawSource unfilteredSource(LayoutTextures* PR_NULLABLE textures, const Layout
             *drawn = paintedDrawing(textures, layer.painter, size, &kept);
             return prDrawSourceList(*drawn, own);
         }
+        case PrLayoutImageKind_CrossFade:
+            *drawn = crossFadeList(textures, compounds, layer.crossFade, size);
+            return prDrawSourceList(*drawn, own);
         default:
             *drawn = prDrawListCreate();
             layoutBackgroundDrawGradient(compounds, layer.gradient, own, own, PrDrawEdges_Antialiased, *drawn);
@@ -955,32 +936,12 @@ PrLayoutBackgroundIndex layoutBackgroundsIntern(LayoutBackgrounds* backgrounds, 
         at = backgrounds->entries.count;
         backgrounds->entries.push(LayoutBackground{});
     }
-    uint32_t stopCount = 0;
-    uint32_t filterCount = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (layers[i].kind == PrLayoutImageKind_Gradient)
-            stopCount += layers[i].gradient.stopCount;
-        filterCount += layers[i].filterCount;
-    }
     LayoutBackground& entry = backgrounds->entries.data[at];
     entry.layers = allocArray<PrLayoutBackgroundLayer>(count);
     prMemCopy(entry.layers, layers, sizeof(PrLayoutBackgroundLayer) * count);
     entry.count = count;
-    entry.stops = stopCount != 0 ? allocArray<PrLayoutColorStop>(stopCount) : nullptr;
-    entry.filters = filterCount != 0 ? allocArray<PrLayoutFilter>(filterCount) : nullptr;
-    uint32_t nextStop = 0;
-    uint32_t nextFilter = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        PrLayoutBackgroundLayer& l = entry.layers[i];
-        if (l.kind == PrLayoutImageKind_List)
-            prDrawListFreeze(l.list);
-        layoutImageTakeFilters(l, entry.filters, &nextFilter);
-        if (l.kind != PrLayoutImageKind_Gradient)
-            continue;
-        prMemCopy(entry.stops + nextStop, l.gradient.stops, sizeof(PrLayoutColorStop) * l.gradient.stopCount);
-        l.gradient.stops = entry.stops + nextStop;
-        nextStop += l.gradient.stopCount;
-    }
+    for (uint32_t i = 0; i < count; ++i)
+        layoutImageCopy(entry.layers[i]);
     entry.blends = layoutBackgroundBlends(entry.layers, count);
     entry.key = key;
     entry.hash = hash;
@@ -1026,16 +987,8 @@ void layoutBackgroundsReset(LayoutBackgrounds* backgrounds) {
         LayoutBackground& b = backgrounds->entries.data[i];
         if (b.layers == nullptr)
             continue;
-        for (uint32_t l = 0; l < b.count; ++l) {
-            if (b.layers[l].kind == PrLayoutImageKind_Image)
-                prTextureSourceRelease(b.layers[l].image);
-            else if (b.layers[l].kind == PrLayoutImageKind_List)
-                prDrawListRelease(b.layers[l].list);
-            else if (b.layers[l].kind == PrLayoutImageKind_Painter)
-                prLayoutPainterRelease(b.layers[l].painter);
-            for (uint32_t f = 0; f < b.layers[l].filterCount; ++f)
-                layoutSourceCount(b.layers[l].filters[f].source, 0xffffffffu);
-        }
+        for (uint32_t l = 0; l < b.count; ++l)
+            layoutImageCount(nullptr, b.layers[l], 0xffffffffu);
         freeEntry(b);
     }
     backgrounds->entries.reset();
@@ -1050,10 +1003,6 @@ void layoutBackgroundKey(RawArray<uint8_t>& key, const PrLayoutBackgroundLayer* 
 
 void layoutBackgroundCountLayers(LayoutCompounds* compounds, const PrLayoutBackgroundLayer* layers, uint32_t count,
         uint32_t delta) {
-    for (uint32_t i = 0; delta == 1 && i < count; ++i) {
-        if (layers[i].kind == PrLayoutImageKind_List)
-            prDrawListFreeze(layers[i].list);
-    }
     countLayers(compounds, layers, count, delta);
 }
 
@@ -1286,14 +1235,135 @@ void layoutPainterDrawingsClear(LayoutPainterDrawings* drawings) {
     drawings->placedIndex.clear();
 }
 
-void layoutImageTakeFilters(PrLayoutBackgroundLayer& image, PrLayoutFilter* PR_NULLABLE filters, uint32_t* next) {
-    if (image.filterCount == 0) {
-        image.filters = nullptr;
-        return;
+void layoutImageKey(RawArray<uint8_t>& key, const PrLayoutBackgroundLayer& image) {
+    uint8_t bytes[] = {image.kind, image.rendering, uint8_t(image.upright)};
+    appendKey(key, bytes);
+    appendKey(key, image.filterCount);
+    layoutFilterKey(key, image.filters, image.filterCount);
+    switch (image.kind) {
+        case PrLayoutImageKind_Image:
+        case PrLayoutImageKind_List:
+        case PrLayoutImageKind_Painter: {
+            int32_t natural[] = {image.natural.width.raw, image.natural.height.raw};
+            appendKey(key, natural);
+            appendKey(key, image.natural.ratio);
+            appendKey(key, image.limit);
+            const void* address = image.painter.context;
+            if (image.kind == PrLayoutImageKind_Image)
+                address = image.image;
+            else if (image.kind == PrLayoutImageKind_List)
+                address = image.list;
+            appendKey(key, address);
+            if (image.kind == PrLayoutImageKind_Painter)
+                appendKey(key, image.painter.paint);
+            break;
+        }
+        case PrLayoutImageKind_Gradient: {
+            const PrLayoutGradient& g = image.gradient;
+            uint8_t fields[] = {g.kind, g.space, g.hueMethod, uint8_t(g.repeating), g.corner, g.shape, g.extent};
+            appendKey(key, fields);
+            appendKey(key, g.angle);
+            uint32_t lengths[] = {g.radiusX.bits, g.radiusY.bits, g.centerX.bits, g.centerY.bits};
+            appendKey(key, lengths);
+            appendKey(key, g.stopCount);
+            for (uint32_t s = 0; s < g.stopCount; ++s)
+                appendKey(key, g.stops[s]);
+            break;
+        }
+        case PrLayoutImageKind_CrossFade: {
+            int32_t natural[] = {image.natural.width.raw, image.natural.height.raw};
+            appendKey(key, natural);
+            appendKey(key, image.natural.ratio);
+            appendKey(key, image.crossFade.itemCount);
+            for (uint32_t i = 0; i < image.crossFade.itemCount; ++i) {
+                appendKey(key, image.crossFade.items[i].weight);
+                layoutImageKey(key, image.crossFade.items[i].image);
+            }
+            break;
+        }
+        default:
+            break;
     }
-    prMemCopy(filters + *next, image.filters, sizeof(PrLayoutFilter) * image.filterCount);
-    image.filters = filters + *next;
-    *next += image.filterCount;
+}
+
+void layoutImageCount(LayoutCompounds* PR_NULLABLE compounds, const PrLayoutBackgroundLayer& image, uint32_t delta) {
+    for (uint32_t f = 0; f < image.filterCount; ++f)
+        layoutSourceCount(image.filters[f].source, delta);
+    switch (image.kind) {
+        case PrLayoutImageKind_Image:
+            if (delta == 1)
+                prTextureSourceRetain(image.image);
+            else
+                prTextureSourceRelease(image.image);
+            break;
+        case PrLayoutImageKind_List:
+            if (delta == 1) {
+                prDrawListFreeze(image.list);
+                prDrawListRetain(image.list);
+            } else {
+                prDrawListRelease(image.list);
+            }
+            break;
+        case PrLayoutImageKind_Painter:
+            if (delta == 1)
+                prLayoutPainterRetain(image.painter);
+            else
+                prLayoutPainterRelease(image.painter);
+            break;
+        case PrLayoutImageKind_Gradient: {
+            if (compounds == nullptr)
+                break;
+            const PrLayoutGradient& g = image.gradient;
+            const PrLayoutLength geometry[] = {g.radiusX, g.radiusY, g.centerX, g.centerY};
+            for (PrLayoutLength length : geometry)
+                layoutCompoundsCount(compounds, length.bits, delta);
+            for (uint32_t s = 0; s < g.stopCount; ++s)
+                layoutCompoundsCount(compounds, g.stops[s].position.bits, delta);
+            break;
+        }
+        case PrLayoutImageKind_CrossFade:
+            for (uint32_t i = 0; i < image.crossFade.itemCount; ++i)
+                layoutImageCount(compounds, image.crossFade.items[i].image, delta);
+            break;
+        default:
+            break;
+    }
+}
+
+void layoutImageCopy(PrLayoutBackgroundLayer& image) {
+    if (image.filterCount != 0) {
+        PrLayoutFilter* filters = allocArray<PrLayoutFilter>(image.filterCount);
+        prMemCopy(filters, image.filters, sizeof(PrLayoutFilter) * image.filterCount);
+        image.filters = filters;
+    } else {
+        image.filters = nullptr;
+    }
+    if (image.kind == PrLayoutImageKind_Gradient && image.gradient.stopCount != 0) {
+        PrLayoutColorStop* stops = allocArray<PrLayoutColorStop>(image.gradient.stopCount);
+        prMemCopy(stops, image.gradient.stops, sizeof(PrLayoutColorStop) * image.gradient.stopCount);
+        image.gradient.stops = stops;
+    } else if (image.kind == PrLayoutImageKind_CrossFade && image.crossFade.itemCount != 0) {
+        PrLayoutCrossFadeItem* items = allocArray<PrLayoutCrossFadeItem>(image.crossFade.itemCount);
+        prMemCopy(items, image.crossFade.items, sizeof(PrLayoutCrossFadeItem) * image.crossFade.itemCount);
+        for (uint32_t i = 0; i < image.crossFade.itemCount; ++i)
+            layoutImageCopy(items[i].image);
+        image.crossFade.items = items;
+    }
+}
+
+void layoutImageFree(PrLayoutBackgroundLayer& image) {
+    prMemoryFree(const_cast<PrLayoutFilter*>(image.filters));
+    image.filters = nullptr;
+    if (image.kind == PrLayoutImageKind_Gradient && image.gradient.stopCount != 0) {
+        prMemoryFree(const_cast<PrLayoutColorStop*>(image.gradient.stops));
+        image.gradient.stops = nullptr;
+    } else if (image.kind == PrLayoutImageKind_CrossFade && image.crossFade.itemCount != 0) {
+        PrLayoutCrossFadeItem* items = const_cast<PrLayoutCrossFadeItem*>(image.crossFade.items);
+        for (uint32_t i = 0; i < image.crossFade.itemCount; ++i)
+            layoutImageFree(items[i].image);
+        prMemoryFree(items);
+        image.crossFade.items = nullptr;
+    }
 }
 
 PrDrawSource layoutImageSource(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
