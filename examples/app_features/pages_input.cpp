@@ -144,6 +144,14 @@ void pageGestures(Features& f, Window& window, PrLayoutNode parent) {
         note(kit, t, "Rest fingers on the trackpad while the pointer is over this window.");
     for (const PrAppTrackpadTouch& touch : f.touches)
         line(kit, t, format("touch {} at ({:.2f}, {:.2f})", touch.id, touch.position.x, touch.position.y));
+
+    PrLayoutNode p = section(kit, parent, "TOUCH PANS");
+    prKitToggle(kit, p, {.value = &f.touchPans, .label = "A finger's drag scrolls"}, {});
+    prUiSetTouchPans(window.ui, f.touchPans);
+    note(kit, p, "On a system with touches, drag the page with a finger: it follows the finger, coasts on when let go, "
+        "and stops at a touch. --touch-pans opens this page with it on.");
+    for (uint32_t i = 1; i <= 200; ++i)
+        line(kit, p, format("line {}", i));
 }
 
 bool inputWindowEvent(Features& f, Window& window, const PrAppEvent& e) {

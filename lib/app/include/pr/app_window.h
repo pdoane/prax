@@ -254,6 +254,12 @@ typedef struct PrAppOutput {
     // The operation that a drop at the pointer would perform, or None to refuse the drop. The window answers each drag
     // event with the operation of its latest output. An operation that the source does not allow refuses the drop.
     PrAppDragOperation dropOperation;
+
+    // True if a direct touch's drag pans, on a system with touches (UIKit). Once the drag passes the system's slop, the
+    // touch's pointer is canceled and the drag scrolls the content under it as Scroll events, in pixels: Begin, Change
+    // as the finger moves, End as it lifts, then Momentum as the content coasts on with the system's deceleration, and
+    // End. A touch on coasting content stops it, and is no press. False leaves a touch's drag to its pointer events.
+    bool touchPans;
 } PrAppOutput;
 
 // The callbacks of a window. Each one receives `context`, and every one must be set.
@@ -558,10 +564,10 @@ void prAppWindowDragPromiseEnd(PrAppWindow* window, uint32_t index, PrStatus sta
 // stays as it is. The title bar belongs to the window, so the result has no title bar regions.
 PrAppOutput prAppOutputPlaced(PrAppOutput output, PrVec2 origin, float scale);
 
-// Combines the outputs of two views of one window. The cursor and the drop operation come from the view under the
-// pointer. The text input comes from the second view if it has one, and from the first otherwise. The title bar regions
-// come from the first view that has them. The result wants a frame if either output does, and its frame time is the
-// earlier of the two that are set.
+// Combines the outputs of two views of one window. The cursor, the drop operation and whether a touch's drag pans come
+// from the view under the pointer. The text input comes from the second view if it has one, and from the first
+// otherwise. The title bar regions come from the first view that has them. The result wants a frame if either output
+// does, and its frame time is the earlier of the two that are set.
 PrAppOutput prAppOutputMerge(PrAppOutput first, PrAppOutput second, bool pointerInSecond);
 
 #if defined(__cplusplus)
