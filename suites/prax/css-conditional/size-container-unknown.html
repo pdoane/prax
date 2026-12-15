@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>A container without a box</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .outer { container-type: inline-size; width: 200px; }
+  .none { container-type: inline-size; display: contents; }
+  @container (width >= 0px) { .k1 { background: #4f81bd; color: white; } }
+  @container not (width > 9999px) { .k2 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.1 Size Container Features</div>
+  <h1>A container without a box</h1>
+  <p class=pr-lede><q>If the query container does not have a principal box, or the principal box is not a layout
+  containment box, or the query container does not support container size queries on the relevant axes, then the
+  result of evaluating the size feature is unknown.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#size-container">CSS Conditional Rules 5 §6.1</a></span>
+  An unknown query does not apply its rules, and <code>not</code> of unknown is unknown.</p>
+</header>
+
+<section>
+  <h2>display: contents</h2>
+  <p>Each figure has an <code>inline-size</code> container 200 wide, dashed, and in it an element with
+  <code>container-type: inline-size</code> and <code>display: contents</code>, which has no box.</p>
+  <figure>
+    <div class=pr-stage><div class="q outer"><div class=none><div class="t k1">(width >= 0px)</div><div class="t k2">not (width > 9999px)</div></div></div></div>
+    <figcaption>The nearer container is selected, and has no box: grey and grey.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class="q outer"><div class="t k1">(width >= 0px)</div><div class="t k2">not (width > 9999px)</div></div></div>
+    <figcaption>For comparison, rows in the outer container alone: blue and blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

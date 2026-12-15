@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Style queries</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .dark { --theme: dark; }
+  @container style(--theme: dark) { .s1 { background: #4f81bd; color: white; } }
+  @container style(--theme: light) { .s2 { background: #4f81bd; color: white; } }
+  @container style(--theme) { .s3 { background: #4f81bd; color: white; } }
+  @container style((--theme: dark) or (--theme: light)) { .s4 { background: #4f81bd; color: white; } }
+  @container style(font-size: 20px) { .p1 { background: #4f81bd; color: white; } }
+  @container style(font-style: italic) { .p2 { background: #4f81bd; color: white; } }
+  @container style(margin: 0px 10px) { .p3 { background: #4f81bd; color: white; } }
+  .big { font-size: 2em; }
+  .big .t, .ital .t { font: 12px/20px "PR Noto Sans"; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.2 Style Container Features</div>
+  <h1>Style queries</h1>
+  <p class=pr-lede><q>A &lt;style-feature-plain> evaluates to true if the computed value of the given property on the
+  query container matches the given value (which is also computed with respect to the query container), and false
+  otherwise.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#style-container">CSS Conditional Rules 5 §6.2</a></span>
+  Every element is a container for style queries, so each row queries its parent, dashed.</p>
+</header>
+
+<section>
+  <h2>Custom properties</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="q dark"><div class="t s1">style(--theme: dark)</div><div class="t s2">style(--theme: light)</div><div class="t s3">style(--theme)</div><div class="t s4">style((--theme: dark) or (--theme: light))</div></div></div>
+    <figcaption>With <code>--theme: dark</code>: blue; grey; blue, <q>different from the initial value</q>; blue.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=q><div class="t s3">style(--theme)</div></div></div>
+    <figcaption>With no <code>--theme</code>: grey.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Other properties</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide" style="font-size: 10px"><div class="q big"><div class="t p1">style(font-size: 20px)</div></div><div class="q ital" style="font-style: italic; margin: 0 10px"><div class="t p2">style(font-style: italic)</div><div class="t p3">style(margin: 0px 10px)</div></div></div>
+    <figcaption>A container of <code>font-size: 2em</code> in 10px: 20px, blue. An italic one: blue. Its margins, 0
+    and 10: <q>true if the computed values match for each of its longhand properties</q>, blue.
+    <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> grey for
+    each.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

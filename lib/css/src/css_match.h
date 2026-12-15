@@ -70,7 +70,8 @@ CssMatcher cssMatchNested(const CssMatcher* m, CssTokenStream* ts);
 bool cssMatchArgument(const CssMatcher* m, CssTokenSpan span, CssGrammarIndex root,
     CssValueDef production, CssMatchArgument argument);
 
-// Matches the whole of `span` as `production`, a query whose features are descriptors of `features`.
+// Matches the whole of `span` as `production`, a query whose features are descriptors of `features`. The values of a
+// container query's features belong to the query container, and may hold what depends on an element.
 bool cssMatchQuery(const CssMatcher* m, CssTokenSpan span, CssValueDef production, CssAtRule features);
 
 // Returns the component keywords of the relative color whose arguments contain the match, as kCssColorComponents lists

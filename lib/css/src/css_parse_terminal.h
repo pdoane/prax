@@ -249,6 +249,10 @@ bool cssParseScrollStateFeature(const CssMatcher* m);
 // <mf-value>, as its grammar allows.
 bool cssParseAnchoredFeature(const CssMatcher* m);
 
+// <mf-substitution>: in a container query, a component value that holds an arbitrary substitution function, kept as
+// tokens until it is substituted against the query container (css-conditional-5/#size-container).
+bool cssParseMfSubstitution(const CssMatcher* m);
+
 // <style-feature-name>: a property the UA supports, or a <custom-property-name>
 // (css-conditional-5/#typedef-style-feature-name).
 bool cssParseStyleFeatureName(const CssMatcher* m);

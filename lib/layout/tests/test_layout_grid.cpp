@@ -1117,7 +1117,7 @@ TEST_CASE("a grid container with layout containment or a size query container is
         PrLayoutBoxStyle grid = block();
         grid.display = PrLayoutDisplay_Grid;
         grid.containLayout = kind == 0;
-        grid.sizeQueries = kind == 1;
+        grid.containerType = kind == 1 ? PrLayoutContainerType_InlineSize : PrLayoutContainerType_Normal;
         PrLayoutNode sub = s.add(g, grid, placement);
         PrLayoutNode second = s.item(sub, columns(line(2)), -1, 10);
         s.layout();

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The container shorthand</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  @container card (width > 0px) { .size { background: #4f81bd; color: white; } }
+  @container card { .name { background: #4f81bd; color: white; } }
+  #both { container: card / inline-size; width: 200px; }
+  #reset { container-type: inline-size; container: card; width: 200px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.3 Creating Named Containers: the container shorthand</div>
+  <h1>The container shorthand</h1>
+  <p class=pr-lede><q>The container shorthand property sets both container-type and container-name in the same
+  declaration. If &lt;'container-type'> is omitted, it is reset to its initial value.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-shorthand">CSS Conditional Rules 5 §5.3</a></span>
+  Each container is 200 wide, dashed.</p>
+</header>
+
+<section>
+  <h2>A name and a type</h2>
+  <figure>
+    <div class=pr-stage><div class=q id=both><div class="t size">card (width > 0px)</div><div class="t name">card</div></div></div>
+    <figcaption><code>container: card / inline-size</code>: blue and blue.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class=q id=reset><div class="t size">card (width > 0px)</div><div class="t name">card</div></div></div>
+    <figcaption><code>container-type: inline-size</code>, then <code>container: card</code>, which resets the type to
+    <code>normal</code>: grey, as the container answers no size query; blue, as a name alone selects it.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

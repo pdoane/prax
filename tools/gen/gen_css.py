@@ -478,6 +478,14 @@ ENGINE_DEFINITIONS = {
     "<single-view-timeline-inset>": ("scroll-animations-1", "[ auto | <length-percentage> ]{1,2}"),
 }
 
+# The productions that the engine defines in prose, which no spec names, each a terminal in css_parse_terminal.cpp,
+# keyed by name, with the spec whose prose it follows. <mf-substitution> is a value of a container feature that holds an
+# arbitrary substitution function, which the feature's grammar checks once it is substituted against the query
+# container (css-conditional-5/#size-container).
+ENGINE_TERMINALS = {
+    "<mf-substitution>": "css-conditional-5",
+}
+
 # The math functions (css-values-4/#math, css-values-5/#progress, css-values-5/#random). Each can
 # take the place of a numeric value, so every numeric type's terminal reaches their grammars.
 MATH_FUNCTIONS = ["calc()", "min()", "max()", "clamp()", "round()", "mod()", "rem()", "sin()",
@@ -673,8 +681,9 @@ GRAMMAR_AMENDMENTS = {
     "<calc-value>": "<number-token> | <dimension-token> | <percentage-token> | <calc-keyword> "
                     "| <color-component-keyword> | ( <calc-sum> ) | <numeric-function>",
     # css-values-4/#math: a math function may take the place of the <number> or <dimension> of a
-    # media feature's value. The feature's own grammar checks its type.
-    "<mf-value>": "<number> | <dimension> | <ident> | <ratio> | <numeric-function>",
+    # media feature's value. The feature's own grammar checks its type. In a container query, the
+    # value may hold an arbitrary substitution function (ENGINE_TERMINALS).
+    "<mf-value>": "<number> | <dimension> | <ident> | <ratio> | <numeric-function> | <mf-substitution>",
     # css-values-5/#request-url-modifiers: the <url-modifier>s that url() and src() accept are the
     # <request-url-modifier>s. Each sets a part of the request, once. The WPT url modifier tests
     # expect a repeated modifier to be invalid, and the modifiers to serialize in the order written
@@ -980,7 +989,8 @@ STYLE_GROUPS = [
             "overflow-clip-margin-top", "overflow-clip-margin-right", "overflow-clip-margin-bottom",
             "overflow-clip-margin-left", "text-overflow", "overflow-anchor", "overscroll-behavior-x",
             "overscroll-behavior-y", "scrollbar-width", "scrollbar-gutter", "contain",
-            "content-visibility", "container-type", "baseline-source", "alignment-baseline", "baseline-shift",
+            "content-visibility", "container-type", "container-name", "baseline-source", "alignment-baseline",
+            "baseline-shift",
             "unicode-bidi", "table-layout", "input-security", "shape-outside", "shape-margin", "shape-image-threshold",
             "white-space-trim", "max-lines", "continue", "-webkit-box-orient",
         ]),
@@ -1153,7 +1163,7 @@ NOT_COMPUTED = {
     "border-right-clip", "border-shape", "border-top-clip", "box-snap", "caret-animation", "caret-shape",
     "column-height", "column-rule-break", "column-rule-inset-cap-end", "column-rule-inset-cap-start",
     "column-rule-inset-junction-end", "column-rule-inset-junction-start", "column-rule-visibility-items", "column-wrap",
-    "container-name", "copy-into", "corner", "corner-block-end", "corner-block-start", "corner-bottom",
+    "copy-into", "corner", "corner-block-end", "corner-block-start", "corner-bottom",
     "corner-bottom-left", "corner-bottom-right", "corner-end-end", "corner-end-start", "corner-inline-end",
     "corner-inline-start", "corner-left", "corner-right", "corner-start-end", "corner-start-start", "corner-top",
     "corner-top-left", "corner-top-right", "cue-after", "cue-before", "event-trigger", "event-trigger-name",
@@ -2412,6 +2422,11 @@ def load(webref_dir):
             sys.exit("%s: defined now, and ENGINE_DEFINITIONS is stale" % name)
         values[name] = Entry(name, "type")
         values[name].add(spec, {"name": name, "type": "type", "value": text})
+    for name, spec in ENGINE_TERMINALS.items():
+        if name in values:
+            sys.exit("%s: defined now, and ENGINE_TERMINALS is stale" % name)
+        values[name] = Entry(name, "type")
+        values[name].add(spec, {"name": name, "type": "type"})
     for spec, name in DEFERRED_DEFINITIONS:
         entry = props.get(name) or values.get(name)
         if entry is None or not any(s == spec and "value" in d for _, s, d in entry.decls):

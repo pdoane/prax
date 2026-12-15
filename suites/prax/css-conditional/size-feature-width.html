@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The width feature</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { container-type: inline-size; box-sizing: border-box; width: 200px; padding: 0 20px; }
+  @container (width: 160px) { .a { background: #4f81bd; color: white; } }
+  @container (width > 170px) { .b { background: #4f81bd; color: white; } }
+  @container (150px < width <= 160px) { .c1 { background: #4f81bd; color: white; } }
+  @container (min-width: 160px) { .d { background: #4f81bd; color: white; } }
+  @container (max-width: 150px) { .e { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.1.1 Width: the width feature</div>
+  <h1>The width feature</h1>
+  <p class=pr-lede><q>The width container feature queries the width of the query container’s content box.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#width">CSS Conditional Rules 5 §6.1.1</a></span>
+  Each container is dashed.</p>
+</header>
+
+<section>
+  <h2>The content box</h2>
+  <p>The container is <code>inline-size</code>, 200 wide with <code>box-sizing: border-box</code> and 20 of padding at
+  either side: its content box is 160 wide.</p>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="q c"><div class="t a">(width: 160px)</div><div class="t b">(width > 170px)</div><div class="t c1">(150px &lt; width &lt;= 160px)</div><div class="t d">(min-width: 160px)</div><div class="t e">(max-width: 150px)</div></div></div>
+    <figcaption>Blue; grey; blue; blue; grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

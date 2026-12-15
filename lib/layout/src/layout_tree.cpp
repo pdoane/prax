@@ -271,6 +271,7 @@ void markMargins(LayoutTree* tree, LayoutNodeIndex parent) {
 template <bool kMargins>
 void markDirtyIn(LayoutTree* tree, LayoutNodeIndex node, Reach reach) {
     tree->pendingLayout |= LayoutInputFlag_Layout;
+    ++tree->edits;
     LayoutTreeNode& n = nodeAt(tree, node);
     n.dirty |= LayoutDirtyFlag_Self;
     layoutCacheInvalidateIntrinsic(tree->cache, node);
@@ -292,7 +293,7 @@ void markDirtyIn(LayoutTree* tree, LayoutNodeIndex node, Reach reach) {
                 break;
             }
             LayoutTreeNode& ancestor = nodeAt(tree, at);
-            if ((ancestor.dirty & LayoutDirtyFlag_Ancestors) != 0)
+            if ((ancestor.dirty & LayoutDirtyFlag_Ancestors) != 0 && tree->styling == 0)
                 break;
             if ((ancestor.dirty & LayoutDirtyFlag_Descendant) == 0)
                 layoutCacheInvalidateIntrinsic(tree->cache, at);
@@ -330,8 +331,9 @@ void markDirtyIn(LayoutTree* tree, LayoutNodeIndex node, Reach reach) {
         }
         // An ancestor already marked as holding a change had its intrinsic sizes dropped then, as had every ancestor
         // above it, and nothing measures them again before the next layout. Each ancestor above it holds the change as
-        // far as this walk would mark it, or further.
-        if ((ancestor.dirty & LayoutDirtyFlag_Descendant) != 0)
+        // far as this walk would mark it, or further. A styler's change is made during a layout, which may have
+        // measured a marked box and its ancestors since they were marked, so its walk goes on to the end.
+        if ((ancestor.dirty & LayoutDirtyFlag_Descendant) != 0 && tree->styling == 0)
             break;
         ancestor.dirty |= LayoutDirtyFlag_Descendant;
         layoutCacheInvalidateIntrinsic(tree->cache, at);
@@ -1064,7 +1066,107 @@ void placePainters(LayoutTree* t) {
     }
 }
 
+#if PR_ASSERTIONS
+// Moves the elements of `array` to new storage, and frees the old.
+template <typename T>
+void relocate(RawArray<T>& array) {
+    if (array.data == nullptr)
+        return;
+    T* moved = allocArray<T>(size_t(array.capacity));
+    prMemCopy(moved, array.data, size_t(array.count) * sizeof(T));
+    prMemoryFree(array.data);
+    array.data = moved;
+}
+
+template <typename Table>
+void relocateTable(Table& table) {
+    relocate(table.entries);
+    relocate(table.free);
+    relocate(table.candidates);
+}
+
+template <typename T>
+void relocateTable(LayoutTable<T>& table) {
+    relocate(table.blocks);
+    relocate(table.references);
+    relocate(table.hashes);
+    relocate(table.indexed);
+    relocate(table.free);
+    relocate(table.candidates);
+}
+
+// Moves the storage of every table that a styler's changes can grow (layoutStyleContents).
+void relocateTables(LayoutTree* tree) {
+    relocate(tree->nodes);
+    relocate(tree->replaced);
+    relocate(tree->freeReplaced);
+    relocate(tree->texts);
+    relocate(tree->freeTexts);
+    relocate(tree->firstLines);
+    relocate(tree->highlights);
+    relocate(tree->shapings);
+    relocate(tree->viewportReaders);
+    relocate(tree->viewportPainters);
+    LayoutCache& cache = tree->cache;
+    relocate(cache.entries);
+    relocate(cache.contexts);
+    relocate(cache.intrinsics);
+    relocate(cache.absolutes);
+    relocate(cache.placements);
+    relocate(cache.pieces);
+    relocate(cache.measureAt);
+    relocate(cache.measures);
+    relocate(cache.lines);
+    relocate(cache.retired);
+    relocate(cache.positioned);
+    LayoutStyles* styles = tree->styles;
+    relocateTable(styles->font);
+    relocateTable(styles->color);
+    relocateTable(styles->box);
+    relocate(styles->usedBox);
+    relocateTable(styles->decoration);
+    relocateTable(styles->effects);
+    relocateTable(styles->flex);
+    relocateTable(styles->table);
+    relocateTable(styles->compositing);
+    relocateTable(styles->grid);
+    relocateTable(styles->math);
+    relocateTable(styles->scroll);
+    relocateTable(styles->style);
+    relocate(styles->traits);
+    relocateTable(styles->compounds);
+    relocateTable(styles->backgrounds);
+    for (LayoutEffectTable& table : styles->effectLists.tables)
+        relocateTable(table);
+    relocateTable(styles->grids.tracks);
+    relocateTable(styles->grids.areas);
+    relocate(styles->grids.forms);
+    relocate(styles->faces);
+    relocate(styles->mathFeatures);
+}
+#endif
+
 } // namespace
+
+void layoutStyleContents(LayoutTree* tree, LayoutNodeIndex node, const PrLayoutQueryState& state) {
+    PR_ASSERT(tree->styler.styleContents != nullptr);
+    ++tree->styling;
+    tree->styler.styleContents(tree->styler.context, layoutNodeName(tree, node), &state);
+    --tree->styling;
+#if PR_ASSERTIONS
+    relocateTables(tree);
+#endif
+}
+
+#if PR_ASSERTIONS
+void layoutTreeRelocateTables(LayoutTree* tree) {
+    relocateTables(tree);
+}
+
+void layoutTreeSetRelocatesEachBox(PrLayoutTree* tree, bool relocates) {
+    tree->relocatesEachBox = relocates;
+}
+#endif
 
 LayoutNodeIndex layoutTreeCreateNode(LayoutTree* tree, PrLayoutNodeKind kind) {
     LayoutNodeIndex node = tree->freeNodes;
@@ -1588,6 +1690,7 @@ using namespace pr_impl;
 PrLayoutTree* prLayoutTreeCreate(const PrLayoutTreeDesc* desc) {
     PrLayoutTree* tree = allocZeroed<PrLayoutTree>();
     tree->styles = layoutStylesCreate(desc->font, desc->shaper, desc->targetPixelRatio);
+    tree->styler = desc->styler;
     tree->textures = allocZeroed<LayoutTextures>();
     tree->textures->pixelRatio = desc->targetPixelRatio;
     tree->nodes.emplace() = LayoutTreeNode{};
@@ -1910,6 +2013,15 @@ void prLayoutNodeSetText(PrLayoutTree* tree, PrLayoutNode text, PrStringView val
     prRawStringReplace(&t->texts.data[n.text], value);
     markDirty(t, index);
     markPainted(t, index, false);
+}
+
+void prLayoutNodeRestyleContents(PrLayoutTree* tree, PrLayoutNode container) {
+    LayoutTree* t = tree;
+    PR_ASSERT(!t->frame.open);
+    uint32_t index = layoutNodeIndex(t, container);
+    PR_ASSERT(layoutKindIsElement(nodeAt(t, index).kind) &&
+        layoutIsSizeContainer(layoutBoxStyle(t->styles, nodeAt(t, index).style)));
+    markDirty(t, index);
 }
 
 void prLayoutNodeSetFirstLineStyle(PrLayoutTree* tree, PrLayoutNode element, PrLayoutStyleIndex style) {
@@ -2437,18 +2549,21 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t 
     if (!t->relaying) {
         bool again = false;
         for (const LayoutScrollbarStart& s : t->resettled) {
-            const LayoutTreeNode& n = nodeAt(t, s.node);
-            if (!n.live || n.scrollbars == s.start)
+            if (!layoutNodeIsValid(t, s.node))
+                continue;
+            LayoutNodeIndex node = layoutNodeIndex(t, s.node);
+            const LayoutTreeNode& n = nodeAt(t, node);
+            if (n.scrollbars == s.start)
                 continue;
             const PrLayoutBoxStyle& box = layoutBoxStyle(t->styles, n.style);
-            LayoutMode mode = layoutOwnMode(t, s.node);
+            LayoutMode mode = layoutOwnMode(t, node);
             LayoutSideFlags inlineSides = LayoutSideFlag_Top | LayoutSideFlag_Bottom;
             if (layoutIsHorizontal(mode))
                 inlineSides = LayoutSideFlag_Left | LayoutSideFlag_Right;
             PrLayoutScrollFlags shown = layoutScrollbarsShown(box, PrLayoutScrollFlags(n.scrollbars));
             if ((layoutGutterSides(t, box, mode, s.start) & inlineSides) !=
                     (layoutGutterSides(t, box, mode, shown) & inlineSides)) {
-                markDirty(t, s.node);
+                markDirty(t, node);
                 again = true;
             }
         }

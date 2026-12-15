@@ -85,6 +85,7 @@ if (PR_DEVELOP)
         tests/test_layout_position.cpp
         tests/test_layout_stacking.cpp
         tests/test_layout_sticky.cpp
+        tests/test_layout_styler.cpp
         tests/test_layout_split.cpp
         tests/test_layout_table.cpp
         tests/test_layout_text.cpp

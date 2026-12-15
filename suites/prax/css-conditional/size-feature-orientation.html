@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The orientation feature</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { container-type: size; }
+  @container (orientation: portrait) { .a { background: #4f81bd; color: white; } }
+  @container (orientation: landscape) { .b { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.1.6 Orientation: the orientation feature</div>
+  <h1>The orientation feature</h1>
+  <p class=pr-lede><q>The orientation container feature is portrait when the value of the height container feature is greater than or equal to the value of the width container feature.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#orientation">CSS Conditional Rules 5 §6.1.6</a></span>
+  Each container is dashed.</p>
+</header>
+
+<section>
+  <h2>portrait and landscape</h2>
+  <figure>
+    <div class="pr-stage pr-medium" style="height: 100px"><div class="q c" style="width: 150px; height: 60px"><div class="t a">portrait</div><div class="t b">landscape</div></div></div>
+    <figcaption>150 by 60: grey, then blue.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-medium" style="height: 100px"><div class="q c" style="width: 100px; height: 100px"><div class="t a">portrait</div><div class="t b">landscape</div></div></div>
+    <figcaption>100 by 100, equal: blue, then grey.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-medium" style="height: 100px"><div class="q c" style="width: 80px; height: 100px"><div class="t a">portrait</div><div class="t b">landscape</div></div></div>
+    <figcaption>80 by 100: blue, then grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

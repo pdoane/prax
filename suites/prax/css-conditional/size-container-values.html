@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Values in a size query</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { container-type: inline-size; width: 200px; }
+  @container (width > 15em) { .em { background: #4f81bd; color: white; } }
+  @container (width > var(--query)) { .var { background: #4f81bd; color: white; } }
+  @container (width) { .bool { background: #4f81bd; color: white; } }
+  .sib { container-type: inline-size; width: 120px; }
+  @container (width > calc(sibling-index() * 50px)) { .idx { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.1 Size Container Features</div>
+  <h1>Values in a size query</h1>
+  <p class=pr-lede><q>Relative length units (including container query length units) and custom properties in
+  container query conditions are evaluated based on the computed values of the query container.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#size-container">CSS Conditional Rules 5 §6.1</a></span>
+  Each container is dashed; the rows inside have their own <code>font-size: 12px</code>.</p>
+</header>
+
+<section>
+  <h2>The container's em and custom properties</h2>
+  <figure>
+    <div class=pr-stage><div class="q c" style="font-size: 10px"><div class="t em">(width > 15em)</div></div><div class="q c" style="font-size: 20px"><div class="t em">(width > 15em)</div></div></div>
+    <figcaption>Two containers 200 wide: with a 10px font, 15em is 150, blue; with a 20px font, 300, grey.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage><div class="q c" style="--query: 150px"><div class="t var" style="--query: 0px">(width > var(--query))</div></div><div class="q c" style="--query: 250px"><div class="t var" style="--query: 0px">(width > var(--query))</div></div></div>
+    <figcaption>With <code>--query: 150px</code>, blue; with <code>250px</code>, grey. Each row sets
+    <code>--query: 0px</code>, which the query does not use. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span> grey
+    and grey.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>A feature alone, and tree counting</h2>
+  <figure>
+    <div class=pr-stage><div class="q c"><div class="t bool">(width)</div></div><div class="q c" style="width: 0"><div class="t bool">(width)</div></div></div>
+    <figcaption>Container features <q>use the same rules as media features when evaluating in a boolean
+    context</q>: blue at 200, and grey at 0, whose row overflows it. <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-features">§6</a></span></figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage><div class="q sib"><div class="t idx">first</div></div><div class="q sib"><div class="t idx">second</div></div><div class="q sib"><div class="t idx">third</div></div></div>
+    <figcaption><code>(width > calc(sibling-index() * 50px))</code>, in containers 120 wide that are siblings:
+    <q>evaluated against the container element</q>, 50, 100 and 150. Blue, blue, grey. <span class=pr-flag>Safari</span> grey for each.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -147,6 +147,26 @@ bool cssMediaEnvironmentSetUserPreferences(CssMediaEnvironment* environment, con
 void cssMediaEnvironmentSetType(CssMediaEnvironment* environment, PrCssMediaType type);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Features
+
+// What a feature of a query is evaluated against: a media environment for a media feature, or a query container for a
+// container feature (css-conditional-5/#container-features).
+struct CssFeatureSource {
+    // Returns the value of `feature`, whose number is NaN if the source has no value for it.
+    CssMediaValue (*valueFn)(const void* PR_NULLABLE context, PrCssDescriptor feature);
+
+    // Writes the px of one `unit` of a relative length and returns true, or returns false if the source gives the unit
+    // no length.
+    bool (*lengthFn)(const void* PR_NULLABLE context, PrCssUnit unit, double* px);
+
+    const void* PR_NULLABLE context;
+};
+
+// Evaluates the feature at `index` of `run`: an <mf-plain> or an <mf-range>, or the <mf-name> of a feature in a boolean
+// context (mediaqueries-5/#mq-boolean-context). A feature that the source has no value for is unknown.
+CssTruth cssFeatureEvaluate(CssValueRun run, uint32_t index, const CssFeatureSource& source);
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Evaluation
 
 // Returns true if the list is empty or one of its queries is true in the environment. An unknown query counts as false

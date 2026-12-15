@@ -232,6 +232,35 @@ struct CssPresentationFirsts {
     uint32_t letterEnd;
 };
 
+// A condition of an @container rule that the styles of a size query container's content evaluated against it
+// (CssContainerRead), with the truth that it gave at the container's size (CssPresentationEntry::querySize).
+struct CssPresentationQueryRead {
+    uint32_t condition;             // its index among the rule set's (CssRuleSet::containerConditions)
+    CssTruth truth;
+};
+
+// The styles before an update of a target that layout may restyle again in the update: an element in the flat subtree
+// of a size query container, or a pseudo-element of such a container. A change that a container query makes during
+// layout is part of the update's style change event (css-conditional-5/#animated-containers). So the styles before the
+// update are the before-change styles of each of the target's restyles in it (css-transitions-1/#before-change-style),
+// and its transitions and CSS animations are decided once, from them, as the update's layout settles. An interim style
+// starts, cancels and shows nothing.
+struct CssPresentationDeferredAnimation {
+    const PrDomNode* PR_NULLABLE target;       // an element or a pseudo-element; null once its entry is gone
+    const PrDomElement* PR_NULLABLE element;   // the target or the element that originates it, held (domNodeRetain)
+
+    // The target's base style and presented style before the update, null for a target that the update styled first.
+    const CssComputedStyle* PR_NULLABLE oldBase;
+    const CssComputedStyle* PR_NULLABLE old;
+
+    // The target's latest base style, and what its keyframes compute against, once a restyle in the update gave its
+    // animations a base style to restyle for; null before. Each style holds a reference.
+    const CssComputedStyle* PR_NULLABLE base;
+    const CssComputedStyle* PR_NULLABLE parent;
+    CssFontBases rootFont;
+    CssColorEnvironment environment;
+};
+
 // A node of the document that the presentation styled or generated a box for.
 struct CssPresentationEntry {
     const PrDomNode* PR_NULLABLE node;         // null for an entry that is free
@@ -242,6 +271,7 @@ struct CssPresentationEntry {
 
     const CssComputedStyle* PR_NULLABLE base;  // style without animations if they change it, else null
     bool animated;                             // the element has a transition or a CSS animation
+    uint32_t deferredAnimation;                // 1 + its index among deferredAnimations, or 0 for none
     CssAnimateSideEffects sideEffects;         // what the element's animations require of its box
     bool boxed;                                // the node generates a box, as the last restyle said, and the tree has
                                                // the box once the box operations apply
@@ -313,6 +343,30 @@ struct CssPresentationEntry {
     bool listItem;
 
     bool originates;                // the element has a ::first-line or ::first-letter style (CssPresentation::firsts)
+
+    // For a size query container: the size in px of its content box that layout last styled its content for, in the
+    // physical axes of `querySized` (CssContainerAncestor); the conditions that the styles of its content evaluated
+    // against it, since the rule set was built; and the physical axes whose size, or whether layout gives one, the
+    // container-relative lengths of its content read (CssContainerRead). A new size that changes none of the truths of
+    // those conditions and none of those axes restyles nothing.
+    PrVec2 querySize;
+    CssContainerAxisFlags querySized;
+    RawArray<CssPresentationQueryRead> queryReads;
+    CssContainerAxisFlags lengthAxes;
+    bool queriesSelf;               // a style of one of its pseudo-elements read its size
+
+    // For a size query container: a restyle that would have restyled every element of its flat subtree left them to
+    // layout, which gives the container its size first if it lays the container out (restyleContents), so that they are
+    // styled once, at that size. `contentsRematch` says that they also match again, and `contentsMade` that the restyle
+    // made the container's box, whose children's boxes are then all to be found.
+    bool contentsDeferred;
+    bool contentsRematch;
+    bool contentsMade;
+
+    // The element's style, or one of its pseudo-elements', evaluated a container query or a container-relative length,
+    // so a new size of a query container, or a change to which ancestors are query containers, may restyle it. It stays
+    // set for as long as the entry lives, which costs at most a restyle or a layout that changes nothing.
+    bool queries;
 };
 
 // A feature by which the descendants of an element that carry it are restyled at the next update. The features of one
@@ -522,6 +576,12 @@ struct CssPresentation {
     bool compositing;
 
     bool readsViewport;                      // a computed style resolved a length relative to the viewport's extent
+
+    // The ancestors that container queries select from, which the entries describe (nextAncestor), and whether a style
+    // has read the size of a query container (CssPresentationEntry::queries), without which no container's size or
+    // change restyles anything.
+    CssContainerSource containers;
+    bool queried;
     bool countsSiblings;                     // a tree-counting function read the structure (css-values-5)
 
     // Counts the siblings of the targets of keyframes whose values hold tree-counting functions, as the cascade's
@@ -588,8 +648,10 @@ struct CssPresentation {
     RawArray<CssPresentationSvg*> svgs;
     RawArray<CssPresentationSvg*> retiredSvgs;
 
-    // What lib/svg keeps for the presentation, and what the presentation notes for it while it does.
+    // What lib/svg keeps for the presentation, what brings the svg content up to date with the notes
+    // (cssPresentationSetSvgState), and what the presentation notes for it while it does.
     void* PR_NULLABLE svgState;
+    bool (*PR_NULLABLE svgUpdate)(PrCssPresentation* presentation);
     RawArray<CssPresentationSvgNote> svgNotes;
     bool svgInvalid;
     bool svgStale;                  // a record is new or stale since lib/svg last brought the records up to date
@@ -636,6 +698,13 @@ struct CssPresentation {
     // What scroll anchoring moved each container by since the last run of the scroll steps, summed over the layouts in
     // between. A container that layouts moved and moved back has not scrolled, and gets no scroll event.
     RawArray<PrLayoutScrollAdjustment> anchorMoves;
+
+    // The restyles of this update whose animations wait for its layout to settle (CssPresentationDeferredAnimation).
+    RawArray<CssPresentationDeferredAnimation> deferredAnimations;
+
+    // The size query containers whose content a restyle left to layout (CssPresentationEntry::contentsDeferred), each
+    // retained. The update restyles after layout the content of those that layout did not lay out.
+    RawArray<PrDomElement* PR_NONNULL> deferredContents;
 
     // The boxes in the margins of a paged presentation's pages (css_presentation_page.h).
     CssPageMargins pageMargins;
@@ -891,6 +960,11 @@ CssColorContext cssPresentationColorContext(PrCssPresentation* presentation, con
 // values brings them, or null for an element that the presentation does not style. The style is valid until the
 // presentation next restyles. Called on the presentation's thread, outside a restyle.
 const CssComputedStyle* PR_NULLABLE cssPresentationStyleCurrent(PrCssPresentation* presentation, const PrDomElement* element);
+
+// Restyles the content that the last restyle left to layout (CssPresentationEntry::contentsDeferred), at the sizes that
+// layout gave the containers last, for a reader of the styles before the layout. Called after
+// cssPresentationUpdateBoxes, outside a restyle.
+void cssPresentationRestyleDeferredContents(PrCssPresentation* presentation);
 
 // Styles the element again at the next update, with its pseudo-elements, because an effect that targets one of them
 // changed (CssPresentationHooks::effectChanged).

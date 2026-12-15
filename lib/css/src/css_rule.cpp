@@ -273,7 +273,7 @@ bool matchValue(const CssDeclaredName& name, CssParser* parser, const CssTokenSt
     if (name.property != PrCssProperty_Count)
         return cssParsePropertyValue(name.property, name.owner, &value, &parser->pool, &parser->match, out);
     if (name.descriptor != PrCssDescriptor_None)
-        return cssParseDescriptorValue(name.descriptor, &value, &parser->pool, &parser->match, out);
+        return cssParseDescriptorValue(name.descriptor, CssValueOwner_None, &value, &parser->pool, &parser->match, out);
     if (name.grammar != CssGrammarRoot_None)
         return cssParseValue(name.grammar, name.owner, &value, &parser->pool, &parser->match, out);
     return cssParseTokens(&value, &parser->pool, out);

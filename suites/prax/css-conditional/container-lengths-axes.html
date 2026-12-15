@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>A container for each axis</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .outer { container-type: size; width: 200px; height: 100px; }
+  .inner { container-type: inline-size; width: 120px; }
+  .bar { height: 20px; background: #d68a3c; color: white; font-size: 12px; line-height: 20px; padding-left: 4px; box-sizing: border-box; white-space: nowrap; }
+  .parent { font-size: 10cqi; line-height: 1; }
+  .parent div { background: #f6d7b4; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 7 Container Relative Lengths: the cqw, cqh, cqi, cqb, cqmin, cqmax units</div>
+  <h1>A container for each axis</h1>
+  <p class=pr-lede><q>The query container for each axis is the nearest ancestor container that accepts container size
+  queries on that axis.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-lengths">CSS Conditional Rules 5 §7</a></span>
+  An outer <code>size</code> container is 200 by 100; in it, an <code>inline-size</code> one, dashed, is 120 wide.</p>
+</header>
+
+<section>
+  <h2>Different containers</h2>
+  <p><q>In some cases cqi and cqb units on the same element will evaluate in relation to different query
+  containers.</q></p>
+  <figure>
+    <div class=pr-stage><div class=outer><div class="q inner"><div class=bar style="width: 50cqi">cqi</div><div class=bar style="width: 50cqb">cqb</div><div class=bar style="width: 50cqmin">cqmin</div><div class=bar style="width: 50cqmax">cqmax</div></div></div></div>
+    <figcaption>50cqi of the inner, 60; 50cqb of the outer, 50; their less, 50; their greater, 60.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Inherited as computed</h2>
+  <p><q>Child elements do not inherit the relative values as specified for their parent; they inherit the computed
+  values.</q> A parent in the outer container sets <code>font-size: 10cqi</code>, 20px; its child, light, is in the
+  inner container.</p>
+  <figure>
+    <div class=pr-stage><div class=outer><div class=parent>Aa<div class="q inner"><div>Aa</div></div></div></div></div>
+    <figcaption>Both lines are 20px text: the child does not take 10cqi of its own container, 12px.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

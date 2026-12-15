@@ -5816,6 +5816,54 @@ TEST_CASE("a paged view's first page takes the name of the root's start page val
     prHtmlViewSetPaged(v.view, nullptr, 0);
 }
 
+TEST_CASE("a read of a custom property in a new viewport lays out the content that its restyle left to layout") {
+    // The read restyles the document for the viewport that the view now has, which leaves the content of the container
+    // to layout. The length that the property computes reads the viewport, and no container's size.
+    Viewed v(R"(<style>
+        @property --w { syntax: "<length>"; inherits: false; initial-value: 0px }
+        html, body { margin: 0 }
+        #c { container-type: inline-size; width: 50vw }
+        #a { --w: 10vw }
+    </style><div id=c><div id=a></div></div>)");
+    v.frame();
+    auto read = [&] {
+        PrCssDeclarationName name = prCssDeclarationNameFromProperty(PrCssProperty_Count);
+        name.author = prRawStringExternal("--w");
+        PrRawString value = prCssStyleDeclarationGetPropertyValue(
+            prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(v.byId("a"), "")), &name);
+        String text(prRawStringView(&value));
+        prRawStringReset(&value);
+        return text;
+    };
+    CHECK(read() == "80px");
+    prHtmlViewSetViewport(v.view, PrVec2{1000, 600});
+    CHECK(read() == "100px");
+}
+
+TEST_CASE("a paged view's first page takes its name from content that a restyle left to layout") {
+    // A custom property on the root, set as the paper changes, restyles every element for the new page area, and the
+    // content of the container is left to layout, which lays it out in the first page's area that its page value names.
+    Viewed v(R"(<style>
+        @page { margin: 0 }
+        @page wide { size: 600px 200px }
+        html, body { margin: 0 }
+        #c { container-type: inline-size }
+        #a { width: 10vw; height: 10px; page: var(--p, auto) }
+    </style><div id=c><div id=a></div></div>)");
+    PrLayoutPageBox paper = prLayoutPageBoxDefault();
+    paper.extent = prLayoutVecFromPx(PrVec2{300, 200});
+    prHtmlViewSetPaged(v.view, &paper, 0);
+    REQUIRE(prHtmlViewPageCount(v.view) == 1);
+    CHECK(prLayoutUnitToPx(prHtmlViewPage(v.view, 0).box.extent.x) == 300);
+    paper.extent = prLayoutVecFromPx(PrVec2{400, 200});
+    prHtmlViewSetPaged(v.view, &paper, 0);
+    prDomElementSetAttribute(prDomDocumentElement(v.document()), "style", "--p: wide");
+    REQUIRE(prHtmlViewPageCount(v.view) == 1);
+    CHECK(prLayoutUnitToPx(prHtmlViewPage(v.view, 0).box.extent.x) == 600);
+    CHECK(prCssElementGetBoundingClientRect(v.byId("a")).width == 60.0);
+    prHtmlViewSetPaged(v.view, nullptr, 0);
+}
+
 TEST_CASE("a paged view starts a page wherever the used page value changes between siblings") {
     // The body forces no break by its break values. The page value of the first block differs from the body's, and the
     // text after the second block is an anonymous block box of the body's page value, so each starts a page. The white

@@ -3614,6 +3614,35 @@ bool cssAbsoluteLength(double number, PrCssUnit unit, const CssStyleContext& con
         case PrCssUnit_Svmax:
         case PrCssUnit_Lvmax:
         case PrCssUnit_Dvmax: scale = prF64Max(vw, vh); break;
+        case PrCssUnit_Cqw:
+        case PrCssUnit_Cqh:
+        case PrCssUnit_Cqi:
+        case PrCssUnit_Cqb:
+        case PrCssUnit_Cqmin:
+        case PrCssUnit_Cqmax: {
+            // The logical units map to physical axes in the element's writing mode, which its font group holds once
+            // computed, and its parent's holds before then.
+            const CssComputedStyle* writing = context.font.style;
+            bool across = writing == nullptr ||
+                cssComputedFirstKeyword(writing, PrCssProperty_WritingMode) == PrCssKeyword_HorizontalTb;
+            auto axis = [&](bool vertical) {
+                double px = 0;
+                if (context.containers != nullptr && context.containers->sizeFn(context.containers->context, vertical, &px))
+                    return px / 100;
+                if (context.readsViewport != nullptr)
+                    *context.readsViewport = true;
+                return vertical ? vh : vw;
+            };
+            if (unit == PrCssUnit_Cqw || unit == PrCssUnit_Cqh)
+                scale = axis(unit == PrCssUnit_Cqh);
+            else if (unit == PrCssUnit_Cqi || unit == PrCssUnit_Cqb)
+                scale = axis((unit == PrCssUnit_Cqb) == across);
+            else if (unit == PrCssUnit_Cqmin)
+                scale = prF64Min(axis(false), axis(true));
+            else
+                scale = prF64Max(axis(false), axis(true));
+            break;
+        }
         default:
             scale = cssUnitScale(unit);
             // An absolute unit has a scale. The context cannot resolve any other unit.

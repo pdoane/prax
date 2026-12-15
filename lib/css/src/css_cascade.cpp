@@ -195,6 +195,9 @@ struct Filing {
 
     // The innermost @scope rule around the rules being filed (CssRuleSet::scopes), or kCssScopeNone.
     uint32_t scope = kCssScopeNone;
+
+    // The innermost @container rule around the rules being filed (CssRuleSet::containers), or kCssContainerNone.
+    uint32_t container = kCssContainerNone;
 };
 
 // Returns the index of the layer that `name` names, and appends the layer in layer order if it is new.
@@ -266,9 +269,52 @@ PR_FORCE_INLINE uint32_t ancestorFeature(const PrCssSelectors* selectors, const 
     }
 }
 
-// Calls `visit(name, substitutes)` with the name of the attribute that each attr() in the block's declarations names,
-// or with the empty view for an attr() whose name another function gives. `substitutes` is true for an attr() whose
-// type() substitutes the attribute's value, which can read further attributes (attrValue).
+// Calls `visit(name, substitutes)` with the name of the attribute that each attr() in `text`, the text of tokens,
+// names, or with the empty view for an attr() whose name another function gives. `substitutes` is true for an attr()
+// whose type() substitutes the attribute's value, which can read further attributes (attrValue).
+template <typename Visit>
+void eachAttrReadIn(PrStringView text, Visit visit) {
+    for (size_t at = 0; at < text.size; ++at) {
+        size_t past = skipOpaque(text, at);
+        if (past != at) {
+            at = past - 1;
+            continue;
+        }
+        size_t length = 0;
+        if (prAsciiLower(text.data[at]) != 'a' || substitutionAt(text, at, &length) != Substitution_Attr)
+            continue;
+        size_t start = at + length;
+        while (start < text.size && (prAsciiIsSpace(text.data[start]) || text.data[start] == '|'))
+            ++start;
+        auto isNameByte = [](char c) {
+            return prAsciiIsLetter(c) || prAsciiIsDigit(c) || c == '-' || c == '_' || uint8_t(c) >= 0x80;
+        };
+        size_t end = start;
+        while (end < text.size && isNameByte(text.data[end]))
+            ++end;
+            // The type, up to the fallback or the end of the arguments. A type that a function gives may be a type().
+        size_t typeEnd = end;
+        bool nested = false;
+        for (uint32_t nesting = 0; typeEnd < text.size; ++typeEnd) {
+            char c = text.data[typeEnd];
+            if (c == '(') {
+                ++nesting;
+                nested = true;
+            } else if (c == ')' && nesting-- == 0) {
+                break;
+            } else if (c == ',' && nesting == 0) {
+                break;
+            }
+        }
+        PrStringView type = prStringTrim(PrStringView{text.data + end, typeEnd - end});
+        bool substitutes = nested ||
+            !(type.size == 0 || prAsciiEqualsFold(type, "raw-string") || prAsciiEqualsFold(type, "number") ||
+                prAsciiEqualsFold(type, "%") || cssUnitFromText(type) != PrCssUnit_Unknown);
+        visit(PrStringView{text.data + start, end - start}, substitutes);
+    }
+}
+
+// Calls `visit` as eachAttrReadIn does for each attr() in the block's declarations.
 template <typename Visit>
 void eachAttrRead(const CssDeclarationBlock* block, Visit visit) {
     const CssDeclaration* declarations = cssDeclarations(block);
@@ -277,48 +323,9 @@ void eachAttrRead(const CssDeclarationBlock* block, Visit visit) {
         if (declarations[i].valueCount != 1)
             continue;
         CssValueRun run = cssDeclarationValue(block, &declarations[i]);
-        if (run.count != 1 || run.values[0].kind != PrCssValueKind_Tokens ||
-                (run.values[0].aux & CssValueAuxFlag_ReadsAttributes) == 0)
-            continue;
-        PrStringView text = cssValueText(run, run.values);
-        for (size_t at = 0; at < text.size; ++at) {
-            size_t past = skipOpaque(text, at);
-            if (past != at) {
-                at = past - 1;
-                continue;
-            }
-            size_t length = 0;
-            if (prAsciiLower(text.data[at]) != 'a' || substitutionAt(text, at, &length) != Substitution_Attr)
-                continue;
-            size_t start = at + length;
-            while (start < text.size && (prAsciiIsSpace(text.data[start]) || text.data[start] == '|'))
-                ++start;
-            auto isNameByte = [](char c) {
-                return prAsciiIsLetter(c) || prAsciiIsDigit(c) || c == '-' || c == '_' || uint8_t(c) >= 0x80;
-            };
-            size_t end = start;
-            while (end < text.size && isNameByte(text.data[end]))
-                ++end;
-            // The type, up to the fallback or the end of the arguments. A type that a function gives may be a type().
-            size_t typeEnd = end;
-            bool nested = false;
-            for (uint32_t nesting = 0; typeEnd < text.size; ++typeEnd) {
-                char c = text.data[typeEnd];
-                if (c == '(') {
-                    ++nesting;
-                    nested = true;
-                } else if (c == ')' && nesting-- == 0) {
-                    break;
-                } else if (c == ',' && nesting == 0) {
-                    break;
-                }
-            }
-            PrStringView type = prStringTrim(PrStringView{text.data + end, typeEnd - end});
-            bool substitutes = nested ||
-                !(type.size == 0 || prAsciiEqualsFold(type, "raw-string") || prAsciiEqualsFold(type, "number") ||
-                    prAsciiEqualsFold(type, "%") || cssUnitFromText(type) != PrCssUnit_Unknown);
-            visit(PrStringView{text.data + start, end - start}, substitutes);
-        }
+        if (run.count == 1 && run.values[0].kind == PrCssValueKind_Tokens &&
+                (run.values[0].aux & CssValueAuxFlag_ReadsAttributes) != 0)
+            eachAttrReadIn(cssValueText(run, run.values), visit);
     }
 }
 
@@ -787,6 +794,7 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
             .tree = f.tree,
             .depth = f.depth,
             .scope = f.scope,
+            .container = f.container,
             .rank = rankOf(f.origin, f.depth, layer, c->specificity),
             .ancestors = {},
             .anyAncestor = {},
@@ -1430,6 +1438,44 @@ PrStringView sheetBase(const CssSheetData* PR_NULLABLE sheet) {
     return sheet != nullptr && !prRawStringIsNull(&sheet->href) ? prRawStringView(&sheet->href) : PrStringView{};
 }
 
+// Records that a change to an attribute that an attr() in the container query `prelude` reads of a query container
+// restyles the subtree of the element that carries it, below which are the elements whose conditions read it. An attr()
+// whose name another function gives, or whose value it substitutes, can read any attribute.
+void fileQueryAttrReads(CssRuleSet* set, CssValueRun prelude) {
+    for (uint32_t i = 0; i < prelude.count; ++i) {
+        const CssValueNode* value = &prelude.values[i];
+        if (value->kind != PrCssValueKind_Tokens || (value->aux & CssValueAuxFlag_ReadsAttributes) == 0)
+            continue;
+        eachAttrReadIn(cssValueText(prelude, value), [&](PrStringView name, bool substitutes) {
+            if (name.size != 0 && !substitutes)
+                invalidate(set, cssFeatureHash(CssFeature_Attribute, name), Reach{true, false, false, true, 0});
+            else
+                set->reads.global = true;
+        });
+    }
+}
+
+// Files the rules of an @container rule, whose style rules apply only where its conditions hold
+// (css-conditional-5/#container-rule). The rules that it holds which are not style rules, such as @keyframes and
+// @layer, apply as if it were not there.
+void fileContainer(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView prefix) {
+    CssRuleSet* set = f.set;
+    uint32_t first = set->containerConditions.count;
+    cssContainerConditionsAppend(rule, set->containers.count, &set->containerConditions);
+    uint32_t outer = f.container;
+    f.container = set->containers.count;
+    set->containers.push(CssFiledContainer{
+        .rule = rule,
+        .tree = filedShadowTree(f),
+        .outer = outer,
+        .first = first,
+        .count = set->containerConditions.count - first,
+    });
+    fileQueryAttrReads(set, cssValueListRun(&rule->prelude));
+    fileRules(f, rule->children, layer, prefix);
+    f.container = outer;
+}
+
 void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView prefix) {
     switch (kCssAtRuleAlias[rule->atRule]) {
         case CssAtRule_Media:
@@ -1476,6 +1522,9 @@ void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView
         }
         case CssAtRule_Scope:
             fileScope(f, rule, layer, prefix);
+            break;
+        case CssAtRule_Container:
+            fileContainer(f, rule, layer, prefix);
             break;
         case CssAtRule_CounterStyle:
             f.set->counterStyleRules.push(CssFiledCounterStyle{rule, filedShadowTree(f)});
@@ -3705,8 +3754,15 @@ CssParser* parserOf(CssCascadeScratch& s) {
 struct ComputedLookup {
     const CssCustomProperties* PR_NULLABLE custom;
     const PrDomElement* PR_NULLABLE element;
-    CssCascadeScratch* PR_NULLABLE scratch; // the element's cascade, which the conditions of an if() read
+    CssCascadeScratch* PR_NULLABLE scratch; // the cascade of the element styled, which the conditions of an if() read
     PrStringView property;                  // the name of the property whose value is substituted
+
+    // What the conditions of an if() compute in, the custom properties that `inherit` reads in them, and where they
+    // record that they read those.
+    const CssStyleContext* PR_NULLABLE context;
+    const CssCustomProperties* PR_NULLABLE parent;
+    bool* PR_NULLABLE readsParent;
+
     CssFontUnits relevant;                  // the units of the deferred custom properties that close a cycle
     CssCustomTraits traits;                 // of what the substitutions replaced and read
     bool cycled;                            // a reference closed a cycle
@@ -3718,17 +3774,17 @@ struct ComputedLookup {
     Conditions conditions() {
         CssCascadeScratch& s = *scratch;
         early = randomScope(s, property, "ua-early-", &randoms);
-        CssStyleContext style = *s.conditionContext;
+        CssStyleContext style = *context;
         style.random = &early;
         return Conditions{
             .parser = parserOf(s),
             .registry = &s.set->registry,
-            .parent = s.parentCustom,
+            .parent = parent,
             .style = style,
             .media = s.set->environment,
             .mediaReads = &s.mediaReads,
             .traits = &traits,
-            .readsParent = &s.readsParentCustom,
+            .readsParent = readsParent,
             .fontUnits = nullptr,
             .random = &early,
         };
@@ -3892,6 +3948,152 @@ void settle(CssCascadeScratch& s, CssStyleGroup group, const CssCustomProperties
     }
 }
 
+// --- Container queries ---
+
+// The truth of an @container rule that the element has not been evaluated against (CssCascadeScratch::containerTruths).
+constexpr CssTruth kUnevaluated = CssTruth(CssTruth_True + 1);
+
+// Evaluates the style() query at `index` of an @container rule's prelude against the computed custom properties of its
+// query container (css-conditional-5/#style-container). A value that the query names computes as the container's own
+// value of the property would, in `style`.
+CssTruth containerStyle(void* PR_NULLABLE context, CssValueRun prelude, uint32_t index,
+        const CssComputedStyle* container, const CssStyleContext& style) {
+    CssCascadeScratch& s = *static_cast<CssCascadeScratch*>(context);
+    const CssCustomProperties* custom = container->custom;
+    CssStyleQuerySource source{
+        .readFn = [](void* PR_NULLABLE properties, PrStringView name, PrTextBuffer* out) -> CssStyleRead {
+            PrStringView value{};
+            if (!cssCustomValue(*static_cast<const CssCustomProperties* const*>(properties), name, &value))
+                return CssStyleRead_Invalid;
+            prTextBufferAppend(out, value);
+            return CssStyleRead_Value;
+        },
+        .context = &custom,
+        .parent = nullptr,
+        .registry = &s.set->registry,
+        .parser = cssCascadeParser(&s),
+        .style = style,
+        .cycle = false,
+        .readParent = false,
+        .fontUnits = 0,
+    };
+    return cssStyleQueryEvaluate(cssValueSubtree(prelude, index + 1), &source);
+}
+
+// Substitutes the arbitrary substitution functions of a value in a container query against the query container
+// (CssContainerReader::substituteFn): var() reads its computed custom properties, and attr() its attributes.
+bool containerSubstitute(void* PR_NULLABLE context, const CssContainerAncestor& container,
+        const CssCustomProperties* PR_NULLABLE parent, const CssStyleContext& style, PrStringView text, PrTextBuffer* out) {
+    CssCascadeScratch* scratch = static_cast<CssCascadeScratch*>(context);
+    ComputedLookup lookup{
+        .custom = container.style->custom,
+        .element = container.element,
+        .scratch = scratch,
+        .property = PrStringView{},
+        .context = &style,
+        .parent = parent,
+        .readsParent = nullptr,
+    };
+    return substitute(out, text, lookup);
+}
+
+// Counts the siblings of a query container for the tree-counting functions of a container query
+// (CssContainerReader::countFn). The element whose condition it is sits below the container, so a change to the
+// container's siblings restyles their subtrees.
+uint32_t containerSiblings(void* PR_NULLABLE context, const PrDomElement* container, const PrDomNode* PR_NULLABLE tree,
+        PrCssKeyword function) {
+    CssCascadeScratch& s = *static_cast<CssCascadeScratch*>(context);
+    s.readsElement = true;
+    s.readsSiblings = true;
+    uint32_t count = cssSiblingCount(&s.siblings, container, tree, function, &s.structure);
+    if (s.structure.count != 0 && s.structure.last().node == container->parent)
+        s.structure.last().flags |= DomStructureFlag_Descendants;
+    return count;
+}
+
+// Returns the reader of what the conditions of a container query read besides their containers' sizes.
+CssContainerReader containerReader(CssCascadeScratch& s) {
+    return CssContainerReader{
+        .styleFn = containerStyle,
+        .substituteFn = containerSubstitute,
+        .countFn = containerSiblings,
+        .parser = cssCascadeParser(&s),
+        .context = &s,
+    };
+}
+
+// Returns true if the conditions of the @container rule at `rule`, and of each rule around it, hold for the element
+// that `context` describes: one condition of each rule is true. Each rule is evaluated once per element. Each condition
+// that reads the size of the container that it selects is recorded (CssCascadeScratch::containerReads).
+bool containerHolds(const CssRuleSet* set, CssCascadeScratch& s, uint32_t rule, const CssContainerContext& context) {
+    for (uint32_t at = rule; at != kCssContainerNone; at = set->containers.data[at].outer) {
+        CssTruth& truth = s.containerTruths.data[at];
+        if (truth == kUnevaluated) {
+            const CssFiledContainer& container = set->containers.data[at];
+            CssValueRun prelude = cssValueListRun(&container.rule->prelude);
+            CssContainerContext ruled = context;
+            ruled.tree = container.tree;
+            truth = CssTruth_False;
+            for (uint32_t i = 0; i < container.count && truth != CssTruth_True; ++i) {
+                uint32_t index = container.first + i;
+                const CssContainerClause& condition = set->containerConditions.data[index];
+                CssContainerAncestor selected{};
+                CssTruth evaluated = cssContainerConditionEvaluate(condition, prelude, ruled, &selected);
+                // A condition of a container's size reads its truth there. Any other, or one that selected no
+                // container, is decided by which ancestors are containers, which the reader records.
+                bool sized = condition.axes != 0 && selected.element != nullptr;
+                s.containerReads.push(CssContainerRead{
+                    .reader = context.first.element,
+                    .container = sized ? selected.element : nullptr,
+                    .condition = sized ? index : kCssContainerNone,
+                    .truth = evaluated,
+                });
+                truth = evaluated > truth ? evaluated : truth;
+            }
+        }
+        if (truth != CssTruth_True)
+            return false;
+    }
+    return true;
+}
+
+// Drops from the scratch's candidates the entries whose container queries do not hold for the element that `input`
+// describes, and keeps every candidate in `selected` if any is inside an @container rule
+// (CssCascadeScratch::queriesContainers).
+void applyContainers(const CssRuleSet* set, CssCascadeScratch& s, const CssCascadeInput& input) {
+    s.queriesContainers = false;
+    if (set->containers.count == 0)
+        return;
+    uint32_t i = 0;
+    while (i < s.candidates.count && set->entries.data[s.candidates.data[i]].container == kCssContainerNone)
+        ++i;
+    if (i == s.candidates.count)
+        return;
+    s.queriesContainers = true;
+    s.selected.clear();
+    s.selected.append(s.candidates.span());
+    s.containerTruths.resize(set->containers.count);
+    prMemFill(s.containerTruths.data, kUnevaluated, s.containerTruths.count);
+    CssContainerReader reader = containerReader(s);
+    CssContainerContext context{
+        .source = input.containers,
+        .first = CssContainerAncestor{.element = input.element, .self = input.pseudo != CssPseudo_None},
+        .root = input.rootFont,
+        .viewport = input.viewport,
+        .readsViewport = &s.readsViewport,
+        .reader = &reader,
+        .reads = &s.containerReads,
+    };
+    uint32_t kept = i;
+    for (; i < s.candidates.count; ++i) {
+        uint32_t entry = s.candidates.data[i];
+        uint32_t container = set->entries.data[entry].container;
+        if (container == kCssContainerNone || containerHolds(set, s, container, context))
+            s.candidates.data[kept++] = entry;
+    }
+    s.candidates.count = kept;
+}
+
 // Returns the value that a winning declaration gives the longhand it declares, with its substitutions made. The result
 // is a run of the longhand's value, or the empty run if the declaration is invalid at computed-value time
 // (css-values-5/#invalid-at-computed-value-time).
@@ -3906,7 +4108,15 @@ CssValueRun declaredValue(CssCascadeScratch& s, const CssCascaded& cascaded, con
     PrCssProperty declared = cascaded.declaration->property;
     bool parsed = declared != property && s.shorthand == cascaded.declaration;
     prTextBufferClear(&s.text);
-    ComputedLookup lookup{.custom = custom, .element = s.element, .scratch = &s, .property = cssPropertyName(declared)};
+    ComputedLookup lookup{
+        .custom = custom,
+        .element = s.element,
+        .scratch = &s,
+        .property = cssPropertyName(declared),
+        .context = s.conditionContext,
+        .parent = s.parentCustom,
+        .readsParent = &s.readsParentCustom,
+    };
     if (s.customDeferred)
         lookup.relevant = cycleUnits(declared, s.root);
     // Each longhand that reads the shorthand's substitution reads what the substitution read, element included.
@@ -4654,6 +4864,28 @@ const CssCustomProperties* PR_NULLABLE customSet(CssCascadeScratch& s, CssStyleT
     return made;
 }
 
+// Gives a container-relative length of the style that the scratch `context` computes the size of its query container in
+// one physical axis (CssContainerLengths), and records what that read.
+bool containerLength(void* PR_NULLABLE context, bool vertical, double* px) {
+    CssCascadeScratch& s = *static_cast<CssCascadeScratch*>(context);
+    const CssCascadeInput& input = *s.lengthInput;
+    s.readsElement = true;
+    s.readsContainers = true;
+    CssContainerAncestor first{.element = input.element, .self = input.pseudo != CssPseudo_None};
+    CssContainerAxisFlags axis = vertical ? CssContainerAxisFlag_Height : CssContainerAxisFlag_Width;
+    return cssContainerLengthSelect(*input.containers, first, axis, input.element, &s.containerReads, px);
+}
+
+// Returns what resolves the container-relative lengths of the style that the scratch computes for `input`, or null if
+// the input gives no ancestors, so that they resolve against the small viewport.
+const CssContainerLengths* PR_NULLABLE containerLengthsOf(CssCascadeScratch& s, const CssCascadeInput& input) {
+    if (input.containers == nullptr)
+        return nullptr;
+    s.lengthInput = &input;
+    s.containerLengths = CssContainerLengths{containerLength, &s};
+    return &s.containerLengths;
+}
+
 // Returns the computed custom properties of the element of `input`, with `parent`, those that it inherits, under them.
 // A registered value relative to the element's font is resolved as written, and the scratch keeps the declarations to
 // resolve them again in that font (finishCustom). Sets `*readsViewport` if a registered value read the viewport.
@@ -4672,6 +4904,7 @@ const CssCustomProperties* PR_NULLABLE customProperties(CssCascadeScratch& s, Cs
     context.root = input.parent != nullptr ? input.rootFont : kCssInitialFontBases;
     context.viewport = input.viewport;
     context.readsViewport = readsViewport;
+    context.containers = containerLengthsOf(s, input);
     context.counting = &s.counting;
     // Until the element's font is known, the conditions of the values that compute before it read the parent's.
     s.parentContext = context;
@@ -5502,7 +5735,7 @@ void copyIndex(CssRuleIndex& to, const CssRuleIndex& from) {
 void copyRuleSet(CssRuleSet* to, const CssRuleSet* from) {
     PR_ASSERT(from->layers.count == 0 && from->keyframes.count == 0 && from->anchors.anchors.count == 0 &&
         from->counterStyleRules.count == 0 && from->treeFamilies.count == 0 && from->propertyRules.count == 0 &&
-        from->scopes.count == 0 && from->scopeRoot == nullptr);
+        from->scopes.count == 0 && from->scopeRoot == nullptr && from->containers.count == 0);
     to->document = from->document;
     to->entries.append(from->entries.span());
     for (uint32_t p = 0; p < CssPseudo_Count; ++p)
@@ -5553,6 +5786,7 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     else
         context.parentColor = PrColor{0, 0, 0, 1};
     context.viewport = input.viewport;
+    context.containers = containerLengthsOf(s, input);
     context.counting = &s.counting;
     // Tracks whether this style reads the viewport. The scratch also records this for every style since it last forgot
     // the tree.
@@ -5809,7 +6043,7 @@ bool cssRuleSubjectFeatures(const CssRuleData* rule, RawArray<uint32_t>* out) {
     } else {
         bool holds = rule->kind == CssRuleDataKind_At && rule->block &&
             (rule->atRule == CssAtRule_Media || rule->atRule == CssAtRule_Supports || rule->atRule == CssAtRule_Layer ||
-                rule->atRule == CssAtRule_Scope);
+                rule->atRule == CssAtRule_Container || rule->atRule == CssAtRule_Scope);
         if (!holds)
             return false;
     }
@@ -5917,6 +6151,8 @@ void cssRuleSetReset(CssRuleSet* set) {
     set->slotted.reset();
     set->lists.reset();
     set->scopes.reset();
+    set->containers.reset();
+    set->containerConditions.reset();
     cssSelectorsDestroy(set->scopeRoot);
     set->scopeRoot = nullptr;
     set->document = nullptr;
@@ -5966,6 +6202,24 @@ void cssCascadeMemoReset(CssCascadeMemo* memo) {
     *memo = CssCascadeMemo{};
 }
 
+CssTruth cssCascadeContainerQuery(const CssRuleSet* set, CssCascadeScratch* scratch, uint32_t condition,
+        const CssContainerSource* source, const CssContainerAncestor& container, CssFontBases rootFont,
+        CssViewport viewport) {
+    follow(*scratch, set);
+    CssContainerReader reader = containerReader(*scratch);
+    const CssContainerClause& clause = set->containerConditions.data[condition];
+    CssContainerContext context{
+        .source = source,
+        .first = container,
+        .root = rootFont,
+        .viewport = viewport,
+        .reader = &reader,
+        .tree = set->containers.data[clause.rule].tree,
+    };
+    CssValueRun prelude = cssValueListRun(&set->containers.data[clause.rule].rule->prelude);
+    return cssContainerQueryEvaluate(clause, prelude, container, context);
+}
+
 const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* builder, CssCascadeScratch* scratch,
         const CssCascadeInput& input) {
     CssCascadeScratch& s = *scratch;
@@ -5976,6 +6230,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     s.flags = 0;
     s.passThrough = 0;
     s.readsElement = false;
+    s.readsContainers = false;
     s.readsSiblings = false;
     s.counting = CssTreeCounting{countSiblings, &s};
     s.countingTree = nullptr;
@@ -5986,6 +6241,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     } else {
         match(set, s, input.element, set->filed[input.pseudo]);
     }
+    applyContainers(set, s, input);
     // An element's inline style and presentational hints are not its pseudo-elements', and are rolled back with the
     // author origin.
     bool own = input.pseudo == CssPseudo_None && !input.userAgentOnly;
@@ -6153,7 +6409,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     bool measured = (style->flags & CssStyleFlag_Metrics) != 0;
     if (slot != nullptr && !measured && !s.readsElement)
         store(*slot, hash, sharedId, widget, parentAppearance, s, input, style, readsViewport, readsFont);
-    if (memo != nullptr && !measured && !s.readsSiblings)
+    if (memo != nullptr && !measured && !s.readsSiblings && !s.readsContainers)
         remember(memo, set, s, input, style, sharedId, widget, readsViewport);
     else if (memo != nullptr)
         cssCascadeMemoClear(memo);
@@ -6338,6 +6594,9 @@ void cssCascadeScratchReset(CssCascadeScratch* scratch) {
     scratch->set = nullptr;
     scratch->candidates.reset();
     scratch->proximities.reset();
+    scratch->selected.reset();
+    scratch->containerTruths.reset();
+    scratch->containerReads.reset();
     scratch->visited.reset();
     scratch->scopeMemos.reset();
     scratch->scopeMemoIndex.reset();

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>No eligible container</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { container-type: inline-size; width: 200px; }
+  @container (width > 0px) { .u1 { background: #4f81bd; color: white; } }
+  @container not (width > 9999px) { .u2 { background: #4f81bd; color: white; } }
+  @container (width > 0px) or (foo: bar) { .u3 { background: #4f81bd; color: white; } }
+  @container not (foo: bar) { .u4 { background: #4f81bd; color: white; } }
+  @container (width > 0px) or (height > 0px) { .u5 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.4 Container Queries: the @container rule</div>
+  <h1>No eligible container</h1>
+  <p class=pr-lede><q>If no ancestor is an eligible query container, then the container query is unknown for that
+  element.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-rule">CSS Conditional Rules 5 §5.4</a></span>
+  An unknown query does not apply its rules, and <code>not</code> of unknown is unknown.</p>
+</header>
+
+<section>
+  <h2>No container at all</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="t u1">(width > 0px)</div><div class="t u2">not (width > 9999px)</div></div>
+    <figcaption>Grey and grey.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>A container that answers some features, but not all</h2>
+  <p><q>If the &lt;container-query> contains unknown or unsupported container features, no query container will be
+  selected for that &lt;container-condition>.</q> The rows are in an <code>inline-size</code> container 200 wide,
+  dashed.</p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class="q c"><div class="t u1">(width > 0px)</div><div class="t u3">(width > 0px) or (foo: bar)</div><div class="t u4">not (foo: bar)</div><div class="t u5">(width > 0px) or (height > 0px)</div></div></div>
+    <figcaption>Blue; grey and grey, as <code>foo</code> is no feature; grey, as no container answers for
+    height. <span class=pr-flag>Firefox</span> blue for the second.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

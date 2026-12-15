@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The stuck feature</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .scroller { height: 80px; overflow: auto; }
+  .scroller .pad { height: 40px; }
+  .scroller .tall { height: 200px; }
+  .sticky { position: sticky; top: 0; container-type: scroll-state; }
+  @container scroll-state(stuck: top) { .st1 { background: #4f81bd; color: white; } }
+  @container scroll-state(stuck: none) { .st2 { background: #4f81bd; color: white; } }
+  @container scroll-state(stuck: block-start) { .st3 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.3.2 Sticky positioning: the stuck feature</div>
+  <h1>The stuck feature</h1>
+  <p class=pr-lede><q>The stuck container feature queries whether a sticky positioned container is visually shifted to
+  stay inside the sticky view rectangle for the given edge.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#stuck">CSS Conditional Rules 5 §6.3.2</a></span>
+  Each scroller is 80 tall; 40 below its top is a dashed container with <code>position: sticky; top: 0;
+  container-type: scroll-state</code>.</p>
+</header>
+
+<section>
+  <h2>Stuck to the top, and not</h2>
+  <figure class=pr-erratum>
+    <div class=pr-stage><div class="scroller" id=scrolled><div class=pad></div><div class="q sticky"><div class="t st1">stuck: top</div><div class="t st2">stuck: none</div><div class="t st3">stuck: block-start</div></div><div class=tall></div></div></div>
+    <figcaption>Scrolled by 60 at load, so the container is shifted down 20 to stay at the top: blue, grey, blue.
+    <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> grey for each.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage><div class="scroller"><div class=pad></div><div class="q sticky"><div class="t st1">stuck: top</div><div class="t st2">stuck: none</div><div class="t st3">stuck: block-start</div></div><div class=tall></div></div></div>
+    <figcaption>Not scrolled, so not shifted: grey, blue, and grey below the scrollport.
+    <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> grey for each.</figcaption>
+  </figure>
+</section>
+
+<script>document.getElementById("scrolled").scrollTop = 60;</script>
+</body>
+</html>

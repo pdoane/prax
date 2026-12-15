@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Global rules in container queries</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  @container (width > 9999px) {
+    @font-face { font-family: "Inside Container"; src: url(../../../third_party/fonts/Literata.ttf) format("truetype"); }
+    @keyframes inside-container { from, to { background: #4f81bd; } }
+  }
+  .face { padding: 0 6px; font: 24px/40px "Inside Container", "PR Noto Sans Mono"; }
+  .anim { height: 20px; background: #e4e7ec; animation: inside-container 1s infinite; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.4 Container Queries: the @container rule</div>
+  <h1>Global rules in container queries</h1>
+  <p class=pr-lede><q>Global, name-defining at-rules such as @keyframes or @font-face or @layer that are defined inside container
+  queries are not constrained by the container query conditions.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-rule">CSS Conditional Rules 5 §5.4</a></span>
+  Each rule here is in <code>@container (width > 9999px)</code>, which is false for every element.</p>
+</header>
+
+<section>
+  <h2>@font-face and @keyframes</h2>
+  <figure>
+    <div class=pr-stage><div class=face>Fragile</div></div>
+    <figcaption>The family is Literata, falling back to Noto Sans Mono: Literata, a serif.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-motion"><div class=anim></div></div>
+    <figcaption>The box runs keyframes that hold it blue: blue throughout.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -19,6 +19,7 @@
 #include "pr/string_view.h"
 #include "pr/text_harfbuzz.h"
 
+#include "layout/src/layout_tree.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 
@@ -52,7 +53,8 @@ inline Fixture* PR_NULLABLE& currentFixture() {
     return current;
 }
 
-// A tree over Arimo, the default family. Arimo is aliased (prFontIsAliased) if `aliased` is set.
+// A tree over Arimo, the default family, which styles the content of size query containers with `styler`. Arimo is
+// aliased (prFontIsAliased) if `aliased` is set.
 struct Fixture {
     Fixture* PR_NULLABLE previous = currentFixture();
     PrFontSet* fonts = prFontSetCreate(nullptr);
@@ -67,7 +69,7 @@ struct Fixture {
     };
     Array<Made> made;
 
-    explicit Fixture(bool aliased = false) {
+    explicit Fixture(bool aliased = false, PrLayoutStyler styler = {}) {
         PrStringView path = PR_FONTS_DIR "/Arimo-Regular.ttf";
         const PrFont* PR_NULLABLE font = nullptr;
         PrFontDerivation derivation = prFontDerivationDefault();
@@ -80,8 +82,12 @@ struct Fixture {
         prFontSetSetDefaultFamily(fonts, prFontFamilyFromName("Arimo"));
         PrTextFontDesc defaultFontDesc{.set = fonts, .style = prFontStyleDefault()};
         PrTextFont* defaultFont = prTextFontCreate(&defaultFontDesc);
-        PrLayoutTreeDesc desc{.font = defaultFont, .shaper = shaper, .targetPixelRatio = 1};
+        PrLayoutTreeDesc desc{.font = defaultFont, .shaper = shaper, .targetPixelRatio = 1, .styler = styler};
         tree = prLayoutTreeCreate(&desc);
+#if PR_ASSERTIONS
+        // Every layout path is checked for references that a styler's changes would leave stale.
+        layoutTreeSetRelocatesEachBox(tree, true);
+#endif
         // The default font is textFont's font of its size and nothing else, so that text in the default style is set in
         // one font.
         made.push(Made{keyOf(defaultFontDesc.style.size, {}, 0, kPrFontWeightNormal), defaultFont});

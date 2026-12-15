@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The scrolled feature</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .sc { height: 80px; overflow: auto; container-type: scroll-state; }
+  .sc .tall { height: 300px; }
+  .sc .tall > .t { position: sticky; top: 0; }
+  @container scroll-state(scrolled: bottom) { .b { background: #4f81bd; color: white; } }
+  @container scroll-state(scrolled: top) { .tp { background: #4f81bd; color: white; } }
+  @container scroll-state(scrolled: y) { .y { background: #4f81bd; color: white; } }
+  @container scroll-state(scrolled: none) { .n { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.3.5 Scrolled: the scrolled feature</div>
+  <h1>The scrolled feature</h1>
+  <p class=pr-lede><q>For a query container that is a scroll container, the scrolled container feature queries the
+  direction of its most recent relative scroll.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#scrolled">CSS Conditional Rules 5 §6.3.5</a></span>
+  Each scroller is 80 tall, dashed, with <code>container-type: scroll-state</code>; its row sticks to its top.</p>
+</header>
+
+<section>
+  <h2>A relative scroll</h2>
+  <figure class=pr-erratum>
+    <div class=pr-stage><div class="q sc" id=by><div class=tall><div class=t><span class=b>bottom</span> <span class=tp>top</span> <span class=y>y</span> <span class=n>none</span></div></div></div></div>
+    <figcaption><code>scrollBy(0, 40)</code> at load, a relative scroll down: bottom and y blue. <span class=pr-flag>Safari</span>
+    <span class=pr-flag>Firefox</span> all grey.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class=pr-stage><div class="q sc" id=to><div class=tall><div class=t><span class=b>bottom</span> <span class=tp>top</span> <span class=y>y</span> <span class=n>none</span></div></div></div></div>
+    <figcaption><code>scrollTo(0, 40)</code>, an absolute scroll: <q>has not had a relative scroll yet</q>, so none
+    blue. <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> all grey.</figcaption>
+  </figure>
+  <p>Scroll either figure with the wheel or the arrow keys: up turns top and y blue, down bottom and y.</p>
+</section>
+
+<script>
+  document.getElementById("by").scrollBy(0, 40);
+  document.getElementById("to").scrollTo(0, 40);
+</script>
+</body>
+</html>

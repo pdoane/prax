@@ -541,16 +541,21 @@ inline bool layoutMayHaveContainmentEffects(const PrLayoutBoxStyle& box) {
         layoutDisplayTakesContainment(box.display);
 }
 
+// Returns true if a box styled by `box` is a size query container (PrLayoutBoxStyle::containerType).
+inline bool layoutIsSizeContainer(const PrLayoutBoxStyle& box) {
+    return box.containerType != PrLayoutContainerType_Normal;
+}
+
 // Returns true if the box of `node` styled by `style` must establish an independent formatting context, and so is no
 // subgrid (css-grid-2/#subgrid-listing): it has layout or paint containment (layoutIsContainedAs), or it is a size
-// query container (PrLayoutBoxStyle::sizeQueries).
+// query container (PrLayoutBoxStyle::containerType).
 inline bool layoutForcesIndependentContextAs(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutStyleIndex style) {
-    return layoutBoxStyle(tree->styles, style).sizeQueries || layoutIsContainedAs(tree, node, style);
+    return layoutIsSizeContainer(layoutBoxStyle(tree->styles, style)) || layoutIsContainedAs(tree, node, style);
 }
 
 // Returns true if a box styled by `box` establishes a block formatting context for its content whatever its node and
 // its containing block: a float, a box out of flow, a scroll container, flow-root, inline-block, an outside marker, a
-// flex or grid container, a table, a table cell, a caption, a size query container (PrLayoutBoxStyle::sizeQueries), a
+// flex or grid container, a table, a table cell, a caption, a size query container (PrLayoutBoxStyle::containerType), a
 // box whose continue is not normal (css-overflow-4/#continue), and a multi-column container
 // (css-multicol-1/#the-multi-column-model), which `multiColumn` says it is (LayoutStyleTraits::multiColumn). A record's
 // traits hold the answer (LayoutStyleTraits::establishesContext).
@@ -563,8 +568,8 @@ inline bool layoutStyleEstablishesContext(const PrLayoutBoxStyle& box, bool mult
         1u << PrLayoutDisplay_PageMargin | 1u << PrLayoutDisplay_BlockMath | 1u << PrLayoutDisplay_InlineMath;
     static_assert(PrLayoutDisplay_InlineMath < 32, "every display has a bit");
     return (kDisplays >> box.display & 1u) != 0 || box.floating != PrLayoutFloat_None ||
-        layoutPositionIsOutOfFlow(box.position) || layoutIsScrollContainer(box) || box.sizeQueries || multiColumn ||
-        box.continueMode != PrLayoutContinue_Normal;
+        layoutPositionIsOutOfFlow(box.position) || layoutIsScrollContainer(box) || layoutIsSizeContainer(box) ||
+        multiColumn || box.continueMode != PrLayoutContinue_Normal;
 }
 
 // Returns true if the box of `node`, whose box group is `box`, establishes a block formatting context for its content

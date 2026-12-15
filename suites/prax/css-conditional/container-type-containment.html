@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>What a size container contains</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .fl { float: left; }
+  .k { background: #b9cde6; }
+  .float { float: left; width: 40px; height: 40px; background: #d68a3c; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.1 Creating Query Containers: the container-type property</div>
+  <h1>What a size container contains</h1>
+  <p class=pr-lede><q>Applies style containment and size containment to the principal box, and establishes an
+  independent formatting context.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-type">CSS Conditional Rules 5 §5.1</a></span>
+  That is <code>size</code>; <code>inline-size</code> <q>Applies style containment and inline-size containment</q>
+  instead. Text is 10px a letter; each container is dashed and light blue.</p>
+</header>
+
+<section>
+  <h2>Size and inline-size containment</h2>
+  <figure>
+    <div class="pr-stage pr-measure" style="height: 60px"><div class="q k" style="container-type: size; width: 120px">two words</div></div>
+    <figcaption><code>size</code> with no height: 0 tall, as if it had no content; the words overflow it.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-measure" style="height: 60px"><div class="q k fl" style="container-type: inline-size">two words</div></div>
+    <figcaption><code>inline-size</code> on a float: 0 wide, so a word a line, and 40 tall from the two lines.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>An independent formatting context</h2>
+  <figure>
+    <div class="pr-stage pr-measure"><div class="q k" style="container-type: inline-size"><div class=float></div>a</div><div>after</div></div>
+    <figcaption>The float stays inside: the container is 40 tall, and "after" starts at the left, below it.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-measure"><div class="q k" style="container-type: inline-size"><div style="margin-top: 20px">a</div></div></div>
+    <figcaption>The child's 20 top margin stays inside: the container is 40 tall and starts at the top.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Style containment</h2>
+  <p>Counters and quotes in a container are scoped to it, as for <code>contain: style</code>. See <a href="../css-contain/style-containment.html">Style containment</a>.</p>
+</section>
+
+</body>
+</html>

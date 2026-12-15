@@ -61,9 +61,10 @@ struct LayoutRunningPage {
     uint32_t page;
 };
 
-// A scroll container that a layout laid out, and the scrollbars that it started from (LayoutTree::resettled).
+// A scroll container that a layout laid out, and the scrollbars that it started from (LayoutTree::resettled). It is
+// named by its handle, since the styler may erase it during the layout (PrLayoutStyler).
 struct LayoutScrollbarStart {
-    LayoutNodeIndex node;
+    PrLayoutNode node;
     PrLayoutScrollFlags start;
 };
 
@@ -262,6 +263,16 @@ struct LayoutTree {
     LayoutStyles* styles;           // owned by the tree
     LayoutTextures* textures;       // owned by the tree, and changed by paints of a const tree
 
+    // What styles the content of size query containers as layout reaches them (layoutStyleContents), and the number of
+    // changes to the inputs of layout so far (markDirty). A result that a layout keeps across a call to the styler,
+    // other than in the cache, holds only while no change came between.
+    PrLayoutStyler styler;
+    uint64_t edits;
+    uint32_t styling;               // the styler's calls under way, whose marks walk every ancestor (markDirty)
+#if PR_ASSERTIONS
+    bool relocatesEachBox;          // layoutTreeSetRelocatesEachBox
+#endif
+
     // --- Nodes ---
 
     RawArray<LayoutTreeNode> nodes;    // by LayoutNodeIndex; the first is unused
@@ -400,6 +411,25 @@ struct LayoutTree {
     const PrLayoutScene* PR_NULLABLE scene;
     const LayoutFragment* PR_NULLABLE sceneFragment;
 };
+
+// Brings the descendants of the size query container `node` to `state` through the tree's styler, as layout does before
+// it lays out the container's content (PrLayoutStyler::styleContents). The styler's changes mark the nodes as any
+// change does, except that their walks do not stop at an ancestor already marked: the layout under way may have
+// measured it since.
+//
+// A build with assertions then moves the storage of every table that the styler can grow, so that a reference into one
+// that layout holds across the call reads freed memory, which the address sanitizer reports. Layout holds indices
+// across a call that can reach a container's content.
+void layoutStyleContents(LayoutTree* tree, LayoutNodeIndex node, const PrLayoutQueryState& state);
+
+#if PR_ASSERTIONS
+// Moves the storage of every table that a styler's changes can grow, as layoutStyleContents does after each call.
+void layoutTreeRelocateTables(LayoutTree* tree);
+
+// Sets whether the tree moves those tables as layout reaches each box, as if every box were a container whose styler
+// grew them: a test of any layout path, under the address sanitizer, for references held across a box's layout.
+void layoutTreeSetRelocatesEachBox(PrLayoutTree* tree, bool relocates);
+#endif
 
 // Takes a freed node, or a new one, of `kind`. The node is detached, marked as changed, and has no record. It has an
 // empty text or replaced entry if its kind has one.
