@@ -143,6 +143,14 @@ void startParse(HtmlMarkdownBuilder* b) {
     b->built = 0;
 }
 
+// Forgets the title and the language that the builder gave a document.
+void forgetHead(HtmlMarkdownBuilder* b) {
+    domNodeRelease(b->title);
+    b->title = nullptr;
+    prRawStringReset(&b->titleText);
+    prRawStringReset(&b->language);
+}
+
 // Removes what the builder built, and starts the parse again.
 void restart(HtmlMarkdownBuilder* b) {
     releaseCleanPoints(b, 0);
@@ -151,8 +159,44 @@ void restart(HtmlMarkdownBuilder* b) {
     } else {
         while (b->document->last != nullptr)
             domRemove(b->document->last);
+        forgetHead(b);
     }
     startParse(b);
+}
+
+// Gives a document the Markdown's title, as a title element at the end of its head, and its language, as its html
+// element's lang attribute, or takes away those that the builder gave it before if the Markdown no longer has them.
+void updateHead(HtmlMarkdownBuilder* b) {
+    if (b->document == nullptr)
+        return;
+    PrRawString title = prRawStringEmpty();
+    prMarkdownAppendTitle(b->markdown, &title);
+    PrStringView text = prRawStringView(&title);
+    if (b->title != nullptr && text.size == 0) {
+        domRemoveFromParent(b->title);
+        domNodeRelease(b->title);
+        b->title = nullptr;
+        prRawStringReset(&b->titleText);
+    } else if (text.size != 0 && !(text == prRawStringView(&b->titleText))) {
+        if (b->title == nullptr) {
+            b->title = domElementCreate(b->document, PrDomNamespace_Html, PrDomTag_Title, "title");
+            domNodeRetain(b->title);
+            domInsert(prDomDocumentHead(b->document), b->title, nullptr);
+        }
+        domStringReplaceAll(b->title, text);
+        prRawStringReplace(&b->titleText, text);
+    }
+    prRawStringReset(&title);
+
+    PrDomElement* html = domElementFromNode(b->targets[1]);
+    PrStringView language = prMarkdownLanguage(b->markdown);
+    if (language.data == nullptr && !prRawStringIsNull(&b->language)) {
+        domRemoveAttribute(html, PrDomNamespace_None, "lang");
+        prRawStringReset(&b->language);
+    } else if (language.data != nullptr && !(language == prRawStringView(&b->language))) {
+        prDomElementSetAttribute(html, "lang", language);
+        prRawStringReplace(&b->language, language);
+    }
 }
 
 // Builds the blocks from `first` on, and then the footnotes. The footnotes follow the blocks, as lib/markdown's HTML of
@@ -224,11 +268,13 @@ void htmlMarkdownBuilderInitElement(HtmlMarkdownBuilder* builder, PrDomElement* 
 void htmlMarkdownBuilderAppend(HtmlMarkdownBuilder* builder, PrStringView text) {
     prMarkdownAppend(builder->markdown, text);
     update(builder);
+    updateHead(builder);
 }
 
 void htmlMarkdownBuilderEnd(HtmlMarkdownBuilder* builder) {
     prMarkdownEnd(builder->markdown);
     update(builder);
+    updateHead(builder);
     htmlParserClose(&builder->parser);
 }
 
@@ -239,6 +285,7 @@ void htmlMarkdownBuilderReset(HtmlMarkdownBuilder* builder) {
     prMarkdownDestroy(builder->markdown);
     builder->markdown = nullptr;
     prRawStringReset(&builder->html);
+    forgetHead(builder);
     domNodeRelease(builder->element);
     domNodeRelease(builder->document);
     builder->element = nullptr;

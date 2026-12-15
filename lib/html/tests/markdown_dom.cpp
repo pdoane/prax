@@ -3,7 +3,8 @@
 // A case's field is the options that it parses with, `commonmark` or the GFM extensions as cmark-gfm names them,
 // separated by commas, and its bytes are its Markdown. The response says whether the tree that the HTML parser gives
 // for lib/markdown's HTML of the Markdown is the tree that the Markdown builds: in a document, given whole and a byte
-// at a time, and in an element.
+// at a time, and in an element. A document's head holds the Markdown's title, and its html element's lang attribute is
+// the Markdown's language.
 
 #include "pr/assert.h"
 #include "pr/html_markdown.h"
@@ -91,13 +92,51 @@ bool readOptions(PrStringView field, PrMarkdownOptions* out) {
     return true;
 }
 
-// Returns true if Markdown builds into a document as the expected HTML parses, given whole or a byte at a time.
+// Appends the HTML of a tag or of text to `out`, escaped as lib/markdown's HTML is.
+void appendEvent(PrMarkdownHtmlEventKind kind, PrStringView nameOrText, const PrMarkdownHtmlAttribute* attribute,
+        PrRawString* out) {
+    PrMarkdownHtmlEvent event{.kind = kind};
+    if (kind == PrMarkdownHtmlEventKind_Text)
+        event.text = nameOrText;
+    else
+        event.name = nameOrText;
+    event.attributes = attribute;
+    event.attributeCount = attribute != nullptr ? 1 : 0;
+    prMarkdownHtmlEventAppendText(&event, out);
+}
+
+// Returns the HTML that starts a document of the whole of `markdown`, up to its body: the html element, with the
+// Markdown's language as its lang attribute, and a head that holds its title.
+PrRawString documentStartOf(const PrMarkdownOptions& options, PrStringView markdown) {
+    PrMarkdown* document = prMarkdownCreate(&options);
+    prMarkdownParse(document, markdown);
+    PrRawString start = prRawStringCopy("<!DOCTYPE html>");
+    PrMarkdownHtmlAttribute lang{.name = "lang", .value = prMarkdownLanguage(document)};
+    appendEvent(PrMarkdownHtmlEventKind_StartTag, "html", lang.value.data != nullptr ? &lang : nullptr, &start);
+    appendEvent(PrMarkdownHtmlEventKind_StartTag, "head", nullptr, &start);
+    PrRawString title = prRawStringEmpty();
+    if (prMarkdownAppendTitle(document, &title)) {
+        appendEvent(PrMarkdownHtmlEventKind_StartTag, "title", nullptr, &start);
+        appendEvent(PrMarkdownHtmlEventKind_Text, prRawStringView(&title), nullptr, &start);
+        appendEvent(PrMarkdownHtmlEventKind_EndTag, "title", nullptr, &start);
+    }
+    appendEvent(PrMarkdownHtmlEventKind_EndTag, "head", nullptr, &start);
+    appendEvent(PrMarkdownHtmlEventKind_StartTag, "body", nullptr, &start);
+    prRawStringReset(&title);
+    prMarkdownDestroy(document);
+    return start;
+}
+
+// Returns true if Markdown builds into a document as the expected HTML parses, after the start of its document, given
+// whole or a byte at a time.
 bool buildsDocument(const PrMarkdownOptions& options, PrStringView markdown, PrStringView html, bool streamed) {
     PrDomDocument* expected = domDocumentCreate(DomDocumentKind_Html);
     HtmlParser parser = {};
     htmlParserInit(&parser, expected, HtmlParseFlag_DeclarativeShadowRoots);
+    PrRawString start = documentStartOf(options, markdown);
     PrTextBuffer source = {};
-    prTextBufferAppend(&source, "<!DOCTYPE html><html><head></head><body>");
+    prTextBufferAppend(&source, prRawStringView(&start));
+    prRawStringReset(&start);
     prTextBufferAppend(&source, html);
     htmlParse(&parser, prTextBufferView(&source));
     htmlParserReset(&parser);

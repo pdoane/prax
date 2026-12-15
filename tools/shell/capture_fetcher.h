@@ -35,9 +35,13 @@ public:
     // if the file cannot be read.
     bool add(const std::filesystem::path& capture, std::string* pageUrl, const std::filesystem::path& page = {});
 
-    // Serves `file` with `type`, which may be empty, for the URL `location`, or a network error if `file` is empty.
-    // Does nothing if `location` is not a URL.
-    void add(PrStringView location, const std::filesystem::path& file, PrStringView type);
+    // Serves `file` with `type`, and with `language` as its Content-Language, each of which may be empty, for the URL
+    // `location`, or a network error if `file` is empty. Does nothing if `location` is not a URL.
+    void add(PrStringView location, const std::filesystem::path& file, PrStringView type,
+        PrStringView language = PrStringView{nullptr, 0});
+
+    // Stops serving the URL `location`, which a fetcher then passes on.
+    void remove(PrStringView location);
 
     // Returns a fetcher on `net` that answers the captured URLs and passes any other request to `next`, which outlives
     // it. The caller destroys it on the network's loop (prFetchNetworkDestroy), before `next`.
@@ -48,12 +52,17 @@ public:
     static const char* contentTypeOf(const std::filesystem::path& file);
 
 private:
-    // A captured resource: its file, or empty if the capture omitted it, and the Content-Type that it was served with,
-    // if known.
+    // A captured resource: its file, or empty if the capture omitted it, and the Content-Type and the Content-Language
+    // that it is served with, if known.
     struct Resource {
         std::filesystem::path file;
         std::string type;
+        std::string language;
     };
+
+    // Returns `location` serialized without its fragment, as requests are keyed, or the empty string if it is not a
+    // URL.
+    static std::string keyOf(PrStringView location);
 
     static void answer(void* PR_NULLABLE context, PrFetchInterceptRequest* request);
 

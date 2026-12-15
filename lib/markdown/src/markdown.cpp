@@ -14,6 +14,7 @@
 #include "pr/string_trim.h"
 
 #include "markdown/src/markdown_block.h"
+#include "markdown/src/markdown_front_matter.h"
 #include "markdown/src/markdown_inline.h"
 #include "markdown/src/markdown_scan.h"
 #include "markdown/src/markdown_tree.h"
@@ -153,6 +154,11 @@ struct Markdown {
     RawArray<MarkdownSlug> slugs;
     RawArray<char> slugText;
     HashIndex slugIndex;            // by hash, over slugs
+
+    // The values of the front matter's title and lang keys, each empty if the front matter gives none or the document
+    // has no front matter.
+    RawArray<char> title;
+    RawArray<char> language;
 
     MarkdownBlockParser blockParser;
     MarkdownInlineParser inlineParser;
@@ -296,7 +302,8 @@ void build(Markdown* document, MarkdownBlockIndex child, uint32_t index) {
     }
 }
 
-// Builds a front matter block of `content` into the block at `index` (PrMarkdownExtensionFlag_FrontMatter).
+// Builds a front matter block of `content` into the block at `index` (PrMarkdownExtensionFlag_FrontMatter), and reads
+// the document's title and language from it.
 void buildFrontMatter(Markdown* document, PrStringView content, uint32_t index) {
     MarkdownTopBlock& block = document->blocks.data[index];
     markdownTreeClear(&document->tree);
@@ -309,47 +316,9 @@ void buildFrontMatter(Markdown* document, PrStringView content, uint32_t index) 
     block.nodes.clear();
     markdownTreeFlatten(&document->tree, &block.nodes);
     swapText(&block.text, &document->tree.text);
-}
 
-// What the start of a source holds, as front matter.
-enum {
-    FrontMatter_None,               // no front matter
-    FrontMatter_Found,
-    FrontMatter_Pending,            // a source that is open may yet start with front matter
-};
-typedef uint8_t FrontMatter;
-
-// Returns true if `line` is a fence of front matter: three hyphens, or three periods if `closing`, and spaces or tabs.
-bool isFrontMatterFence(PrStringView line, bool closing) {
-    PrStringView fence = stringTrimBy(line, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
-    return fence == "---" || (closing && fence == "...");
-}
-
-// Finds the front matter at the start of `source`. If it is found, writes to `*outContent` the lines between its
-// fences, and to `*outEnd` the offset after its closing fence.
-FrontMatter findFrontMatter(PrStringView source, bool ended, PrStringView* outContent, size_t* outEnd) {
-    size_t first = prStringFindByte(source, '\n');
-    if (first == source.size) {
-        // A first line that is not complete may yet be a fence.
-        PrStringView line = stringTrimBy(source, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
-        bool prefix = line.size <= 3 && prStringStartsWith("---", line);
-        return !ended && prefix ? FrontMatter_Pending : FrontMatter_None;
-    }
-    if (!isFrontMatterFence(prStringSlice(source, 0, first), false))
-        return FrontMatter_None;
-    size_t start = first + 1;
-    size_t line = start;
-    while (line < source.size) {
-        size_t end = line + prStringFindByte(prStringFrom(source, line), '\n');
-        bool complete = end < source.size;
-        if ((complete || ended) && isFrontMatterFence(prStringSlice(source, line, end - line), true)) {
-            *outContent = prStringSlice(source, start, line - start);
-            *outEnd = complete ? end + 1 : end;
-            return FrontMatter_Found;
-        }
-        line = complete ? end + 1 : source.size;
-    }
-    return ended ? FrontMatter_None : FrontMatter_Pending;
+    markdownFrontMatterValue(content, "title", &document->title);
+    markdownFrontMatterValue(content, "lang", &document->language);
 }
 
 void markChangedFrom(Markdown* document, uint32_t block) {
@@ -595,12 +564,14 @@ void reparse(Markdown* document) {
     PrStringView source{document->source.data, document->source.count};
     uint32_t start = document->tailStart;
     uint32_t frontFinal = 0;
-    FrontMatter front = FrontMatter_None;
+    MarkdownFrontMatter front = MarkdownFrontMatter_None;
     if ((document->options.extensions & PrMarkdownExtensionFlag_FrontMatter) != 0 && start == 0) {
+        document->title.clear();
+        document->language.clear();
         PrStringView content{};
         size_t end = 0;
-        front = findFrontMatter(source, document->ended, &content, &end);
-        if (front == FrontMatter_Found) {
+        front = markdownFindFrontMatter(source, document->ended, &content, &end);
+        if (front == MarkdownFrontMatter_Found) {
             MarkdownTopBlock& block = addBlock(document);
             block.sourceStart = 0;
             block.sourceEnd = uint32_t(end);
@@ -640,7 +611,7 @@ void reparse(Markdown* document) {
     }
     document->finalCount = oldFinal + frontFinal + parser->finalCount;
     document->tailStart = parser->finalEnd;
-    if (front == FrontMatter_Pending) {
+    if (front == MarkdownFrontMatter_Pending) {
         // Front matter that has no closing fence yet may turn the blocks that follow its opening fence into its lines.
         document->finalCount = 0;
         document->tailStart = 0;
@@ -676,6 +647,8 @@ void documentClear(Markdown* document) {
     document->previousIds.clear();
     document->idText.clear();
     document->previousIdText.clear();
+    document->title.clear();
+    document->language.clear();
 }
 
 // Fills `step` with the values of `node` of `block`.
@@ -787,6 +760,48 @@ void walkNodes(const Markdown* document, const MarkdownTopBlock& block, uint32_t
     open.reset();
 }
 
+// The plain text of a heading, as a walk of it gathers it.
+struct HeadingText {
+    RawArray<char> text;
+    uint32_t references;            // the footnote references that the walk is in
+};
+
+// Gathers the characters of a heading's inlines: its text, code, the descriptions of its images, the TeX of its math
+// and the text that an unresolved footnote reference is written as, with a space for each line break. Raw HTML and the
+// numbers of footnote references are markup, and are left out.
+void gatherHeadingText(void* PR_NULLABLE context, const PrMarkdownStep* step) {
+    HeadingText* h = static_cast<HeadingText*>(context);
+    if (step->node == PrMarkdownNodeKind_FootnoteReference && step->kind != PrMarkdownStepKind_Text) {
+        h->references += step->kind == PrMarkdownStepKind_Enter ? 1 : uint32_t(-1);
+        return;
+    }
+    if (h->references != 0)
+        return;
+    if (step->kind == PrMarkdownStepKind_Text && step->textKind == PrMarkdownTextKind_Plain)
+        h->text.append(step->text.data, uint32_t(step->text.size));
+    else if (step->kind == PrMarkdownStepKind_Enter &&
+            (step->node == PrMarkdownNodeKind_SoftBreak || step->node == PrMarkdownNodeKind_HardBreak))
+        h->text.push(' ');
+}
+
+// Appends `text` to `out` with ASCII whitespace stripped from its ends and each run of it within collapsed to one
+// space, as HTML gives a document's title (html/#document.title).
+void appendCollapsed(PrStringView text, PrRawString* out) {
+    bool space = false;
+    size_t start = 0;
+    for (size_t i = 0; i <= text.size; ++i) {
+        if (i < text.size && !prAsciiIsSpace(text.data[i]))
+            continue;
+        if (i > start) {
+            if (space)
+                prRawStringAppend(out, " ");
+            prRawStringAppend(out, prStringSlice(text, start, i - start));
+            space = true;
+        }
+        start = i + 1;
+    }
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -842,6 +857,8 @@ void prMarkdownDestroy(PrMarkdown* PR_NULLABLE document) {
     document->previousIds.reset();
     document->idText.reset();
     document->previousIdText.reset();
+    document->title.reset();
+    document->language.reset();
     document->slugs.reset();
     document->slugText.reset();
     document->slugIndex.reset();
@@ -884,6 +901,32 @@ uint32_t prMarkdownBlockCount(const PrMarkdown* document) {
 
 uint32_t prMarkdownFinalCount(const PrMarkdown* document) {
     return document->finalCount;
+}
+
+bool prMarkdownAppendTitle(const PrMarkdown* document, PrRawString* out) {
+    size_t before = prRawStringView(out).size;
+    appendCollapsed(PrStringView{document->title.data, document->title.count}, out);
+    if (prRawStringView(out).size != before)
+        return true;
+    for (uint32_t b = 0; b < document->blockCount; ++b) {
+        const MarkdownTopBlock& block = document->blocks.data[b];
+        if (block.nodes.count == 0)
+            continue;
+        const MarkdownValues& top = block.nodes.data[0].values;
+        if (top.kind != PrMarkdownNodeKind_Heading || top.level != 1)
+            continue;
+        HeadingText heading{};
+        walkNodes(document, block, 1, block.nodes.data[0].end, gatherHeadingText, &heading);
+        appendCollapsed(PrStringView{heading.text.data, heading.text.count}, out);
+        heading.text.reset();
+        return prRawStringView(out).size != before;
+    }
+    return false;
+}
+
+PrStringView prMarkdownLanguage(const PrMarkdown* document) {
+    PrStringView language = prStringTrim(PrStringView{document->language.data, document->language.count});
+    return language.size != 0 ? language : PrStringView{nullptr, 0};
 }
 
 uint32_t prMarkdownTakeChanges(PrMarkdown* document, PrMarkdownChange* PR_NULLABLE out, uint32_t capacity) {

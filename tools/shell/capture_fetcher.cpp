@@ -55,21 +55,34 @@ bool Captures::add(const std::filesystem::path& capture, std::string* pageUrl, c
     return true;
 }
 
-void Captures::add(PrStringView location, const std::filesystem::path& file, PrStringView type) {
+std::string Captures::keyOf(PrStringView location) {
     PrUrl* url = nullptr;
     if (location.data == nullptr || prUrlCreate(location, nullptr, PrCharset_Utf8, &url) != PrStatus_Ok)
-        return;
+        return {};
     PrRawString serialized = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
     PrStringView href = prRawStringView(&serialized);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        resources_[std::string(href.data, href.size)] = {
-            file,
-            std::string(type.data != nullptr ? type.data : "", type.size),
-        };
-    }
+    std::string key(href.data, href.size);
     prRawStringReset(&serialized);
     prUrlDestroy(url);
+    return key;
+}
+
+void Captures::add(PrStringView location, const std::filesystem::path& file, PrStringView type, PrStringView language) {
+    std::string key = keyOf(location);
+    if (key.empty())
+        return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    resources_[key] = {
+        file,
+        std::string(type.data != nullptr ? type.data : "", type.size),
+        std::string(language.data != nullptr ? language.data : "", language.size),
+    };
+}
+
+void Captures::remove(PrStringView location) {
+    std::string key = keyOf(location);
+    std::lock_guard<std::mutex> lock(mutex_);
+    resources_.erase(key);
 }
 
 PrFetchNetwork* Captures::fetcher(PrNet* net, PrFetchNetwork* next) {
@@ -130,11 +143,16 @@ void Captures::answer(void* PR_NULLABLE context, PrFetchInterceptRequest* reques
         return;
     }
     std::string type = resource.type.empty() ? contentTypeOf(resource.file) : resource.type;
-    PrFetchHeader header{"Content-Type", type};
+    PrFetchHeader headers[2];
+    uint32_t headerCount = 0;
+    if (!type.empty())
+        headers[headerCount++] = PrFetchHeader{"Content-Type", type};
+    if (!resource.language.empty())
+        headers[headerCount++] = PrFetchHeader{"Content-Language", resource.language};
     PrFetchInterceptResponse response{
         .status = 200,
-        .headers = &header,
-        .headerCount = type.empty() ? 0u : 1u,
+        .headers = headers,
+        .headerCount = headerCount,
         .body = prStringBytes(prTextBufferView(&text)),
     };
     prFetchInterceptRequestRespond(request, &response);

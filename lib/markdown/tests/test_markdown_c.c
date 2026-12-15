@@ -14,6 +14,10 @@ int prTestMarkdownCApi(void) {
     prMarkdownAppendHtml(document, 0, 1, &html);
     result |= prRawStringView(&html).size != 12;
     prRawStringReset(&html);
+    PrRawString title = prRawStringEmpty();
+    result |= !prMarkdownAppendTitle(document, &title) || prRawStringView(&title).size != 2;
+    result |= prMarkdownLanguage(document).data != NULL;
+    prRawStringReset(&title);
     prMarkdownDestroy(document);
     return result;
 }

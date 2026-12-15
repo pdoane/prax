@@ -52,6 +52,25 @@ the reference implementations' algorithms, because content relies on their resul
 - **Front matter**, a leading block between `---` lines, keeps every block tentative while a source that starts with
   `---` has no closing line, since the lines after the opening fence may yet be its lines.
 
+## Title and language
+
+A document has the title and the language that HTML gives a page in its `title` and its `html` element's `lang`, which
+a page's metadata reads, and which a PDF/UA document must have. They are what the document declares, and are never
+guessed.
+
+- **The title** is the front matter's `title`, or else the text of the first top-level heading of level 1, ATX or
+  setext, as static site generators and many renderers title a page. The text is what the heading reads as: its
+  characters, code, the descriptions of its images and the TeX of its math, with whitespace collapsed, and without raw
+  HTML or footnote numbers. A heading in a block quote or a list item does not title the document.
+- **The language** is the front matter's `lang`, and nothing else. Markdown has no other place to declare it, so a
+  host that knows the language of what it shows gives it, as a site's configuration or a Content-Language header does.
+  Markdown that is also read on GitHub may rather leave front matter out, since GitHub shows it as a table at the top
+  of the file.
+- **Front matter's YAML** is read only for those two keys, each a scalar on its key's line: plain, which may continue on
+  more indented lines, or quoted. The rest is a client's to read. CommonMark and GFM have no front matter, so it is an
+  option (`PrMarkdownExtensionFlag_FrontMatter`) that the spec suites leave off, and that a text/markdown document of
+  GitHub's variant turns on, since GitHub sets front matter apart from a file's content.
+
 ## Walks and HTML
 
 - A walk calls back with each step of the top-level blocks that it covers: entering a node, leaving it, and text. The

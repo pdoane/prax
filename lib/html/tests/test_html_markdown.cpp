@@ -94,9 +94,36 @@ String htmlOf(PrStringView markdown, const PrMarkdownOptions& options) {
     return out;
 }
 
+// Returns the HTML of `text`, escaped as lib/markdown's HTML escapes text and attribute values.
+String escaped(PrStringView text) {
+    PrMarkdownHtmlEvent event{.kind = PrMarkdownHtmlEventKind_Text, .text = text};
+    PrRawString out = prRawStringEmpty();
+    prMarkdownHtmlEventAppendText(&event, &out);
+    return String::adopt(out);
+}
+
+// Returns the HTML that starts a document of `markdown`, parsed whole, up to its body: an html element whose lang is
+// the Markdown's language, and a head that holds its title.
+String documentStart(PrStringView markdown, const PrMarkdownOptions& options) {
+    PrMarkdown* document = prMarkdownCreate(&options);
+    prMarkdownParse(document, markdown);
+    String start("<!DOCTYPE html><html");
+    PrStringView language = prMarkdownLanguage(document);
+    if (language.data != nullptr)
+        formatTo(start, " lang=\"{}\"", escaped(language));
+    start.append("><head>");
+    PrRawString title = prRawStringEmpty();
+    if (prMarkdownAppendTitle(document, &title))
+        formatTo(start, "<title>{}</title>", escaped(prRawStringView(&title)));
+    start.append("</head><body>");
+    prRawStringReset(&title);
+    prMarkdownDestroy(document);
+    return start;
+}
+
 // The tree of the document that parsing lib/markdown's HTML gives, as a Markdown document starts it.
 String expectedDocument(PrStringView markdown, const PrMarkdownOptions& options) {
-    String source = format("<!DOCTYPE html><html><head></head><body>{}", htmlOf(markdown, options));
+    String source = format("{}{}", documentStart(markdown, options), htmlOf(markdown, options));
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
     HtmlParser parser = {};
     htmlParserInit(&parser, document, HtmlParseFlag_DeclarativeShadowRoots);
@@ -268,6 +295,57 @@ TEST_CASE("a stream keeps the nodes of final blocks as more arrives") {
     CHECK(treeOf(element) == "<p>[first paragraph]</p>[\n]<p>[second grows]</p>[\n]<p>[third]</p>[\n]");
     domNodeRelease(element);
     domNodeRelease(document);
+}
+
+TEST_CASE("a Markdown document's head holds its title, and its html element its language") {
+    PrMarkdownOptions options = everything();
+    options.extensions |= PrMarkdownExtensionFlag_FrontMatter;
+    CHECK(builtDocument("---\ntitle: T\nlang: en\n---\n# H\n", options, false) ==
+        "<!doctype><html lang=\"en\"><head><title>[T]</title></head><body><h1 id=\"h\">[H]</h1>[\n]</body></html>");
+    CHECK(builtDocument("Text\n", options, false) == "<!doctype><html><head></head><body><p>[Text]</p>[\n]</body></html>");
+    checkBuilds("---\ntitle: \"A & <b>\"\nlang: \"en-\\\"GB\"\n---\n# Heading\n", options);
+    checkBuilds("Intro\n\nSetext *title*\n===\n\n# Later\n", options);
+    checkBuilds("---\nlang: en\n# Inside\n---\n# Outside\n", options);
+
+    // The head follows the Markdown as it streams, and loses what the Markdown no longer gives.
+    PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
+    HtmlMarkdownBuilder builder;
+    htmlMarkdownBuilderInitDocument(&builder, document, HtmlParseFlag_DeclarativeShadowRoots, &options);
+    htmlMarkdownBuilderAppend(&builder, "---\nlang: en\n# Head\n");
+    PrDomElement* html = prDomDocumentElement(document);
+    CHECK(String::adopt(prDomDocumentTitle(document)) == "Head");
+    CHECK(prDomElementGetAttribute(html, "lang").data == nullptr);
+    htmlMarkdownBuilderAppend(&builder, "---\nBody\n");
+    CHECK(treeOf(prDomElementAsNode(prDomDocumentHead(document))) == "");
+    CHECK(prDomElementGetAttribute(html, "lang") == "en");
+    htmlMarkdownBuilderAppend(&builder, "\nTitle\n===\n");
+    htmlMarkdownBuilderEnd(&builder);
+    CHECK(treeOf(prDomElementAsNode(prDomDocumentHead(document))) == "<title>[Title]</title>");
+    htmlMarkdownBuilderReset(&builder);
+    domNodeRelease(document);
+}
+
+TEST_CASE("a text/markdown load reads its title and language from its front matter, which it does not show") {
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
+    PrHtmlResponseHeaders headers{};
+    headers.contentType = "text/markdown";
+    REQUIRE(prHtmlPageLoad(page, "---\ntitle: Given\nlang: fr\n---\n# Bonjour\n", "https://example.com/a.md",
+        &headers) == PrStatus_Ok);
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+    CHECK(String::adopt(prDomDocumentTitle(document)) == "Given");
+    CHECK(prDomElementGetAttribute(prDomDocumentElement(document), "lang") == "fr");
+    PrRawString body = innerHtml(prDomElementAsNode(prDomDocumentBody(document)));
+    CHECK(prRawStringView(&body) == "<h1 id=\"bonjour\">Bonjour</h1>\n");
+    prRawStringReset(&body);
+
+    // A variant that names a specification without front matter reads it as Markdown.
+    headers.contentType = "text/markdown; variant=GFM";
+    REQUIRE(prHtmlPageLoad(page, "---\nlang: fr\n---\n# Bonjour\n", "https://example.com/b.md", &headers) ==
+        PrStatus_Ok);
+    document = prHtmlWindowDocument(prHtmlPageWindow(page));
+    CHECK(String::adopt(prDomDocumentTitle(document)) == "Bonjour");
+    CHECK(prDomElementGetAttribute(prDomDocumentElement(document), "lang").data == nullptr);
+    prHtmlPageDestroy(page);
 }
 
 TEST_CASE("a text/markdown load parses the variant that its content type names") {

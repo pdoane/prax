@@ -56,9 +56,17 @@ struct HtmlMarkdownBuilder {
     uint32_t built;                               // the number of top-level blocks built
 
     PrRawString html;                  // the HTML text of an event that the tokenizer reads
+
+    // A document's title element, which the builder made and retains, or null, and the text that it gave it.
+    PrDomElement* PR_NULLABLE title;
+    PrRawString titleText;
+
+    PrRawString language;              // the lang attribute that the builder gave a document's html element, or null
 };
 
-// Starts building into `document`, which must be empty, as an HTML document whose body holds the blocks. The parse runs
+// Starts building into `document`, which must be empty, as an HTML document whose body holds the blocks. The head holds
+// a title element of the Markdown's title (prMarkdownAppendTitle), and the html element's lang attribute is the
+// Markdown's language (prMarkdownLanguage), if it has them, and each follows the Markdown as it changes. The parse runs
 // with `flags`, and never runs script. The builder retains the document.
 void htmlMarkdownBuilderInitDocument(HtmlMarkdownBuilder* builder, PrDomDocument* document, HtmlParseFlags flags,
     const PrMarkdownOptions* PR_NULLABLE options);

@@ -138,9 +138,11 @@ HtmlLoadKind loadKindOf(PrStringView type) {
 
 // Returns the options that parse Markdown of the content type `type`. Its variant parameter (RFC 7763) chooses
 // CommonMark alone for `CommonMark` and GFM's extensions for `GFM`, compared without regard to case. Any other variant,
-// or none, is parsed with the extensions that GitHub renders.
+// or none, is parsed with the extensions that GitHub renders and front matter, which a Markdown file can lead with, as
+// GitHub and static site generators read it, and which can give the document its title and its language.
 PrMarkdownOptions markdownOptionsOf(PrStringView type) {
     PrMarkdownOptions options = prMarkdownOptionsDefault();
+    options.extensions |= PrMarkdownExtensionFlag_FrontMatter;
     PrMimeType* parsed = nullptr;
     PrStringView variant{nullptr, 0};
     if (prMimeTypeCreate(type, &parsed) && prMimeTypeParameter(parsed, "variant", &variant)) {

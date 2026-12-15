@@ -1584,8 +1584,10 @@ void prHtmlSemanticsAppend(PrHtmlPage* page, PrSemanticTree* tree, PrSemanticNod
     PrDomElement* root = prDomDocumentElement(pass.document);
     if (root != nullptr) {
         collectOwned(pass, prDomDocumentAsNode(pass.document));
-        PrStringView language = prDomElementGetAttribute(root, "lang");
-        if (language.data != nullptr && language.size != 0) {
+        // The document's language is its root's (html/#language): the one that the root declares, or else the
+        // document's default, which a content-language pragma or the Content-Language header gives.
+        PrStringView language = domElementLanguage(root);
+        if (language.size != 0) {
             PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(tree, parent);
             desc.language = language;
             prSemanticTreeNodeSetDesc(tree, parent, &desc);

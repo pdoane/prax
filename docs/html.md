@@ -150,7 +150,11 @@ generator takes them from WHATWG's `entities.json`.
   loads as an HTML document whose body holds that DOM, and an element's children can be set to it, whole or as the
   source streams. Tasks build a streamed document a slice at a time, as they parse HTML. A document parses the variant
   that its content type names (RFC 7763): `CommonMark` alone, `GFM`'s extensions, or, for any other variant or none,
-  the extensions that GitHub renders.
+  the extensions that GitHub renders and front matter.
+- A document of Markdown is the HTML document that a static site generator makes of it. Its head holds a `title` of
+  the Markdown's title, and its `html` element's `lang` is the Markdown's language
+  ([markdown.md](markdown.md#title-and-language)), each as the Markdown has it after each change. Markdown that declares
+  no language takes the document's default, as HTML does, from the Content-Language that a host serves it with.
 - The builder takes the events of lib/markdown's HTML (`prMarkdownWriteHtml`) and feeds tree construction
   tokens that it makes from them (`htmlTokenizerMakeTag`, `htmlTokenizerMakeCharacters`), so that Markdown's text is
   never tokenized. Raw HTML goes through the tokenizer. While raw
@@ -368,4 +372,5 @@ and reads style and layout only to learn what is hidden.
   document goes to the first key of the element that the fragment indicates, in tree order, and keeps the fragment
   as its name. A cell's `headers` names its header cells by ID. A heading's title is its text content, which the
   outline shows. An `abbr`'s `title` is its expansion. An element's `lang` is its node's language when it differs from
-  its parent's, and the document's language is the root's.
+  its parent's, and the document's language is the root's (html/#language): its `lang`, or else the document's
+  default, which a `content-language` pragma or the Content-Language header gives.

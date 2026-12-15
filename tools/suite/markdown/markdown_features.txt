@@ -16,7 +16,7 @@ alerts                  build   # GitHub; another renderer shows an alert as a p
 heading-ids             build   # GitHub's slugs, so that a #fragment reaches its heading
 math                    build   # GitHub's $, $$, $` and ```math, written as MathML by lib/tex
 smart-punctuation       build   # cmark's, as an option
-front-matter            build   # docs sites lead with it; its YAML is a client's to read
+front-matter            build   # docs sites lead with it; it gives the title and language, and the rest is a client's
 highlight               build   # ==text==: Obsidian, markdown-it and pandoc agree on the syntax
 scripts                 build   # pandoc's ~sub~ and ^sup^, off by default since one tilde is GFM's strikethrough
 underline               cut     # no syntax is common, and __text__ is CommonMark's strong emphasis
