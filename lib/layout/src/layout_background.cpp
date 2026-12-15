@@ -635,16 +635,15 @@ PrDrawSampling samplingOf(const PrLayoutBackgroundLayer& layer) {
 }
 
 // Returns the source of a layer's image drawn at `size`, before its filter list, and writes the sampling that draws it
-// to `sampling`. A list that the source reads may be written to `drawn`, which the caller releases. For an Image layer,
-// the list that draws the region of the texture holds a reference to the image (prDrawListHoldSource). That list is
-// `into` if the returned source is a region, and the list written to `drawn` otherwise.
+// to `sampling`. A list that the source reads may be written to `drawn`, which the caller releases. The list that
+// records the source holds its texture or list.
 //
 // An image is asked for at the detail that `size` shows in target pixels, as a replaced element's image is, so a large
 // image drawn small realizes a preview of about that size. A smooth image asks for mip levels, which the cache makes
 // where `size` minifies it (PrTextureCacheFlag_Levels), and is sampled from them if it has them, as a replaced
 // element's image is.
 PrDrawSource unfilteredSource(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
-        const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* into, PrDrawList* PR_NULLABLE* PR_NONNULL drawn,
+        const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* PR_NULLABLE* PR_NONNULL drawn,
         PrDrawSampling* sampling) {
     PrRect own{0, 0, size.x, size.y};
     *sampling = samplingOf(layer);
@@ -658,27 +657,26 @@ PrDrawSource unfilteredSource(LayoutTextures* PR_NULLABLE textures, const Layout
             bool smooth = layer.rendering == PrLayoutImageRendering_Auto;
             PrTextureCacheAsk ask = prTextureCacheAskEncoded(smooth ? PrTextureCacheFlag_Levels : 0);
             ask.detail = uint32_t(prF32Ceil(prF32Max(prF32Max(shownPixels.x, shownPixels.y), 1)));
-            PrTextureRegion region{};
-            const PrTextureSource* held = nullptr;
-            if (!layoutTextureOf(textures, layer.image, ask, true, nullptr, &region, &held))
+            const PrTexture* texture = nullptr;
+            if (!layoutTextureOf(textures, layer.image, ask, true, nullptr, &texture))
                 return PrDrawSource{};
+            PrTextureView view{};
+            prTextureView(texture, &view);
+            // The list that records the source holds the texture.
+            prTextureRelease(texture);
             if (!layer.upright || desc.orientation == 0) {
-                if (smooth && region.levelCount > 1)
+                if (smooth && view.levelCount > 1)
                     *sampling = PrDrawSampling_Mipmap;
-                prDrawListHoldSource(into, held);
-                prTextureSourceRelease(held);
-                return prDrawSourceRegion(&region, PrRect{0, 0, float(texels.x), float(texels.y)}, 0);
+                return prDrawSourceTexture(texture, PrRect{0, 0, float(texels.x), float(texels.y)}, 0);
             }
             // If the orientation turns or mirrors the image, the image is drawn upright into a list of its displayed
             // size, at one texel to the px. Every use of the source reads that list.
             PrUVec2 shown = prTextureDescDisplayedExtent(&desc);
             PrRect displayed{0, 0, float(shown.x), float(shown.y)};
-            PrDrawBrush brush = prDrawBrushImage(prDrawSourceRegion(&region, displayed, desc.orientation), displayed,
+            PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, displayed, desc.orientation), displayed,
                 samplingOf(layer));
-            prDrawBrushImageUpright(&brush, desc.orientation, region.rect);
+            prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
             *drawn = prDrawListCreate();
-            prDrawListHoldSource(*drawn, held);
-            prTextureSourceRelease(held);
             prDrawListRect(*drawn, displayed, {.brush = &brush});
             return prDrawSourceList(*drawn, displayed);
         }
@@ -862,7 +860,7 @@ bool paintLayer(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* com
     }
     PrDrawList* drawn = nullptr;
     PrDrawSampling sampling = PrDrawSampling_Linear;
-    PrDrawSource source = layoutImageSource(textures, compounds, layer, at.size, list, &drawn, &sampling);
+    PrDrawSource source = layoutImageSource(textures, compounds, layer, at.size, &drawn, &sampling);
     if (!prDrawSourceIsValid(source)) {
         prDrawListRelease(drawn);
         return false;
@@ -1155,30 +1153,25 @@ PrDrawList* layoutBackgroundLayerList(LayoutTextures* PR_NULLABLE textures, cons
 }
 
 bool layoutTextureOf(LayoutTextures* PR_NULLABLE textures, const PrTextureSource* image, PrTextureCacheAsk ask,
-        bool plays, const PrTextureTimeline* PR_NULLABLE timeline, PrTextureRegion* out,
-        const PrTextureSource* PR_NULLABLE* PR_NONNULL held) {
-    *out = PrTextureRegion{};
-    *held = nullptr;
+        bool plays, const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
+    *out = nullptr;
     if (textures == nullptr || textures->cache == nullptr)
         return false;
     // The count of arrivals is read before the ask. An arrival after the ask then makes the cache's count differ from
     // `arrivals`.
     uint64_t arrivals = prTextureCacheArrivals(textures->cache);
     PrTextureCacheState state = PrTextureCacheState_Pending;
-    if (plays) {
-        state = prTextureCachePlay(textures->cache, image, ask, timeline, out, held);
-    } else {
+    if (plays)
+        state = prTextureCachePlay(textures->cache, image, ask, timeline, out);
+    else
         state = prTextureCacheRealize(textures->cache, image, ask, out);
-        if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial) {
-            prTextureSourceRetain(image);
-            *held = image;
-        }
-    }
-    // A picture of an image that plays is waited for as a pending one is: the tree records again when the cache reports
-    // an arrival, which it does when the image shows another picture.
-    if (state == PrTextureCacheState_Pending || state == PrTextureCacheState_Partial || out->playing)
+    if (state == PrTextureCacheState_Pending || state == PrTextureCacheState_Partial)
         waitFor(*textures, image, ask, plays, timeline, arrivals);
-    return state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial;
+    if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial)
+        return true;
+    prTextureRelease(*out);
+    *out = nullptr;
+    return false;
 }
 
 uint64_t layoutTexturesArrivals(const LayoutTextures* PR_NULLABLE textures) {
@@ -1208,16 +1201,15 @@ bool layoutTexturesRefresh(LayoutTextures* textures) {
     for (uint32_t i = 0; i < waiting.count; ++i) {
         LayoutTextureAsk entry = waiting.data[i];
         // The ask is made again as it was made, which keeps a realization from being cancelled and an image playing.
-        PrTextureRegion region{};
+        const PrTexture* texture = nullptr;
         PrTextureCacheState state = PrTextureCacheState_Pending;
         if (entry.plays) {
-            const PrTextureSource* picture = nullptr;
             const PrTextureTimeline* timeline = entry.timeline.id != 0 ? &entry.timeline : nullptr;
-            state = prTextureCachePlay(textures->cache, entry.image, entry.ask, timeline, &region, &picture);
-            prTextureSourceRelease(picture);
+            state = prTextureCachePlay(textures->cache, entry.image, entry.ask, timeline, &texture);
         } else {
-            state = prTextureCacheRealize(textures->cache, entry.image, entry.ask, &region);
+            state = prTextureCacheRealize(textures->cache, entry.image, entry.ask, &texture);
         }
+        prTextureRelease(texture);
         if (state == PrTextureCacheState_Failed) {
             prTextureSourceRelease(entry.image);
             continue;
@@ -1306,16 +1298,16 @@ void layoutImageTakeFilters(PrLayoutBackgroundLayer& image, PrLayoutFilter* PR_N
 }
 
 PrDrawSource layoutImageSource(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
-        const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* into, PrDrawList* PR_NULLABLE* PR_NONNULL drawn,
+        const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* PR_NULLABLE* PR_NONNULL drawn,
         PrDrawSampling* sampling) {
     *drawn = nullptr;
     if (layer.filterCount == 0)
-        return unfilteredSource(textures, compounds, layer, size, into, drawn, sampling);
-    // The filtered list draws the unfiltered source at `size`. If that source is a region of a texture, the filtered
-    // list holds the image. The filtered list covers `size` itself, so it is sampled as the layer's rendering says.
+        return unfilteredSource(textures, compounds, layer, size, drawn, sampling);
+    // The filtered list draws the unfiltered source at `size`, and holds its texture or list. The filtered list covers
+    // `size` itself, so it is sampled as the layer's rendering says.
     PrDrawList* filtered = prDrawListCreate();
     PrDrawSampling inner = PrDrawSampling_Linear;
-    PrDrawSource source = unfilteredSource(textures, compounds, layer, size, filtered, drawn, &inner);
+    PrDrawSource source = unfilteredSource(textures, compounds, layer, size, drawn, &inner);
     *sampling = samplingOf(layer);
     if (!prDrawSourceIsValid(source)) {
         prDrawListRelease(filtered);

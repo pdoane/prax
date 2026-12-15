@@ -256,12 +256,7 @@ void dumpCommand(PrRawString* out, const PrDrawCommand& command) {
         }
         case PrDrawCommandKind_NineSlice:
             appendText(out, "nine-slice");
-            if (command.nineSlice.source.kind == PrDrawSourceKind_Texture) {
-                appendNumber(out, float(command.nineSlice.source.extent.x));
-                appendNumber(out, float(command.nineSlice.source.extent.y));
-            } else {
-                appendText(out, " list");
-            }
+            appendText(out, command.nineSlice.source.kind == PrDrawSourceKind_List ? " list" : " texture");
             appendRect(out, command.nineSlice.source.rect);
             appendNumbers(out, command.nineSlice.slices->slices, 4);
             appendNumbers(out, command.nineSlice.slices->widths, 4);

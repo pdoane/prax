@@ -33,9 +33,14 @@ struct DrawMemoryFrame : PrDrawFrame {
     RawArray<uint8_t> narrow;          // the 8-bit pixels of an RgbaF16 target, for a renderer that draws only 8 bits
 };
 
-// Reads the texels in the rect of a Texture source and writes them to `out`, premultiplied, in `format` (Rgba8, Bgra8
-// or RgbaF16). The source's texture is on the memory device `device`. `out` has the extent of the rect rounded to whole
-// texels. Returns false if the texture is not a texture of the device that holds texels in memory.
+// Reads the texels of `view`'s texture within `texels`, a rect in that texture's texels, and writes them to `out`,
+// premultiplied, in `format` (Rgba8, Bgra8 or RgbaF16). The texture is on the memory device `device`. `out` has the
+// extent of the rect rounded to whole texels. Returns false if the texture is not a texture of the device that holds
+// texels in memory.
+bool drawMemoryReadView(PrGpuDevice* device, const PrTextureView& view, PrRect texels, PrPixelFormat format, PrPixels out);
+
+// Reads the texels in the rect of a Texture source, as what its texture holds now (prDrawSourceSampled), as
+// drawMemoryReadView reads them. Returns false if the texture holds nothing, or not texels of the device.
 bool drawMemoryReadSource(PrGpuDevice* device, const PrDrawSource& source, PrPixelFormat format, PrPixels out);
 
 // Replaces the pixels of `target`, which are in `format`, with the texels of a Texture source, read as

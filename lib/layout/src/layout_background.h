@@ -229,21 +229,16 @@ bool layoutBackgroundPaintLayer(LayoutTextures* PR_NULLABLE textures, const Layo
 PrDrawList* layoutBackgroundLayerList(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* compounds,
     const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes);
 
-// Asks the cache for a texture of `image` as `ask` describes. Returns true and writes the region of the texture to
-// `out` if a texture has arrived. That texture is the version that the ask needs, or a smaller version while the needed
-// one is on its way. If the needed version has not arrived, the ask joins the asks that the tree waits for. Without a
-// cache, no image arrives.
+// Asks the cache for a texture of `image` as `ask` describes. Returns true and writes the texture, with a reference for
+// the caller, to `*out` if a version has arrived. It holds the version that the ask needs, or a smaller version while
+// the needed one is on its way. If the needed version has not arrived, the ask joins the asks that the tree waits for.
+// Without a cache, no image arrives, and `*out` is null.
 //
-// If `plays` is set, an image that changes over time, such as an animated one, plays: the region is of the picture that
-// the image shows at the time of the cache, and the ask stays among the asks that the tree waits for, so that the tree
-// records again when the image shows another picture.
-//
-// `*held` is the source whose texture the region is, with a reference for the caller: the image, or the picture of it
-// that shows. The caller makes the list that draws the region hold it (prDrawListHoldSource), and releases its own
-// reference. It is null if the function returns false.
+// If `plays` is set, an image that changes over time, such as an animated one, plays: the texture holds the picture
+// that the image shows at the time of the cache, and follows the image from then on, so that a recording that draws it
+// shows each picture without being recorded again.
 bool layoutTextureOf(LayoutTextures* PR_NULLABLE textures, const PrTextureSource* image, PrTextureCacheAsk ask,
-    bool plays, const PrTextureTimeline* PR_NULLABLE timeline, PrTextureRegion* out,
-    const PrTextureSource* PR_NULLABLE* PR_NONNULL held);
+    bool plays, const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out);
 
 // Returns the cache's count of arrivals, which a caller reads before a painter draws, or zero without a cache.
 uint64_t layoutTexturesArrivals(const LayoutTextures* PR_NULLABLE textures);
@@ -289,16 +284,14 @@ void layoutImageTakeFilters(PrLayoutBackgroundLayer& image, PrLayoutFilter* PR_N
 // and is scaled to `size`. A list that the source reads may be written to `drawn`, which the caller releases.
 //
 // An image is drawn from `textures`. If its texture has not arrived, the source is not valid (prDrawSourceIsValid), and
-// the caller records nothing with it. `into` is the list that the caller records the source into. It must not be
-// frozen. If the source is a region of a texture, `into` holds a reference to the image.
+// the caller records nothing with it. The list that records the source holds its texture or list.
 //
 // An image is asked for at the detail that `size` shows in target pixels. `sampling` receives the sampling that draws
 // the source over `size`: from mip levels if the image is smooth and the cache made its levels, which it does where the
 // image is minified (PrTextureCacheFlag_Levels), and otherwise as the layer's rendering says. An image drawn at the
 // size of a replaced element's image therefore samples as that image does.
 PrDrawSource layoutImageSource(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
-    const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* into, PrDrawList* PR_NULLABLE* PR_NONNULL drawn,
-    PrDrawSampling* sampling);
+    const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* PR_NULLABLE* PR_NONNULL drawn, PrDrawSampling* sampling);
 
 // Returns true if one of `count` layers composites onto the layers below it otherwise than normally and source-over, so
 // that the background is an isolated group (compositing-1/#background-blend-mode).

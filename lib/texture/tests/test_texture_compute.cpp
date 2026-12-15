@@ -88,10 +88,10 @@ struct Checker {
 };
 
 // Returns the first byte of the texel at `at` of the region's texture on `device`.
-uint8_t texelAt(PrGpuDevice* device, const PrTextureRegion& region, PrIVec2 at) {
+uint8_t texelAt(PrGpuDevice* device, const PrTextureView& region, PrIVec2 at) {
     uint8_t texel[4] = {};
     PrIVec2 origin{int32_t(region.rect.left) + at.x, int32_t(region.rect.top) + at.y};
-    gpuTextureRead(device, region.texture.texture, PrGpuAccessFlag_ShaderRead, origin, PrPixels{texel, 4, {1, 1}});
+    gpuTextureRead(device, region.texture, PrGpuAccessFlag_ShaderRead, origin, PrPixels{texel, 4, {1, 1}});
     return texel[0];
 }
 
@@ -136,18 +136,18 @@ TEST_CASE("a source that a compute shader fills is realized on the GPU, and agai
     PrTextureCache* cache = prTextureCacheCreate(&desc);
 
     // lib/draw's ask, for encoded color, gets the texture that the shader wrote. The cache made it for compute writes.
-    PrTextureRegion region{};
+    PrTextureView region{};
     REQUIRE(textureCacheAwait(cache, source, prTextureCacheAskEncoded(0), &region) == PrTextureCacheState_Ready);
     CHECK(checker.fills == 1);
     CHECK(region.extent == PrUVec2{64, 64});
-    PrGpuTextureDesc made = prGpuTextureDesc(device, region.texture.texture);
+    PrGpuTextureDesc made = prGpuTextureDesc(device, region.texture);
     CHECK((made.usage & PrGpuTextureUsageFlag_Storage) != 0);
     CHECK(texelAt(device, region, PrIVec2{0, 0}) == 255);
     CHECK(texelAt(device, region, PrIVec2{16, 0}) == 0);
     CHECK(texelAt(device, region, PrIVec2{16, 16}) == 255);
     CHECK(texelAt(device, region, PrIVec2{63, 47}) == 0);
     // A second ask is the same texture, and the shader does not run again.
-    REQUIRE(prTextureCacheRealize(cache, source, prTextureCacheAskEncoded(0), &region) == PrTextureCacheState_Ready);
+    REQUIRE(textureCacheView(cache, source, prTextureCacheAskEncoded(0), &region) == PrTextureCacheState_Ready);
     CHECK(checker.fills == 1);
 
     // The device is lost. On the next device, the cache runs the shader again. Nothing of the texture was kept.

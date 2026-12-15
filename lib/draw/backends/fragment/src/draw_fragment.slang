@@ -932,11 +932,14 @@ bool intoCopy(inout float k, float size, float period, inout uint mode) {
     return true;
 }
 
-// An image brush's color at the pixel, whose center maps to `b` in brush space. The record must be one that the class
-// `Class` takes.
-float4 imagePaint<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image) {
+// An image brush's color at the pixel, whose center maps to `b` in brush space, read from `image`, a plane whose texels
+// are the image's texels times `planeScale`, and whose point for an image texel's point p is p * planeScale +
+// planeShift. An image of one plane has a scale of one and no shift. The record must be one that the class `Class`
+// takes.
+float4 imagePlane<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image, float2 planeScale,
+        float2 planeShift) {
     float4 tileRect = r.tile;
-    float4 texels = r.texels;
+    float4 texels = r.texels * planeScale.xyxy;
     float2 tile = tileRect.zw - tileRect.xy;
     float2 scale = (texels.zw - texels.xy) / tile;
     float2 period = (tile + r.spacing) * scale;
@@ -955,7 +958,9 @@ float4 imagePaint<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Tex
     source.tileY = r.tileY;
     source.sampling = r.sampling;
     source.alpha = r.alpha;
-    source.whole = bool2(r.wholeX != 0, r.wholeY != 0);
+    // A scaled plane's texels may stop short of its texture's far edge, which an odd extent rounds up.
+    bool unscaled = all(planeScale == 1);
+    source.whole = bool2(unscaled && r.wholeX != 0, unscaled && r.wholeY != 0);
     // The point moves between copies in brush space, before it is scaled to texels, so that a point in any copy rounds
     // to the same texel coordinates as the matching point in the first copy.
     float2 local = b - tileRect.xy;
@@ -968,8 +973,44 @@ float4 imagePaint<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Tex
         local = float2(u, v);
     }
     uv = float2(nearCopy(local.x, tile.x, spaced.x, source.tileX), nearCopy(local.y, tile.y, spaced.y, source.tileY))
-         * scale;
+         * scale + planeShift;
     return imageColor<Class>(r, source, image, uv, dx, dy, footprint);
+}
+
+// An image brush's color at the pixel, whose center maps to `b` in brush space. The record must be one that the class
+// `Class` takes.
+float4 imagePaint<let Class : uint>(FragmentPaint r, float2 b, float2 pixel, Texture2D<float4> image) {
+    return imagePlane<Class>(r, b, pixel, image, (float2)1, (float2)0);
+}
+
+// An image brush of a picture in planes of Y'CbCr at the pixel, whose center maps to `b` in brush space: each plane
+// sampled as an image of RGB is, and converted by the record's conversion (FragmentPaint::matrix). Conversion is
+// affine, so filtering the planes and then converting equals converting texels and then filtering them. The picture is
+// opaque where its luma covers the pixel.
+float4 ycbcrPaint(FragmentPaint r, float2 b, float2 pixel) {
+    uint at = r.matrix - 1;
+    float2 chromaScale = float2(frameFilterData[at + 12], frameFilterData[at + 13]);
+    float2 chromaShift = float2(frameFilterData[at + 14], frameFilterData[at + 15]);
+    float4 luma = imagePlane<FragmentClass_General>(r, b, pixel, frameTexture(slotLayer0, r.texture - 1), (float2)1,
+                                                    (float2)0);
+    if (!(luma.a > 0))
+        return (float4)0;
+    float4 chroma = imagePlane<FragmentClass_General>(r, b, pixel, frameTexture(slotLayer0, r.chroma - 1), chromaScale,
+                                                      chromaShift);
+    float2 c = chroma.a > 0 ? chroma.rg / chroma.a : (float2)0;
+    if (r.chromaR != 0) {
+        float4 cr = imagePlane<FragmentClass_General>(r, b, pixel, frameTexture(slotLayer0, r.chromaR - 1),
+                                                      chromaScale, chromaShift);
+        c.y = cr.a > 0 ? cr.r / cr.a : 0;
+    }
+    float4 s = float4(luma.r / luma.a, c, 1);
+    float3 rgb;
+    [ForceUnroll]
+    for (uint row = 0; row < 3; ++row) {
+        rgb[row] = frameFilterData[at + row * 4] * s.x + frameFilterData[at + row * 4 + 1] * s.y
+                   + frameFilterData[at + row * 4 + 2] * s.z + frameFilterData[at + row * 4 + 3];
+    }
+    return float4(saturate(rgb) * luma.a, luma.a);
 }
 
 // A layer's pixel at a pixel of the target, transparent outside it. The layer covers `rect` of the target, and its
@@ -1314,8 +1355,13 @@ Shaded shade<let Class : uint>(Fragment input) {
         result.paint = color;
     } else if (evaluatesImagePaints(Class) && r.kind == FragmentPaintKind_Image) {
         Texture2D<float4> image = frameTexture(slotLayer0, r.texture - 1);
-        float4 texel = evaluatesAll(Class) && r.pieceCount != 0 ? piecePaint(r, b, pixel, image)
-                                                       : imagePaint<Class>(r, b, pixel, image);
+        float4 texel;
+        if (evaluatesAll(Class) && r.pieceCount != 0)
+            texel = piecePaint(r, b, pixel, image);
+        else if (evaluatesAll(Class) && r.matrix != 0)
+            texel = ycbcrPaint(r, b, pixel);
+        else
+            texel = imagePaint<Class>(r, b, pixel, image);
         result.paint = (evaluatesAll(Class) && r.limit > 0 ? limited(texel, r.limit) : texel) * color;
     } else if (evaluatesLayerPaints(Class) && r.kind == FragmentPaintKind_Layer) {
         float4 texel = frameLayerAt(0, r.texture, pixel);

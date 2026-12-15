@@ -227,14 +227,26 @@ DrawTexture textureOfPage(Walk& w, uint32_t page) {
     return DrawTexture{.texture = pageTexture(w.t, page), .alpha = PrTextureAlpha_Premultiplied};
 }
 
-// Returns the texture of a sampled source.
-DrawTexture textureOfSource(const PrDrawSource& source) {
-    return DrawTexture{.hostTexture = source.texture, .alpha = source.alpha};
-}
+// A sampled source as the walk draws it now: what its texture holds, the size in texels of the view's texture, and the
+// mapping of a rect of the source to the texels of that texture.
+struct SampledSource {
+    PrDrawSource source;
+    PrDrawSampled sampled;
+    DrawTexture texture;
+    PrVec2 size;
 
-// Returns the size in texels of a sampled source's texture.
-PrVec2 sourceSize(const PrDrawSource& source) {
-    return PrVec2{float(source.extent.x), float(source.extent.y)};
+    PrRect texels(PrRect rect) const { return prTextureViewRect(&sampled.view, rect, source.orientation); }
+};
+
+// Writes what a sampled source draws now to `*out`. Returns false if its texture holds nothing.
+bool sampleSource(const PrDrawSource& source, SampledSource* out) {
+    out->source = source;
+    if (!prDrawSourceSampled(source, &out->sampled))
+        return false;
+    const PrTextureView& view = out->sampled.view;
+    out->texture = DrawTexture{.hostTexture = view.texture, .alpha = view.alpha};
+    out->size = PrVec2{float(view.extent.x), float(view.extent.y)};
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -496,9 +508,10 @@ bool makePaint(Walk& w, const PrDrawBrush* PR_NULLABLE brush, PrColor color, PrR
         const PrRect& tile = tiles.tile;
         if (!sampled(source) || !(tile.right > tile.left && tile.bottom > tile.top))
             return false;
-        DrawTexture texture = textureOfSource(source);
-        if (!texture.exists())
+        SampledSource image{};
+        if (!sampleSource(source, &image) || !image.texture.exists())
             return false;
+        DrawTexture texture = image.texture;
         // One sampler serves both axes, chosen by the horizontal mode.
         bool nearest = (brush->image.sampling & PrDrawSamplingFlag_Kind) == PrDrawSampling_Nearest;
         out->kind = PaintKind_Image;
@@ -515,14 +528,15 @@ bool makePaint(Walk& w, const PrDrawBrush* PR_NULLABLE brush, PrColor color, PrR
                 break;
         }
         // The tile spans the source's texels.
-        PrVec2 size = sourceSize(source);
+        PrVec2 size = image.size;
         float width = size.x;
         float height = size.y;
+        const PrRect& texels = image.sampled.rect;
         PrAffine2 toSource = prAffine2Concat(prAffine2Translate(PrVec2{-tile.left, -tile.top}), prAffine2Scale(PrVec2{
-            prRectWidth(source.rect) / prRectWidth(tile),
-            prRectHeight(source.rect) / prRectHeight(tile),
+            prRectWidth(texels) / prRectWidth(tile),
+            prRectHeight(texels) / prRectHeight(tile),
         }));
-        toSource = prAffine2Concat(toSource, prAffine2Translate(PrVec2{source.rect.left, source.rect.top}));
+        toSource = prAffine2Concat(toSource, prAffine2Translate(PrVec2{texels.left, texels.top}));
         out->uvFromBrush = prAffine2Concat(toSource, prAffine2Scale(PrVec2{1 / width, 1 / height}));
         PrAffine2 toDevice{};
         if (tiles.x == PrDrawExtend_None && tiles.y == PrDrawExtend_None && prAffine2Invert(out->fromDevice, &toDevice)) {
@@ -1631,9 +1645,10 @@ void drawImageRects(Walk& w, const PrDrawCommand& c, const PrDrawImageRect* rect
         }
         return;
     }
-    DrawTexture texture = textureOfSource(source);
-    if (!texture.exists())
+    SampledSource image{};
+    if (!sampleSource(source, &image) || !image.texture.exists())
         return;
+    DrawTexture texture = image.texture;
     // The paint's brush space is the image's texels.
     const PrDrawTransform& x = w.transforms.last();
     Paint paint{};
@@ -1648,17 +1663,17 @@ void drawImageRects(Walk& w, const PrDrawCommand& c, const PrDrawImageRect* rect
     PrAffine2 fromDevice = prAffine2Identity();
     if (!prAffine2Invert(x.affine, &fromDevice))
         return;
-    PrVec2 size = sourceSize(source);
+    PrVec2 size = image.size;
     paint.uvFromBrush = prAffine2Scale(PrVec2{1 / size.x, 1 / size.y});
     for (uint32_t i = 0; i < count; ++i) {
         const PrRect& d = rects[i].destination;
         if (!(d.right > d.left && d.bottom > d.top))
             continue;
         PrRect s = rects[i].source;
-        s = PrRect{
+        s = image.texels(PrRect{
             source.rect.left + s.left, source.rect.top + s.top, source.rect.left + s.right,
             source.rect.top + s.bottom,
-        };
+        });
         PrAffine2 toSource = prAffine2Concat(prAffine2Translate(PrVec2{-d.left, -d.top}),
             prAffine2Scale(PrVec2{prRectWidth(s) / prRectWidth(d), prRectHeight(s) / prRectHeight(d)}));
         toSource = prAffine2Concat(toSource, prAffine2Translate(PrVec2{s.left, s.top}));
@@ -1689,15 +1704,18 @@ void writePixels(Walk& w, const PrDrawCommand& c) {
     const PrDrawSource& source = c.writePixels.source;
     if (!prDrawSourceIsValid(source) || prIRectIsEmpty(w.target))
         return;
+    SampledSource image{};
+    if (!sampleSource(source, &image))
+        return;
     PrUVec2 extent = prDrawSourceTexels(source);
-    PrVec2 size = sourceSize(source);
+    PrVec2 size = image.size;
     float x0 = float(c.writePixels.origin.x);
     float y0 = float(c.writePixels.origin.y);
     float x1 = x0 + float(extent.x);
     float y1 = y0 + float(extent.y);
-    useDraw(w, textureOfSource(source), TrianglesSampler_NearestClamp, w.target);
+    useDraw(w, image.texture, TrianglesSampler_NearestClamp, w.target);
     // The source's rect, in the texture's uv.
-    const PrRect& r = source.rect;
+    const PrRect& r = image.sampled.rect;
     float u0 = r.left / size.x;
     float v0 = r.top / size.y;
     float u1 = (r.left + float(extent.x)) / size.x;

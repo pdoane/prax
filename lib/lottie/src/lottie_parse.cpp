@@ -1281,9 +1281,11 @@ PrStatus lottieParse(PrStringView json, const PrLottieOptions& options, LottieAn
                 continue;
             LottieImage image{float(number(p, e, "w", 0)), float(number(p, e, "h", 0)), readImage(p, e, options)};
             // The realization of the image starts as the animation loads, so that the first frame need not wait for it.
-            PrTextureRegion started{};
-            if (image.image != nullptr && options.textures != nullptr)
+            if (image.image != nullptr && options.textures != nullptr) {
+                const PrTexture* started = nullptr;
                 prTextureCacheRealize(options.textures, image.image, prTextureCacheAskEncoded(0), &started);
+                prTextureRelease(started);
+            }
             a.images.push(image);
             imageIds.push(text(p, e, "id"));
             continue;
