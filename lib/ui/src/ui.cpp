@@ -53,6 +53,10 @@ struct UiSlot {
     uint32_t state;                 // the node's first state, or kUiNone
     PrClockTime hoverSince;         // the time the pointer last came over the node
 
+    // For the node of a portal, the portal's owner (PrUiPortalDesc::owner), as of the round that created the portal.
+    uint32_t ownerRound;
+    PrLayoutNode owner;
+
     // Whether the node or a node it was created under is disabled, as of the round that resolved it.
     uint32_t disabledRound;
     bool disabled;
@@ -750,6 +754,14 @@ void* allocContext(Ui* ui, uint32_t size) {
 
 PrLayoutNode parentOf(const Ui* ui, PrLayoutNode node) {
     return prLayoutNodeIsValid(ui->tree, node) ? prLayoutNodeParent(ui->tree, node) : kPrLayoutNodeNone;
+}
+
+// Returns the node that a press on `node` passes to next: for the node of a portal of the committed tree that has an
+// owner, the owner, and otherwise its parent.
+PrLayoutNode ownerOrParent(const Ui* ui, PrLayoutNode node) {
+    const UiSlot* s = findSlot(ui, node);
+    bool owned = s != nullptr && s->ownerRound == ui->built && s->owner != kPrLayoutNodeNone;
+    return owned && prLayoutNodeIsValid(ui->tree, s->owner) ? s->owner : parentOf(ui, node);
 }
 
 // Returns true if `node` is `ancestor` or one of its descendants in the committed tree.
@@ -1662,7 +1674,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             // the backend's DragEnd never came.
             if (e.pointer.button == 0)
                 ui->hasExported = false;
-            for (PrLayoutNode at = ui->hovered; at != kPrLayoutNodeNone; at = parentOf(ui, at))
+            for (PrLayoutNode at = ui->hovered; at != kPrLayoutNodeNone; at = ownerOrParent(ui, at))
                 slotOf(ui, at).pressRound = ui->roundId;
             PrLayoutNode target = innermost(ui, ui->hovered, PrUiFlag_Pressable);
             UiButton& b = ui->buttons[e.pointer.button];
@@ -3707,20 +3719,24 @@ PrLayoutNode prUiPortal(PrUi* ui, PrUiKey key, const PrUiPortalDesc* desc, PrUiF
         setFlags(ui, s.root, PrUiFlag_Transparent);
         placePortal(ui, s, PrVec2{});
         s.node = prUiElement(ui, s.root, key, s.style, flags);
-        return s.node;
+    } else {
+        s.root = kPrLayoutNodeNone;
+        PrLayoutNode overlay = overlayOf(ui);
+        if (desc->kind == PrUiPortalKind_Dialog && desc->modal) {
+            PrLayoutNode cover = prLayoutTreeFrameElement(tree, overlay, prHashMixKeys(key, kUiPortalCoverKey),
+                coverOf(ui, s));
+            setFlags(ui, cover, 0);
+        }
+        // The portal goes where its last extent placed it. The layout of the round places it again by the extent that
+        // it gives (layoutRound). A portal that no layout has measured goes at the origin of the overlay, where it has
+        // the most room to take its extent.
+        PrVec2 at = s.extent.x > 0 || s.extent.y > 0 ? s.at : PrVec2{};
+        placePortal(ui, s, at);
+        s.node = prUiElement(ui, overlay, key, s.style, flags);
     }
-    s.root = kPrLayoutNodeNone;
-    PrLayoutNode overlay = overlayOf(ui);
-    if (desc->kind == PrUiPortalKind_Dialog && desc->modal) {
-        PrLayoutNode cover = prLayoutTreeFrameElement(tree, overlay, prHashMixKeys(key, kUiPortalCoverKey), coverOf(ui, s));
-        setFlags(ui, cover, 0);
-    }
-    // The portal goes where its last extent placed it. The layout of the round places it again by the extent that it
-    // gives (layoutRound). A portal that no layout has measured goes at the origin of the overlay, where it has the
-    // most room to take its extent.
-    PrVec2 at = s.extent.x > 0 || s.extent.y > 0 ? s.at : PrVec2{};
-    placePortal(ui, s, at);
-    s.node = prUiElement(ui, overlay, key, s.style, flags);
+    UiSlot& slot = slotOf(ui, s.node);
+    slot.owner = desc->owner;
+    slot.ownerRound = ui->roundId;
     return s.node;
 }
 
@@ -3836,6 +3852,10 @@ bool prUiIsHovered(const PrUi* ui, PrLayoutNode node) {
     trackNode(ui, node);
     const UiSlot* s = findSlot(ui, node);
     return s != nullptr && s->hoverRound == ui->roundId;
+}
+
+PrLayoutNode prUiNodeAt(const PrUi* ui, PrUiViewport viewport, PrVec2 point) {
+    return hitAt(ui, viewport, point);
 }
 
 double prUiHoverMilliseconds(const PrUi* ui, PrLayoutNode node) {

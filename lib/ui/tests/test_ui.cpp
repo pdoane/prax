@@ -518,6 +518,25 @@ TEST_CASE("a transparent node lets the pointer through, and a subtree transparen
     CHECK(clicked);
 }
 
+TEST_CASE("the node at a point is the one that the pointer goes to, through transparent nodes and the overlay") {
+    UiFixture f;
+    PrLayoutNode under = kPrLayoutNodeNone;
+    PrLayoutNode child = kPrLayoutNodeNone;
+    PrLayoutNode floating = kPrLayoutNodeNone;
+    f.build = [&] {
+        under = f.box(f.root, 0, 0, 200, 200, PrUiFlag_Pressable);
+        PrLayoutNode cover = f.box(f.root, 0, 0, 200, 200, PrUiFlag_Transparent);
+        child = f.box(cover, 0, 0, 100, 100);
+        floating = f.box(prUiOverlay(f.ui), 150, 0, 50, 50);
+    };
+    f.frame();
+    f.frame();
+    CHECK(prUiNodeAt(f.ui, kPrUiViewportMain, PrVec2{150, 150}) == under);
+    CHECK(prUiNodeAt(f.ui, kPrUiViewportMain, PrVec2{50, 50}) == child);
+    CHECK(prUiNodeAt(f.ui, kPrUiViewportMain, PrVec2{175, 25}) == floating);
+    CHECK(prUiNodeAt(f.ui, kPrUiViewportMain, PrVec2{500, 500}) == f.root);
+}
+
 TEST_CASE("a press keeps the pointer captured outside its node, and a release outside clicks nothing") {
     UiFixture f;
     PrLayoutNode button = kPrLayoutNodeNone;
@@ -2108,6 +2127,44 @@ TEST_CASE("without a host, a popup floats in the overlay against its anchor, and
     f.down(20, 20);
     f.frame();
     CHECK_FALSE(underPressed);
+}
+
+TEST_CASE("a press inside a portal is a press within its owner, and hover stays within the portal") {
+    UiFixture f;
+    PrLayoutNode owner = kPrLayoutNodeNone;
+    PrLayoutNode shown = kPrLayoutNodeNone;
+    bool outsideOwner = false;
+    bool ownerHovered = false;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 800, 600, PrUiFlag_Pressable);
+        owner = f.box(panel, 10, 10, 100, 30, PrUiFlag_Pressable);
+        outsideOwner = outsideOwner || prUiPressedOutside(f.ui, owner, 0);
+        ownerHovered = prUiIsHovered(f.ui, owner);
+        PrUiPortalDesc desc{
+            .kind = PrUiPortalKind_Popup,
+            .placement = {.anchor = PrRect{10, 40, 110, 70}},
+            .owner = owner,
+        };
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("popup", 0), &desc, 0);
+        shown = f.block(portal, 200, 100);
+    };
+    f.frame();
+    f.frame();
+    PrRect r = prLayoutRectToPx(prLayoutNodeBounds(f.tree, shown, PrLayoutCoordinates_Viewport));
+    // The pointer over the portal hovers what it shows, and not its owner.
+    f.move(r.left + 5, r.top + 5);
+    f.frame();
+    CHECK_FALSE(ownerHovered);
+    // A press there is not outside the owner.
+    f.down(r.left + 5, r.top + 5);
+    f.frame();
+    CHECK_FALSE(outsideOwner);
+    f.up(r.left + 5, r.top + 5);
+    f.frame();
+    // A press beside both is.
+    f.down(400, 500);
+    f.frame();
+    CHECK(outsideOwner);
 }
 
 struct TestDesktop;

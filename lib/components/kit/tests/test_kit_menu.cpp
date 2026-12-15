@@ -407,6 +407,60 @@ TEST_CASE("a popover that does not fit below its trigger opens above it, inside 
     CHECK(inside(PrRect{0, 0, 800, 600}, box));
 }
 
+TEST_CASE("a popover stays open while a select in it is chosen from, and closes on a press outside both") {
+    KitFixture f;
+    uint32_t chosen = 0;
+    PrLayoutNode trigger = kPrLayoutNodeNone;
+    PrLayoutNode other = kPrLayoutNodeNone;
+    PrLayoutNode popover = kPrLayoutNodeNone;
+    PrLayoutNode field = kPrLayoutNodeNone;
+    PrLayoutNode options[3] = {};
+    f.build = [&](PrLayoutNode root) {
+        const PrStringView names[] = {"Screen", "Print", "Paged"};
+        PrLayoutNode row = prKitBox(f.kit, root, {}, {.direction = PrKitDirection_Row, .gap = kPrKitSpace4});
+        trigger = prKitButton(f.kit, row, {.text = "Pane"}, {});
+        if (prKitActivated(f.kit, trigger))
+            prKitToggleOpen(f.kit, trigger);
+        other = prKitButton(f.kit, row, {.text = "Other"}, {});
+        popover = prKitPopover(f.kit, trigger, {}, {.minWidth = 200});
+        field = kPrLayoutNodeNone;
+        for (PrLayoutNode& option : options)
+            option = kPrLayoutNodeNone;
+        if (popover == kPrLayoutNodeNone)
+            return;
+        field = prKitSelect(f.kit, popover, {.label = names[chosen]}, {});
+        PrLayoutNode menu = prKitSelectMenu(f.kit, field);
+        if (menu == kPrLayoutNodeNone)
+            return;
+        for (uint32_t i = 0; i < 3; ++i) {
+            options[i] = prKitMenuItem(f.kit, menu, {.text = names[i], .checked = chosen == i}, {});
+            if (prKitActivated(f.kit, options[i]))
+                chosen = i;
+        }
+    };
+    f.frame();
+    f.click(f.center(trigger));
+    f.frame();
+    f.frame();
+    REQUIRE(field != kPrLayoutNodeNone);
+    f.click(f.center(field));
+    f.frame();
+    f.frame();
+    REQUIRE(options[2] != kPrLayoutNodeNone);
+    // The select's list floats out of the popover, and a press in it is a press in the popover.
+    CHECK_FALSE(inside(f.bounds(popover), f.bounds(options[2])));
+    f.click(f.center(options[2]));
+    f.frame();
+    f.frame();
+    CHECK(chosen == 2);
+    CHECK(prKitIsOpen(f.kit, trigger));
+    CHECK_FALSE(prKitIsOpen(f.kit, field));
+    f.click(f.center(other));
+    f.frame();
+    CHECK_FALSE(prKitIsOpen(f.kit, trigger));
+    CHECK(kitVerified(f.tree));
+}
+
 TEST_CASE("triggers keep their own open state") {
     KitFixture f;
     PrLayoutNode a = kPrLayoutNodeNone;

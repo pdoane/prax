@@ -2,7 +2,8 @@
 //
 // A floating widget is a portal (prUiPortal). In place of a parent, it takes the node that it floats from: the trigger
 // that opens it, the host of its context menu, or the anchor of its tooltip. Its key must be unique among the widgets
-// that float from that node. A floating widget is placed against its node's box at the last layout.
+// that float from that node. A floating widget is placed against its node's box at the last layout. It is part of that
+// node (PrUiPortalDesc::from), so that a press in a select's list, in a popover, is a press in the popover.
 //
 // A trigger's open state is retained on the trigger's node as long as every round asks for it. A widget that floats
 // from a trigger asks for the state in each round that creates the widget. It closes the state when the round's input
