@@ -12,6 +12,13 @@ pr_backend(audio apple INCLUDE backends/apple/include SOURCES backends/apple/src
 
 pr_backend(audio windows INCLUDE backends/windows/include SOURCES backends/windows/src/audio_windows.cpp LINK avrt ole32)
 
+# AAudio, Android's: a sonification's stream, shared, at low latency. Its decisions (aaudio_stream.cpp) need no NDK
+# header, so the Linux desktop's tests build them too.
+pr_backend(audio aaudio INCLUDE backends/aaudio/include SOURCES
+    backends/aaudio/src/audio_aaudio.cpp
+    backends/aaudio/src/aaudio_stream.cpp
+    LINK aaudio log)
+
 # The audio output selector, which only programs link.
 pr_select(audio INCLUDE select/include SOURCES select/src/audio_select.cpp)
 
@@ -22,4 +29,12 @@ if (PR_DEVELOP)
         tests/test_audio_mixer.cpp
     )
     target_link_libraries(audio_tests PRIVATE prax::audio_memory prax::audio_select)
+    if (TARGET pr_audio_aaudio OR PR_LINUX)
+        target_sources(audio_tests PRIVATE backends/aaudio/tests/test_audio_aaudio.cpp)
+        if (TARGET pr_audio_aaudio)
+            target_link_libraries(audio_tests PRIVATE prax::audio_aaudio)
+        else()
+            target_sources(audio_tests PRIVATE backends/aaudio/src/aaudio_stream.cpp)
+        endif()
+    endif()
 endif()
