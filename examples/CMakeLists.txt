@@ -75,22 +75,34 @@ target_link_libraries(draw_gallery PRIVATE prax::task_select)
 target_link_libraries(draw_gallery PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(draw_gallery PRIVATE prax::file prax::file_select prax::resource_select)
 
-# The video example: a video that lib/media decodes and lib/draw draws. The device imports each frame without a copy
-# where it can. ./dev.sh fetch videos fetches the example's video into third_party/videos.
+# The video example: videos that lib/media decodes and lib/draw draws, with Studio Kit's controls. The device imports
+# each frame without a copy where it can. ./dev.sh fetch videos fetches the example's videos into third_party/videos,
+# and encodes them in each format; a video that was not fetched is left out.
 pr_example(video
     video/main.cpp
-    FONT_FILES "NotoSans[wdth,wght].ttf"
-    DATA ${PROJECT_SOURCE_DIR}/third_party/videos/cat.mp4
+    FONT_BUNDLES Complete
 )
+pr_resources(video
+    ${PROJECT_SOURCE_DIR}/third_party/videos/cat.mp4@video/cat.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/sintel.mp4@video/sintel.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/sintel-hevc.mp4@video/sintel-hevc.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/sintel-hevc10.mp4@video/sintel-hevc10.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/sintel-av1.mp4@video/sintel-av1.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/sintel-av110.mp4@video/sintel-av110.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/sintel-vp9.mp4@video/sintel-vp9.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/sintel-vp910.mp4@video/sintel-vp910.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/cosmos-hevc.mp4@video/cosmos-hevc.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/cosmos-av1.mp4@video/cosmos-av1.mp4
+    ${PROJECT_SOURCE_DIR}/third_party/videos/formats/cosmos-vp9.mp4@video/cosmos-vp9.mp4)
 target_link_libraries(video PRIVATE prax::gpu_select prax::texture prax::app prax::draw prax::draw_select
                                     prax::app_select prax::gpu
-                                    prax::media
+                                    prax::media prax::components_kit prax::layout prax::ui prax::font_bundle
                                     prax::font prax::text prax::task prax::core_cpp)
 target_link_libraries(video PRIVATE prax::media_select)
 target_link_libraries(video PRIVATE prax::text_select)
 target_link_libraries(video PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(video PRIVATE prax::task_select)
-target_link_libraries(video PRIVATE prax::file prax::file_select prax::resource_select)
+target_link_libraries(video PRIVATE prax::file prax::file_select prax::resource prax::resource_select)
 
 # The feature drawings: a captioned drawing of each feature of lib/draw's list, and dense workloads that measure its
 # renderers. They are a library of their own, which the application and draw_bench link. Their fonts are the files of
@@ -301,17 +313,20 @@ target_link_libraries(incremental PRIVATE prax::compress_select prax::image_sele
                                           prax::svg prax::ui
                                           prax::components_kit prax::draw prax::layout
                                           prax::text prax::html prax::dom prax::css prax::markdown prax::core_cpp
-                                          prax::image prax::png prax::texture)
+                                          prax::image prax::png prax::texture prax::media prax::audio)
+target_link_libraries(incremental PRIVATE prax::media_select prax::audio_select)
 target_link_libraries(incremental PRIVATE prax::text_select)
 target_link_libraries(incremental PRIVATE prax::task_select)
 target_link_libraries(incremental PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(incremental PRIVATE prax::file prax::file_select prax::resource_select)
-# The pictures that the example streams, which ./dev.sh fetch incremental fetches into third_party/incremental, and the
-# small ones of the repository that stand in for them until then.
+# The pictures that the example streams, which ./dev.sh fetch incremental fetches into third_party/incremental, the
+# movie, which ./dev.sh fetch videos fetches, and the small ones of the repository that stand in for them until then.
 pr_resources(incremental
     ${PROJECT_SOURCE_DIR}/third_party/incremental/baseline.jpg@pictures/baseline.jpg
     ${PROJECT_SOURCE_DIR}/third_party/incremental/progressive.jpg@pictures/progressive.jpg
     ${PROJECT_SOURCE_DIR}/third_party/incremental/wave.gif@pictures/wave.gif
+    ${PROJECT_SOURCE_DIR}/third_party/videos/cat.mp4@movie/movie.mp4
+    ${PROJECT_SOURCE_DIR}/lib/media/tests/data/mp4/progressive.mp4@movie/small/movie.mp4
     ${PROJECT_SOURCE_DIR}/suites/prax/workloads/support/landscape.jpg@pictures/small/progressive.jpg
     ${PROJECT_SOURCE_DIR}/suites/prax/html-04-the-elements-of-html/support/flag-exif-144dpi.jpg@pictures/small/baseline.jpg
     ${PROJECT_SOURCE_DIR}/suites/prax/svg2-03-rendering-model/support/cycle.gif@pictures/small/cycle.gif)

@@ -1,28 +1,46 @@
-// The video example: a video played with lib/media and drawn with lib/draw, in a window.
+// The video example: videos that lib/media decodes and lib/draw draws, in a window with Studio Kit's controls.
 //
-// main() reads the arguments and runs the application. The application's start composes everything that the window
-// uses, and its shutdown frees it, in reverse. Each frame asks the decoder for the video frame at the clock's time, and
-// the decoder turns it into a texture (prMediaFrameTexture): on Metal by wrapping a CVPixelBuffer's IOSurface without a
-// copy, and on a web page's Canvas 2D device by drawing a VideoFrame into a canvas. The draw list draws the texture as
-// a source (PrDrawSourceKind_Texture), fitted to the window, with rounded corners and a shadow, and the video's
-// progress bar below it. Space pauses the clock, and Escape quits.
+// The bar above the video chooses what plays: the example's cat, and Sintel's trailer and a shot of Cosmos Laundromat's
+// HDR in each format that `./dev.sh fetch videos` encodes (tools/fetch/NOTICES.md names their sources), or the file
+// that the arguments name. It also chooses what decodes the frames: the device's own video API where it decodes the
+// format, and the platform codec's decoders otherwise, or the platform codec's alone
+// (PrMediaDecodeFlag_PlatformFrames). The status line names the decoder, the depth of the frames, the renderer and the
+// time. A choice whose video was not fetched is left out.
 //
-// T shows the video as the fill of text instead. A frame's texture is a source that a brush paints with, and a brush
+// main() is the composition root. The video is a texture source whose picture changes (prMediaVideoSource), which a
+// texture cache plays on the example's timeline (prTextureCachePlay). Each frame shows the picture of the timeline's
+// time: on Metal a texture of Y'CbCr over a CVPixelBuffer's IOSurface without a copy, which the renderer converts as it
+// draws, and on a web page's Canvas 2D device a VideoFrame drawn into a canvas. The draw list draws it, fitted to the
+// pane under the bar, with rounded corners and a shadow, and the video's progress bar below it. Space pauses the
+// timeline, and Escape quits.
+//
+// T shows the video as the fill of text instead. A frame's picture is a source that a brush paints with, and a brush
 // fills glyphs as it fills any shape, so the letters are windows onto the video.
 //
-// Usage: video [FILE]. FILE is the video to play. Without it, the example plays its own video, the resource cat.mp4
-// (./dev.sh fetch videos). On the web, the page's query passes the arguments. PR_BACKEND_RENDERER chooses the renderer.
+// P shows the same video a few seconds behind in a corner, on a timeline of its own. The video decodes each timeline on
+// a decoder of its own, so the two play at once without moving each other.
+//
+// The controls are a Kit window: the bar, an empty pane that fills the room under it, and the status line. Each frame
+// records the compositor's frame of the controls, and then the video into the pane's bounds over it, on a presenter of
+// HDR.
+//
+// Usage: video [--video NAME] [--platform] [FILE]. FILE is a video to play beside the example's own. `--video` chooses
+// the example's video to play first by its name, such as sintel-hevc10, and `--platform` the platform codec's decoders.
+// On the web, the page's query passes the arguments. PR_BACKEND_RENDERER chooses the renderer.
+//
+// main() reads the arguments and runs the application. The application's start composes everything that the window
+// uses, and its shutdown frees it, in reverse. The app host (pr/app_host.h) serves automation, whose captures the
+// presenter takes.
 
 #include "pr/app.h"
 #include "pr/app_host.h"
 #include "pr/app_select.h"
 #include "pr/array.h"
-#include "pr/atomic.h"
 #include "pr/blob_ref.h"
 #include "pr/command.h"
 #include "pr/compress_select.h"
+#include "pr/count_of.h"
 #include "pr/draw_display.h"
-#include "pr/draw_host_texture.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
@@ -30,52 +48,104 @@
 #include "pr/file_select.h"
 #include "pr/float.h"
 #include "pr/font.h"
+#include "pr/font_bundle.h"
+#include "pr/format.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
+#include "pr/kit_box.h"
+#include "pr/kit_button.h"
+#include "pr/kit_choice.h"
+#include "pr/kit_panel.h"
+#include "pr/kit_text.h"
+#include "pr/kit_theme.h"
+#include "pr/kit_window.h"
+#include "pr/layout_compositor.h"
+#include "pr/layout_frame.h"
+#include "pr/layout_tree.h"
+#include "pr/layout_unit.h"
 #include "pr/media.h"
 #include "pr/media_select.h"
+#include "pr/media_video.h"
 #include "pr/net_select.h"
 #include "pr/print.h"
+#include "pr/resource.h"
 #include "pr/resource_select.h"
 #include "pr/status.h"
+#include "pr/string.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
 #include "pr/text_select.h"
 #include "pr/texture.h"
+#include "pr/texture_cache.h"
+#include "pr/ui.h"
 
 namespace {
 
 using namespace pr;
 
+// A video that the bar chooses: its group, its label, and its resource, or the file that the arguments name for none.
+struct Choice {
+    const char* group;
+    const char* label;
+    const char* PR_NULLABLE resource;
+};
+
+// The videos, by group: the cat, Sintel's trailer in each format and depth, and Cosmos Laundromat's HDR in each format.
+constexpr Choice kChoices[] = {
+    {"Cat", "H.264", "video/cat.mp4"},
+    {"Sintel", "H.264", "video/sintel.mp4"},
+    {"Sintel", "HEVC", "video/sintel-hevc.mp4"},
+    {"Sintel", "HEVC 10", "video/sintel-hevc10.mp4"},
+    {"Sintel", "AV1", "video/sintel-av1.mp4"},
+    {"Sintel", "AV1 10", "video/sintel-av110.mp4"},
+    {"Sintel", "VP9", "video/sintel-vp9.mp4"},
+    {"Sintel", "VP9 10", "video/sintel-vp910.mp4"},
+    {"Cosmos HDR", "HEVC", "video/cosmos-hevc.mp4"},
+    {"Cosmos HDR", "AV1", "video/cosmos-av1.mp4"},
+    {"Cosmos HDR", "VP9", "video/cosmos-vp9.mp4"},
+    {"File", "File", nullptr},
+};
+constexpr uint32_t kChoiceCount = countOf(kChoices);
+
 // The window, the device that it renders on, and the video that it plays.
 struct Window {
-    PrStringView path{};            // the video that the arguments name, or empty for the example's own
+    PrApp* app = nullptr;
+    PrAppWindow* window = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
-    PrApp* app = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
-    PrAppWindow* window = nullptr;
     PrTaskPool* pool = nullptr;
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrDrawDisplay* display = nullptr;
     PrDrawPresenter* presenter = nullptr;
+    PrTextureCache* textures = nullptr;     // on `device` while it exists
     PrDrawList* list = nullptr;
 
     PrMediaCodec* codec = nullptr;
-    PrMediaDecoder* decoder = nullptr;
+    const PrBlob* PR_NULLABLE resource = nullptr; // that the video plays
     PrMediaInfo info{};
-    double clock = 0;
-    bool paused = false;
+    PrMediaVideo* video = nullptr;  // on `device` while it exists
+    String path;                    // of the file that the arguments name, or empty
+    String named;                   // of the example's video that the arguments choose to play first, or empty
+    bool available[kChoiceCount] = {};
+    uint32_t choice = 0;            // of kChoices
+    bool platform = false;          // the platform codec's decoders alone decode the frames
+    String problem;                 // why the chosen video does not play, or empty
+    double resumeAt = kPrF64Nan;    // where the next video starts, in seconds: where the last one was, or NaN for 0
+    uint32_t bitDepth = 0;          // of the frames that the device shows, once one has shown
 
-    // The frame that is shown, as a host texture, and that frame's serial.
-    PrDrawHostTexture* shown = nullptr;
-    uint64_t frameSerial = 0;
-    bool reported = false;          // true once the example has printed whether frames are imported or copied
+    // The timeline that the video plays on, from the first frame's time, and whether it is paused. The picture in
+    // picture plays on a timeline of its own, `kBehind` seconds behind, while `inset` is set.
+    PrTextureTimeline timeline{};
+    PrTextureTimeline behind{};
+    bool paused = false;
+    bool inset = false;
+    bool reported = false;          // true once the example has printed the form of the frames
 
     // The text that the video fills while `lettered` is set, and what shapes it: a heavy font, the shaper and its
     // glyphs.
@@ -83,6 +153,17 @@ struct Window {
     const PrFont* font = nullptr;
     PrTextShaper* shaper = nullptr;
     PrTextGlyphBuffer* glyphs = nullptr;
+
+    // The controls: the fonts and the layout tree that they set, the compositor that records them, the UI context, its
+    // kit, the window's chrome, and the bounds of the pane that the video draws in, in logical pixels.
+    PrFontSet* fonts = nullptr;
+    PrLayoutTree* tree = nullptr;
+    PrLayoutCompositor* compositor = nullptr;
+    PrUi* ui = nullptr;
+    PrKit* kit = nullptr;
+    PrKitWindow chrome{};
+    PrRect pane{};
+
 };
 
 // The text that the video fills.
@@ -90,12 +171,13 @@ constexpr PrStringView kLetters = "PRAX";
 
 // Destroys the device and every object created on it.
 void closeDevice(Window& w) {
-    // The list holds the frame that it drew, so it is emptied before the device goes.
+    // The list holds the picture that it drew, so it is emptied before the cache leaves the device.
     if (w.list != nullptr)
         prDrawListClear(w.list);
-    prDrawHostTextureRelease(w.shown);
-    w.shown = nullptr;
-    w.frameSerial = 0;
+    if (w.textures != nullptr)
+        prTextureCacheSetDevice(w.textures, nullptr);
+    prMediaVideoDestroy(w.video);
+    w.video = nullptr;
     prDrawPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
@@ -158,36 +240,119 @@ bool openDevice(Window& w) {
         fail(w, "the device cannot render to the window");
         return false;
     }
-    print("video: rendering with {} on {}\n", prDrawRendererName(w.renderer), prGpuDeviceInfo(w.device).backend);
+    prTextureCacheSetDevice(w.textures, w.device);
     return true;
 }
 
-// Updates the window's host texture to show a decoded frame that has not been shown yet, using the decoder to make the
-// texture. No draw list still uses the previous frame at this point, so the decoder may reuse the same texture.
-void showFrame(Window& w, const PrMediaFrame& f) {
-    if (f.serial == w.frameSerial && w.shown != nullptr)
+// Returns the name of the chosen video: its resource, or the file that the arguments name.
+PrStringView nameOf(const Window& w) {
+    const char* resource = kChoices[w.choice].resource;
+    return resource != nullptr ? PrStringView(resource) : w.path.view();
+}
+
+// Forgets the video that plays, and its resource.
+void closeVideo(Window& w) {
+    prMediaVideoDestroy(w.video);
+    w.video = nullptr;
+    prBlobRelease(w.resource);
+    w.resource = nullptr;
+    w.info = PrMediaInfo{};
+    w.problem.clear();
+    w.bitDepth = 0;
+    w.reported = false;
+}
+
+// Opens the chosen video's resource, and reads what it holds. A video that does not open says why in the status line.
+// With `keepTime`, as for another format of the same movie, the video starts where the last one was.
+void openResource(Window& w, bool keepTime) {
+    w.resumeAt = kPrF64Nan;
+    if (keepTime && w.video != nullptr)
+        w.resumeAt = prTextureTimelineAt(&w.timeline, prTextureCacheTime(w.textures));
+    closeVideo(w);
+    const Choice& choice = kChoices[w.choice];
+    w.resource = choice.resource != nullptr ? prResourcesOpen(w.resources, choice.resource) : prFileOpen(w.files, w.path);
+    if (w.resource == nullptr) {
+        w.problem = format("cannot read {}", nameOf(w));
         return;
-    struct Making {
-        PrMediaDecoder* decoder;
-        const PrMediaFrame* frame;
-    } making{w.decoder, &f};
-    PrStatus made = prDrawHostTextureUpdate(w.device, PrTextureAlpha_None, [](void* context, PrGpuDevice* on,
-        PrGpuTexture* texture) {
-            Making& m = *static_cast<Making*>(context);
-            return prMediaFrameTexture(m.decoder, m.frame, on, texture);
-        }, &making, &w.shown);
-    if (made != PrStatus_Ok)
+    }
+    // A decoder reads what the resource holds, and the video, made with each device, decodes its frames on decoders of
+    // its own.
+    PrMediaDecoder* probe = nullptr;
+    bool plays = w.codec != nullptr &&
+        prMediaDecoderCreate(w.codec, w.resource, PrMediaDecodeFlag_Frames, nullptr, &probe, &w.info) == PrStatus_Ok &&
+        w.info.hasVideo && prMediaDecoderHasFrames(probe);
+    prMediaDecoderDestroy(probe);
+    if (!plays) {
+        prBlobRelease(w.resource);
+        w.resource = nullptr;
+        w.problem = "no codec plays it";
+    }
+}
+
+// Makes the chosen video on the device that draws it, which its decoders decode on, once the device is ready. The
+// timelines start where the last video was, for another format of the same movie, and otherwise from the start.
+void openVideo(Window& w, double now) {
+    if (w.video != nullptr || w.resource == nullptr || !w.problem.isEmpty())
         return;
-    w.frameSerial = f.serial;
-    if (!w.reported) {
-        print("video: {} shows each frame\n", prGpuDeviceInfo(w.device).backend);
+    PrMediaDecodeFlags decodes =
+        w.platform ? PrMediaDecodeFlags(PrMediaDecodeFlag_PlatformFrames) : PrMediaDecodeFlags(0);
+    w.video = prMediaVideoCreate(w.codec, w.resource, &w.info, decodes, w.device);
+    if (w.video == nullptr) {
+        w.problem = w.platform ? "the platform codec decodes no frames of it" : "no decoder decodes its frames";
+        return;
+    }
+    w.timeline = prTextureTimelineCreate(now);
+    if (prF64IsFinite(w.resumeAt))
+        prTextureTimelineSeek(&w.timeline, now, w.resumeAt);
+    w.resumeAt = kPrF64Nan;
+    prTextureTimelineSetRate(&w.timeline, now, w.paused ? 0 : 1);
+    w.behind = prTextureTimelineCreate(now);
+    print("video: {} plays, decoded with {}\n", nameOf(w), prMediaVideoDecoder(w.video));
+}
+
+// How far behind the main picture the picture in picture plays, in seconds.
+constexpr double kBehind = 3;
+
+// Returns the video's extent as it displays.
+PrUVec2 shownExtent(const Window& w) {
+    return prTextureDescDisplayedExtent(prTextureSourceDesc(prMediaVideoSource(w.video)));
+}
+
+// Returns a brush that draws the video's picture, `source`, upright over `area`.
+PrDrawBrush uprightBrush(const Window& w, PrDrawSource source, PrRect area) {
+    const PrTextureDesc& desc = *prTextureSourceDesc(prMediaVideoSource(w.video));
+    PrDrawBrush brush = prDrawBrushImage(source, area, PrDrawSampling_Linear);
+    prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
+    return brush;
+}
+
+// Writes to `*out` the source of the video's picture at the time of `timeline`, as it displays, and returns true, or
+// returns false while the cache has none.
+bool showFrame(Window& w, const PrTextureTimeline& timeline, PrDrawSource* out) {
+    if (w.video == nullptr)
+        return false;
+    const PrTextureSource* video = prMediaVideoSource(w.video);
+    // The texture follows the timeline's picture. The cache holds it until the list that records the source does.
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prTextureCachePlay(w.textures, video, prTextureCacheAskEncoded(0), &timeline, &texture);
+    prTextureRelease(texture);
+    if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
+        return false;
+    PrUVec2 shown = shownExtent(w);
+    *out = prDrawSourceTexture(texture, PrRect{0, 0, float(shown.x), float(shown.y)},
+        prTextureSourceDesc(video)->orientation);
+    if (!w.reported && state == PrTextureCacheState_Ready) {
+        PrTextureView view{};
+        prTextureView(texture, &view);
+        w.bitDepth = view.ycbcr.bitDepth;
         w.reported = true;
     }
+    return true;
 }
 
 // Records the text with the video as its fill. The text is as wide as the window allows, and the video covers the
 // text's box, cropped to the box's shape, so that the letters show the middle of the picture.
-void recordLetters(Window& w, float width, float height) {
+void recordLetters(Window& w, PrDrawSource source, float width, float height) {
     PrDrawList* list = w.list;
     if (w.font == nullptr)
         return;
@@ -213,14 +378,14 @@ void recordLetters(Window& w, float width, float height) {
     prTextGlyphBufferPlace(w.glyphs, size, origin, glyphs.data(), nullptr);
     PrRect box{origin.x, origin.y - capHeight, width - 48, origin.y};
     // The picture covers the box and keeps its shape.
-    PrUVec2 extent = prDrawHostTextureExtent(w.shown);
+    PrUVec2 extent = shownExtent(w);
     float scale = prF32Max((box.right - box.left) / float(extent.x), (box.bottom - box.top) / float(extent.y));
     PrVec2 middle{(box.left + box.right) / 2, (box.top + box.bottom) / 2};
     PrRect area{
         middle.x - float(extent.x) * scale / 2, middle.y - float(extent.y) * scale / 2,
         middle.x + float(extent.x) * scale / 2, middle.y + float(extent.y) * scale / 2,
     };
-    PrDrawBrush brush = prDrawBrushImage(prDrawSourceHostTexture(list, w.shown), area, PrDrawSampling_Linear);
+    PrDrawBrush brush = uprightBrush(w, source, area);
     PrFontGlyphRun drawn{};
     drawn.font = w.font;
     drawn.size = size;
@@ -229,17 +394,18 @@ void recordLetters(Window& w, float width, float height) {
     prDrawListGlyphs(list, &drawn, PrVec2{}, {.brush = &brush});
 }
 
-// Records the frame: the video fitted to the window over its shadow, under rounded corners, and its progress beneath.
+// Records the video into the pane, of `width` by `height`: fitted to it over its shadow, under rounded corners, and its
+// progress beneath.
 void record(Window& w, float width, float height, double seconds) {
     PrDrawList* list = w.list;
-    prDrawListRect(list, PrRect{0, 0, width, height}, {.color = PrColor{0.09f, 0.08f, 0.1f, 1}});
-    if (w.shown == nullptr)
+    PrDrawSource source{};
+    if (!showFrame(w, w.timeline, &source))
         return;
     if (w.lettered) {
-        recordLetters(w, width, height);
+        recordLetters(w, source, width, height);
         return;
     }
-    PrUVec2 extent = prDrawHostTextureExtent(w.shown);
+    PrUVec2 extent = shownExtent(w);
     float margin = 32;
     float bar = 24;
     float scale = prF32Min((width - 2 * margin) / float(extent.x), (height - 2 * margin - bar) / float(extent.y));
@@ -254,9 +420,21 @@ void record(Window& w, float width, float height, double seconds) {
 
     PrDrawShadow shadow{.shape = shape, .offset = PrVec2{0, 10}, .sigma = 16};
     prDrawListDropShadow(list, &shadow, {.color = PrColor{0, 0, 0, 0.6f}});
-    PrDrawSource source = prDrawSourceHostTexture(list, w.shown);
-    PrDrawBrush brush = prDrawBrushImage(source, area, PrDrawSampling_Linear);
+    PrDrawBrush brush = uprightBrush(w, source, area);
     prDrawListCornerRect(list, shape, {.brush = &brush});
+
+    // The picture in picture, a quarter of the size, in the bottom right corner of the video.
+    PrDrawSource earlier{};
+    if (w.inset && showFrame(w, w.behind, &earlier)) {
+        PrRect corner{
+            area.right - shownWidth / 4 - 12, area.bottom - shownHeight / 4 - 12, area.right - 12, area.bottom - 12,
+        };
+        PrCornerRect insetShape = prCornerRectRound(corner, 8);
+        PrDrawShadow insetShadow{.shape = insetShape, .offset = PrVec2{0, 4}, .sigma = 8};
+        prDrawListDropShadow(list, &insetShadow, {.color = PrColor{0, 0, 0, 0.6f}});
+        PrDrawBrush insetBrush = uprightBrush(w, earlier, corner);
+        prDrawListCornerRect(list, insetShape, {.brush = &insetBrush});
+    }
 
     // The progress through the video, beneath it.
     float trackTop = area.bottom + bar - 8;
@@ -270,101 +448,194 @@ void record(Window& w, float width, float height, double seconds) {
     }
 }
 
-// Renders the list into the window at `extent` target pixels, cleared to black, and presents it.
-void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
-    PrDrawPresentDesc present{
-        .list = w.list,
-        .extent = extent,
-        .clear = PR_COLOR16(0, 0, 0, 1),
-        .display = display.color,
+// Returns the status line: what plays, what decodes it and what draws it, and where the timeline is.
+String statusOf(const Window& w) {
+    const Choice& choice = kChoices[w.choice];
+    String line = format("{} {}", choice.group, choice.label);
+    if (!w.problem.isEmpty()) {
+        formatTo(line, ": {}", w.problem);
+        return line;
+    }
+    if (w.video == nullptr) {
+        line.append(": waiting for the device");
+        return line;
+    }
+    PrUVec2 extent = shownExtent(w);
+    formatTo(line, ".  {}x{}", extent.x, extent.y);
+    if (w.bitDepth != 0)
+        formatTo(line, ", {}-bit Y'CbCr", w.bitDepth);
+    formatTo(line, ", decoded with {}, drawn with {} on {}.  {:.1f} of {:.1f} s{}", prMediaVideoDecoder(w.video),
+        prDrawRendererName(w.renderer), prGpuDeviceInfo(w.device).backend,
+        prTextureTimelineAt(&w.timeline, prTextureCacheTime(w.textures)), w.info.duration, w.paused ? ", paused" : "");
+    return line;
+}
+
+// Declares the segmented choice of a group of videos, of the videos that were fetched, and opens the one chosen.
+void videoGroup(Window& w, PrLayoutNode row, const char* group) {
+    PrKit* kit = w.kit;
+    PrLayoutNode box{};
+    PrLayoutNode segments{};
+    for (uint32_t i = 0; i < kChoiceCount; ++i) {
+        if (!w.available[i] || PrStringView(kChoices[i].group) != PrStringView(group))
+            continue;
+        if (segments == 0) {
+            box = prKitBox(kit, row, {}, {.direction = PrKitDirection_Row, .align = PrKitAlign_Center, .gap = 8});
+            PrKitTextStyle meta{.role = PrKitTextRole_Meta, .tone = PrKitTone_Secondary, .wrap = PrKitWrap_Nowrap};
+            prKitLabel(kit, box, {.text = group}, meta);
+            segments = prKitSegmented(kit, box, {}, {});
+        }
+        PrKitChoice choice{.label = kChoices[i].label, .selected = w.choice == i};
+        if (prKitActivated(kit, prKitSegment(kit, segments, choice)) && w.choice != i) {
+            // Another format of the same movie goes on from where the last was.
+            bool sameMovie = PrStringView(kChoices[w.choice].group) == PrStringView(group);
+            w.choice = i;
+            openResource(w, sameMovie);
+        }
+    }
+}
+
+// Declares a round: the bar of the controls and the choices of the videos, the pane that the video draws in, and the
+// status line.
+void build(void* context, PrUi*, const PrUiRound*) {
+    Window& w = *static_cast<Window*>(context);
+    PrKit* kit = w.kit;
+    PrLayoutNode root = prKitWindow(kit, &w.chrome).content;
+    PrKitPanelStyle header{
+        .box = {.direction = PrKitDirection_Column, .gap = 10, .padding = prKitEdgesXY(10, 14)},
+        .background = PrKitBackground_Hud,
+        .rules = PrKitRuleFlag_Bottom,
     };
+    PrLayoutNode panel = prKitPanel(kit, root, {}, header);
+    PrKitBoxStyle row{.direction = PrKitDirection_Row, .align = PrKitAlign_Center, .wrap = true, .gap = 14};
+    PrLayoutNode bar = prKitBox(kit, panel, {}, row);
+    PrLayoutNode videos = prKitBox(kit, panel, {}, row);
+    PrKitTextStyle title{.role = PrKitTextRole_Heading, .wrap = PrKitWrap_Nowrap};
+    PrLayoutNode heading = prKitLabel(kit, bar, {.text = "Video"}, title);
+    prKitPlace(kit, heading, {.flex = PrKitFlex_Fixed});
+    PrKitButtonStyle small{.size = PrKitControlSize_Sm};
+    if (prKitActivated(kit, prKitButton(kit, bar, {.text = w.paused ? "Play" : "Pause"}, small))) {
+        w.paused = !w.paused;
+        prTextureTimelineSetRate(&w.timeline, prTextureCacheTime(w.textures), w.paused ? 0 : 1);
+    }
+    prKitToggle(kit, bar, {.value = &w.inset, .label = "Picture in picture"}, {});
+    prKitToggle(kit, bar, {.value = &w.lettered, .label = "Text"}, {});
+    // The decoders: the device's video API first, or the platform codec's alone. A change makes the video again.
+    PrLayoutNode route = prKitSegmented(kit, bar, {}, {});
+    bool platform = w.platform;
+    if (prKitActivated(kit, prKitSegment(kit, route, {.label = "Device video API", .selected = !w.platform})))
+        platform = false;
+    if (prKitActivated(kit, prKitSegment(kit, route, {.label = "Platform codec", .selected = w.platform})))
+        platform = true;
+    if (platform != w.platform) {
+        w.platform = platform;
+        openResource(w, true);
+    }
+    const char* groups[] = {"Cat", "Sintel", "Cosmos HDR", "File"};
+    for (const char* group : groups)
+        videoGroup(w, videos, group);
+
+    // The pane fills the room under the bar. The frame draws the video over it.
+    PrLayoutNode pane = prLayoutTreeFrameReplaced(kit->tree, root, 0, 0);
+    prKitPlace(kit, pane, {.flex = PrKitFlex_Fill});
+    PrLayoutContent nothing{};
+    prLayoutTreeFrameSetContent(kit->tree, pane, &nothing);
+    w.pane = prLayoutRectToPx(prLayoutNodeBounds(kit->tree, pane, PrLayoutCoordinates_Viewport));
+
+    PrKitPanelStyle footer{
+        .box = {.padding = prKitEdgesXY(6, 14)},
+        .background = PrKitBackground_Hud,
+        .rules = PrKitRuleFlag_Top,
+    };
+    PrLayoutNode status = prKitPanel(kit, root, {}, footer);
+    String line = statusOf(w);
+    prKitLabel(kit, status, {.text = line}, {.role = PrKitTextRole_Meta, .tone = PrKitTone_Secondary});
+}
+
+// Renders the list into the window at `extent` target pixels, cleared to `clear`, and presents it.
+void render(Window& w, PrUVec2 extent, const PrAppDisplay& display, PrColor16 clear) {
+    PrDrawPresentDesc present{.list = w.list, .extent = extent, .clear = clear, .display = display.color};
     prDrawPresenterPresent(w.presenter, &present);
 }
 
-bool open(void*, PrAppWindow*, const PrAppFrame*) {
+bool open(void*, PrAppWindow* window, const PrAppFrame*) {
+    prAppWindowRequestFrame(window);
     return true;
 }
 
-PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
+// Runs the UI's rounds, records the compositor's frame of the controls at the display's pixel ratio, and the video over
+// the pane, and renders them into the window.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Window& w = *static_cast<Window*>(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openDevice(w))
         return PrAppOutput{.settling = true};
     prDrawPresenterWait(w.presenter);
-    if (!w.paused)
-        w.clock += f->delta;
-    // The video loops.
-    double seconds = w.clock;
-    if (prF64IsFinite(w.info.duration) && w.info.duration > 0)
-        seconds = prF64FloorMod(w.clock, w.info.duration);
-    // Clear the draw list, releasing the previous frame, before the decoder makes the next one.
-    prDrawListClear(w.list);
-    PrMediaFrame decoded{};
-    if (prMediaDecoderFrame(w.decoder, seconds, &decoded))
-        showFrame(w, decoded);
+    prTextureCacheSetTime(w.textures, f->time);
+    openVideo(w, f->time);
+    double seconds = 0;
+    if (w.video != nullptr) {
+        // The video loops: the timeline goes back to the start once it passes the end.
+        seconds = prTextureTimelineAt(&w.timeline, f->time);
+        if (prF64IsFinite(w.info.duration) && w.info.duration > 0 && seconds >= w.info.duration) {
+            seconds = prF64FloorMod(seconds, w.info.duration);
+            prTextureTimelineSeek(&w.timeline, f->time, seconds);
+        }
+        // The picture in picture follows the main timeline, `kBehind` seconds behind, wrapping as it does.
+        double behind = seconds - kBehind;
+        if (prF64IsFinite(w.info.duration) && w.info.duration > 0)
+            behind = prF64FloorMod(behind, w.info.duration);
+        prTextureTimelineSeek(&w.behind, f->time, behind > 0 ? behind : 0);
+        prTextureTimelineSetRate(&w.behind, f->time, w.timeline.rate);
+    }
+    w.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
+    PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
+    prUiFrame(w.ui, &desc, build, &w);
 
-    // The list is in logical pixels, and its transform takes them to the display's target pixels.
     float ratio = f->display.pixelRatio;
-    prDrawListPushTransformAffine2(w.list, prAffine2Scale(PrVec2{ratio, ratio}));
-    record(w, f->extent.x, f->extent.y, seconds);
-    prDrawListPopTransform(w.list);
+    prDrawListClear(w.list);
+    PrColor16 canvas = prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), w.list);
+    // The video draws in the pane, whose list is in logical pixels from the pane's top left.
+    float width = w.pane.right - w.pane.left;
+    float height = w.pane.bottom - w.pane.top;
+    if (w.video != nullptr && width >= 1 && height >= 1) {
+        PrAffine2 place = prAffine2Concat(prAffine2Translate(PrVec2{w.pane.left, w.pane.top}),
+            prAffine2Scale(PrVec2{ratio, ratio}));
+        prDrawListPushTransformAffine2(w.list, place);
+        record(w, width, height, seconds);
+        prDrawListPopTransform(w.list);
+    }
     PrUVec2 extent = prAppFrameTargetExtent(f);
     if (extent.x != 0 && extent.y != 0)
-        render(w, extent, f->display);
-    return PrAppOutput{.wantsFrame = true};
+        render(w, extent, f->display, canvas);
+    prTextureCacheTrim(w.textures);
+    PrAppOutput output = prUiOutput(w.ui);
+    output.wantsFrame = true;
+    return output;
 }
 
-void event(void* context, PrAppWindow*, const PrAppEvent* e) {
+// Takes the keys of the example, Space, P, T and Escape, and a request to close the window. The UI context takes the
+// rest.
+void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     Window& w = *static_cast<Window*>(context);
     if (e->kind == PrAppEventKind_CloseRequested) {
         prAppStop(w.app);
         return;
     }
-    if (e->kind != PrAppEventKind_KeyDown)
-        return;
-    if (e->keyboard.key == ' ')
+    bool key = e->kind == PrAppEventKind_KeyDown;
+    if (key && e->keyboard.key == ' ') {
+        // The timeline stops, or goes on, where it was at the last frame.
         w.paused = !w.paused;
-    else if (e->keyboard.key == 't' || e->keyboard.key == 'T')
+        prTextureTimelineSetRate(&w.timeline, prTextureCacheTime(w.textures), w.paused ? 0 : 1);
+    } else if (key && (e->keyboard.key == 'p' || e->keyboard.key == 'P')) {
+        w.inset = !w.inset;
+    } else if (key && (e->keyboard.key == 't' || e->keyboard.key == 'T')) {
         w.lettered = !w.lettered;
-    else if (e->keyboard.key == PrAppKey_Escape)
+    } else if (key && e->keyboard.key == PrAppKey_Escape) {
         prAppStop(w.app);
-}
-
-// Opens the video, and the decoder that plays it, and the font that its letters are set in. Returns false if no codec
-// plays the video.
-bool openVideo(Window& w) {
-    // The example's own video is its resource, and a video that the arguments name is a file of the host.
-    PrStringView path = w.path;
-    const PrBlob* video = path.isEmpty() ? prResourcesOpen(w.resources, "cat.mp4") : prFileOpen(w.files, path);
-    if (path.isEmpty())
-        path = "cat.mp4";
-    if (video == nullptr) {
-        printError("video: cannot read {}; ./dev.sh fetch videos fetches the example's own\n", path);
-        return false;
+    } else {
+        prUiPushEvent(w.ui, kPrUiViewportMain, e);
     }
-    w.codec = prMediaCodecCreate(PrMediaCodecBackend_Default);
-    PrStatus opened = PrStatus_NotSupported;
-    if (w.codec != nullptr)
-        opened = prMediaDecoderCreate(w.codec, video, &w.decoder, &w.info);
-    prBlobRelease(video);
-    if (opened != PrStatus_Ok) {
-        printError("video: no codec plays {}\n", path);
-        return false;
-    }
-    // The text that the video fills is set in the heaviest weight of the example's font, so that the letters show much
-    // of the picture.
-    if (BlobRef resource = BlobRef::adopt(prResourcesOpen(w.resources, "font_bundle/NotoSans[wdth,wght].ttf"))) {
-        const PrFont* base = nullptr;
-        if (prFontCreate(resource, 0, nullptr, &base) == PrStatus_Ok) {
-            const PrFontVariation heavy{PR_FONT_TAG('w', 'g', 'h', 't'), 900};
-            PrFontDerivation derivation = prFontDerivationDefault();
-            derivation.variations = &heavy;
-            derivation.variationCount = 1;
-            w.font = prFontCreateDerived(base, &derivation);
-            prFontRelease(base);
-        }
-    }
-    return true;
+    prAppWindowRequestFrame(window);
 }
 
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
@@ -376,9 +647,42 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
 }
 
-// Composes the window: the files and resources that the video is read from, the host, the pool, the video, the list and
-// the text's shaper. The device is created on the pool while the video and the window open, and its end wakes the
-// application. The window renders once the device is ready, and its close stops the application.
+// Finds the videos that were fetched, and chooses the one that plays first: the one that the arguments name, or the
+// file, or the first that was fetched. Returns false if there is none.
+bool chooseVideo(Window& w) {
+    for (uint32_t i = 0; i < kChoiceCount; ++i) {
+        const char* resource = kChoices[i].resource;
+        if (resource == nullptr) {
+            w.available[i] = !w.path.isEmpty();
+            continue;
+        }
+        const PrBlob* blob = prResourcesOpen(w.resources, resource);
+        w.available[i] = blob != nullptr;
+        prBlobRelease(blob);
+    }
+    w.choice = kChoiceCount;
+    String wantedName = format("video/{}.mp4", w.named);
+    for (uint32_t i = 0; i < kChoiceCount && w.choice == kChoiceCount; ++i) {
+        const char* resource = kChoices[i].resource;
+        bool wanted = w.path.isEmpty() || resource == nullptr;
+        if (!w.named.isEmpty())
+            wanted = resource != nullptr && PrStringView(resource) == wantedName.view();
+        if (w.available[i] && wanted)
+            w.choice = i;
+    }
+    if (w.choice != kChoiceCount)
+        return true;
+    if (!w.named.isEmpty())
+        printError("video: no video {}; ./dev.sh fetch videos fetches the example's own\n", w.named);
+    else
+        printError("video: no video to play; ./dev.sh fetch videos fetches the example's own\n");
+    return false;
+}
+
+// Composes the window: the files and resources that the videos are read from, the host, the pool, the codec and the
+// video that plays first, the texture cache, the fonts and the controls, and the text's font. The device is created on
+// the pool while the window opens, and its end wakes the application. The window renders once the device is ready, and
+// its close stops the application.
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
@@ -403,16 +707,52 @@ bool start(void* context, PrApp* app) {
     w.host = prAppHostCreate(&host);
     w.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
     requestDevice(w);
-    if (!openVideo(w)) {
+    w.codec = prMediaCodecCreate(PrMediaCodecBackend_Default);
+    if (!chooseVideo(w)) {
         prAppExit(app, 1);
         return false;
     }
+    openResource(w, false);
     w.list = prDrawListCreate();
+    // The cache realizes the video's pictures on the device once it is ready.
+    PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(nullptr);
+    texturesDesc.tasks = w.pool;
+    w.textures = prTextureCacheCreate(&texturesDesc);
+    // The controls set their text in the fonts that the example carries.
+    w.fonts = prFontSetCreate(nullptr);
+    const PrFontBundle bundles[] = {PrFontBundle_Complete};
+    if (prFontBundleInstall(w.fonts, w.resources, bundles, 1) == 0) {
+        printError("video: the font bundles among its resources could not be installed\n");
+        prAppExit(app, 1);
+        return false;
+    }
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     w.glyphs = prTextGlyphBufferCreate();
+    PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
+    w.tree = prLayoutTreeCreate(&treeDesc);
+    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    w.compositor = prLayoutCompositorCreate(&compositorDesc);
+    PrUiDesc uiDesc{.tree = w.tree, .compositor = w.compositor};
+    w.ui = prUiCreate(&uiDesc);
+    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, w.fonts);
+    w.kit = prKitCreate(w.ui, &theme);
+    prKitSetTextures(w.kit, w.textures);
+    // The text that the video fills is set in the heaviest weight of the example's font, so that the letters show much
+    // of the picture.
+    if (BlobRef resource = BlobRef::adopt(prResourcesOpen(w.resources, "font_bundle/NotoSans[wdth,wght].ttf"))) {
+        const PrFont* base = nullptr;
+        if (prFontCreate(resource, 0, nullptr, &base) == PrStatus_Ok) {
+            const PrFontVariation heavy{PR_FONT_TAG('w', 'g', 'h', 't'), 900};
+            PrFontDerivation derivation = prFontDerivationDefault();
+            derivation.variations = &heavy;
+            derivation.variationCount = 1;
+            w.font = prFontCreateDerived(base, &derivation);
+            prFontRelease(base);
+        }
+    }
     PrAppWindowDesc desc{
         .title = "Prax Video",
-        .extent = {960, 720},
+        .extent = {1280, 860},
         .handler = {.context = &w, .open = open, .frame = frame, .event = event},
     };
     if (prAppWindowCreate(app, &desc, &w.window) != PrStatus_Ok) {
@@ -420,11 +760,13 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    prUiSetWindow(w.ui, w.window);
     prAppWindowSetCapture(w.window, capture, &w);
     return true;
 }
 
-// A wake asks the window for a frame, which takes up the device that became ready.
+// The host takes the events of automation, and a wake asks the window for a frame, which takes up the device that
+// became ready.
 void appEvent(void* context, PrApp*, const PrAppEvent* e) {
     Window& w = *static_cast<Window*>(context);
     if (prAppHostEvent(w.host, e))
@@ -433,17 +775,26 @@ void appEvent(void* context, PrApp*, const PrAppEvent* e) {
         prAppWindowRequestFrame(w.window);
 }
 
-// Frees what start composed, in reverse, whether or not it finished.
+// Frees what start composed, in reverse, whether or not it finished. The list and the cache hold the video's pictures,
+// which are on the device, so they go before it.
 void shutdown(void* context, PrApp*) {
     Window& w = *static_cast<Window*>(context);
+    prKitDestroy(w.kit);
+    prUiDestroy(w.ui);
+    prLayoutCompositorDestroy(w.compositor);
+    prLayoutTreeDestroy(w.tree);
+    prDrawListRelease(w.list);
+    w.list = nullptr;
+    prTextureCacheDestroy(w.textures);
+    w.textures = nullptr;
     closeDevice(w);
+    closeVideo(w);
     prAppWindowDestroy(w.window);
+    prMediaCodecDestroy(w.codec);
     prTextGlyphBufferDestroy(w.glyphs);
     prTextShaperDestroy(w.shaper);
-    prDrawListRelease(w.list);
     prFontRelease(w.font);
-    prMediaDecoderDestroy(w.decoder);
-    prMediaCodecDestroy(w.codec);
+    prFontSetDestroy(w.fonts);
     prTaskPoolDestroy(w.pool);
     prResourcesDestroy(w.resources);
     prFileSystemDestroy(w.files);
@@ -460,10 +811,14 @@ int main(int argc, char** argv) {
     static Window w;
     for (int i = 1; i < argc; ++i) {
         PrStringView argument = argv[i];
-        if (argument.size != 0 && argument.data[0] != '-') {
+        if (argument == "--video" && i + 1 < argc) {
+            w.named = argv[++i];
+        } else if (argument == "--platform") {
+            w.platform = true;
+        } else if (argument.size != 0 && argument.data[0] != '-' && w.path.isEmpty()) {
             w.path = argument;
         } else {
-            printError("usage: video [FILE]\n");
+            printError("usage: video [--video NAME] [--platform] [FILE]\n");
             return 2;
         }
     }
