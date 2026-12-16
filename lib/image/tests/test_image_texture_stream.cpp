@@ -17,6 +17,7 @@
 #include "pr/texture_catalog.h"
 
 #include "tools/harness/animated_gif.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_resources.h"
 #include "tools/harness/jpeg_vectors.h"
 #include "tools/harness/psd_document.h"
@@ -401,7 +402,7 @@ TEST_CASE("a source of arriving bytes plays in the cache as Partial revisions, t
     REQUIRE(opened.status == PrStatus_Ok);
     PrTextureView region{};
     CHECK(playOf(cache, opened.source, &region) == PrTextureCacheState_Partial);
-    CHECK(prTextureCacheNextFrame(cache) == 0);
+    CHECK(prClockTimeIsNone(prTextureCacheNextFrame(cache)));
     // More bytes notify, which is an arrival.
     uint64_t arrivals = prTextureCacheArrivals(cache);
     feedTo(feed, file, &at, file.count() - 1, 64);
@@ -414,12 +415,12 @@ TEST_CASE("a source of arriving bytes plays in the cache as Partial revisions, t
     // After the bytes are complete, frames do not wake the host or add a time to draw at.
     arrivals = prTextureCacheArrivals(cache);
     for (uint32_t frame = 0; frame < 50; ++frame) {
-        prTextureCacheSetTime(cache, frame * 0.1);
+        prTextureCacheSetTime(cache, manualTime(frame * 100));
         CHECK(playOf(cache, opened.source, &region) == PrTextureCacheState_Ready);
         prTextureCacheTrim(cache);
     }
     CHECK(prTextureCacheArrivals(cache) == arrivals);
-    CHECK(prTextureCacheNextFrame(cache) == 0);
+    CHECK(prClockTimeIsNone(prTextureCacheNextFrame(cache)));
     prBlobFeedDestroy(feed);
     prTextureCacheDestroy(cache);
     prGpuDeviceDestroy(device);

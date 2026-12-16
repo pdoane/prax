@@ -8,6 +8,7 @@
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
 #include "pr/storage.h"
+#include "pr/storage_backend.h"
 #include "pr/string_view.h"
 #include "pr/time.h"
 
@@ -41,10 +42,12 @@ struct StorageEntry {
     StorageBuffer* PR_NULLABLE buffer;
 };
 
-// Returns true if a record expiring at `expires`, in system time ticks, has expired by `now`. A record that never
-// expires has the latest time, which no time passes.
-inline bool storageExpired(uint64_t expires, PrTimeSystem now) {
-    return now.ticks >= expires;
+// Returns true if a record of `storage` expiring at `expires`, in system time ticks, has expired by the time of the
+// store's clock. A record that never expires has the latest time, which no time passes, and is judged without a clock.
+inline bool storageExpired(const PrStorage* storage, uint64_t expires) {
+    if (expires == kPrStorageNeverExpires.ticks)
+        return false;
+    return prClockSystemNow(storage->clock).ticks >= expires;
 }
 
 // A store's records, found by key. `total` is the sum of their sizes and of their keys' sizes, and `uses` counts the

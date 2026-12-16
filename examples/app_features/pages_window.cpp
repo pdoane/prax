@@ -395,7 +395,7 @@ void pageWindows(Features& f, Window& window, PrLayoutNode parent) {
     if (prKitActivated(kit, prKitToggle(kit, order, above, {})))
         prAppWindowSetKeepAbove(app, f.keepAbove);
     if (button(kit, order, "Request attention in 3 s"))
-        prAppTimerSet(f.app, kTimerAttention, 3, 0);
+        prAppTimerSet(f.app, kTimerAttention, 3000, 0);
     note(kit, look, "Opacity fades the whole window, its content and its frame alike. A backdrop, on the Backdrops page, "
         "instead clears only the background behind the content. Switch to another application before the attention "
         "request fires: the Dock icon bounces, or the taskbar button flashes.");

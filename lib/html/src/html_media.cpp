@@ -78,11 +78,11 @@ void runTask(void* data) {
     if (task->load == task->media->load) {
         PrDomElement* target = task->target != nullptr ? task->target : task->media->element;
         if (task->event.data != nullptr)
-            domEventFire(target, task->event);
+            domEventFire(target, task->event, domDocumentNow(target->document));
         if (task->run != nullptr)
             task->run(task);
         if (task->after.data != nullptr)
-            domEventFire(target, task->after);
+            domEventFire(target, task->after, domDocumentNow(target->document));
         settle(&task->promises, task->rejection);
     }
     dropTask(task);
@@ -148,10 +148,16 @@ void addPlayed(HtmlMedia* media, double start, double end) {
     ranges.insert(at + 1, end);
 }
 
-// The time on the clock that the element's timeline runs on, in milliseconds: its window's clock, which the window's
-// timers also run on, or the system's monotonic clock while no window runs the element.
-double timelineNow(const HtmlMedia* media) {
-    return media->window != nullptr ? htmlWindowClock(media->window) : prTimeMonotonicMilliseconds();
+// The time on the clock that the element's timeline runs on: its window's clock, which the window's timers also run on.
+// While no window runs the element, its timeline stands still.
+PrClockTime timelineNow(const HtmlMedia* media) {
+    return media->window != nullptr ? htmlWindowClockNow(media->window) : media->since;
+}
+
+// Returns the milliseconds that the element's timeline advanced since `since`.
+double timelineElapsed(const HtmlMedia* media) {
+    PrClockTime now = timelineNow(media);
+    return prClockTimeIsNone(media->since) || prClockTimeIsNone(now) ? 0 : now - media->since;
 }
 
 // Returns true if the element's audio can play at its rate. At any other rate, the element plays without sound.
@@ -177,12 +183,15 @@ double currentPosition(const HtmlMedia* media) {
     }
     if (followsAudio) {
         // The position holds until the audio begins, and never falls behind where it last settled.
-        double elapsed = prAudioMixerNow(media->window->mixer) - clock.stamp;
-        elapsed = elapsed > kAudioClockHoldMilliseconds ? kAudioClockHoldMilliseconds : elapsed;
-        position = clock.valid ? clock.position + elapsed / 1000 * media->rate : media->position;
+        position = media->position;
+        if (clock.valid) {
+            double elapsed = prAudioMixerNow(media->window->mixer) - clock.stamp;
+            elapsed = elapsed > kAudioClockHoldMilliseconds ? kAudioClockHoldMilliseconds : elapsed;
+            position = clock.position + elapsed / 1000 * media->rate;
+        }
         position = position < media->position ? media->position : position;
     } else {
-        position = media->position + (timelineNow(media) - media->since) / 1000 * media->rate;
+        position = media->position + timelineElapsed(media) / 1000 * media->rate;
     }
     if (!prF64IsNan(media->duration) && position > media->duration)
         position = media->duration;
@@ -278,7 +287,7 @@ bool showFrame(HtmlMedia* media) {
     PrTextureCache* textures = media->window != nullptr ? media->window->textures : nullptr;
     if (video == nullptr || textures == nullptr)
         return true;
-    double now = prTextureCacheTime(textures);
+    PrClockTime now = prTextureCacheTime(textures);
     double position = currentPosition(media);
     double rate = potentiallyPlaying(media) ? media->rate : 0;
     if (media->timeline.id == 0)
@@ -396,7 +405,7 @@ void reachedEnd(HtmlMedia* media) {
         if (!ended->paused) {
             ended->paused = true;
             updateFlags(ended);
-            domEventFire(ended->element, "pause");
+            domEventFire(ended->element, "pause", domDocumentNow(ended->element->document));
             settle(&ended->promises, "AbortError");
         }
     };
@@ -409,7 +418,7 @@ void timerFired(void* PR_NULLABLE context) {
     media->timer = 0;
     settlePosition(media);
     bool end = !prF64IsNan(media->duration) && media->position >= media->duration && media->rate > 0;
-    domEventFire(media->element, "timeupdate");
+    domEventFire(media->element, "timeupdate", domDocumentNow(media->element->document));
     if (end)
         reachedEnd(media);
     if (media->mediaSource != nullptr)
@@ -504,7 +513,7 @@ void sourceFailed(HtmlMedia* media, PrStringView message) {
         HtmlMedia* failed = task->media;
         failed->error = PrHtmlMediaError_SrcNotSupported;
         failed->networkState = PrHtmlMediaNetworkState_NoSource;
-        domEventFire(failed->element, "error");
+        domEventFire(failed->element, "error", domDocumentNow(failed->element->document));
         settle(&failed->promises, "NotSupportedError");
         updateFlags(failed);
     };
@@ -775,8 +784,8 @@ void queueSeekDone(HtmlMedia* media) {
         seeked->seeking = false;
         seeked->since = timelineNow(seeked);
         updateFlags(seeked);
-        domEventFire(seeked->element, "timeupdate");
-        domEventFire(seeked->element, "seeked");
+        domEventFire(seeked->element, "timeupdate", domDocumentNow(seeked->element->document));
+        domEventFire(seeked->element, "seeked", domDocumentNow(seeked->element->document));
         schedule(seeked);
     };
     queueTask(done);
@@ -832,7 +841,7 @@ void initializePlayback(HtmlMedia* media) {
     media->currentSrc = prRawStringEmpty();
     media->errorMessage = prRawStringEmpty();
     media->position = 0;
-    media->since = 0;
+    media->since = prClockTimeNone();
     media->duration = kPrF64Nan;
     media->defaultRate = 1;
     media->rate = 1;
@@ -1250,7 +1259,7 @@ void htmlMediaSourceFailed(HtmlMedia* media, PrHtmlMediaError error) {
     }
     MediaTask* task = newTask(media);
     task->run = [](MediaTask* task) {
-        domEventFire(task->media->element, "error");
+        domEventFire(task->media->element, "error", domDocumentNow(task->media->element->document));
     };
     media->error = error;
     media->networkState = PrHtmlMediaNetworkState_Idle;

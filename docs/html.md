@@ -173,8 +173,9 @@ generator takes them from WHATWG's `entities.json`.
   an iframe's window, and the windows that have a task due take turns. Each window keeps its own task queue and
   timers. A discarded iframe's window leaves the loop, and a window whose load is running on the stack runs no task
   except from its settle hook.
-- The Window's timers, animation frames and animations run on the host's clock (`PrHtmlHost::now`), or else on the
-  system's clock. A host that steps its own clock runs pages deterministically, as the tests do.
+- The Window's timers, animation frames, animations, event timestamps and dates run on the host's clock
+  (`PrHtmlHost::clock`), or else on its agent's. A host that steps its own clock runs pages deterministically, as the
+  tests do.
 - A rendering update reveals the document, fires the scroll events that are due, moves its presentation's animations to
   the frame's time and fires the transition and animation events that changed, runs the animation frame callbacks, and
   computes the document's styles, which starts the transitions that its changes make. The host's view then lays out and

@@ -51,7 +51,7 @@ typedef PrAudioChunk (*PrAudioSourceReadFn)(void* PR_NULLABLE context, float* sa
 // What a source plays, as of one moment.
 typedef struct PrAudioClock {
     double position;        // the time on the source's timeline that is heard at `stamp`, in seconds
-    double stamp;           // the moment, on the output's clock (prAudioMixerNow)
+    PrClockTime stamp;      // the moment, on the output's clock (prAudioMixerNow)
     bool valid;             // the source has played since it was created or last reset
     bool ended;             // the source has played all of its frames
 } PrAudioClock;
@@ -69,9 +69,8 @@ void prAudioMixerRender(void* PR_NULLABLE context, float* samples, uint32_t fram
 // The layout of the mixer's samples.
 PrAudioFormat prAudioMixerFormat(const PrAudioMixer* mixer);
 
-// The time on the clock of the mixer's output (prAudioOutputNow), in milliseconds, on which the sources' clocks are
-// stamped.
-double prAudioMixerNow(const PrAudioMixer* mixer);
+// The time on the clock of the mixer's output (prAudioOutputNow), on which the sources' clocks are stamped.
+PrClockTime prAudioMixerNow(const PrAudioMixer* mixer);
 
 // Creates a source that reads through `read`, stopped, at a gain and a rate of one, and starts the output if the source
 // is the only one. Returns null if the output does not start.

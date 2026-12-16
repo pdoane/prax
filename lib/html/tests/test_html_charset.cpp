@@ -10,6 +10,8 @@
 
 #include "html/src/html_charset.h"
 #include "html/tests/support/html_test_fetch.h"
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/html_host.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -59,7 +61,7 @@ String padding() {
 
 // A browsing context that has loaded `source` whole, with the Content-Type `type`, if any.
 PrHtmlPage* loaded(PrStringView source, const char* type = nullptr) {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrHtmlResponseHeaders headers = {.contentType = type != nullptr ? PrStringView(type) : PrStringView{nullptr, 0}};
     CHECK(prHtmlPageLoad(page, source, "https://charset.test/", &headers) == PrStatus_Ok);
     runTasks(page);
@@ -118,7 +120,7 @@ TEST_CASE("a document without a declaration decodes in the default charset") {
     CHECK(textOf(page, "p") == "caf\xC3\xA9");
     prHtmlPageDestroy(page);
 
-    page = prHtmlPageCreate(nullptr);
+    page = prHtmlPageCreate(defaultHost());
     prHtmlPageSetDefaultCharset(page, PrCharset_Utf8);
     CHECK(prHtmlPageLoad(page, "<p id=p>caf\xC3\xA9</p>", "https://charset.test/", nullptr) == PrStatus_Ok);
     CHECK(charsetOf(page) == "UTF-8");
@@ -205,7 +207,7 @@ TEST_CASE("the prescan reads the text of a title, a script or a style as text") 
 }
 
 TEST_CASE("a meta element that script writes declares nothing") {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.execute = [](void*, PrHtmlPage* page, const PrHtmlScript*) -> PrStatus {
         return prHtmlDocumentWrite(prHtmlWindowDocument(prHtmlPageWindow(page)), "<meta charset=windows-1251>");
     };
@@ -217,7 +219,7 @@ TEST_CASE("a meta element that script writes declares nothing") {
 }
 
 TEST_CASE("a streamed meta element changes the decoder for the bytes that follow") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     REQUIRE(prHtmlPageBeginLoad(page, "https://charset.test/", nullptr) == PrStatus_Ok);
     String head = format("<!doctype html><title>ascii so far</title>{}", padding());
     prHtmlPageAppendLoad(page, head);
@@ -232,7 +234,7 @@ TEST_CASE("a streamed meta element changes the decoder for the bytes that follow
     CHECK(textOf(page, "p") == "\xD0\xB0");
     prHtmlPageDestroy(page);
 
-    page = prHtmlPageCreate(nullptr);
+    page = prHtmlPageCreate(defaultHost());
     PrHtmlResponseHeaders headers = {.contentType = "text/html;charset=utf-8"};
     REQUIRE(prHtmlPageBeginLoad(page, "https://charset.test/", &headers) == PrStatus_Ok);
     prHtmlPageAppendLoad(page, "<p id=p>\xE2\x82");
@@ -268,7 +270,7 @@ TEST_CASE("an external classic script decodes in its document's charset unless i
         TestModules modules;
         Array<String> sources;
     } state;
-    TestFetcher fetcher;
+    TestFetcher fetcher{manualClock()};
     fetcher.answer = [&](PrFetchInterceptRequest* request) {
         String url = TestFetcher::urlOf(request);
         if (prStringEndsWith(url, "response.js"))
@@ -280,7 +282,7 @@ TEST_CASE("an external classic script decodes in its document's charset unless i
         else
             fetcher.respondTo(request, "\xE9");
     };
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &state;
     host.fetcher = fetcher.fetcher;
     host.execute = [](void* data, PrHtmlPage*, const PrHtmlScript* script) -> PrStatus {

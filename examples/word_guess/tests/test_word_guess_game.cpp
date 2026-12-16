@@ -4,9 +4,11 @@
 
 #include "examples/word_guess/word_guess_game.h"
 #include "examples/word_guess/word_list.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
+using namespace harness;
 using namespace pr;
 using namespace word_guess;
 
@@ -44,20 +46,20 @@ TEST_CASE("a game accepts only whole words from its lists, and ends when won or 
     startGame(game, 0);
     PrStringView answer = answerAt(0);
     for (uint32_t i = 0; i < 3; ++i)
-        typeLetter(game, 'Z', 0);
-    CHECK(submitGuess(game, 1) == Submit_TooShort);
-    typeLetter(game, 'Z', 0);
-    typeLetter(game, 'Z', 0);
-    CHECK(submitGuess(game, 1) == Submit_NotWord);
+        typeLetter(game, 'Z', manualTime(0));
+    CHECK(submitGuess(game, manualTime(1)) == Submit_TooShort);
+    typeLetter(game, 'Z', manualTime(0));
+    typeLetter(game, 'Z', manualTime(0));
+    CHECK(submitGuess(game, manualTime(1)) == Submit_NotWord);
     CHECK(game.guessCount == 0);
     for (uint32_t i = 0; i < kWordLength; ++i)
         eraseLetter(game);
     for (uint32_t i = 0; i < kWordLength; ++i)
-        typeLetter(game, char(answer.data[i] - 'a' + 'A'), 0);
-    CHECK(submitGuess(game, 2) == Submit_Accepted);
+        typeLetter(game, char(answer.data[i] - 'a' + 'A'), manualTime(0));
+    CHECK(submitGuess(game, manualTime(2)) == Submit_Accepted);
     CHECK(game.outcome == Outcome_Won);
     CHECK(letterMark(game, game.answer[0]) == Mark_Correct);
-    typeLetter(game, 'A', 3);
+    typeLetter(game, 'A', manualTime(3));
     CHECK(game.typed == 0);
 }
 

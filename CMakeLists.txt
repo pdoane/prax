@@ -105,6 +105,9 @@ option(PR_PLATFORM_MIMALLOC "Allocate with mimalloc where the build leaves memor
 # Assertions are checked without NDEBUG, as in a Debug build, and in every build with PR_ASSERTIONS, as in the
 # development build's default configuration (pr/assert.h).
 option(PR_ASSERTIONS "Check assertions whatever the build type" OFF)
+# Profiling's scopes are recorded in a build with PR_PERF, as in every configuration of the development build but release
+# and the sanitizers', and compile to nothing elsewhere (pr/perf.h).
+option(PR_PERF "Record profiling's scopes (pr/perf.h)" OFF)
 # The web runs a program on one thread unless its page has shared memory, which Prax does not ask of it.
 if (EMSCRIPTEN)
     set(PR_PLATFORM_THREADS_DEFAULT OFF)
@@ -352,6 +355,9 @@ pr_backend_option(PR_IMAGE_IMAGEIO "lib/image's codec of Apple's ImageIO" "${APP
 pr_backend_option(PR_IMAGE_SVG "lib/image's codec of SVG documents, drawn by lib/svg" ON ON)
 pr_backend_option(PR_GPU_CANVAS2D "lib/gpu's Canvas 2D backend" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
 pr_backend_option(PR_GPU_WEBGPU "lib/gpu's WebGPU backend" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
+pr_backend_option(PR_CLOCK_APPLE "lib/clock's clock of Apple's platforms" "${APPLE}" "${APPLE}")
+pr_backend_option(PR_CLOCK_POSIX "lib/clock's clock through POSIX" "${UNIX}" "${UNIX}")
+pr_backend_option(PR_CLOCK_WINDOWS "lib/clock's clock of Windows" "${WIN32}" "${WIN32}")
 pr_backend_option(PR_FILE_POSIX "lib/file's POSIX file system" "${UNIX}" "${UNIX}")
 pr_backend_option(PR_FILE_WINDOWS "lib/file's Windows file system" "${WIN32}" "${WIN32}")
 pr_backend_option(PR_RESOURCE_APPLE "lib/resource's resources in an Apple bundle" "${APPLE}" "${APPLE}")

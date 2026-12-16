@@ -5,6 +5,10 @@
 #include "pr/string_ops.h"
 #include "pr/url.h"
 
+#include "tools/harness/harness_clock.h"
+
+using namespace harness;
+
 namespace pr_impl {
 
 namespace {
@@ -23,8 +27,8 @@ void forget(TestFetcher* fetcher, PrFetchInterceptRequest* request) {
 
 } // namespace
 
-TestFetcher::TestFetcher() : net(prNetNullCreate()) {
-    PrFetchInterceptDesc desc{.net = net, .request = receive, .context = this};
+TestFetcher::TestFetcher(const PrClock* clock) : net(prNetNullCreate(manualClock())) {
+    PrFetchInterceptDesc desc{.net = net, .clock = clock, .request = receive, .context = this};
     fetcher = prFetchInterceptCreate(&desc);
 }
 

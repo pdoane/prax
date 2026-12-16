@@ -11,7 +11,11 @@
 #include "pr/string_ops.h"
 #include "pr/thread.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 extern "C" int prTestMcpCApi(void);
 
@@ -90,7 +94,7 @@ void onLoop(Fixture& f, const Function<void()>& fn) {
 }
 
 void open(Fixture& f, PrStringView token = "") {
-    f.net = prNetSocketsCreate();
+    f.net = prNetSocketsCreate(manualClock());
     f.token = token;
     onLoop(f, [&] {
         PrMcpServerDesc desc{

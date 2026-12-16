@@ -46,6 +46,10 @@ typedef struct PrKit {
     PrKitLook looks[PrKitLookId_Count];                      // by PrKitLookId
     const PrPath* PR_NULLABLE icons[PrIconKind_Count];       // by PrIconKind, as the kit has found them
     PrPathCache* PR_NULLABLE paths;                          // the kit's own cache, if the theme has none
+
+    // The time on the context's clock that the phases of endless animations, such as a spinner's turn, count from: the
+    // first round that drew one, or absent before it. Every such widget of the kit moves in step.
+    PrClockTime phaseOrigin;
 } PrKit;
 
 // Creates a kit for `ui` with `theme`, which the kit copies. `ui` must outlive the kit.

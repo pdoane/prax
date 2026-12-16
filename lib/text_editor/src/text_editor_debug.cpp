@@ -6,7 +6,6 @@
 
 #include "pr/alloc.h"
 #include "pr/string_ops.h"
-#include "pr/thread.h"
 #include "pr/time.h"
 
 namespace pr_impl {
@@ -159,15 +158,20 @@ TextEditorDebugSession* textEditorDebugCreate(const TextEditorDebugConfig& confi
     return session;
 }
 
-void textEditorDebugDestroy(TextEditorDebugSession* session) {
-    if (session->process != nullptr) {
+void textEditorDebugEnd(TextEditorDebugSession* session, PrClockTime now) {
+    if (session->process != nullptr)
         prDapClientDisconnect(session->client);
-        double end = prTimeMonotonicMilliseconds() + kExitPatience;
-        while (!prProcessState(session->process).exited && prTimeMonotonicMilliseconds() < end) {
-            if (!textEditorDebugPump(session))
-                prThreadSleep(1);
-        }
-    }
+    session->endBy = now + kExitPatience;
+}
+
+bool textEditorDebugEnded(TextEditorDebugSession* session, PrClockTime now) {
+    if (session->process == nullptr)
+        return true;
+    textEditorDebugPump(session);
+    return prProcessState(session->process).exited || now >= session->endBy;
+}
+
+void textEditorDebugDestroy(TextEditorDebugSession* session) {
     prDapClientDestroy(session->client);
     prProcessDestroy(session->process);
     clearFrames(session);

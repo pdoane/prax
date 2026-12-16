@@ -84,6 +84,7 @@ struct Editor {
     String openPath;                                // the file that the command line names, or empty
     PrApp* app = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrAppKeymap* keymap = nullptr;
@@ -214,13 +215,10 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     PrAppOutput page = prHtmlViewOutput(e.pageView);
     output.wantsFrame = output.wantsFrame || page.wantsFrame;
     output.settling = output.settling || page.settling;
+    output.frameTime = prClockTimeEarliest(output.frameTime, page.frameTime);
     double delay = prDomAgentNextTaskDelay(e.agent);
-    double due = delay >= 0 ? f->time + delay / 1000 : 0;
-    const double times[] = {page.frameTime, due};
-    for (double time : times) {
-        if (time != 0 && (output.frameTime == 0 || time < output.frameTime))
-            output.frameTime = time;
-    }
+    if (delay >= 0)
+        output.frameTime = prClockTimeEarliest(output.frameTime, f->time + delay);
     return output;
 }
 
@@ -294,7 +292,7 @@ void act(void* context, const PrSemanticAddress* address, PrSemanticActionFlags 
     if (address->scopeCount == 0)
         acted = prUiSemanticAct(e.ui, address->key, action, value);
     else if (address->scopeCount == 1 && address->scopes[0] == uint64_t(e.view.canvas))
-        acted = prHtmlSemanticsAct(e.page, e.pageView, address->key, action, value, prAppNow(e.app));
+        acted = prHtmlSemanticsAct(e.page, e.pageView, address->key, action, value, prClockNow(e.clock));
     if (acted && e.window != nullptr)
         prAppWindowRequestFrame(e.window);
     done(doneContext, acted);
@@ -311,6 +309,7 @@ bool start(void* context, PrApp* app) {
     Editor& e = editorOf(context);
     e.app = app;
     e.files = prFileSystemCreate(PrFileBackend_Default);
+    e.clock = prAppClock(app);
     e.resources = prResourcesCreate(PrResourceBackend_Default);
     if (e.files == nullptr || e.resources == nullptr) {
         fail(e, "the build has no file system, or the program has no resources");
@@ -319,10 +318,11 @@ bool start(void* context, PrApp* app) {
     e.editor.files = e.files;
     e.commands = prCommandRegistryCreate();
     e.keymap = prAppKeymapCreate();
-    e.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    e.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, e.clock) : nullptr;
     e.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = e.clock,
         .name = "page_editor",
         .commands = e.commands,
         .net = e.net,
@@ -340,7 +340,7 @@ bool start(void* context, PrApp* app) {
     e.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = e.shaper};
     e.tree = prLayoutTreeCreate(&treeDesc);
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    PrLayoutCompositorDesc compositorDesc{.clock = e.clock, .canvasFilled = true};
     e.compositor = prLayoutCompositorCreate(&compositorDesc);
     e.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = e.tree, .compositor = e.compositor};
@@ -349,12 +349,12 @@ bool start(void* context, PrApp* app) {
     e.kit = prKitCreate(e.ui, &theme);
 
     // The page, on an agent of the application's thread, whose view commits to the window's compositor.
-    e.agent = prDomAgentCreate(nullptr);
+    e.agent = prDomAgentCreate(e.clock, nullptr);
     prDomAgentSetWake(e.agent, wakeApp, app);
     prDomAgentSetLayoutDone(e.agent, wakeApp, app);
     PrTextFontDesc fontDesc{.set = e.fonts, .style = prFontStyleDefault()};
     e.pageFont = prTextFontCreate(&fontDesc);
-    PrHtmlHost pageHost = prHtmlHostDefault();
+    PrHtmlHost pageHost = prHtmlHostDefault(nullptr);
     pageHost.agent = e.agent;
     pageHost.font = e.pageFont;
     e.pageShaper = prTextShaperCreate(PrTextShaperBackend_Default);

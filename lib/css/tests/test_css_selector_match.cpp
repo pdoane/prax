@@ -7,10 +7,13 @@
 #include "css/src/css_selector_match.h"
 #include "css/tests/css_tests.h"
 #include "dom/src/dom_custom.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -741,6 +744,7 @@ TEST_CASE("a link the host knows is visited is visited to the style, and unvisit
         return element == context ? PrDomHostState(wanted & PrDomHostState_Visited) : PrDomHostState(0);
     };
     doc.document->host = &host;
+    doc.document->clock = manualClock();
     PrCssSelectors* selectors = cssParseDomSelectors(":visited");
     REQUIRE(selectors != nullptr);
     CssSelectorMatcher matcher;

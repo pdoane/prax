@@ -13,7 +13,8 @@ extern "C" {
 #endif
 
 // The functions of a store's backend, at the start of its state. Each implements the function of pr/storage.h that it
-// is named for.
+// is named for. `clock` is the clock whose system time the store judges its records' expiry by, or null for a store
+// whose records never expire.
 struct PrStorage {
     void (*destroyFn)(PrStorage* storage);
     PrStatus (*readFn)(PrStorage* storage, PrStringView key, PrStorageRecord* out);
@@ -25,6 +26,7 @@ struct PrStorage {
     uint32_t (*countFn)(const PrStorage* storage);
     PrRawString (*keyFn)(const PrStorage* storage, uint32_t position);
     PrStatus (*statusFn)(const PrStorage* storage);
+    const PrClock* PR_NULLABLE clock;
 };
 
 #if defined(__cplusplus)

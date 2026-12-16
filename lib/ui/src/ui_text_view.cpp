@@ -26,7 +26,7 @@ struct TextViewState {
     PrTextEditUnit unit;
 
     bool dragging;                  // a press is moving the caret
-    double activity;                // the time of the last change of the caret, from which it blinks
+    PrClockTime activity;           // the time of the last change of the caret, from which it blinks
     uint32_t caret;                 // where the caret stood in the last round
 };
 
@@ -122,7 +122,7 @@ using namespace pr_impl;
 void prUiTextView(PrUi* ui, const PrUiTextViewDesc* desc) {
     PrTextView* view = desc->view;
     TextViewState& state = stateOf(ui, desc->control);
-    double time = prUiCurrentRound(ui)->time;
+    PrClockTime time = prUiCurrentRound(ui)->time;
     bool focused = prUiIsFocused(ui, desc->control);
     PrVec2 wheel{};
     if (prUiWheel(ui, desc->control, &wheel))

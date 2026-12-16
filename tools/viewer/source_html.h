@@ -32,9 +32,10 @@ enum {
 };
 typedef uint8_t Media;
 
-// Has the event loop of each page loaded afterward wake `app` when a task arrives from another thread, as the network's
-// responses do, so that the app's next frame runs it (htmlRun).
-void htmlWake(PrApp* app);
+// Runs each page loaded afterward on `app`'s clock (prAppClock), whose times the app's frames and events carry, and has
+// its event loop wake `app` when a task arrives from another thread, as the network's responses do, so that the app's
+// next frame runs it (htmlRun).
+void htmlUseApp(PrApp* app);
 
 // Loads the WPT checkout's pages afterward from WPT's server on the loopback, at the HTTP port `http`.
 void serveWptFrom(uint16_t http);
@@ -83,7 +84,7 @@ void htmlInput(HtmlSource& html, const PrAppEvent& event);
 
 // Returns what the page's view reports to the window, in CSS pixels of the page's viewport, at `time` of the window's
 // clock, with the frames that its event loop and its compositor want.
-PrAppOutput htmlOutput(HtmlSource& html, double time);
+PrAppOutput htmlOutput(HtmlSource& html, PrClockTime time);
 
 // Returns how far the page's viewport is scrolled, in CSS pixels, or scrolls it there, clamped to its range
 // (cssom-view-1/#dom-window-scroll).

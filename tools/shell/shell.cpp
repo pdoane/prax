@@ -85,7 +85,8 @@
 // --serve serves runs read from stdin in one process, which saves a process start for each run (serve).
 //
 // --timings reports on stderr how long each phase of a run took: loading the pages until the run ends, and, for each
-// document written, its pagination, the paint of its pages, its structure, the writer, and the file's write.
+// document written, its pagination and the file's write, and in a build that profiles (pr/perf.h), the paint of its
+// pages, its structure and the writer.
 //
 // --draw-stats reports on stderr the work that a renderer on the device prepared for each page that it rendered
 // (PrDrawStats), and the device's time on the frame's command buffer: its passes, the splits of its list, its layers,
@@ -129,6 +130,7 @@
 #include "pr/media.h"
 #include "pr/media_select.h"
 #include "pr/mem.h"
+#include "pr/perf.h"
 #include "pr/semantic.h"
 #include "pr/string_ops.h"
 #include "pr/svg_glyph.h"
@@ -138,6 +140,7 @@
 
 #include "tools/harness/compare.h"
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/harness_png.h"
@@ -449,10 +452,14 @@ bool writeDocument(PageHost& host, Page* page, PrVec2 viewport, const PrLayoutPa
     PageHost::DocumentTimings phases{};
     if (!host.writeDocument(page, media, pageBox, viewport, backend, path, &phases))
         return false;
-    if (timings) {
+    if (timings && prPerfEnabled()) {
         fprintf(stderr, "%s: %u pages, %zu bytes. layout %.0f ms, paint %.0f ms, semantics %.0f ms, write %.0f ms, "
             "file %.0f ms\n", prBackendName(prDrawWriterSelectInterface(), backend).data, phases.pages,
             phases.bytes, phases.layout, phases.paint, phases.semantics, phases.write, phases.file);
+    } else if (timings) {
+        fprintf(stderr, "%s: %u pages, %zu bytes. layout %.0f ms, file %.0f ms\n",
+            prBackendName(prDrawWriterSelectInterface(), backend).data, phases.pages, phases.bytes, phases.layout,
+            phases.file);
     }
     return true;
 }
@@ -663,7 +670,7 @@ struct Run {
     bool drawStats = false;         // true if the run reports what the renderer prepared for each page (--draw-stats)
     bool renderAgain = false;       // true if the run renders each page a second time and compares (--render-again)
     bool repaint = false;           // true if that second time records every box again (--repaint)
-    PrTimePerf started{};           // when the run began
+    PrClockTime started{};          // when the run began, on the system's clock
     std::vector<Request> requests;
 };
 
@@ -938,7 +945,7 @@ int finish(PageHost& host, Run& run, Renderers& renderers) {
         }
         run.ok = end == page_host::RunEnd_Done;
         if (run.timings)
-            fprintf(stderr, "load: %.0f ms\n", prTimePerfMilliseconds(run.started, prTimePerfNow()));
+            fprintf(stderr, "load: %.0f ms\n", prClockElapsed(systemClock(), run.started));
         // A page's load fails once its failure arrives.
         for (const Request& request : run.requests) {
             run.ok = run.ok && PageHost::pageOk(request.page);
@@ -1065,16 +1072,6 @@ int main(int argc, char** argv) {
         prTextShaperDestroy);
     std::unique_ptr<PrMediaCodec, decltype(&prMediaCodecDestroy)> mediaCodec(prMediaCodecCreate(media),
         prMediaCodecDestroy);
-    PrAudioOutput* audioOutput = nullptr;
-    PrAudioFormat audioFormat{kAudioSampleRate, kAudioChannels};
-    bool pacedAudio = virtualTime && audio == PrAudioOutputBackend_Memory;
-    if (pacedAudio)
-        audioOutput = prAudioMemoryCreate(audioFormat, PrAudioMemoryPace_Host);
-    else if (audio != PrAudioOutputBackend_Count)
-        audioOutput = prAudioOutputCreate(audio, audioFormat);
-    std::unique_ptr<PrAudioOutput, decltype(&prAudioOutputDestroy)> audioOutputOwner(audioOutput, prAudioOutputDestroy);
-    PrAudioMixer* mixer = audioOutput != nullptr ? prAudioMixerCreate(audioOutput) : nullptr;
-    std::unique_ptr<PrAudioMixer, decltype(&prAudioMixerDestroy)> mixerOwner(mixer, prAudioMixerDestroy);
     // The pages' canvases are textures on the device that the cpu renderer draws on, which outlives the pages.
     PrGpuDevice* memory = nullptr;
     gpuDeviceCreate(PrGpuBackend_Memory, nullptr, &memory);
@@ -1101,14 +1098,27 @@ int main(int argc, char** argv) {
     cpuOptions.glyphDecoder = renderers.cpuGlyphs;
     renderers.cpu = prDrawCpuCreate(memory, &cpuOptions);
     renderers.cpuTextures = textures;
-    PageHost host(shaper.get(), mediaCodec.get(), mixer);
+    PageHost host(shaper.get(), mediaCodec.get());
     host.setRenderer(renderers.cpu);
+    // A memory output in a run on the virtual clock renders in step with it, on the pages' clock, which the host keeps.
+    // The output and the mixer go before the host, and its pages, which play on them, before they do (host.reset).
+    PrAudioOutput* audioOutput = nullptr;
+    PrAudioFormat audioFormat{kAudioSampleRate, kAudioChannels};
+    bool pacedAudio = virtualTime && audio == PrAudioOutputBackend_Memory;
+    if (pacedAudio)
+        audioOutput = prAudioMemoryCreate(audioFormat, PrAudioMemoryPace_Host, host.clock());
+    else if (audio != PrAudioOutputBackend_Count)
+        audioOutput = prAudioOutputCreate(audio, audioFormat, systemClock());
+    std::unique_ptr<PrAudioOutput, decltype(&prAudioOutputDestroy)> audioOutputOwner(audioOutput, prAudioOutputDestroy);
+    PrAudioMixer* mixer = audioOutput != nullptr ? prAudioMixerCreate(audioOutput) : nullptr;
+    std::unique_ptr<PrAudioMixer, decltype(&prAudioMixerDestroy)> mixerOwner(mixer, prAudioMixerDestroy);
+    host.setMixer(mixer);
     if (pacedAudio)
         host.paceAudio(audioOutput);
     // The hinter lives as long as the process, because the fonts that name it are kept.
     host.setHinting(hinting, hinting != PrFontHinting_None ? prFontHinterCreate(PrFontHinterBackend_Default) : nullptr);
     Run run;
-    run.started = prTimePerfNow();
+    run.started = prClockNow(systemClock());
     parse(host, args, run, renderers);
     int status = !run.ok ? 1 : run.serve ? serve(host, run, renderers) : finish(host, run, renderers);
     if (!audioPath.empty() && audio == PrAudioOutputBackend_Memory && audioOutput != nullptr) {
@@ -1119,5 +1129,6 @@ int main(int argc, char** argv) {
             status = status != 0 ? status : 1;
         }
     }
+    host.reset();
     return status;
 }

@@ -46,6 +46,7 @@
 
 #include "tools/harness/compare.h"
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_png.h"
 #include "tools/suite/suite_render.h"
@@ -466,11 +467,11 @@ int main(int argc, char** argv) {
         if (status == PrStatus_Ok && paths[4] != "-")
             writePng(paths[4], reference.rgba, reference.width, reference.height);
         std::vector<uint8_t> rendered;
-        PrTimePerf started = prTimePerfNow();
+        PrClockTime started = prClockNow(systemClock());
         if (status == PrStatus_Ok)
             status = render(renderer, compressCodec, imageCodec, textures, suite, textShaper, paths[0], reference.width,
                 reference.height, time, &rendered);
-        double ms = prTimePerfMilliseconds(started, prTimePerfNow());
+        double ms = prClockNow(systemClock()) - started;
         prTextBufferAppend(&out, "{\"status\":");
         harnessWriteString(&out, prStatusName(status));
         if (!rendered.empty()) {

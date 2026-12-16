@@ -25,6 +25,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "css/src/css_presentation.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -118,7 +119,7 @@ struct Page {
         PrTextFontDesc defaultFontDesc{.set = fonts, .style = prFontStyleDefault()};
         defaultFont = prTextFontCreate(&defaultFontDesc);
         document = prHtmlDomParserParseFromString(nullptr, html, PrHtmlDomParserSupportedType_TextHtml);
-        agent = prDomAgentCreate(&agentOptions);
+        agent = prDomAgentCreate(manualClock(), &agentOptions);
         uint32_t htmlCount = 0;
         const PrCssUserAgentSheet* htmlSheets = prHtmlUserAgentSheets(&htmlCount);
         Array<PrCssUserAgentSheet> all;
@@ -246,11 +247,8 @@ PrLayoutTreeStats frame(Page& page, double time) {
 // A host whose clock moves only when the test steps it.
 struct SteppedClock {
     double now = 0;
+    VariableClock reading{&now};   // the clock whose time is `now`
 };
-
-double steppedNow(void* PR_NULLABLE context) {
-    return static_cast<SteppedClock*>(context)->now;
-}
 
 // Runs the tasks that are due, including the rendering updates among them.
 void runDue(PrHtmlPage* page) {
@@ -277,9 +275,9 @@ Observed observeAnimation(PrHtmlAnimationFrames frames) {
     } stepped;
     SteppedClock& clock = stepped.clock;
     Observed& seen = stepped.seen;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &stepped;
-    host.now = [](void* PR_NULLABLE c) { return static_cast<Host*>(c)->clock.now; };
+    host.clock = &stepped.clock.reading;
     host.rendered = [](void* PR_NULLABLE c, PrHtmlPage*) { ++static_cast<Host*>(c)->seen.frames; };
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
@@ -404,9 +402,9 @@ struct Painted {
 Painted paintedAtTwoTimes(const char* html) {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -423,10 +421,7 @@ Painted paintedAtTwoTimes(const char* html) {
         }
         clock.now = time;
         runDue(page);
-        PrLayoutCompositorDesc compositorDesc{
-            .context = &clock,
-            .now = [](void* PR_NULLABLE context) { return static_cast<SteppedClock*>(context)->now; },
-        };
+        PrLayoutCompositorDesc compositorDesc{.context = &clock, .clock = &clock.reading};
         PrLayoutCompositor* compositor = prLayoutCompositorCreate(&compositorDesc);
         PrHtmlViewDesc desc{.page = page, .compositor = compositor};
         PrHtmlView* view = prHtmlViewCreate(&desc);
@@ -1466,7 +1461,7 @@ TEST_CASE("an element's locale is that of the tag it declares, or its parent's, 
 
 TEST_CASE("a document's default language is its content-language pragma's, or else its Content-Language header's") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -2111,7 +2106,7 @@ TEST_CASE("z-index computes to auto or an integer, clamped into 32 bits, and pro
 }
 
 TEST_CASE("border widths resolve snapped to whole target pixels, and one under a target pixel is one") {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     Page page("");
     host.font = page.defaultFont;
     host.shaper = page.shaper;
@@ -2153,7 +2148,7 @@ TEST_CASE("border widths resolve snapped to whole target pixels, and one under a
 
 TEST_CASE("color-hdr() resolves for the display's headroom, which projects again only the styles that read it") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -2199,7 +2194,7 @@ TEST_CASE("color-hdr() resolves for the display's headroom, which projects again
 
 TEST_CASE("an inherited currentcolor and an animated color resolve for the display's headroom, as it changes") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -2231,7 +2226,7 @@ TEST_CASE("an inherited currentcolor and an animated color resolve for the displ
 
 TEST_CASE("a keyframe value substitutes the target's custom properties, for a longhand and for a shorthand") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -2270,7 +2265,7 @@ TEST_CASE("a keyframe value substitutes the target's custom properties, for a lo
 
 TEST_CASE("the color-gamut and dynamic-range media features describe the display, and a wider one matches narrower") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -2321,7 +2316,7 @@ TEST_CASE("the color-gamut and dynamic-range media features describe the display
 
 TEST_CASE("the used color scheme follows the user's preference where an element allows both, and the page's schemes") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -2408,7 +2403,7 @@ TEST_CASE("the used color scheme follows the user's preference where an element 
 
 TEST_CASE("a frame's document sees its parent's display and user preferences, before and after they change") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -2469,7 +2464,7 @@ TEST_CASE("a frame's document sees its parent's display and user preferences, be
 
 TEST_CASE("dynamic-range-limit caps an element's colors, and a mix follows the display's headroom") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -3381,7 +3376,7 @@ TEST_CASE("a new viewport restyles only where a style reads it, and new media on
     CHECK(prCssPresentationStats(units.presentation).elementsStyled == 5);
     CHECK(units.bounds("p").right - units.bounds("p").left == 70.0f);
 
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
@@ -3990,9 +3985,9 @@ TEST_CASE("pseudo-elements run transitions and CSS animations as elements do") {
 TEST_CASE("a host that steps its own clock runs transitions frame by frame") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4032,9 +4027,9 @@ TEST_CASE("a host that steps its own clock runs transitions frame by frame") {
 TEST_CASE("a box-shadow transition moves offsets past zero and blends the shadow's colors") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4101,9 +4096,9 @@ TEST_CASE("an animation event ahead wakes a frame at its time, though nothing an
             SteppedClock clock;
             uint32_t frames = 0;
         } stepped;
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(manualClock());
         host.context = &stepped;
-        host.now = [](void* PR_NULLABLE c) { return static_cast<Host*>(c)->clock.now; };
+        host.clock = &stepped.clock.reading;
         host.rendered = [](void* PR_NULLABLE c, PrHtmlPage*) { ++static_cast<Host*>(c)->frames; };
         host.font = fonts.defaultFont;
         host.shaper = fonts.shaper;
@@ -4141,9 +4136,9 @@ TEST_CASE("an animation event ahead wakes a frame at its time, though nothing an
 TEST_CASE("a click on a link to a fragment scrolls to the element it names, which matches :target") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4159,6 +4154,7 @@ TEST_CASE("a click on a link to a fragment scrolls to the element it names, whic
     };
     auto click = [&](PrDomElement* element, PrDomEventKind kind) {
         PrDomMouseEventInit init = prDomMouseEventInitDefault();
+        init.ui.event.timeStamp = manualTime(0);
         init.ui.event.bubbles = true;
         init.ui.event.cancelable = true;
         PrDomEvent* event;
@@ -4218,9 +4214,9 @@ TEST_CASE("a click on a link to a fragment scrolls to the element it names, whic
 TEST_CASE("geometry reads lay out what changed, and a scroll's events fire at the next rendering update") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4352,9 +4348,9 @@ TEST_CASE("geometry reads lay out what changed, and a scroll's events fire at th
 TEST_CASE("a resize observer reports the boxes that changed, deeper ones in the same frame and the rest in the next") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4457,9 +4453,9 @@ TEST_CASE("a resize observer reports the boxes that changed, deeper ones in the 
 TEST_CASE("an intersection observer reports a target's crossings of its thresholds in a task after the update") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4552,9 +4548,9 @@ TEST_CASE("an intersection observer reports a target's crossings of its threshol
 TEST_CASE("an intersection observer sees a change that a host laid out before the next rendering update") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4615,9 +4611,9 @@ TEST_CASE("an intersection observer sees a change that a host laid out before th
 TEST_CASE("an intersection observer's root that clips without scrolling bounds the intersection by its content clip") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4665,9 +4661,9 @@ TEST_CASE("an intersection observer's root that clips without scrolling bounds t
 TEST_CASE("an idle period before a requested frame leaves no more than a frame interval") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4686,7 +4682,7 @@ TEST_CASE("an idle period before a requested frame leaves no more than a frame i
     } idle{window};
     PrHtmlIdleRequestCallback callback{};
     callback.context = &idle;
-    callback.invoke = [](void* PR_NULLABLE context, double deadline, bool) {
+    callback.invoke = [](void* PR_NULLABLE context, PrClockTime deadline, bool) {
         Idle* idle = static_cast<Idle*>(context);
         idle->remaining = prHtmlWindowIdleTimeRemaining(idle->window, deadline);
     };
@@ -4700,9 +4696,9 @@ TEST_CASE("an idle period before a requested frame leaves no more than a frame i
 TEST_CASE("an infinite animation keeps its page from idling until it starts") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4799,9 +4795,9 @@ TEST_CASE("a composited transform keeps the individual transforms before it") {
 TEST_CASE("transitions and animations fire their events at the rendering updates where their phases change") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4885,7 +4881,7 @@ TEST_CASE("transitions and animations fire their events at the rendering updates
 
 TEST_CASE("an SVG document lays out its root svg element, a replaced box, as the root of its layout") {
     Page fonts("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlResponseHeaders svg = {.contentType = "image/svg+xml"};
@@ -4911,9 +4907,9 @@ TEST_CASE("an SVG document lays out its root svg element, a replaced box, as the
 TEST_CASE("a document streamed in pieces renders as it arrives, once its head is past") {
     Page fonts("");
     SteppedClock clock;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = &clock;
-    host.now = steppedNow;
+    host.clock = &clock.reading;
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4962,7 +4958,7 @@ TEST_CASE("a document streamed in pieces renders as it arrives, once its head is
 
 TEST_CASE("text that a streamed load appends to a text node reaches the presentation") {
     Page fonts("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -4996,8 +4992,8 @@ TEST_CASE("a load restyles on one thread, and a change once the load is in divid
     Page fonts("");
     HostPool pool(4);
     PrDomAgentOptions options = withPool(pool);
-    PrDomAgent* agent = prDomAgentCreate(&options);
-    PrHtmlHost host = prHtmlHostDefault();
+    PrDomAgent* agent = prDomAgentCreate(manualClock(), &options);
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
     host.agent = agent;
@@ -5271,7 +5267,7 @@ TEST_CASE("filter() images project as their input filtered by the lists of each 
 
 TEST_CASE("light-dark() of images picks the image or none of the element's used color scheme") {
     Page page("");
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = page.defaultFont;
     host.shaper = page.shaper;
     PrHtmlPage* htmlPage = prHtmlPageCreate(&host);

@@ -20,6 +20,7 @@
 #include "mail/src/mail_engine.h"
 #include "mail/src/mail_record.h"
 #include "mail/src/mail_store.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/simulated_disk.h"
 
 #include "tools/harness/test.h"
@@ -503,7 +504,7 @@ struct Run {
     Fault fault;
     SimulatedDisk disk;
     FakeImap server;
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrMailStore* PR_NULLABLE store = nullptr;
     MailEngine* PR_NULLABLE engine = nullptr;
     PrMailState state = PrMailState_Offline;

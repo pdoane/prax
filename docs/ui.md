@@ -101,7 +101,7 @@ another must meet belongs to the context, so that no library owns it:
   drop target; an activation; a scroll); the extents that it read, along the axes that it depends on (`prUiExtent`);
   the contexts from above it, by provider and by a hash of their bytes; the values that are no node's, such as the
   focused node or the pointer; whether it read a value that runs on with time (a tween, a repeating press,
-  `prUiHoverSeconds`); and the tracked builds directly inside it. It also records whether it changed anything outside
+  `prUiHoverMilliseconds`); and the tracked builds directly inside it. It also records whether it changed anything outside
   its node for the round, such as a creation under the overlay or in a portal, or a signal to a node above. A later
   round keeps the subtree while what its build owns holds, and builds again in place each tracked build inside it that
   changed, through the type that its library gave it (`PrUiTrackType`), so a change costs the parts that it reached. A

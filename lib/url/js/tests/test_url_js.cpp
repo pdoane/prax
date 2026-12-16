@@ -1,7 +1,11 @@
 #include "pr/raw_string.h"
 #include "pr/url_js.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -10,7 +14,7 @@ namespace {
 // A realm with URL and URLSearchParams, in a heap of its own, which collects after each script, so what a script keeps
 // for the next is what script can still reach.
 struct Realm {
-    PrJsHeap* heap = prJsHeapCreate();
+    PrJsHeap* heap = prJsHeapCreate(manualClock());
     PrJsRealm* realm = prJsRealmCreate(heap, nullptr);
 
     Realm() {

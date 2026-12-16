@@ -293,6 +293,7 @@ void openTab(TerminalWindow& w) {
         directory = prTerminalWorkingDirectory(selected);
     PrTerminalDesc desc{
         .app = app.app,
+        .clock = app.clock,
         .font = fontOf(app),
         .shaper = app.shaper,
         .launcher = app.launcher,

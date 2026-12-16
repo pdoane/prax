@@ -47,7 +47,7 @@ struct OauthExchange {
     PrRawString scope;
     PrRawString deviceCode;
     PrTextBuffer body;              // of the pending request
-    double expiresAt;               // when the device code expires, by prTimeMonotonicMilliseconds, or zero
+    PrClockTime expiresAt;          // when the device code expires, by the network's clock, or absent
     PrHttpExchange* PR_NULLABLE request;
     PrNetTimer* poll;               // asks for the tokens while the sign-in waits for the user
     RawArray<uint8_t> response;
@@ -121,7 +121,12 @@ PrStatus post(OauthExchange* exchange, PrStringView url, const PrStringView* fie
 // Waits the provider's interval before asking for the tokens again.
 void wait(OauthExchange* exchange) {
     exchange->stage = Stage_Waiting;
-    prNetTimerSet(exchange->poll, double(exchange->interval));
+    prNetTimerSet(exchange->poll, double(exchange->interval) * 1000);
+}
+
+// Returns the time on the clock of the exchange's network.
+PrClockTime nowOf(const OauthExchange* exchange) {
+    return prClockNow(prNetClock(prHttpNet(exchange->http)));
 }
 
 // Polls again, more slowly, after a poll that could not reach the provider or that the provider failed to answer, as a
@@ -130,7 +135,7 @@ void wait(OauthExchange* exchange) {
 bool pollAgain(OauthExchange* exchange) {
     if (exchange->stage != Stage_Polling)
         return false;
-    if (exchange->expiresAt != 0 && prTimeMonotonicMilliseconds() >= exchange->expiresAt)
+    if (!prClockTimeIsNone(exchange->expiresAt) && nowOf(exchange) >= exchange->expiresAt)
         return false;
     // The interval doubles up to a minute, and never shortens: a provider that asked for a longer one keeps it.
     uint32_t doubled = exchange->interval * 2 < kMaxInterval ? exchange->interval * 2 : kMaxInterval;
@@ -204,7 +209,7 @@ void answerCode(OauthExchange* exchange, const PrJson* json, PrJsonValueIndex ro
     if (exchange->interval == 0)
         exchange->interval = 1;
     uint32_t expiresIn = secondsOf(json, root, "expires_in", 0);
-    exchange->expiresAt = expiresIn != 0 ? prTimeMonotonicMilliseconds() + double(expiresIn) * 1000 : 0;
+    exchange->expiresAt = expiresIn != 0 ? nowOf(exchange) + double(expiresIn) * 1000 : prClockTimeNone();
     wait(exchange);
     deliver(exchange, PrOauthEvent{
         .kind = PrOauthEventKind_Code,

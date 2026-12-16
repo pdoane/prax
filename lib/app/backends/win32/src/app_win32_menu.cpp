@@ -365,7 +365,7 @@ void win32MenuOpening(Win32App* app, Win32Window* PR_NULLABLE window, HMENU menu
         return;
     PrAppEvent event{};
     event.kind = PrAppEventKind_MenuOpening;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.tag = tag;
     win32Deliver(app, ofWindow ? window : nullptr, event);
 }
@@ -392,7 +392,7 @@ void win32MenuCommand(Win32App* app, Win32Window* PR_NULLABLE window, UINT id) {
         return;
     Win32Window* focused = window != nullptr ? window : app->lastActive;
     PrAppEvent event{};
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.modifiers = win32ModifiersNow();
     event.tag = command->tag;
     switch (command->role) {
@@ -478,7 +478,7 @@ void win32StatusItemAction(Win32App* app, UINT id, UINT action) {
         if (!item->hasMenu) {
             PrAppEvent event{};
             event.kind = PrAppEventKind_StatusItem;
-            event.time = win32SecondsNow();
+            event.time = win32Now();
             event.tag = item->tag;
             win32Deliver(app, nullptr, event);
             return;

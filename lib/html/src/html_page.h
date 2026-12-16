@@ -67,7 +67,7 @@ struct HtmlFetch {
     bool answered;              // true once the response arrived, and a task of the window waits to use it
     bool cancelled;             // true once the script's fetch was cancelled, whose callback is then never called
     PrFetchInitiator initiator;
-    HtmlFetchAnchor anchor;
+    PrClockTime requested;      // the time on the window's clock at which the page asked for the fetch
 
     // The request, which the agent's thread writes before it posts the fetch to the loop.
     PrDomAgent* agent;
@@ -168,7 +168,7 @@ struct HtmlDocumentLoadPiece {
 // and the last one frees the load.
 struct HtmlDocumentLoad {
     // The measurements of the fetch that the agent's thread has received, and what the navigation's entry reports.
-    HtmlFetchAnchor anchor;
+    PrClockTime requested;      // the time on the window's clock at which the page asked for the fetch
     PrFetchTiming timing;
     uint16_t responseStatus;
     PrRawString contentType;
@@ -614,7 +614,7 @@ struct HtmlPageOptions {
 
 // Creates a page as prHtmlPageCreate does, with `options`. A null `options` creates the page of a top-level context in
 // a new group.
-PrHtmlPage* htmlPageCreate(const PrHtmlHost* PR_NULLABLE host, const HtmlPageOptions* PR_NULLABLE options);
+PrHtmlPage* htmlPageCreate(const PrHtmlHost* host, const HtmlPageOptions* PR_NULLABLE options);
 
 } // namespace pr_impl
 

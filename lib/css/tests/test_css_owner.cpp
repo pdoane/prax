@@ -13,10 +13,13 @@
 #include "css/tests/css_tests.h"
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_xml.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -329,6 +332,7 @@ TEST_CASE("an xml-stylesheet instruction in the prolog fetches its CSS sheet, wh
     document->url = nullptr;
     REQUIRE(prUrlCreate("https://example.test/dir/a.svg", nullptr, PrCharset_Utf8, &document->url) == PrStatus_Ok);
     document->host = &host;
+    document->clock = manualClock();
     REQUIRE(domXmlParse(document, "<?xml-stylesheet href='blue.css' type='text/css' media='print' title='t'?>"
         "<?xml-stylesheet href='x.xsl' type='text/xsl'?><?xml-stylesheet href='alt.css' "
         "alternate='yes'?><svg xmlns='http://www.w3.org/2000/svg'/><?xml-stylesheet href='late.css'?>",

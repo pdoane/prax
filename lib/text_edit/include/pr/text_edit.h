@@ -10,6 +10,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/string_view.h"
 #include "pr/undo.h"
 
@@ -319,12 +320,12 @@ void prTextEditBufferSetHistory(PrTextEditBuffer* buffer, PrUndoHistory* PR_NULL
 // The part of its blink that a caret stands in.
 typedef struct PrTextEditCaretBlink {
     bool on;                        // true if the caret shows
-    double next;                    // when the caret next turns on or off, on the clock of the call's times
+    PrClockTime next;               // when the caret next turns on or off, on the clock of the call's times
 } PrTextEditCaretBlink;
 
-// The blink of a caret at `time`, in seconds, whose last move was at `activity`. It shows from the move, and through
-// any time before the move.
-PrTextEditCaretBlink prTextEditCaretBlinkAt(double activity, double time);
+// The blink of a caret at `time` whose last move was at `activity`, on one clock. It shows from the move, and through
+// any time before the move. A caret that never moved (an absent `activity`) blinks as one that moved at `time`.
+PrTextEditCaretBlink prTextEditCaretBlinkAt(PrClockTime activity, PrClockTime time);
 
 #if defined(__cplusplus)
 }

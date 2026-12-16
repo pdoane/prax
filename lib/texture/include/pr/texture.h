@@ -203,33 +203,34 @@ bool prTextureNeedTakesBlocks(const PrTextureNeed* need, PrGpuFormat format, PrT
 // Timelines
 
 // A timeline on which a consumer shows sources whose pictures change (prTextureSourceShow). A consumer owns it, as a
-// value: a document, a view or a widget. Its time is in seconds. It was `time` at the host's time `hostTime`, and runs
-// from there at `rate`, which is zero for a paused timeline and positive for a playing one. Seeking and pausing set the
-// three again. `id` names the timeline to the consumer that keeps what it learned on it, such as the texture cache
+// value: a document, a view or a widget. Its time is in seconds. It was `time` at the host's time `hostTime`, on the
+// host's clock, and runs from there at `rate`, which is zero for a paused timeline and positive for a playing one. A
+// timeline that a host with no clock made (an absent `hostTime`) stands at `time`. Seeking and pausing set the three
+// again. `id` names the timeline to the consumer that keeps what it learned on it, such as the texture cache
 // (prTextureCachePlay). Copies of a timeline are the same timeline. Zero names no timeline.
 typedef struct PrTextureTimeline {
     uint64_t id;
-    double hostTime;
+    PrClockTime hostTime;
     double time;
     double rate;
 } PrTextureTimeline;
 
 // Returns a timeline that is at time zero at `hostTime` and plays, with an id that no other timeline of the process
 // has.
-PrTextureTimeline prTextureTimelineCreate(double hostTime);
+PrTextureTimeline prTextureTimelineCreate(PrClockTime hostTime);
 
 // Returns the timeline's time at the host's time `hostTime`.
-double prTextureTimelineAt(const PrTextureTimeline* timeline, double hostTime);
+double prTextureTimelineAt(const PrTextureTimeline* timeline, PrClockTime hostTime);
 
-// Returns the host's time at which the timeline reaches `time`, or kPrF64Infinity if it is paused before it.
-double prTextureTimelineHostTime(const PrTextureTimeline* timeline, double time);
+// Returns the host's time at which the timeline reaches `time`, or the absent time if it never does.
+PrClockTime prTextureTimelineHostTime(const PrTextureTimeline* timeline, double time);
 
 // Moves the timeline to `time` at the host's time `hostTime`, at its rate.
-void prTextureTimelineSeek(PrTextureTimeline* timeline, double hostTime, double time);
+void prTextureTimelineSeek(PrTextureTimeline* timeline, PrClockTime hostTime, double time);
 
 // Sets the rate from the host's time `hostTime` on, keeping the time that the timeline has then. Zero pauses it, and
 // one plays it.
-void prTextureTimelineSetRate(PrTextureTimeline* timeline, double hostTime, double rate);
+void prTextureTimelineSetRate(PrTextureTimeline* timeline, PrClockTime hostTime, double rate);
 
 // Returns true if `a` and `b` are the same timeline, at the same time and rate.
 bool prTextureTimelineEqual(const PrTextureTimeline* a, const PrTextureTimeline* b);

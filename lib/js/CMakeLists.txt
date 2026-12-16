@@ -28,7 +28,7 @@ pr_library(js INCLUDE include
     src/js_typed_array.cpp
     src/js_weak_ref.cpp
 )
-target_link_libraries(pr_js PUBLIC prax::core prax::core_cpp prax::date_time prax::regex PRIVATE prax::json prax::unicode)
+target_link_libraries(pr_js PUBLIC prax::clock prax::core prax::core_cpp prax::date_time prax::regex PRIVATE prax::json prax::unicode)
 # A Number's operations round each to a double (ecma262/#sec-ecmascript-language-types-number-type), so no multiply and
 # add fuse into one, which rounds once.
 target_compile_options(pr_js PRIVATE ${PR_NO_FP_CONTRACT})

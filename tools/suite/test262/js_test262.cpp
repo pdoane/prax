@@ -29,6 +29,7 @@
 #include "pr/time_zones.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 
 using namespace harness;
 using namespace pr;
@@ -110,13 +111,13 @@ struct PendingImport {
 // A timeout that the heap asked for (PrJsTimeoutFn): its id, and when it passes on the monotonic clock.
 struct Timeout {
     uint64_t id;
-    double due;
+    PrClockTime due;
 };
 
 // What a case's host functions share: its deadline, what print wrote of an async test's completion, its modules, and
 // the timeouts that wait to pass.
 struct Host {
-    double deadline;
+    PrClockTime deadline;
     bool timedOut;
     PrRawString completion;     // the last line that print wrote that begins with Test262:
     PrStringView testPath;
@@ -138,7 +139,7 @@ void hostReset(Host* host) {
 
 void scheduleTimeout(void* PR_NULLABLE context, PrJsRealm*, uint64_t timeout, double milliseconds) {
     Host* host = static_cast<Host*>(context);
-    host->timeouts.push({.id = timeout, .due = prTimeMonotonicMilliseconds() + milliseconds});
+    host->timeouts.push({.id = timeout, .due = prClockNow(systemClock()) + milliseconds});
 }
 
 // The path of a module, or the test's for a script.
@@ -272,7 +273,7 @@ bool runJobs(Host* host, PrJsRealm* realm) {
         }
         Timeout timeout = host->timeouts.data[earliest];
         host->timeouts.erase(earliest);
-        double wait = timeout.due - prTimeMonotonicMilliseconds();
+        double wait = timeout.due - prClockNow(systemClock());
         if (wait > 0)
             prThreadSleep(wait);
         prJsHeapRunTimeout(heap, timeout.id);
@@ -281,7 +282,7 @@ bool runJobs(Host* host, PrJsRealm* realm) {
 
 bool pastDeadline(void* context) {
     Host* host = static_cast<Host*>(context);
-    host->timedOut = prTimeMonotonicMilliseconds() >= host->deadline;
+    host->timedOut = prClockNow(systemClock()) >= host->deadline;
     return host->timedOut;
 }
 
@@ -485,8 +486,8 @@ PrTimeZone systemTimeZone() {
 // says what it did.
 bool runCase(PrTimeZone zone, Includes* includes, double seconds, bool stress, PrStringView source, PrStringView mode,
         PrStringView names, PrStringView negative, bool asynchronous, PrStringView path, bool canBlock, PrRawString* detail) {
-    Host host = {.deadline = prTimeMonotonicMilliseconds() + seconds * 1000, .testPath = path};
-    PrJsHeap* heap = prJsHeapCreate();
+    Host host = {.deadline = prClockNow(systemClock()) + seconds * 1000, .testPath = path};
+    PrJsHeap* heap = prJsHeapCreate(systemClock());
     prJsHeapSetLocalTimeZone(heap, zone);
     prJsHeapSetCanBlock(heap, canBlock);
     prJsHeapSetCollectAlways(heap, stress);

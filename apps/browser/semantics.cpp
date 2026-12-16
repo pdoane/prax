@@ -32,7 +32,7 @@ struct SemanticsRequest {
     uint64_t key = 0;
     PrSemanticActionFlags action = 0;
     String value;
-    double time = 0;                // when the input happens, on the application's clock (prAppNow)
+    PrClockTime time{};             // when the input happens, on the application's clock
     bool acted = false;
     PrAppActedFn actedFn = nullptr;
     void* actedContext = nullptr;
@@ -153,7 +153,7 @@ void windowAct(void* PR_NULLABLE context, const PrSemanticAddress* address, PrSe
     request->key = address->key;
     request->action = action;
     request->value = String(value);
-    request->time = prAppNow(b.app);
+    request->time = prClockNow(b.clock);
     request->actedFn = done;
     request->actedContext = doneContext;
     post(b, request);

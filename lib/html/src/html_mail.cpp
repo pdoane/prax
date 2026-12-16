@@ -11,6 +11,7 @@
 #include "pr/blob.h"
 #include "pr/charset.h"
 #include "pr/charset_names.h"
+#include "pr/dom.h"
 #include "pr/fetch_intercept.h"
 #include "pr/memory.h"
 #include "pr/mutex.h"
@@ -247,7 +248,17 @@ PrHtmlMail* prHtmlMailCreate(const PrHtmlMailDesc* desc) {
     PrHtmlMail* mail = allocZeroed<PrHtmlMail>();
     mail->desc = *desc;
     prMutexInit(&mail->mutex);
-    PrFetchInterceptDesc fetch = {.net = desc->net, .request = answer, .context = mail, .next = desc->host.fetcher};
+    // The mail's fetches are timed on its page's clock, which is the host's, or else its agent's.
+    const PrClock* PR_NULLABLE clock = desc->host.clock;
+    if (clock == nullptr && desc->host.agent != nullptr)
+        clock = prDomAgentClock(desc->host.agent);
+    PrFetchInterceptDesc fetch = {
+        .net = desc->net,
+        .clock = clock,
+        .request = answer,
+        .context = mail,
+        .next = desc->host.fetcher,
+    };
     mail->fetcher = prFetchInterceptCreate(&fetch);
     PrHtmlHost host = desc->host;
     host.fetcher = mail->fetcher;

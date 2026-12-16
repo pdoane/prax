@@ -64,6 +64,7 @@ struct Gallery {
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
@@ -192,9 +193,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // else holds.
     prTextureCacheTrim(g.textures);
     PrAppOutput output = prUiOutput(g.ui);
-    double next = prTextureCacheNextFrame(g.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(g.textures));
     return output;
 }
 
@@ -235,6 +234,7 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    g.clock = prAppClock(app);
     g.resources = prResourcesCreate(PrResourceBackend_Default);
     if (g.resources == nullptr) {
         printError("studio_gallery: the program has no resources\n");
@@ -242,10 +242,11 @@ bool start(void* context, PrApp* app) {
         return false;
     }
     g.commands = prCommandRegistryCreate();
-    g.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    g.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, g.clock) : nullptr;
     g.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = g.clock,
         .name = "studio_gallery",
         .commands = g.commands,
         .net = g.net,
@@ -270,8 +271,8 @@ bool start(void* context, PrApp* app) {
     g.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = g.shaper};
     g.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = g.clock, .canvasFilled = true};
     g.compositor = prLayoutCompositorCreate(&compositorDesc);
     g.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = g.tree, .compositor = g.compositor};

@@ -59,6 +59,7 @@
 #include "pr/thread.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/harness_resources.h"
@@ -109,12 +110,10 @@ constexpr uint32_t kGeometrySamples = 10;
 constexpr uint32_t kRestyleSamples = 2;
 constexpr uint32_t kResizeSamples = 2;
 
+// The milliseconds since the bench's first reading, on the system's clock, which the page runs on.
 double now() {
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-double clockFn(void* PR_NULLABLE) {
-    return now();
+    static const PrClockTime kFirst = prClockNow(systemClock());
+    return prClockElapsed(systemClock(), kFirst);
 }
 
 std::string readFile(const std::filesystem::path& path, bool* ok) {
@@ -367,12 +366,12 @@ int main(int argc, char** argv) {
     PrDomAgentOptions agentOptions = prDomAgentOptionsDefault();
     agentOptions.restyleThreads = b.restyleThreads;
     agentOptions.restylePool = b.workers;
-    b.agent = prDomAgentCreate(&agentOptions);
+    b.agent = prDomAgentCreate(systemClock(), &agentOptions);
     prDomAgentSetLayoutDone(b.agent, jobDone, &b);
-    b.net = prNetNullCreate();
-    PrFetchNetworkDesc fetcherDesc{.net = b.net, .fs = systemFiles(), .compress = b.compress};
+    b.net = prNetNullCreate(manualClock());
+    PrFetchNetworkDesc fetcherDesc{.net = b.net, .clock = systemClock(), .fs = systemFiles(), .compress = b.compress};
     b.fetcher = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetcherDesc);
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(nullptr);
     host.context = &b;
     host.fetcher = b.fetcher;
     host.agent = b.agent;
@@ -380,11 +379,10 @@ int main(int argc, char** argv) {
     host.shaper = b.shaper;
     host.images = b.images;
     host.compress = b.compress;
-    host.now = clockFn;
     b.page = prHtmlPageCreate(&host);
     PrLayoutCompositorDesc compositorDesc{
         .context = &b,
-        .now = clockFn,
+        .clock = systemClock(),
         .present = present,
         .target = [](void* PR_NULLABLE context) {
             float ratio = static_cast<Bench*>(context)->pixelRatio;
@@ -473,6 +471,7 @@ int main(int argc, char** argv) {
             hoverMade = now();
             PrAppEvent move{
                 .kind = PrAppEventKind_PointerMove,
+                .time = prClockNow(systemClock()),
                 .pointer = {.position = PrVec2{random(kWidth), random(kHeight)}},
             };
             prHtmlViewEvent(b.view, &move);
@@ -567,6 +566,7 @@ int main(int argc, char** argv) {
         init.ui.event.bubbles = true;
         init.ui.event.cancelable = true;
         navigations.sample([&] {
+            init.ui.event.timeStamp = prClockNow(systemClock());
             PrDomMouseEvent* click = prDomMouseEventCreate("click", &init);
             prDomEventTargetDispatchEvent(prDomNodeAsEventTarget(prDomElementAsNode(link)),
                 prDomMouseEventAsEvent(click), nullptr);

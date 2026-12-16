@@ -14,6 +14,7 @@
 #include "pr/text_font.h"
 #include "pr/text_select.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -30,6 +31,7 @@ struct Host {
     PrRawString log = prRawStringNull();
     PrRawString report = prRawStringNull(); // the last report, whole
     double now = 0;                         // the clock, which moves only when the test steps it
+    VariableClock clock{&now};
 
     ~Host() {
         prRawStringReset(&log);
@@ -86,7 +88,7 @@ struct Fonts {
 // images with the default codecs, and whose iframes' browsing contexts have the same host.
 struct Engine {
     Host host;
-    PrHtmlHost base = prHtmlHostDefault();
+    PrHtmlHost base = prHtmlHostDefault(manualClock());
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
 
@@ -97,6 +99,7 @@ struct Engine {
     Engine() {
         PrHtmlJsEngineDesc desc = {
             .context = &host,
+            .clock = &host.clock,
             .realmOpened = realmOpened,
             // The log keeps the report's first line, the exception, and the whole report is kept apart.
             .report = [](void* context, PrJsRealm*, PrStringView text) {
@@ -123,7 +126,7 @@ struct Engine {
         };
         host.engine = prHtmlJsEngineCreate(&desc);
         base.context = this;
-        base.now = [](void* context) { return static_cast<Engine*>(context)->host.now; };
+        base.clock = &host.clock;
         base.frame = [](void* context, PrHtmlPage*, PrHtmlHost* child) { *child = static_cast<Engine*>(context)->base; };
         PrHtmlStorageProviderDesc memory = {.quotaBytes = 1 << 20};
         localStorage = prHtmlStorageProviderCreate(&memory);
@@ -1276,6 +1279,20 @@ TEST_CASE("requests and readers that script lets go of deliver their events, and
         try { new XMLHttpRequest().open('GET', 'http://[bad'); } catch (e) { say(e.name); }
         </script>)") ==
         "3 text/plain 0 n.txt 5 true true n.txt 2 true SyntaxError request 200 hello 4 reader abc");
+}
+
+TEST_CASE("an event's timeStamp counts from the time origin of its relevant global") {
+    // The frame's window comes a while after the page's, so its time origin is later.
+    CHECK(run(R"(<body><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        setTimeout(() => {
+            say(new Event('x').timeStamp === performance.now(), performance.now() > 0);
+            const frame = document.createElement('iframe');
+            document.body.append(frame);
+            const w = frame.contentWindow;
+            say(new w.Event('x').timeStamp === w.performance.now(), w.performance.now() < performance.now());
+        }, 100);
+        </script>)") == "true true true true");
 }
 
 TEST_CASE("performance marks and measures, with details that it clones, and the obsolete views") {

@@ -316,9 +316,6 @@ PrAppOutput prAppOutputPlaced(PrAppOutput output, PrVec2 origin, float scale) {
 
 PrAppOutput prAppOutputMerge(PrAppOutput first, PrAppOutput second, bool pointerInSecond) {
     const PrAppOutput& input = second.hasTextInput ? second : first;
-    double frameTime = first.frameTime != 0 ? first.frameTime : second.frameTime;
-    if (second.frameTime != 0 && second.frameTime < frameTime)
-        frameTime = second.frameTime;
     return PrAppOutput{
         .cursor = pointerInSecond ? second.cursor : first.cursor,
         .wantsFrame = first.wantsFrame || second.wantsFrame,
@@ -327,7 +324,7 @@ PrAppOutput prAppOutputMerge(PrAppOutput first, PrAppOutput second, bool pointer
         .textInputKind = input.textInputKind,
         .textInput = input.textInput,
         .textInputWindow = input.textInputWindow,
-        .frameTime = frameTime,
+        .frameTime = prClockTimeEarliest(first.frameTime, second.frameTime),
         .titleBarRegions = first.titleBarRegionCount != 0 ? first.titleBarRegions : second.titleBarRegions,
         .titleBarRegionCount = first.titleBarRegionCount != 0 ? first.titleBarRegionCount : second.titleBarRegionCount,
         .dropOperation = pointerInSecond ? second.dropOperation : first.dropOperation,

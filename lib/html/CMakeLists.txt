@@ -60,7 +60,7 @@ pr_library(html_js INCLUDE js/include
     js/src/html_js.cpp
 )
 target_link_libraries(pr_html_js PUBLIC prax::html prax::js
-                                 PRIVATE prax::canvas_js prax::charset_js prax::css_js prax::dom_js prax::fetch_js
+                                 PRIVATE prax::clock prax::canvas_js prax::charset_js prax::css_js prax::dom_js prax::fetch_js
                                          prax::intl_js prax::mathml_js prax::svg_js prax::url_js prax::wasm_js
                                          prax::xhr_js
                                          prax::webidl_js prax::webidl_js_cpp
@@ -79,7 +79,7 @@ if (PR_DEVELOP)
     # What the tests of lib/html host without a script engine: a fetcher that they answer, and modules that they parse.
     add_library(html_test_fetch STATIC tests/support/html_test_fetch.cpp)
     target_link_libraries(html_test_fetch PUBLIC prax::dom prax::html
-                                          PRIVATE prax::core_cpp pr_warnings prax::url)
+                                          PRIVATE harness_clock prax::core_cpp pr_warnings prax::url)
     target_link_libraries(html_test_fetch PUBLIC prax::net_null)
     target_link_libraries(html_test_fetch PUBLIC prax::fetch)
     pr_module_tests(html

@@ -2,7 +2,7 @@
 pr_library(text_view INCLUDE include
     src/text_view.cpp
 )
-target_link_libraries(pr_text_view PUBLIC prax::color prax::core prax::geom prax::layout prax::text_edit
+target_link_libraries(pr_text_view PUBLIC prax::clock prax::color prax::core prax::geom prax::layout prax::text_edit
     PRIVATE prax::core_cpp prax::text)
 
 if (PR_DEVELOP)

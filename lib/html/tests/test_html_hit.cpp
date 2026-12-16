@@ -15,6 +15,7 @@
 #include "pr/string_ops.h"
 #include "pr/text_harfbuzz.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 
@@ -52,8 +53,7 @@ struct Probed {
         String html = format("<style>html {{ background: black }} body {{ margin: 0 }} #t {{ background: red }}</style>{}",
             body);
         document = prHtmlDomParserParseFromString(nullptr, html, PrHtmlDomParserSupportedType_TextHtml);
-        PrDomAgentOptions agentOptions = prDomAgentOptionsDefault();
-        agent = prDomAgentCreate(&agentOptions);
+        agent = prDomAgentCreate(manualClock(), nullptr);
         uint32_t sheetCount = 0;
         const PrCssUserAgentSheet* sheets = prHtmlUserAgentSheets(&sheetCount);
         PrCssPresentationDesc desc{

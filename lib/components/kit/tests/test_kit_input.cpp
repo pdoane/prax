@@ -439,7 +439,7 @@ TEST_CASE("the wheel scrolls what lies under a layer, except where what the laye
     PrRect badgeBox = f.bounds(badge);
     PrVec2 on{(badgeBox.left + badgeBox.right) / 2, (badgeBox.top + badgeBox.bottom) / 2};
     f.move(on);
-    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .time = 1, .scroll = {.position = on, .delta = PrVec2{0, 30}}});
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = on, .delta = PrVec2{0, 30}}});
     f.frame();
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, badge).y) == 30);
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);

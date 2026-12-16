@@ -370,11 +370,6 @@ bool runTasks(Network* network) {
     return !stopping || ran;
 }
 
-// Returns the loop's clock: the system's monotonic clock, in seconds.
-double clock(const PrNet*) {
-    return double(prTimeMonotonicMilliseconds()) / 1000;
-}
-
 // Returns how long the loop's poll may wait, in milliseconds: until the next timer is due, without limit if none is
 // set, and not at all once the network stops.
 int32_t pollTimeout(const Network* network) {
@@ -383,7 +378,7 @@ int32_t pollTimeout(const Network* network) {
     double wait = prNetBackendTimerWait(network);
     if (wait < 0)
         return -1;
-    double milliseconds = wait * 1000 + 1;
+    double milliseconds = wait + 1;
     return milliseconds < double(INT32_MAX) ? int32_t(milliseconds) : INT32_MAX;
 }
 
@@ -649,13 +644,13 @@ PrStatus listenNetwork(PrNet* base, const PrNetListenDesc* desc, PrNetListener* 
 
 using namespace pr_impl;
 
-PrNet* prNetSocketsCreate(void) {
+PrNet* prNetSocketsCreate(const PrClock* clock) {
     Network* network = allocZeroed<Network>();
     network->destroyFn = destroyNetwork;
     network->postFn = post;
     network->connectFn = connectNetwork;
     network->resolveFn = resolveNetwork;
-    network->clockFn = clock;
+    network->clock = clock;
     network->listenFn = listenNetwork;
     network->system = socketsSystemCreate();
     prMutexInit(&network->mutex);

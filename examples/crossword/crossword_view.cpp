@@ -55,8 +55,8 @@ void icon(const View& view, PrLayoutNode parent, PrIconKind which, float size, P
 }
 
 // Returns the clock's reading, as minutes and seconds.
-String clockText(double seconds) {
-    uint32_t whole = uint32_t(seconds);
+String clockText(double milliseconds) {
+    uint32_t whole = uint32_t(milliseconds / 1000);
     return format("{}:{:02}", whole / 60, whole % 60);
 }
 
@@ -161,7 +161,7 @@ void board(UiBuilder& ui, PrLayoutNode parent, Game& game, float cell) {
         bool cursor = i == game.cursor && !game.solved;
         PrColor fill = cursor ? kCursor : inWord && !game.solved ? kWord : kCell;
         UiElement c = ui.div(grid).relative().h(cell).bg(fill).borderR(1).borderB(1).borderColor(kCellLine)
-            .flexRow().itemsCenter().justifyCenter().cursorPointer().transition(0.12f);
+            .flexRow().itemsCenter().justifyCenter().cursorPointer().transition(120);
         if (cursor)
             c.shadow(0, 0, 0, 2, kCursorRing, true);
         else if (!game.solved)
@@ -187,7 +187,7 @@ void board(UiBuilder& ui, PrLayoutNode parent, Game& game, float cell) {
 
 // A clue of the list: its number and text, lit while it is the cursor's slot. Returns true if it was clicked.
 bool clueRow(UiBuilder& ui, PrLayoutNode list, const Slot& slot, bool current, bool crossing) {
-    UiElement row = ui.div(list).flexRow().gap(10).px(10).py(6).rounded(8).cursorPointer().transition(0.12f);
+    UiElement row = ui.div(list).flexRow().gap(10).px(10).py(6).rounded(8).cursorPointer().transition(120);
     if (current)
         row.bg(prColorWithAlpha(kAccent, 0.35f));
     else if (crossing)
@@ -256,7 +256,7 @@ uint32_t rewards(const Game& game, Reward* out) {
         out[count++] = Reward{"No hints", game.size + 4};
     if (game.checks == 0)
         out[count++] = Reward{"No checks", 10};
-    if (game.elapsed < 600)
+    if (game.elapsed < 600000)
         out[count++] = Reward{"Under ten minutes", 20};
     return count;
 }
@@ -387,7 +387,7 @@ void buildCrossword(CrosswordState& state, UiBuilder& ui, PrLayoutNode root, PrV
         state.rewarded = true;
     }
     if (!game.solved && !game.paused)
-        prUiRequestFrameAt(context, round->time + (1 - (game.elapsed - double(uint32_t(game.elapsed)))));
+        prUiRequestFrameAt(context, round->time + (1000 - prF64Fmod(game.elapsed, 1000)));
 
     PrLayoutNode page = ui.div(root).wFull().hFull().flexCol().bgLinear(180, kSkyTop, kSkyBottom).textColor(kText)
         .textBase();

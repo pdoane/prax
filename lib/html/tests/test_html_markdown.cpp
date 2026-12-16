@@ -7,8 +7,12 @@
 
 #include "html/src/html_markdown.h"
 #include "html/src/html_parser.h"
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/html_host.h"
 
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -277,7 +281,7 @@ TEST_CASE("a text/markdown load parses the variant that its content type names")
         {"text/markdown; charset=utf-8; variant=\"commonmark\"", "<h1>Hi</h1>\n<p>~~x~~</p>\n"},
     };
     for (const Variant& variant : variants) {
-        PrHtmlPage* page = prHtmlPageCreate(nullptr);
+        PrHtmlPage* page = prHtmlPageCreate(defaultHost());
         PrHtmlResponseHeaders headers{};
         headers.contentType = variant.contentType;
         REQUIRE(prHtmlPageLoad(page, "# Hi\n\n~~x~~\n", "https://example.com/a.md", &headers) == PrStatus_Ok);
@@ -290,7 +294,7 @@ TEST_CASE("a text/markdown load parses the variant that its content type names")
 }
 
 TEST_CASE("a browsing context loads text/markdown as a document that runs no script") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrHtmlResponseHeaders headers{};
     headers.contentType = "text/markdown; charset=utf-8";
     REQUIRE(prHtmlPageLoad(page, "# Hi\n\n<script>x()</script>\n", "https://example.com/a.md", &headers) ==

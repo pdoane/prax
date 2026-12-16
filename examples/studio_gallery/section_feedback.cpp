@@ -113,7 +113,10 @@ void sectionProgress(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
     }
     // The bake follows the round's time, and moves in the frames that the moving widgets beside it ask for.
     if (progress.running) {
-        double turns = prUiCurrentRound(kit->ui)->time * 0.25;
+        PrClockTime now = prUiCurrentRound(kit->ui)->time;
+        if (prClockTimeIsNone(progress.bakeOrigin))
+            progress.bakeOrigin = now;
+        double turns = (now - progress.bakeOrigin) / 4000;
         progress.bake = float(turns - double(int64_t(turns)));
     }
 }

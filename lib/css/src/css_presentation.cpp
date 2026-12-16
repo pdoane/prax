@@ -4996,7 +4996,7 @@ struct Walk {
     bool all;                       // every element is restyled
     uint32_t fresh;                 // number of new elements that it may still take in, or UINT32_MAX for all
     uint32_t taken;                 // number of new elements that it took in
-    double deadline;                // time on the monotonic clock after which it takes in no more, or 0 for none
+    PrClockTime deadline;           // time on the agent's clock after which it takes in no more, or absent for none
     bool parallel;                  // a restyle of whole subtrees is divided among the presentation's threads
     CssFontBases rootFont;          // font bases of the root, for root-relative lengths
     PrDomElement* PR_NULLABLE body; // the body element (html/#the-body-element-2)
@@ -5672,7 +5672,8 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         if (w.fresh != UINT32_MAX)
             --w.fresh;
         // The clock is read periodically, as new elements are taken in.
-        if (w.deadline != 0 && w.taken % kDeadlineStride == 0 && prTimeMonotonicMilliseconds() > w.deadline)
+        if (!prClockTimeIsNone(w.deadline) && w.taken % kDeadlineStride == 0 &&
+                prClockNow(prDomAgentClock(w.presentation->agent)) > w.deadline)
             w.fresh = 0;
     }
     ParentChange change = ParentChange_None;
@@ -7357,7 +7358,8 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
         PrDomElement* body = domIsHtml(root, PrDomTag_Html) ? domDocumentBody(r->document) : nullptr;
         // A restyle for a job takes no longer than the job's budget.
         bool job = reach == RestyleReach_Job;
-        double deadline = job && r->jobBudget > 0 ? prTimeMonotonicMilliseconds() + r->jobBudget : 0;
+        const PrClock* clock = prDomAgentClock(r->agent);
+        PrClockTime deadline = job && r->jobBudget > 0 ? prClockNow(clock) + r->jobBudget : prClockTimeNone();
         // The restyles of a load are background work, which uses only this thread. A caller that waits for the restyle,
         // or a change after all the content is in, counts as someone waiting.
         bool loading = r->document->readiness == DomReadiness_Loading || r->holding;
@@ -7421,9 +7423,10 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
 // it.
 void restyleAhead(PrCssPresentation* r, PrLayoutVec extent) {
     uint32_t taken = r->newTaken;
-    PrTimePerf started = prTimePerfNow();
+    const PrClock* clock = prDomAgentClock(r->agent);
+    PrClockTime started = prClockNow(clock);
     restyle(r, extent, RestyleReach_Job);
-    double time = prTimePerfMilliseconds(started, prTimePerfNow());
+    double time = prClockElapsed(clock, started);
     taken = r->newTaken - taken;
     if (taken < kMinJobElements || time <= 0)
         return;
@@ -8305,8 +8308,7 @@ void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node,
             prLayoutScrollerCancel(r->scroller, PrLayoutScrollLink{.node = node});
             return;
         }
-        double now = cssAnimations(r->document).time;
-        prLayoutScrollerScrollTo(r->scroller, PrLayoutScrollLink{.node = node}, to, true, now);
+        prLayoutScrollerScrollTo(r->scroller, PrLayoutScrollLink{.node = node}, to, true, r->scrollTime);
         return;
     }
     prLayoutScrollerCancel(r->scroller, PrLayoutScrollLink{.node = node});
@@ -8342,7 +8344,8 @@ PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayout
     return to;
 }
 
-void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, double milliseconds) {
+void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, PrClockTime time) {
+    presentation->scrollTime = time;
     if (!prLayoutScrollerRunning(presentation->scroller))
         return;
     own(presentation);
@@ -8351,7 +8354,7 @@ void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, double mi
     auto arrived = [](void* context, PrLayoutScrollLink link) {
         queueScrolled(static_cast<PrCssPresentation*>(context), link.node);
     };
-    prLayoutScrollerStep(presentation->scroller, milliseconds, arrived, presentation);
+    prLayoutScrollerStep(presentation->scroller, time, arrived, presentation);
 }
 
 void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
@@ -8385,7 +8388,7 @@ void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
                 continue;
             PrDomEventInit init = prDomEventInitDefault();
             init.bubbles = target == target->document;
-            domEventFire(target, name, init);
+            domEventFire(target, name, domDocumentNow(target->document), init);
         }
     }
     for (uint32_t i = 0; i < targets.count; ++i)
@@ -8396,17 +8399,20 @@ void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
 void cssPresentationSendAnimationEvents(PrCssPresentation* presentation) {
     // Listeners can start and cancel animations. The events of those animations wait for the next update.
     RawArray<CssAnimateEvent> events = cssAnimateTakeEvents(presentation->document);
+    PrClockTime now = domDocumentNow(presentation->document);
     for (uint32_t i = 0; i < events.count; ++i) {
         CssAnimateEvent& e = events.data[i];
         PrDomEvent* event;
         if (e.kind == PrDomEventKind_AnimationPlayback) {
             PrCssAnimationPlaybackEventInit init = prCssAnimationPlaybackEventInitDefault();
+            init.event.timeStamp = now;
             init.currentTime = e.currentTime;
             init.timelineTime = e.timelineTime;
             event = prCssAnimationPlaybackEventCreate(e.type, &init);
         } else {
             PrDomEventInit init = prDomEventInitDefault();
             init.bubbles = true;
+            init.timeStamp = now;
             if (e.kind == PrDomEventKind_Transition)
                 event = domEventCreate<PrCssTransitionEvent>(e.type, init, PrDomEventKind_Transition);
             else

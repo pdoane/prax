@@ -106,7 +106,7 @@ UiResult<Clicked> iconButton(UiBuilder& ui, PrLayoutNode parent, const IconButto
 
         Clicked build(UiBuilder& ui, UiElement root) const {
             root.size(size).flexRow().itemsCenter().justifyCenter().rounded(4).shrink0().cursorPointer()
-                .transition(0.12f) .bg(selected ? kSelect : kClear).hoverBg(selected ? kSelectHover : kHover);
+                .transition(120) .bg(selected ? kSelect : kClear).hoverBg(selected ? kSelectHover : kHover);
             icon(ui, root, which, size > 20 ? 14 : 12, selected ? kAccent : kSecondary);
             return Clicked{root.clicked()};
         }
@@ -123,7 +123,7 @@ UiResult<Clicked> button(UiBuilder& ui, PrLayoutNode parent, const Button& input
             PrColor hover = look == ButtonLook_Primary ? kAccentHover : kHover;
             PrColor ink = look == ButtonLook_Primary ? kOnAccent : kText;
             root.flexRow().itemsCenter().gap(5).h(22).px(text.size != 0 ? 8 : 4).rounded(4).shrink0().cursorPointer()
-                .transition(0.12f).bg(selected && look != ButtonLook_Primary ? kSelect : fill).hoverBg(hover)
+                .transition(120).bg(selected && look != ButtonLook_Primary ? kSelect : fill).hoverBg(hover)
                 .textColor(ink);
             if (which != PrIconKind_None)
                 icon(ui, root, which, 13, ink);
@@ -144,7 +144,7 @@ UiResult<Chosen> segmented(UiBuilder& ui, PrLayoutNode parent, const Segmented& 
             Chosen out;
             for (uint32_t i = 0; i < count; ++i) {
                 bool on = i == selected;
-                UiElement s = ui.div(root).flexRow().itemsCenter().px(8).rounded(3).cursorPointer().transition(0.12f)
+                UiElement s = ui.div(root).flexRow().itemsCenter().px(8).rounded(3).cursorPointer().transition(120)
                     .bg(on ? kRaised : kClear).hoverBg(on ? kRaised : kHover).textColor(on ? kText : kMuted);
                 caption(s).medium().text(items[i]);
                 if (s.clicked())
@@ -202,7 +202,7 @@ UiResult<Clicked> toggle(UiBuilder& ui, PrLayoutNode parent, const Toggle& input
         Clicked build(UiBuilder& ui, UiElement root) const {
             PrLayoutAlignment knob = on ? PrLayoutAlignment_FlexEnd : PrLayoutAlignment_FlexStart;
             root.w(28).h(16).p(2).rounded(8).bg(on ? kAccent : kRaised).flexRow().justify(knob).cursorPointer() .shrink0()
-                .transition(0.15f);
+                .transition(150);
             ui.div(root).size(12).roundedFull().bg(kText);
             return Clicked{root.clicked()};
         }
@@ -354,7 +354,7 @@ UiResult<Chosen> dropdown(UiBuilder& ui, PrLayoutNode parent, const Dropdown& in
 }
 
 void tooltip(UiBuilder& ui, PrLayoutNode anchor, PrStringView text, PrStringView shortcut) {
-    if (!prUiIsHovered(ui.ui(), anchor) || prUiHoverSeconds(ui.ui(), anchor) <= 0.5)
+    if (!prUiIsHovered(ui.ui(), anchor) || prUiHoverMilliseconds(ui.ui(), anchor) <= 500)
         return;
     PrRect at = prLayoutRectToPx(prLayoutNodeBounds(ui.tree(), anchor, PrLayoutCoordinates_Viewport));
     UiElement tip = ui.div(prUiOverlay(ui.ui())).absolute().left(at.left).top(at.bottom + 4).flexRow().gap(8).px(8)

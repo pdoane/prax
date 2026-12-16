@@ -11,6 +11,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/layout_query.h"
 #include "pr/layout_unit.h"
 
@@ -43,13 +44,13 @@ typedef struct PrLayoutScrollbarState {
 // container whose scroll offset changes between the frames that it notes is active, whatever moved it, and so is one
 // whose scrollbar the pointer is over or whose thumb is held. Scrollbars that show only while active show at once, stay
 // for kPrLayoutScrollbarLinger seconds after their container was last active, and then fade out over
-// kPrLayoutScrollbarFade seconds. Times are in seconds, on any clock that the caller keeps to.
+// kPrLayoutScrollbarFade milliseconds. Its times are on the clock that the caller keeps to.
 typedef struct PrLayoutScrollbarActivity PrLayoutScrollbarActivity;
 
 // How long scrollbars that show while active stay after their container was last active, and how long they then take to
-// fade out, in seconds.
-PR_CONSTANT double kPrLayoutScrollbarLinger = 1.0;
-PR_CONSTANT double kPrLayoutScrollbarFade = 0.3;
+// fade out, in milliseconds.
+PR_CONSTANT double kPrLayoutScrollbarLinger = 1000;
+PR_CONSTANT double kPrLayoutScrollbarFade = 300;
 
 // Creates the activity of a tree's scroll containers, with none active, or destroys it.
 PrLayoutScrollbarActivity* prLayoutScrollbarActivityCreate(void);
@@ -62,23 +63,23 @@ void prLayoutScrollbarActivitySetWhileActive(PrLayoutScrollbarActivity* activity
 // Notes the scroll offsets that a frame at `time` plays. A container whose offset differs from the one that the last
 // noted frame played becomes active. The first frame that a container plays in does not make it active.
 void prLayoutScrollbarActivityNoteScrolls(PrLayoutScrollbarActivity* activity, const PrLayoutSceneScroll* PR_NULLABLE scrolls,
-    uint32_t count, double time);
+    uint32_t count, PrClockTime time);
 
 // Notes where the pointer is at `time`: over the scrollbars of `node` along `hovered`, and over their thumbs along
 // `thumbHovered`, with the thumbs along `pressed` held. kPrLayoutNodeNone with no axes is over no scrollbar. A
 // container's state holds until the next call.
 void prLayoutScrollbarActivityNotePointer(PrLayoutScrollbarActivity* activity, PrLayoutNode node,
-    PrLayoutScrollFlags hovered, PrLayoutScrollFlags thumbHovered, PrLayoutScrollFlags pressed, double time);
+    PrLayoutScrollFlags hovered, PrLayoutScrollFlags thumbHovered, PrLayoutScrollFlags pressed, PrClockTime time);
 
 // Returns true if the scrollbars of `node` show at `time`, so that the pointer can reach them.
-bool prLayoutScrollbarActivityShows(const PrLayoutScrollbarActivity* activity, PrLayoutNode node, double time);
+bool prLayoutScrollbarActivityShows(const PrLayoutScrollbarActivity* activity, PrLayoutNode node, PrClockTime time);
 
 // Writes to `out`, up to `capacity`, the states of the containers that do not show as `*rest` says, at `time`, and
 // returns their count. `*rest` receives the opacity of every other container's scrollbars. `*next` receives the time at
-// which a state changes next without a new note, as a fade does, or zero for none, so that the caller plays a frame
-// then.
-uint32_t prLayoutScrollbarActivityStates(const PrLayoutScrollbarActivity* activity, double time,
-    PrLayoutScrollbarState* PR_NULLABLE out, uint32_t capacity, float* rest, double* next);
+// which a state changes next without a new note, as a fade does, or the absent time for none, so that the caller plays
+// a frame then.
+uint32_t prLayoutScrollbarActivityStates(const PrLayoutScrollbarActivity* activity, PrClockTime time,
+    PrLayoutScrollbarState* PR_NULLABLE out, uint32_t capacity, float* rest, PrClockTime* next);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Hit testing and dragging

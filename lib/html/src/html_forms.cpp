@@ -162,6 +162,7 @@ DomEntryList* PR_NULLABLE constructEntryList(PrHtmlFormElement* form, PrHtmlElem
     // The event's FormData is the entry list itself, so that its listeners change what the form submits.
     PrDomEventInit init = prDomEventInitDefault();
     init.bubbles = true;
+    init.timeStamp = domDocumentNow(form->document);
     PrHtmlFormDataEvent* event = prHtmlFormDataEventCreate("formdata", &init, static_cast<PrHtmlFormData*>(list));
     event->trusted = true;
     domNodeRetain(form);
@@ -234,7 +235,7 @@ void fireSelect(void* data) {
     domControlFromElement(element)->selectQueued = false;
     PrDomEventInit init = prDomEventInitDefault();
     init.bubbles = true;
-    domEventFire(prDomNodeAsEventTarget(prDomElementAsNode(element)), "select", init);
+    domEventFire(prDomNodeAsEventTarget(prDomElementAsNode(element)), "select", domDocumentNow(element->document), init);
     domNodeUnhold(element);
 }
 
@@ -282,6 +283,7 @@ bool fireInput(PrDomElement* element, PrStringView type, PrStringView data, PrSt
     init.event.bubbles = true;
     init.event.cancelable = cancelable;
     init.event.composed = true;
+    init.event.timeStamp = domDocumentNow(element->document);
     PrDomInputEvent* event = prDomInputEventCreate(type, &init, data, inputType, composing);
     prDomInputEventAsEvent(event)->trusted = true;
     bool proceed = domEventDispatch(prDomNodeAsEventTarget(prDomElementAsNode(element)), prDomInputEventAsEvent(event));
@@ -340,7 +342,9 @@ void fireToggle(void* data) {
     if (!toggle->canceled) {
         domElementState(toggle->element)->detailsToggle = nullptr;
         toggle->canceled = true;
-        PrHtmlToggleEvent* event = prHtmlToggleEventCreate("toggle", nullptr, toggle->oldOpen ? "open" : "closed",
+        PrDomEventInit init = prDomEventInitDefault();
+        init.timeStamp = domDocumentNow(toggle->element->document);
+        PrHtmlToggleEvent* event = prHtmlToggleEventCreate("toggle", &init, toggle->oldOpen ? "open" : "closed",
             toggle->newOpen ? "open" : "closed", nullptr);
         event->trusted = true;
         domEventDispatch(prDomNodeAsEventTarget(prDomElementAsNode(toggle->element)), event);
@@ -655,8 +659,8 @@ void htmlInputActivate(PrDomElement* input) {
     if ((type != PrDomInputType_Checkbox && type != PrDomInputType_Radio) || !domIsConnected(input))
         return;
     PrDomEventTarget* target = prDomNodeAsEventTarget(input);
-    domEventFire(target, "input", PrDomEventInit{.bubbles = true, .composed = true});
-    domEventFire(target, "change", PrDomEventInit{.bubbles = true});
+    domEventFire(target, "input", domDocumentNow(input->document), PrDomEventInit{.bubbles = true, .composed = true});
+    domEventFire(target, "change", domDocumentNow(input->document), PrDomEventInit{.bubbles = true});
 }
 
 } // namespace pr_impl
@@ -1362,28 +1366,24 @@ PrHtmlCommandEvent* PR_NULLABLE prHtmlCommandEventQuery(PrDomEvent* PR_NULLABLE 
     return eventQuery<PrHtmlCommandEvent>(object, PrDomEventKind_Command);
 }
 
-PrHtmlSubmitEvent* prHtmlSubmitEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlSubmitEvent* prHtmlSubmitEventCreate(PrStringView type, const PrDomEventInit* init,
         PrHtmlElement* PR_NULLABLE submitter) {
-    PrHtmlSubmitEvent* event = domEventCreate<PrHtmlSubmitEvent>(
-        type, init != nullptr ? *init : prDomEventInitDefault(), PrDomEventKind_Submit);
+    PrHtmlSubmitEvent* event = domEventCreate<PrHtmlSubmitEvent>(type, *init, PrDomEventKind_Submit);
     if (submitter != nullptr)
         domEventTargetAssign(&controlDataOf(event)->source, prHtmlElementAsEventTarget(submitter));
     return event;
 }
 
-PrHtmlFormDataEvent* prHtmlFormDataEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
-        PrHtmlFormData* formData) {
-    PrHtmlFormDataEvent* event = domEventCreate<PrHtmlFormDataEvent>(
-        type, init != nullptr ? *init : prDomEventInitDefault(), PrDomEventKind_FormData);
+PrHtmlFormDataEvent* prHtmlFormDataEventCreate(PrStringView type, const PrDomEventInit* init, PrHtmlFormData* formData) {
+    PrHtmlFormDataEvent* event = domEventCreate<PrHtmlFormDataEvent>(type, *init, PrDomEventKind_FormData);
     domEntryListRetain(formData);
     controlDataOf(event)->entries = formData;
     return event;
 }
 
-PrHtmlToggleEvent* prHtmlToggleEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlToggleEvent* prHtmlToggleEventCreate(PrStringView type, const PrDomEventInit* init,
         PrStringView oldState, PrStringView newState, PrDomElement* PR_NULLABLE source) {
-    PrHtmlToggleEvent* event = domEventCreate<PrHtmlToggleEvent>(
-        type, init != nullptr ? *init : prDomEventInitDefault(), PrDomEventKind_Toggle);
+    PrHtmlToggleEvent* event = domEventCreate<PrHtmlToggleEvent>(type, *init, PrDomEventKind_Toggle);
     DomControlEventData* data = controlDataOf(event);
     data->oldState = prRawStringCopy(oldState);
     data->newState = prRawStringCopy(newState);
@@ -1392,10 +1392,9 @@ PrHtmlToggleEvent* prHtmlToggleEventCreate(PrStringView type, const PrDomEventIn
     return event;
 }
 
-PrHtmlCommandEvent* prHtmlCommandEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlCommandEvent* prHtmlCommandEventCreate(PrStringView type, const PrDomEventInit* init,
         PrStringView command, PrDomElement* PR_NULLABLE source) {
-    PrHtmlCommandEvent* event = domEventCreate<PrHtmlCommandEvent>(
-        type, init != nullptr ? *init : prDomEventInitDefault(), PrDomEventKind_Command);
+    PrHtmlCommandEvent* event = domEventCreate<PrHtmlCommandEvent>(type, *init, PrDomEventKind_Command);
     DomControlEventData* data = controlDataOf(event);
     data->command = prRawStringCopy(command);
     if (source != nullptr)

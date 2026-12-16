@@ -9,7 +9,12 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/wait.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -78,27 +83,27 @@ void closeOnLoop(void* PR_NULLABLE context) {
     prConditionSignal(&t->wake);
 }
 
-// Runs the agent's tasks, sleeping until one is posted, until `done` returns true or a second passes.
+// Runs the agent's tasks, and again each time that the agent wakes the test's thread for a task posted to it, until
+// `done` returns true.
 template <typename Done>
-bool runUntil(Threaded* t, Done done) {
-    double deadline = prTimeMonotonicMilliseconds() + 1000;
-    while (!done()) {
+void runUntil(Threaded* t, Done done) {
+    bool first = true;
+    waitUntil([&] {
+        if (!first) {
+            Lock lock(&t->mutex);
+            if (!t->posted)
+                return false;
+            t->posted = false;
+        }
+        first = false;
         while (prDomAgentRunTask(t->agent)) {
         }
-        if (done())
-            return true;
-        Lock lock(&t->mutex);
-        while (!t->posted) {
-            if (!prConditionWaitFor(&t->wake, &t->mutex, deadline - prTimeMonotonicMilliseconds()) && !t->posted)
-                return false;
-        }
-        t->posted = false;
-    }
-    return true;
+        return done();
+    });
 }
 
 PrHtmlHost hostOf(Threaded* t) {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.context = t;
     host.agent = t->agent;
     host.fetcher = t->fetcher;
@@ -120,10 +125,10 @@ using namespace pr_impl;
 
 TEST_CASE("fetches run on the network's thread and arrive in the agent's tasks, and a dropped one posts nothing") {
     Threaded t;
-    t.net = prNetSocketsCreate();
+    t.net = prNetSocketsCreate(manualClock());
     PrFetchInterceptDesc desc{.net = t.net, .request = answer, .context = &t};
     t.fetcher = prFetchInterceptCreate(&desc);
-    t.agent = prDomAgentCreate(nullptr);
+    t.agent = prDomAgentCreate(manualClock(), nullptr);
     prDomAgentSetWake(t.agent, woken, &t);
     PrHtmlHost host = hostOf(&t);
 
@@ -131,9 +136,9 @@ TEST_CASE("fetches run on the network's thread and arrive in the agent's tasks, 
     REQUIRE(prHtmlPageLoad(page, "<script src=a.js></script><p id=after>", "https://example.test/", nullptr) ==
         PrStatus_Ok);
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
-    CHECK(runUntil(&t, [&] {
+    runUntil(&t, [&] {
         return prHtmlDocumentReadyState(document) == PrHtmlDocumentReadyState_Complete;
-    }));
+    });
     {
         Lock lock(&t.mutex);
         CHECK(t.log == "external ");

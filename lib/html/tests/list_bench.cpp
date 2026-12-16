@@ -28,6 +28,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 
 using namespace harness;
@@ -135,7 +136,7 @@ PrTextFont* makeFont(PrFontSet** fonts, PrTextShaper** shaper) {
 // Loads the page in pieces, with a frame between pieces as a host's event loop runs them, and returns what the whole
 // load cost.
 HarnessCounters load(PrTextFont* font, PrTextShaper* shaper, PrStringView document) {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(systemClock());
     host.font = font;
     host.shaper = shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -198,7 +199,7 @@ int main(int argc, char** argv) {
     PrTextBuffer document = {};
     page(&document, itemCount);
 
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(systemClock());
     host.font = font;
     host.shaper = shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);

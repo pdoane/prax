@@ -17,6 +17,7 @@
 #include "pr/url_file.h"
 
 #include "apps/scribe/scribe.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
 
@@ -44,6 +45,7 @@ struct Editor {
         s.ui = f.ui;
         s.commands = prCommandRegistryCreate();
         s.fs = systemFiles();
+        s.clock = systemClock();
         openEditor(s);
         if (!text.isEmpty() || !name.isEmpty())
             openText(s, text, name);

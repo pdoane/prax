@@ -10,6 +10,7 @@
 #include "examples/page_editor/document.h"
 #include "examples/page_editor/editor.h"
 #include "examples/page_editor/view.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/kit_fixture.h"
 
 #include "tools/harness/test.h"
@@ -33,7 +34,7 @@ struct Window {
     PrAppKeymap* keymap = prAppKeymapCreate();
 
     explicit Window(PrStringView source) {
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(systemClock());
         page = prHtmlPageCreate(&host);
         editor.doc.page = page;
         editorOpenSource(editor, source);

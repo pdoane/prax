@@ -11,10 +11,13 @@
 #include "dom/src/dom_node_leaves.h"
 #include "dom/src/dom_resource.h"
 #include "dom/src/dom_use.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -43,6 +46,7 @@ struct HostedDocument {
             static_cast<HostedDocument*>(context)->fetches.push(HeldFetch{String(request->url), done, data, drop});
         };
         document->host = &host;
+        document->clock = manualClock();
     }
 
     ~HostedDocument() {

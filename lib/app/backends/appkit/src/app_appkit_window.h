@@ -17,7 +17,7 @@ void appKitRequestFrame(PrAppWindow* window);
 void appKitRequestUnpacedFrame(PrAppWindow* window);
 
 // Requests a frame at `time`, in the seconds of appKitUptime, or none if `time` is zero, as a window's output asks.
-void appKitRequestFrameAt(PrAppWindow* window, double time);
+void appKitRequestFrameAt(PrAppWindow* window, PrClockTime time);
 
 // Shows `cursor` over the window's content, as a window's output asks for.
 void appKitSetCursor(PrAppWindow* window, PrAppCursor cursor);

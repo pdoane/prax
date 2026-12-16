@@ -364,6 +364,11 @@ struct DomDocument : PrDomNode {
     // The Window of the document. An event reaches the Window after the document (html/#the-window-object).
     PrDomEventTarget* PR_NULLABLE global;
 
+    // The clock of the document's relevant global, whose times the events that the engine creates for the document
+    // carry (dom/#dom-event-timestamp), or null for a document that takes its global's from another (domDocumentNow). A
+    // discarded document keeps it, as script still reaches the document through its former window.
+    const PrClock* PR_NULLABLE clock;
+
     // For a document that DOMImplementation or DOMParser made, the document whose origin it has
     // (html/#concept-document-origin), or null. The document holds a reference to it.
     PrDomDocument* PR_NULLABLE originDocument;

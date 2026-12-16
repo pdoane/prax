@@ -7,6 +7,7 @@
 #include "pr/app_device.h"
 #include "pr/app_input.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/string_view.h"
 #include "pr/vec.h"
 
@@ -266,7 +267,7 @@ typedef struct PrAppSensorEvent {
 struct PrAppEvent {
     PrAppEventKind kind;
     PrAppModifierFlags modifiers;
-    double time;                // seconds, from a monotonic clock
+    PrClockTime time;           // on the application's clock (prAppClock)
     union {
         PrAppPointerEvent pointer;      // every pointer kind
         PrAppScrollEvent scroll;        // Scroll

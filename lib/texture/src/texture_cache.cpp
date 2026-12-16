@@ -100,10 +100,10 @@ struct CacheHolders {
     uint32_t entries;
 };
 
-// The time, in seconds of the cache's clock, for which a source plays on a timeline after the last ask for it there,
-// and the number of trims that must pass too. A consumer that records on another thread asks less often than the host's
-// frames end, so one frame without an ask is not enough.
-constexpr double kPlayedFor = 1;
+// The time, in milliseconds of the cache's clock, for which a source plays on a timeline after the last ask for it
+// there, and the number of trims that must pass too. A consumer that records on another thread asks less often than the
+// host's frames end, so one frame without an ask is not enough.
+constexpr double kPlayedFor = 1000;
 constexpr uint64_t kPlayedTrims = 2;
 
 // The id of the timeline on which prTextureCacheRealize shows a source whose picture changes when it notifies: one that
@@ -118,7 +118,7 @@ struct CacheShow;
 struct CachePlayer {
     CacheShow* show;
     uint64_t timeline;                  // the id of the timeline, or zero for the cache's own
-    double started;                     // for the cache's own timeline, the cache's time at its first ask
+    PrClockTime started;                // for the cache's own timeline, the cache's time at its first ask with one
     const PrTextureSource* PR_NULLABLE current;
     uint64_t serial;                    // the source's serial of `current`
     bool complete;                      // false if `current` is an approximation
@@ -130,8 +130,8 @@ struct CachePlayer {
     const PrTextureSource* PR_NULLABLE shown;
     uint64_t shownSerial;
     bool shownComplete;
-    double deadline;                    // the cache's time at which `next` comes, or infinity
-    double askedAt;                     // the cache's time at the last ask
+    PrClockTime deadline;               // the cache's time at which `next` comes, or the absent time for never
+    PrClockTime askedAt;                // the cache's time at the last ask
     uint64_t askedTrim;                 // the value of `trims` at the last ask
     CachePlayer* PR_NULLABLE newer;     // neighbors in the list of players by their last ask
     CachePlayer* PR_NULLABLE older;
@@ -222,14 +222,13 @@ struct TextureCache {
 
     // The sources that the cache plays, indexed by source id. Their players are in a list by their last ask, oldest
     // first for a trim, and the players whose pictures change at a time are in a list of their own, which the host's
-    // frames walk. `time` is the time of the host's frame, and `timed` says that the host has set one.
+    // frames walk. `time` is the time of the host's frame, or the absent time until the host sets one.
     RawArray<CacheShow*> shows;
     HashIndex showIndex;
     CachePlayer* PR_NULLABLE newestPlayer;
     CachePlayer* PR_NULLABLE oldestPlayer;
     CachePlayer* PR_NULLABLE timedPlayers;
-    double time;
-    bool timed;
+    PrClockTime time;
 
     // The textures that the cache answered asks with, indexed by their key, kind and timeline.
     RawArray<CacheHandle*> handles;
@@ -1481,7 +1480,7 @@ CachePlayer* playerOf(TextureCache& c, CacheShow& show, uint64_t timeline) {
             return player;
     }
     CachePlayer* player = allocZeroed<CachePlayer>();
-    *player = CachePlayer{.show = &show, .timeline = timeline, .started = c.time, .deadline = kPrF64Infinity};
+    *player = CachePlayer{.show = &show, .timeline = timeline, .started = c.time, .deadline = prClockTimeNone()};
     show.players.push(player);
     return player;
 }
@@ -1548,14 +1547,15 @@ PrTextureCacheState play(TextureCache& c, const PrTextureSource* source, const P
     CacheShow* show = showOf(c, source);
     CachePlayer* player = playerOf(c, *show, timeline != nullptr ? timeline->id : 0);
     touchPlayer(c, player);
-    double time = timeline != nullptr ? prTextureTimelineAt(timeline, c.time) : c.time - player->started;
-    refresh(*player, time);
-    double deadline = kPrF64Infinity;
+    if (timeline == nullptr && prClockTimeIsNone(player->started))
+        player->started = c.time;
+    PrTextureTimeline own{.hostTime = player->started, .rate = 1};
+    const PrTextureTimeline& on = timeline != nullptr ? *timeline : own;
+    refresh(*player, prTextureTimelineAt(&on, c.time));
+    player->deadline = prClockTimeNone();
     if (player->next != kPrF64Infinity)
-        deadline =
-            timeline != nullptr ? prTextureTimelineHostTime(timeline, player->next) : player->started + player->next;
-    player->deadline = deadline;
-    listTimed(c, player, deadline != kPrF64Infinity);
+        player->deadline = prTextureTimelineHostTime(&on, player->next);
+    listTimed(c, player, !prClockTimeIsNone(player->deadline));
 
     const PrTextureSource* current = player->current;
     const PrTextureSource* answered = current;
@@ -1863,11 +1863,10 @@ uint64_t prTextureCacheGeneration(const PrTextureCache* cache) {
     return cache->generation;
 }
 
-void prTextureCacheSetTime(PrTextureCache* cache, double time) {
+void prTextureCacheSetTime(PrTextureCache* cache, PrClockTime time) {
     TextureCache& c = *cache;
     prMutexLock(&c.lock);
     c.time = time;
-    c.timed = true;
     // The textures that may change without an ask follow the time, and the notifications since the last frame.
     RawArray<CacheUpdate> updates;
     if (c.desc.device != nullptr)
@@ -1887,22 +1886,20 @@ void prTextureCacheSetTime(PrTextureCache* cache, double time) {
     launch(c, &jobs);
 }
 
-double prTextureCacheTime(const PrTextureCache* cache) {
+PrClockTime prTextureCacheTime(const PrTextureCache* cache) {
     PrMutex* lock = const_cast<PrMutex*>(&cache->lock);
     prMutexLock(lock);
-    double time = cache->time;
+    PrClockTime time = cache->time;
     prMutexUnlock(lock);
     return time;
 }
 
-double prTextureCacheNextFrame(const PrTextureCache* cache) {
+PrClockTime prTextureCacheNextFrame(const PrTextureCache* cache) {
     PrMutex* lock = const_cast<PrMutex*>(&cache->lock);
     prMutexLock(lock);
-    double next = 0;
-    for (const CachePlayer* player = cache->timedPlayers; player != nullptr; player = player->nextTimed) {
-        if (next == 0 || player->deadline < next)
-            next = player->deadline;
-    }
+    PrClockTime next = prClockTimeNone();
+    for (const CachePlayer* player = cache->timedPlayers; player != nullptr; player = player->nextTimed)
+        next = prClockTimeEarliest(next, player->deadline);
     prMutexUnlock(lock);
     return next;
 }
@@ -2006,12 +2003,12 @@ bool prTextureCacheTrim(PrTextureCache* cache) {
         enlist(c, entry, isHeld(c, *entry) ? CacheList_Held : CacheList_Recent, isHeld(c, *entry));
     }
     // A source that no consumer has asked for on a timeline for kPlayedTrims trims and, once the host sets times, for
-    // kPlayedFor seconds stops playing there. The players are walked from the one asked for longest ago, and the walk
-    // ends at the first that is still playing.
+    // kPlayedFor milliseconds stops playing there. The players are walked from the one asked for longest ago, and the
+    // walk ends at the first that is still playing.
     while (c.oldestPlayer != nullptr) {
         const CachePlayer& player = *c.oldestPlayer;
         bool idle = c.trims.loadRelaxed() - player.askedTrim >= kPlayedTrims &&
-            (!c.timed || c.time - player.askedAt > kPlayedFor);
+            (prClockTimeIsNone(player.askedAt) || c.time - player.askedAt > kPlayedFor);
         if (!idle)
             break;
         stopPlayer(c, c.oldestPlayer);

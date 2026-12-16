@@ -16,8 +16,8 @@ namespace prax {
 
 namespace {
 
-// The most that the application's start time, as the system reports it at two times, may differ by, in seconds.
-constexpr double kStartedTolerance = 1;
+// The most that the application's start time, as the system reports it at two times, may differ by, in milliseconds.
+constexpr double kStartedTolerance = 1000;
 
 String fileText(PrFileSystem* fs, PrStringView path) {
     String text;
@@ -39,6 +39,23 @@ PrStringView stringAt(const PrJson* document, PrJsonValueIndex object, PrStringV
 double numberAt(const PrJson* document, PrJsonValueIndex object, PrStringView key) {
     PrJsonValueIndex value = prJsonMember(document, object, key);
     return value != kPrJsonMissing ? prJsonNumber(document, value, 0) : 0;
+}
+
+// Returns the time at `key` of `object`, which a record holds in milliseconds since the Unix epoch, or zero ticks for
+// none.
+PrTimeSystem timeAt(const PrJson* document, PrJsonValueIndex object, PrStringView key) {
+    PrJsonValueIndex value = prJsonMember(document, object, key);
+    if (value == kPrJsonMissing)
+        return PrTimeSystem{};
+    return prTimeSystemFromUnixMilliseconds(prJsonNumber(document, value, 0));
+}
+
+// Writes `time` in milliseconds since the Unix epoch, for timeAt, unless it is zero ticks.
+void writeTime(PrJsonWriter* writer, PrStringView key, PrTimeSystem time) {
+    if (time.ticks == 0)
+        return;
+    prJsonWriterKey(writer, key);
+    prJsonWriterNumber(writer, prTimeSystemToUnixMilliseconds(time));
 }
 
 // The entries of a directory that a callback of prFileDirectoryEachEntry gathers.
@@ -100,12 +117,12 @@ bool sessionRead(PrFileSystem* fs, PrStringView directory, Session* out) {
         PrJsonValueIndex arguments = prJsonMember(document, 0, "arguments");
         for (uint32_t i = 0; i < prJsonCount(document, arguments); ++i)
             s.arguments.push(String(prJsonString(document, prJsonElement(document, arguments, i))));
-        s.created = numberAt(document, 0, "created");
+        s.created = timeAt(document, 0, "created");
         s.supervisor = uint32_t(numberAt(document, 0, "supervisor"));
         s.attached = uint32_t(numberAt(document, 0, "attached"));
-        s.attachedStarted = numberAt(document, 0, "attachedStarted");
+        s.attachedStarted = timeAt(document, 0, "attachedStarted");
         s.pid = uint32_t(numberAt(document, 0, "pid"));
-        s.started = numberAt(document, 0, "started");
+        s.started = timeAt(document, 0, "started");
         PrJsonValueIndex ended = prJsonMember(document, 0, "exit");
         s.ended = ended != kPrJsonMissing && prJsonKind(document, ended) == PrJsonKind_Object;
         if (s.ended) {
@@ -135,20 +152,17 @@ bool sessionWrite(PrFileSystem* fs, const Session& session) {
     for (const String& argument : session.arguments)
         prJsonWriterString(writer, argument);
     prJsonWriterEndArray(writer);
-    prJsonWriterKey(writer, "created");
-    prJsonWriterNumber(writer, session.created);
+    writeTime(writer, "created", session.created);
     prJsonWriterKey(writer, "supervisor");
     prJsonWriterNumber(writer, session.supervisor);
     if (session.attached != 0) {
         prJsonWriterKey(writer, "attached");
         prJsonWriterNumber(writer, session.attached);
-        prJsonWriterKey(writer, "attachedStarted");
-        prJsonWriterNumber(writer, session.attachedStarted);
+        writeTime(writer, "attachedStarted", session.attachedStarted);
     }
     prJsonWriterKey(writer, "pid");
     prJsonWriterNumber(writer, session.pid);
-    prJsonWriterKey(writer, "started");
-    prJsonWriterNumber(writer, session.started);
+    writeTime(writer, "started", session.started);
     if (session.ended) {
         prJsonWriterKey(writer, "exit");
         prJsonWriterBeginObject(writer);
@@ -175,7 +189,7 @@ Array<Session> sessionsOf(PrFileSystem* fs, PrStringView workspace) {
         if (sessionRead(fs, format("{}/{}", root, name), &session) && session.workspace == workspace)
             sessions.push(move(session));
     }
-    sortItems(sessions.span(), [](const Session& a, const Session& b) { return a.created > b.created; });
+    sortItems(sessions.span(), [](const Session& a, const Session& b) { return a.created.ticks > b.created.ticks; });
     return sessions;
 }
 
@@ -186,7 +200,7 @@ SessionState sessionState(PrProcessLauncher* launcher, const Session& session) {
     if (session.pid == 0) {
         if (session.supervisor == 0)
             return SessionState_Starting;
-        return processRuns(launcher, session.supervisor, 0) ? SessionState_Starting : SessionState_Lost;
+        return processRuns(launcher, session.supervisor, PrTimeSystem{}) ? SessionState_Starting : SessionState_Lost;
     }
     return processRuns(launcher, session.pid, session.started) ? SessionState_Running : SessionState_Lost;
 }
@@ -205,16 +219,16 @@ String sessionEndpointRecord(PrFileSystem* fs, const Session& session) {
     return String();
 }
 
-bool processRuns(PrProcessLauncher* launcher, uint32_t id, double started) {
+bool processRuns(PrProcessLauncher* launcher, uint32_t id, PrTimeSystem started) {
     PrProcessInfo info{};
     PrStatus status = prProcessLauncherInfo(launcher, id, PrProcessInfoFlag_Started, &info);
-    double reported = info.started;
+    PrTimeSystem reported = info.started;
     prProcessInfoReset(&info);
     if (status == PrStatus_NotFound)
         return false;
     // Another process that took the id after this one ended started later.
-    return status != PrStatus_Ok || reported == 0 || started == 0 ||
-        (reported - started <= kStartedTolerance && started - reported <= kStartedTolerance);
+    return status != PrStatus_Ok || reported.ticks == 0 || started.ticks == 0 ||
+        prF64Abs(prTimeSystemMilliseconds(started, reported)) <= kStartedTolerance;
 }
 
 bool sessionResolve(PrProcessLauncher* launcher, PrFileSystem* fs, PrStringView workspace, PrStringView name,

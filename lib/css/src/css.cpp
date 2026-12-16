@@ -2924,9 +2924,8 @@ PrCssFontFaceSetLoadEvent* PR_NULLABLE prCssFontFaceSetLoadEventQuery(PrDomEvent
     return nullptr;
 }
 
-PrCssFontFaceSetLoadEvent* prCssFontFaceSetLoadEventCreate(PrStringView type,
-        const PrCssFontFaceSetLoadEventInit* PR_NULLABLE init) {
-    PrCssFontFaceSetLoadEventInit values = init != nullptr ? *init : prCssFontFaceSetLoadEventInitDefault();
+PrCssFontFaceSetLoadEvent* prCssFontFaceSetLoadEventCreate(PrStringView type, const PrCssFontFaceSetLoadEventInit* init) {
+    PrCssFontFaceSetLoadEventInit values = *init;
     PrCssFontFaceSetLoadEvent* event =
         domEventCreate<PrCssFontFaceSetLoadEvent>(type, values.event, PrDomEventKind_FontFaceSetLoad);
     cssFontFaceSetLoadEventSetFaces(event, values.fontfaces, values.count);
@@ -2952,15 +2951,15 @@ PrCssAnimationEvent* PR_NULLABLE prCssAnimationEventQuery(PrDomEvent* PR_NULLABL
     return object != nullptr && object->kind == PrDomEventKind_Animation ? static_cast<PrCssAnimationEvent*>(object) : nullptr;
 }
 
-PrCssTransitionEvent* prCssTransitionEventCreate(PrStringView type, const PrCssAnimationEventInit* PR_NULLABLE init) {
-    PrCssAnimationEventInit values = init != nullptr ? *init : prCssAnimationEventInitDefault();
+PrCssTransitionEvent* prCssTransitionEventCreate(PrStringView type, const PrCssAnimationEventInit* init) {
+    PrCssAnimationEventInit values = *init;
     PrCssTransitionEvent* event = domEventCreate<PrCssTransitionEvent>(type, values.event, PrDomEventKind_Transition);
     domEventSetAnimation(event, values.name, values.elapsedTime, values.pseudoElement);
     return event;
 }
 
-PrCssAnimationEvent* prCssAnimationEventCreate(PrStringView type, const PrCssAnimationEventInit* PR_NULLABLE init) {
-    PrCssAnimationEventInit values = init != nullptr ? *init : prCssAnimationEventInitDefault();
+PrCssAnimationEvent* prCssAnimationEventCreate(PrStringView type, const PrCssAnimationEventInit* init) {
+    PrCssAnimationEventInit values = *init;
     PrCssAnimationEvent* event = domEventCreate<PrCssAnimationEvent>(type, values.event, PrDomEventKind_Animation);
     domEventSetAnimation(event, values.name, values.elapsedTime, values.pseudoElement);
     return event;

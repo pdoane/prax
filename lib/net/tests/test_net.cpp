@@ -7,6 +7,7 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
 
 #include "tools/harness/test.h"
@@ -43,7 +44,7 @@ bool open(Fixture* fixture) {
         FAIL("the tests of lib/net need tools/harness/net_peer.py's servers: ./dev.sh test net");
         return false;
     }
-    fixture->net = prNetSocketsCreate();
+    fixture->net = prNetSocketsCreate(manualClock());
     return true;
 }
 
@@ -164,27 +165,38 @@ TEST_CASE("net: the public headers compile as C") {
 TEST_CASE("net: a timer fires on the loop once its time has passed") {
     struct Fired {
         PrNet* net;
+        const PrClock* clock;
         PrNetTimer* timer = nullptr;
-        double set = 0;
-        double after = 0;               // written before `done`
-        Atomic<uint32_t> done;
+        PrClockTime at{};
+        uint32_t count = 0;
     };
-    PrNet* net = prNetSocketsCreate();
-    Fired fired{.net = net};
+    TestClock clock;
+    PrNet* net = prNetSocketsCreate(clock.get());
+    Fired fired{.net = net, .clock = clock.get()};
     prNetPostBlocking(net, [](void* PR_NULLABLE context) {
         Fired& f = *static_cast<Fired*>(context);
         f.timer = prNetTimerCreate(f.net, [](void* PR_NULLABLE context) {
             Fired& f = *static_cast<Fired*>(context);
-            f.after = double(prTimeMonotonicMilliseconds()) - f.set;
-            f.done.store(1);
+            f.at = prClockNow(f.clock);
+            ++f.count;
         }, &f);
-        f.set = double(prTimeMonotonicMilliseconds());
-        prNetTimerSet(f.timer, 0.05);
+        prNetTimerSet(f.timer, 50);
     }, &fired);
-    for (uint32_t i = 0; i < 200 && fired.done.load() == 0; ++i)
-        prThreadSleep(10);
-    REQUIRE(fired.done.load() == 1);
-    CHECK(fired.after >= 50);
+    // The loop runs the timers that are due after each turn's tasks, so a second task follows any timer that the first
+    // made due.
+    auto advance = [&](double milliseconds) {
+        prClockManualAdvance(clock.get(), milliseconds);
+        prNetClockMoved(net);
+        prNetPostBlocking(net, [](void* PR_NULLABLE) {}, nullptr);
+        prNetPostBlocking(net, [](void* PR_NULLABLE) {}, nullptr);
+    };
+    advance(49);
+    CHECK(fired.count == 0);
+    advance(1);
+    CHECK(fired.count == 1);
+    CHECK(fired.at == clock.at(kTestMilliseconds + 50));
+    advance(1000);
+    CHECK(fired.count == 1);
     prNetPostBlocking(net, [](void* PR_NULLABLE context) {
         prNetTimerDestroy(static_cast<Fired*>(context)->timer);
     }, &fired);
@@ -315,7 +327,7 @@ TEST_CASE("net: an address is public unless a special-purpose block holds it") {
 }
 
 TEST_CASE("net: a name resolves to its addresses, and one that does not resolve to none") {
-    PrNet* net = prNetSocketsCreate();
+    PrNet* net = prNetSocketsCreate(manualClock());
     const char* const kHosts[] = {"127.0.0.1", "localhost", "pr-net-test.invalid"};
     for (const char* host : kHosts) {
         Resolved r{.net = net, .host = host};
@@ -336,7 +348,7 @@ TEST_CASE("net: a name resolves to its addresses, and one that does not resolve 
     }
     prNetDestroy(net);
     // The null network resolves an address to itself, and a name to nothing.
-    PrNet* null = prNetNullCreate();
+    PrNet* null = prNetNullCreate(manualClock());
     Resolved address{.net = null};
     REQUIRE(prNetResolve(null, "::1", resolvedEvent, &address, &address.resolution) == PrStatus_Ok);
     CHECK(address.done.load() == 0);
@@ -369,7 +381,7 @@ TEST_CASE("net: a host that is neither a name nor an address is rejected") {
 }
 
 TEST_CASE("net: a listener accepts connections on a port that the system chooses, and they carry bytes both ways") {
-    PrNet* net = prNetSocketsCreate();
+    PrNet* net = prNetSocketsCreate(manualClock());
     EchoServer server{.net = net};
     echoListen(&server, 0);
     REQUIRE(server.status == PrStatus_Ok);
@@ -395,7 +407,7 @@ TEST_CASE("net: a listener accepts connections on a port that the system chooses
 }
 
 TEST_CASE("net: a listener refuses a host that is no numeric address, and a port that another listener holds") {
-    PrNet* net = prNetSocketsCreate();
+    PrNet* net = prNetSocketsCreate(manualClock());
     EchoServer first{.net = net};
     echoListen(&first, 0);
     REQUIRE(first.status == PrStatus_Ok);

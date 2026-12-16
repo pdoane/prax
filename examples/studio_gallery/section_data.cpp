@@ -226,7 +226,7 @@ void sectionTimeline(PrKit* kit, PrLayoutNode parent, GalleryState& state) {
     // The playhead runs through the loop while the clip plays.
     PrUi* ui = kit->ui;
     if (timeline.playing) {
-        timeline.playhead += float(prUiCurrentRound(ui)->delta);
+        timeline.playhead += float(prUiCurrentRound(ui)->delta / 1000);
         if (timeline.playhead >= timeline.loop.end)
             timeline.playhead = timeline.loop.start;
         prUiRequestFrame(ui);

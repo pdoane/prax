@@ -4,6 +4,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/file.h"
 #include "pr/status.h"
 #include "pr/storage.h"
@@ -28,6 +29,10 @@ typedef struct PrStorageDiskDesc {
     PrTaskPool* pool;
 
     PrFileSystem* fs;           // the file system that the directory is on, which must outlive the store
+
+    // The clock whose system time the records' expiry is judged by, which must outlive the store, or null for a store
+    // whose records never expire (kPrStorageNeverExpires).
+    const PrClock* PR_NULLABLE clock;
 } PrStorageDiskDesc;
 
 // Opens the store in the directory of `desc` and writes it to `*out`. The store holds the records that the directory's

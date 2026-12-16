@@ -33,7 +33,7 @@ void fireLinkEvent(void* data) {
     HtmlLinkEvent pending = element->state != nullptr ? element->state->linkEvent : HtmlLinkEvent_None;
     if (pending != HtmlLinkEvent_None) {
         element->state->linkEvent = HtmlLinkEvent_None;
-        domEventFire(element, pending == HtmlLinkEvent_Load ? "load" : "error");
+        domEventFire(element, pending == HtmlLinkEvent_Load ? "load" : "error", domDocumentNow(element->document));
     }
     domNodeUnhold(element);
 }

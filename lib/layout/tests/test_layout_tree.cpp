@@ -19,6 +19,7 @@
 #include "layout/src/layout_paint.h"
 #include "layout/src/layout_tree.h"
 #include "layout/tests/layout_fixture.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 
@@ -88,14 +89,11 @@ uint32_t projectedGroups(PrLayoutTree* tree) {
 // A clock that the test steps, and the frames that a compositor presented to it, rendered.
 struct Host {
     double now = 0;
+    VariableClock clock{&now};
     uint32_t presented = 0;
     uint32_t wanted = 0;            // the times the compositor came to want a frame
     Array<uint8_t> pixels;
 };
-
-double hostNow(void* PR_NULLABLE context) {
-    return static_cast<Host*>(context)->now;
-}
 
 void hostWantFrame(void* PR_NULLABLE context) {
     ++static_cast<Host*>(context)->wanted;
@@ -117,10 +115,10 @@ void hostPresent(void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
     prDrawRendererDestroy(renderer);
 }
 
-// Commits the tree's scene for `embed`, with `tracks` and the tree's offsets, which include the compositor's offsets up
-// to `applied`.
+// Commits the tree's scene for `embed`, with `tracks` on a timeline from `origin` and the tree's offsets, which include
+// the compositor's offsets up to `applied`.
 void commitTree(PrLayoutCompositor* compositor, const PrLayoutTree* tree, const PrLayoutScene* scene, uint64_t embed,
-        uint32_t applied, const PrLayoutTrack* PR_NULLABLE tracks = nullptr, uint32_t trackCount = 0) {
+        uint32_t applied, const PrLayoutTrack* PR_NULLABLE tracks = nullptr, uint32_t trackCount = 0, PrClockTime origin = {}) {
     Array<PrLayoutSceneScroll> scrolls = treeScrolls(tree, scene);
     PrLayoutCommit commit{
         .embed = embed,
@@ -128,6 +126,7 @@ void commitTree(PrLayoutCompositor* compositor, const PrLayoutTree* tree, const 
         .transform = prAffine2Identity(),
         .tracks = tracks,
         .trackCount = trackCount,
+        .timelineOrigin = origin,
         .scrolls = scrolls.data(),
         .scrollCount = scrolls.count(),
         .scrollsApplied = applied,
@@ -4001,7 +4000,7 @@ TEST_CASE("a worker lays out a tree and records its scene while the caller's thr
     PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
     PrLayoutNode box = f.element(root, block(10), &green);
     f.text(root, "words to set");
-    PrLayoutWorker* worker = prLayoutWorkerCreate();
+    PrLayoutWorker* worker = prLayoutWorkerCreate(manualClock());
     PrDrawList* list = prDrawListCreate();
     for (uint32_t frame = 0; frame < 20; ++frame) {
         // The caller changes the tree between jobs, and the worker lays it out and records it during a job. The scene
@@ -4030,7 +4029,7 @@ TEST_CASE("a tree is the worker's from its job's post until a wait, or until the
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
     f.element(root, block(10));
-    PrLayoutWorker* worker = prLayoutWorkerCreate();
+    PrLayoutWorker* worker = prLayoutWorkerCreate(manualClock());
     PrLayoutRoot viewport{root, px(100, 100)};
     for (uint32_t pass = 0; pass < 2; ++pass) {
         bool waited = pass == 0;
@@ -4058,7 +4057,7 @@ TEST_CASE("one worker lays out the trees posted to it in turn, and keeps each tr
     Fixture g;
     PrLayoutTree* other = g.tree;
     PrLayoutNode otherRoot = prLayoutNodeCreateElement(other, kPrLayoutNodeNone, g.style(block(30)));
-    PrLayoutWorker* worker = prLayoutWorkerCreate();
+    PrLayoutWorker* worker = prLayoutWorkerCreate(manualClock());
     PrLayoutRoot viewport{root, px(100, 100)};
     PrLayoutRoot otherViewport{otherRoot, px(50, 50)};
     prLayoutWorkerPost(worker, f.tree, &viewport, 1);
@@ -4112,12 +4111,12 @@ TEST_CASE("a compositor plays a scene with its tracks' effects, and no paint") {
     track.keyframeCount = 2;
 
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     prLayoutCompositorFrame(compositor);
     CHECK(host.presented == 0);
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
-    commitTree(compositor, f.tree, scene, 0, 0, &track, 1);
+    commitTree(compositor, f.tree, scene, 0, 0, &track, 1, host.clock.at(0));
     prLayoutSceneRelease(scene);
     // A commit wants a frame, and so does a track that moves as the clock advances.
     CHECK(prLayoutCompositorWantsFrame(compositor));
@@ -4146,7 +4145,7 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
     Host host;
     PrLayoutCompositorDesc desc{
         .context = &host,
-        .now = hostNow,
+        .clock = &host.clock,
         .present = [](void* PR_NULLABLE, PrDrawList*, PrColor16) {},
         .target = hostTarget,
         .interval = 1,
@@ -4163,7 +4162,8 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
         const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
         commitTree(compositor, f.tree, scene, 0, applied);
         prLayoutSceneRelease(scene);
-        prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 1), PrLayoutWheelPhase_Unknown, false, host.now);
+        prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 1), PrLayoutWheelPhase_Unknown, false,
+            prClockNow(&host.clock));
         applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, f.tree);
     }
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) > 0.0f);
@@ -4183,7 +4183,7 @@ TEST_CASE("a compositor's own scroll moves with the scene that scroll anchoring 
     Host host;
     PrLayoutCompositorDesc desc{
         .context = &host,
-        .now = hostNow,
+        .clock = &host.clock,
         .present = hostPresent,
         .target = hostTarget,
         .wantFrame = hostWantFrame,
@@ -4199,11 +4199,13 @@ TEST_CASE("a compositor's own scroll moves with the scene that scroll anchoring 
     };
     commit(0);
     // The client applies the user's first scroll, and the user scrolls on before the client takes it.
-    prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 30), PrLayoutWheelPhase_Unknown, false, host.now);
+    prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 30), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock));
     uint32_t applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, f.tree);
     f.layout(px(20, 20));
     commit(applied);
-    prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, false, host.now);
+    prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock));
     // The block above grows, and anchoring moves the client's offset with what it shows.
     prLayoutNodeSetStyle(f.tree, first, f.style(block(15)));
     f.layout(px(20, 20));
@@ -4230,7 +4232,7 @@ TEST_CASE("the wheel waits over a box whose wheel blocks and what its descendant
     f.element(root, block(20));
     f.layout(px(20, 20));
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     auto commit = [&] {
         const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
@@ -4240,27 +4242,31 @@ TEST_CASE("the wheel waits over a box whose wheel blocks and what its descendant
     commit();
 
     // A sequence keeps what its first wheel decided until the client releases it, and a pause starts a new one.
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown, prClockNow(&host.clock)));
     host.now = 100;
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown, prClockNow(&host.clock)));
     prLayoutCompositorReleaseWheel(compositor);
     host.now = 200;
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
     host.now = 200 + kPrLayoutWheelSequenceGap + 1;
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 5), PrLayoutWheelPhase_Unknown, prClockNow(&host.clock)));
     // A wheel at another point starts a new sequence. The child's overflow is in the region, and past it is not.
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 12), PrLayoutWheelPhase_Unknown, host.now));
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 17), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 12), PrLayoutWheelPhase_Unknown, prClockNow(&host.clock)));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 17), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
 
     // The region scrolls with its container.
-    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, false, host.now));
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 12), PrLayoutWheelPhase_Unknown, host.now));
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 2), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 12), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 2), PrLayoutWheelPhase_Unknown, prClockNow(&host.clock)));
 
     // A tree whose wheel blocks over the whole viewport blocks everywhere in it.
     prLayoutTreeSetViewportWheelEvents(f.tree, PrLayoutWheelEvents_Blocking);
     commit();
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 18), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(5, 18), PrLayoutWheelPhase_Unknown, prClockNow(&host.clock)));
     prLayoutCompositorDestroy(compositor);
 }
 
@@ -4281,20 +4287,23 @@ TEST_CASE("over a positioned box that lies over a scroll container, the wheel wa
     f.element(root, block(1000));
     f.layout(px(300, 300));
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
     commitTree(compositor, f.tree, scene, 0, 0);
     prLayoutSceneRelease(scene);
     // The client's release does not let the rest of a covered sequence scroll in the compositor. Beside the box, the
     // wheel scrolls the container without waiting.
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(50, 50), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(50, 50), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
     prLayoutCompositorReleaseWheel(compositor);
     host.now = 100;
-    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(50, 50), PrLayoutWheelPhase_Unknown, host.now));
-    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(150, 50), PrLayoutWheelPhase_Unknown, host.now));
+    CHECK(prLayoutCompositorWheelBlocks(compositor, 0, px(50, 50), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
+    CHECK_FALSE(prLayoutCompositorWheelBlocks(compositor, 0, px(150, 50), PrLayoutWheelPhase_Unknown,
+        prClockNow(&host.clock)));
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(150, 50), px(0, 10), PrLayoutWheelPhase_Unknown, false,
-        host.now));
+        prClockNow(&host.clock)));
     prLayoutCompositorDestroy(compositor);
 }
 
@@ -4312,13 +4321,14 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &info));
     CHECK(info.chainAxes == PrLayoutScrollFlag_X);
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
     commitTree(compositor, f.tree, scene, 0, 0);
     prLayoutSceneRelease(scene);
     // The container takes 10 of the 30 and keeps the rest from the viewport. Past the container, the viewport scrolls.
-    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 30), PrLayoutWheelPhase_Unknown, false, host.now));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 30), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
     Array<PrLayoutScroll> taken;
     PrLayoutScrollFn record = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         static_cast<Array<PrLayoutScroll>*>(context)->push(*scroll);
@@ -4327,7 +4337,8 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     REQUIRE(taken.count() == 1);
     CHECK(taken[0].node == s);
     CHECK(prLayoutUnitToPx(taken[0].offset.y) == 10);
-    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 15), px(0, 30), PrLayoutWheelPhase_Unknown, false, host.now));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 15), px(0, 30), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
     taken.clear();
     prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, record, &taken);
     REQUIRE(taken.count() == 1);
@@ -4542,7 +4553,7 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     Host host;
     PrLayoutCompositorDesc desc{
         .context = &host,
-        .now = hostNow,
+        .clock = &host.clock,
         .present = hostPresent,
         .target = hostTarget,
         .wantFrame = hostWantFrame,
@@ -4565,9 +4576,10 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     // The wheel over the container scrolls it, and past its range, scrolls the viewport around it. The scroll wants a
     // frame to show it, and a scroll that moves nothing does not.
     CHECK_FALSE(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, -15), PrLayoutWheelPhase_Unknown, false,
-        host.now));
+        prClockNow(&host.clock)));
     CHECK(host.wanted == 1);
-    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown, false, host.now));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
     CHECK(prLayoutCompositorWantsFrame(compositor));
     CHECK(host.wanted == 2);
     prLayoutCompositorFrame(compositor);
@@ -4674,7 +4686,7 @@ TEST_CASE("a compositor shows an embedded scene in its slot, and scrolls into it
     const PrLayoutScene* innerScene = prLayoutTreeScene(inner);
 
     Host host;
-    PrLayoutCompositorDesc desc{.context = &host, .now = hostNow, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
     commitTree(compositor, f.tree, outer, 0, 0);
     commitTree(compositor, inner, innerScene, 7, 0);
@@ -4683,12 +4695,14 @@ TEST_CASE("a compositor shows an embedded scene in its slot, and scrolls into it
     CHECK(pixel(host.pixels, 20, 5, 8) == "255 0 0 255");
 
     // A scroll over the slot scrolls the embedded document, and what it cannot take scrolls the document around it.
-    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 8), px(0, 10), PrLayoutWheelPhase_Unknown, false, host.now));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 8), px(0, 10), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
     prLayoutCompositorFrame(compositor);
     CHECK(pixel(host.pixels, 20, 5, 8) == "0 255 0 255");
     // A later gesture, after a pause, chains past the embedded document at its end.
     host.now += kPrLayoutWheelSequenceGap + 1;
-    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 8), px(0, 4), PrLayoutWheelPhase_Unknown, false, host.now));
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 8), px(0, 4), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
     struct Taken {
         PrLayoutVec outer;
         PrLayoutVec inner;
@@ -4746,7 +4760,7 @@ TEST_CASE("a compositor wants frames for the contents that its presented scene s
     Host host;
     PrLayoutCompositorDesc desc{
         .context = &host,
-        .now = hostNow,
+        .clock = &host.clock,
         .present = hostPresent,
         .target = hostTarget,
         .wantFrame = hostWantFrame,
@@ -5153,33 +5167,34 @@ TEST_CASE("scrollbars that show while active show as their container scrolls, li
     PrLayoutNode node = 7;
     PrLayoutSceneScroll scroll{node, px(0, 0)};
     float rest = 0;
-    double next = 0;
+    PrClockTime next{};
     PrLayoutScrollbarState state{};
     // A container's first frame is not activity.
-    prLayoutScrollbarActivityNoteScrolls(activity, &scroll, 1, 0);
-    CHECK(prLayoutScrollbarActivityStates(activity, 0, &state, 1, &rest, &next) == 0);
+    prLayoutScrollbarActivityNoteScrolls(activity, &scroll, 1, manualTime(0));
+    CHECK(prLayoutScrollbarActivityStates(activity, manualTime(0), &state, 1, &rest, &next) == 0);
     CHECK(rest == 0);
-    CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node, 0));
+    CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node, manualTime(0)));
     scroll.offset = px(0, 10);
-    prLayoutScrollbarActivityNoteScrolls(activity, &scroll, 1, 1);
-    REQUIRE(prLayoutScrollbarActivityStates(activity, 1, &state, 1, &rest, &next) == 1);
+    prLayoutScrollbarActivityNoteScrolls(activity, &scroll, 1, manualTime(1000));
+    REQUIRE(prLayoutScrollbarActivityStates(activity, manualTime(1000), &state, 1, &rest, &next) == 1);
     CHECK(state.opacity == 1);
-    CHECK(next == doctest::Approx(1 + kPrLayoutScrollbarLinger));
+    CHECK(next == manualTime(1000) + kPrLayoutScrollbarLinger);
     // Halfway through the fade.
-    double half = 1 + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade / 2;
+    PrClockTime half = manualTime(1000) + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade / 2;
     REQUIRE(prLayoutScrollbarActivityStates(activity, half, &state, 1, &rest, &next) == 1);
     CHECK(state.opacity == doctest::Approx(0.5));
     CHECK(next == half);
-    CHECK(prLayoutScrollbarActivityStates(activity, 3, &state, 1, &rest, &next) == 0);
-    CHECK(next == 0);
+    CHECK(prLayoutScrollbarActivityStates(activity, manualTime(3000), &state, 1, &rest, &next) == 0);
+    CHECK(prClockTimeIsNone(next));
     // The pointer on a scrollbar shows it, and it lingers once the pointer leaves.
-    prLayoutScrollbarActivityNotePointer(activity, node, PrLayoutScrollFlag_Y, 0, 0, 5);
-    REQUIRE(prLayoutScrollbarActivityStates(activity, 9, &state, 1, &rest, &next) == 1);
+    prLayoutScrollbarActivityNotePointer(activity, node, PrLayoutScrollFlag_Y, 0, 0, manualTime(5000));
+    REQUIRE(prLayoutScrollbarActivityStates(activity, manualTime(9000), &state, 1, &rest, &next) == 1);
     CHECK(state.opacity == 1);
     CHECK(state.hovered == PrLayoutScrollFlag_Y);
-    prLayoutScrollbarActivityNotePointer(activity, kPrLayoutNodeNone, 0, 0, 0, 9);
-    CHECK(prLayoutScrollbarActivityShows(activity, node, 9 + kPrLayoutScrollbarLinger));
-    CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node, 9 + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade));
+    prLayoutScrollbarActivityNotePointer(activity, kPrLayoutNodeNone, 0, 0, 0, manualTime(9000));
+    CHECK(prLayoutScrollbarActivityShows(activity, node, manualTime(9000) + kPrLayoutScrollbarLinger));
+    CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node,
+        manualTime(9000) + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade));
     prLayoutScrollbarActivityDestroy(activity);
 }
 

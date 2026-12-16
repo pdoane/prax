@@ -10,6 +10,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/draw.h"
 #include "pr/geom.h"
 #include "pr/layout_scene.h"
@@ -29,8 +30,9 @@ typedef struct PrLayoutWorker PrLayoutWorker;
 // notified. It must call no function of the worker, and must not wait for a thread that waits for the worker.
 typedef void (*PrLayoutWorkerDoneFn)(void* PR_NULLABLE context);
 
-// Starts a worker's thread, which waits for jobs.
-PrLayoutWorker* prLayoutWorkerCreate(void);
+// Starts a worker's thread, which waits for jobs, and times them on `clock` (prLayoutWorkerJobTime), which must outlive
+// the worker.
+PrLayoutWorker* prLayoutWorkerCreate(const PrClock* clock);
 
 // Waits for the posted jobs, then ends the thread and frees the worker and the scenes that no one took.
 void prLayoutWorkerDestroy(PrLayoutWorker* PR_NULLABLE worker);
@@ -51,8 +53,8 @@ bool prLayoutWorkerIsBusy(PrLayoutWorker* worker);
 // holds. Returns null if no job of the tree has finished since its last scene was taken.
 const PrLayoutScene* PR_NULLABLE prLayoutWorkerTakeScene(PrLayoutWorker* worker, const PrLayoutTree* tree);
 
-// Returns how long the last finished job of `tree` took on the worker's thread, in milliseconds, or 0 if none has
-// finished. Does not wait.
+// Returns how long the last finished job of `tree` took on the worker's thread, in milliseconds of the worker's clock,
+// or 0 if none has finished. Does not wait.
 double prLayoutWorkerJobTime(const PrLayoutWorker* worker, const PrLayoutTree* tree);
 
 // Waits for the jobs, and drops what the worker keeps for `tree`, which may then be destroyed.

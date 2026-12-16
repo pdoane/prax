@@ -1,12 +1,5 @@
-// Clocks, through the platform: the performance counter, the monotonic clock, and the system time. Dates, and the time
-// zones that a clock shows, are lib/date_time's.
-//
-// The clocks serve different needs, and their readings do not mix:
-// - The performance counter measures how long work takes. It is the cheapest reading of the platform, and it converts
-//   only a difference of two readings. Whether it advances while the system sleeps is unspecified.
-// - The monotonic clock times deadlines, timeouts and timestamps, in milliseconds. It advances while the system sleeps,
-//   so that a deadline set before a sleep has passed after it.
-// - The system time is the moment on the calendar, which adjusting the system's clock changes.
+// The system time: a moment on the calendar, and its conversions to the counts of other systems. Reading the time is a
+// clock's (pr/clock.h), and dates, and the time zones that a clock shows, are lib/date_time's.
 
 #pragma once
 
@@ -17,25 +10,6 @@ PR_ASSUME_NONNULL_BEGIN
 #if defined(__cplusplus)
 extern "C" {
 #endif
-
-// A reading of the performance counter. Its ticks count from an unspecified origin at the platform's rate, and readings
-// are comparable only within one process.
-typedef struct PrTimePerf {
-    uint64_t ticks;
-} PrTimePerf;
-
-// Reads the performance counter.
-PrTimePerf prTimePerfNow(void);
-
-// Return the time from `start` to `end`, two readings of the performance counter, in nanoseconds exactly or as
-// milliseconds or seconds. `end` must not be before `start`.
-uint64_t prTimePerfNanoseconds(PrTimePerf start, PrTimePerf end);
-double prTimePerfMilliseconds(PrTimePerf start, PrTimePerf end);
-double prTimePerfSeconds(PrTimePerf start, PrTimePerf end);
-
-// The monotonic clock, in milliseconds since an unspecified origin. It advances while the system sleeps, adjusting the
-// system's clock does not change it, and readings are comparable only within one process.
-double prTimeMonotonicMilliseconds(void);
 
 // The system time: units of 100 ns since 1600-03-01 00:00 UTC, without leap seconds, as Unix time counts. The epoch
 // starts a 400-year cycle of the Gregorian calendar, with the leap day at the end of its years, so that a date
@@ -48,9 +22,6 @@ typedef struct PrTimeSystem {
 // The ticks of the system time in a second, and the system time of 1970-01-01 00:00 UTC, the Unix epoch.
 PR_CONSTANT uint64_t kPrTimeSystemTicksPerSecond = 10000000;
 PR_CONSTANT uint64_t kPrTimeSystemUnixEpoch = 116709120000000000;
-
-// Reads the system time.
-PrTimeSystem prTimeSystemNow(void);
 
 // The system time of 1601-01-01 00:00 UTC, the epoch of a Windows FILETIME, which counts in the same units.
 PR_CONSTANT uint64_t kPrTimeSystemWindowsFileTimeEpoch = 264384000000000;
@@ -78,6 +49,10 @@ double prTimeSystemToUnixMilliseconds(PrTimeSystem time);
 // Returns the time from `start` to `end`, two system times, in milliseconds, which is negative if `end` is before
 // `start`.
 double prTimeSystemMilliseconds(PrTimeSystem start, PrTimeSystem end);
+
+// Returns the system time `milliseconds` after `time`, or before it for a negative count, to the tick below it. A time
+// before the epoch of the system time is its epoch, and one past its range is the last tick.
+PrTimeSystem prTimeSystemAdd(PrTimeSystem time, double milliseconds);
 
 #if defined(__cplusplus)
 }

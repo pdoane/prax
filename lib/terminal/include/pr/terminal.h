@@ -54,6 +54,7 @@
 
 #include "pr/app.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/color.h"
 #include "pr/file.h"
 #include "pr/layout_tree.h"
@@ -104,6 +105,9 @@ typedef struct PrTerminalDesc {
     // The application, or null for none. It takes the clipboard's writes, opens URLs, posts notifications and wakes for
     // the program's output.
     PrApp* PR_NULLABLE app;
+
+    // The clock that times the UI thread's waits for the screen (prTerminalLockInfo), which must outlive the terminal.
+    const PrClock* clock;
 
     // The monospaced font of the screen. Its size sets the size of a cell. The terminal derives the bold, italic and
     // bold italic fonts from the same families.

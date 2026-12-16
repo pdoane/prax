@@ -78,10 +78,9 @@ typedef uint8_t Media;
 // A host of pages, as this header describes.
 class PageHost {
 public:
-    // Creates a host whose pages' text is shaped by `shaper`, whose media resources `media` reads, or none plays if it
-    // is null, and whose media elements' audio `mixer` plays, or they play without sound if it is null. Each must
-    // outlive the host.
-    PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media, PrAudioMixer* PR_NULLABLE mixer);
+    // Creates a host whose pages' text is shaped by `shaper`, and whose media resources `media` reads, or none plays if
+    // it is null. Each must outlive the host.
+    PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media);
     ~PageHost();
     PageHost(const PageHost&) = delete;
     PageHost& operator=(const PageHost&) = delete;
@@ -159,6 +158,15 @@ public:
     // (setServerControl).
     void useVirtualTime();
 
+    // Returns the pages' clock, which the host's agent, fetchers and compositors read too: the virtual clock
+    // (useVirtualTime), which is a clock of its own in each run, or else the system's. An audio output that the host
+    // paces (paceAudio) runs on it.
+    const PrClock* clock() const;
+
+    // Plays the audio of the pages' media elements on `mixer`, which must outlive the host, or without sound if it is
+    // null. Call it before any page loads.
+    void setMixer(PrAudioMixer* PR_NULLABLE mixer);
+
     // Asks the control of a server on the loopback, at `port`, what the requests of the pages' connections to it do, so
     // that the virtual clock (useVirtualTime) moves while each request that the pages wait for sleeps on purpose, by as
     // long as the sleep asks, and wakes a sleep once the clock reaches its end. What the pages do then depends on the
@@ -177,14 +185,6 @@ public:
     // Runs every animation frame that an animation wants (PrHtmlAnimationFrames_All), on a virtual clock too, for a
     // host that shows the pages' animations. The pages loaded afterward run this way.
     void runAllAnimationFrames();
-
-    // Returns the time of the pages' clock, in milliseconds.
-    double time() const;
-
-    // Runs the pages on the virtual clock until `until`, in milliseconds: every job, task, timer and animation frame
-    // that is due by then runs, each at its own time, and the clock then stands at `until`. A time before the clock's
-    // runs only what is due now. Does nothing on the system's clock.
-    void advance(double until);
 
     // Checks each page's presentation after every rendering update, and once more when verify() is called, against a
     // full recomputation (prCssPresentationVerify). Writes each page's first failure to stderr as "<page>: presentation
@@ -274,10 +274,6 @@ public:
     // page's viewport, in CSS pixels.
     void input(Page* page, const PrAppEvent& event);
 
-    // Returns what the view that presents the page reports to the window, in the page's px, at `time` of the window's
-    // clock, which its caret blinks by.
-    PrAppOutput output(Page* page, double time);
-
     // Readies the view that presents the page for a person to edit in: it shows its caret, which a host that compares
     // renders keeps out of them, and it uses the clipboard of `window`.
     void setInteractive(Page* page, PrAppWindow* window);
@@ -324,6 +320,8 @@ public:
         uint32_t pages;
         size_t bytes;
         double layout;          // style and layout, into pages for print, with the fetches that they start
+
+        // The view's phases, by its profiling's scopes (pr/perf.h), which a build that does not profile lacks.
         double paint;           // the paint of every page
         double semantics;       // the document's semantic tree
         double write;           // the writer

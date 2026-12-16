@@ -123,8 +123,9 @@ PrStringView prSyntaxRegistryCategoryName(const PrSyntaxRegistry* registry, PrSy
     return atomTableText(&registry->categories, category);
 }
 
-PrSyntaxTree* prSyntaxTreeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer) {
-    return language->create(language, registry, buffer);
+PrSyntaxTree* prSyntaxTreeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer,
+        const PrClock* clock) {
+    return language->create(language, registry, buffer, clock);
 }
 
 void prSyntaxTreeDestroy(PrSyntaxTree* PR_NULLABLE tree) {

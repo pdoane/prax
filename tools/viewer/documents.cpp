@@ -296,7 +296,7 @@ float contentWidth(Loaded& loaded) {
     return loaded.viewport.x;
 }
 
-PrAppOutput output(Loaded& loaded, PrAppWindow* window, double time) {
+PrAppOutput output(Loaded& loaded, PrAppWindow* window, PrClockTime time) {
     std::lock_guard<std::mutex> lock(loaded.mutex);
     if (loaded.html == nullptr)
         return PrAppOutput{};

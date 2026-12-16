@@ -51,7 +51,7 @@ struct UiSlot {
     uint32_t pressRound;            // the round whose press chain includes the node
     uint32_t cursorRound;           // the round that requested `cursor`
     uint32_t state;                 // the node's first state, or kUiNone
-    double hoverSince;              // the time the pointer last came over the node
+    PrClockTime hoverSince;         // the time the pointer last came over the node
 
     // Whether the node or a node it was created under is disabled, as of the round that resolved it.
     uint32_t disabledRound;
@@ -215,7 +215,7 @@ struct UiKeepRecord {
 // A change at a known time to a node (prUiRequestMotionAt), which the first round at or after the time sees.
 struct UiMotion {
     PrLayoutNode node;
-    double time;
+    PrClockTime time;
 };
 
 // A block of the storage of the round's contexts.
@@ -241,7 +241,7 @@ struct UiTween {
     float from;
     float target;
     float value;
-    double start;                   // the time the target last changed
+    PrClockTime start;              // the time the target last changed
     bool started;
 };
 
@@ -286,8 +286,8 @@ struct UiButton {
     PrLayoutNode capture;
     PrLayoutNode node;              // the node that owns the drag, kept through the round that ends it
     PrLayoutNode pressed;           // the node that captured the press, kept until the next press
-    double pressTime;
-    double repeatTime;              // the time up to which repeats of the press were last counted
+    PrClockTime pressTime;
+    PrClockTime repeatTime;         // the time up to which repeats of the press were last counted
     PrVec2 origin;
     PrVec2 position;
     PrVec2 delta;                   // motion in the current round
@@ -516,8 +516,8 @@ struct Ui {
     uint64_t nodesGone;             // the layout tree's count of nodes that frames erased, as of the last frame
 
     bool repeating;
-    double frameTime;               // when the next frame is requested for, or zero (prUiRequestFrameAt)
-    double time;
+    PrClockTime frameTime;          // when the next frame is requested for, or absent (prUiRequestFrameAt)
+    PrClockTime time;
 
     // --- Input ---
 
@@ -932,7 +932,7 @@ PrLayoutNode hitAt(const Ui* ui, PrUiViewport viewport, PrVec2 point) {
 // Stamps the current round on the hover chain, from the node under the pointer up to the root. A move of the pointer to
 // another node changes the chain that it left and the one that it reached, as a carried payload's move to another drop
 // target does. What changes with time while the pointer rests reaches its node by the query that reads the time
-// (prUiHoverSeconds).
+// (prUiHoverMilliseconds).
 void stampHover(Ui* ui) {
     // The nodes that the chain reached change, and then those that it left, which the last round stamped and this one
     // does not.
@@ -1190,7 +1190,8 @@ void scroll(Ui* ui, PrLayoutNode node, PrVec2 delta, const PrAppEvent& event) {
     bool smooth = event.scroll.unit == PrAppScrollUnit_Line && !ui->preferences.reducedMotion;
     ui->wheelEvent = &event;
     prLayoutScrollerWheel(ui->scroller, ui->chain.data, ui->chain.count, prLayoutVecFromPx(event.scroll.position),
-        prLayoutVecFromPx(delta), wheelPhaseOf(event.scroll.phase), smooth ? PrLayoutScrollerFlag_Smooth : 0, event.time * 1000);
+        prLayoutVecFromPx(delta), wheelPhaseOf(event.scroll.phase), smooth ? PrLayoutScrollerFlag_Smooth : 0,
+        event.time);
     ui->wheelEvent = nullptr;
 }
 
@@ -1272,7 +1273,7 @@ const UiClaim* PR_NULLABLE claimOf(const Ui* ui, PrLayoutNode at, const PrAppEve
 // on them, then to focus traversal, then to activation. Scrolls `node` to `offset` as `behavior` says (prUiScrollTo).
 void scrollTo(Ui* ui, PrLayoutNode node, PrLayoutVec offset, PrUiScrollBehavior behavior) {
     bool smooth = behavior == PrUiScrollBehavior_Smooth && !ui->preferences.reducedMotion;
-    prLayoutScrollerScrollTo(ui->scroller, PrLayoutScrollLink{.node = node}, offset, smooth, ui->time * 1000);
+    prLayoutScrollerScrollTo(ui->scroller, PrLayoutScrollLink{.node = node}, offset, smooth, ui->time);
     ui->frameRequested = ui->frameRequested || smooth;
 }
 
@@ -1319,7 +1320,7 @@ bool scrollByKey(Ui* ui, const PrAppEvent& e) {
     chainFrom(ui, ui->focus != kPrLayoutNodeNone ? ui->focus : ui->hovered);
     bool smooth = !ui->preferences.reducedMotion;
     bool moved = prLayoutScrollerKey(ui->scroller, ui->chain.data, ui->chain.count, way, direction,
-        prLayoutUnitFromPx(kPrAppScrollLineHeight), smooth ? PrLayoutScrollerFlag_Smooth : 0, ui->time * 1000);
+        prLayoutUnitFromPx(kPrAppScrollLineHeight), smooth ? PrLayoutScrollerFlag_Smooth : 0, ui->time);
     ui->frameRequested = ui->frameRequested || moved;
     return moved;
 }
@@ -1495,7 +1496,7 @@ bool pressScrollbar(Ui* ui) {
     UiScrollbarPointer& s = ui->scrollbar;
     if (!s.over)
         return false;
-    if (prLayoutScrollerPressScrollbar(ui->scroller, PrLayoutScrollLink{.node = s.node}, &s.hit, ui->pointer, ui->time * 1000)) {
+    if (prLayoutScrollerPressScrollbar(ui->scroller, PrLayoutScrollLink{.node = s.node}, &s.hit, ui->pointer, ui->time)) {
         s.hit.part = PrLayoutScrollbarPart_Thumb;
         s.dragging = true;
         notePointer(ui);
@@ -1509,7 +1510,7 @@ void dragThumb(Ui* ui, PrUiViewport viewport, PrVec2 position) {
     PrVec2 at = position;
     if (viewport != ui->scrollbar.viewport && !mapPoint(ui, viewport, ui->scrollbar.viewport, position, &at))
         return;
-    prLayoutScrollerDragScrollbar(ui->scroller, at, ui->time * 1000);
+    prLayoutScrollerDragScrollbar(ui->scroller, at, ui->time);
 }
 
 // Lets go of the held thumb, as the primary button's release does, or as its viewport going away does.
@@ -2907,9 +2908,8 @@ PrAppOutput outputOf(const Ui* ui) {
     // A caret in a portal's viewport is in that viewport's window.
     PrUiViewport focused = nodeViewportOf(ui, ui->focus);
     PrAppWindow* textInputWindow = focused != kPrUiViewportMain ? viewportWindow(ui, focused) : nullptr;
-    // The compositor wants frames as its scrollbars fade, at a time on its clock in milliseconds.
-    double fade = prLayoutCompositorFrameTime(ui->compositor) / 1000;
-    double frameTime = fade != 0 && (ui->frameTime == 0 || fade < ui->frameTime) ? fade : ui->frameTime;
+    // The compositor wants frames as its scrollbars fade.
+    PrClockTime frameTime = prClockTimeEarliest(ui->frameTime, prLayoutCompositorFrameTime(ui->compositor));
     return PrAppOutput{
         .cursor = ui->cursor,
         .wantsFrame = ui->frameRequested || ui->laterRound || ui->scrolling || ui->unsettled || ui->tweening ||
@@ -3540,13 +3540,12 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     ui->frameRequested = false;
     // The rounds that the last frame left to this one run in its first round, which every frame has.
     ui->laterRound = false;
-    ui->frameTime = 0;
+    ui->frameTime = prClockTimeNone();
     ui->repeating = false;
     ui->hasTextInput = false;
     // The smooth scrolls move to where they are at the frame's time, before the frame's rounds read the offsets, and a
     // frame follows while any runs.
-    ui->scrolling = prLayoutScrollerRunning(ui->scroller) &&
-        prLayoutScrollerStep(ui->scroller, desc->time * 1000, nullptr, nullptr);
+    ui->scrolling = prLayoutScrollerRunning(ui->scroller) && prLayoutScrollerStep(ui->scroller, desc->time, nullptr, nullptr);
     uint32_t rounds = 0;
     bool settle = false;
     PrLayoutVec extent = prLayoutVecFromPx(desc->extent);
@@ -3633,12 +3632,11 @@ void prUiRequestMotion(PrUi* ui, PrLayoutNode node) {
     touchNode(ui, node, ui->roundId + 1, ui->building);
 }
 
-void prUiRequestFrameAt(PrUi* ui, double time) {
-    if (ui->frameTime == 0 || time < ui->frameTime)
-        ui->frameTime = time;
+void prUiRequestFrameAt(PrUi* ui, PrClockTime time) {
+    ui->frameTime = prClockTimeEarliest(ui->frameTime, time);
 }
 
-void prUiRequestMotionAt(PrUi* ui, PrLayoutNode node, double time) {
+void prUiRequestMotionAt(PrUi* ui, PrLayoutNode node, PrClockTime time) {
     if (motionShows(ui, node))
         prUiRequestFrameAt(ui, time);
     ui->motions.push(UiMotion{.node = node, .time = time});
@@ -3840,13 +3838,22 @@ bool prUiIsHovered(const PrUi* ui, PrLayoutNode node) {
     return s != nullptr && s->hoverRound == ui->roundId;
 }
 
-double prUiHoverSeconds(const PrUi* ui, PrLayoutNode node) {
+double prUiHoverMilliseconds(const PrUi* ui, PrLayoutNode node) {
     trackNode(ui, node);
     const UiSlot* s = findSlot(ui, node);
     if (s == nullptr || s->hoverRound != ui->roundId)
         return 0;
     trackTime(ui);
     return ui->time - s->hoverSince;
+}
+
+PrClockTime prUiHoverStart(const PrUi* ui, PrLayoutNode node) {
+    trackNode(ui, node);
+    const UiSlot* s = findSlot(ui, node);
+    if (s == nullptr || s->hoverRound != ui->roundId)
+        return prClockTimeNone();
+    trackTime(ui);
+    return s->hoverSince;
 }
 
 void prUiSetCursor(PrUi* ui, PrLayoutNode node, PrAppCursor cursor) {
@@ -3910,8 +3917,8 @@ uint32_t prUiPressRepeats(PrUi* ui, PrLayoutNode node, uint8_t button, double de
     UiButton& b = ui->buttons[button];
     ui->repeating = true;
     trackTime(ui);
-    auto ticks = [&](double at) -> double {
-        double since = at - b.pressTime - delay;
+    auto ticks = [&](PrClockTime at) -> double {
+        double since = (at - b.pressTime) - delay;
         return since < 0 ? 0 : 1 + double(uint64_t(since / interval));
     };
     double from = ticks(b.repeatTime);

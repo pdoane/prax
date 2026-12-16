@@ -39,7 +39,7 @@ PrStatus readStorage(PrStorage* base, PrStringView key, PrStorageRecord* out) {
     MemoryStorage* storage = static_cast<MemoryStorage*>(base);
     prMutexLock(&storage->mutex);
     uint32_t position = storageIndexFind(&storage->index, key);
-    if (position != kHashMissing && storageExpired(storage->index.entries.data[position].expires, prTimeSystemNow())) {
+    if (position != kHashMissing && storageExpired(storage, storage->index.entries.data[position].expires)) {
         removeAt(storage, position);
         position = kHashMissing;
     }
@@ -146,7 +146,7 @@ PrStatus statusStorage(const PrStorage*) {
 
 using namespace pr_impl;
 
-PrStorage* prStorageMemoryCreate(uint64_t limitBytes, PrStorageEviction eviction) {
+PrStorage* prStorageMemoryCreate(uint64_t limitBytes, PrStorageEviction eviction, const PrClock* PR_NULLABLE clock) {
     MemoryStorage* storage = allocZeroed<MemoryStorage>();
     storage->destroyFn = destroyStorage;
     storage->readFn = readStorage;
@@ -160,6 +160,7 @@ PrStorage* prStorageMemoryCreate(uint64_t limitBytes, PrStorageEviction eviction
     storage->statusFn = statusStorage;
     storage->limit = limitBytes;
     storage->eviction = eviction;
+    storage->clock = clock;
     prMutexInit(&storage->mutex);
     return storage;
 }

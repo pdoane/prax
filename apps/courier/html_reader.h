@@ -8,6 +8,7 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/clock.h"
 #include "pr/compress.h"
 #include "pr/fetch.h"
 #include "pr/html_mail.h"
@@ -30,6 +31,7 @@ using namespace pr;
 struct HtmlReaderDesc {
     PrApp* PR_NULLABLE app = nullptr;               // woken when the page has work
     PrAppWindow* PR_NULLABLE window = nullptr;      // the window whose clipboard copies use
+    const PrClock* clock = nullptr;                 // the page's clock, which outlives the reader
     PrTextFont* font = nullptr;                     // the page's default font
     PrTextShaper* shaper = nullptr;
     PrLayoutCompositor* compositor = nullptr;       // the compositor that presents the slot's content

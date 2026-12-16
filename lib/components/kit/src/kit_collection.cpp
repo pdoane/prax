@@ -16,8 +16,8 @@ namespace pr_impl {
 
 namespace {
 
-// How long a tile's image takes to grow or settle as the pointer enters or leaves the tile.
-constexpr double kTileZoomSeconds = 0.12;
+// The milliseconds that a tile's image takes to grow or settle as the pointer enters or leaves the tile.
+constexpr double kTileZoomMilliseconds = 120;
 
 // The number of rows that a window declares past each edge of the scrollport, so that a scroll shows declared rows
 // while the next round declares the rows that it reaches.
@@ -1003,7 +1003,7 @@ PrLayoutNode prKitTileImage(PrKit* kit, PrLayoutNode tile, PrKitImage image, PrK
     if (style.hoverZoom > 0) {
         static const char kOwner = 0;
         float target = prUiIsHovered(kit->ui, tile) ? 1.0f : 0.0f;
-        zoom = prUiTween(kit->ui, thumbnail, &kOwner, 0, target, kTileZoomSeconds, nullptr) * style.hoverZoom;
+        zoom = prUiTween(kit->ui, thumbnail, &kOwner, 0, target, kTileZoomMilliseconds, nullptr) * style.hoverZoom;
     }
     // The thumbnail centers the image, so that it grows evenly past every edge.
     float percent = 100.0f * (1.0f + zoom);

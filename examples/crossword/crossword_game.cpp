@@ -118,7 +118,7 @@ void startGameAt(Game& game, const PuzzleData* puzzle, Progress progress) {
                 game.entries[cell] = game.solution[cell];
         }
         game.hints = 2;
-        game.elapsed = 728;
+        game.elapsed = 728000;
         game.solved = true;
     } else if (progress == Progress_Part) {
         for (uint32_t i = 0; i < 6 && i < game.slotCount; ++i) {
@@ -128,14 +128,14 @@ void startGameAt(Game& game, const PuzzleData* puzzle, Progress progress) {
                 game.entries[cell] = game.solution[cell];
             }
         }
-        game.elapsed = 95;
+        game.elapsed = 95000;
         game.cursor = game.slots[game.slotCount / 2].start;
     }
 }
 
-void tick(Game& game, double seconds) {
+void tick(Game& game, double milliseconds) {
     if (!game.paused && !game.solved)
-        game.elapsed += seconds;
+        game.elapsed += milliseconds;
 }
 
 uint32_t slotAt(const Game& game, uint32_t cell, Direction direction) {

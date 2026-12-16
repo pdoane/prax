@@ -39,7 +39,7 @@ constexpr uint32_t kCacheMaxBodyBytes = 64 * 1024 * 1024;
 
 struct BuiltinFetcher : PrFetchNetwork {
     PrNet* net;                    // the network whose loop runs the fetches' callbacks
-    PrFetchClock clock;            // the clock that the fetches' moments are measured on
+    const PrClock* clock;          // the clock that the fetches' moments are measured on, and the cache's dates read
     PrFetchBlobStore* blobStore;   // the blob URLs that the fetcher answers
     PrHttp* PR_NULLABLE http;
     PrFileSystem* PR_NULLABLE fs;  // the file system of file: URLs
@@ -152,16 +152,18 @@ BuiltinFetcher* fetcherOf(BuiltinFetch* fetch) {
 }
 
 // Returns the time on the clock of the fetch's fetcher, which its moments are measured on.
-double nowOf(BuiltinFetch* fetch) {
-    return prFetchClockNow(fetcherOf(fetch)->clock);
+PrClockTime nowOf(BuiltinFetch* fetch) {
+    return prClockNow(fetcherOf(fetch)->clock);
 }
 
 void deliver(BuiltinFetch* fetch, PrFetchEvent event) {
-    double now = nowOf(fetch);
+    PrClockTime now = nowOf(fetch);
     if (event == PrFetchEvent_Response) {
         // An answer that no exchange received, as the cache's or a local one is, starts here.
-        fetch->timing.requestStart = fetch->timing.requestStart != 0 ? fetch->timing.requestStart : now;
-        fetch->timing.responseStart = fetch->timing.responseStart != 0 ? fetch->timing.responseStart : now;
+        if (prClockTimeIsNone(fetch->timing.requestStart))
+            fetch->timing.requestStart = now;
+        if (prClockTimeIsNone(fetch->timing.responseStart))
+            fetch->timing.responseStart = now;
     } else if (event == PrFetchEvent_End || event == PrFetchEvent_Fail) {
         fetch->timing.endTime = now;
     }
@@ -476,7 +478,7 @@ void store(BuiltinFetch* fetch, PrByteView body) {
     FetchCachedResponse response{};
     response.status = fetch->status;
     response.requested = fetch->requested;
-    response.received = prTimeSystemNow();
+    response.received = prClockSystemNow(fetcherOf(fetch)->clock);
     for (uint32_t i = 0; i < prFetchHeaderListCount(fetch->response); ++i) {
         PrStringView name = prFetchHeaderListItems(fetch->response)[i].name;
         // The body is stored decoded, so the headers that describe its encoding on the wire do not apply to it.
@@ -605,14 +607,14 @@ bool followRedirect(BuiltinFetch* fetch) {
         return true;
     }
     ++fetch->redirects;
-    double now = nowOf(fetch);
+    PrClockTime now = nowOf(fetch);
     fetch->timing.redirectCount = fetch->redirects;
-    fetch->timing.redirectStart =
-        fetch->timing.redirectStart != 0 ? fetch->timing.redirectStart : fetch->timing.startTime;
+    if (prClockTimeIsNone(fetch->timing.redirectStart))
+        fetch->timing.redirectStart = fetch->timing.startTime;
     fetch->timing.redirectEnd = now;
     fetch->timing.postRedirectStart = now;
-    fetch->timing.requestStart = 0;
-    fetch->timing.responseStart = 0;
+    fetch->timing.requestStart = prClockTimeNone();
+    fetch->timing.responseStart = prClockTimeNone();
     fetch->timing.cacheState = PrFetchCacheState_None;
     prRawStringReset(&fetch->url);
     fetch->url = prUrlSerialize(next, PrUrlSerialization_ExcludeFragment);
@@ -732,7 +734,7 @@ bool lookUp(BuiltinFetch* fetch) {
     bool answered = false;
     if (fetchCacheRead(record.bytes, &entry) && fetchCacheVaryMatches(&entry, sent, sentCount)) {
         FetchCacheControl control = fetchCacheControlFromHeaders(entry.headers.data, entry.headers.count);
-        double age = fetchCacheAge(&entry, prTimeSystemNow());
+        double age = fetchCacheAge(&entry, prClockSystemNow(fetcher->clock));
         // A request's max-age limits the age of the response that it accepts (rfc 9111 section 5.2.1.1).
         bool tooOld = asked.hasMaxAge && age >= asked.maxAge * 1000;
         if (!asked.noCache && !control.noCache && !tooOld && age < fetchCacheLifetime(&entry)) {
@@ -816,7 +818,7 @@ void request(BuiltinFetch* fetch, const PrUrl* current) {
         .context = fetch,
     };
     fetch->state = FetchState_Waiting;
-    fetch->requested = prTimeSystemNow();
+    fetch->requested = prClockSystemNow(fetcher->clock);
     PrStatus status = prHttpExchangeCreate(fetcher->http, &desc, &fetch->exchange);
     headers.reset();
     if (status != PrStatus_Ok)
@@ -875,7 +877,7 @@ void answerRevalidated(BuiltinFetch* fetch, PrHttpExchange* exchange) {
     entry.headers.clear();
     headersView(merged, &entry.headers);
     entry.requested = fetch->requested;
-    entry.received = prTimeSystemNow();
+    entry.received = prClockSystemNow(fetcherOf(fetch)->clock);
     PrTextBuffer record{};
     fetchCacheWrite(&entry, &record);
     dropExchange(fetch);
@@ -1266,8 +1268,8 @@ PrStringView fetcherUserAgent(const PrFetchNetwork* base) {
     return prRawStringView(&static_cast<const BuiltinFetcher*>(base)->userAgent);
 }
 
-double fetcherNow(const PrFetchNetwork* base) {
-    return prFetchClockNow(static_cast<const BuiltinFetcher*>(base)->clock);
+const PrClock* fetcherClock(const PrFetchNetwork* base) {
+    return static_cast<const BuiltinFetcher*>(base)->clock;
 }
 
 void destroyFetcher(PrFetchNetwork* base) {
@@ -1360,7 +1362,7 @@ PrStatus createFetch(PrFetchNetwork* base, const PrFetchRequestDesc* desc, PrFet
         return PrStatus_InvalidData;
     }
     BuiltinFetch* fetch = allocZeroed<BuiltinFetch>();
-    fetch->timing.startTime = fetcherNow(base);
+    fetch->timing.startTime = prClockNow(fetcherClock(base));
     fetch->timing.postRedirectStart = fetch->timing.startTime;
     fetch->timing.timingAllowPassed = true;
     if (referrer != nullptr)
@@ -1420,9 +1422,9 @@ PrFetchNetwork* prFetchBuiltinCreate(const PrFetchNetworkDesc* desc) {
     fetcher->netFn = fetcherNet;
     fetcher->blobStoreFn = fetcherBlobStore;
     fetcher->userAgentFn = fetcherUserAgent;
-    fetcher->nowFn = fetcherNow;
+    fetcher->clockFn = fetcherClock;
     fetcher->net = desc->net;
-    fetcher->clock = desc->clock;
+    fetcher->clock = desc->clock != nullptr ? desc->clock : prNetClock(desc->net);
     fetcher->blobStore = prFetchBlobStoreCreate();
     fetcher->http = desc->http;
     fetcher->fs = desc->fs;

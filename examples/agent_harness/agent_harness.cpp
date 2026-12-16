@@ -75,8 +75,8 @@ namespace {
 
 using namespace harness;
 
-// How often the transcript shown reads what its file gained, in seconds.
-constexpr double kFollowInterval = 0.5;
+// How often the transcript shown reads what its file gained, in milliseconds.
+constexpr double kFollowInterval = 500;
 
 // The timers that follow the transcript's file, and that wake for the conversation's next task.
 constexpr uint64_t kFollowTimer = 1;
@@ -100,6 +100,7 @@ struct Gpu {
 // that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
 // device, so that the window shows before the device is ready.
 struct Harness {
+    PrClock* clock = nullptr;                   // the application's clock, which everything here runs on
     PrApp* app = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
@@ -107,7 +108,6 @@ struct Harness {
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
-    double listing = 0;                             // how long the stores took to list, in milliseconds
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrFontSet* PR_NULLABLE fonts = nullptr;
@@ -126,9 +126,9 @@ struct Harness {
     PrKitSelection selection{};     // the list's cursor, by row of `listed`
     uint32_t shown = kNone;         // the session shown
     Transcript transcript;
-    Conversation conversation;      // the page that shows the transcript
-    PrTextFont* font = nullptr;     // what the conversation sets its text in
-    bool events = false;            // the harness's records show
+    Conversation conversation;        // the page that shows the transcript
+    PrTextFont* font = nullptr;       // what the conversation sets its text in
+    bool events = false;              // the harness's records show
     String draft;
     Array<String> unsent;           // replies that the composer sent, which go no further
     float split[2] = {0.24f, 0.76f};
@@ -152,9 +152,9 @@ PrStringView storeLabel(const Store& store) {
     return name == ".claude" ? PrStringView("default") : name;
 }
 
-// Returns how long ago `time` was, in milliseconds since the Unix epoch, in the largest whole unit.
-String agoOf(PrTimeSystem time) {
-    double seconds = max(0.0, prTimeSystemMilliseconds(time, prTimeSystemNow()) / 1000);
+// Returns how long before `now` `time` was, in the largest whole unit.
+String agoOf(PrTimeSystem time, PrTimeSystem now) {
+    double seconds = max(0.0, prTimeSystemMilliseconds(time, now) / 1000);
     if (seconds < 60)
         return String("now");
     if (seconds < 3600)
@@ -226,7 +226,7 @@ void buildSessions(Harness& h, PrKit* kit, PrLayoutNode pane) {
         PrLayoutNode node = prKitListRow(kit, view, {.index = row, .item = index, .selected = index == h.shown});
         PrStringView title = session.title.isEmpty() ? PrStringView("Untitled") : session.title.view();
         prKitRowLabel(kit, node, {.text = title}, PrKitTone_Auto);
-        String ago = agoOf(session.modified);
+        String ago = agoOf(session.modified, prClockSystemNow(h.clock));
         if (h.store == kNone)
             ago = format("{}  {}", storeLabel(h.stores[session.store]), ago);
         prKitRowMeta(kit, node, {.text = ago});
@@ -494,7 +494,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prUiFrame(h.ui, &desc, build, &h);
     double next = h.conversation.nextTask();
     if (next > 0)
-        prAppTimerSet(h.app, kTaskTimer, next / 1000, 0);
+        prAppTimerSet(h.app, kTaskTimer, next, 0);
     else if (next == 0)
         prUiRequestFrame(h.ui);
     float ratio = f->display.pixelRatio;
@@ -558,10 +558,8 @@ bool openFiles(Harness& h) {
         printError("agent_harness: the program has no resources\n");
         return false;
     }
-    double listing = prTimeMonotonicMilliseconds();
     h.stores = findStores(h.files);
     h.sessions = listSessions(h.files, h.stores);
-    h.listing = prTimeMonotonicMilliseconds() - listing;
     return true;
 }
 
@@ -581,15 +579,18 @@ void closeFiles(Harness& h) {
 bool start(void* context, PrApp* app) {
     Harness& h = harnessOf(context);
     h.app = app;
+    h.clock = prAppClock(app);
+    h.conversation.start(h.clock);
     if (!openFiles(h)) {
         prAppExit(app, 1);
         return false;
     }
     h.commands = prCommandRegistryCreate();
-    h.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    h.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, h.clock) : nullptr;
     h.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = h.clock,
         .name = "agent_harness",
         .commands = h.commands,
         .net = h.net,
@@ -606,8 +607,8 @@ bool start(void* context, PrApp* app) {
     h.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = h.shaper};
     h.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = h.clock, .canvasFilled = true};
     h.compositor = prLayoutCompositorCreate(&compositorDesc);
     h.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = h.tree, .compositor = h.compositor};
@@ -677,178 +678,15 @@ void shutdown(void* context, PrApp*) {
     prCompressCodecSetDestroy(h.compress);
     prNetDestroy(h.net);
     prCommandRegistryDestroy(h.commands);
+    h.conversation.stop();
     closeFiles(h);
-}
-
-// Prints how long the stores took to list, and how long the largest sessions take to read, with what they hold.
-void printStats(Harness& h, double listed) {
-    uint64_t bytes = 0;
-    for (const SessionInfo& session : h.sessions)
-        bytes += session.size;
-    print("{} stores, {} sessions, {:.1f} MB, listed in {:.0f} ms\n", h.stores.count(), h.sessions.count(),
-        double(bytes) / (1024 * 1024), listed);
-    Array<uint32_t> largest;
-    for (uint32_t i = 0; i < h.sessions.count(); ++i)
-        largest.push(i);
-    sortItems(largest.span(), [&](uint32_t a, uint32_t b) { return h.sessions[a].size > h.sessions[b].size; });
-    for (uint32_t i = 0; i < min(5u, largest.count()); ++i) {
-        const SessionInfo& session = h.sessions[largest[i]];
-        double start = prTimeMonotonicMilliseconds();
-        h.transcript.load(h.files, session.path);
-        double read = prTimeMonotonicMilliseconds() - start;
-        uint32_t blocks = 0;
-        for (const Entry& entry : h.transcript.entries)
-            blocks += entry.blocks.count();
-        Array<AgentInfo> agents = listAgents(h.files, session.path);
-        uint32_t deepest = 0;
-        for (const AgentInfo& agent : agents)
-            deepest = max(deepest, agent.depth);
-        print("{:7.1f} MB in {:6.0f} ms: {} entries, {} blocks, {} in the conversation, {} agents {} deep: {}\n",
-            double(session.size) / (1024 * 1024), read, h.transcript.entries.count(), blocks,
-            h.transcript.conversation.count(), agents.count(), deepest, session.title);
-        // The conversation as the window shows it: one page, built and measured in the column.
-        start = prTimeMonotonicMilliseconds();
-        h.conversation.clear();
-        ConversationModel model{.transcript = &h.transcript, .events = h.events, .unsent = h.unsent.span()};
-        h.conversation.show(model);
-        double built = prTimeMonotonicMilliseconds() - start;
-        float height = h.conversation.measure(kColumnWidth);
-        print("{:24}{} parts, built in {:.0f} ms, {:.0f} px tall, laid out in {:.0f} ms\n", "",
-            h.conversation.itemCount(), built, height, prTimeMonotonicMilliseconds() - start - built);
-    }
-}
-
-// Renders the conversation of a session as the window's page shows it, at its end or at `top` px, to the PNG at `path`,
-// with the visuals' tasks run for up to a few seconds. `session` is the session's place in the list, or a part of its
-// file's path. Returns false, saying why, if it cannot.
-bool renderSession(Harness& h, PrStringView session, double top, PrStringView path) {
-    uint32_t index = kNone;
-    uint64_t place = 0;
-    bool number = prU64Parse(session.data, session.size, &place, 10);
-    if (number)
-        index = uint32_t(min<uint64_t>(place, kNone));
-    for (uint32_t i = 0; !number && i < h.sessions.count() && index == kNone; ++i) {
-        if (prStringFind(h.sessions[i].path, session) != h.sessions[i].path.count())
-            index = i;
-    }
-    // A part that no session's path holds is looked for in the paths of the sessions' subagents' transcripts.
-    String file = index < h.sessions.count() ? String(h.sessions[index].path) : String();
-    for (uint32_t i = 0; !number && file.isEmpty() && i < h.sessions.count(); ++i) {
-        for (const AgentInfo& agent : listAgents(h.files, h.sessions[i].path)) {
-            if (file.isEmpty() && prStringFind(agent.path, session) != agent.path.count())
-                file = agent.path;
-        }
-    }
-    if (file.isEmpty()) {
-        printError("agent_harness: there is no session or subagent {}\n", session);
-        return false;
-    }
-    h.transcript.load(h.files, file);
-    constexpr PrVec2 kExtent{1000, 1400};
-    PrDrawList* list = prDrawListCreate();
-    h.conversation.paint(kExtent, list);
-    prDrawListRelease(list);
-    h.conversation.show(ConversationModel{.transcript = &h.transcript, .events = h.events, .unsent = h.unsent.span()});
-    // The visuals fetch what they load from the network, whose answers arrive as tasks, and draw in frames. The
-    // window's frames come every 16 ms or so.
-    double deadline = prTimeMonotonicMilliseconds() + 5000;
-    while (prTimeMonotonicMilliseconds() < deadline) {
-        double next = h.conversation.nextTask();
-        prThreadSleep(next >= 0 ? min(next, 16.0) : 16.0);
-        h.conversation.runTasks();
-        list = prDrawListCreate();
-        h.conversation.paint(kExtent, list);
-        prDrawListRelease(list);
-    }
-    h.conversation.scrollTo(top);
-    list = prDrawListCreate();
-    h.conversation.paint(kExtent, list);
-    // The window's background is beneath the page, which draws none of its own.
-    PrColor bg = prKitPaletteStudio(PrKitThemeVariant_Dark).bg0;
-    uint32_t width = uint32_t(kExtent.x);
-    uint32_t height = uint32_t(kExtent.y);
-    Array<uint8_t> rgba;
-    rgba.resize(width * height * 4);
-    for (uint32_t i = 0; i < rgba.count(); i += 4) {
-        rgba[i] = uint8_t(bg.r * 255);
-        rgba[i + 1] = uint8_t(bg.g * 255);
-        rgba[i + 2] = uint8_t(bg.b * 255);
-        rgba[i + 3] = 255;
-    }
-    // The screenshot renders on the CPU, on its own memory device.
-    PrGpuDevice* memory = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
-    PrDrawRenderer* renderer = nullptr;
-    PrPixels pixels{rgba.data(), size_t(width) * 4, {width, height}};
-    bool ok = memory != nullptr &&
-        prDrawRendererCreate(PrDrawRendererBackend_Cpu, memory, nullptr, &renderer) == PrStatus_Ok &&
-        prDrawRendererRenderPixels(renderer, list, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok;
-    prDrawRendererDestroy(renderer);
-    prGpuDeviceDestroy(memory);
-    prDrawListRelease(list);
-    PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
-    PrImageCodecSet* images = compress != nullptr ? prImageCodecSetCreateDefault(compress) : nullptr;
-    PrPixelView view{rgba.data(), size_t(width) * 4, {width, height}};
-    size_t size = 0;
-    Array<uint8_t> png;
-    if (ok && images != nullptr && prImageCodecSetEncode(images, "image/png", view, nullptr, 0, &size) == PrStatus_Ok) {
-        png.resize(uint32_t(size));
-        ok = prImageCodecSetEncode(images, "image/png", view, png.data(), size, &size) == PrStatus_Ok &&
-            prFileWrite(h.files, path, PrByteView{png.data(), size});
-    } else {
-        ok = false;
-    }
-    prImageCodecSetDestroy(images);
-    prCompressCodecSetDestroy(compress);
-    if (!ok)
-        printError("agent_harness: the conversation could not be rendered to {}\n", path);
-    return ok;
-}
-
-// Runs a mode that shows no window, over a conversation's page of its own:
-//
-// - --render <session> <path> [top] [events] renders the conversation of a session, by its place in the list or a part
-//   of its path, or of a subagent, by a part of its transcript's path, to a PNG.
-// - --stats prints how long the stores took to list, and how long the largest sessions take to read.
-//
-// Returns the program's exit status.
-int runWithoutWindow(Harness& h, int argc, char** argv) {
-    PrFontSet* fonts = openFiles(h) ? makeFonts(h.resources) : nullptr;
-    if (fonts == nullptr) {
-        closeFiles(h);
-        return 1;
-    }
-    PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-    PrTextFontDesc font{.set = fonts, .style = prFontStyleDefault()};
-    h.font = prTextFontCreate(&font);
-    PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, fonts);
-    h.conversation.openPage(h.font, shaper, nullptr, nullptr);
-    h.conversation.setTheme(theme);
-    bool ok = true;
-    if (PrStringView(argv[1]) == "--render") {
-        h.events = argc > 5 && PrStringView(argv[5]) == "events";
-        double top = -1;
-        if (argc > 4)
-            prF64ParsePrefix(argv[4], &top);
-        ok = renderSession(h, argv[2], top, argv[3]);
-    } else {
-        printStats(h, h.listing);
-    }
-    h.conversation.clear();
-    prTextFontRelease(h.font);
-    prTextShaperDestroy(shaper);
-    prFontSetDestroy(fonts);
-    closeFiles(h);
-    return ok ? 0 : 1;
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main() {
     prCrashHandler();
     static Harness h;
-    bool rendering = argc > 3 && PrStringView(argv[1]) == "--render";
-    if (rendering || (argc > 1 && PrStringView(argv[1]) == "--stats"))
-        return runWithoutWindow(h, argc, argv);
     PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
     if (app == nullptr) {
         printError("agent_harness: the build has no platform application\n");

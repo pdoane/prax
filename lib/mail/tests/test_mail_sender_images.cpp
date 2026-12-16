@@ -14,7 +14,11 @@
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -64,8 +68,8 @@ void destroyQuery(PrDnsQuery* base);
 // Sender image lookups over a resolver and a fetcher whose requests wait until the test answers them, on a null network
 // whose clock the test moves, with a random number that the test controls.
 struct Fixture {
-    PrNet* net = prNetNullCreate();
-    PrStorage* cache = prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed);
+    PrNet* net = prNetNullCreate(manualClock());
+    PrStorage* cache = prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed, manualClock());
     FakeResolver resolver{};
     PrFetchNetwork* fetcher = nullptr;
     PrMailSenderImages* images = nullptr;
@@ -220,10 +224,10 @@ TEST_CASE("a sender is looked up in a batch at a random time in its window, and 
     CHECK(f.running == 0);
     double at =
         double(kPrMailSenderBatchEarliest) + 0.25 * double(kPrMailSenderBatchLatest - kPrMailSenderBatchEarliest);
-    prNetNullAdvance(f.net, at - 1);
+    prNetNullAdvance(f.net, at - 1000);
     CHECK(f.queries.isEmpty());
     CHECK(f.requests.isEmpty());
-    prNetNullAdvance(f.net, 1);
+    prNetNullAdvance(f.net, 1000);
     CHECK(f.waiting == 0);
     CHECK(f.running == 2);
     // One photo and one logo lookup, even though the sender was queued twice. The photo is fetched as an image, with no

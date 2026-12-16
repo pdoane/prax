@@ -25,7 +25,6 @@ typedef uint8_t Task;
 // What the command line asks for.
 struct Invocation {
     Task task = Task_Compare;
-    bool trace = false;
 
     // A comparison's old and new files, or a merge's base, sides and result.
     String old;
@@ -37,8 +36,8 @@ struct Invocation {
 };
 
 // The usage of the command line.
-constexpr const char* kUsage = "usage: merge [--trace] old new\n"
-    "       merge [--trace] base left right result\n";
+constexpr const char* kUsage = "usage: merge old new\n"
+    "       merge base left right result\n";
 
 // Reads `arguments`, those after the program's name. Returns false if they are not a comparison's or a merge's.
 bool parseArguments(Span<const PrStringView> arguments, Invocation* out);

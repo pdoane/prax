@@ -30,10 +30,9 @@ void sendDraft(Courier& c);
 // returns false, and writes why it cannot be saved to `*why`. A failure of the store is a problem of `source`.
 bool saveDraft(Courier& c, ProblemSource source, String* PR_NULLABLE why = nullptr);
 
-// Saves the draft if it changed and its last save is kAutosaveSeconds old, and asks for a frame at the next such time,
-// so that a draft that nothing else redraws is still saved. `time` is the round's, in seconds (PrUiRound::time). Called
-// each round.
-void autosaveDraft(Courier& c, double time);
+// Saves the draft if it changed and its last save is kAutosaveMilliseconds old, and asks for a frame at the next such
+// time, so that a draft that nothing else redraws is still saved. Called each round.
+void autosaveDraft(Courier& c);
 
 // Closes the draft without touching what was saved of it, as when it is sent or Courier closes.
 void closeDraft(Courier& c);

@@ -71,16 +71,16 @@ UIGestureRecognizerDelegate>
 @property(nonatomic, strong) NSTimer* PR_NULLABLE timer;        // a headless window's frame
 @property(nonatomic, strong) NSTimer* PR_NULLABLE frameTimer;   // the frame at the time that the last frame asked for
 @property(nonatomic) BOOL frameRequested;
-@property(nonatomic) double lastFrame;
+@property(nonatomic) PrClockTime lastFrame;
 @property(nonatomic) CGSize framedExtent;           // the extent of the last frame
 @property(nonatomic) BOOL shown;                    // the program shows the window (prAppWindowSetVisible)
 @property(nonatomic) PrAppSystemBarFlags hiddenBars;
 @property(nonatomic) CGRect keyboard;                  // the on-screen keyboard in the view, or CGRectNull
 @property(nonatomic) PrAppDragOperation dropOperation; // the answer to a drop, from the latest output
 - (void)frame;
-- (PrAppFrame)frameAt:(double)now;
+- (PrAppFrame)frameAt:(PrClockTime)now;
 - (void)requestFrame;
-- (void)requestFrameAt:(double)time;
+- (void)requestFrameAt:(PrClockTime)time;
 - (void)stopFrames;
 - (void)attach:(UIWindowScene*)scene;
 - (void)detach;
@@ -144,6 +144,8 @@ struct UiKitApp : PrApp {
     Atomic<bool> wakePending;
     AppDataSources sources;
     AppDataRequests requests;
+
+    PrClock eventClock;         // the application's clock (prAppClock): the platform's clock of events
 };
 
 // The state of a window, after its function table.
@@ -158,8 +160,11 @@ struct UiKitWindow : PrAppWindow {
 PrUiKitHost* uiKitHostOf(const PrApp* app);
 PrUiKitWindow* uiKitObjectOf(const PrAppWindow* window);
 
-// Returns the seconds since the system started, the clock of events and frames.
-double uiKitUptime();
+// Returns the time now on UIKit's clock of events and frames, the application's clock (prAppClock).
+PrClockTime uiKitNow();
+
+// Returns a timestamp of UIKit's events, in seconds since the system started, as a time of UIKit's clock.
+PrClockTime uiKitTime(NSTimeInterval timestamp);
 
 // Returns `text` as an NSString, or the empty string if it is not UTF-8.
 NSString* uiKitStringOf(PrStringView text);

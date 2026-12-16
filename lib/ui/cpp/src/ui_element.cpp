@@ -216,10 +216,10 @@ bool transitions(UiOpCode code) {
     }
 }
 
-// Moves each value of the open element's style that transitions toward its target over `seconds`, in place. Each
+// Moves each value of the open element's style that transitions toward its target over `milliseconds`, in place. Each
 // value's tween is keyed by its op's place among the style's ops of its code, so that a style with the same ops in each
 // round tweens each value on its own.
-void tweenOps(UiBuilder::State& b, float seconds) {
+void tweenOps(UiBuilder::State& b, float milliseconds) {
     // Tailwind's default easing, cubic-bezier(0.4, 0, 0.2, 1).
     PrLayoutEasing easing{.x1 = 0.4, .y1 = 0, .x2 = 0.2, .y2 = 1, .kind = PrLayoutEasingKind_CubicBezier};
     uint8_t seen[UiOpCode_Count] = {};
@@ -233,10 +233,10 @@ void tweenOps(UiBuilder::State& b, float seconds) {
             PrColor value = prColorFromColor16(colorOf(op));
             float* channels[4] = {&value.r, &value.g, &value.b, &value.a};
             for (uint32_t c = 0; c < 4; ++c)
-                *channels[c] = prUiTween(b.ui, b.open, &kStyleType, key | c, *channels[c], double(seconds), &easing);
+                *channels[c] = prUiTween(b.ui, b.open, &kStyleType, key | c, *channels[c], double(milliseconds), &easing);
             setColor(op, prColor16FromColor(value));
         } else {
-            op.a = bitCast<uint32_t>(prUiTween(b.ui, b.open, &kStyleType, key, floatOf(op), double(seconds), &easing));
+            op.a = bitCast<uint32_t>(prUiTween(b.ui, b.open, &kStyleType, key, floatOf(op), double(milliseconds), &easing));
         }
     }
 }
@@ -694,14 +694,14 @@ bool UiElement::edit(const UiEdit& edit, PrStringView* changed) {
     return prUiTextEditChanged(ui(), node_, changed);
 }
 
-bool UiElement::hoveredFor(double seconds) const {
+bool UiElement::hoveredFor(double milliseconds) const {
     PrUi* context = ui();
     if (!prUiIsHovered(context, node_))
         return false;
-    double rested = prUiHoverSeconds(context, node_);
-    if (rested >= seconds)
+    PrClockTime rested = prUiHoverStart(context, node_) + milliseconds;
+    if (prUiCurrentRound(context)->time >= rested)
         return true;
-    prUiRequestFrameAt(context, prUiCurrentRound(context)->time + (seconds - rested));
+    prUiRequestFrameAt(context, rested);
     return false;
 }
 
@@ -951,7 +951,7 @@ PrLayoutTree* UiBuilder::tree() const {
     return state_->tree;
 }
 
-double UiBuilder::time() const {
+PrClockTime UiBuilder::time() const {
     // A memo that reads the time shows what changes with it.
     if (state_->memos.count != 0)
         prUiRequestMotion(state_->ui, state_->memos.last());
@@ -960,8 +960,8 @@ double UiBuilder::time() const {
 
 float UiBuilder::progress(const UiAnimation& animation) {
     PrLayoutEffectTiming timing = prLayoutEffectTimingDefault();
-    timing.delay = animation.delay * 1000;
-    timing.duration = animation.duration * 1000;
+    timing.delay = animation.delay;
+    timing.duration = animation.duration;
     timing.iterations = animation.iterations;
     timing.direction = animation.alternate ? PrLayoutPlaybackDirection_Alternate : PrLayoutPlaybackDirection_Normal;
     timing.fill = PrLayoutFill_Both;
@@ -978,12 +978,12 @@ float UiBuilder::progress(const UiAnimation& animation) {
             break;
         default: break;
     }
-    double now = prUiCurrentRound(state_->ui)->time;
-    PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&timing, (now - animation.start) * 1000, 1);
+    PrClockTime now = prUiCurrentRound(state_->ui)->time;
+    PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&timing, now - animation.start, 1);
     if (computed.phase != PrLayoutEffectPhase_After) {
         // The memo being built shows the animation, so it builds again when the animation next moves.
         PrLayoutNode shows = state_->memos.count != 0 ? state_->memos.last() : kPrLayoutNodeNone;
-        double begins = animation.start + animation.delay;
+        PrClockTime begins = animation.start + animation.delay;
         if (now < begins) {
             if (shows != kPrLayoutNodeNone)
                 prUiRequestMotionAt(state_->ui, shows, begins);

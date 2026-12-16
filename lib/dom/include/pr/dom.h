@@ -14,6 +14,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/dom_event_handler.h"
 #include "pr/dom_input_type.h"
 #include "pr/dom_tag.h"
@@ -81,14 +82,18 @@ enum {
 };
 typedef uint8_t PrDomEventPhase;
 
-// The members of EventInit (dom/#dictdef-eventinit).
+// The members of EventInit (dom/#dictdef-eventinit), and the time at which the event is created
+// (dom/#dom-event-timestamp), which its creator reads from the clock of the event's relevant global: a realm's
+// (prJsRealmClock) for script, or a window's for the engine, or the time that the platform gave an input. Every event
+// has one.
 typedef struct PrDomEventInit {
     bool bubbles;
     bool cancelable;
     bool composed;
+    PrClockTime timeStamp;
 } PrDomEventInit;
 
-// Returns an init with every member false.
+// Returns an init with every member false, and the absent time, which its creator sets.
 static inline PrDomEventInit prDomEventInitDefault(void) {
     PrDomEventInit value = {};
     return value;
@@ -127,12 +132,12 @@ enum {
 };
 typedef uint8_t PrDomEventKind;
 
-// Creates an event of `type`, with one reference that the caller holds. A null `init` means prDomEventInitDefault.
-PrDomEvent* prDomEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init);
+// Creates an event of `type`, with one reference that the caller holds.
+PrDomEvent* prDomEventCreate(PrStringView type, const PrDomEventInit* init);
 
-// Creates an uninitialized event of `kind`, with one reference that the caller holds (dom/#dom-document-createevent).
-// Returns NotSupported for a kind that createEvent does not create.
-PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrDomEvent* PR_NULLABLE* PR_NONNULL out);
+// Creates an uninitialized event of `kind`, created at `timeStamp` (PrDomEventInit), with one reference that the caller
+// holds (dom/#dom-document-createevent). Returns NotSupported for a kind that createEvent does not create.
+PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrClockTime timeStamp, PrDomEvent* PR_NULLABLE* PR_NONNULL out);
 
 // Writes the kind that createEvent's `interface` names, matched ASCII case-insensitively, including legacy names.
 // Returns false for the name of an interface that the engine lacks, and leaves `out` unchanged.
@@ -192,8 +197,8 @@ bool prDomEventComposed(const PrDomEvent* event);
 // Returns true if the engine fired the event, rather than a caller or a script (dom/#dom-event-istrusted).
 bool prDomEventIsTrusted(const PrDomEvent* event);
 
-// Returns the time at which the event was created, in milliseconds of the engine's monotonic clock.
-double prDomEventTimeStamp(const PrDomEvent* event);
+// Returns the time at which the event was created, as its creator gave it (PrDomEventInit).
+PrClockTime prDomEventTimeStamp(const PrDomEvent* event);
 
 // Sets the event's type, bubbles and cancelable, and clears its target and the flags of a previous dispatch
 // (dom/#dom-event-initevent). Does nothing while the event is being dispatched.
@@ -214,7 +219,7 @@ PR_HANDLE_UPCAST(DomCustomEvent, DomEvent, Event)
 PrDomCustomEvent* PR_NULLABLE prDomCustomEventQuery(PrDomEvent* PR_NULLABLE object);
 
 // Creates a CustomEvent of `type`, in the same way as prDomEventCreate.
-PrDomCustomEvent* prDomCustomEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init);
+PrDomCustomEvent* prDomCustomEventCreate(PrStringView type, const PrDomEventInit* init);
 
 // Initializes the event in the same way as prDomEventInitEvent (dom/#dom-customevent-initcustomevent). If this returns
 // true, the caller sets the detail. Returns false while the event is being dispatched.
@@ -246,8 +251,8 @@ static inline PrDomUiEventInit prDomUiEventInitDefault(void) {
 // Returns an Event as a UIEvent, or null if it is not one.
 PrDomUiEvent* PR_NULLABLE prDomUiEventQuery(PrDomEvent* PR_NULLABLE object);
 
-// Creates a UIEvent of `type`, with one reference that the caller holds. A null `init` means prDomUiEventInitDefault.
-PrDomUiEvent* prDomUiEventCreate(PrStringView type, const PrDomUiEventInit* PR_NULLABLE init);
+// Creates a UIEvent of `type`, with one reference that the caller holds.
+PrDomUiEvent* prDomUiEventCreate(PrStringView type, const PrDomUiEventInit* init);
 
 // Return the event's view, or null if it has none, and its detail.
 PrDomEventTarget* PR_NULLABLE prDomUiEventView(PrDomUiEvent* event);
@@ -286,9 +291,8 @@ static inline PrDomFocusEventInit prDomFocusEventInitDefault(void) {
 // Returns an Event as a FocusEvent, or null if it is not one.
 PrDomFocusEvent* PR_NULLABLE prDomFocusEventQuery(PrDomEvent* PR_NULLABLE object);
 
-// Creates a FocusEvent of `type`, with one reference that the caller holds. A null `init` means
-// prDomFocusEventInitDefault.
-PrDomFocusEvent* prDomFocusEventCreate(PrStringView type, const PrDomFocusEventInit* PR_NULLABLE init);
+// Creates a FocusEvent of `type`, with one reference that the caller holds.
+PrDomFocusEvent* prDomFocusEventCreate(PrStringView type, const PrDomFocusEventInit* init);
 
 // Returns the related target, as the current dispatch retargets it, or null if there is none.
 PrDomEventTarget* PR_NULLABLE prDomFocusEventRelatedTarget(PrDomFocusEvent* event);
@@ -355,9 +359,8 @@ static inline PrDomMouseEventInit prDomMouseEventInitDefault(void) {
 // Returns an Event as a MouseEvent, or null if it is not one.
 PrDomMouseEvent* PR_NULLABLE prDomMouseEventQuery(PrDomEvent* PR_NULLABLE object);
 
-// Creates a MouseEvent of `type`, with one reference that the caller holds. A null `init` means
-// prDomMouseEventInitDefault.
-PrDomMouseEvent* prDomMouseEventCreate(PrStringView type, const PrDomMouseEventInit* PR_NULLABLE init);
+// Creates a MouseEvent of `type`, with one reference that the caller holds.
+PrDomMouseEvent* prDomMouseEventCreate(PrStringView type, const PrDomMouseEventInit* init);
 
 // Returns the event's members, as its init gave them. The related target is retargeted by the current dispatch.
 PrDomMouseEventInit prDomMouseEventMembers(PrDomMouseEvent* event);
@@ -426,9 +429,8 @@ static inline PrDomWheelEventInit prDomWheelEventInitDefault(void) {
 // Returns an Event as a WheelEvent, or null if it is not one.
 PrDomWheelEvent* PR_NULLABLE prDomWheelEventQuery(PrDomEvent* PR_NULLABLE object);
 
-// Creates a WheelEvent of `type`, with one reference that the caller holds. A null `init` means
-// prDomWheelEventInitDefault.
-PrDomWheelEvent* prDomWheelEventCreate(PrStringView type, const PrDomWheelEventInit* PR_NULLABLE init);
+// Creates a WheelEvent of `type`, with one reference that the caller holds.
+PrDomWheelEvent* prDomWheelEventCreate(PrStringView type, const PrDomWheelEventInit* init);
 
 // Returns the event's members, as its init gave them. The related target is retargeted by the current dispatch.
 PrDomWheelEventInit prDomWheelEventMembers(PrDomWheelEvent* event);
@@ -484,8 +486,8 @@ static inline PrDomPointerEventInit prDomPointerEventInitDefault(void) {
 PrDomPointerEvent* PR_NULLABLE prDomPointerEventQuery(PrDomEvent* PR_NULLABLE object);
 
 // Creates a PointerEvent of `type`, with one reference that the caller holds. The event holds a reference to each of
-// its coalesced and predicted events. A null `init` means prDomPointerEventInitDefault.
-PrDomPointerEvent* prDomPointerEventCreate(PrStringView type, const PrDomPointerEventInit* PR_NULLABLE init);
+// its coalesced and predicted events.
+PrDomPointerEvent* prDomPointerEventCreate(PrStringView type, const PrDomPointerEventInit* init);
 
 // Returns the event's members, with both forms of its orientation. The pointer type is valid as long as the event is.
 // The returned init leaves the coalesced and predicted events empty.
@@ -546,9 +548,8 @@ static inline PrDomKeyboardEventInit prDomKeyboardEventInitDefault(void) {
 // Returns an Event as a KeyboardEvent, or null if it is not one.
 PrDomKeyboardEvent* PR_NULLABLE prDomKeyboardEventQuery(PrDomEvent* PR_NULLABLE object);
 
-// Creates a KeyboardEvent of `type`, with one reference that the caller holds. A null `init` means
-// prDomKeyboardEventInitDefault.
-PrDomKeyboardEvent* prDomKeyboardEventCreate(PrStringView type, const PrDomKeyboardEventInit* PR_NULLABLE init);
+// Creates a KeyboardEvent of `type`, with one reference that the caller holds.
+PrDomKeyboardEvent* prDomKeyboardEventCreate(PrStringView type, const PrDomKeyboardEventInit* init);
 
 // Returns the event's members, as its init gave them. The key and the code are valid until the event changes.
 PrDomKeyboardEventInit prDomKeyboardEventMembers(PrDomKeyboardEvent* event);
@@ -570,7 +571,7 @@ PR_HANDLE_UPCAST(DomClipboardEvent, DomEvent, Event)
 PrDomClipboardEvent* PR_NULLABLE prDomClipboardEventQuery(PrDomEvent* PR_NULLABLE object);
 
 // Creates a ClipboardEvent of `type` whose transfer holds `text`.
-PrDomClipboardEvent* prDomClipboardEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init, PrStringView text);
+PrDomClipboardEvent* prDomClipboardEventCreate(PrStringView type, const PrDomEventInit* init, PrStringView text);
 
 // Returns the event's transfer, which the event holds a reference to.
 PrDomDataTransfer* prDomClipboardEventClipboardData(const PrDomClipboardEvent* event);
@@ -595,7 +596,7 @@ PR_HANDLE_UPCAST(DomInputEvent, DomEvent, Event)
 PrDomInputEvent* PR_NULLABLE prDomInputEventQuery(PrDomEvent* PR_NULLABLE object);
 
 // Creates an InputEvent of `type` (uievents/#dictdef-inputeventinit). A null `data` is a null data attribute.
-PrDomInputEvent* prDomInputEventCreate(PrStringView type, const PrDomUiEventInit* PR_NULLABLE init, PrStringView data,
+PrDomInputEvent* prDomInputEventCreate(PrStringView type, const PrDomUiEventInit* init, PrStringView data,
     PrStringView inputType, bool isComposing);
 
 // The attributes of the event. `data` is the null view if the event has no data.
@@ -613,9 +614,8 @@ PR_HANDLE_UPCAST(DomCompositionEvent, DomEvent, Event)
 PrDomCompositionEvent* PR_NULLABLE prDomCompositionEventQuery(PrDomEvent* PR_NULLABLE object);
 
 // Creates a CompositionEvent of `type` whose data is `data` (uievents/#dictdef-compositioneventinit), with one
-// reference that the caller holds. A null `init` means prDomUiEventInitDefault.
-PrDomCompositionEvent* prDomCompositionEventCreate(PrStringView type, const PrDomUiEventInit* PR_NULLABLE init,
-    PrStringView data);
+// reference that the caller holds.
+PrDomCompositionEvent* prDomCompositionEventCreate(PrStringView type, const PrDomUiEventInit* init, PrStringView data);
 
 // Returns the text that the input method generates, valid until the event changes.
 PrStringView prDomCompositionEventData(const PrDomCompositionEvent* event);
@@ -2095,13 +2095,19 @@ typedef struct PrDomAgentOptions {
     PrTaskPool* PR_NULLABLE restylePool;
 } PrDomAgentOptions;
 
-// Returns the default options, which restyle on the agent's thread alone.
+// Returns the options that restyle on the agent's thread alone.
 PrDomAgentOptions prDomAgentOptionsDefault(void);
 
 // Creates an agent (html/#similar-origin-window-agent), which holds the state that the windows of one event loop share.
 // That state is the custom element reactions stack, and the threads that its documents' presentations run on
-// (PrCssPresentation). A null `options` means the defaults. The agent must outlive the documents that use it.
-PrDomAgent* prDomAgentCreate(const PrDomAgentOptions* PR_NULLABLE options);
+// (PrCssPresentation). The agent must outlive the documents that use it.
+//
+// `clock` is the clock that the agent's event loop runs on, which times its runs (prDomAgentRun) and is its pages'
+// clock unless their hosts give one (PrHtmlHost). It must outlive the agent. A null `options` means the defaults.
+PrDomAgent* prDomAgentCreate(const PrClock* clock, const PrDomAgentOptions* PR_NULLABLE options);
+
+// Returns the clock that the agent's event loop runs on (prDomAgentCreate).
+const PrClock* prDomAgentClock(const PrDomAgent* agent);
 
 // Frees the agent, and drops the reactions queued for a microtask. No [CEReactions] member may be running.
 void prDomAgentDestroy(PrDomAgent* PR_NULLABLE agent);
@@ -2172,9 +2178,9 @@ void prDomAgentAddUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLAB
 void prDomAgentRemoveUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context);
 
 // Runs the tasks of the agent's event loop that can run, each followed by the checkpoints, until none can run or
-// `milliseconds` have passed, then calls the updates. A long load runs in turns of a few milliseconds each, so that
-// what it does reaches the screen as it goes, and a budget of zero runs one task. Returns true if a task ran. Call on
-// the agent's thread, outside any task.
+// `milliseconds` have passed on the agent's clock, then calls the updates. A long load runs in turns of a few
+// milliseconds each, so that what it does reaches the screen as it goes, and a budget of zero runs one task. Returns
+// true if a task ran. Call on the agent's thread, outside any task.
 bool prDomAgentRun(PrDomAgent* agent, double milliseconds);
 
 // Waits on the agent's thread until a task can run, a task is posted, the agent's layout thread finishes its jobs,

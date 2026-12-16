@@ -1624,8 +1624,9 @@ void verifyMarks(JsHeap* heap, PrStringView checked) {
 #endif
 
 // Records a pause of the collector, a collection or a step of one, which began at `started`.
-void recordPause(JsHeap* heap, PrTimePerf started) {
-    uint64_t took = prTimePerfNanoseconds(started, prTimePerfNow());
+void recordPause(JsHeap* heap, PrClockTime started) {
+    double elapsed = prClockElapsed(heap->clock, started);
+    uint64_t took = elapsed > 0 ? uint64_t(elapsed * 1e6) : 0;
     heap->stats.collectionNanoseconds += took;
     heap->stats.lastCollectionNanoseconds = took;
     if (took > heap->stats.longestCollectionNanoseconds)
@@ -1674,7 +1675,7 @@ void finishSweep(JsHeap* heap) {
 }
 
 // A step of a collection's sweep, which once no page is left ends it.
-void sweepStep(JsHeap* heap, PrTimePerf started) {
+void sweepStep(JsHeap* heap, PrClockTime started) {
     sweepPages(heap, kSweepStepPages);
     if (heap->unsweptCount == 0)
         finishSweep(heap);
@@ -1700,7 +1701,7 @@ void freeUnreachedRealms(JsHeap* heap) {
 
 // A collection, in a pause that began at `started`: a full one, at once or as the final step of an incremental marking,
 // or a minor one, which marks from the roots and the remembered cells, and frees only young cells.
-void collect(JsHeap* heap, CollectionKind kind, PrTimePerf started) {
+void collect(JsHeap* heap, CollectionKind kind, PrClockTime started) {
     bool full = kind != CollectionKind_Minor;
     heap->bytesAtCollection = prMemoryThreadAllocated();
     if (full)
@@ -1795,7 +1796,7 @@ void collect(JsHeap* heap, CollectionKind kind, PrTimePerf started) {
 }
 
 // Starts a full collection that marks in steps (markStep): the marks clear, and the roots are marked.
-void startMarking(JsHeap* heap, PrTimePerf started) {
+void startMarking(JsHeap* heap, PrClockTime started) {
     heap->stats.marked = 0;
     heap->liveRoots.clear();
     prMemZero(heap->numberStrings, sizeof(heap->numberStrings));
@@ -1809,7 +1810,7 @@ void startMarking(JsHeap* heap, PrTimePerf started) {
 
 // A step of a full collection's marking, which traces in proportion to what was allocated since the step before, and
 // finishes the collection once nothing is left to trace.
-void markStep(JsHeap* heap, PrTimePerf started) {
+void markStep(JsHeap* heap, PrClockTime started) {
     uint32_t budget = heap->allocatedSinceCollection * kMarkStepRatio + kMarkStepMinimum;
     retrace(heap);
     if (drainSome(heap, budget)) {
@@ -2153,7 +2154,7 @@ void jsCollect(JsHeap* heap) {
     bool bytesDue = bytes - heap->bytesAtCollection >= kJsCollectionBytes;
     if (bytesDue && heap->collectionThreshold > heap->allocatedSinceCollection)
         heap->collectionThreshold = heap->allocatedSinceCollection;
-    PrTimePerf started = prTimePerfNow();
+    PrClockTime started = prClockNow(heap->clock);
     if (heap->sweeping && !heap->sweepingMinor) {
         sweepStep(heap, started);
         return;
@@ -2189,7 +2190,7 @@ void jsCollectFull(JsHeap* heap) {
         heap->weakLive.clear();
         heap->transitionParents.clear();
     }
-    collect(heap, CollectionKind_Full, prTimePerfNow());
+    collect(heap, CollectionKind_Full, prClockNow(heap->clock));
 }
 
 void jsReviveRootOf(JsHeap* heap, const PrJsHostClass* hostClass, void* handle) {

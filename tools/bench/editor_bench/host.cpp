@@ -7,6 +7,7 @@
 #include "pr/layout_frame.h"
 #include "pr/text_harfbuzz.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_resources.h"
 
 namespace editor_bench {
@@ -28,11 +29,15 @@ void buildRound(void* context, PrUi*, const PrUiRound*) {
         host.build(host.context, host.kit, root);
 }
 
+// The time of the hosts' frames, in milliseconds, and the clock that reads it (hostNow).
+double gTime = 0;
+VariableClock gClock{&gTime};
+
 // Creates the host's tree, context and kit over its fonts and shaper, the kit in `theme`.
 void createTree(Host& host, const PrKitTheme& theme) {
     PrLayoutTreeDesc desc{.shaper = host.shaper, .targetPixelRatio = host.display.pixelRatio};
     host.tree = prLayoutTreeCreate(&desc);
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    PrLayoutCompositorDesc compositorDesc{.clock = &gClock, .canvasFilled = true};
     host.compositor = prLayoutCompositorCreate(&compositorDesc);
     PrUiDesc uiDesc{.tree = host.tree, .compositor = host.compositor};
     host.ui = prUiCreate(&uiDesc);
@@ -81,14 +86,25 @@ void hostReset(Host& host) {
     createTree(host, theme);
 }
 
+PrClockTime hostNow() {
+    return prClockNow(&gClock);
+}
+
 void hostEvent(Host& host, const PrAppEvent& event) {
     prUiPushEvent(host.ui, kPrUiViewportMain, &event);
 }
 
-void hostFrame(Host& host, double time, double delta, PrVec2 extent, const PrAppDisplay& display,
+void hostFrame(Host& host, double delta, PrVec2 extent, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences, uint32_t rounds) {
     host.display = display;
-    PrUiFrameDesc desc{.time = time, .delta = delta, .extent = extent, .display = display, .preferences = preferences};
+    gTime += delta;
+    PrUiFrameDesc desc{
+        .time = hostNow(),
+        .delta = delta,
+        .extent = extent,
+        .display = display,
+        .preferences = preferences,
+    };
     prUiSetRoundLimit(host.ui, rounds);
     if (!host.attached && host.attach != nullptr)
         host.attach(host.context, host);

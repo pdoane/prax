@@ -99,8 +99,9 @@ typedef struct PrHttpDesc {
     // has none fails with Blocked. A host rule's target must be public too.
     bool publicOnly;
 
-    // The longest, in seconds, that an exchange waits on its server: to connect, for the response, and for each part of
-    // the content that the client has room for; or zero for 30. An exchange that waits longer fails with TimedOut.
+    // The longest, in milliseconds, that an exchange waits on its server: to connect, for the response, and for each
+    // part of the content that the client has room for; or zero for 30000. An exchange that waits longer fails with
+    // TimedOut.
     double timeout;
 } PrHttpDesc;
 

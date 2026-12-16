@@ -89,14 +89,8 @@
 #if defined(PR_PLATFORM_VMEM_RESERVE) != defined(PR_PLATFORM_VMEM_FREE)
 #error "PR_PLATFORM_VMEM_RESERVE and PR_PLATFORM_VMEM_FREE are defined together or not at all"
 #endif
-#if defined(PR_PLATFORM_TIME_PERF_NOW) != defined(PR_PLATFORM_TIME_PERF_NANOSECONDS)
-#error "PR_PLATFORM_TIME_PERF_NOW and PR_PLATFORM_TIME_PERF_NANOSECONDS are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_TIME_PERF_NOW) != defined(PR_PLATFORM_TIME_PERF_MILLISECONDS)
-#error "PR_PLATFORM_TIME_PERF_NOW and PR_PLATFORM_TIME_PERF_MILLISECONDS are defined together or not at all"
-#endif
-#if defined(PR_PLATFORM_TIME_PERF_NOW) != defined(PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS)
-#error "PR_PLATFORM_TIME_PERF_NOW and PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS are defined together or not at all"
+#if defined(PR_PLATFORM_PERF_NOW) != defined(PR_PLATFORM_PERF_MILLISECONDS)
+#error "PR_PLATFORM_PERF_NOW and PR_PLATFORM_PERF_MILLISECONDS are defined together or not at all"
 #endif
 
 // The default backends of each target. The C library serves memory on every target, or mimalloc if the build chooses it
@@ -230,34 +224,19 @@
 #define PR_PLATFORM_VMEM_FREE(base, size) prCorePosixVmemFree(base, size)
 #endif
 
-// The default clocks, from Windows, Apple or POSIX, if the build binds none.
-#if !defined(PR_PLATFORM_TIME_PERF_NOW) && defined(PR_CORE_WINDOWS_TARGET)
-#include "pr/core_windows_time.h"
-#define PR_PLATFORM_TIME_PERF_NOW() prCoreWindowsTimePerfNow()
-#define PR_PLATFORM_TIME_PERF_NANOSECONDS(ticks) prCoreWindowsTimePerfNanoseconds(ticks)
-#define PR_PLATFORM_TIME_PERF_MILLISECONDS(ticks) prCoreWindowsTimePerfMilliseconds(ticks)
-#define PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS() prCoreWindowsTimeMonotonicMilliseconds()
-#elif !defined(PR_PLATFORM_TIME_PERF_NOW) && defined(__APPLE__)
-#include "pr/core_apple_time.h"
-#define PR_PLATFORM_TIME_PERF_NOW() prCoreAppleTimePerfNow()
-#define PR_PLATFORM_TIME_PERF_NANOSECONDS(ticks) prCoreAppleTimePerfNanoseconds(ticks)
-#define PR_PLATFORM_TIME_PERF_MILLISECONDS(ticks) prCoreAppleTimePerfMilliseconds(ticks)
-#define PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS() prCoreAppleTimeMonotonicMilliseconds()
-#elif !defined(PR_PLATFORM_TIME_PERF_NOW) && defined(PR_CORE_POSIX_TARGET)
-#include "pr/core_posix_time.h"
-#define PR_PLATFORM_TIME_PERF_NOW() prCorePosixTimePerfNow()
-#define PR_PLATFORM_TIME_PERF_NANOSECONDS(ticks) prCorePosixTimePerfNanoseconds(ticks)
-#define PR_PLATFORM_TIME_PERF_MILLISECONDS(ticks) prCorePosixTimePerfMilliseconds(ticks)
-#define PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS() prCorePosixTimeMonotonicMilliseconds()
-#endif
-
-// The default system time, from Windows or POSIX, if the build binds none.
-#if !defined(PR_PLATFORM_TIME_SYSTEM_NOW) && defined(PR_CORE_WINDOWS_TARGET)
-#include "pr/core_windows_time.h"
-#define PR_PLATFORM_TIME_SYSTEM_NOW() prCoreWindowsTimeSystemNow()
-#elif !defined(PR_PLATFORM_TIME_SYSTEM_NOW) && defined(PR_CORE_POSIX_TARGET)
-#include "pr/core_posix_time.h"
-#define PR_PLATFORM_TIME_SYSTEM_NOW() prCorePosixTimeSystemNow()
+// The default performance counter, from Windows, Apple or POSIX, if the build binds none.
+#if !defined(PR_PLATFORM_PERF_NOW) && defined(PR_CORE_WINDOWS_TARGET)
+#include "pr/core_windows_perf.h"
+#define PR_PLATFORM_PERF_NOW() prCoreWindowsPerfNow()
+#define PR_PLATFORM_PERF_MILLISECONDS(ticks) prCoreWindowsPerfMilliseconds(ticks)
+#elif !defined(PR_PLATFORM_PERF_NOW) && defined(__APPLE__)
+#include "pr/core_apple_perf.h"
+#define PR_PLATFORM_PERF_NOW() prCoreApplePerfNow()
+#define PR_PLATFORM_PERF_MILLISECONDS(ticks) prCoreApplePerfMilliseconds(ticks)
+#elif !defined(PR_PLATFORM_PERF_NOW) && defined(PR_CORE_POSIX_TARGET)
+#include "pr/core_posix_perf.h"
+#define PR_PLATFORM_PERF_NOW() prCorePosixPerfNow()
+#define PR_PLATFORM_PERF_MILLISECONDS(ticks) prCorePosixPerfMilliseconds(ticks)
 #endif
 
 // The default environment, from Windows or POSIX, if the build binds none.

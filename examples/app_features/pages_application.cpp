@@ -15,8 +15,8 @@ using namespace pr;
 
 namespace {
 
-// How long a hide that undoes itself lasts, in seconds.
-constexpr double kHideSeconds = 3;
+// How long a hide that undoes itself lasts, in milliseconds.
+constexpr double kHideMilliseconds = 3000;
 
 // Logs the files and URLs of an open request's source, which the reads keep until they answer.
 void openedFiles(void* context, PrStatus status, const PrAppDataFile* PR_NULLABLE files, uint32_t count) {
@@ -41,7 +41,7 @@ void hideFor(Features& f, Hiding hiding) {
         prAppSetHidden(f.app, true);
     else if (PrAppWindow* control = controlOf(f))
         prAppWindowSetVisible(control, false);
-    prAppTimerSet(f.app, kTimerUnhide, kHideSeconds, 0);
+    prAppTimerSet(f.app, kTimerUnhide, kHideMilliseconds, 0);
 }
 
 void unhide(Features& f) {
@@ -122,11 +122,11 @@ void pageTimers(Features& f, Window& window, PrLayoutNode parent) {
     PrLayoutNode s = section(kit, parent, "TIMERS");
     PrLayoutNode r = row(kit, s);
     if (button(kit, r, "Fire once in 1 s"))
-        prAppTimerSet(app, kTimerOnce, 1.0, 0);
+        prAppTimerSet(app, kTimerOnce, 1000, 0);
     if (button(kit, r, f.repeating ? "Stop repeating" : "Repeat every 0.5 s")) {
         f.repeating = !f.repeating;
         if (f.repeating)
-            prAppTimerSet(app, kTimerRepeat, 0.5, 0.5);
+            prAppTimerSet(app, kTimerRepeat, 500, 500);
         else
             prAppTimerCancel(app, kTimerRepeat);
     }

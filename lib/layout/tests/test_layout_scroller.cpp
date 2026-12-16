@@ -2,7 +2,11 @@
 
 #include "pr/layout_scroller.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -75,7 +79,8 @@ TEST_CASE("a scroll takes what each link can and chains the rest, except along t
     b.boxes[1].extent = PrVec2{0, 100};
     b.boxes[2].extent = PrVec2{0, 1000};
     b.boxes[1].chainAxes = PrLayoutScrollFlag_X;
-    PrLayoutScrolled scrolled = prLayoutScrollerScrollBy(b.scroller, kChain, 3, px(0, 200), PrLayoutScrollerFlag_Chains, 0);
+    PrLayoutScrolled scrolled =
+        prLayoutScrollerScrollBy(b.scroller, kChain, 3, px(0, 200), PrLayoutScrollerFlag_Chains, manualTime(0));
     CHECK(b.boxes[0].offset.y == 50);
     CHECK(b.boxes[1].offset.y == 100);
     // The second box contains the vertical axis, so the third takes nothing.
@@ -85,7 +90,7 @@ TEST_CASE("a scroll takes what each link can and chains the rest, except along t
     CHECK(b.tookCount == 2);
     // Without chaining, only the first link scrolls.
     b.boxes[0].offset = PrVec2{0, 0};
-    prLayoutScrollerScrollBy(b.scroller, kChain, 3, px(0, 20), 0, 0);
+    prLayoutScrollerScrollBy(b.scroller, kChain, 3, px(0, 20), 0, manualTime(0));
     CHECK(b.boxes[0].offset.y == 20);
 }
 
@@ -94,13 +99,13 @@ TEST_CASE("a wheel sequence keeps the link that it first moved, to that link's e
     b.boxes[0].extent = PrVec2{0, 50};
     b.boxes[1].extent = PrVec2{0, 1000};
     PrLayoutVec at = px(10, 10);
-    prLayoutScrollerWheel(b.scroller, kChain, 2, at, px(0, 40), PrLayoutWheelPhase_Unknown, 0, 0);
-    prLayoutScrollerWheel(b.scroller, kChain, 2, at, px(0, 40), PrLayoutWheelPhase_Unknown, 0, 50);
+    prLayoutScrollerWheel(b.scroller, kChain, 2, at, px(0, 40), PrLayoutWheelPhase_Unknown, 0, manualTime(0));
+    prLayoutScrollerWheel(b.scroller, kChain, 2, at, px(0, 40), PrLayoutWheelPhase_Unknown, 0, manualTime(50));
     CHECK(b.boxes[0].offset.y == 50);
     CHECK(b.boxes[1].offset.y == 0);
     // After a pause, the next sequence starts at the chain again, and chains past the first at its end.
     prLayoutScrollerWheel(b.scroller, kChain, 2, at, px(0, 40), PrLayoutWheelPhase_Unknown, 0,
-        50 + kPrLayoutWheelSequenceGap + 1);
+        manualTime(50 + kPrLayoutWheelSequenceGap + 1));
     CHECK(b.boxes[1].offset.y == 40);
 }
 
@@ -110,7 +115,7 @@ TEST_CASE("a taker takes a scroll along its axes, and passes the others on") {
     b.boxes[0].userAxes = PrLayoutScrollFlag_X;
     b.boxes[0].chainAxes = PrLayoutScrollFlag_Y;
     b.boxes[1].extent = PrVec2{1000, 1000};
-    prLayoutScrollerScrollBy(b.scroller, kChain, 2, px(30, 40), PrLayoutScrollerFlag_Chains, 0);
+    prLayoutScrollerScrollBy(b.scroller, kChain, 2, px(30, 40), PrLayoutScrollerFlag_Chains, manualTime(0));
     CHECK(b.boxes[0].taken.x == 30);
     CHECK(b.boxes[0].taken.y == 0);
     CHECK(b.boxes[1].offset.x == 0);
@@ -122,36 +127,38 @@ TEST_CASE("a key scrolls the first container with room its way, by a line, a pag
     b.boxes[0].extent = PrVec2{0, 0};
     b.boxes[1].extent = PrVec2{0, 500};
     PrLayoutUnit line = prLayoutUnitFromPx(40);
-    CHECK(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Line, PrVec2{0, 1}, line, 0, 0));
+    CHECK(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Line, PrVec2{0, 1}, line, 0, manualTime(0)));
     CHECK(b.boxes[1].offset.y == 40);
-    CHECK(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Page, PrVec2{0, 1}, line, 0, 0));
+    CHECK(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Page, PrVec2{0, 1}, line, 0, manualTime(0)));
     CHECK(b.boxes[1].offset.y == 100);
-    CHECK(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_End, PrVec2{0, 1}, line, 0, 0));
+    CHECK(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_End, PrVec2{0, 1}, line, 0, manualTime(0)));
     CHECK(b.boxes[1].offset.y == 500);
-    CHECK_FALSE(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Line, PrVec2{0, 1}, line, 0, 0));
+    CHECK_FALSE(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Line, PrVec2{0, 1}, line, 0,
+        manualTime(0)));
     // A container without room that contains the axis keeps the key from those after it.
     b.boxes[1].offset = PrVec2{0, 0};
     b.boxes[0].chainAxes = PrLayoutScrollFlag_X;
-    CHECK_FALSE(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Line, PrVec2{0, 1}, line, 0, 0));
+    CHECK_FALSE(prLayoutScrollerKey(b.scroller, kChain, 2, PrLayoutScrollKey_Line, PrVec2{0, 1}, line, 0,
+        manualTime(0)));
 }
 
 TEST_CASE("smooth scrolls add up from their targets and step to them, and an instant scroll stops one") {
     Boxes b;
     b.boxes[0].extent = PrVec2{0, 1000};
-    prLayoutScrollerScrollBy(b.scroller, kChain, 1, px(0, 40), PrLayoutScrollerFlag_Smooth, 0);
-    prLayoutScrollerScrollBy(b.scroller, kChain, 1, px(0, 40), PrLayoutScrollerFlag_Smooth, 10);
+    prLayoutScrollerScrollBy(b.scroller, kChain, 1, px(0, 40), PrLayoutScrollerFlag_Smooth, manualTime(0));
+    prLayoutScrollerScrollBy(b.scroller, kChain, 1, px(0, 40), PrLayoutScrollerFlag_Smooth, manualTime(10));
     PrLayoutVec target{};
     CHECK(prLayoutScrollerTarget(b.scroller, kChain[0], &target));
     CHECK(prLayoutUnitToPx(target.y) == 80);
     CHECK(b.boxes[0].offset.y == 0);
     uint32_t arrivals = 0;
     auto arrived = [](void* PR_NULLABLE context, PrLayoutScrollLink) { ++*static_cast<uint32_t*>(context); };
-    CHECK_FALSE(prLayoutScrollerStep(b.scroller, 10 + kPrLayoutSmoothScrollMaxTime, arrived, &arrivals));
+    CHECK_FALSE(prLayoutScrollerStep(b.scroller, manualTime(10 + kPrLayoutSmoothScrollMaxTime), arrived, &arrivals));
     CHECK(b.boxes[0].offset.y == 80);
     CHECK(arrivals == 1);
-    prLayoutScrollerScrollTo(b.scroller, kChain[0], px(0, 500), true, 0);
+    prLayoutScrollerScrollTo(b.scroller, kChain[0], px(0, 500), true, manualTime(0));
     CHECK(prLayoutScrollerScrolls(b.scroller, kChain[0]));
-    prLayoutScrollerScrollTo(b.scroller, kChain[0], px(0, 10), false, 0);
+    prLayoutScrollerScrollTo(b.scroller, kChain[0], px(0, 10), false, manualTime(0));
     CHECK_FALSE(prLayoutScrollerRunning(b.scroller));
     CHECK(b.boxes[0].offset.y == 10);
 }
@@ -166,12 +173,12 @@ TEST_CASE("a press on a scrollbar's track moves the thumb's center to it, and th
         .perPx = 10,
         .thumbCenter = 5,
     };
-    CHECK(prLayoutScrollerPressScrollbar(b.scroller, kChain[0], &hit, PrVec2{0, 25}, 0));
+    CHECK(prLayoutScrollerPressScrollbar(b.scroller, kChain[0], &hit, PrVec2{0, 25}, manualTime(0)));
     CHECK(b.boxes[0].offset.y == 200);
-    prLayoutScrollerDragScrollbar(b.scroller, PrVec2{0, 35}, 0);
+    prLayoutScrollerDragScrollbar(b.scroller, PrVec2{0, 35}, manualTime(0));
     CHECK(b.boxes[0].offset.y == 300);
     // The drag stops at the end of the range.
-    prLayoutScrollerDragScrollbar(b.scroller, PrVec2{0, 500}, 0);
+    prLayoutScrollerDragScrollbar(b.scroller, PrVec2{0, 500}, manualTime(0));
     CHECK(b.boxes[0].offset.y == 900);
     prLayoutScrollerReleaseScrollbar(b.scroller);
     CHECK_FALSE(prLayoutScrollerHeldScrollbar(b.scroller, nullptr, nullptr));

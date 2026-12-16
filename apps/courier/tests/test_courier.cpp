@@ -45,6 +45,7 @@
 #include "apps/courier/sidebar.h"
 #include "apps/courier/tests/courier_fixture.h"
 #include "apps/courier/trace.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/kit_fixture.h"
@@ -789,7 +790,7 @@ TEST_CASE("Quit asks about a draft that cannot be saved, and not about a message
 TEST_CASE("the application's host serves Courier's commands beside its own, and Quit is the host's") {
     Window w("app-host");
     PrApp app{};
-    PrAppHostDesc desc{.app = &app, .name = "courier", .commands = w.c.commands};
+    PrAppHostDesc desc{.app = &app, .clock = &w.f.clock, .name = "courier", .commands = w.c.commands};
     PrAppHost* host = prAppHostCreate(&desc);
     REQUIRE(host != nullptr);
     CHECK(prCommandRegistryFind(w.c.commands, "app.quit") != kPrCommandMissing);
@@ -1231,12 +1232,13 @@ TEST_CASE("Courier shows the mail kept from before at once, while it cannot reac
 // A test web fetcher: an intercepting fetcher on its own null network, whose loop the test runs. It answers style sheet
 // requests with a style sheet and any other request with a one-pixel image, and records the requested URLs.
 struct RemoteWeb {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrFetchNetwork* fetcher = nullptr;
     Array<String> urls;
 
-    RemoteWeb() {
-        PrFetchInterceptDesc desc{.net = net, .request = answer, .context = this};
+    // Its fetches are timed on `clock`, the page's.
+    explicit RemoteWeb(const PrClock* clock) {
+        PrFetchInterceptDesc desc{.net = net, .clock = clock, .request = answer, .context = this};
         fetcher = prFetchInterceptCreate(&desc);
     }
 
@@ -1274,12 +1276,13 @@ struct RemoteWeb {
 
 TEST_CASE("Courier shows a message's HTML in a page, with images from its parts, and from the web on request") {
     Window w("html");
-    RemoteWeb web;
+    RemoteWeb web(&w.f.clock);
     PrFontFamily sans{.generic = PrFontGeneric_SansSerif};
     PrFontStyle style = prFontStyleDefault();
     PrTextFontDesc fontDesc{.set = w.f.fonts, .families = &sans, .familyCount = 1, .style = style};
     PrTextFont* font = prTextFontCreate(&fontDesc);
     HtmlReaderDesc desc;
+    desc.clock = &w.f.clock;
     desc.font = font;
     desc.shaper = w.f.shaper;
     desc.compositor = w.f.compositor;
@@ -1615,7 +1618,7 @@ TEST_CASE("a message that the server refuses waits among the problems, for the u
     readStore(w.c);
     CHECK(w.c.toSend == 1);
     // Refused for good, it is held for the user.
-    prNetNullAdvance(w.net, kPrMailSendRetryFirstSeconds);
+    prNetNullAdvance(w.net, kPrMailSendRetryFirstMilliseconds);
     w.signInSmtp();
     CHECK(w.serveSmtp("250 ok\r\n") == "RCPT TO:<ann@example.com>\r\n");
     w.serveSmtp("550 5.1.1 no such user\r\n");
@@ -1723,7 +1726,7 @@ TEST_CASE("a message whose connection closed before the server confirmed it wait
     CHECK(heldMessages(w.c).isEmpty());
     CHECK(w.c.problems.last().text == "the connection closed before the server confirmed the message; it is tried again shortly");
     // It goes again once the delay ends, which may make a duplicate, and loses nothing.
-    prNetNullAdvance(w.net, kPrMailSendRetryFirstSeconds);
+    prNetNullAdvance(w.net, kPrMailSendRetryFirstMilliseconds);
     w.signInSmtp();
     w.serveSmtp("250 ok\r\n");
     w.serveSmtp("250 ok\r\n");
@@ -1958,7 +1961,7 @@ TEST_CASE("an account that the open draft is from stays until the draft is sent,
     CHECK(autosavesOf(w) == 1);
 }
 
-TEST_CASE("Courier saves an open draft that changed once kAutosaveSeconds pass since its last save") {
+TEST_CASE("Courier saves an open draft that changed once kAutosaveMilliseconds pass since its last save") {
     Window w("autosave");
     w.addFolder("INBOX");
     w.addFolder("Drafts", "\\HasNoChildren \\Drafts");
@@ -1975,12 +1978,12 @@ TEST_CASE("Courier saves an open draft that changed once kAutosaveSeconds pass s
     uint32_t before = appends();
     // A change is not saved while the time has not passed.
     w.c.draft.subject = "Notes";
-    w.c.draftSavedAt = prTimeMonotonicMilliseconds();
+    w.c.draftSavedAt = prClockNow(w.c.clock);
     w.f.frame();
     w.run();
     CHECK(appends() == before);
     // Once it has, the next frame saves it, without the user asking.
-    w.c.draftSavedAt -= kAutosaveSeconds * 1000;
+    w.f.time += kAutosaveMilliseconds;
     w.f.frame();
     w.run();
     CHECK(appends() == before + 1);
@@ -2003,9 +2006,9 @@ TEST_CASE("Courier saves a draft to Drafts, once for each change, and continues 
     REQUIRE(w.c.composing);
     // While a draft is open, Courier asks for a frame by the time of its next autosave, so that it is saved even if
     // nothing else redraws.
-    double frameTime = prUiOutput(w.f.ui).frameTime;
-    CHECK(frameTime > w.f.time);
-    CHECK(frameTime <= w.f.time + kAutosaveSeconds);
+    PrClockTime frameTime = prUiOutput(w.f.ui).frameTime;
+    CHECK(frameTime > w.f.now());
+    CHECK(frameTime <= w.f.now() + kAutosaveMilliseconds);
     String id = w.c.draft.messageId;
     CHECK(!id.isEmpty());
     // The draft is dated when it starts, and its saves carry that date.
@@ -2228,6 +2231,7 @@ TEST_CASE("Courier views an image attachment in the reader, from the message's p
     PrTextFontDesc fontDesc{.set = w.f.fonts, .families = &sans, .familyCount = 1, .style = prFontStyleDefault()};
     PrTextFont* font = prTextFontCreate(&fontDesc);
     HtmlReaderDesc desc;
+    desc.clock = &w.f.clock;
     desc.font = font;
     desc.shaper = w.f.shaper;
     desc.compositor = w.f.compositor;
@@ -2875,7 +2879,7 @@ TEST_CASE("a failure of the engine is a problem, which the status line counts, a
 
 TEST_CASE("the folder pane is a tree: roles at the top, the rest under their parents, which fold, as the keys walk it") {
     Window w("tree");
-    w.f.build = [&w](PrLayoutNode root) { buildCourier(w.c, root, PrVec2{800, 600}, w.f.time); };
+    w.f.build = [&w](PrLayoutNode root) { buildCourier(w.c, root, PrVec2{800, 600}); };
     w.addFolder("INBOX");
     w.addFolder("[Gmail]", "\\HasChildren \\Noselect");
     w.addFolder("[Gmail]/Drafts", "\\HasNoChildren \\Drafts");
@@ -3174,7 +3178,7 @@ TEST_CASE("a sender's avatar names them by their name, or by their address, with
 
 TEST_CASE("the reader shows a sender's photo, a logo only where DMARC passed, and queues what the cache lacks") {
     Window w("avatars");
-    PrStorage* cache = prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed);
+    PrStorage* cache = prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed, systemClock());
     PrDrawRenderer* rasterizer = harnessMemoryRenderer();
     PrImageSvgDesc svgDesc{.rasterizer = rasterizer};
     PrImageCodec* svg = prImageSvgCreate(&svgDesc);

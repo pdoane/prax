@@ -2,6 +2,8 @@
 
 #include "pr/core_posix_thread.h"
 
+#include "pr/perf.h"
+
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -26,6 +28,7 @@ void* PR_NULLABLE begin(void* PR_NULLABLE argument) {
     Start copy = *static_cast<Start*>(argument);
     free(argument);
     copy.run(copy.context);
+    prPerfThreadEnded();
     return nullptr;
 }
 

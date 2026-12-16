@@ -14,6 +14,7 @@
 #include "pr/app.h"
 #include "pr/app_keymap.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/file.h"
 #include "pr/layout_style.h"
@@ -54,6 +55,10 @@ typedef struct PrTextEditorDesc {
 
     // The application, which gives the clipboard and wakes for language servers, or null for none.
     PrApp* PR_NULLABLE app;
+
+    // The clock that times the editor's work in turns, as a long file loads, and its waits for language servers to
+    // exit. It must outlive the editor.
+    const PrClock* clock;
 
     // The file system of the documents' files, which outlives the editor, or null for an editor only of texts of no
     // file, which opens and saves no file.

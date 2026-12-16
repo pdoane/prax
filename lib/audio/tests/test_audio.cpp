@@ -4,7 +4,11 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 extern "C" int prTestAudioCApi(void);
 
@@ -16,7 +20,7 @@ namespace {
 struct Renders {
     PrAudioOutput* output;
     Array<uint32_t> frames;
-    Array<double> times;
+    Array<PrClockTime> times;
 };
 
 } // namespace
@@ -35,9 +39,10 @@ TEST_CASE("a backend's name round trips, ignoring case") {
     CHECK(prBackendFromName(prAudioOutputSelectInterface(), "nothing") == PrAudioOutputBackend_Count);
 }
 
-TEST_CASE("a memory output keeps what it renders, at the pace of the system's clock" *
+TEST_CASE("a memory output keeps what it renders on its own thread, at the pace of its clock" *
         doctest::skip(!prThreadSupported())) {
-    PrAudioOutput* output = prAudioOutputCreate(PrAudioOutputBackend_Memory, PrAudioFormat{48000, 2});
+    TestClock clock;
+    PrAudioOutput* output = prAudioOutputCreate(PrAudioOutputBackend_Memory, PrAudioFormat{48000, 2}, clock.get());
     REQUIRE(output != nullptr);
     CHECK(prAudioOutputLatency(output) == 0);
     CHECK(!prAudioOutputIsHostPaced(output));
@@ -45,25 +50,22 @@ TEST_CASE("a memory output keeps what it renders, at the pace of the system's cl
         for (uint32_t i = 0; i < frames * 2; ++i)
             samples[i] = 0.5f;
     };
-    double started = prTimeMonotonicMilliseconds();
     REQUIRE(prAudioOutputStart(output, render, nullptr));
-    prThreadSleep(100);
+    prClockManualAdvance(clock.get(), 100);
     prAudioOutputStop(output);
-    double elapsed = prTimeMonotonicMilliseconds() - started;
     // The output holds every frame of the time that it ran, however late its thread ran.
     uint64_t frames = prAudioMemoryFrameCount(output);
-    REQUIRE(frames >= 4800);
-    CHECK(double(frames) <= elapsed / 1000 * 48000);
+    CHECK(frames == 4800);
     CHECK(prAudioMemorySamples(output)[frames * 2 - 1] == 0.5f);
     prAudioOutputDestroy(output);
 }
 
 TEST_CASE("a memory output that its host paces renders on the host's thread as its clock moves") {
-    PrAudioOutput* output = prAudioMemoryCreate(PrAudioFormat{48000, 1}, PrAudioMemoryPace_Host);
+    TestClock clock;
+    PrAudioOutput* output = prAudioMemoryCreate(PrAudioFormat{48000, 1}, PrAudioMemoryPace_Host, clock.get());
     CHECK(prAudioOutputIsHostPaced(output));
-    CHECK(prAudioOutputNow(output) == 0);
-    prAudioMemoryAdvance(output, 1000);
-    CHECK(prAudioOutputNow(output) == 1000);
+    // A stopped output's time is its clock's.
+    CHECK(prAudioOutputNow(output) == clock.at(kTestMilliseconds));
     Renders renders{.output = output};
     PrAudioRenderFn render = [](void* context, float* samples, uint32_t frames) {
         Renders* r = static_cast<Renders*>(context);
@@ -74,20 +76,21 @@ TEST_CASE("a memory output that its host paces renders on the host's thread as i
     };
     REQUIRE(prAudioOutputStart(output, render, &renders));
     CHECK(renders.frames.isEmpty());
-    prAudioMemoryAdvance(output, 1100);
+    prClockManualAdvance(clock.get(), 100);
+    prAudioMemoryAdvance(output, prClockNow(clock.get()));
     uint64_t total = 0;
     for (uint32_t i = 0; i < renders.frames.count(); ++i) {
         // Each render begins where the frames before it end.
-        CHECK(renders.times[i] == doctest::Approx(1000 + double(total) / 48));
+        CHECK(renders.times[i] - clock.at(kTestMilliseconds) == doctest::Approx(double(total) / 48));
         total += renders.frames[i];
     }
     CHECK(total == 4800);
-    CHECK(prAudioOutputNow(output) == doctest::Approx(1100));
+    CHECK(prAudioOutputNow(output) - clock.at(kTestMilliseconds + 100) == doctest::Approx(0));
     prAudioOutputStop(output);
     CHECK(prAudioMemoryFrameCount(output) == 4800);
-    // A stopped output's clock moves anywhere, and renders nothing.
-    prAudioMemoryAdvance(output, 0);
-    CHECK(prAudioOutputNow(output) == 0);
+    // A stopped output renders nothing.
+    prClockManualAdvance(clock.get(), 100);
+    prAudioMemoryAdvance(output, prClockNow(clock.get()));
     CHECK(prAudioMemoryFrameCount(output) == 4800);
     prAudioOutputDestroy(output);
 }

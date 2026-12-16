@@ -148,12 +148,13 @@ PrAudioFormat formatOf(const PrAudioOutput* output) {
 
 using namespace pr_impl;
 
-PrAudioOutput* PR_NULLABLE prAudioWindowsCreate(PrAudioFormat format) {
+PrAudioOutput* PR_NULLABLE prAudioWindowsCreate(PrAudioFormat format, const PrClock* clock) {
     CO_MTA_USAGE_COOKIE apartment = nullptr;
     if (FAILED(CoIncrementMTAUsage(&apartment)))
         return nullptr;
     WindowsOutput* output = allocZeroed<WindowsOutput>();
     output->format = format;
+    output->clock = clock;
     output->destroyFn = destroy;
     output->formatFn = formatOf;
     output->startFn = start;

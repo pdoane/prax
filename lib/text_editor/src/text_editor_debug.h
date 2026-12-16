@@ -52,6 +52,8 @@ struct TextEditorDebugSession {
 
     RawArray<PrRawString> output;      // the debuggee's last lines of output, oldest first
     PrRawString partial;               // output after its last line feed
+
+    PrClockTime endBy;                 // once the session ends, the time by which its adapter must have exited
 };
 
 // Starts the adapter of `config` by `launcher`, whose threads wake `app`, and launches the debuggee, with breakpoints
@@ -59,7 +61,15 @@ struct TextEditorDebugSession {
 TextEditorDebugSession* textEditorDebugCreate(const TextEditorDebugConfig& config,
     PrProcessLauncher* PR_NULLABLE launcher, PrApp* PR_NULLABLE app);
 
-// Asks the adapter to end the debuggee and to exit, waits a short time for it to, and frees the session.
+// Asks the adapter to end the debuggee and to exit, which it has until a short time after `now` to do
+// (textEditorDebugEnded).
+void textEditorDebugEnd(TextEditorDebugSession* session, PrClockTime now);
+
+// Pumps a session that textEditorDebugEnd ended, and returns true once its adapter exited or its time to passed by
+// `now`, when the session is ready to destroy.
+bool textEditorDebugEnded(TextEditorDebugSession* session, PrClockTime now);
+
+// Frees the session, and ends its adapter at once if it still runs.
 void textEditorDebugDestroy(TextEditorDebugSession* session);
 
 // Gives the client what the adapter sent, and asks for what a new stop shows. Returns true if anything arrived.

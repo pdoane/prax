@@ -18,8 +18,8 @@ using namespace pr;
 
 namespace {
 
-// The seconds that an event for an unknown prompt is held before it is dropped.
-constexpr double kHeldEventMaxAge = 5.0;
+// The milliseconds that an event for an unknown prompt is held before it is dropped.
+constexpr double kHeldEventMaxAge = 5000;
 
 // The longest the visit history grows.
 constexpr size_t kHistoryLimit = 100;

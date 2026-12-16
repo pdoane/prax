@@ -68,8 +68,8 @@ constexpr float kEye = 900;
 // The height of a panel, in px.
 constexpr float kPanelHeight = 400;
 
-// How long a panel takes to come to the front or go back, in seconds.
-constexpr double kTurnSeconds = 0.4;
+// How long a panel takes to come to the front or go back, in milliseconds.
+constexpr double kTurnMilliseconds = 400;
 
 // The tweens of a panel, kept on the row under the example's owner, at the key of the panel times Channel_Count plus
 // the channel. The row exists before the panels' records are made, which need the tweened values.
@@ -349,7 +349,7 @@ void buildApp(void* context, PrKit* kit, PrLayoutNode root) {
     for (uint32_t i = 0; i < kPanels; ++i) {
         bool front = p.chosen == i;
         auto tween = [&](Channel channel, float target) {
-            return prUiTween(ui, row, &kTweenOwner, i * Channel_Count + channel, target, kTurnSeconds, &easeOut);
+            return prUiTween(ui, row, &kTweenOwner, i * Channel_Count + channel, target, kTurnMilliseconds, &easeOut);
         };
         float depth = tween(Channel_Depth, front ? 100.0f : -60.0f * float(i) - 90.0f);
         float rest = tween(Channel_Turn, front ? 0.0f : 0.18f * float(i) - 0.27f);
@@ -402,6 +402,7 @@ void closePanels(Panels& p) {
 // The example in a window: its panels, its UI, the device that it renders on, and its own pipelines.
 struct Window {
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     Panels panels;
 
@@ -431,7 +432,7 @@ struct Window {
     PrGpuTexture background{};      // the background, rendered first when the example provides it as a texture
 
     float time = 0;                 // the background's time in this frame, in seconds
-    double origin = -1;             // the app's time at the first frame
+    PrClockTime origin{};           // the app's time at the first frame, or absent before it
     float pixelRatio = 1;           // this frame's display's
     float height = 0;               // this frame's viewport's, in logical pixels
 };
@@ -618,9 +619,9 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (!openDevice(w))
         return PrAppOutput{.wantsFrame = creatingDevice(w)};
     prGpuSwapChainWait(w.swapChain);
-    if (w.origin < 0)
+    if (prClockTimeIsNone(w.origin))
         w.origin = f->time;
-    w.time = float(f->time - w.origin);
+    w.time = float((f->time - w.origin) / 1000);
     w.pixelRatio = f->display.pixelRatio;
     w.height = f->extent.y;
 
@@ -679,6 +680,7 @@ bool start(void* context, PrApp* app) {
     w.app = app;
     // The picture and the fonts are among the program's resources, and the host records automation in the files.
     w.files = prFileSystemCreate(PrFileBackend_Default);
+    w.clock = prAppClock(app);
     w.resources = prResourcesCreate(PrResourceBackend_Default);
     if (w.files == nullptr || w.resources == nullptr) {
         printError("perspective: the build has no file system, or the program has no resources\n");
@@ -686,10 +688,11 @@ bool start(void* context, PrApp* app) {
         return false;
     }
     w.commands = prCommandRegistryCreate();
-    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, w.clock) : nullptr;
     w.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc host{
         .app = app,
+        .clock = w.clock,
         .name = "perspective",
         .commands = w.commands,
         .net = w.net,
@@ -711,7 +714,7 @@ bool start(void* context, PrApp* app) {
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
     w.tree = prLayoutTreeCreate(&treeDesc);
-    PrLayoutCompositorDesc compositorDesc{};
+    PrLayoutCompositorDesc compositorDesc{.clock = w.clock, };
     w.compositor = prLayoutCompositorCreate(&compositorDesc);
     PrUiDesc uiDesc{.tree = w.tree, .compositor = w.compositor};
     w.ui = prUiCreate(&uiDesc);

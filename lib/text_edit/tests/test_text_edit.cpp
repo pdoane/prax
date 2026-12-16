@@ -4,9 +4,13 @@
 #include "pr/text_edit.h"
 #include "pr/text_edit_command.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestTextEditCApi(void);
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -108,18 +112,22 @@ TEST_CASE("the public header compiles as C") {
 }
 
 TEST_CASE("a caret shows for half a second from its last move, then hides for half a second") {
-    PrTextEditCaretBlink blink = prTextEditCaretBlinkAt(10, 10);
+    PrTextEditCaretBlink blink = prTextEditCaretBlinkAt(manualTime(10000), manualTime(10000));
     CHECK(blink.on);
-    CHECK(blink.next == 10.5);
-    blink = prTextEditCaretBlinkAt(10, 10.75);
+    CHECK(blink.next == manualTime(10500));
+    blink = prTextEditCaretBlinkAt(manualTime(10000), manualTime(10750));
     CHECK(!blink.on);
-    CHECK(blink.next == 11);
-    blink = prTextEditCaretBlinkAt(10, 11.25);
+    CHECK(blink.next == manualTime(11000));
+    blink = prTextEditCaretBlinkAt(manualTime(10000), manualTime(11250));
     CHECK(blink.on);
-    CHECK(blink.next == 11.5);
-    blink = prTextEditCaretBlinkAt(10, 9);
+    CHECK(blink.next == manualTime(11500));
+    blink = prTextEditCaretBlinkAt(manualTime(10000), manualTime(9000));
     CHECK(blink.on);
-    CHECK(blink.next == 10.5);
+    CHECK(blink.next == manualTime(10500));
+    // A caret that never moved blinks from now.
+    blink = prTextEditCaretBlinkAt(prClockTimeNone(), manualTime(3000));
+    CHECK(blink.on);
+    CHECK(blink.next == manualTime(3500));
 }
 
 TEST_CASE("a buffer reads back through chunks wherever the gap stands") {

@@ -229,15 +229,15 @@ TEST_CASE("the public headers compile as C") {
 
 TEST_CASE("a frame's description from a window's frame takes its time, extent, display and preferences") {
     PrAppFrame frame{
-        .time = 2,
-        .delta = 0.5,
+        .time = manualTime(2000),
+        .delta = 500,
         .extent = PrVec2{300, 200},
         .display = {.pixelRatio = 2},
         .preferences = {.scrollbarsTakeSpace = true},
     };
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(&frame);
-    CHECK(desc.time == 2);
-    CHECK(desc.delta == 0.5);
+    CHECK(desc.time == manualTime(2000));
+    CHECK(desc.delta == 500);
     CHECK(desc.extent.x == 300);
     CHECK(!desc.drain);
     frame.drain = true;
@@ -302,7 +302,7 @@ TEST_CASE("a round that reads a node's extent runs again if its layout changes t
     CHECK(read == Array<float>({100, 140}));
     // A frame stops at its limit, whatever the extent.
     width = 180;
-    CHECK(f.frame(1.0 / 60, 1) == 1);
+    CHECK(f.frame(1000.0 / 60, 1) == 1);
 }
 
 TEST_CASE("a frame that drains resolves all of its queued input, past the round limit") {
@@ -544,7 +544,7 @@ TEST_CASE("a press keeps the pointer captured outside its node, and a release ou
     CHECK(drag.moved);
     CHECK(drag.position.x == 300.0f);
     f.up(300, 300);
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     CHECK(dragging);
     CHECK(drag.released);
     CHECK_FALSE(clicked);
@@ -756,17 +756,17 @@ TEST_CASE("hover covers a node's descendants and counts the seconds it lasts") {
     };
     f.frame();
     f.move(100, 100);
-    f.frame(0.5);
+    f.frame(500);
     CHECK(prUiIsHovered(f.ui, panel));
     CHECK_FALSE(prUiIsHovered(f.ui, child));
-    f.frame(0.5);
-    CHECK(prUiHoverSeconds(f.ui, panel) == doctest::Approx(0.5));
+    f.frame(500);
+    CHECK(prUiHoverMilliseconds(f.ui, panel) == doctest::Approx(500));
     // Moving onto the child keeps the panel hovered.
     f.move(20, 20);
-    f.frame(0.5);
+    f.frame(500);
     CHECK(prUiIsHovered(f.ui, child));
-    CHECK(prUiHoverSeconds(f.ui, panel) == doctest::Approx(1.0));
-    CHECK(prUiHoverSeconds(f.ui, child) == doctest::Approx(0.0));
+    CHECK(prUiHoverMilliseconds(f.ui, panel) == doctest::Approx(1000));
+    CHECK(prUiHoverMilliseconds(f.ui, child) == doctest::Approx(0.0));
 }
 
 TEST_CASE("the cursor is the request nearest the pointer's node") {
@@ -918,7 +918,7 @@ TEST_CASE("a key press goes to the nearest claim on the focused node's ancestors
     f.key('F', PrAppModifierFlag_Super);
     f.key('S', PrAppModifierFlag_Super);
     f.key('F', PrAppModifierFlag_Super | PrAppModifierFlag_Shift);
-    f.frame(1.0 / 60, 16);
+    f.frame(1000.0 / 60, 16);
     CHECK(seen == Array<String>({"root save", "field escape", "panel find", "root save"}));
 }
 
@@ -947,7 +947,7 @@ TEST_CASE("a key pressed in a modal dialog reaches the claims within it, and non
     f.key('S', PrAppModifierFlag_Super);
     f.key(PrAppKey_Escape);
     f.key(PrAppKey_Tab);
-    f.frame(1.0 / 60, 16);
+    f.frame(1000.0 / 60, 16);
     // Tab, which nothing inside the dialog claims, moves focus within the dialog.
     CHECK(seen == Array<String>({"dialog escape"}));
     CHECK(prUiFocus(f.ui) != field);
@@ -957,7 +957,7 @@ TEST_CASE("a key pressed in a modal dialog reaches the claims within it, and non
     prUiSetFocus(f.ui, field);
     f.frame();
     f.key('S', PrAppModifierFlag_Super);
-    f.frame(1.0 / 60, 16);
+    f.frame(1000.0 / 60, 16);
     CHECK(seen == Array<String>({"dialog escape", "root save"}));
 }
 
@@ -977,7 +977,7 @@ TEST_CASE("the repeats of a held key route to the claim that took the press, and
     f.push(PrAppEvent{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_Right}});
     f.push(PrAppEvent{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_Right, .repeat = true}});
     f.push(PrAppEvent{.kind = PrAppEventKind_KeyUp, .keyboard = {.key = PrAppKey_Right}});
-    f.frame(1.0 / 60, 16);
+    f.frame(1000.0 / 60, 16);
     // The repeat goes to the claim that took the press, and to no claim further out.
     CHECK(seen == Array<String>({"press", "repeat"}));
 }
@@ -1030,14 +1030,14 @@ TEST_CASE("a captured key goes to the outermost capture on the focus path, ahead
     f.press(20, 20);
     f.key(PrAppKey_Backspace, PrAppModifierFlag_Super);
     f.key(PrAppKey_Enter, PrAppModifierFlag_Super);
-    f.frame(1.0 / 60, 8);
+    f.frame(1000.0 / 60, 8);
     CHECK(seen == Array<String>({"root capture", "panel enter"}));
     // With no focus, only the root's captures and claims are on the path.
     seen.clear();
     f.press(390, 390);
     f.key(PrAppKey_Enter, PrAppModifierFlag_Super);
     f.key(PrAppKey_Backspace, PrAppModifierFlag_Super);
-    f.frame(1.0 / 60, 8);
+    f.frame(1000.0 / 60, 8);
     CHECK(seen == Array<String>({"root capture"}));
 }
 
@@ -1063,7 +1063,7 @@ TEST_CASE("Enter and Space activate the focused pressable node, and text goes to
     f.key(' ');
     f.text("hé");
     f.text("llo");
-    f.frame(1.0 / 60, 8);
+    f.frame(1000.0 / 60, 8);
     CHECK(activations == 3);
     CHECK(typed == "héllo");
 }
@@ -1083,10 +1083,10 @@ TEST_CASE("an activation marked in one round is seen in the next") {
     };
     f.frame();
     mark = true;
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     CHECK(seen == 0);
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     CHECK(seen == 1);
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
 }
@@ -1106,7 +1106,7 @@ TEST_CASE("the wheel scrolls the innermost scroll container, and what it cannot 
     CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(60).raw);
     CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
     // A later gesture: the inner container has 40 px left to scroll, and the outer container takes the other 60 px.
-    f.time += 1;
+    f.time += 1000;
     f.wheel(50, 50, 0, 100);
     f.frame();
     CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(100).raw);
@@ -1135,7 +1135,7 @@ TEST_CASE("gestures keep the container that they first scrolled until a pause, a
     CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(100).raw);
     CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
     // A flick soon after keeps the inner container.
-    f.time += 0.05;
+    f.time += 50;
     f.wheel(50, 50, 0, 0, PrAppScrollPhase_Begin);
     f.wheel(50, 50, 0, 30, PrAppScrollPhase_Change);
     f.frame();
@@ -1143,12 +1143,12 @@ TEST_CASE("gestures keep the container that they first scrolled until a pause, a
     // Momentum that the inner container at its end cannot take keeps nothing, and a flick after a pause in moving
     // chains past it.
     for (int i = 0; i < 20; ++i) {
-        f.time += 0.016;
+        f.time += 16;
         f.wheel(50, 50, 0, 20, PrAppScrollPhase_Momentum);
         f.frame();
     }
     CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
-    f.time += 0.016;
+    f.time += 16;
     f.wheel(50, 50, 0, 0, PrAppScrollPhase_Begin);
     f.wheel(50, 50, 0, 30, PrAppScrollPhase_Change);
     f.frame();
@@ -1222,8 +1222,8 @@ TEST_CASE("a smooth scroll eases to its target over a time that grows with its d
     f.frame();
     auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
     PrLayoutVec target = prLayoutVecFromPx(PrVec2{0, 1000});
-    double time = prLayoutSmoothScrollTime(PrLayoutVec{}, target) / 1000;
-    CHECK(time == doctest::Approx(prF64Sqrt(1000) / 60));
+    double time = prLayoutSmoothScrollTime(PrLayoutVec{}, target);
+    CHECK(time == doctest::Approx(prF64Sqrt(1000) / 60 * 1000));
     prUiScrollTo(f.ui, scroller, target, PrUiScrollBehavior_Smooth);
     PrLayoutVec aim{};
     prUiScrollTarget(f.ui, scroller, &aim);
@@ -1238,7 +1238,7 @@ TEST_CASE("a smooth scroll eases to its target over a time that grows with its d
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
     // A wheel during a smooth scroll stops it where it is.
     prUiScrollTo(f.ui, scroller, PrLayoutVec{}, PrUiScrollBehavior_Smooth);
-    f.frame(0.1);
+    f.frame(100);
     float stopped = offset();
     CHECK(stopped < 1000);
     CHECK(stopped > 0);
@@ -1246,7 +1246,7 @@ TEST_CASE("a smooth scroll eases to its target over a time that grows with its d
     f.wheel(50, 50, 0, 10);
     f.frame(0);
     CHECK(offset() == doctest::Approx(stopped + 10));
-    f.frame(1);
+    f.frame(1000);
     CHECK(offset() == doctest::Approx(stopped + 10));
     // For a user who prefers reduced motion, it moves at once.
     f.preferences.reducedMotion = true;
@@ -1263,7 +1263,7 @@ TEST_CASE("a wheel that turns by lines scrolls smoothly by lines of the default 
     auto notch = [&](float lines) {
         f.push(PrAppEvent{
             .kind = PrAppEventKind_Scroll,
-            .time = f.time,
+            .time = f.now(),
             .scroll = {.position = PrVec2{50, 50}, .delta = PrVec2{0, lines}, .unit = PrAppScrollUnit_Line},
         });
     };
@@ -1274,12 +1274,12 @@ TEST_CASE("a wheel that turns by lines scrolls smoothly by lines of the default 
     CHECK(target.y.raw == prLayoutUnitFromPx(2 * kPrAppScrollLineHeight).raw);
     CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == 0);
     // A notch while the scroll runs goes on from its target.
-    f.frame(0.05);
+    f.frame(50);
     notch(1);
     f.frame(0);
     prUiScrollTarget(f.ui, scroller, &target);
     CHECK(target.y.raw == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
-    f.frame(1);
+    f.frame(1000);
     CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
 }
 
@@ -1314,7 +1314,7 @@ TEST_CASE("keys that no node claims scroll the nearest scroll container that can
     f.key(PrAppKey_PageDown);
     f.frame();
     CHECK(target(outer) == 600);
-    f.frame(2);
+    f.frame(2000);
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, outer).y) == 600);
 }
 
@@ -1406,17 +1406,17 @@ TEST_CASE("a tween moves to its target over its duration and asks for frames whi
     float value = -1;
     f.build = [&] {
         PrLayoutNode node = f.box(f.root, 0, 0, 10, 10);
-        value = prUiTween(f.ui, node, &owner, 1, target, 1.0, nullptr);
+        value = prUiTween(f.ui, node, &owner, 1, target, 1000, nullptr);
     };
     f.frame();
     CHECK(value == 0.0f);
     target = 10;
-    f.frame(0.25);
+    f.frame(250);
     CHECK(value == doctest::Approx(0.0));
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(0.5);
+    f.frame(500);
     CHECK(value == doctest::Approx(5.0));
-    f.frame(0.6);
+    f.frame(600);
     CHECK(value == 10.0f);
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
 }
@@ -1426,16 +1426,16 @@ TEST_CASE("a held press repeats after its delay, at its interval") {
     uint32_t repeats = 0;
     f.build = [&] {
         PrLayoutNode node = f.box(f.root, 0, 0, 50, 50, PrUiFlag_Pressable);
-        repeats += prUiPressRepeats(f.ui, node, 0, 0.5, 0.1);
+        repeats += prUiPressRepeats(f.ui, node, 0, 500, 100);
     };
     f.frame();
     f.down(10, 10);
     f.frame();
     CHECK(repeats == 0);
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(0.45);
+    f.frame(450);
     CHECK(repeats == 0);
-    f.frame(0.3);
+    f.frame(300);
     CHECK(repeats == 3);
 }
 
@@ -2459,7 +2459,7 @@ TEST_CASE("a popup in a viewport of its own has scrollbars that the pointer hove
     // A wheel over the popup scrolls it.
     float dragged = offset();
     f.viewport = viewport;
-    f.time += 1;
+    f.time += 1000;
     f.wheel(100, 120, 0, 60);
     f.frame();
     CHECK(offset() == doctest::Approx(dragged + 60));
@@ -2536,7 +2536,7 @@ TEST_CASE("while a portal that holds the wheel shows, a wheel scrolls only withi
     f.frame();
     CHECK(offset(page) == 0);
     // A wheel over the portal scrolls its list.
-    f.time += 1;
+    f.time += 1000;
     f.move(box.left + 20, box.top + 20);
     f.wheel(box.left + 20, box.top + 20, 0, 60);
     f.frame();
@@ -2544,7 +2544,7 @@ TEST_CASE("while a portal that holds the wheel shows, a wheel scrolls only withi
     CHECK(offset(page) == 0);
     tip = true;
     f.frame();
-    f.time += 1;
+    f.time += 1000;
     PrRect sub = prLayoutRectToPx(prLayoutNodeBounds(f.tree, sublist, PrLayoutCoordinates_Viewport));
     f.move(sub.left + 20, sub.top + 20);
     f.wheel(sub.left + 20, sub.top + 20, 0, 30);
@@ -2555,7 +2555,7 @@ TEST_CASE("while a portal that holds the wheel shows, a wheel scrolls only withi
     open = false;
     tip = false;
     f.frame();
-    f.time += 1;
+    f.time += 1000;
     f.move(300, 300);
     f.wheel(300, 300, 0, 60);
     f.frame();
@@ -2603,7 +2603,7 @@ TEST_CASE("a control reports its gestures to the nearest sink above it, and a nu
         for (PrLayoutNode control : controls)
             prUiEdit(f.ui, control, PrUiEditPhase_Commit);
     };
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     REQUIRE(outer.seen.count() == 1);
     CHECK(outer.seen[0].control == controls[0]);
     REQUIRE(inner.seen.count() == 1);
@@ -2622,7 +2622,7 @@ TEST_CASE("records are found by place in the round and groups by recipe, apart f
             prUiElement(f.ui, f.root, 0, styles[i], 0);
         }
     };
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     // One owner's recipe makes its group once, wherever it is looked up, and another owner's makes its own.
     CHECK(a.made == 1);
     CHECK(b.made == 1);
@@ -2631,15 +2631,15 @@ TEST_CASE("records are found by place in the round and groups by recipe, apart f
         prLayoutStyleRecord(f.tree, styles[1]).groups[PrLayoutGroup_Box]);
     // The first frame has no committed tree to place its lookups by, so the record cache keeps them from the second.
     PrLayoutStyleIndex before[3] = {styles[0], styles[1], styles[2]};
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     uint32_t missed = a.missed + b.missed;
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     CHECK(a.missed + b.missed == missed);
     for (uint32_t i = 0; i < 3; ++i)
         CHECK(styles[i] == before[i]);
     // Forgetting an owner releases what it made, and its next lookups make them again.
     prUiForget(f.ui, &a);
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     CHECK(a.made == 2);
     CHECK(b.made == 1);
 }
@@ -2772,7 +2772,7 @@ TEST_CASE("a subtree whose build read how long the pointer has rested on a node 
             return;
         ++builds;
         prUiTrackBegin(f.ui, tip, nullptr, nullptr);
-        f.box(tip, 0, 0, 10, prUiHoverSeconds(f.ui, anchor) > 0.5 ? 20 : 10);
+        f.box(tip, 0, 0, 10, prUiHoverMilliseconds(f.ui, anchor) > 500 ? 20 : 10);
         prUiTrackEnd(f.ui, tip);
     };
     f.frame();
@@ -2780,10 +2780,10 @@ TEST_CASE("a subtree whose build read how long the pointer has rested on a node 
     CHECK(builds == 1);
     // While the pointer rests on the anchor, each round builds the subtree, which reads the time.
     f.move(10, 10);
-    f.frame(0.25);
+    f.frame(250);
     uint32_t resting = builds;
-    f.frame(0.25);
-    f.frame(0.25);
+    f.frame(250);
+    f.frame(250);
     CHECK(builds >= resting + 2);
     // Once the pointer leaves, the build that saw it leave reads no time, and the next round keeps what it built.
     f.move(400, 400);

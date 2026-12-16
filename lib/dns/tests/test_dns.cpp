@@ -11,7 +11,9 @@
 #include "pr/string.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
+#include "tools/harness/wait.h"
 
 #include "tools/harness/test.h"
 
@@ -46,12 +48,10 @@ struct Fixture {
     PrDnsResolver* resolver = nullptr;
     Array<PrDnsQuery*> queries;
     PrMutex mutex;
-    PrCondition woken;
     Array<Seen> seen;
 
     Fixture() {
         prMutexInit(&mutex);
-        prConditionInit(&woken);
     }
 
     bool open() {
@@ -59,7 +59,7 @@ struct Fixture {
             FAIL("the tests of lib/dns need tools/harness/net_peer.py's servers: ./dev.sh test dns");
             return false;
         }
-        net = prNetSocketsCreate();
+        net = prNetSocketsCreate(manualClock());
         PrHttpDesc desc{.net = net};
         http = prHttpCreate(PrHttpBackend_Default, &desc);
         String url = format("http://127.0.0.1:{}/dns-query", peer.http);
@@ -80,7 +80,6 @@ struct Fixture {
             prNetDestroy(net);
         }
         netPeerReset(&peer);
-        prConditionReset(&woken);
         prMutexReset(&mutex);
     }
 
@@ -95,7 +94,6 @@ struct Fixture {
         }
         Lock lock(&fixture->mutex);
         fixture->seen.push(static_cast<Seen&&>(copy));
-        prConditionBroadcast(&fixture->woken);
     }
 
     // Queries the records of `type` at `name`, on the loop.
@@ -109,15 +107,12 @@ struct Fixture {
         prNetPostBlocking(net, PR_SCOPED_CALLBACK(create));
     }
 
-    // Waits until `count` answers have arrived, or until a timeout.
-    bool waitFor(uint32_t count) {
-        double deadline = prTimeMonotonicMilliseconds() + 10000;
-        Lock lock(&mutex);
-        while (seen.count() < count) {
-            if (!prConditionWaitFor(&woken, &mutex, deadline - prTimeMonotonicMilliseconds()))
-                return false;
-        }
-        return true;
+    // Waits until `count` answers have arrived.
+    void waitFor(uint32_t count) {
+        waitUntil([&] {
+            Lock lock(&mutex);
+            return seen.count() >= count;
+        });
     }
 };
 
@@ -179,7 +174,7 @@ TEST_CASE("a resolver over HTTPS answers with records, a CNAME's chain, and why 
     Fixture f;
     REQUIRE(f.open());
     f.ask("default._bimi.example.com", PrDnsType_Txt);
-    REQUIRE(f.waitFor(1));
+    f.waitFor(1);
     REQUIRE(f.seen[0].error == PrDnsError_None);
     REQUIRE(f.seen[0].records.count() == 1);
     CHECK(f.seen[0].records[0].name == "default._bimi.example.com");
@@ -187,20 +182,20 @@ TEST_CASE("a resolver over HTTPS answers with records, a CNAME's chain, and why 
     CHECK(txtOf(f.seen[0].records[0].data) == "v=BIMI1; l=https://example.com/logo.svg; a=;");
 
     f.ask("Alias.Example.com.", PrDnsType_Txt);
-    REQUIRE(f.waitFor(2));
+    f.waitFor(2);
     REQUIRE(f.seen[1].records.count() == 2);
     CHECK(f.seen[1].records[0].type == PrDnsType_Cname);
     CHECK(f.seen[1].records[1].type == PrDnsType_Txt);
 
     // A record of another name, which a server may add, does not answer the question.
     f.ask("stray.example.com", PrDnsType_Txt);
-    REQUIRE(f.waitFor(3));
+    f.waitFor(3);
     REQUIRE(f.seen[2].records.count() == 1);
     CHECK(f.seen[2].records[0].name == "stray.example.com");
     CHECK(txtOf(f.seen[2].records[0].data) == "mine");
 
     f.ask("_avatars-sec._tcp.example.com", PrDnsType_Srv);
-    REQUIRE(f.waitFor(4));
+    f.waitFor(4);
     REQUIRE(f.seen[3].records.count() == 1);
     PrTextBuffer scratch{};
     PrDnsSrv srv{};
@@ -211,7 +206,7 @@ TEST_CASE("a resolver over HTTPS answers with records, a CNAME's chain, and why 
 
     // The names in a record's data are expanded in full, whatever its type: here an MX record's exchange.
     f.ask("mail.example.com", PrDnsType(15));
-    REQUIRE(f.waitFor(5));
+    f.waitFor(5);
     REQUIRE(f.seen[4].records.count() == 1);
     // The string's own terminator is the name's root label.
     const char mx[] = "\x00\x0a" "\x02" "mx" "\x04" "mail" "\x07" "example" "\x03" "com";
@@ -226,7 +221,7 @@ TEST_CASE("a resolver over HTTPS answers with records, a CNAME's chain, and why 
     f.ask("x.fail.example.com", PrDnsType_Txt);
     f.ask("x.garbled.example.com", PrDnsType_Txt);
     f.ask("a..b", PrDnsType_Txt);
-    REQUIRE(f.waitFor(10));
+    f.waitFor(10);
     Array<PrDnsError> errors;
     for (uint32_t i = 5; i < 10; ++i)
         errors.push(f.seen[i].error);
@@ -257,14 +252,14 @@ TEST_CASE("a query destroyed before its answer is never answered") {
     };
     prNetPostBlocking(f.net, PR_SCOPED_CALLBACK(abandon));
     f.ask("default._bimi.example.com", PrDnsType_Txt);
-    REQUIRE(f.waitFor(1));
+    f.waitFor(1);
     prThreadSleep(50);
     Lock lock(&f.mutex);
     CHECK(f.seen.count() == 1);
 }
 
 TEST_CASE("the POSIX resolver answers queries on several threads, and is destroyed without waiting for them") {
-    PrNet* net = prNetSocketsCreate();
+    PrNet* net = prNetSocketsCreate(manualClock());
     PrDnsResolverDesc desc{.net = net};
     PrDnsResolver* resolver = prDnsResolverCreate(PrDnsResolverBackend_Posix, &desc);
     if (resolver == nullptr) {
@@ -286,12 +281,12 @@ TEST_CASE("the POSIX resolver answers queries on several threads, and is destroy
         }
     };
     prNetPostBlocking(net, PR_SCOPED_CALLBACK(ask));
-    double deadline = prTimeMonotonicMilliseconds() + 5000;
     uint32_t seen = 0;
-    while (seen < 10 && prTimeMonotonicMilliseconds() < deadline) {
+    waitUntil([&] {
         auto check = [&] { seen = answered; };
         prNetPostBlocking(net, PR_SCOPED_CALLBACK(check));
-    }
+        return seen == 10;
+    });
     CHECK(seen == 10);
     // Queries that their owner destroys before their answers, and then the resolver and the loop.
     auto abandon = [&] {
@@ -312,7 +307,7 @@ TEST_CASE("the POSIX resolver answers queries on several threads, and is destroy
 }
 
 TEST_CASE("the platform's resolver answers a name that is not a domain name later, on the loop") {
-    PrNet* net = prNetSocketsCreate();
+    PrNet* net = prNetSocketsCreate(manualClock());
     PrDnsResolverDesc desc{.net = net};
     PrDnsResolver* resolver = prDnsResolverCreate(PrDnsResolverBackend_Default, &desc);
     REQUIRE(resolver != nullptr);
@@ -335,12 +330,12 @@ TEST_CASE("the platform's resolver answers a name that is not a domain name late
         duringCreate = answered.arrived;
     };
     prNetPostBlocking(net, PR_SCOPED_CALLBACK(ask));
-    double deadline = prTimeMonotonicMilliseconds() + 5000;
     bool arrived = false;
-    while (!arrived && prTimeMonotonicMilliseconds() < deadline) {
+    waitUntil([&] {
         auto check = [&] { arrived = answered.arrived; };
         prNetPostBlocking(net, PR_SCOPED_CALLBACK(check));
-    }
+        return arrived;
+    });
     CHECK_FALSE(duringCreate);
     CHECK(arrived);
     CHECK(answered.error == PrDnsError_InvalidName);

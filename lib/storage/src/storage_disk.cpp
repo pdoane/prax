@@ -540,7 +540,7 @@ PrStatus applyOps(void* PR_NULLABLE context, const PrStorageSnapshot* snapshot, 
                 durable = true;
                 break;
             case DiskOpKind_Expire:
-                if (found == PrStatus_Ok && storageExpired(meta.expires, prTimeSystemNow()))
+                if (found == PrStatus_Ok && storageExpired(storage, meta.expires))
                     removeRecord(update, batch, key, meta, &scratch);
                 break;
             case DiskOpKind_Use:
@@ -829,7 +829,7 @@ PrStatus readStorage(PrStorage* base, PrStringView key, PrStorageRecord* out) {
             prMutexUnlock(&storage->mutex);
             return PrStatus_NotFound;
         }
-        if (storageExpired(entry.expires, prTimeSystemNow())) {
+        if (storageExpired(storage, entry.expires)) {
             queueRemoval(storage, DiskOpKind_Expire, key, key.size + entry.size);
             unlockAndCommit(storage);
             return PrStatus_NotFound;
@@ -854,7 +854,7 @@ PrStatus readStorage(PrStorage* base, PrStringView key, PrStorageRecord* out) {
     if (status == PrStatus_Ok)
         status = readMeta(snapshot, key, &scratch, &meta);
     uint64_t size = status == PrStatus_Ok ? key.size + meta.size : 0;
-    if (status == PrStatus_Ok && storageExpired(meta.expires, prTimeSystemNow())) {
+    if (status == PrStatus_Ok && storageExpired(storage, meta.expires)) {
         queueRemoval(storage, DiskOpKind_Expire, key, key.size + meta.size);
         unlockAndCommit(storage);
         prStorageSnapshotRelease(snapshot);
@@ -1074,6 +1074,7 @@ PrStatus prStorageDiskCreate(const PrStorageDiskDesc* desc, PrStorage* PR_NULLAB
     storage->limit = desc->limitBytes;
     storage->eviction = desc->eviction;
     storage->pool = desc->pool;
+    storage->clock = desc->clock;
     storage->database = database;
     prMutexInit(&storage->mutex);
     prConditionInit(&storage->committed);

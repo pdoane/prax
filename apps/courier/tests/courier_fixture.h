@@ -44,6 +44,7 @@
 #include "apps/courier/settings.h"
 #include "apps/courier/sidebar.h"
 #include "apps/courier/trace.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/kit_fixture.h"
@@ -428,7 +429,7 @@ struct Window {
     KitFixture f;
     Courier c;
     PrTextFont* font = nullptr;
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     Server server;
     PrMailStore* store = nullptr;
     PrMailSession* PR_NULLABLE session = nullptr;
@@ -449,6 +450,7 @@ struct Window {
         server.net = net;
         c.kit = f.kit;
         c.ui = f.ui;
+        c.clock = &f.clock;
         c.store = store;
         PrFontFamily sans{.generic = PrFontGeneric_SansSerif};
         PrTextFontDesc desc{.set = f.fonts, .families = &sans, .familyCount = 1, .style = prFontStyleDefault()};
@@ -467,7 +469,7 @@ struct Window {
             .smtpPort = 465,
         });
         showAccount(c, account);
-        f.build = [this](PrLayoutNode root) { buildCourier(c, root, PrVec2{1000, 700}, f.time); };
+        f.build = [this](PrLayoutNode root) { buildCourier(c, root, PrVec2{1000, 700}); };
     }
 
     ~Window() {
@@ -674,7 +676,7 @@ constexpr PrStringView kOriginal = "From: Ann <ann@example.com>\r\n"
 // Lets a session's check pass: it connects again if it is offline, as its delay does, and checks its connection
 // otherwise.
 inline void ownerPass(Window& w) {
-    prNetNullAdvance(w.net, kPrMailSessionCheckSeconds);
+    prNetNullAdvance(w.net, kPrMailSessionCheckMilliseconds);
     w.run();
 }
 

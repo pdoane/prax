@@ -31,9 +31,11 @@
 #include "html/src/html_image.h"
 #include "html/src/html_page.h"
 #include "html/tests/support/html_test_fetch.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 #include "tools/harness/texture_await.h"
+#include "tools/harness/wait.h"
 
 #include "tools/harness/test.h"
 
@@ -115,6 +117,7 @@ struct Viewed {
     PrLayoutCompositor* compositor = nullptr;
     PrHtmlView* view = nullptr;
     double now = 0;                 // the page's clock, in milliseconds
+    VariableClock clock{&now};
     uint32_t presented = 0;
     uint32_t wanted = 0;      // the times the compositor came to want a frame
     Array<uint8_t> pixels;    // the last frame presented, 40 by 40
@@ -124,7 +127,7 @@ struct Viewed {
 
     // The resource that answers fetches, and the fetcher that holds them for answer() to answer, if it holds them.
     const Array<uint8_t>* PR_NULLABLE resource = nullptr;
-    TestFetcher fetcher;
+    TestFetcher fetcher{&clock};
 
     // If `images` is given, the host decodes images. If `resource` is given, the host answers every fetch with it,
     // including the fetches of frames. The host answers at once, or when answer() is called if `holds` is set. The page
@@ -142,9 +145,9 @@ struct Viewed {
         prFontSetSetDefaultFamily(fonts, prFontFamilyFromName("Tinos"));
         PrTextFontDesc defaultFontDesc{.set = fonts, .style = prFontStyleDefault()};
         defaultFont = prTextFontCreate(&defaultFontDesc);
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(manualClock());
         host.context = this;
-        host.now = [](void* context) { return static_cast<Viewed*>(context)->now; };
+        host.clock = &clock;
         host.elementState =
                 [](void* context, PrHtmlPage*, const PrDomElement* element, PrDomHostState wanted) -> PrDomHostState {
             bool visited = element == static_cast<Viewed*>(context)->visited;
@@ -165,7 +168,7 @@ struct Viewed {
             fetcher.settle(prHtmlPageAgent(page));
         PrLayoutCompositorDesc compositorDesc{
             .context = this,
-            .now = [](void* PR_NULLABLE context) { return static_cast<Viewed*>(context)->now; },
+            .clock = &clock,
             .present = [](void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
                 Viewed* viewed = static_cast<Viewed*>(context);
                 ++viewed->presented;
@@ -201,6 +204,20 @@ struct Viewed {
         prHtmlViewUpdate(view);
         settle();
     }
+
+    // Gives the view `event` as the platform does, at the time of the page's clock unless the event names its own.
+    PrHtmlViewEventResult input(PrAppEvent event) {
+        if (prClockTimeIsNone(event.time))
+            event.time = clock.at(now);
+        return prHtmlViewEvent(view, &event);
+    }
+
+    // Gives the view each of `events` (input).
+    void send(Span<const PrAppEvent> events) {
+        for (const PrAppEvent& event : events)
+            input(event);
+    }
+    void send(const Array<PrAppEvent>& events) { send(events.span()); }
 
     // Steps the page's clock to the next task of its event loop, and runs the task. Returns false if there is none.
     bool runNextTask() {
@@ -390,14 +407,6 @@ Array<PrAppEvent> press(PrAppKey key, PrAppKeyCode code, const char* text, PrApp
     return Array<PrAppEvent>({down, typed, up});
 }
 
-void send(PrHtmlView* view, Span<const PrAppEvent> events) {
-    for (const PrAppEvent& event : events)
-        prHtmlViewEvent(view, &event);
-}
-void send(PrHtmlView* view, const Array<PrAppEvent>& events) {
-    send(view, events.span());
-}
-
 // Returns the ID of the element at a point of the page's viewport, its local name if it has none, or the empty string.
 String hitAt(Viewed& page, double x, double y) {
     PrDomElement* element = prCssDocumentElementFromPoint(page.document(), x, y);
@@ -411,12 +420,12 @@ String hitAt(Viewed& page, double x, double y) {
 // Sends a press and a release of the primary button at `point`.
 void clickAt(Viewed& page, PrVec2 point) {
     PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = point}};
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     prHtmlViewUpdate(page.view);
     event.kind = PrAppEventKind_PointerDown;
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     event.kind = PrAppEventKind_PointerUp;
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
 }
 
 // The wheel events heard, each as its target's id, its vertical delta, and whether it can be canceled. A listener
@@ -448,8 +457,8 @@ PrDomEventListener wheelRecorder(HeardWheels* heard) {
     };
 }
 
-// Returns a wheel's scroll by `pixels` down at `at`, at `time` in seconds.
-PrAppEvent wheelAt(PrVec2 at, float pixels, double time) {
+// Returns a wheel's scroll by `pixels` down at `at`, at `time`.
+PrAppEvent wheelAt(PrVec2 at, float pixels, PrClockTime time) {
     return PrAppEvent{.kind = PrAppEventKind_Scroll, .time = time, .scroll = {.position = at, .delta = PrVec2{0, pixels}}};
 }
 
@@ -563,7 +572,7 @@ void frameOf(Viewed& page) {
 // A user's wheel down by `pixels` at `point`, which the compositor scrolls, shown in a frame.
 void wheelDown(Viewed& page, PrVec2 point, float pixels) {
     prLayoutCompositorScrollAt(page.compositor, 0, prLayoutVecFromPx(point), prLayoutVecFromPx(PrVec2{0, pixels}),
-        PrLayoutWheelPhase_Unknown, false, page.now);
+        PrLayoutWheelPhase_Unknown, false, page.clock.at(page.now));
     frameOf(page);
 }
 
@@ -703,8 +712,8 @@ TEST_CASE("a view embedded in a slot of another scene commits its document for t
     CHECK(green(15, 15) == 255);
     CHECK(green(25, 25) == 0);
     // A wheel at a point of the document scrolls it in the compositor, from its own scene.
-    PrAppEvent event = wheelAt(PrVec2{5, 5}, 30, 1);
-    prHtmlViewEvent(page.view, &event);
+    PrAppEvent event = wheelAt(PrVec2{5, 5}, 30, page.clock.at(1000));
+    page.input(event);
     CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 30.0);
     prLayoutSceneRelease(scene);
     prLayoutTreeDestroy(outer);
@@ -800,12 +809,12 @@ TEST_CASE("a view routes the pointer to the elements under it") {
 
     // A move hovers at the view's next update.
     PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{10, 10}}};
-    CHECK(prHtmlViewEvent(page.view, &event) == PrHtmlViewEventResult_Handled);
+    CHECK(page.input(event) == PrHtmlViewEventResult_Handled);
     CHECK_FALSE(page.matches("a", ":hover"));
     prHtmlViewUpdate(page.view);
     CHECK(page.matches("a", ":hover"));
     event.pointer.position = PrVec2{10, 60};
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     prHtmlViewUpdate(page.view);
     CHECK_FALSE(page.matches("a", ":hover"));
     CHECK(page.matches("b", ":hover"));
@@ -813,16 +822,16 @@ TEST_CASE("a view routes the pointer to the elements under it") {
     // A press and a release over one element click it; a release over another does not.
     event.pointer.position = PrVec2{10, 10};
     event.kind = PrAppEventKind_PointerDown;
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     CHECK(page.matches("a", ":active"));
     event.kind = PrAppEventKind_PointerUp;
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     CHECK_FALSE(page.matches("a", ":active"));
     event.kind = PrAppEventKind_PointerDown;
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     event.kind = PrAppEventKind_PointerUp;
     event.pointer.position = PrVec2{10, 60};
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     CHECK(heard.types == Array<String>({"mousedown", "mouseup", "click", "mousedown"}));
 }
 
@@ -832,8 +841,8 @@ TEST_CASE("a key fires keydown, a keypress for its text and keyup at the focused
     PrDomEventListener listener = keyRecorder(&heard);
     listenForKeys(page.byId("a"), &listener);
     prHtmlFocus(page.byId("a"), nullptr);
-    send(page.view, press('A', PrAppKeyCode_KeyA, "a"));
-    send(page.view, press('A', PrAppKeyCode_KeyA, "A", PrAppModifierFlag_Shift));
+    page.send(press('A', PrAppKeyCode_KeyA, "a"));
+    page.send(press('A', PrAppKeyCode_KeyA, "A", PrAppModifierFlag_Shift));
     CHECK(heard.events == Array<String>({
         "keydown a 65", "keypress a 97", "keyup a 65", "keydown A 65",
         "keypress A 65", "keyup A 65",
@@ -841,9 +850,9 @@ TEST_CASE("a key fires keydown, a keypress for its text and keyup at the focused
 
     // A shortcut types no text, and a canceled keydown drops the text of its key.
     heard.events.clear();
-    send(page.view, press('A', PrAppKeyCode_KeyA, "a", PrAppModifierFlag_Control));
+    page.send(press('A', PrAppKeyCode_KeyA, "a", PrAppModifierFlag_Control));
     heard.cancelKeydown = true;
-    send(page.view, press('1', PrAppKeyCode_Digit1, "1"));
+    page.send(press('1', PrAppKeyCode_Digit1, "1"));
     CHECK(heard.events == Array<String>({"keydown a 65", "keyup a 65", "keydown 1 49", "keyup 1 49"}));
 }
 
@@ -869,7 +878,7 @@ TEST_CASE("the first focusable element with autofocus is focused at the next ren
 
 TEST_CASE("typing in a textarea fires beforeinput and input around the edit") {
     EditedArea e("<textarea id=t>ab</textarea>");
-    send(e.page.view, press('C', PrAppKeyCode_KeyC, "c"));
+    e.page.send(press('C', PrAppKeyCode_KeyC, "c"));
     CHECK(valueOf(e.area) == "abc");
     CHECK(e.heard.events == Array<String>({"beforeinput insertText [c]", "input insertText [c]"}));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 3);
@@ -878,7 +887,7 @@ TEST_CASE("typing in a textarea fires beforeinput and input around the edit") {
 TEST_CASE("a canceled beforeinput leaves a textarea's value as it was") {
     EditedArea e("<textarea id=t>ab</textarea>");
     e.heard.cancel = true;
-    send(e.page.view, press('C', PrAppKeyCode_KeyC, "c"));
+    e.page.send(press('C', PrAppKeyCode_KeyC, "c"));
     CHECK(valueOf(e.area) == "ab");
     CHECK(e.heard.events == Array<String>({"beforeinput insertText [c]"}));
 }
@@ -889,11 +898,11 @@ TEST_CASE("Left and Right move as a right-to-left textarea shows its text") {
         String html = format("<meta charset=utf-8><textarea id=t dir={}>\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d</textarea>", dir);
         EditedArea e(html);
         CHECK(prHtmlTextControlSelectionStart(e.area) == 4);
-        send(e.page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+        e.page.send(press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
         CHECK(prHtmlTextControlSelectionStart(e.area) == 3);
-        send(e.page.view, press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
+        e.page.send(press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
         CHECK(prHtmlTextControlSelectionStart(e.area) == 4);
-        send(e.page.view, press(PrAppKey_Home, PrAppKeyCode_Home, ""));
+        e.page.send(press(PrAppKey_Home, PrAppKeyCode_Home, ""));
         CHECK(prHtmlTextControlSelectionStart(e.area) == 0);
     }
 }
@@ -902,107 +911,107 @@ TEST_CASE("the arrows run through a textarea's text in order, whatever its direc
     EditedArea e("<meta charset=utf-8><textarea id=t>abc \xd7\x90\xd7\x91\xd7\x92 def</textarea>");
     prHtmlTextControlSetSelectionRange(e.area, 3, 3, PrDomSelectionDirection_None);
     for (uint32_t expected = 4; expected <= 8; ++expected) {
-        send(e.page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+        e.page.send(press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
         CHECK(prHtmlTextControlSelectionStart(e.area) == expected);
     }
-    send(e.page.view, press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
+    e.page.send(press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 7);
 }
 
 TEST_CASE("each paragraph of a textarea with dir=auto decides which way its arrows go") {
     EditedArea e("<meta charset=utf-8><textarea id=t dir=auto>abc\n\xd7\x90\xd7\x91\xd7\x92</textarea>");
     prHtmlTextControlSetSelectionRange(e.area, 5, 5, PrDomSelectionDirection_None);
-    send(e.page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+    e.page.send(press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 4);
     prHtmlTextControlSetSelectionRange(e.area, 1, 1, PrDomSelectionDirection_None);
-    send(e.page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+    e.page.send(press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 2);
 }
 
 TEST_CASE("a masked right-to-left input moves as it shows, and a word motion goes to its end") {
     EditedArea e("<input id=t type=password dir=rtl value=abc>");
     prHtmlTextControlSetSelectionRange(e.area, 3, 3, PrDomSelectionDirection_None);
-    send(e.page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+    e.page.send(press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 2);
     Array<PrAppEvent> word = press(PrAppKey_Right, PrAppKeyCode_ArrowRight, "");
     for (PrAppEvent& event : word)
         event.modifiers = PrAppModifierFlag_Alt;
-    send(e.page.view, word);
+    e.page.send(word);
     CHECK(prHtmlTextControlSelectionStart(e.area) == 0);
 }
 
 TEST_CASE("a textarea under a transform keeps its column between lines") {
     EditedArea e("<textarea id=t style='transform: translateX(50px) rotate(10deg) scale(2)'>abc\ndef\nghi</textarea>");
     prHtmlTextControlSetSelectionRange(e.area, 1, 1, PrDomSelectionDirection_None);
-    send(e.page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    e.page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 5);
-    send(e.page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    e.page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 9);
 }
 
 TEST_CASE("the arrows follow the lines of a vertical textarea") {
     EditedArea e("<textarea id=t style='writing-mode: vertical-rl'>abc\ndef</textarea>");
     CHECK(prHtmlTextControlSelectionStart(e.area) == 7);
-    send(e.page.view, press(PrAppKey_Up, PrAppKeyCode_ArrowUp, ""));
+    e.page.send(press(PrAppKey_Up, PrAppKeyCode_ArrowUp, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 6);
-    send(e.page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+    e.page.send(press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 2);
-    send(e.page.view, press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
+    e.page.send(press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 6);
 }
 
 TEST_CASE("Backspace in a textarea takes one code point, and an emoji sequence whole") {
     EditedArea hebrew("<meta charset=utf-8><textarea id=t>\xd7\xa9\xd6\xb8</textarea>");
-    send(hebrew.page.view, press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
+    hebrew.page.send(press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
     CHECK(valueOf(hebrew.area) == "\xd7\xa9");
     EditedArea latin("<meta charset=utf-8><textarea id=t>e\xcc\x81</textarea>");
-    send(latin.page.view, press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
+    latin.page.send(press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
     CHECK(valueOf(latin.area) == "e");
     EditedArea emoji("<meta charset=utf-8><textarea id=t>\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x92\xbb</textarea>");
-    send(emoji.page.view, press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
+    emoji.page.send(press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
     CHECK(valueOf(emoji.area) == "");
 }
 
 TEST_CASE("keys move in a textarea by grapheme cluster, and Enter inserts a line break") {
     EditedArea e("<meta charset=utf-8><textarea id=t>ae\xcc\x81z</textarea>");
-    send(e.page.view, press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
+    e.page.send(press(PrAppKey_Left, PrAppKeyCode_ArrowLeft, ""));
     CHECK(prHtmlTextControlSelectionStart(e.area) == 3);
-    send(e.page.view, press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
+    e.page.send(press(PrAppKey_Backspace, PrAppKeyCode_Backspace, ""));
     CHECK(valueOf(e.area) == "aez");
-    send(e.page.view, press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
+    e.page.send(press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
     CHECK(valueOf(e.area) == "ae\nz");
-    send(e.page.view, press(PrAppKey_Delete, PrAppKeyCode_Delete, ""));
+    e.page.send(press(PrAppKey_Delete, PrAppKeyCode_Delete, ""));
     CHECK(valueOf(e.area) == "ae\n");
 }
 
 TEST_CASE("undo reverts a run of typing in a textarea, and setting the value empties the history") {
     EditedArea e("<textarea id=t>a</textarea>");
-    send(e.page.view, press('B', PrAppKeyCode_KeyB, "b"));
-    send(e.page.view, press('C', PrAppKeyCode_KeyC, "c"));
+    e.page.send(press('B', PrAppKeyCode_KeyB, "b"));
+    e.page.send(press('C', PrAppKeyCode_KeyC, "c"));
     CHECK(valueOf(e.area) == "abc");
-    send(e.page.view, press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super));
+    e.page.send(press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super));
     CHECK(valueOf(e.area) == "a");
-    send(e.page.view, press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super | PrAppModifierFlag_Shift));
+    e.page.send(press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super | PrAppModifierFlag_Shift));
     CHECK(valueOf(e.area) == "abc");
 
     PrHtmlTextAreaElement* area = prHtmlTextAreaElementQuery(prDomNodeAsEventTarget(prDomElementAsNode(e.area)));
     prHtmlTextAreaElementSetValue(area, "set");
-    send(e.page.view, press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super));
+    e.page.send(press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super));
     CHECK(valueOf(e.area) == "set");
 }
 
 TEST_CASE("a composition marks its text in a textarea, and commits it once, ahead of compositionend") {
     EditedArea e("<textarea id=t>a</textarea>");
     PrAppEvent update{.kind = PrAppEventKind_CompositionUpdate, .input = {.text = "k"}};
-    prHtmlViewEvent(e.page.view, &update);
+    e.page.input(update);
     CHECK(valueOf(e.area) == "ak");
     update.input.text = "\xe3\x81\x8b";
-    prHtmlViewEvent(e.page.view, &update);
+    e.page.input(update);
     CHECK(valueOf(e.area) == "a\xe3\x81\x8b");
     PrAppEvent end{.kind = PrAppEventKind_CompositionEnd, .input = {.text = "\xe3\x81\x8b"}};
-    prHtmlViewEvent(e.page.view, &end);
+    e.page.input(end);
     PrAppEvent committed{.kind = PrAppEventKind_Text, .input = {.text = "\xe3\x81\x8b"}};
-    prHtmlViewEvent(e.page.view, &committed);
+    e.page.input(committed);
     CHECK(valueOf(e.area) == "a\xe3\x81\x8b");
     CHECK(e.heard.events == Array<String>({
         "compositionstart",
@@ -1019,7 +1028,7 @@ TEST_CASE("a composition marks its text in a textarea, and commits it once, ahea
         "compositionend",
     }));
     // Only the commit is a step of the history.
-    send(e.page.view, press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super));
+    e.page.send(press('Z', PrAppKeyCode_KeyZ, "", PrAppModifierFlag_Super));
     CHECK(valueOf(e.area) == "a");
 }
 
@@ -1029,10 +1038,10 @@ TEST_CASE("a drag in a textarea extends its selection from the press") {
     clickAt(e.page, PrVec2{6, 8});
     uint32_t start = prHtmlTextControlSelectionStart(e.area);
     PrAppEvent event{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{6, 8}}};
-    prHtmlViewEvent(e.page.view, &event);
+    e.page.input(event);
     event.kind = PrAppEventKind_PointerMove;
     event.pointer.position = PrVec2{60, 8};
-    prHtmlViewEvent(e.page.view, &event);
+    e.page.input(event);
     CHECK(prHtmlTextControlSelectionStart(e.area) == start);
     CHECK(prHtmlTextControlSelectionEnd(e.area) > start);
 }
@@ -1044,14 +1053,14 @@ TEST_CASE("a text control's multi-click selects a word, a line, and the text") {
     for (uint32_t clicks : kClickCounts) {
         CAPTURE(clicks);
         PrAppEvent event{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 8}, .clicks = 1}};
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         event.kind = PrAppEventKind_PointerUp;
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         event.kind = PrAppEventKind_PointerDown;
         event.pointer.clicks = clicks;
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         event.kind = PrAppEventKind_PointerUp;
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         CHECK(prHtmlTextControlSelectionStart(e.area) == 0);
         CHECK(prHtmlTextControlSelectionEnd(e.area) == (clicks == 2 ? 5 : clicks == 3 ? 10 : 16));
     }
@@ -1062,9 +1071,9 @@ TEST_CASE("the keys of a text control move by line and by word, and delete by wo
     e.page.settle();
     auto key = [&](PrAppKey k, PrAppModifierFlags modifiers = 0) {
         PrAppEvent event{.kind = PrAppEventKind_KeyDown, .modifiers = modifiers, .keyboard = {.key = k}};
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         event.kind = PrAppEventKind_KeyUp;
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
     };
     prHtmlTextControlSetSelectionRange(e.area, 0, 0, PrDomSelectionDirection_None);
     key(PrAppKey_Down);
@@ -1088,9 +1097,9 @@ TEST_CASE("a view asks for frames until a selection that a press made is shown, 
     const uint32_t kClickCounts[] = {1u, 2u};
     for (uint32_t clicks : kClickCounts) {
         PrAppEvent event{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 8}, .clicks = clicks}};
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         event.kind = PrAppEventKind_PointerUp;
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
     }
     CHECK(prHtmlTextControlSelectionEnd(e.area) > prHtmlTextControlSelectionStart(e.area));
     // The press is a change, then a job, and then the job's scene, which shows the selection.
@@ -1108,7 +1117,7 @@ TEST_CASE("typing keeps the caret in view") {
     CHECK(prCssElementScrollLeft(e.area) == 0);
     for (char c : String("a long value that overflows the field")) {
         char text[2] = {c, 0};
-        send(e.page.view, press(PrAppKey(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c), PrAppKeyCode_KeyA, text));
+        e.page.send(press(PrAppKey(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c), PrAppKeyCode_KeyA, text));
         e.page.settle();
         e.page.settle();
     }
@@ -1122,7 +1131,7 @@ TEST_CASE("a textarea scrolls to a caret that typing moves past its last line") 
     e.page.settle();
     e.page.settle();
     for (uint32_t i = 0; i < 8; ++i) {
-        send(e.page.view, press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
+        e.page.send(press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
         e.page.settle();
         e.page.settle();
     }
@@ -1140,9 +1149,9 @@ TEST_CASE("a host that paints the document itself shows a selection at once, wit
     const uint32_t kClickCounts[] = {1u, 2u};
     for (uint32_t clicks : kClickCounts) {
         PrAppEvent event{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 8}, .clicks = clicks}};
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         event.kind = PrAppEventKind_PointerUp;
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
     }
     REQUIRE(prHtmlTextControlSelectionEnd(e.area) == 5);
     CHECK(prLayoutNodeHighlights(tree, text, nullptr, 0) == 0);
@@ -1156,10 +1165,12 @@ TEST_CASE("a host that paints the document itself shows a selection at once, wit
 
 TEST_CASE("a caret asks for a frame when it next blinks, and comes into view as it moves") {
     EditedArea e("<style>body { margin: 0 }</style><input id=t style='width: 40px' value='a long value that overflows'>");
+    // The caret blinks by the time of the frames that the host posts.
+    prHtmlViewSetTime(e.page.view, e.page.clock.at(e.page.now));
     e.page.settle();
-    CHECK(prHtmlViewOutput(e.page.view).frameTime != 0);
+    CHECK(!prClockTimeIsNone(prHtmlViewOutput(e.page.view).frameTime));
     PrAppEvent event{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_End}};
-    prHtmlViewEvent(e.page.view, &event);
+    e.page.input(event);
     e.page.settle();
     e.page.settle();
     CHECK(prCssElementScrollLeft(e.area) > 0);
@@ -1167,7 +1178,7 @@ TEST_CASE("a caret asks for a frame when it next blinks, and comes into view as 
     e.page.settle();
     e.page.settle();
     CHECK(!prHtmlViewOutput(e.page.view).wantsFrame);
-    CHECK(prHtmlViewOutput(e.page.view).frameTime == 0);
+    CHECK(prClockTimeIsNone(prHtmlViewOutput(e.page.view).frameTime));
 }
 
 TEST_CASE("an empty control shows its placeholder, until it has a value") {
@@ -1177,7 +1188,7 @@ TEST_CASE("an empty control shows its placeholder, until it has a value") {
     PrLayoutNode text = prCssPresentationFieldText(presentation, e.area);
     REQUIRE(text != kPrLayoutNodeNone);
     CHECK(prLayoutNodeText(prCssPresentationTree(presentation), text) == "Say something");
-    send(e.page.view, press('H', PrAppKeyCode_KeyH, "h"));
+    e.page.send(press('H', PrAppKeyCode_KeyH, "h"));
     e.page.settle();
     text = prCssPresentationFieldText(presentation, e.area);
     CHECK(prLayoutNodeText(prCssPresentationTree(presentation), text) == "h");
@@ -1243,14 +1254,16 @@ TEST_CASE("cut, copy and paste use the clipboard, and fire events that can take 
         done(pendingContext, PrStatus_Ok, text);
     };
     EditedArea e("<textarea id=t>one two</textarea>");
+    // The application's clock is the page's, as it is when its events reach the page.
+    app.clock = &e.page.clock;
     auto runTasks = [&] { e.page.fetcher.settle(prHtmlPageAgent(e.page.page)); };
     prHtmlViewSetWindow(e.page.view, &window);
     e.page.settle();
     auto command = [&](PrAppKey key) {
         PrAppEvent event{.kind = PrAppEventKind_KeyDown, .modifiers = PrAppModifierFlag_Super, .keyboard = {.key = key}};
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
         event.kind = PrAppEventKind_KeyUp;
-        prHtmlViewEvent(e.page.view, &event);
+        e.page.input(event);
     };
     prHtmlTextControlSetSelectionRange(e.area, 0, 3, PrDomSelectionDirection_None);
     command('C');
@@ -1268,7 +1281,7 @@ TEST_CASE("cut, copy and paste use the clipboard, and fire events that can take 
     CHECK(valueOf(e.area) == "pasted two");
     // A paste that the user chose from a menu inserts at the caret.
     PrAppEvent chosen{.kind = PrAppEventKind_Paste, .input = {.text = "!"}};
-    prHtmlViewEvent(e.page.view, &chosen);
+    e.page.input(chosen);
     CHECK(valueOf(e.area) == "pasted! two");
 
     // A listener takes over a copy by canceling it and setting the event's data, and refuses a paste by canceling it.
@@ -1305,7 +1318,7 @@ TEST_CASE("cut, copy and paste use the clipboard, and fire events that can take 
 
 TEST_CASE("a read-only textarea takes no text") {
     EditedArea e("<textarea id=t readonly>ab</textarea>");
-    send(e.page.view, press('C', PrAppKeyCode_KeyC, "c"));
+    e.page.send(press('C', PrAppKeyCode_KeyC, "c"));
     CHECK(valueOf(e.area) == "ab");
 }
 
@@ -1347,7 +1360,7 @@ TEST_CASE("without a focused element, keys go to the body") {
     HeardKeys heard;
     PrDomEventListener listener = keyRecorder(&heard);
     listenForKeys(page.byId("body"), &listener);
-    send(page.view, press(PrAppKey_Escape, PrAppKeyCode_Escape, ""));
+    page.send(press(PrAppKey_Escape, PrAppKeyCode_Escape, ""));
     CHECK(heard.events == Array<String>({"keydown Escape 27", "keyup Escape 27"}));
 }
 
@@ -1357,31 +1370,31 @@ TEST_CASE("Enter activates a focused button or link as it goes down, and Space a
     PrDomEventListener listener = keyRecorder(&heard);
     listenForKeys(page.byId("b"), &listener);
     prHtmlFocus(page.byId("b"), nullptr);
-    send(page.view, press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
+    page.send(press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
     CHECK(heard.events == Array<String>({"keydown Enter 13", "keypress Enter 13", "click", "keyup Enter 13"}));
 
     heard.events.clear();
     Array<PrAppEvent> space = press(' ', PrAppKeyCode_Space, " ");
-    send(page.view, space.span().slice(0, 2));
+    page.send(space.span().slice(0, 2));
     CHECK(page.matches("b", ":active"));
-    send(page.view, space.span().from(2));
+    page.send(space.span().from(2));
     CHECK_FALSE(page.matches("b", ":active"));
     CHECK(heard.events == Array<String>({"keydown   32", "keypress   32", "keyup   32", "click"}));
 
     // A canceled keydown activates nothing.
     heard.events.clear();
     heard.cancelKeydown = true;
-    send(page.view, press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
-    send(page.view, press(' ', PrAppKeyCode_Space, " "));
+    page.send(press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
+    page.send(press(' ', PrAppKeyCode_Space, " "));
     CHECK(heard.events == Array<String>({"keydown Enter 13", "keyup Enter 13", "keydown   32", "keyup   32"}));
 }
 
 TEST_CASE("Enter and Space open and close a focused details element's summary, as they activate a button") {
     Viewed page("<details id=d><summary id=s>More</summary>Body</details>");
     prHtmlFocus(page.byId("s"), nullptr);
-    send(page.view, press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
+    page.send(press(PrAppKey_Enter, PrAppKeyCode_Enter, ""));
     CHECK(prDomElementHasAttribute(page.byId("d"), "open"));
-    send(page.view, press(' ', PrAppKeyCode_Space, " "));
+    page.send(press(' ', PrAppKeyCode_Space, " "));
     CHECK_FALSE(prDomElementHasAttribute(page.byId("d"), "open"));
 }
 
@@ -1391,20 +1404,20 @@ TEST_CASE("Tab past the last area leaves the document with the focus at the view
     page.settle();
     PrDomNode* document = prDomDocumentAsNode(page.document());
     PrAppEvent tab{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_Tab, .code = PrAppKeyCode_Tab}};
-    CHECK(prHtmlViewEvent(page.view, &tab) == PrHtmlViewEventResult_Handled);
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
     CHECK(prHtmlActiveElement(document) == page.byId("a"));
     CHECK(page.matches("a", ":focus-visible"));
-    CHECK(prHtmlViewEvent(page.view, &tab) == PrHtmlViewEventResult_Handled);
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
     CHECK(prHtmlActiveElement(document) == page.byId("c"));
-    CHECK(prHtmlViewEvent(page.view, &tab) == PrHtmlViewEventResult_FocusLeft);
+    CHECK(page.input(tab) == PrHtmlViewEventResult_FocusLeft);
     CHECK(prHtmlActiveElement(document) == prDomDocumentBody(page.document()));
-    CHECK(prHtmlViewEvent(page.view, &tab) == PrHtmlViewEventResult_Handled);
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
     CHECK(prHtmlActiveElement(document) == page.byId("a"));
 
     // Shift+Tab goes back, and past the first area leaves the document the other way.
     tab.modifiers = PrAppModifierFlag_Shift;
-    CHECK(prHtmlViewEvent(page.view, &tab) == PrHtmlViewEventResult_FocusLeft);
-    CHECK(prHtmlViewEvent(page.view, &tab) == PrHtmlViewEventResult_Handled);
+    CHECK(page.input(tab) == PrHtmlViewEventResult_FocusLeft);
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
     CHECK(prHtmlActiveElement(document) == page.byId("c"));
 }
 
@@ -1418,7 +1431,7 @@ TEST_CASE("a press focuses the nearest focusable ancestor, or the viewport, and 
     PrAppEvent up = down;
     up.kind = PrAppEventKind_PointerUp;
     const PrAppEvent clickBox[] = {down, up};
-    send(page.view, clickBox);
+    page.send(clickBox);
     CHECK(prHtmlActiveElement(document) == page.byId("box"));
     CHECK_FALSE(page.matches("box", ":focus-visible"));
 
@@ -1427,20 +1440,20 @@ TEST_CASE("a press focuses the nearest focusable ancestor, or the viewport, and 
         .kind = PrAppEventKind_KeyDown,
         .keyboard = {.key = PrAppKey_Shift, .code = PrAppKeyCode_ShiftLeft},
     };
-    prHtmlViewEvent(page.view, &shift);
+    page.input(shift);
     CHECK_FALSE(page.matches("box", ":focus-visible"));
-    send(page.view, press(PrAppKey_Escape, PrAppKeyCode_Escape, ""));
+    page.send(press(PrAppKey_Escape, PrAppKeyCode_Escape, ""));
     CHECK(page.matches("box", ":focus-visible"));
 
     down.pointer.position = up.pointer.position = PrVec2{5, 30};
     const PrAppEvent clickField[] = {down, up};
-    send(page.view, clickField);
+    page.send(clickField);
     CHECK(prHtmlActiveElement(document) == page.byId("field"));
     CHECK(page.matches("field", ":focus-visible"));
 
     down.pointer.position = up.pointer.position = PrVec2{5, 50};
     const PrAppEvent clickBody[] = {down, up};
-    send(page.view, clickBody);
+    page.send(clickBody);
     CHECK(prHtmlActiveElement(document) == prDomDocumentBody(page.document()));
 }
 
@@ -1490,20 +1503,20 @@ TEST_CASE("keys scroll the nearest scroll container that can move their way, and
     page.reduceMotion();
     PrHtmlWindow* window = prHtmlPageWindow(page.page);
     prHtmlFocus(page.byId("s"), nullptr);
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prCssElementScrollTop(page.byId("s")) == 40.0);
     // End moves the container to its end, and once it is there, the viewport.
-    send(page.view, press(PrAppKey_End, PrAppKeyCode_End, ""));
+    page.send(press(PrAppKey_End, PrAppKeyCode_End, ""));
     CHECK(prCssElementScrollTop(page.byId("s")) == 200.0);
     CHECK(prHtmlWindowScrollY(window) == 0.0);
-    send(page.view, press(PrAppKey_PageDown, PrAppKeyCode_PageDown, ""));
+    page.send(press(PrAppKey_PageDown, PrAppKeyCode_PageDown, ""));
     CHECK(prHtmlWindowScrollY(window) == 600.0 - 40.0);
     // The compositor takes the offsets that the keys scrolled to, with no new scene, and wants a frame to show them.
     for (PrHtmlViewUpdate update = page.settle(); update.committed || update.started; update = page.settle())
         continue;
     prLayoutCompositorFrame(page.compositor);
     uint32_t wanted = page.wanted;
-    send(page.view, press(PrAppKey_Up, PrAppKeyCode_ArrowUp, ""));
+    page.send(press(PrAppKey_Up, PrAppKeyCode_ArrowUp, ""));
     CHECK_FALSE(prHtmlViewUpdate(page.view).committed);
     CHECK(page.wanted == wanted + 1);
     CHECK(prCssElementScrollTop(page.byId("s")) == 160.0);
@@ -1520,16 +1533,16 @@ TEST_CASE("keys scroll from where the user last pressed, and stop where overscro
     page.settle();
     PrHtmlWindow* window = prHtmlPageWindow(page.page);
     clickAt(page, PrVec2{10, 10});
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prCssElementScrollTop(page.byId("s")) == 40.0);
     // At its end, the container keeps the keys from the viewport (css-overscroll-1/#overscroll-behavior-properties).
-    send(page.view, press(PrAppKey_End, PrAppKeyCode_End, ""));
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_End, PrAppKeyCode_End, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prCssElementScrollTop(page.byId("s")) == 200.0);
     CHECK(prHtmlWindowScrollY(window) == 0.0);
     // A press past the container moves where keys scroll from, to the page.
     clickAt(page, PrVec2{10, 300});
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prHtmlWindowScrollY(window) == 40.0);
 }
 
@@ -1549,11 +1562,11 @@ TEST_CASE("a key passes over the axis that a container's user cannot scroll, wha
     };
     // Each press comes at the scroller's center, and the second while the first key's smooth scroll runs.
     clickAt(page, PrVec2{58, 58});
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     run(50);
     CHECK(prCssElementScrollTop(page.byId("p")) > 0);
     clickAt(page, PrVec2{158, 58 - float(prCssElementScrollTop(page.byId("p")))});
-    send(page.view, press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
+    page.send(press(PrAppKey_Right, PrAppKeyCode_ArrowRight, ""));
     run(1000);
     CHECK(prCssElementScrollLeft(page.byId("p")) > 0);
 }
@@ -1573,22 +1586,22 @@ TEST_CASE("the wheel fires at the element under the pointer and scrolls from its
     prHtmlViewFlush(page.view);
 
     // The deltas are in pixels, and a wheel's lines are 40 pixels each.
-    PrAppEvent event = wheelAt(PrVec2{10, 10}, 30, 0);
-    CHECK(prHtmlViewEvent(page.view, &event) == PrHtmlViewEventResult_Handled);
+    PrAppEvent event = wheelAt(PrVec2{10, 10}, 30, page.clock.at(0));
+    CHECK(page.input(event) == PrHtmlViewEventResult_Handled);
     CHECK(prCssElementScrollTop(page.byId("s")) == 30.0);
     event.scroll.unit = PrAppScrollUnit_Line;
     event.scroll.delta = PrVec2{0, 1};
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     CHECK(prCssElementScrollTop(page.byId("s")) == 70.0);
     CHECK(heard.events == Array<String>({"in 30 cancelable", "in 40"}));
 
     // A listener that cancels the first wheel of a sequence keeps the scroll from happening, and may cancel the rest.
     heard.events.clear();
     heard.cancel = true;
-    event = wheelAt(PrVec2{10, 20}, 30, 1);
-    CHECK(prHtmlViewEvent(page.view, &event) == PrHtmlViewEventResult_Canceled);
-    event.time = 1.1;
-    CHECK(prHtmlViewEvent(page.view, &event) == PrHtmlViewEventResult_Canceled);
+    event = wheelAt(PrVec2{10, 20}, 30, page.clock.at(1000));
+    CHECK(page.input(event) == PrHtmlViewEventResult_Canceled);
+    event.time = page.clock.at(1100);
+    CHECK(page.input(event) == PrHtmlViewEventResult_Canceled);
     CHECK(prCssElementScrollTop(page.byId("s")) == 70.0);
     CHECK(heard.events == Array<String>({"in 30 cancelable", "in 30 cancelable"}));
 }
@@ -1612,10 +1625,10 @@ TEST_CASE("a wheel sequence keeps its first target, and a passive listener canno
 
     // The sequence that starts over a keeps it as the document scrolls b under the pointer. Once no listener canceled
     // its first wheel, the rest of it cannot be canceled.
-    const double kTimes[] = {0.0, 0.1, 0.2};
+    const double kTimes[] = {0, 100, 200};
     for (double time : kTimes) {
-        PrAppEvent event = wheelAt(PrVec2{10, 40}, 10, time);
-        prHtmlViewEvent(page.view, &event);
+        PrAppEvent event = wheelAt(PrVec2{10, 40}, 10, page.clock.at(time));
+        page.input(event);
         prHtmlViewUpdate(page.view);
         page.settle();
     }
@@ -1624,8 +1637,8 @@ TEST_CASE("a wheel sequence keeps its first target, and a passive listener canno
 
     // After a pause, the next sequence starts at what is under the pointer, whose listeners are passive.
     heard.events.clear();
-    PrAppEvent event = wheelAt(PrVec2{10, 40}, -10, 0.2 + kPrLayoutWheelSequenceGap / 1000.0 + 0.1);
-    prHtmlViewEvent(page.view, &event);
+    PrAppEvent event = wheelAt(PrVec2{10, 40}, -10, page.clock.at(200 + kPrLayoutWheelSequenceGap + 100));
+    page.input(event);
     CHECK(heard.events == Array<String>({"b -10"}));
 }
 
@@ -1642,33 +1655,33 @@ TEST_CASE("a wheel listener that can cancel puts its element's box, or the whole
     };
     // The clock stands still, so each query below is at another point, which starts a new sequence.
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 10}),
-        PrLayoutWheelPhase_Unknown, page.now));
+        PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     PrDomAddEventListenerOptions passive{.passive = true};
     prDomEventTargetAddEventListener(a, "wheel", &listener, &passive);
     settled();
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 11}),
-        PrLayoutWheelPhase_Unknown, page.now));
+        PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     HeardWheels other;
     PrDomEventListener blocker = wheelRecorder(&other);
     PrDomAddEventListenerOptions blocking{};
     prDomEventTargetAddEventListener(a, "wheel", &blocker, &blocking);
     settled();
     CHECK(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 10}),
-        PrLayoutWheelPhase_Unknown, page.now));
+        PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 60}),
-        PrLayoutWheelPhase_Unknown, page.now));
+        PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
     PrDomEventListenerOptions capture = prDomEventListenerOptionsDefault();
     prDomEventTargetRemoveEventListener(a, "wheel", &blocker, &capture);
     settled();
     CHECK_FALSE(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 11}),
-        PrLayoutWheelPhase_Unknown, page.now));
+        PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
 
     // A listener on the window that says it is not passive makes the wheel wait anywhere.
     PrDomEventTarget* window = prHtmlWindowAsEventTarget(prHtmlPageWindow(page.page));
     prDomEventTargetAddEventListener(window, "wheel", &blocker, &blocking);
     settled();
     CHECK(prLayoutCompositorWheelBlocks(page.compositor, 0, prLayoutVecFromPx(PrVec2{10, 60}),
-        PrLayoutWheelPhase_Unknown, page.now));
+        PrLayoutWheelPhase_Unknown, page.clock.at(page.now)));
 }
 
 // A page whose iframe, 30 by 20 at (10, 10) with no border, holds a document 100 pixels tall, `inner` sets its root's
@@ -1714,7 +1727,7 @@ TEST_CASE("the pointer reaches the elements of a frame's document, in that docum
     PrDomEventTarget* d = prDomNodeAsEventTarget(prDomElementAsNode(page.inner("d")));
     prDomEventTargetAddEventListener(d, "mousedown", &listener, nullptr);
     PrAppEvent event{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{15, 20}}};
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     prHtmlViewUpdate(page.view);
     // The element under the pointer and the frame that holds its document both match :hover.
     bool hovered = false;
@@ -1722,7 +1735,7 @@ TEST_CASE("the pointer reaches the elements of a frame's document, in that docum
     CHECK(hovered);
     CHECK(page.matches("f", ":hover"));
     event.kind = PrAppEventKind_PointerDown;
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     CHECK(heard == Array<String>({"mousedown 5,10"}));
 }
 
@@ -1769,7 +1782,9 @@ TEST_CASE("a mouse event records where it occurred: on the page, in its target's
     CHECK(heard.place.layerY == 10.0);
 
     // An event that script makes records no place.
-    PrDomMouseEvent* made = prDomMouseEventCreate("mousedown", nullptr);
+    PrDomMouseEventInit init = prDomMouseEventInitDefault();
+    init.ui.event.timeStamp = manualTime(0);
+    PrDomMouseEvent* made = prDomMouseEventCreate("mousedown", &init);
     PrDomMousePlace place{};
     CHECK_FALSE(prDomMouseEventPlace(made, &place));
     prDomEventRelease(prDomMouseEventAsEvent(made));
@@ -1780,8 +1795,8 @@ TEST_CASE("the wheel scrolls a frame's document, then the page around it, unless
     for (bool contain : kContains) {
         ViewedFrame page(contain ? "overscroll-behavior-y: contain" : "");
         PrHtmlWindow* window = prHtmlPageWindow(page.page);
-        PrAppEvent event = wheelAt(PrVec2{15, 20}, 100, 0);
-        prHtmlViewEvent(page.view, &event);
+        PrAppEvent event = wheelAt(PrVec2{15, 20}, 100, page.clock.at(0));
+        page.input(event);
         // The frame's document scrolls as far as it can: 100 less its viewport's 20.
         CHECK(prHtmlWindowScrollY(page.frameWindow()) == 80.0);
         CHECK(prHtmlWindowScrollY(window) == (contain ? 0.0 : 20.0));
@@ -1793,7 +1808,7 @@ TEST_CASE("a press in a frame's document on nothing that takes focus focuses the
     page.reduceMotion();
     clickAt(page, PrVec2{20, 15});
     CHECK(prHtmlActiveElement(prDomDocumentAsNode(page.document())) == page.byId("f"));
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prHtmlWindowScrollY(page.frameWindow()) == 40.0);
     CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 0.0);
 }
@@ -1803,7 +1818,7 @@ TEST_CASE("keys scroll the focused frame's document, then the page around it") {
     page.reduceMotion();
     prHtmlFocus(page.byId("f"), nullptr);
     for (uint32_t i = 0; i < 3; ++i)
-        send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+        page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     // Two lines of 40 take the frame's document to its end at 80, and the third scrolls the page.
     CHECK(prHtmlWindowScrollY(page.frameWindow()) == 80.0);
     CHECK(prHtmlWindowScrollY(prHtmlPageWindow(page.page)) == 40.0);
@@ -1820,11 +1835,11 @@ TEST_CASE("a composition fires its events, its keys report Process, and its comm
     PrAppEvent end{.kind = PrAppEventKind_CompositionEnd, .input = {.text = "\xe3\x81\x8b"}};
     PrAppEvent commit{.kind = PrAppEventKind_Text, .input = {.text = "\xe3\x81\x8b"}};
     const PrAppEvent composeK[] = {k[0], update, k[2]};
-    send(page.view, composeK);
+    page.send(composeK);
     Array<PrAppEvent> a = press('A', PrAppKeyCode_KeyA, "a");
     update.input.text = "\xe3\x81\x8b";
     const PrAppEvent composeA[] = {a[0], update, end, commit, a[2]};
-    send(page.view, composeA);
+    page.send(composeA);
     CHECK(heard.events == Array<String>({
         "keydown k 75", "compositionstart ", "compositionupdate k", "keyup k 75 composing",
         "keydown Process 229 composing", "compositionupdate \xe3\x81\x8b", "compositionend \xe3\x81\x8b",
@@ -1840,7 +1855,7 @@ TEST_CASE("the moves since the view's last update hover once, at the latest") {
     const float kYs[] = {10.0f, 20.0f, 30.0f, 60.0f};
     for (float y : kYs) {
         move.pointer.position = PrVec2{10, y};
-        prHtmlViewEvent(page.view, &move);
+        page.input(move);
     }
     prHtmlViewUpdate(page.view);
     CHECK_FALSE(page.matches("a", ":hover"));
@@ -1854,7 +1869,7 @@ TEST_CASE("a scroll the compositor made hovers what comes under a pointer that h
     page.settle();
     PrAppEvent move{.kind = PrAppEventKind_PointerMove};
     move.pointer.position = PrVec2{10, 10};
-    prHtmlViewEvent(page.view, &move);
+    page.input(move);
     prHtmlViewUpdate(page.view);
     CHECK(page.matches("a", ":hover"));
     prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 50}));
@@ -1892,7 +1907,7 @@ TEST_CASE("a pointer's move fires mousemove, and its entry and exit the boundary
     auto moveTo = [&](float x, float y) {
         log.clear();
         PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{x, y}}};
-        prHtmlViewEvent(page.view, &move);
+        page.input(move);
         prHtmlViewUpdate(page.view);
         page.settle();
         String joined;
@@ -1926,7 +1941,7 @@ TEST_CASE("a pointer's events come before its mouse events, which a canceled poi
         prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId("a")), type, &listener, nullptr);
     auto send = [&](PrAppEventKind kind) {
         PrAppEvent event{.kind = kind, .pointer = {.position = PrVec2{10, 10}}};
-        prHtmlViewEvent(page.view, &event);
+        page.input(event);
         prHtmlViewUpdate(page.view);
         page.settle();
         return log.take();
@@ -1961,7 +1976,7 @@ TEST_CASE("a pointer captured in its pointerdown sends its events to the capture
     }
     auto send = [&](PrAppEventKind kind, float y) {
         PrAppEvent event{.kind = kind, .pointer = {.position = PrVec2{10, y}}};
-        prHtmlViewEvent(page.view, &event);
+        page.input(event);
         prHtmlViewUpdate(page.view);
         page.settle();
         return log.take();
@@ -1981,7 +1996,7 @@ TEST_CASE("an active pointer belongs to the top-level traversable, and stays act
     prHtmlViewUpdate(page.view);
     page.settle();
     PrAppEvent down{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 10}}};
-    prHtmlViewEvent(page.view, &down);
+    page.input(down);
     page.settle();
     REQUIRE(prHtmlPageLoad(page.page, "<div id=b></div>", "https://example.test/next", nullptr) == PrStatus_Ok);
     page.settle();
@@ -1990,7 +2005,7 @@ TEST_CASE("an active pointer belongs to the top-level traversable, and stays act
     CHECK(prHtmlElementSetPointerCapture(page.byId("b"), 1) == PrStatus_Ok);
     CHECK_FALSE(prHtmlElementHasPointerCapture(page.byId("b"), 1));
     PrAppEvent up{.kind = PrAppEventKind_PointerUp, .pointer = {.position = PrVec2{10, 10}}};
-    prHtmlViewEvent(page.view, &up);
+    page.input(up);
     page.settle();
     CHECK(prHtmlElementSetPointerCapture(page.byId("b"), 1) == PrStatus_Ok);
 }
@@ -2003,7 +2018,7 @@ TEST_CASE("a pointer that moves while the layout thread lays out hovers as the v
     CHECK(prHtmlViewUpdate(page.view).started);
     PrAppEvent move{.kind = PrAppEventKind_PointerMove};
     move.pointer.position = PrVec2{10, 10};
-    prHtmlViewEvent(page.view, &move);
+    page.input(move);
     page.settle();
     CHECK(page.matches("a", ":hover"));
 }
@@ -2020,7 +2035,7 @@ TEST_CASE("the cursor at the pointer is its element's, and auto shows the text c
     CHECK(prHtmlViewOutput(page.view).cursor == PrAppCursor_Arrow);
     auto cursorAt = [&](float x, float y) {
         PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{x, y}}};
-        prHtmlViewEvent(page.view, &move);
+        page.input(move);
         prHtmlViewUpdate(page.view);
         page.settle();
         return prHtmlViewOutput(page.view).cursor;
@@ -2052,7 +2067,7 @@ TEST_CASE("the text of a widget other than a text control shows the arrow") {
     prHtmlViewUpdate(page.view);
     page.settle();
     PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{100, 25}}};
-    prHtmlViewEvent(page.view, &move);
+    page.input(move);
     prHtmlViewUpdate(page.view);
     page.settle();
     CHECK(prHtmlViewOutput(page.view).cursor == PrAppCursor_Arrow);
@@ -2162,15 +2177,12 @@ TEST_CASE("the load event of an img fires after its decode finishes on the cache
         prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId("i")), "load", &listener, nullptr);
         page.answer();
         // The decode finishes on the thread pool and posts the task that fires the event. A round with no task
-        // therefore waits for that post. The loop is bounded by time and not by a number of rounds, because the decode
-        // takes as long as the test machine needs.
-        PrTimePerf start = prTimePerfNow();
-        while (loaded.realized < 0 && prTimePerfMilliseconds(start, prTimePerfNow()) < 10000) {
-            if (!page.runNextTask()) {
+        // therefore waits for that post.
+        waitUntil([&] {
+            if (!page.runNextTask())
                 textureCacheSettle(textures);
-                prDomAgentWait(prHtmlPageAgent(page.page), 10);
-            }
-        }
+            return loaded.realized >= 0;
+        });
         CHECK(loaded.realized == 1);
         PrHtmlImageElement* image = prHtmlImageElementQuery(prDomElementAsEventTarget(page.byId("i")));
         REQUIRE(image != nullptr);
@@ -2713,7 +2725,7 @@ TEST_CASE("an event at a use's instance begins the animations that listen at its
     // The move fires its events as the view updates, and the next rendering update samples the animations.
     auto moveTo = [&](PrVec2 point) {
         PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = point}};
-        prHtmlViewEvent(page.view, &move);
+        page.input(move);
         page.update();
         page.run(50);
     };
@@ -3459,7 +3471,7 @@ TEST_CASE("a frame whose browsing context an iframe replaces shows the new one, 
     while (page.runNextTask()) {
     }
     PrAppEvent scroll{.kind = PrAppEventKind_Scroll};
-    prHtmlViewEvent(page.view, &scroll);
+    page.input(scroll);
     for (uint32_t i = 0; i < 4; ++i) {
         prHtmlViewUpdate(page.view);
         prHtmlViewWait(page.view);
@@ -3647,7 +3659,7 @@ TEST_CASE("a page that the wheel scrolled keeps the reader's place as its window
     frame(PrVec2{800, 600});
     // The wheel scrolls to the middle of the page through the compositor.
     prLayoutCompositorScrollAt(page.compositor, 0, prLayoutVecFromPx(PrVec2{400, 300}), prLayoutVecFromPx(PrVec2{0, 2000}),
-        PrLayoutWheelPhase_Unknown, false, page.now);
+        PrLayoutWheelPhase_Unknown, false, page.clock.at(page.now));
     frame(PrVec2{800, 600});
     REQUIRE(prHtmlWindowScrollY(window) == 2000.0);
     PrDomElement* anchor = prCssDocumentElementFromPoint(page.document(), 60, 1);
@@ -3709,16 +3721,16 @@ TEST_CASE("a wheel sequence that the view scrolls keeps the container that it fi
     prHtmlViewUpdate(page.view);
     page.settle();
     // One sequence: the inner box takes it to its end at 100, and the rest goes nowhere.
-    const double kTimes[] = {0.0, 0.05, 0.1};
+    const double kTimes[] = {0, 50, 100};
     for (double time : kTimes) {
-        PrAppEvent event = wheelAt(PrVec2{50, 20}, 60, time);
-        prHtmlViewEvent(page.view, &event);
+        PrAppEvent event = wheelAt(PrVec2{50, 20}, 60, page.clock.at(time));
+        page.input(event);
     }
     CHECK(prCssElementScrollTop(page.byId("inner")) == 100.0);
     CHECK(prCssElementScrollTop(page.byId("outer")) == 0.0);
     // After a pause, the next sequence chains past the inner box at its end.
-    PrAppEvent later = wheelAt(PrVec2{50, 20}, 30, 0.1 + kPrLayoutWheelSequenceGap / 1000 + 0.1);
-    prHtmlViewEvent(page.view, &later);
+    PrAppEvent later = wheelAt(PrVec2{50, 20}, 30, page.clock.at(100 + kPrLayoutWheelSequenceGap + 100));
+    page.input(later);
     CHECK(prCssElementScrollTop(page.byId("outer")) == 30.0);
 }
 
@@ -3789,26 +3801,26 @@ TEST_CASE("keys and a wheel's notches scroll smoothly, and scrolls in quick succ
         }
     };
     prHtmlFocus(page.byId("s"), nullptr);
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     CHECK(prCssElementScrollTop(page.byId("s")) == 0);
     // A second press while the first scrolls goes on from where the first is heading.
-    send(page.view, press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
+    page.send(press(PrAppKey_Down, PrAppKeyCode_ArrowDown, ""));
     run(1000);
     CHECK(prCssElementScrollTop(page.byId("s")) == 80);
     // A wheel's notch is a line of 40 px, which the compositor moves smoothly, on its clock, which is the input's: its
     // frames step it, and the document takes its offsets. A trackpad's pixels move at once.
     prHtmlViewFlush(page.view);
-    PrAppEvent event = wheelAt(PrVec2{10, 10}, 1, page.now / 1000);
+    PrAppEvent event = wheelAt(PrVec2{10, 10}, 1, page.clock.at(page.now));
     event.scroll.unit = PrAppScrollUnit_Line;
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     CHECK(prCssElementScrollTop(page.byId("s")) == 80);
     for (double until = page.now + 1000; page.now < until; page.now += 16) {
         prLayoutCompositorFrame(page.compositor);
         prHtmlViewUpdate(page.view);
     }
     CHECK(prCssElementScrollTop(page.byId("s")) == 120);
-    event = wheelAt(PrVec2{10, 10}, 30, page.now / 1000 + 1);
-    prHtmlViewEvent(page.view, &event);
+    event = wheelAt(PrVec2{10, 10}, 30, page.clock.at(page.now + 1000));
+    page.input(event);
     CHECK(prCssElementScrollTop(page.byId("s")) == 150);
 }
 
@@ -3851,7 +3863,7 @@ TEST_CASE("a scrollbar's thumb drags its container's content, and a press on its
     prDomEventTargetAddEventListener(prDomNodeAsEventTarget(prDomElementAsNode(page.byId("s"))), "mousedown", &listener, nullptr);
     auto send = [&](PrAppEventKind kind, PrVec2 point) {
         PrAppEvent event{.kind = kind, .pointer = {.position = point}};
-        prHtmlViewEvent(page.view, &event);
+        page.input(event);
         prHtmlViewUpdate(page.view);
     };
     // The vertical scrollbar runs down the right 15 px. Its track of 196 px past its insets holds a thumb of 200 / 1000
@@ -3882,28 +3894,28 @@ TEST_CASE("a trackpad's gestures keep their container through momentum and flick
     prHtmlViewUpdate(page.view);
     page.settle();
     auto scroll = [&](PrAppScrollPhase phase, float pixels, double time) {
-        PrAppEvent event = wheelAt(PrVec2{50, 20}, pixels, time);
+        PrAppEvent event = wheelAt(PrVec2{50, 20}, pixels, page.clock.at(time));
         event.scroll.phase = phase;
-        prHtmlViewEvent(page.view, &event);
+        page.input(event);
     };
     // A flick: the fingers touch, move and lift, and the content coasts on, a wheel each frame.
-    scroll(PrAppScrollPhase_Begin, 0, 0.0);
-    scroll(PrAppScrollPhase_Change, 60, 0.01);
-    scroll(PrAppScrollPhase_End, 0, 0.02);
+    scroll(PrAppScrollPhase_Begin, 0, 0);
+    scroll(PrAppScrollPhase_Change, 60, 10);
+    scroll(PrAppScrollPhase_End, 0, 20);
     for (int i = 1; i <= 3; ++i)
-        scroll(PrAppScrollPhase_Momentum, 10, 0.02 + i * 0.016);
+        scroll(PrAppScrollPhase_Momentum, 10, 20 + i * 16);
     CHECK(prCssElementScrollTop(page.byId("inner")) == 90.0);
     // A flick that stops the coast keeps the inner box, and its coast goes on long after the inner box's end.
-    scroll(PrAppScrollPhase_Begin, 0, 0.08);
-    scroll(PrAppScrollPhase_Change, 5, 0.09);
-    scroll(PrAppScrollPhase_End, 0, 0.1);
+    scroll(PrAppScrollPhase_Begin, 0, 80);
+    scroll(PrAppScrollPhase_Change, 5, 90);
+    scroll(PrAppScrollPhase_End, 0, 100);
     for (int i = 1; i <= 20; ++i)
-        scroll(PrAppScrollPhase_Momentum, 20, 0.1 + i * 0.016);
+        scroll(PrAppScrollPhase_Momentum, 20, 100 + i * 16);
     CHECK(prCssElementScrollTop(page.byId("inner")) == 100.0);
     CHECK(prCssElementScrollTop(page.byId("outer")) == 0.0);
     // A coast that moves nothing keeps nothing: the next flick chains past the inner box at its end.
-    scroll(PrAppScrollPhase_Begin, 0, 0.43);
-    scroll(PrAppScrollPhase_Change, 30, 0.44);
+    scroll(PrAppScrollPhase_Begin, 0, 430);
+    scroll(PrAppScrollPhase_Change, 30, 440);
     CHECK(prCssElementScrollTop(page.byId("outer")) == 30.0);
 }
 
@@ -4160,7 +4172,7 @@ TEST_CASE("the pointer hovers and clicks SVG content, and a click on an SVG link
     PrDomEventListener listener = recorder(&heard);
     prDomEventTargetAddEventListener(prDomNodeAsEventTarget(page.node("other")), "click", &listener, nullptr);
     PrAppEvent move{.kind = PrAppEventKind_PointerMove, .pointer = {.position = PrVec2{10, 10}}};
-    prHtmlViewEvent(page.view, &move);
+    page.input(move);
     prHtmlViewUpdate(page.view);
     CHECK(page.matches("r", ":hover"));
     CHECK(page.matches("a", ":hover"));
@@ -4765,10 +4777,10 @@ TEST_CASE("a wheel scrolls in the compositor a scroll container that a transform
     prHtmlViewFlush(page.view);
     PrAppEvent event{
         .kind = PrAppEventKind_Scroll,
-        .time = 1,
+        .time = page.clock.at(1000),
         .scroll = {.position = PrVec2{68, 60}, .delta = PrVec2{1000, 1000}},
     };
-    prHtmlViewEvent(page.view, &event);
+    page.input(event);
     CHECK(prCssElementScrollLeft(page.byId("scroller")) == 50);
     CHECK(prCssElementScrollTop(page.byId("scroller")) == 50);
 }
@@ -4875,14 +4887,14 @@ TEST_CASE("a view's semantic tree has its controls' states, values, actions and 
 
     // The actions go through the view as the user's input does.
     PrHtmlInputElement* checkbox = prHtmlInputElementQuery(prDomElementAsEventTarget(box));
-    REQUIRE(prHtmlSemanticsAct(v.page, v.view, keyOf(box), PrSemanticActionFlag_Press, "", 0));
+    REQUIRE(prHtmlSemanticsAct(v.page, v.view, keyOf(box), PrSemanticActionFlag_Press, "", v.clock.at(0)));
     v.settle();
     CHECK(prHtmlInputElementChecked(checkbox));
-    REQUIRE(prHtmlSemanticsAct(v.page, v.view, keyOf(name), PrSemanticActionFlag_SetValue, "Grace", 0));
+    REQUIRE(prHtmlSemanticsAct(v.page, v.view, keyOf(name), PrSemanticActionFlag_SetValue, "Grace", v.clock.at(0)));
     v.settle();
     PrRawString value = prHtmlInputElementValue(prHtmlInputElementQuery(prDomElementAsEventTarget(name)));
     CHECK(String(prRawStringView(&value)) == "Grace");
     prRawStringReset(&value);
-    CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, keyOf(go), PrSemanticActionFlag_Press, "", 0));
-    CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, 12345, PrSemanticActionFlag_Press, "", 0));
+    CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, keyOf(go), PrSemanticActionFlag_Press, "", v.clock.at(0)));
+    CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, 12345, PrSemanticActionFlag_Press, "", v.clock.at(0)));
 }

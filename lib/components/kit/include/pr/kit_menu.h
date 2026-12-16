@@ -195,8 +195,8 @@ PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu me
 // ---------------------------------------------------------------------------------------------------------------------
 // Tooltips
 
-// The number of seconds that the pointer rests on an anchor before its tooltip shows.
-PR_CONSTANT double kPrKitTooltipDelay = 0.5;
+// The milliseconds that the pointer rests on an anchor before its tooltip shows.
+PR_CONSTANT double kPrKitTooltipDelay = 500;
 
 // The content of a tooltip. The text and the shortcut are each omitted if empty.
 typedef struct PrKitTooltip {
@@ -205,9 +205,10 @@ typedef struct PrKitTooltip {
     PrStringView shortcut;          // shown in a key cap after the text
 } PrKitTooltip;
 
-// Shows the tooltip of `anchor` below it, once the pointer has rested on the anchor for kPrKitTooltipDelay seconds, and
-// returns the tooltip's panel: a row holding the text and the shortcut, after which the caller may add its own content.
-// Returns kPrLayoutNodeNone until then, and requests frames while waiting. The tooltip does not intercept the pointer.
+// Shows the tooltip of `anchor` below it, once the pointer has rested on the anchor for kPrKitTooltipDelay
+// milliseconds, and returns the tooltip's panel: a row holding the text and the shortcut, after which the caller may
+// add its own content. Returns kPrLayoutNodeNone until then, and requests frames while waiting. The tooltip does not
+// intercept the pointer.
 PrLayoutNode prKitTooltip(PrKit* kit, PrLayoutNode anchor, PrKitTooltip tooltip);
 
 // ---------------------------------------------------------------------------------------------------------------------

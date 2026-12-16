@@ -19,6 +19,7 @@
 #include "pr/url_file.h"
 
 #include "apps/terminal/terminal_app.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
 
@@ -41,6 +42,7 @@ struct Window {
     TerminalWindow t;
 
     explicit Window(PrStringView program, Span<const PrStringView> arguments) : app(own) {
+        app.clock = &f.clock;
         app.fonts = f.fonts;
         app.shaper = f.shaper;
         app.fs = systemFiles();
@@ -93,9 +95,9 @@ struct Window {
 
     // Runs frames until `done` returns true. Fails the test if that takes longer than kPatience.
     void frameUntil(const Function<bool()>& done) {
-        double end = prTimeMonotonicMilliseconds() + kPatience;
+        PrClockTime end = prClockNow(systemClock()) + kPatience;
         while (!done()) {
-            REQUIRE(prTimeMonotonicMilliseconds() < end);
+            REQUIRE(prClockNow(systemClock()) < end);
             prThreadSleep(2);
             settle();
         }

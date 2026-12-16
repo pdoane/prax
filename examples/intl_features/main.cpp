@@ -71,6 +71,7 @@ struct IntlFeatures {
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
@@ -320,6 +321,7 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    i.clock = prAppClock(app);
     i.resources = prResourcesCreate(PrResourceBackend_Default);
     if (i.resources == nullptr) {
         printError("intl_features: the program has no resources\n");
@@ -327,10 +329,11 @@ bool start(void* context, PrApp* app) {
         return false;
     }
     i.commands = prCommandRegistryCreate();
-    i.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    i.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, i.clock) : nullptr;
     i.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = i.clock,
         .name = "intl_features",
         .commands = i.commands,
         .net = i.net,
@@ -339,6 +342,7 @@ bool start(void* context, PrApp* app) {
     };
     i.host = prAppHostCreate(&hostDesc);
     i.features.app = app;
+    i.features.clock = i.clock;
     refreshLanguages(i.features);
     refreshTimeZone(i.features);
     i.pool = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
@@ -353,7 +357,7 @@ bool start(void* context, PrApp* app) {
     i.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = i.shaper};
     i.tree = prLayoutTreeCreate(&treeDesc);
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    PrLayoutCompositorDesc compositorDesc{.clock = i.clock, .canvasFilled = true};
     i.compositor = prLayoutCompositorCreate(&compositorDesc);
     i.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = i.tree, .compositor = i.compositor};

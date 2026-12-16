@@ -8,9 +8,9 @@ does in a window runs the window in its own process, and drives its frames itsel
 ## Commands, not pixels
 
 A command is the unit of automation. An application's own commands change its state, as `page.insert` does. The host
-adds its own in the `app.` namespace: input (`app.input.key`, `app.input.click`), the clock (`app.clock.pause`,
-`app.clock.step`), pictures (`app.screenshot`) and what a window shows (`app.inspect`, `app.act`). Every command has a
-way in for a person ([conventions.md](conventions.md)), so automation reaches nothing that a user cannot.
+adds its own in the `app.` namespace: input (`app.input.key`, `app.input.click`), pictures (`app.screenshot`) and what a
+window shows (`app.inspect`, `app.act`). Every command has a way in for a person ([conventions.md](conventions.md)), so
+automation reaches nothing that a user cannot.
 
 ## What a window shows
 
@@ -47,10 +47,9 @@ general notion of it.
 
 ## Time
 
-The frames' clock runs with the system's until `app.clock.pause` stops it. A paused clock runs no frame for time: an
-animation stands still, and a caret stops blinking. A window's frames then run only for input, for steps of the clock,
-and to finish what a frame left settling. `app.clock.step` moves the clock by whole frames of 1/60 s, and answers once
-the window has shown the last of them. A driver that pauses the clock and steps it sees the same frames on every run.
+The host does not control time: the frames and the events carry the application's clock (`prAppClock`), as without
+automation. An application whose time a driver controls hands its libraries a clock of its own that it controls, as the
+viewer's document clock does, so that its frames, its events and every library read one time.
 
 ## Testing what a person does
 

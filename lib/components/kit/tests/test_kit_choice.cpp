@@ -380,13 +380,13 @@ TEST_CASE("a hovered segment fades to its hover fill, and keeps one record once 
     PrLayoutNode segment = childOf(f, track, 1);
     PrLayoutStyleIndex rest = prLayoutNodeStyle(f.tree, segment);
     f.move(f.center(segment));
-    f.frame(0.01);
-    f.frame(0.02);
+    f.frame(10);
+    f.frame(20);
     CHECK(prLayoutNodeStyle(f.tree, segment) != rest);
-    f.frame(0.5);
-    f.frame(0.5);
+    f.frame(500);
+    f.frame(500);
     PrLayoutStyleIndex hovered = prLayoutNodeStyle(f.tree, segment);
-    f.frame(0.5);
+    f.frame(500);
     CHECK(prLayoutNodeStyle(f.tree, segment) == hovered);
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
     CHECK(prLayoutTreeStats(f.tree).blocksLaidOut == 0);
@@ -470,18 +470,18 @@ TEST_CASE("a toggle's knob eases across its track, then keeps the record of its 
     float start = f.bounds(knob).left;
     CHECK(start == f.bounds(rail).left + 2);
     f.click(f.center(rail));
-    f.frame(0.01);
+    f.frame(10);
     CHECK(value);
-    f.frame(0.04);
+    f.frame(40);
     float middle = f.bounds(knob).left;
     CHECK(middle > start);
     CHECK(middle < start + 12);
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(0.5);
-    f.frame(0.5);
+    f.frame(500);
+    f.frame(500);
     CHECK(f.bounds(knob).left == start + 12);
     PrLayoutStyleIndex settled = prLayoutNodeStyle(f.tree, knob);
-    f.frame(0.5);
+    f.frame(500);
     CHECK(prLayoutNodeStyle(f.tree, knob) == settled);
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
     PrLayoutTreeStats stats = prLayoutTreeStats(f.tree);
@@ -550,11 +550,11 @@ TEST_CASE("an indeterminate bar sweeps its band and requests the frames that mov
         bar = prKitProgress(f.kit, root, {.indeterminate = true});
     };
     f.frame();
-    f.frame(0.3);
+    f.frame(300);
     PrLayoutNode band = prLayoutNodeFirstChild(f.tree, bar);
     float before = f.bounds(band).left;
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(0.2);
+    f.frame(200);
     CHECK(f.bounds(band).left > before);
     CHECK(widthOf(f, band) == doctest::Approx(0.3 * double(widthOf(f, bar))).epsilon(0.001));
     CHECK(kitVerified(f.tree));
@@ -593,12 +593,12 @@ TEST_CASE("a spinner turns by kept steps, requesting frames, and paints nothing 
     CHECK(widthOf(f, spinner) == 16.0f);
     PrLayoutStyleIndex first = prLayoutNodeStyle(f.tree, spinner);
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(0.25);
+    f.frame(250);
     PrLayoutStyleIndex turned = prLayoutNodeStyle(f.tree, spinner);
     CHECK(turned != first);
     CHECK(prLayoutTreeStats(f.tree).blocksLaidOut == 0);
     // A whole turn later, the spinner is back on the same step's record.
-    f.frame(1.0);
+    f.frame(1000);
     CHECK(prLayoutNodeStyle(f.tree, spinner) == turned);
     CHECK(kitVerified(f.tree));
 }
@@ -651,7 +651,7 @@ TEST_CASE("a frame of the same choices makes no node and lays nothing out") {
     // The pointer rests away from every widget once the hover from the first round has faded.
     f.move(PrVec2{790, 590});
     f.frame();
-    f.frame(1.0);
+    f.frame(1000);
     f.frame();
     PrLayoutTreeStats stats = prLayoutTreeStats(f.tree);
     CHECK(stats.frameNodesMade == 0);

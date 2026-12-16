@@ -12,6 +12,7 @@
 #include "pr/text_harfbuzz.h"
 #include "pr/text_view.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -76,7 +77,7 @@ struct Shown {
         PrLayoutTreeDesc desc{.font = font, .shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
         buffer = prTextEditBufferCreate(text);
-        view = prTextViewCreate(buffer);
+        view = prTextViewCreate(buffer, manualClock());
     }
 
     ~Shown() {

@@ -73,7 +73,7 @@ PrStorage* PR_NULLABLE openDiskArea(const HtmlStorageProvider* provider, PrStrin
 // Returns a new area for `origin`, or null if its directory cannot be made.
 PrStorage* PR_NULLABLE createArea(const HtmlStorageProvider* provider, PrStringView origin) {
     if (prRawStringIsEmpty(&provider->directory))
-        return prStorageMemoryCreate(provider->quota, PrStorageEviction_None);
+        return prStorageMemoryCreate(provider->quota, PrStorageEviction_None, nullptr);
     PrTextBuffer name{};
     appendDirectoryName(origin, &name);
     PrStorage* store = openDiskArea(provider, prTextBufferView(&name));

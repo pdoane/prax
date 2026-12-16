@@ -100,7 +100,7 @@ void pageSensors(Features& f, Window& window, PrLayoutNode parent) {
         PrStringView name = prAppSensorName(PrAppSensor(i));
         bool on = f.sensors[i];
         if (prKitActivated(kit, prKitToggle(kit, r, {.value = &on, .label = name}, {}))) {
-            PrStatus status = prAppSensorEnable(app, PrAppSensor(i), on, 0.1);
+            PrStatus status = prAppSensorEnable(app, PrAppSensor(i), on, 100);
             f.sensors[i] = on && status == PrStatus_Ok;
             logLine(f, format("{} {}: {}", name, on ? "on" : "off", statusName(status)));
         }

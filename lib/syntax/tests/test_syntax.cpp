@@ -6,7 +6,11 @@
 #include "pr/syntax.h"
 #include "pr/syntax_backend.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 extern "C" int prTestSyntaxCApi(void);
 
@@ -51,7 +55,7 @@ uint32_t digitSpans(PrSyntaxTree* tree, uint32_t start, uint32_t end, PrSyntaxSp
     return count;
 }
 
-PrSyntaxTree* digitCreate(const PrSyntaxLanguage*, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer) {
+PrSyntaxTree* digitCreate(const PrSyntaxLanguage*, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer, const PrClock*) {
     DigitTree* h = allocZeroed<DigitTree>();
     h->destroyFn = digitDestroy;
     h->updateFn = digitUpdate;
@@ -134,7 +138,7 @@ TEST_CASE("a registry gives each category name one number") {
 TEST_CASE("a tree calls its language's functions") {
     PrSyntaxRegistry* registry = prSyntaxRegistryCreate();
     PrTextEditBuffer* buffer = prTextEditBufferCreate("a 12 b 345");
-    PrSyntaxTree* h = prSyntaxTreeCreate(&kDigits, registry, buffer);
+    PrSyntaxTree* h = prSyntaxTreeCreate(&kDigits, registry, buffer, manualClock());
     CHECK(prSyntaxTreeUpdate(h, kPrF64Infinity));
     CHECK(static_cast<DigitTree*>(h)->updates == 1);
     CHECK_FALSE(prSyntaxTreeIsPending(h));

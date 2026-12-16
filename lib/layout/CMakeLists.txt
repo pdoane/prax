@@ -50,7 +50,7 @@ pr_library(layout INCLUDE include
     src/layout_wheel.cpp
     src/layout_worker.cpp
 )
-target_link_libraries(pr_layout PUBLIC prax::texture prax::draw prax::text prax::geom prax::font prax::unicode
+target_link_libraries(pr_layout PUBLIC prax::clock prax::texture prax::draw prax::text prax::geom prax::font prax::unicode
                                        prax::path prax::color
                                        prax::locale PRIVATE prax::core_cpp)
 

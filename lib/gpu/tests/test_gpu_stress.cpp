@@ -8,7 +8,9 @@
 #include "pr/time.h"
 
 #include "gpu/tests/gpu_fixture.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_gpu.h"
+#include "tools/harness/wait.h"
 
 #include "tools/harness/test.h"
 
@@ -23,9 +25,6 @@ namespace {
 constexpr uint32_t kLoaders = 4;
 constexpr uint32_t kTexturesPerLoader = 8;
 constexpr uint32_t kBufferBytes = 64 * 1024;
-
-// The time that the work of a test may take before the test gives up on it.
-constexpr double kPatienceSeconds = 120;
 
 // A thread that loads content as an application's loader does: it creates textures and buffers, uploads them, and
 // submits a command buffer that fills each texture's mip levels, without waiting for any of it.
@@ -88,15 +87,9 @@ void load(void* PR_NULLABLE context) {
     }
 }
 
-// Waits for a fence, and stops the tests if the device does not reach it in kPatienceSeconds: a device that never
-// completes its work would otherwise hold the tests forever, here and when it is destroyed.
+// Waits for a fence.
 void waitPatiently(PrGpuDevice* device, PrGpuFence fence) {
-    PrTimePerf start = prTimePerfNow();
-    while (!prGpuDeviceIsComplete(device, fence)) {
-        if (prTimePerfSeconds(start, prTimePerfNow()) > kPatienceSeconds)
-            PR_FATAL("a device did not complete the work that was submitted to it");
-        prThreadSleep(1);
-    }
+    waitUntil([&] { return prGpuDeviceIsComplete(device, fence); });
 }
 
 } // namespace

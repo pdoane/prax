@@ -36,6 +36,7 @@
 #include "pr/time.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 
 using namespace harness;
@@ -249,7 +250,7 @@ PrTextFont* makeFont(PrFontSet** fonts, PrTextShaper** shaper) {
 // Loads the page in pieces, with a frame between pieces as a host's event loop runs them, until the page first renders
 // and until its load ends. Writes the milliseconds that each took.
 void load(PrTextFont* font, PrTextShaper* shaper, PrStringView document, HarnessCounters* firstFrame, HarnessCounters* end) {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(systemClock());
     host.font = font;
     host.shaper = shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
@@ -319,7 +320,7 @@ int main(int argc, char** argv) {
     PrTextBuffer document = {};
     page(&document, prTextBufferView(&large), cardCount);
 
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(systemClock());
     host.font = font;
     host.shaper = shaper;
     Work work = {};

@@ -172,15 +172,15 @@ TEST_CASE("a hovered button fades to its hover fill, and keeps one record once i
     f.frame();
     PrLayoutStyleIndex rest = prLayoutNodeStyle(f.tree, button);
     f.move(f.center(button));
-    f.frame(0.01);
-    f.frame(0.02);
+    f.frame(10);
+    f.frame(20);
     PrLayoutStyleIndex fading = prLayoutNodeStyle(f.tree, button);
     CHECK(fading != rest);
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(0.5);
-    f.frame(0.5);
+    f.frame(500);
+    f.frame(500);
     PrLayoutStyleIndex hovered = prLayoutNodeStyle(f.tree, button);
-    f.frame(0.5);
+    f.frame(500);
     CHECK(prLayoutNodeStyle(f.tree, button) == hovered);
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
     // A fill change affects only painting.

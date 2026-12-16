@@ -15,6 +15,7 @@
 #include "pr/task_builtin.h"
 #include "pr/thread.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/net_peer.h"
 
@@ -46,7 +47,7 @@ bool open(Fixture* fixture, PrStorage* PR_NULLABLE cache = nullptr) {
         FAIL("the tests of lib/fetch need tools/harness/net_peer.py's servers: ./dev.sh test fetch");
         return false;
     }
-    fixture->net = prNetSocketsCreate();
+    fixture->net = prNetSocketsCreate(manualClock());
     PrHttpDesc http{.net = fixture->net};
     fixture->http = prHttpCreate(PrHttpBackend_Default, &http);
     fixture->compress = prCompressCodecSetCreateDefault();
@@ -374,7 +375,7 @@ TEST_CASE("fetch: a file: URL is read from the file system, with the type that i
     };
     for (const Typed& typed : kTyped)
         REQUIRE(prFileWrite(systemFiles(), format("{}/{}", directory, typed.name), prStringBytes(typed.content)));
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrFetchNetworkDesc desc{.net = net, .fs = systemFiles()};
     PrFetchNetwork* fetcher = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &desc);
     Probe file{};
@@ -436,7 +437,7 @@ TEST_CASE("fetch: data: and about:blank are answered by the fetcher, and other s
 
 TEST_CASE("fetch: a fresh response is answered from the cache, and one that it must not keep is fetched again") {
     Fixture fixture{};
-    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed)))
+    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed, manualClock())))
         return;
     Probe first{};
     run(&fixture, &first, urlOf(fixture, "/cache/fresh"));
@@ -466,7 +467,7 @@ TEST_CASE("fetch: a fresh response is answered from the cache, and one that it m
 
 TEST_CASE("fetch: a response that must be revalidated is answered with its body when the server answers 304") {
     Fixture fixture{};
-    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed)))
+    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed, manualClock())))
         return;
     Probe first{};
     run(&fixture, &first, urlOf(fixture, "/cache/validated"));
@@ -479,7 +480,7 @@ TEST_CASE("fetch: a response that must be revalidated is answered with its body 
 
 TEST_CASE("fetch: a cached response answers only the requests that match what its Vary names") {
     Fixture fixture{};
-    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed)))
+    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed, manualClock())))
         return;
     Probe a{};
     a.headers.push(PrFetchHeader{"X-Variant", "a"});
@@ -498,7 +499,7 @@ TEST_CASE("fetch: a cached response answers only the requests that match what it
 
 TEST_CASE("fetch: a request that may change a resource invalidates what the cache has of it") {
     Fixture fixture{};
-    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed)))
+    if (!open(&fixture, prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed, manualClock())))
         return;
     Probe first{};
     run(&fixture, &first, urlOf(fixture, "/cache/fresh"));
@@ -756,13 +757,13 @@ TEST_CASE("fetch: a fetcher measures a fetch in order, and a body's size") {
     Probe probe{.origin = originOf(fixture)};
     run(&fixture, &probe, urlOf(fixture, "/cors?origin=null"));
     PrFetchTiming timing = probe.timing;
-    CHECK(timing.startTime > 0);
+    CHECK(!prClockTimeIsNone(timing.startTime));
     CHECK(timing.postRedirectStart >= timing.startTime);
     CHECK(timing.requestStart >= timing.postRedirectStart);
     CHECK(timing.responseStart >= timing.requestStart);
     CHECK(timing.endTime >= timing.responseStart);
     CHECK(timing.redirectCount == 0);
-    CHECK(timing.redirectStart == 0);
+    CHECK(prClockTimeIsNone(timing.redirectStart));
     CHECK(timing.cacheState == PrFetchCacheState_None);
     CHECK(timing.timingAllowPassed);
     CHECK_FALSE(timing.crossOriginRedirect);

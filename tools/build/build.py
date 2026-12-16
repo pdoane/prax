@@ -1,8 +1,9 @@
 """The builds: the default build and the others, configured and built with CMake and Ninja.
 
-The default build is optimized, with debug symbols and without link-time optimization. Everything runs against it
-except the benchmarks, which read their numbers from Release, and the profiles, which sample the profile build:
-Release's code with debug symbols, without the default build's assertions. Debug keeps the assertions. The sanitizer
+The default build is optimized, with debug symbols and without link-time optimization, and records profiling's scopes
+(pr/perf.h). Everything runs against it except the benchmarks, which read their numbers from Release, which records no
+scopes, and the profiles, which sample the profile build: Release's code with debug symbols and the scopes, without the
+default build's assertions. Debug keeps the assertions. The sanitizer
 builds are Debug as well. One catches reads past the end of a buffer that the others let through, and the other catches
 races between threads. The WebAssembly build compiles with Emscripten (emsdk.py), runs on one thread, and runs its tests
 under Node.js. The builds for UIKit's platforms, iOS, tvOS and visionOS, are the default cross-compiled with Xcode's
@@ -115,8 +116,12 @@ class Mode:
         return {"PR_BUILD": self.directory, "PR_SLOWDOWN": self.slowdown}
 
 
-# The cache entries of the default configuration, which is optimized and checks assertions (pr/assert.h).
-CHECKED = {"PR_ASSERTIONS": "ON"}
+# The cache entries of the configurations that record profiling's scopes (pr/perf.h): every one that is not what ships
+# (release) or a sanitizer's.
+PERF = {"PR_PERF": "ON"}
+# The cache entries of the default configuration, which is optimized, checks assertions (pr/assert.h) and records
+# profiling's scopes.
+CHECKED = dict(PERF, PR_ASSERTIONS="ON")
 # The languages that the languages configuration keeps the locale data of (PR_INTL_LANGUAGES), whose tests run the
 # cases of the languages that it keeps and skip the rest.
 INTL_LANGUAGES = "en;es"
@@ -124,14 +129,15 @@ INTL_LANGUAGES = "en;es"
 MODES = {
     "default": Mode("default", DEFAULT, "RelWithDebInfo", cache=CHECKED),
     "languages": Mode("languages", LANGUAGES, "RelWithDebInfo", cache=dict(CHECKED, PR_INTL_LANGUAGES=INTL_LANGUAGES)),
-    "debug": Mode("debug", DEBUG, "Debug"),
+    "debug": Mode("debug", DEBUG, "Debug", cache=PERF),
     "release": Mode("release", RELEASE, "Release"),
-    # The release build's code with what a profiler reads (PR_PROFILE). What ships, the release build, keeps none.
-    "profile": Mode("profile", PROFILE, "Release", cache={"PR_PROFILE": "ON"}),
+    # The release build's code with what a sampling profiler reads (PR_PROFILE), and profiling's scopes. What ships, the
+    # release build, keeps neither.
+    "profile": Mode("profile", PROFILE, "Release", cache=dict(PERF, PR_PROFILE="ON")),
     "asan": Mode("asan", ASAN, "Debug", SANITIZE, ASAN_SLOWDOWN),
     "tsan": Mode("tsan", TSAN, "Debug", THREAD_SANITIZE, TSAN_SLOWDOWN),
     "web": Mode("web", WEB, "RelWithDebInfo", web=True, cache=CHECKED),
-    "web-debug": Mode("web-debug", WEB_DEBUG, "Debug", web=True),
+    "web-debug": Mode("web-debug", WEB_DEBUG, "Debug", web=True, cache=PERF),
 }
 
 
@@ -144,7 +150,7 @@ def uikit_modes():
             for suffix, build_type in (("", "RelWithDebInfo"), ("-debug", "Debug")):
                 found[target + suffix] = Mode(target + suffix, os.path.join(dev.ROOT, "build-" + target + suffix),
                                               build_type, platform=platform, simulator=simulator,
-                                              cache=CHECKED if build_type == "RelWithDebInfo" else None)
+                                              cache=CHECKED if build_type == "RelWithDebInfo" else PERF)
     return found
 
 

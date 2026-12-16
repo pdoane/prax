@@ -693,24 +693,27 @@ WRAPPERS = {
                                                      "TargetConditionals.h"},
     "lib/audio/backends/windows/src/audio_windows.cpp": {"audioclient.h", "avrt.h", "mmdeviceapi.h", "mmreg.h",
                                                          "objbase.h", "windows.h"},
+    "lib/clock/backends/apple/src/clock_apple.cpp": {"mach/mach_time.h", "time.h"},
+    "lib/clock/backends/posix/src/clock_posix.cpp": {"time.h"},
+    "lib/clock/backends/windows/src/clock_windows.cpp": {"windows.h"},
     "lib/compress/backends/apple/src/compress_apple.cpp": {"compression.h"},
-    "lib/core/backends/apple/src/core_apple_time.cpp": {"mach/mach_time.h"},
+    "lib/core/backends/apple/src/core_apple_perf.cpp": {"mach/mach_time.h"},
     "lib/core/backends/libc/src/core_libc.cpp": {"malloc.h", "malloc/malloc.h", "stdlib.h"},
     "lib/core/backends/mimalloc/src/core_mimalloc.cpp": {"malloc.h", "malloc/malloc.h", "stdlib.h"},
     "lib/core/backends/posix/src/core_posix_environment.cpp": {"stdlib.h", "string.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_fail.cpp": {"TargetConditionals.h", "execinfo.h", "signal.h", "stdio.h",
                                                         "stdlib.h", "string.h", "unistd.h"},
+    "lib/core/backends/posix/src/core_posix_perf.cpp": {"time.h"},
     "lib/core/backends/posix/src/core_posix_random.cpp": {"stdlib.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_stdio.cpp": {"errno.h", "unistd.h"},
     "lib/core/backends/posix/src/core_posix_thread.cpp": {"errno.h", "pthread.h", "stdlib.h", "time.h", "unistd.h"},
-    "lib/core/backends/posix/src/core_posix_time.cpp": {"time.h"},
     "lib/core/backends/posix/src/core_posix_vmem.cpp": {"sys/mman.h"},
     "lib/core/backends/windows/src/core_windows_environment.cpp": {"stdlib.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_fail.cpp": {"dbghelp.h", "stdio.h", "windows.h"},
+    "lib/core/backends/windows/src/core_windows_perf.cpp": {"windows.h"},
     "lib/core/backends/windows/src/core_windows_random.cpp": {"bcrypt.h", "windows.h"},
     "lib/core/backends/windows/src/core_windows_stdio.cpp": {"windows.h"},
     "lib/core/backends/windows/src/core_windows_thread.cpp": {"process.h", "stdlib.h", "windows.h"},
-    "lib/core/backends/windows/src/core_windows_time.cpp": {"windows.h"},
     "lib/core/backends/windows/src/core_windows_vmem.cpp": {"windows.h"},
     "lib/core/platform/apple/src/apple_string.mm": {"Foundation/Foundation.h"},
     "lib/core/platform/apple/tests/test_apple_string.mm": {"Foundation/Foundation.h"},
@@ -1293,13 +1296,22 @@ def cpp_layer_headers():
     return found
 
 
+# The destructors that an implementation may declare, each of a type that owns nothing: a profiling scope's, which
+# records the end of its block (PR_PERF_SCOPE), since a scope that its block ends is what makes profiling quick to add
+# and remove.
+SCOPE_DESTRUCTORS = ("PerfScope",)
+
+
 def check_destructors(report, path, text):
     """An implementation manages memory explicitly: an owner resets what it owns, and no type runs code when it goes
-    away. So a file of lib declares no destructor, except a header of the managed layer and a file of a C++ layer."""
+    away. So a file of lib declares no destructor, except a header of the managed layer, a file of a C++ layer, and a
+    scope that owns nothing (SCOPE_DESTRUCTORS)."""
     if not is_implementation(path) or is_managed_header(path) or is_cpp_api_layer(path):
         return
     code = mask_non_code(text)
     for match in re.finditer(r"^[ \t]*(?:virtual[ \t]+)?(?:\w+::)?~[ \t]*(\w+)[ \t]*\([ \t]*\)", code, re.M):
+        if match.group(1) in SCOPE_DESTRUCTORS:
+            continue
         report.add(path, line_of(text, match.start(1)), "destructor",
                    "~%s is a destructor; an implementation resets what it owns explicitly" % match.group(1))
 
@@ -2019,9 +2031,9 @@ def binding_layer(path):
 def check_binding_includes(report, path, text):
     """A binding reaches every module through its public API, its own module's too. It includes public headers, which
     include the language layers of core and of other modules, and its own layer's implementation, never a module's
-    implementation. Its tests also include the test harness and the files that every test reads with."""
+    implementation. Its tests also include the test harness, and the files and the clock that every test reads with."""
     layer = binding_layer(path)
-    harness = ("tools/harness/test.h", "tools/harness/test_files.h")
+    harness = ("tools/harness/test.h", "tools/harness/test_files.h", "tools/harness/harness_clock.h")
     for match in re.finditer(r'^#include "([^"]+)"', text, re.M):
         header = match.group(1)
         if not (header.startswith("pr/") or header.startswith(layer) or header in harness):
@@ -2232,8 +2244,9 @@ def check_homes(report, headers, sources, texts):
 TAGS = {
     "lib/core": ("Adler32", "Ascii", "Base64", "Blob", "ByteView", "Condition", "Core", "Crash", "Crc32",
                  "DVec2", "Environment", "F32", "F64", "Fail", "FilePath", "Float16", "Hash", "I64", "IVec2", "Mem",
-                 "Memory", "Mutex", "Notifier", "Pixel", "Pixels", "Random", "RawString", "Status", "Stdio", "String",
-                 "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8", "Xxh64"),
+                 "Memory", "Mutex", "Notifier", "Perf", "Pixel", "Pixels", "Random", "RawString", "Status", "Stdio",
+                 "String", "TextBuffer", "Thread", "Time", "U64", "UVec2", "Utf8", "Vec2", "Vec3", "Vmem", "Wtf8",
+                 "Xxh64"),
     "lib/date_time": ("DateTime", "TimeZone"),
     "lib/geom": ("Affine2", "Affine4", "Corner", "DAffine2", "DMatrix3", "DMatrix4", "IRect", "Matrix3", "Matrix4",
                  "Rect"),

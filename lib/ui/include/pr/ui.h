@@ -48,9 +48,9 @@ typedef struct PrUiDesc {
     PrLayoutTree* tree;
 
     // The compositor that presents the tree (pr/layout_compositor.h): each frame commits the tree's scene to it as the
-    // scene that it presents, in the target's pixels of the frame's display. Its clock is the host's monotonic clock,
-    // in milliseconds, as the frames' times are in seconds. Its frames show the scrollbars as the context's input and
-    // scrolls make them active.
+    // scene that it presents, in the target's pixels of the frame's display. It runs on the clock that the frames'
+    // times are on: for an application's window, the application's clock (prAppClock). Its frames show the scrollbars
+    // as the context's input and scrolls make them active.
     PrLayoutCompositor* compositor;
 
     // The rounds that a frame runs at most to resolve the user's input, or 4 for 0 (prUiSetRoundLimit).
@@ -110,8 +110,8 @@ void prUiPaste(PrUi* ui, PrLayoutNode control);
 // The timing of one round. All rounds in a frame share the frame's time. Only the first round carries the frame's
 // delta.
 typedef struct PrUiRound {
-    double time;                    // seconds, from the host's monotonic clock
-    double delta;                   // seconds since the previous frame in the first round, and zero in later rounds
+    PrClockTime time;               // the frame's time (PrUiFrameDesc::time)
+    double delta;                   // milliseconds since the previous frame in the first round, and zero in the later
     uint32_t index;                 // position of this round within the frame, starting at 0
 } PrUiRound;
 
@@ -123,8 +123,8 @@ typedef void (*PrUiBuildFn)(void* PR_NULLABLE context, PrUi* ui, const PrUiRound
 
 // Parameters for one frame (prUiFrameDescFromAppFrame).
 typedef struct PrUiFrameDesc {
-    double time;                    // seconds, from the host's monotonic clock
-    double delta;                   // seconds since the previous frame
+    PrClockTime time;               // on the clock that the compositor runs on (PrUiDesc::compositor)
+    double delta;                   // milliseconds since the previous frame
     PrVec2 extent;                  // main viewport size in px, used for each round's layout
 
     // Whether the frame resolves everything that came before it, as a driver of the application that waits for its
@@ -199,14 +199,14 @@ void prUiRequestRound(PrUi* ui, PrUiRoundTiming timing);
 // view requests no frames until it is shown again.
 void prUiRequestMotion(PrUi* ui, PrLayoutNode node);
 
-// Requests a frame at `time`, on the clock of the frame's time, which prUiOutput reports until the next frame begins.
+// Requests a frame at `time`, on the clock of the frames' times, which prUiOutput reports until the next frame begins.
 // The earliest request of a frame stands. Nothing runs until then, so this is the form for what changes at a known
 // time.
-void prUiRequestFrameAt(PrUi* ui, double time);
+void prUiRequestFrameAt(PrUi* ui, PrClockTime time);
 
 // Requests a frame at `time` for a change on `node` that runs without input, such as a caret's blink, under the
 // condition of prUiRequestMotion.
-void prUiRequestMotionAt(PrUi* ui, PrLayoutNode node, double time);
+void prUiRequestMotionAt(PrUi* ui, PrLayoutNode node, PrClockTime time);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Node keys
@@ -421,8 +421,14 @@ bool prUiLocalPoint(const PrUi* ui, PrLayoutNode node, PrVec2 point, PrVec2* out
 // Returns true if the pointer is over the node or one of its descendants in the current round.
 bool prUiIsHovered(const PrUi* ui, PrLayoutNode node);
 
-// Returns how many seconds the pointer has stayed over the node or its descendants, or zero if it is not over them.
-double prUiHoverSeconds(const PrUi* ui, PrLayoutNode node);
+// Returns how many milliseconds the pointer has stayed over the node or its descendants, or zero if it is not over
+// them.
+double prUiHoverMilliseconds(const PrUi* ui, PrLayoutNode node);
+
+// Returns the time at which the pointer came over the node or its descendants and has stayed since, on the clock of the
+// frames' times, or the absent time if it is not over them. A wait for a rest of a given length compares times, which
+// meets the frame that it asks for (prUiRequestFrameAt) exactly. Like prUiHoverMilliseconds, it reads the time.
+PrClockTime prUiHoverStart(const PrUi* ui, PrLayoutNode node);
 
 // Requests a cursor for while the pointer is over the node or its descendants. If several nodes request a cursor, the
 // one closest to the node under the pointer wins. While a node holds the primary button's press, the cursor is the one
@@ -475,8 +481,8 @@ uint32_t prUiPressCount(const PrUi* ui, uint8_t button);
 bool prUiPressedOutside(const PrUi* ui, PrLayoutNode node, uint8_t button);
 
 // Returns how many auto-repeat ticks occurred in the current round while the node held a press of `button`. The first
-// tick occurs `delay` seconds after the press, and each later tick `interval` seconds after the previous one. While a
-// press is repeating, the context requests frames.
+// tick occurs `delay` milliseconds after the press, and each later tick `interval` milliseconds after the previous one.
+// While a press is repeating, the context requests frames.
 uint32_t prUiPressRepeats(PrUi* ui, PrLayoutNode node, uint8_t button, double delay, double interval);
 
 // Returns true if the node was activated in the current round. A node is activated by a primary click, by Enter or
@@ -665,9 +671,9 @@ void* prUiStateWithDestroy(PrUi* ui, PrLayoutNode node, const void* owner, uint6
     PrUiStateDestroyFn destroy);
 
 // Returns an animated value attached to the node under `owner` and `key`. When `target` changes, the value moves from
-// its current position to the new target over `duration` seconds, using `easing`, or linearly if `easing` is null. On
-// the first call, or if `duration` is zero or less, the value is the target. The value persists under the same rules as
-// prUiState.
+// its current position to the new target over `duration` milliseconds, using `easing`, or linearly if `easing` is null.
+// On the first call, or if `duration` is zero or less, the value is the target. The value persists under the same rules
+// as prUiState.
 float prUiTween(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, float target, double duration,
     const PrLayoutEasing* PR_NULLABLE easing);
 

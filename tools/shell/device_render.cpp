@@ -7,6 +7,7 @@
 #include "pr/svg_glyph.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_gpu.h"
 
 using namespace harness;
@@ -76,9 +77,9 @@ bool deviceRenderPixels(DeviceRender* render, const PrDrawList* list, PrUVec2 ex
         return false;
     }
     PrDrawTarget target{.extent = extent, .format = PrPixelFormat_Rgba8, .commands = commands};
-    PrTimePerf start = prTimePerfNow();
+    PrClockTime start = prClockNow(systemClock());
     bool ok = prDrawFramePrepare(render->frame, list, &target) == PrStatus_Ok;
-    render->prepareSeconds = prTimePerfSeconds(start, prTimePerfNow());
+    render->prepareSeconds = (prClockNow(systemClock()) - start) / 1000;
     PrGpuSubresources all{};
     prGpuCommandsTextureBarrier(commands, texture, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_ColorAttachment);
     PrGpuPassDesc pass = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});

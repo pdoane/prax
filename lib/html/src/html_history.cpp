@@ -338,7 +338,9 @@ void htmlHistoryReset(HtmlSessionHistory* history) {
 }
 
 void htmlHistoryNotify(PrHtmlWindow* window, PrStringView oldUrl) {
-    PrHtmlPopStateEvent* popState = prHtmlPopStateEventCreate("popstate", nullptr, false);
+    PrDomEventInit init = prDomEventInitDefault();
+    init.timeStamp = htmlWindowClockNow(window);
+    PrHtmlPopStateEvent* popState = prHtmlPopStateEventCreate("popstate", &init, false);
     popState->trusted = true;
     popState->history->historyState = true;
     domEventDispatch(window, popState);
@@ -355,7 +357,7 @@ void htmlHistoryNotify(PrHtmlWindow* window, PrStringView oldUrl) {
         return;
     PrRawString newUrl = prUrlSerialize(document->url, PrUrlSerialization_Whole);
     PrHtmlHashChangeEvent* hashChange =
-        prHtmlHashChangeEventCreate("hashchange", nullptr, oldUrl, prRawStringView(&newUrl));
+        prHtmlHashChangeEventCreate("hashchange", &init, oldUrl, prRawStringView(&newUrl));
     prRawStringReset(&newUrl);
     hashChange->trusted = true;
     HashChange* change = allocZeroed<HashChange>();
@@ -509,10 +511,9 @@ PrHtmlPopStateEvent* PR_NULLABLE prHtmlPopStateEventQuery(PrDomEvent* PR_NULLABL
     return object != nullptr && object->kind == PrDomEventKind_PopState ? static_cast<PrHtmlPopStateEvent*>(object) : nullptr;
 }
 
-PrHtmlPopStateEvent* prHtmlPopStateEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlPopStateEvent* prHtmlPopStateEventCreate(PrStringView type, const PrDomEventInit* init,
         bool hasUAVisualTransition) {
-    PrHtmlPopStateEvent* event = domEventCreate<PrHtmlPopStateEvent>(
-        type, init != nullptr ? *init : prDomEventInitDefault(), PrDomEventKind_PopState);
+    PrHtmlPopStateEvent* event = domEventCreate<PrHtmlPopStateEvent>(type, *init, PrDomEventKind_PopState);
     event->history = allocZeroed<DomHistoryEventData>();
     *event->history = DomHistoryEventData{prRawStringNull(), prRawStringNull(), false, hasUAVisualTransition};
     return event;
@@ -530,10 +531,9 @@ PrHtmlHashChangeEvent* PR_NULLABLE prHtmlHashChangeEventQuery(PrDomEvent* PR_NUL
     return object != nullptr && object->kind == PrDomEventKind_HashChange ? static_cast<PrHtmlHashChangeEvent*>(object) : nullptr;
 }
 
-PrHtmlHashChangeEvent* prHtmlHashChangeEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlHashChangeEvent* prHtmlHashChangeEventCreate(PrStringView type, const PrDomEventInit* init,
         PrStringView oldUrl, PrStringView newUrl) {
-    PrHtmlHashChangeEvent* event = domEventCreate<PrHtmlHashChangeEvent>(
-        type, init != nullptr ? *init : prDomEventInitDefault(), PrDomEventKind_HashChange);
+    PrHtmlHashChangeEvent* event = domEventCreate<PrHtmlHashChangeEvent>(type, *init, PrDomEventKind_HashChange);
     event->history = allocZeroed<DomHistoryEventData>();
     *event->history = DomHistoryEventData{prRawStringCopy(oldUrl), prRawStringCopy(newUrl), false, false};
     return event;

@@ -24,7 +24,7 @@ PrNetTimer* PR_NULLABLE nextTimer(const PrNet* net) {
 }
 
 // Returns the set timer of `net` that is due first by `now` and was set before pass `pass` began, or null if none is.
-PrNetTimer* PR_NULLABLE nextDue(const PrNet* net, double now, uint64_t pass) {
+PrNetTimer* PR_NULLABLE nextDue(const PrNet* net, PrClockTime now, uint64_t pass) {
     PrNetTimer* next = nullptr;
     for (PrNetTimer* timer : net->timers->timers) {
         if (timer->set && timer->due <= now && timer->pass < pass && (next == nullptr || timer->due < next->due))
@@ -45,7 +45,7 @@ void prNetBackendRunTimers(PrNet* net) {
     // Find the next due timer again after each runs, since a timer's task may set, cancel or destroy any timer. A timer
     // that a task sets during the pass runs in a later pass, even if it is due already, so that a timer that sets
     // itself with no delay does not keep the pass from ending.
-    double now = net->clockFn(net);
+    PrClockTime now = prClockNow(net->clock);
     uint64_t pass = ++net->timers->pass;
     for (PrNetTimer* timer = nextDue(net, now, pass); timer != nullptr; timer = nextDue(net, now, pass)) {
         timer->set = false;
@@ -59,7 +59,7 @@ double prNetBackendTimerWait(const PrNet* net) {
     const PrNetTimer* next = nextTimer(net);
     if (next == nullptr)
         return -1;
-    double wait = next->due - net->clockFn(net);
+    double wait = next->due - prClockNow(net->clock);
     return wait > 0 ? wait : 0;
 }
 

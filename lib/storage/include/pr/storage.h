@@ -13,6 +13,7 @@
 
 #include "pr/base.h"
 #include "pr/byte_view.h"
+#include "pr/clock.h"
 #include "pr/raw_string.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
@@ -87,6 +88,10 @@ PrRawString prStorageKey(const PrStorage* storage, uint32_t position);
 // where it keeps its records. Its owner tells the user, as what they do in it from then on is lost when it is
 // destroyed.
 PrStatus prStorageStatus(const PrStorage* storage);
+
+// Returns the clock whose system time the store judges its records' expiry by, which a writer reads the time of to set
+// an expiry from now, or null for a store whose records never expire.
+const PrClock* PR_NULLABLE prStorageClock(const PrStorage* storage);
 
 #if defined(__cplusplus)
 }

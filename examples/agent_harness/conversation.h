@@ -10,6 +10,7 @@
 
 #include "pr/app.h"
 #include "pr/array.h"
+#include "pr/clock.h"
 #include "pr/css.h"
 #include "pr/dom.h"
 #include "pr/draw_renderer.h"
@@ -65,6 +66,13 @@ struct Conversation {
     ~Conversation();
     Conversation(const Conversation&) = delete;
     Conversation& operator=(const Conversation&) = delete;
+
+    // Makes the agent that runs the page and the network that its visuals fetch from, both on `clock`, which outlives
+    // the next stop. The conversation's other calls are made between start and stop.
+    void start(PrClock* clock);
+
+    // Frees the page, the agent and the network, which the next start makes again.
+    void stop();
 
     // Makes the page, with `font` and `shaper` for its text and `renderer` for its visuals' canvases. If `compositor`
     // is not null, it is the window's compositor, and the page commits to it in the slot that place makes. If it is
@@ -165,18 +173,22 @@ private:
     void followEnd(bool wasAtEnd);
     bool atEnd();
 
-    PrDomAgent* agent;
+    // The clock and the agent, from start until stop.
+    PrClock* PR_NULLABLE clock = nullptr;
+    PrDomAgent* PR_NULLABLE agent = nullptr;
 
     // The engine that runs the visuals' scripts, which exists while the page does, and the local time zone of their
     // dates.
     PrHtmlJsEngine* PR_NULLABLE engine = nullptr;
     PrTimeZone timeZone = PrTimeZone_UTC;
 
-    PrNet* PR_NULLABLE net;         // the network that the visuals fetch from, and the services over it
-    PrTls* PR_NULLABLE tls;
-    PrHttp* PR_NULLABLE http;
-    PrStorage* cache;
-    PrFetchNetwork* PR_NULLABLE network;
+    // The network that the visuals fetch from, and the services over it, from start until stop.
+    PrNet* PR_NULLABLE net = nullptr;
+    PrTls* PR_NULLABLE tls = nullptr;
+    PrHttp* PR_NULLABLE http = nullptr;
+    PrStorage* PR_NULLABLE cache = nullptr;
+    PrFetchNetwork* PR_NULLABLE network = nullptr;
+
     PrTextFont* PR_NULLABLE font = nullptr;
     PrTextShaper* PR_NULLABLE shaper = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;

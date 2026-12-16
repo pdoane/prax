@@ -3,6 +3,8 @@
 #include "pr/draw_list.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/wait.h"
 #include "tools/viewer/documents.h"
 
 #include "tools/harness/test.h"
@@ -10,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 
+using namespace harness;
 using namespace viewer;
 
 namespace {
@@ -25,12 +28,12 @@ std::filesystem::path pageFile(const char* name, const char* html) {
 // of its last draw.
 PrRect drawLoaded(Loaded& page) {
     PrDrawList* list = prDrawListCreate();
-    double deadline = prTimeMonotonicMilliseconds() + 5000;
-    do {
+    waitUntil([&] {
         update(page, 0);
         prDrawListClear(list);
         draw(page, list, 600, 800, prAppDisplayDefault(), prAppUserPreferencesDefault());
-    } while (!loaded(page) && prTimeMonotonicMilliseconds() < deadline);
+        return loaded(page);
+    });
     PrRect bounds = prDrawListBounds(list);
     prDrawListRelease(list);
     return bounds;

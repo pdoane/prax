@@ -14,17 +14,13 @@
 
 int prTestKitCApi(void);
 
-// The clock of the test's compositor, which stands still.
-static double stillClock(void* PR_NULLABLE context) {
-    (void)context;
-    return 0;
-}
-
 // The public headers compile as C, and a kit is created and destroyed for a tree with no text.
 int prTestKitCApi(void) {
     PrLayoutTreeDesc desc = {.targetPixelRatio = 1};
     PrLayoutTree* tree = prLayoutTreeCreate(&desc);
-    PrLayoutCompositorDesc compositorDesc = {.now = stillClock};
+    // The compositor's clock stands still.
+    PrClock* clock = prClockManualCreate(0, (PrTimeSystem){0});
+    PrLayoutCompositorDesc compositorDesc = {.clock = clock};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&compositorDesc);
     PrUiDesc uiDesc = {.tree = tree, .compositor = compositor};
     PrUi* ui = prUiCreate(&uiDesc);
@@ -36,5 +32,6 @@ int prTestKitCApi(void) {
     prUiDestroy(ui);
     prLayoutCompositorDestroy(compositor);
     prLayoutTreeDestroy(tree);
+    prClockDestroy(clock);
     return result;
 }

@@ -282,14 +282,14 @@ TEST_CASE("an animation's progress rises over its duration after its delay, and 
     float before = -1;
     float during = -1;
     float after = -1;
-    double start = 0;
-    UiAnimation animation{.duration = 1, .ease = UiEase_Linear};
+    PrClockTime start{};
+    UiAnimation animation{.duration = 1000, .ease = UiEase_Linear};
     uint32_t round = 0;
     f.build = [&] {
         if (round == 0)
             start = f.builder.time();
         animation.start = start;
-        animation.delay = 0.5;
+        animation.delay = 500;
         float p = f.builder.progress(animation);
         if (round == 0)
             before = p;
@@ -299,14 +299,14 @@ TEST_CASE("an animation's progress rises over its duration after its delay, and 
             after = p;
         ++round;
     };
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     CHECK(before == 0);
     // An animation that waits out its delay asks for a frame at the time that it starts.
-    CHECK(prUiOutput(f.ui).frameTime == start + 0.5);
-    f.frame(1, 1);
+    CHECK(prUiOutput(f.ui).frameTime == start + 500);
+    f.frame(1000, 1);
     CHECK(during > 0.4f);
     CHECK(during < 0.6f);
-    f.frame(1, 1);
+    f.frame(1000, 1);
     CHECK(after == 1);
     CHECK(!prUiOutput(f.ui).wantsFrame);
 }
@@ -315,7 +315,7 @@ TEST_CASE("an element with a transition moves its values toward a new target ove
     ElementFixture f;
     PrLayoutNode node = kPrLayoutNodeNone;
     float target = 0;
-    f.build = [&] { node = f.builder.div(f.root).size(10).opacity(target).transition(1); };
+    f.build = [&] { node = f.builder.div(f.root).size(10).opacity(target).transition(1000); };
     f.frame();
     auto opacity = [&] {
         return prLayoutEffectStyleRecord(f.tree, f.record(node).groups[PrLayoutGroup_Effect]).opacity;
@@ -323,10 +323,10 @@ TEST_CASE("an element with a transition moves its values toward a new target ove
     CHECK(opacity() == 0);
     target = 1;
     f.frame();
-    f.frame(0.5);
+    f.frame(500);
     CHECK(opacity() > 0);
     CHECK(opacity() < 1);
-    f.frame(1);
+    f.frame(1000);
     CHECK(opacity() == 1);
 }
 
@@ -355,7 +355,7 @@ TEST_CASE("a deferred call runs once as the build returns, however often the bui
         prUiDefer(f.ui, count, &runs);
         CHECK(runs == 0);
     };
-    f.frame(1.0 / 60, 1);
+    f.frame(1000.0 / 60, 1);
     CHECK(runs == 1);
 }
 
@@ -631,7 +631,7 @@ TEST_CASE("a focused text input keeps the keys that type text, and an ancestor t
     f.key('I', PrAppModifierFlag_Shift);
     f.key('I', PrAppModifierFlag_Control);
     f.key(PrAppKey_Escape);
-    f.frame(1.0 / 60, 16);
+    f.frame(1000.0 / 60, 16);
     CHECK(seen == Array<String>({"Ctrl I", "Escape"}));
 }
 
@@ -644,19 +644,19 @@ TEST_CASE("a tooltip shows below its anchor once the pointer rests on the anchor
         under = f.builder.div(f.root).absolute().left(0).top(30).w(200).h(40).pressFocus();
         UiElement button = f.builder.div(f.root).absolute().left(40).top(10).w(40).h(20).pressFocus();
         tip = kPrLayoutNodeNone;
-        if (button.hoveredFor(0.5))
+        if (button.hoveredFor(500))
             tip = f.builder.tooltip(button, 3).w(60).h(16);
     };
     f.frame();
     f.move(50, 15);
-    f.frame(0.1);
+    f.frame(100);
     CHECK(tip == kPrLayoutNodeNone);
     // The wait asks for the frame that ends it.
-    CHECK(prUiOutput(f.ui).frameTime == doctest::Approx(f.time + 0.5));
+    CHECK(prUiOutput(f.ui).frameTime - f.now() == doctest::Approx(500));
     // The frame that creates the tooltip places it by the extent that its layout gives it.
-    f.frame(0.5);
+    f.frame(500);
     REQUIRE(tip != kPrLayoutNodeNone);
-    CHECK(prUiOutput(f.ui).frameTime == 0);
+    CHECK(prClockTimeIsNone(prUiOutput(f.ui).frameTime));
     PrRect placed = f.bounds(tip);
     CHECK(placed.left == 30);
     CHECK(placed.top == 36);

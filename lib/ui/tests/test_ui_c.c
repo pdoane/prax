@@ -12,20 +12,16 @@ static void buildEmpty(void* context, PrUi* ui, const PrUiRound* round) {
     prUiSetFlags(ui, root, PrUiFlag_Pressable);
 }
 
-// The clock of the test's compositor, which stands still.
-static double stillClock(void* PR_NULLABLE context) {
-    (void)context;
-    return 0;
-}
-
 int prTestUiCApi(void) {
     PrLayoutTreeDesc desc = {.targetPixelRatio = 1};
     PrLayoutTree* tree = prLayoutTreeCreate(&desc);
-    PrLayoutCompositorDesc compositorDesc = {.now = stillClock};
+    // The compositor's clock stands still.
+    PrClock* clock = prClockManualCreate(0, (PrTimeSystem){0});
+    PrLayoutCompositorDesc compositorDesc = {.clock = clock};
     PrLayoutCompositor* compositor = prLayoutCompositorCreate(&compositorDesc);
     PrUiDesc uiDesc = {.tree = tree, .compositor = compositor, .roundLimit = 1};
     PrUi* ui = prUiCreate(&uiDesc);
-    PrUiFrameDesc frame = {.time = 1, .extent = {100, 100}, .display = prAppDisplayDefault()};
+    PrUiFrameDesc frame = {.time = prClockNow(clock), .extent = {100, 100}, .display = prAppDisplayDefault()};
     uint32_t rounds = prUiFrame(ui, &frame, buildEmpty, NULL);
     // The frame's commit wants the compositor's frame, which shows it.
     int result = rounds != 1 || !prUiOutput(ui).wantsFrame;
@@ -34,5 +30,6 @@ int prTestUiCApi(void) {
     prUiDestroy(ui);
     prLayoutCompositorDestroy(compositor);
     prLayoutTreeDestroy(tree);
+    prClockDestroy(clock);
     return result;
 }

@@ -51,7 +51,7 @@ const PrBackendInterface* prNetSelectInterface(void) {
     return &kInterface;
 }
 
-PrNet* PR_NULLABLE prNetCreate(PrNetBackend backend) {
+PrNet* PR_NULLABLE prNetCreate(PrNetBackend backend, PrClock* clock) {
     if (backend == PrNetBackend_Default) {
         uint32_t environment = 0;
         if (prBackendFromEnvironment(&kInterface, &environment, nullptr) != PrStatus_Ok)
@@ -60,10 +60,10 @@ PrNet* PR_NULLABLE prNetCreate(PrNetBackend backend) {
     }
     switch (backend) {
 #if defined(PR_NET_HAS_SOCKETS)
-        case PrNetBackend_Sockets: return prNetSocketsCreate();
+        case PrNetBackend_Sockets: return prNetSocketsCreate(clock);
 #endif
 #if defined(PR_NET_HAS_NULL)
-        case PrNetBackend_Null: return prNetNullCreate();
+        case PrNetBackend_Null: return prNetNullCreate(clock);
 #endif
         default: return nullptr;
     }

@@ -9,6 +9,7 @@
 #include "pr/string.h"
 #include "pr/text_harfbuzz.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -26,6 +27,7 @@ struct Structured {
     PrTextFont* defaultFont = nullptr;
     PrHtmlPage* page = nullptr;
     PrHtmlView* view = nullptr;
+    TestClock stillClock;          // the clock that the compositor reads, which stands still
     PrLayoutCompositor* compositor = nullptr;
     PrDrawList* list = prDrawListCreate();
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
@@ -39,12 +41,12 @@ struct Structured {
         prFontSetSetDefaultFamily(fonts, prFontFamilyFromName("Tinos"));
         PrTextFontDesc defaultFontDesc{.set = fonts, .style = prFontStyleDefault()};
         defaultFont = prTextFontCreate(&defaultFontDesc);
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(manualClock());
         host.font = defaultFont;
         host.shaper = shaper;
         page = prHtmlPageCreate(&host);
         REQUIRE(prHtmlPageLoad(page, html, "https://example.org/page.html", nullptr) == PrStatus_Ok);
-        PrLayoutCompositorDesc compositorDesc{.now = [](void* PR_NULLABLE) { return 0.0; }};
+        PrLayoutCompositorDesc compositorDesc{.clock = stillClock.get()};
         compositor = prLayoutCompositorCreate(&compositorDesc);
         PrHtmlViewDesc viewDesc{.page = page, .compositor = compositor};
         view = prHtmlViewCreate(&viewDesc);

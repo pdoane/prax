@@ -13,6 +13,7 @@
 
 #include "storage/src/storage_format.h"
 #include "storage/tests/storage_fixture.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/simulated_disk.h"
 
@@ -112,6 +113,7 @@ PrStorage* openDisk(const char* name, uint64_t limit, PrStorageEviction eviction
         .eviction = eviction,
         .pool = writer(),
         .fs = systemFiles(),
+        .clock = manualClock(),
     };
     PrStorage* storage = nullptr;
     REQUIRE(prStorageDiskCreate(&desc, &storage) == PrStatus_Ok);
@@ -125,16 +127,16 @@ PrStorage* openEmptyDisk(const char* name, uint64_t limit,
     return openDisk(name, limit, eviction);
 }
 
-// Returns the system time `seconds` from now.
-PrTimeSystem fromNow(int64_t seconds) {
-    return PrTimeSystem{uint64_t(int64_t(prTimeSystemNow().ticks) + seconds * int64_t(kPrTimeSystemTicksPerSecond))};
+// Returns the system time `milliseconds` from now on the tests' clock.
+PrTimeSystem fromNow(double milliseconds) {
+    return prTimeSystemAdd(prClockSystemNow(manualClock()), milliseconds);
 }
 
 // Checks the expiry behavior shared by every store, with a limit of a hundred bytes: an expired record is not returned
 // and the read removes it, while a record that expires later, or never, is returned.
 void checkExpiry(PrStorage* storage) {
-    CHECK(prStorageWrite(storage, "past", bytesOf("1111"), fromNow(-1)));
-    CHECK(prStorageWrite(storage, "later", bytesOf("2222"), fromNow(3600)));
+    CHECK(prStorageWrite(storage, "past", bytesOf("1111"), fromNow(-1000)));
+    CHECK(prStorageWrite(storage, "later", bytesOf("2222"), fromNow(3600000)));
     CHECK(prStorageWrite(storage, "never", bytesOf("3333"), kPrStorageNeverExpires));
     // The store keeps an expired record until a read encounters it.
     CHECK(prStorageCount(storage) == 3);
@@ -144,7 +146,7 @@ void checkExpiry(PrStorage* storage) {
     CHECK(readText(storage, "later") == "2222");
     CHECK(readText(storage, "never") == "3333");
     // A write that replaces an expired record gives it a new expiry.
-    CHECK(prStorageWrite(storage, "later", bytesOf("4444"), fromNow(-1)));
+    CHECK(prStorageWrite(storage, "later", bytesOf("4444"), fromNow(-1000)));
     CHECK(readText(storage, "later") == "<none>");
     CHECK(prStorageWrite(storage, "later", bytesOf("5555"), kPrStorageNeverExpires));
     CHECK(readText(storage, "later") == "5555");
@@ -244,13 +246,13 @@ TEST_CASE("storage: the public headers compile as C") {
 }
 
 TEST_CASE("storage: a store in memory reads, replaces, evicts and removes its records") {
-    PrStorage* storage = prStorageMemoryCreate(10, PrStorageEviction_LeastRecentlyUsed);
+    PrStorage* storage = prStorageMemoryCreate(10, PrStorageEviction_LeastRecentlyUsed, manualClock());
     checkStore(storage);
     prStorageDestroy(storage);
 }
 
 TEST_CASE("storage: a store in memory that does not evict refuses what does not fit") {
-    PrStorage* storage = prStorageMemoryCreate(10, PrStorageEviction_None);
+    PrStorage* storage = prStorageMemoryCreate(10, PrStorageEviction_None, manualClock());
     checkKeepingStore(storage);
     prStorageDestroy(storage);
 }
@@ -268,7 +270,7 @@ TEST_CASE("storage: a store on disk that does not evict refuses what does not fi
 }
 
 TEST_CASE("storage: a store in memory does not read a record once it expires") {
-    PrStorage* storage = prStorageMemoryCreate(100, PrStorageEviction_LeastRecentlyUsed);
+    PrStorage* storage = prStorageMemoryCreate(100, PrStorageEviction_LeastRecentlyUsed, manualClock());
     checkExpiry(storage);
     prStorageDestroy(storage);
 }
@@ -280,8 +282,8 @@ TEST_CASE("storage: a store on disk does not read a record once it expires, befo
 
     // A committed record's expiry is read back from the database.
     storage = openEmptyDisk("expiry", 100);
-    prStorageWrite(storage, "past", bytesOf("1111"), fromNow(-1));
-    prStorageWrite(storage, "later", bytesOf("2222"), fromNow(3600));
+    prStorageWrite(storage, "past", bytesOf("1111"), fromNow(-1000));
+    prStorageWrite(storage, "later", bytesOf("2222"), fromNow(3600000));
     prStorageDestroy(storage);
     storage = openDisk("expiry", 100);
     CHECK(prStorageCount(storage) == 2);
@@ -399,6 +401,7 @@ TEST_CASE("storage: a store on disk that evicts starts empty from a database fil
         .eviction = PrStorageEviction_None,
         .pool = writer(),
         .fs = systemFiles(),
+        .clock = manualClock(),
     };
     CHECK(prStorageDiskCreate(&kept, &storage) == PrStatus_NotSupported);
     CHECK(storage == nullptr);
@@ -432,6 +435,7 @@ TEST_CASE("storage: a store on disk that does not evict clears nothing whose for
         .eviction = PrStorageEviction_None,
         .pool = writer(),
         .fs = systemFiles(),
+        .clock = manualClock(),
     };
     // The record of the format is lost, as damage that a repair dropped loses it: the records are not taken for none.
     setFormat(PrByteView{});
@@ -530,22 +534,34 @@ TEST_CASE("storage: a read removes an expired record only if another store has n
     // The reader's commits wait until the test runs them, while the writer commits as it writes.
     HeldPool held;
     PrTaskPool* inline_ = prTaskBuiltinCreate(0);
-    PrStorageDiskDesc readerDesc{.directory = directory, .limitBytes = 100000, .pool = &held.base, .fs = systemFiles()};
-    PrStorageDiskDesc writerDesc{.directory = directory, .limitBytes = 100000, .pool = inline_, .fs = systemFiles()};
+    PrStorageDiskDesc readerDesc{
+        .directory = directory,
+        .limitBytes = 100000,
+        .pool = &held.base,
+        .fs = systemFiles(),
+        .clock = manualClock(),
+    };
+    PrStorageDiskDesc writerDesc{
+        .directory = directory,
+        .limitBytes = 100000,
+        .pool = inline_,
+        .fs = systemFiles(),
+        .clock = manualClock(),
+    };
     PrStorage* reader = nullptr;
     PrStorage* writer = nullptr;
     REQUIRE(prStorageDiskCreate(&readerDesc, &reader) == PrStatus_Ok);
     REQUIRE(prStorageDiskCreate(&writerDesc, &writer) == PrStatus_Ok);
 
     // The reader finds the record expired; before it commits the removal, the writer writes it again.
-    REQUIRE(prStorageWrite(writer, "expired", bytesOf("old"), fromNow(-1)));
+    REQUIRE(prStorageWrite(writer, "expired", bytesOf("old"), fromNow(-1000)));
     CHECK(readText(reader, "expired") == "<none>");
     REQUIRE(prStorageWrite(writer, "expired", bytesOf("new"), kPrStorageNeverExpires));
     held.run();
     CHECK(readText(writer, "expired") == "new");
 
     // A removal that nothing overtook still happens.
-    REQUIRE(prStorageWrite(writer, "lapsed", bytesOf("old"), fromNow(-1)));
+    REQUIRE(prStorageWrite(writer, "lapsed", bytesOf("old"), fromNow(-1000)));
     CHECK(readText(reader, "lapsed") == "<none>");
     held.run();
     CHECK(prStorageCount(writer) == 1);
@@ -599,6 +615,7 @@ TEST_CASE("storage: a replacing write that no longer fits when it commits leaves
         .eviction = PrStorageEviction_None,
         .pool = &onePool.base,
         .fs = systemFiles(),
+        .clock = manualClock(),
     };
     PrStorageDiskDesc twoDesc{
         .directory = directory,
@@ -606,6 +623,7 @@ TEST_CASE("storage: a replacing write that no longer fits when it commits leaves
         .eviction = PrStorageEviction_None,
         .pool = &twoPool.base,
         .fs = systemFiles(),
+        .clock = manualClock(),
     };
     PrStorage* one = nullptr;
     PrStorage* two = nullptr;
@@ -632,7 +650,13 @@ TEST_CASE("storage: a commit whose writes pass its budget evicts the oldest reco
     emptyStore("evict-budget");
     HeldPool pool;
     String directory = directoryOf("evict-budget");
-    PrStorageDiskDesc desc{.directory = directory, .limitBytes = 12u << 20, .pool = &pool.base, .fs = systemFiles()};
+    PrStorageDiskDesc desc{
+        .directory = directory,
+        .limitBytes = 12u << 20,
+        .pool = &pool.base,
+        .fs = systemFiles(),
+        .clock = manualClock(),
+    };
     PrStorage* storage = nullptr;
     REQUIRE(prStorageDiskCreate(&desc, &storage) == PrStatus_Ok);
     // Records stored in the database, then, in one commit, more new ones than its budget of removals (kCommitBudget, 8
@@ -737,7 +761,13 @@ TEST_CASE("storage: stores on disk that share a pool each keep their records") {
         for (uint32_t i = 0; i < 3; ++i) {
             emptyStore(names[i]);
             String directory = directoryOf(names[i]);
-            PrStorageDiskDesc desc{.directory = directory, .limitBytes = 100, .pool = pool, .fs = systemFiles()};
+            PrStorageDiskDesc desc{
+                .directory = directory,
+                .limitBytes = 100,
+                .pool = pool,
+                .fs = systemFiles(),
+                .clock = manualClock(),
+            };
             REQUIRE(prStorageDiskCreate(&desc, &stores[i]) == PrStatus_Ok);
             for (uint32_t j = 0; j < 20; ++j)
                 prStorageWrite(stores[i], "key", bytesOf(format("{}{}", names[i], j)), kPrStorageNeverExpires);
@@ -746,7 +776,13 @@ TEST_CASE("storage: stores on disk that share a pool each keep their records") {
             prStorageDestroy(store);
         for (uint32_t i = 0; i < 3; ++i) {
             String directory = directoryOf(names[i]);
-            PrStorageDiskDesc desc{.directory = directory, .limitBytes = 100, .pool = pool, .fs = systemFiles()};
+            PrStorageDiskDesc desc{
+                .directory = directory,
+                .limitBytes = 100,
+                .pool = pool,
+                .fs = systemFiles(),
+                .clock = manualClock(),
+            };
             REQUIRE(prStorageDiskCreate(&desc, &stores[i]) == PrStatus_Ok);
             CHECK(readText(stores[i], "key") == format("{}19", names[i]));
             CHECK(prStorageCount(stores[i]) == 1);

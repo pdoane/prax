@@ -242,8 +242,8 @@ void prNetTimerDestroy(PrNetTimer* PR_NULLABLE timer) {
     prMemoryFree(timer);
 }
 
-void prNetTimerSet(PrNetTimer* timer, double seconds) {
-    timer->due = timer->net->clockFn(timer->net) + (seconds > 0 ? seconds : 0);
+void prNetTimerSet(PrNetTimer* timer, double milliseconds) {
+    timer->due = prClockNow(timer->net->clock) + (milliseconds > 0 ? milliseconds : 0);
     timer->pass = timer->net->timers != nullptr ? timer->net->timers->pass : 0;
     timer->set = true;
 }
@@ -256,6 +256,11 @@ bool prNetTimerIsSet(const PrNetTimer* timer) {
     return timer->set;
 }
 
-double prNetClock(const PrNet* net) {
-    return net->clockFn(net);
+const PrClock* prNetClock(const PrNet* net) {
+    return net->clock;
+}
+
+void prNetClockMoved(PrNet* net) {
+    // A loop runs the timers that are due after the tasks that it runs, and posting wakes it.
+    net->postFn(net, [](void* PR_NULLABLE) {}, nullptr);
 }

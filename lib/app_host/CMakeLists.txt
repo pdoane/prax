@@ -3,7 +3,7 @@
 pr_library(app_host INCLUDE include
     src/app_host.cpp
 )
-target_link_libraries(pr_app_host PUBLIC prax::app prax::command prax::compress prax::core prax::file prax::net
+target_link_libraries(pr_app_host PUBLIC prax::clock prax::app prax::command prax::compress prax::core prax::file prax::net
                                   PRIVATE prax::core_cpp prax::mcp prax::png prax::semantic)
 
 if (PR_DEVELOP AND TARGET pr_net_sockets)

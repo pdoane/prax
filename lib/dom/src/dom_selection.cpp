@@ -10,7 +10,7 @@ namespace {
 void fireSelectionChange(void* data) {
     PrDomDocument* document = static_cast<PrDomDocument*>(data);
     document->selection->scheduled = false;
-    domEventFire(document, "selectionchange");
+    domEventFire(document, "selectionchange", domDocumentNow(document));
     domNodeRelease(document);
 }
 

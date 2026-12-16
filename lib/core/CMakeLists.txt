@@ -12,6 +12,7 @@ pr_library(core INCLUDE include
     src/memory.cpp
     src/mutex.cpp
     src/notifier.cpp
+    src/perf.cpp
     src/file_path.cpp
     src/pixels.cpp
     src/random.cpp
@@ -42,6 +43,9 @@ if (PR_USER_CONFIG)
 endif()
 if (PR_ASSERTIONS)
     target_compile_definitions(pr_core PUBLIC PR_ASSERTIONS=1)
+endif()
+if (PR_PERF)
+    target_compile_definitions(pr_core PUBLIC PR_PERF=1)
 endif()
 if (PR_PLATFORM_MIMALLOC)
     target_compile_definitions(pr_core PUBLIC PR_PLATFORM_MIMALLOC)
@@ -111,7 +115,7 @@ if (UNIX)
 endif()
 
 # The Windows family serves the groups other than memory on Windows, and the POSIX family on the Unix-like targets,
-# except the clocks of Apple's targets, which the Apple family serves. Another target has no family for them.
+# except the performance counter of Apple's targets, which the Apple family serves. Another target has no family for them.
 if (WIN32)
     target_sources(pr_core PRIVATE
         backends/windows/src/core_windows_environment.cpp
@@ -119,7 +123,7 @@ if (WIN32)
         backends/windows/src/core_windows_random.cpp
         backends/windows/src/core_windows_stdio.cpp
         backends/windows/src/core_windows_thread.cpp
-        backends/windows/src/core_windows_time.cpp
+        backends/windows/src/core_windows_perf.cpp
         backends/windows/src/core_windows_vmem.cpp
     )
     pr_headers(pr_core PUBLIC backends/windows/include)
@@ -132,7 +136,7 @@ elseif (UNIX)
         backends/posix/src/core_posix_random.cpp
         backends/posix/src/core_posix_stdio.cpp
         backends/posix/src/core_posix_thread.cpp
-        backends/posix/src/core_posix_time.cpp
+        backends/posix/src/core_posix_perf.cpp
         backends/posix/src/core_posix_vmem.cpp
     )
     pr_headers(pr_core PUBLIC backends/posix/include)
@@ -146,7 +150,7 @@ elseif (UNIX)
     endif()
 endif()
 if (APPLE)
-    target_sources(pr_core PRIVATE backends/apple/src/core_apple_time.cpp)
+    target_sources(pr_core PRIVATE backends/apple/src/core_apple_perf.cpp)
     pr_headers(pr_core PUBLIC backends/apple/include)
 endif()
 # The C++ conveniences of the C headers, such as PrStringView's conversions, are C++20.
@@ -178,6 +182,7 @@ if (PR_DEVELOP)
         tests/test_notifier.cpp
         tests/test_file_path.cpp
         tests/test_pixels.cpp
+        tests/test_perf.cpp
         tests/test_platform.cpp
         tests/test_environment.cpp
         tests/test_random.cpp

@@ -46,6 +46,6 @@ add_library(device_render STATIC device_render.cpp)
 target_include_directories(device_render PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(device_render PUBLIC prax::gpu_select prax::draw prax::draw_select prax::texture
                                             prax::image prax::compress
-                                    PRIVATE prax::gpu prax::svg pr_warnings)
+                                    PRIVATE prax::gpu prax::svg harness_clock pr_warnings)
 target_link_libraries(pr_shell PRIVATE device_render)
 target_link_libraries(pr_shell PRIVATE prax::file harness_files)

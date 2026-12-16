@@ -91,6 +91,7 @@ struct Alchemy {
     Commands* commands = nullptr;
     View view;
 
+    PrClock* PR_NULLABLE clock = nullptr;
     PrNet* net = nullptr;
     PrTls* PR_NULLABLE tls = nullptr;
     PrHttp* http = nullptr;
@@ -102,7 +103,7 @@ struct Alchemy {
     PrCommandRegistry* registry = nullptr;      // of the commands, which the host serves
     PrAppHost* host = nullptr;
     Atomic<PrApp*> waking;      // starts null, as the state is static
-    double lastTime = 0;
+    PrClockTime lastTime{};
 
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrFontSystem* PR_NULLABLE system = nullptr;
@@ -285,7 +286,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(a.gpu.presenter);
     prTextureCacheSetTime(a.textures, f->time);
-    double dt = a.lastTime != 0 ? f->time - a.lastTime : 0;
+    double dt = !prClockTimeIsNone(a.lastTime) ? f->time - a.lastTime : 0;
     a.lastTime = f->time;
     pumpEvents(a.state, dt);
     imageCachePump(a.state.images);
@@ -309,9 +310,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // else holds.
     prTextureCacheTrim(a.textures);
     PrAppOutput output = prUiOutput(a.ui);
-    double next = prTextureCacheNextFrame(a.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(a.textures));
     return output;
 }
 
@@ -353,11 +352,13 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
-    a.net = prNetCreate(PrNetBackend_Default);
+    a.clock = prAppClock(app);
+    a.net = prNetCreate(PrNetBackend_Default, a.clock);
     a.state.compress = prCompressCodecSetCreateDefault();
     a.registry = prCommandRegistryCreate();
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = a.clock,
         .name = "alchemy",
         .commands = a.registry,
         .net = a.net,
@@ -394,8 +395,8 @@ bool start(void* context, PrApp* app) {
     a.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = a.shaper};
     a.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = a.clock, .canvasFilled = true};
     a.compositor = prLayoutCompositorCreate(&compositorDesc);
     a.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = a.tree, .compositor = a.compositor};

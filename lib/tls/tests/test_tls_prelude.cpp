@@ -9,7 +9,11 @@
 #include "pr/tls.h"
 #include "pr/tls_backend.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -38,7 +42,7 @@ PrTlsPreludeStep startTls(void* PR_NULLABLE, PrByteView received, PrTextBuffer* 
 
 // The client's session over one end of a pair, whose other end the test plays the server on.
 struct Fixture {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     FakeTls fake;
     PrNetStream* server = nullptr;
     PrNetStream* client = nullptr;

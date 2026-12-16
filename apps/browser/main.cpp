@@ -1,7 +1,7 @@
 // The browser example: a web browser in a window, with tabs, whose pages' scripts run, rendered through lib/layout and
 // lib/draw, inside chrome built with Studio Kit.
 //
-// Usage: browser [--cache <directory>] [--stats] [--trace] [<url | path | search>...]
+// Usage: browser [--cache <directory>] [--stats] [<url | path | search>...]
 //
 // Each argument opens a tab, read as the address bar reads its text (addressResolve). With none, the browser opens a
 // tab on the start page. The network is lib/net's sockets, with the platform's TLS, under lib/http and lib/fetch, and
@@ -11,9 +11,7 @@
 // that the window's thread and the GPU spent on each, the causes that asked for them, and the work that the renderer
 // prepared for the last, with its layers by cause and its pipelines. The command Show Statistics shows the same figures
 // on a panel over the page. Each navigation that the address bar or an argument starts prints how long it took to
-// settle: until its document is complete and the last scene shows all of it. --trace prints each viewport that the
-// window asks for and the page sees, each layout job as it starts and ends, and how long the viewport's changes took to
-// settle, with the jobs that they took and those laid out at a replaced size.
+// settle: until its document is complete and the last scene shows all of it.
 //
 // main() reads the arguments and runs the application, whose start composes the browser and whose shutdown frees it.
 // Each tab is a page (pr/html_page.h), the navigable that loads each document, with its view (pr/html_view.h) and a
@@ -130,7 +128,7 @@ void openShared(Browser& b) {
     b.images = prImageCodecSetCreateDefault(b.compress);
     b.media = prMediaCodecCreate(PrMediaCodecBackend_Default);
     // Without an output device, pages play without sound.
-    b.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2});
+    b.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2}, b.clock);
     if (b.audioOutput != nullptr)
         b.mixer = prAudioMixerCreate(b.audioOutput);
     b.io = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
@@ -141,11 +139,17 @@ void openShared(Browser& b) {
     if (directory.isEmpty())
         directory = userDirectory(prFileLocationPath(b.files, PrFileLocation_Cache), "Cache");
     if (!directory.isEmpty()) {
-        PrStorageDiskDesc disk{.directory = directory, .limitBytes = kCacheBytes, .pool = b.io, .fs = b.files};
+        PrStorageDiskDesc disk{
+            .directory = directory,
+            .limitBytes = kCacheBytes,
+            .pool = b.io,
+            .fs = b.files,
+            .clock = b.clock,
+        };
         b.cacheOpened = prStorageDiskCreate(&disk, &b.cache);
     }
     if (b.cache == nullptr)
-        b.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);
+        b.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed, b.clock);
     // A platform that names no data directory keeps local storage in memory.
     String localDirectory = userDirectory(prFileLocationPath(b.files, PrFileLocation_Data), "Local Storage");
     PrHtmlStorageProviderDesc local{
@@ -166,7 +170,7 @@ void openShared(Browser& b) {
     for (const Visit& visit : b.history)
         b.visitedUrls.add(visit.url);
 
-    b.net = prNetCreate(PrNetBackend_Default);
+    b.net = prNetCreate(PrNetBackend_Default, b.clock);
     b.tls = prTlsCreate(PrTlsBackend_Default, b.net);
     PrHttpDesc http{.net = b.net, .tls = b.tls};
     b.http = prHttpCreate(PrHttpBackend_Default, &http);
@@ -179,8 +183,8 @@ void openShared(Browser& b) {
     b.workers = cores > 1 ? prTaskPoolCreate(PrTaskPoolBackend_Default, cores - 1) : nullptr;
     PrDomAgentOptions agentOptions = prDomAgentOptionsDefault();
     agentOptions.restylePool = b.workers;
-    b.agent = prDomAgentCreate(&agentOptions);
-    PrHtmlJsEngineDesc engine{.console = printConsole};
+    b.agent = prDomAgentCreate(b.clock, &agentOptions);
+    PrHtmlJsEngineDesc engine{.clock = b.clock, .console = printConsole};
     b.engine = prHtmlJsEngineCreate(&engine);
 }
 
@@ -219,10 +223,11 @@ void openChrome(Browser& b) {
     b.chromeShaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc tree{.shaper = b.chromeShaper};
     b.tree = prLayoutTreeCreate(&tree);
-    // The window's frames make the compositor's frames, on the pages' clock: the system's monotonic clock. A commit
-    // from any thread asks the window for a frame.
+    // The window's frames make the compositor's frames, on the pages' clock. A commit from any thread asks the window
+    // for a frame.
     PrLayoutCompositorDesc compositor{
         .context = &b,
+        .clock = b.clock,
         .present = [](void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvas) {
             browserPresent(*static_cast<Browser*>(context), list, canvas);
         },
@@ -259,6 +264,7 @@ void closeChrome(Browser& b) {
 bool start(void* context, PrApp* app) {
     Browser& b = *static_cast<Browser*>(context);
     b.app = app;
+    b.clock = prAppClock(app);
     b.files = prFileSystemCreate(PrFileBackend_Default);
     if (b.files == nullptr) {
         printError("browser: the build has no file system\n");
@@ -283,6 +289,7 @@ bool start(void* context, PrApp* app) {
     b.commands = prCommandRegistryCreate();
     PrAppHostDesc host{
         .app = app,
+        .clock = b.clock,
         .name = "browser",
         .commands = b.commands,
         .net = b.net,
@@ -330,10 +337,8 @@ int main(int argc, char** argv) {
             b.cacheDirectory = argv[++at];
         } else if (argument == "--stats") {
             b.stats = true;
-        } else if (argument == "--trace") {
-            b.trace = true;
         } else if (prStringStartsWith(argument, "--")) {
-            printError("usage: browser [--cache <directory>] [--stats] [--trace] [<url | path | search>...]\n");
+            printError("usage: browser [--cache <directory>] [--stats] [<url | path | search>...]\n");
             return 2;
         } else {
             b.arguments.push(String(argument));

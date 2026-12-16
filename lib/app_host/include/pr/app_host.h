@@ -17,10 +17,6 @@
 //   its actions, as the user's input would. A call names a node by its address, which holds while the application
 //   runs, or by its role and name, which hold from one run to the next, as a person finds a node; a role and a name
 //   must match one node.
-// - app.clock.pause, app.clock.resume, app.clock.step and app.clock.advance put the clock of the frames under control:
-//   paused, time stands still at the latest frame, and a step or an advance moves it by whole frames of 1/60 s. A
-//   paused clock runs no frame for time, so that the application changes only as its driver steps it: a window's
-//   frames then run for the steps, for input, and to finish what a frame left settling.
 // - app.input.key, app.input.text, app.input.click, app.input.move, app.input.drag and app.input.scroll inject input
 //   into a window through its handler, as the system delivers it, below every library that reads it.
 //
@@ -36,11 +32,11 @@
 // application's state as its menus do. A window shows nothing of the application until a frame of it is not settling,
 // as while its device is made, so a call waits to run until each window shows the application. A command that changes
 // the application, which is not a query, is answered once its window has received what it did: once a frame that began
-// after the command ended has run, and the clock owes no step. That frame drains (PrAppFrame::drain), so the libraries
-// that spread input over frames resolve all of it in the frame, and a query that follows, such as app.inspect, reads
-// its result. The command's window is the window whose commands ran it, or the window that its arguments name, or else
-// the active window. What a window draws may lag what it received, as a layout on another thread does, which
-// app.screenshot waits for. A call that has not been answered after 60 s fails.
+// after the command ended has run. That frame drains (PrAppFrame::drain), so the libraries that spread input over
+// frames resolve all of it in the frame, and a query that follows, such as app.inspect, reads its result. The command's
+// window is the window whose commands ran it, or the window that its arguments name, or else the active window. What a
+// window draws may lag what it received, as a layout on another thread does, which app.screenshot waits for. A call
+// that has not been answered after 60 s fails.
 //
 // A host is used on the application's thread, except where a function says otherwise.
 
@@ -48,6 +44,7 @@
 
 #include "pr/app.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/compress.h"
 #include "pr/file.h"
@@ -66,9 +63,11 @@ typedef struct PrAppHost PrAppHost;
 // What a host runs: the application, its name and version as automation reports them, and the registry of its commands,
 // which the host adds its own to and serves. Automation runs on the loop of `net` and writes its record to `files`,
 // both of which outlive the host, or is off if either is null. Screenshots compress with `compress`, or are stored
-// without compression if it is null.
+// without compression if it is null. The host's waits and the time that its record gives are on `clock`, which outlives
+// it.
 typedef struct PrAppHostDesc {
     PrApp* app;
+    const PrClock* clock;
     PrStringView name;
     PrStringView version;
     PrCommandRegistry* commands;

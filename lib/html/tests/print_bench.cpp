@@ -34,6 +34,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 
 using namespace harness;
@@ -240,7 +241,7 @@ int main(int argc, char** argv) {
     PrTextFont* font = makeFont(&fonts, &shaper);
     PrTextBuffer source = {};
     document(&source, sections);
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(systemClock());
     host.font = font;
     host.shaper = shaper;
     Printed printed{.structure = nullptr};

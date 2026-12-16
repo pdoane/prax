@@ -9,7 +9,6 @@
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/thread.h"
-#include "pr/time.h"
 
 #include "layout/src/layout_tree.h"
 
@@ -33,6 +32,7 @@ struct WorkerResult {
 
 // A layout worker. The fields after `mutex` are guarded by it.
 struct LayoutWorker {
+    const PrClock* clock;                   // times the jobs
     PrThread thread;
     mutable PrMutex mutex;
     PrCondition changed;            // signaled when a job is posted, the jobs finish, or the worker is told to end
@@ -72,10 +72,10 @@ const PrLayoutScene* runJob(PrLayoutTree* tree, const PrLayoutRoot* roots, uint3
 // Runs the job without the lock, and keeps its scene and its time with the lock held again.
 void runLocked(LayoutWorker* w, WorkerJob job) {
     prMutexUnlock(&w->mutex);
-    PrTimePerf started = prTimePerfNow();
+    PrClockTime started = prClockNow(w->clock);
     const PrLayoutScene* scene = runJob(job.tree, job.roots, job.rootCount);
     prMemoryFree(job.roots);
-    double took = prTimePerfMilliseconds(started, prTimePerfNow());
+    double took = prClockElapsed(w->clock, started);
     prMutexLock(&w->mutex);
     WorkerResult& result = resultOf(w, job.tree);
     prLayoutSceneRelease(result.scene);
@@ -139,8 +139,9 @@ using namespace pr_impl;
 // C opaque types
 struct PrLayoutWorker : LayoutWorker {};
 
-PrLayoutWorker* prLayoutWorkerCreate(void) {
+PrLayoutWorker* prLayoutWorkerCreate(const PrClock* clock) {
     PrLayoutWorker* w = allocZeroed<PrLayoutWorker>();
+    w->clock = clock;
     prMutexInit(&w->mutex);
     prConditionInit(&w->changed);
     if (prThreadSupported())

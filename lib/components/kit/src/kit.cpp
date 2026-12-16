@@ -13,10 +13,10 @@ namespace pr_impl {
 
 namespace {
 
-// The durations in seconds of a hover's crossfade in and out, and of a press's crossfade.
-constexpr double kHoverIn = 0.06;
-constexpr double kHoverOut = 0.12;
-constexpr double kPress = 0.05;
+// The durations in milliseconds of a hover's crossfade in and out, and of a press's crossfade.
+constexpr double kHoverIn = 60;
+constexpr double kHoverOut = 120;
+constexpr double kPress = 50;
 
 // Makes the text fonts of the theme's roles from its font set, and releases those of the previous theme.
 void makeFonts(PrKit& kit) {

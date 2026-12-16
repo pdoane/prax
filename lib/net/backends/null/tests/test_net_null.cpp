@@ -3,7 +3,11 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -50,7 +54,7 @@ void recordPair(void* PR_NULLABLE context, PrNetStream* stream, PrNetStreamEvent
 using namespace pr_impl;
 
 TEST_CASE("the null network runs its tasks only when run, in order, with the tasks that they post") {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     Ran ran{net, ""};
     prNetPost(net, first, &ran);
     CHECK(ran.order.isEmpty());
@@ -61,7 +65,7 @@ TEST_CASE("the null network runs its tasks only when run, in order, with the tas
 }
 
 TEST_CASE("the null network runs what is still posted when it is destroyed") {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     Ran ran{net, ""};
     prNetPost(net, first, &ran);
     prNetDestroy(net);
@@ -73,7 +77,7 @@ TEST_CASE("a pass of the timers runs a timer that sets itself again with no dela
         PrNetTimer* timer = nullptr;
         uint32_t runs = 0;
     } again;
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     again.timer = prNetTimerCreate(net, [](void* PR_NULLABLE context) {
         Again& a = *static_cast<Again*>(context);
         ++a.runs;
@@ -94,13 +98,13 @@ TEST_CASE("the null network's timers fire as its owner moves its clock, each in 
         PrNetTimer* later = nullptr;
         String order;
     };
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     Fired fired{.net = net};
     PrNetTimer* first = prNetTimerCreate(net, [](void* PR_NULLABLE context) {
         Fired& f = *static_cast<Fired*>(context);
         f.order.append('1');
         // A timer that a timer sets fires at its own time, within the same advance.
-        prNetTimerSet(f.later, 2);
+        prNetTimerSet(f.later, 2000);
     }, &fired);
     fired.later = prNetTimerCreate(net, [](void* PR_NULLABLE context) {
         static_cast<Fired*>(context)->order.append('2');
@@ -108,19 +112,19 @@ TEST_CASE("the null network's timers fire as its owner moves its clock, each in 
     PrNetTimer* cancelled = prNetTimerCreate(net, [](void* PR_NULLABLE context) {
         static_cast<Fired*>(context)->order.append('x');
     }, &fired);
-    prNetTimerSet(first, 5);
-    prNetTimerSet(cancelled, 6);
+    prNetTimerSet(first, 5000);
+    prNetTimerSet(cancelled, 6000);
     prNetTimerCancel(cancelled);
     CHECK(prNetTimerIsSet(first));
     CHECK(!prNetTimerIsSet(cancelled));
     prNetNullRun(net);
     CHECK(fired.order.isEmpty());
-    prNetNullAdvance(net, 4);
+    prNetNullAdvance(net, 4000);
     CHECK(fired.order.isEmpty());
-    prNetNullAdvance(net, 2);
+    prNetNullAdvance(net, 2000);
     CHECK(fired.order == "1");
     CHECK(prNetTimerIsSet(fired.later));
-    prNetNullAdvance(net, 10);
+    prNetNullAdvance(net, 10000);
     CHECK(fired.order == "12");
     CHECK(!prNetTimerIsSet(first));
     prNetTimerDestroy(first);
@@ -130,7 +134,7 @@ TEST_CASE("the null network's timers fire as its owner moves its clock, each in 
 }
 
 TEST_CASE("the null network connects to nothing") {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrNetStream* stream = nullptr;
     PrNetConnectDesc desc{.host = "localhost", .port = 80, .event = connected};
     CHECK(prNetConnect(net, &desc, &stream) == PrStatus_NotSupported);
@@ -139,7 +143,7 @@ TEST_CASE("the null network connects to nothing") {
 }
 
 TEST_CASE("the two ends of a pair open, read what the other writes in order, and end when the other does") {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     Side first;
     Side second;
     PrNetStream* a = nullptr;
@@ -166,7 +170,7 @@ TEST_CASE("the two ends of a pair open, read what the other writes in order, and
 }
 
 TEST_CASE("an end may destroy itself during its own callback, after the other end is gone") {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrNetStream* a = nullptr;
     PrNetStream* b = nullptr;
     auto destroyOnEnd = [](void*, PrNetStream* stream, PrNetStreamEvent event) {
@@ -180,7 +184,7 @@ TEST_CASE("an end may destroy itself during its own callback, after the other en
 }
 
 TEST_CASE("an end that is destroyed ends what the other reads, and delivers nothing more") {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     Side first;
     Side second;
     PrNetStream* a = nullptr;
@@ -197,7 +201,7 @@ TEST_CASE("an end that is destroyed ends what the other reads, and delivers noth
 }
 
 TEST_CASE("net null: a traced stream reports what it writes and reads, and delivers the events of the stream it holds") {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrNetStream* client = nullptr;
     PrNetStream* server = nullptr;
     prNetNullCreatePair(net, nullptr, nullptr, nullptr, &client, &server);

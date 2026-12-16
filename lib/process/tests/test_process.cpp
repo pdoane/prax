@@ -13,7 +13,9 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
+#include "tools/harness/wait.h"
 
 #include "tools/harness/test.h"
 
@@ -29,9 +31,6 @@ namespace pr_impl {
 using namespace harness;
 
 namespace {
-
-// How long a test waits for a process before it fails, in milliseconds.
-constexpr double kPatience = 10000;
 
 // A launcher of the system's processes, for the length of a test.
 struct Launcher {
@@ -60,18 +59,15 @@ struct Launcher {
 // Reads `stream` until the process exits and its output ends, and returns what it read.
 String drain(PrProcess* process, PrProcessStream stream = PrProcessStream_Output) {
     String text;
-    double end = prTimeMonotonicMilliseconds() + kPatience;
-    for (;;) {
-        uint8_t chunk[4096];
-        size_t got = prProcessRead(process, stream, chunk, sizeof(chunk));
-        text.append(PrStringView{reinterpret_cast<const char*>(chunk), got});
+    // The state is read before the bytes, so that the bytes read after the output ended are all of them.
+    waitUntil([&] {
         PrProcessState state = prProcessState(process);
-        if (got == 0 && state.exited && state.outputEnded)
-            break;
-        if (got == 0)
-            prThreadSleep(1);
-        REQUIRE(prTimeMonotonicMilliseconds() < end);
-    }
+        uint8_t chunk[4096];
+        for (size_t got = prProcessRead(process, stream, chunk, sizeof(chunk)); got != 0;
+                got = prProcessRead(process, stream, chunk, sizeof(chunk)))
+            text.append(PrStringView{reinterpret_cast<const char*>(chunk), got});
+        return state.exited && state.outputEnded;
+    });
     // Standard error may still hold bytes once the output ends.
     if (stream == PrProcessStream_Error) {
         uint8_t chunk[4096];
@@ -82,11 +78,7 @@ String drain(PrProcess* process, PrProcessStream stream = PrProcessStream_Output
 }
 
 PrProcessState waitForExit(PrProcess* process) {
-    double end = prTimeMonotonicMilliseconds() + kPatience;
-    while (!prProcessState(process).exited) {
-        prThreadSleep(1);
-        REQUIRE(prTimeMonotonicMilliseconds() < end);
-    }
+    waitUntil([&] { return prProcessState(process).exited; });
     return prProcessState(process);
 }
 
@@ -113,15 +105,12 @@ PrProcess* startOnTerminal(Launcher& l, PrStringView program, Span<const PrStrin
 // Reads the output until it contains `text`, and returns everything it read.
 String readUntil(PrProcess* process, PrStringView text) {
     String read;
-    double end = prTimeMonotonicMilliseconds() + kPatience;
-    while (!prStringContains(read, text)) {
+    waitUntil([&] {
         uint8_t chunk[4096];
         size_t got = prProcessRead(process, PrProcessStream_Output, chunk, sizeof(chunk));
         read.append(PrStringView{reinterpret_cast<const char*>(chunk), got});
-        if (got == 0)
-            prThreadSleep(1);
-        REQUIRE(prTimeMonotonicMilliseconds() < end);
-    }
+        return prStringContains(read, text);
+    });
     return read;
 }
 
@@ -192,17 +181,11 @@ PrProcessState receiveFrom(Launcher& l, PrStringView script, PrProcessStreams st
         .receiveContext = received,
     };
     REQUIRE(prProcessLaunch(l.launcher, &desc, out) == PrStatus_Ok);
-    double end = prTimeMonotonicMilliseconds() + kPatience;
-    PrProcessState state = prProcessState(*out);
-    while (!state.exited || !state.outputEnded) {
-        prThreadSleep(1);
-        if (prTimeMonotonicMilliseconds() >= end) {
-            prProcessDestroy(*out);
-            *out = nullptr;
-            FAIL("the process did not end in time");
-        }
+    PrProcessState state{};
+    waitUntil([&] {
         state = prProcessState(*out);
-    }
+        return state.exited && state.outputEnded;
+    });
     return state;
 }
 #endif
@@ -237,18 +220,17 @@ struct TemporaryFile {
 
     // Returns the file's text once it holds `wanted`, or what it holds when the test's patience ends.
     String waitFor(PrStringView wanted) const {
-        double end = prTimeMonotonicMilliseconds() + kPatience;
-        for (;;) {
-            String text;
+        String text;
+        waitUntil([&] {
+            text = String();
             if (const PrBlob* blob = prFileOpen(systemFiles(), path)) {
                 PrByteView bytes = prBlobBytes(blob);
                 text = String(PrStringView{reinterpret_cast<const char*>(bytes.data), bytes.size});
                 prBlobRelease(blob);
             }
-            if (prStringFind(text, wanted) < text.count() || prTimeMonotonicMilliseconds() > end)
-                return text;
-            prThreadSleep(10);
-        }
+            return prStringFind(text, wanted) < text.count();
+        });
+        return text;
     }
 };
 
@@ -262,19 +244,14 @@ uint32_t startDetached(PrProcessLauncher* launcher, PrStringView command, PrStri
     return id;
 }
 
-// Waits until no process has `id`, and returns true if none does in time.
-bool waitForGone(PrProcessLauncher* launcher, uint32_t id) {
-    double end = prTimeMonotonicMilliseconds() + kPatience;
-    for (;;) {
+// Waits until no process has `id`.
+void waitForGone(PrProcessLauncher* launcher, uint32_t id) {
+    waitUntil([&] {
         PrProcessInfo info{};
         PrStatus status = prProcessLauncherInfo(launcher, id, 0, &info);
         prProcessInfoReset(&info);
-        if (status == PrStatus_NotFound)
-            return true;
-        if (prTimeMonotonicMilliseconds() > end)
-            return false;
-        prThreadSleep(10);
-    }
+        return status == PrStatus_NotFound;
+    });
 }
 
 } // namespace
@@ -413,11 +390,11 @@ TEST_CASE("process: a killed process ends by its signal") {
 
 TEST_CASE("process: destroying a running process ends it") {
     Launcher l;
-    const PrStringView arguments[] = {"30"};
+    // The process would run for longer than a case may (test_main.cpp), so a destroy that waited for it to end would
+    // fail the case.
+    const PrStringView arguments[] = {"3600"};
     PrProcess* process = l.start("sleep", arguments);
-    double before = prTimeMonotonicMilliseconds();
     prProcessDestroy(process);
-    CHECK(prTimeMonotonicMilliseconds() - before < 5000);
 }
 
 TEST_CASE("process: the wake function runs as output arrives and as the process exits") {
@@ -690,10 +667,10 @@ TEST_CASE("process: a terminal's foreground process is its foreground job, and t
     };
     // Returns the foreground process once its directory is `directory`, or as it last was if the wait times out.
     auto waitFor = [&](PrStringView directory) {
-        double end = prTimeMonotonicMilliseconds() + kPatience;
-        for (;;) {
+        Foreground found;
+        waitUntil([&] {
             PrProcessInfo info{};
-            Foreground found;
+            found = Foreground{};
             if (prProcessTerminalForegroundInfo(process, PrProcessInfoFlag_All, &info) == PrStatus_Ok) {
                 found.id = info.id;
                 found.directory = String(prRawStringView(&info.directory));
@@ -702,10 +679,9 @@ TEST_CASE("process: a terminal's foreground process is its foreground job, and t
                 found.executable = !prRawStringIsNull(&info.executable);
             }
             prProcessInfoReset(&info);
-            if (found.directory == directory || prTimeMonotonicMilliseconds() >= end)
-                return found;
-            prThreadSleep(2);
-        }
+            return found.directory == directory;
+        });
+        return found;
     };
     Foreground foreground = waitFor(expected);
     CHECK(foreground.directory == expected);
@@ -869,13 +845,11 @@ TEST_CASE("process: a receive function takes the output as it arrives, in order,
     };
     PrProcess* process = nullptr;
     REQUIRE(prProcessLaunch(l.launcher, &desc, &process) == PrStatus_Ok);
-    double end = prTimeMonotonicMilliseconds() + kPatience;
-    PrProcessState state = prProcessState(process);
-    while (!state.exited || !state.outputEnded) {
-        prThreadSleep(1);
-        REQUIRE(prTimeMonotonicMilliseconds() < end);
+    PrProcessState state{};
+    waitUntil([&] {
         state = prProcessState(process);
-    }
+        return state.exited && state.outputEnded;
+    });
     CHECK(received.taken() == "readygot hello\r\n");
     CHECK(state.code == 4);
     uint8_t chunk[16];
@@ -936,9 +910,7 @@ TEST_CASE("process: destroying a process whose terminal holds all the output it 
     const PrStringView arguments[] = {"/c", "for /l %i in (1,1,1000000) do @echo %i"};
     PrProcess* process = startOnTerminal(l, "cmd", arguments);
     prThreadSleep(200);
-    double before = prTimeMonotonicMilliseconds();
     prProcessDestroy(process);
-    CHECK(prTimeMonotonicMilliseconds() - before < 5000);
 }
 
 TEST_CASE("process: a terminal's foreground process is not supported, as a pseudoconsole does not report it") {
@@ -967,7 +939,7 @@ TEST_CASE("process: a detached process appends its output and errors to its file
     CHECK(prStringFind(text, "out") < text.count());
     CHECK(prStringFind(text, "err") < text.count());
     Launcher l;
-    CHECK(waitForGone(l.launcher, id));
+    waitForGone(l.launcher, id);
 }
 
 TEST_CASE("process: a detached program that cannot be found is NotFound and makes no file, and one whose file cannot be "
@@ -991,13 +963,14 @@ TEST_CASE("process: the launcher reports when a process started, by its id, and 
     PrProcessInfo info{};
     REQUIRE(prProcessLauncherInfo(l.launcher, prEnvironmentProcessId(), PrProcessInfoFlag_Started, &info) ==
         PrStatus_Ok);
-    double now = double(prTimeSystemToUnixSeconds(prTimeSystemNow()));
+    // The system stamps the start on its own clock, which only the system's clock can compare with.
+    double age = prTimeSystemMilliseconds(info.started, prClockSystemNow(systemClock()));
     CHECK(info.id == prEnvironmentProcessId());
-    CHECK(info.started > now - 3600);
-    CHECK(info.started <= now + 1);
+    CHECK(age < 3600000);
+    CHECK(age >= -1000);
     prProcessInfoReset(&info);
     CHECK(prProcessLauncherInfo(l.launcher, 0, PrProcessInfoFlag_Started, &info) == PrStatus_NotFound);
-    CHECK(info.started == 0);
+    CHECK(info.started.ticks == 0);
     prProcessInfoReset(&info);
 }
 
@@ -1007,10 +980,10 @@ TEST_CASE("process: the launcher ends a process by its id, which it need not hav
     uint32_t id = startDetached(l.launcher, kWait, output.path);
     PrProcessInfo info{};
     REQUIRE(prProcessLauncherInfo(l.launcher, id, PrProcessInfoFlag_Started, &info) == PrStatus_Ok);
-    CHECK(info.started > 0);
+    CHECK(info.started.ticks != 0);
     prProcessInfoReset(&info);
     CHECK(prProcessLauncherEnd(l.launcher, id) == PrStatus_Ok);
-    CHECK(waitForGone(l.launcher, id));
+    waitForGone(l.launcher, id);
     CHECK(prProcessLauncherEnd(l.launcher, id) == PrStatus_NotFound);
 }
 

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/span.h"
 #include "pr/string_view.h"
 
@@ -53,9 +54,13 @@ struct Game {
     char typing[kWordLength];
     uint32_t typed;
     Outcome outcome;
-    double typedAt[kWordLength];    // when each letter of the guess being typed was typed
-    double submittedAt;             // when the last guess was accepted
-    double rejectedAt;              // when the last guess was rejected, or a negative time for never
+
+    // When each letter of the guess being typed was typed, when the last guess was accepted, and when the last guess
+    // was rejected. A time is absent for what never happened, or what happened before the game showed (startGameWith),
+    // which shows without its animation.
+    PrClockTime typedAt[kWordLength];
+    PrClockTime submittedAt;
+    PrClockTime rejectedAt;
     Submit rejection;               // why it was rejected
 };
 
@@ -71,11 +76,11 @@ void startGame(Game& game, uint32_t index);
 bool startGameWith(Game& game, PrStringView answer, Span<const PrStringView> guesses);
 
 // Types a letter, A to Z, or erases the last, while the game is played.
-void typeLetter(Game& game, char letter, double time);
+void typeLetter(Game& game, char letter, PrClockTime time);
 void eraseLetter(Game& game);
 
 // Submits the guess being typed.
-Submit submitGuess(Game& game, double time);
+Submit submitGuess(Game& game, PrClockTime time);
 
 // The best mark that a letter has had in any guess, for the keyboard.
 Mark letterMark(const Game& game, char letter);

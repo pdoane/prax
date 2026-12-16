@@ -70,6 +70,7 @@ struct Crossword {
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
@@ -244,12 +245,14 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    c.clock = prAppClock(app);
     c.resources = prResourcesCreate(PrResourceBackend_Default);
     c.commands = prCommandRegistryCreate();
-    c.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    c.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, c.clock) : nullptr;
     c.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = c.clock,
         .name = "crossword",
         .commands = c.commands,
         .net = c.net,
@@ -264,8 +267,8 @@ bool start(void* context, PrApp* app) {
     c.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = c.shaper};
     c.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = c.clock, .canvasFilled = true};
     c.compositor = prLayoutCompositorCreate(&compositorDesc);
     c.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = c.tree, .compositor = c.compositor};

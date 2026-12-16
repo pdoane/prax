@@ -15,6 +15,7 @@
 #include "pr/thread.h"
 
 #include "media/tests/media_test_movie.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_resources.h"
 
 #include "tools/harness/test.h"
@@ -589,11 +590,11 @@ TEST_CASE("a video plays on several timelines at once, each on a decoder of its 
         PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
         PrTextureCacheDesc cacheDesc = prTextureCacheDescDefault(memory);
         PrTextureCache* cache = prTextureCacheCreate(&cacheDesc);
-        PrTextureTimeline timeline = prTextureTimelineCreate(0);
+        PrTextureTimeline timeline = prTextureTimelineCreate(manualTime(0));
         PrTextureCacheState state = PrTextureCacheState_Pending;
         const PrTexture* texture = nullptr;
         for (int i = 0; i < 5000 && state != PrTextureCacheState_Ready; ++i) {
-            prTextureCacheSetTime(cache, 0);
+            prTextureCacheSetTime(cache, manualTime(0));
             prTextureRelease(texture);
             state = prTextureCachePlay(cache, source, prTextureCacheAskEncoded(0), &timeline, &texture);
             prThreadSleep(1);

@@ -16,29 +16,32 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// The count of a label, or the start time of its timer.
+// A label and its count, or the time on the realm's clock at which its timer started.
+template <typename T>
 struct HtmlJsLabeled {
     PrRawString label;
-    double value;
+    T value;
 };
 
 struct HtmlJsConsole {
     PrJsRealm* realm;
     HtmlJsConsolePrinter printer;
-    RawArray<HtmlJsLabeled> counts;
-    RawArray<HtmlJsLabeled> timers;
+    RawArray<HtmlJsLabeled<double>> counts;
+    RawArray<HtmlJsLabeled<PrClockTime>> timers;
     uint32_t depth;
 };
 
 namespace {
 
-void resetLabeled(RawArray<HtmlJsLabeled>* list) {
+template <typename T>
+void resetLabeled(RawArray<HtmlJsLabeled<T>>* list) {
     for (uint32_t i = 0; i < list->count; ++i)
         prRawStringReset(&list->data[i].label);
     list->reset();
 }
 
-HtmlJsLabeled* PR_NULLABLE findLabel(RawArray<HtmlJsLabeled>* list, PrStringView label) {
+template <typename T>
+HtmlJsLabeled<T>* PR_NULLABLE findLabel(RawArray<HtmlJsLabeled<T>>* list, PrStringView label) {
     for (uint32_t i = 0; i < list->count; ++i) {
         if (prRawStringView(&list->data[i].label) == label)
             return &list->data[i];
@@ -208,7 +211,7 @@ bool countMethod(void* PR_NULLABLE context, PrJsCall* call) {
     PrStringView label = {};
     if (!labelOf(call, &label))
         return false;
-    HtmlJsLabeled* found = findLabel(&console->counts, label);
+    HtmlJsLabeled<double>* found = findLabel(&console->counts, label);
     PrTextBuffer text = {};
     prTextBufferAppend(&text, label);
     if (!Reset) {
@@ -262,17 +265,18 @@ bool timeMethod(void* PR_NULLABLE context, PrJsCall* call) {
     PrStringView label = {};
     if (!labelOf(call, &label))
         return false;
-    HtmlJsLabeled* found = findLabel(&console->timers, label);
+    HtmlJsLabeled<PrClockTime>* found = findLabel(&console->timers, label);
     PrTextBuffer text = {};
     prTextBufferAppend(&text, label);
     if (Step == TimerStep_Start && found == nullptr) {
-        console->timers.push({.label = prRawStringCopy(label), .value = prTimeMonotonicMilliseconds()});
+        PrClockTime now = prClockNow(prJsRealmClock(console->realm));
+        console->timers.push({.label = prRawStringCopy(label), .value = now});
     } else if (Step == TimerStep_Start || found == nullptr) {
         prTextBufferAppend(&text, Step == TimerStep_Start ? ": timer already exists" : ": no such timer");
         print(console, PrHtmlJsConsoleLevel_Warn, prTextBufferView(&text));
     } else {
         prTextBufferAppend(&text, ": ");
-        appendNumber(console->realm, &text, prTimeMonotonicMilliseconds() - found->value);
+        appendNumber(console->realm, &text, prClockElapsed(prJsRealmClock(console->realm), found->value));
         prTextBufferAppend(&text, " ms");
         if (Step == TimerStep_End) {
             prRawStringReset(&found->label);

@@ -13,7 +13,7 @@ pr_embed(pr_terminal shell VARIABLE kTerminalShellScripts FILES
     fish/vendor_conf.d/prax-shell-integration.fish
 )
 target_link_libraries(pr_terminal PUBLIC prax::texture prax::app prax::color prax::file prax::layout prax::process prax::text
-                                         prax::ui prax::vterm
+                                         prax::clock prax::ui prax::vterm
                                   PRIVATE prax::core_cpp prax::compress prax::draw prax::image prax::url)
 # The version that the terminal sets in TERM_PROGRAM_VERSION.
 target_compile_definitions(pr_terminal PRIVATE PR_TERMINAL_VERSION="${PROJECT_VERSION}")

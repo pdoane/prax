@@ -6,7 +6,11 @@
 #include "pr/raw_array.h"
 #include "pr/string.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -75,7 +79,7 @@ struct Modules {
         host = {.sources = sources, .count = count};
         for (uint32_t i = 0; i < count; ++i)
             host.parsed.push(kPrJsNoModule);
-        heap = prJsHeapCreate();
+        heap = prJsHeapCreate(manualClock());
         prJsHeapSetCollectAlways(heap, stress);
         scope = prJsScopeBegin(heap);
         realm = prJsRealmCreate(heap, nullptr);

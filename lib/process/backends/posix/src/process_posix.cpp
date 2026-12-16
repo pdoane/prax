@@ -727,7 +727,7 @@ PrStatus readInfo(pid_t id, PrProcessInfoFlags flags, PrProcessInfo* info) {
     if ((flags & PrProcessInfoFlag_Started) != 0) {
         proc_bsdinfo bsd{};
         if (proc_pidinfo(id, PROC_PIDTBSDINFO, 0, &bsd, sizeof(bsd)) == int(sizeof(bsd)))
-            info->started = double(bsd.pbi_start_tvsec) + double(bsd.pbi_start_tvusec) / 1e6;
+            info->started = prTimeSystemFromUnix(int64_t(bsd.pbi_start_tvsec), uint32_t(bsd.pbi_start_tvusec) * 1000);
     }
     return PrStatus_Ok;
 }
@@ -784,19 +784,19 @@ double procNumberAfter(const char* path, PrStringView key) {
     return value;
 }
 
-// Returns when process `id` started, in seconds since the Unix epoch, or zero. /proc/<id>/stat gives it in clock ticks
-// after the system's boot, as its 22nd field, which follows the command's name in parentheses.
-double procStarted(pid_t id) {
+// Returns when process `id` started, or zero ticks. /proc/<id>/stat gives it in clock ticks after the system's boot, as
+// its 22nd field, which follows the command's name in parentheses.
+PrTimeSystem procStarted(pid_t id) {
     char path[64];
     procPath(id, "stat", path);
     int file = open(path, O_RDONLY | O_CLOEXEC);
     if (file < 0)
-        return 0;
+        return PrTimeSystem{};
     char text[1024];
     ssize_t size = read(file, text, sizeof(text) - 1);
     close(file);
     if (size <= 0)
-        return 0;
+        return PrTimeSystem{};
     size_t at = size_t(size);
     while (at > 0 && text[at - 1] != ')')
         --at;
@@ -814,8 +814,8 @@ double procStarted(pid_t id) {
     long perSecond = sysconf(_SC_CLK_TCK);
     double booted = procNumberAfter("/proc/stat", "btime");
     if (perSecond <= 0 || booted == 0)
-        return 0;
-    return booted + ticks / double(perSecond);
+        return PrTimeSystem{};
+    return prTimeSystemFromUnixMilliseconds((booted + ticks / double(perSecond)) * 1000);
 }
 
 // Writes the parts of process `id` that `flags` names to `info`. The process's directory in /proc tells whether it

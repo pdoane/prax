@@ -4,6 +4,7 @@
 
 #include "pr/audio.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -13,19 +14,21 @@ extern "C" {
 
 // What sets the pace at which a memory output renders.
 enum {
-    PrAudioMemoryPace_System,   // a thread of its own renders at the pace of the system's clock
+    PrAudioMemoryPace_System,   // a thread of its own renders at the pace of the output's clock
     PrAudioMemoryPace_Host,     // the host's thread renders as the host moves the output's clock (prAudioMemoryAdvance)
 };
 typedef uint8_t PrAudioMemoryPace;
 
-// Creates an output that renders at `pace` and appends what it renders to its samples. Its latency is zero. An output
-// that its host paces keeps a clock of its own (prAudioOutputNow), which starts at zero.
-PrAudioOutput* prAudioMemoryCreate(PrAudioFormat format, PrAudioMemoryPace pace);
+// Creates an output on `clock`, which must outlive it, that renders at `pace` and appends what it renders to its
+// samples. Its latency is zero. An output that the system paces renders as the clock moves. An output that its host
+// paces renders as the host moves it on the clock (prAudioMemoryAdvance), and its time is the time up to which it has
+// rendered, which starts at the clock's time when the output starts.
+PrAudioOutput* prAudioMemoryCreate(PrAudioFormat format, PrAudioMemoryPace pace, const PrClock* clock);
 
-// Moves the clock of an output that its host paces to `time`, in milliseconds. A started output first renders, on the
-// caller's thread, the frames that play until `time`, and its clock must not move back. A stopped output's clock moves
-// anywhere. `output` must come from prAudioMemoryCreate with PrAudioMemoryPace_Host.
-void prAudioMemoryAdvance(PrAudioOutput* output, double time);
+// Renders, on the caller's thread, the frames of an output that its host paces that play until `time` on its clock,
+// which does not move back while the output runs. A stopped output renders nothing. `output` must come from
+// prAudioMemoryCreate with PrAudioMemoryPace_Host.
+void prAudioMemoryAdvance(PrAudioOutput* output, PrClockTime time);
 
 // The frames rendered so far, and their samples, valid until the output starts again or is destroyed. The output must
 // be stopped. `output` must come from prAudioMemoryCreate.

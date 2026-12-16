@@ -8,6 +8,7 @@
 
 #include "pr/base.h"
 #include "pr/byte_view.h"
+#include "pr/clock.h"
 #include "pr/net_address.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
@@ -182,8 +183,8 @@ PrNetStream* prNetStreamTrace(PrNetStream* inner, const PrNetTrace* trace);
 // Timers
 //
 // A timer runs a task on a network's loop once its time comes, as a connection's retry or a token's renewal waits. It
-// counts by the loop's clock: the system's monotonic clock for a network over sockets, and one that its owner moves for
-// the null network (pr/net_null.h). Use a timer on its network's loop only.
+// counts by the monotonic time of the clock that the network was created with (pr/clock.h). Use a timer on its
+// network's loop only.
 
 // A timer of a network's loop.
 typedef struct PrNetTimer PrNetTimer;
@@ -194,8 +195,8 @@ PrNetTimer* prNetTimerCreate(PrNet* net, PrNetTaskFn fn, void* PR_NULLABLE conte
 // Destroys the timer, which then does not fire. Destroy a network's timers before the network.
 void prNetTimerDestroy(PrNetTimer* PR_NULLABLE timer);
 
-// Sets the timer to fire once, `seconds` from now, in place of any time that it was set to before.
-void prNetTimerSet(PrNetTimer* timer, double seconds);
+// Sets the timer to fire once, `milliseconds` from now, in place of any time that it was set to before.
+void prNetTimerSet(PrNetTimer* timer, double milliseconds);
 
 // Unsets the timer, if it is set.
 void prNetTimerCancel(PrNetTimer* timer);
@@ -203,8 +204,13 @@ void prNetTimerCancel(PrNetTimer* timer);
 // Returns true if the timer is set to fire.
 bool prNetTimerIsSet(const PrNetTimer* timer);
 
-// Returns the time of `net`'s loop's clock, which its timers count by, in seconds from a start that the clock chooses.
-double prNetClock(const PrNet* net);
+// Returns the clock that `net` was created with, whose monotonic time its timers count by.
+const PrClock* prNetClock(const PrNet* net);
+
+// Tells `net` that its clock moved by more than the time that passed, as a manual or virtual clock that its owner moves
+// does, so that its loop runs the timers that are due now rather than when it would have looked next. Any thread may
+// call it.
+void prNetClockMoved(PrNet* net);
 
 #if defined(__cplusplus)
 }

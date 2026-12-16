@@ -758,11 +758,11 @@ TEST_CASE("a row's label that is cut ends in an ellipsis, and shows its whole te
     // nothing.
     f.move(f.center(labels[1]));
     f.frame();
-    f.frame(1.0);
+    f.frame(1000);
     uint32_t whole = f.paintedCommands();
     f.move(f.center(labels[0]));
     f.frame();
-    f.frame(1.0);
+    f.frame(1000);
     CHECK(f.paintedCommands() > whole);
     CHECK(kitVerified(f.tree));
 }

@@ -293,6 +293,7 @@ struct TextEditor {
     PrTextFont* font;
     PrUiPalette palette;            // the colors of the latest frame
     PrApp* PR_NULLABLE app;
+    const PrClock* clock;
     PrFileSystem* PR_NULLABLE fs;                // null for an editor only of texts of no file
     PrProcessLauncher* PR_NULLABLE launcher;
     PrSyntaxRegistry* PR_NULLABLE languages;
@@ -319,6 +320,11 @@ struct TextEditor {
 
     RawArray<TextEditorServerConfig> configs;
     RawArray<TextEditorServer*> servers;
+
+    // The servers and debugging sessions that were asked to end and have until their time to exit, which each frame
+    // pumps (endSessions).
+    RawArray<TextEditorServer*> endingServers;
+    RawArray<TextEditorDebugSession*> endingDebug;
 
     // By PrSyntaxCategory: the color of its text, or zero alpha for none, in the theme that `dark` says.
     RawArray<PrColor16> categoryColors;
@@ -451,7 +457,8 @@ void loadPieces(TextEditorDocument* document, double milliseconds) {
     if (!document->loading)
         return;
     PrStringView source = sourceOf(document);
-    double end = prTimeMonotonicMilliseconds() + milliseconds;
+    const PrClock* clock = document->editor->clock;
+    PrClockTime end = prClockNow(clock) + milliseconds;
     do {
         uint32_t at = document->loaded;
         uint32_t stop = uint32_t(source.size) - at > kLoadPiece ? at + kLoadPiece : uint32_t(source.size);
@@ -484,7 +491,7 @@ void loadPieces(TextEditorDocument* document, double milliseconds) {
         document->loaded = stop;
         if (document->syntax != nullptr && prSyntaxTreeUpdate(document->syntax, kPrF64Infinity))
             ++document->syntaxChanges;
-    } while (document->loaded < source.size && prTimeMonotonicMilliseconds() < end);
+    } while (document->loaded < source.size && prClockNow(clock) < end);
     if (document->loaded == source.size)
         finishLoad(document);
 }
@@ -1076,6 +1083,30 @@ void syncBreakpoints(TextEditor* editor) {
     lines.reset();
 }
 
+// Asks the debugging session to end, and keeps it until its adapter exits or its time to passes (endSessions).
+void endDebugging(TextEditor* editor) {
+    textEditorDebugEnd(editor->debug, prClockNow(editor->clock));
+    editor->endingDebug.push(editor->debug);
+    editor->debug = nullptr;
+}
+
+// Frees the servers and debugging sessions that were asked to end once they exit or their time to passes.
+void endSessions(TextEditor* editor) {
+    PrClockTime now = prClockNow(editor->clock);
+    for (uint32_t i = editor->endingServers.count; i-- > 0;) {
+        if (textEditorServerEnded(editor->endingServers.data[i], now)) {
+            textEditorServerDestroy(editor->endingServers.data[i]);
+            editor->endingServers.erase(i, 1);
+        }
+    }
+    for (uint32_t i = editor->endingDebug.count; i-- > 0;) {
+        if (textEditorDebugEnded(editor->endingDebug.data[i], now)) {
+            textEditorDebugDestroy(editor->endingDebug.data[i]);
+            editor->endingDebug.erase(i, 1);
+        }
+    }
+}
+
 bool startDebugging(TextEditor* editor) {
     if (!editor->hasDebugger)
         return false;
@@ -1083,7 +1114,7 @@ bool startDebugging(TextEditor* editor) {
         PrTextEditorDebugState state = textEditorDebugState(editor->debug);
         if (state != PrTextEditorDebugState_Ended && state != PrTextEditorDebugState_Failed)
             return false;
-        textEditorDebugDestroy(editor->debug);
+        endDebugging(editor);
     }
     editor->debug = textEditorDebugCreate(editor->debugger, editor->launcher, editor->app);
     editor->debugStops = 0;
@@ -1094,10 +1125,8 @@ bool startDebugging(TextEditor* editor) {
 }
 
 void stopDebugging(TextEditor* editor) {
-    if (editor->debug == nullptr)
-        return;
-    textEditorDebugDestroy(editor->debug);
-    editor->debug = nullptr;
+    if (editor->debug != nullptr)
+        endDebugging(editor);
 }
 
 // Returns the top frame of the stopped thread, or null if the debuggee runs or the stack has not arrived.
@@ -2193,6 +2222,7 @@ PrTextEditor* prTextEditorCreate(const PrTextEditorDesc* desc) {
     editor->font = desc->font;
     prTextFontRetain(desc->font);
     editor->app = desc->app;
+    editor->clock = desc->clock;
     editor->fs = desc->fs;
     editor->launcher = desc->launcher;
     editor->languages = desc->languages;
@@ -2229,6 +2259,12 @@ void prTextEditorDestroy(PrTextEditor* PR_NULLABLE editor) {
     for (uint32_t i = 0; i < editor->servers.count; ++i)
         textEditorServerDestroy(editor->servers.data[i]);
     editor->servers.reset();
+    for (uint32_t i = 0; i < editor->endingServers.count; ++i)
+        textEditorServerDestroy(editor->endingServers.data[i]);
+    editor->endingServers.reset();
+    for (uint32_t i = 0; i < editor->endingDebug.count; ++i)
+        textEditorDebugDestroy(editor->endingDebug.data[i]);
+    editor->endingDebug.reset();
     for (uint32_t i = 0; i < editor->configs.count; ++i) {
         TextEditorServerConfig& config = editor->configs.data[i];
         for (uint32_t k = 0; k < config.languages.count; ++k)
@@ -2278,6 +2314,7 @@ void prTextEditorFrame(PrTextEditor* editor, PrLayoutNode parent, PrVec2 extent,
     PrLayoutTree* tree = prUiTree(editor->ui);
     editor->palette = *palette;
     const PrUiPalette& look = editor->palette;
+    endSessions(editor);
     for (uint32_t i = 0; i < editor->servers.count; ++i) {
         TextEditorServer* server = editor->servers.data[i];
         textEditorServerPump(server);
@@ -2537,7 +2574,7 @@ PrStatus prTextEditorDocumentCreate(PrTextEditor* editor, const PrTextEditorDocu
         prTextEditBufferSetPropose(document->buffer, refuseEdits, nullptr);
     document->history = prUndoHistoryCreate();
     prTextEditBufferSetHistory(document->buffer, document->history);
-    document->view = prTextViewCreate(document->buffer);
+    document->view = prTextViewCreate(document->buffer, editor->clock);
     document->savedVersion = prTextEditBufferVersion(document->buffer);
     document->spansVersion = UINT64_MAX;
     PrStringView type = desc->mediaType;
@@ -2549,7 +2586,7 @@ PrStatus prTextEditorDocumentCreate(PrTextEditor* editor, const PrTextEditorDocu
     if (editor->languages != nullptr)
         document->language = prSyntaxRegistryFromMediaType(editor->languages, type);
     if (document->language != nullptr)
-        document->syntax = prSyntaxTreeCreate(document->language, editor->languages, document->buffer);
+        document->syntax = prSyntaxTreeCreate(document->language, editor->languages, document->buffer, editor->clock);
     document->file = file;
     if (desc->path.isEmpty() && desc->text.size != 0)
         document->source.append(desc->text.data, uint32_t(desc->text.size));

@@ -6,6 +6,7 @@
 #include "pr/app.h"
 #include "pr/app_keymap.h"
 #include "pr/array.h"
+#include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/file.h"
 #include "pr/kit.h"
@@ -34,6 +35,7 @@ struct Scribe {
     PrUi* PR_NULLABLE ui = nullptr;
     PrApp* PR_NULLABLE app = nullptr;
     PrFileSystem* PR_NULLABLE fs = nullptr;     // the file system of the documents, which the terminals share
+    const PrClock* PR_NULLABLE clock = nullptr; // times the editor's work and the terminals' waits
     PrTextFont* PR_NULLABLE font = nullptr;     // the font for the text
     PrFontSet* PR_NULLABLE fonts = nullptr;     // provides the terminals' monospaced fonts
     PrTextShaper* PR_NULLABLE shaper = nullptr; // shapes the terminals' text

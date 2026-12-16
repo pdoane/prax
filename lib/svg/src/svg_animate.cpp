@@ -1845,6 +1845,7 @@ void driverSendEvents(void* PR_NULLABLE context) {
     for (uint32_t i = 0; i < events.count; ++i) {
         const SvgQueuedEvent& e = events.data[i];
         PrSvgTimeEventInit init = prSvgTimeEventInitDefault();
+        init.event.timeStamp = domDocumentNow(e.target->document);
         init.detail = e.detail;
         PrDomEvent* event = prSvgTimeEventAsEvent(prSvgTimeEventCreate(e.type, &init));
         event->trusted = true;

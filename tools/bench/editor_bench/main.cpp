@@ -67,7 +67,7 @@ constexpr uint32_t kResizeFrames = 64;
 // dragging a window's edge does, so that no frame's width repeats the last one's.
 struct BenchCase {
     const char* name;
-    void (*input)(Host& host, uint32_t step, double time);
+    void (*input)(Host& host, uint32_t step, PrClockTime time);
     bool open = false;
     float pixelRatio = 2;           // target pixels per logical pixel: 2 as on a Mac, 1.5 as Windows often has
     bool resize = false;
@@ -89,41 +89,41 @@ typedef uint32_t Stage;
 constexpr const char* kStageNames[Stage_Count] = {"frame", "prepare", "render"};
 
 // Queues an event of `kind` with the pointer at `at`.
-void pointer(Host& host, PrAppEventKind kind, PrVec2 at, double time) {
+void pointer(Host& host, PrAppEventKind kind, PrVec2 at, PrClockTime time) {
     hostEvent(host, PrAppEvent{.kind = kind, .time = time, .pointer = {.position = at}});
 }
 
-void click(Host& host, PrVec2 at, double time) {
+void click(Host& host, PrVec2 at, PrClockTime time) {
     pointer(host, PrAppEventKind_PointerDown, at, time);
     pointer(host, PrAppEventKind_PointerUp, at, time);
 }
 
-void wheel(Host& host, PrVec2 at, PrVec2 delta, double time) {
+void wheel(Host& host, PrVec2 at, PrVec2 delta, PrClockTime time) {
     hostEvent(host, PrAppEvent{.kind = PrAppEventKind_Scroll, .time = time, .scroll = {.position = at, .delta = delta}});
 }
 
 // Moves the pointer between two points of the viewport, over nothing that responds to it.
-void movePointer(Host& host, uint32_t step, double time) {
+void movePointer(Host& host, uint32_t step, PrClockTime time) {
     pointer(host, PrAppEventKind_PointerMove, (step & 1) != 0 ? PrVec2{700, 500} : PrVec2{720, 510}, time);
 }
 
 // Moves the pointer between two of the toolbar's tools every eight frames, fading one in and the other out over the
 // frames in between.
-void hoverTools(Host& host, uint32_t step, double time) {
+void hoverTools(Host& host, uint32_t step, PrClockTime time) {
     pointer(host, PrAppEventKind_PointerMove, (step & 8) != 0 ? PrVec2{20, 42} : PrVec2{48, 42}, time);
 }
 
 // Clicks two of the scene's rows in turn, selecting each.
-void selectRows(Host& host, uint32_t step, double time) {
+void selectRows(Host& host, uint32_t step, PrClockTime time) {
     click(host, (step & 1) != 0 ? PrVec2{120, 144} : PrVec2{120, 166}, time);
 }
 
 // Scrolls the scene's rows down and back.
-void scrollScene(Host& host, uint32_t step, double time) {
+void scrollScene(Host& host, uint32_t step, PrClockTime time) {
     wheel(host, PrVec2{120, 300}, PrVec2{0, (step & 1) != 0 ? 40.0f : -40.0f}, time);
 }
 
-void nothing(Host&, uint32_t, double) {}
+void nothing(Host&, uint32_t, PrClockTime) {}
 
 // The entities that navigation selects in turn.
 constexpr EntityId kVisits[] = {7, 3, 9, 17, 22, 5};
@@ -192,7 +192,6 @@ struct Run {
     PrDrawRenderer* renderer = nullptr;
     PrDrawFrame* drawFrame = nullptr;
     PrGpuTexture target{};
-    double time = 0;
     uint32_t step = 0;
     double stages[Stage_Count] = {};
     uint32_t runs = 0;
@@ -200,14 +199,13 @@ struct Run {
 
 // Runs one frame and counts its stages.
 void runFrame(Run& r) {
-    r.time += 1.0 / 60;
     HarnessCounters at = harnessCounters();
     auto lap = [&](Stage stage) {
         HarnessCounters now = harnessCounters();
         r.stages[stage] += now.instructions - at.instructions;
         at = now;
     };
-    hostFrame(r.host, r.time, 1.0 / 60, r.extent, r.display, kPreferences, 4);
+    hostFrame(r.host, 1000.0 / 60, r.extent, r.display, kPreferences, 4);
     lap(Stage_Frame);
     // A benchmark that lost its device measures nothing more.
     PrGpuCommands* commands = nullptr;
@@ -350,7 +348,7 @@ int main(int argc, char** argv) {
                 r.extent.x = kExtent.x - kResizeStep * float(1 + r.step % kResizeFrames);
             if (c.model != nullptr)
                 c.model(*r.model, r.step);
-            c.input(r.host, r.step++, r.time);
+            c.input(r.host, r.step++, hostNow());
             runFrame(r);
         };
         // A case that warms runs its frames once first, so that what the application keeps for its life, such as its

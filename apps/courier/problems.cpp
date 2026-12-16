@@ -351,7 +351,7 @@ void buildRetrying(Courier& c, PrLayoutNode bar) {
 
 void reportProblem(Courier& c, PrMailAccountId account, PrStringView what, PrStringView text, ProblemSource source) {
     bool interactive = source == ProblemSource_User;
-    PrTimeSystem now = prTimeSystemNow();
+    PrTimeSystem now = prClockSystemNow(c.clock);
     if (!c.problems.isEmpty()) {
         Problem& last = c.problems.last();
         if (last.account == account && last.what == what && last.text == text) {

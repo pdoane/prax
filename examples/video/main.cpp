@@ -113,6 +113,7 @@ struct Window {
     PrApp* app = nullptr;
     PrAppWindow* window = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
@@ -291,7 +292,7 @@ void openResource(Window& w, bool keepTime) {
 
 // Makes the chosen video on the device that draws it, which its decoders decode on, once the device is ready. The
 // timelines start where the last video was, for another format of the same movie, and otherwise from the start.
-void openVideo(Window& w, double now) {
+void openVideo(Window& w, PrClockTime now) {
     if (w.video != nullptr || w.resource == nullptr || !w.problem.isEmpty())
         return;
     PrMediaDecodeFlags decodes =
@@ -687,6 +688,7 @@ bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
     w.files = prFileSystemCreate(PrFileBackend_Default);
+    w.clock = prAppClock(app);
     w.resources = prResourcesCreate(PrResourceBackend_Default);
     if (w.files == nullptr || w.resources == nullptr) {
         printError("video: the build has no file system, or the program has no resources\n");
@@ -694,10 +696,11 @@ bool start(void* context, PrApp* app) {
         return false;
     }
     w.commands = prCommandRegistryCreate();
-    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, w.clock) : nullptr;
     w.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc host{
         .app = app,
+        .clock = w.clock,
         .name = "video",
         .commands = w.commands,
         .net = w.net,
@@ -730,7 +733,7 @@ bool start(void* context, PrApp* app) {
     w.glyphs = prTextGlyphBufferCreate();
     PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
     w.tree = prLayoutTreeCreate(&treeDesc);
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    PrLayoutCompositorDesc compositorDesc{.clock = w.clock, .canvasFilled = true};
     w.compositor = prLayoutCompositorCreate(&compositorDesc);
     PrUiDesc uiDesc{.tree = w.tree, .compositor = w.compositor};
     w.ui = prUiCreate(&uiDesc);

@@ -3,7 +3,11 @@
 #include "pr/js.h"
 #include "pr/time_zones.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -40,7 +44,7 @@ void evaluate(PrJsRealm* realm, PrStringView source) {
 // Runs `source` in a realm with Intl, whose local time zone is UTC, after functions that throw where a check fails:
 // `same(actual, expected)` and `throws(kind, f)`.
 void run(PrStringView source) {
-    PrJsHeap* heap = prJsHeapCreate();
+    PrJsHeap* heap = prJsHeapCreate(manualClock());
     prJsHeapSetLocalTimeZone(heap, PrTimeZone_UTC);
     PrJsRealm* realm = prJsRealmCreate(heap, nullptr);
     prIntlJsBind(realm);
@@ -349,7 +353,7 @@ TEST_CASE("Intl's classes are built-ins: their members are not enumerable, and t
 
 TEST_CASE("Intl's default locale is the heap's languages', and its default time zone the heap's local zone" *
         intlNeeds("de")) {
-    PrJsHeap* heap = prJsHeapCreate();
+    PrJsHeap* heap = prJsHeapCreate(manualClock());
     prJsHeapSetLocalTimeZone(heap, PrTimeZone_Asia_Kolkata);
     prIntlJsSetLanguages(heap, "de,en-US");
     PrJsRealm* realm = prJsRealmCreate(heap, nullptr);

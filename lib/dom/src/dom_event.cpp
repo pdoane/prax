@@ -378,12 +378,13 @@ void domEventStart(PrDomEvent* event, PrDomEventKind kind) {
     event->references = 1;
     event->type = prRawStringEmpty();
     event->kind = kind;
-    event->timeStamp = prTimeMonotonicMilliseconds();
 }
 
 void domEventConstruct(PrDomEvent* event, PrStringView type, const PrDomEventInit& init) {
+    PR_ASSERT(!prClockTimeIsNone(init.timeStamp));
     domEventInitialize(event, type, init.bubbles, init.cancelable);
     event->composed = init.composed;
+    event->timeStamp = init.timeStamp;
 }
 
 void domEventSetAnimation(PrDomEvent* event, PrStringView name, double elapsedTime, PrStringView pseudoElement) {
@@ -581,8 +582,9 @@ PrDomEventTarget* PR_NULLABLE domRetarget(PrDomEventTarget* PR_NULLABLE target, 
     return retarget(target, other);
 }
 
-bool domEventFire(PrDomEventTarget* target, PrStringView type, const PrDomEventInit& init,
+bool domEventFire(PrDomEventTarget* target, PrStringView type, PrClockTime time, PrDomEventInit init,
         PrDomEventTarget* PR_NULLABLE targetOverride) {
+    init.timeStamp = time;
     PrDomEvent* event = domEventCreate(type, init);
     event->trusted = true;
     bool proceed = domEventDispatch(target, event, targetOverride);

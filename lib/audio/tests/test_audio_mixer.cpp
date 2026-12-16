@@ -3,7 +3,11 @@
 #include "pr/float.h"
 #include "pr/thread.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -33,7 +37,8 @@ PrAudioChunk readTone(void* context, float* samples, uint32_t frames, PrAudioRea
 
 struct Fixture {
     // The tests render the mixer themselves, so the output renders only when a test advances it.
-    PrAudioOutput* output = prAudioMemoryCreate(PrAudioFormat{kRate, 1}, PrAudioMemoryPace_Host);
+    TestClock clock;
+    PrAudioOutput* output = prAudioMemoryCreate(PrAudioFormat{kRate, 1}, PrAudioMemoryPace_Host, clock.get());
     PrAudioMixer* mixer = prAudioMixerCreate(output);
     Tone tone;
     PrAudioSource* source = nullptr;
@@ -182,10 +187,11 @@ TEST_CASE("the clock reports the end of a source" * doctest::skip(!prThreadSuppo
 
 TEST_CASE("a source's clock is stamped on the output's clock, when its block is heard") {
     Fixture f;
-    prAudioMemoryAdvance(f.output, 500);
+    prClockManualAdvance(f.clock.get(), 500);
+    prAudioMemoryAdvance(f.output, prClockNow(f.clock.get()));
     PrAudioClock clock = prAudioSourceClock(f.source);
     CHECK(clock.stamp < prAudioMixerNow(f.mixer));
-    CHECK(prAudioMixerNow(f.mixer) == doctest::Approx(500));
+    CHECK(prAudioMixerNow(f.mixer) - f.clock.at(kTestMilliseconds) == doctest::Approx(500));
     // The position advances with the output's clock from the moment that it was heard.
     CHECK(clock.position + (prAudioMixerNow(f.mixer) - clock.stamp) / 1000 == doctest::Approx(0.5).epsilon(1e-9));
 }

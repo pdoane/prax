@@ -35,10 +35,13 @@
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_png.h"
 #include "tools/harness/harness_resources.h"
 
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -106,7 +109,11 @@ struct KitFixture {
     const PrKitWindow* PR_NULLABLE window = nullptr;
     PrKitWindowParts parts{};
 
-    double time = 0;
+    double time = 0;                    // in milliseconds
+    VariableClock clock{&time};
+
+    // Returns the time of the fixture's clock now.
+    PrClockTime now() const { return prClockNow(&clock); }
     bool drain = false;                            // the frames drain (PrUiFrameDesc::drain)
     PrAppDisplay display = prAppDisplayDefault();  // the display that each frame is shown on
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
@@ -123,11 +130,7 @@ struct KitFixture {
         shaper = prTextHarfBuzzCreate();
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        PrLayoutCompositorDesc compositorDesc{
-            .context = this,
-            .now = [](void* PR_NULLABLE context) { return static_cast<KitFixture*>(context)->time * 1000; },
-            .canvasFilled = true,
-        };
+        PrLayoutCompositorDesc compositorDesc{.context = this, .clock = &clock, .canvasFilled = true};
         compositor = prLayoutCompositorCreate(&compositorDesc);
         PrUiDesc uiDesc{.tree = tree, .compositor = compositor};
         ui = prUiCreate(&uiDesc);
@@ -150,12 +153,12 @@ struct KitFixture {
         prCompressCodecSetDestroy(compress);
     }
 
-    // Runs a frame `delta` seconds after the previous one, in a viewport of 800 by 600 px. A frame that gives a key
-    // twice fails the test, since each key names one node of the tree.
-    uint32_t frame(double delta = 1.0 / 60, uint32_t rounds = 4) {
+    // Runs a frame `delta` milliseconds after the previous one, in a viewport of 800 by 600 px. A frame that gives a
+    // key twice fails the test, since each key names one node of the tree.
+    uint32_t frame(double delta = 1000.0 / 60, uint32_t rounds = 4) {
         time += delta;
         PrUiFrameDesc desc{
-            .time = time,
+            .time = now(),
             .delta = delta,
             .extent = PrVec2{float(kRenderWidth), float(kRenderHeight)},
             .drain = drain,
@@ -226,7 +229,7 @@ struct KitFixture {
     }
 
     void push(PrAppEvent event) {
-        event.time = time;
+        event.time = now();
         prUiPushEvent(ui, kPrUiViewportMain, &event);
     }
     void move(PrVec2 at) {

@@ -59,7 +59,7 @@ const PrBackendInterface* prAudioOutputSelectInterface(void) {
     return &kInterface;
 }
 
-PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrAudioFormat format) {
+PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrAudioFormat format, const PrClock* clock) {
     PR_ASSERT(format.sampleRate != 0 && format.channels != 0 && format.channels <= kPrAudioMaxChannels);
     if (backend == PrAudioOutputBackend_Default) {
         uint32_t environment = 0;
@@ -69,13 +69,13 @@ PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrA
     }
     switch (backend) {
 #if defined(PR_AUDIO_HAS_APPLE)
-        case PrAudioOutputBackend_Apple: return prAudioAppleCreate(format);
+        case PrAudioOutputBackend_Apple: return prAudioAppleCreate(format, clock);
 #endif
 #if defined(PR_AUDIO_HAS_WINDOWS)
-        case PrAudioOutputBackend_Windows: return prAudioWindowsCreate(format);
+        case PrAudioOutputBackend_Windows: return prAudioWindowsCreate(format, clock);
 #endif
 #if defined(PR_AUDIO_HAS_MEMORY)
-        case PrAudioOutputBackend_Memory: return prAudioMemoryCreate(format, PrAudioMemoryPace_System);
+        case PrAudioOutputBackend_Memory: return prAudioMemoryCreate(format, PrAudioMemoryPace_System, clock);
 #endif
         default: return nullptr;
     }

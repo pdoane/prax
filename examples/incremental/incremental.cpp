@@ -489,6 +489,7 @@ struct Stream {
     float chunk = 6;                // bytes a piece
     bool paused = false;
 
+    const PrClock* clock = nullptr; // the page's clock
     PrTextFont* font = nullptr;
     PrTextShaper* shaper = nullptr;
     PrHtmlPage* page = nullptr;
@@ -658,11 +659,6 @@ String photoPng(const PrCompressCodecSet* compress, const PrImageCodecSet* image
     return file;
 }
 
-// The page's clock: a monotonic clock in milliseconds.
-double now(void* PR_NULLABLE) {
-    return prTimeMonotonicMilliseconds();
-}
-
 PrDomDocument* documentOf(const Stream& s) {
     return prHtmlWindowDocument(prHtmlPageWindow(s.page));
 }
@@ -734,12 +730,11 @@ void closeStream(Stream& s) {
 
 void restart(Stream& s) {
     closeStream(s);
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(s.clock);
     host.font = s.font;
     host.shaper = s.shaper;
-    host.now = now;
     s.page = prHtmlPageCreate(&host);
-    PrLayoutCompositorDesc compositorDesc{.now = now};
+    PrLayoutCompositorDesc compositorDesc{.clock = s.clock};
     s.compositor = prLayoutCompositorCreate(&compositorDesc);
     PrHtmlViewDesc desc{.page = s.page, .compositor = s.compositor};
     s.view = prHtmlViewCreate(&desc);
@@ -880,11 +875,11 @@ bool finished(const Stream& s) {
     return s.delivered >= s.text.count();
 }
 
-// Advances the stream by `delta` seconds: delivers the pieces that its rate allows, runs the page's due tasks, scrolls
-// the page by the wheel, or to its end while it follows, and records the page for the pane. Makes the movie's video
-// once its movie box has arrived and the device is ready, on the device, which decodes it with its own video API where
-// it has one. Starts the movie's sound from its start, as the mixer plays it, if the example has a mixer and the codec
-// decodes the movie's audio. The sound reads the frames that have arrived, as the video does.
+// Advances the stream by `delta` milliseconds: delivers the pieces that its rate allows, runs the page's due tasks,
+// scrolls the page by the wheel, or to its end while it follows, and records the page for the pane. Makes the movie's
+// video once its movie box has arrived and the device is ready, on the device, which decodes it with its own video API
+// where it has one. Starts the movie's sound from its start, as the mixer plays it, if the example has a mixer and the
+// codec decodes the movie's audio. The sound reads the frames that have arrived, as the video does.
 void openSound(Stream& s, const PrMediaFrameSource* frames) {
     if (s.mixer == nullptr)
         return;
@@ -979,7 +974,7 @@ void followSound(Stream& s, double at) {
 void followMovie(Stream& s) {
     if (s.video == nullptr)
         return;
-    double now = prTextureCacheTime(s.textures);
+    PrClockTime now = prTextureCacheTime(s.textures);
     double at = prTextureTimelineAt(&s.timeline, now);
     double end = prMediaMovieBufferedEnd(s.movie);
     bool complete = prMediaMovieIsComplete(s.movie);
@@ -996,7 +991,7 @@ void followMovie(Stream& s) {
 
 void advance(Stream& s, double delta) {
     if (!s.paused && !finished(s)) {
-        s.budget += double(s.rate) * delta;
+        s.budget += double(s.rate) * delta / 1000;
         size_t chunk = size_t(max(1.0f, prF32Round(s.chunk)));
         while (!finished(s) && s.budget >= double(chunk)) {
             // A question in the chat shows whole.
@@ -1009,8 +1004,9 @@ void advance(Stream& s, double delta) {
     openVideo(s);
     followMovie(s);
     PrDomAgent* agent = prHtmlPageAgent(s.page);
-    double deadline = now(nullptr) + kTaskBudget;
-    while (now(nullptr) < deadline && prDomAgentNextTaskDelay(agent) == 0 && prDomAgentRunTask(agent)) {
+    const PrClock* clock = prHtmlPageClock(s.page);
+    PrClockTime deadline = prClockNow(clock) + kTaskBudget;
+    while (prClockNow(clock) < deadline && prDomAgentNextTaskDelay(agent) == 0 && prDomAgentRunTask(agent)) {
     }
     prHtmlViewSetDisplay(s.view, &s.display);
     prHtmlViewSetUserPreferences(s.view, &s.preferences);
@@ -1227,6 +1223,7 @@ struct Example {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
@@ -1369,9 +1366,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // else holds.
     prTextureCacheTrim(e.textures);
     PrAppOutput output = prUiOutput(e.ui);
-    double next = prTextureCacheNextFrame(e.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(e.textures));
     return output;
 }
 
@@ -1424,6 +1419,7 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    e.clock = prAppClock(app);
     e.resources = prResourcesCreate(PrResourceBackend_Default);
     if (e.resources == nullptr) {
         printError("incremental: the program has no resources\n");
@@ -1432,9 +1428,10 @@ bool start(void* context, PrApp* app) {
     }
     e.compress = prCompressCodecSetCreateDefault();
     e.commands = prCommandRegistryCreate();
-    e.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    e.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, e.clock) : nullptr;
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = e.clock,
         .name = "incremental",
         .commands = e.commands,
         .net = e.net,
@@ -1470,11 +1467,12 @@ bool start(void* context, PrApp* app) {
     texturesDesc.arrivedContext = e.app;
     e.textures = prTextureCacheCreate(&texturesDesc);
     // The movie's video decodes on the device that the cache realizes on, with the platform's codec beside it.
+    e.stream.clock = e.clock;
     e.stream.textures = e.textures;
     e.stream.codec = prMediaCodecCreate(PrMediaCodecBackend_Default);
     // A run under automation, which captures the window, makes no sound.
     if (!prAppHostAutomationRequested()) {
-        e.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2});
+        e.audioOutput = prAudioOutputCreate(PrAudioOutputBackend_Default, PrAudioFormat{48000, 2}, e.clock);
         e.mixer = e.audioOutput != nullptr ? prAudioMixerCreate(e.audioOutput) : nullptr;
         e.stream.mixer = e.mixer;
     }
@@ -1489,8 +1487,8 @@ bool start(void* context, PrApp* app) {
     e.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = e.shaper};
     e.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = e.clock, .canvasFilled = true};
     e.compositor = prLayoutCompositorCreate(&compositorDesc);
     e.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = e.tree, .compositor = e.compositor};

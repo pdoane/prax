@@ -11,6 +11,7 @@
 #include "pr/ui.h"
 #include "pr/ui_text_edit.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -34,7 +35,8 @@ struct Styled {
     static constexpr PrTextEditStyle bold = 1;
     PrLayoutNode control = kPrLayoutNodeNone;
     PrLayoutNode first = kPrLayoutNodeNone;
-    double time = 0;
+    double time = 0;                // in milliseconds
+    VariableClock clock{&time};     // the clock of the frames and the compositor, which moves only with them
     uint32_t width = 400;
 
     PrTextDirection direction = PrTextDirection_Ltr;
@@ -54,7 +56,7 @@ struct Styled {
         font = prTextFontCreate(&fontDesc);
         PrLayoutTreeDesc desc{.font = font, .shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        PrLayoutCompositorDesc compositorDesc{.now = [](void* PR_NULLABLE) { return 0.0; }};
+        PrLayoutCompositorDesc compositorDesc{.clock = &clock};
         compositor = prLayoutCompositorCreate(&compositorDesc);
         PrUiDesc uiDesc{.tree = tree, .compositor = compositor};
         ui = prUiCreate(&uiDesc);
@@ -90,10 +92,10 @@ struct Styled {
     }
 
     void frame() {
-        time += 1.0 / 60;
+        time += 1000.0 / 60;
         PrUiFrameDesc desc{
-            .time = time,
-            .delta = 1.0 / 60,
+            .time = prClockNow(&clock),
+            .delta = 1000.0 / 60,
             .extent = PrVec2{800, 600},
             .display = prAppDisplayDefault(),
         };
@@ -125,14 +127,14 @@ struct Styled {
 
     void key(PrAppKey key, PrAppModifierFlags modifiers = 0) {
         PrAppEvent down{.kind = PrAppEventKind_KeyDown, .modifiers = modifiers, .keyboard = {.key = key}};
-        down.time = time;
+        down.time = prClockNow(&clock);
         prUiPushEvent(ui, kPrUiViewportMain, &down);
         frame();
     }
 
     void type(const char* text) {
         PrAppEvent event{.kind = PrAppEventKind_Text, .input = {.text = text}};
-        event.time = time;
+        event.time = prClockNow(&clock);
         prUiPushEvent(ui, kPrUiViewportMain, &event);
         settle();
     }
@@ -256,7 +258,7 @@ TEST_CASE("a press lands in the run under it, and counts in the whole text") {
     PrLayoutNode secondBox = prLayoutNodeNextSibling(s.tree, prLayoutNodeFirstChild(s.tree, s.control));
     PrRect box = prLayoutRectToPx(prLayoutNodeBounds(s.tree, secondBox, PrLayoutCoordinates_Viewport));
     PrAppEvent down{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{box.right - 1, box.top + 5}}};
-    down.time = s.time;
+    down.time = prClockNow(&s.clock);
     prUiPushEvent(s.ui, kPrUiViewportMain, &down);
     s.frame();
     CHECK(s.selection().caret == 6);
