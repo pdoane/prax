@@ -366,6 +366,11 @@ void domAutofocusInserted(PrDomElement* element);
 void domAttach(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE before,
     RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped = nullptr);
 
+// Runs the insertion steps (dom/#concept-node-insert-ext) of the elements that domAttach added to `stepped`, in order,
+// and then the post-connection steps (dom/#concept-node-post-connection-ext) of the scripts among them, and empties
+// `stepped`.
+void domRunConnectionSteps(RawArray<PrDomElement* PR_NONNULL>* stepped);
+
 // Unlinks `child` from its parent and siblings, and keeps its descendants. The child becomes the root of its own tree,
 // which takes the references to it. Neither tree is freed, whatever references it is left with. If `stepped` is given,
 // the disconnected elements that have removing steps are added to it.
