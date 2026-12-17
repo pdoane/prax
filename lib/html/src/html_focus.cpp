@@ -124,7 +124,10 @@ PrDomDocument* PR_NULLABLE frameDocument(const PrDomElement* element);
 // has the focus while blur and focusout are dispatched, and a focus change that their listeners make persists. An
 // element that gains focus becomes the sequential focus navigation starting point. Focus that moves to the viewport
 // leaves the starting point at the element that lost it, so that navigation continues from there.
-void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomElement* PR_NULLABLE focused) {
+void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomElement* PR_NULLABLE focused);
+
+// Runs the focus update steps for focusUpdate, which holds `old` and `focused`.
+void moveFocus(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomElement* PR_NULLABLE focused) {
     // The element that loses focus stops matching the focus pseudo-classes before its listeners run.
     const CssPseudoClass states[] = {CssPseudoClass_Focus, CssPseudoClass_FocusVisible, CssPseudoClass_FocusWithin};
     if (old != nullptr) {
@@ -153,6 +156,18 @@ void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomEl
         fireFocusEvent(focused, "focus", false, old);
         fireFocusEvent(focused, "focusin", true, old);
     }
+}
+
+void focusUpdate(PrDomDocument* document, PrDomElement* PR_NULLABLE old, PrDomElement* PR_NULLABLE focused) {
+    // The listeners of the focus events can remove either element and release what last held it, so both are held until
+    // the events are done.
+    if (old != nullptr)
+        domNodeRetain(old);
+    if (focused != nullptr)
+        domNodeRetain(focused);
+    moveFocus(document, old, focused);
+    domNodeRelease(focused);
+    domNodeRelease(old);
 }
 
 // Returns true if the element owns a focus navigation scope (html/#focus-navigation-scope-owner): a shadow host or a
@@ -477,6 +492,56 @@ void dropCandidate(PrDomElement* element) {
     }
 }
 
+// Runs the focusing steps for the element (htmlFocus), with the document's presentation up to date.
+bool focusSteps(PrDomElement* element, HtmlFocusIndication indication) {
+    PrDomDocument* document = element->document;
+    PrDomElement* target = element;
+    if (PrDomShadowRoot* shadow = domShadowRootOfHost(element); shadow != nullptr && shadow->delegatesFocus) {
+        if (document->focused != nullptr && domShadowIncludingContains(element, document->focused))
+            return true;
+        target = focusDelegate(element);
+        if (target == nullptr)
+            return false;
+    }
+    if (!htmlFocusable(target))
+        return false;
+    bool visible = false;
+    switch (indication) {
+        case HtmlFocusIndication_Shown:
+            visible = true;
+            break;
+        case HtmlFocusIndication_Hidden:
+            visible = false;
+            break;
+        case HtmlFocusIndication_Script:
+            visible = htmlTakesTextInput(target) ||
+                (!document->pressInput && (document->focused == nullptr || document->focusVisible));
+            break;
+        case HtmlFocusIndication_Press:
+            visible = htmlTakesTextInput(target);
+            break;
+    }
+    // The iframes around the document take the focus in the documents that hold them, outermost first
+    // (html/#focus-chain). Their listeners can remove the target, which then takes no focus, and release what last held
+    // it, so it is held until the focus has moved.
+    domNodeRetain(target);
+    if (PrDomElement* container = htmlFrameContainer(document))
+        htmlFocus(container, indication);
+    bool kept = domIsConnected(target) && target->document == document;
+    if (kept && document->focused == target) {
+        if (document->focusVisible != visible) {
+            document->focusVisible = visible;
+            const CssPseudoClass state = CssPseudoClass_FocusVisible;
+            cssPresentationStateMoved(nullptr, target, &state, 1);
+        }
+    } else if (kept) {
+        document->focusVisible = visible;
+        focusUpdate(document, document->focused, target);
+    }
+    domNodeRelease(target);
+    return kept;
+}
+
 } // namespace
 
 bool htmlTakesTextInput(const PrDomElement* element) {
@@ -537,51 +602,15 @@ int32_t htmlTabIndex(const PrDomElement* element) {
 }
 
 bool htmlFocus(PrDomElement* element, HtmlFocusIndication indication) {
-    // Whether an element is rendered can depend on its layout, as a container query decides a display.
+    // Whether an element is rendered can depend on its layout, as a container query decides a display. The flush can
+    // release what last held an element that left its document, and the focusing steps run listeners that can remove
+    // it, so the element is held across both.
+    domNodeRetain(element);
     if (PrCssPresentation* presentation = cssPresentationOf(element->document))
         cssPresentationFlush(presentation);
-    PrDomDocument* document = element->document;
-    PrDomElement* target = element;
-    if (PrDomShadowRoot* shadow = domShadowRootOfHost(element); shadow != nullptr && shadow->delegatesFocus) {
-        if (document->focused != nullptr && domShadowIncludingContains(element, document->focused))
-            return true;
-        target = focusDelegate(element);
-        if (target == nullptr)
-            return false;
-    }
-    if (!htmlFocusable(target))
-        return false;
-    bool visible = false;
-    switch (indication) {
-        case HtmlFocusIndication_Shown:
-            visible = true;
-            break;
-        case HtmlFocusIndication_Hidden:
-            visible = false;
-            break;
-        case HtmlFocusIndication_Script:
-            visible = htmlTakesTextInput(target) ||
-                (!document->pressInput && (document->focused == nullptr || document->focusVisible));
-            break;
-        case HtmlFocusIndication_Press:
-            visible = htmlTakesTextInput(target);
-            break;
-    }
-    // The iframes around the document take the focus in the documents that hold them, outermost first
-    // (html/#focus-chain).
-    if (PrDomElement* container = htmlFrameContainer(document))
-        htmlFocus(container, indication);
-    if (document->focused == target) {
-        if (document->focusVisible != visible) {
-            document->focusVisible = visible;
-            const CssPseudoClass state = CssPseudoClass_FocusVisible;
-            cssPresentationStateMoved(nullptr, target, &state, 1);
-        }
-        return true;
-    }
-    document->focusVisible = visible;
-    focusUpdate(document, document->focused, target);
-    return true;
+    bool focusable = focusSteps(element, indication);
+    domNodeRelease(element);
+    return focusable;
 }
 
 void htmlBlur(PrDomElement* element) {

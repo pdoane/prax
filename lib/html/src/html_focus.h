@@ -56,7 +56,7 @@ typedef uint8_t HtmlFocusDirection;
 // Moves the document's focus to the element, or to the focus delegate of its shadow root, if that is a focusable area
 // (html/#focusing-steps). A host whose shadow root delegates focus keeps it if the focus is already within it. Each
 // iframe around the element's document takes the focus in the document that holds it. Returns true if the element or
-// its delegate is a focusable area.
+// its delegate is a focusable area that stays in its document while those iframes take the focus.
 bool htmlFocus(PrDomElement* element, HtmlFocusIndication indication);
 
 // If the element has its document's focus, moves the focus to the viewport (html/#dom-blur).

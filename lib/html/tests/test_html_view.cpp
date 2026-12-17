@@ -1749,6 +1749,30 @@ TEST_CASE("Tab past the last area leaves the document with the focus at the view
     CHECK(prHtmlActiveElement(document) == page.byId("c"));
 }
 
+TEST_CASE("the focus moves to the viewport when a blur listener takes both elements out of the document") {
+    Viewed page("<input id=a><input id=b><div id=c></div>");
+    page.frame();
+    struct Taker {
+        Viewed* page;
+        static void run(void* context, PrDomEvent*) {
+            Viewed& page = *static_cast<Taker*>(context)->page;
+            // The focusing steps bring the rendering up to date, which releases the presentation's hold on the elements
+            // that left.
+            prDomNodeRemove(prDomElementAsNode(page.byId("a")));
+            prDomNodeRemove(prDomElementAsNode(page.byId("b")));
+            prHtmlFocus(page.byId("c"), nullptr);
+        }
+    } taker{&page};
+    PrDomNode* document = prDomDocumentAsNode(page.document());
+    prHtmlFocus(page.byId("a"), nullptr);
+    PrDomEventListener listener{Taker::run, &taker, 1, nullptr, nullptr};
+    prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId("a")), "blur", &listener, nullptr);
+    prHtmlFocus(page.byId("b"), nullptr);
+    CHECK(prDomNodeGetElementById(prDomDocumentAsNode(page.document()), "a") == nullptr);
+    CHECK(prDomNodeGetElementById(prDomDocumentAsNode(page.document()), "b") == nullptr);
+    CHECK(prHtmlActiveElement(document) == prDomDocumentBody(page.document()));
+}
+
 TEST_CASE("a press focuses the nearest focusable ancestor, or the viewport, and shows focus only for typing") {
     Viewed page("<style>body { margin: 0 } div, input { display: block; height: 20px }</style>"
         "<div id=box tabindex=0><span id=inner>text</span></div><input id=field><div id=plain></div>");
@@ -2292,6 +2316,33 @@ TEST_CASE("a pointer captured in its pointerdown sends its events to the capture
     // The pointerup is captured, and so is its click. Its end releases the capture, and the pointer enters b.
     CHECK(send(PrAppEventKind_PointerUp, 70) == "pointerup@a click@a lostpointercapture@a pointerout@a pointerover@b ");
     CHECK_FALSE(prHtmlElementHasPointerCapture(page.byId("a"), 1));
+}
+
+TEST_CASE("a captured press survives its listeners taking the element under the pointer out of the document") {
+    Viewed page("<style>body { margin: 0 } div { height: 50px }</style><div id=a></div><div id=b></div>");
+    page.frame();
+    struct Taker {
+        Viewed* page;
+        PrDomElement* taken;
+        static void run(void* context, PrDomEvent*) {
+            Taker& self = *static_cast<Taker*>(context);
+            // The focusing steps bring the rendering up to date, which releases the presentation's hold on the element
+            // that left.
+            prDomNodeRemove(prDomElementAsNode(self.taken));
+            prHtmlFocus(self.page->byId("a"), nullptr);
+        }
+    } taker{&page, page.byId("b")};
+    PrAppEvent down{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 10}}};
+    page.input(down);
+    CHECK(prHtmlElementSetPointerCapture(page.byId("a"), 1) == PrStatus_Ok);
+    page.frame();
+    // A second button over b goes to a as a pointermove, whose listener takes b away.
+    PrDomEventListener listener{Taker::run, &taker, 1, nullptr, nullptr};
+    prDomEventTargetAddEventListener(prDomElementAsEventTarget(page.byId("a")), "pointermove", &listener, nullptr);
+    PrAppEvent chord{.kind = PrAppEventKind_PointerDown, .pointer = {.position = PrVec2{10, 70}, .button = 1}};
+    CHECK(page.input(chord) == PrHtmlViewEventResult_Handled);
+    page.frame();
+    CHECK(prDomNodeGetElementById(prDomDocumentAsNode(page.document()), "b") == nullptr);
 }
 
 TEST_CASE("an active pointer belongs to the top-level traversable, and stays active as it navigates") {

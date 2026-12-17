@@ -1217,6 +1217,9 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     PrDomElement* element = hit.element;
     if (element == nullptr)
         return PrHtmlViewEventResult_Ignored;
+    // The listeners of the press's events can take the element and the target out of their documents and release what
+    // last held them, so both are held until the press is done.
+    prDomNodeRetain(prDomElementAsNode(element));
     HtmlPointer& pointer = pointerOf(view, event);
     int16_t button = mouseButtonOf(event->pointer.button);
     bool first = pointer.buttons == 0;
@@ -1231,6 +1234,8 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
     PrDomElement* target = captured != nullptr ? boundaryElement(captured) : element;
     PrDomNode* targetNode = captured != nullptr ? captured : prDomElementAsNode(element);
     prDomNodeRetain(targetNode);
+    if (target != nullptr)
+        prDomNodeRetain(prDomElementAsNode(target));
     movePointer(view, pointer, target, hit.point, event);
     if (pointer.primary)
         moveMouse(view, target, hit.point, event);
@@ -1265,10 +1270,12 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
         proceed = fireMouse(view, "mousedown", target, hit.point, event);
     if (proceed && connected) {
         htmlFocusPress(element);
-        if (button == 0 && htmlTextControlIsEditable(element)) {
+        // The focus events' listeners may have taken the element out of its document too.
+        bool pressed = button == 0 && domIsConnected(element);
+        if (pressed && htmlTextControlIsEditable(element)) {
             collapseBefore(view, element);
             pressText(view, element, hit.point, event);
-        } else if (button == 0) {
+        } else if (pressed) {
             pressPdf(view, element, hit.point, event);
             if (!htmlPdfIsPage(element))
                 pressDocument(view, element, hit.point, event);
@@ -1279,7 +1286,10 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
         view->pressed = element;
         prDomNodeRetain(prDomElementAsNode(element));
     }
+    if (target != nullptr)
+        prDomNodeRelease(prDomElementAsNode(target));
     prDomNodeRelease(targetNode);
+    prDomNodeRelease(prDomElementAsNode(element));
     return PrHtmlViewEventResult_Handled;
 }
 
@@ -1325,7 +1335,13 @@ PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
             release(view);
         return PrHtmlViewEventResult_Ignored;
     }
+    // The listeners of the release's events can take the element, the target and the capture out of their documents and
+    // release what last held them, so all are held until the release is done.
     prDomNodeRetain(targetNode);
+    if (element != nullptr)
+        prDomNodeRetain(prDomElementAsNode(element));
+    if (target != nullptr)
+        prDomNodeRetain(prDomElementAsNode(target));
     movePointer(view, pointer, target, hit.point, event);
     if (pointer.primary)
         moveMouse(view, target, hit.point, event);
@@ -1361,6 +1377,10 @@ PrHtmlViewEventResult releasePointer(HtmlView* view, const PrAppEvent* event) {
         htmlPointerRemove(view->page, pointer.id);
     if (button == 0)
         release(view);
+    if (target != nullptr)
+        prDomNodeRelease(prDomElementAsNode(target));
+    if (element != nullptr)
+        prDomNodeRelease(prDomElementAsNode(element));
     prDomNodeRelease(targetNode);
     return PrHtmlViewEventResult_Handled;
 }
