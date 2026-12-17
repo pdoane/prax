@@ -1,7 +1,6 @@
 // The user agent's style sheets for HTML documents
 //
 // html/#rendering - https://html.spec.whatwg.org/multipage/rendering.html
-// css-lists-3 - https://drafts.csswg.org/css-lists-3/
 // css-ui-4 - https://drafts.csswg.org/css-ui-4/
 //
 // The sheets hold every rule of html/#rendering that applies at the user agent's level. The rules that apply as
@@ -219,11 +218,6 @@ constexpr char kHtmlStyleBase[] = "@namespace \"http://www.w3.org/1999/xhtml\";\
     "input:not([type=file i], [type=range i], [type=checkbox i][switch]), textarea, button {"
     " border: 1px solid currentColor; background-color: light-dark(transparent, rgb(255 255 255 / 4%)); }\n"
     "input { align-content: unsafe center; align-items: unsafe center; }\n";
-
-// The rules for the markers of every element (css-lists-3/#marker-properties).
-constexpr char kHtmlStyleMarkers[] =
-    "::marker, ::before::marker, ::after::marker { unicode-bidi: isolate; font-variant-numeric: tabular-nums;"
-    " white-space: pre; text-transform: none; }\n";
 
 // The rules that apply while the document is in quirks mode (html/#quirks-mode).
 constexpr char kHtmlStyleQuirks[] = "@namespace \"http://www.w3.org/1999/xhtml\";\n"

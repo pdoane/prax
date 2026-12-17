@@ -19,6 +19,7 @@
 #include "css/src/css_hints.h"
 #include "css/src/css_presentation_hooks.h"
 #include "css/src/css_root.h"
+#include "css/src/css_user_agent_style.h"
 #include "css/src/css_view.h"
 #include "dom/src/dom_attribute.h"
 #include "dom/src/dom_collection.h"
@@ -387,13 +388,14 @@ bool dispatchReport(PrHtmlWindow* window, PrDomEvent* event) {
     return domEventDispatch(window, event);
 }
 
-// The user agent's style sheets (html_style.h).
+// The user agent's style sheets: those that CSS gives every element (css_user_agent_style.h), and those of each
+// language that a page holds (html_style.h, svg_style.h, mathml_style.h).
 constexpr PrCssUserAgentSheet kUserAgentSheets[] = {
+    {.source = kCssUserAgentStyle, .conditions = 0},
     {.source = kHtmlStyle, .conditions = 0},
     {.source = kHtmlStyleBase, .conditions = 0, .appearance = PrCssSheetAppearance_Base},
     {.source = kHtmlStyleQuirks, .conditions = PrCssSheetCondition_Quirks},
     {.source = kHtmlStyleHtmlDocument, .conditions = PrCssSheetCondition_HtmlDocument},
-    {.source = kHtmlStyleMarkers, .conditions = 0},
     {.source = kHtmlStyleMarkdown, .conditions = PrCssSheetCondition_Markdown},
     {.source = kSvgStyle, .conditions = 0},
     {.source = kMathMlStyle, .conditions = 0},
