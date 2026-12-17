@@ -2164,7 +2164,7 @@ PrDomRange* PR_NULLABLE prCssHighlightAt(PrCssHighlight* highlight, uint32_t ind
 }
 
 bool prCssHighlightHas(const PrCssHighlight* highlight, const PrDomRange* range) {
-    return highlight->ranges.find(const_cast<PrDomRange*>(range)) != kArrayMissing;
+    return highlight->ranges.contains(range);
 }
 
 void prCssHighlightAdd(PrCssHighlight* highlight, PrDomRange* range) {

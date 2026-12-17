@@ -207,20 +207,16 @@ struct Array {
         used -= removedCount;
     }
 
-    // Returns the index of the first element equal to `value`, or kArrayMissing if there is none.
+    // Returns the index of the first element equal to `value`, or kArrayMissing if there is none (Span::find).
     template <typename Value>
     uint32_t find(const Value& value) const {
-        for (uint32_t i = 0; i < used; ++i) {
-            if (elements[i] == value)
-                return i;
-        }
-        return kArrayMissing;
+        return span().find(value);
     }
 
     // Returns true if an element equals `value`.
     template <typename Value>
     bool contains(const Value& value) const {
-        return find(value) != kArrayMissing;
+        return span().contains(value);
     }
 
     // Removes every element for which `predicate` returns true, and keeps the order of the rest. Returns how many it

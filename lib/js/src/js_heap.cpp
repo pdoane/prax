@@ -617,7 +617,7 @@ void markWeak(JsHeap* heap, JsWeak* weak) {
 // Makes a root live, and the roots that it owns, as script's edges would.
 void reviveRoot(JsHeap* heap, PrJsOpaqueRoot root) {
     const void* at = root.identity;
-    while (at != nullptr && heap->liveRoots.find(uintptr_t(at)) == kArrayMissing) {
+    while (at != nullptr && !heap->liveRoots.contains(uintptr_t(at))) {
         heap->liveRoots.findOrInsert(uintptr_t(at), 1);
         at = root.kind != nullptr && root.kind->ownerFn != nullptr ? root.kind->ownerFn(at) : nullptr;
     }
@@ -884,7 +884,7 @@ bool markStatefulWrappers(JsHeap* heap, uint32_t first) {
                 continue;
             PrJsOpaqueRoot opaque = rootOf(wrapper);
             uintptr_t root = uintptr_t(opaque.identity);
-            bool alive = heap->liveRoots.find(root) != kArrayMissing;
+            bool alive = heap->liveRoots.contains(root);
             if (!alive && opaque.kind != nullptr && opaque.kind->heldFn != nullptr) {
                 uint32_t* answer = held.findOrInsert(root, 0);
                 if (*answer == 0) {
@@ -1498,7 +1498,7 @@ void remark(JsHeap* heap) {
     uint32_t kept = 0;
     for (uint32_t i = 0; i < heap->weakLive.count; ++i) {
         JsWeak* weak = heap->weakLive.data[i];
-        if (listed.find(uintptr_t(weak)) != kArrayMissing)
+        if (listed.contains(uintptr_t(weak)))
             continue;
         listed.findOrInsert(uintptr_t(weak), 0);
         heap->weakLive.data[kept++] = weak;
@@ -1524,7 +1524,7 @@ void markFull(JsHeap* heap) {
 #if PR_ASSERTIONS
 bool verifyMarked(const JsVerify* verify, const JsCell* cell) {
     if (cell->large)
-        return verify->large.find(uintptr_t(cell)) != kArrayMissing;
+        return verify->large.contains(uintptr_t(cell));
     uint32_t found = verify->pages.find(uintptr_t(jsPageOf(cell)));
     size_t bit = jsMarkBit(cell);
     return ((verify->words.data[verify->pages.values.data[found] + bit / 64] >> (bit % 64)) & 1) != 0;
@@ -1616,7 +1616,7 @@ void verifyMarks(JsHeap* heap, PrStringView checked) {
     }
     for (uint32_t i = 0; i < heap->largeCells.count; ++i) {
         JsCell* cell = heap->largeCells.data[i];
-        jsLargeHeaderOf(cell)->marked = verify.large.find(uintptr_t(cell)) != kArrayMissing;
+        jsLargeHeaderOf(cell)->marked = verify.large.contains(uintptr_t(cell));
     }
     verify.words.reset();
     verify.pages.reset();

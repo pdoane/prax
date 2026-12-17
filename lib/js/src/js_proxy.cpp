@@ -851,7 +851,7 @@ bool jsProxyOwnKeys(JsRealm* realm, JsObject* proxy, RawArray<JsKey>* out) {
             for (uint32_t i = 0; i < answered.count; ++i)
                 unchecked.findOrInsert(jsKeyTableKey(answered.data[i]), 0);
             auto strike = [&](JsKey key) {
-                if (unchecked.find(jsKeyTableKey(key)) == kArrayMissing)
+                if (!unchecked.contains(jsKeyTableKey(key)))
                     return false;
                 unchecked.remove(jsKeyTableKey(key));
                 return true;

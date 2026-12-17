@@ -1071,7 +1071,7 @@ PR_NOINLINE LayoutBreakToken* PR_NULLABLE breakBetweenBands(LayoutState& state, 
         uint32_t i = kept.data[k];
         uint32_t b = m.band.data[i];
         LayoutLogicalChild child = m.children.data[i];
-        if (pieced.find(b) != kArrayMissing) {
+        if (pieced.contains(b)) {
             uint32_t p = pieceOf.find(i);
             if (p != kArrayMissing) {
                 child = pieces.data[p];

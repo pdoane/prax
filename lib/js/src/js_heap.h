@@ -583,7 +583,11 @@ struct JsHashTable {
 
     void reset();
     void clear();
+
+    // Returns the slot of `key`, or kArrayMissing if the table does not hold it.
     uint32_t find(uint64_t key) const;
+
+    bool contains(uint64_t key) const { return find(key) != kArrayMissing; }
     uint32_t* findOrInsert(uint64_t key, uint32_t initial);
     void remove(uint64_t key);
 };

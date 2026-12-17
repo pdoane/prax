@@ -330,7 +330,7 @@ PrKitDockNode findPanel(const Dock& dock, PrKitDockPanelId panel) {
     if (panel == 0)
         return kPrKitDockNodeNone;
     for (uint32_t i = 1; i < dock.nodes.count; ++i) {
-        if (isLeaf(dock, i) && dock.nodes.data[i].tabs.find(panel) != kArrayMissing)
+        if (isLeaf(dock, i) && dock.nodes.data[i].tabs.contains(panel))
             return i;
     }
     return kPrKitDockNodeNone;

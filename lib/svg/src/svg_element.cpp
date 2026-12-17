@@ -668,7 +668,7 @@ bool prSvgSvgElementCheckHit(PrSvgElement* svgElement, PrSvgElement* element, Pr
         findHits(q, svgElement, &found);
     bool hit = elements.count != 0;
     for (PrDomNode* node : elements)
-        hit = hit && found.find(node) != kArrayMissing;
+        hit = hit && found.contains(node);
     hitQueryEnd(q);
     found.reset();
     elements.reset();

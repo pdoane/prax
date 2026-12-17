@@ -2451,7 +2451,7 @@ uint32_t breakBesideFloats(LayoutState& state, LayoutInlineFrame& f, const Layou
         uint32_t position = t.items.data[item].start;
         float before = position > at.byte ? widthOf(t, f, at.byte, position, origin) : 0;
         float inlineSize = prLayoutUnitToPx(layoutAtomicMarginBox(f.atomics.data[item], space.mode).inlineSize);
-        if (floats.deferred.count == 0 && floats.forced.find(item) == kArrayMissing &&
+        if (floats.deferred.count == 0 && !floats.forced.contains(item) &&
                 (before <= 0 || before + inlineSize <= width + kPrTextLineFitTolerance)) {
             floats.onLine.push(LayoutInlinePlaced{item, placeFloat(state, f, item, y, space, bfc)});
             span = layoutExclusionsAvailable(bfc.containing, y, h);

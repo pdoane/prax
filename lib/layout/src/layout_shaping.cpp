@@ -367,7 +367,7 @@ void holdFonts(LayoutStyles* styles, LayoutInlineShaping& t) {
     releaseFonts(t);
     t.styles = styles;
     auto hold = [&](PrLayoutGroupIndex font) {
-        if (t.fonts.find(font) != kArrayMissing)
+        if (t.fonts.contains(font))
             return;
         layoutFontRetain(styles, font);
         t.fonts.push(font);

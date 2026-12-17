@@ -2362,7 +2362,7 @@ bool svgTreeNoteChange(const SvgTree* tree, const PrDomElement* element, SvgChan
 }
 
 bool svgTreeNoteFontFamily(const SvgTree* tree, uint32_t familyHash, SvgChanges* changes) {
-    if (tree->fontFamilies.find(familyHash) == kArrayMissing)
+    if (!tree->fontFamilies.contains(familyHash))
         return false;
     changes->all = true;
     return true;

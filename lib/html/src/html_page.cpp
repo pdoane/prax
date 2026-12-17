@@ -2946,7 +2946,7 @@ void embedSetupTask(void* data) {
     PrDomElement* element = setup->element;
     if (element->state->generation == setup->generation && embedActive(page, element) && !cssViewIsRendered(element)) {
         // An embed that is not being rendered is not potentially active, and waits to be (htmlPageRenderEmbeds).
-        if (page->unrenderedEmbeds.find(element) == kArrayMissing) {
+        if (!page->unrenderedEmbeds.contains(element)) {
             domNodeHold(element);
             page->unrenderedEmbeds.push(element);
         }

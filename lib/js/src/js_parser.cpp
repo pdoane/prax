@@ -244,7 +244,7 @@ struct Parser {
         bool ok = true;
         for (uint32_t i = 0; i < scope.references.count && ok; ++i) {
             const PrivateReference& reference = scope.references.data[i];
-            if (scope.names.find(uintptr_t(reference.name) + 1) != kArrayMissing)
+            if (scope.names.contains(uintptr_t(reference.name) + 1))
                 continue;
             if (privateScopes.count != 0)
                 privateScopes.last().references.push(reference);
@@ -1091,7 +1091,7 @@ struct Parser {
     // after an object literal, a function expression or an arrow function's body.
     bool arrowAhead() {
         uintptr_t key = uintptr_t(lex.tokenStart) + 1;
-        uint32_t known = arrows.find(key) != kArrayMissing ? *arrows.findOrInsert(key, 0) : 0;
+        uint32_t known = arrows.contains(key) ? *arrows.findOrInsert(key, 0) : 0;
         if (known != 0)
             return known == 1;
         LexerState saved = lex;

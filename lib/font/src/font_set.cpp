@@ -1164,7 +1164,7 @@ void prFontSetRequestLoad(PrFontSet* set, uint64_t key) {
             const Face& face = at->faces.data[i];
             pending = face.state == FaceState_Pending && face.key == key;
         }
-        if (pending && at->requests.find(key) == kArrayMissing) {
+        if (pending && !at->requests.contains(key)) {
             at->requests.push(key);
             at->requestCount.store(at->requests.count);
         }

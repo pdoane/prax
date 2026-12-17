@@ -305,7 +305,7 @@ void drawContent(LottieRender& r, const LottieLayer& layer, double frame) {
         case LottieLayerKind_Precomp: {
             // A composition that draws itself, directly or through other precomps, draws nothing at that point.
             if (layer.comp == kLottieNone || layer.comp == 0 || r.comps.count >= kLottieMaxDepth ||
-                    r.comps.find(layer.comp) != kArrayMissing)
+                    r.comps.contains(layer.comp))
                 break;
             double inner = (frame - layer.startTime) / layer.stretch;
             if (layer.timeRemap != kLottieNone) {

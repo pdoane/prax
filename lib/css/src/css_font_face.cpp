@@ -300,8 +300,7 @@ void forget(PrCssFontFaceSet* set, PrCssFontFace* face) {
 void setsOf(PrCssFontFace* face, PrDomDocument* document, RawArray<PrCssFontFaceSet* PR_NONNULL>* out) {
     out->append(face->sets.span());
     PrCssFontFaceSet* fonts = document->style != nullptr ? document->style->fonts : nullptr;
-    if (face->rule != nullptr && fonts != nullptr && fonts->faces.find(face) == kArrayMissing &&
-            cssFontFaceSetHas(fonts, face))
+    if (face->rule != nullptr && fonts != nullptr && !fonts->faces.contains(face) && cssFontFaceSetHas(fonts, face))
         out->push(fonts);
 }
 
@@ -522,7 +521,7 @@ bool dropLeft(PrCssFontFaceSet* set, const RawArray<PrCssFontFace* PR_NONNULL>& 
     RawArray<PrCssFontFace* PR_NONNULL>* lists[] = {&set->loading, &set->loaded, &set->failed};
     for (RawArray<PrCssFontFace* PR_NONNULL>* list : lists) {
         for (uint32_t i = 0; i < list->count;) {
-            if (faces.find(list->data[i]) != kArrayMissing) {
+            if (faces.contains(list->data[i])) {
                 ++i;
             } else {
                 wasLoading = wasLoading || list == &set->loading;
@@ -811,7 +810,7 @@ void cssFontFaceSetFaces(const PrCssFontFaceSet* set, RawArray<PrCssFontFace* PR
 bool cssFontFaceSetHas(const PrCssFontFaceSet* set, const PrCssFontFace* face) {
     RawArray<PrCssFontFace* PR_NONNULL> faces;
     cssFontFaceSetFaces(set, &faces);
-    bool found = faces.find(const_cast<PrCssFontFace*>(face)) != kArrayMissing;
+    bool found = faces.contains(face);
     faces.reset();
     return found;
 }
@@ -819,7 +818,7 @@ bool cssFontFaceSetHas(const PrCssFontFaceSet* set, const PrCssFontFace* face) {
 PrStatus cssFontFaceSetAdd(PrCssFontFaceSet* set, PrCssFontFace* face) {
     if (face->rule != nullptr)
         return PrStatus_NotAllowed;
-    if (set->faces.find(face) != kArrayMissing)
+    if (set->faces.contains(face))
         return PrStatus_Ok;
     cssFontFaceRetain(face);
     set->faces.push(face);

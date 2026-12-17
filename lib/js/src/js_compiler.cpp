@@ -4961,7 +4961,7 @@ struct Compiler {
             uint32_t found = findBinding(varScope, candidate.name);
             bool declared = found != kJsNone && (bindings.data[found].kind == BindingKind_Var ||
                 bindings.data[found].kind == BindingKind_Function);
-            bool repeated = declaredNames.find(candidate.name) != kArrayMissing;
+            bool repeated = declaredNames.contains(candidate.name);
             declaredNames.findOrInsert(candidate.name, 0);
             if (!declared && !repeated)
                 emit3(JsOp_DeclareGlobal, candidate.name, kind, define);

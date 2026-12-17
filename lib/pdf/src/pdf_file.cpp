@@ -1155,7 +1155,7 @@ bool readSections(PdfFile& file, size_t start) {
     bool ok = true;
     uint32_t sequence = 0;
     for (size_t at = start; at != kPdfNowhere;) {
-        if (visited.find(at) != kArrayMissing || at >= file.size) {
+        if (visited.contains(at) || at >= file.size) {
             PrStringView detail = "the /Prev chain of the cross-reference sections loops";
             if (at >= file.size)
                 detail = "a cross-reference offset is past the end of the file";

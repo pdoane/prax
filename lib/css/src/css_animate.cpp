@@ -1875,7 +1875,7 @@ bool revisitRanges(PrCssPresentation* presentation, const RawArray<PrCssTimeline
         const RawArray<PrCssKeyframeEffect*>& effects = a.targets.data[t].effects;
         for (uint32_t i = 0; i < effects.count; ++i) {
             PrCssKeyframeEffect* effect = effects.data[i];
-            if (effect->animation == nullptr || changed.find(effect->animation->timeline) == kArrayMissing)
+            if (effect->animation == nullptr || !changed.contains(effect->animation->timeline))
                 continue;
             cssKeyframesPlace(effect);
             cssPresentationAnimateTarget(presentation, effect->target, effect->pseudo);

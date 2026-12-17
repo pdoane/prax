@@ -1638,7 +1638,7 @@ void applyChanges(SvgAnimations* a, const SvgOverlay& before, const SvgOverlay& 
         declare(a, after, declared.data[i]);
     changeClasses(a, before, after);
     for (uint32_t i = 0; i < animated.count; ++i) {
-        if (declared.find(animated.data[i]) == kArrayMissing)
+        if (!declared.contains(animated.data[i]))
             cssElementAnimated(animated.data[i]);
     }
     for (uint32_t i = 0; i < attributes.count; ++i) {

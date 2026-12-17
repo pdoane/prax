@@ -361,8 +361,7 @@ void resolveLate(Markdown* document, uint32_t before) {
     RawArray<uint32_t> rebuilt;
     for (uint32_t i = 0; i < document->lookups.count; ++i) {
         const MarkdownLookup& lookup = document->lookups.data[i];
-        if (lookup.block < before && hasHash(document->changedHashes, lookup.hash) &&
-                rebuilt.find(lookup.block) == kArrayMissing)
+        if (lookup.block < before && hasHash(document->changedHashes, lookup.hash) && !rebuilt.contains(lookup.block))
             rebuilt.push(lookup.block);
     }
     for (uint32_t i = 0; i < rebuilt.count; ++i) {

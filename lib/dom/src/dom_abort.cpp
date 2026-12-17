@@ -39,7 +39,7 @@ void setReason(PrDomAbortSignal* signal, const void* PR_NULLABLE reason) {
 
 // Makes `dependent` follow `source`, once.
 void link(PrDomAbortSignal* dependent, PrDomAbortSignal* source) {
-    if (dependent->sources.find(source) != kArrayMissing)
+    if (dependent->sources.contains(source))
         return;
     dependent->sources.push(source);
     source->dependents.push(dependent);
