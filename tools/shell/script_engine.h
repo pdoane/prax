@@ -1,6 +1,7 @@
 // The JavaScript engine that runs the page host's scripts, on lib/js with the bindings that lib/html/js runs pages
 // with. It gives every realm the shell's functions: print(...), readFile(path), counters(), stopRun() and
-// sendInput(events), the last two of a page's realm.
+// sendInput(events), the last two of a page's realm, and a page's realm the TestUtils namespace
+// (testutils/#the-testutils-namespace).
 
 #pragma once
 
@@ -49,6 +50,9 @@ protected:
 // What a realm's functions are called with: the engine, and the page whose window the realm has, if any.
 struct ScriptBinding;
 
+// A collection that TestUtils.gc() asked for, which a task of its page's agent performs.
+struct ScriptCollection;
+
 // The engine that runs the pages' scripts, with the shell's functions in every realm.
 class ScriptEngine {
 public:
@@ -72,9 +76,9 @@ public:
     // Resolves the promise of the page's oldest sendInput that the shell has not dispatched.
     void resolveInput(Page* page);
 
-    // Drops the promises of the page's sendInputs that the shell has not dispatched, unresolved, as the window that
-    // made them closes.
-    void dropInput(Page* page);
+    // Drops the promises of the page's sendInputs that the shell has not dispatched, and of its TestUtils.gc() calls
+    // whose collections have not run, unresolved, as the window that made them closes.
+    void dropPromises(Page* page);
 
     // Makes the engine collect at every safepoint, which finds a value that nothing roots and, in a build with
     // assertions, a missing write barrier.
@@ -86,6 +90,7 @@ public:
     PrHtmlJsEngine* engine = nullptr;
     std::vector<std::unique_ptr<ScriptBinding>> bindings;
     std::map<Page*, std::deque<PrJsRoot*>> inputs;  // the promises of each page's pending sendInputs, oldest first
+    std::vector<ScriptCollection*> collections;     // the collections whose tasks have not run
 };
 
 } // namespace page_host

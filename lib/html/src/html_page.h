@@ -342,6 +342,11 @@ struct HtmlPage {
     // which fires load when the iframe is inserted, or when the document that replaces it loads.
     bool initialBlank;
 
+    // Whether the page's browsing context has shown a document other than its initial about:blank, so that a document
+    // that commits replaces it (PrHtmlHost::documentCommitted). For a frame, that counts the documents of the pages
+    // that its container held before.
+    bool showedDocument;
+
     // The context's ongoing navigation (html/#ongoing-navigation): the source of its iframe, which its container's
     // document fetches while this initial about:blank stands, or a navigation that a task waits to run. The task runs
     // only while its id is still the pending one, so a later navigation or a stop cancels it.

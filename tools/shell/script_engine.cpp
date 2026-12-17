@@ -17,6 +17,8 @@
 
 #include "tools/harness/harness.h"
 
+#include <algorithm>
+
 using namespace harness;
 using namespace pr;
 
@@ -25,6 +27,15 @@ namespace page_host {
 struct ScriptBinding {
     ScriptEngine* engine;
     Page* PR_NULLABLE page;
+};
+
+// The task of a TestUtils.gc() call. The agent runs every task that is posted to it, its last ones as it is destroyed,
+// so the task frees the collection whether or not the engine or the page's window outlived it: one that the engine
+// dropped has no engine, and one whose window closed has no promise.
+struct ScriptCollection {
+    ScriptEngine* PR_NULLABLE engine;
+    Page* page;
+    PrJsRoot* PR_NULLABLE promise;
 };
 
 namespace {
@@ -168,6 +179,62 @@ bool accessibleName(void* PR_NULLABLE, PrJsCall* call) {
     return returned;
 }
 
+// Collects the engine's heap, and then resolves the promise of the TestUtils.gc() call, in a task of the page's agent,
+// where no script runs.
+void collect(void* PR_NULLABLE context) {
+    ScriptCollection* collection = static_cast<ScriptCollection*>(context);
+    ScriptEngine* engine = collection->engine;
+    if (engine != nullptr) {
+        std::vector<ScriptCollection*>& pending = engine->collections;
+        pending.erase(std::find(pending.begin(), pending.end(), collection));
+        if (collection->promise != nullptr) {
+            PrJsHeap* heap = prHtmlJsEngineHeap(engine->engine);
+            prJsHeapCollect(heap);
+            uint32_t scope = prJsScopeBegin(heap);
+            PrJsObject* promise = prJsValueObject(prJsRootValue(collection->promise));
+            prJsRootDestroy(collection->promise);
+            prJsPromiseResolve(prHtmlJsEngineRealm(engine->engine), promise, prJsUndefined());
+            prJsScopeEnd(heap, scope);
+        }
+    }
+    delete collection;
+}
+
+// TestUtils.gc() (testutils/#dom-testutils-gc): returns a promise that a task resolves once it has collected the heap,
+// which holds every realm of the page.
+bool testUtilsGc(void* PR_NULLABLE context, PrJsCall* call) {
+    ScriptBinding* binding = bindingOf(context);
+    PrJsRealm* realm = prJsCallRealm(call);
+    PrHtmlPage* htmlPage = PageHost::htmlPage(binding->page);
+    if (htmlPage == nullptr)
+        return prJsThrowError(realm, PrJsErrorKind_TypeError, "TestUtils.gc needs a page");
+    PrJsObject* promise = prJsObjectCreatePromise(realm);
+    ScriptCollection* collection = new ScriptCollection{
+        .engine = binding->engine,
+        .page = binding->page,
+        .promise = prJsRootCreate(prJsRealmHeap(realm), prJsObjectValue(promise)),
+    };
+    binding->engine->collections.push_back(collection);
+    prDomAgentPost(prHtmlPageAgent(htmlPage), collect, collection);
+    return prJsCallReturn(call, prJsObjectValue(promise));
+}
+
+constexpr PrJsMember kTestUtilsMembers[] = {
+    {.kind = PrJsMemberKind_Method, .attributes = PrJsAttribute_Hidden, .name = "gc", .function = testUtilsGc},
+};
+
+// Defines the TestUtils namespace (testutils/#the-testutils-namespace) on the global object of a page's realm: a plain
+// object, as a WebIDL namespace's is, with its operations.
+void defineTestUtils(PrJsRealm* realm, ScriptBinding* binding) {
+    PrJsHeap* heap = prJsRealmHeap(realm);
+    PrJsObject* testUtils = prJsObjectCreate(heap);
+    prJsObjectSetPrototype(heap, testUtils, prJsRealmObjectPrototype(realm));
+    prJsObjectDefineMembers(realm, testUtils, kTestUtilsMembers, uint32_t(countOf(kTestUtilsMembers)), binding);
+    prJsObjectDefineSymbol(heap, testUtils, PrJsWellKnownSymbol_ToStringTag, prJsString(heap, "TestUtils"),
+        PrJsAttribute_Configurable);
+    prJsObjectDefine(heap, prJsRealmGlobal(realm), "TestUtils", prJsObjectValue(testUtils), PrJsAttribute_Hidden);
+}
+
 // The shell's functions, which every realm's global object has, as its own builtins are. print takes the place of
 // Window's print() (html/#dom-print), and has an operation's attributes, as that does.
 constexpr PrJsMember kShellFunctions[] = {
@@ -218,6 +285,8 @@ void realmOpened(void* PR_NULLABLE context, PrJsRealm* realm, PrHtmlPage* PR_NUL
     PrJsHeap* heap = prJsRealmHeap(realm);
     uint32_t scope = prJsScopeBegin(heap);
     prJsObjectDefineMembers(realm, prJsRealmGlobal(realm), kShellFunctions, uint32_t(countOf(kShellFunctions)), binding);
+    if (page != nullptr)
+        defineTestUtils(realm, binding);
     prJsScopeEnd(heap, scope);
     engine->shell->realmOpened(page, realm, htmlPage);
 }
@@ -272,6 +341,13 @@ ScriptEngine::ScriptEngine(ScriptShell* shell, const PrClock* clock) : shell(she
 }
 
 ScriptEngine::~ScriptEngine() {
+    for (ScriptCollection* collection : collections) {
+        if (collection->promise != nullptr)
+            prJsRootDestroy(collection->promise);
+        collection->promise = nullptr;
+        collection->engine = nullptr;
+    }
+    collections.clear();
     for (auto& [page, promises] : inputs) {
         for (PrJsRoot* promise : promises)
             prJsRootDestroy(promise);
@@ -307,7 +383,13 @@ void ScriptEngine::resolveInput(Page* page) {
     prJsScopeEnd(heap, scope);
 }
 
-void ScriptEngine::dropInput(Page* page) {
+void ScriptEngine::dropPromises(Page* page) {
+    for (ScriptCollection* collection : collections) {
+        if (collection->page == page && collection->promise != nullptr) {
+            prJsRootDestroy(collection->promise);
+            collection->promise = nullptr;
+        }
+    }
     std::map<Page*, std::deque<PrJsRoot*>>::iterator found = inputs.find(page);
     if (found == inputs.end())
         return;

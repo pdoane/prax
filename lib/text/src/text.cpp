@@ -41,6 +41,22 @@ bool isWtf8(PrStringView text) {
     return text.size == 0 || prWtf8Validate(text) == text.size;
 }
 
+// The bytes of a run's context that shaping checks, beside the run: more than any backend reads.
+constexpr size_t kContextCheckBytes = 64;
+
+// Returns true if the context beside a run is WTF-8 where it meets the run: `before` ends, and `after` begins, with
+// whole code points. Checking only the nearby bytes keeps each run's check to its own size, where a long text is shaped
+// as many runs that each have the rest of the text as context.
+bool isWtf8Context(PrStringView before, PrStringView after) {
+    size_t start = before.size > kContextCheckBytes ? before.size - kContextCheckBytes : 0;
+    while (start < before.size && (uint8_t(before.data[start]) & 0xc0) == 0x80)
+        ++start;
+    size_t end = after.size < kContextCheckBytes ? after.size : kContextCheckBytes;
+    while (end > 0 && end < after.size && (uint8_t(after.data[end]) & 0xc0) == 0x80)
+        --end;
+    return isWtf8(PrStringView{before.data + start, before.size - start}) && isWtf8(PrStringView{after.data, end});
+}
+
 bool isSpace(uint32_t codePoint) {
     return codePoint <= 0x20 || codePoint == 0xa0 || codePoint == 0x3000 || (codePoint >= 0x2000 && codePoint <= 0x200b);
 }
@@ -586,7 +602,7 @@ void prTextShaperDestroy(PrTextShaper* PR_NULLABLE shaper) {
 }
 
 PrStatus prTextShaperShape(PrTextShaper* shaper, const PrTextRun* run, PrTextGlyphBuffer* out) {
-    PR_ASSERT(isWtf8(run->text) && isWtf8(run->before) && isWtf8(run->after));
+    PR_ASSERT(isWtf8(run->text) && isWtf8Context(run->before, run->after));
     out->glyphs.clear();
     PrTextRun resolved = *run;
     if (resolved.script == PrScript_Zzzz)

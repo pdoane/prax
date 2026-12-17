@@ -25,6 +25,10 @@ struct ServerRequests {
     uint32_t busy = 0;                    // the requests that the server handles and that do not sleep
     std::vector<std::string> busyTargets; // their targets, as their request lines give them
     std::vector<ServerSleep> sleeps;
+
+    // The targets of the requests whose responses the server ended short of the length that their heads gave, on
+    // connections that it keeps open: it sends nothing more of them.
+    std::vector<std::string> stalls;
 };
 
 // The connection (connect), which the process keeps until it closes, or until an ask, a wake or a report fails. Any

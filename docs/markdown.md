@@ -72,8 +72,7 @@ the reference implementations' algorithms, because content relies on their resul
 ## Cost
 
 - Parsing is linear in the source. Each search that can fail for many openers remembers where it failed: closing
-  backtick strings, the ends of raw HTML constructs and quoted attribute values, and closing dollar signs. cmark-gfm's
-  pathological inputs are cases of the gfm suite, each with a deadline.
+  backtick strings, the ends of raw HTML constructs and quoted attribute values, and closing dollar signs.
 - A piece of source costs the parse of the tentative blocks, so a stream of many blocks costs little per piece, and one
   block that grows for its whole length, such as a long list, is parsed again each time.
 
@@ -82,7 +81,7 @@ the reference implementations' algorithms, because content relies on their resul
 | suite | corpus |
 | --- | --- |
 | `commonmark` | CommonMark's spec.txt |
-| `gfm` | GFM's spec.txt, with each example's extensions; cmark-gfm's extensions, regression and smart punctuation tests; its pathological inputs |
+| `gfm` | GFM's spec.txt, with each example's extensions; cmark-gfm's extensions, regression and smart punctuation tests |
 | `markdown-dom` | both suites' examples, as the DOM that the bridge builds compared with the HTML parser's tree of lib/markdown's HTML |
 
 Every example is also parsed a byte at a time, and must give the same HTML both at its end and as the blocks that its

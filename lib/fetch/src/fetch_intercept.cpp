@@ -4,6 +4,7 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
 #include "pr/fetch_backend.h"
 #include "pr/fetch_blob.h"
 #include "pr/mem.h"
@@ -23,6 +24,7 @@ struct InterceptFetcher : PrFetchNetwork {
     PrFetchNetwork* PR_NULLABLE next;
     PrRawString userAgent;            // the default User-Agent value
     const PrClock* PR_NULLABLE clock; // the clock that the fetches' moments are measured on, without the next fetcher's
+    Atomic<uint32_t> fetches;         // the fetches that exist (prFetchNetworkFetchCount), which any thread may read
 };
 
 enum {
@@ -169,8 +171,13 @@ const PrClock* fetcherClock(const PrFetchNetwork* base) {
     return prNetClock(fetcher->net);
 }
 
+uint32_t fetcherFetchCount(const PrFetchNetwork* base) {
+    return static_cast<const InterceptFetcher*>(base)->fetches.load();
+}
+
 void destroyFetcher(PrFetchNetwork* base) {
     InterceptFetcher* fetcher = static_cast<InterceptFetcher*>(base);
+    PR_ASSERT(fetcher->fetches.load() == 0);
     prRawStringReset(&fetcher->userAgent);
     if (fetcher->next == nullptr)
         prFetchBlobStoreDestroy(fetcher->blobStore);
@@ -181,6 +188,7 @@ void destroyFetch(PrFetch* handle) {
     InterceptFetch* fetch = static_cast<InterceptFetch*>(handle);
     PR_ASSERT(!fetch->dead);
     fetch->dead = true;
+    fetch->fetcher->fetches.fetchSub(1);
     prFetchDestroy(fetch->passed);
     fetch->passed = nullptr;
     if (fetch->holds == 0)
@@ -305,6 +313,7 @@ PrStatus createFetch(PrFetchNetwork* base, const PrFetchRequestDesc* desc, PrFet
         fetch->blob = prFetchBlobStoreResolve(fetch->fetcher->blobStore, fetch->desc.url);
     // The hold of the task that asks the host.
     fetch->holds = 1;
+    fetch->fetcher->fetches.fetchAdd(1);
     prNetPost(fetch->fetcher->net, ask, fetch);
     *out = fetch;
     return PrStatus_Ok;
@@ -325,6 +334,7 @@ PrFetchNetwork* prFetchInterceptCreate(const PrFetchInterceptDesc* desc) {
     fetcher->blobStoreFn = fetcherBlobStore;
     fetcher->userAgentFn = fetcherUserAgent;
     fetcher->clockFn = fetcherClock;
+    fetcher->fetchCountFn = fetcherFetchCount;
     fetcher->net = desc->net;
     fetcher->clock = desc->clock;
     fetcher->blobStore = desc->next != nullptr ? desc->next->blobStoreFn(desc->next) : prFetchBlobStoreCreate();

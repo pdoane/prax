@@ -192,8 +192,10 @@ typedef struct PrHtmlHost {
     void (*PR_NULLABLE windowOpened)(void* PR_NULLABLE context, PrHtmlPage* page);
 
     // Called when a document commits, once its window's time origin is set and before any of its content runs. A host
-    // that steps a clock of its own advances it here, since a document's scripts run after its time origin.
-    void (*PR_NULLABLE documentCommitted)(void* PR_NULLABLE context, PrHtmlPage* page);
+    // that steps a clock of its own advances it here, since a document's scripts run after its time origin. `replaces`
+    // is true if the document takes the place of one that the page's browsing context showed, other than its initial
+    // about:blank: a navigation of a frame or of the page after the first.
+    void (*PR_NULLABLE documentCommitted)(void* PR_NULLABLE context, PrHtmlPage* page, bool replaces);
 
     // Called before the page's window closes: before the window of a document that a navigation commits takes its
     // place, and before the page is destroyed. A closed window runs nothing, and lives while references to it remain

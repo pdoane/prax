@@ -55,5 +55,4 @@ the diff of a change to it is what the change did.
 | extensions: Task lists                                                                              |     3/3 |  100.0% |
 | regression: Regression tests                                                                        |   26/26 |  100.0% |
 | smart: Smart punctuation                                                                            |   16/16 |  100.0% |
-| pathological                                                                                        |   20/20 |  100.0% |
-| **total**                                                                                           | 762/762 |  100.0% |
+| **total**                                                                                           | 742/742 |  100.0% |

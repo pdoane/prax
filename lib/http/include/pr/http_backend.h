@@ -30,6 +30,7 @@ struct PrHttp {
     PrNet* net;
     void (*destroyFn)(PrHttp* http);
     PrStatus (*exchangeCreateFn)(PrHttp* http, const PrHttpRequestDesc* desc, PrHttpExchange* PR_NULLABLE* PR_NONNULL out);
+    uint32_t (*waitingCountFn)(const PrHttp* http);
 };
 
 #if defined(__cplusplus)

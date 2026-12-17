@@ -47,9 +47,10 @@ SUITES = {
     "test262": Config("js_test262", ("built-ins", "language", "annexB", "harness", "intl402")),
 }
 
-# The seconds that one run of a case may take in the default build, which the harness enforces. A conformance case
-# takes milliseconds, so one that takes longer fails as slow, and its speed is a benchmark's to measure.
-SECONDS = 1
+# The seconds that one run of a case may take in the default build, which the harness enforces. The heaviest cases do
+# about a second of work on a loaded machine, so the limit leaves them room many times over, and a case fails as slow
+# only if it hangs or its work grows by as much. Its speed is a benchmark's to measure.
+SECONDS = 10
 
 # The cases that one process of the harness runs.
 BATCH = 64

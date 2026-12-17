@@ -1114,6 +1114,13 @@ PrStatus createExchange(PrHttp* base, const PrHttpRequestDesc* desc, PrHttpExcha
     return PrStatus_Ok;
 }
 
+// The pump leaves in the queue only the exchanges that the limits hold back. Until a posted pump runs, the queue may
+// hold exchanges that it will connect.
+uint32_t waitingCount(const PrHttp* source) {
+    const BuiltinHttp* http = static_cast<const BuiltinHttp*>(source);
+    return http->pumpPosted ? 0 : http->queue.count;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -1124,6 +1131,7 @@ PrHttp* prHttpBuiltinCreate(const PrHttpDesc* desc) {
     BuiltinHttp* http = allocZeroed<BuiltinHttp>();
     http->destroyFn = destroyHttp;
     http->exchangeCreateFn = createExchange;
+    http->waitingCountFn = waitingCount;
     http->net = desc->net;
     http->tls = desc->tls;
     http->anchors = desc->anchors;

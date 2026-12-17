@@ -91,6 +91,50 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(result.timing, [])
         self.assertLess(time.monotonic() - start, 1)
 
+    def test_a_response_that_the_server_ends_short_moves_the_clock_to_the_pages_timers(self):
+        # The server's response is shorter than its head says, and it keeps the connection open, so the rest never
+        # comes. The page's timer runs while the fetch waits, and the system's deadline does not decide the run.
+        failures = len(wpt.LANES.failures)
+        result = run_page('''
+            promise_test(async t => {
+                const order = [];
+                fetch("/common/blank.html?pipe=header(Content-Length,100000)")
+                    .then(response => response.text())
+                    .then(() => order.push("body"), () => order.push("failed"));
+                const began = performance.now();
+                await new Promise(resolve => t.step_timeout(resolve, 2000));
+                assert_array_equals(order, []);
+                assert_greater_than_equal(performance.now() - began, 2000);
+            }, "short");
+        ''')
+        self.assertEqual([(status, message) for status, _, message in result.results], [("PASS", "")])
+        self.assertEqual(result.timing, [])
+        self.assertEqual(wpt.LANES.failures[failures:], [])
+
+    def test_a_sleep_on_a_connection_that_the_client_closed_ends_at_once(self):
+        # The server writes a response without end, sleeping between its writes, until a write finds its connection
+        # closed. The page aborts the fetch, which closes the connection, and polls for the server to see the close.
+        # Each poll is answered while the clock stands, so the server's sleep ends without the clock moving for it.
+        result = run_page('''
+            promise_test(async t => {
+                const key = "5c0e9a7d-2222-4b4b-8c8c-0123456789ab";
+                const resources = "/fetch/api/resources/";
+                const controller = new AbortController();
+                const response = fetch(resources + "infinite-slow-response.py?stateKey=" + key,
+                                       {signal: controller.signal});
+                await new Promise(resolve => t.step_timeout(resolve, 100));
+                controller.abort();
+                await promise_rejects_dom(t, "AbortError", response);
+                for (let polls = 0; ; ++polls) {
+                    assert_less_than(polls, 100, "the server sees the close");
+                    if (await fetch(resources + "stash-take.py?key=" + key).then(r => r.json()) == "closed")
+                        break;
+                }
+            }, "closed");
+        ''')
+        self.assertEqual([(status, message) for status, _, message in result.results], [("PASS", "")])
+        self.assertEqual(result.timing, [])
+
     def test_runner_fails_a_page_that_takes_memory_without_end(self):
         wpt.MEMORY.start()
         start = time.monotonic()
@@ -147,7 +191,7 @@ class RunnerTests(unittest.TestCase):
             test(() => {}, "third");
             test(() => {}, "fourth");
         ''')
-        self.assertTrue(result.complete)
+        self.assertTrue(result.complete, result.harness)
         self.assertIsNone(result.harness)
         self.assertEqual([status for status, _, _ in result.results],
                          ["PASS", "FAIL", "PASS", "PASS"])
@@ -186,7 +230,7 @@ class RunnerTests(unittest.TestCase):
             test(() => { document.createRange().getBoundingClientRect(); }, "lacking");
             test(() => { assert_true(false); }, "failing");
         ''')
-        self.assertTrue(result.complete)
+        self.assertTrue(result.complete, result.harness)
         self.assertEqual([status for status, _, _ in result.results], ["PASS", "FAIL", "FAIL"])
         found = [(result.path, "css-a/test.html", wpt.TESTHARNESS)]
         output = io.StringIO()
@@ -246,7 +290,7 @@ class RunnerTests(unittest.TestCase):
             </script><script>const = ;</script><script>
             test(() => { assert_equals(seen, 1); }, "subsequent script ran");
         ''')
-        self.assertTrue(result.complete)
+        self.assertTrue(result.complete, result.harness)
         self.assertIsNone(result.harness)
         self.assertEqual([status for status, _, _ in result.results], ["PASS", "PASS"])
 

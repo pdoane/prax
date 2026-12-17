@@ -315,6 +315,8 @@ bool ServerControl::ask(ServerRequests* out) {
             int target = 0;
             if (sscanf(rest, "%llu %lf %n", &id, &milliseconds, &target) >= 2)
                 out->sleeps.push_back({.id = id, .milliseconds = milliseconds, .target = rest + target});
+        } else if (strcmp(state, "stalled") == 0) {
+            out->stalls.push_back(rest);
         } else {
             ++out->busy;
             out->busyTargets.push_back(rest);

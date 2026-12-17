@@ -342,6 +342,28 @@ TEST_CASE("http: exchanges past the total wait for a connection to be idle") {
     reset(&fixture);
 }
 
+TEST_CASE("http: an exchange that the limit of its origin holds back waits, and is counted until it connects") {
+    Fixture fixture{};
+    TestClock clock;
+    if (!open(&fixture, {.connectionsPerOrigin = 1, .timeout = 300}, clock.get()))
+        return;
+    // The source tries to connect each exchange at the loop's next turn, which runs before the check's. The first takes
+    // the origin's one connection, and its server never answers.
+    Probe unanswered{};
+    start(&fixture, &unanswered, urlOf(fixture.peer.http, "/unanswered"));
+    CHECK(onLoop(&fixture, [&] { return prHttpWaitingCount(fixture.http) == 0; }));
+    Probe held{};
+    start(&fixture, &held, urlOf(fixture.peer.http, "/hello"));
+    CHECK(onLoop(&fixture, [&] { return prHttpWaitingCount(fixture.http) == 1; }));
+    // The connection is the second's once the first fails.
+    checkTimesOut(&fixture, clock.get(), &unanswered, 300);
+    netLatchWait(&held.done);
+    netLatchReset(&held.done);
+    CHECK(held.status == 200);
+    CHECK(onLoop(&fixture, [&] { return prHttpWaitingCount(fixture.http) == 0; }));
+    reset(&fixture);
+}
+
 TEST_CASE("http: a 204 that declares content leaves its connection to no other request") {
     Fixture fixture{};
     if (!open(&fixture))

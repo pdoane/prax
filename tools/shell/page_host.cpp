@@ -59,8 +59,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -216,6 +218,9 @@ struct HostState {
     // The reads of the virtual clock since the task began or the clock last waited (virtualNow).
     uint32_t clockReads = 0;
 
+    // The tasks that have run in a row since the virtual clock last moved (kBusyTasks).
+    uint64_t standingTasks = 0;
+
     // The server's control (PageHost::setServerControl), and the sleeps of its requests that the run has seen, each
     // with the virtual time at which it ends, and those that the run woke (serverSleeps).
     uint16_t controlPort = 0;
@@ -289,7 +294,6 @@ struct Page {
     PrHtmlPage* htmlPage = nullptr;  // null once destroyed
     bool ok = true;
     bool finished = false;      // the page said it is done (stopRun), and nothing that it waits for matters
-    uint32_t commits = 0;       // the documents that it has committed (committedHtml)
     bool requested = false;     // loaded by PageHost::load, rather than an iframe's
     bool closing = false;       // a script closed the page; the run destroys it before its next turn (destroyClosed)
     bool verifyFailed = false;  // the page's presentation failed a check (PageHost::verifyRendering)
@@ -326,14 +330,14 @@ bool runFile(HostState& s, PrJsRealm* PR_NULLABLE realm, const char* path) {
     return ok;
 }
 
-// The virtual time that a page's first document's commit takes, in milliseconds, which puts its scripts after its time
-// origin.
+// The virtual time that the commit of a browsing context's first document takes, in milliseconds, which puts its
+// scripts after its time origin.
 constexpr double kCommitDuration = 1;
 
-// The virtual time that the commit of a document that replaces one that the page committed takes, in milliseconds: a
-// frame's interval, as a browser takes at least that to replace a document and present the new one. A page that
-// navigates again from each load then moves the clock as it would move in a browser, instead of loading thousands of
-// documents before a timer that a browser would reach after a few hundred.
+// The virtual time that the commit of a document that replaces one that its browsing context showed takes
+// (PrHtmlHost::documentCommitted), in milliseconds: a frame's interval, as a browser takes at least that to replace a
+// document and present the new one. A page that navigates again from each load then moves the clock as it would move in
+// a browser, instead of loading thousands of documents before a timer that a browser would reach after a few hundred.
 constexpr double kNavigationDuration = 1000.0 / 60;
 
 // The virtual clock's time when a run starts, in milliseconds. It is the same in every run, so that the times that
@@ -341,15 +345,13 @@ constexpr double kNavigationDuration = 1000.0 / 60;
 // sum of a time and a delay rounds by the time's magnitude.
 constexpr double kVirtualStart = 0;
 
-// How many times a run's timeout the virtual clock may move before the run stops (PageHost::setTimeout). A page that
-// waits past it on the virtual clock waits on timers without end, as a page that polls for what never comes does. The
-// bound is a multiple of the timeout because the clock jumps to the next timer where nothing asks for a frame, and the
-// engine may not ask for one where a browser would have rendered sooner, so a page's virtual time can run ahead of the
-// time that it takes in a browser. Moving the clock costs little, so the margin costs a run little.
-constexpr double kVirtualTimeoutScale = 10;
+// How far past a run's timeout the virtual clock may move before the run stops (PageHost::setTimeout), in milliseconds.
+// A page that waits past it waits on timers without end, as a page that polls for what never comes does, and each poll
+// costs the run a fetch, so the bound is the timeout and only the margin that WPT's runner gives a test past it: a test
+// that times itself out on its own clock ends before the runner's deadline.
+constexpr double kVirtualDeadlineMargin = 5000;
 
-// Advances the virtual clock by `delay` milliseconds. Returns the number of fetches that the pages have started
-// (prHtmlPageFetchesStarted).
+// Returns the number of fetches that the pages have started (prHtmlPageFetchesStarted).
 uint64_t fetchesStarted(const HostState& s) {
     uint64_t count = 0;
     for (const std::unique_ptr<Page>& page : s.pages) {
@@ -393,8 +395,9 @@ void reportNetworkTime(void* PR_NULLABLE context) {
         prNetPost(host.net, sendNetworkTime, new NetworkTime{.host = &host, .elapsed = elapsed});
 }
 
-void moveClock(HostState& host, double delay) {
-    host.fetchesAtMove = fetchesStarted(host);
+// Advances the virtual clock by `delay` milliseconds, as the time that the pages' busy tasks take (kBusyTasks), which
+// the counts of what the pages do while the clock stands go on through.
+void advanceClock(HostState& host, double delay) {
     *host.now += delay;
     if (host.virtualNetwork && delay > 0) {
         host.socketsClock.elapsed.store(host.socketsClock.elapsed.load() + delay);
@@ -407,9 +410,17 @@ void moveClock(HostState& host, double delay) {
         prAudioMemoryAdvance(host.pacedAudio, virtualTimeOf(host));
 }
 
-void committedHtml(void* context, PrHtmlPage*) {
+// Advances the virtual clock by `delay` milliseconds, and starts the counts of what the pages do while it stands again
+// (kStallFetches, kBusyTasks).
+void moveClock(HostState& host, double delay) {
+    host.fetchesAtMove = fetchesStarted(host);
+    host.standingTasks = 0;
+    advanceClock(host, delay);
+}
+
+void committedHtml(void* context, PrHtmlPage*, bool replaces) {
     Page* page = static_cast<Page*>(context);
-    moveClock(*page->host, page->commits++ == 0 ? kCommitDuration : kNavigationDuration);
+    moveClock(*page->host, replaces ? kNavigationDuration : kCommitDuration);
 }
 
 // The reads of the virtual clock in one task past which the task is taken to wait for the clock to move, as a script
@@ -419,6 +430,14 @@ void committedHtml(void* context, PrHtmlPage*) {
 // every machine.
 constexpr uint32_t kBusyClockReads = 1000;
 constexpr double kBusyClockRead = 0.001;
+
+// The tasks that may run in a row while the virtual clock stands before the pages are taken to keep their event loop
+// busy, as a chain of timers that each set the next with no delay does, and how far each task past them moves the
+// clock, in milliseconds. A browser takes time for each task, so its clock moves under such a chain, and the timers
+// that the pages wait for, such as their harness's timeout, fall due. A clock that moves only for waits would stand
+// until the deadline on the system's clock.
+constexpr uint32_t kBusyTasks = 1000;
+constexpr double kBusyTask = 1;
 
 // Returns the virtual clock's time. A task that waits for the clock to move would wait forever on a clock that moves
 // only between tasks, so past kBusyClockReads reads in a task, each read moves the clock (kBusyClockRead).
@@ -489,6 +508,16 @@ uint64_t postsOf(HostState& s) {
     return s.posts;
 }
 
+// Returns true if the network's loop delivered something to the pages in a turn that began after the call: what a
+// server sent before it began to sleep, which the loop reads in the turn after it arrives. The loop reads the sockets
+// that are ready in each of its turns, and the second post runs in a turn that began after the first returned.
+bool networkDelivers(HostState& s) {
+    uint64_t posts = postsOf(s);
+    prNetPostBlocking(s.net, [](void* PR_NULLABLE) {}, nullptr);
+    prNetPostBlocking(s.net, [](void* PR_NULLABLE) {}, nullptr);
+    return postsOf(s) != posts;
+}
+
 // Sleeps until the loop posts a task to the agent, or until `deadline` on the system's clock, or for ever if `deadline`
 // is absent. Returns false if the deadline passed first.
 bool waitForWake(HostState& s, PrClockTime deadline) {
@@ -518,10 +547,10 @@ bool fetching(const HostState& s) {
 // the system's clock. A runner re-runs such a run to tell whether its result holds (tools/suite/corpus.py, timing).
 constexpr const char* kTimingPrefix = "timing: ";
 
-// How many fetches the pages may start while the virtual clock stands before the run ends as a deadline ends it. Each
-// fetch stands the clock until it is answered, so pages that fetch without end, as a script that polls a server for a
-// result that never comes does, would otherwise wait for the deadline on the system's clock. The count, unlike that
-// deadline, is the same in every run.
+// How many fetches the pages may start while the virtual clock stands, or moves only by their busy tasks (kBusyTasks),
+// before the run ends as a deadline ends it. Each fetch stands the clock until it is answered, so pages that fetch
+// without end, as a script that polls a server for a result that never comes does, would otherwise wait for the
+// deadline on the system's clock. The count, unlike that deadline, is the same in every run.
 constexpr uint64_t kStallFetches = 1000;
 
 // How long the loop waits, in milliseconds of the system's time, before it asks a server's control again while the
@@ -531,34 +560,58 @@ constexpr uint64_t kStallFetches = 1000;
 constexpr double kControlPollFirst = 1;
 constexpr double kControlPollLast = 16;
 
-// Returns the number of fetches that the pages wait for (prHtmlPageFetchCount).
+// Returns how many of the pages' exchanges the limits on connections hold back (prHttpWaitingCount).
+uint32_t httpWaiting(HostState& s) {
+    if (s.http == nullptr)
+        return 0;
+    struct Ask {
+        const PrHttp* http;
+        uint32_t waiting;
+    } ask{.http = s.http, .waiting = 0};
+    prNetPostBlocking(s.net, [](void* PR_NULLABLE context) {
+        Ask* ask = static_cast<Ask*>(context);
+        ask->waiting = prHttpWaitingCount(ask->http);
+    }, &ask);
+    return ask.waiting;
+}
+
+// Returns the number of fetches on the network (prFetchNetworkFetchCount): those that the pages wait for, and those
+// that outlive what started them, as a keepalive request outlives its document and its window.
+uint32_t networkFetches(const HostState& s) {
+    return s.fetcher != nullptr ? prFetchNetworkFetchCount(s.fetcher) : 0;
+}
+
+// Returns the number of fetches in flight: those that the pages wait for (prHtmlPageFetchCount), or the network's if it
+// runs more, as it does for a fetch that no page waits for any more.
 uint32_t fetchCount(const HostState& s) {
     uint32_t count = 0;
     for (const std::unique_ptr<Page>& page : s.pages) {
         if (page->htmlPage != nullptr)
             count += prHtmlPageFetchCount(page->htmlPage);
     }
-    return count;
+    return std::max(count, networkFetches(s));
 }
 
 // Asks the server's control (PageHost::setServerControl) whether each request that the pages wait for sleeps on
-// purpose. If so, returns true with the virtual time at which the first of the sleeps ends: a sleep ends as long after
-// the virtual time at which the loop first saw it as it asked to sleep. The clock stands while the server handles any
-// request otherwise, as it does for a request that the server has not received or whose response is on its way, which
-// the fetches that the server does not list are. A sleep that the loop woke and that the server still lists is on its
-// way to its response.
+// purpose, or ended with its response short and sends nothing more. If so, returns true with the virtual time at which
+// the first of the sleeps ends, or infinity if none sleeps: a sleep ends as long after the virtual time at which the
+// loop first saw it as it asked to sleep. The clock stands while the server handles any request otherwise, as it does
+// for a request that the server has not received or whose response is on its way, which the fetches that the server
+// does not list are, except those that the limits on connections hold back behind the sleeps and the stalls. A sleep
+// that the loop woke and that the server still lists is on its way to its response.
 bool serverSleeps(HostState& s, double* end) {
     ServerRequests requests;
-    if (!s.control.ask(&requests) || requests.busy != 0 || requests.sleeps.size() < fetchCount(s))
+    if (!s.control.ask(&requests) || requests.busy != 0 || (requests.sleeps.empty() && requests.stalls.empty()) ||
+            requests.sleeps.size() + requests.stalls.size() + httpWaiting(s) < fetchCount(s))
         return false;
-    *end = -1;
+    *end = std::numeric_limits<double>::infinity();
     for (const ServerSleep& sleep : requests.sleeps) {
         auto [found, added] = s.sleepEnds.try_emplace(sleep.id, *s.now + sleep.milliseconds);
         if (s.wokenSleeps.count(sleep.id) != 0)
             return false;
-        *end = *end < 0 ? found->second : std::min(*end, found->second);
+        *end = std::min(*end, found->second);
     }
-    return *end >= 0;
+    return true;
 }
 
 // Wakes each sleep of the server's requests that the pages wait for, at once, which a paint that waits for its own
@@ -580,12 +633,14 @@ void reportDeadline(HostState& s) {
     std::string waits = std::to_string(fetchCount(s)) + " fetches in flight";
     ServerRequests requests;
     if (s.control.connected() && s.control.ask(&requests)) {
-        waits += ", of which the server handles " + std::to_string(requests.busy) + " and sleeps on " +
-            std::to_string(requests.sleeps.size());
+        waits += ", of which the server handles " + std::to_string(requests.busy) + ", sleeps on " +
+            std::to_string(requests.sleeps.size()) + " and ended " + std::to_string(requests.stalls.size()) + " short";
         for (const std::string& target : requests.busyTargets)
             waits += "; handles " + target;
         for (const ServerSleep& sleep : requests.sleeps)
             waits += "; sleeps on " + sleep.target;
+        for (const std::string& target : requests.stalls)
+            waits += "; ended short " + target;
     }
     for (const std::unique_ptr<Page>& page : s.pages) {
         if (page->htmlPage == nullptr)
@@ -613,10 +668,11 @@ bool wakeSleeps(HostState& s, bool all) {
 }
 
 // Returns true if the pages wait for a server to answer: the network's loop runs apart from the host's thread, and a
-// fetch is in flight. The virtual clock stands while they wait, so that a server answers before any timer is due,
+// fetch is in flight, one that a page waits for, or with `all`, any on the network, as a keepalive request that
+// outlives its window is. The virtual clock stands while they wait, so that a server answers before any timer is due,
 // unless the server says that it sleeps on purpose (serverSleeps).
-bool waitsForNetwork(const HostState& s) {
-    return !s.nullNet && fetching(s);
+bool waitsForNetwork(const HostState& s, bool all) {
+    return !s.nullNet && (fetching(s) || (all && networkFetches(s) != 0));
 }
 
 // The engine's wait for what a module waits on: the network while a page fetches, with the pages' clock standing, and
@@ -686,12 +742,12 @@ void startFrame(void* context, PrHtmlPage*, PrHtmlHost* child) {
     *child = startPage(*run->host, run->name, std::string());
 }
 
-// Drops the input that the page's window sent and the host has yet to dispatch, with the engine's promises of it, while
-// the window's realm still exists.
+// Drops the input that the page's window sent and the host has yet to dispatch, with the engine's promises of it and of
+// the window's pending TestUtils.gc() calls, while the window's realm still exists.
 void dropInput(Page* page) {
     page->input.clear();
     if (page->host->engine != nullptr)
-        page->host->engine->dropInput(page);
+        page->host->engine->dropPromises(page);
 }
 
 // Called before the page's window closes, when a navigation replaces the window or the page is destroyed. The window's
@@ -1185,14 +1241,14 @@ bool dispatchInput(HostState& s) {
 // whether a fetch now waits for a server, where none waited before.
 bool renderFetches(HostState& s, bool* started) {
     uint64_t posts = postsOf(s);
-    bool network = waitsForNetwork(s);
+    bool network = waitsForNetwork(s, false);
     for (const std::unique_ptr<Page>& page : s.pages) {
         PrCssPresentation* presentation = page->htmlPage != nullptr ? prHtmlPagePresentation(page->htmlPage) : nullptr;
         if (presentation != nullptr)
             prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(prHtmlPageLayoutExtent(page->htmlPage)));
     }
     runNetwork(s);
-    *started = !network && waitsForNetwork(s);
+    *started = !network && waitsForNetwork(s, false);
     return *started || postsOf(s) != posts;
 }
 
@@ -1352,8 +1408,10 @@ void PageHost::useVirtualTime() {
     HostState& s = *state_;
     s.now = &s.virtualTime;
     // A deadline that started before holds on the virtual clock from here, for what is left of it.
-    if (!prClockTimeIsNone(s.deadline))
-        s.virtualDeadline = s.virtualTime + kVirtualTimeoutScale * std::max(s.deadline - prClockNow(systemClock()), 0.0);
+    if (!prClockTimeIsNone(s.deadline)) {
+        double left = std::max(s.deadline - prClockNow(systemClock()), 0.0);
+        s.virtualDeadline = s.virtualTime + left + kVirtualDeadlineMargin;
+    }
 }
 
 const PrClock* PageHost::clock() const {
@@ -1549,7 +1607,7 @@ PrHtmlPage* PR_NULLABLE PageHost::htmlPage(const Page* page) {
 void PageHost::setTimeout(double timeout) {
     HostState& s = *state_;
     s.deadline = timeout >= 0 ? prClockNow(systemClock()) + timeout : prClockTimeNone();
-    s.virtualDeadline = timeout >= 0 && s.now != nullptr ? *s.now + kVirtualTimeoutScale * timeout : -1;
+    s.virtualDeadline = timeout >= 0 && s.now != nullptr ? *s.now + timeout + kVirtualDeadlineMargin : -1;
     s.sleepBudget = timeout;
 }
 
@@ -1595,25 +1653,35 @@ RunEnd PageHost::run(double timeout) {
             finished &= !page->requested || page->finished;
         }
         bool done = requested && finished;
+        // The pages' own work moves the clock too, as each document that replaces another does, and pages that move it
+        // past the deadline end as a wait past it would end them.
+        if (!done && virtualDeadline >= 0 && *s.now > virtualDeadline)
+            return RunEnd_TimedOut;
         // A page's input comes first, as a user's input does when a page waits for it.
         if (!done && dispatchInput(s))
             continue;
         // The pages, and the frames in them, run on the single agent's event loop. While a server answers a fetch, the
         // clock stands, unless every page is done and the fetch is not one that a rendering update started.
         double delay = prDomAgentNextTaskDelay(s.agent);
-        bool network = waitsForNetwork(s);
+        bool network = waitsForNetwork(s, true);
         if (!network) {
             s.awaitingRender = false;
             s.controlPoll = kControlPollFirst;
         }
         if (delay != 0 && network && (!done || s.awaitingRender)) {
-            // A server whose requests each sleep on purpose moves the clock, up to the next timer or the end of the
-            // first sleep, whichever is sooner, as the time would pass in a browser. How long the server takes to
-            // answer otherwise moves nothing, so what the pages do depends on what the server does and not on load.
+            // A server whose requests each sleep on purpose, or send nothing more, moves the clock, up to the next
+            // timer or the end of the first sleep, whichever is sooner, as the time would pass in a browser. How long
+            // the server takes to answer otherwise moves nothing, so what the pages do depends on what the server does
+            // and not on load. Pages that wait for nothing but what the server sends no more of end as a deadline ends
+            // them.
             double end = -1;
             if (s.now != nullptr && s.control.connected() && serverSleeps(s, &end)) {
+                // A server writes what comes before a sleep, and then sleeps, so what it wrote reaches the pages before
+                // the clock moves for the sleep.
+                if (networkDelivers(s))
+                    continue;
                 double step = std::max(delay > 0 ? std::min(delay, end - *s.now) : end - *s.now, 0.0);
-                if (virtualDeadline >= 0 && *s.now + step > virtualDeadline)
+                if (std::isinf(step) || (virtualDeadline >= 0 && *s.now + step > virtualDeadline))
                     return RunEnd_TimedOut;
                 if (s.sleepBudget >= 0) {
                     if (step > s.sleepBudget) {
@@ -1628,8 +1696,10 @@ RunEnd PageHost::run(double timeout) {
                     continue;
                 }
             }
+            // Nothing posts to the agent when a fetch that no page waits for ends, so the host looks again as it does
+            // for the server's control.
             PrClockTime poll = prClockTimeNone();
-            if (s.control.connected()) {
+            if (s.control.connected() || !fetching(s)) {
                 poll = prClockNow(systemClock()) + s.controlPoll;
                 s.controlPoll = std::min(s.controlPoll * 2, kControlPollLast);
             }
@@ -1658,6 +1728,8 @@ RunEnd PageHost::run(double timeout) {
             if (!waitMilliseconds(s, delay))
                 return RunEnd_Failed;
         }
+        if (s.now != nullptr && ++s.standingTasks > kBusyTasks)
+            advanceClock(s, kBusyTask);
         prDomAgentRun(s.agent, 0);
     }
 }
@@ -1859,7 +1931,7 @@ void PageHost::prepareWithFetches(PrHtmlView* view, void (*prepare)(PrHtmlView* 
             runNetwork(s);
             while (prDomAgentNextTaskDelay(s.agent) == 0 && prDomAgentRun(s.agent, 0))
                 ran = true;
-            if (!waitsForNetwork(s))
+            if (!waitsForNetwork(s, false))
                 break;
             wakeServerSleeps(s);
             PrClockTime poll = s.control.connected() ? prClockNow(systemClock()) + kControlPollLast : deadline;

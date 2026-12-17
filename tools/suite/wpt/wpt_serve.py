@@ -289,17 +289,22 @@ class Control:
     It also holds the client to closing what it leaves idle.
 
     A request begins and ends (begin, end), by the port of its client's connection, and a sleep of the request (sleep)
-    waits until the client wakes it or UNWOKEN passes. The client connects to the control's port, and asks after its
-    connections (`ask <port>...`), whose answer is a line for each request of them that the server handles, after a
-    line with their number: `<port> busy <target>`, or `<port> sleep <id> <milliseconds> <target>`. It wakes a sleep
-    with `wake <id>`. A client asks after its own connections, so that the requests of a client that came before it,
-    which may still run, do not stop its clock.
+    waits until the client wakes it or UNWOKEN passes. A request can end with its response short of the length that
+    its head gave, on a connection that stays open: the server sends nothing more of it, and the client waits for the
+    rest for as long as it waits. The client connects to the control's port, and asks after its connections
+    (`ask <port>...`), whose answer is a line for each request of them that the server handles or that ended short,
+    after a line with their number: `<port> busy <target>`, `<port> sleep <id> <milliseconds> <target>`, or
+    `<port> stalled <target>`. It wakes a sleep with `wake <id>`. A client asks after its own connections, so that the
+    requests of a client that came before it, which may still run, do not stop its clock. A connection that an ask
+    listed and a later ask does not is one that its client closed: a sleep on it ends at once, as nothing waits for its
+    request, which goes on to find the connection closed.
 
     A client says where its network's clock stands with `time <milliseconds> <idle timeout>`, once its network has
     begun to close each connection that it held idle for the idle timeout by then, or with `settle`, which is answered
     `settled` once the server has judged its connections by the time. A connection of the server is idle from when
     it opens or its last request ends, at the time that its client last said, until its next request begins, and one
-    idle for IDLE_LIMIT idle timeouts is recorded and closed. `failures` answers with a line with their number and a
+    idle for IDLE_LIMIT idle timeouts is recorded and closed. One whose response ended short is not idle, as its client
+    waits on it. `failures` answers with a line with their number and a
     line for each, and forgets them. The server serves one client at a time, which says the time on a clock that started
     with it, so a time before the last one said is a new client's: each idle connection's time starts again there, and
     the connections that the client before it left close as its process ends."""
@@ -308,6 +313,9 @@ class Control:
         self.lock = threading.Lock()
         self.requests = {}     # by client port: None while busy, or the sleep (id, seconds, event)
         self.paths = {}        # by client port: the request's target, which the answers to asks name
+        self.stalled = {}      # by client port: the target of the request whose response ended short
+        self.listed = set()    # the client ports that the last ask listed
+        self.gone = set()      # the client ports that an ask listed and a later one did not
         self.connections = {}  # by client port: what the server holds of each of its connections (Held)
         self.time = 0.0        # where the client last said that its network's clock stood
         self.failures = []     # the connections that the client left idle without end, since the last `failures`
@@ -330,25 +338,32 @@ class Control:
     def opened(self, port, connection):
         with self.lock:
             self.connections[port] = Held(connection, "", "", self.time)
+            self.gone.discard(port)
 
     def closed(self, port):
         with self.lock:
             self.connections.pop(port, None)
+            self.stalled.pop(port, None)
 
     def begin(self, port, target, origin):
         with self.lock:
             self.requests[port] = None
             self.paths[port] = target
+            self.stalled.pop(port, None)
             held = self.connections.get(port)
             if held is not None:
                 self.connections[port] = Held(held.socket, origin, target, None)
 
-    def end(self, port):
+    def end(self, port, short=False):
+        """Ends the request of the connection at `port`, whose response may have ended `short` of its length on a
+        connection that stays open."""
         with self.lock:
             self.requests.pop(port, None)
-            self.paths.pop(port, None)
+            target = self.paths.pop(port, None)
+            if short:
+                self.stalled[port] = target or "?"
             held = self.connections.get(port)
-            if held is not None:
+            if held is not None and not short:
                 self.connections[port] = held._replace(idle=self.time)
 
     def check_idle(self, now, timeout):
@@ -390,9 +405,12 @@ class Control:
                 pass
 
     def sleep(self, port, seconds):
-        """Returns once the client wakes the request's sleep of `seconds`, or UNWOKEN passes."""
+        """Returns once the client wakes the request's sleep of `seconds`, or UNWOKEN passes, or at once once the
+        client has closed the request's connection."""
         woken = threading.Event()
         with self.lock:
+            if port in self.gone:
+                return
             self.ids += 1
             self.requests[port] = (self.ids, seconds, woken)
         woken.wait(UNWOKEN)
@@ -419,10 +437,20 @@ class Control:
             return None
         if kind == "ask":
             with self.lock:
-                found = [(port, self.requests[port], self.paths.get(port, "?")) for port in map(int, arguments)
+                ports = list(map(int, arguments))
+                gone = self.listed - set(ports)
+                self.listed = set(ports)
+                self.gone |= gone
+                for port in gone:
+                    state = self.requests.get(port)
+                    if state is not None:
+                        state[2].set()
+                found = [(port, self.requests[port], self.paths.get(port, "?")) for port in ports
                          if port in self.requests]
+                stalled = [(port, self.stalled[port]) for port in ports if port in self.stalled]
             lines = ["%d busy %s" % (port, path) if state is None else
                      "%d sleep %d %r %s" % (port, state[0], state[1] * 1000, path) for port, state, path in found]
+            lines += ["%d stalled %s" % (port, path) for port, path in stalled]
             return "".join(line + "\n" for line in [str(len(lines))] + lines)
         return None
 
@@ -462,15 +490,77 @@ def report_requests(control):
     def handle(self, request_line_is_valid):
         local.port = self.client_address[1]
         local.ahead = 0.0
+        local.writer = None
         scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
         control.begin(local.port, self.path.split()[0] if self.path.split() else "?",
                       "%s://%s" % (scheme, self.headers.get("Host", "?")))
+        short = False
         try:
             handled(self, request_line_is_valid)
+            short = not self.close_connection and self.command != "HEAD" and ended_short(local.writer)
         finally:
-            control.end(local.port)
+            control.end(local.port, short)
             local.port = None
             local.ahead = 0.0
+            local.writer = None
+
+    def ended_short(writer):
+        """Returns true if `writer` wrote less content than the length that its head gave, for a status that has
+        content (rfc 9110 section 6.4.1)."""
+        if writer is None or writer.prax_length is None or writer.prax_status is None:
+            return False
+        if writer.prax_status < 200 or writer.prax_status in (204, 304):
+            return False
+        return writer.prax_written < writer.prax_length
+
+    # A request's writer counts the content that it writes after its head, and keeps the status and the length that the
+    # head gave.
+    from wptserve import response as responses
+    writer_class = responses.ResponseWriter
+    created, write_status, write_header, write, write_file = (
+        writer_class.__init__, writer_class.write_status, writer_class.write_header, writer_class.write,
+        writer_class.write_content_file)
+
+    def create_writer(self, handler, response):
+        created(self, handler, response)
+        self.prax_status = None
+        self.prax_length = None
+        self.prax_written = 0
+        local.writer = self
+
+    def write_own_status(self, code, message=None):
+        self.prax_status = code
+        return write_status(self, code, message)
+
+    def write_own_header(self, name, value):
+        if self.encode(name).lower() == b"content-length":
+            try:
+                self.prax_length = int(value)
+            except ValueError:
+                self.prax_length = None
+        return write_header(self, name, value)
+
+    def write_counted(self, data):
+        if self._headers_complete:
+            self.prax_written += len(self.encode(data))
+        return write(self, data)
+
+    def write_counted_file(self, data):
+        read = data.read
+
+        def read_counted(size=-1):
+            chunk = read(size)
+            self.prax_written += len(chunk)
+            return chunk
+
+        data.read = read_counted
+        return write_file(self, data)
+
+    writer_class.__init__ = create_writer
+    writer_class.write_status = write_own_status
+    writer_class.write_header = write_own_header
+    writer_class.write = write_counted
+    writer_class.write_content_file = write_counted_file
 
     def sleep_for(seconds):
         if getattr(local, "port", None) is None or seconds <= 0:

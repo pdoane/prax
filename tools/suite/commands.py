@@ -17,6 +17,8 @@ USAGE = {
     each suite, in a line, and whether it is checked out
 ./dev.sh suite [debug|asan] [name] [args...]
     one suite, or every suite that is checked out, past any that fails. Extra arguments go to that suite's runner.
+    A whole run, with no arguments, keeps each case's outcome in the build's suites/<name>.json, and the whole run
+    before it in suites/<name>.previous.json, so that what changed a scoreboard can be found with --against
     --match <glob> narrows the run to the cases that the glob names and prints their answers whole. Given more than
     once, the run takes the cases that any of the globs names. `debug` and `asan` run that build's harnesses
 ./dev.sh suite <name> --ab [--base REF | --base-dir DIR] [args...]
@@ -36,6 +38,19 @@ def run(suite, args, env, cwd=dev.ROOT, check=True, out=None, label=None):
         return dev.run(command, cwd=cwd, env=env, check=check, stdout=out, stderr=out)
     finally:
         print("--- %s took %.0f s" % (label or suite.name, time.monotonic() - started), flush=True)
+
+
+def whole_run(suite, mode):
+    """Returns the arguments of a whole run of the suite, the run that writes its scoreboard: none, or for a runner that
+    writes outcomes, --json with where they are kept. The outcomes of the whole run before move aside, rather than
+    being overwritten, so that the two can be compared."""
+    if not suite.outcomes:
+        return []
+    kept = os.path.join(mode.directory, "suites", suite.name + ".json")
+    os.makedirs(os.path.dirname(kept), exist_ok=True)
+    if os.path.exists(kept):
+        os.replace(kept, os.path.join(mode.directory, "suites", suite.name + ".previous.json"))
+    return ["--json", kept]
 
 
 def compare(suite, args, mode):
@@ -130,7 +145,7 @@ def suite(argv):
                       % (each.name, each.name), flush=True)
                 continue
             print("--- " + each.name, flush=True)
-            if run(each, [], env, check=False) != 0:
+            if run(each, whole_run(each, mode), env, check=False) != 0:
                 failed.append(each.name)
         if failed:
             dev.fail("failed: " + " ".join(failed))
@@ -143,4 +158,4 @@ def suite(argv):
     if "--ab" in args:
         compare(chosen, [arg for arg in args if arg != "--ab"], mode)
     else:
-        run(chosen, args, env)
+        run(chosen, args or whole_run(chosen, mode), env)

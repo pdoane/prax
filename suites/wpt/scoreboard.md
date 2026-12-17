@@ -74,12 +74,12 @@ their rows; the diff of a change to it is what the change did.
 | css/css-borders                  |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                      |     148/148 |      960/1132 |   84.8% |
 | css/css-break                    |   1250/1250 |     1014/1915 |   52.9% |
-| css/css-cascade                  |     157/157 |      845/1152 |   73.3% |
+| css/css-cascade                  |     158/158 |     1150/1457 |   78.9% |
 | css/css-color                    |     376/376 |   11658/12968 |   89.8% |
 | css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
 | css/css-conditional              |     466/467 |     2479/3459 |   71.6% |
-| css/css-contain                  |     571/583 |       682/973 |   70.0% |
+| css/css-contain                  |     573/583 |       682/975 |   69.9% |
 | css/css-content                  |       78/78 |       286/322 |   88.8% |
 | css/css-counter-styles           |     259/259 |       399/402 |   99.2% |
 | css/css-display                  |     249/249 |       658/776 |   84.7% |
@@ -112,7 +112,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-pseudo                   |     339/342 |      739/1126 |   65.6% |
 | css/css-ruby                     |     178/178 |       118/247 |   47.7% |
 | css/css-scroll-anchoring         |       77/78 |         92/98 |   93.8% |
-| css/css-scroll-snap              |     181/197 |       489/838 |   58.3% |
+| css/css-scroll-snap              |     182/197 |       489/838 |   58.3% |
 | css/css-scrollbars               |       57/57 |       115/115 |  100.0% |
 | css/css-shadow                   |     203/203 |       335/480 |   69.7% |
 | css/css-shapes                   |     382/382 |     7273/7752 |   93.8% |
@@ -135,7 +135,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-writing-modes            |   1234/1234 |     1295/1555 |   83.2% |
 | css/css-zoom                     |         1/1 |           1/1 |  100.0% |
 | css/cssom                        |     283/283 |     3506/4403 |   79.6% |
-| css/cssom-view                   |     236/238 |     1968/2582 |   76.2% |
+| css/cssom-view                   |     237/239 |     1998/2612 |   76.4% |
 | css/fetching                     |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                  |       11/11 |       374/410 |   91.2% |
 | css/filter-effects               |     392/392 |     3151/3308 |   95.2% |
@@ -152,7 +152,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32328/32502 | 177837/214076 |   83.0% |
+| **total**                        | 32333/32504 | 178172/214413 |   83.0% |
 
 ## dom
 
@@ -162,7 +162,7 @@ their rows; the diff of a change to it is what the change did.
 | dom/abort                        |       9/9 |         40/40 |  100.0% |
 | dom/collections                  |     12/12 |         56/56 |  100.0% |
 | dom/crashtests                   |       4/4 |           4/4 |  100.0% |
-| dom/events                       |   197/202 |       670/852 |   78.6% |
+| dom/events                       |   195/202 |       668/848 |   78.7% |
 | dom/lists                        |       5/5 |       187/189 |   98.9% |
 | dom/nodes                        |   396/404 |   14742/15295 |   96.3% |
 | dom/ranges                       |     72/72 |   44512/44706 |   99.5% |
@@ -207,7 +207,7 @@ their rows; the diff of a change to it is what the change did.
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       179/192 |   93.2% |
 | webidl/ecmascript-binding        |     43/43 |       281/314 |   89.4% |
-| **total**                        | 1754/1878 | 101518/116704 |   86.9% |
+| **total**                        | 1752/1878 | 101516/116700 |   86.9% |
 
 ## encoding
 
@@ -239,9 +239,9 @@ their rows; the diff of a change to it is what the change did.
 | html-ruby-extensions                                |     84/84 |          4/84 |    4.7% |
 | html/browsers                                       |   597/770 |     1489/2656 |   56.0% |
 | html/canvas                                         | 2652/2876 |     1776/5247 |   33.8% |
-| html/cross-origin-embedder-policy                   |     64/88 |       209/486 |   43.0% |
-| html/cross-origin-opener-policy                     |   111/160 |       400/554 |   72.2% |
-| html/dom                                            |   347/353 |   62455/66736 |   93.5% |
+| html/cross-origin-embedder-policy                   |     64/74 |       207/472 |   43.8% |
+| html/cross-origin-opener-policy                     |   123/160 |       412/579 |   71.1% |
+| html/dom                                            |   350/353 |   62493/66771 |   93.5% |
 | html/editing                                        |   122/254 |       525/845 |   62.1% |
 | html/embedded-content                               |       1/1 |           0/2 |    0.0% |
 | html/infrastructure                                 |   125/148 |      847/1136 |   74.5% |
@@ -252,8 +252,8 @@ their rows; the diff of a change to it is what the change did.
 | html/rendering                                      |   487/490 |   10943/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
-| html/semantics                                      | 2561/2913 |   11448/20501 |   55.8% |
-| html/syntax                                         |   249/250 |     6838/6914 |   98.9% |
+| html/semantics                                      | 2560/2913 |   11448/20495 |   55.8% |
+| html/syntax                                         |   310/311 |     8766/8845 |   99.1% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     20/21 |         32/46 |   69.5% |
 | html/webappapis                                     |   307/329 |     2388/2895 |   82.4% |
@@ -270,7 +270,7 @@ their rows; the diff of a change to it is what the change did.
 | requestidlecallback                                 |     18/20 |         57/58 |   98.2% |
 | secure-contexts                                     |       6/8 |         39/58 |   67.2% |
 | webmessaging                                        |     42/47 |         56/64 |   87.5% |
-| webmessaging/broadcastchannel                       |      7/12 |          0/45 |    0.0% |
+| webmessaging/broadcastchannel                       |      7/11 |          0/44 |    0.0% |
 | webmessaging/message-channels                       |     11/14 |         13/20 |   65.0% |
 | webmessaging/multi-globals                          |       4/4 |           2/4 |   50.0% |
 | webmessaging/with-options                           |       9/9 |           9/9 |  100.0% |
@@ -286,7 +286,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8665/9795 | 132035/158996 |   83.0% |
+| **total**                                           | 8740/9841 | 134011/160966 |   83.2% |
 
 ## infrastructure
 
@@ -339,7 +339,7 @@ their rows; the diff of a change to it is what the change did.
 | Module                             |     Files |       Tests | Passing |
 |------------------------------------|----------:|------------:|--------:|
 | FileAPI                            |       6/6 |     173/204 |   84.8% |
-| FileAPI/BlobURL                    |       2/5 |         1/6 |   16.6% |
+| FileAPI/BlobURL                    |       2/2 |         1/3 |   33.3% |
 | FileAPI/FileReader                 |       2/2 |         1/2 |   50.0% |
 | FileAPI/blob                       |     16/16 |     308/323 |   95.3% |
 | FileAPI/file                       |     15/15 |      97/207 |   46.8% |
@@ -396,7 +396,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2344/2581 | 11331/18493 |   61.2% |
+| **total**                          | 2344/2578 | 11331/18490 |   61.2% |
 
 ## performance
 
@@ -405,12 +405,12 @@ their rows; the diff of a change to it is what the change did.
 | hr-time                        |   13/13 |     47/52 |   90.3% |
 | navigation-timing              |   55/58 |   414/454 |   91.1% |
 | performance-timeline           |   30/38 |   104/117 |   88.8% |
-| resource-timing                |  84/101 |   663/924 |   71.7% |
+| resource-timing                |  82/101 |   620/864 |   71.7% |
 | resource-timing/initiator-type |   14/16 |     31/44 |   70.4% |
 | resource-timing/tentative      |   19/31 |      0/62 |    0.0% |
 | server-timing                  |     8/9 |   422/443 |   95.2% |
 | user-timing                    |   36/36 |   629/629 |  100.0% |
-| **total**                      | 259/302 | 2310/2725 |   84.7% |
+| **total**                      | 257/302 | 2267/2665 |   85.0% |
 
 ## svg
 

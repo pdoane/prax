@@ -9,6 +9,10 @@ PrNet* prHttpNet(const PrHttp* http) {
     return http->net;
 }
 
+uint32_t prHttpWaitingCount(const PrHttp* http) {
+    return http->waitingCountFn(http);
+}
+
 void prHttpDestroy(PrHttp* PR_NULLABLE http) {
     if (http != nullptr)
         http->destroyFn(http);

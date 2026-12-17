@@ -14,9 +14,10 @@ class Suite:
     """A suite, which `summary` says in a line. `checkouts` are what it reads (tools/fetch/checkouts.py), and `corpus`
     the paths under third_party whose presence says that it is checked out. `runner` is the module that runs it and the
     arguments before the run's own, and `harnesses` the build's targets that the runner drives. `unsupported` says why
-    the suite cannot run on this platform, or is None if it can."""
+    the suite cannot run on this platform, or is None if it can. `outcomes` is true if the runner writes each case's
+    outcome (corpus.outcomes), as every runner of a corpus does."""
 
-    def __init__(self, name, summary, checkouts, corpus, runner, harnesses, unsupported=None):
+    def __init__(self, name, summary, checkouts, corpus, runner, harnesses, unsupported=None, outcomes=True):
         self.name = name
         self.summary = summary
         self.checkouts = checkouts
@@ -24,6 +25,7 @@ class Suite:
         self.runner = runner
         self.harnesses = harnesses
         self.unsupported = unsupported
+        self.outcomes = outcomes
 
     def ready(self, directory):
         """Returns true if the suite's corpus is checked out and its harnesses are built in `directory`."""
@@ -71,7 +73,7 @@ SUITES = [
     wpt("xhr", "XMLHttpRequest"),
     wpt("accessibility", "the names and roles of the documents' semantic trees"),
     Suite("wpt-runner", "the WPT runner's own tests, and the rulings of web_features.txt", ("wpt", "webfeatures"),
-          ("wpt/.git",), ("tools.suite.wpt.runner_tests",), ("pr_shell", "reftest")),
+          ("wpt/.git",), ("tools.suite.wpt.runner_tests",), ("pr_shell", "reftest"), outcomes=False),
     Suite("intl-calendars", "lib/intl's calendars against ICU's dates, which compare intl records", (),
           ("intl-references/calendars",), ("tools.suite.intl.calendars",), ("intl_calendars",)),
     Suite("intl-collation", "lib/intl's collator against CLDR's root collation conformance files", ("cldr",),
