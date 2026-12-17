@@ -6758,7 +6758,13 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
             CssAnimateContext context{parentStyle, w.rootFont, viewportOf(r)};
             restyleAnimations(r, at, element, old != nullptr ? oldBase : nullptr, old, base, context, environment);
         }
+        // The end of a transition that carried the element to display none stops its CSS animations. A restyle that
+        // waits for the layout decides the element's transitions later.
         entry.animated = cssAnimateHas(r, element);
+        if (entry.animated && entry.deferredAnimation == 0) {
+            cssAnimateStopUnrendered(r, element, base);
+            entry.animated = cssAnimateHas(r, element);
+        }
         if (entry.animated) {
             // The animations of custom properties apply in the cascade, under those of the longhands. A compositor runs
             // the composited animations. The element's box keeps its base effects, as a layer.
