@@ -57,7 +57,12 @@ LayoutResult layoutAnonymousTable(LayoutState& state, LayoutNodeIndex first, Lay
 void layoutEndLayout(LayoutState& state);
 
 // Lays out the root in a viewport of `extent`, and returns a fragment of the initial containing block that holds it.
-const LayoutFragment* layoutViewport(LayoutState& state, uint32_t root, PrLayoutVec extent);
+// Lays out each box of the root's top layer (PrLayoutViewport::topLayer) in the same initial containing block, and
+// writes to `laid`, one for each, a fragment of the viewport, of its extent, that holds the box and the boxes out of
+// flow that no box in it holds. The viewport scrolls through the boxes of the top layer that are not fixed, as through
+// what the root reaches (css-overflow-3/#scrollable), which decides its scrollbars with the root's overflow.
+const LayoutFragment* layoutViewport(LayoutState& state, uint32_t root, PrLayoutVec extent,
+    Span<const LayoutTopLayerBox> topLayer, Span<const LayoutFragment* PR_NULLABLE> laid);
 
 // Returns the justify-items of the element `node`, which its children with justify-self auto take.
 PrLayoutAlignment layoutJustifyItems(const LayoutState& state, LayoutNodeIndex node);

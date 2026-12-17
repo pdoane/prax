@@ -427,6 +427,12 @@ void runFrame(PrHtmlWindow* top, PrClockTime now) {
     });
     if (view != nullptr && viewOf(top) == view)
         htmlViewPresent(view);
+    // The elements pending removal from the top layer that the rendering no longer shows there leave it, last of the
+    // update's steps (html/#update-the-rendering).
+    each([](PrHtmlWindow* window) {
+        if (PrCssPresentation* presentation = presentationOf(window))
+            cssPresentationProcessTopLayerRemovals(presentation);
+    });
     // Each page's host learns that the update rendered its document (PrHtmlHost::rendered).
     each([](PrHtmlWindow* window) {
         PrHtmlPage* page = htmlDocumentPage(window->document);

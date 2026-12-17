@@ -174,8 +174,8 @@ struct Fixture {
 
     // Lays out the root in a viewport of `extent`.
     void layout(PrLayoutVec extent) {
-        PrLayoutRoot viewport{root, extent};
-        prLayoutTreeLayout(tree, &viewport, 1);
+        PrLayoutViewport viewport{.root = root, .extent = extent};
+        prLayoutTreeLayout(tree, &viewport, nullptr, 0);
     }
 
     PrLayoutNode text(PrLayoutNode parent, PrStringView value) {

@@ -326,8 +326,8 @@ TEST_CASE("a caret's change reaches no layout, and its blink records nothing") {
         PrLayoutNode root = prLayoutTreeFrameElement(f.tree, kPrLayoutNodeNone, 0, style);
         caret.position.node = prLayoutTreeFrameText(f.tree, root, 0, "abcd");
         prLayoutTreeFrameSetCarets(f.tree, &caret, 1);
-        PrLayoutRoot laid{.node = root, .extent = px(400, 400)};
-        prLayoutTreeLayout(f.tree, &laid, 1);
+        PrLayoutViewport laid{.root = root, .extent = px(400, 400)};
+        prLayoutTreeLayout(f.tree, &laid, nullptr, 0);
     };
     auto bars = [&]() {
         uint32_t count = 0;
@@ -392,8 +392,8 @@ TEST_CASE("a frame's highlights and caret last until a frame that does not set t
             PrLayoutCaret caret{.position = {text, 1}, .color = kBlue};
             prLayoutTreeFrameSetCarets(f.tree, &caret, 1);
         }
-        PrLayoutRoot laid{.node = root, .extent = px(400, 400)};
-        prLayoutTreeLayout(f.tree, &laid, 1);
+        PrLayoutViewport laid{.root = root, .extent = px(400, 400)};
+        prLayoutTreeLayout(f.tree, &laid, nullptr, 0);
     };
     frame(true);
     frame(true);

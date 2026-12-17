@@ -19,6 +19,7 @@ pr_library(dom INCLUDE include
     src/dom_select.cpp
     src/dom_selection.cpp
     src/dom_slot.cpp
+    src/dom_top_layer.cpp
     src/dom_traversal.cpp
     src/dom_use.cpp
     src/dom_resource.cpp
@@ -55,6 +56,7 @@ if (PR_DEVELOP)
         tests/test_dom_resource.cpp
         tests/test_dom_use.cpp
         tests/test_dom_xml.cpp
+        tests/test_top_layer.cpp
     )
     target_link_libraries(dom_tests PRIVATE prax::url)
 

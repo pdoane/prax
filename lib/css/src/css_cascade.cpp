@@ -5439,8 +5439,12 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
         return cssStyleLegacyFlex(builder, input.parent->legacyItems);
     // The root element's highlight inherits color as currentcolor, which its color group computes, declared or not.
     bool currentColor = input.highlight == CssHighlightParent_Element && group == CssStyleGroup_Color;
+    // The top layer decides the overlay of every element, and the position and the display of what it renders
+    // (css-position-4/#top-styling).
+    bool layered =
+        (input.topLayer && group == CssStyleGroup_Box) || (input.inTopLayer && group == CssStyleGroup_Effect);
     if (!any && !currentColor && !((root || item) && group == CssStyleGroup_Box) &&
-            !(generates && group == CssStyleGroup_Generated)) {
+            !(generates && group == CssStyleGroup_Generated) && !layered) {
         const CssStyleValues* shared;
         if (inherited && input.parent != nullptr)
             shared = input.parent->groups[group];
@@ -5457,7 +5461,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
     // grid item (css-display-4/#transformations). An absolutely positioned box's float computes to none
     // (CSS2/#dis-pos-flo). An absolutely positioned box keeps whether its display was inline-level, which determines
     // its static position.
-    bool positioned = !root && group == CssStyleGroup_Box && outOfFlow(s, input, custom);
+    bool positioned = !root && group == CssStyleGroup_Box && (input.topLayer || outOfFlow(s, input, custom));
     bool blockify = root || positioned || (group == CssStyleGroup_Box && (item || floats(s, input, custom)));
     // Only a MathML element keeps a math display (mathml-core/#new-display-math-value).
     bool keepsMath = input.pseudo == CssPseudo_None && input.element->space == PrDomNamespace_MathMl;
@@ -5497,6 +5501,29 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
             CssValueNode current = cssKeywordValue(PrCssKeyword_Currentcolor);
             cssStyleAddValue(builder, CssValueRun{&current, 1, nullptr});
             return;
+        }
+        // The user agent's !important rules give an element in the top layer overlay auto, and every other element
+        // none, which no author or user declaration overrides (css-position-4/#overlay).
+        if (property == PrCssProperty_Overlay) {
+            CssValueNode overlay = cssKeywordValue(input.inTopLayer ? PrCssKeyword_Auto : PrCssKeyword_None);
+            cssStyleAddValue(builder, CssValueRun{&overlay, 1, nullptr});
+            return;
+        }
+        // Rendered in the top layer, a position other than absolute or fixed computes to absolute, and a display of
+        // contents to block (css-position-4/#top-styling).
+        if (input.topLayer && property == PrCssProperty_Position && !outOfFlow(s, input, custom)) {
+            CssValueNode absolute = cssKeywordValue(PrCssKeyword_Absolute);
+            cssStyleAddValue(builder, CssValueRun{&absolute, 1, nullptr});
+            return;
+        }
+        if (input.topLayer && property == PrCssProperty_Display && cascaded.declaration != nullptr) {
+            CssValueRun declared = declaredValue(s, cascaded, custom);
+            if (declared.count == 1 && cssValueIsKeyword(declared.values, PrCssKeyword_Contents)) {
+                cssStyleFlagsSet(s.flags, CssStyleFlag_StaticInline, false);
+                CssValueNode block = cssKeywordValue(PrCssKeyword_Block);
+                cssStyleAddValue(builder, CssValueRun{&block, 1, nullptr});
+                return;
+            }
         }
         if (cascaded.declaration == nullptr) {
             if (blockify && property == PrCssProperty_Display) {
@@ -5682,10 +5709,11 @@ bool declaresInitial(CssCascadeScratch& s, CssStyleGroupProperties properties, c
 const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& s, CssStyleGroup group,
         const CssCascadeInput& input, CssStyleContext& context, const CssCustomProperties* PR_NULLABLE custom) {
     // A group of a kind that does not inherit, with no declaration, is the initial one, unless the element's own
-    // position decides one of its values, or its parent's legacy justify-items does. Most elements declare nothing of
-    // most such groups.
+    // position decides one of its values, or its parent's legacy justify-items does, or the top layer its overlay. Most
+    // elements declare nothing of most such groups.
     bool special = group == CssStyleGroup_Box || group == CssStyleGroup_Generated ||
-        (group == CssStyleGroup_Flex && input.parent != nullptr && input.parent->legacyItems != CssLegacyItems_None);
+        (group == CssStyleGroup_Flex && input.parent != nullptr && input.parent->legacyItems != CssLegacyItems_None) ||
+        (group == CssStyleGroup_Effect && input.inTopLayer);
     if ((s.declaredGroups & (1u << group)) == 0 && !groupInherits(group, input) && !special)
         return cssStyleInitial(builder, group);
     // The conditions of an if() in the group's values compute as its values do, and so do the substitutions that decide
@@ -5992,6 +6020,7 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     cssStyleFlagsSet(flags, CssStyleFlag_LegacyItem, (parentFlags & CssStyleFlag_ChildrenAreLegacyItems) != 0);
     cssStyleFlagsSet(flags, CssStyleFlag_ReadsFontMetrics, metrics.readsFont);
     cssStyleFlagsSet(flags, CssStyleFlag_ReadsRootMetrics, metrics.readsRoot);
+    cssStyleFlagsSet(flags, CssStyleFlag_TopLayer, input.topLayer);
     style->flags = flags;
     style->legacyItems = cssLegacyItems(cssComputedValue(style, PrCssProperty_JustifyItems));
     style->font = cssFontBases(context.font.em, context.font.lh);
@@ -6436,9 +6465,11 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         attributes = attributes || entry.attributes;
         conditions |= entry.appearance != CssAppearance_None ? 1u << entry.appearance : 0;
     }
+    // A style that the top layer decides is no other element's, and keeps none of its groups in the cache of computed
+    // groups (CssCascadeScratch::cacheGroups), whose key leaves the top layer out.
     bool cacheable = !input.fresh && !input.userAgentOnly && inlineStyle == nullptr && hints == nullptr &&
         animated == nullptr && !attributes && input.highlight == CssHighlightParent_None && input.customAnimationCount == 0 &&
-        input.animations == nullptr && input.transitions == nullptr;
+        input.animations == nullptr && input.transitions == nullptr && !input.inTopLayer && !input.topLayer;
     CssCascadeMemo* memo = cacheable ? input.memo : nullptr;
     if (input.memo != nullptr && memo == nullptr)
         cssCascadeMemoClear(input.memo);

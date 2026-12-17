@@ -100,8 +100,8 @@ struct Fixture {
     PrLayoutNode text(PrLayoutNode parent, const char* value) { return prLayoutNodeCreateText(tree, parent, value); }
 
     void layout() {
-        PrLayoutRoot viewport{root, prLayoutVecFromPx(PrVec2{800, 600})};
-        prLayoutTreeLayout(tree, &viewport, 1);
+        PrLayoutViewport viewport{.root = root, .extent = prLayoutVecFromPx(PrVec2{800, 600})};
+        prLayoutTreeLayout(tree, &viewport, nullptr, 0);
     }
 
     // Returns the font style of 20px text on 40px lines.

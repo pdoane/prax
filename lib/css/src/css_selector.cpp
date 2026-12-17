@@ -1668,6 +1668,8 @@ CssPseudo pseudoFrom(const PrCssSelectors* selectors, const CssCompoundSelector*
                 return CssPseudo_FirstLetter;
             case CssPseudoElement_FieldContent:
                 return CssPseudo_FieldContent;
+            case CssPseudoElement_Backdrop:
+                return CssPseudo_Backdrop;
             case CssPseudoElement_Placeholder:
                 return CssPseudo_Placeholder;
             case CssPseudoElement_Selection:
@@ -1705,6 +1707,7 @@ PrStringView cssPseudoName(CssPseudo pseudo) {
         case CssPseudo_After: return "::after";
         case CssPseudo_Marker: return "::marker";
         case CssPseudo_FieldContent: return "::field-content";
+        case CssPseudo_Backdrop: return "::backdrop";
         case CssPseudo_Placeholder: return "::placeholder";
         case CssPseudo_Selection: return "::selection";
         case CssPseudo_BeforeMarker: return "::before::marker";

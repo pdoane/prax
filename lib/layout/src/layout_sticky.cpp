@@ -36,9 +36,10 @@ StickyScroller scrollerOf(const LayoutTree* tree, LayoutNodeIndex node) {
         }
         at = layoutBoxPositioned(tree, box).container;
     }
-    // The viewport scrolls its root's content, and no other root's.
+    // The viewport scrolls the content of its root and of the boxes of its top layer that are not fixed, and no other
+    // root's (layoutRootScrolls).
     found.box = at;
-    found.found = layoutNodeRoot(tree, node) == tree->root;
+    found.found = layoutRootScrolls(tree, layoutNodeRoot(tree, node));
     return found;
 }
 

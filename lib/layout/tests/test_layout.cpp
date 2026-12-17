@@ -39,8 +39,8 @@ struct Tree {
 
 // Lays out `root` in an empty viewport. A layout first frees the records and groups that nothing names.
 void collect(PrLayoutTree* tree, PrLayoutNode root = kPrLayoutNodeNone) {
-    PrLayoutRoot viewport{root, PrLayoutVec{}};
-    prLayoutTreeLayout(tree, &viewport, 1);
+    PrLayoutViewport viewport{.root = root, .extent = PrLayoutVec{}};
+    prLayoutTreeLayout(tree, &viewport, nullptr, 0);
 }
 
 PrLayoutStyle withBox(PrLayoutTree* tree, float width) {

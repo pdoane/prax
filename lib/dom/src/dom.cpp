@@ -25,6 +25,7 @@
 #include "dom/src/dom_range.h"
 #include "dom/src/dom_selection.h"
 #include "dom/src/dom_slot.h"
+#include "dom/src/dom_top_layer.h"
 
 namespace pr_impl {
 
@@ -1700,6 +1701,36 @@ PrStatus prDomDocumentSetBody(PrDomDocument* document, PrDomElement* PR_NULLABLE
 
 PrDomElement* PR_NULLABLE prDomDocumentHead(PrDomDocument* document) {
     return domDocumentHead(document);
+}
+
+PrDomElement* PR_NONNULL const* PR_NULLABLE prDomDocumentTopLayer(const PrDomDocument* document, uint32_t* count) {
+    *count = document->topLayer.count;
+    return document->topLayer.data;
+}
+
+bool prDomElementInTopLayer(const PrDomElement* element) {
+    return domInTopLayer(element);
+}
+
+PrStatus prDomElementAddToTopLayer(PrDomElement* element) {
+    if (!domIsConnected(element) || domInTopLayer(element))
+        return PrStatus_InvalidState;
+    domTopLayerAdd(element);
+    return PrStatus_Ok;
+}
+
+PrStatus prDomElementRequestTopLayerRemoval(PrDomElement* element) {
+    if (!domInTopLayer(element))
+        return PrStatus_InvalidState;
+    domTopLayerRequestRemoval(element);
+    return PrStatus_Ok;
+}
+
+PrStatus prDomElementRemoveFromTopLayer(PrDomElement* element) {
+    if (!domTopLayerContains(element))
+        return PrStatus_InvalidState;
+    domTopLayerRemoveImmediately(element);
+    return PrStatus_Ok;
 }
 
 PrDomDocumentType* PR_NULLABLE prDomDocumentDoctype(PrDomDocument* document) {

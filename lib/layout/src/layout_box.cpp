@@ -211,10 +211,15 @@ PrLayoutRect childrenReach(const LayoutTree* tree, const LayoutFragment* fragmen
 
 // Returns the container of a node that the viewport holds: outside the content of the viewport for a fixed box, and
 // otherwise that content. A paginated tree's fixed box is fixed to its page (pr/layout_page.h), which the viewport
-// scrolls with its content.
+// scrolls with its content. A fixed box of the top layer is outside that content, as a fixed box is, and so is every
+// box that its viewport holds (layoutRootScrolls).
 LayoutNodeIndex topContainer(const LayoutTree* tree, LayoutNodeIndex node) {
-    bool paged = tree->pagination.box != nullptr;
-    if (layoutTreeNode(tree, node).parent != kPrLayoutNodeNone && layoutIsFixed(tree, node) && !paged)
+    if (tree->pagination.box != nullptr)
+        return kLayoutContainerViewport;
+    if (layoutTreeNode(tree, node).parent != kPrLayoutNodeNone && layoutIsFixed(tree, node))
+        return kLayoutContainerOutside;
+    LayoutNodeIndex root = layoutNodeRoot(tree, node);
+    if (layoutTreeNode(tree, root).topLayer && !layoutRootScrolls(tree, root))
         return kLayoutContainerOutside;
     return kLayoutContainerViewport;
 }
@@ -723,13 +728,13 @@ bool layoutIsInlineLevel(const LayoutTree* tree, LayoutNodeIndex node) {
     if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak)
         return true;
     return prLayoutDisplayIsInlineLevel(layoutBoxStyle(tree->styles, n.style).display) && !layoutIsFloat(tree, node) &&
-        !(n.positioned && n.parent != kPrLayoutNodeNone) && !layoutInItemContainer(tree, node);
+        !layoutIsOutOfFlow(tree, node) && !layoutInItemContainer(tree, node);
 }
 
 bool layoutIsAtomicInline(const LayoutTree* tree, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
     if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak || layoutIsFloat(tree, node) ||
-            (n.positioned && n.parent != kPrLayoutNodeNone))
+            layoutIsOutOfFlow(tree, node))
         return false;
     // The check for a flex or grid container parent comes last, and runs only for the few boxes that would otherwise be
     // atomic.
@@ -1033,9 +1038,9 @@ bool layoutHoldsAll(const LayoutTree* tree, LayoutNodeIndex node) {
     if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak)
         return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, n.style);
-    // A transform and containment do not apply to an inline box, and a filter does. A filtered root holds nothing: its
-    // fixed boxes stay the viewport's (filter-effects-1/#FilterProperty).
-    if (box.filtered && n.parent != kPrLayoutNodeNone)
+    // A transform and containment do not apply to an inline box, and a filter does. A filtered document root holds
+    // nothing: its fixed boxes stay the viewport's (filter-effects-1/#FilterProperty).
+    if (box.filtered && !layoutIsDocumentRoot(tree, node))
         return true;
     // Containment applies to a box other than an inline box as its display decides (layoutContainmentAppliesAs).
     if (!box.transformed && !layoutMayHaveContainmentEffects(box))
@@ -1113,7 +1118,7 @@ bool layoutFragmentStitched(const LayoutTree* tree, const LayoutFragment* fragme
 
 bool layoutNodeClips(const LayoutTree* tree, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
-    if (!layoutKindIsElement(n.kind) || n.parent == kPrLayoutNodeNone)
+    if (!layoutKindIsElement(n.kind) || layoutIsDocumentRoot(tree, node))
         return false;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, n.style);
     LayoutClips clips = layoutClips(box);

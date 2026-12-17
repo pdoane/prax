@@ -1343,9 +1343,9 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
     bool hidden = false;
     out->filter = filterOf(&styles->effectLists, c.filter, border, prRectUnion(border, ink), false, PrRect{},
         &out->filterSpaced, &hidden);
-    // The root is the outermost backdrop root, so nothing lies beneath it within one, and its backdrop filter reads
-    // nothing (filter-effects-2/#BackdropRoot).
-    bool root = layoutTreeNode(tree, node).parent == kPrLayoutNodeNone;
+    // A document's root is the outermost backdrop root, so nothing lies beneath it within one, and its backdrop filter
+    // reads nothing (filter-effects-2/#BackdropRoot). What a box of the top layer lies over is beneath it.
+    bool root = layoutIsDocumentRoot(tree, node);
     // A box without area filters nothing beneath it. The backdrop filter is part of the box's own painting, so an
     // invisible box draws none, even if its descendants show (CSS2/#visibility).
     bool visible = layoutColorStyle(styles, style).visibility == PrLayoutVisibility_Visible;

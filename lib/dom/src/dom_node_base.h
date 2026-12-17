@@ -102,6 +102,11 @@ struct DomElementState {
     PrRawString prefix;                      // dom/#concept-element-namespace-prefix, or the null string for none
     PrRawString returnValue;                 // html/#dom-dialog-returnvalue
     bool modal;                              // html/#is-modal
+
+    // The element that the element remembers as focused before it showed (html/#previously-focused-element), and the
+    // elements that remember this one so. Each side forgets the other as either is freed (domRememberFocus).
+    PrDomElement* PR_NULLABLE previouslyFocused;
+    RawArray<PrDomElement*> rememberedBy;
     bool clicking;                           // html/#click-in-progress-flag
 
     // The counted references to what the element owns outside its tree, which reach its count across an edge that no

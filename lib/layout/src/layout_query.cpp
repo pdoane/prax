@@ -823,7 +823,7 @@ bool laidOut(const LayoutTree* tree, LayoutNodeIndex node) {
             return false;
         top = at;
     }
-    if (top != tree->root && !layoutTreeIsLaidOutRoot(tree, top))
+    if (top != tree->root && !layoutTreeNode(tree, top).topLayer && !layoutTreeIsLaidOutRoot(tree, top))
         return false;
     // A node that a frame made since the last layout keeps the placement of the node that held its slot before, which
     // can name a box that is gone or is elsewhere. A placement holds only if each box that it passes through is an
@@ -934,9 +934,10 @@ void fromPiece(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragmen
         fromContent(tree, placement.parent, m);
         return;
     }
-    // The viewport scrolls its root's content, and no other root's.
+    // The viewport scrolls the content of its root and of the boxes of its top layer that are not fixed, and no other
+    // root's (layoutRootScrolls).
     bool root = layoutTreeNode(tree, node).parent == kPrLayoutNodeNone;
-    if (m.painted && layoutNodeRoot(tree, node) == tree->root && (root || !layoutIsFixed(tree, node)))
+    if (m.painted && layoutRootScrolls(tree, layoutNodeRoot(tree, node)) && (root || !layoutIsFixed(tree, node)))
         moveBy(m, kLayoutVecZero - layoutViewportScroll(tree, tree->fragment));
 }
 
@@ -1137,7 +1138,7 @@ const LayoutFragment* PR_NULLABLE placedBoxOf(const PrLayoutTree* tree, PrLayout
             return nullptr;
         top = at;
     }
-    if (top != t->root && !layoutTreeIsLaidOutRoot(t, top))
+    if (top != t->root && !layoutTreeNode(t, top).topLayer && !layoutTreeIsLaidOutRoot(t, top))
         return nullptr;
     return layoutCachePlaced(t->cache, index);
 }
@@ -1712,7 +1713,8 @@ bool contentClipOf(const LayoutTree* tree, LayoutNodeIndex at, const LayoutFragm
 }
 
 // Returns the nearest box around the box of `node` whose box style `accepts` accepts, following a box out of flow to
-// its containing block (css-position-3/#def-cb), or kPrLayoutNodeNone. The tree's root, the viewport's, is never one.
+// its containing block (css-position-3/#def-cb), or kPrLayoutNodeNone. A document's root, such as the viewport's, is
+// never one (layoutIsDocumentRoot).
 template <typename Accepts>
 PrLayoutNode nearestContainer(const LayoutTree* tree, PrLayoutNode node, Accepts accepts) {
     LayoutNodeIndex at = layoutNodeIndex(tree, node);
@@ -1721,7 +1723,7 @@ PrLayoutNode nearestContainer(const LayoutTree* tree, PrLayoutNode node, Accepts
         if (layoutIsOutOfFlow(tree, at))
             layoutNodeHolder(tree, at, &around);
         at = around;
-        if (at == kPrLayoutNodeNone || layoutTreeNode(tree, at).parent == kPrLayoutNodeNone)
+        if (at == kPrLayoutNodeNone || layoutIsDocumentRoot(tree, at))
             continue;
         const LayoutTreeNode& n = layoutTreeNode(tree, at);
         if (layoutKindIsElement(n.kind) && accepts(layoutBoxStyle(tree->styles, n.style)))
@@ -1816,7 +1818,7 @@ bool layoutNodeLaidOut(const LayoutTree* tree, LayoutNodeIndex node) {
 
 bool layoutNodeIsScrollContainer(const LayoutTree* tree, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
-    return n.parent != kPrLayoutNodeNone && layoutKindIsElement(n.kind) &&
+    return !layoutIsDocumentRoot(tree, node) && layoutKindIsElement(n.kind) &&
         layoutIsScrollContainer(layoutBoxStyle(tree->styles, n.style));
 }
 
@@ -1864,6 +1866,8 @@ bool layoutQueriesVerify(LayoutTree* tree, uint32_t* node) {
     // The placements that publishing the final tree from scratch gives.
     LayoutCache fresh{};
     layoutCachePlace(fresh, kPrLayoutNodeNone, tree->fragment);
+    for (const LayoutTopLayerBox& box : tree->topLayer)
+        layoutCachePlace(fresh, kPrLayoutNodeNone, box.fragment);
     for (uint32_t i = 0; i < tree->roots.count; ++i)
         layoutCachePlace(fresh, kPrLayoutNodeNone, tree->roots.data[i].fragment);
     bool same = true;

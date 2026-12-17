@@ -992,6 +992,17 @@ struct CssCascadeInput {
     // The ancestors that the element's container queries select query containers from, or null for none, in which case
     // every container query is unknown (css-conditional-5/#container-rule).
     const CssContainerSource* PR_NULLABLE containers;
+
+    // The element's place in its document's top layer (css-position-4/#top-layer). `inTopLayer` says that it is in the
+    // top layer and not pending removal, which gives it overlay auto from the user agent's !important origin, where
+    // every other element has none. `topLayer` says that it is rendered in the top layer, which computes its position
+    // and display as the top layer does (css-position-4/#top-styling) and makes its box a sibling of the root's
+    // (CssStyleFlag_TopLayer). An element is rendered there while the top layer holds it and its overlay, after its
+    // animations, is auto (css-position-4/#overlay): the base style takes its own overlay, and cssAnimateCascade the
+    // one that its animations give. A ::backdrop is rendered there with its element, and is in the top layer never. A
+    // style computed with either is computed whole, with no cache.
+    bool inTopLayer;
+    bool topLayer;
 };
 
 // Returns the entries whose selectors the scratch's last element matched, in the order they apply, including those

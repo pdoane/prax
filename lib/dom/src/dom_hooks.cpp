@@ -35,6 +35,8 @@ void updateFollowers(PrDomDocument* document) {
             document->followers[DomHook_WheelListenersChanged] |= bit;
         if (hooks->statesChanged != nullptr)
             document->followers[DomHook_StatesChanged] |= bit;
+        if (hooks->topLayerChanged != nullptr)
+            document->followers[DomHook_TopLayerChanged] |= bit;
         if (hooks->languageChanged != nullptr)
             document->followers[DomHook_LanguageChanged] |= bit;
         if (hooks->metaChanged != nullptr)

@@ -52,21 +52,24 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
 
 // Returns the target's base style `base` as the cascade computes it with what the target's effects at the document's
 // time give the values that the cascade reads, with one reference that the caller holds: the values of its custom
-// properties, which feed the values that refer to them (CssCascadeInput::customAnimations), and those of the properties
-// that it reads as it computes the others (CssCascadeInput::animations). The style computes again from `input`, the
-// input that `base` cascaded from, which may name what the target matched last. Returns `base` itself if the effects
-// change none of those. The keyframes that substitute custom properties compute again for those of the result, and
-// those relative to the target's font for its font and line height. The target keeps the result, which
-// cssAnimateCascadeStyle returns, until the next call.
+// properties, which feed the values that refer to them (CssCascadeInput::customAnimations), those of the properties
+// that it reads as it computes the others (CssCascadeInput::animations), and, if the top layer holds the target where
+// it can render there (`layered`), its overlay, which only a transition overrides and which decides whether it is
+// rendered there (CssCascadeInput::topLayer). The style computes again from `input`, the input that `base` cascaded
+// from, which may name what the target matched last. Returns `base` itself if the effects change none of those. The
+// keyframes that substitute custom properties compute again for those of the result, and those relative to the target's
+// font for its font and line height. The target keeps the result, which cssAnimateCascadeStyle returns, until the next
+// call.
 const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const PrDomNode* target,
-    const CssComputedStyle* base, const CssCascadeInput& input, const CssAnimateContext& context);
+    const CssComputedStyle* base, const CssCascadeInput& input, bool layered, const CssAnimateContext& context);
 
 // Returns true if an effect of the target animates a value that the cascade reads, and so the target's style takes
-// cssAnimateCascade: a custom property, or keyframes that refer to one, or a property that the cascade reads
-// (cssCascadeReads). So does a target whose keyframes are relative to a font or line height other than those of `base`,
-// its base style. Otherwise the target's base style stands, and the target forgets the style that cssAnimateCascade
-// last returned.
-bool cssAnimateInvolvesCascade(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base);
+// cssAnimateCascade: a custom property, or keyframes that refer to one, a property that the cascade reads
+// (cssCascadeReads), or, if the top layer holds the target (`layered`), a transition of its overlay. So does a target
+// whose keyframes are relative to a font or line height other than those of `base`, its base style. Otherwise the
+// target's base style stands, and the target forgets the style that cssAnimateCascade last returned.
+bool cssAnimateInvolvesCascade(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base,
+    bool layered);
 
 // Returns the style that cssAnimateCascade last returned for the target, if its effects changed what the cascade reads,
 // or null.

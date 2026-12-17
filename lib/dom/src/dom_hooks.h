@@ -62,6 +62,10 @@ struct DomDocumentHooks {
     // custom states, or the state of a form control.
     void (*PR_NULLABLE statesChanged)(void* PR_NULLABLE context, PrDomElement* element);
 
+    // The element entered or left the document's top layer, or a request to remove it from there was made
+    // (dom_top_layer.h).
+    void (*PR_NULLABLE topLayerChanged)(void* PR_NULLABLE context, PrDomElement* element);
+
     // The document's default language changed (html/#pragma-set-default-language), or its meta elements changed in a
     // way that can change the page's supported color schemes.
     void (*PR_NULLABLE languageChanged)(void* PR_NULLABLE context, PrDomDocument* document);
@@ -129,6 +133,7 @@ enum : uint8_t {
     DomHook_ShadowRootAdopted,
     DomHook_WheelListenersChanged,
     DomHook_StatesChanged,
+    DomHook_TopLayerChanged,
     DomHook_LanguageChanged,
     DomHook_MetaChanged,
     DomHook_ResourceLoaded,
@@ -268,6 +273,15 @@ inline void domNotifyStatesChanged(PrDomElement* element) {
         return;
     domEachFollower(element->document, DomHook_StatesChanged, [&](const DomDocumentHooks& hooks, void* PR_NULLABLE context) {
         hooks.statesChanged(context, element);
+    });
+}
+
+// Reports that the element's place in the top layer changed.
+inline void domNotifyTopLayerChanged(PrDomElement* element) {
+    if (element->document->followers[DomHook_TopLayerChanged] == 0)
+        return;
+    domEachFollower(element->document, DomHook_TopLayerChanged, [&](const DomDocumentHooks& hooks, void* PR_NULLABLE context) {
+        hooks.topLayerChanged(context, element);
     });
 }
 

@@ -284,7 +284,7 @@ enum : uint8_t {
 typedef uint8_t CssLegacyItems;
 
 // What the cascade decided of an element besides its values (CssComputedStyle::flags).
-enum : uint8_t {
+enum : uint16_t {
     // A property that does not inherit takes the parent's value, as with `inherit`.
     CssStyleFlag_InheritsReset = 1u << 0,
 
@@ -314,9 +314,12 @@ enum : uint8_t {
     CssStyleFlag_ReadsFontMetrics = 1u << 6,
     CssStyleFlag_ReadsRootMetrics = 1u << 7,
 
+    // Rendered in the top layer of its document (CssCascadeInput::topLayer), whose box is a sibling of the root's.
+    CssStyleFlag_TopLayer = 1u << 8,
+
     // The flags that decide the boxes of the element and of its children, besides its values.
     CssStyleFlag_Boxes = CssStyleFlag_StaticInline | CssStyleFlag_LegacyClamp | CssStyleFlag_ChildrenAreItems |
-        CssStyleFlag_ChildrenAreLegacyItems | CssStyleFlag_LegacyItem,
+        CssStyleFlag_ChildrenAreLegacyItems | CssStyleFlag_LegacyItem | CssStyleFlag_TopLayer,
 
     // The flags that say which metrics the element's values read. A copy of its style for another element leaves them
     // out.
@@ -328,7 +331,7 @@ enum : uint8_t {
     // Whether the children's boxes are items, and of a legacy box.
     CssStyleFlag_Items = CssStyleFlag_ChildrenAreItems | CssStyleFlag_ChildrenAreLegacyItems,
 };
-typedef uint8_t CssStyleFlags;
+typedef uint16_t CssStyleFlags;
 
 // Sets `flag` in `flags` if `on`, and clears it otherwise.
 inline void cssStyleFlagsSet(CssStyleFlags& flags, CssStyleFlags flag, bool on) {
@@ -398,7 +401,8 @@ bool cssIsFlowRelative(PrCssProperty property);
 void cssComputedStyleRetain(const CssComputedStyle* style);
 void cssComputedStyleRelease(const CssComputedStyle* PR_NULLABLE style);
 
-// Returns true if an important declaration won `property` in the style's cascade.
+// Returns true if an important declaration won `property` in the style's cascade. The user agent's important rules win
+// overlay for every element (css-position-4/#overlay).
 bool cssStyleIsImportant(const CssComputedStyle* style, PrCssProperty property);
 
 // Creates the list of `count` important longhands in increasing order, with one reference, or retains or releases one.

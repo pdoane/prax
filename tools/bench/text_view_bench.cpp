@@ -171,8 +171,8 @@ struct Bench {
             .caretHidden = caretHidden,
         };
         prTextViewFrame(view, &desc);
-        PrLayoutRoot root{top, prLayoutVecFromPx(PrVec2{width, 800})};
-        prLayoutTreeLayout(tree, &root, 1);
+        PrLayoutViewport root{.root = top, .extent = prLayoutVecFromPx(PrVec2{width, 800})};
+        prLayoutTreeLayout(tree, &root, nullptr, 0);
         return prTextViewLaidOut(view);
     }
 

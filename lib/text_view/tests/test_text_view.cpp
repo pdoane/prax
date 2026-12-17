@@ -153,8 +153,8 @@ struct Shown {
             .showCaret = true,
         };
         prTextViewFrame(view, &desc);
-        PrLayoutRoot root{top, prLayoutVecFromPx(PrVec2{width, height})};
-        prLayoutTreeLayout(tree, &root, 1);
+        PrLayoutViewport root{.root = top, .extent = prLayoutVecFromPx(PrVec2{width, height})};
+        prLayoutTreeLayout(tree, &root, nullptr, 0);
         // Every key of a frame names one node.
         CHECK(prLayoutTreeDuplicateKeys(tree, nullptr, 0) == 0);
         return prTextViewLaidOut(view);

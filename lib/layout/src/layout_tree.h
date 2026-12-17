@@ -98,7 +98,10 @@ struct LayoutTreeNode {
     // flags (LayoutPhase_Outlines). A change sets the flag along the ancestors. Nothing clears it, so it may lead to
     // nothing.
     uint32_t leadsOutline : 1;
-    uint32_t _pad : 1;
+
+    // True if it is a box of the viewport's top layer in the last layout (PrLayoutViewport::topLayer), which is no
+    // document's root (layoutIsDocumentRoot).
+    uint32_t topLayer : 1;
 
     PrLayoutNodeKind kind : 4;
     PrLayoutRenderedFlags rendered : 4;
@@ -232,9 +235,16 @@ enum {
 };
 typedef uint8_t LayoutInputFlags;
 
-// A root that the last layout laid out other than the viewport's: its node, the extent of its containing block, the
-// fragment that layoutViewport made for it, and its drawing as of the last paint (prLayoutNodeDraw), or null if no
-// paint has drawn it. The tree holds the fragment and the drawing.
+// A box of the viewport's top layer that the last layout laid out, and the fragment of the viewport that layoutTopLayer
+// made for it, which the tree holds.
+struct LayoutTopLayerBox {
+    LayoutNodeIndex node;
+    const LayoutFragment* PR_NULLABLE fragment;
+};
+
+// An embedded root that the last layout laid out: its node, the extent of its containing block, the fragment that
+// layoutViewport made for it, and its drawing as of the last paint (prLayoutNodeDraw), or null if no paint has drawn
+// it. The tree holds the fragment and the drawing.
 struct LayoutLaidRoot {
     LayoutNodeIndex node;
     PrLayoutVec extent;
@@ -335,7 +345,8 @@ struct LayoutTree {
 
     const LayoutFragment* PR_NULLABLE fragment; // the viewport's fragment from the last layout, held by the tree
     PrLayoutVec viewport;                       // the extent the last layout was given
-    RawArray<LayoutLaidRoot> roots;             // the last layout's other roots, in the order it was given them
+    RawArray<LayoutTopLayerBox> topLayer;       // the last layout's top layer over the root, from the bottom
+    RawArray<LayoutLaidRoot> roots;             // the last layout's embedded roots, in the order it was given them
     uint64_t rootDrawings;                      // the number of root drawings that paints made, which numbers each
 
     // How the viewport's root is paginated, with no box function for continuous media, and the last layout's pages.
@@ -406,10 +417,12 @@ struct LayoutTree {
 
     LayoutAnchoring anchoring;
 
-    // The last paint's scene, which the tree holds a reference to, and the viewport's fragment that it painted. A paint
-    // returns the scene again if nothing that a scene reads has changed.
+    // The last paint's scene, which the tree holds a reference to, the viewport's fragment that it painted, and the
+    // fragments of the top layer that it painted, in their order, which the scene's layers keep. A paint returns the
+    // scene again if nothing that a scene reads has changed.
     const PrLayoutScene* PR_NULLABLE scene;
     const LayoutFragment* PR_NULLABLE sceneFragment;
+    RawArray<const LayoutFragment*> sceneTopLayer;
 };
 
 // Brings the descendants of the size query container `node` to `state` through the tree's styler, as layout does before
@@ -499,6 +512,19 @@ inline LayoutNodeIndex layoutNodeRoot(const LayoutTree* tree, LayoutNodeIndex no
         node = tree->nodes.data[node].parent;
     return node;
 }
+
+// Returns true if `node` is the root of a document, which the rules for a document's root element apply to: a node with
+// no parent that is not a box of the top layer. Its overflow is its viewport's (css-overflow-3/#overflow-propagation):
+// the viewport's for the viewport's root, and the content of the replaced element that draws it for an embedded root. A
+// box of the top layer is laid out as the root's sibling, and is otherwise a box like any other.
+inline bool layoutIsDocumentRoot(const LayoutTree* tree, LayoutNodeIndex node) {
+    const LayoutTreeNode& n = tree->nodes.data[node];
+    return n.parent == kPrLayoutNodeNone && !n.topLayer;
+}
+
+// Returns true if the viewport scrolls the content of the root `root`: the viewport's root, and a box of the top layer
+// whose position is not fixed.
+bool layoutRootScrolls(const LayoutTree* tree, LayoutNodeIndex root);
 
 // Returns true if `node` names a node of the tree that has not been erased (prLayoutNodeIsValid).
 inline bool layoutNodeIsValid(const LayoutTree* tree, PrLayoutNode node) {

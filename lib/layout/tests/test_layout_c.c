@@ -32,8 +32,8 @@ int prTestLayoutCApi(void) {
     uint32_t record = prLayoutStyleIntern(tree, &style);
     result |= record == 0 || prLayoutStyleIntern(tree, &style) != record;
     PrLayoutNode root = prLayoutNodeCreateElement(tree, kPrLayoutNodeNone, record);
-    PrLayoutRoot viewport = {root, prLayoutVecFromPx((PrVec2){100, 50})};
-    prLayoutTreeLayout(tree, &viewport, 1);
+    PrLayoutViewport viewport = {.root = root, .extent = prLayoutVecFromPx((PrVec2){100, 50})};
+    prLayoutTreeLayout(tree, &viewport, NULL, 0);
     PrRect bounds = prLayoutRectToPx(prLayoutNodeBounds(tree, root, PrLayoutCoordinates_Viewport));
     result |= bounds.right != 100 || bounds.bottom != 0;
     prLayoutTreeDestroy(tree);

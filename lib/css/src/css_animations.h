@@ -366,9 +366,10 @@ struct CssAnimatedTarget {
     const CssComputedStyle* PR_NULLABLE cascaded;
 
     // What `cascaded` computed from, if no animation of a custom property decided it, so that a sampling that gives the
-    // same keeps it: the base style, with a reference, and the values of the properties that the cascade reads, whose
-    // runs `cascadePool` holds. Null `cascadedFrom` keeps nothing.
+    // same keeps it: the base style, with a reference, whether the target was rendered in the top layer, and the values
+    // of the properties that the cascade reads, whose runs `cascadePool` holds. Null `cascadedFrom` keeps nothing.
     const CssComputedStyle* PR_NULLABLE cascadedFrom;
+    bool cascadedTopLayer;
     RawArray<CssAnimatedCascadeValue> cascadeValues;
     CssValuePool cascadePool;
 };

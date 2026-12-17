@@ -1116,6 +1116,39 @@ PrStatus prDomDocumentSetBody(PrDomDocument* document, PrDomElement* PR_NULLABLE
 // (html/#dom-document-head).
 PrDomElement* PR_NULLABLE prDomDocumentHead(PrDomDocument* document);
 
+// Returns the document's top layer (css-position-4/#document-top-layer) and writes the number of its elements to
+// `count`: the elements that render above the rest of the document, the last on top, such as HTML's modal dialogs. An
+// element whose removal is pending stays among them while its overlay keeps it rendered there (prDomElementInTopLayer).
+// The list is valid until the document next changes.
+PrDomElement* PR_NONNULL const* PR_NULLABLE prDomDocumentTopLayer(const PrDomDocument* document, uint32_t* count);
+
+// Returns true if the element is in its document's top layer and not pending removal
+// (css-position-4/#in-the-top-layer).
+bool prDomElementInTopLayer(const PrDomElement* element);
+
+// The changes to a document's top layer that a language makes for its elements, as HTML does for its modal dialogs.
+// Each is reported to what presents the document, which renders an element in the top layer while its overlay is auto
+// (css-position-4/#overlay). The language keeps whatever else the element's showing means, such as which pseudo-classes
+// it matches.
+//
+// prDomElementAddToTopLayer adds the element to the top of its document's top layer
+// (css-position-4/#add-an-element-to-the-top-layer). An element that the top layer holds pending removal moves to the
+// top and is no longer pending. Returns InvalidState for an element that is not connected, or that is in the top layer
+// and not pending removal.
+//
+// prDomElementRequestTopLayerRemoval requests the element's removal from the top layer
+// (css-position-4/#request-an-element-to-be-removed-from-the-top-layer). The element stays there, pending removal,
+// until the rendering update processes the removals: while its overlay keeps it rendered there, as an overlay
+// transition does, and no longer. Returns InvalidState for an element that is not in the top layer, or that is pending
+// removal already.
+//
+// prDomElementRemoveFromTopLayer removes the element from the top layer at once, pending removal or not
+// (css-position-4/#remove-an-element-from-the-top-layer-immediately). Returns InvalidState for an element that the top
+// layer does not hold. An element that leaves its document leaves the top layer at once.
+PrStatus prDomElementAddToTopLayer(PrDomElement* element);
+PrStatus prDomElementRequestTopLayerRemoval(PrDomElement* element);
+PrStatus prDomElementRemoveFromTopLayer(PrDomElement* element);
+
 // Returns the document's doctype, which is its first child that is a doctype, or null (dom/#dom-document-doctype).
 PrDomDocumentType* PR_NULLABLE prDomDocumentDoctype(PrDomDocument* document);
 

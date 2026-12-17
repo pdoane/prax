@@ -284,10 +284,10 @@ inline bool layoutPositionIsOutOfFlow(PrLayoutPosition position) {
 }
 
 // Returns true if the box of the node is out of flow (css-position-3/#abspos-layout). This is an element whose position
-// is absolute, fixed or running, other than the root, which is laid out as static whatever its position
-// (CSS2/#dis-pos-flo).
+// is absolute, fixed or running, other than a document's root, which is laid out as static whatever its position
+// (CSS2/#dis-pos-flo). A box of the top layer is out of flow in the initial containing block (prLayoutTreeLayout).
 inline bool layoutIsOutOfFlow(const LayoutTree* tree, LayoutNodeIndex node) {
-    return layoutTreeNode(tree, node).positioned && node != tree->root;
+    return layoutTreeNode(tree, node).positioned && !layoutIsDocumentRoot(tree, node);
 }
 
 // Returns true if the position of the node is fixed, which places its box against the viewport if no ancestor holds it
@@ -1033,7 +1033,7 @@ inline LayoutNodeIndex layoutContainerBox(LayoutNodeIndex container) {
 }
 
 // Returns true if the box of `node` clips its content in an axis (layoutClips). Only the block box of an element can
-// clip, and the root does not, because its overflow belongs to the viewport.
+// clip, and a document's root does not, because its overflow belongs to its viewport (layoutIsDocumentRoot).
 bool layoutNodeClips(const LayoutTree* tree, LayoutNodeIndex node);
 
 // Returns true if the box of `node` is sticky positioned, so that it paints in a container of its own that moves it by

@@ -54,6 +54,10 @@ constexpr DomDocumentHooks kDomHooks = {
             cssPresentationFieldChanged(presentationOf(context), element);
         }
     },
+    .topLayerChanged = [](void* PR_NULLABLE context, PrDomElement* element) {
+        if (domIsConnected(element))
+            cssPresentationTopLayerChanged(presentationOf(context), element);
+    },
     .metaChanged = [](void* PR_NULLABLE context, PrDomDocument*) { cssPresentationMetaChanged(presentationOf(context)); },
     .resourceLoaded =
         [](void* PR_NULLABLE context, PrDomDocument*) { cssPresentationResourceLoaded(presentationOf(context)); },

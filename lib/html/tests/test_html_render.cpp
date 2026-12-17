@@ -25,6 +25,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "css/src/css_presentation.h"
+#include "dom/src/dom_node.h"
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
@@ -122,6 +123,9 @@ struct Page {
         defaultFont = prTextFontCreate(&defaultFontDesc);
         document = prHtmlDomParserParseFromString(nullptr, html, PrHtmlDomParserSupportedType_TextHtml);
         agent = prDomAgentCreate(manualClock(), &agentOptions);
+        // The document stands for a window's, whose clock the events that the engine fires for it, such as focus
+        // events, read.
+        document->clock = prDomAgentClock(agent);
         uint32_t htmlCount = 0;
         const PrCssUserAgentSheet* htmlSheets = prHtmlUserAgentSheets(&htmlCount);
         Array<PrCssUserAgentSheet> all;
@@ -501,9 +505,9 @@ Painted paintedAtTwoTimes(const char* html) {
 }
 
 // Makes a script's animation of `target`'s property `name` from `start` to `end` over `duration`, on the document's
-// timeline.
+// timeline, or of its pseudo-element that `pseudoElement` names.
 PrCssAnimation* animate(Page& page, PrDomElement* target, const char* name, const char* start, const char* end,
-        double duration, PrCssFillMode fill) {
+        double duration, PrCssFillMode fill, const char* pseudoElement = "") {
     const PrCssKeyframeProperty from[] = {{name, start}};
     const PrCssKeyframeProperty to[] = {{name, end}};
     const PrCssKeyframe frames[] = {
@@ -532,11 +536,31 @@ PrCssAnimation* animate(Page& page, PrDomElement* target, const char* name, cons
     timing.duration = duration;
     timing.fill = fill;
     PrCssKeyframeEffect* effect = nullptr;
-    REQUIRE(prCssKeyframeEffectCreate(page.document, target, PrStringView{}, frames, 2, &timing, &effect) ==
-        PrStatus_Ok);
+    PrStringView pseudo = *pseudoElement != 0 ? PrStringView{pseudoElement} : PrStringView{};
+    REQUIRE(prCssKeyframeEffectCreate(page.document, target, pseudo, frames, 2, &timing, &effect) == PrStatus_Ok);
     PrCssAnimation* animation = prCssAnimationCreate(page.document, effect, prCssDocumentTimeline(page.document));
     prCssKeyframeEffectRelease(effect);
     return animation;
+}
+
+// Returns the box of the ::backdrop of the element with `id`, or kPrLayoutNodeNone.
+PrLayoutNode backdropBox(Page& page, const char* id) {
+    const PrCssPresentation* presentation = page.presentation;
+    uint32_t at = cssPresentationNodeEntry(presentation, prDomElementAsNode(byId(page, id)));
+    const CssPresentationPseudo* pseudo = at != kHashMissing ? presentation->entries.data[at].pseudos[kBackdropPseudo] : nullptr;
+    uint32_t own = pseudo != nullptr ? cssPresentationNodeEntry(presentation, pseudo) : kHashMissing;
+    return own != kHashMissing ? presentation->entries.data[own].layoutNode : PrLayoutNode(kPrLayoutNodeNone);
+}
+
+// Returns true if the document's top layer holds the element, pending removal or not.
+bool topLayerHolds(PrDomDocument* document, const PrDomElement* element) {
+    uint32_t count = 0;
+    PrDomElement* const* layer = prDomDocumentTopLayer(document, &count);
+    return Span(layer, count).contains(element);
+}
+
+bool topLayerHolds(Page& page, const char* id) {
+    return topLayerHolds(page.document, byId(page, id));
 }
 
 // Makes a script's animation of `target`'s width from 10px to 110px over `duration`, on the document's timeline.
@@ -5665,6 +5689,49 @@ TEST_CASE("a host that steps its own clock runs transitions frame by frame") {
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("the rendering update removes a closed dialog from the top layer once its transition out ends") {
+    Page fonts("");
+    SteppedClock clock;
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    host.context = &clock;
+    host.clock = &clock.reading;
+    host.font = fonts.defaultFont;
+    host.shaper = fonts.shaper;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    // A closed dialog's display is none, which it transitions with its overlay to stay rendered.
+    REQUIRE(prHtmlPageLoad(page, "<style>dialog { transition: overlay 1s step-end, display 1s step-end;"
+        " transition-behavior: allow-discrete }</style><dialog id=d></dialog><dialog id=e style=transition:none>"
+        "</dialog>", "about:blank", nullptr) == PrStatus_Ok);
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+    PrDomElement* d = prDomNodeGetElementById(prDomDocumentAsNode(document), "d");
+    PrDomElement* e = prDomNodeGetElementById(prDomDocumentAsNode(document), "e");
+    REQUIRE(d != nullptr);
+    REQUIRE(e != nullptr);
+    clock.now = 20;
+    runDue(page);
+    REQUIRE(prHtmlDialogElementShowModal(prHtmlDialogElementQuery(prDomElementAsEventTarget(d))) == PrStatus_Ok);
+    REQUIRE(prHtmlDialogElementShowModal(prHtmlDialogElementQuery(prDomElementAsEventTarget(e))) == PrStatus_Ok);
+    clock.now = 40;
+    runDue(page);
+    clock.now = 1100;
+    runDue(page);
+    prHtmlDialogElementClose(prHtmlDialogElementQuery(prDomElementAsEventTarget(d)), PrStringView{});
+    prHtmlDialogElementClose(prHtmlDialogElementQuery(prDomElementAsEventTarget(e)), PrStringView{});
+    // The dialog without a transition leaves at the end of the next rendering update; the other stays while its overlay
+    // is auto.
+    clock.now = 1120;
+    runDue(page);
+    CHECK(!topLayerHolds(document, e));
+    CHECK(topLayerHolds(document, d));
+    clock.now = 1600;
+    runDue(page);
+    CHECK(topLayerHolds(document, d));
+    clock.now = 2200;
+    runDue(page);
+    CHECK(!topLayerHolds(document, d));
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("a box-shadow transition moves offsets past zero and blends the shadow's colors") {
     Page fonts("");
     SteppedClock clock;
@@ -7889,6 +7956,16 @@ TEST_CASE("a parallel restyle that leaves a new container's content to layout ta
     CHECK(verified(page.presentation));
 }
 
+TEST_CASE("layout's restyle of a size query container's content styles each element once, ::before and all") {
+    // An element with pseudo-elements but no ::backdrop is no element of the top layer, which waits for the layout.
+    Page page("<style>.c { container-type: inline-size; width: 50% } p::before { content: 'x' }"
+        " @container (width > 420px) { p { color: green } }</style><div class=c><p id=a>a</p><p>b</p><p>c</p></div>");
+    PrCssPresentationStats stats = resize(page, 900);
+    CHECK(stats.elementsStyled == 3);
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(verified(page.presentation));
+}
+
 TEST_CASE("a restyle leaves to layout the content of the size query containers whose content layout lays out") {
     // Layout lays out the content of a button, a text control and a select, and that of no replaced element, whose
     // content the restyle then styles.
@@ -8115,47 +8192,109 @@ TEST_CASE("a container that becomes inline as an ancestor's change restyles its 
     CHECK(verified(page.presentation));
 }
 
-TEST_CASE("animated display, position, float and overflow compute as declared ones do, by each other") {
-    Page page("<style>@keyframes inline { to { display: inline } } @keyframes unfloat { to { float: none } }"
-        " @keyframes out { to { position: absolute; float: left } } @keyframes visible { to { overflow-x: visible } }"
-        " #a { position: absolute; animation: inline 10s step-start } #b { display: inline; float: left;"
-        " animation: unfloat 10s step-start } #c { animation: out 10s step-start }"
-        " #o { overflow: hidden; animation: visible 10s step-start }</style>"
-        "<div id=a></div><span id=b></span><span id=c></span><div id=o></div>");
-    frame(page, 0);
-    frame(page, 10);
+TEST_CASE("an element in the top layer is a root, out of every ancestor's clip and containing block") {
+    Page page("<style>body { margin: 0 } #clip { overflow: hidden; position: relative; transform: translateX(100px);"
+        " width: 10px; height: 10px } #t { width: 50px; height: 40px; top: 20px; left: 30px; display: contents }"
+        " #t::backdrop { background: green }</style><div id=clip><div id=t><span>x</span></div></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    update(page);
     CHECK(verified(page.presentation));
-    // An absolutely positioned box's display is blockified, a box that stops floating is not, and one that becomes
-    // absolutely positioned is, and floats no more.
-    CHECK(resolved(page, "a", PrCssProperty_Display) == "block");
-    CHECK(resolved(page, "b", PrCssProperty_Float) == "none");
-    CHECK(resolved(page, "b", PrCssProperty_Display) == "inline");
-    CHECK(resolved(page, "c", PrCssProperty_Position) == "absolute");
-    CHECK(resolved(page, "c", PrCssProperty_Float) == "none");
-    CHECK(resolved(page, "c", PrCssProperty_Display) == "block");
-    // Visible beside hidden computes to auto.
-    CHECK(resolved(page, "o", PrCssProperty_OverflowX) == "auto");
-    // Once the animations end, each box is as it was declared.
-    frame(page, 20000);
-    CHECK(resolved(page, "b", PrCssProperty_Float) == "left");
-    CHECK(resolved(page, "b", PrCssProperty_Display) == "block");
-    CHECK(resolved(page, "c", PrCssProperty_Display) == "inline");
-    CHECK(resolved(page, "o", PrCssProperty_OverflowX) == "hidden");
+    // Its position computes to absolute, and display: contents to block (css-position-4/#top-styling).
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "absolute");
+    CHECK(resolved(page, "t", PrCssProperty_Display) == "block");
+    CHECK(resolved(page, "t", PrCssProperty_Overlay) == "auto");
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == kPrLayoutNodeNone);
+    // The initial containing block holds it.
+    CHECK(page.bounds("t").left == 30.0f);
+    CHECK(page.bounds("t").top == 20.0f);
+    CHECK(page.bounds("t").right == 80.0f);
+    // Its ::backdrop is a root too, fixed and covering the viewport.
+    PrLayoutNode backdrop = backdropBox(page, "t");
+    REQUIRE(backdrop != kPrLayoutNodeNone);
+    CHECK(prLayoutNodeParent(tree, backdrop) == kPrLayoutNodeNone);
+    PrLayoutStyle record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, backdrop));
+    CHECK(prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]).position == PrLayoutPosition_Fixed);
+    PrRect covered = prLayoutRectToPx(prLayoutNodeBounds(tree, backdrop, PrLayoutCoordinates_Viewport));
+    CHECK(covered.left == 0.0f);
+    CHECK(covered.top == 0.0f);
+    CHECK(covered.right == 800.0f);
+    CHECK(covered.bottom == 600.0f);
+    // Leaving the top layer puts it back in its parent's box, as display: contents, and takes its ::backdrop away.
+    CHECK(prDomElementRemoveFromTopLayer(byId(page, "t")) == PrStatus_Ok);
+    update(page);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "t", PrCssProperty_Overlay) == "none");
+    CHECK(page.node("t") == kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    CHECK(!prLayoutNodeIsValid(tree, backdrop));
 }
 
-TEST_CASE("revert-layer rolls an animated value back to the author origin, and the style attribute's back past both") {
-    // The animation origin is a layer of its own for revert-layer, so #a's keyframe rolls back to its style attribute.
-    // An important revert-layer of a style attribute rolls back the element-attached declarations and the animation
-    // origin together (css-cascade-5/#revert-layer), so #b takes its rule's grid.
-    Page page("<style>@keyframes back { to { display: revert-layer } } @keyframes flex { to { display: flex } }"
-        " #a { display: block; animation: back 10s step-start } #b { display: grid; animation: flex 10s step-start }"
-        "</style><span id=a style='display: inline-block'></span><span id=b style='display: revert-layer !important'>"
-        "</span>");
+TEST_CASE("an author's overlay applies to no element, and no animation of overlay does") {
+    Page page("<style>@keyframes a { from { overlay: auto } to { overlay: auto } } #a { overlay: auto !important }"
+        " #b { animation: a 10s } #t { overlay: none !important }</style><div id=a></div><div id=b></div>"
+        "<div id=t></div>");
+    prCssPresentationSetTime(page.presentation, 0);
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    prCssPresentationSetTime(page.presentation, 1000);
+    update(page);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "a", PrCssProperty_Overlay) == "none");
+    CHECK(resolved(page, "b", PrCssProperty_Overlay) == "none");
+    CHECK(resolved(page, "t", PrCssProperty_Overlay) == "auto");
+    CHECK(prLayoutNodeParent(prCssPresentationTree(page.presentation), page.node("t")) == kPrLayoutNodeNone);
+}
+
+TEST_CASE("a keyframe that reverts rolls back to a style that the top layer still decides") {
+    Page page("<style>@keyframes k { from, to { position: revert } } #t { position: relative; animation: k 10s }"
+        "</style><div id=t></div>");
     frame(page, 0);
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "static");
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
     frame(page, 10);
     CHECK(verified(page.presentation));
-    CHECK(resolved(page, "a", PrCssProperty_Display) == "inline-block");
-    CHECK(resolved(page, "b", PrCssProperty_Display) == "grid");
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "absolute");
+}
+
+TEST_CASE("an element in the top layer that leaves the document takes its root with it") {
+    Page page("<style>body { margin: 0 } #t { width: 50px; height: 40px; top: 20px; left: 30px }</style>"
+        "<div id=parent><div id=t></div></div>");
+    PrDomElement* t = byId(page, "t");
+    CHECK(prDomElementAddToTopLayer(t) == PrStatus_Ok);
+    update(page);
+    CHECK(prCssDocumentElementFromPoint(page.document, 40, 30) == t);
+    // The element is disconnected by the time it leaves the top layer, and the roots are laid out again without it.
+    prDomNodeRetain(prDomElementAsNode(t));
+    prDomNodeRemoveChild(prDomElementAsNode(byId(page, "parent")), prDomElementAsNode(t));
+    update(page);
+    CHECK(verified(page.presentation));
+    CHECK(!prDomElementInTopLayer(t));
+    CHECK(prCssDocumentElementFromPoint(page.document, 40, 30) != t);
+    prDomNodeRelease(prDomElementAsNode(t));
+}
+
+TEST_CASE("the boxes of the top layer paint above every other box of the root's, in the order of the top layer") {
+    Page page("<style>body { margin: 0 } div { position: absolute; width: 10px; height: 10px; top: 0; left: 0 }"
+        " #z { z-index: 2147483647 }</style><div id=a></div><div id=b></div><div id=z></div>");
+    CHECK(prDomElementAddToTopLayer(byId(page, "b")) == PrStatus_Ok);
+    CHECK(prDomElementAddToTopLayer(byId(page, "a")) == PrStatus_Ok);
+    update(page);
+    CHECK(verified(page.presentation));
+    PrDomElement* found[3]{};
+    uint32_t count = prCssDocumentElementsFromPoint(page.document, 5, 5, found, 3);
+    REQUIRE(count >= 3);
+    CHECK(found[0] == byId(page, "a"));
+    CHECK(found[1] == byId(page, "b"));
+    CHECK(found[2] == byId(page, "z"));
+    // An element added again moves to the top.
+    CHECK(prDomElementRemoveFromTopLayer(byId(page, "b")) == PrStatus_Ok);
+    CHECK(prDomElementAddToTopLayer(byId(page, "b")) == PrStatus_Ok);
+    update(page);
+    CHECK(verified(page.presentation));
+    count = prCssDocumentElementsFromPoint(page.document, 5, 5, found, 3);
+    REQUIRE(count >= 2);
+    CHECK(found[0] == byId(page, "b"));
+    CHECK(found[1] == byId(page, "a"));
 }
 
 TEST_CASE("a transition of display to none keeps the element rendered while its other transitions run") {
@@ -8201,6 +8340,49 @@ TEST_CASE("a CSS animation runs on while a transition of display carries its ele
     frame(page, 2000);
     frame(page, 3000);
     CHECK(resolved(page, "t", PrCssProperty_Width) == "10px");
+}
+
+TEST_CASE("animated display, position, float and overflow compute as declared ones do, by each other") {
+    Page page("<style>@keyframes inline { to { display: inline } } @keyframes unfloat { to { float: none } }"
+        " @keyframes out { to { position: absolute; float: left } } @keyframes visible { to { overflow-x: visible } }"
+        " #a { position: absolute; animation: inline 10s step-start } #b { display: inline; float: left;"
+        " animation: unfloat 10s step-start } #c { animation: out 10s step-start }"
+        " #o { overflow: hidden; animation: visible 10s step-start }</style>"
+        "<div id=a></div><span id=b></span><span id=c></span><div id=o></div>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    // An absolutely positioned box's display is blockified, a box that stops floating is not, and one that becomes
+    // absolutely positioned is, and floats no more.
+    CHECK(resolved(page, "a", PrCssProperty_Display) == "block");
+    CHECK(resolved(page, "b", PrCssProperty_Float) == "none");
+    CHECK(resolved(page, "b", PrCssProperty_Display) == "inline");
+    CHECK(resolved(page, "c", PrCssProperty_Position) == "absolute");
+    CHECK(resolved(page, "c", PrCssProperty_Float) == "none");
+    CHECK(resolved(page, "c", PrCssProperty_Display) == "block");
+    // Visible beside hidden computes to auto.
+    CHECK(resolved(page, "o", PrCssProperty_OverflowX) == "auto");
+    // Once the animations end, each box is as it was declared.
+    frame(page, 20000);
+    CHECK(resolved(page, "b", PrCssProperty_Float) == "left");
+    CHECK(resolved(page, "b", PrCssProperty_Display) == "block");
+    CHECK(resolved(page, "c", PrCssProperty_Display) == "inline");
+    CHECK(resolved(page, "o", PrCssProperty_OverflowX) == "hidden");
+}
+
+TEST_CASE("revert-layer rolls an animated value back to the author origin, and the style attribute's back past both") {
+    // The animation origin is a layer of its own for revert-layer, so #a's keyframe rolls back to its style attribute.
+    // An important revert-layer of a style attribute rolls back the element-attached declarations and the animation
+    // origin together (css-cascade-5/#revert-layer), so #b takes its rule's grid.
+    Page page("<style>@keyframes back { to { display: revert-layer } } @keyframes flex { to { display: flex } }"
+        " #a { display: block; animation: back 10s step-start } #b { display: grid; animation: flex 10s step-start }"
+        "</style><span id=a style='display: inline-block'></span><span id=b style='display: revert-layer !important'>"
+        "</span>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "a", PrCssProperty_Display) == "inline-block");
+    CHECK(resolved(page, "b", PrCssProperty_Display) == "grid");
 }
 
 TEST_CASE("an absolutely positioned box takes its static position from the display that its animations leave it") {
@@ -8300,5 +8482,253 @@ TEST_CASE("an animated font size computes once, and the keyframes relative to it
     // The root's lengths relative to the root's font are relative to its own.
     CHECK(resolved(page, "r", PrCssProperty_Width) == "400px");
     CHECK(resolved(page, "r", PrCssProperty_Height) == "400px");
+}
+
+TEST_CASE("an animated position and display of an element rendered in the top layer compute as the top layer says") {
+    Page page("<style>@keyframes k { to { position: static; display: contents } } #t { display: block; width: 10px;"
+        " height: 10px; animation: k 10s step-start }</style><div id=t></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    frame(page, 0);
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "absolute");
+    CHECK(resolved(page, "t", PrCssProperty_Display) == "block");
+    CHECK(page.node("t") != kPrLayoutNodeNone);
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == kPrLayoutNodeNone);
+}
+
+TEST_CASE("an element renders in the top layer as its overlay after its transitions says, from the frame it changes") {
+    Page page("<style>body { margin: 0 } #t { display: block; width: 100px; height: 100px; transition: overlay 60s"
+        " step-end; transition-behavior: allow-discrete }</style><div id=x></div><div id=t></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    frame(page, 0);
+    // A transition in holds the overlay at none, so the element renders where it is, styled as it is.
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 10);
+    CHECK(resolved(page, "t", PrCssProperty_Overlay) == "none");
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "static");
+    CHECK(prLayoutNodeParent(tree, page.node("t")) != kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    // The frame in which the overlay flips renders the element and its ::backdrop in the top layer together.
+    frame(page, 70000);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "t", PrCssProperty_Overlay) == "auto");
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "absolute");
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") != kPrLayoutNodeNone);
+    // A transition out holds the overlay at auto: the element pending removal stays rendered there, and processing the
+    // removals keeps it until the transition ends.
+    CHECK(prDomElementRequestTopLayerRemoval(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 70010);
+    CHECK(!prDomElementInTopLayer(byId(page, "t")));
+    CHECK(resolved(page, "t", PrCssProperty_Overlay) == "auto");
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == kPrLayoutNodeNone);
+    cssPresentationProcessTopLayerRemovals(page.presentation);
+    CHECK(topLayerHolds(page, "t"));
+    CHECK(backdropBox(page, "t") != kPrLayoutNodeNone);
+    frame(page, 140000);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "t", PrCssProperty_Overlay) == "none");
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "static");
+    CHECK(prLayoutNodeParent(tree, page.node("t")) != kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    cssPresentationProcessTopLayerRemovals(page.presentation);
+    CHECK(!topLayerHolds(page, "t"));
+    frame(page, 140010);
+}
+
+TEST_CASE("an element pending removal from the top layer without a transition renders where it is at once") {
+    Page page("<style>body { margin: 0 } #t { width: 100px; height: 100px }</style><div id=t></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 0);
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == kPrLayoutNodeNone);
+    CHECK(prDomElementRequestTopLayerRemoval(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 10);
+    CHECK(topLayerHolds(page, "t"));
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "static");
+    CHECK(prLayoutNodeParent(tree, page.node("t")) != kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    cssPresentationProcessTopLayerRemovals(page.presentation);
+    CHECK(!topLayerHolds(page, "t"));
+    frame(page, 20);
+}
+
+TEST_CASE("an element in the top layer renders only where its parent's box would hold it") {
+    Page page("<style>body { margin: 0 } #t { width: 50px; height: 50px }</style>"
+        "<div id=p><div id=q><div id=t></div></div></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 0);
+    CHECK(page.node("t") != kPrLayoutNodeNone);
+    PrLayoutNode backdrop = backdropBox(page, "t");
+    CHECK(backdrop != kPrLayoutNodeNone);
+    // An ancestor of display none renders neither the element nor its ::backdrop (css-position-4/#top-styling), though
+    // their boxes are not among the ancestor's.
+    prDomElementSetAttribute(byId(page, "p"), "style", "display: none");
+    frame(page, 10);
+    CHECK(page.node("t") == kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    CHECK(!prLayoutNodeIsValid(tree, backdrop));
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "absolute");
+    prDomElementSetAttribute(byId(page, "p"), "style", "");
+    frame(page, 20);
+    CHECK(page.node("t") != kPrLayoutNodeNone);
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") != kPrLayoutNodeNone);
+    // An ancestor of display contents has no box, and its parent's box would hold the element.
+    prDomElementSetAttribute(byId(page, "q"), "style", "display: contents");
+    frame(page, 25);
+    CHECK(verified(page.presentation));
+    CHECK(page.node("q") == kPrLayoutNodeNone);
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") != kPrLayoutNodeNone);
+    // A table column renders nothing of its content, which the top layer does not take out of it.
+    prDomElementSetAttribute(byId(page, "q"), "style", "display: table-column");
+    frame(page, 30);
+    CHECK(prLayoutNodeParent(tree, page.node("t")) == page.node("q"));
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    CHECK(resolved(page, "t", PrCssProperty_Position) == "static");
+}
+
+TEST_CASE("a ::backdrop's content generates its box and none of its own") {
+    Page page("<style>#t::backdrop { content: 'text' }</style><div id=t></div>");
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 0);
+    PrLayoutNode backdrop = backdropBox(page, "t");
+    REQUIRE(backdrop != kPrLayoutNodeNone);
+    CHECK(prLayoutNodeFirstChild(prCssPresentationTree(page.presentation), backdrop) == kPrLayoutNodeNone);
+}
+
+TEST_CASE("a ::backdrop whose style queries its element's size is styled at the size that the layout gives it") {
+    Page page("<style>html { overflow: hidden } #t { container-type: size; width: 100px; height: 100px }"
+        " #t::backdrop { background: red } @container (width > 1px) { #t::backdrop { display: none } }</style>"
+        "<div id=t></div>");
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 0);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    // The size changes as the layout gives it, which styles the ::backdrop again and lays it out once more.
+    prDomElementSetAttribute(byId(page, "t"), "style", "width: 0; height: 0");
+    frame(page, 10);
+    CHECK(backdropBox(page, "t") != kPrLayoutNodeNone);
+    prDomElementSetAttribute(byId(page, "t"), "style", "");
+    frame(page, 20);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+}
+
+TEST_CASE("an element of the top layer in a size query container's content is styled after the layout reaches it") {
+    Page page("<style>#c { container-type: size; width: 100px; height: 100px } #t { width: 10px; height: 10px }"
+        " @container (width > 50px) { #t { display: none } }</style><div id=c><div id=t></div></div>");
+    CHECK(prDomElementAddToTopLayer(byId(page, "t")) == PrStatus_Ok);
+    frame(page, 0);
+    CHECK(page.node("t") == kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+    prDomElementSetAttribute(byId(page, "c"), "style", "width: 20px");
+    frame(page, 10);
+    CHECK(page.node("t") != kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") != kPrLayoutNodeNone);
+    prDomElementSetAttribute(byId(page, "c"), "style", "");
+    frame(page, 20);
+    CHECK(page.node("t") == kPrLayoutNodeNone);
+    CHECK(backdropBox(page, "t") == kPrLayoutNodeNone);
+}
+
+TEST_CASE("an animation of a ::backdrop shows in its box") {
+    Page page("<style>#t::backdrop { opacity: 1 }</style><div id=t></div>");
+    PrDomElement* t = byId(page, "t");
+    CHECK(prDomElementAddToTopLayer(t) == PrStatus_Ok);
+    frame(page, 0);
+    PrCssAnimation* animation = animate(page, t, "opacity", "0", "1", 1000, PrCssFillMode_None, "::backdrop");
+    prCssAnimationPlay(animation);
+    frame(page, 0);
+    frame(page, 500);
+    CHECK(resolved(page, "t", PrCssProperty_Opacity, "::backdrop") == "0.5");
+    prCssAnimationRelease(animation);
+}
+
+TEST_CASE("a modal dialog makes the rest of its document inert, to hit tests and to interaction") {
+    Page page("<style>body { margin: 0 } #b { width: 100px; height: 100px } dialog { margin: 0; padding: 0;"
+        " border: 0; inset: auto; top: 200px; left: 200px; width: 50px; height: 50px }"
+        " .bare::backdrop { display: none }</style><div id=b></div><dialog id=d><span id=s>x</span></dialog>");
+    PrDomElement* b = byId(page, "b");
+    PrDomElement* d = byId(page, "d");
+    PrHtmlDialogElement* dialog = prHtmlDialogElementQuery(prDomElementAsEventTarget(d));
+    REQUIRE(dialog != nullptr);
+    frame(page, 0);
+    CHECK(prCssDocumentElementFromPoint(page.document, 10, 10) == b);
+    REQUIRE(prHtmlDialogElementShowModal(dialog) == PrStatus_Ok);
+    frame(page, 10);
+    // The dialog's ::backdrop covers the viewport, and a hit on it is a hit on the dialog.
+    CHECK(prCssDocumentElementFromPoint(page.document, 10, 10) == d);
+    CHECK(prCssDocumentElementFromPoint(page.document, 202, 205) == byId(page, "s"));
+    CHECK(!cssPresentationIsInteractive(page.presentation, b));
+    CHECK(cssPresentationIsInteractive(page.presentation, d));
+    // Without one, the boxes outside the dialog hit as if their pointer-events were none, and the point finds only the
+    // root element, which cssom-view-1/#dom-document-elementsfrompoint gives last whatever is hit.
+    prDomElementSetAttribute(d, "class", "bare");
+    frame(page, 20);
+    PrDomElement* found[4]{};
+    uint32_t count = prCssDocumentElementsFromPoint(page.document, 10, 10, found, 4);
+    CHECK(count == 1);
+    CHECK(found[0] == prDomDocumentElement(page.document));
+    prHtmlDialogElementClose(dialog, PrStringView{});
+    frame(page, 30);
+    cssPresentationProcessTopLayerRemovals(page.presentation);
+    frame(page, 40);
+    CHECK(prCssDocumentElementFromPoint(page.document, 10, 10) == b);
+    CHECK(cssPresentationIsInteractive(page.presentation, b));
+}
+
+TEST_CASE("closing the topmost modal dialog makes the one beneath it block the rest of the document") {
+    Page page("<style>body { margin: 0 } dialog { margin: 0; padding: 0; border: 0; inset: 0; width: 100px;"
+        " height: 100px } #e { left: 200px } dialog::backdrop { display: none }</style><div id=b></div>"
+        "<dialog id=d></dialog><dialog id=e></dialog>");
+    PrHtmlDialogElement* d = prHtmlDialogElementQuery(prDomElementAsEventTarget(byId(page, "d")));
+    PrHtmlDialogElement* e = prHtmlDialogElementQuery(prDomElementAsEventTarget(byId(page, "e")));
+    REQUIRE(prHtmlDialogElementShowModal(d) == PrStatus_Ok);
+    REQUIRE(prHtmlDialogElementShowModal(e) == PrStatus_Ok);
+    frame(page, 0);
+    // The topmost modal dialog blocks the one beneath it.
+    CHECK(prCssDocumentElementFromPoint(page.document, 250, 50) == byId(page, "e"));
+    CHECK(prCssDocumentElementFromPoint(page.document, 50, 50) != byId(page, "d"));
+    CHECK(!cssPresentationIsInteractive(page.presentation, byId(page, "d")));
+    prHtmlDialogElementClose(e, PrStringView{});
+    frame(page, 10);
+    CHECK(prCssDocumentElementFromPoint(page.document, 50, 50) == byId(page, "d"));
+    CHECK(cssPresentationIsInteractive(page.presentation, byId(page, "d")));
+    CHECK(!cssPresentationIsInteractive(page.presentation, byId(page, "b")));
+}
+
+TEST_CASE("a modal dialog is in the top layer while it is open, and a dialog that closes leaves it once not rendered") {
+    Page page("<dialog id=d>d</dialog><dialog id=e>e</dialog>");
+    PrHtmlDialogElement* d = prHtmlDialogElementQuery(prDomElementAsEventTarget(byId(page, "d")));
+    PrHtmlDialogElement* e = prHtmlDialogElementQuery(prDomElementAsEventTarget(byId(page, "e")));
+    REQUIRE(prHtmlDialogElementShowModal(d) == PrStatus_Ok);
+    REQUIRE(prHtmlDialogElementShowModal(e) == PrStatus_Ok);
+    CHECK(prDomElementInTopLayer(byId(page, "d")));
+    bool modal = false;
+    CHECK(prCssElementMatches(byId(page, "d"), ":modal", &modal) == PrStatus_Ok);
+    CHECK(modal);
+    frame(page, 0);
+    // The dialog that closes is pending removal, and is no longer modal.
+    prHtmlDialogElementClose(d, PrStringView{});
+    CHECK(!prDomElementInTopLayer(byId(page, "d")));
+    CHECK(topLayerHolds(page, "d"));
+    CHECK(prCssElementMatches(byId(page, "d"), ":modal", &modal) == PrStatus_Ok);
+    CHECK(!modal);
+    // Shown again before the removals are processed, it moves to the top.
+    REQUIRE(prHtmlDialogElementShowModal(d) == PrStatus_Ok);
+    uint32_t count = 0;
+    PrDomElement* const* layer = prDomDocumentTopLayer(page.document, &count);
+    REQUIRE(count == 2);
+    CHECK(layer[0] == byId(page, "e"));
+    CHECK(layer[1] == byId(page, "d"));
+    prHtmlDialogElementClose(d, PrStringView{});
+    frame(page, 10);
+    cssPresentationProcessTopLayerRemovals(page.presentation);
+    CHECK(!topLayerHolds(page, "d"));
+    CHECK(topLayerHolds(page, "e"));
+    frame(page, 20);
 }
 

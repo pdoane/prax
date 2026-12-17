@@ -358,7 +358,8 @@ bool parsePseudo(PrStringView text, CssPseudo* pseudo, PrRawString* name) {
     }
     if (valid) {
         CssPseudo found = cssSelectorPseudo(selectors, selectors->list.first);
-        bool animated = found == CssPseudo_Before || found == CssPseudo_After || found == CssPseudo_Marker;
+        bool animated = found == CssPseudo_Before || found == CssPseudo_After || found == CssPseudo_Marker ||
+            found == CssPseudo_Backdrop;
         *pseudo = animated ? found : CssPseudo_Count;
         if (*pseudo != CssPseudo_Count) {
             *name = prRawStringCopy(cssPseudoName(*pseudo));
