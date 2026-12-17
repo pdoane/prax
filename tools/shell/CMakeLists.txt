@@ -26,6 +26,10 @@ target_link_libraries(page_host PRIVATE prax::task_select)
 target_link_libraries(page_host PUBLIC prax::semantic PRIVATE prax::http prax::storage prax::net prax::task
                                                                prax::dom prax::dom_js)
 target_link_libraries(page_host PRIVATE prax::file harness_files harness_resources)
+if(WIN32)
+    # The server's control (server_control.cpp) reaches the server over Winsock and lists the process's connections.
+    target_link_libraries(page_host PRIVATE ws2_32 iphlpapi)
+endif()
 
 add_executable(pr_shell shell.cpp)
 target_link_libraries(pr_shell PRIVATE prax::gpu_select harness_png harness_streams page_host prax::draw_select

@@ -9,6 +9,7 @@
 
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
+#include "tools/harness/wait.h"
 
 #include "tools/harness/test.h"
 
@@ -31,13 +32,14 @@ struct Fixture {
     PrByteView anchor;
 };
 
-// Opens the fixture's source as `desc` describes it, over the fixture's network and TLS, trusting the peer's CA.
-bool open(Fixture* fixture, PrHttpDesc desc = {}) {
+// Opens the fixture's source as `desc` describes it, over the fixture's network on `clock` and its TLS, trusting the
+// peer's CA.
+bool open(Fixture* fixture, PrHttpDesc desc = {}, const PrClock* clock = manualClock()) {
     if (!netPeerOpen(&fixture->peer)) {
         FAIL("the tests of lib/http need tools/harness/net_peer.py's servers: ./dev.sh test http");
         return false;
     }
-    fixture->net = prNetSocketsCreate(systemClock());
+    fixture->net = prNetSocketsCreate(clock);
     fixture->tls = prTlsCreate(PrTlsBackend_Default, fixture->net);
     fixture->anchor = prBlobBytes(fixture->peer.ca);
     desc.net = fixture->net;
@@ -123,6 +125,55 @@ void run(Fixture* fixture, Probe* probe, PrStringView url, PrStringView method =
     prNetPost(fixture->net, startProbe, probe);
     netLatchWait(&probe->done);
     netLatchReset(&probe->done);
+}
+
+// Moves the network's clock ahead by `milliseconds`, and returns once the loop ran the timers that came due.
+void advance(Fixture* fixture, PrClock* clock, double milliseconds) {
+    prClockManualAdvance(clock, milliseconds);
+    prNetClockMoved(fixture->net);
+    // The loop runs the timers that are due after each turn's tasks, so a turn after the one that saw the clock move
+    // runs after them.
+    prNetPostBlocking(fixture->net, [](void* PR_NULLABLE) {}, nullptr);
+    prNetPostBlocking(fixture->net, [](void* PR_NULLABLE) {}, nullptr);
+}
+
+// Starts an exchange for `url` without waiting for it to end.
+void start(Fixture* fixture, Probe* probe, PrStringView url) {
+    probe->http = fixture->http;
+    probe->url = url;
+    netLatchInit(&probe->done);
+    prNetPostBlocking(fixture->net, startProbe, probe);
+}
+
+// Returns whether `holds` returns true of the probe, which it reads on the loop, as the loop writes it.
+template <typename Holds>
+bool onLoop(Fixture* fixture, Holds holds) {
+    struct Call {
+        Holds* holds;
+        bool result;
+    } call{.holds = &holds, .result = false};
+    prNetPostBlocking(fixture->net, [](void* PR_NULLABLE context) {
+        Call* c = static_cast<Call*>(context);
+        c->result = (*c->holds)();
+    }, &call);
+    return call.result;
+}
+
+// Checks that the exchange that `probe` started, whose server went silent, fails as its timeout passes and not before.
+// The timeout counts from the client's last progress, no earlier than the time that the clock reads now. The client may
+// still be connecting or writing its request once the clock is short of the timeout by a millisecond, so the clock then
+// moves by the timeout until the exchange fails.
+void checkTimesOut(Fixture* fixture, PrClock* clock, Probe* probe, double timeout) {
+    advance(fixture, clock, timeout - 1);
+    CHECK(onLoop(fixture, [&] { return probe->exchange != nullptr; }));
+    waitUntil([&] {
+        advance(fixture, clock, timeout);
+        return onLoop(fixture, [&] { return probe->exchange == nullptr; });
+    });
+    netLatchWait(&probe->done);
+    netLatchReset(&probe->done);
+    CHECK(probe->events.last() == PrHttpEvent_Fail);
+    CHECK(probe->error == PrNetError_TimedOut);
 }
 
 String headerOf(const Probe& probe, const char* name) {
@@ -226,6 +277,68 @@ TEST_CASE("http: a connection that the server keeps open carries the next reques
     Probe after{};
     run(&fixture, &after, urlOf(fixture.peer.http, "/hello"));
     CHECK(headerOf(after, "X-Requests") == "1");
+    reset(&fixture);
+}
+
+TEST_CASE("http: a connection idle for the idle timeout closes, and one idle for less carries the next request") {
+    TestClock clock;
+    Fixture fixture{};
+    if (!open(&fixture, {.idleTimeout = 1000}, clock.get()))
+        return;
+    String url = urlOf(fixture.peer.http, "/hello");
+    Probe first{};
+    run(&fixture, &first, url);
+    advance(&fixture, clock.get(), 999);
+    Probe kept{};
+    run(&fixture, &kept, url);
+    CHECK(headerOf(kept, "X-Requests") == "2");
+    // The connection's idle time starts again as each exchange leaves it.
+    advance(&fixture, clock.get(), 999);
+    advance(&fixture, clock.get(), 1);
+    Probe after{};
+    run(&fixture, &after, url);
+    CHECK(headerOf(after, "X-Requests") == "1");
+    reset(&fixture);
+}
+
+TEST_CASE("http: a new connection past the total closes the connection idle longest, of any origin") {
+    const PrHttpHostRule rule{.host = "*.peer.test", .target = "localhost"};
+    Fixture fixture{};
+    if (!open(&fixture, {.hostRules = &rule, .hostRuleCount = 1, .totalConnections = 2}))
+        return;
+    String a = format("http://a.peer.test:{}/hello", fixture.peer.http);
+    String b = format("http://b.peer.test:{}/hello", fixture.peer.http);
+    String c = format("http://c.peer.test:{}/hello", fixture.peer.http);
+    Probe first{};
+    run(&fixture, &first, a);
+    Probe second{};
+    run(&fixture, &second, b);
+    // The connection to a.peer.test has been idle longest, so c.peer.test's takes its place.
+    Probe third{};
+    run(&fixture, &third, c);
+    CHECK(third.status == 200);
+    Probe kept{};
+    run(&fixture, &kept, b);
+    CHECK(headerOf(kept, "X-Requests") == "2");
+    Probe closed{};
+    run(&fixture, &closed, a);
+    CHECK(headerOf(closed, "X-Requests") == "1");
+    reset(&fixture);
+}
+
+TEST_CASE("http: exchanges past the total wait for a connection to be idle") {
+    Fixture fixture{};
+    if (!open(&fixture, {.connectionsPerOrigin = 4, .totalConnections = 1}))
+        return;
+    // A 304 has no content, so its connection is idle as its head arrives.
+    Abandoned batch{.http = fixture.http, .url = urlOf(fixture.peer.http, "/not-modified"), .count = 8};
+    netLatchInit(&batch.done);
+    prNetPost(fixture.net, startAbandoned, &batch);
+    netLatchWait(&batch.done);
+    netLatchReset(&batch.done);
+    CHECK(batch.answered == batch.count);
+    // One connection carried every exchange.
+    CHECK(batch.reused == batch.count - 1);
     reset(&fixture);
 }
 
@@ -407,19 +520,21 @@ TEST_CASE("http: a host rule connects a host elsewhere, and the request keeps it
 
 TEST_CASE("http: a server that goes silent before its response or in its content fails the exchange in time") {
     Fixture fixture{};
-    if (!open(&fixture, {.timeout = 300}))
+    TestClock clock;
+    if (!open(&fixture, {.timeout = 300}, clock.get()))
         return;
+    // The server reads the request and never answers.
     Probe unanswered{};
-    run(&fixture, &unanswered, urlOf(fixture.peer.http, "/unanswered"));
+    start(&fixture, &unanswered, urlOf(fixture.peer.http, "/unanswered"));
+    checkTimesOut(&fixture, clock.get(), &unanswered, 300);
     CHECK(unanswered.events.count() == 1);
-    CHECK(unanswered.events.last() == PrHttpEvent_Fail);
-    CHECK(unanswered.error == PrNetError_TimedOut);
+    // The server answers half of the content and goes silent.
     Probe stalled{};
-    run(&fixture, &stalled, urlOf(fixture.peer.http, "/stalled"));
+    start(&fixture, &stalled, urlOf(fixture.peer.http, "/stalled"));
+    waitUntil([&] { return onLoop(&fixture, [&] { return stalled.received == "half-"; }); });
+    checkTimesOut(&fixture, clock.get(), &stalled, 300);
     CHECK(stalled.status == 200);
     CHECK(stalled.received == "half-");
-    CHECK(stalled.events.last() == PrHttpEvent_Fail);
-    CHECK(stalled.error == PrNetError_TimedOut);
     // The source goes on with other exchanges.
     Probe hello{};
     run(&fixture, &hello, urlOf(fixture.peer.http, "/hello"));

@@ -12,9 +12,9 @@ requests share across its ports, in its own memory. A server serves one client a
 
 Server(checkout, aliases) starts the server and waits until it answers. `aliases` maps a URL path that ends in '/' to
 a directory that the server serves there too, with the checkout's handlers. Its `ports` are wptserve's ports by scheme,
-alive() says whether its process still runs, and stop() ends it. Run as a script,
-`wpt_serve.py <checkout> [<aliases as JSON> [clocked]]` is the server itself, which prints one line `WPT-SERVE <json>`
-with its ports once it listens on them, and runs until its stdin ends.
+alive() says whether its process still runs, and stop() ends it, as stop(servers) ends several at once. Run as a
+script, `wpt_serve.py <checkout> [<aliases as JSON> [clocked]]` is the server itself, which prints one line
+`WPT-SERVE <json>` with its ports once it listens on them, and runs until its stdin ends.
 `wpt_serve.py --around <checkout> <command>...` starts the server, runs the command with `--wpt-server <http port>
 <https port>` added to its arguments, and stops the server once the command ends, with the command's status.
 
@@ -27,14 +27,23 @@ what they do. A request's sleep, as a pipe's or a handler's, then waits until th
 virtual clock (pr_shell --server-control) moves its clock for the sleep by as long as the sleep asks, and for nothing
 else that the server does, so that what a page does depends on what the server does on purpose and not on how long it
 takes.
+
+A clocked server also holds its client to closing the connections that it leaves idle. The client says where its
+network's clock stands (`time`), and a connection that the client has left without a request for twice the idle timeout
+that the client names, on that clock, is one that the client failed to close: the server records it, with its origin
+and its last request, and closes it. The client asks for what the server recorded (Server.idle_failures), which says
+that the client's network leaks connections, and a run that leaks them runs out of the machine's descriptors.
 """
 
+import collections
 import http.server
 import json
 import os
 import queue
+import select
 import shutil
 import socket
+import ssl
 import socketserver
 import struct
 import subprocess
@@ -85,6 +94,7 @@ class Server:
         command = [interpreter, os.path.abspath(__file__), checkout, json.dumps(aliases or {})]
         if clocked:
             command.append("clocked")
+        self.asking = None          # the connection to the control that asks for its failures (idle_failures)
         for _ in range(STARTS):
             self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                                             text=True, env=environment)
@@ -119,13 +129,45 @@ class Server:
     def alive(self):
         return self.process.poll() is None
 
-    def stop(self):
-        self.process.stdin.close()
+    def idle_failures(self):
+        """Returns each connection that the server's control found its client to have left idle without end, as a line
+        that names its origin and its last request, since the last call, and forgets them. Returns an empty list if the
+        server is not clocked or cannot be asked."""
+        if self.control is None:
+            return []
         try:
-            self.process.wait(timeout=10)
+            if self.asking is None:
+                self.asking = socket.create_connection(("127.0.0.1", self.control))
+                self.answers = self.asking.makefile("r", encoding="utf-8")
+            self.asking.sendall(b"failures\n")
+            count = int(self.answers.readline())
+            return [self.answers.readline().rstrip("\n") for _ in range(count)]
+        except (OSError, ValueError):
+            self.close_asking()
+            return []
+
+    def close_asking(self):
+        if self.asking is not None:
+            self.answers.close()
+            self.asking.close()
+        self.asking = None
+
+    def stop(self):
+        stop([self])
+
+
+def stop(servers):
+    """Stops each of `servers`, all at once."""
+    for server in servers:
+        server.close_asking()
+        server.process.stdin.close()
+    deadline = time.monotonic() + 10
+    for server in servers:
+        try:
+            server.process.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            self.process.kill()
-            self.process.wait()
+            server.process.kill()
+            server.process.wait()
 
 
 def answers(port):
@@ -223,22 +265,52 @@ def serve_responses_whole():
 # whose client has gone ends.
 UNWOKEN = 120
 
+# How many times the idle timeout that a client names a connection may stay idle on its clock before the server takes
+# the client to have failed to close it (Control). The client's reports of its clock reach the server apart from its
+# requests, so the server can see a request end before it sees the time at which the client sent it; the margin
+# covers how far the client's clock can move in between.
+IDLE_LIMIT = 2
+
+# How long, in seconds of the system's time, the server waits for a connection that it finds idle past IDLE_LIMIT to
+# close before it records the connection. The client's network says the time once it has begun to close what it held
+# idle by then, and a network whose TLS runs on the platform's own threads (Network.framework) finishes the close there,
+# after the client says the time. The wait decides only whether a close that the client began arrives; the clock that
+# the client says measures whether the connection was idle too long.
+CLOSING = 5
+
+# A connection of the server (Control.connections): its socket, the origin and target of its last request, and the time
+# on its client's network clock at which it last became idle, or None while it carries a request.
+Held = collections.namedtuple("Held", "socket origin target idle")
+
 
 class Control:
     """Where the server's requests say what they do, and where its client asks, so that the client's clock moves for a
     request only while the request waits on purpose, as a handler or a pipe sleeps, and by as long as the sleep asks.
+    It also holds the client to closing what it leaves idle.
 
     A request begins and ends (begin, end), by the port of its client's connection, and a sleep of the request (sleep)
     waits until the client wakes it or UNWOKEN passes. The client connects to the control's port, and asks after its
     connections (`ask <port>...`), whose answer is a line for each request of them that the server handles, after a
-    line with their number: `<port> busy <target>`, or `<port> sleep <id> <seconds> <target>`. It wakes a sleep with
-    `wake <id>`. A client asks after its own connections, so that the requests of a client that came before it, which
-    may still run, do not stop its clock."""
+    line with their number: `<port> busy <target>`, or `<port> sleep <id> <milliseconds> <target>`. It wakes a sleep
+    with `wake <id>`. A client asks after its own connections, so that the requests of a client that came before it,
+    which may still run, do not stop its clock.
+
+    A client says where its network's clock stands with `time <milliseconds> <idle timeout>`, once its network has
+    begun to close each connection that it held idle for the idle timeout by then, or with `settle`, which is answered
+    `settled` once the server has judged its connections by the time. A connection of the server is idle from when
+    it opens or its last request ends, at the time that its client last said, until its next request begins, and one
+    idle for IDLE_LIMIT idle timeouts is recorded and closed. `failures` answers with a line with their number and a
+    line for each, and forgets them. The server serves one client at a time, which says the time on a clock that started
+    with it, so a time before the last one said is a new client's: each idle connection's time starts again there, and
+    the connections that the client before it left close as its process ends."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.requests = {}     # by client port: None while busy, or the sleep (id, seconds, event)
         self.paths = {}        # by client port: the request's target, which the answers to asks name
+        self.connections = {}  # by client port: what the server holds of each of its connections (Held)
+        self.time = 0.0        # where the client last said that its network's clock stood
+        self.failures = []     # the connections that the client left idle without end, since the last `failures`
         self.ids = 0
         control = self
 
@@ -255,15 +327,67 @@ class Control:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def begin(self, port, target):
+    def opened(self, port, connection):
+        with self.lock:
+            self.connections[port] = Held(connection, "", "", self.time)
+
+    def closed(self, port):
+        with self.lock:
+            self.connections.pop(port, None)
+
+    def begin(self, port, target, origin):
         with self.lock:
             self.requests[port] = None
             self.paths[port] = target
+            held = self.connections.get(port)
+            if held is not None:
+                self.connections[port] = Held(held.socket, origin, target, None)
 
     def end(self, port):
         with self.lock:
             self.requests.pop(port, None)
             self.paths.pop(port, None)
+            held = self.connections.get(port)
+            if held is not None:
+                self.connections[port] = held._replace(idle=self.time)
+
+    def check_idle(self, now, timeout):
+        """Records and closes each connection idle for IDLE_LIMIT times `timeout` at the client's time `now`, unless its
+        client has closed it or sent on it."""
+        with self.lock:
+            if now < self.time:
+                self.connections = {port: held if held.idle is None else held._replace(idle=now)
+                                    for port, held in self.connections.items()}
+            self.time = now
+            overdue = [(port, held) for port, held in self.connections.items()
+                       if held.idle is not None and now - held.idle > IDLE_LIMIT * timeout]
+        deadline = time.monotonic() + CLOSING
+        while overdue:
+            with self.lock:
+                overdue = [(port, held) for port, held in overdue
+                           if self.connections.get(port) is held and quiet(held.socket)]
+            left = deadline - time.monotonic()
+            if not overdue or left <= 0:
+                break
+            # A socket whose client closes it or sends on it becomes readable, which the connection's own thread may
+            # take first, and may close, so the wait is short and the connections are looked at again.
+            try:
+                select.select([held.socket for _, held in overdue], [], [], min(left, 0.05))
+            except (OSError, ValueError):
+                pass
+        for port, held in overdue:
+            with self.lock:
+                if self.connections.get(port) is not held:
+                    continue
+                self.connections[port] = held._replace(idle=None)
+                self.failures.append("%s: a connection idle for %.0f ms of its client's clock, past twice its idle "
+                                     "timeout of %.0f ms, after %s"
+                                     % (held.origin or "a connection", now - held.idle, timeout,
+                                        held.target or "no request"))
+            try:
+                held.socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
     def sleep(self, port, seconds):
         """Returns once the client wakes the request's sleep of `seconds`, or UNWOKEN passes."""
@@ -279,6 +403,13 @@ class Control:
     def command(self, words):
         """Does what a client's line says, and returns its answer, or None."""
         kind, arguments = words[0], words[1:]
+        if kind in ("time", "settle"):
+            self.check_idle(float(arguments[0]), float(arguments[1]))
+            return "settled\n" if kind == "settle" else None
+        if kind == "failures":
+            with self.lock:
+                found, self.failures = self.failures, []
+            return "".join(line + "\n" for line in [str(len(found))] + found)
         if kind == "wake":
             wanted = int(arguments[0])
             with self.lock:
@@ -291,9 +422,19 @@ class Control:
                 found = [(port, self.requests[port], self.paths.get(port, "?")) for port in map(int, arguments)
                          if port in self.requests]
             lines = ["%d busy %s" % (port, path) if state is None else
-                     "%d sleep %d %r %s" % (port, state[0], state[1], path) for port, state, path in found]
+                     "%d sleep %d %r %s" % (port, state[0], state[1] * 1000, path) for port, state, path in found]
             return "".join(line + "\n" for line in [str(len(lines))] + lines)
         return None
+
+
+def quiet(connection):
+    """Returns true if the connection's client has neither closed it nor sent on it: its socket, below any TLS, has
+    nothing to read. A closed socket is not quiet."""
+    try:
+        readable, _, _ = select.select([connection], [], [], 0)
+    except (OSError, ValueError):
+        return False
+    return not readable
 
 
 def report_requests(control):
@@ -321,7 +462,9 @@ def report_requests(control):
     def handle(self, request_line_is_valid):
         local.port = self.client_address[1]
         local.ahead = 0.0
-        control.begin(local.port, self.path.split()[0] if self.path.split() else "?")
+        scheme = "https" if isinstance(self.connection, ssl.SSLSocket) else "http"
+        control.begin(local.port, self.path.split()[0] if self.path.split() else "?",
+                      "%s://%s" % (scheme, self.headers.get("Host", "?")))
         try:
             handled(self, request_line_is_valid)
         finally:
@@ -336,26 +479,33 @@ def report_requests(control):
         control.sleep(local.port, float(seconds))
         local.ahead += max(0.0, seconds - (system["perf_counter"]() - started))
 
+    def setup(self):
+        opened(self)
+        control.opened(self.client_address[1], self.connection)
+
+    def finish(self):
+        control.closed(self.client_address[1])
+        finished(self)
+
     handled = server.BaseWebTestRequestHandler.finish_handling_h1
+    opened = server.BaseWebTestRequestHandler.setup
+    finished = server.BaseWebTestRequestHandler.finish
     server.BaseWebTestRequestHandler.finish_handling_h1 = handle
+    server.BaseWebTestRequestHandler.setup = setup
+    server.BaseWebTestRequestHandler.finish = finish
     clock.sleep = sleep_for
 
 
 def start_servers(logger, config, routes):
-    """Starts a server of each of SCHEMES on each of its ports, each on threads of the process, and returns them."""
+    """Starts a server of each of SCHEMES on each of its ports, each on threads of the process."""
     from tools.serve import serve
     starts = {"http": serve.start_http_server, "http-local": serve.start_http_server,
               "http-public": serve.start_http_server, "https": serve.start_https_server,
               "https-local": serve.start_https_server, "https-public": serve.start_https_server,
               "ws": serve.start_ws_server, "wss": serve.start_wss_server}
-    servers = []
     for scheme in SCHEMES:
         for port in config.ports[scheme]:
-            server = starts[scheme](logger, config.server_host, port, config.paths, routes, config.bind_address,
-                                    config)
-            server.start()
-            servers.append(server)
-    return servers
+            starts[scheme](logger, config.server_host, port, config.paths, routes, config.bind_address, config).start()
 
 
 def main():
@@ -385,15 +535,18 @@ def main():
     try:
         with serve.build_config(logger, os.path.join(checkout, "config.json"), config_path=overrides) as config:
             routes = vendor_routes(logger, config.aliases, config).get_routes()
-            servers = start_servers(logger, config, routes)
+            start_servers(logger, config, routes)
             print(MARKER + json.dumps({"ports": {scheme: config.ports[scheme] for scheme in SCHEMES},
                                        "control": control and control.port}), file=announce, flush=True)
             announce.close()
             wait_for_stdin_end()
-            for server in servers:
-                server.stop()
     finally:
         os.unlink(overrides)
+    # The process ends with its servers, whose sockets the system closes, rather than stopping each server in turn,
+    # which waits out each server's poll. Nothing that the servers hold outlives the process.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 def wait_for_stdin_end():

@@ -267,7 +267,7 @@ their rows; the diff of a change to it is what the change did.
 | quirks/historical                                   |       2/2 |           2/2 |  100.0% |
 | quirks/text-decoration-doesnt-propagate-into-tables |       2/2 |           1/2 |   50.0% |
 | quirks/unitless-length                              |       6/6 |     4638/4819 |   96.2% |
-| requestidlecallback                                 |     18/20 |         56/58 |   96.5% |
+| requestidlecallback                                 |     18/20 |         57/58 |   98.2% |
 | secure-contexts                                     |       6/8 |         39/58 |   67.2% |
 | webmessaging                                        |     42/47 |         56/64 |   87.5% |
 | webmessaging/broadcastchannel                       |      7/12 |          0/45 |    0.0% |
@@ -286,7 +286,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8665/9795 | 132034/158996 |   83.0% |
+| **total**                                           | 8665/9795 | 132035/158996 |   83.0% |
 
 ## infrastructure
 
@@ -348,7 +348,7 @@ their rows; the diff of a change to it is what the change did.
 | FileAPI/url                        |     11/13 |       75/97 |   77.3% |
 | beacon                             |       6/6 |       60/64 |   93.7% |
 | beacon/headers                     |     10/10 |       23/24 |   95.8% |
-| cors                               |     26/26 |     260/414 |   62.8% |
+| cors                               |     26/26 |     262/414 |   63.2% |
 | fetch/api                          |   180/193 |   1978/2588 |   76.4% |
 | fetch/compression-dictionary       |     26/31 |       8/103 |    7.7% |
 | fetch/connection-pool              |       1/1 |         0/9 |    0.0% |
@@ -360,9 +360,9 @@ their rows; the diff of a change to it is what the change did.
 | fetch/cross-origin-resource-policy |       9/9 |       48/48 |  100.0% |
 | fetch/data-urls                    |       3/3 |     120/161 |   74.5% |
 | fetch/h1-parsing                   |     20/20 |     159/234 |   67.9% |
-| fetch/http-cache                   |     14/15 |     106/143 |   74.1% |
+| fetch/http-cache                   |     14/15 |     107/143 |   74.8% |
 | fetch/images                       |       1/1 |         1/1 |  100.0% |
-| fetch/metadata                     |     53/87 |    451/1519 |   29.6% |
+| fetch/metadata                     |     53/87 |    452/1523 |   29.6% |
 | fetch/nosniff                      |       6/6 |       55/65 |   84.6% |
 | fetch/orb                          |     10/14 |      82/147 |   55.7% |
 | fetch/origin                       |       0/1 |         2/2 |  100.0% |
@@ -396,21 +396,21 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2344/2581 | 11327/18489 |   61.2% |
+| **total**                          | 2344/2581 | 11331/18493 |   61.2% |
 
 ## performance
 
 | Module                         |   Files |     Tests | Passing |
 |--------------------------------|--------:|----------:|--------:|
-| hr-time                        |   11/13 |     44/52 |   84.6% |
+| hr-time                        |   13/13 |     47/52 |   90.3% |
 | navigation-timing              |   55/58 |   414/454 |   91.1% |
 | performance-timeline           |   30/38 |   104/117 |   88.8% |
-| resource-timing                |  84/101 |   665/924 |   71.9% |
+| resource-timing                |  84/101 |   663/924 |   71.7% |
 | resource-timing/initiator-type |   14/16 |     31/44 |   70.4% |
 | resource-timing/tentative      |   19/31 |      0/62 |    0.0% |
 | server-timing                  |     8/9 |   422/443 |   95.2% |
-| user-timing                    |   36/36 |   626/629 |   99.5% |
-| **total**                      | 257/302 | 2306/2725 |   84.6% |
+| user-timing                    |   36/36 |   629/629 |  100.0% |
+| **total**                      | 259/302 | 2310/2725 |   84.7% |
 
 ## svg
 

@@ -386,7 +386,11 @@ class Lanes:
     runner's deadline times out, and one whose shell passes its memory limit (MemoryGuard) fails, each without a run
     again, which would only take as long again or as much memory again. A lane whose server ends gets a new server and
     new shells, and the run counts the lapse, since what the lane ran while its server ended measures that and not the
-    engine."""
+    engine.
+
+    After each page, a lane asks its server for the connections that the shell left idle without end (wpt_serve.Control,
+    check). Each is a failure of the lane, which the run lists with the page after which the lane found it, and which
+    voids the run, since a shell that leaks connections exhausts the machine's descriptors and fails later pages."""
 
     def __init__(self):
         self.local = threading.local()
@@ -395,6 +399,7 @@ class Lanes:
         self.lanes = []
         self.lapses = 0
         self.stuck = False
+        self.failures = []          # the lanes' failures (check), each a line
 
     def lane(self):
         """Returns the thread's lane, which starts the first time that the thread asks for it, with a server that
@@ -436,8 +441,24 @@ class Lanes:
 
     def run(self, binary, args, timeout):
         """Returns the result of running the shell with its setup and `args`, as subprocess.run returns it with text
-        output. Raises subprocess.TimeoutExpired as subprocess.run does. A shell killed for its memory exits with
-        OVER_MEMORY, and says so on the first line of its stderr."""
+        output, and checks the lane after it (check). Raises subprocess.TimeoutExpired as subprocess.run does. A shell
+        killed for its memory exits with OVER_MEMORY, and says so on the first line of its stderr."""
+        try:
+            return self.answer(binary, args, timeout)
+        finally:
+            self.check(args)
+
+    def check(self, args):
+        """Records the lane's failures after the run of `args` (Lanes)."""
+        lane = self.local.lane
+        page = next((arg for arg in reversed(args) if "://" in arg), " ".join(args))
+        found = ["%s, found after %s" % (failure, page) for failure in lane.server.idle_failures()]
+        if found:
+            with self.lock:
+                self.failures.extend(found)
+
+    def answer(self, binary, args, timeout):
+        """Returns the result of the run of `args`, as run does."""
         command = [binary] + self.setup(binary) + args
         if not self.serves(binary):
             return self.own_process(command, timeout)
@@ -557,28 +578,31 @@ class Lanes:
         return bytes(line)
 
     def close(self):
-        """Ends each lane's shells, which are given SHELL_EXIT_TIMEOUT to exit, and then its server."""
+        """Ends the lanes' shells, which are given SHELL_EXIT_TIMEOUT to exit, and then their servers, every lane at
+        once."""
         with self.lock:
             lanes = list(self.lanes)
+        shells = [(lane, shell) for lane in lanes for shell in lane.shells.values()]
+        for _, shell in shells:
+            MEMORY.forget(shell)
+            if shell.poll() is None:
+                shell.stdin.close()
+        deadline = time.monotonic() + SHELL_EXIT_TIMEOUT
+        for lane, shell in shells:
+            try:
+                shell.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                print("pr_shell %d did not exit in %d seconds, and was killed" % (shell.pid, SHELL_EXIT_TIMEOUT),
+                      file=sys.stderr)
+                self.stuck = True
+                shell.kill()
+                shell.wait()
+            shell.pump.join()
+            shell.stdout.close()
+            lane.shells.pop(shell.binary, None)
+        wpt_serve.stop([lane.server for lane in lanes if lane.server is not None])
         for lane in lanes:
-            for shell in list(lane.shells.values()):
-                MEMORY.forget(shell)
-                if shell.poll() is None:
-                    shell.stdin.close()
-                    try:
-                        shell.wait(timeout=SHELL_EXIT_TIMEOUT)
-                    except subprocess.TimeoutExpired:
-                        print("pr_shell %d did not exit in %d seconds, and was killed"
-                              % (shell.pid, SHELL_EXIT_TIMEOUT), file=sys.stderr)
-                        self.stuck = True
-                        shell.kill()
-                        shell.wait()
-                shell.pump.join()
-                shell.stdout.close()
-                lane.shells.pop(shell.binary, None)
-            if lane.server is not None:
-                lane.server.stop()
-                lane.server = None
+            lane.server = None
 
 
 LANES = Lanes()
@@ -1660,6 +1684,8 @@ def main():
     LANES.close()
     if LANES.stuck:
         results.void("a shell did not exit")
+    for failure in LANES.failures:
+        results.void("a lane failed: " + failure)
     if LANES.lapses:
         results.void("a lane's WPT server ended %d time(s) while the run used it" % LANES.lapses)
     durations.update(took)

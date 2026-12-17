@@ -10,7 +10,8 @@
 // disk in the directory, where it outlives the run, as a browser's does. Each implies --network. --virtual-time runs
 // the pages on a virtual clock that advances only when they wait (PageHost::useVirtualTime). --server-control <port>
 // asks the control of a server on the loopback at the port whether the pages' requests sleep on purpose, so that the
-// virtual clock moves for those sleeps alone (PageHost::setServerControl).
+// virtual clock moves for those sleeps alone (PageHost::setServerControl), and tells it where the network's clock
+// stands before each run answers (PageHost::settleNetwork).
 //
 // --screenshot writes the next page's rendering as a PNG once the run ends (PageHost::run), as WPT's reftests capture
 // it: in the viewport, on white, with lib/draw's cpu renderer, or the renderer that --renderer names, on the platform's
@@ -1006,6 +1007,7 @@ int serve(PageHost& host, const Run& settings, Renderers& renderers) {
         host.setViewport(run.viewport);
         parse(host, args, run, renderers);
         int status = run.ok ? finish(host, run, renderers) : 1;
+        host.settleNetwork();
         trimTextures(renderers);
         std::string written;
         std::string failed;
@@ -1121,6 +1123,7 @@ int main(int argc, char** argv) {
     run.started = prClockNow(systemClock());
     parse(host, args, run, renderers);
     int status = !run.ok ? 1 : run.serve ? serve(host, run, renderers) : finish(host, run, renderers);
+    host.settleNetwork();
     if (!audioPath.empty() && audio == PrAudioOutputBackend_Memory && audioOutput != nullptr) {
         // The output stops here because the pages that play on it live until the host goes.
         prAudioOutputStop(audioOutput);

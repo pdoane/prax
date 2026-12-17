@@ -93,6 +93,15 @@ typedef struct PrHttpDesc {
     // The most connections that the source keeps open to one origin, or zero for six.
     uint32_t connectionsPerOrigin;
 
+    // The most connections that the source keeps open in all, or zero for 64. An exchange that needs a new connection
+    // while the source has this many closes the connection that has been idle longest, or waits for one to be idle.
+    uint32_t totalConnections;
+
+    // How long, in milliseconds, a connection that carries no exchange stays open for the next, or zero for 30000. A
+    // server that keeps idle connections without end, as a test server may, otherwise holds them as long as the source
+    // lives.
+    double idleTimeout;
+
     // Connects only to public addresses (prNetAddressIsPublic), as a source does that fetches what strangers point at,
     // such as the images of a message, so that they cannot reach the hosts of the user's own network. The source
     // resolves each host itself and connects to the public addresses it resolves to, in turn. An exchange whose host
