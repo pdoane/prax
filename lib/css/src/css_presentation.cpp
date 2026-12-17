@@ -7892,6 +7892,8 @@ bool verifyPseudo(PrCssPresentation* r, PrDomElement* element, uint32_t at, uint
         name = "its ::before::marker";
     else if (kind == CssPseudo_AfterMarker)
         name = "its ::after::marker";
+    else if (kind == CssPseudo_FieldContent)
+        name = "its ::field-content";
     bool same = true;
     bool kept = own != kHashMissing && r->entries.data[own].style != nullptr;
     // An element whose box holds no children keeps the styles of its pseudo-elements until its box holds them again,
