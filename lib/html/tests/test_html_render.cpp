@@ -425,11 +425,11 @@ PrDomElement* inShadow(PrDomShadowRoot* shadow, const char* selector) {
     return element;
 }
 
-// Returns the resolved value of `property` of `element`, as a script reads it.
-String resolvedOf(PrDomElement* element, PrCssProperty property) {
+// Returns the resolved value of `property` of `element`, or of its pseudo-element `pseudoElement`, as script reads it.
+String resolvedOf(PrDomElement* element, PrCssProperty property, const char* pseudoElement = "") {
     PrCssDeclarationName name = prCssDeclarationNameFromProperty(property);
     PrRawString read = prCssStyleDeclarationGetPropertyValue(
-        prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(element, "")), &name);
+        prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(element, pseudoElement)), &name);
     String value = String::adopt(read);
     return value;
 }
@@ -7288,6 +7288,116 @@ TEST_CASE("a tree's rules match its own elements, its host through :host and its
     prDomElementSetAttribute(byId(page, "host"), "class", "");
     update(page);
     CHECK(resolvedOf(inner, PrCssProperty_Height) != "3px");
+}
+
+TEST_CASE("::part() styles a part of a shadow tree in the context of the tree around the host that exports it") {
+    Page page("<style>#host::part(label) { color: rgb(0, 128, 0); background-color: rgb(0, 128, 0) }"
+        "#host.on::part(label) { outline-color: rgb(0, 0, 255) } x-a::part(fwd) { color: rgb(1, 2, 3) }</style>"
+        "<x-a id=host></x-a>");
+    PrDomShadowRoot* shadow = attachShadow(page, "host", "<style>span { color: red; background-color: red !important }"
+        ":host::part(label) { border-top-color: rgb(0, 0, 255) }</style>"
+        "<span id=label part='label other' style='color: blue'></span><x-b id=inner exportparts='in: fwd'></x-b>");
+    PrDomElement* label = inShadow(shadow, "#label");
+    update(page);
+    // The outer context's normal declaration wins over the inner context's and over the style attribute, and the inner
+    // context's important declaration wins over it (css-cascade-5/#cascade-context).
+    CHECK(resolvedOf(label, PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolvedOf(label, PrCssProperty_BackgroundColor) == "rgb(255, 0, 0)");
+    // The shadow tree's own rules reach its parts through :host::part().
+    CHECK(resolvedOf(label, PrCssProperty_BorderTopColor) == "rgb(0, 0, 255)");
+
+    // A change to the host's class, or to the part's names, restyles the part.
+    CHECK(resolvedOf(label, PrCssProperty_OutlineColor) != "rgb(0, 0, 255)");
+    prDomElementSetAttribute(byId(page, "host"), "class", "on");
+    CHECK(resolvedOf(label, PrCssProperty_OutlineColor) == "rgb(0, 0, 255)");
+    prDomElementSetAttribute(label, "part", "other");
+    CHECK(resolvedOf(label, PrCssProperty_Color) == "rgb(0, 0, 255)");
+    prDomElementSetAttribute(label, "part", "label");
+    CHECK(resolvedOf(label, PrCssProperty_Color) == "rgb(0, 128, 0)");
+
+    // A host forwards the parts of its own shadow tree under the names its exportparts gives them, and a change to the
+    // attribute restyles them.
+    PrDomShadowRootInit init = prDomShadowRootInitDefault(PrDomShadowRootMode_Open);
+    PrDomShadowRoot* innerShadow = nullptr;
+    REQUIRE(prDomElementAttachShadow(inShadow(shadow, "#inner"), &init, &innerShadow) == PrStatus_Ok);
+    prHtmlSetInnerHtml(prDomShadowRootAsNode(innerShadow), "<i id=deep part=in></i>");
+    PrDomElement* deep = inShadow(innerShadow, "#deep");
+    CHECK(resolvedOf(deep, PrCssProperty_Color) == "rgb(1, 2, 3)");
+    prDomElementSetAttribute(inShadow(shadow, "#inner"), "exportparts", "in: other");
+    CHECK(resolvedOf(deep, PrCssProperty_Color) != "rgb(1, 2, 3)");
+}
+
+TEST_CASE("::part() reaches the pseudo-elements of a part: ::before generates a box, and ::first-line styles its line") {
+    Page page("<style>#host::part(mark)::before { content: 'x'; color: rgb(0, 128, 0) }"
+        "#host::part(lead)::first-line { color: rgb(0, 0, 255) }</style><div id=host></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "host", "<span id=mark part=mark></span><span id=late></span>"
+        "<div id=lead part=lead>line</div>");
+    update(page);
+    auto generates = [&](PrDomElement* element) {
+        uint32_t at = cssPresentationNodeEntry(page.presentation, prDomElementAsNode(element));
+        REQUIRE(at != kHashMissing);
+        return page.presentation->entries.data[at].pseudos[kBeforePseudo] != nullptr;
+    };
+    CHECK(generates(inShadow(shadow, "#mark")));
+    CHECK(resolvedOf(inShadow(shadow, "#mark"), PrCssProperty_Color, "::before") == "rgb(0, 128, 0)");
+    CHECK(resolvedOf(inShadow(shadow, "#lead"), PrCssProperty_Color, "::first-line") == "rgb(0, 0, 255)");
+    // An element that becomes a part generates the part's ::before.
+    CHECK_FALSE(generates(inShadow(shadow, "#late")));
+    prDomElementSetAttribute(inShadow(shadow, "#late"), "part", "mark");
+    update(page);
+    CHECK(generates(inShadow(shadow, "#late")));
+}
+
+TEST_CASE("a part restyles when an element that the selector before its ::part() reads changes") {
+    Page page("<style>.on > #host::part(label) { color: rgb(0, 128, 0) }</style><div id=outer><div id=host></div></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "host", "<span id=label part=label></span>");
+    update(page);
+    PrDomElement* label = inShadow(shadow, "#label");
+    CHECK(resolvedOf(label, PrCssProperty_Color) == "rgb(0, 0, 0)");
+    prDomElementSetAttribute(byId(page, "outer"), "class", "on");
+    CHECK(resolvedOf(label, PrCssProperty_Color) == "rgb(0, 128, 0)");
+}
+
+TEST_CASE("a part's style attribute is in its own tree's context, between the contexts around it and the one inside it") {
+    // The part is a host too. Its own shadow tree's :host is the innermost context, whose important declaration wins
+    // over the style attribute's; the style attribute's important declaration wins over the outer ::part()'s.
+    Page page("<style>#outer::part(p) { color: rgb(255, 0, 0) !important; background-color: rgb(255, 0, 0) !important"
+        "; outline-color: rgb(0, 0, 255) }</style><div id=outer></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "outer", "<div id=p part=p style='color: rgb(0, 128, 0) !important;"
+        " background-color: rgb(1, 2, 3) !important; outline-color: rgb(255, 0, 0)'></div>");
+    PrDomElement* part = inShadow(shadow, "#p");
+    PrDomShadowRootInit init = prDomShadowRootInitDefault(PrDomShadowRootMode_Open);
+    PrDomShadowRoot* inner = nullptr;
+    REQUIRE(prDomElementAttachShadow(part, &init, &inner) == PrStatus_Ok);
+    prHtmlSetInnerHtml(prDomShadowRootAsNode(inner), "<style>:host { color: rgb(0, 0, 255) !important }</style>");
+    update(page);
+    CHECK(resolvedOf(part, PrCssProperty_Color) == "rgb(0, 0, 255)");
+    CHECK(resolvedOf(part, PrCssProperty_BackgroundColor) == "rgb(1, 2, 3)");
+    // The outer context's normal declaration wins over the style attribute's.
+    CHECK(resolvedOf(part, PrCssProperty_OutlineColor) == "rgb(0, 0, 255)");
+}
+
+TEST_CASE("a ::part() rule in @scope matches the host that originates the ::part() against the scope") {
+    // An @scope rule without a prelude is scoped to the parent of its style element (css-cascade-6/#scope-limits): here
+    // the host, whose parts `:scope::part()` reaches. The other host is outside that scope.
+    Page page("<x-a id=in><style>@scope { :scope::part(label) { color: rgb(0, 128, 0) } }</style></x-a>"
+        "<x-a id=out></x-a>");
+    PrDomShadowRoot* inside = attachShadow(page, "in", "<span id=label part=label></span>");
+    PrDomShadowRoot* outside = attachShadow(page, "out", "<span id=label part=label></span>");
+    update(page);
+    CHECK(resolvedOf(inShadow(inside, "#label"), PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolvedOf(inShadow(outside, "#label"), PrCssProperty_Color) == "rgb(0, 0, 0)");
+}
+
+TEST_CASE("a ::part() rule in @scope in the host's shadow tree matches the host as the scope's root") {
+    Page page("<div id=explicit></div><div id=implicit></div>");
+    PrDomShadowRoot* explicitShadow = attachShadow(page, "explicit",
+        "<style>@scope (:host) { :scope::part(label) { color: rgb(0, 128, 0) } }</style><span id=label part=label></span>");
+    PrDomShadowRoot* implicitShadow = attachShadow(page, "implicit",
+        "<style>@scope { :scope::part(label) { color: rgb(0, 128, 0) } }</style><span id=label part=label></span>");
+    update(page);
+    CHECK(resolvedOf(inShadow(explicitShadow, "#label"), PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolvedOf(inShadow(implicitShadow, "#label"), PrCssProperty_Color) == "rgb(0, 128, 0)");
 }
 
 TEST_CASE("a host's style attribute is in its own tree's context, which :host's important declarations win over") {

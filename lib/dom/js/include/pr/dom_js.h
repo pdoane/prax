@@ -25,7 +25,7 @@ typedef struct PrDomJs PrDomJs;
 
 // The internal values of a node's wrapper that the DOM binding keeps (prJsWrapperInternal). Other bindings keep theirs
 // from this index on.
-PR_CONSTANT uint32_t kPrDomJsInternalCount = 4;
+PR_CONSTANT uint32_t kPrDomJsInternalCount = 5;
 
 // Returns the milliseconds from the time origin of the realm's global to `time`, a time of the realm's clock
 // (prJsRealmClock), coarsened as the global coarsens its times (hr-time-3/#dfn-relative-high-resolution-coarse-time),

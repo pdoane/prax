@@ -87,8 +87,9 @@ constexpr uint32_t kInternalChildNodes = 0;     // Node.childNodes
 constexpr uint32_t kInternalChildren = 1;       // ParentNode.children
 constexpr uint32_t kInternalClassList = 2;      // Element.classList
 constexpr uint32_t kInternalAttributes = 3;     // Element.attributes
+constexpr uint32_t kInternalPart = 4;           // Element.part
 constexpr uint32_t kInternalImplementation = 1; // Document.implementation
-static_assert(kInternalAttributes < kPrDomJsInternalCount);
+static_assert(kInternalPart < kPrDomJsInternalCount);
 constexpr uint32_t kInternalReason = 0;         // AbortSignal.reason
 constexpr uint32_t kInternalCallback = 0;       // the MutationObserver callback
 constexpr uint32_t kInternalDetail = 0;         // CustomEvent.detail
@@ -1640,6 +1641,18 @@ bool elementClassList(void* PR_NULLABLE context, PrJsCall* call) {
         sameCollection(wrapper, kInternalClassList, CollectionKind_TokenList, [](PrDomNode* node) -> void* {
             return prDomTokenListCreate(prDomElementQuery(prDomNodeAsEventTarget(node)), "class", nullptr);
         }, prDomElementAsNode(element)));
+}
+
+// Returns the element's parts, the tokens of its part attribute (css-shadow-1/#idl).
+bool elementPart(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrDomElement* element = thisElement(call);
+    if (element == nullptr)
+        return false;
+    PrJsObject* wrapper = prJsCallThisWrapper(call);
+    return prJsCallReturn(call, sameCollection(wrapper, kInternalPart, CollectionKind_TokenList, [](PrDomNode* node) -> void* {
+        return prDomTokenListCreate(prDomElementQuery(prDomNodeAsEventTarget(node)), "part", nullptr);
+    }, prDomElementAsNode(element)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -3566,6 +3579,7 @@ constexpr PrJsMember kElementMembers[] = {
     jsAttribute("className", jsBind<prDomElementClassName, idl::DomString, ElementTraits>,
         jsBindSetter<prDomElementSetClassName, ElementTraits, idl::DomString>),
     jsAttribute("classList", elementClassList, jsPutForwards<elementClassList, "value">),
+    jsAttribute("part", elementPart, jsPutForwards<elementPart, "value">),
     jsAttribute("assignedSlot", jsBind<prDomSlottableAssignedSlot, idl::Nullable<ElementTraits>, NodeTraits>),
     jsAttribute("slot", jsBind<prDomElementSlot, idl::DomString, ElementTraits>,
         jsBindSetter<prDomElementSetSlot, ElementTraits, idl::DomString>),

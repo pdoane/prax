@@ -55,12 +55,13 @@ PR_FORCE_INLINE const PrDomElement* PR_NULLABLE parentInTree(const CssSelectorMa
     return shadow != nullptr && shadow->host == host ? host : domNodeParentElement(element);
 }
 
-// Returns true if `compound` can match a featureless host: each of its simple selectors is :host, :host(),
-// :host-context(), :is(), :where(), :scope, `&`, a universal selector or a pseudo-element, and one is not universal or
-// a pseudo-element. An :is() or a :where() has its argument matched against the host as featureless in turn
-// (css-shadow-1/#host-element-in-tree, selectors-4/#featureless). An `&` that a :host rule's nested rule holds is such
-// an :is() (css-nesting-1/#nest-selector). :scope, and `&` where it is :where(:scope), match the host where it is the
-// scoping root (css-cascade-6/#scope-effects).
+// Returns true if `compound` can match a featureless host: each of its simple selectors before its first pseudo-element
+// is :host, :host(), :host-context(), :is(), :where(), :scope, `&` or a universal selector, and one is not universal.
+// The selectors from the pseudo-element on match the pseudo-element, or for ::part(), the part. An :is() or a :where()
+// has its argument matched against the host as featureless in turn (css-shadow-1/#host-element-in-tree,
+// selectors-4/#featureless). An `&` that a :host rule's nested rule holds is such an :is()
+// (css-nesting-1/#nest-selector). :scope, and `&` where it is :where(:scope), match the host where it is the scoping
+// root (css-cascade-6/#scope-effects).
 bool matchesFeatureless(const PrCssSelectors* selectors, const CssCompoundSelector* compound) {
     bool host = false;
     for (uint32_t k = 0; k < compound->simpleCount; ++k) {
@@ -78,8 +79,9 @@ bool matchesFeatureless(const PrCssSelectors* selectors, const CssCompoundSelect
                 host = true;
                 break;
             case CssSimpleKind_Universal:
-            case CssSimpleKind_PseudoElement:
                 break;
+            case CssSimpleKind_PseudoElement:
+                return host;
             default:
                 return false;
         }
@@ -1081,18 +1083,22 @@ bool matchesSimple(CssSelectorMatcher* m, const CssSimpleSelector* simple, const
             return matchesPseudoClass(m, simple, element);
         case CssSimpleKind_Nesting:
             return matchesScope(m, element);
-        case CssSimpleKind_PseudoElement:
-            return m->pseudoElements;
         default:
             return false;
     }
 }
 
-// Returns true if `element` matches the compound's simple selectors from `start` to `end`.
+// Returns true if `element` matches the compound's simple selectors from `start` to `end`. A pseudo-element ends what
+// the element matches: the selectors after it match the pseudo-element, which the caller has chosen
+// (CssSelectorMatcher::pseudoElements), or the element that a ::part() represents, which the caller tests
+// (cssSelectorMatcherMatchesPart).
 bool matchesSimples(CssSelectorMatcher* m, const CssCompoundSelector* compound, uint32_t start, uint32_t end,
         const PrDomElement* element) {
     for (uint32_t i = start; i < end; ++i) {
-        if (!matchesSimple(m, &m->selectors->simple[compound->simple + i], element))
+        const CssSimpleSelector* simple = &m->selectors->simple[compound->simple + i];
+        if (simple->kind == CssSimpleKind_PseudoElement)
+            return m->pseudoElements;
+        if (!matchesSimple(m, simple, element))
             return false;
     }
     return true;
@@ -1625,6 +1631,37 @@ bool cssSelectorMatcherMatchesSlotted(CssSelectorMatcher* matcher, uint32_t comp
         matcher->pseudoElements = true;
         matcher->target = slot;
         matches = matchFrom(matcher, selector, 0, slot, nullptr) == Match_Yes;
+        matcher->pseudoElements = pseudoElements;
+    }
+    matcher->target = nullptr;
+    return matches;
+}
+
+bool cssSelectorMatcherMatchesPart(CssSelectorMatcher* matcher, uint32_t complex, const CssPartSelector& part,
+        const PrDomElement* element, const PrDomElement* host, const PrStringView* names, uint32_t count) {
+    const PrCssSelectors* selectors = matcher->selectors;
+    const CssComplexSelector* selector = &selectors->complex[complex];
+    const CssCompoundSelector* subject = &selectors->compounds[selector->compound];
+    const CssSimpleSelector* pseudo = &selectors->simple[subject->simple + part.part];
+    const CssSelectorArgument* argument = &selectors->arguments[pseudo->argument];
+    for (uint32_t i = 0; i < argument->itemCount; ++i) {
+        PrStringView name = cssSelectorName(selectors, argument->items + i);
+        bool held = false;
+        for (uint32_t k = 0; k < count && !held; ++k)
+            held = names[k] == name;
+        if (!held)
+            return false;
+    }
+    // The part element is outside the matcher's tree, and none of its selectors reads the host.
+    matcher->target = element;
+    const PrDomElement* matcherHost = matcher->host;
+    matcher->host = nullptr;
+    bool matches = matchesSimples(matcher, subject, part.part + 1, part.end, element);
+    matcher->host = matcherHost;
+    if (matches) {
+        bool pseudoElements = matcher->pseudoElements;
+        matcher->pseudoElements = true;
+        matches = matchMaybeHost(matcher, selector, 0, host, nullptr) == Match_Yes;
         matcher->pseudoElements = pseudoElements;
     }
     matcher->target = nullptr;

@@ -79,6 +79,18 @@ CssPseudo pseudoOf(PrStringView text) {
     return out;
 }
 
+// Returns cssSelectorPart of the first selector of `text`.
+bool partOf(PrStringView text, CssPartSelector* out) {
+    CssParser parser = {};
+    CssSelectorContext context = {};
+    PrCssSelectors* selectors = cssParseSelectorText(&parser, text, &context);
+    REQUIRE(selectors != nullptr);
+    bool parted = cssSelectorPart(selectors, selectors->list.first, out);
+    cssSelectorsDestroy(selectors);
+    cssParserReset(&parser);
+    return parted;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -210,6 +222,10 @@ TEST_CASE("a pseudo-element is followed by what a spec allows after it") {
     CHECK(roundTrip("::part(a):first-child") == "");
     CHECK(roundTrip("::part(a):has(b)") == "");
     CHECK(roundTrip("::part(a)::before:first-child") == "");
+    // css-pseudo-4/#element-backed allows ::part() after ::part() syntactically, which css-shadow-1/#part says never
+    // matches (cssSelectorPart).
+    CHECK(roundTrip("::part(a)::part(b)") == "::part(a)::part(b)");
+    CHECK(roundTrip("::part(a)::details-content") == "::part(a)::details-content");
 }
 
 TEST_CASE("a logical combination passes on what its position allows") {
@@ -395,4 +411,29 @@ TEST_CASE("a selector styles its element, a pseudo-element that the cascade comp
     CHECK(pseudoOf("p::first-letter:hover") == CssPseudo_Count);
     CHECK(pseudoOf("p::selection") == CssPseudo_Selection);
     CHECK(pseudoOf("p::target-text") == CssPseudo_Count);
+    // A selector of ::part() styles an element of a shadow tree, which the cascade matches apart (cssSelectorPart).
+    CHECK(pseudoOf("x-a::part(b)") == CssPseudo_Count);
+}
+
+TEST_CASE("the selectors before ::part() match its host, those after it the part, and then the part's pseudo-element") {
+    CssPartSelector part = {};
+    CHECK(partOf(".a:hover::part(b c)", &part));
+    CHECK(part.part == 2);
+    CHECK(part.end == 3);
+    CHECK(part.pseudo == CssPseudo_None);
+    CHECK(partOf("::part(b):focus:not(:hover)", &part));
+    CHECK(part.part == 0);
+    CHECK(part.end == 3);
+    CHECK(part.pseudo == CssPseudo_None);
+    CHECK(partOf("a > x-a::part(b):hover::before::marker", &part));
+    CHECK(part.part == 1);
+    CHECK(part.end == 3);
+    CHECK(part.pseudo == CssPseudo_BeforeMarker);
+    CHECK(partOf("::part(b)::first-letter", &part));
+    CHECK(part.pseudo == CssPseudo_FirstLetter);
+    // A pseudo-element of the part that the cascade does not compute styles nothing.
+    CHECK(!partOf("::part(b)::target-text", &part));
+    CHECK(!partOf("::part(b)::part(c)", &part));
+    CHECK(!partOf("p::before", &part));
+    CHECK(!partOf("p", &part));
 }

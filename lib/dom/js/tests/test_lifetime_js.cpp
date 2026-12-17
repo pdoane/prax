@@ -476,6 +476,8 @@ TEST_CASE("records, shadow roots, token lists and signals answer through their i
         " list.replace('b', 'e') && list.value === 'e' && String(list) === 'e', 'token list');"
         "list.value = 'x y'; check(list.length === 2 && [...list].join() === 'x,y', 'value');"
         "error = null; try { list.supports('x'); } catch (e) { error = e; } check(error instanceof TypeError, 'supports');"
+        "d.part = 'label icon'; check(d.part === d.part && d.part.length === 2 && d.part.contains('icon') &&"
+        " d.getAttribute('part') === 'label icon' && d.part !== d.classList, 'part');"
         "const aborted = AbortSignal.abort('why'); check(aborted.aborted && aborted.reason === 'why', 'abort');"
         "error = null; try { aborted.throwIfAborted(); } catch (e) { error = e; } check(error === 'why', 'throwIfAborted');"
         "check(AbortSignal.abort().reason.name === 'AbortError', 'abort error');"

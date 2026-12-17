@@ -235,6 +235,15 @@ bool cssSelectorMatcherMatchesComplexForSubtree(CssSelectorMatcher* matcher, uin
 bool cssSelectorMatcherMatchesSlotted(CssSelectorMatcher* matcher, uint32_t complex, const PrDomElement* element,
     const PrDomElement* slot);
 
+// Returns true if `element`, an element of the shadow tree of `host` that the shadow root's part element map holds
+// under each of the `count` names `names` (css-shadow-1/#exposing), matches the selector at `complex`, whose subject
+// compound holds ::part() as `part` describes (css-shadow-1/#part): the map holds the element under every name of
+// ::part(), the element matches the selectors after ::part(), and `host`, as the originating element, matches the rest
+// of the selector in the matcher's tree. The host is an element of that tree, or the tree's own host, which only :host
+// and the selectors of its kind match.
+bool cssSelectorMatcherMatchesPart(CssSelectorMatcher* matcher, uint32_t complex, const CssPartSelector& part,
+    const PrDomElement* element, const PrDomElement* host, const PrStringView* names, uint32_t count);
+
 // Returns the first element after `after` in tree order, among the descendants of `root`, that matches a selector of
 // the list. Returns null if none does (dom/#scope-match-a-selectors-string). `after` is `root` or one of its
 // descendants.

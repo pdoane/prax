@@ -30,6 +30,7 @@
 #include "css/src/css_object.h"
 #include "css/src/css_parse.h"
 #include "css/src/css_parser.h"
+#include "css/src/css_part.h"
 #include "css/src/css_random.h"
 #include "css/src/css_root.h"
 #include "css/src/css_serialize.h"
@@ -754,6 +755,13 @@ uint32_t subjectNamespace(const PrCssSelectors* selectors, const CssCompoundSele
     return kCssRuleNamespaces;
 }
 
+// Returns the first name of the ::part() that `part` describes in the subject compound of `complex`.
+PrStringView firstPartName(const PrCssSelectors* selectors, const CssComplexSelector* complex, const CssPartSelector& part) {
+    const CssCompoundSelector* subject = &selectors->compounds[complex->compound];
+    const CssSimpleSelector* simple = &selectors->simple[subject->simple + part.part];
+    return cssSelectorName(selectors, selectors->arguments[simple->argument].items);
+}
+
 // Files each complex selector of `selectors` with the declarations of `block`, among the entries of what it styles. A
 // selector is filed under the features of its subject that subjectBuckets gives, which an `&` of the selector's parent
 // rule may give: its id, a class, an attribute that it names, or its type, or each of several of which it requires one.
@@ -776,6 +784,12 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
             endsInSlotted(selectors, c);
         if (slotted)
             pseudo = CssPseudo_None;
+        // A selector of ::part() styles an element of the shadow tree of a host that it matches, or a pseudo-element of
+        // one.
+        CssPartSelector part{};
+        bool parted = pseudo == CssPseudo_Count && f.tree != nullptr && cssSelectorPart(selectors, complex, &part);
+        if (parted)
+            pseudo = part.pseudo;
         if (pseudo == CssPseudo_Count)
             continue;
         CssRuleEntry entry{
@@ -799,13 +813,28 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
             .ancestors = {},
             .anyAncestor = {},
         };
-        uint32_t ancestors = collectAncestors(selectors, c, entry.ancestors, entry.anyAncestor, f.types);
-        if (f.scope != kCssScopeNone && reachesScopeAsAncestor(selectors, c))
-            collectScopeAncestors(set, f.scope, entry.ancestors, ancestors);
+        // The ancestor filter holds the ancestors of the element being styled, which are not those of a part's host.
+        if (!parted) {
+            uint32_t ancestors = collectAncestors(selectors, c, entry.ancestors, entry.anyAncestor, f.types);
+            if (f.scope != kCssScopeNone && reachesScopeAsAncestor(selectors, c))
+                collectScopeAncestors(set, f.scope, entry.ancestors, ancestors);
+        }
         uint32_t at = set->entries.count;
         set->entries.push(entry);
         if (slotted) {
             set->slotted.push(at);
+            continue;
+        }
+        bool ends = pseudo == CssPseudo_Before || pseudo == CssPseudo_After;
+        if (ends && generates < 0)
+            generates = blockSetsContent(block) ? 1 : 0;
+        if (parted) {
+            bool generating = ends && generates > 0;
+            file(set->partIndex, cssFeatureHash(CssFeature_Part, firstPartName(selectors, c, part)), set->parts.count);
+            set->parts.push(CssPartEntry{.entry = at, .part = part, .generates = generating});
+            set->partPseudos |= 1u << pseudo;
+            if (generating)
+                set->partGenerating |= 1u << pseudo;
             continue;
         }
         const CssCompoundSelector* subject = &selectors->compounds[c->compound];
@@ -814,9 +843,6 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
         // An element may carry more than one of several features, and finds the entry once.
         set->entries.data[at].alternatives = buckets > 1;
         uint32_t space = buckets == 0 ? subjectNamespace(selectors, subject) : kCssRuleNamespaces;
-        bool ends = pseudo == CssPseudo_Before || pseudo == CssPseudo_After;
-        if (ends && generates < 0)
-            generates = blockSetsContent(block) ? 1 : 0;
         CssRuleIndex* indexes[] = {&set->filed[pseudo], ends && generates > 0 ? &set->generating : nullptr};
         for (CssRuleIndex* filed : indexes) {
             if (filed == nullptr)
@@ -1028,11 +1054,20 @@ uint32_t compoundFeature(const PrCssSelectors* selectors, const CssCompoundSelec
     return subjectFeature(selectors, compound);
 }
 
-// Records what a change to each feature of a compound restyles, and what else its selectors read.
-void collectCompound(CssRuleSet* set, const PrCssSelectors* selectors, const CssCompoundSelector* compound, const Reach& reach) {
+// Records what a change to each feature of a compound restyles, and what else its selectors read. The selectors after a
+// ::part() read the element that it represents, which a change to them restyles alone, whatever the compound's
+// features.
+void collectCompound(CssRuleSet* set, const PrCssSelectors* selectors, const CssCompoundSelector* compound, const Reach& place) {
     CssRuleReads* reads = &set->reads;
+    Reach reach = place;
+    bool parted = false;
+    auto feature = [&] { return parted ? 0 : compoundFeature(selectors, compound); };
     for (uint32_t k = 0; k < compound->simpleCount; ++k) {
         const CssSimpleSelector* simple = &selectors->simple[compound->simple + k];
+        if (simple->kind == CssSimpleKind_PseudoElement && simple->pseudoElement == CssPseudoElement_PartFn) {
+            reach = Reach{.self = true};
+            parted = true;
+        }
         switch (simple->kind) {
             case CssSimpleKind_Id:
                 invalidate(set, cssFeatureHash(CssFeature_Id, cssSelectorNameLowered(selectors, simple->name)), reach);
@@ -1071,7 +1106,7 @@ void collectCompound(CssRuleSet* set, const PrCssSelectors* selectors, const Css
                 // A state matches only if the rest of the compound matches, so only an element that carries the
                 // compound's feature can change what the state reaches.
                 invalidate(set, cssFeatureHash(CssFeature_PseudoClass, kCssPseudoClassName[simple->pseudoClass]), reach,
-                    compoundFeature(selectors, compound));
+                    feature());
                 break;
             case CssPseudoClass_IsFn:
             case CssPseudoClass_WhereFn:
@@ -1093,7 +1128,7 @@ void collectCompound(CssRuleSet* set, const PrCssSelectors* selectors, const Css
                 for (uint32_t i = 0; list != nullptr && i < list->count; ++i)
                     previous = previous || selectors->complex[list->first + i].reach != CssReach_Descendant;
                 CssHasAnchor anchor{
-                    compoundFeature(selectors, compound), reach.self, reach.laterSiblings,
+                    feature(), reach.self, reach.laterSiblings,
                     reach.siblings,
                     reach.subtree, reach.descendant, previous,
                 };
@@ -1215,11 +1250,20 @@ uint32_t addMatcher(CssRuleSet* set, const PrCssSelectors* selectors) {
         // One of ::slotted() styles a slot's children in the flat tree, which a change to the slot's features reaches.
         uint32_t complex = selectors->list.first + i;
         const CssComplexSelector* c = &selectors->complex[complex];
+        CssPartSelector part;
         if (cssSelectorPseudo(selectors, complex) != CssPseudo_Count) {
             collectComplex(set, selectors, complex, nullptr);
         } else if ((c->flags & CssComplexFlag_Invalid) == 0 && endsInSlotted(selectors, c)) {
             Reach slot{true, false, false, true, 0};
             collectComplex(set, selectors, complex, &slot);
+        } else if (cssSelectorPart(selectors, complex, &part)) {
+            // One of ::part() styles elements of the shadow tree of a host that it matches, which are in the host's
+            // subtree in the flat tree. A part's part attribute decides its names, and the exportparts attributes of
+            // the hosts between the part and the originating host forward them.
+            Reach host{.subtree = true};
+            collectComplex(set, selectors, complex, &host);
+            invalidateAttribute(set, "part", Reach{.self = true});
+            invalidateAttribute(set, "exportparts", host);
         }
     }
     set->lists.push(selectors);
@@ -2500,7 +2544,7 @@ const PrDomNode* implicitRoot(const CssFiledScope& scope, const PrDomElement* el
 
 // Returns true if `element` matches a selector of `list` with the matcher at `matcher`, with `root` as :scope, or :root
 // outside every other @scope rule. A document root is virtual (CssSelectorMatcher::scope).
-bool matchesPart(CssCascadeScratch& s, uint32_t matcher, CssSelectorList list, const PrDomElement* element,
+bool matchesPrelude(CssCascadeScratch& s, uint32_t matcher, CssSelectorList list, const PrDomElement* element,
         const PrDomNode* PR_NULLABLE root, const PrDomElement* PR_NULLABLE host) {
     CssSelectorMatcher* m = listMatcher(s, matcher);
     m->host = host;
@@ -2517,7 +2561,7 @@ bool matchesPart(CssCascadeScratch& s, uint32_t matcher, CssSelectorList list, c
 // the root as :scope. The root itself can be a limit, which leaves the scope empty.
 bool isScopeLimit(CssCascadeScratch& s, const CssFiledScope& scope, const PrDomElement* element, const PrDomNode* root,
         const PrDomElement* PR_NULLABLE host) {
-    return scope.endMatcher != kCssMatcherNone && matchesPart(s, scope.endMatcher, scope.end, element, root, host);
+    return scope.endMatcher != kCssMatcherNone && matchesPrelude(s, scope.endMatcher, scope.end, element, root, host);
 }
 
 CssScopeMemo scopesOf(const CssRuleSet* set, CssCascadeScratch& s, uint32_t index, const PrDomElement* element,
@@ -2530,7 +2574,7 @@ bool isScopeRoot(CssCascadeScratch& s, const CssFiledScope& scope, const PrDomEl
         const PrDomNode* PR_NULLABLE implicit, const PrDomNode* PR_NULLABLE within, const PrDomElement* PR_NULLABLE host) {
     if (scope.startMatcher == kCssMatcherNone)
         return static_cast<const PrDomNode*>(element) == implicit;
-    return matchesPart(s, scope.startMatcher, scope.start, element, within, host);
+    return matchesPrelude(s, scope.startMatcher, scope.start, element, within, host);
 }
 
 // Returns the index of the memo of the scopes of the @scope rule at `index` that `element` is in, or kHashMissing.
@@ -2630,23 +2674,21 @@ CssScopeMemo scopesOf(const CssRuleSet* set, CssCascadeScratch& s, uint32_t inde
     return s.scopeMemos.data[found];
 }
 
-// Returns true if the matcher matches the selector of the entry, which is in an @scope rule, with :scope at the root of
-// a scope of that rule that `subject` is in, nearest first, and records the proximity of the scope that it matches in.
-// The subject is `element`, or for a ::slotted() entry, the slot that `element` is assigned to through `slot`. Kept out
-// of line, so that matching an entry outside every @scope rule pays nothing for it.
+// Returns true if `matches()` is true, with the matcher's :scope at the root of a scope of the entry's @scope rule that
+// `subject` is in, nearest first, and records the proximity of the scope that it is true in. The subject is the element
+// of the entry's tree that the selector's subject compound matches: the element that is styled, or for a ::slotted()
+// entry, the slot that it is assigned to, and for a ::part() entry, the host that originates the ::part()
+// (css-cascade-6/#scoped-rules). Kept out of line, so that matching an entry outside every @scope rule pays nothing for
+// it.
+template <typename Matches>
 PR_NOINLINE bool matchesInScope(const CssRuleSet* set, CssCascadeScratch& s, uint32_t entry, CssSelectorMatcher* matcher,
-        const PrDomElement* element, const PrDomElement* PR_NULLABLE slot) {
+        const PrDomElement* subject, Matches matches) {
     const CssRuleEntry& e = set->entries.data[entry];
-    CssScopeMemo scopes = scopesOf(set, s, e.scope, slot != nullptr ? slot : element, hostOf(e.tree));
+    CssScopeMemo scopes = scopesOf(set, s, e.scope, subject, hostOf(e.tree));
     for (uint32_t i = 0; i < scopes.count; ++i) {
         const CssScopeActivation& scope = s.activations.data[scopes.first + i];
         cssSelectorMatcherSetScope(matcher, scope.root);
-        bool matches;
-        if (slot != nullptr)
-            matches = cssSelectorMatcherMatchesSlotted(matcher, e.complex, element, slot);
-        else
-            matches = cssSelectorMatcherMatchesComplex(matcher, e.complex, element);
-        if (matches) {
+        if (matches()) {
             s.proximities.data[entry] = scope.proximity;
             return true;
         }
@@ -2706,7 +2748,8 @@ bool matchesEntry(MatchKind<Shadows, Scopes>, const CssRuleSet* set, CssCascadeS
     if (!Scopes || e.scope == kCssScopeNone)
         matches = cssSelectorMatcherMatchesComplex(matcher, e.complex, element);
     else
-        matches = matchesInScope(set, s, entry, matcher, element, nullptr);
+        matches = matchesInScope(set, s, entry, matcher, element,
+            [&] { return cssSelectorMatcherMatchesComplex(matcher, e.complex, element); });
     matcher->pseudoElements = false;
     return matches;
 }
@@ -2767,11 +2810,66 @@ void matchEach(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* 
     }
 }
 
-// Collects the entries of `filed` that `element`, or its pseudo-element that they style, matches, in the order they
-// apply.
-void match(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* element, const CssRuleIndex& filed) {
+// Calls `visit` with each entry of ::part() that `want` accepts and that `element`, in the tree whose root is `tree`
+// (treeOf), or its pseudo-element that the entry styles, matches through a host that originates the ::part()
+// (css-shadow-1/#part). Stops once `visit` returns false. A rule matches the host as any element of the host's tree,
+// and a rule of the host's shadow tree matches it through :host or as the root of a scope (reachesHost). Only the
+// entries filed under one of the element's part names are tested, once each.
+template <typename Want, typename Visit>
+void matchParts(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* element,
+        const PrDomNode* PR_NULLABLE tree, Want want, Visit visit) {
+    if (tree == nullptr || tree == element->document)
+        return;
+    s.partScopes.clear();
+    cssEachPartScope(element, &s.partNames, [&](const PrDomElement* host, uint32_t first, uint32_t count) {
+        s.partScopes.push(CssPartScope{.host = host, .tree = treeOf(set, host), .first = first, .count = count});
+    });
+    const CssRuleIndex& index = set->partIndex;
+    for (uint32_t n = 0; n < s.partNames.count; ++n) {
+        // Names that differ only in case share a bucket, which is visited once.
+        uint32_t hash = cssFeatureHash(CssFeature_Part, s.partNames.data[n]);
+        bool seen = false;
+        for (uint32_t k = 0; k < n && !seen; ++k)
+            seen = cssFeatureHash(CssFeature_Part, s.partNames.data[k]) == hash;
+        if (seen)
+            continue;
+        uint32_t at = index.index.find(hash, [&](uint32_t b) { return index.buckets.data[b].hash == hash; });
+        if (at == kHashMissing)
+            continue;
+        for (uint32_t i : index.buckets.data[at].entries) {
+            const CssPartEntry& p = set->parts.data[i];
+            if (!want(p))
+                continue;
+            const CssRuleEntry& e = set->entries.data[p.entry];
+            for (const CssPartScope& scope : s.partScopes) {
+                if (e.tree != scope.tree &&
+                        (e.tree != static_cast<const PrDomNode*>(domShadowRootOfHost(scope.host)) || !reachesHost(s, e)))
+                    continue;
+                CssSelectorMatcher* matcher = matcherOf(s, e, true);
+                auto matchesThroughHost = [&] {
+                    return cssSelectorMatcherMatchesPart(matcher, e.complex, p.part, element, scope.host,
+                        s.partNames.data + scope.first, scope.count);
+                };
+                bool matches;
+                if (e.scope == kCssScopeNone)
+                    matches = matchesThroughHost();
+                else
+                    matches = matchesInScope(set, s, p.entry, matcher, scope.host, matchesThroughHost);
+                if (matches) {
+                    if (!visit(p))
+                        return;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// Collects the entries that `element`, or its pseudo-element `pseudo`, matches, in the order they apply.
+void match(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* element, CssPseudo pseudo) {
     s.candidates.clear();
     bool filtered = false;
+    const CssRuleIndex& filed = set->filed[pseudo];
     const PrDomNode* tree = treeOf(set, element);
     withMatchKind(set, tree, [&](auto kind) {
         matchEach(set, s, element, filed, [&](uint32_t entry) {
@@ -2782,7 +2880,7 @@ void match(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* elem
     });
     // The rules of ::slotted() in the trees of the slots that the element is assigned to, through slots assigned to
     // slots, apply to the element itself (css-shadow-1/#slotted-pseudo).
-    bool slotted = tree != nullptr && set->slotted.count != 0 && &filed == &set->filed[CssPseudo_None] &&
+    bool slotted = tree != nullptr && set->slotted.count != 0 && pseudo == CssPseudo_None &&
         (element->flags & DomNodeFlag_Slotted) != 0;
     for (const PrDomElement* slot = slotted ? domAssignedSlot(element) : nullptr; slot != nullptr;
             slot = domAssignedSlot(slot)) {
@@ -2798,10 +2896,18 @@ void match(const CssRuleSet* set, CssCascadeScratch& s, const PrDomElement* elem
             if (e.scope == kCssScopeNone)
                 matches = cssSelectorMatcherMatchesSlotted(matcher, e.complex, element, slot);
             else
-                matches = matchesInScope(set, s, entry, matcher, element, slot);
+                matches = matchesInScope(set, s, entry, matcher, slot,
+                    [&] { return cssSelectorMatcherMatchesSlotted(matcher, e.complex, element, slot); });
             if (matches)
                 s.candidates.push(entry);
         }
+    }
+    if ((set->partPseudos & (1u << pseudo)) != 0) {
+        matchParts(set, s, element, tree, [&](const CssPartEntry& p) { return p.part.pseudo == pseudo; },
+            [&](const CssPartEntry& p) {
+                s.candidates.push(p.entry);
+                return true;
+            });
     }
     sortItems(s.candidates.span(), [&](uint32_t a, uint32_t b) { return appliesBefore(set, s, a, b); });
 }
@@ -5731,11 +5837,13 @@ void copyIndex(CssRuleIndex& to, const CssRuleIndex& from) {
 }
 
 // Copies the rule set `from` into the empty `to`, which then holds the same entries for the same document. The user
-// agent's sheets that `from` files declare no layers, no keyframes and no registrations.
+// agent's sheets that `from` files declare no layers, no keyframes and no registrations, and are in no shadow tree, so
+// that no entry of theirs is of ::slotted() or ::part().
 void copyRuleSet(CssRuleSet* to, const CssRuleSet* from) {
     PR_ASSERT(from->layers.count == 0 && from->keyframes.count == 0 && from->anchors.anchors.count == 0 &&
         from->counterStyleRules.count == 0 && from->treeFamilies.count == 0 && from->propertyRules.count == 0 &&
-        from->scopes.count == 0 && from->scopeRoot == nullptr && from->containers.count == 0);
+        from->scopes.count == 0 && from->scopeRoot == nullptr && from->containers.count == 0 &&
+        from->slotted.count == 0 && from->parts.count == 0);
     to->document = from->document;
     to->entries.append(from->entries.span());
     for (uint32_t p = 0; p < CssPseudo_Count; ++p)
@@ -6035,6 +6143,11 @@ bool cssRuleSubjectFeatures(const CssRuleData* rule, RawArray<uint32_t>* out) {
             const CssComplexSelector* c = &selectors->complex[selectors->list.first + i];
             if ((c->flags & CssComplexFlag_Invalid) != 0)
                 continue;
+            // ::part() and ::slotted() style elements other than those that carry the subject compound's features: a
+            // part of a host's shadow tree, and an element assigned to a slot.
+            CssPartSelector part;
+            if (endsInSlotted(selectors, c) || cssSelectorPart(selectors, selectors->list.first + i, &part))
+                return false;
             uint32_t feature = subjectFeature(selectors, &selectors->compounds[c->compound]);
             if (feature == 0)
                 return false;
@@ -6149,6 +6262,10 @@ void cssRuleSetReset(CssRuleSet* set) {
         resetIndex(filed);
     resetIndex(set->generating);
     set->slotted.reset();
+    set->parts.reset();
+    resetIndex(set->partIndex);
+    set->partPseudos = 0;
+    set->partGenerating = 0;
     set->lists.reset();
     set->scopes.reset();
     set->containers.reset();
@@ -6239,7 +6356,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         s.candidates.clear();
         s.candidates.append(input.matched->span());
     } else {
-        match(set, s, input.element, set->filed[input.pseudo]);
+        match(set, s, input.element, input.pseudo);
     }
     applyContainers(set, s, input);
     // An element's inline style and presentational hints are not its pseudo-elements', and are rolled back with the
@@ -6500,19 +6617,40 @@ uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch
             });
         });
     }
+    constexpr uint32_t kFirsts = (1u << CssPseudo_FirstLine) | (1u << CssPseudo_FirstLetter);
+    if ((set->partPseudos & kFirsts & ~originating) != 0) {
+        if (!followed)
+            follow(s, set);
+        matchParts(set, s, element, treeOf(set, element), [&](const CssPartEntry& p) {
+            return (kFirsts & ~originating & (1u << p.part.pseudo)) != 0;
+        }, [&](const CssPartEntry& p) {
+            originating |= 1u << p.part.pseudo;
+            return (set->partPseudos & kFirsts & ~originating) != 0;
+        });
+    }
     return originating;
 }
 
 uint32_t cssCascadeGenerating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element) {
     CssCascadeScratch& s = *scratch;
     const CssRuleIndex& filed = set->generating;
-    if (cssRuleIndexIsEmpty(filed))
+    if (cssRuleIndexIsEmpty(filed) && set->partGenerating == 0)
         return 0;
     follow(s, set);
     constexpr uint32_t kBoth = (1u << CssPseudo_Before) | (1u << CssPseudo_After);
     uint32_t generating = 0;
     bool filtered = false;
     const PrDomNode* tree = treeOf(set, element);
+    if (set->partGenerating != 0) {
+        matchParts(set, s, element, tree,
+            [&](const CssPartEntry& p) { return p.generates && (generating & (1u << p.part.pseudo)) == 0; },
+            [&](const CssPartEntry& p) {
+                generating |= 1u << p.part.pseudo;
+                return (set->partGenerating & ~generating) != 0;
+            });
+    }
+    if (generating == kBoth)
+        return generating;
     withMatchKind(set, tree, [&](auto kind) {
         matchEach(set, s, element, filed, [&](uint32_t entry) {
             uint32_t bit = 1u << set->entries.data[entry].pseudo;
@@ -6593,6 +6731,8 @@ void cssCascadeScratchReset(CssCascadeScratch* scratch) {
     scratch->epochs.reset();
     scratch->set = nullptr;
     scratch->candidates.reset();
+    scratch->partNames.reset();
+    scratch->partScopes.reset();
     scratch->proximities.reset();
     scratch->selected.reset();
     scratch->containerTruths.reset();
