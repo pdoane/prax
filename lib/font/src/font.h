@@ -115,6 +115,17 @@ struct Font {
     mutable SfntFeatureSubstitutions substitutions;
     mutable Atomic<uint8_t> substitutionsBuilt;
 
+    // The name of each glyph of an sfnt without CFF, by glyph, as its post table gives them (prFontGlyphName). Built on
+    // first use under the mutex, as the substitutions are.
+    mutable RawArray<PrStringView> postNames;
+    mutable Atomic<uint8_t> postNamesBuilt;
+
+    // The glyphs that have names, sorted by name, the first of each name kept (prFontNamedGlyph), and the glyph of each
+    // CID of a CIDFont (prFontCidGlyph). Built on first use under the mutex, as the substitutions are.
+    mutable RawArray<uint16_t> namedGlyphs;
+    mutable RawArray<uint16_t> cidGlyphs;
+    mutable Atomic<uint8_t> glyphIndexBuilt;
+
     // By glyph, the bits of its advance in font units, or kAdvanceUnknown until it is found. A font at an instance
     // other than its default finds each advance once. Null at the default instance, whose advances hmtx gives.
     Atomic<uint32_t>* PR_NULLABLE advances;

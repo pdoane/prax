@@ -364,6 +364,9 @@ SILESIA_FILES = ("dickens", "mozilla", "mr", "nci", "ooffice", "osdb", "reymont"
 # Fred Wang's MathFonts, which holds math fonts as web fonts and Mozilla's MathML torture test, whose formulas stand
 # beside images of TeX's setting of them. The commit is of the site's branch (gh-pages), which holds the built fonts.
 MATHFONTS_COMMIT = "9182b146cb64ac1a5e9cb92a09cd79612ca95d1c"
+# The Adobe Glyph List and the list of ITC Zapf Dingbats (BSD-3-Clause), whose names the font generator maps to code
+# points.
+AGL_COMMIT = "4036a9ca80a62f64f9de4f7321a9a045ad0ecfd6"
 
 UCD = "https://www.unicode.org/Public/17.0.0/ucd/"
 OFL = "https://raw.githubusercontent.com/google/fonts/%s/ofl/" % GOOGLE_FONTS_COMMIT
@@ -848,6 +851,10 @@ CHECKOUTS = {
     "cmark_gfm": lambda: [Git("cmark-gfm", "https://github.com/github/cmark-gfm.git", CMARK_GFM_COMMIT, "test")],
     # ThomasDickey/esctest2: the corpus of the esctest suite, which lib/vterm runs (tools/suite/esctest.py).
     "esctest": lambda: [Git("esctest2", "https://github.com/ThomasDickey/esctest2.git", ESCTEST2_COMMIT, "esctest")],
+    # adobe-type-tools/agl-aglfn: the Adobe Glyph List, and the names of ITC Zapf Dingbats, for the font generator.
+    "agl": lambda: [Files("agl", [
+        (name, "https://raw.githubusercontent.com/adobe-type-tools/agl-aglfn/%s/%s" % (AGL_COMMIT, name))
+        for name in ("glyphlist.txt", "zapfdingbats.txt", "LICENSE.md")], ("commit", AGL_COMMIT))],
     # yeslogic/prince-samples: documents written for print, each with the PDF that Prince made of it, which the viewer
     # shows beside the engine's own PDF (tools/viewer/suite_prince.cpp). The repository provides a file without license
     # information only for evaluating Prince, so only the directories whose README licenses both the HTML and its PDF

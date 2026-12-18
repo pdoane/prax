@@ -8,13 +8,13 @@
 
 #include "pr/font_subset.h"
 
-#include "pr/align.h"
 #include "pr/assert.h"
 #include "pr/float.h"
 #include "pr/mem.h"
 #include "pr/path.h"
 #include "pr/raw_array.h"
 
+#include "font/src/font_write.h"
 #include "font/src/sfnt.h"
 
 namespace pr_impl {
@@ -32,6 +32,9 @@ constexpr uint32_t kTagCff = PR_FONT_TAG('C', 'F', 'F', ' ');
 constexpr uint32_t kTagCff2 = PR_FONT_TAG('C', 'F', 'F', '2');
 constexpr uint32_t kTagHvgl = PR_FONT_TAG('h', 'v', 'g', 'l');
 
+// The CID count of a CID-keyed CFF whose Top DICT gives none.
+constexpr uint32_t kCffDefaultCidCount = 8720;
+
 // The tables that a TrueType subset copies as they are: the hinting programs and their data, and the tables that
 // describe the font as a whole.
 constexpr uint32_t kCopied[] = {
@@ -45,43 +48,6 @@ constexpr uint16_t kHaveScale = 0x0008;
 constexpr uint16_t kMoreComponents = 0x0020;
 constexpr uint16_t kHaveXYScale = 0x0040;
 constexpr uint16_t kHaveTwoByTwo = 0x0080;
-
-void put16(RawArray<uint8_t>& out, uint32_t value) {
-    out.push(uint8_t(value >> 8));
-    out.push(uint8_t(value));
-}
-
-void put32(RawArray<uint8_t>& out, uint32_t value) {
-    put16(out, value >> 16);
-    put16(out, value & 0xffff);
-}
-
-void set16(uint8_t* at, uint32_t value) {
-    at[0] = uint8_t(value >> 8);
-    at[1] = uint8_t(value);
-}
-
-void set32(uint8_t* at, uint32_t value) {
-    set16(at, value >> 16);
-    set16(at + 2, value & 0xffff);
-}
-
-uint32_t checksum(const uint8_t* data, uint32_t size) {
-    uint32_t sum = 0;
-    for (uint32_t i = 0; i < size; i += 4) {
-        uint32_t word = 0;
-        for (uint32_t k = 0; k < 4; ++k)
-            word = (word << 8) | (i + k < size ? data[i + k] : 0);
-        sum += word;
-    }
-    return sum;
-}
-
-// A table of the subset, by its tag, as bytes of the subset's own.
-struct SubsetTable {
-    uint32_t tag;
-    RawArray<uint8_t> bytes;
-};
 
 // The glyph's bytes in glyf, as loca locates them.
 SfntTable glyphData(SfntTable glyf, SfntTable loca, bool longOffsets, uint32_t glyph) {
@@ -122,52 +88,6 @@ void copyTable(RawArray<uint8_t>& out, SfntTable table) {
     out.append(table.data, table.size);
 }
 
-// Writes the tables as an sfnt of TrueType outlines, with their checksums and the font's checksum adjustment.
-void writeSfnt(RawArray<SubsetTable>& tables, PrFontWriteFn write, void* PR_NULLABLE context) {
-    // The table records are sorted by tag.
-    for (uint32_t i = 1; i < tables.count; ++i) {
-        for (uint32_t k = i; k > 0 && tables.data[k - 1].tag > tables.data[k].tag; --k) {
-            SubsetTable swap = tables.data[k];
-            tables.data[k] = tables.data[k - 1];
-            tables.data[k - 1] = swap;
-        }
-    }
-    uint32_t count = tables.count;
-    uint32_t power = 1;
-    uint32_t log = 0;
-    while (power * 2 <= count) {
-        power *= 2;
-        ++log;
-    }
-    RawArray<uint8_t> file;
-    put32(file, 0x00010000);
-    put16(file, count);
-    put16(file, power * 16);
-    put16(file, log);
-    put16(file, count * 16 - power * 16);
-    uint32_t offset = 12 + count * 16;
-    uint32_t head = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        const SubsetTable& t = tables.data[i];
-        put32(file, t.tag);
-        put32(file, checksum(t.bytes.data, t.bytes.count));
-        put32(file, offset);
-        put32(file, t.bytes.count);
-        if (t.tag == kTagHead)
-            head = offset;
-        offset += alignUp(t.bytes.count, 4);
-    }
-    for (uint32_t i = 0; i < count; ++i) {
-        const SubsetTable& t = tables.data[i];
-        file.append(t.bytes.data, t.bytes.count);
-        while ((file.count & 3) != 0)
-            file.push(0);
-    }
-    set32(file.data + head + 8, 0xB1B0AFBAu - checksum(file.data, file.count));
-    write(context, PrByteView{file.data, file.count});
-    file.reset();
-}
-
 bool subsetTrueType(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t glyphCount, PrFontWriteFn write,
         void* PR_NULLABLE context) {
     SfntTable head = sfntTable(sfnt, kTagHead);
@@ -192,10 +112,10 @@ bool subsetTrueType(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32
         if (kept.data[g] != 0)
             count = g + 1;
     }
-    RawArray<SubsetTable> tables;
+    RawArray<FontWriteTable> tables;
     auto add = [&](uint32_t tag) -> RawArray<uint8_t>& {
-        SubsetTable& t = tables.emplace();
-        t = SubsetTable{};
+        FontWriteTable& t = tables.emplace();
+        t = FontWriteTable{};
         t.tag = tag;
         return t.bytes;
     };
@@ -203,24 +123,24 @@ bool subsetTrueType(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32
     RawArray<uint8_t>& newGlyf = add(kTagGlyf);
     RawArray<uint8_t> newLoca;
     for (uint32_t g = 0; g < count; ++g) {
-        put32(newLoca, newGlyf.count);
+        fontPut32(newLoca, newGlyf.count);
         if (kept.data[g] == 0)
             continue;
         copyTable(newGlyf, glyphData(glyf, loca, longOffsets, g));
         while ((newGlyf.count & 3) != 0)
             newGlyf.push(0);
     }
-    put32(newLoca, newGlyf.count);
+    fontPut32(newLoca, newGlyf.count);
     RawArray<uint8_t>& locaBytes = add(kTagLoca);
     locaBytes.append(newLoca.data, newLoca.count);
     newLoca.reset();
     RawArray<uint8_t>& headBytes = add(kTagHead);
     copyTable(headBytes, head);
-    set32(headBytes.data + 8, 0);
-    set16(headBytes.data + 50, 1);
+    fontSet32(headBytes.data + 8, 0);
+    fontSet16(headBytes.data + 50, 1);
     RawArray<uint8_t>& maxpBytes = add(kTagMaxp);
     copyTable(maxpBytes, maxp);
-    set16(maxpBytes.data + 4, count);
+    fontSet16(maxpBytes.data + 4, count);
     // The metrics of the glyphs kept: an advance and a side bearing for each glyph below the font's count of long
     // metrics, and a side bearing for each glyph past it.
     uint32_t longMetrics = hhea.uint16At(34);
@@ -229,18 +149,18 @@ bool subsetTrueType(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32
         newLong = 1;
     RawArray<uint8_t>& hheaBytes = add(kTagHhea);
     copyTable(hheaBytes, hhea);
-    set16(hheaBytes.data + 34, newLong);
+    fontSet16(hheaBytes.data + 34, newLong);
     RawArray<uint8_t>& hmtxBytes = add(kTagHmtx);
     for (uint32_t g = 0; g < newLong; ++g) {
-        put16(hmtxBytes, hmtx.uint16At(g * 4));
-        put16(hmtxBytes, hmtx.uint16At(g * 4 + 2));
+        fontPut16(hmtxBytes, hmtx.uint16At(g * 4));
+        fontPut16(hmtxBytes, hmtx.uint16At(g * 4 + 2));
     }
     for (uint32_t g = newLong; g < count; ++g)
-        put16(hmtxBytes, hmtx.uint16At(longMetrics * 4 + (g - longMetrics) * 2));
+        fontPut16(hmtxBytes, hmtx.uint16At(longMetrics * 4 + (g - longMetrics) * 2));
     // A post table of version 3, which names no glyphs.
     SfntTable post = sfntTable(sfnt, kTagPost);
     RawArray<uint8_t>& postBytes = add(kTagPost);
-    put32(postBytes, 0x00030000);
+    fontPut32(postBytes, 0x00030000);
     for (uint32_t at = 4; at < 32; ++at)
         postBytes.push(post.uint8At(at));
     for (uint32_t tag : kCopied) {
@@ -248,9 +168,10 @@ bool subsetTrueType(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32
         if (table.size != 0)
             copyTable(add(tag), table);
     }
-    writeSfnt(tables, write, context);
-    for (uint32_t i = 0; i < tables.count; ++i)
-        tables.data[i].bytes.reset();
+    RawArray<uint8_t> file;
+    fontWriteSfnt(tables, 0x00010000, file);
+    write(context, PrByteView{file.data, file.count});
+    file.reset();
     tables.reset();
     kept.reset();
     return true;
@@ -302,34 +223,9 @@ void indexItem(SfntTable cff, const Index& index, uint32_t item, uint32_t* start
     *end = data + offset(item + 1);
 }
 
-// Writes an INDEX whose items are the bytes of `data`, item i ending at `ends[i]`.
-void writeIndex(RawArray<uint8_t>& out, const RawArray<uint8_t>& data, const RawArray<uint32_t>& ends) {
-    uint32_t count = ends.count;
-    put16(out, count);
-    if (count == 0)
-        return;
-    uint32_t last = data.count + 1;
-    uint32_t offsetSize = 4;
-    if (last <= 0xff)
-        offsetSize = 1;
-    else if (last <= 0xffff)
-        offsetSize = 2;
-    else if (last <= 0xffffff)
-        offsetSize = 3;
-    out.push(uint8_t(offsetSize));
-    auto offset = [&](uint32_t value) {
-        for (uint32_t k = offsetSize; k-- > 0;)
-            out.push(uint8_t(value >> (k * 8)));
-    };
-    offset(1);
-    for (uint32_t i = 0; i < count; ++i)
-        offset(ends.data[i] + 1);
-    out.append(data.data, data.count);
-}
-
 // A DICT's operator and the bytes of its operands, as the table holds them.
 struct DictEntry {
-    uint32_t op;                // a two-byte operator is 1200 plus its second byte
+    CffDictOp op;
     uint32_t start;             // the operands' bytes
     uint32_t end;
     int32_t values[2];          // the first two operands, if they are integers
@@ -344,7 +240,7 @@ bool readDict(SfntTable cff, uint32_t start, uint32_t end, RawArray<DictEntry>& 
     while (at < end) {
         uint32_t b = cff.uint8At(at);
         if (b <= 21) {
-            entry.op = b == 12 ? 1200 + cff.uint8At(at + 1) : b;
+            entry.op = CffDictOp(b == 12 ? 1200 + cff.uint8At(at + 1) : b);
             entry.end = at;
             at += b == 12 ? 2 : 1;
             out.push(entry);
@@ -386,64 +282,51 @@ bool readDict(SfntTable cff, uint32_t start, uint32_t end, RawArray<DictEntry>& 
     return at == end;
 }
 
-// Appends an integer operand in its five-byte form, which keeps the size of a DICT fixed while offsets change.
-void putOperand(RawArray<uint8_t>& out, int32_t value) {
-    out.push(29);
-    put32(out, uint32_t(value));
-}
+// The operands that a subset's DICT gives in place of the font's: where the subset's parts are, and its CID count.
+struct DictOperands {
+    uint32_t charset = 0;
+    uint32_t encoding = 0;
+    uint32_t charStrings = 0;
+    uint32_t privateSize = 0;
+    uint32_t privateOffset = 0;
+    uint32_t fdArray = 0;
+    uint32_t fdSelect = 0;
+    uint32_t cidCount = 0;
+};
 
-void putOperator(RawArray<uint8_t>& out, uint32_t op) {
-    if (op >= 1200) {
-        out.push(12);
-        out.push(uint8_t(op - 1200));
-    } else {
-        out.push(uint8_t(op));
-    }
-}
-
-// The operators of a DICT that name offsets into the table.
-constexpr uint32_t kOpCharset = 15;
-constexpr uint32_t kOpEncoding = 16;
-constexpr uint32_t kOpCharStrings = 17;
-constexpr uint32_t kOpPrivate = 18;
-constexpr uint32_t kOpSubrs = 19;
-constexpr uint32_t kOpFdArray = 1236;
-constexpr uint32_t kOpFdSelect = 1237;
-
-// Writes a DICT with the offsets given in place of the operands of the operators that name them. Every other entry is
-// copied.
-void writeDict(RawArray<uint8_t>& out, SfntTable cff, const RawArray<DictEntry>& entries, uint32_t charset,
-        uint32_t encoding, uint32_t charStrings, uint32_t privateSize, uint32_t privateOffset, uint32_t fdArray,
-        uint32_t fdSelect) {
+// Writes a DICT with the operands given in place of those of the operators that name them, each offset of fixed size.
+// Every other entry is copied.
+void writeDict(RawArray<uint8_t>& out, SfntTable cff, const RawArray<DictEntry>& entries, const DictOperands& o) {
     for (uint32_t i = 0; i < entries.count; ++i) {
         const DictEntry& e = entries.data[i];
         switch (e.op) {
-            case kOpCharset:
+            case CffDictOp_Charset:
                 if (e.values[0] > 2)
-                    putOperand(out, int32_t(charset));
+                    cffWriteOffset(out, int32_t(o.charset));
                 else
                     out.append(cff.data + e.start, e.end - e.start);
                 break;
-            case kOpEncoding:
+            case CffDictOp_Encoding:
                 if (e.values[0] > 1)
-                    putOperand(out, int32_t(encoding));
+                    cffWriteOffset(out, int32_t(o.encoding));
                 else
                     out.append(cff.data + e.start, e.end - e.start);
                 break;
-            case kOpCharStrings: putOperand(out, int32_t(charStrings)); break;
-            case kOpPrivate:
-                putOperand(out, int32_t(privateSize));
-                putOperand(out, int32_t(privateOffset));
+            case CffDictOp_CharStrings: cffWriteOffset(out, int32_t(o.charStrings)); break;
+            case CffDictOp_Private:
+                cffWriteOffset(out, int32_t(o.privateSize));
+                cffWriteOffset(out, int32_t(o.privateOffset));
                 break;
-            case kOpFdArray: putOperand(out, int32_t(fdArray)); break;
-            case kOpFdSelect: putOperand(out, int32_t(fdSelect)); break;
+            case CffDictOp_FdArray: cffWriteOffset(out, int32_t(o.fdArray)); break;
+            case CffDictOp_FdSelect: cffWriteOffset(out, int32_t(o.fdSelect)); break;
+            case CffDictOp_CidCount: cffWriteOffset(out, int32_t(o.cidCount)); break;
             default: out.append(cff.data + e.start, e.end - e.start); break;
         }
-        putOperator(out, e.op);
+        cffWriteOperator(out, e.op);
     }
 }
 
-const DictEntry* findEntry(const RawArray<DictEntry>& entries, uint32_t op) {
+const DictEntry* findEntry(const RawArray<DictEntry>& entries, CffDictOp op) {
     for (uint32_t i = 0; i < entries.count; ++i) {
         if (entries.data[i].op == op)
             return &entries.data[i];
@@ -504,7 +387,7 @@ bool privateRun(SfntTable cff, const DictEntry* entry, RawArray<DictEntry>& scra
     out->start = start;
     out->size = size;
     out->end = start + size;
-    if (const DictEntry* subrs = findEntry(scratch, kOpSubrs)) {
+    if (const DictEntry* subrs = findEntry(scratch, CffDictOp_Subrs)) {
         Index local;
         if (!readIndex(cff, start + uint32_t(subrs->values[0]), &local))
             return false;
@@ -533,15 +416,15 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
     RawArray<DictEntry> top;
     RawArray<DictEntry> scratch;
     bool ok = readDict(cff, topStart, topEnd, top);
-    const DictEntry* charStringsEntry = ok ? findEntry(top, kOpCharStrings) : nullptr;
+    const DictEntry* charStringsEntry = ok ? findEntry(top, CffDictOp_CharStrings) : nullptr;
     Index charStrings;
     ok = ok && charStringsEntry != nullptr && readIndex(cff, uint32_t(charStringsEntry->values[0]), &charStrings);
     uint32_t fontGlyphs = ok ? charStrings.count : 0;
     // The parts that the subset copies whole.
-    const DictEntry* charsetEntry = ok ? findEntry(top, kOpCharset) : nullptr;
-    const DictEntry* encodingEntry = ok ? findEntry(top, kOpEncoding) : nullptr;
-    const DictEntry* fdSelectEntry = ok ? findEntry(top, kOpFdSelect) : nullptr;
-    const DictEntry* fdArrayEntry = ok ? findEntry(top, kOpFdArray) : nullptr;
+    const DictEntry* charsetEntry = ok ? findEntry(top, CffDictOp_Charset) : nullptr;
+    const DictEntry* encodingEntry = ok ? findEntry(top, CffDictOp_Encoding) : nullptr;
+    const DictEntry* fdSelectEntry = ok ? findEntry(top, CffDictOp_FdSelect) : nullptr;
+    const DictEntry* fdArrayEntry = ok ? findEntry(top, CffDictOp_FdArray) : nullptr;
     uint32_t charsetAt = charsetEntry != nullptr && charsetEntry->values[0] > 2 ? uint32_t(charsetEntry->values[0]) : 0;
     uint32_t charsetBytes = charsetAt != 0 ? charsetSize(cff, charsetAt, fontGlyphs) : 0;
     uint32_t encodingAt = encodingEntry != nullptr && encodingEntry->values[0] > 1 ? uint32_t(encodingEntry->values[0]) : 0;
@@ -554,7 +437,7 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
     Index fdArray{};
     ok = ok && (fdArrayEntry == nullptr || readIndex(cff, uint32_t(fdArrayEntry->values[0]), &fdArray));
     PrivateRun topPrivate;
-    ok = ok && privateRun(cff, findEntry(top, kOpPrivate), scratch, &topPrivate);
+    ok = ok && privateRun(cff, findEntry(top, CffDictOp_Private), scratch, &topPrivate);
     RawArray<DictEntry> fdDict;
     RawArray<PrivateRun> fdPrivates;
     RawArray<uint32_t> fdBounds;     // the start and end of each Font DICT
@@ -564,7 +447,7 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
         indexItem(cff, fdArray, i, &start, &end);
         ok = end <= cff.size && readDict(cff, start, end, fdDict);
         PrivateRun run;
-        ok = ok && privateRun(cff, findEntry(fdDict, kOpPrivate), scratch, &run);
+        ok = ok && privateRun(cff, findEntry(fdDict, CffDictOp_Private), scratch, &run);
         fdPrivates.push(run);
         fdBounds.push(start);
         fdBounds.push(end);
@@ -576,6 +459,26 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
         fdPrivates.reset();
         fdBounds.reset();
         return false;
+    }
+    // A CID-keyed font's charset gives each glyph its CID, by which a document names the glyph (ISO 32000-2, 9.7.4.2).
+    // The glyphs keep their ids, so the subset's charset is the identity, which gives each glyph its id as its CID, and
+    // its CID count covers every id.
+    RawArray<uint8_t> identity;
+    const DictEntry* cidCountEntry = findEntry(top, CffDictOp_CidCount);
+    uint32_t cidCount = cidCountEntry != nullptr ? uint32_t(cidCountEntry->values[0]) : kCffDefaultCidCount;
+    if (findEntry(top, CffDictOp_Ros) != nullptr && charsetAt != 0) {
+        if (fontGlyphs > 1) {
+            identity.push(2);
+            fontPut16(identity, 1);
+            fontPut16(identity, fontGlyphs - 2);
+        } else {
+            identity.push(0);
+        }
+        if (cidCount < fontGlyphs) {
+            cidCount = fontGlyphs;
+            if (cidCountEntry == nullptr)
+                top.push(DictEntry{.op = CffDictOp_CidCount});
+        }
     }
     // Which glyphs keep their charstrings. A charstring's seac and subroutines are copied with every subroutine, so
     // what a kept glyph calls stays.
@@ -604,23 +507,23 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
     // Top DICT of fixed-size offsets, then the charset, the encoding, the FDSelect, the CharStrings, the Font DICTs and
     // the Private DICTs.
     RawArray<uint8_t> topDict;
-    writeDict(topDict, cff, top, 0, 0, 0, 0, 0, 0, 0);
+    writeDict(topDict, cff, top, DictOperands{});
     RawArray<uint8_t> scratchIndex;
     RawArray<uint32_t> topEnds;
     topEnds.push(topDict.count);
-    writeIndex(scratchIndex, topDict, topEnds);
+    cffWriteIndex(scratchIndex, topDict, topEnds);
     uint32_t topIndexSize = scratchIndex.count;
     uint32_t at = headerSize + (names.end - names.start) + topIndexSize + (strings.end - strings.start) +
         (globals.end - globals.start);
     uint32_t charsetOut = charsetAt != 0 ? at : 0;
-    at += charsetBytes;
+    at += identity.count != 0 ? identity.count : charsetBytes;
     uint32_t encodingOut = encodingAt != 0 ? at : 0;
     at += encodingBytes;
     uint32_t fdSelectOut = fdSelectAt != 0 ? at : 0;
     at += fdSelectBytes;
     uint32_t charStringsOut = at;
     RawArray<uint8_t> charIndex;
-    writeIndex(charIndex, charData, charEnds);
+    cffWriteIndex(charIndex, charData, charEnds);
     at += charIndex.count;
     // The Font DICTs, each with its Private DICT's offset, which follow them.
     RawArray<uint8_t> fdData;
@@ -636,12 +539,12 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
             for (uint32_t i = 0; i < fdArray.count; ++i) {
                 readDict(cff, fdBounds.data[i * 2], fdBounds.data[i * 2 + 1], scratch);
                 const PrivateRun& run = fdPrivates.data[i];
-                writeDict(fdData, cff, scratch, 0, 0, 0, run.size, privateAt, 0, 0);
+                writeDict(fdData, cff, scratch, DictOperands{.privateSize = run.size, .privateOffset = privateAt});
                 fdEnds.push(fdData.count);
                 privateAt += run.end - run.start;
             }
             RawArray<uint8_t> measured;
-            writeIndex(measured, fdData, fdEnds);
+            cffWriteIndex(measured, fdData, fdEnds);
             fdIndexSize = measured.count;
             measured.reset();
         }
@@ -649,17 +552,27 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
     }
     uint32_t topPrivateOut = at;
     topDict.clear();
-    writeDict(topDict, cff, top, charsetOut, encodingOut, charStringsOut, topPrivate.size, topPrivateOut,
-        fdArrayOut, fdSelectOut);
+    writeDict(topDict, cff, top, DictOperands{
+        .charset = charsetOut,
+        .encoding = encodingOut,
+        .charStrings = charStringsOut,
+        .privateSize = topPrivate.size,
+        .privateOffset = topPrivateOut,
+        .fdArray = fdArrayOut,
+        .fdSelect = fdSelectOut,
+        .cidCount = cidCount,
+    });
     RawArray<uint8_t> out;
     out.append(cff.data, headerSize);
     out.append(cff.data + names.start, names.end - names.start);
     topEnds.clear();
     topEnds.push(topDict.count);
-    writeIndex(out, topDict, topEnds);
+    cffWriteIndex(out, topDict, topEnds);
     out.append(cff.data + strings.start, strings.end - strings.start);
     out.append(cff.data + globals.start, globals.end - globals.start);
-    if (charsetAt != 0)
+    if (identity.count != 0)
+        out.append(identity.data, identity.count);
+    else if (charsetAt != 0)
         out.append(cff.data + charsetAt, charsetBytes);
     if (encodingAt != 0)
         out.append(cff.data + encodingAt, encodingBytes);
@@ -667,7 +580,7 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
         out.append(cff.data + fdSelectAt, fdSelectBytes);
     out.append(charIndex.data, charIndex.count);
     if (fdArray.count != 0)
-        writeIndex(out, fdData, fdEnds);
+        cffWriteIndex(out, fdData, fdEnds);
     PR_ASSERT(out.count == topPrivateOut);
     if (topPrivate.end != topPrivate.start)
         out.append(cff.data + topPrivate.start, topPrivate.end - topPrivate.start);
@@ -677,6 +590,7 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
     }
     write(context, PrByteView{out.data, out.count});
     out.reset();
+    identity.reset();
     topDict.reset();
     scratchIndex.reset();
     topEnds.reset();
@@ -697,89 +611,11 @@ bool subsetCff(const Sfnt& sfnt, const uint16_t* PR_NULLABLE glyphs, uint32_t gl
 // ---------------------------------------------------------------------------------------------------------------------
 // Outlines
 
-// Appends a number of a Type 2 charstring (Adobe Technical Note #5177, 3.2), clamped to the range of a short.
-void putCharNumber(RawArray<uint8_t>& out, int32_t value) {
-    if (value >= -107 && value <= 107) {
-        out.push(uint8_t(value + 139));
-    } else if (value >= 108 && value <= 1131) {
-        uint32_t v = uint32_t(value - 108);
-        out.push(uint8_t((v >> 8) + 247));
-        out.push(uint8_t(v));
-    } else if (value >= -1131 && value <= -108) {
-        uint32_t v = uint32_t(-value - 108);
-        out.push(uint8_t((v >> 8) + 251));
-        out.push(uint8_t(v));
-    } else {
-        int32_t clamped = value < -32768 ? -32768 : value > 32767 ? 32767 : value;
-        out.push(28);
-        put16(out, uint32_t(clamped) & 0xffff);
-    }
-}
-
-// Appends the charstring of an outline in thousandths of an em with y up: each contour as a move, lines and curves,
-// with quadratic curves raised to cubic ones, which draw the same curve. Each point is rounded to a whole unit, and
-// each operand moves from the rounded point before it, so rounding does not accumulate.
-void putCharString(RawArray<uint8_t>& out, const PrPath* path) {
-    constexpr uint32_t kRmoveto = 21;
-    constexpr uint32_t kRlineto = 5;
-    constexpr uint32_t kRrcurveto = 8;
-    constexpr uint32_t kEndchar = 14;
-    const PrPathVerb* verbs = prPathVerbs(path);
-    const PrVec2* points = prPathPoints(path);
-    int32_t x = 0;
-    int32_t y = 0;
-    PrVec2 last{0, 0};
-    auto to = [&](PrVec2 p) {
-        int32_t px = int32_t(prF32Round(p.x));
-        int32_t py = int32_t(prF32Round(p.y));
-        putCharNumber(out, px - x);
-        putCharNumber(out, py - y);
-        x = px;
-        y = py;
-    };
-    uint32_t at = 0;
-    for (uint32_t i = 0; i < prPathVerbCount(path); ++i) {
-        switch (verbs[i]) {
-            case PrPathVerb_Move:
-                to(points[at]);
-                out.push(kRmoveto);
-                last = points[at++];
-                break;
-            case PrPathVerb_Line:
-                to(points[at]);
-                out.push(kRlineto);
-                last = points[at++];
-                break;
-            case PrPathVerb_Quad: {
-                PrVec2 control = points[at];
-                PrVec2 end = points[at + 1];
-                to(last + (control - last) * (2.0f / 3));
-                to(end + (control - end) * (2.0f / 3));
-                to(end);
-                out.push(kRrcurveto);
-                last = end;
-                at += 2;
-                break;
-            }
-            case PrPathVerb_Cubic:
-                to(points[at]);
-                to(points[at + 1]);
-                to(points[at + 2]);
-                out.push(kRrcurveto);
-                last = points[at + 2];
-                at += 3;
-                break;
-            default:
-                break;
-        }
-    }
-    out.push(kEndchar);
-}
-
 // Writes the glyphs as the font draws them, as a CID-keyed CFF table with the identity charset, whose CIDs are the
 // font's glyph ids. Each kept glyph's charstring is its outline (prFontGlyphOutline) before size-adjust, unhinted, with
-// its variations and synthetic bold applied. A document thus embeds the glyphs that the font draws even if its file
-// does not hold them. The table has no widths and no hints, because a document gives its glyphs' widths itself.
+// its variations and synthetic bold applied, and its width is its advance, which the widths that a document gives agree
+// with, as PDF/A and PDF/UA require (ISO 19005-4, 6.2.10.5). A document thus embeds the glyphs that the font draws even
+// if its file does not hold them. The table has no hints.
 void subsetOutlines(const PrFont* font, const uint16_t* PR_NULLABLE glyphs, uint32_t glyphCount, PrFontWriteFn write,
         void* PR_NULLABLE context) {
     uint32_t fontGlyphs = prFontGlyphCount(font);
@@ -804,9 +640,12 @@ void subsetOutlines(const PrFont* font, const uint16_t* PR_NULLABLE glyphs, uint
     RawArray<uint32_t> charEnds;
     for (uint32_t g = 0; g < count; ++g) {
         prPathClear(path);
-        if (g < fontGlyphs && kept.data[g] != 0)
+        float width = 0;
+        if (g < fontGlyphs && kept.data[g] != 0) {
             prFontGlyphOutline(font, uint16_t(g), 0, toCff, path);
-        putCharString(charData, path);
+            width = prFontGlyphAdvance(font, uint16_t(g), 0) * units;
+        }
+        cffWriteCharString(charData, path, &width, CffCoordinates_Whole);
         charEnds.push(charData.count);
     }
     prPathDestroy(path);
@@ -827,25 +666,23 @@ void subsetOutlines(const PrFont* font, const uint16_t* PR_NULLABLE glyphs, uint
     stringData.append(reinterpret_cast<const uint8_t*>(ordering), uint32_t(sizeof(ordering) - 1));
     stringEnds.push(stringData.count);
     constexpr int32_t kFirstCustomString = 391;
-    constexpr uint32_t kOpRos = 1230;
-    constexpr uint32_t kOpCidCount = 1234;
 
     // The Top DICT's operands are of fixed size, so its size does not depend on the offsets that it holds.
     auto topDict = [&](RawArray<uint8_t>& out, uint32_t charset, uint32_t fdSelect, uint32_t charStrings, uint32_t fdArray) {
-        putOperand(out, kFirstCustomString);
-        putOperand(out, kFirstCustomString + 1);
-        putOperand(out, 0);
-        putOperator(out, kOpRos);
-        putOperand(out, int32_t(count));
-        putOperator(out, kOpCidCount);
-        putOperand(out, int32_t(charset));
-        putOperator(out, kOpCharset);
-        putOperand(out, int32_t(fdSelect));
-        putOperator(out, kOpFdSelect);
-        putOperand(out, int32_t(charStrings));
-        putOperator(out, kOpCharStrings);
-        putOperand(out, int32_t(fdArray));
-        putOperator(out, kOpFdArray);
+        cffWriteOffset(out, kFirstCustomString);
+        cffWriteOffset(out, kFirstCustomString + 1);
+        cffWriteOffset(out, 0);
+        cffWriteOperator(out, CffDictOp_Ros);
+        cffWriteOffset(out, int32_t(count));
+        cffWriteOperator(out, CffDictOp_CidCount);
+        cffWriteOffset(out, int32_t(charset));
+        cffWriteOperator(out, CffDictOp_Charset);
+        cffWriteOffset(out, int32_t(fdSelect));
+        cffWriteOperator(out, CffDictOp_FdSelect);
+        cffWriteOffset(out, int32_t(charStrings));
+        cffWriteOperator(out, CffDictOp_CharStrings);
+        cffWriteOffset(out, int32_t(fdArray));
+        cffWriteOperator(out, CffDictOp_FdArray);
     };
     RawArray<uint8_t> top;
     RawArray<uint32_t> topEnds;
@@ -856,55 +693,55 @@ void subsetOutlines(const PrFont* font, const uint16_t* PR_NULLABLE glyphs, uint
     out.push(0);        // minor version
     out.push(4);        // header size
     out.push(4);        // absolute offset size
-    writeIndex(out, nameData, nameEnds);
+    cffWriteIndex(out, nameData, nameEnds);
     RawArray<uint8_t> measured;
-    writeIndex(measured, top, topEnds);
+    cffWriteIndex(measured, top, topEnds);
     uint32_t topAt = out.count;
     uint32_t at = topAt + measured.count;
     RawArray<uint8_t> tail;
-    writeIndex(tail, stringData, stringEnds);
-    writeIndex(tail, RawArray<uint8_t>{}, RawArray<uint32_t>{});
+    cffWriteIndex(tail, stringData, stringEnds);
+    cffWriteIndex(tail, RawArray<uint8_t>{}, RawArray<uint32_t>{});
     // The charset: every glyph after .notdef has the CID of its id, as one range.
     uint32_t charsetAt = at + tail.count;
     if (count > 1) {
         tail.push(2);
-        put16(tail, 1);
-        put16(tail, count - 2);
+        fontPut16(tail, 1);
+        fontPut16(tail, count - 2);
     } else {
         tail.push(0);
     }
     // FDSelect: every glyph is in the one Font DICT.
     uint32_t fdSelectAt = at + tail.count;
     tail.push(3);
-    put16(tail, 1);
-    put16(tail, 0);
+    fontPut16(tail, 1);
+    fontPut16(tail, 0);
     tail.push(0);
-    put16(tail, count);
+    fontPut16(tail, count);
     uint32_t charStringsAt = at + tail.count;
-    writeIndex(tail, charData, charEnds);
+    cffWriteIndex(tail, charData, charEnds);
     // The Font DICT names its Private DICT, which follows the FDArray and holds only the default width.
     uint32_t fdArrayAt = at + tail.count;
     RawArray<uint8_t> privateDict;
-    putOperand(privateDict, 0);
-    putOperator(privateDict, 20);   // defaultWidthX
+    cffWriteOffset(privateDict, 0);
+    cffWriteOperator(privateDict, CffDictOp_DefaultWidthX);
     RawArray<uint8_t> fontDict;
     RawArray<uint32_t> fontEnds;
-    putOperand(fontDict, int32_t(privateDict.count));
-    putOperand(fontDict, 0);
-    putOperator(fontDict, kOpPrivate);
+    cffWriteOffset(fontDict, int32_t(privateDict.count));
+    cffWriteOffset(fontDict, 0);
+    cffWriteOperator(fontDict, CffDictOp_Private);
     fontEnds.push(fontDict.count);
     measured.clear();
-    writeIndex(measured, fontDict, fontEnds);
+    cffWriteIndex(measured, fontDict, fontEnds);
     uint32_t privateAt = fdArrayAt + measured.count;
     fontDict.clear();
-    putOperand(fontDict, int32_t(privateDict.count));
-    putOperand(fontDict, int32_t(privateAt));
-    putOperator(fontDict, kOpPrivate);
-    writeIndex(tail, fontDict, fontEnds);
+    cffWriteOffset(fontDict, int32_t(privateDict.count));
+    cffWriteOffset(fontDict, int32_t(privateAt));
+    cffWriteOperator(fontDict, CffDictOp_Private);
+    cffWriteIndex(tail, fontDict, fontEnds);
     tail.append(privateDict.data, privateDict.count);
     top.clear();
     topDict(top, charsetAt, fdSelectAt, charStringsAt, fdArrayAt);
-    writeIndex(out, top, topEnds);
+    cffWriteIndex(out, top, topEnds);
     PR_ASSERT(out.count == at);
     out.append(tail.data, tail.count);
     write(context, PrByteView{out.data, out.count});

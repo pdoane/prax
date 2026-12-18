@@ -597,7 +597,8 @@ bool glyfOpen(const Sfnt& sfnt, const FontGlyphMetricTables* metrics, uint32_t g
     *out = GlyfFace{};
     out->glyf = sfntTable(sfnt, kGlyf);
     out->loca = sfntTable(sfnt, kLoca);
-    if (out->glyf.size == 0 || out->loca.size == 0)
+    // A glyf table may be empty, when every glyph is, as in a font of spaces alone.
+    if (out->glyf.data == nullptr || out->loca.size == 0)
         return false;
     out->gvar = sfntTable(sfnt, kGvar);
     if (out->gvar.uint16At(0) != 1)

@@ -35,7 +35,8 @@ typedef struct PrFontHinter PrFontHinter;
     (((a) & 0xffu) << 24 | ((b) & 0xffu) << 16 | ((c) & 0xffu) << 8 | ((d) & 0xffu))
 
 // Returns the number of fonts in the font file in `bytes`: one for a single font, the number of fonts in a collection,
-// and zero for bytes that are not a font.
+// and zero for bytes that are not a font. A font file is an sfnt (TrueType or OpenType) or a collection of them, a bare
+// CFF font, or a Type 1 font (PFB, PFA, or the cleartext and encrypted parts that PDF embeds).
 uint32_t prFontCount(PrByteView bytes);
 
 // A value for a variation axis.
@@ -111,9 +112,10 @@ PrFontDerivation prFontDerivationDefault(void);
 
 // Creates the font at `index` of the file in `blob`, derived as `derivation` specifies (prFontCreateDerived). The font
 // retains the blob for as long as it or a font derived from it lives, rather than copying its bytes, so a mapped file
-// stays mapped (prFileOpen) and bytes that are the caller's are copied first (prBlobCopy). A null `derivation` gives
-// the default instance. Returns InvalidData if the bytes are not a font or the file has no font `index`. On failure,
-// `*out` is null.
+// stays mapped (prFileOpen) and bytes that are the caller's are copied first (prBlobCopy). A bare CFF or Type 1 font is
+// converted to an sfnt of CFF outlines, which the font holds instead of the blob, and which prFontData returns. A null
+// `derivation` gives the default instance. Returns InvalidData if the bytes are not a font or the file has no font
+// `index`. On failure, `*out` is null.
 PrStatus prFontCreate(const PrBlob* blob, uint32_t index, const PrFontDerivation* PR_NULLABLE derivation,
     const PrFont* PR_NULLABLE* PR_NONNULL out);
 
@@ -304,6 +306,26 @@ uint32_t prFontGlyphCount(const PrFont* font);
 // Returns the glyph that the character map of the font assigns to `codePoint`, or zero if there is none. The lookup
 // does no shaping.
 uint16_t prFontCodePointGlyph(const PrFont* font, uint32_t codePoint);
+
+// Returns the glyph that the subtable of the character map for `platform` and `encoding` assigns to `code`, or zero if
+// there is none. Sets `*found` to whether the font has such a subtable. PDF selects the glyphs of a simple TrueType
+// font this way, by the (3, 1), (3, 0) and (1, 0) subtables.
+uint16_t prFontCmapGlyph(const PrFont* font, uint16_t platform, uint16_t encoding, uint32_t code, bool* PR_NULLABLE found);
+
+// Returns the PostScript name of the glyph, from the charset of CFF or the post table, or the null view if the font
+// names its glyphs in neither. The view is valid while the font lives.
+PrStringView prFontGlyphName(const PrFont* font, uint16_t glyph);
+
+// Returns the glyph whose PostScript name is `name`, or zero for none.
+uint16_t prFontNamedGlyph(const PrFont* font, PrStringView name);
+
+// Returns the glyph that the font's own encoding gives the single-byte `code`, or zero for none. The CFF and Type 1
+// fonts whose glyphs are named have an encoding, which may be the standard one; others have none.
+uint16_t prFontEncodingGlyph(const PrFont* font, uint32_t code);
+
+// Returns the glyph of the CID in a CID-keyed CFF font, by its charset, or zero for none. In a font whose glyphs are
+// not keyed by CID, the CID is the glyph.
+uint16_t prFontCidGlyph(const PrFont* font, uint32_t cid);
 
 // Returns the glyph that the OpenType feature `feature` (PR_FONT_TAG) substitutes for `glyph` by a single substitution,
 // or by the first alternate of an alternate substitution, or `glyph` itself if the feature substitutes nothing for it.

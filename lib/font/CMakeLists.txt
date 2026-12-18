@@ -2,21 +2,27 @@
 # for hinting glyphs and listing the system's fonts, and their selector.
 pr_library(font INCLUDE include
     src/cff.cpp
+    src/cff_sfnt.cpp
+    src/cff_tables.cpp
     src/colr.cpp
     src/font.cpp
+    src/font_glyph_name.cpp
     src/font_hinter.cpp
     src/font_math.cpp
     src/font_set.cpp
     src/font_subset.cpp
+    src/font_write.cpp
     src/glyf.cpp
     src/glyph_metrics.cpp
     src/hvgl.cpp
     src/outline.cpp
     src/sfnt.cpp
+    src/type1.cpp
     src/woff.cpp
     GENERATED mathml
     src/font_math_unicode.cpp
 )
+pr_generated(pr_font font src/font_glyph_list.cpp)
 target_link_libraries(pr_font PUBLIC prax::path prax::compress prax::file prax::geom prax::locale prax::color PRIVATE
                                      prax::core_cpp)
 
@@ -48,6 +54,7 @@ if (PR_DEVELOP)
     pr_module_tests(font
         tests/test_font.cpp
         tests/test_font_c.c
+        tests/test_font_formats.cpp
         tests/test_font_math.cpp
         tests/test_font_set.cpp
         tests/test_font_subset.cpp

@@ -3,6 +3,10 @@
 #include "font/src/cff.h"
 
 #include "pr/float.h"
+#include "pr/float_convert.h"
+#include "pr/mem.h"
+
+#include "font/src/cff_tables.h"
 
 namespace pr_impl {
 
@@ -22,13 +26,18 @@ constexpr uint32_t kMaxRegions = 64;
 
 // The operators of DICTs that the face reads.
 enum {
+    DictOp_FontBBox = 5,
     DictOp_Charset = 15,
+    DictOp_Encoding = 16,
     DictOp_CharStrings = 17,
     DictOp_Private = 18,
     DictOp_Subrs = 19,
+    DictOp_DefaultWidthX = 20,
+    DictOp_NominalWidthX = 21,
     DictOp_Vsindex = 22,
     DictOp_Blend = 23,
     DictOp_Vstore = 24,
+    DictOp_FontMatrix = 0x0c07,
     DictOp_Ros = 0x0c1e,
     DictOp_FdArray = 0x0c24,
     DictOp_FdSelect = 0x0c25,
@@ -97,26 +106,6 @@ enum {
 };
 typedef uint8_t EscapeOp;
 
-// The SIDs of the glyphs that StandardEncoding gives each code, which seac names its components by.
-constexpr uint8_t kStandardEncoding[256] = {
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-    17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-    33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
-    49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64,
-    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
-    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110,
-    0, 111, 112, 113, 114, 0, 115, 116, 117, 118, 119, 120, 121, 122, 0, 123,
-    0, 124, 125, 126, 127, 128, 129, 130, 131, 0, 132, 133, 0, 134, 135, 136,
-    137, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    0, 138, 0, 139, 0, 0, 0, 0, 140, 141, 142, 143, 0, 0, 0, 0,
-    0, 144, 0, 0, 0, 145, 0, 0, 146, 147, 148, 149, 0, 0, 0, 0,
-};
-
 // Opens the INDEX at `at` of the table. A CFF2 INDEX counts its items in 32 bits.
 CffIndex indexAt(SfntTable table, uint32_t at, bool cff2) {
     CffIndex index{};
@@ -169,11 +158,48 @@ struct DictEntry {
     double operands[48];
 };
 
+// Reads the real number of a DICT's operand (Technical Note #5176, table 5), whose nibbles start at `at`, into `*out`,
+// and moves `at` past it. Returns false if the nibbles do not spell a number: no digits, a sign, point or exponent out
+// of place, or the reserved nibble.
+bool readReal(SfntTable dict, uint32_t& at, double* out) {
+    // Digits, a point (a), an exponent (b, or c for a negative one), a minus sign (e), and an end (f). A number has at
+    // most kPrF64MaxDigits significant digits, so text that does not fit is no number that a font means.
+    static const char* const kNibbles[16] = {
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "e", "e-", nullptr,
+        "-", "",
+    };
+    char text[64];
+    uint32_t size = 0;
+    bool valid = true;
+    for (bool done = false; at < dict.size && !done;) {
+        uint8_t byte = dict.uint8At(at++);
+        for (uint32_t half = 0; half < 2 && !done; ++half) {
+            uint8_t nibble = half == 0 ? uint8_t(byte >> 4) : uint8_t(byte & 0x0f);
+            done = nibble == 0xf;
+            PrStringView part(kNibbles[nibble]);
+            if (part.isNull() || size + part.size > sizeof(text)) {
+                valid = false;
+                continue;
+            }
+            prMemCopy(text + size, part.data, part.size);
+            size += uint32_t(part.size);
+        }
+    }
+    // An exponent without digits is no exponent.
+    if (size != 0 && text[size - 1] == 'e')
+        --size;
+    else if (size > 1 && text[size - 1] == '-' && text[size - 2] == 'e')
+        size -= 2;
+    return valid && size != 0 && prF64ParsePrefix(PrStringView{text, size}, out) == size;
+}
+
 // Calls `visit` with each entry of the DICT. CFF2's blend leaves its operands on the stack, because the face reads no
-// operand that a font blends.
+// operand that a font blends. An operator with an operand that is not a number is not visited, so that what it sets
+// keeps its default.
 template <typename Visit>
 void readDict(SfntTable dict, Visit visit) {
     DictEntry entry{};
+    bool malformed = false;
     uint32_t at = 0;
     while (at < dict.size) {
         uint8_t b0 = dict.uint8At(at);
@@ -187,8 +213,10 @@ void readDict(SfntTable dict, Visit visit) {
             }
             if (b0 == DictOp_Blend)
                 continue;
-            visit(entry);
+            if (!malformed)
+                visit(entry);
             entry.count = 0;
+            malformed = false;
             continue;
         }
         if (b0 >= 32 && b0 <= 246) {
@@ -207,13 +235,8 @@ void readDict(SfntTable dict, Visit visit) {
             value = double(int32_t(dict.uint32At(at + 1)));
             at += 5;
         } else if (b0 == 30) {
-            // A real number, as nibbles, which the face reads only to skip.
             ++at;
-            while (at < dict.size) {
-                uint8_t nibbles = dict.uint8At(at++);
-                if ((nibbles & 0x0f) == 0x0f || (nibbles >> 4) == 0x0f)
-                    break;
-            }
+            malformed = !readReal(dict, at, &value) || malformed;
         } else {
             ++at;
             continue;
@@ -221,6 +244,14 @@ void readDict(SfntTable dict, Visit visit) {
         if (entry.count < 48)
             entry.operands[entry.count++] = value;
     }
+}
+
+// Returns the FontMatrix of a DICT's six operands.
+PrAffine2 matrixOf(const double* operands) {
+    return PrAffine2{
+        float(operands[0]), float(operands[1]), float(operands[2]), float(operands[3]),
+        float(operands[4]), float(operands[5]),
+    };
 }
 
 // Reads the private DICT at the offset and size, and the local subroutines that it names.
@@ -235,6 +266,10 @@ CffPrivate readPrivate(SfntTable table, uint32_t offset, uint32_t size, bool cff
             subrs = uint32_t(e.operands[e.count - 1]);
         else if (e.op == DictOp_Vsindex && e.count >= 1)
             p.vsindex = uint32_t(e.operands[e.count - 1]);
+        else if (e.op == DictOp_DefaultWidthX && e.count >= 1)
+            p.defaultWidth = float(e.operands[e.count - 1]);
+        else if (e.op == DictOp_NominalWidthX && e.count >= 1)
+            p.nominalWidth = float(e.operands[e.count - 1]);
     });
     if (subrs != 0)
         p.subrs = indexAt(table, offset + subrs, cff2);
@@ -275,8 +310,17 @@ int32_t subrBias(uint32_t count) {
 
 // Returns the glyph that the charset names `sid`, or 0 for none.
 uint32_t glyphOfSid(const CffFace& face, uint32_t sid) {
-    if (face.charset.size == 0)
-        return sid < face.charStrings.count ? sid : 0;
+    if (face.charset.size == 0) {
+        const uint16_t* sids = face.charsetId == 1 ? kCffExpertCharset : kCffExpertSubsetCharset;
+        uint32_t count = face.charsetId == 1 ? kCffExpertCharsetCount : kCffExpertSubsetCharsetCount;
+        if (face.charsetId == 0)
+            return sid < face.charStrings.count ? sid : 0;
+        for (uint32_t g = 1; g < count && g < face.charStrings.count; ++g) {
+            if (sids[g] == sid)
+                return g;
+        }
+        return 0;
+    }
     const SfntTable& c = face.charset;
     uint32_t glyphs = face.charStrings.count;
     switch (c.uint8At(0)) {
@@ -323,6 +367,8 @@ struct Interpreter {
     PrVec2 start;                   // the start of the open contour
     PrVec2 offset;                  // where a seac component is placed
     uint32_t stems;
+    double width;                   // the width that the charstring gives, less nominalWidthX
+    bool hasWidth;                  // the charstring gives a width
     bool widthRead;
     bool open;                      // a contour has a point
     bool movePending;               // a moveto has set the start of a contour that has no point yet
@@ -416,6 +462,8 @@ void readWidth(Interpreter& in, bool pairs, uint32_t expected) {
     in.widthRead = true;
     bool extra = pairs ? (in.count % 2) == 1 : in.count == expected + 1;
     if (extra && in.count > 0) {
+        in.width = in.stack[0];
+        in.hasWidth = true;
         for (uint32_t i = 1; i < in.count; ++i)
             in.stack[i - 1] = in.stack[i];
         --in.count;
@@ -428,8 +476,8 @@ bool run(Interpreter& in, SfntTable code, uint32_t depth);
 void seac(Interpreter& in, double adx, double ady, uint32_t base, uint32_t accent) {
     if (in.face.cid || base > 255 || accent > 255)
         return;
-    uint32_t baseGlyph = glyphOfSid(in.face, kStandardEncoding[base]);
-    uint32_t accentGlyph = glyphOfSid(in.face, kStandardEncoding[accent]);
+    uint32_t baseGlyph = glyphOfSid(in.face, kCffStandardEncoding[base]);
+    uint32_t accentGlyph = glyphOfSid(in.face, kCffStandardEncoding[accent]);
     if (baseGlyph == 0 || accentGlyph == 0)
         return;
     for (int32_t component = 0; component < 2; ++component) {
@@ -600,6 +648,8 @@ bool run(Interpreter& in, SfntTable code, uint32_t depth) {
             case CharOp_Endchar:
                 // A width precedes no operands, or the four of a seac.
                 if (!in.widthRead && !in.face.cff2 && (in.count == 1 || in.count == 5)) {
+                    in.width = s[0];
+                    in.hasWidth = true;
                     for (uint32_t i = 1; i < in.count; ++i)
                         s[i - 1] = s[i];
                     --in.count;
@@ -820,11 +870,15 @@ bool run(Interpreter& in, SfntTable code, uint32_t depth) {
 } // namespace
 
 bool cffOpen(const Sfnt& sfnt, CffFace* out) {
-    *out = CffFace{};
     SfntTable table = sfntTable(sfnt, kCff2);
     bool cff2 = table.size != 0;
     if (!cff2)
         table = sfntTable(sfnt, kCff);
+    return cffOpenTable(table, cff2, out);
+}
+
+bool cffOpenTable(SfntTable table, bool cff2, CffFace* out) {
+    *out = CffFace{};
     if (table.size < 4 || table.uint8At(0) != (cff2 ? 2 : 1))
         return false;
     out->table = table;
@@ -841,9 +895,10 @@ bool cffOpen(const Sfnt& sfnt, CffFace* out) {
     } else {
         CffIndex names = indexAt(table, table.uint8At(2), false);
         CffIndex tops = indexAt(table, names.end, false);
-        CffIndex strings = indexAt(table, tops.end, false);
+        out->strings = indexAt(table, tops.end, false);
+        out->name = indexItem(names, 0);
         top = indexItem(tops, 0);
-        afterTop = strings.end;
+        afterTop = out->strings.end;
     }
     out->globalSubrs = indexAt(table, afterTop, cff2);
     uint32_t charStrings = 0;
@@ -853,6 +908,8 @@ bool cffOpen(const Sfnt& sfnt, CffFace* out) {
     uint32_t fdSelect = 0;
     uint32_t vstore = 0;
     uint32_t charset = 0;
+    uint32_t encoding = 0;
+    out->fontMatrix = PrAffine2{0.001f, 0, 0, 0.001f, 0, 0};
     readDict(top, [&](const DictEntry& e) {
         double last = e.count != 0 ? e.operands[e.count - 1] : 0;
         switch (e.op) {
@@ -877,6 +934,20 @@ bool cffOpen(const Sfnt& sfnt, CffFace* out) {
             case DictOp_Charset:
                 charset = uint32_t(last);
                 break;
+            case DictOp_Encoding:
+                encoding = uint32_t(last);
+                break;
+            case DictOp_FontMatrix:
+                if (e.count >= 6)
+                    out->fontMatrix = matrixOf(e.operands);
+                break;
+            case DictOp_FontBBox:
+                if (e.count >= 4)
+                    out->fontBBox = PrRect{
+                        float(e.operands[0]), float(e.operands[1]), float(e.operands[2]),
+                        float(e.operands[3]),
+                    };
+                break;
             case DictOp_Ros:
                 out->cid = true;
                 break;
@@ -894,13 +965,21 @@ bool cffOpen(const Sfnt& sfnt, CffFace* out) {
         for (uint32_t i = 0; i < fonts.count; ++i) {
             uint32_t size = 0;
             uint32_t offset = 0;
+            PrAffine2 matrix{1, 0, 0, 1, 0, 0};
+            bool hasMatrix = false;
             readDict(indexItem(fonts, i), [&](const DictEntry& e) {
                 if (e.op == DictOp_Private && e.count >= 2) {
                     size = uint32_t(e.operands[e.count - 2]);
                     offset = uint32_t(e.operands[e.count - 1]);
+                } else if (e.op == DictOp_FontMatrix && e.count >= 6) {
+                    matrix = matrixOf(e.operands);
+                    hasMatrix = true;
                 }
             });
-            out->privates.push(readPrivate(table, offset, size, cff2));
+            CffPrivate p = readPrivate(table, offset, size, cff2);
+            p.fontMatrix = hasMatrix ? matrix : PrAffine2{1, 0, 0, 1, 0, 0};
+            p.hasFontMatrix = hasMatrix;
+            out->privates.push(p);
         }
         if (fdSelect != 0 && fonts.count > 1)
             out->fdSelect = table.from(fdSelect);
@@ -910,9 +989,18 @@ bool cffOpen(const Sfnt& sfnt, CffFace* out) {
     // The CFF2 VariationStore is an ItemVariationStore after a 16-bit length.
     if (cff2 && vstore != 0)
         out->variations = table.from(vstore + 2);
-    // Charsets 0, 1 and 2 are predefined; seac reads only the ISOAdobe one, whose glyphs are their SIDs.
+    // Charsets 0, 1 and 2 are predefined: ISOAdobe, whose glyphs are their SIDs, Expert and ExpertSubset.
     if (!cff2 && charset > 2)
         out->charset = table.from(charset);
+    else if (!cff2)
+        out->charsetId = uint8_t(charset);
+    // Encodings 0 and 1 are predefined: Standard and Expert. A CIDFont has none.
+    if (!cff2 && !out->cid) {
+        if (encoding > 1)
+            out->encoding = table.from(encoding);
+        else
+            out->encodingId = uint8_t(encoding);
+    }
     return true;
 }
 
@@ -922,6 +1010,142 @@ void cffReset(CffFace& face) {
 
 uint32_t cffGlyphCount(const CffFace& face) {
     return face.charStrings.count;
+}
+
+float cffGlyphWidth(const CffFace& face, uint32_t glyph) {
+    if (glyph >= face.charStrings.count || face.cff2)
+        return 0;
+    FontGlyphOutline outline{};
+    Interpreter in = interpreterFor(face, SfntCoords{}, &outline, glyph);
+    run(in, indexItem(face.charStrings, glyph), 0);
+    fontOutlineReset(outline);
+    uint32_t fd = fontDictOf(face, glyph);
+    const CffPrivate* p = fd < face.privates.count ? &face.privates.data[fd] : nullptr;
+    if (p == nullptr)
+        return in.hasWidth ? float(in.width) : 0;
+    return in.hasWidth ? p->nominalWidth + float(in.width) : p->defaultWidth;
+}
+
+PrAffine2 cffGlyphMatrix(const CffFace& face, uint32_t glyph) {
+    if (!face.cid)
+        return face.fontMatrix;
+    uint32_t fd = fontDictOf(face, glyph);
+    const CffPrivate* p = fd < face.privates.count ? &face.privates.data[fd] : nullptr;
+    // A CIDFont's FontMatrix and that of the glyph's font DICT compose. A font DICT that gives none takes the default,
+    // and the top DICT's then applies alone.
+    if (p == nullptr || !p->hasFontMatrix)
+        return face.fontMatrix;
+    PrAffine2 m = p->fontMatrix;
+    PrAffine2 t = face.fontMatrix;
+    if (t.a == 0.001f && t.b == 0 && t.c == 0 && t.d == 0.001f && t.e == 0 && t.f == 0)
+        return m;
+    return PrAffine2{
+        m.a * t.a + m.b * t.c, m.a * t.b + m.b * t.d, m.c * t.a + m.d * t.c, m.c * t.b + m.d * t.d,
+        m.e * t.a + m.f * t.c + t.e, m.e * t.b + m.f * t.d + t.f,
+    };
+}
+
+PrStringView cffString(const CffFace& face, uint32_t sid) {
+    if (sid < kCffStandardStringCount) {
+        const char* text = kCffStandardStrings[sid];
+        return PrStringView{text};
+    }
+    SfntTable item = indexItem(face.strings, sid - kCffStandardStringCount);
+    return PrStringView{reinterpret_cast<const char*>(item.data), item.size};
+}
+
+uint32_t cffGlyphSid(const CffFace& face, uint32_t glyph) {
+    if (glyph == 0 || glyph >= face.charStrings.count)
+        return 0;
+    if (face.charset.size == 0) {
+        if (face.charsetId == 1)
+            return glyph < kCffExpertCharsetCount ? kCffExpertCharset[glyph] : 0;
+        if (face.charsetId == 2)
+            return glyph < kCffExpertSubsetCharsetCount ? kCffExpertSubsetCharset[glyph] : 0;
+        return glyph;
+    }
+    const SfntTable& c = face.charset;
+    switch (c.uint8At(0)) {
+        case 0:
+            return c.uint16At(1 + (glyph - 1) * 2);
+        case 1:
+        case 2: {
+            bool wide = c.uint8At(0) == 2;
+            uint32_t at = 1;
+            for (uint32_t g = 1; g < face.charStrings.count && at + 3 <= c.size;) {
+                uint32_t first = c.uint16At(at);
+                uint32_t left = wide ? c.uint16At(at + 2) : c.uint8At(at + 2);
+                at += wide ? 4 : 3;
+                if (glyph <= g + left)
+                    return first + (glyph - g);
+                g += left + 1;
+            }
+            return 0;
+        }
+        default:
+            return 0;
+    }
+}
+
+PrStringView cffGlyphName(const CffFace& face, uint32_t glyph) {
+    if (face.cid || face.cff2 || glyph >= face.charStrings.count)
+        return PrStringView{nullptr, 0};
+    return cffString(face, cffGlyphSid(face, glyph));
+}
+
+uint32_t cffEncodingGlyph(const CffFace& face, uint32_t code) {
+    if (face.cid || face.cff2 || code > 255)
+        return 0;
+    if (face.encoding.size == 0) {
+        const uint16_t* sids = face.encodingId == 1 ? kCffExpertEncoding : kCffStandardEncoding;
+        return sids[code] != 0 ? glyphOfSid(face, sids[code]) : 0;
+    }
+    // A custom encoding: codes by glyph (format 0) or in ranges of glyphs (format 1), and then supplements that give
+    // more codes to glyphs by their SIDs.
+    const SfntTable& e = face.encoding;
+    uint8_t format = e.uint8At(0);
+    uint32_t at = 1;
+    uint32_t found = 0;
+    if ((format & 0x7f) == 0) {
+        uint32_t count = e.uint8At(1);
+        for (uint32_t i = 0; i < count && found == 0; ++i) {
+            if (e.uint8At(2 + i) == code)
+                found = i + 1;
+        }
+        at = 2 + count;
+    } else if ((format & 0x7f) == 1) {
+        uint32_t ranges = e.uint8At(1);
+        uint32_t glyph = 1;
+        for (uint32_t i = 0; i < ranges; ++i) {
+            uint32_t first = e.uint8At(2 + i * 2);
+            uint32_t left = e.uint8At(3 + i * 2);
+            if (found == 0 && code >= first && code <= first + left)
+                found = glyph + (code - first);
+            glyph += left + 1;
+        }
+        at = 2 + ranges * 2;
+    }
+    if (found != 0)
+        return found < face.charStrings.count ? found : 0;
+    if ((format & 0x80) != 0) {
+        uint32_t count = e.uint8At(at);
+        for (uint32_t i = 0; i < count; ++i) {
+            if (e.uint8At(at + 1 + i * 3) == code)
+                return glyphOfSid(face, e.uint16At(at + 2 + i * 3));
+        }
+    }
+    return 0;
+}
+
+uint32_t cffCidCount(const CffFace& face) {
+    if (!face.cid)
+        return 0;
+    uint32_t most = 0;
+    for (uint32_t g = 1; g < face.charStrings.count; ++g) {
+        uint32_t cid = cffGlyphSid(face, g);
+        most = cid > most ? cid : most;
+    }
+    return most + 1;
 }
 
 bool cffLoad(const CffFace& face, SfntCoords coords, uint32_t glyph, FontGlyphOutline* out) {

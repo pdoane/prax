@@ -20,9 +20,11 @@
 #include "pr/mem.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
+#include "pr/sort.h"
 #include "pr/vec.h"
 
 #include "font/src/cff.h"
+#include "font/src/cff_sfnt.h"
 #include "font/src/colr.h"
 #include "font/src/font_math.h"
 #include "font/src/glyf.h"
@@ -30,6 +32,7 @@
 #include "font/src/hvgl.h"
 #include "font/src/outline.h"
 #include "font/src/sfnt.h"
+#include "font/src/type1.h"
 #include "font/src/woff.h"
 
 namespace pr_impl {
@@ -87,11 +90,12 @@ SfntCoords coordsOf(const Font* font) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Faces
 
-// Opens the readers of the face. Returns false if the face has neither outlines nor bitmap strikes.
+// Opens the readers of the face. Returns false if the face has neither outlines nor bitmap strikes, or if its head
+// table gives units per em outside the 16 to 16384 that OpenType allows, which only a damaged table does.
 bool openReaders(Font* font) {
     const Sfnt& sfnt = font->sfnt;
     font->unitsPerEm = sfntTable(sfnt, tagOf('h', 'e', 'a', 'd')).uint16At(18);
-    if (font->unitsPerEm == 0)
+    if (font->unitsPerEm < 16 || font->unitsPerEm > 16384)
         return false;
     font->glyphCount = sfntTable(sfnt, tagOf('m', 'a', 'x', 'p')).uint16At(4);
     fontGlyphMetricsOpen(sfnt, &font->metricTables);
@@ -663,6 +667,9 @@ void releaseFont(const Font* PR_NULLABLE font) {
     prMemoryFree(data->boundsFilled);
     prMemoryFree(data->advances);
     sfntFeatureSubstitutionsReset(&data->substitutions);
+    data->postNames.reset();
+    data->namedGlyphs.reset();
+    data->cidGlyphs.reset();
     data->axes.reset();
     data->axisValues.reset();
     data->normalized.reset();
@@ -672,6 +679,71 @@ void releaseFont(const Font* PR_NULLABLE font) {
     prMutexReset(&data->mutex);
     releaseData(data->data);
     prMemoryFree(data);
+}
+
+// Returns the order of two glyph names by their bytes.
+int32_t compareNames(PrStringView a, PrStringView b) {
+    size_t size = a.size < b.size ? a.size : b.size;
+    int32_t order = size != 0 ? prMemCompare(a.data, b.data, size) : 0;
+    if (order != 0)
+        return order;
+    return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
+}
+
+// Builds the names that the post table gives the glyphs of an sfnt without CFF, once, under the mutex.
+void buildPostNames(const Font* font) {
+    if (font->postNamesBuilt.load() != 0)
+        return;
+    prMutexLock(&font->mutex);
+    if (font->postNamesBuilt.loadRelaxed() == 0) {
+        if (font->cff.table.size == 0)
+            sfntPostGlyphNames(font->sfnt, font->glyphCount, font->postNames);
+        font->postNamesBuilt.store(1);
+    }
+    prMutexUnlock(&font->mutex);
+}
+
+// Builds the font's indexes of its glyphs by name and by CID, once, under the mutex.
+void buildGlyphIndex(const Font* font) {
+    if (font->glyphIndexBuilt.load() != 0)
+        return;
+    // The names that the index sorts by, which are built under the mutex too.
+    buildPostNames(font);
+    prMutexLock(&font->mutex);
+    if (font->glyphIndexBuilt.loadRelaxed() == 0) {
+        const PrFont* indexed = static_cast<const PrFont*>(font);
+        if (font->cff.cid) {
+            uint32_t count = cffCidCount(font->cff);
+            for (uint32_t i = 0; i < count; ++i)
+                font->cidGlyphs.push(0);
+            for (uint32_t glyph = 1; glyph < font->glyphCount; ++glyph) {
+                uint32_t cid = cffGlyphSid(font->cff, glyph);
+                if (cid < count && font->cidGlyphs.data[cid] == 0)
+                    font->cidGlyphs.data[cid] = uint16_t(glyph);
+            }
+        } else {
+            for (uint32_t glyph = 0; glyph < font->glyphCount && glyph <= 0xffff; ++glyph) {
+                if (prFontGlyphName(indexed, uint16_t(glyph)).size != 0)
+                    font->namedGlyphs.push(uint16_t(glyph));
+            }
+            // Sorted by name, and by glyph among equal names, so that a name finds its first glyph.
+            RawArray<uint16_t>& named = font->namedGlyphs;
+            auto less = [&](uint16_t a, uint16_t b) {
+                int32_t order = compareNames(prFontGlyphName(indexed, a), prFontGlyphName(indexed, b));
+                return order < 0 || (order == 0 && a < b);
+            };
+            sortItems(Span<uint16_t>(named.data, named.count), less);
+            uint32_t kept = 0;
+            for (uint32_t i = 0; i < named.count; ++i) {
+                PrStringView name = prFontGlyphName(indexed, named.data[i]);
+                if (kept == 0 || compareNames(prFontGlyphName(indexed, named.data[kept - 1]), name) != 0)
+                    named.data[kept++] = named.data[i];
+            }
+            named.count = kept;
+        }
+        font->glyphIndexBuilt.store(1);
+    }
+    prMutexUnlock(&font->mutex);
 }
 
 // Adds the font, just opened, to the list of its data, and returns it. If the list holds an equal font that is not
@@ -730,6 +802,30 @@ PrFontHinting hintingOf(const Font* font) {
     return font->hinter != nullptr ? font->hinting : PrFontHinting_None;
 }
 
+// Returns true if the face `index` of the sfnt in `bytes` has CFF outlines but lacks a table that a font reads beside
+// them (head, hhea, hmtx or maxp), as an OpenType font program that PDF embeds may, and sets `cff` to its CFF table and
+// `cmap` to its cmap table, or to an empty view.
+bool incompleteOpenType(PrByteView bytes, uint32_t index, PrByteView* cff, PrByteView* cmap) {
+    Sfnt sfnt{};
+    if (!sfntOpen(bytes.data, bytes.size, index, &sfnt))
+        return false;
+    SfntTable outlines = sfntTable(sfnt, tagOf('C', 'F', 'F', ' '));
+    if (outlines.size == 0)
+        return false;
+    const uint32_t required[] = {
+        tagOf('h', 'e', 'a', 'd'), tagOf('h', 'h', 'e', 'a'), tagOf('h', 'm', 't', 'x'), tagOf('m', 'a', 'x', 'p'),
+    };
+    bool complete = true;
+    for (uint32_t tag : required)
+        complete = complete && sfntTable(sfnt, tag).size != 0;
+    if (complete)
+        return false;
+    SfntTable table = sfntTable(sfnt, tagOf('c', 'm', 'a', 'p'));
+    *cff = PrByteView{outlines.data, outlines.size};
+    *cmap = PrByteView{table.data, table.size};
+    return true;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -737,7 +833,10 @@ PrFontHinting hintingOf(const Font* font) {
 using namespace pr_impl;
 
 uint32_t prFontCount(PrByteView bytes) {
-    return sfntFaceCount(bytes.data, bytes.size);
+    uint32_t count = sfntFaceCount(bytes.data, bytes.size);
+    if (count == 0 && (fontIsCff(bytes) || fontIsType1(bytes)))
+        return 1;
+    return count;
 }
 
 PrFontHinting prFontHintingFromName(PrStringView name) {
@@ -761,6 +860,33 @@ PrFontDerivation prFontDerivationDefault(void) {
 PrStatus prFontCreate(const PrBlob* blob, uint32_t index, const PrFontDerivation* PR_NULLABLE derivation,
         const PrFont* PR_NULLABLE* PR_NONNULL out) {
     PR_ASSERT(validDerivation(derivation));
+    PrByteView bytes = prBlobBytes(blob);
+    PrByteView cmap{};
+    bool bare = sfntFaceCount(bytes.data, bytes.size) == 0 && (fontIsCff(bytes) || fontIsType1(bytes));
+    if (bare || incompleteOpenType(bytes, index, &bytes, &cmap)) {
+        // The font is converted to an sfnt, which a font reads: a Type 1 font to CFF first, and an OpenType font that
+        // lacks the tables beside its outlines from its CFF table.
+        *out = nullptr;
+        if (bare && index != 0)
+            return PrStatus_InvalidData;
+        RawArray<uint8_t> cff;
+        bool converted = true;
+        if (bare && fontIsType1(bytes)) {
+            converted = fontCffFromType1(bytes, cff);
+            bytes = PrByteView{cff.data, cff.count};
+        }
+        RawArray<uint8_t> sfnt;
+        converted = converted && fontSfntFromCff(bytes, cmap, sfnt);
+        cff.reset();
+        if (!converted) {
+            sfnt.reset();
+            return PrStatus_InvalidData;
+        }
+        const PrBlob* wrapped = prBlobCreate(PrByteView{sfnt.data, sfnt.count}, freeBytes, nullptr);
+        PrStatus status = prFontCreate(wrapped, 0, derivation, out);
+        prBlobRelease(wrapped);
+        return status;
+    }
     FontData* data = allocZeroed<FontData>();
     initData(data);
     prBlobRetain(blob);
@@ -956,6 +1082,61 @@ uint16_t prFontCodePointGlyph(const PrFont* font, uint32_t codePoint) {
     const Font* data = font;
     uint32_t glyph = data->cmap.subtable.data != nullptr ? sfntCmapGlyph(data->cmap, codePoint) : 0;
     return glyph < data->glyphCount ? uint16_t(glyph) : 0;
+}
+
+uint16_t prFontCmapGlyph(const PrFont* font, uint16_t platform, uint16_t encoding, uint32_t code, bool* PR_NULLABLE found) {
+    SfntCmap cmap{};
+    bool has = sfntCmapOpen(font->sfnt, platform, encoding, &cmap);
+    if (found != nullptr)
+        *found = has;
+    uint32_t glyph = has ? sfntCmapGlyph(cmap, code) : 0;
+    return glyph < font->glyphCount ? uint16_t(glyph) : 0;
+}
+
+PrStringView prFontGlyphName(const PrFont* font, uint16_t glyph) {
+    if (glyph >= font->glyphCount)
+        return PrStringView{};
+    if (font->cff.table.size != 0)
+        return cffGlyphName(font->cff, glyph);
+    const Font* data = font;
+    buildPostNames(data);
+    return glyph < data->postNames.count ? data->postNames.data[glyph] : PrStringView{};
+}
+
+uint16_t prFontNamedGlyph(const PrFont* font, PrStringView name) {
+    const Font* data = font;
+    buildGlyphIndex(data);
+    // The glyphs whose names are found, sorted by name.
+    const RawArray<uint16_t>& named = data->namedGlyphs;
+    uint32_t low = 0;
+    uint32_t high = named.count;
+    while (low < high) {
+        uint32_t middle = (low + high) / 2;
+        PrStringView at = prFontGlyphName(font, named.data[middle]);
+        int32_t order = compareNames(at, name);
+        if (order == 0)
+            return named.data[middle];
+        if (order < 0)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return 0;
+}
+
+uint16_t prFontEncodingGlyph(const PrFont* font, uint32_t code) {
+    if (font->cff.table.size == 0)
+        return 0;
+    uint32_t glyph = cffEncodingGlyph(font->cff, code);
+    return glyph < font->glyphCount ? uint16_t(glyph) : 0;
+}
+
+uint16_t prFontCidGlyph(const PrFont* font, uint32_t cid) {
+    const Font* data = font;
+    if (!data->cff.cid)
+        return cid < data->glyphCount ? uint16_t(cid) : 0;
+    buildGlyphIndex(data);
+    return cid < data->cidGlyphs.count ? data->cidGlyphs.data[cid] : 0;
 }
 
 uint16_t prFontFeatureGlyph(const PrFont* font, uint32_t feature, uint16_t glyph) {
