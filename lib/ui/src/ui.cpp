@@ -3061,7 +3061,7 @@ void appendSemantics(Ui* ui, PrLayoutNode node, PrSemanticTree* tree, PrSemantic
             PrStringView text = prLayoutNodeText(ui->tree, child);
             if (text.size != 0) {
                 PrRect bounds = prLayoutRectToPx(prLayoutNodeShownBounds(ui->tree, child));
-                prSemanticTreeAppendKey(tree, parent, uint64_t(child), text, bounds);
+                prSemanticTreeAppendKey(tree, parent, uint64_t(child), text, kPrSemanticPageNone, bounds);
             }
             continue;
         }

@@ -522,16 +522,17 @@ TEST_CASE("a tagged document joins its marks to its structure") {
     prDrawListPopMark(list);
     PrDrawPage page{.list = list, .extent = PrVec2{100, 100}};
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
-    PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_H1);
+    PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_Hn);
+    heading.level = 1;
     heading.title = "Title";
     PrSemanticNode h1 = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &heading);
-    prSemanticTreeAppendKey(structure, h1, 101, {}, PrRect{});
+    prSemanticTreeAppendKey(structure, h1, 101, {}, 0, PrRect{});
     PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
     PrSemanticNode p = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph);
     PrSemanticNodeDesc link = structureDesc(PrSemanticStructure_Link);
     link.uri = "https://example.com/";
     PrSemanticNode a = prSemanticTreeAppendNode(structure, p, &link);
-    prSemanticTreeAppendKey(structure, a, 102, {}, PrRect{});
+    prSemanticTreeAppendKey(structure, a, 102, {}, 0, PrRect{});
     Pdf pdf(&page, 1, structure, false, "Doc", "en");
     String content = pdf.pageContent();
     // The background and the mark that no node names are artifacts.
@@ -574,6 +575,61 @@ TEST_CASE("a tagged document joins its marks to its structure") {
     prDrawListRelease(list);
 }
 
+TEST_CASE("a table's summary and its cells' headers are attributes, and headings keep levels past six") {
+    PrDrawList* first = prDrawListCreate();
+    PrDrawList* second = prDrawListCreate();
+    for (uint64_t key = 1; key <= 4; ++key) {
+        prDrawListPushMark(first, key);
+        prDrawListRect(first, PrRect{0, float(key) * 10, 10, float(key) * 10 + 5}, {.color = PrColor{0, 0, 0, 1}});
+        prDrawListPopMark(first);
+    }
+    prDrawListPushMark(second, 5);
+    prDrawListRect(second, PrRect{0, 0, 10, 10}, {.color = PrColor{0, 0, 0, 1}});
+    prDrawListPopMark(second);
+    PrDrawPage pages[2] = {{.list = first, .extent = PrVec2{100, 100}}, {.list = second, .extent = PrVec2{100, 100}}};
+    PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
+    PrSemanticNodeDesc heading = structureDesc(PrSemanticStructure_Hn);
+    heading.level = 9;
+    PrSemanticNode h9 = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &heading);
+    prSemanticTreeAppendKey(structure, h9, 1, {}, 0, PrRect{});
+    PrSemanticNodeDesc table = structureDesc(PrSemanticStructure_Table);
+    table.description = "Sales";
+    PrSemanticNode t = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &table);
+    PrSemanticNodeDesc row = structureDesc(PrSemanticStructure_TR);
+    PrSemanticNode tr = prSemanticTreeAppendNode(structure, t, &row);
+    PrSemanticNodeDesc header = structureDesc(PrSemanticStructure_TH);
+    header.headerScope = PrSemanticScope_Column;
+    PrSemanticNode th = prSemanticTreeAppendNode(structure, tr, &header);
+    prSemanticTreeAppendKey(structure, th, 2, {}, 0, PrRect{});
+    PrSemanticNodeDesc cell = structureDesc(PrSemanticStructure_TD);
+    PrSemanticNode td = prSemanticTreeAppendNode(structure, tr, &cell);
+    prSemanticTreeAppendKey(structure, td, 3, {}, 0, PrRect{});
+    prSemanticTreeNodeSetHeaders(structure, td, &th, 1);
+    // A link to a point of the second page.
+    PrSemanticNodeDesc link = structureDesc(PrSemanticStructure_Link);
+    link.destination.page = 2;
+    link.destination.point = PrVec2{kPrF32Nan, 25};
+    PrSemanticNode a = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &link);
+    prSemanticTreeAppendKey(structure, a, 4, {}, 0, PrRect{});
+    PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
+    PrSemanticNode p = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph);
+    prSemanticTreeAppendKey(structure, p, 5, {}, 0, PrRect{});
+    Pdf pdf(pages, 2, structure);
+    CHECK(pdf.find("/S /H9") != 0);
+    CHECK(contains(pdf.object(pdf.find("/S /Table")), "/A << /O /Table /Summary (Sales) >>"));
+    String th1 = pdf.object(pdf.find("/S /TH"));
+    CHECK(contains(th1, "/ID (h0000000004)"));
+    CHECK(contains(pdf.object(pdf.find("/S /TD")), "/Headers [(h0000000004)]"));
+    String root = pdf.object(pdf.find("/Type /StructTreeRoot"));
+    CHECK(contains(root, "/IDTree << /Names [(h0000000004) "));
+    // The page's top is 75 pt above the point, which is 25 px down.
+    String annotation = pdf.object(pdf.find("/Subtype /Link"));
+    CHECK(contains(annotation, " /XYZ null 56.25 null]"));
+    prSemanticTreeDestroy(structure);
+    prDrawListRelease(first);
+    prDrawListRelease(second);
+}
+
 TEST_CASE("a node's content may span pages") {
     PrDrawList* first = prDrawListCreate();
     prDrawListPushMark(first, 7);
@@ -586,7 +642,8 @@ TEST_CASE("a node's content may span pages") {
     PrDrawPage pages[2] = {{.list = first, .extent = PrVec2{20, 20}}, {.list = second, .extent = PrVec2{20, 20}}};
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     PrSemanticNodeDesc paragraph = structureDesc(PrSemanticStructure_P);
-    prSemanticTreeAppendKey(structure, prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph), 7, {}, PrRect{});
+    PrSemanticNode p = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &paragraph);
+    prSemanticTreeAppendKey(structure, p, 7, {}, 0, PrRect{});
     Pdf pdf(pages, 2, structure);
     String element = pdf.object(pdf.find("/S /P"));
     CHECK(contains(element, "/K [0 << /Type /MCR /Pg "));
@@ -608,7 +665,8 @@ TEST_CASE("a rasterized group's image takes the place of its first mark's conten
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     PrSemanticNodeDesc figure = structureDesc(PrSemanticStructure_Figure);
     figure.name = "A square";
-    prSemanticTreeAppendKey(structure, prSemanticTreeAppendNode(structure, kPrSemanticRoot, &figure), 5, {}, PrRect{});
+    PrSemanticNode f = prSemanticTreeAppendNode(structure, kPrSemanticRoot, &figure);
+    prSemanticTreeAppendKey(structure, f, 5, {}, 0, PrRect{});
     Pdf pdf(&page, 1, structure);
     String content = pdf.pageContent();
     size_t mark = prStringFind(content, "/Figure << /MCID 0 >> BDC\n");

@@ -74,7 +74,7 @@ struct Structured {
     String dumpNode(PrSemanticNode node, uint32_t depth) const {
         String out = format("{:{}}", "", depth * 2);
         PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(structure, node);
-        out.append(prSemanticStructureName(prSemanticNodeStructure(&desc)));
+        out.append(prSemanticNodeStructureName(&desc));
         auto attribute = [&](const char* label, PrStringView value) {
             if (value.size != 0)
                 formatTo(out, " {}=\"{}\"", label, value);
@@ -84,8 +84,9 @@ struct Structured {
         attribute("title", desc.title);
         attribute("uri", desc.uri);
         attribute("expansion", desc.expansion);
-        if (desc.destination != 0)
-            formatTo(out, " destination={}", textOf(desc.destination));
+        if (desc.destination.key != 0)
+            formatTo(out, " destination={}", textOf(desc.destination.key));
+        attribute("named", desc.destination.name);
         out.append("\n");
         for (uint32_t i = 0; i < prSemanticTreeItemCount(structure, node); ++i) {
             PrSemanticItem item = prSemanticTreeItem(structure, node, i);
@@ -182,7 +183,7 @@ TEST_CASE("a link to a fragment leads to the first text of its target, and aria-
         "<p id=end>the <b>end</b></p><div role=listitem id=moved>moved</div><img alt='' src=x></body>");
     CHECK(s.dump() == "Document\n"
         "  P\n"
-        "    Link name=\"jump\" destination=\"the \"\n"
+        "    Link name=\"jump\" destination=\"the \" named=\"end\"\n"
         "      \"jump\"\n"
         "  L\n"
         "    LI\n"
@@ -195,7 +196,8 @@ TEST_CASE("a link to a fragment leads to the first text of its target, and aria-
 
 TEST_CASE("each node has the role that its element states, or that HTML-AAM maps its element to, with its name") {
     Structured s("<!DOCTYPE html><body><nav aria-label=Site><ul><li>Home</li></ul></nav><h3>Part</h3>"
-        "<div role=heading aria-level=5>Minor</div><img alt='A chart' src=x><section>Body</section></body>");
+        "<div role=heading aria-level=5>Minor</div><div role=heading aria-level=12>Deep</div>"
+        "<img alt='A chart' src=x><section>Body</section></body>");
     // The roles of the nodes in the order that the tree holds them.
     Array<String> roles;
     for (PrSemanticNode node = 1; node < prSemanticTreeNodeCount(s.structure); ++node) {
@@ -209,6 +211,26 @@ TEST_CASE("each node has the role that its element states, or that HTML-AAM maps
     }
     CHECK(roles == Array<String>({
         "navigation \"Site\"", "list", "listitem", "generic", "heading 3 \"Part\"", "heading 5 \"Minor\"",
-        "paragraph", "image \"A chart\"", "region", "paragraph",
+        "heading 12 \"Deep\"", "paragraph", "image \"A chart\"", "region", "paragraph",
     }));
+    // A heading past the sixth level keeps its level in its type.
+    PrSemanticNode deep = kPrSemanticNodeNone;
+    PrSemanticQuery query{.role = PrSemanticRole_Heading, .name = "Deep"};
+    REQUIRE(prSemanticTreeFind(s.structure, kPrSemanticRoot, &query, &deep) == 1);
+    PrSemanticNodeDesc desc = prSemanticTreeNodeDesc(s.structure, deep);
+    CHECK(prSemanticNodeStructureName(&desc) == "H12");
+}
+
+TEST_CASE("a cell's headers attribute names its header cells, those of its row first") {
+    Structured s("<!DOCTYPE html><body><table><tr><td headers='west q1 missing'>10</td>"
+        "<th id=q1 scope=col>Q1</th><th id=west scope=row>West</th></tr></table></body>");
+    PrSemanticNode cell = kPrSemanticNodeNone;
+    PrSemanticQuery query{.role = PrSemanticRole_Cell};
+    REQUIRE(prSemanticTreeFind(s.structure, kPrSemanticRoot, &query, &cell) == 1);
+    uint32_t count = 0;
+    const PrSemanticNode* headers = prSemanticTreeNodeHeaders(s.structure, cell, &count);
+    REQUIRE(count == 2);
+    CHECK(prSemanticTreeNodeDesc(s.structure, headers[0]).name == "West");
+    CHECK(prSemanticTreeNodeDesc(s.structure, headers[0]).headerScope == PrSemanticScope_Row);
+    CHECK(prSemanticTreeNodeDesc(s.structure, headers[1]).name == "Q1");
 }

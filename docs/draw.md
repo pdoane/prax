@@ -509,10 +509,19 @@ content means: nodes in reading order, each with a role and children. A node's r
 HTML maps its elements to and the platforms' accessibility interfaces map from. A node also has a structure type, one
 of ISO 32000's standard types (14.8.4), which it takes from its role unless its producer names one that says more, as
 for ruby. A child is a node or a key, which stands for every mark of that key, in paint order. A node also holds what a
-reader needs beyond the content: a name, a description, the value, range, states and actions of a control, replacement
-text, the expansion of an abbreviation, its language, a title, and for a link its URI or the key whose marks it leads
-to. The tree knows nothing of the web. Its producer decides reading order, and the tree's order is reading order,
-whatever the paint order was.
+reader needs beyond the content: a name, a description (a table's summary), the value, range, states and actions of a
+control, replacement text, the expansion of an abbreviation, its language, a title, a cell's header cells, and for a
+link its URI or its destination. A heading's type is `Hn` with its level, any level from 1, or `H` when its nesting
+gives its level, and a producer's own name for a type that maps to a standard one stays beside it. The tree knows
+nothing of the web. Its producer decides reading order, and the tree's order is reading order, whatever the paint order
+was.
+
+A paged tree's content lies on pages. A key child and a node's bounds name their page, and bounds are in that page's
+space. A destination is the key whose marks it leads to, a page and a point on it, or both, and may keep the name that
+the document gave it. The structure of a paged tree comes first and costs no page's content: each key's text and bounds
+fill in when its page is read, which the tree asks its producer for as a reader needs it, and the tree's revision
+counts the changes, so a reader that keeps what it learnt knows when to ask again. A tree that embeds a paged tree
+places each of its pages where it shows, with an offset, a scale and a clip.
 
 The tree serves more than PDF. Accessibility and automation read the same tree, joined to the marks of a window's frame
 in place of a document's pages. A node that embeds another producer's tree, as a browser's chrome embeds its page,
@@ -532,6 +541,10 @@ its marked content, and its bounds on the page. At the end it resolves the tree.
 - A link's annotations are the bounds of its content's marks, one rectangle for each mark, and an annotation for each
   page that they fall on, each a child of the link's node.
 - A link to a key goes to the first mark of that key: its page, and the top left of its bounds.
+- A link to a page goes to its point on that page, which keeps the reader's place in a coordinate that it leaves
+  out.
+- A table's description is its summary, and a cell's header cells are its headers, by the IDs that the writer gives
+  them.
 - The outline (bookmarks) follows the headings, nested by level, each going to its first mark.
 - A key without a mark, or a destination that has none, leaves out the reference. Nothing fails.
 

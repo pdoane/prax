@@ -8,6 +8,13 @@
 // producer's tree opens a scope of keys, below which the keys are the embedded producer's, as a page is the content of
 // a browser's chrome.
 //
+// A tree of a paged document is paged: where its content shows is a page and bounds on that page, in the page's own px,
+// so that the tree does not commit to how a viewer places its pages. Its structure may exist before its pages are read,
+// as a PDF's structure tree does before its pages are interpreted: a page's text and bounds then fill in when the page
+// is read, which a consumer asks for page by page (prSemanticTreeReadPage). Pages are numbered from 1, as a reader
+// numbers them, and zero is no page, so that a description that its producer leaves zero shows on no page and leads
+// nowhere.
+//
 // The roles are WAI-ARIA 1.2's (wai-aria-1.2/#role_definitions), which HTML maps its elements to (html-aam-1.0) and
 // which the platforms' accessibility interfaces map from (core-aam-1.2). The structure types are ISO 32000's, which a
 // node takes from its role unless its producer names one that says more.
@@ -135,7 +142,9 @@ PrSemanticRole prSemanticRoleFromName(PrStringView name);
 bool prSemanticRoleNamedFromContent(PrSemanticRole role);
 
 // The standard structure types: ISO 32000-2's (14.8.4), which a reader of any format recognizes, then those of ISO
-// 32000-1 (14.8.4) that ISO 32000-2 dropped and that documents still use. None takes the type of the node's role.
+// 32000-1 (14.8.4) that ISO 32000-2 dropped and that documents still use. None takes the type of the node's role. Hn is
+// the family of headings of a level, H1, H2 and so on without bound, whose level is the node's; H is a heading whose
+// level its nesting gives (ISO 32000-2, Table 366), which its producer works out into the node's level.
 enum {
     PrSemanticStructure_None,
 
@@ -150,12 +159,8 @@ enum {
 
     // Blocks
     PrSemanticStructure_P,
-    PrSemanticStructure_H1,
-    PrSemanticStructure_H2,
-    PrSemanticStructure_H3,
-    PrSemanticStructure_H4,
-    PrSemanticStructure_H5,
-    PrSemanticStructure_H6,
+    PrSemanticStructure_H,
+    PrSemanticStructure_Hn,
     PrSemanticStructure_Title,
     PrSemanticStructure_FENote,
     PrSemanticStructure_Sub,
@@ -172,6 +177,9 @@ enum {
     PrSemanticStructure_RB,
     PrSemanticStructure_RT,
     PrSemanticStructure_RP,
+    PrSemanticStructure_Warichu,
+    PrSemanticStructure_WT,
+    PrSemanticStructure_WP,
 
     // Lists
     PrSemanticStructure_L,
@@ -194,6 +202,7 @@ enum {
     PrSemanticStructure_Artifact,
 
     // ISO 32000-1's types
+    PrSemanticStructure_Art,
     PrSemanticStructure_BlockQuote,
     PrSemanticStructure_Quote,
     PrSemanticStructure_Code,
@@ -203,19 +212,26 @@ enum {
     PrSemanticStructure_Index,
     PrSemanticStructure_TOC,
     PrSemanticStructure_TOCI,
+    PrSemanticStructure_Private,
 
     PrSemanticStructure_Count,
 };
 typedef uint8_t PrSemanticStructure;
 
-// Returns the type's name as ISO 32000 spells it, such as "H1" or "LBody", or empty for None.
+// The most that a level can be.
+enum { kPrSemanticMaxLevel = 255 };
+
+// Returns the type's name as ISO 32000 spells it, such as "LBody", or "Hn" for the family of headings of a level, or
+// empty for None.
 PrStringView prSemanticStructureName(PrSemanticStructure structure);
+
+// Returns the type that `name` names as ISO 32000 spells it, or None if it names none. A heading of a level, H and its
+// digits without a leading zero (ISO 32000-2, Table 366), is Hn, and its level, at most kPrSemanticMaxLevel, is written
+// to `level`, which is zero for every other type.
+PrSemanticStructure prSemanticStructureFromName(PrStringView name, uint32_t* level);
 
 // Returns true if the type is one of ISO 32000-1's that ISO 32000-2 dropped.
 bool prSemanticStructureIsLegacy(PrSemanticStructure structure);
-
-// Returns the level of a heading type, from 1 through 6, or zero for any other type.
-uint32_t prSemanticStructureHeadingLevel(PrSemanticStructure structure);
 
 // The cells that a header cell heads (ISO 32000-2, 14.8.5.7).
 enum {
@@ -279,6 +295,22 @@ typedef struct PrSemanticRange {
     double max;
 } PrSemanticRange;
 
+// No page: of content that shows on none, or of a tree that is not paged, or of a destination without a position.
+PR_CONSTANT uint32_t kPrSemanticPageNone = 0;
+
+// Where a link leads within its document: to the first mark of a key, or to a position, or both, and the name of the
+// destination if the link names one, as a fragment of a URL or a PDF's named destination does. The position is `point`
+// on page `page`, in that page's px, or none if `page` is kPrSemanticPageNone; a tree that is not paged has a position
+// on its one page, page 1, the whole of the tree. A coordinate that the destination leaves as it is, as a PDF's
+// destination that fits the page's width leaves x, is NaN. A destination that is zero leads nowhere within the
+// document.
+typedef struct PrSemanticDestination {
+    uint64_t key;
+    uint32_t page;
+    PrVec2 point;
+    PrStringView name;
+} PrSemanticDestination;
+
 // A node: its role, and what a reader needs beyond its content. A string that is empty is absent. The tree copies the
 // strings.
 typedef struct PrSemanticNodeDesc {
@@ -289,11 +321,17 @@ typedef struct PrSemanticNodeDesc {
     PrSemanticActionFlags actions;
 
     PrStringView name;          // what names it, as a label, or the alternative text of an image
-    PrStringView description;   // what describes it beyond its name
+    PrStringView description;   // what describes it beyond its name, as a table's summary of its purpose and structure
     PrStringView value;         // the text of a text field, or the value of a control as text
     PrSemanticRange range;      // the number of a ranged value
 
-    // Where the node shows, in the producer's px, or empty if the producer did not lay it out.
+    // The producer's own name of the node's type where it is not a standard one, as a PDF's custom structure type,
+    // which `structure` maps to the standard type nearest it.
+    PrStringView typeName;
+
+    // Where the node shows, in the producer's px: on the page `page` of a paged tree, in that page's px, or on no page
+    // (kPrSemanticPageNone) in a tree that is not paged. The bounds are empty if the producer did not lay it out.
+    uint32_t page;
     PrRect bounds;
 
     // The producer's key for the node, which its marks carry and its actions name, or zero for none.
@@ -307,54 +345,115 @@ typedef struct PrSemanticNodeDesc {
     PrStringView language;      // the node's language as a BCP 47 tag, if it differs from the parent's
     PrStringView title;         // a title of the node, which an outline shows for a heading
 
-    // For a link: the URI that it leads to, or else the key whose first mark it leads to, or zero for none.
+    // For a link: the URI that it leads to, or else where it leads within the document. Every other node leads nowhere,
+    // its destination zero.
     PrStringView uri;
-    uint64_t destination;
+    PrSemanticDestination destination;
 
-    // For a header cell, the cells that it heads. For a cell, the rows and columns that it spans, or zero for one.
+    // For a header cell, the cells that it heads. For a cell, the rows and columns that it spans, or zero for one. The
+    // header cells of a cell are its headers (prSemanticTreeNodeSetHeaders).
     PrSemanticScope headerScope;
     uint32_t rowSpan;
     uint32_t columnSpan;
 } PrSemanticNodeDesc;
 
-// Returns a node of `role` with nothing else.
+// Returns a node of `role` with nothing else, which shows on no page and leads nowhere.
 PrSemanticNodeDesc prSemanticNodeDescDefault(PrSemanticRole role);
 
-// Returns the node's structure type: its own, or else its role's, a heading by its level.
+// Returns the node's structure type: its own, or else its role's, a heading's being Hn.
 PrSemanticStructure prSemanticNodeStructure(const PrSemanticNodeDesc* desc);
 
+// Returns the name of the node's structure type (prSemanticNodeStructure) as ISO 32000 spells it: Hn's by the node's
+// level, as H3, which is 2 for a heading without one (wai-aria-1.2/#heading). The view stays valid as long as the
+// program does.
+PrStringView prSemanticNodeStructureName(const PrSemanticNodeDesc* desc);
+
 // A child of a node: a node, or a key if `node` is kPrSemanticNodeNone, with the text that the key's marks show, or
-// empty for marks that show no text, as an image's, and where they show, in the producer's px, or empty if the producer
-// did not lay them out or they show nowhere.
+// empty for marks that show no text, as an image's, and where they show: on the page `page` of a paged tree, or on no
+// page (kPrSemanticPageNone) in a tree that is not paged, within `bounds`, in the producer's px, or empty if the
+// producer did not lay them out or they show nowhere. On a page that is not read, the text and the bounds are empty
+// until it is.
 typedef struct PrSemanticItem {
     PrSemanticNode node;
     uint64_t key;
     PrStringView text;
+    uint32_t page;
     PrRect bounds;
 } PrSemanticItem;
 
-// Creates a tree whose root is described by `root`, or is a Document if `root` is null.
+// Creates a tree whose root is described by `root`, or is a Document if `root` is null. The tree is not paged.
 PrSemanticTree* prSemanticTreeCreate(const PrSemanticNodeDesc* PR_NULLABLE root);
 
 // Frees the tree.
 void prSemanticTreeDestroy(PrSemanticTree* PR_NULLABLE tree);
 
-// Appends a node described by `desc` to the children of `parent`, and returns it.
+// Appends a node described by `desc` to the children of `parent`, and returns it. A node's number is greater than its
+// parent's, whenever it is appended.
 PrSemanticNode prSemanticTreeAppendNode(PrSemanticTree* tree, PrSemanticNode parent, const PrSemanticNodeDesc* desc);
 
 // Appends `key`, which is not zero, to the children of `parent`. The key stands for its marks, which show `text`, or
-// nothing that reads as text if `text` is empty, within `bounds` (PrSemanticItem). The tree copies the text.
-void prSemanticTreeAppendKey(PrSemanticTree* tree, PrSemanticNode parent, uint64_t key, PrStringView text, PrRect bounds);
+// nothing that reads as text if `text` is empty, on `page` within `bounds` (PrSemanticItem). The tree copies the text.
+void prSemanticTreeAppendKey(PrSemanticTree* tree, PrSemanticNode parent, uint64_t key, PrStringView text, uint32_t page,
+    PrRect bounds);
+
+// Replaces the text and the bounds of the key at `index` of the children of `node`, as its page is read. Its page
+// stays.
+void prSemanticTreeSetKeyContent(PrSemanticTree* tree, PrSemanticNode node, uint32_t index, PrStringView text, PrRect bounds);
+
+// Where the content of a page of an embedded tree shows in the tree that embeds it (prSemanticTreeAppendTree): on
+// `page` of a paged tree, or on no page in a tree that is not paged, and in its px `scale` times the embedded px, from
+// `offset`, as the embedded page's top left shows at `offset` and its px at `scale`. Only what lies within `clip`, in
+// the tree's px, shows: bounds are clipped to it, and are empty outside it, as for a page that is not shown, whose clip
+// is empty.
+typedef struct PrSemanticPlacement {
+    uint32_t page;
+    PrVec2 offset;
+    float scale;
+    PrRect clip;
+} PrSemanticPlacement;
 
 // Appends a copy of every node and key of `other` below its root to the children of `parent`, which embeds them as
-// another producer's content: `parent` is a scope, whose keys are `other`'s. The bounds of the copies go from `other`'s
-// px to the tree's: each is `scale` times its own, from `offset`, as the embedded content's viewport starts at `offset`
-// and shows its px at `scale`.
-void prSemanticTreeAppendTree(PrSemanticTree* tree, PrSemanticNode parent, const PrSemanticTree* other, PrVec2 offset,
-    float scale);
+// another producer's content: `parent` is a scope, whose keys are `other`'s. The copies are placed by `placements`: one
+// for each page of `other` in order if it is paged, or else one, which places the whole of it (PrSemanticPlacement).
+// What shows on no page of a paged `other` shows nowhere. A link's destination on a page goes where its page does. The
+// copy holds what `other` has read of its pages, and its header cells.
+void prSemanticTreeAppendTree(PrSemanticTree* tree, PrSemanticNode parent, const PrSemanticTree* other,
+    const PrSemanticPlacement* placements, uint32_t placementCount);
 
 // Returns the number of nodes, the root included.
 uint32_t prSemanticTreeNodeCount(const PrSemanticTree* tree);
+
+// Returns a number that changes whenever the tree does, as a page's content fills in, so that a consumer that keeps
+// what it read of the tree knows to read it again.
+uint64_t prSemanticTreeRevision(const PrSemanticTree* tree);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Pages
+
+// What reads the content of a paged tree's pages, one at a time, as they are asked for: `read` fills in the text and
+// the bounds of the keys on page `page`, from 1 (prSemanticTreeSetKeyContent), and may append nodes and keys on it.
+typedef struct PrSemanticPageReader {
+    void* PR_NULLABLE context;
+    void (*read)(void* PR_NULLABLE context, PrSemanticTree* tree, uint32_t page);
+} PrSemanticPageReader;
+
+// Makes the tree paged, of `count` pages, numbered from 1. With a reader, each page is read the first time that a
+// consumer asks for it, and until then is not read; without one, the producer gives every page's content as it appends
+// it, and every page is read. The reader's context must outlive the tree, or its last read.
+void prSemanticTreeSetPages(PrSemanticTree* tree, uint32_t count, const PrSemanticPageReader* PR_NULLABLE reader);
+
+// Returns the number of pages, or zero for a tree that is not paged.
+uint32_t prSemanticTreePageCount(const PrSemanticTree* tree);
+
+// Returns true if the content of page `page`, from 1, is read.
+bool prSemanticTreePageIsRead(const PrSemanticTree* tree, uint32_t page);
+
+// Reads page `page`, from 1, through the tree's reader, once: its text and bounds fill in, and the tree's revision
+// changes.
+void prSemanticTreeReadPage(PrSemanticTree* tree, uint32_t page);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Nodes
 
 // Returns the node's description, or replaces it. The strings that it returns stay valid while the tree lives.
 PrSemanticNodeDesc prSemanticTreeNodeDesc(const PrSemanticTree* tree, PrSemanticNode node);
@@ -368,6 +467,27 @@ PrSemanticNode prSemanticTreeNodeParent(const PrSemanticTree* tree, PrSemanticNo
 uint32_t prSemanticTreeItemCount(const PrSemanticTree* tree, PrSemanticNode node);
 PrSemanticItem prSemanticTreeItem(const PrSemanticTree* tree, PrSemanticNode node, uint32_t index);
 
+// Replace the header cells of a cell or a header cell (ISO 32000-2, 14.8.5.7; html/#attr-tdth-headers), or return them,
+// writing their number to `count`, in the order that they were given: those of its row, then those of its column, each
+// the nearest first. They may come later in reading order than the cell. The array that the getter returns stays valid
+// until the tree changes.
+void prSemanticTreeNodeSetHeaders(PrSemanticTree* tree, PrSemanticNode node, const PrSemanticNode* PR_NULLABLE headers,
+    uint32_t count);
+const PrSemanticNode* PR_NULLABLE prSemanticTreeNodeHeaders(const PrSemanticTree* tree, PrSemanticNode node, uint32_t* count);
+
+// Returns the deepest node that shows at `point`, in the tree's px, on `page` of a paged tree, which a tree that is not
+// paged ignores: whose bounds, or the bounds of one of its own keys, hold the point. Of siblings that both lead to such
+// a node, the later in reading order wins, as content later in a document paints over earlier content. Returns
+// kPrSemanticNodeNone if no node shows there. The first query of a page after a change indexes the tree, by the extent
+// of each node's subtree on that page, in a pass over its nodes, and the tree keeps the indexes of the pages it was
+// queried on most recently, so that queries across the pages that a viewport shows reuse them; a query then visits only
+// the subtrees whose extents hold the point. A page that is not read shows nothing until it is.
+PrSemanticNode prSemanticTreeNodeAt(const PrSemanticTree* tree, uint32_t page, PrVec2 point);
+
+// Returns where the node's subtree shows on `page` of a paged tree, which a tree that is not paged ignores: the union
+// of its bounds, its keys' bounds and those of its descendants, in the tree's px, or empty if none of it shows there.
+PrRect prSemanticTreeNodeExtent(const PrSemanticTree* tree, PrSemanticNode node, uint32_t page);
+
 // Returns the tree as text, one node to a line, indented by depth, for tests and diagnostics.
 PrRawString prSemanticTreeDump(const PrSemanticTree* tree);
 
@@ -377,7 +497,7 @@ enum {
     PrSemanticWriteFlag_Actionable = 1u << 0,
     // Not the nodes that their producer laid out and found showing nowhere, which have keys and empty bounds, nor
     // anything below them, nor the text whose bounds are empty. A node without a key, which the producer laid out as no
-    // box, stays.
+    // box, stays, and so does content on a page that is not read, whose bounds are not known yet.
     PrSemanticWriteFlag_Shown = 1u << 1,
 };
 typedef uint32_t PrSemanticWriteFlags;
@@ -391,15 +511,17 @@ typedef struct PrSemanticWriteDesc {
 } PrSemanticWriteDesc;
 
 // Writes the tree to `writer` as one JSON object a node: its role, its name, description and value, its range as [now,
-// min, max] if it is ranged, its states and actions by name, its bounds as [x, y, width, height], its address as text
-// if it has a key, and its children in `children`, each a node or a string of the text that runs of keys show between
-// nodes. The text below a node that is named by its content, which repeats its name, is left out.
+// min, max] if it is ranged, its states and actions by name, the number of its page in a paged tree, from 1, and its
+// bounds as [x, y, width, height], its address as text if it has a key, and its children in `children`, each a node or
+// a string of the text that runs of keys show between nodes. The text below a node that is named by its content, which
+// repeats its name, is left out.
 void prSemanticTreeWriteJson(const PrSemanticTree* tree, const PrSemanticWriteDesc* desc, PrJsonWriter* writer);
 
 // Appends the tree to `out` as text, one line a node, indented by depth: its role and level, its name in quotes, = and
 // its value, range= and its range as now/min..max, its states in braces and its actions in brackets, @ and its address,
-// and its bounds as x,y wxh; and a line of each run of text, in quotes, as prSemanticTreeWriteJson leaves it. This is
-// the tree as an agent reads it.
+// and its bounds as x,y wxh, after p, the number of their page from 1 and a colon in a paged tree, as p2:10,20 30x40;
+// and a line of each run of text, in quotes, as prSemanticTreeWriteJson leaves it. This is the tree as an agent reads
+// it.
 void prSemanticTreeWriteOutline(const PrSemanticTree* tree, const PrSemanticWriteDesc* desc, PrRawString* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
