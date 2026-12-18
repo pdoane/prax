@@ -543,6 +543,30 @@ PrCssAnimation* animate(Page& page, PrDomElement* target, const char* name, cons
     return animation;
 }
 
+// Plays a script's animation of `target` over 10 s whose keyframes both hold `properties`, which it gives in order.
+PrCssAnimation* holdProperties(Page& page, PrDomElement* target, Span<const PrCssKeyframeProperty> properties) {
+    const PrCssKeyframe keyframe{
+        .offset = kPrF64Nan,
+        .computedOffset = kPrF64Nan,
+        .range = PrCssKeyword_Normal,
+        .rangeOffset = 0,
+        .easing = PrStringView{},
+        .composite = PrCssComposite_Auto,
+        .properties = properties.data(),
+        .propertyCount = properties.count(),
+    };
+    const PrCssKeyframe frames[] = {keyframe, keyframe};
+    PrCssEffectTiming timing = prCssEffectTimingDefault();
+    timing.duration = 10000;
+    PrCssKeyframeEffect* effect = nullptr;
+    REQUIRE(prCssKeyframeEffectCreate(page.document, target, PrStringView{}, frames, 2, &timing, &effect) ==
+        PrStatus_Ok);
+    PrCssAnimation* animation = prCssAnimationCreate(page.document, effect, prCssDocumentTimeline(page.document));
+    prCssKeyframeEffectRelease(effect);
+    REQUIRE(prCssAnimationPlay(animation) == PrStatus_Ok);
+    return animation;
+}
+
 // Returns the box of the ::backdrop of the element with `id`, or kPrLayoutNodeNone.
 PrLayoutNode backdropBox(Page& page, const char* id) {
     const PrCssPresentation* presentation = page.presentation;
@@ -8419,6 +8443,90 @@ TEST_CASE("the animated box values of a pseudo-element, and those that substitut
     CHECK(verified(page.presentation));
     CHECK(resolved(page, "v", PrCssProperty_Float) == "none");
     CHECK(resolved(page, "v", PrCssProperty_Display) == "inline");
+}
+
+TEST_CASE("flow-relative properties of keyframes animate the physical ones that the target's writing mode maps them to") {
+    Page page("<style>@keyframes start { to { margin-inline-start: 40px } } @keyframes block { to { block-size: 30px } }"
+        " @keyframes later { to { block-size: 10px; height: 20px } } @keyframes earlier { to { height: 20px;"
+        " block-size: 10px } } #a, #r { animation: start 10s step-start } #r { direction: rtl }"
+        " #v, #c { animation: block 10s step-start } #v { writing-mode: vertical-rl }"
+        " #o { animation: later 10s step-start } #p { animation: earlier 10s step-start }</style>"
+        "<div id=a></div><div id=r></div><div id=v></div><div id=c></div><div id=o></div><div id=p></div>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(resolved(page, "a", PrCssProperty_MarginLeft) == "40px");
+    CHECK(resolved(page, "r", PrCssProperty_MarginRight) == "40px");
+    CHECK(resolved(page, "r", PrCssProperty_MarginLeft) == "0px");
+    CHECK(resolved(page, "v", PrCssProperty_Width) == "30px");
+    CHECK(resolved(page, "c", PrCssProperty_Height) == "30px");
+    // Of a keyframe's declarations that map to one property, the last wins.
+    CHECK(resolved(page, "o", PrCssProperty_Height) == "20px");
+    CHECK(resolved(page, "p", PrCssProperty_Height) == "10px");
+    // A change of the writing mode maps the keyframes again.
+    prDomElementSetAttribute(byId(page, "c"), "style", "writing-mode: vertical-rl; height: 5px");
+    frame(page, 20);
+    CHECK(resolved(page, "c", PrCssProperty_Width) == "30px");
+    CHECK(resolved(page, "c", PrCssProperty_Height) == "5px");
+}
+
+TEST_CASE("a script keyframe's longhands win over its shorthands, and its physical properties over flow-relative ones") {
+    Page page("<div id=a></div>");
+    PrDomElement* target = byId(page, "a");
+    struct Case {
+        PrCssKeyframeProperty first;
+        PrCssKeyframeProperty second;
+        const char* left;
+        const char* right;
+    };
+    const Case cases[] = {
+        {{"margin-inline", "100px"}, {"margin-left", "200px"}, "200px", "100px"},
+        {{"margin-inline-start", "100px"}, {"margin", "200px"}, "100px", "200px"},
+        {{"margin-inline", "100px"}, {"margin", "200px"}, "200px", "200px"},
+        {{"margin-inline", "100px"}, {"margin", "var(--m, 200px)"}, "200px", "200px"},
+    };
+    for (const Case& c : cases) {
+        for (int order = 0; order < 2; ++order) {
+            CAPTURE(c.first.name);
+            CAPTURE(c.second.name);
+            CAPTURE(order);
+            const PrCssKeyframeProperty properties[] = {order == 0 ? c.first : c.second, order == 0 ? c.second : c.first};
+            PrCssAnimation* animation = holdProperties(page, target, properties);
+            frame(page, 0);
+            CHECK(resolved(page, "a", PrCssProperty_MarginLeft) == c.left);
+            CHECK(resolved(page, "a", PrCssProperty_MarginRight) == c.right);
+            prCssAnimationCancel(animation);
+            prCssAnimationRelease(animation);
+        }
+    }
+}
+
+TEST_CASE("of two shorthands of a script keyframe that set the same longhands, the one whose IDL name sorts first wins") {
+    Page page("<div id=a></div>");
+    // WebkitLineClamp sorts before lineClamp.
+    for (int order = 0; order < 2; ++order) {
+        CAPTURE(order);
+        const PrCssKeyframeProperty clamp{"line-clamp", "3"};
+        const PrCssKeyframeProperty webkit{"-webkit-line-clamp", "2"};
+        const PrCssKeyframeProperty properties[] = {order == 0 ? clamp : webkit, order == 0 ? webkit : clamp};
+        PrCssAnimation* animation = holdProperties(page, byId(page, "a"), properties);
+        frame(page, 0);
+        CHECK(resolved(page, "a", PrCssProperty_MaxLines) == "2");
+        prCssAnimationCancel(animation);
+        prCssAnimationRelease(animation);
+    }
+}
+
+TEST_CASE("a property that a change of the writing mode leaves unanimated transitions from its animated value") {
+    Page page("<style>@keyframes a { to { margin-inline-start: 40px } } #d { transition: margin-left 10s linear;"
+        " animation: a 100s step-start }</style><div id=d></div>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(resolved(page, "d", PrCssProperty_MarginLeft) == "40px");
+    prDomElementSetAttribute(byId(page, "d"), "style", "direction: rtl");
+    frame(page, 20);
+    frame(page, 5020);
+    CHECK(resolved(page, "d", PrCssProperty_MarginLeft) == "20px");
+    CHECK(resolved(page, "d", PrCssProperty_MarginRight) == "40px");
 }
 
 TEST_CASE("an animated appearance decides the user agent's rules that apply, as a declared one does") {

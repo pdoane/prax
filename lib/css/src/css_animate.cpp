@@ -333,8 +333,13 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
     effect->placement = cssKeyframePlacement(effect);
     if (effect->keyframes == nullptr)
         return;
-    // The values relative to the target's font, its line height among them, record that they read it.
+    // Each value records whether it read the target's font group or line height, as a value relative to them does, or a
+    // flow-relative longhand that the font group's writing mode and direction map. addValue starts it over for each.
     bool readsFont = false;
+    // True while the values of a declaration that substitutes the target's custom properties are added.
+    bool substituting = false;
+    PrCssKeyword writingMode = cssComputedFirstKeyword(context.style, PrCssProperty_WritingMode);
+    PrCssKeyword direction = cssComputedFirstKeyword(context.style, PrCssProperty_Direction);
     context.own.readsFont = &readsFont;
     context.lineHeight.readsFont = &readsFont;
     // A keyframe of a custom property, as runs of the effect's custom text and values, which grow as the keyframes are
@@ -387,12 +392,20 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
         // The keyframe's blocks cascade in order: a later block's value of a property wins over an earlier one's.
         uint32_t at = 0;
         uint32_t blocks = cssKeyframeBlockCount(frame);
-        // Adds the keyframe's value `run` of the longhand `property`.
+        uint32_t first = effect->frames.count;
+        // Adds the keyframe's value `run` of the longhand `property`. A flow-relative longhand is the physical one that
+        // it maps to in the target, by its writing mode and direction, which are of its font group
+        // (web-animations-1/#calculating-computed-keyframes). Of the keyframe's values of a longhand, the last wins, as
+        // the keyframe's blocks and their declarations cascade in order.
         auto addValue = [&](PrCssProperty property, CssValueRun run) {
+            readsFont = false;
+            bool inheritsReset = false;
+            if (cssIsFlowRelative(property)) {
+                property = cssPhysicalProperty(property, writingMode, direction);
+                readsFont = true;
+            }
             CssStyleSlot slot = cssStyleSlot(property);
             if (slot.group == CssStyleGroup_Count || slot.group == CssStyleGroup_Animation)
-                return;
-            if (at + 1 < blocks && cssKeyframeOverridden(frame, at, property, PrStringView{}))
                 return;
             uint32_t start = effect->values.values.count;
             bool base = false;
@@ -407,7 +420,7 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                     context.parent->legacyItems != CssLegacyItems_None) {
                 CssValueNode nodes[2];
                 cssValuePoolAddRun(&effect->values, cssLegacyItemsValue(context.parent->legacyItems, nodes));
-                effect->inheritsReset = true;
+                inheritsReset = true;
             } else if (wide) {
                 // initial, inherit and unset give the values that they give in a declaration. revert gives the user
                 // agent's value, and revert-layer and revert-rule the base value.
@@ -419,7 +432,7 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                     cssValuePoolAddRun(&effect->values, cssComputedValue(revertedStyle(context), property));
                 } else if (inherits && context.parent != nullptr) {
                     cssValuePoolAddRun(&effect->values, cssComputedValue(context.parent, property));
-                    effect->inheritsReset = effect->inheritsReset || !bitsetTest(kCssPropertyInherited, property);
+                    inheritsReset = !bitsetTest(kCssPropertyInherited, property);
                 } else {
                     cssStyleComputeInitial(&effect->values, property, context.of(property));
                 }
@@ -438,7 +451,24 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             else if (!wide && effect->keyframes->tree != nullptr)
                 cssValuePoolScopeTree(&effect->values, start, property, effect->keyframes->tree);
             CssValueSpan value{start, effect->values.values.count - start};
-            effect->frames.push(CssAnimateKeyframe{offset, property, value, easing, composite, base});
+            CssAnimateKeyframe made{
+                .offset = offset,
+                .property = property,
+                .value = value,
+                .easing = easing,
+                .composite = composite,
+                .base = base,
+                .readsFont = readsFont,
+                .inheritsReset = inheritsReset,
+                .substitutes = substituting,
+            };
+            for (uint32_t k = first; k < effect->frames.count; ++k) {
+                if (effect->frames.data[k].property == property) {
+                    effect->frames.data[k] = made;
+                    return;
+                }
+            }
+            effect->frames.push(made);
         };
         for (; at < blocks; ++at) {
             const CssDeclarationBlock* block = cssKeyframeBlock(frame, at);
@@ -446,11 +476,11 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             for (uint32_t d = 0; d < block->count; ++d) {
                 const CssDeclaration* declaration = &declarations[d];
                 PrCssProperty property = declaration->property;
-            // Important declarations in a keyframe are ignored (css-animations-1/#keyframes).
+                // Important declarations in a keyframe are ignored (css-animations-1/#keyframes).
                 if (declaration->important || declaration->descriptor != PrCssDescriptor_None)
                     continue;
                 CssValueRun run = cssDeclarationValue(block, declaration);
-            // A custom property's value is kept as written, which the cascade computes.
+                // A custom property's value is kept as written, which the cascade computes.
                 if (property == PrCssProperty_Count) {
                     PrStringView name = cssDeclarationName(block, declaration);
                     if (at + 1 < blocks && cssKeyframeOverridden(frame, at, property, name))
@@ -483,7 +513,7 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                     cssResolveTreeCounting(&counted, run, counting);
                     run = cssValuePoolRun(&counted, CssValueSpan{0, counted.values.count});
                 }
-            // A keyframe's random functions take their base values for the target, as the target's declarations do.
+                // A keyframe's random functions take their base values for the target, as the target's declarations do.
                 if (declaration->random) {
                     randomized.values.count = 0;
                     randomized.text.count = 0;
@@ -500,9 +530,10 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                     run = cssValuePoolRun(&randomized, CssValueSpan{0, randomized.values.count});
                 }
                 CssPropertySpan longhands = kCssPropertyLonghands[property];
-            // A value that holds arbitrary substitution functions is substituted with the target's custom properties
-            // and parsed again, and each longhand that the declaration sets takes the result. A longhand whose value is
-            // invalid at computed-value time computes as unset (css-values-5/#invalid-at-computed-value-time).
+                // A value that holds arbitrary substitution functions is substituted with the target's custom
+                // properties and parsed again, and each longhand that the declaration sets takes the result. A longhand
+                // whose value is invalid at computed-value time computes as unset
+                // (css-values-5/#invalid-at-computed-value-time).
                 if (run.values[0].kind == PrCssValueKind_Tokens) {
                     auto addDeclared = [](void* add, PrCssProperty longhand, CssValueRun value) {
                         const CssValueNode unset = cssKeywordValue(PrCssKeyword_Unset);
@@ -512,14 +543,15 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                     };
                     CssCascadeScratch* scratch = &context.presentation->threads.data[0].scratch;
                     const CssCustomProperties* parentCustom = context.parent != nullptr ? context.parent->custom : nullptr;
+                    substituting = true;
                     cssCascadeDeclaredValues(scratch, block, declaration, context.custom, parentCustom,
                         context.of(property), originOf(context.target), pseudoOf(context.target), counting, addDeclared,
                         &addValue);
-                    effect->substitutes = true;
+                    substituting = false;
                     continue;
                 }
-            // A shorthand's values come as its longhands, except a CSS-wide keyword, which the shorthand keeps and
-            // which gives each of its longhands that keyword.
+                // A shorthand's values come as its longhands, except a CSS-wide keyword, which the shorthand keeps and
+                // which gives each of its longhands that keyword.
                 if (longhands.count == 0) {
                     addValue(property, run);
                 } else if (run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
@@ -583,8 +615,13 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
     target.structure.reset();
     context.own.readsFont = nullptr;
     context.lineHeight.readsFont = nullptr;
-    effect->readsFont = readsFont;
-    if (readsFont) {
+    // What the values read is what the keyframes that the effect keeps read.
+    for (const CssAnimateKeyframe& frame : effect->frames) {
+        effect->readsFont = effect->readsFont || frame.readsFont;
+        effect->inheritsReset = effect->inheritsReset || frame.inheritsReset;
+        effect->substitutes = effect->substitutes || frame.substitutes;
+    }
+    if (effect->readsFont) {
         effect->font = context.style;
         cssComputedStyleRetain(effect->font);
     }
@@ -2234,27 +2271,31 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
     // The after-change style holds the animations that the new style names (css-transitions-1/#after-change-style),
     // which stop while the target renders nothing (css-animations-1/#animations).
     restyleAnimations(presentation, target, base, rendersNothing(base, old != nullptr ? old : oldBase));
-    restyleTransitions(presentation, target, oldBase, old, base, interpolation);
-    // Every effect that targets the target computes its keyframes for its new style.
+    // Every effect that targets the target computes its keyframes for its new style, before the transitions start,
+    // which the properties that the keyframes animate there keep from starting.
     RawArray<PrCssKeyframeEffect*> stack;
     stackOf(presentation, target, stack);
     if (stack.count != 0) {
         KeyframeContext keyframes = keyframeContext(base, context);
         keyframes.presentation = presentation;
         keyframes.target = target;
-        bool animatesCustom = false;
         for (uint32_t i = 0; i < stack.count; ++i) {
-            PrCssKeyframeEffect* effect = stack.data[i];
-            if (!cssEffectHasEndpoints(effect))
-                computeKeyframes(effect, keyframes);
-            animatesCustom = animatesCustom || effect->customProperties.count != 0;
-        }
-        for (uint32_t i = 0; i < stack.count; ++i) {
-            PrCssAnimation* a = stack.data[i]->animation;
             if (!cssEffectHasEndpoints(stack.data[i]))
-                a->composited = a->owner == presentation && compositedEffect(a, base, animatesCustom);
+                computeKeyframes(stack.data[i], keyframes);
         }
         cssComputedStyleRelease(keyframes.reverted);
+    }
+    restyleTransitions(presentation, target, oldBase, old, base, interpolation);
+    // The transitions that the restyle cancelled are gone from the effects.
+    stack.clear();
+    stackOf(presentation, target, stack);
+    bool animatesCustom = false;
+    for (uint32_t i = 0; i < stack.count; ++i)
+        animatesCustom = animatesCustom || stack.data[i]->customProperties.count != 0;
+    for (uint32_t i = 0; i < stack.count; ++i) {
+        PrCssAnimation* a = stack.data[i]->animation;
+        if (!cssEffectHasEndpoints(stack.data[i]))
+            a->composited = a->owner == presentation && compositedEffect(a, base, animatesCustom);
     }
     stack.reset();
 }

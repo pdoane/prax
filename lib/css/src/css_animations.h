@@ -70,6 +70,13 @@ struct CssAnimateKeyframe {
     // True if the keyframe takes the element's base value in place of `value`, as revert-layer and revert-rule roll the
     // animation origin back to the author origin (css-cascade-5/#revert-layer).
     bool base;
+
+    // What computing `value` read: the target's font group or line height (PrCssKeyframeEffect::readsFont), the
+    // parent's value of a property that does not inherit (PrCssKeyframeEffect::inheritsReset), and the target's custom
+    // properties, which its declaration substituted (PrCssKeyframeEffect::substitutes).
+    bool readsFont;
+    bool inheritsReset;
+    bool substitutes;
 };
 
 // A custom property that an effect's keyframes animate, and the run of its keyframes in the effect's `customFrames`.
@@ -217,9 +224,11 @@ struct CssKeyframeEffect {
     const CssCustomProperties* PR_NULLABLE custom;
     bool substitutes;
 
-    // True if a keyframe's value was relative to the target's font or line height (CssStyleContext::readsFont), as the
-    // style `font` gave them, which the effect holds a reference to, so that the keyframes compute again for another
-    // font. Null otherwise.
+    // True if a keyframe's value depends on the target's font group or line height: it is relative to its font or line
+    // height (CssStyleContext::readsFont), or is of a flow-relative property, which maps to a physical one by the
+    // writing mode and direction of the font group. `font` is the style that gave them, which the effect holds a
+    // reference to, so that the keyframes compute again for another font group or line height, or null if no value
+    // depends on them.
     bool readsFont;
     const CssComputedStyle* PR_NULLABLE font;
 

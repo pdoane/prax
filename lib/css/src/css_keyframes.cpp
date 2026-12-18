@@ -13,6 +13,7 @@
 
 #include "css/src/css_parse.h"
 #include "css/src/css_shorthand.h"
+#include "css/src/css_style.h"
 #include "css/src/css_syntax.h"
 
 namespace pr_impl {
@@ -42,6 +43,69 @@ bool sameGroup(const CssKeyframeRecord& frame, PrCssKeyword range, double offset
         PrCssComposite composite) {
     bool at = frame.range == range && (range == PrCssKeyword_Normal ? frame.offset == offset : frame.rangeOffset == offset);
     return at && frame.composite == composite && cssValueRunEquals(cssValueListRun(&frame.easing), easing);
+}
+
+// The precedence of a script keyframe's property where the longhands that it sets, once flow-relative ones map to
+// physical ones, are those of another: a longhand overrides a shorthand, a physical property a flow-relative one, and a
+// shorthand of fewer longhands one of more. web-animations-1/#calculating-computed-keyframes ranks the number of
+// longhands before the physical properties, but the web platform tests (css/css-logical/animation-001.html) rank them
+// as here, so that margin overrides margin-inline. A custom property sets no longhand.
+struct Precedence {
+    bool longhand;
+    bool physical;
+    uint32_t longhands;                 // of a shorthand
+};
+
+Precedence precedenceOf(PrStringView name) {
+    PrCssProperty property = cssPropertyFromText(name);
+    if (property >= PrCssProperty_Count)
+        return Precedence{.longhand = true, .physical = true, .longhands = 0};
+    CssPropertyList longhands = cssPropertyLonghands(property);
+    bool physical = !cssIsFlowRelative(property);
+    for (uint32_t l = 0; l < longhands.count; ++l)
+        physical = physical && !cssIsFlowRelative(longhands.data[l]);
+    return Precedence{.longhand = longhands.count == 0, .physical = physical, .longhands = longhands.count};
+}
+
+// Returns true if the IDL attribute name of the property `a` sorts before that of `b` by code points: the name that
+// cssom-1/#css-property-to-idl-attribute gives without its lowercase first flag, as -webkit-line-clamp is
+// WebkitLineClamp (web-animations-1/#animation-property-name-to-idl-attribute-name).
+bool idlBefore(PrStringView a, PrStringView b) {
+    // Returns the code point of the IDL name at `*at` in `name`, and moves `*at` past it, or returns 0 at its end.
+    auto next = [](PrStringView name, size_t* at) -> uint32_t {
+        bool upper = false;
+        while (*at < name.size && name.data[*at] == '-') {
+            upper = true;
+            ++*at;
+        }
+        if (*at == name.size)
+            return 0;
+        char c = name.data[(*at)++];
+        return uint32_t(uint8_t(upper && c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c));
+    };
+    size_t i = 0;
+    size_t k = 0;
+    for (;;) {
+        uint32_t x = next(a, &i);
+        uint32_t y = next(b, &k);
+        if (x != y || x == 0)
+            return x < y;
+    }
+}
+
+// Returns true if the property `a` of a script keyframe gives way to `b` where both set a longhand, and so declares it
+// before `b`, where the later declaration wins.
+bool yields(PrStringView a, PrStringView b) {
+    Precedence x = precedenceOf(a);
+    Precedence y = precedenceOf(b);
+    if (x.longhand != y.longhand)
+        return y.longhand;
+    if (x.physical != y.physical)
+        return y.physical;
+    if (x.longhands != y.longhands)
+        return x.longhands > y.longhands;
+    // Of two shorthands of as many longhands, the one whose IDL name sorts first wins.
+    return idlBefore(b, a);
 }
 
 } // namespace
@@ -144,11 +208,21 @@ CssKeyframesError cssKeyframesFromInput(const CssKeyframeInput* inputs, uint32_t
             return CssKeyframesError_Easing;
         }
         // The properties parse as one block, in which a value that does not parse is dropped as it would be in a style
-        // attribute. A later property of a keyframe wins over an earlier one of the same longhand.
-        PrTextBuffer text{};
+        // attribute. Of the block's declarations that set a longhand, or that map to one physical longhand as the
+        // effect computes them, the last wins, so that the properties are declared in the order of their precedence.
+        RawArray<uint32_t> order;
         for (uint32_t k = 0; k < input.propertyCount; ++k) {
             const PrCssKeyframeProperty& property = input.properties[k];
             made.given.push(CssKeyframeGiven{prRawStringCopy(property.name), prRawStringCopy(property.value)});
+            uint32_t at = order.count;
+            order.push(k);
+            for (; at != 0 && yields(property.name, input.properties[order.data[at - 1]].name); --at)
+                order.data[at] = order.data[at - 1];
+            order.data[at] = k;
+        }
+        PrTextBuffer text{};
+        for (uint32_t k : order) {
+            const PrCssKeyframeProperty& property = input.properties[k];
             prTextBufferAppend(&text, property.name);
             prTextBufferAppend(&text, ":");
             prTextBufferAppend(&text, property.value);
@@ -156,6 +230,7 @@ CssKeyframesError cssKeyframesFromInput(const CssKeyframeInput* inputs, uint32_t
         }
         cssDeclarationBlockParse(&made.owned, prTextBufferView(&text), nullptr, CssOrigin_Author);
         prTextBufferReset(&text);
+        order.reset();
     }
     // The blocks are in place once the array no longer grows.
     for (uint32_t i = 0; i < keyframes->frames.count; ++i)
