@@ -170,9 +170,16 @@ public:
     // Asks the control of a server on the loopback, at `port`, what the requests of the pages' connections to it do, so
     // that the virtual clock (useVirtualTime) moves while each request that the pages wait for sleeps on purpose, by as
     // long as the sleep asks, and wakes a sleep once the clock reaches its end. What the pages do then depends on the
-    // server's sleeps and not on how long the server takes (tools/suite/wpt/wpt_serve.py, Control). Returns false if
-    // the platform cannot find the pages' connections.
+    // server's sleeps and not on how long the server takes (tools/suite/wpt/wpt_serve.py, Control). On a virtual clock,
+    // the network tells the control where its clock stands as it moves. Returns false if the platform cannot find the
+    // pages' connections.
     bool setServerControl(uint16_t port);
+
+    // Says to the server's control (setServerControl) where the clock of the network stands, which on a virtual clock
+    // is the virtual time that the runs have moved through, and returns once the control has judged the server's
+    // connections by it: whether the network left one idle for longer than it keeps one (wpt_serve.py, Control). A run
+    // calls it before it answers, so that what the control finds is found with the run that it follows.
+    void settleNetwork();
 
     // Renders `output`, a memory output that its host paces (PrAudioMemoryPace_Host), in step with the virtual clock:
     // each time the clock moves, the output renders the frames up to it, on the host's thread. So what the pages play

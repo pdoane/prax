@@ -29,7 +29,11 @@ constexpr uint32_t kReadChunkBytes = 16 * 1024;
 
 constexpr uint32_t kDefaultConnectionsPerOrigin = 6;
 
+constexpr uint32_t kDefaultTotalConnections = 64;
+
 constexpr double kDefaultTimeoutMilliseconds = 30000;
+
+constexpr double kDefaultIdleTimeoutMilliseconds = 30000;
 
 struct BuiltinHttp;
 struct Connection;
@@ -124,7 +128,11 @@ struct Connection {
     bool opened;                    // the stream delivered Open
 
     PrNetStream* PR_NULLABLE stream;
-    PrNetTimer* PR_NULLABLE timer;  // set while its exchange waits on the server, and fires once it waited too long
+
+    // Set while its exchange waits on the server, and fires once it waited too long, or set while the connection is
+    // idle, and fires once it was idle too long.
+    PrNetTimer* PR_NULLABLE timer;
+    uint64_t idled;                 // the source's count of connections that became idle when this one last did
     size_t queued;                  // the bytes that the stream had yet to send when the timer was set
     Exchange* PR_NULLABLE exchange;
     RawArray<uint8_t> input;
@@ -151,8 +159,11 @@ struct BuiltinHttp : PrHttp {
     uint32_t anchorCount;
     RawArray<HostRule> hostRules;
     uint32_t perOrigin;
+    uint32_t total;
     bool publicOnly;
     double timeout;
+    double idleTimeout;
+    uint64_t idled;                // the connections that became idle, which orders them by when they last did
     RawArray<Exchange*> queue;     // exchanges waiting for a connection, in the order they were made
     RawArray<Connection*> connections;
     bool pumpPosted;
@@ -294,7 +305,11 @@ void detach(Exchange* exchange, bool keep) {
         connection->input.clear();
         connection->inputStart = 0;
         connection->arrived = false;
-        schedulePump(connection->http);
+        BuiltinHttp* http = connection->http;
+        connection->idled = ++http->idled;
+        if (connection->timer != nullptr)
+            prNetTimerSet(connection->timer, http->idleTimeout);
+        schedulePump(http);
     } else {
         closeConnection(connection);
     }
@@ -700,14 +715,16 @@ void resume(void* PR_NULLABLE context) {
     releaseConnection(connection);
 }
 
-// Fails the connection's exchange once it waited on the server too long. An exchange whose request is still going out,
-// as a large body takes a while to send, or whose client leaves its content unread, is not waiting on the server, and
-// its time starts again.
+// Closes an idle connection once it was idle too long, or fails the connection's exchange once it waited on the server
+// too long. An exchange whose request is still going out, as a large body takes a while to send, or whose client leaves
+// its content unread, is not waiting on the server, and its time starts again.
 void silent(void* PR_NULLABLE context) {
     Connection* connection = static_cast<Connection*>(context);
     Exchange* exchange = connection->exchange;
-    if (exchange == nullptr)
+    if (exchange == nullptr) {
+        closeConnection(connection);
         return;
+    }
     size_t queued = connection->stream != nullptr ? prNetStreamQueued(connection->stream) : 0;
     if (queued < connection->queued ||
             (exchange->state == ExchangeState_Content && (roomOf(exchange) == 0 || connection->stalled))) {
@@ -830,6 +847,17 @@ bool ruleMatches(const HostRule& rule, PrStringView host) {
     return host.size > suffix.size && prAsciiEndsWithFold(host, suffix);
 }
 
+// Returns the source's connection that has been idle longest, or null if every connection carries an exchange.
+Connection* PR_NULLABLE longestIdle(const BuiltinHttp* http) {
+    Connection* found = nullptr;
+    for (uint32_t i = 0; i < http->connections.count; ++i) {
+        Connection* connection = http->connections.data[i];
+        if (connection->exchange == nullptr && (found == nullptr || connection->idled < found->idled))
+            found = connection;
+    }
+    return found;
+}
+
 void freeHttp(BuiltinHttp* http) {
     http->queue.reset();
     http->connections.reset();
@@ -842,7 +870,8 @@ void freeHttp(BuiltinHttp* http) {
 }
 
 // Gives each waiting exchange a connection to its origin: an idle one, or a new one while the origin has fewer than the
-// source allows. Runs in a task, so that a failure is delivered after the call that made the exchange.
+// source allows. A new connection past the source's total takes the place of the connection that has been idle longest,
+// of any origin. Runs in a task, so that a failure is delivered after the call that made the exchange.
 void pump(void* PR_NULLABLE context) {
     BuiltinHttp* http = static_cast<BuiltinHttp*>(context);
     http->pumpPosted = false;
@@ -874,6 +903,12 @@ void pump(void* PR_NULLABLE context) {
                 if (open >= http->perOrigin)
                     closeConnection(idle);
                 idle = nullptr;
+            }
+            if (idle == nullptr && http->connections.count >= http->total) {
+                Connection* oldest = longestIdle(http);
+                if (oldest == nullptr)
+                    continue;
+                closeConnection(oldest);
             }
             http->queue.erase(i);
             progressed = true;
@@ -1099,7 +1134,9 @@ PrHttp* prHttpBuiltinCreate(const PrHttpDesc* desc) {
         http->hostRules.push(copied);
     }
     http->perOrigin = desc->connectionsPerOrigin != 0 ? desc->connectionsPerOrigin : kDefaultConnectionsPerOrigin;
+    http->total = desc->totalConnections != 0 ? desc->totalConnections : kDefaultTotalConnections;
     http->timeout = desc->timeout > 0 ? desc->timeout : kDefaultTimeoutMilliseconds;
+    http->idleTimeout = desc->idleTimeout > 0 ? desc->idleTimeout : kDefaultIdleTimeoutMilliseconds;
     http->publicOnly = desc->publicOnly;
     return http;
 }

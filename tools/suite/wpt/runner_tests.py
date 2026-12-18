@@ -7,8 +7,10 @@ Usage: python3 -m tools.suite.wpt.runner_tests [unittest's arguments]
 """
 
 import io
+import json
 import os
 import re
+import socket
 import subprocess
 import tempfile
 import time
@@ -36,11 +38,14 @@ def tearDownModule():
     SCRATCH.cleanup()
 
 
-def run_page(script):
-    """Runs a testharness page of `script` from the scratch directory, and returns its test."""
+def run_page(script, long=False):
+    """Runs a testharness page of `script` from the scratch directory, and returns its test. A long page takes WPT's
+    long timeout."""
     with tempfile.TemporaryDirectory(dir=wpt.scratch_directory()) as directory:
         path = os.path.join(directory, "test.html")
         with open(path, "w", encoding="utf-8", newline="\n") as page:
+            if long:
+                page.write('<meta name="timeout" content="long">\n')
             page.write('<script src="/resources/testharness.js"></script>\n'
                        '<script src="/resources/testharnessreport.js"></script>\n'
                        '<script>' + script + '</script>\n')
@@ -720,6 +725,64 @@ class ServerTests(unittest.TestCase):
             }, "stash");
         ''' % (ports["http"][0], ports["https"][0]))
         self.assertEqual([(status, message) for status, _, message in result.results], [("PASS", "")])
+
+    def test_pages_across_wpts_hosts_and_ports_leave_the_lane_nothing_held(self):
+        # A page fetches from every origin of WPT's hosts and HTTP ports, more than the shell's network keeps
+        # connections to, and then waits past the network's idle timeout, by which the network closes what it kept.
+        ports = wpt.LANES.lane().server.ports
+        hosts = [sub + host for host in ("web-platform.test", "not-web-platform.test")
+                 for sub in ("", "www.", "www1.", "www2.", "élève.", "天気の良い日.")]
+        origins = ["%s://%s:%d" % ("https" if scheme.startswith("https") else "http", host, port)
+                   for scheme in ("http", "https", "http-local", "https-local", "http-public", "https-public")
+                   for port in ports[scheme] for host in hosts]
+        self.assertGreater(len(origins), 64)
+        failures = len(wpt.LANES.failures)
+        result = run_page('''
+            promise_test(async () => {
+                const origins = %s;
+                const settled = await Promise.allSettled(
+                    origins.map(origin => fetch(origin + "/common/blank.html", {mode: "no-cors"})));
+                assert_equals(settled.length, origins.length);
+                await new Promise(resolve => step_timeout(resolve, 61000));
+            }, "every origin");
+        ''' % json.dumps(origins), long=True)
+        self.assertEqual([(status, message) for status, _, message in result.results], [("PASS", "")])
+        self.assertEqual(wpt.LANES.failures[failures:], [])
+
+    def test_a_server_records_and_closes_a_connection_that_its_client_leaves_idle_without_end(self):
+        server = wpt_serve.Server(wpt.WPT, clocked=True)
+        try:
+            control = socket.create_connection(("127.0.0.1", server.control))
+            answers = control.makefile("r", encoding="utf-8")
+
+            def failures_at(time):
+                # The failures follow the time on one connection, so they are asked after the server took the time.
+                control.sendall(b"time %d 1000\nfailures\n" % time)
+                return [answers.readline() for _ in range(int(answers.readline()))]
+
+            control.sendall(b"time 0 1000\n")
+            # A connection that carries a request and is kept, and that the client then never closes.
+            kept = socket.create_connection(("127.0.0.1", server.ports["http"][0]))
+            kept.sendall(b"GET /common/blank.html HTTP/1.1\r\nHost: web-platform.test\r\n\r\n")
+            kept.settimeout(10)
+            response = b""
+            while b"\r\n\r\n" not in response:
+                response += kept.recv(65536)
+            self.assertTrue(response.startswith(b"HTTP/1.1 200"))
+            self.assertEqual(failures_at(1500), [])
+            # The request ended at 0, or at 1500 if the server took the time before the request's end.
+            failures = failures_at(5000)
+            self.assertEqual(len(failures), 1)
+            self.assertIn("http://web-platform.test", failures[0])
+            self.assertIn("/common/blank.html", failures[0])
+            self.assertEqual(kept.recv(65536), b"")
+            self.assertEqual(failures_at(10000), [])
+            self.assertEqual(server.idle_failures(), [])
+            answers.close()
+            kept.close()
+            control.close()
+        finally:
+            server.stop()
 
     def test_a_lane_whose_server_ends_has_a_new_server_and_counts_the_lapse(self):
         lane = wpt.LANES.lane()

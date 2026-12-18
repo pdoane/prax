@@ -113,6 +113,13 @@ struct HostClock : PrClock {
     std::thread::id thread;     // the host's thread
 };
 
+// The clock of the network with sockets on a virtual clock (HostState::socketsClock), whose time is the virtual time
+// that the runs have moved through, summed. Only the host's thread moves it, and the network's loop reads it.
+struct SocketsClock : PrClock {
+    std::atomic<double> elapsed = 0;
+    PrClockId id = kPrClockIdNone;
+};
+
 // What the engine asks of the host (HostState::shell).
 class HostShell final : public ScriptShell {
 public:
@@ -195,6 +202,16 @@ struct HostState {
 
     // The clock of the null network's loop, which stands, since nothing that it runs waits on a timer.
     PrClock* PR_NULLABLE netClock = nullptr;
+
+    // The clock of the network's loop with sockets, which its timers run on: how long a connection stays idle, and how
+    // long an exchange waits on its server. With a virtual clock when the network opens, the network runs on the
+    // virtual time that the runs move through (moveClock), summed, since the network outlives the runs, so that its
+    // timers fall due at the same points of the pages' runs on every machine (`virtualNetwork`). The loop says where
+    // the clock stands to the server's control, once the loop has run the timers that fell due by then
+    // (reportNetworkTime). Otherwise the network runs on the system's clock.
+    SocketsClock socketsClock;
+    bool virtualNetwork = false;
+    std::atomic<bool> networkMoved = false;     // a task that sees the clock's move is posted to the loop
 
     // The reads of the virtual clock since the task began or the clock last waited (virtualNow).
     uint32_t clockReads = 0;
@@ -347,9 +364,45 @@ PrClockTime virtualTimeOf(const HostState& host) {
     return PrClockTime{host.virtualTime.load(), host.virtualId.load()};
 }
 
+// How long a connection of the network with sockets stays open without an exchange, in milliseconds. The server's
+// control is told it (reportNetworkTime), so that a server that sees a connection idle for much longer knows that the
+// network failed to close it.
+constexpr double kIdleTimeout = 30000;
+
+struct NetworkTime {
+    HostState* host;
+    double elapsed;
+};
+
+// Says to the server's control where the network's clock stood when the loop ran its last turn's tasks, on the loop.
+// The loop ran the timers that fell due by then after those tasks, so a connection that the network closed for its idle
+// time is closed before the server hears of the time.
+void sendNetworkTime(void* PR_NULLABLE context) {
+    NetworkTime* time = static_cast<NetworkTime*>(context);
+    time->host->control.reportTime(time->elapsed, kIdleTimeout);
+    delete time;
+}
+
+// Reads the network's clock on the loop, and has the loop's next turn say where it stood (sendNetworkTime). A move of
+// the clock after the read posts another read.
+void reportNetworkTime(void* PR_NULLABLE context) {
+    HostState& host = *static_cast<HostState*>(context);
+    host.networkMoved = false;
+    double elapsed = host.socketsClock.elapsed.load();
+    if (host.control.connected())
+        prNetPost(host.net, sendNetworkTime, new NetworkTime{.host = &host, .elapsed = elapsed});
+}
+
 void moveClock(HostState& host, double delay) {
     host.fetchesAtMove = fetchesStarted(host);
     *host.now += delay;
+    if (host.virtualNetwork && delay > 0) {
+        host.socketsClock.elapsed.store(host.socketsClock.elapsed.load() + delay);
+        if (!host.networkMoved.exchange(true)) {
+            prNetClockMoved(host.net);
+            prNetPost(host.net, reportNetworkTime, &host);
+        }
+    }
     if (host.pacedAudio != nullptr)
         prAudioMemoryAdvance(host.pacedAudio, virtualTimeOf(host));
 }
@@ -774,7 +827,20 @@ void openNetwork(HostState& s) {
     if (s.net != nullptr)
         return;
     if (s.sockets) {
-        s.net = prNetCreate(PrNetBackend_Default, systemClock());
+        s.virtualNetwork = s.now != nullptr;
+        PrClock* clock = systemClock();
+        if (s.virtualNetwork) {
+            s.socketsClock.destroyFn = [](PrClock*) {};
+            s.socketsClock.nowFn = [](const PrClock* clock) {
+                const SocketsClock& sockets = *static_cast<const SocketsClock*>(clock);
+                return PrClockTime{sockets.elapsed.load(), sockets.id};
+            };
+            // What the network reads of the system's time, as a certificate's validity, is the system's.
+            s.socketsClock.systemNowFn = [](const PrClock*) { return prClockSystemNow(systemClock()); };
+            s.socketsClock.id = prClockIdNew();
+            clock = &s.socketsClock;
+        }
+        s.net = prNetCreate(PrNetBackend_Default, clock);
         s.nullNet = false;
         s.tls = prTlsCreate(PrTlsBackend_Default, s.net);
         std::vector<PrHttpHostRule> rules;
@@ -790,6 +856,7 @@ void openNetwork(HostState& s) {
             .anchorCount = uint32_t(s.anchorViews.size()),
             .hostRules = rules.data(),
             .hostRuleCount = uint32_t(rules.size()),
+            .idleTimeout = kIdleTimeout,
         };
         s.http = prHttpCreate(PrHttpBackend_Default, &http);
         if (!s.cacheDirectory.empty()) {
@@ -1301,6 +1368,17 @@ bool PageHost::setServerControl(uint16_t port) {
     HostState& s = *state_;
     s.controlPort = port;
     return s.control.connect(port);
+}
+
+void PageHost::settleNetwork() {
+    HostState& s = *state_;
+    if (!s.virtualNetwork || !s.control.connected())
+        return;
+    // The loop runs the timers that are due after each turn's tasks, so a turn after the one that saw the clock's last
+    // move runs after them.
+    prNetPostBlocking(s.net, [](void* PR_NULLABLE) {}, nullptr);
+    prNetPostBlocking(s.net, [](void* PR_NULLABLE) {}, nullptr);
+    s.control.settleTime(s.socketsClock.elapsed.load(), kIdleTimeout);
 }
 
 void PageHost::paceAudio(PrAudioOutput* output) {
