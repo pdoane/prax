@@ -821,13 +821,14 @@ PrStatus jpeg2000TileDecode(const Jpeg2000Codestream& codestream, uint32_t index
         plane.height = res.y1 - res.y0;
         const uint64_t count = uint64_t(plane.width) * plane.height;
         bytes += count * (tc.coding->reversible ? 4 : 8);
-        if (bytes > limits.workingBytes)
+        if (bytes > limits.workingBytes || count > UINT32_MAX)
             return PrStatus_Limit;
-        plane.samples.resize(uint32_t(count));
-        prMemZero(plane.samples.data, count * sizeof(int32_t));
+        const uint32_t samples = uint32_t(count);
+        plane.samples.resize(samples);
+        prMemZero(plane.samples.data, samples * sizeof(int32_t));
         if (!tc.coding->reversible) {
-            plane.real.resize(uint32_t(count));
-            prMemZero(plane.real.data, count * sizeof(float));
+            plane.real.resize(samples);
+            prMemZero(plane.real.data, samples * sizeof(float));
         }
     }
     // The packets' data runs through the tile's parts in order, and their headers through PPM's or PPT's.
