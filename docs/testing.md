@@ -52,7 +52,7 @@ Run the suites of the areas that a change touches:
 | Unicode's algorithms (`lib/unicode`): bidi, normalization, segmentation, IDNA | `unicode` |
 | shell, runner, anything every page uses | every `*-wpt` suite, `wpt-runner` |
 | font bundles | `font-coverage` |
-| image decoders | `bmpsuite`, `pillow`, `qoi`, `exr`, `avif` |
+| image decoders | `bmpsuite`, `pillow`, `qoi`, `exr`, `avif`, `jbig2`, `jpeg2000` |
 | AV1 and HEIF (`lib/av1`, `lib/heif`, `lib/isobmff`) | `av1`, `avif` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
 | the build, a library's public headers or its links | `./dev.sh package` |

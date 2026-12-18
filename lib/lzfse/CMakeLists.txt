@@ -3,7 +3,7 @@
 pr_library(lzfse INCLUDE include
     src/lzfse.cpp
 )
-target_link_libraries(pr_lzfse PUBLIC prax::core PRIVATE prax::core_cpp prax::entropy)
+target_link_libraries(pr_lzfse PUBLIC prax::core PRIVATE prax::core_cpp prax::coding)
 
 if (PR_DEVELOP)
     pr_module_tests(lzfse

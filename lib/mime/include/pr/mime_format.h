@@ -48,6 +48,8 @@ enum {
     PrMimeFormat_Emjc,
     PrMimeFormat_Pnm,
     PrMimeFormat_Tga,
+    PrMimeFormat_Jbig2,
+    PrMimeFormat_Jpeg2000,
     PrMimeFormat_Svg,
 
     // Fonts

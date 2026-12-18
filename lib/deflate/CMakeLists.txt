@@ -2,7 +2,7 @@
 pr_library(deflate INCLUDE include
     src/deflate.cpp
 )
-target_link_libraries(pr_deflate PUBLIC prax::core PRIVATE prax::core_cpp prax::entropy)
+target_link_libraries(pr_deflate PUBLIC prax::core PRIVATE prax::core_cpp prax::coding)
 
 if (PR_DEVELOP)
     pr_module_tests(deflate

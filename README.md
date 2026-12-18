@@ -31,7 +31,7 @@ The libraries, by area. The first comment of each library's `CMakeLists.txt` say
 | System | `app`, `app_host`, `gpu`, `audio`, `media`, `process` |
 | Networking | `net`, `tls`, `http`, `dns`, `websocket`, `fetch`, `xhr`, `url`, `mime`, `mcp`, `sasl`, `oauth`, `imap`, `smtp`, `mail` |
 | Data | `json`, `xml`, `compress`, `image`, `color`, `geom`, `charset`, `locale`, `unicode`, `html_entity` |
-| Formats | `png`, `jpeg`, `gif`, `webp`, `av1`, `isobmff`, `heif`, `bmp`, `ico`, `tiff`, `hdr`, `qoi`, `tga`, `psd`, `exr`, `ktx`, `dds`, `basis`, `bc`, `etc2`, `emjc`, `deflate`, `brotli`, `lzfse`, `lz4`, `zstd`, `zip`, and `entropy`, which their coders share |
+| Formats | `png`, `jpeg`, `gif`, `webp`, `av1`, `isobmff`, `heif`, `bmp`, `ico`, `tiff`, `ccitt`, `jbig2`, `jpeg2000`, `hdr`, `qoi`, `tga`, `psd`, `exr`, `ktx`, `dds`, `basis`, `bc`, `etc2`, `emjc`, `deflate`, `brotli`, `lzfse`, `lz4`, `zstd`, `zip`, and `coding`, the primitives that their coders share |
 | Text | `font`, `font_bundle`, `text`, `text_edit`, `text_view`, `syntax`, `regex`, `text_diff` |
 | Graphics | `path`, `texture`, `draw`, `canvas`, `lottie` |
 | Documents | `css`, `dom`, `layout`, `html`, `svg`, `mathml`, `tex`, `markdown` |
@@ -160,7 +160,7 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | gpu | `PR_GPU_WEBGPU` | WebGPU, with slots and no bindless | the web | on |
 | gpu | `PR_GPU_CANVAS2D` | memory and a web page's canvases, without shaders | the web | on |
 | http | `PR_HTTP_BUILTIN` | HTTP/1.1 over `lib/net` and `lib/tls` | every platform | on |
-| image codecs | `PR_IMAGE_BUILTIN` | Prax's codecs, for PNG, JPEG, GIF, WebP, AVIF, ICO, TIFF, Radiance HDR, OpenEXR and EMJC | every platform | on |
+| image codecs | `PR_IMAGE_BUILTIN` | Prax's codecs, for PNG, JPEG, GIF, WebP, AVIF, ICO, TIFF, Radiance HDR, OpenEXR, EMJC, JBIG2 and JPEG 2000 | every platform | on |
 | image codecs | `PR_IMAGE_IMAGEIO` | ImageIO, for the formats that it decodes | Apple platforms | on |
 | image codecs | `PR_IMAGE_SVG` | `lib/svg`, for SVG documents | every platform | on |
 | immersive sessions | `PR_SURFACE_COMPOSITOR_SERVICES` | CompositorServices and ARKit | visionOS | on |

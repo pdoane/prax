@@ -6,8 +6,8 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/coding_lz.h"
 #include "pr/count_of.h"
-#include "pr/entropy_lz.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/sort.h"
@@ -354,7 +354,7 @@ void decodeFast(Deflate& parser, InflateSpan& span) {
         count -= n;
         return value;
     };
-    while (span.capacity - written >= kMaxMatch + kPrEntropyLzMatchSlack) {
+    while (span.capacity - written >= kMaxMatch + kPrCodingLzMatchSlack) {
         // Fills the register to at least 56 bits with one read of eight bytes, or one byte at a time near the end of
         // the input. It stops if the rest of the input may not hold a whole literal or match.
         if (inputEnd - at >= 8) {
@@ -403,7 +403,7 @@ void decodeFast(Deflate& parser, InflateSpan& span) {
         }
         const size_t produced = written - span.base;
         if (distance <= produced) {
-            prEntropyLzCopyMatch(out + written, distance, matchLength);
+            prCodingLzCopyMatch(out + written, distance, matchLength);
         } else {
             for (uint32_t k = 0; k < matchLength; ++k) {
                 span.written = written + k;
@@ -549,7 +549,7 @@ InflateResult decodeDeflate(Deflate& parser, InflateSpan& span) {
                 break;
             case InflatePhase_Symbol: {
                 if (parser.bitCount + (span.input.size - span.consumed) * 8 >= kSymbolMaxBits &&
-                        span.capacity - span.written >= kMaxMatch + kPrEntropyLzMatchSlack) {
+                        span.capacity - span.written >= kMaxMatch + kPrCodingLzMatchSlack) {
                     const size_t consumed = span.consumed;
                     const size_t written = span.written;
                     const InflatePhase phase = parser.phase;

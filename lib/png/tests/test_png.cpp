@@ -318,6 +318,33 @@ TEST_CASE("a set without zlib stores the image data, which still decodes") {
     prPngDecoderDestroy(decoder);
 }
 
+TEST_CASE("a row unfilters against the row above it, and a first row against zeros") {
+    // Two-byte pixels. Sub adds the byte a pixel to the left, Up the byte above, Average the mean of the two, and Paeth
+    // whichever of left, above and above-left is nearest to left + above - above-left.
+    const uint8_t above[4] = {10, 20, 30, 40};
+    uint8_t sub[4] = {1, 2, 3, 4};
+    CHECK(prPngRowUnfilter(1, sub, above, 4, 2));
+    CHECK(sub[0] == 1);
+    CHECK(sub[2] == 4);
+    CHECK(sub[3] == 6);
+    uint8_t up[4] = {1, 2, 3, 4};
+    CHECK(prPngRowUnfilter(2, up, above, 4, 2));
+    CHECK(up[3] == 44);
+    uint8_t average[4] = {1, 1, 1, 1};
+    CHECK(prPngRowUnfilter(3, average, above, 4, 2));
+    CHECK(average[0] == 6);
+    CHECK(average[2] == 1 + (6 + 30) / 2);
+    uint8_t paeth[4] = {1, 1, 1, 1};
+    CHECK(prPngRowUnfilter(4, paeth, above, 4, 2));
+    CHECK(paeth[0] == 11);
+    // Left 11, above 30, above-left 10: the estimate 31 is nearest to above.
+    CHECK(paeth[2] == 31);
+    uint8_t first[2] = {5, 6};
+    CHECK(prPngRowUnfilter(2, first, nullptr, 2, 1));
+    CHECK(first[1] == 6);
+    CHECK(!prPngRowUnfilter(5, first, nullptr, 2, 1));
+}
+
 TEST_CASE("the public headers compile as C") {
     CHECK(prTestPngCApi() == 0);
 }

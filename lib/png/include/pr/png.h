@@ -143,6 +143,15 @@ typedef uint8_t PrPngEncodeFlags;
 size_t prPngEncode(PrPixelView rgba8, PrPngEncodeFlags flags, const PrCompressCodecSet* compress,
     uint8_t* PR_NULLABLE out, size_t capacity);
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Filters
+
+// Reverses the filter of one row in place (png-3/#9Filters). `type` is the row's filter type, `row` holds its `size`
+// filtered bytes, and `above` is the unfiltered row before it, or null for a first row, which filters against zeros.
+// `pixelBytes` is the size of a pixel, rounded up to a whole byte, and at least one. Returns false for a filter type
+// that the format does not define.
+bool prPngRowUnfilter(uint8_t type, uint8_t* row, const uint8_t* PR_NULLABLE above, size_t size, size_t pixelBytes);
+
 #if defined(__cplusplus)
 }
 #endif

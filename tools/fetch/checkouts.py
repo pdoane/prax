@@ -321,6 +321,15 @@ AV1_SPEC_COMMIT = "5e04f3f75e73a5898d7616c47c52f032144b8f80"
 # The OpenEXR project's test images: every layout, channel type and compression of the file format, and invalid and
 # truncated files, which the exr suite decodes with lib/image and with OpenEXR.
 OPENEXR_IMAGES_COMMIT = "e38ffb0790f62f05a6f083a6fa4cac150b3b7452"
+# SerenityOS's JBIG2 test files (BSD-2-Clause, as the repository's LICENSE says): one image coded with each kind of
+# segment, coding and option of T.88, which all decode to the BMP beside them, and the example data stream of T.88's
+# Annex H. The jbig2 suite decodes them with lib/jbig2.
+SERENITY_COMMIT = "cccdc526da7e8a5d2bd3430a8bf97b42d855e5f6"
+# The OpenJPEG project's test data: the conformance codestreams and files of ITU-T T.803 | ISO/IEC 15444-4, and the
+# images that they decode to, which the jpeg2000 suite compares with lib/jpeg2000's. The files are not under a free
+# license: input/conformance/COPYRIGHT grants their use for JPEG 2000 conformance, and no other, and asks that the
+# notice go with them. The suite fetches them for that use, and nothing of them is in this repository.
+OPENJPEG_DATA_COMMIT = "39524bd3a601d90ed8e0177559400d23945f96a9"
 # Jason Summers's BMP Suite: BMP files of each header version, depth, compression and color space, in the good, the
 # questionable and the bad directories, and a PNG of each file's picture, which the bmpsuite suite decodes with
 # lib/image. The release archive holds the files that the suite's generator writes, and its digest pins it.
@@ -799,6 +808,13 @@ CHECKOUTS = {
     # AcademySoftwareFoundation/openexr-images: the corpus of the exr suite (tools/suite/exr.py).
     "openexr_images": lambda: [Git("openexr-images", "https://github.com/AcademySoftwareFoundation/openexr-images.git",
                                    OPENEXR_IMAGES_COMMIT)],
+    # SerenityOS's JBIG2 test files and the image that they code: the corpus of the jbig2 suite (tools/suite/jbig2.py).
+    "serenity_jbig2": lambda: [Git("serenity-jbig2", "https://github.com/SerenityOS/serenity.git", SERENITY_COMMIT,
+                                   "Tests/LibGfx/test-inputs/jbig2", "Tests/LibGfx/test-inputs/bmp")],
+    # The conformance data of T.803 and its reference images, from the OpenJPEG project's test data: the corpus of the
+    # jpeg2000 suite (tools/suite/jpeg2000.py).
+    "openjpeg_data": lambda: [Git("openjpeg-data", "https://github.com/uclouvain/openjpeg-data.git",
+                                  OPENJPEG_DATA_COMMIT, "input/conformance", "baseline/conformance")],
     # The AVIF images of the av1 suite (tools/suite/av1.py): AOMediaCodec/av1-avif's test files, from each encoder
     # that contributed them, and libavif's test data.
     "av1_avif": lambda: [Git("av1-avif", "https://github.com/AOMediaCodec/av1-avif.git", AV1_AVIF_COMMIT,

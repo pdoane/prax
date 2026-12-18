@@ -115,6 +115,11 @@ SUITES = [
           ("pillow/.git",), ("tools.suite.pillow",), ("decode_compare",)),
     Suite("qoi", "lib/image's QOI decoder against the format's reference images", ("qoi_test_images",),
           ("qoi-test-images/archive.digest",), ("tools.suite.qoi",), ("decode_compare",)),
+    Suite("jbig2", "lib/image's JBIG2 decoder against SerenityOS's test files of each feature of T.88",
+          ("serenity_jbig2",), ("serenity-jbig2/Tests/LibGfx/test-inputs/jbig2",), ("tools.suite.jbig2",),
+          ("decode_compare",)),
+    Suite("jpeg2000", "lib/jpeg2000 against the conformance data of T.803 and its reference images",
+          ("openjpeg_data",), ("openjpeg-data/input/conformance",), ("tools.suite.jpeg2000",), ("jpeg2000_check",)),
     # esctest needs termios, and a Windows pseudoconsole would rewrite the sequences that it tests.
     Suite("esctest", "lib/vterm against esctest's escape sequences", ("esctest",), ("esctest2/esctest",),
           ("tools.suite.esctest",), ("vterm_esctest",),

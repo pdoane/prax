@@ -13,7 +13,9 @@
 #include "pr/image_gif.h"
 #include "pr/image_hdr.h"
 #include "pr/image_ico.h"
+#include "pr/image_jbig2.h"
 #include "pr/image_jpeg.h"
+#include "pr/image_jpeg2000.h"
 #include "pr/image_ktx.h"
 #include "pr/image_png.h"
 #include "pr/image_psd.h"
@@ -62,6 +64,8 @@ enum {
     ImageKind_Dds,
     ImageKind_Psd,
     ImageKind_Avif,
+    ImageKind_Jbig2,
+    ImageKind_Jpeg2000,
 };
 typedef uint8_t ImageKind;
 
@@ -73,7 +77,8 @@ struct ImageSelectFormat {
 };
 
 // The formats, in the order of the set of every format. Targa has no signature, so it comes last, after every format
-// that a signature identifies. ImageIO does not decode KTX 2.0, EMJC or QOI.
+// that a signature identifies. ImageIO does not decode KTX 2.0, EMJC, QOI or JBIG2, and JPEG 2000 has only
+// lib/jpeg2000.
 constexpr ImageSelectFormat kFormats[] = {
     {"image/png", ImageKind_Png, {.name = "image_png", .names = kNames, .count = 3, .built = kWithImageio}},
     {"image/jpeg", ImageKind_Jpeg, {.name = "image_jpeg", .names = kNames, .count = 3, .built = kWithImageio}},
@@ -94,6 +99,8 @@ constexpr ImageSelectFormat kFormats[] = {
         {.name = "image_psd", .names = kNames, .count = 3, .built = kWithImageio},
     },
     {"image/avif", ImageKind_Avif, {.name = "image_avif", .names = kNames, .count = 3, .built = kWithImageio}},
+    {"image/x-jbig2", ImageKind_Jbig2, {.name = "image_jbig2", .names = kNames, .count = 3, .built = kBuiltin}},
+    {"image/jp2", ImageKind_Jpeg2000, {.name = "image_jpeg2000", .names = kNames, .count = 3, .built = kBuiltin}},
     {"image/x-tga", ImageKind_Tga, {.name = "image_tga", .names = kNames, .count = 3, .built = kWithImageio}},
 };
 
@@ -124,6 +131,8 @@ PrImageCodec* PR_NULLABLE createBuiltin(ImageKind kind, const PrCompressCodecSet
         case ImageKind_Dds: return prImageDdsCreate();
         case ImageKind_Psd: return prImagePsdCreate();
         case ImageKind_Avif: return prImageAvifCreate();
+        case ImageKind_Jbig2: return prImageJbig2Create();
+        case ImageKind_Jpeg2000: return prImageJpeg2000Create();
     }
     PR_ASSERT(false && "a format of kFormats");
     return nullptr;
