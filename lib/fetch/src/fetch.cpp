@@ -318,6 +318,10 @@ const PrClock* prFetchNetworkClock(const PrFetchNetwork* fetcher) {
     return fetcher->clockFn(fetcher);
 }
 
+uint32_t prFetchNetworkFetchCount(const PrFetchNetwork* fetcher) {
+    return fetcher->fetchCountFn(fetcher);
+}
+
 PrStatus prFetchCreate(PrFetchNetwork* fetcher, const PrFetchRequestDesc* desc, PrFetchFn PR_NULLABLE event,
         void* PR_NULLABLE context, PrFetch* PR_NULLABLE* PR_NONNULL out) {
     PR_ASSERT(desc->headers != nullptr || desc->headerCount == 0);

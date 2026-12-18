@@ -2285,9 +2285,9 @@ void closed(void* context, PrHtmlPage* page) {
 
 // The host's members that the engine passes on, with the host's own context.
 
-void documentCommitted(void* context, PrHtmlPage* page) {
+void documentCommitted(void* context, PrHtmlPage* page, bool replaces) {
     const PrHtmlHost& host = contextOf(context)->host;
-    host.documentCommitted(host.context, page);
+    host.documentCommitted(host.context, page, replaces);
 }
 
 // The page's window closes, and the engine releases its realm, which runs nothing more and stops counting on its agent.

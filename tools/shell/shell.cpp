@@ -78,10 +78,10 @@
 // thread alone. It must come before any page.
 //
 // --timeout stops the pages once that many milliseconds of the system's time have passed since it, interrupting a
-// script that runs then, or, with --virtual-time, once they would wait on the virtual clock past a multiple of that
-// many milliseconds, as pages that wait on timers without end do (PageHost::setTimeout). The run then exits with status
-// 124, as a run stopped by its deadline does, and answers what is asked of the pages as they stand. What the pages
-// wrote is kept, which a run killed at its deadline may lose.
+// script that runs then, or, with --virtual-time, once they would wait on the virtual clock past that many milliseconds
+// and a margin, as pages that wait on timers without end do (PageHost::setTimeout). The run then exits with status 124,
+// as a run stopped by its deadline does, and answers what is asked of the pages as they stand. What the pages wrote is
+// kept, which a run killed at its deadline may lose.
 //
 // --serve serves runs read from stdin in one process, which saves a process start for each run (serve).
 //

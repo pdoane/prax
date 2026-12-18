@@ -164,6 +164,10 @@ struct DomElementState {
                                                         // (PrLayoutContentKind_Embed), or zero
     PrLayoutNaturalSize embedNatural;                   // the natural dimensions of that content, while there is some
 
+    // Whether the browsing context that an iframe holds has shown a document other than its initial about:blank, in a
+    // page that the iframe held before the one that it holds, so that the page's document replaces that one.
+    bool embedShowedDocument;
+
     // An svg element's magnification and panning transform, which applies while it is an outermost svg element
     // (SVG2/struct.html#__svg__SVGSVGElement__currentScale): its scale, or 0 for a scale of 1, and its translation.
     float svgZoom;

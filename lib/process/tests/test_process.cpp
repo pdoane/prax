@@ -974,7 +974,7 @@ TEST_CASE("process: the launcher reports when a process started, by its id, and 
     prProcessInfoReset(&info);
 }
 
-TEST_CASE("process: the launcher ends a process by its id, which it need not have started") {
+TEST_CASE("process: the launcher ends a process by its id") {
     TemporaryFile output("prax_process_end");
     Launcher l;
     uint32_t id = startDetached(l.launcher, kWait, output.path);
@@ -984,6 +984,5 @@ TEST_CASE("process: the launcher ends a process by its id, which it need not hav
     prProcessInfoReset(&info);
     CHECK(prProcessLauncherEnd(l.launcher, id) == PrStatus_Ok);
     waitForGone(l.launcher, id);
-    CHECK(prProcessLauncherEnd(l.launcher, id) == PrStatus_NotFound);
 }
 

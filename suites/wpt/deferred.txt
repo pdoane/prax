@@ -3,10 +3,15 @@
 # starts with the need the run reports. A page that completes without the need has no entry here. A
 # listed file that no longer exists fails the run. --match and --all run these pages like any other.
 
-css/css-cascade/all-prop-initial-xml.html
-css/cssom-view/scrolling-quirks-vs-nonquirks.html
-html/syntax/parsing/html5lib_url.html
-    blobs: they load a document from a Blob's URL, which the host lacks.
+FileAPI/BlobURL/cross-partition-navigation.https.html
+    storage partitioning: its popups and frames of another top-level site open and navigate to a blob URL, which the
+    engine's single store of blob URLs answers alike, and the page polls WPT's dispatcher for their replies until its
+    long deadline.
+
+FileAPI/BlobURL/cross-partition-worker-creation.https.html
+FileAPI/BlobURL/cross-partition.https.html
+    workers: their executors start dedicated and shared workers, which the engine lacks, and the pages poll WPT's
+    dispatcher for the workers' replies until their long deadline.
 
 css/css-contain/content-visibility/content-visibility-auto-state-changed-first-observation.html
 css/css-contain/content-visibility/content-visibility-auto-state-changed-removed.html
@@ -57,5 +62,22 @@ css/selectors/media/media-loading-state.sub.html
     server handlers: a Python handler of WPT's server stalls the media resource they load, and
     the runner answers from the files of the checkout.
 
+html/cross-origin-embedder-policy/credentialless/cache-storage.https.window.js
+    cache storage: its executors store and match responses through caches, which the engine lacks, and the page polls
+    WPT's dispatcher for their replies until its long deadline.
+
+html/cross-origin-embedder-policy/credentialless/dedicated-worker.https.window.js
+html/cross-origin-embedder-policy/credentialless/shared-worker.https.window.js
+    workers: their executors start dedicated and shared workers, which the engine lacks, and the pages poll WPT's
+    dispatcher for the workers' replies until their long deadline.
+
+html/cross-origin-embedder-policy/credentialless/websocket.https.window.js
+    websockets: its executors open WebSockets, which the engine's windows lack, and the page polls WPT's dispatcher for
+    their replies until its long deadline.
+
 shadow-dom/scroll-to-the-fragment-in-shadow-tree.html
     fragments: it scrolls to a fragment by activating a link, and the engine scrolls to none.
+
+webmessaging/broadcastchannel/cross-partition.https.tentative.html
+    broadcast channels: its frames and popups post on a BroadcastChannel, which the engine lacks, and the page polls
+    WPT's dispatcher for their replies until its long deadline.

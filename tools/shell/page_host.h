@@ -271,9 +271,9 @@ public:
 
     // Starts the deadline of the run, `timeout` milliseconds from now, or ends it if `timeout` is negative. Past the
     // deadline the pages stop: once that many milliseconds of the system's time have passed, interrupting a script that
-    // is running then, even as the pages load, or once they would wait on a virtual clock (useVirtualTime) past a
-    // multiple of that many milliseconds from where it stands now, as pages that wait on timers without end do. A run
-    // that ends there ends RunEnd_TimedOut. The deadline ends with the run (reset).
+    // is running then, even as the pages load, or once they would wait on a virtual clock (useVirtualTime) past that
+    // many milliseconds from where it stands now and a margin, as pages that wait on timers without end do. A run that
+    // ends there ends RunEnd_TimedOut. The deadline ends with the run (reset).
     void setTimeout(double timeout);
 
     // Sends the page a host's input through the view that presents it, at once, and runs the jobs that it queues. The

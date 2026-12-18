@@ -1,9 +1,8 @@
 // The CommonMark and GFM harness, which tools/suite/markdown/markdown_spec.py drives.
 //
 // The first field of a case names its options: `commonmark` for CommonMark alone, or the extensions that it parses, as
-// cmark-gfm names them. A second field of `whole` leaves out the streamed parse. The response is the case's HTML parsed
-// whole and the milliseconds that the parse took, and, unless the case is whole, whether a parse that takes the source
-// a byte at a time gives the same HTML, both at its end and as the blocks that its changes report.
+// cmark-gfm names them. The response is the case's HTML parsed whole, and whether a parse that takes the source a byte
+// at a time gives the same HTML, both at its end and as the blocks that its changes report.
 
 #include "pr/assert.h"
 #include "pr/markdown.h"
@@ -118,28 +117,22 @@ int main() {
     prCrashHandler();
     HarnessCase test = {};
     while (harnessReadCase(&test)) {
-        if (test.fieldCount < 1 || test.fieldCount > 2 || (test.fieldCount == 2 && test.fields[1] != "whole"))
+        if (test.fieldCount != 1)
             return 1;
         PrMarkdownOptions options{};
         if (!readOptions(test.fields[0], &options))
             return 1;
         PrStringView source = prTextBufferView(&test.input);
-        HarnessCounters before = harnessCounters();
         PrMarkdown* document = prMarkdownCreate(&options);
         prMarkdownParse(document, source);
         PrRawString html = documentHtml(document);
         prMarkdownDestroy(document);
-        HarnessCounters spent = harnessSpent(before, harnessCounters());
 
         PrTextBuffer out = {};
         prTextBufferAppend(&out, "{\"html\":");
         harnessWriteString(&out, prRawStringView(&html));
-        prTextBufferAppend(&out, ",\"millis\":");
-        harnessWriteNumber(&out, uint64_t(spent.millis));
-        if (test.fieldCount == 1) {
-            prTextBufferAppend(&out, ",\"streamed\":");
-            prTextBufferAppend(&out, streams(options, source, prRawStringView(&html)) ? "true" : "false");
-        }
+        prTextBufferAppend(&out, ",\"streamed\":");
+        prTextBufferAppend(&out, streams(options, source, prRawStringView(&html)) ? "true" : "false");
         prTextBufferAppendChar(&out, '}');
         harnessWriteLine(prTextBufferView(&out));
         prTextBufferReset(&out);

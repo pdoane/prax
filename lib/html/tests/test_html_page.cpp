@@ -1463,6 +1463,41 @@ TEST_CASE("a script's fetch sends what it asks, and receives the response filter
     CHECK(responses.statuses.last() == PrStatus_Lost);
 }
 
+TEST_CASE("a keepalive request outlives its document and its page, and its fetcher counts it until it ends") {
+    LaterHost later;
+    PrHtmlHost host = later.host();
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    CHECK(prHtmlPageLoad(page, "<p>", "https://example.test/first", nullptr) == PrStatus_Ok);
+    later.settle(page);
+    PrStatus status = PrStatus_InvalidState;
+    PrFetchResultFn done = [](void* data, const PrFetchResult* result) { *static_cast<PrStatus*>(data) = result->status; };
+    PrFetchClientRequest beacon{.url = "beacon", .method = "POST", .mode = PrFetchMode_NoCors, .keepalive = true};
+    REQUIRE(prHtmlPageFetch(page, &beacon, done, &status) == PrStatus_Ok);
+    later.settle(page);
+    CHECK(prFetchNetworkFetchCount(later.fetcher.fetcher) == 1);
+
+    // The next document drops the request, which the page no longer waits for, and which is sent all the same.
+    CHECK(prHtmlPageLoad(page, "<p>", "https://example.test/second", nullptr) == PrStatus_Ok);
+    later.settle(page);
+    CHECK(status == PrStatus_Lost);
+    CHECK_FALSE(prHtmlPageIsFetching(page));
+    CHECK(later.waitingFor("/beacon") == 1);
+    CHECK(prFetchNetworkFetchCount(later.fetcher.fetcher) == 1);
+    later.answer("/beacon", "");
+    later.settle(page);
+    CHECK(prFetchNetworkFetchCount(later.fetcher.fetcher) == 0);
+
+    // So is a request of a page that is destroyed.
+    REQUIRE(prHtmlPageFetch(page, &beacon, done, &status) == PrStatus_Ok);
+    later.settle(page);
+    prHtmlPageDestroy(page);
+    later.fetcher.waiting();
+    CHECK(prFetchNetworkFetchCount(later.fetcher.fetcher) == 1);
+    later.answer("/beacon", "");
+    later.fetcher.waiting();
+    CHECK(prFetchNetworkFetchCount(later.fetcher.fetcher) == 0);
+}
+
 TEST_CASE("document.open() on an iframe's initial about:blank stops the load of its source") {
     LaterHost later;
     PrHtmlHost host = later.host();

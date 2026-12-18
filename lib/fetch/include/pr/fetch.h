@@ -357,6 +357,13 @@ PrNet* prFetchNetworkNet(const PrFetchNetwork* fetcher);
 // Returns the source's clock (PrFetchNetworkDesc::clock), which its fetches' moments are measured on.
 const PrClock* prFetchNetworkClock(const PrFetchNetwork* fetcher);
 
+// Returns how many fetches of the source exist: made by prFetchCreate and not yet destroyed. A fetch's owner destroys
+// it once it ends, so a host that waits for its network waits until none exists, whatever the documents that started
+// the fetches became, as a keepalive request outlives its document. A source that passes requests on to another counts
+// those it passed as fetches of its own. Any thread may call it, and a thread other than the loop's reads the count as
+// it stood at some moment of the call.
+uint32_t prFetchNetworkFetchCount(const PrFetchNetwork* fetcher);
+
 // Starts fetching what `desc` requests, and writes the fetch to `*out`. The fetch delivers its events to `event`:
 // Redirect for each redirect that it follows, then Response and the body, or Fail. Its first event comes after this
 // call. Returns InvalidData for a URL or a referrer that does not parse. On failure, `*out` is null.

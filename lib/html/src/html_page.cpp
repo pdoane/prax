@@ -1720,8 +1720,10 @@ void dropFrame(PrHtmlPage* page, PrDomElement* element) {
             continue;
         for (uint32_t k = 0; k < page->children.count; ++k) {
             PrHtmlPage* child = page->children.data[k];
-            if (child->window == window->frames.data[i].window)
-                discardPage(child);
+            if (child->window != window->frames.data[i].window)
+                continue;
+            domElementState(element)->embedShowedDocument |= child->showedDocument;
+            discardPage(child);
         }
         if (!page->reapQueued) {
             page->reapQueued = true;
@@ -1800,6 +1802,7 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
     HtmlPageOptions options{.parent = window, .sandbox = sandbox};
     PrHtmlPage* child = htmlPageCreate(&childHost, &options);
     child->initialBlank = kind == FrameDocument_InitialBlank;
+    child->showedDocument = domElementState(element)->embedShowedDocument;
     child->targetName = prRawStringCopy(domAttributeValue(element, "name"));
     child->defaultCharset = page->defaultCharset;
     child->intercept = page->intercept;
@@ -2050,6 +2053,9 @@ void navigateFrame(PrHtmlPage* page, PrDomElement* element, PrStringView url, Pr
 // inserted (html/#process-the-iframe-attributes, initialInsertion), and fires load at once if it shows about:blank.
 void frameChanged(PrHtmlPage* page, PrDomElement* element) {
     bool initialInsertion = htmlFrameWindow(element) == nullptr;
+    // An inserted iframe holds a new browsing context, which has shown nothing.
+    if (initialInsertion)
+        domElementState(element)->embedShowedDocument = false;
     PrStringView srcdoc = domAttributeValue(element, "srcdoc");
     PrStringView src = domAttributeValue(element, "src");
     PrUrl* resolved = nullptr;
@@ -3424,8 +3430,10 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
         }
     }
     prRawStringReset(&committed);
+    bool replaces = commit != HtmlHistoryCommit_Initial && page->showedDocument;
+    page->showedDocument |= commit != HtmlHistoryCommit_Initial;
     if (page->host.documentCommitted != nullptr)
-        page->host.documentCommitted(page->host.context, page);
+        page->host.documentCommitted(page->host.context, page, replaces);
     page->window->revealing = true;
     document->kind = prMimeTypeIsXml(contentType) ? DomDocumentKind_Xml : DomDocumentKind_Html;
     PrTextBuffer essence = {};

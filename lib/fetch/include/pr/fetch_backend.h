@@ -39,6 +39,7 @@ struct PrFetchNetwork {
     PrFetchBlobStore* PR_NONNULL (*PR_NONNULL blobStoreFn)(const PrFetchNetwork* fetcher);
     PrStringView (*userAgentFn)(const PrFetchNetwork* fetcher);
     const PrClock* PR_NONNULL (*PR_NONNULL clockFn)(const PrFetchNetwork* fetcher);
+    uint32_t (*fetchCountFn)(const PrFetchNetwork* fetcher);
 };
 
 #if defined(__cplusplus)

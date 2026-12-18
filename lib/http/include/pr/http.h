@@ -117,6 +117,11 @@ typedef struct PrHttpDesc {
 // Returns the network that the source runs on, on whose loop its exchanges and their callbacks run.
 PrNet* prHttpNet(const PrHttp* http);
 
+// Returns how many of the source's exchanges its limits on connections hold back: each waits for another exchange to
+// end, or for a connection to go idle, before it connects. An exchange that the source has yet to try to connect, as
+// one made since the loop last ran is, is not counted. Called on the network's loop.
+uint32_t prHttpWaitingCount(const PrHttp* http);
+
 // Closes the source's connections and frees it. Its exchanges must be destroyed first. Called on the network's loop,
 // outside the callbacks of its exchanges.
 void prHttpDestroy(PrHttp* PR_NULLABLE http);
