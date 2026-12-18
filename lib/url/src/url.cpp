@@ -402,6 +402,14 @@ PrStatus prUrlSetComponent(PrUrl* url, PrUrlComponent component, PrStringView va
     return status;
 }
 
+void prUrlSetQuery(PrUrl* url, PrStringView query) {
+    prRawStringReset(&url->query);
+    if (query.data != nullptr)
+        url->query = prRawStringCopy(query);
+    if (url->searchParams != nullptr)
+        urlSearchParamsParse(url->searchParams, query.data != nullptr ? query : "");
+}
+
 PrUrlSearchParams* prUrlSearchParams(PrUrl* url) {
     if (url->searchParams == nullptr) {
         url->searchParams = allocZeroed<PrUrlSearchParams>();
@@ -431,8 +439,8 @@ void prUrlSearchParamsParse(PrUrlSearchParams* params, PrStringView input) {
     urlSearchParamsUpdate(params);
 }
 
-PrRawString prUrlSearchParamsToString(const PrUrlSearchParams* params) {
-    return urlSearchParamsSerialize(params);
+PrRawString prUrlSearchParamsToString(const PrUrlSearchParams* params, PrCharset charset) {
+    return urlSearchParamsSerialize(params, prCharsetOutput(charset));
 }
 
 uint32_t prUrlSearchParamsSize(const PrUrlSearchParams* params) {

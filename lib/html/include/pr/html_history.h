@@ -28,6 +28,10 @@ typedef struct PrHtmlSessionHistory PrHtmlSessionHistory;
 typedef struct PrHtmlPopStateEvent PrHtmlPopStateEvent;
 typedef struct PrHtmlHashChangeEvent PrHtmlHashChangeEvent;
 
+// The events that a document's showing and unloading fire (html/#pagetransitionevent, html/#beforeunloadevent).
+typedef struct PrHtmlPageTransitionEvent PrHtmlPageTransitionEvent;
+typedef struct PrHtmlBeforeUnloadEvent PrHtmlBeforeUnloadEvent;
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Session history (html/#tn-session-history-entries)
 
@@ -112,6 +116,39 @@ PrHtmlHashChangeEvent* prHtmlHashChangeEventCreate(PrStringView type, const PrDo
 // html/#dom-hashchangeevent-oldurl and html/#dom-hashchangeevent-newurl
 PrStringView prHtmlHashChangeEventOldUrl(const PrHtmlHashChangeEvent* event);
 PrStringView prHtmlHashChangeEventNewUrl(const PrHtmlHashChangeEvent* event);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PageTransitionEvent : Event (html)
+
+// A PageTransitionEvent as the interface it inherits from.
+PR_HANDLE_UPCAST(HtmlPageTransitionEvent, DomEvent, Event)
+
+// Returns `object` as a PageTransitionEvent, or null if it is not one.
+PrHtmlPageTransitionEvent* PR_NULLABLE prHtmlPageTransitionEventQuery(PrDomEvent* PR_NULLABLE object);
+
+// Creates a PageTransitionEvent of `type`. The caller holds the one reference.
+PrHtmlPageTransitionEvent* prHtmlPageTransitionEventCreate(PrStringView type, const PrDomEventInit* init,
+    bool persisted);
+
+// html/#dom-pagetransitionevent-persisted
+bool prHtmlPageTransitionEventPersisted(const PrHtmlPageTransitionEvent* event);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// BeforeUnloadEvent : Event (html)
+//
+// Script makes one with createEvent alone. Its returnValue, a string that is not empty, asks to cancel the unloading as
+// canceling the event does, and so does a string that an onbeforeunload handler returns
+// (html/#the-event-handler-processing-algorithm).
+
+// A BeforeUnloadEvent as the interface it inherits from.
+PR_HANDLE_UPCAST(HtmlBeforeUnloadEvent, DomEvent, Event)
+
+// Returns `object` as a BeforeUnloadEvent, or null if it is not one.
+PrHtmlBeforeUnloadEvent* PR_NULLABLE prHtmlBeforeUnloadEventQuery(PrDomEvent* PR_NULLABLE object);
+
+// html/#dom-beforeunloadevent-returnvalue
+PrStringView prHtmlBeforeUnloadEventReturnValue(const PrHtmlBeforeUnloadEvent* event);
+void prHtmlBeforeUnloadEventSetReturnValue(PrHtmlBeforeUnloadEvent* event, PrStringView value);
 
 #if defined(__cplusplus)
 }

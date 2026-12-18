@@ -566,28 +566,6 @@ void consumeActivation(PrHtmlWindow* window) {
         consumeActivation(window->frames.data[i].window);
 }
 
-// Returns the target of a hyperlink (html/#get-an-element's-target): its target attribute, or else that of the first
-// base element that has one. A value that looks like dangling markup means a new browsing context.
-PrStringView hyperlinkTarget(const PrDomDocument* document, const PrDomElement* element) {
-    PrStringView target = domAttributeValue(element, "target");
-    if (target.data == nullptr && document->baseElements != 0) {
-        const PrDomNode* node = domNodeNext(document, document);
-        while (target.data == nullptr && node != nullptr) {
-            const PrDomElement* base = domElementFromNode(node);
-            if (base != nullptr && domIsHtml(base, PrDomTag_Base))
-                target = domAttributeValue(base, "target");
-            node = domNodeNext(document, node);
-        }
-    }
-    bool hasBreak = false;
-    bool hasLess = false;
-    for (size_t i = 0; i < target.size; ++i) {
-        hasBreak = hasBreak || target.data[i] == '\t' || target.data[i] == '\n' || target.data[i] == '\r';
-        hasLess = hasLess || target.data[i] == '<';
-    }
-    return hasBreak && hasLess ? PrStringView{"_blank"} : target;
-}
-
 // Returns true if `ancestor` holds `window` through frames.
 bool isAncestor(const PrHtmlWindow* ancestor, const PrHtmlWindow* window) {
     for (const PrHtmlWindow* at = window->parent; at != nullptr; at = at->parent) {
@@ -853,6 +831,19 @@ bool htmlWindowIsSameOrigin(const PrHtmlWindow* a, const PrHtmlWindow* b) {
     bool same = htmlOriginIsSame(prRawStringView(&originA), prRawStringView(&originB));
     prRawStringReset(&originA);
     prRawStringReset(&originB);
+    return same;
+}
+
+bool htmlWindowIsSameOriginAsUrl(const PrHtmlWindow* window, const PrUrl* url) {
+    const PrHtmlWindow* source = originSource(window);
+    // The documents of file: URLs share the origin of every file: URL, as they share one with each other.
+    if (prUrlScheme(source->document->url) == "file" && prUrlScheme(url) == "file")
+        return !htmlWindowHasOwnOpaqueOrigin(source);
+    PrRawString origin = htmlWindowOrigin(window);
+    PrRawString other = prUrlOrigin(url);
+    bool same = htmlOriginIsSame(prRawStringView(&origin), prRawStringView(&other));
+    prRawStringReset(&origin);
+    prRawStringReset(&other);
     return same;
 }
 
@@ -1169,7 +1160,7 @@ void htmlWindowScrollToFragment(PrHtmlWindow* window) {
 }
 
 PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* url, PrHtmlHistoryHandling handling,
-        PrFetchReferrerPolicy referrerPolicy) {
+        PrFetchReferrerPolicy referrerPolicy, const HtmlPostResource* post) {
     // html/#navigate: a source that sandboxing does not allow to navigate the window navigates nowhere.
     if (!htmlWindowAllowedToNavigate(source, window)) {
         prUrlDestroy(url);
@@ -1178,7 +1169,7 @@ PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* u
     PrDomDocument* document = window->document;
     PrRawString before = prUrlSerialize(document->url, PrUrlSerialization_ExcludeFragment);
     PrRawString after = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
-    bool fragment = prRawStringView(&before) == prRawStringView(&after) && prUrlFragment(url).data != nullptr;
+    bool fragment = post == nullptr && prRawStringView(&before) == prRawStringView(&after) && prUrlFragment(url).data != nullptr;
     prRawStringReset(&before);
     prRawStringReset(&after);
     if (!fragment) {
@@ -1191,7 +1182,7 @@ PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* u
             prRawStringReset(&href);
             return PrStatus_NotAllowed;
         }
-        bool navigated = htmlPageNavigate(window, source, prRawStringView(&href), commit, 0, referrerPolicy);
+        bool navigated = htmlPageNavigate(window, source, prRawStringView(&href), commit, 0, referrerPolicy, post);
         prRawStringReset(&href);
         return navigated ? PrStatus_Ok : PrStatus_NotSupported;
     }
@@ -1211,6 +1202,33 @@ PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* u
     return PrStatus_Ok;
 }
 
+PrStringView htmlElementTarget(const PrDomElement* element, PrStringView target) {
+    const PrDomDocument* document = element->document;
+    if (target.data == nullptr)
+        target = domAttributeValue(element, "target");
+    if (target.data == nullptr && document->baseElements != 0) {
+        const PrDomNode* node = domNodeNext(document, document);
+        while (target.data == nullptr && node != nullptr) {
+            const PrDomElement* base = domElementFromNode(node);
+            if (base != nullptr && domIsHtml(base, PrDomTag_Base))
+                target = domAttributeValue(base, "target");
+            node = domNodeNext(document, node);
+        }
+    }
+    bool hasBreak = false;
+    bool hasLess = false;
+    for (size_t i = 0; i < target.size; ++i) {
+        hasBreak = hasBreak || target.data[i] == '\t' || target.data[i] == '\n' || target.data[i] == '\r';
+        hasLess = hasLess || target.data[i] == '<';
+    }
+    return hasBreak && hasLess ? PrStringView{"_blank"} : target;
+}
+
+bool htmlElementNoopener(const PrDomElement* element, PrStringView target) {
+    return htmlRelHolds(element, "noopener") || htmlRelHolds(element, "noreferrer") ||
+        (!htmlRelHolds(element, "opener") && prAsciiEqualsFold(target, "_blank"));
+}
+
 void htmlWindowFollowHyperlink(PrHtmlWindow* window, PrDomElement* element) {
     PrDomDocument* document = window->document;
     PrStringView href = domElementLinkHref(element);
@@ -1225,11 +1243,8 @@ void htmlWindowFollowHyperlink(PrHtmlWindow* window, PrDomElement* element) {
         referrerPolicy = PrFetchReferrerPolicy_NoReferrer;
     else
         domReferrerPolicyFromToken(domAttributeValue(element, "referrerpolicy"), &referrerPolicy);
-    // html/#get-an-element's-noopener: a link opens without an opener if its rel says so, or if it opens a new context
-    // and its rel does not ask for one.
-    PrStringView target = hyperlinkTarget(document, element);
-    bool noopener = htmlRelHolds(element, "noopener") || htmlRelHolds(element, "noreferrer") ||
-        (!htmlRelHolds(element, "opener") && prAsciiEqualsFold(target, "_blank"));
+    PrStringView target = htmlElementTarget(element);
+    bool noopener = htmlElementNoopener(element, target);
     PrRawString serialized = prUrlSerialize(url, PrUrlSerialization_Whole);
     HtmlOpenFlags flags = noopener ? HtmlOpenFlag_NoOpener : 0;
     HtmlChosenNavigable chosen = htmlPageChooseNavigable(window, target, flags, prRawStringView(&serialized));

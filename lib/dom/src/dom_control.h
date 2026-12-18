@@ -66,6 +66,12 @@ struct DomForm {
     RawArray<DomPastName> pastNames;
 
     bool constructingEntryList;         // html/#constructing-entry-list
+    bool firingSubmissionEvents;        // html/#firing-submission-events
+
+    // The navigation that the form's last submission planned (html/#planned-navigation), which runs only if it is still
+    // the form's when its task runs, or zero for none. Each plan takes the next number.
+    uint32_t plannedNavigation;
+    uint32_t navigationsPlanned;
 };
 
 // One entry of an entry list (xhr/#concept-formdata-entry), whose value is a string.

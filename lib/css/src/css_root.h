@@ -127,6 +127,10 @@ struct CssPresentationHooks {
     // pending on the environment (css-font-loading-3/#fontfaceset-pending-on-the-environment).
     bool (*awaitsFontRequests)(const void* presentation);
 
+    // Lays the document out if that may request fonts (awaitsFontRequests), so that the faces its text needs start
+    // loading now rather than at the next rendering update.
+    void (*requestFonts)(void* presentation);
+
     // An effect that targets the element or one of its pseudo-elements changed: its keyframes, its timing, its
     // animation or its playback. The element is styled again, which computes the effect's keyframes for it.
     void (*effectChanged)(void* presentation, const PrDomElement* element);

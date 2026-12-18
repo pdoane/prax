@@ -124,6 +124,11 @@ PrRawString prUrlComponent(const PrUrl* url, PrUrlComponent component);
 // the URL unchanged if `value` does not parse. Returns ReadOnly for Origin, which has no setter.
 PrStatus prUrlSetComponent(PrUrl* url, PrUrlComponent component, PrStringView value);
 
+// Sets the URL's query to `query`, which is its text as the URL keeps it, percent-encoded already, without the `?`; or
+// to null for the null view. An empty query serializes as a lone `?`, as other specs' steps that set it expect, such as
+// a form's submission (html/#submit-mutate-action), where the search setter would make it null.
+void prUrlSetQuery(PrUrl* url, PrStringView query);
+
 // Returns the URL's query as a list of pairs. The URL owns the list and creates it on first use. Changes to either one
 // update the other.
 PrUrlSearchParams* prUrlSearchParams(PrUrl* url);
@@ -144,8 +149,10 @@ PrUrl* PR_NULLABLE prUrlSearchParamsUrl(const PrUrlSearchParams* params);
 // URL that owns the list.
 void prUrlSearchParamsParse(PrUrlSearchParams* params, PrStringView input);
 
-// Returns the list as `application/x-www-form-urlencoded` text (url/#concept-urlencoded-serializer).
-PrRawString prUrlSearchParamsToString(const PrUrlSearchParams* params);
+// Returns the list as `application/x-www-form-urlencoded` text (url/#concept-urlencoded-serializer), its names and
+// values percent-encoded in the output charset of `charset` (encoding/#get-an-output-encoding). The URL API's is UTF-8,
+// and a form's is the one that it picks for its submission (html/#picking-an-encoding-for-the-form).
+PrRawString prUrlSearchParamsToString(const PrUrlSearchParams* params, PrCharset charset);
 
 // Return the number of pairs, and the name and value of the pair at `index`. The views stay valid until the list
 // changes.

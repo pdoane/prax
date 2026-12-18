@@ -1818,6 +1818,10 @@ const PrJsHostClass* PR_NULLABLE eventClassOf(void* PR_NULLABLE context, PrDomEv
         return &engine->classes[HtmlJsClass_PopStateEvent];
     if (prHtmlHashChangeEventQuery(event) != nullptr)
         return &engine->classes[HtmlJsClass_HashChangeEvent];
+    if (prHtmlPageTransitionEventQuery(event) != nullptr)
+        return &engine->classes[HtmlJsClass_PageTransitionEvent];
+    if (prHtmlBeforeUnloadEventQuery(event) != nullptr)
+        return &engine->classes[HtmlJsClass_BeforeUnloadEvent];
     if (prHtmlSubmitEventQuery(event) != nullptr)
         return &engine->classes[HtmlJsClass_SubmitEvent];
     if (prHtmlFormDataEventQuery(event) != nullptr)
@@ -2626,6 +2630,8 @@ PrHtmlJsEngine* prHtmlJsEngineCreate(const PrHtmlJsEngineDesc* desc) {
         {HtmlJsClass_ErrorEvent, "ErrorEvent", &kDomJsEventClass},
         {HtmlJsClass_PopStateEvent, "PopStateEvent", &kDomJsEventClass},
         {HtmlJsClass_HashChangeEvent, "HashChangeEvent", &kDomJsEventClass},
+        {HtmlJsClass_PageTransitionEvent, "PageTransitionEvent", &kDomJsEventClass},
+        {HtmlJsClass_BeforeUnloadEvent, "BeforeUnloadEvent", &kDomJsEventClass},
         {HtmlJsClass_SubmitEvent, "SubmitEvent", &kDomJsEventClass},
         {HtmlJsClass_FormDataEvent, "FormDataEvent", &kDomJsEventClass},
         {HtmlJsClass_ToggleEvent, "ToggleEvent", &kDomJsEventClass},

@@ -91,10 +91,14 @@ struct HtmlResourceReport {
     PrStringView contentEncoding;   // the Content-Encoding header, or the null view for none
     PrStringView serverTiming;      // the Server-Timing headers joined by commas, or the null view for none
     PrStringView sentReferrer;      // the referrer that the request sent, or the null view for none
+
+    // The network error that the fetch ended in, or None. Its entry shows what a network error's response does: no
+    // status, headers or body, and only the start and end of the fetch.
+    PrNetError error;
 };
 
-// Adds an entry for a fetch to the window's timeline (resource-timing/#dfn-mark-resource-timing). A fetch that does not
-// use HTTP has no entry.
+// Adds an entry for a fetch to the window's timeline (resource-timing/#dfn-mark-resource-timing), which a fetch that
+// ended in a network error has too (fetch/#fetch-finale). A fetch that does not use HTTP has no entry.
 void htmlPerformanceMarkResource(PrHtmlWindow* window, const HtmlResourceReport* report);
 
 // Adds the entry of the navigation of the window's document at `url` to the timeline, without passing it to observers

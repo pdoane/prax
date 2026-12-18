@@ -743,7 +743,7 @@ bool prHtmlDocumentHasFocus(PrDomDocument* document) {
 
 PrHtmlVisibility prHtmlDocumentVisibilityState(const PrDomDocument* document) {
     const PrHtmlPage* page = htmlDocumentPage(document);
-    return page != nullptr ? page->visibility : PrHtmlVisibility_Hidden;
+    return page != nullptr && !document->unloadHidden ? page->visibility : PrHtmlVisibility_Hidden;
 }
 
 PrDomElement* PR_NULLABLE prHtmlActiveElement(PrDomNode* root) {

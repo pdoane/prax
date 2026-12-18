@@ -311,6 +311,39 @@ bool formLengthGetter(void* PR_NULLABLE context, PrJsCall* call) {
     return form != nullptr && prJsCallReturn(call, prJsNumber(prHtmlFormElementLength(form)));
 }
 
+// submit() (html/#dom-form-submit).
+bool formSubmit(void* PR_NULLABLE context, PrJsCall* call) {
+    PrHtmlFormElement* form = thisForm(realmOf(context), call);
+    if (form == nullptr)
+        return false;
+    prHtmlFormElementSubmit(form);
+    return prJsCallReturn(call, prJsUndefined());
+}
+
+// requestSubmit(optional HTMLElement? submitter = null) (html/#dom-form-requestsubmit).
+bool formRequestSubmit(void* PR_NULLABLE context, PrJsCall* call) {
+    HtmlJsRealm* realm = realmOf(context);
+    PrJsRealm* jsRealm = prJsCallRealm(call);
+    PrHtmlFormElement* form = thisForm(realm, call);
+    if (form == nullptr)
+        return false;
+    PrHtmlElement* submitter = nullptr;
+    PrJsValue given = prJsCallArg(call, 0);
+    if (!prJsValueIsUndefined(given) && !prJsValueIsNull(given)) {
+        submitter = htmlElementOf(realm, given);
+        if (submitter == nullptr)
+            return typeError(jsRealm, "The submitter is not an HTMLElement");
+    }
+    switch (prHtmlFormElementRequestSubmit(form, submitter)) {
+        case PrStatus_Ok:
+            return prJsCallReturn(call, prJsUndefined());
+        case PrStatus_WrongType:
+            return typeError(jsRealm, "The submitter is not a submit button");
+        default:
+            return prWebIdlJsThrow(jsRealm, "NotFoundError", "The submitter is not the form's");
+    }
+}
+
 // A form's indexed properties, its listed elements (html/#dom-form-item).
 bool formIndex(PrJsRealm* realm, void* handle, uint32_t index, PrJsValue* out) {
     PrDomElement* element = prHtmlFormElementItem(formOf(handle), index);
@@ -1424,6 +1457,8 @@ constexpr PrJsMember kFormMembers[] = {
     jsAttribute("relList", formRelList, jsPutForwards<formRelList, "value">),
     jsAttribute("elements", formElements),
     jsAttribute("length", formLengthGetter),
+    jsOperation("submit", 0, formSubmit),
+    jsOperation("requestSubmit", 0, formRequestSubmit),
 };
 
 constexpr PrJsMember kFormControlsCollectionMembers[] = {jsOperation("namedItem", 1, controlsNamedItem)};

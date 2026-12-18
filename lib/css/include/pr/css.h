@@ -1536,6 +1536,12 @@ void prCssFontFaceSetClear(PrCssFontFaceSet* set);
 // Returns whether the set is loading or loaded.
 PrCssFontFaceSetLoadStatus prCssFontFaceSetStatus(const PrCssFontFaceSet* set);
 
+// Lays out the document's text that its presentation has yet to lay out since the text or its fonts changed, which
+// starts loading the faces that the text needs, and so switches the set to loading. A reader of the set's ready promise
+// calls it while the promise is fulfilled, so that the promise it reads waits for the fonts of the changes made before
+// it.
+void prCssFontFaceSetRequestFonts(PrCssFontFaceSet* set);
+
 // Writes true to `out` if every face that `font` matches has loaded (css-font-loading-3/#dom-fontfaceset-check).
 // Returns Syntax if `font` is not a value of the font property.
 PrStatus prCssFontFaceSetCheck(const PrCssFontFaceSet* set, PrStringView font, bool* out);

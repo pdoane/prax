@@ -57,6 +57,8 @@ struct PrHtmlErrorEvent : PrDomEvent {};
 struct PrHtmlMessageEvent : PrDomEvent {};
 struct PrHtmlPopStateEvent : PrDomEvent {};
 struct PrHtmlHashChangeEvent : PrDomEvent {};
+struct PrHtmlPageTransitionEvent : PrDomEvent {};
+struct PrHtmlBeforeUnloadEvent : PrDomEvent {};
 struct PrHtmlPageRevealEvent : PrDomEvent {};
 struct PrHtmlPromiseRejectionEvent : PrDomEvent {};
 struct PrHtmlSubmitEvent : PrDomEvent {};

@@ -129,6 +129,7 @@ struct DomFetchResult {
     PrStringView contentLanguage;   // the Content-Language header, or the null view for none
     PrStringView url;               // the response's URL after redirects, without its fragment, or the null view
     bool opaque;                    // true for an opaque response (fetch/#concept-filtered-response-opaque)
+    bool sameOrigin;                // the response's URL has the origin of the document that fetched it
     PrMimeSniffFlags sniffFlags;    // the flags of the response's metadata (mimesniff/#handling-a-resource)
 };
 
@@ -424,6 +425,7 @@ struct DomDocument : PrDomNode {
     DomReadiness readiness;
     PrCharset charset;                      // dom/#concept-document-encoding
     uint32_t throwOnDynamicMarkupInsertion; // html/#throw-on-dynamic-markup-insertion-counter
+    uint32_t unloadCounter;                 // html/#unload-counter
     uint32_t baseElements;                  // number of connected HTML base elements, including those in shadow trees
 
     // True if the focused element shows that it has the focus (selectors-4/#the-focus-visible-pseudo).
@@ -433,6 +435,8 @@ struct DomDocument : PrDomNode {
     bool pressInput;
 
     bool autofocusProcessed;    // html/#autofocus-processed-flag, for a top-level document
+    bool pageShowing;           // html/#page-showing
+    bool unloadHidden;          // unloading hid the document (html/#unload-a-document), whatever its context shows
     bool navigationStartAfter;  // the starting point is just after `navigationStart`, where a removed node was
 
     // True if the document has created an HTML option or selectedcontent element. From then on, changes to its trees

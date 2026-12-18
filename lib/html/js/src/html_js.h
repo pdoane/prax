@@ -113,6 +113,8 @@ enum {
     HtmlJsClass_ErrorEvent,             // from Event
     HtmlJsClass_PopStateEvent,          // from Event
     HtmlJsClass_HashChangeEvent,        // from Event
+    HtmlJsClass_PageTransitionEvent,    // from Event
+    HtmlJsClass_BeforeUnloadEvent,      // from Event
     HtmlJsClass_SubmitEvent,            // from Event
     HtmlJsClass_FormDataEvent,          // from Event
     HtmlJsClass_ToggleEvent,            // from Event

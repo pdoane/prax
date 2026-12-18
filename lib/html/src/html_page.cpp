@@ -46,7 +46,9 @@
 #include "dom/src/dom_resource.h"
 #include "html/src/html_canvas.h"
 #include "html/src/html_document.h"
+#include "html/src/html_form_submission.h"
 #include "html/src/html_forms.h"
+#include "html/src/html_history.h"
 #include "html/src/html_image.h"
 #include "html/src/html_image_source.h"
 #include "html/src/html_link.h"
@@ -306,16 +308,17 @@ HtmlResourceReport reportOf(const HtmlFetch* fetch) {
         .contentEncoding = prRawStringView(&fetch->contentEncoding),
         .serverTiming = prRawStringView(&fetch->serverTiming),
         .sentReferrer = prRawStringView(&fetch->sentReferrer),
+        .error = fetch->error,
     };
 }
 
-// Reports the finished fetch to the timeline of its window. A fetch that a CORS check blocked has no entry
-// (resource-timing/#resources-included-in-the-performanceresourcetiming-interface). The container of a document that a
-// redirect brought from another origin learns nothing of its response.
+// Reports the finished fetch to the timeline of its window, as a network error if a policy blocked it
+// (fetch/#fetch-finale). The container of a document that a redirect brought from another origin learns nothing of its
+// response.
 void reportFetch(HtmlFetch* fetch) {
     PrHtmlPage* page = fetch->page;
     bool fetched = fetch->responseStatus != 0 || fetch->error != PrNetError_None;
-    if (page == nullptr || fetch->fetcher == nullptr || !fetched || fetch->error == PrNetError_Blocked)
+    if (page == nullptr || fetch->fetcher == nullptr || !fetched)
         return;
     HtmlResourceReport report = reportOf(fetch);
     if (navigates(fetch->destination) && fetch->timing.crossOriginRedirect)
@@ -333,6 +336,16 @@ void freeDataBody(void* PR_NULLABLE context, PrByteView) {
     PrRawString* body = static_cast<PrRawString*>(context);
     prRawStringReset(body);
     prMemoryFree(body);
+}
+
+// Returns true if the document of the page's window has the origin of `url`, the URL of a response, or false for the
+// null view or a URL that does not parse.
+bool isSameOriginAs(const PrHtmlPage* page, PrStringView url) {
+    PrUrl* parsed = nullptr;
+    bool same = url.data != nullptr && prUrlCreate(url, nullptr, PrCharset_Utf8, &parsed) == PrStatus_Ok &&
+        htmlWindowIsSameOriginAsUrl(page->window, parsed);
+    prUrlDestroy(parsed);
+    return same;
 }
 
 // Passes the response to the fetch's callback, and releases the agent's reference.
@@ -360,6 +373,7 @@ void completeFetch(HtmlFetch* fetch) {
         .contentLanguage = prRawStringView(&fetch->contentLanguage),
         .url = prRawStringView(&fetch->responseUrl),
         .opaque = fetch->responseType == PrFetchResponseType_Opaque,
+        .sameOrigin = page != nullptr && isSameOriginAs(page, prRawStringView(&fetch->responseUrl)),
         .sniffFlags = fetch->sniffFlags,
     };
     // A frame's document, which the callback may commit, takes the timing and the policies of this fetch
@@ -835,9 +849,14 @@ void startFetch(PrHtmlPage* page, PrStringView url, DomFetchDestination destinat
             blob = prBlobCreate(prStringBytes(prRawStringView(body)), freeDataBody, body);
         else
             freeDataBody(body, PrByteView{});
+        // A data: URL's origin is opaque, which is the origin of no document.
         DomFetchResult result{
-            status, uint16_t(status == PrStatus_Ok ? 200 : 0), blob, prRawStringView(&contentType),
-            PrStringView{nullptr, 0}, status == PrStatus_Ok ? url : PrStringView{nullptr, 0}, false,
+            .status = status,
+            .responseStatus = uint16_t(status == PrStatus_Ok ? 200 : 0),
+            .body = blob,
+            .contentType = prRawStringView(&contentType),
+            .contentLanguage = PrStringView{nullptr, 0},
+            .url = status == PrStatus_Ok ? url : PrStringView{nullptr, 0},
         };
         done(data, &result);
         prBlobRelease(blob);
@@ -1509,6 +1528,82 @@ bool changeEncoding(void* data, PrCharset charset) {
     return false;
 }
 
+// Fires a page transition event named `type` at the window, with its document as the target
+// (html/#fire-a-page-transition-event). No document is kept for a traversal to show again, so none persists.
+void firePageTransition(PrHtmlWindow* window, PrStringView type) {
+    PrDomEventInit init = prDomEventInitDefault();
+    init.bubbles = true;
+    init.cancelable = true;
+    init.timeStamp = htmlWindowClockNow(window);
+    PrDomEvent* event = prHtmlPageTransitionEventAsEvent(prHtmlPageTransitionEventCreate(type, &init, false));
+    event->trusted = true;
+    domEventDispatch(window, event, window->document);
+    domEventRelease(event);
+}
+
+// Fires beforeunload at the documents of the page and of the frames nested in it, in tree order, as checking whether
+// unloading is canceled does (html/#checking-if-unloading-is-canceled). Each document is unloading while its event
+// runs. Unloading goes on whatever the events say: a prompt that a canceled event asks for would accept it, as a
+// browser that WebDriver drives answers one.
+void fireBeforeUnload(PrHtmlPage* page) {
+    PrDomDocument* document = page->window->document;
+    if (document == nullptr || page->discarded)
+        return;
+    domNodeHold(document);
+    ++document->unloadCounter;
+    PrDomEvent* event = prHtmlBeforeUnloadEventAsEvent(htmlBeforeUnloadEventCreate(htmlWindowClockNow(page->window)));
+    domEventDispatch(page->window, event, document);
+    domEventRelease(event);
+    --document->unloadCounter;
+    domNodeUnhold(document);
+    // A frame's script may remove frames, which the page discards but keeps until a task of its own.
+    RawArray<PrHtmlPage* PR_NONNULL> children;
+    children.append(page->children.data, page->children.count);
+    for (PrHtmlPage* child : children)
+        fireBeforeUnload(child);
+    children.reset();
+}
+
+// Unloads the page's document (html/#unload-a-document), which no session history entry keeps: pagehide fires if the
+// document shows, the document becomes hidden, and unload fires.
+void unloadDocument(PrHtmlPage* page) {
+    PrHtmlWindow* window = page->window;
+    PrDomDocument* document = window->document;
+    ++document->unloadCounter;
+    if (document->pageShowing) {
+        document->pageShowing = false;
+        firePageTransition(window, "pagehide");
+        // html/#update-the-visibility-state
+        if (prHtmlDocumentVisibilityState(document) != PrHtmlVisibility_Hidden) {
+            document->unloadHidden = true;
+            domEventFire(document, "visibilitychange", htmlWindowClockNow(window), {.bubbles = true});
+        }
+        document->unloadHidden = true;
+    }
+    domEventFire(window, "unload", htmlWindowClockNow(window), {}, document);
+    --document->unloadCounter;
+}
+
+// Unloads the documents of the frames nested in the page, and then the page's own
+// (html/#unload-a-document-and-its-descendants). The page's document is unloading while its frames' documents unload
+// too, so that a frame's script can neither open it nor navigate it.
+void unloadDocumentAndDescendants(PrHtmlPage* page) {
+    PrDomDocument* document = page->window->document;
+    if (document == nullptr || page->discarded)
+        return;
+    domNodeHold(document);
+    ++document->unloadCounter;
+    RawArray<PrHtmlPage* PR_NONNULL> children;
+    children.append(page->children.data, page->children.count);
+    for (PrHtmlPage* child : children)
+        unloadDocumentAndDescendants(child);
+    children.reset();
+    if (page->window->document == document)
+        unloadDocument(page);
+    --document->unloadCounter;
+    domNodeUnhold(document);
+}
+
 // Discards the window's document, which a script may still hold. The document loses the objects that the window gave
 // it, which the document refers to without holding them, and its listeners, as its closed window loses its own: the
 // window keeps the document until the window is freed, and a listener's callback could otherwise keep the window.
@@ -2046,6 +2141,18 @@ void navigateFrame(PrHtmlPage* page, PrDomElement* element, PrStringView url, Pr
     prUrlDestroy(resolved);
 }
 
+// Returns true if the iframe's src names a javascript: URL, which runs in the frame's document and does not replace it.
+bool srcIsJavascript(PrHtmlPage* page, PrDomElement* element) {
+    if (domAttributeValue(element, "srcdoc").data != nullptr)
+        return false;
+    PrStringView src = domAttributeValue(element, "src");
+    PrUrl* resolved = nullptr;
+    bool javascript = src.size != 0 && domDocumentParseUrl(page->window->document, src, &resolved) == PrStatus_Ok &&
+        prUrlScheme(resolved) == "javascript";
+    prUrlDestroy(resolved);
+    return javascript;
+}
+
 // Handles a change to an iframe's frame (html/#the-iframe-element). An iframe connected in the window's document
 // contains a browsing context, navigated to what its attributes name. This is its srcdoc, or the resource that its src
 // names, fetched through its document's browsing context, or else about:blank. Any other iframe contains no browsing
@@ -2056,6 +2163,19 @@ void frameChanged(PrHtmlPage* page, PrDomElement* element) {
     // An inserted iframe holds a new browsing context, which has shown nothing.
     if (initialInsertion)
         domElementState(element)->embedShowedDocument = false;
+    // A frame that navigates unloads the document that it shows first, unless it runs a javascript: URL in it, and one
+    // whose document is unloading does not navigate. Their events run script, which may change the frame again, so its
+    // attributes are read after them.
+    PrHtmlWindow* shown = htmlFrameWindow(element);
+    PrHtmlPage* shownPage = shown != nullptr ? htmlDocumentPage(shown->document) : nullptr;
+    if (shownPage != nullptr && shownPage->window == shown && inWindow(page, element)) {
+        if (shown->document->unloadCounter != 0)
+            return;
+        if (!srcIsJavascript(page, element)) {
+            fireBeforeUnload(shownPage);
+            unloadDocumentAndDescendants(shownPage);
+        }
+    }
     PrStringView srcdoc = domAttributeValue(element, "srcdoc");
     PrStringView src = domAttributeValue(element, "src");
     PrUrl* resolved = nullptr;
@@ -2656,7 +2776,7 @@ void objectChanged(PrHtmlPage* page, PrDomElement* element) {
 bool activates(void* PR_NULLABLE, const PrDomElement* element) {
     if (element->space == PrDomNamespace_Svg || element->space == PrDomNamespace_MathMl)
         return element->tag == PrDomTag_A && domElementLink(element);
-    if (htmlSummaryActivates(element) || htmlInputActivates(element))
+    if (htmlSummaryActivates(element) || htmlInputActivates(element) || htmlButtonActivates(element))
         return true;
     // Only a hyperlink, which has an href, activates (html/#hyperlink). A click in an editing host places the caret, so
     // a link there does not navigate.
@@ -2679,6 +2799,8 @@ void activate(void* PR_NULLABLE context, PrDomElement* element, PrDomEvent* even
         htmlSummaryActivate(element, event);
     else if (htmlInputActivates(element))
         htmlInputActivate(element);
+    else if (htmlButtonActivates(element))
+        htmlButtonActivate(element);
     else
         htmlWindowFollowHyperlink(static_cast<PrHtmlPage*>(context)->window, element);
 }
@@ -3048,6 +3170,11 @@ void continueEnd(PrHtmlPage* page) {
         domEventFire(page->window, "load", htmlWindowClockNow(page->window), {}, document);
         htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_LoadEventEnd);
         htmlPerformanceQueueNavigation(page->window);
+        // The document shows once it has loaded, unless a load handler replaced it or it already shows.
+        if (!page->discarded && page->window->document == document && !document->pageShowing) {
+            document->pageShowing = true;
+            firePageTransition(page->window, "pageshow");
+        }
     }
     page->completelyLoaded = true;
     frameLoadEnded(page);
@@ -3297,6 +3424,13 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     PrStatus status = prUrlCreate(url, nullptr, PrCharset_Utf8, &documentUrl);
     if (status != PrStatus_Ok)
         return status;
+    // The document that the window showed unloads, with those of its frames, before the new one takes its place. Its
+    // handlers may remove the frame that holds the page, which then takes no document.
+    unloadDocumentAndDescendants(page);
+    if (page->discarded) {
+        prUrlDestroy(documentUrl);
+        return PrStatus_InvalidState;
+    }
     if (page->scriptCreated) {
         htmlParserReset(&page->parser);
         page->scriptCreated = false;
@@ -4054,10 +4188,12 @@ bool popupRequested(const RawArray<WindowFeature>& features) {
         !featureIsSet(features, "scrollbars", false) || !featureIsSet(features, "status", false);
 }
 
-// Asks the host of the closing page to close it (html/#definitely-close-a-top-level-traversable), from the task that
-// close() queued.
+// Closes the page from the task that close() queued (html/#close-a-top-level-traversable): its documents are asked
+// whether to unload, and unload, and then the host closes it (html/#definitely-close-a-top-level-traversable).
 void closePageTask(void* data) {
     PrHtmlPage* page = static_cast<PrHtmlPage*>(data);
+    fireBeforeUnload(page);
+    unloadDocumentAndDescendants(page);
     page->host.closeWindow(page->host.context, page);
 }
 
@@ -4076,10 +4212,12 @@ struct Navigation {
     PrHtmlWindow* PR_NULLABLE source;     // the window that started the navigation, held, or null for a traversal
     bool sameOrigin;                      // true if the document that started the navigation shares the origin of the
                                           // page
+    HtmlPostResource* PR_NULLABLE post;   // what the request sends with POST, or null for GET
 };
 
 void dropNavigation(void* data) {
     Navigation* navigation = static_cast<Navigation*>(data);
+    htmlPostResourceDestroy(navigation->post);
     prRawStringReset(&navigation->url);
     prRawStringReset(&navigation->origin);
     prRawStringReset(&navigation->referrer);
@@ -4157,6 +4295,9 @@ void runNavigation(void* data) {
             page->nextReferrer = navigation->referrer;
             page->nextReferrerPolicy = navigation->referrerPolicy;
             navigation->referrer = prRawStringNull();
+            htmlPostResourceDestroy(page->nextPost);
+            page->nextPost = navigation->post;
+            navigation->post = nullptr;
             startNavigation(page, prRawStringView(&navigation->url), prRawStringView(&navigation->origin));
         }
     }
@@ -4199,6 +4340,7 @@ void releaseDocumentLoad(HtmlDocumentLoad* load) {
     prRawStringReset(&load->serverTiming);
     prRawStringReset(&load->referrer);
     prRawStringReset(&load->sentReferrer);
+    htmlPostResourceDestroy(load->post);
     prMutexReset(&load->lock);
     prMemoryFree(load);
 }
@@ -4519,6 +4661,14 @@ void beginLoadOnLoop(void* PR_NULLABLE data) {
         .referrer = prRawStringView(&load->referrer),
         .referrerPolicy = load->referrerPolicy,
     };
+    PrFetchHeader contentType{};
+    if (const HtmlPostResource* post = load->post) {
+        contentType = PrFetchHeader{"Content-Type", prRawStringView(&post->contentType)};
+        desc.method = "POST";
+        desc.headers = &contentType;
+        desc.headerCount = 1;
+        desc.body = prStringBytes(prRawStringView(&post->body));
+    }
     if (prFetchCreate(load->fetcher, &desc, documentLoadEvent, load, &load->fetch) != PrStatus_Ok) {
         postPiece(load, newPiece(HtmlLoadPiece_Fail));
         endLoadOnLoop(load);
@@ -4702,8 +4852,10 @@ PrStatus startNavigation(PrHtmlPage* page, PrStringView url, PrStringView origin
     load->requested = htmlWindowClockNow(page->window);
     load->referrer = page->nextReferrer;
     load->referrerPolicy = page->nextReferrerPolicy;
+    load->post = page->nextPost;
     page->nextReferrer = prRawStringNull();
     page->nextReferrerPolicy = PrFetchReferrerPolicy_Default;
+    page->nextPost = nullptr;
     prMutexInit(&load->lock);
     load->references.store(2);
     page->documentLoad = load;
@@ -4811,6 +4963,9 @@ PrRawString urlAuthorization(const PrUrl* url) {
 PrStatus htmlDocumentOpen(PrDomDocument* document) {
     if (!takesDynamicMarkup(document))
         return PrStatus_InvalidState;
+    // html/#document-open-steps: does nothing while the document unloads.
+    if (document->unloadCounter != 0)
+        return PrStatus_Ok;
     PrHtmlPage* page = htmlDocumentPage(document);
     // A document that no browsing context shows, as one that its browsing context left or one that script made, is
     // opened as any other, with a parser that runs no scripts.
@@ -4858,6 +5013,8 @@ PrStatus htmlDocumentWrite(PrDomDocument* document, PrStringView text) {
             return PrStatus_Ok;
         // If the insertion point is undefined, the document is opened anew (html/#document-write-steps).
         HtmlParser* parser = htmlDocumentParser(document);
+        if (parser == nullptr && document->unloadCounter != 0)
+            return PrStatus_Ok;
         if (parser == nullptr) {
             htmlDocumentOpen(document);
             parser = htmlDocumentParser(document);
@@ -4873,7 +5030,7 @@ PrStatus htmlDocumentWrite(PrDomDocument* document, PrStringView text) {
     }
     // If the insertion point is undefined, the document is opened anew, unless an external or module script is writing.
     if (!page->scriptCreated) {
-        if (page->ignoreDestructiveWrites != 0)
+        if (page->ignoreDestructiveWrites != 0 || document->unloadCounter != 0)
             return PrStatus_Ok;
         htmlDocumentOpen(document);
         if (!page->scriptCreated)
@@ -4954,11 +5111,31 @@ bool htmlWindowIsCompletelyLoaded(const PrHtmlWindow* window) {
     return page == nullptr || page->window != window || page->completelyLoaded;
 }
 
+HtmlPostResource* PR_NULLABLE htmlPostResourceCopy(const HtmlPostResource* PR_NULLABLE post) {
+    if (post == nullptr)
+        return nullptr;
+    HtmlPostResource* copy = allocZeroed<HtmlPostResource>();
+    copy->body = prRawStringClone(&post->body);
+    copy->contentType = prRawStringClone(&post->contentType);
+    return copy;
+}
+
+void htmlPostResourceDestroy(HtmlPostResource* PR_NULLABLE post) {
+    if (post == nullptr)
+        return;
+    prRawStringReset(&post->body);
+    prRawStringReset(&post->contentType);
+    prMemoryFree(post);
+}
+
 bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE source, PrStringView url,
-        HtmlHistoryCommit commit, uint32_t step, PrFetchReferrerPolicy referrerPolicy) {
+        HtmlHistoryCommit commit, uint32_t step, PrFetchReferrerPolicy referrerPolicy, const HtmlPostResource* post) {
     PrHtmlPage* page = htmlDocumentPage(window->document);
     if (page == nullptr || page->window != window)
         return false;
+    // A browsing context whose document is unloading does not navigate (html/#navigate).
+    if (window->document->unloadCounter != 0)
+        return true;
     bool javascript = hasJavascriptScheme(url);
     if (source != nullptr && !htmlWindowAllowedToNavigate(source, window))
         return false;
@@ -4967,6 +5144,13 @@ bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE sour
         return true;
     if (!javascript && page->host.fetcher == nullptr)
         return false;
+    // A navigation to another document asks the documents that it would unload before it returns, so that its caller
+    // sees what their beforeunload handlers did.
+    if (!javascript) {
+        fireBeforeUnload(page);
+        if (page->discarded || page->window != window)
+            return true;
+    }
     // A traversal does not replace the ongoing navigation of the iframe's source.
     if (source != nullptr)
         cancelFrameSource(page);
@@ -4989,6 +5173,9 @@ bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE sour
     navigation->commit = commit;
     navigation->step = step;
     navigation->javascript = javascript;
+    // A javascript: URL fetches nothing (html/#navigate-to-a-javascript:-url).
+    if (!javascript)
+        navigation->post = htmlPostResourceCopy(post);
     // The task belongs to the window, and a closed window runs no tasks, so the answer holds until the task runs.
     navigation->sameOrigin = source != nullptr && htmlWindowIsSameOrigin(source, window);
     htmlWindowQueueTask(window, runNavigation, navigation, dropNavigation);
@@ -5379,6 +5566,8 @@ void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page) {
         htmlParserReset(&page->parser);
     prRawStringReset(&page->targetName);
     domEventTargetRelease(page->initiator);
+    prRawStringReset(&page->nextReferrer);
+    htmlPostResourceDestroy(page->nextPost);
     prRawStringReset(&page->languages);
     for (uint32_t i = 0; i < page->children.count; ++i)
         prHtmlPageDestroy(page->children.data[i]);

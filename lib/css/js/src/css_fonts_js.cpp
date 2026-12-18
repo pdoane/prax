@@ -407,6 +407,11 @@ bool setReady(void* PR_NULLABLE context, PrJsCall* call) {
     if (set == nullptr)
         return false;
     PrJsObject* wrapper = prJsCallThisWrapper(call);
+    // Changes to the document may have left text that needs faces that have not started loading. The text is laid out
+    // here so that the promise read waits for those faces, which a script that changes the document and then reads the
+    // promise expects: the set switches to loading, which replaces a fulfilled promise.
+    if (!prJsValueToBoolean(prJsWrapperInternal(wrapper, kInternalReadyPending)))
+        prCssFontFaceSetRequestFonts(set);
     PrJsValue ready = prJsWrapperInternal(wrapper, kInternalReady);
     return prJsCallReturn(call, prJsValueIsUndefined(ready) ? replaceReady(wrapper, set) : ready);
 }

@@ -933,7 +933,7 @@ bool prFetchJsBodyRead(PrJsRealm* realm, PrJsValue value, PrFetchJsBody* out) {
     } else if (readFormData(realm, value, out)) {
         kind = PrFetchBodyKind_Multipart;
     } else if (PrUrlSearchParams* params = prUrlJsSearchParamsFromValue(value)) {
-        out->bytes = prUrlSearchParamsToString(params);
+        out->bytes = prUrlSearchParamsToString(params, PrCharset_Utf8);
         kind = PrFetchBodyKind_Form;
     } else {
         PrStringView string = {};

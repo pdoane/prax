@@ -81,6 +81,10 @@ void htmlHistoryUpdate(PrHtmlWindow* window, PrRawString state, PrHtmlHistoryHan
 // to its entry at the step it reaches (prHtmlPageTraverse). A delta of 0 reloads the window's document.
 void htmlHistoryTraverse(PrHtmlWindow* window, int32_t delta);
 
+// Creates the trusted BeforeUnloadEvent that the steps to fire beforeunload fire (html/#steps-to-fire-beforeunload):
+// cancelable, with an empty returnValue, created at `time`. The caller holds the one reference.
+PrHtmlBeforeUnloadEvent* htmlBeforeUnloadEventCreate(PrClockTime time);
+
 } // namespace pr_impl
 
 // C opaque types

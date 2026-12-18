@@ -29,6 +29,7 @@
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_range.h"
 #include "dom/src/dom_select.h"
+#include "html/src/html_form_submission.h"
 #include "html/src/html_interface.h"
 
 namespace pr_impl {
@@ -80,7 +81,7 @@ bool autoDirectionality(const PrDomElement* element) {
 }
 
 // Appends the entries of one control to `list` (html/#constructing-the-form-data-set, the steps for each field).
-void appendEntries(DomEntryList* list, PrDomElement* field, const PrDomElement* PR_NULLABLE submitter) {
+void appendEntries(DomEntryList* list, PrDomElement* field, const PrDomElement* PR_NULLABLE submitter, PrCharset charset) {
     if (inDatalist(field) || domElementDisabled(field) || (domIsButton(field) && field != submitter))
         return;
     bool input = domIsHtml(field, PrDomTag_Input);
@@ -123,7 +124,7 @@ void appendEntries(DomEntryList* list, PrDomElement* field, const PrDomElement* 
     } else if (input && type == PrDomInputType_File) {
         // A File entry waits for the File API.
     } else if (input && type == PrDomInputType_Hidden && prAsciiEqualsFold(name, "_charset_")) {
-        domEntryListAppend(list, name, "UTF-8");
+        domEntryListAppend(list, name, prCharsetName(charset));
     } else if (domIsHtml(field, PrDomTag_Button)) {
         domEntryListAppend(list, name, domAttributeValue(field, "value"));
     } else {
@@ -136,9 +137,10 @@ void appendEntries(DomEntryList* list, PrDomElement* field, const PrDomElement* 
         domEntryListAppend(list, dirname, domElementRtl(field) ? "rtl" : "ltr");
 }
 
-// html/#constructing-the-form-data-set: returns the entry list of the form with `submitter`, which the caller releases,
-// or null while the form is already constructing its entry list.
-DomEntryList* PR_NULLABLE constructEntryList(PrHtmlFormElement* form, PrHtmlElement* PR_NULLABLE submitter) {
+// html/#constructing-the-form-data-set: returns the entry list of the form with `submitter`, whose _charset_ fields
+// submit the name of `charset`, which the caller releases, or null while the form is already constructing its entry
+// list.
+DomEntryList* PR_NULLABLE constructEntryList(PrHtmlFormElement* form, PrHtmlElement* PR_NULLABLE submitter, PrCharset charset) {
     DomForm* record = domFormFromElement(form);
     if (record->constructingEntryList)
         return nullptr;
@@ -155,7 +157,7 @@ DomEntryList* PR_NULLABLE constructEntryList(PrHtmlFormElement* form, PrHtmlElem
     }
     DomEntryList* list = domEntryListCreate();
     for (uint32_t i = 0; i < controls.count; ++i)
-        appendEntries(list, static_cast<PrDomElement*>(controls.data[i]), submitter);
+        appendEntries(list, static_cast<PrDomElement*>(controls.data[i]), submitter, charset);
     domNodeReleaseEach(controls.data, controls.count);
     controls.reset();
 
@@ -656,11 +658,79 @@ void htmlInputCancelActivation(PrDomElement* input, const DomActivationSaved* sa
 
 void htmlInputActivate(PrDomElement* input) {
     PrDomInputType type = domElementInputType(input);
+    // A submit or image input submits its form owner from itself (html/#concept-submit-button).
+    if (type == PrDomInputType_Submit || type == PrDomInputType_Image) {
+        if (PrDomElement* form = domFormOwner(input))
+            htmlFormSubmit(form, input, false);
+        return;
+    }
     if ((type != PrDomInputType_Checkbox && type != PrDomInputType_Radio) || !domIsConnected(input))
         return;
     PrDomEventTarget* target = prDomNodeAsEventTarget(input);
     domEventFire(target, "input", domDocumentNow(input->document), PrDomEventInit{.bubbles = true, .composed = true});
     domEventFire(target, "change", domDocumentNow(input->document), PrDomEventInit{.bubbles = true});
+}
+
+DomEntryList* PR_NULLABLE htmlFormEntryList(PrHtmlFormElement* form, PrHtmlElement* PR_NULLABLE submitter, PrCharset charset) {
+    return constructEntryList(form, submitter, charset);
+}
+
+PrRawString htmlFormEncodeMultipart(const DomEntryList* list, PrCharset charset, PrRawString* type) {
+    // A boundary of letters and digits that no part's text is likely to hold.
+    constexpr char kDigits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    uint8_t random[16];
+    prRandomBytes(random, sizeof random);
+    char boundary[22 + sizeof random] = "----PraxFormBoundary";
+    uint32_t size = 20;
+    for (uint8_t byte : random)
+        boundary[size++] = kDigits[byte % (sizeof kDigits - 1)];
+    PrStringView mark = {boundary, size};
+    PrTextBuffer out = {};
+    PrTextBuffer normalized = {};
+    for (const DomEntry& entry : list->entries) {
+        prTextBufferAppend(&out, "--");
+        prTextBufferAppend(&out, mark);
+        prTextBufferAppend(&out, "\r\nContent-Disposition: form-data; name=\"");
+        prTextBufferClear(&normalized);
+        appendNormalized(&normalized, prRawStringView(&entry.name), true);
+        htmlAppendEncoded(&out, prTextBufferView(&normalized), charset);
+        prTextBufferAppend(&out, "\"\r\n\r\n");
+        prTextBufferClear(&normalized);
+        appendNormalized(&normalized, prRawStringView(&entry.value), false);
+        htmlAppendEncoded(&out, prTextBufferView(&normalized), charset);
+        prTextBufferAppend(&out, "\r\n");
+    }
+    prTextBufferReset(&normalized);
+    prTextBufferAppend(&out, "--");
+    prTextBufferAppend(&out, mark);
+    prTextBufferAppend(&out, "--\r\n");
+    PrTextBuffer typeText = {};
+    prTextBufferAppend(&typeText, "multipart/form-data; boundary=");
+    prTextBufferAppend(&typeText, mark);
+    *type = prTextBufferTake(&typeText);
+    return prTextBufferTake(&out);
+}
+
+void htmlAppendEncoded(PrTextBuffer* out, PrStringView text, PrCharset charset) {
+    if (charset == PrCharset_Utf8) {
+        prTextBufferAppend(out, text);
+        return;
+    }
+    PrCharsetEncoder encoder = prCharsetEncoderMake(charset);
+    for (size_t at = 0;;) {
+        PrStringView rest = prStringFrom(text, at);
+        uint32_t start = out->size;
+        prTextBufferResize(out, start + uint32_t(prCharsetEncodeMaxSize(&encoder, rest.size)));
+        size_t size = 0;
+        uint32_t unencoded = 0;
+        at += prCharsetEncode(&encoder, rest, PrCharsetInput_Final, out->data + start, &size, &unencoded);
+        out->size = start + uint32_t(size);
+        if (unencoded == kPrCharsetUnencodedNone)
+            break;
+        prTextBufferAppend(out, "&#");
+        prTextBufferAppendU64(out, unencoded, 10);
+        prTextBufferAppendChar(out, ';');
+    }
 }
 
 } // namespace pr_impl
@@ -719,6 +789,19 @@ uint32_t prHtmlFormElementLength(PrHtmlFormElement* element) {
 
 PrDomElement* PR_NULLABLE prHtmlFormElementItem(PrHtmlFormElement* element, uint32_t index) {
     return domOwnCollectionItem(element, DomCollectionFilter_FormControls, index);
+}
+
+void prHtmlFormElementSubmit(PrHtmlFormElement* element) {
+    htmlFormSubmit(element, element, true);
+}
+
+PrStatus prHtmlFormElementRequestSubmit(PrHtmlFormElement* element, PrHtmlElement* PR_NULLABLE submitter) {
+    if (submitter != nullptr && !domIsSubmitButton(submitter))
+        return PrStatus_WrongType;
+    if (submitter != nullptr && domFormOwner(submitter) != element)
+        return PrStatus_NotFound;
+    htmlFormSubmit(element, submitter != nullptr ? static_cast<PrDomElement*>(submitter) : element, false);
+    return PrStatus_Ok;
 }
 
 PrDomNodeList* prHtmlFormElementRadioNodeList(PrHtmlFormElement* element, PrStringView name, bool images) {
@@ -1223,7 +1306,7 @@ PrStatus prHtmlFormDataCreate(PrHtmlFormElement* PR_NULLABLE form, PrHtmlElement
         return PrStatus_WrongType;
     if (submitter != nullptr && domFormOwner(submitter) != form)
         return PrStatus_NotFound;
-    DomEntryList* list = constructEntryList(form, submitter);
+    DomEntryList* list = constructEntryList(form, submitter, PrCharset_Utf8);
     if (list == nullptr)
         return PrStatus_InvalidState;
     *out = static_cast<PrHtmlFormData*>(list);
@@ -1318,33 +1401,7 @@ bool prHtmlFormDataEntry(const PrHtmlFormData* formData, uint32_t index, PrStrin
 }
 
 PrRawString prHtmlFormDataEncodeMultipart(const PrHtmlFormData* formData, PrRawString* type) {
-    // A boundary of letters and digits that no part's text is likely to hold.
-    constexpr char kDigits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    uint8_t random[16];
-    prRandomBytes(random, sizeof random);
-    char boundary[22 + sizeof random] = "----PraxFormBoundary";
-    uint32_t size = 20;
-    for (uint8_t byte : random)
-        boundary[size++] = kDigits[byte % (sizeof kDigits - 1)];
-    PrStringView mark = {boundary, size};
-    PrTextBuffer out = {};
-    for (const DomEntry& entry : formData->entries) {
-        prTextBufferAppend(&out, "--");
-        prTextBufferAppend(&out, mark);
-        prTextBufferAppend(&out, "\r\nContent-Disposition: form-data; name=\"");
-        appendNormalized(&out, prRawStringView(&entry.name), true);
-        prTextBufferAppend(&out, "\"\r\n\r\n");
-        appendNormalized(&out, prRawStringView(&entry.value), false);
-        prTextBufferAppend(&out, "\r\n");
-    }
-    prTextBufferAppend(&out, "--");
-    prTextBufferAppend(&out, mark);
-    prTextBufferAppend(&out, "--\r\n");
-    PrTextBuffer typeText = {};
-    prTextBufferAppend(&typeText, "multipart/form-data; boundary=");
-    prTextBufferAppend(&typeText, mark);
-    *type = prTextBufferTake(&typeText);
-    return prTextBufferTake(&out);
+    return htmlFormEncodeMultipart(formData, PrCharset_Utf8, type);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

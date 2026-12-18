@@ -4,11 +4,14 @@
 
 #pragma once
 
+#include "pr/charset.h"
 #include "pr/dom.h"
+#include "pr/html_forms.h"
 #include "pr/string_view.h"
 #include "pr/text_buffer.h"
 #include "pr/text_edit.h"
 
+#include "dom/src/dom_control.h"
 #include "dom/src/dom_node_interfaces.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -69,6 +72,19 @@ bool htmlInputActivates(const PrDomElement* element);
 void htmlInputPreActivate(PrDomElement* input, DomActivationSaved* saved);
 void htmlInputCancelActivation(PrDomElement* input, const DomActivationSaved* saved);
 void htmlInputActivate(PrDomElement* input);
+
+// Returns the entry list of the form with `submitter` (html/#constructing-the-form-data-set), whose _charset_ fields
+// submit the name of `charset`, after firing formdata at the form, whose listeners may change it. Returns null while
+// the form is already constructing its entry list. The caller releases the list.
+DomEntryList* PR_NULLABLE htmlFormEntryList(PrHtmlFormElement* form, PrHtmlElement* PR_NULLABLE submitter, PrCharset charset);
+
+// Encodes the entries as multipart/form-data in `charset` (html/#multipart/form-data-encoding-algorithm), with a
+// boundary that this chooses at random, and writes the type that names the boundary to `type`. The caller resets both.
+PrRawString htmlFormEncodeMultipart(const DomEntryList* list, PrCharset charset, PrRawString* type);
+
+// Appends `text` encoded in `charset` (encoding/#encode), writing each code point that the charset has no bytes for as
+// a decimal numeric character reference, as the encoder's html error mode does. `charset` is its own output charset.
+void htmlAppendEncoded(PrTextBuffer* out, PrStringView text, PrCharset charset);
 
 } // namespace pr_impl
 

@@ -1056,6 +1056,23 @@ TEST_CASE("a face settles its promise, and the document's set keeps its faces an
         "true true true rejected SyntaxError Other 1 ready true");
 }
 
+TEST_CASE("reading the fonts' ready promise lays out the text that needs a face, which the promise then waits for") {
+    // The face loads only as the text that uses it is laid out, which the read of the promise does before it returns.
+    Fonts fonts;
+    CHECK(run(R"(<body><script>
+        onload = () => setTimeout(() => {
+            const before = document.fonts.ready;
+            const status = document.fonts.status;
+            document.body.insertAdjacentHTML('beforeend', `<style>
+                @font-face { font-family: Test; src: url(data:font/woff2;base64,AAAA) }</style>
+                <div style="font-family: Test">x</div>`);
+            const after = document.fonts.ready;
+            log([status, before === after, document.fonts.status].join());
+            after.then(set => log([...set].map(face => face.status).join()));
+        }, 0);
+        </script>)", "https://example.test/", &fonts) == "loaded,false,loading error");
+}
+
 TEST_CASE("an element's animation runs on the document's timeline, and settles its promises as it finishes") {
     Fonts fonts;
     CHECK(run(R"(<body><div id=box></div><script>
@@ -1378,6 +1395,46 @@ TEST_CASE("location, history, navigator, screen and crypto are views of the wind
         "https://example.test/a/b?q=1#h #next https://example.test/a/b?q=1#next true 1 null 1 true ?pushed 2 "
         "DataCloneError true Netscape en-US en-US true true true false true true true number 4 true 4 "
         "TypeMismatchError QuotaExceededError true 5 null b 7 number true false 0 https://example.test");
+}
+
+TEST_CASE("PageTransitionEvent has a constructor, and BeforeUnloadEvent only createEvent, with a returnValue") {
+    CHECK(run(R"(<script>
+        const shown = new PageTransitionEvent('pageshow', { persisted: true, bubbles: true });
+        const event = document.createEvent('BeforeUnloadEvent');
+        event.returnValue = 'leave';
+        let constructs = 'yes';
+        try { new BeforeUnloadEvent('beforeunload'); } catch (e) { constructs = e.name; }
+        console.log(shown.persisted, shown.bubbles, new PageTransitionEvent('pagehide').persisted,
+            event instanceof BeforeUnloadEvent, event.returnValue, constructs);
+        </script>)") == "log:true true false true leave TypeError");
+}
+
+TEST_CASE("a document shows once it has loaded, and pageshow fires at its window with the document as its target") {
+    CHECK(run(R"(<script>
+        addEventListener('load', () => console.log('load'));
+        addEventListener('pageshow', e => console.log(e.type, e.constructor.name, e.persisted, e.target === document,
+            e.bubbles, e.cancelable, e.isTrusted));
+        </script>)") == "log:load log:pageshow PageTransitionEvent false true true true true");
+}
+
+TEST_CASE("a frame that navigates asks its document whether to unload, then hides it and unloads it, and its document "
+        "ignores document.open while it unloads") {
+    CHECK(run(R"html(<iframe srcdoc="<p>child</p>"></iframe><script>
+        onload = () => {
+            const frame = document.querySelector('iframe'), child = frame.contentWindow, doc = frame.contentDocument;
+            child.onbeforeunload = () => ({ toString() { return 'stay'; } });
+            child.addEventListener('beforeunload', e => console.log(e.type, e.returnValue, e.defaultPrevented));
+            for (const type of ['pagehide', 'unload']) {
+                child.addEventListener(type, e => console.log(type, e.constructor.name, doc.visibilityState,
+                    doc.open() === doc, doc.body.textContent));
+            }
+            doc.addEventListener('visibilitychange', () => console.log('visibilitychange', doc.visibilityState));
+            frame.srcdoc = 'next';
+            console.log('set');
+        };
+        </script>)html") ==
+        "log:beforeunload stay true log:pagehide PageTransitionEvent visible true child "
+        "log:visibilitychange hidden log:unload Event hidden true child log:set");
 }
 
 TEST_CASE("a storage's items are its named properties, which script reads, writes, deletes and lists") {

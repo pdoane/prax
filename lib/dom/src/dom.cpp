@@ -361,7 +361,7 @@ PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrClockTime timeStam
     // An event of any other kind holds data that only its constructor provides.
     if (kind != PrDomEventKind_Event && kind != PrDomEventKind_Custom && kind != PrDomEventKind_Ui &&
             kind != PrDomEventKind_Focus && kind != PrDomEventKind_Mouse && kind != PrDomEventKind_Keyboard &&
-            kind != PrDomEventKind_Composition)
+            kind != PrDomEventKind_Composition && kind != PrDomEventKind_BeforeUnload)
         return PrStatus_NotSupported;
     switch (kind) {
         case PrDomEventKind_Custom: *out = domEventCreateUninitialized<PrDomCustomEvent>(kind); break;
@@ -371,6 +371,11 @@ PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrClockTime timeStam
         case PrDomEventKind_Keyboard: *out = domEventCreateUninitialized<PrDomKeyboardEvent>(kind); break;
         case PrDomEventKind_Composition: *out = domEventCreateUninitialized<PrDomCompositionEvent>(kind); break;
         default: *out = domEventCreateUninitialized(kind); break;
+    }
+    // A BeforeUnloadEvent's returnValue starts empty.
+    if (kind == PrDomEventKind_BeforeUnload) {
+        (*out)->history = allocZeroed<DomHistoryEventData>();
+        (*out)->history->returnValue = prRawStringEmpty();
     }
     (*out)->timeStamp = timeStamp;
     return PrStatus_Ok;
@@ -383,6 +388,7 @@ bool prDomEventKindFromInterface(PrStringView interface, PrDomEventKind* out) {
         PrDomEventKind kind;
     };
     constexpr EventInterface kInterfaces[] = {
+        {"beforeunloadevent", PrDomEventKind_BeforeUnload},
         {"compositionevent", PrDomEventKind_Composition},
         {"customevent", PrDomEventKind_Custom},
         {"event", PrDomEventKind_Event},

@@ -59,30 +59,56 @@ DomEventHandlerEntry* PR_NULLABLE findHandler(const DomListeners* PR_NULLABLE li
 }
 
 // html/#the-event-handler-processing-algorithm, run as the listener for the handlers of the target `context`. The
-// handler is the one for the event's type.
+// handler is the one for the event's type. A Window's onerror receives an ErrorEvent of type error as its members, and
+// is canceled by true. onbeforeunload's value is a string or null, and a string cancels a BeforeUnloadEvent of type
+// beforeunload and becomes its returnValue if it has none. Any other handler cancels its event by false.
 void processHandler(void* PR_NULLABLE context, PrDomEvent* handle) {
     PrDomEventTarget* target = static_cast<PrDomEventTarget*>(context);
     PrDomEvent* event = reinterpret_cast<PrDomEvent*>(handle);
     DomListeners* listeners = target->listeners;
     PrDomEventHandlerCallback callback = {};
+    PrDomEventHandler which = 0;
     for (uint32_t i = 0; listeners != nullptr && i < listeners->handlers.count; ++i) {
         const DomEventHandlerEntry& handler = listeners->handlers.data[i];
         if (handler.listening && domEventHandlerTypeFor(target, handler.handler) == prRawStringView(&event->type)) {
             callback = domEventHandler(target, handler.handler);
+            which = handler.handler;
             break;
         }
     }
     if (callback.invoke == nullptr)
         return;
-    bool error = event->kind == PrDomEventKind_Error && prRawStringView(&event->type) == "error" &&
-        event->currentTarget != nullptr && event->currentTarget->type == DomTargetType_Window;
+    PrDomEventHandlerCall call = PrDomEventHandlerCall_Event;
+    if (event->kind == PrDomEventKind_Error && prRawStringView(&event->type) == "error" &&
+            event->currentTarget != nullptr && event->currentTarget->type == DomTargetType_Window)
+        call = PrDomEventHandlerCall_Error;
+    else if (which == PrDomEventHandler_onbeforeunload)
+        call = PrDomEventHandlerCall_BeforeUnload;
     if (callback.retain != nullptr)
         callback.retain(callback.context);
-    PrDomEventHandlerResult result = callback.invoke(callback.context, handle, error);
+    PrRawString returned = prRawStringNull();
+    PrDomEventHandlerResult result = callback.invoke(callback.context, handle, call, &returned);
     if (callback.release != nullptr)
         callback.release(callback.context);
-    if (result == (error ? PrDomEventHandlerResult_True : PrDomEventHandlerResult_False))
-        domEventCancel(event);
+    switch (call) {
+        case PrDomEventHandlerCall_Error:
+            if (result == PrDomEventHandlerResult_True)
+                domEventCancel(event);
+            break;
+        case PrDomEventHandlerCall_BeforeUnload:
+            if (result == PrDomEventHandlerResult_String && event->kind == PrDomEventKind_BeforeUnload &&
+                    prRawStringView(&event->type) == "beforeunload") {
+                domEventCancel(event);
+                if (prRawStringView(&event->history->returnValue).size == 0)
+                    prRawStringReplace(&event->history->returnValue, prRawStringView(&returned));
+            }
+            break;
+        default:
+            if (result == PrDomEventHandlerResult_False)
+                domEventCancel(event);
+            break;
+    }
+    prRawStringReset(&returned);
 }
 
 // Returns the listener for an event handler of `target`. Each of the target's handlers is for a different type, and the
@@ -421,6 +447,7 @@ void domEventRelease(PrDomEvent* PR_NULLABLE event) {
     if (event->history != nullptr) {
         prRawStringReset(&event->history->oldUrl);
         prRawStringReset(&event->history->newUrl);
+        prRawStringReset(&event->history->returnValue);
         prMemoryFree(event->history);
     }
     if (DomControlEventData* control = event->control) {

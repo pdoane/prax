@@ -393,6 +393,18 @@ void htmlHistoryTraverse(PrHtmlWindow* window, int32_t delta) {
     queueTraversal(window, nullptr, delta);
 }
 
+PrHtmlBeforeUnloadEvent* htmlBeforeUnloadEventCreate(PrClockTime time) {
+    PrDomEventInit init = prDomEventInitDefault();
+    init.cancelable = true;
+    init.timeStamp = time;
+    PrHtmlBeforeUnloadEvent* event =
+        domEventCreate<PrHtmlBeforeUnloadEvent>("beforeunload", init, PrDomEventKind_BeforeUnload);
+    event->history = allocZeroed<DomHistoryEventData>();
+    event->history->returnValue = prRawStringEmpty();
+    event->trusted = true;
+    return event;
+}
+
 } // namespace pr_impl
 
 using namespace pr_impl;
@@ -481,6 +493,10 @@ PrStatus prHtmlHistoryPushState(PrHtmlWindow* window, PrStringView serialized, P
 PrStatus prHtmlHistoryGo(PrHtmlWindow* window, int32_t delta) {
     if (!htmlWindowIsFullyActive(window))
         return PrStatus_NotAllowed;
+    // A document that is unloading moves its history nowhere, as it navigates nowhere (html/#navigate): the navigation
+    // that unloads it goes on.
+    if (window->document->unloadCounter != 0)
+        return PrStatus_Ok;
     queueTraversal(window, window, delta);
     return PrStatus_Ok;
 }
@@ -515,7 +531,7 @@ PrHtmlPopStateEvent* prHtmlPopStateEventCreate(PrStringView type, const PrDomEve
         bool hasUAVisualTransition) {
     PrHtmlPopStateEvent* event = domEventCreate<PrHtmlPopStateEvent>(type, *init, PrDomEventKind_PopState);
     event->history = allocZeroed<DomHistoryEventData>();
-    *event->history = DomHistoryEventData{prRawStringNull(), prRawStringNull(), false, hasUAVisualTransition};
+    *event->history = DomHistoryEventData{.hasUAVisualTransition = hasUAVisualTransition};
     return event;
 }
 
@@ -535,7 +551,7 @@ PrHtmlHashChangeEvent* prHtmlHashChangeEventCreate(PrStringView type, const PrDo
         PrStringView oldUrl, PrStringView newUrl) {
     PrHtmlHashChangeEvent* event = domEventCreate<PrHtmlHashChangeEvent>(type, *init, PrDomEventKind_HashChange);
     event->history = allocZeroed<DomHistoryEventData>();
-    *event->history = DomHistoryEventData{prRawStringCopy(oldUrl), prRawStringCopy(newUrl), false, false};
+    *event->history = DomHistoryEventData{.oldUrl = prRawStringCopy(oldUrl), .newUrl = prRawStringCopy(newUrl)};
     return event;
 }
 
@@ -545,4 +561,40 @@ PrStringView prHtmlHashChangeEventOldUrl(const PrHtmlHashChangeEvent* event) {
 
 PrStringView prHtmlHashChangeEventNewUrl(const PrHtmlHashChangeEvent* event) {
     return prRawStringView(&event->history->newUrl);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// PageTransitionEvent and BeforeUnloadEvent
+
+PrHtmlPageTransitionEvent* PR_NULLABLE prHtmlPageTransitionEventQuery(PrDomEvent* PR_NULLABLE object) {
+    if (object == nullptr || object->kind != PrDomEventKind_PageTransition)
+        return nullptr;
+    return static_cast<PrHtmlPageTransitionEvent*>(object);
+}
+
+PrHtmlPageTransitionEvent* prHtmlPageTransitionEventCreate(PrStringView type, const PrDomEventInit* init,
+        bool persisted) {
+    PrHtmlPageTransitionEvent* event =
+        domEventCreate<PrHtmlPageTransitionEvent>(type, *init, PrDomEventKind_PageTransition);
+    event->history = allocZeroed<DomHistoryEventData>();
+    *event->history = DomHistoryEventData{.persisted = persisted};
+    return event;
+}
+
+bool prHtmlPageTransitionEventPersisted(const PrHtmlPageTransitionEvent* event) {
+    return event->history->persisted;
+}
+
+PrHtmlBeforeUnloadEvent* PR_NULLABLE prHtmlBeforeUnloadEventQuery(PrDomEvent* PR_NULLABLE object) {
+    if (object == nullptr || object->kind != PrDomEventKind_BeforeUnload)
+        return nullptr;
+    return static_cast<PrHtmlBeforeUnloadEvent*>(object);
+}
+
+PrStringView prHtmlBeforeUnloadEventReturnValue(const PrHtmlBeforeUnloadEvent* event) {
+    return prRawStringView(&event->history->returnValue);
+}
+
+void prHtmlBeforeUnloadEventSetReturnValue(PrHtmlBeforeUnloadEvent* event, PrStringView value) {
+    prRawStringReplace(&event->history->returnValue, value);
 }

@@ -11,6 +11,7 @@ pr_library(html INCLUDE include
     src/html_document.cpp
     src/html_error.cpp
     src/html_focus.cpp
+    src/html_form_submission.cpp
     src/html_forms.cpp
     src/html_message.cpp
     src/html_performance.cpp

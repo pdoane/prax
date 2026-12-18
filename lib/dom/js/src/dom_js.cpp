@@ -158,7 +158,8 @@ struct Listener {
 };
 
 void listenerInvoke(void* PR_NULLABLE context, PrDomEvent* event);
-PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* event, bool error);
+PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* event, PrDomEventHandlerCall how,
+    PrRawString* string);
 
 void listenerRetain(void* PR_NULLABLE context) {
     ++static_cast<Listener*>(context)->references;
@@ -581,8 +582,10 @@ void listenerInvoke(void* PR_NULLABLE context, PrDomEvent* event) {
 
 // Calls an event handler's function with the event, as html/#the-event-handler-processing-algorithm does. A Window's
 // handler of an ErrorEvent of type error receives the event's message, filename, lineno, colno and error instead. An
-// exception that the function throws is reported, and the dispatch goes on.
-PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* event, bool error) {
+// OnBeforeUnloadEventHandler's value is converted to a DOMString?, which runs script for an object. An exception that
+// the function or the conversion throws is reported, and the dispatch goes on.
+PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* event, PrDomEventHandlerCall how,
+        PrRawString* string) {
     Listener* handler = static_cast<Listener*>(context);
     DomJs* binding = handler->binding;
     PrJsRealm* realm = binding->realm;
@@ -596,7 +599,7 @@ PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* eve
     PrJsValue args[5] = {eventValue, prJsUndefined(), prJsUndefined(), prJsUndefined(), prJsUndefined()};
     uint32_t count = 1;
     bool ok = true;
-    if (error) {
+    if (how == PrDomEventHandlerCall_Error) {
         constexpr PrStringView kMembers[] = {"message", "filename", "lineno", "colno", "error"};
         for (uint32_t i = 0; ok && i < countOf(kMembers); ++i)
             ok = prJsValueProperty(realm, eventValue, kMembers[i], &args[i]);
@@ -605,12 +608,22 @@ PrDomEventHandlerResult handlerInvoke(void* PR_NULLABLE context, PrDomEvent* eve
     PrJsValue value = prJsUndefined();
     PrDomEventHandlerResult answer = PrDomEventHandlerResult_Other;
     PrJsRealm* reporter = callbackRealm(binding, function);
-    if (ok && prJsCall(realm, function, receiver, args, count, &value)) {
-        if (prJsValueIsBool(value))
-            answer = prJsValueBool(value) ? PrDomEventHandlerResult_True : PrDomEventHandlerResult_False;
-    } else {
-        reportCallbackException(binding, reporter);
+    ok = ok && prJsCall(realm, function, receiver, args, count, &value);
+    if (ok && how == PrDomEventHandlerCall_BeforeUnload) {
+        answer = PrDomEventHandlerResult_Null;
+        PrStringView text = {};
+        if (!prJsValueIsNull(value) && !prJsValueIsUndefined(value)) {
+            ok = prJsValueToString(realm, value, &text);
+            if (ok) {
+                *string = prRawStringCopy(text);
+                answer = PrDomEventHandlerResult_String;
+            }
+        }
+    } else if (ok && prJsValueIsBool(value)) {
+        answer = prJsValueBool(value) ? PrDomEventHandlerResult_True : PrDomEventHandlerResult_False;
     }
+    if (!ok)
+        reportCallbackException(binding, reporter);
     prJsScopeEnd(binding->heap, scope);
     return answer;
 }

@@ -104,8 +104,9 @@ PrRawString urlOrigin(const Url* url);
 // Replaces the list with the pairs parsed from `input` (url/#concept-urlencoded-parser). The URL's query is unchanged.
 void urlSearchParamsParse(UrlSearchParams* params, PrStringView input);
 
-// Returns the list as `application/x-www-form-urlencoded` text (url/#concept-urlencoded-serializer).
-PrRawString urlSearchParamsSerialize(const UrlSearchParams* params);
+// Returns the list as `application/x-www-form-urlencoded` text (url/#concept-urlencoded-serializer), encoded in
+// `charset`, which is its own output charset.
+PrRawString urlSearchParamsSerialize(const UrlSearchParams* params, PrCharset charset);
 
 // Writes the list into the query of the URL that owns it, if any (url/#concept-urlsearchparams-update). An empty list
 // makes the query null.

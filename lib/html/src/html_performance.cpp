@@ -346,7 +346,7 @@ void fillFromReport(PrHtmlPerformanceEntry* entry, const PrHtmlWindow* window, c
         entry->redirectCount = timing.redirectCount;
     }
     bool opaque = report->responseType == PrFetchResponseType_Opaque ||
-        report->responseType == PrFetchResponseType_OpaqueRedirect;
+        report->responseType == PrFetchResponseType_OpaqueRedirect || report->error != PrNetError_None;
     entry->responseStatus = opaque ? 0 : report->responseStatus;
     if (revealTiming) {
         entry->cacheState = timing.cacheState;
@@ -438,7 +438,7 @@ void htmlPerformanceMarkResource(PrHtmlWindow* window, const HtmlResourceReport*
         start = entryTime(window, report->timing.startTime, htmlWindowNow(window));
     entry->startTime = start;
     FetchRevealFlags reveal = 0;
-    if (report->timing.timingAllowPassed)
+    if (report->timing.timingAllowPassed && report->error == PrNetError_None)
         reveal = FetchRevealFlag_Timing | FetchRevealFlag_Redirects;
     fillFromReport(entry, window, report, reveal);
     entry->duration = entry->moments[PrHtmlPerformanceMoment_ResponseEnd] - start;

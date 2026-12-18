@@ -82,6 +82,16 @@ PrDomHtmlCollection* prHtmlFormElementElements(PrHtmlFormElement* element);
 uint32_t prHtmlFormElementLength(PrHtmlFormElement* element);
 PrDomElement* PR_NULLABLE prHtmlFormElementItem(PrHtmlFormElement* element, uint32_t index);
 
+// Submits the form as its submit() method does (html/#dom-form-submit): without firing submit, and without checking its
+// controls' constraints.
+void prHtmlFormElementSubmit(PrHtmlFormElement* element);
+
+// Requests the form's submission as its requestSubmit() method does (html/#dom-form-requestsubmit), from `submitter`,
+// one of its submit buttons, or from the form itself for null. Submit fires at the form first, and a listener may
+// cancel the submission. Returns WrongType for a submitter that is not a submit button, and NotFound for one whose form
+// owner is not the form.
+PrStatus prHtmlFormElementRequestSubmit(PrHtmlFormElement* element, PrHtmlElement* PR_NULLABLE submitter);
+
 // Creates the live list of the form's controls whose name or ID is `name` (html/#radionodelist), or of its img elements
 // of that name or ID if `images` (html/#dom-form-nameditem). The caller destroys the list.
 PrDomNodeList* prHtmlFormElementRadioNodeList(PrHtmlFormElement* element, PrStringView name, bool images);
