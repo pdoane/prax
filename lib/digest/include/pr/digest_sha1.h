@@ -12,16 +12,16 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// The size of a SHA-1 digest in bytes.
-enum { kPrDigestSha1Bytes = 20 };
+// The size in bytes of a SHA-1 digest, and of the blocks that it processes.
+enum { kPrDigestSha1Bytes = 20, kPrDigestSha1BlockBytes = 64 };
 
 // An incremental digest: the state after the complete blocks so far, and the bytes of the partial block.
 // prDigestSha1Begin initializes it, prDigestSha1Update adds bytes, and prDigestSha1End finishes it. A copy continues
 // independently of the original.
 typedef struct PrDigestSha1 {
     uint32_t state[5];
-    uint64_t length;    // total bytes added
-    uint8_t block[64];  // the partial block, in its first length % 64 bytes
+    uint64_t length;                            // total bytes added
+    uint8_t block[kPrDigestSha1BlockBytes];     // the partial block, in its first length % kPrDigestSha1BlockBytes
 } PrDigestSha1;
 
 // Initializes an empty digest.

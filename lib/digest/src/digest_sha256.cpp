@@ -10,8 +10,6 @@ namespace pr_impl {
 
 namespace {
 
-static_assert(kPrDigestSha256BlockBytes == kDigestBlockBytes);
-
 // The round constants (FIPS 180-4 section 4.2.2).
 constexpr uint32_t kRound[64] = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
@@ -82,11 +80,11 @@ void prDigestSha256Begin(PrDigestSha256* sha) {
 }
 
 void prDigestSha256Update(PrDigestSha256* sha, PrByteView bytes) {
-    digestBlockUpdate(sha->state, sha->length, sha->block, bytes, compress);
+    digestBlockUpdate<kPrDigestSha256BlockBytes>(sha->state, sha->length, sha->block, bytes, compress);
 }
 
 void prDigestSha256End(PrDigestSha256* sha, uint8_t out[PR_NONNULL kPrDigestSha256Bytes]) {
-    digestBlockEnd(sha->state, sha->length, sha->block, DigestLengthOrder_Big, compress);
+    digestBlockEnd<kPrDigestSha256BlockBytes>(sha->state, sha->length, sha->block, DigestLengthOrder_Big, compress);
     for (uint32_t i = 0; i < 8; ++i)
         prMemWriteBeU32(out + 4 * i, sha->state[i]);
 }

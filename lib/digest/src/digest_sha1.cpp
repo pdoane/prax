@@ -67,11 +67,11 @@ void prDigestSha1Begin(PrDigestSha1* sha) {
 }
 
 void prDigestSha1Update(PrDigestSha1* sha, PrByteView bytes) {
-    digestBlockUpdate(sha->state, sha->length, sha->block, bytes, compress);
+    digestBlockUpdate<kPrDigestSha1BlockBytes>(sha->state, sha->length, sha->block, bytes, compress);
 }
 
 void prDigestSha1End(PrDigestSha1* sha, uint8_t out[PR_NONNULL kPrDigestSha1Bytes]) {
-    digestBlockEnd(sha->state, sha->length, sha->block, DigestLengthOrder_Big, compress);
+    digestBlockEnd<kPrDigestSha1BlockBytes>(sha->state, sha->length, sha->block, DigestLengthOrder_Big, compress);
     for (uint32_t i = 0; i < 5; ++i)
         prMemWriteBeU32(out + 4 * i, sha->state[i]);
 }

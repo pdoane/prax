@@ -79,11 +79,11 @@ void prDigestMd5Begin(PrDigestMd5* md5) {
 }
 
 void prDigestMd5Update(PrDigestMd5* md5, PrByteView bytes) {
-    digestBlockUpdate(md5->state, md5->length, md5->block, bytes, compress);
+    digestBlockUpdate<kPrDigestMd5BlockBytes>(md5->state, md5->length, md5->block, bytes, compress);
 }
 
 void prDigestMd5End(PrDigestMd5* md5, uint8_t out[PR_NONNULL kPrDigestMd5Bytes]) {
-    digestBlockEnd(md5->state, md5->length, md5->block, DigestLengthOrder_Little, compress);
+    digestBlockEnd<kPrDigestMd5BlockBytes>(md5->state, md5->length, md5->block, DigestLengthOrder_Little, compress);
     for (uint32_t i = 0; i < 4; ++i)
         prMemWriteLeU32(out + 4 * i, md5->state[i]);
 }
