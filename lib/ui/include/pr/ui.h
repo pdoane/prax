@@ -320,6 +320,11 @@ typedef uint8_t PrUiPortalKind;
 // A portal with `holdsWheel` is transient, like a menu, a select's list or a popover. While it shows, the wheel scrolls
 // only within it or portals opened after it, and scrolls nothing elsewhere, as with macOS menus, so whatever the portal
 // is anchored to stays in place.
+//
+// A portal's `owner` is the node that it belongs to, such as the control that opens a menu or the menu item that opens
+// a submenu, or none. A press inside the portal is a press within the owner and the owner's ancestors too
+// (prUiPressedOutside), so that a press in a submenu does not dismiss the menus that it opened from, and a popover
+// holds a select whose list floats out of it. Hover is the pointer's alone, and stays within the portal.
 typedef struct PrUiPortalDesc {
     PrUiPortalKind kind;
     PrUiViewport parent;
@@ -328,6 +333,7 @@ typedef struct PrUiPortalDesc {
     bool modal;
     bool holdsWheel;
     PrLayoutStyleIndex cover;
+    PrLayoutNode owner;
 } PrUiPortalDesc;
 
 // Creates the round's portal of `key`, which must be unique among the context's portals, with input `flags`, and
@@ -421,6 +427,12 @@ bool prUiLocalPoint(const PrUi* ui, PrLayoutNode node, PrVec2 point, PrVec2* out
 // Returns true if the pointer is over the node or one of its descendants in the current round.
 bool prUiIsHovered(const PrUi* ui, PrLayoutNode node);
 
+// Returns the node that takes the pointer at `point`, in px of `viewport`, in the committed tree, as the context routes
+// the pointer: the topmost node there that lets the pointer through neither itself nor through an ancestor, so that the
+// overlay passes it to what is beneath it. Returns kPrLayoutNodeNone where no node takes it, as where an application
+// shows content of its own under the context's nodes.
+PrLayoutNode prUiNodeAt(const PrUi* ui, PrUiViewport viewport, PrVec2 point);
+
 // Returns how many milliseconds the pointer has stayed over the node or its descendants, or zero if it is not over
 // them.
 double prUiHoverMilliseconds(const PrUi* ui, PrLayoutNode node);
@@ -477,7 +489,8 @@ PrAppModifierFlags prUiModifiers(const PrUi* ui);
 // multi-click (PrAppPointerEvent::clicks) and it lands on the node that captured the press before it.
 uint32_t prUiPressCount(const PrUi* ui, uint8_t button);
 
-// Returns true if `button` was pressed in the current round outside the node and its descendants.
+// Returns true if `button` was pressed in the current round outside the node, its descendants, and the portals that
+// they own (PrUiPortalDesc::owner).
 bool prUiPressedOutside(const PrUi* ui, PrLayoutNode node, uint8_t button);
 
 // Returns how many auto-repeat ticks occurred in the current round while the node held a press of `button`. The first

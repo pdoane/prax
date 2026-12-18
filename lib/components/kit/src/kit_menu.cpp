@@ -288,8 +288,8 @@ PR_NO_PADDING_END
 // Creates a popup portal that takes `flags`, and returns the node in it in `look`, at least `minWidth` px wide. The
 // portal opens `offset` from the bottom left corner of `anchor`, in px of viewport `parent`, or above the anchor if it
 // does not fit below, and slides to stay in view.
-PrLayoutNode floating(PrKit& kit, PrUiKey key, PrUiFlags flags, PrUiViewport parent, PrRect anchor, PrVec2 offset,
-        FloatLook look, float minWidth) {
+PrLayoutNode floating(PrKit& kit, PrLayoutNode from, PrUiKey key, PrUiFlags flags, PrUiViewport parent, PrRect anchor,
+        PrVec2 offset, FloatLook look, float minWidth) {
     // A panel is transient, as a menu, a select's list or a popover is, and holds the wheel while it shows, so that
     // what it opened from stays beside it.
     PrUiPortalDesc desc{
@@ -303,6 +303,7 @@ PrLayoutNode floating(PrKit& kit, PrUiKey key, PrUiFlags flags, PrUiViewport par
             .offset = offset,
         },
         .holdsWheel = look == FloatLook_Panel,
+        .owner = from,
     };
     PrLayoutNode portal = prUiPortal(kit.ui, key, &desc, flags);
     PrLayoutNode node = prLayoutTreeFrameElement(kit.tree, portal, 0, 0);
@@ -546,7 +547,7 @@ PrLayoutNode prKitPopover(PrKit* kit, PrLayoutNode trigger, PrKitPopover popover
         state.portal = kPrLayoutNodeNone;
         return kPrLayoutNodeNone;
     }
-    PrLayoutNode node = floating(*kit, floatKey(*kit, trigger, FloatKind_Popover, popover.key), 0,
+    PrLayoutNode node = floating(*kit, trigger, floatKey(*kit, trigger, FloatKind_Popover, popover.key), 0,
         prUiNodeViewport(kit->ui, trigger), boundsOf(*kit, trigger), style.offset, FloatLook_Panel, style.minWidth);
     if (state.portal != node)
         prUiKeyPressed(kit->ui, node, PrAppKey_Escape, 0);
@@ -788,7 +789,7 @@ PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu me
         return kPrLayoutNodeNone;
     }
     PrRect at{state.point.x, state.point.y, state.point.x, state.point.y};
-    PrLayoutNode portal = floating(*kit, floatKey(*kit, host, FloatKind_Context, menu.key), 0, state.viewport, at,
+    PrLayoutNode portal = floating(*kit, host, floatKey(*kit, host, FloatKind_Context, menu.key), 0, state.viewport, at,
         PrVec2{}, FloatLook_Panel, 0);
     if (state.portal != portal)
         prUiKeyPressed(ui, portal, PrAppKey_Escape, 0);
@@ -806,7 +807,7 @@ PrLayoutNode prKitTooltip(PrKit* kit, PrLayoutNode anchor, PrKitTooltip tooltip)
         prUiRequestFrame(ui);
         return kPrLayoutNodeNone;
     }
-    PrLayoutNode node = floating(*kit, floatKey(*kit, anchor, FloatKind_Tooltip, tooltip.key),
+    PrLayoutNode node = floating(*kit, anchor, floatKey(*kit, anchor, FloatKind_Tooltip, tooltip.key),
         PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent, prUiNodeViewport(ui, anchor), boundsOf(*kit, anchor),
         PrVec2{0, kPrKitSpace2}, FloatLook_Tooltip, 0);
     PrKitTextStyle text{.role = PrKitTextRole_BodySmall, .wrap = PrKitWrap_Nowrap, .preserve = true};
@@ -824,7 +825,7 @@ PrLayoutNode prKitDragGhost(PrKit* kit, PrKitDragGhost ghost) {
     if (payload == nullptr || !prUiPointer(kit->ui, &viewport, &pointer))
         return kPrLayoutNodeNone;
     PrRect at{pointer.x, pointer.y, pointer.x, pointer.y};
-    PrLayoutNode node = floating(*kit, floatKey(*kit, payload->source, FloatKind_Ghost, ghost.key),
+    PrLayoutNode node = floating(*kit, payload->source, floatKey(*kit, payload->source, FloatKind_Ghost, ghost.key),
         PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent, viewport, at,
         PrVec2{kPrKitSpace6, kPrKitSpace6 - kPrKitHeightSm / 2}, FloatLook_Ghost, 0);
     if (ghost.icon != PrIconKind_None)
