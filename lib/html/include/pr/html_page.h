@@ -266,15 +266,12 @@ typedef struct PrHtmlHost {
     // in its top-level page's history and ignores this member.
     PrHtmlSessionHistory* PR_NULLABLE sessionHistory;
 
-    // The monotonic clock, in milliseconds, that the window's timers, animation frames and animations run on. It never
-    // goes back. If null, the system's clock is used. A host that steps a clock of its own runs the event loop
-    // deterministically.
-    double (*PR_NULLABLE now)(void* PR_NULLABLE context);
-
-    // The wall clock that the window's dates read, in milliseconds since 1970 (prHtmlWindowCurrentTime). If null, it is
-    // the wall time of the window's time origin plus the time since then on `now`. A host that steps `now` gives a wall
-    // clock that also moves while a script runs, so that a script that waits on dates in a loop ends.
-    double (*PR_NULLABLE wallNow)(void* PR_NULLABLE context);
+    // The clock that the window's timers, animation frames and animations run on, by its monotonic time, and that its
+    // dates read, by its system time (prHtmlWindowCurrentTime). It must outlive the page. If null, it is the agent's
+    // (prDomAgentCreate), and a host that gives no agent gives a clock. A host that steps a clock of its own runs the
+    // event loop deterministically, and gives a system time that also moves while a script runs, so that a script that
+    // waits on dates in a loop ends.
+    const PrClock* PR_NULLABLE clock;
 
     // Which animation frames the event loop runs. An iframe's page uses the value from its own host.
     PrHtmlAnimationFrames animationFrames;
@@ -290,22 +287,21 @@ typedef struct PrHtmlHost {
     void (*PR_NULLABLE rendered)(void* PR_NULLABLE context, PrHtmlPage* page);
 } PrHtmlHost;
 
-// Returns the default host, with every member null. Its navigator compatibility mode is
-// PrHtmlNavigatorCompatibilityMode_Gecko, which names no vendor. It runs no scripts.
-static inline PrHtmlHost prHtmlHostDefault(void) {
-    PrHtmlHost value = {.navigatorCompatibilityMode = PrHtmlNavigatorCompatibilityMode_Gecko};
+// Returns the default host on `clock` (PrHtmlHost::clock), with every other member null. Its navigator compatibility
+// mode is PrHtmlNavigatorCompatibilityMode_Gecko, which names no vendor. It runs no scripts.
+static inline PrHtmlHost prHtmlHostDefault(const PrClock* PR_NULLABLE clock) {
+    PrHtmlHost value = {.clock = clock, .navigatorCompatibilityMode = PrHtmlNavigatorCompatibilityMode_Gecko};
     return value;
 }
 
 // Creates the Window and its initial Document without executing scripts. The page owns the Window, everything that the
-// Window owns, and the pages of its iframes. The page holds a reference to its document, and copies `host`. A null host
-// disables scripting.
-PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* PR_NULLABLE host);
+// Window owns, and the pages of its iframes. The page holds a reference to its document, and copies `host`.
+PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* host);
 
 // Creates the page of the new top-level browsing context that `opening` requests, as prHtmlPageCreate does. Call it
 // only from within PrHtmlHost::openWindow. Unless the context has no opener, its initial about:blank has the opener's
 // origin. The page runs on the agent of the page that opened it, and `host`'s agent is ignored.
-PrHtmlPage* prHtmlPageOpen(const PrHtmlHost* PR_NULLABLE host, const PrHtmlWindowOpening* opening);
+PrHtmlPage* prHtmlPageOpen(const PrHtmlHost* host, const PrHtmlWindowOpening* opening);
 
 // Destroys the page and its Window. First destroys the runtime of the Window's scripts, and every object that refers to
 // the Window, such as an event targeted at it. The document lives on while references to it remain. The scripts that
@@ -330,6 +326,9 @@ PrHtmlPage* PR_NULLABLE prHtmlWindowPage(PrHtmlWindow* window);
 // Returns the agent whose event loop runs the page's tasks (prDomAgentRunTask). This is the host's agent, or the one
 // that the page created.
 PrDomAgent* prHtmlPageAgent(PrHtmlPage* page);
+
+// Returns the clock that the page's windows run on (PrHtmlHost::clock).
+const PrClock* prHtmlPageClock(const PrHtmlPage* page);
 
 // Parses `source` into a new Document at `url`, runs its scripts, and fires the Window's load event. `headers` are the
 // response's headers, or null for none. The XML parser parses an XML MIME type (mimesniff/#xml-mime-type). Another
@@ -493,8 +492,8 @@ bool prHtmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec exten
 void prHtmlPresentationStart(PrCssPresentation* presentation, PrLayoutVec extent);
 
 // Returns the time on the host's clock at which the Window's timeline starts (hr-time-3/#sec-time-origin). The
-// timeline's time, which the presentation's animations run on, is the clock's time minus this value.
-double prHtmlPageTimeOrigin(PrHtmlPage* page);
+// timeline's time, which the presentation's animations run on, is the milliseconds from this time.
+PrClockTime prHtmlPageTimeOrigin(PrHtmlPage* page);
 
 // Returns the URL of the icon that represents the window's document (html/#rel-icon), which a host fetches and shows
 // beside the page's title. It is the last link in tree order whose rel holds icon, skipping a link whose type the

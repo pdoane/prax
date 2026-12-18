@@ -257,11 +257,11 @@ bool openDraft(Courier& c, PrMailCompose kind, const PrMimeMessage* PR_NULLABLE 
     if (c.draft.messageId.isEmpty())
         newMessageId(c.draft, own);
     if (c.draft.date.year == 0) {
-        PrTimeSystem now = prTimeSystemNow();
+        PrTimeSystem now = prClockSystemNow(c.clock);
         c.draft.date = localTime(c, now);
     }
     c.draftSaved.clear();
-    c.draftSavedAt = prTimeMonotonicMilliseconds();
+    c.draftSavedAt = prClockNow(c.clock);
     PrTextEditorDocumentDesc desc{.text = c.draft.body, .name = "message.txt"};
     if (prTextEditorDocumentCreate(c.editor, &desc, &c.draftText) != PrStatus_Ok) {
         c.draft = Draft{};
@@ -290,7 +290,7 @@ void sendDraft(Courier& c) {
     }
     const Account& account = *chosen;
     PrMimeAddress from = {.name = account.name, .address = account.address, .group = ""};
-    PrTimeSystem now = prTimeSystemNow();
+    PrTimeSystem now = prClockSystemNow(c.clock);
     PrStringView address = account.address;
     PrStringView domain = prStringFrom(address, prStringFindByte(address, '@') + 1);
     WrittenDraft message;
@@ -329,7 +329,7 @@ void sendDraft(Courier& c) {
 }
 
 bool saveDraft(Courier& c, ProblemSource source, String* PR_NULLABLE why) {
-    c.draftSavedAt = prTimeMonotonicMilliseconds();
+    c.draftSavedAt = prClockNow(c.clock);
     auto unsaved = [&](PrStringView reason) {
         if (why != nullptr)
             *why = String(reason);
@@ -371,16 +371,13 @@ bool saveDraft(Courier& c, ProblemSource source, String* PR_NULLABLE why) {
     return true;
 }
 
-void autosaveDraft(Courier& c, double time) {
+void autosaveDraft(Courier& c) {
     if (!c.composing)
         return;
-    double since = prTimeMonotonicMilliseconds() - c.draftSavedAt;
-    if (since >= kAutosaveSeconds * 1000) {
+    if (prClockElapsed(c.clock, c.draftSavedAt) >= kAutosaveMilliseconds)
         saveDraft(c, ProblemSource_Background);
-        since = 0;
-    }
     if (c.ui != nullptr)
-        prUiRequestFrameAt(c.ui, time + (kAutosaveSeconds * 1000 - since) / 1000);
+        prUiRequestFrameAt(c.ui, c.draftSavedAt + kAutosaveMilliseconds);
 }
 
 void closeDraft(Courier& c) {

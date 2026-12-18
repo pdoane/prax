@@ -6,6 +6,7 @@
 #include "pr/audio.h"
 #include "pr/backend.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -28,9 +29,10 @@ typedef uint8_t PrAudioOutputBackend;
 // includes.
 const PrBackendInterface* prAudioOutputSelectInterface(void);
 
-// Creates an audio output of `format` with `backend`. Returns null if the build does not include the backend, or if the
-// backend fails to start, as it does on a system without an output device.
-PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrAudioFormat format);
+// Creates an audio output of `format` with `backend`, whose time is on `clock`, which must outlive it. Returns null if
+// the build does not include the backend, or if the backend fails to start, as it does on a system without an output
+// device.
+PrAudioOutput* PR_NULLABLE prAudioOutputCreate(PrAudioOutputBackend backend, PrAudioFormat format, const PrClock* clock);
 
 #if defined(__cplusplus)
 }

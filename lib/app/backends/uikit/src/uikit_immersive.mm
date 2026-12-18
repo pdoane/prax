@@ -49,7 +49,7 @@ void opened(void* renderer) {
         return;
     PrAppEvent event{};
     event.kind = PrAppEventKind_ImmersiveOpened;
-    event.time = uiKitUptime();
+    event.time = uiKitNow();
     event.immersive.native = renderer;
     [host deliver:event to:nullptr];
 }

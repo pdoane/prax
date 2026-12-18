@@ -97,7 +97,7 @@ constexpr uint32_t kMaxResponseBytes = 512u << 20;
 constexpr uint32_t kMaxResponseText = 16u << 20;
 
 // How long the server may stay silent while the client waits on it, unless the client's owner says otherwise.
-constexpr double kDefaultTimeoutSeconds = 60;
+constexpr double kDefaultTimeoutMilliseconds = 60000;
 
 void appendNumber(PrTextBuffer* out, uint64_t number) {
     prTextBufferAppendU64(out, number, 10);
@@ -552,7 +552,7 @@ PrImapClient* prImapClientCreate(const PrImapClientDesc* desc) {
     client->stream = desc->stream;
     client->event = desc->event;
     client->context = desc->context;
-    client->timeout = desc->timeout > 0 ? desc->timeout : kDefaultTimeoutSeconds;
+    client->timeout = desc->timeout > 0 ? desc->timeout : kDefaultTimeoutMilliseconds;
     client->timer = prNetTimerCreate(desc->net, silent, static_cast<ImapClient*>(client));
     prNetStreamSetEvent(desc->stream, onStream, static_cast<ImapClient*>(client));
     watch(client);

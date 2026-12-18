@@ -30,6 +30,7 @@ struct TextEditorServer {
     PrLspClient* client;
     PrRawString message;              // what the server last asked the user to see (window/showMessage), or empty
     RawArray<uint8_t> chunk;
+    PrClockTime endBy;                // once the server ends, the time by which it must have exited
 };
 
 // Starts the server of `config` for the workspace at `root` by `launcher`, whose threads wake `app`. A program that
@@ -37,7 +38,14 @@ struct TextEditorServer {
 TextEditorServer* textEditorServerCreate(const TextEditorServerConfig& config, uint32_t index, PrStringView root,
     PrProcessLauncher* PR_NULLABLE launcher, PrApp* PR_NULLABLE app);
 
-// Asks the server to exit, waits a short time for it to, and frees it. A server that has not exited by then ends.
+// Asks the server to exit, which it has until a short time after `now` to do (textEditorServerEnded).
+void textEditorServerEnd(TextEditorServer* server, PrClockTime now);
+
+// Pumps a server that textEditorServerEnd ended, and returns true once it exited or its time to passed by `now`, when
+// it is ready to destroy.
+bool textEditorServerEnded(TextEditorServer* server, PrClockTime now);
+
+// Frees the server, and ends its process at once if it still runs.
 void textEditorServerDestroy(TextEditorServer* server);
 
 // Gives the client what the process sent. Returns true if anything arrived.

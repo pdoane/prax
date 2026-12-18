@@ -108,6 +108,7 @@ struct Terminal {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
@@ -238,7 +239,7 @@ void reapWindows(Terminal& t) {
 // Sets the texture cache's time. If this window has already begun a frame since the last trim, trims the cache and
 // starts a new period for every window. If the trim cancelled a realization that was waiting, a window that has not
 // drawn since the last trim may have asked for it, and is asked for a frame.
-void beginWindowFrame(Terminal& t, Window& w, double time) {
+void beginWindowFrame(Terminal& t, Window& w, PrClockTime time) {
     prTextureCacheSetTime(t.textures, time);
     if (w.framed) {
         bool anyCancelled = prTextureCacheTrim(t.textures);
@@ -285,9 +286,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterPresent(w.presenter, &present);
     PrAppOutput output = prUiOutput(w.ui);
     // An animated image changes at a known time, so the window requests a frame for then.
-    double next = prTextureCacheNextFrame(t.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(t.textures));
     reapWindows(t);
     return output;
 }
@@ -327,8 +326,8 @@ TerminalWindow* PR_NULLABLE openTerminalWindow(void* PR_NULLABLE context,
     w->terminal = &t;
     PrLayoutTreeDesc treeDesc{.shaper = t.shaper};
     w->tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = t.clock, .canvasFilled = true};
     w->compositor = prLayoutCompositorCreate(&compositorDesc);
     w->list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = w->tree, .compositor = w->compositor};
@@ -389,6 +388,7 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    t.clock = prAppClock(app);
     t.resources = prResourcesCreate(PrResourceBackend_Default);
     if (t.resources == nullptr) {
         printError("terminal: the program has no resources\n");
@@ -410,9 +410,10 @@ bool start(void* context, PrApp* app) {
     t.images = prImageCodecSetCreate(&png, 1);
     t.glyphs = prSvgGlyphDecoderCreate(t.images, t.compress, t.textures);
     t.commands = prCommandRegistryCreate();
-    t.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    t.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, t.clock) : nullptr;
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = t.clock,
         .name = "terminal",
         .commands = t.commands,
         .net = t.net,
@@ -434,6 +435,7 @@ bool start(void* context, PrApp* app) {
     t.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     TerminalApp& model = t.model;
     model.app = t.app;
+    model.clock = t.clock;
     model.host = TerminalHost{.open = openTerminalWindow, .close = closeTerminalWindow, .context = &t};
     model.fonts = t.fonts;
     model.shaper = t.shaper;

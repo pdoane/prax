@@ -227,6 +227,7 @@ target_link_libraries(intl_features PRIVATE prax::app prax::app_select prax::dat
                                             prax::date_time prax::core_cpp prax::task)
 target_link_libraries(intl_features PRIVATE prax::text_select)
 target_link_libraries(intl_features PRIVATE prax::task_select)
+target_link_libraries(intl_features PRIVATE prax::clock)
 target_link_libraries(intl_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(intl_features PRIVATE prax::file prax::file_select prax::resource_select)
 
@@ -283,7 +284,7 @@ target_link_libraries(agent_harness_conversation PUBLIC prax::date_time prax::fi
                                                         prax::text prax::draw prax::app prax::core prax::core_cpp
                                                  PRIVATE pr_warnings)
 target_link_libraries(agent_harness_conversation PRIVATE prax::date_time prax::tls_select)
-target_link_libraries(agent_harness_conversation PRIVATE prax::net_select)
+target_link_libraries(agent_harness_conversation PUBLIC prax::clock PRIVATE prax::net_select)
 target_link_libraries(agent_harness_conversation PRIVATE prax::http_select)
 pr_example(agent_harness
     agent_harness/agent_harness.cpp
@@ -336,7 +337,7 @@ pr_resources(incremental
 # its tests link.
 add_library(word_guess_game STATIC word_guess/word_guess_game.cpp)
 target_include_directories(word_guess_game PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(word_guess_game PUBLIC prax::core_cpp PRIVATE pr_warnings)
+target_link_libraries(word_guess_game PUBLIC prax::clock prax::core_cpp PRIVATE pr_warnings)
 pr_example(word_guess
     word_guess/main.cpp
     word_guess/word_guess_view.cpp

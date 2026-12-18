@@ -323,8 +323,8 @@ bool generate(AppState& state);
 // Stops the run that the server is running.
 void interruptRun(AppState& state);
 
-// Takes the server's events and the landed model surveys into the state, and moves the held events on by `dt` seconds.
-// Called once per frame, before the build.
+// Takes the server's events and the landed model surveys into the state, and moves the held events on by `dt`
+// milliseconds. Called once per frame, before the build.
 void pumpEvents(AppState& state, double dt);
 
 // Returns the job that the status bar reports: the running job, or else the next pending one, or null.

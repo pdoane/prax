@@ -65,7 +65,7 @@ struct HarnessCounters {
     double performanceInstructions; // the part of `instructions` retired on performance cores
     double performanceCycles;
     double energy;                  // millijoules
-    double millis;                  // on the monotonic clock
+    double millis;                  // on the system's clock, from the process's first reading
     double gpu;                     // milliseconds that a device spent executing, if the caller counts them
     double cpu;                     // milliseconds that the process's threads ran on cores, summed over the threads
     double collections;             // a collector's collections, if the caller counts them (HarnessCollectedFn)

@@ -204,8 +204,10 @@ void tellSetStatus(PrCssFontFaceSet* set) {
 
 // Fires the font load event `type` at the set (css-font-loading-3/#fire-a-font-load-event), naming `faces`.
 void fireLoadEvent(PrCssFontFaceSet* set, PrStringView type, const RawArray<PrCssFontFace* PR_NONNULL>* PR_NULLABLE faces) {
+    PrDomEventInit init = prDomEventInitDefault();
+    init.timeStamp = domDocumentNow(set->document);
     PrCssFontFaceSetLoadEvent* event =
-        domEventCreate<PrCssFontFaceSetLoadEvent>(type, prDomEventInitDefault(), PrDomEventKind_FontFaceSetLoad);
+        domEventCreate<PrCssFontFaceSetLoadEvent>(type, init, PrDomEventKind_FontFaceSetLoad);
     event->trusted = true;
     if (faces != nullptr)
         cssFontFaceSetLoadEventSetFaces(event, faces->data, faces->count);

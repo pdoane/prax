@@ -4,12 +4,15 @@
 #include "pr/string_ops.h"
 #include "pr/xhr.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestXhrCApi(void);
 
 namespace pr_impl {
 
+using namespace harness;
 using namespace pr;
 
 namespace {
@@ -40,6 +43,7 @@ struct TestClient {
     PrXhrClient client() {
         return PrXhrClient{
             .context = this,
+            .now = [](void*) { return prClockNow(manualClock()); },
             .baseUrl = [](void*) { return prRawStringCopy("https://example.com/dir/page.html"); },
             .fetch = [](void* context, const PrFetchClientRequest* request, PrFetchResultFn done, void* doneContext) -> PrStatus {
                 TestClient* client = static_cast<TestClient*>(context);
@@ -171,6 +175,7 @@ TEST_CASE("the public headers compile as C") {
 
 TEST_CASE("a progress event reports the values that it was created with, and nothing by default") {
     PrXhrProgressEventInit init = prXhrProgressEventInitDefault();
+    init.event.timeStamp = manualTime(0);
     init.lengthComputable = true;
     init.loaded = 3;
     init.total = 10;
@@ -181,7 +186,9 @@ TEST_CASE("a progress event reports the values that it was created with, and not
     CHECK(prXhrProgressEventTotal(event) == 10);
     prDomEventRelease(prXhrProgressEventAsEvent(event));
 
-    PrXhrProgressEvent* empty = prXhrProgressEventCreate("load", nullptr);
+    PrXhrProgressEventInit unset = prXhrProgressEventInitDefault();
+    unset.event.timeStamp = manualTime(0);
+    PrXhrProgressEvent* empty = prXhrProgressEventCreate("load", &unset);
     CHECK(!prXhrProgressEventLengthComputable(empty));
     CHECK(prXhrProgressEventLoaded(empty) == 0);
     prDomEventRelease(prXhrProgressEventAsEvent(empty));

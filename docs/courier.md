@@ -14,7 +14,7 @@ The invariants hold through any of these, alone or together:
 - A request to close, from the user or the system, at any moment.
 - The process killed at any moment.
 
-Out of scope: text typed into an open draft in the last `kAutosaveSeconds` before the process is killed or the power
+Out of scope: text typed into an open draft in the last `kAutosaveMilliseconds` before the process is killed or the power
 fails; and how anything looks.
 
 ## Invariants
@@ -22,7 +22,7 @@ fails; and how anything looks.
 A change that breaks one is wrong whatever else it gains. The tests are in `apps/courier/tests`.
 
 - **C1 A draft reaches the store.** An open draft that changed is written to the store as a Drafts handoff within
-  `kAutosaveSeconds`, and when it closes. A draft whose From changes to another account is written as that account's
+  `kAutosaveMilliseconds`, and when it closes. A draft whose From changes to another account is written as that account's
   handoff, and Courier asks the old account's session to delete its copies.
 - **C2 Closing loses nothing silently.** Courier closes at once if the store holds the open draft's latest text and all
   of its attached files. Otherwise it says what closing would lose, and closes only if the user agrees.

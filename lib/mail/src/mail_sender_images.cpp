@@ -463,6 +463,5 @@ PrMailSenderImageState prMailSenderImageRead(PrStorage* cache, PrStringView key,
 }
 
 void prMailSenderImageWrite(PrStorage* cache, PrStringView key, PrByteView bytes) {
-    uint64_t life = uint64_t(kPrMailSenderImageLife) * kPrTimeSystemTicksPerSecond;
-    prStorageWrite(cache, key, bytes, PrTimeSystem{prTimeSystemNow().ticks + life});
+    prStorageWrite(cache, key, bytes, prTimeSystemAdd(prClockSystemNow(prStorageClock(cache)), kPrMailSenderImageLife));
 }

@@ -62,12 +62,9 @@ PrStringView fileName(PrStringView path) {
 bool parseArguments(Span<const PrStringView> arguments, Invocation* out) {
     Array<PrStringView> paths;
     for (PrStringView argument : arguments) {
-        if (argument == "--trace")
-            out->trace = true;
-        else if (argument.size != 0 && argument.data[0] == '-')
+        if (argument.size != 0 && argument.data[0] == '-')
             return false;
-        else
-            paths.push(argument);
+        paths.push(argument);
     }
     if (paths.count() == 2) {
         out->task = Task_Compare;

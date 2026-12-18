@@ -32,9 +32,9 @@ typedef void (*PrFetchInterceptRequestFn)(void* PR_NULLABLE context, PrFetchInte
 typedef struct PrFetchInterceptDesc {
     PrNet* net;                 // runs the fetches on its loop
 
-    // The clock for the fetches' timings. If none is given, the next fetcher's clock is used, or the system's monotonic
-    // clock if there is no next fetcher.
-    PrFetchClock clock;
+    // The clock for the fetches' timings, which must outlive the fetcher. If none is given, the next fetcher's is used,
+    // or the network's (prNetClock) if there is no next fetcher.
+    const PrClock* PR_NULLABLE clock;
 
     // Called with each request and `context`.
     PrFetchInterceptRequestFn request;

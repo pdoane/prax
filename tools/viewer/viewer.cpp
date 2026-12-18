@@ -46,14 +46,14 @@
 // "Prax SVG"), the window opens in comparison, at `--zoom <percent>` of the natural size rather than fitted, shown as
 // `--look side`, `flip` or `difference`. While the figures are not settled, the viewer's frames are settling
 // (PrAppOutput::settling), so that automation's commands answer once they are, and app.screenshot then takes the
-// settled frame, the controls included. The figures settle only while the clock stands, as `--time` or app.clock.pause
-// stands it. `--tour <passes>` turns through every document that many times, one per frame, and quits. `--rendering
-// back-to-back` opens rendering back to back, as B does, and `--rendering paced` paced by the display. `--present hdr`
-// opens presenting in half floats, as H does, and `--present sdr` in 8 bits. `--wpt-server <http port> <https port>`
-// loads WPT's reftests over HTTP from WPT's server (tools/suite/wpt/wpt_serve.py), which `./dev.sh viewer` starts, and
-// the WPT collection is listed only with it. `--third-party-server <http port>` loads the other pages of third_party
-// from an HTTP server that serves the directory at its root, which `./dev.sh viewer` starts too. With PR_VIEWER_PROFILE
-// set, which prints each frame's phases, the tour measures what moving between documents costs.
+// settled frame, the controls included. The figures settle only while the clock stands, as `--time` stands it. `--tour
+// <passes>` turns through every document that many times, one per frame, and quits. `--rendering back-to-back` opens
+// rendering back to back, as B does, and `--rendering paced` paced by the display. `--present hdr` opens presenting in
+// half floats, as H does, and `--present sdr` in 8 bits. `--wpt-server <http port> <https port>` loads WPT's reftests
+// over HTTP from WPT's server (tools/suite/wpt/wpt_serve.py), which `./dev.sh viewer` starts, and the WPT collection is
+// listed only with it. `--third-party-server <http port>` loads the other pages of third_party from an HTTP server that
+// serves the directory at its root, which `./dev.sh viewer` starts too. With PR_VIEWER_PROFILE set, which prints each
+// frame's phases, the tour measures what moving between documents costs.
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -77,6 +77,7 @@
 
 #include "tools/harness/compare.h"
 #include "tools/harness/draw_renderers.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/viewer/documents.h"
@@ -1038,20 +1039,19 @@ void applyZoom(Viewer& v) {
 
 // Returns the controls' output with the frames that the shown pages want, and with the output of the page that holds
 // the keyboard, where its pane shows it.
-PrAppOutput pageOutput(Viewer& v, const PrAppOutput& controls, double time) {
-    // Each page that a pane shows runs on the system's clock, and wants frames as it loads and changes. Its pane
-    // renders it again then.
+PrAppOutput pageOutput(Viewer& v, const PrAppOutput& controls, PrClockTime time) {
+    // Each page that a pane shows runs on the app's clock, and wants frames as it loads and changes. Its pane renders
+    // it again then.
     PrAppOutput panel = controls;
     for (uint32_t i = 0; i < 2; ++i) {
         const PaneSource& shown = v.panes[i]->source();
         if (shown.loaded == nullptr || !paneShown(v, i))
             continue;
         PrAppOutput page = output(*shown.loaded, v.window, time);
-        if (page.wantsFrame || page.frameTime != 0)
+        if (page.wantsFrame || !prClockTimeIsNone(page.frameTime))
             v.panes[i]->touch();
         panel.wantsFrame = panel.wantsFrame || page.wantsFrame;
-        if (page.frameTime != 0 && (panel.frameTime == 0 || page.frameTime < panel.frameTime))
-            panel.frameTime = page.frameTime;
+        panel.frameTime = prClockTimeEarliest(panel.frameTime, page.frameTime);
     }
     uint32_t index = v.pagePane;
     if (!v.pageKeys)
@@ -1062,7 +1062,7 @@ PrAppOutput pageOutput(Viewer& v, const PrAppOutput& controls, double time) {
     PrAppOutput page = prAppOutputPlaced(output(*source.loaded, v.window, time), PrVec2{source.at.left, source.at.top},
         v.choices.zoom);
     // A caret that blinks changes the page's render.
-    if (page.wantsFrame || page.frameTime != 0)
+    if (page.wantsFrame || !prClockTimeIsNone(page.frameTime))
         v.panes[index]->touch();
     return prAppOutputMerge(panel, page, inside(source.at, v.pointerX, v.pointerY));
 }
@@ -1468,14 +1468,15 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
 
 // Opens the host, the viewer's window and its device. The window's close stops the application.
 bool start(void* context, PrApp* app) {
-    htmlWake(app);
+    htmlUseApp(app);
     Viewer& v = *static_cast<Viewer*>(context);
     v.app = app;
     v.commands = prCommandRegistryCreate();
-    v.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    v.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, systemClock()) : nullptr;
     v.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc host{
         .app = app,
+        .clock = systemClock(),
         .name = "viewer",
         .commands = v.commands,
         .net = v.net,

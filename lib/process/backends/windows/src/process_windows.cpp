@@ -542,9 +542,6 @@ PrStatus launch(PrProcessLauncher*, const PrProcessDesc* desc, PrProcess* PR_NUL
     return PrStatus_Ok;
 }
 
-// The seconds between 1601, where a FILETIME counts from, and the Unix epoch.
-constexpr double kFileTimeEpochSeconds = 11644473600.0;
-
 PrStatus launchDetached(PrProcessLauncher*, const PrProcessDesc* desc, PrStringView outputPath, uint32_t* id) {
     // The command line, the working directory, the environment block and the output's path, in UTF-16.
     RawArray<wchar_t> line;
@@ -643,7 +640,7 @@ PrStatus launcherInfo(PrProcessLauncher*, uint32_t id, PrProcessInfoFlags flags,
         FILETIME user{};
         if (GetProcessTimes(process, &created, &exited, &kernel, &user)) {
             uint64_t ticks = (uint64_t(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-            out->started = double(ticks) / 1e7 - kFileTimeEpochSeconds;
+            out->started = prTimeSystemFromWindowsFileTime(ticks);
         }
     }
     CloseHandle(process);

@@ -2,8 +2,12 @@
 #include "pr/string_ops.h"
 
 #include "html/src/html_parser.h"
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/html_host.h"
 
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -376,7 +380,7 @@ TEST_CASE("a load fires load at the Window after its scripts, and a failed one d
         int loads = 0;
         PrStatus status = PrStatus_Ok;
     } state;
-    PrHtmlHost scripting = prHtmlHostDefault();
+    PrHtmlHost scripting = prHtmlHostDefault(manualClock());
     scripting.context = &state;
     scripting.execute = [](void* data, PrHtmlPage*, const PrHtmlScript*) -> PrStatus {
         State* state = static_cast<State*>(data);
@@ -421,7 +425,7 @@ TEST_CASE("a document that replaces another has a window of its own, and the clo
         [](void* context) { ++static_cast<State*>(context)->references; },
         [](void* context) { --static_cast<State*>(context)->references; },
     };
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrHtmlWindow* initial = prHtmlPageWindow(page);
     // The first document replaces the initial about:blank, whose window it keeps.
     CHECK(prHtmlPageLoad(page, "<p>first", "about:blank", nullptr) == PrStatus_Ok);
@@ -436,7 +440,8 @@ TEST_CASE("a document that replaces another has a window of its own, and the clo
     CHECK(prHtmlPageWindow(page) != window);
     CHECK(state.references == 0);
     // The closed window lives while a reference to it remains, and runs nothing.
-    PrDomEvent* event = prDomEventCreate("test", nullptr);
+    PrDomEventInit init = {.timeStamp = manualTime(0)};
+    PrDomEvent* event = prDomEventCreate("test", &init);
     prDomEventTargetDispatchEvent(target, event, nullptr);
     CHECK(state.calls == 0);
     prDomEventRelease(event);
@@ -445,7 +450,7 @@ TEST_CASE("a document that replaces another has a window of its own, and the clo
 }
 
 TEST_CASE("a Window names the first element whose id is the name, or a form whose name is") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrStringView source = "<p id=a></p><form name=f></form><div name=d></div><b id=a></b>";
     REQUIRE(prHtmlPageLoad(page, source, "about:blank", nullptr) == PrStatus_Ok);
     PrHtmlWindow* window = prHtmlPageWindow(page);

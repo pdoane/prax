@@ -64,7 +64,7 @@ void closeWindow(void* context, PrHtmlPage*);
 // Returns the host of a tab's page, before the script engine takes it. The tab's iframes share its session history.
 PrHtmlHost pageHost(Tab& tab) {
     Browser& b = *tab.browser;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(nullptr);
     host.context = &tab;
     host.fetcher = b.fetcher;
     host.frame = frameHost;
@@ -92,48 +92,9 @@ PrHtmlVisibility visibilityOf(bool shown) {
 
 void navigate(Tab& tab, const String& url) {
     tab.pending = url;
-    tab.loadStarted = prTimePerfNow();
+    tab.loadStarted = prClockNow(tab.browser->clock);
     if (prHtmlPageNavigate(tab.page, url) != PrStatus_Ok)
         printError("browser: cannot navigate to {}\n", url);
-}
-
-// Prints, under --trace, what a tab's view did with its jobs, and how long a viewport's changes took to settle.
-void traceUpdate(void* PR_NULLABLE context, const PrHtmlViewUpdate* update) {
-    Tab& tab = *static_cast<Tab*>(context);
-    double now = prTimeMonotonicMilliseconds();
-    if (update->extent.x != tab.traceExtent.x || update->extent.y != tab.traceExtent.y) {
-        printError("[{:.3f}] page sees viewport {:.0f}x{:.0f}\n", now / 1000, update->extent.x, update->extent.y);
-        tab.traceExtent = update->extent;
-        if (tab.traceResized == 0)
-            tab.traceResized = now;
-    }
-    if (update->committed) {
-        bool stale = update->committedExtent.x != update->extent.x || update->committedExtent.y != update->extent.y;
-        printError("[{:.3f}] job done at {:.0f}x{:.0f}{} in {:.1f} ms: {} blocks laid out, {} reused, {} lines broken; "
-            "frames {} blocks\n", now / 1000, update->committedExtent.x, update->committedExtent.y,
-            stale ? " (stale)" : "", update->committedMillis, update->layout.blocksLaidOut, update->layout.blocksReused,
-            update->layout.linesBroken, update->framesBlocks);
-        if (tab.traceResized != 0 && stale)
-            ++tab.traceStale;
-    }
-    if (update->started) {
-        PrStringView view = update->startedForView ? " view" : "";
-        PrStringView page = update->startedForPage ? " page" : "";
-        PrStringView frames = update->startedForFrames != 0 ? " frames" : "";
-        printError("[{:.3f}] job start at {:.0f}x{:.0f} for{}{}{} ({}), prepared in {:.1f} ms: {} elements styled, {} "
-            "animated; frames {} styled, {} animated\n", now / 1000, update->extent.x, update->extent.y, view, page,
-            frames, update->startedForFrames, update->startMillis, update->style.elementsStyled,
-            update->style.elementsAnimated, update->framesStyled, update->framesAnimated);
-        if (tab.traceResized != 0)
-            ++tab.traceJobs;
-    }
-    if (update->current && tab.traceResized != 0) {
-        printError("[{:.3f}] viewport settled {:.1f} ms after it changed: {} jobs, {} stale\n", now / 1000,
-            now - tab.traceResized, tab.traceJobs, tab.traceStale);
-        tab.traceResized = 0;
-        tab.traceJobs = 0;
-        tab.traceStale = 0;
-    }
 }
 
 // Returns a new tab, which shows `url` once its page opens, or the start page if `url` is empty.
@@ -160,14 +121,7 @@ void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const 
     prHtmlPageSetUserPreferences(tab.page, &window.preferences);
     prHtmlPageSetLanguages(tab.page, b.languages);
     prHtmlPageSetVisibility(tab.page, visibilityOf(shown));
-    PrHtmlViewDesc view{
-        .page = tab.page,
-        .compositor = b.compositor,
-        .embed = tabId(tab),
-        .jobBudget = kJobBudget,
-        .updated = b.trace ? traceUpdate : nullptr,
-        .updatedContext = &tab,
-    };
+    PrHtmlViewDesc view{.page = tab.page, .compositor = b.compositor, .embed = tabId(tab), .jobBudget = kJobBudget};
     PrHtmlView* made = prHtmlViewCreate(&view);
     prHtmlViewSetWindow(made, b.window);
     tab.view.store(made);
@@ -186,7 +140,7 @@ PrHtmlPage* PR_NULLABLE openWindow(void* context, PrHtmlPage*, const PrHtmlWindo
         return nullptr;
     Tab* tab = newTab(b, prHtmlWindowOpeningUrl(opening));
     tab->pending = tab->info.url;
-    tab->loadStarted = prTimePerfNow();
+    tab->loadStarted = prClockNow(b.clock);
     PrAppFrame window = b.pageFrame;
     window.extent = prHtmlPageLayoutExtent(opener.page);
     openPage(b, *tab, window, false, opening);
@@ -278,7 +232,7 @@ void printPage(Browser& b, Tab& tab, PrAppDataSource file) {
     bool ok = prDrawWriterCreate(PrDrawWriterBackend_Pdf, &options, &writer) == PrStatus_Ok &&
         prHtmlViewWriteDocument(view, writer, [](void* PR_NULLABLE context, uint32_t, PrByteView data) {
             static_cast<Array<uint8_t>*>(context)->append(data);
-        }, &bytes, nullptr);
+        }, &bytes);
     prDrawWriterDestroy(writer);
     prHtmlViewSetPaged(view, nullptr, 0);
     prMutexLock(&tab.mutex);
@@ -387,15 +341,16 @@ TabInfo infoOf(Tab& tab) {
 // Prints how long a navigation took to settle, once its document is complete and the last scene shows all of it. Until
 // then, background work takes turns with input on the page's thread and the layout thread.
 void reportLoad(Tab& tab, const TabInfo& info) {
-    if (tab.loadStarted.ticks == 0 || info.loading)
+    if (prClockTimeIsNone(tab.loadStarted) || info.loading)
         return;
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(tab.page));
     const PrCssPresentation* presentation = prHtmlPagePresentation(tab.page);
     if (prHtmlDocumentReadyState(document) != PrHtmlDocumentReadyState_Complete || presentation == nullptr ||
             prCssPresentationIsBusy(presentation) || !prCssPresentationIsCurrent(presentation))
         return;
-    printError("browser: {} settled in {:.2f} s\n", info.url, prTimePerfSeconds(tab.loadStarted, prTimePerfNow()));
-    tab.loadStarted = PrTimePerf{};
+    double seconds = prClockElapsed(tab.browser->clock, tab.loadStarted) / 1000;
+    printError("browser: {} settled in {:.2f} s\n", info.url, seconds);
+    tab.loadStarted = prClockTimeNone();
 }
 
 // Publishes what changed of each open tab since the last run, and asks the window for a frame to show it.
@@ -440,7 +395,7 @@ void record(Browser& b, Tab& tab) {
         return;
     if (info.url != tab.recorded) {
         tab.recorded = info.url;
-        historyRecord(&b.history, info.url, info.title, prTimeSystemNow());
+        historyRecord(&b.history, info.url, info.title, prClockSystemNow(b.clock));
         post(b, new TabTask{.browser = &b, .tab = nullptr, .kind = TaskKind_Visit, .url = info.url});
     } else if (!historySetTitle(&b.history, info.url, info.title)) {
         return;

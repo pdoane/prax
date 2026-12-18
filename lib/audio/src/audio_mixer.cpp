@@ -72,7 +72,8 @@ struct AudioSource {
     // The clock, which the output's thread writes and any thread reads, by a sequence that is odd during a write.
     Atomic<uint32_t> clockSequence;
     Atomic<double> clockPosition;
-    Atomic<double> clockStamp;
+    Atomic<double> clockStamp;          // the milliseconds of the stamp, and its clock
+    Atomic<uint32_t> clockStampClock;
     Atomic<bool> clockValid;
     Atomic<bool> clockEnded;
 };
@@ -107,7 +108,7 @@ PrAudioClock readClock(const AudioSource* source) {
     for (;;) {
         uint32_t before = source->clockSequence.load();
         clock.position = source->clockPosition.load();
-        clock.stamp = source->clockStamp.load();
+        clock.stamp = PrClockTime{source->clockStamp.load(), source->clockStampClock.load()};
         clock.valid = source->clockValid.load();
         clock.ended = source->clockEnded.load();
         if ((before & 1) == 0 && source->clockSequence.load() == before)
@@ -115,11 +116,12 @@ PrAudioClock readClock(const AudioSource* source) {
     }
 }
 
-void publishClock(AudioSource* source, double position, double stamp, bool valid, bool ended) {
+void publishClock(AudioSource* source, double position, PrClockTime stamp, bool valid, bool ended) {
     uint32_t sequence = source->clockSequence.loadRelaxed();
     source->clockSequence.store(sequence + 1);
     source->clockPosition.store(position);
-    source->clockStamp.store(stamp);
+    source->clockStamp.store(stamp.milliseconds);
+    source->clockStampClock.store(stamp.clock);
     source->clockValid.store(valid);
     source->clockEnded.store(ended);
     source->clockSequence.store(sequence + 2);
@@ -285,7 +287,7 @@ uint32_t playStretched(AudioSource* source, float* out, uint32_t frames, double*
 
 // Adds one block of the source to `mix`. The block's first frame is heard at `stamp` on the output's clock, plus the
 // output's latency.
-void mixSource(AudioMixer* mixer, AudioSource* source, float* mix, uint32_t frames, double stamp) {
+void mixSource(AudioMixer* mixer, AudioSource* source, float* mix, uint32_t frames, PrClockTime stamp) {
     uint32_t channels = mixer->format.channels;
     float target = source->playing ? source->gain : 0;
     uint32_t written = 0;
@@ -366,11 +368,11 @@ void prAudioMixerRender(void* PR_NULLABLE context, float* samples, uint32_t fram
     prMemZero(samples, size_t(frames) * channels * sizeof(float));
     if (mixer->busy.exchange(1) != 0)
         return;
-    double now = prAudioOutputNow(mixer->output);
+    PrClockTime now = prAudioOutputNow(mixer->output);
     for (uint32_t at = 0; at < frames; at += kBlockFrames) {
         uint32_t count = frames - at < kBlockFrames ? frames - at : kBlockFrames;
         float* mix = samples + size_t(at) * channels;
-        double stamp = now + double(at) * 1000 / mixer->format.sampleRate;
+        PrClockTime stamp = now + double(at) * 1000 / mixer->format.sampleRate;
         for (uint32_t i = 0; i < mixer->sources.count; ++i)
             mixSource(mixer, mixer->sources.data[i], mix, count, stamp);
     }
@@ -387,7 +389,7 @@ PrAudioFormat prAudioMixerFormat(const PrAudioMixer* mixer) {
     return mixer->format;
 }
 
-double prAudioMixerNow(const PrAudioMixer* mixer) {
+PrClockTime prAudioMixerNow(const PrAudioMixer* mixer) {
     return prAudioOutputNow(mixer->output);
 }
 

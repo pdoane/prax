@@ -5,7 +5,11 @@
 #include "pr/string.h"
 #include "pr/vec.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 extern "C" int prTestAppCApi(void);
 
@@ -81,7 +85,7 @@ void createFake(FakeApp& fake) {
         }
     };
     fake.cancelFn = [](PrApp* app, void* PR_NULLABLE) { fakeOf(app).calls.push("cancel"); };
-    fake.nowFn = [](const PrApp*) { return 0.0; };
+    fake.clock = manualClock();
     fake.dataWriteFn = [](PrApp* app, PrAppDataSource, const PrAppDataContent* content) -> PrStatus {
         fakeOf(app).calls.push(format("write {}", content->text));
         return PrStatus_Ok;
@@ -307,6 +311,14 @@ TEST_CASE("the default options make a no-activate application when PR_APP_NO_ACT
     CHECK(options.presence == PrAppPresence_Regular);
     if (before.count() != 0)
         REQUIRE(prEnvironmentSetVariable("PR_APP_NO_ACTIVATE", before));
+}
+
+TEST_CASE("an application's clock is the one that its backend gives") {
+    TestClock clock;
+    FakeApp fake{};
+    createFake(fake);
+    fake.clock = clock.get();
+    CHECK(prAppClock(&fake) == clock.get());
 }
 
 TEST_CASE("a frame's extent in target pixels is its extent at its display's pixel ratio, rounded") {
@@ -580,13 +592,13 @@ TEST_CASE("an event's source is a drop's content or an open's files, which retai
 
 TEST_CASE("two views' outputs take the earlier frame time") {
     PrAppOutput none{};
-    PrAppOutput early{.frameTime = 1};
-    PrAppOutput late{.frameTime = 2};
-    CHECK(prAppOutputMerge(early, late, false).frameTime == 1);
-    CHECK(prAppOutputMerge(late, early, false).frameTime == 1);
-    CHECK(prAppOutputMerge(none, late, false).frameTime == 2);
-    CHECK(prAppOutputMerge(late, none, false).frameTime == 2);
-    CHECK(prAppOutputMerge(none, none, false).frameTime == 0);
+    PrAppOutput early{.frameTime = manualTime(1)};
+    PrAppOutput late{.frameTime = manualTime(2)};
+    CHECK(prAppOutputMerge(early, late, false).frameTime == manualTime(1));
+    CHECK(prAppOutputMerge(late, early, false).frameTime == manualTime(1));
+    CHECK(prAppOutputMerge(none, late, false).frameTime == manualTime(2));
+    CHECK(prAppOutputMerge(late, none, false).frameTime == manualTime(2));
+    CHECK(prClockTimeIsNone(prAppOutputMerge(none, none, false).frameTime));
 }
 
 TEST_CASE("a view's output is placed in the window, and two views' outputs merge") {

@@ -21,6 +21,7 @@
 #include "pr/audio_mixer.h"
 #include "pr/base.h"
 #include "pr/cache.h"
+#include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/compress.h"
 #include "pr/draw.h"
@@ -129,20 +130,12 @@ struct Tab {
     bool printed = false;
 
     // The page's thread's state. `pending` is the URL of the navigation that the window asked for, which the chrome
-    // shows until the page's document is the new one. `loadStarted` is when that navigation started, and zero ticks
-    // once its load has been reported.
+    // shows until the page's document is the new one. `loadStarted` is when that navigation started, on the browser's
+    // clock, and absent once its load has been reported.
     PrHtmlSessionHistory* PR_NULLABLE history = nullptr;
     PrHtmlPage* PR_NULLABLE page = nullptr;
     String pending;
-    PrTimePerf loadStarted{};
-
-    // The page's thread's account of a viewport's changes under --trace: the viewport last seen, when the first of the
-    // changes that have not settled arrived, and the jobs that they took and those laid out at a viewport already
-    // replaced.
-    PrVec2 traceExtent{};
-    double traceResized = 0;
-    uint32_t traceJobs = 0;
-    uint32_t traceStale = 0;
+    PrClockTime loadStarted{};
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -193,6 +186,7 @@ constexpr FrameCauses kFrameCompositorAsked = FrameCauses(1) << FrameCause_Count
 
 // The browser's state, which main() composes.
 struct Browser {
+    PrClock* PR_NULLABLE clock = nullptr;      // the application's clock, which the pages and the frames run on
     PrFileSystem* PR_NULLABLE files = nullptr;
 
     // The options of the command line.
@@ -200,7 +194,6 @@ struct Browser {
     Array<String> addresses;                // the URLs that open first, a tab each, which the arguments resolve to
     String cacheDirectory;                  // the HTTP cache's directory, or empty for the platform's cache directory
     bool stats = false;                     // true to print the frames' statistics once a second
-    bool trace = false;                     // true to print what the views do with their layout jobs
 
     // What every page shares: text, images, media, storage, the network, the agent whose event loop runs the pages, and
     // the script engine of the agent.
@@ -343,7 +336,7 @@ struct Browser {
     // frame.
     uint64_t framesHandled = 0;
     uint64_t framesRendered = 0;
-    double statsSince = 0;             // seconds on the clock of PrAppFrame::time, or zero before the first frame
+    PrClockTime statsSince{};          // a time of PrAppFrame::time, or absent before the first frame
     uint32_t statsFrames = 0;          // every frame, whether it rendered or not
     uint32_t statsRendered = 0;
     uint32_t statsSkipped = 0;
@@ -366,13 +359,13 @@ struct Browser {
     bool captureWanted = false;        // a capture of the window waits for a frame that renders (prAppWindowSetCapture)
 
     // What asks for the next frame, on the window's thread: the causes recorded since the last frame, the times that
-    // the last frame's outputs asked for a frame at, each zero for none, and which of its outputs asked for another
+    // the last frame's outputs asked for a frame at, each absent for none, and which of its outputs asked for another
     // frame at once.
     FrameCauses asked = 0;
-    double chromeDue = 0;
-    double pageDue = 0;
-    double imageDue = 0;
-    double statsDue = 0;
+    PrClockTime chromeDue{};
+    PrClockTime pageDue{};
+    PrClockTime imageDue{};
+    PrClockTime statsDue{};
     bool chromeWanted = false;
     bool pageWanted = false;
     bool compositorWanted = false;

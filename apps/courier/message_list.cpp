@@ -639,7 +639,7 @@ void buildMessages(Courier& c, PrLayoutNode pane) {
     }, {.rowHeight = kRowHeight, .tileWidth = 0, .place = {.flex = PrKitFlex_Fill}});
     if (prKitSorted(c.kit, table))
         c.orderStale = true;
-    PrTimeSystem now = prTimeSystemNow();
+    PrTimeSystem now = prClockSystemNow(c.clock);
     PrDateTime today = localTime(c, now);
     PrKitRowWindow window = prKitListWindow(c.kit, table);
     // Read only the visible rows from the store: as ranges in the store's order, or one by one in any other order. The

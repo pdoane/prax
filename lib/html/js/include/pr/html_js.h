@@ -27,6 +27,10 @@ typedef uint8_t PrHtmlJsConsoleLevel;
 typedef struct PrHtmlJsEngineDesc {
     void* PR_NULLABLE context;
 
+    // The clock that the engine's heap times its collections on, and that its own realm and the realms of closed
+    // windows read. A window's realm reads its window's clock. It must outlive the engine.
+    const PrClock* clock;
+
     // Called once for each realm, with its bindings defined, to add what the application gives scripts. A window's
     // realm has the window as its global, and is opened before the window's document loads; `page` is its browsing
     // context's, and `hostContext` is the context of the host that the browsing context was created with

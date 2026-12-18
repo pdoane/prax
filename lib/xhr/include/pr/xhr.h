@@ -49,8 +49,8 @@ static inline PrXhrProgressEventInit prXhrProgressEventInitDefault(void) {
 // Returns `object` as a ProgressEvent, or null if it is not one.
 PrXhrProgressEvent* PR_NULLABLE prXhrProgressEventQuery(PrDomEvent* PR_NULLABLE object);
 
-// Creates a ProgressEvent of `type`. A null `init` means the defaults. The caller holds the one reference.
-PrXhrProgressEvent* prXhrProgressEventCreate(PrStringView type, const PrXhrProgressEventInit* PR_NULLABLE init);
+// Creates a ProgressEvent of `type`. The caller holds the one reference.
+PrXhrProgressEvent* prXhrProgressEventCreate(PrStringView type, const PrXhrProgressEventInit* init);
 
 // Return the event's attributes (xhr/#dom-progressevent-lengthcomputable).
 bool prXhrProgressEventLengthComputable(const PrXhrProgressEvent* event);
@@ -99,6 +99,10 @@ typedef struct PrXhrTask {
 // Each function is called with `context`, on the client's event loop.
 typedef struct PrXhrClient {
     void* PR_NULLABLE context;
+
+    // Returns the time now on the clock of the client's global, which the events of its requests and readers carry
+    // (dom/#dom-event-timestamp).
+    PrClockTime (*now)(void* PR_NULLABLE context);
 
     // Returns the client's API base URL (html/#api-base-url), serialized, which a request's URL parses against. The
     // caller releases the string with prRawStringReset.

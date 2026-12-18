@@ -34,6 +34,7 @@
 #include "pr/net.h"
 #include "pr/net_null.h"
 #include "pr/net_select.h"
+#include "pr/perf.h"
 #include "pr/storage_disk.h"
 #include "pr/storage_memory.h"
 #include "pr/string_ops.h"
@@ -47,6 +48,7 @@
 #include "pr/url_percent.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_resources.h"
 #include "tools/shell/capture_fetcher.h"
@@ -64,6 +66,7 @@
 #include <set>
 #include <stdio.h>
 #include <string.h>
+#include <thread>
 #include <vector>
 
 using namespace harness;
@@ -99,6 +102,16 @@ else
 )js";
 
 struct HostState;
+
+// The clock of the pages, which the agent, the fetchers and the compositors read too (PageHost::clock). On a virtual
+// clock (PageHost::useVirtualTime), its time is the virtual clock's, which a task that waits for it moves (virtualNow),
+// and its system time is the wall clock of the pages' dates (virtualWallNow). Only the host's thread moves the clock: a
+// read on another thread reads where it stands. Each run's virtual clock is a clock of its own, whose times compare
+// with no other run's. Otherwise it reads the system's clock.
+struct HostClock : PrClock {
+    HostState* host;
+    std::thread::id thread;     // the host's thread
+};
 
 // What the engine asks of the host (HostState::shell).
 class HostShell final : public ScriptShell {
@@ -172,16 +185,19 @@ struct HostState {
     std::string captureWait = kReftestWait;
 
     // The virtual clock that the pages run on, in milliseconds, which advances only when they wait, or when a task
-    // waits for it (virtualNow). Each run starts it at kVirtualStart. `now` points to it if the clock is virtual, and
-    // is null if the pages run on the system's clock. Only the host's thread moves it, and the fetchers read it on the
-    // network's thread, which measures their fetches' moments on it (fetcherNow).
+    // waits for it (virtualNow), and the id of the run's clock. Each run starts it at kVirtualStart, with an id of its
+    // own. `now` points to it if the clock is virtual, and is null if the pages run on the system's clock. Only the
+    // host's thread moves it, and the agent, the fetchers and the compositors read it on other threads too (clock).
     std::atomic<double> virtualTime = 0;
+    std::atomic<PrClockId> virtualId = kPrClockIdNone;
     std::atomic<double>* PR_NULLABLE now = nullptr;
+    HostClock clock{};
 
-    // The reads of the virtual clock since the task began or the clock last waited, and the system's monotonic time of
-    // the last read once a task is taken to wait for the clock, or a negative number before (virtualNow).
+    // The clock of the null network's loop, which stands, since nothing that it runs waits on a timer.
+    PrClock* PR_NULLABLE netClock = nullptr;
+
+    // The reads of the virtual clock since the task began or the clock last waited (virtualNow).
     uint32_t clockReads = 0;
-    double busySince = -1;
 
     // The server's control (PageHost::setServerControl), and the sleeps of its requests that the run has seen, each
     // with the virtual time at which it ends, and those that the run woke (serverSleeps).
@@ -194,9 +210,9 @@ struct HostState {
     // The fetches that the pages had started when the virtual clock last moved (kStallFetches).
     uint64_t fetchesAtMove = 0;
 
-    // The deadline of the run in progress (PageHost::run), on the system's monotonic clock and on the virtual clock,
-    // each negative for none.
-    double deadline = -1;
+    // The deadline of the run in progress (PageHost::run), on the system's clock, or absent for none, and on the
+    // virtual clock, in its milliseconds, or negative for none.
+    PrClockTime deadline{};
     double virtualDeadline = -1;
 
     // How long the virtual clock may still move for the server's sleeps before the run stops, in milliseconds, or a
@@ -208,13 +224,9 @@ struct HostState {
     // The memory output that renders in step with the virtual clock (paceAudio), or null.
     PrAudioOutput* PR_NULLABLE pacedAudio = nullptr;
 
-    // The wall clock that the pages' dates read with a virtual clock (wallNow). It is the virtual clock's time since
-    // the run started plus the system's time since the virtual clock last moved, so that a script that waits on dates
-    // in a loop ends, and it never goes back. Each is in milliseconds: the wall time at which the run started, the
-    // system's monotonic time at which the virtual clock last moved, and the last wall time read.
-    double wallStart = 0;
-    double movedAt = 0;
-    double lastWall = 0;
+    // The wall time at which the run started, in milliseconds since the Unix epoch, which the pages' dates count from
+    // on a virtual clock (virtualWallNow).
+    std::atomic<double> wallStart = 0;
     bool allFrames = false;                     // run every animation frame, rather than the observed ones
 
     bool verify = false;                        // check each page's presentation after its rendering updates
@@ -271,7 +283,7 @@ struct Page {
     PrHtmlView* PR_NULLABLE view = nullptr;
     PrLayoutCompositor* PR_NULLABLE compositor = nullptr;   // presents the view's scenes, on the host's clock
     std::vector<PendingInput> input = {};
-    double lastWheel = -1e9;        // the time of the last wheel that the host dispatched, in seconds
+    PrClockTime lastWheel{};        // the time of the last wheel that the host dispatched, or absent before one
     PrVec2 viewport = {800, 600};   // the view's viewport, the host's until a paint gives another
 
     // True while a print or a paint for print media has left the view laid out in pages over `pageBox`, `pageGap`
@@ -330,12 +342,16 @@ uint64_t fetchesStarted(const HostState& s) {
     return count;
 }
 
+// Returns the virtual clock's time.
+PrClockTime virtualTimeOf(const HostState& host) {
+    return PrClockTime{host.virtualTime.load(), host.virtualId.load()};
+}
+
 void moveClock(HostState& host, double delay) {
     host.fetchesAtMove = fetchesStarted(host);
     *host.now += delay;
-    host.movedAt = prTimeMonotonicMilliseconds();
     if (host.pacedAudio != nullptr)
-        prAudioMemoryAdvance(host.pacedAudio, *host.now);
+        prAudioMemoryAdvance(host.pacedAudio, virtualTimeOf(host));
 }
 
 void committedHtml(void* context, PrHtmlPage*) {
@@ -344,35 +360,34 @@ void committedHtml(void* context, PrHtmlPage*) {
 }
 
 // The reads of the virtual clock in one task past which the task is taken to wait for the clock to move, as a script
-// that loops until some time has passed does. A task that reads the clock a few times sees it stand.
-constexpr uint32_t kBusyClockReads = 10000;
+// that loops until some time has passed does, and how far each read past them moves the clock, in milliseconds. A task
+// that reads the clock a few times sees it stand. One that waits on it sees it move by its reads alone, as a browser's
+// clock moves by the time that the reads take, so that how long the task waits, and what it reads, are the same on
+// every machine.
+constexpr uint32_t kBusyClockReads = 1000;
+constexpr double kBusyClockRead = 0.001;
 
 // Returns the virtual clock's time. A task that waits for the clock to move would wait forever on a clock that moves
-// only between tasks, so past kBusyClockReads reads in a task, the clock moves with the system's time, as the loop's
-// time passes in a browser. The system's time then shows only in the times that such a task reads.
-double virtualNow(void* context) {
-    HostState& host = *static_cast<Page*>(context)->host;
-    if (++host.clockReads > kBusyClockReads) {
-        double system = prTimeMonotonicMilliseconds();
-        if (host.busySince >= 0)
-            moveClock(host, system - host.busySince);
-        host.busySince = system;
-    }
-    return *host.now;
+// only between tasks, so past kBusyClockReads reads in a task, each read moves the clock (kBusyClockRead).
+PrClockTime virtualNow(HostState& host, const HostClock& clock) {
+    if (std::this_thread::get_id() != clock.thread)
+        return virtualTimeOf(host);
+    if (++host.clockReads > kBusyClockReads)
+        moveClock(host, kBusyClockRead);
+    return virtualTimeOf(host);
 }
 
 // Starts counting the reads of the virtual clock again (virtualNow), as a task begins or the clock waits.
 void resetClockReads(HostState& host) {
     host.clockReads = 0;
-    host.busySince = -1;
 }
 
-// Returns the wall clock's time on a virtual clock (HostState::wallStart).
-double virtualWallNow(void* context) {
-    HostState& host = *static_cast<Page*>(context)->host;
-    double wall = host.wallStart + (*host.now - kVirtualStart) + (prTimeMonotonicMilliseconds() - host.movedAt);
-    host.lastWall = wall > host.lastWall ? wall : host.lastWall;
-    return host.lastWall;
+// Returns the wall clock's time on a virtual clock: the run's start (HostState::wallStart) and the virtual time since.
+// A read counts as a read of the virtual clock (virtualNow), so a script that waits on dates in a loop moves the clock
+// as one that waits on the virtual clock does.
+PrTimeSystem virtualWallNow(HostState& host, const HostClock& clock) {
+    double elapsed = virtualNow(host, clock).milliseconds - kVirtualStart;
+    return prTimeSystemFromUnixMilliseconds(host.wallStart.load() + elapsed);
 }
 
 bool sleepMilliseconds(double delay) {
@@ -421,14 +436,14 @@ uint64_t postsOf(HostState& s) {
     return s.posts;
 }
 
-// Sleeps until the loop posts a task to the agent, or until `deadline` in milliseconds of the system's time, or for
-// ever if `deadline` is negative. Returns false if the deadline passed first.
-bool waitForWake(HostState& s, double deadline) {
+// Sleeps until the loop posts a task to the agent, or until `deadline` on the system's clock, or for ever if `deadline`
+// is absent. Returns false if the deadline passed first.
+bool waitForWake(HostState& s, PrClockTime deadline) {
     std::unique_lock<std::mutex> lock(s.wakeLock);
-    if (deadline < 0) {
+    if (prClockTimeIsNone(deadline)) {
         s.wake.wait(lock, [&] { return s.woken; });
     } else {
-        double left = deadline - prTimeMonotonicMilliseconds();
+        double left = deadline - prClockNow(systemClock());
         s.wake.wait_for(lock, std::chrono::duration<double, std::milli>(left > 0 ? left : 0), [&] { return s.woken; });
     }
     bool woken = s.woken;
@@ -567,7 +582,7 @@ bool waitForModule(void* context, double delay) {
     } else {
         waitForWake(s, s.deadline);
     }
-    return s.deadline < 0 || prTimeMonotonicMilliseconds() < s.deadline;
+    return prClockTimeIsNone(s.deadline) || prClockNow(systemClock()) < s.deadline;
 }
 
 // Returns the path's segments, each percent-encoded as a URL's path segment, each after a '/'. A Windows drive, such as
@@ -738,14 +753,19 @@ void renderedHtml(void* context, PrHtmlPage* htmlPage) {
         verifyRender(static_cast<Page*>(context), presentation);
 }
 
-// How far the fetchers' clock is ahead of the virtual clock, in milliseconds. A fetch's moments are times past 0, which
-// is a moment that has not happened (PrFetchClock), and the virtual clock starts at kVirtualStart, where a run's first
-// fetch starts. The pages relate the moments to their own times, so the offset shows in none of them.
-constexpr double kFetcherClockAhead = 1;
-
-// Returns the virtual clock's time to a fetcher, on the network's thread (HostState::virtualTime).
-double fetcherNow(void* context) {
-    return static_cast<const HostState*>(context)->virtualTime.load() + kFetcherClockAhead;
+// Makes the host's clock (HostClock), for pages on the calling thread.
+void makeClock(HostState& s) {
+    s.clock.destroyFn = [](PrClock*) {};
+    s.clock.nowFn = [](const PrClock* clock) {
+        const HostClock& host = *static_cast<const HostClock*>(clock);
+        return host.host->now != nullptr ? virtualNow(*host.host, host) : prClockNow(systemClock());
+    };
+    s.clock.systemNowFn = [](const PrClock* clock) {
+        const HostClock& host = *static_cast<const HostClock*>(clock);
+        return host.host->now != nullptr ? virtualWallNow(*host.host, host) : prClockSystemNow(systemClock());
+    };
+    s.clock.host = &s;
+    s.clock.thread = std::this_thread::get_id();
 }
 
 // Opens the network, and the fetchers over it, if no page has yet. On the build's network, HTTP resolves hosts by the
@@ -754,7 +774,7 @@ void openNetwork(HostState& s) {
     if (s.net != nullptr)
         return;
     if (s.sockets) {
-        s.net = prNetCreate(PrNetBackend_Default);
+        s.net = prNetCreate(PrNetBackend_Default, systemClock());
         s.nullNet = false;
         s.tls = prTlsCreate(PrTlsBackend_Default, s.net);
         std::vector<PrHttpHostRule> rules;
@@ -774,23 +794,28 @@ void openNetwork(HostState& s) {
         s.http = prHttpCreate(PrHttpBackend_Default, &http);
         if (!s.cacheDirectory.empty()) {
             s.cacheIo = prTaskPoolCreate(PrTaskPoolBackend_Default, 1);
-            PrStorageDiskDesc disk{.directory = s.cacheDirectory, .limitBytes = kCacheBytes, .pool = s.cacheIo};
+            PrStorageDiskDesc disk{
+                .directory = s.cacheDirectory,
+                .limitBytes = kCacheBytes,
+                .pool = s.cacheIo,
+                .clock = systemClock(),
+            };
             if (prStorageDiskCreate(&disk, &s.cache) != PrStatus_Ok)
                 fprintf(stderr, "cannot open the cache in %s\n", s.cacheDirectory.c_str());
         }
         if (s.cache == nullptr)
-            s.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);
+            s.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed, systemClock());
     }
     if (s.net == nullptr) {
-        s.net = prNetNullCreate();
+        s.netClock = prClockManualCreate(0, PrTimeSystem{});
+        s.net = prNetNullCreate(s.netClock);
         s.nullNet = true;
     }
-    // On a virtual clock, a fetch's moments are measured on it, as the pages' times are. The fetcher that intercepts
-    // measures on the clock of the fetcher that it passes requests to.
-    PrFetchClock clock = s.now != nullptr ? PrFetchClock{.now = fetcherNow, .context = &s} : PrFetchClock{};
+    // A fetch's moments are measured on the pages' clock, as their times are. The fetcher that intercepts measures on
+    // the clock of the fetcher that it passes requests to.
     PrFetchNetworkDesc builtin{
         .net = s.net,
-        .clock = clock,
+        .clock = &s.clock,
         .http = s.http,
         .fs = systemFiles(),
         .compress = s.compress,
@@ -813,6 +838,8 @@ void closeNetwork(HostState& s) {
     prNetPostBlocking(s.net, PR_SCOPED_CALLBACK(destroyOnLoop));
     prTlsDestroy(s.tls);
     prNetDestroy(s.net);
+    prClockDestroy(s.netClock);
+    s.netClock = nullptr;
     prStorageDestroy(s.cache);
     s.cache = nullptr;
     prTaskPoolDestroy(s.cacheIo);
@@ -830,7 +857,7 @@ PrHtmlHost startPage(HostState& state, const std::string& name, const std::strin
     state.pages.push_back(std::make_unique<Page>(Page{nullptr, name, url, &state}));
     Page* run = state.pages.back().get();
     run->viewport = state.viewport;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(nullptr);
     host.context = run;
     host.agent = state.agent;
     host.font = state.font;
@@ -846,9 +873,8 @@ PrHtmlHost startPage(HostState& state, const std::string& name, const std::strin
     host.sessionStorage = state.sessionStorage;
     // On a virtual clock, which no one watches unless the host shows animations, a page runs only the animation frames
     // that are observed.
+    host.clock = &state.clock;
     if (state.now != nullptr) {
-        host.now = virtualNow;
-        host.wallNow = virtualWallNow;
         host.documentCommitted = committedHtml;
         host.animationFrames = state.allFrames ? PrHtmlAnimationFrames_All : PrHtmlAnimationFrames_Observed;
     }
@@ -917,7 +943,6 @@ bool readInputEvent(const PrJson* json, PrJsonValueIndex value, InputEvent* out)
     PrAppEvent& event = out->event;
     event = PrAppEvent{};
     event.kind = kind->kind;
-    event.time = prTimeMonotonicMilliseconds() / 1000;
     event.modifiers = PrAppModifierFlags(number("modifiers"));
     PrVec2 position{float(number("x")), float(number("y"))};
     switch (event.kind) {
@@ -965,10 +990,12 @@ bool readInputEvent(const PrJson* json, PrJsonValueIndex value, InputEvent* out)
 // time, as pages expect. The network outlives the run.
 void startRun(HostState& s) {
     s.shell.state = &s;
-    s.engine = std::make_unique<ScriptEngine>(&s.shell);
+    s.virtualTime = kVirtualStart;
+    s.virtualId = prClockIdNew();
+    s.engine = std::make_unique<ScriptEngine>(&s.shell, &s.clock);
     if (s.collectAlways)
         s.engine->collectAlways();
-    s.deadline = -1;
+    s.deadline = prClockTimeNone();
     s.virtualDeadline = -1;
     s.sleepBudget = -1;
     uint32_t threads = s.restyleThreads != 0 ? s.restyleThreads : prThreadHardwareCount();
@@ -977,9 +1004,8 @@ void startRun(HostState& s) {
     PrDomAgentOptions options = prDomAgentOptionsDefault();
     options.restyleThreads = s.restyleThreads;
     options.restylePool = s.workers;
-    s.agent = prDomAgentCreate(&options);
+    s.agent = prDomAgentCreate(&s.clock, &options);
     prDomAgentSetWake(s.agent, wakeHost, &s);
-    s.virtualTime = kVirtualStart;
     resetClockReads(s);
     // The sleeps of the last run's requests end, whatever they wait for, so that the server does not hold them.
     if (s.now != nullptr)
@@ -989,12 +1015,11 @@ void startRun(HostState& s) {
     s.fetchesAtMove = 0;
     if (s.controlPort != 0 && !s.control.connected())
         s.control.connect(s.controlPort);
-    // The last run's pages are gone, and with them the sources that ran the output, so its clock may start over.
+    // The last run's pages are gone, and with them the sources that ran the output, which stopped, so it starts again
+    // on this run's clock.
     if (s.pacedAudio != nullptr)
-        prAudioMemoryAdvance(s.pacedAudio, s.virtualTime);
-    s.movedAt = prTimeMonotonicMilliseconds();
-    s.wallStart = prTimeSystemToUnixMilliseconds(prTimeSystemNow());
-    s.lastWall = s.wallStart;
+        prAudioMemoryAdvance(s.pacedAudio, virtualTimeOf(s));
+    s.wallStart = prTimeSystemToUnixMilliseconds(prClockSystemNow(systemClock()));
     s.awaitingRender = false;
     PrHtmlStorageProviderDesc storage{.quotaBytes = kPrHtmlStorageQuotaBytes};
     s.localStorage = prHtmlStorageProviderCreate(&storage);
@@ -1027,13 +1052,7 @@ void stopRun(HostState& s) {
 // Returns the view that presents the page, making it the first time.
 PrHtmlView* viewOf(Page* page) {
     if (page->view == nullptr) {
-        PrLayoutCompositorDesc compositor{
-            .context = page->host,
-            .now = [](void* PR_NULLABLE context) {
-                const HostState* s = static_cast<const HostState*>(context);
-                return s->now != nullptr ? s->now->load() : prTimeMonotonicMilliseconds();
-            },
-        };
+        PrLayoutCompositorDesc compositor{.clock = &page->host->clock};
         page->compositor = prLayoutCompositorCreate(&compositor);
         PrHtmlViewDesc desc{.page = page->htmlPage, .compositor = page->compositor};
         page->view = prHtmlViewCreate(&desc);
@@ -1074,10 +1093,13 @@ bool dispatchInput(HostState& s) {
             // which may come in other sendInputs, one for each of its ticks, go on with it.
             for (InputEvent& input : pending.events) {
                 prAppEventSetText(&input.event, input.text);
+                input.event.time = prClockNow(&s.clock);
                 if (input.event.kind == PrAppEventKind_Scroll) {
-                    double after = page->lastWheel + kPrLayoutWheelSequenceGap / 1000 + 0.001;
-                    if (input.gesture && input.event.time < after)
-                        input.event.time = after;
+                    if (input.gesture && !prClockTimeIsNone(page->lastWheel)) {
+                        PrClockTime after = page->lastWheel + kPrLayoutWheelSequenceGap + 1;
+                        if (input.event.time < after)
+                            input.event.time = after;
+                    }
                     page->lastWheel = input.event.time;
                 }
                 dispatchEvent(s, page, input.event);
@@ -1170,16 +1192,16 @@ void HostShell::realmOpened(Page* PR_NULLABLE page, PrJsRealm* realm, PrHtmlPage
 // Interrupts the pages' scripts once the system's clock passes the run's deadline (PageHost::setTimeout), so that a
 // script that never returns to the event loop, or work that scripts start without end, cannot keep the run past it.
 bool HostShell::pastDeadline() {
-    return state->deadline >= 0 && prTimeMonotonicMilliseconds() >= state->deadline;
+    return !prClockTimeIsNone(state->deadline) && prClockNow(systemClock()) >= state->deadline;
 }
 
 bool HostShell::waitForModule(double delay) {
     return page_host::waitForModule(state, delay);
 }
 
-PageHost::PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media, PrAudioMixer* PR_NULLABLE mixer) :
-        state_(std::make_unique<HostState>()) {
+PageHost::PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media) : state_(std::make_unique<HostState>()) {
     HostState& s = *state_;
+    makeClock(s);
     s.fonts = prFontSetCreate(nullptr);
     // The PDF standard fonts, and the Complete bundle for the characters that they lack.
     const PrFontBundle bundles[] = {PrFontBundle_Standard14, PrFontBundle_Complete};
@@ -1190,7 +1212,6 @@ PageHost::PageHost(PrTextShaper* shaper, PrMediaCodec* PR_NULLABLE media, PrAudi
     s.compress = prCompressCodecSetCreateDefault();
     s.images = prImageCodecSetCreateDefault(s.compress);
     s.media = media;
-    s.mixer = mixer;
     startRun(s);
 }
 
@@ -1264,8 +1285,16 @@ void PageHost::useVirtualTime() {
     HostState& s = *state_;
     s.now = &s.virtualTime;
     // A deadline that started before holds on the virtual clock from here, for what is left of it.
-    if (s.deadline >= 0)
-        s.virtualDeadline = s.virtualTime + kVirtualTimeoutScale * std::max(s.deadline - prTimeMonotonicMilliseconds(), 0.0);
+    if (!prClockTimeIsNone(s.deadline))
+        s.virtualDeadline = s.virtualTime + kVirtualTimeoutScale * std::max(s.deadline - prClockNow(systemClock()), 0.0);
+}
+
+const PrClock* PageHost::clock() const {
+    return &state_->clock;
+}
+
+void PageHost::setMixer(PrAudioMixer* PR_NULLABLE mixer) {
+    state_->mixer = mixer;
 }
 
 bool PageHost::setServerControl(uint16_t port) {
@@ -1276,41 +1305,11 @@ bool PageHost::setServerControl(uint16_t port) {
 
 void PageHost::paceAudio(PrAudioOutput* output) {
     state_->pacedAudio = output;
-    prAudioMemoryAdvance(output, state_->virtualTime);
+    prAudioMemoryAdvance(output, virtualTimeOf(*state_));
 }
 
 void PageHost::runAllAnimationFrames() {
     state_->allFrames = true;
-}
-
-double PageHost::time() const {
-    return state_->now != nullptr ? state_->now->load() : prTimeMonotonicMilliseconds();
-}
-
-void PageHost::advance(double until) {
-    HostState& s = *state_;
-    if (s.now == nullptr)
-        return;
-    for (;;) {
-        if (!s.engine->checkpoint())
-            return;
-        runNetwork(s);
-        double delay = prDomAgentNextTaskDelay(s.agent);
-        // The clock stands while a server answers.
-        if (delay != 0 && waitsForNetwork(s)) {
-            waitForWake(s, -1);
-            continue;
-        }
-        if (delay < 0 || (delay > 0 && *s.now + delay > until)) {
-            if (*s.now >= until)
-                return;
-            moveClock(s, until - *s.now);
-            continue;
-        }
-        moveClock(s, delay);
-        if (!prDomAgentRun(s.agent, 0))
-            return;
-    }
 }
 
 bool PageHost::useNetwork() {
@@ -1372,7 +1371,7 @@ bool PageHost::runFile(const char* path) {
 }
 
 bool PageHost::pastDeadline() const {
-    return state_->deadline >= 0 && prTimeMonotonicMilliseconds() >= state_->deadline;
+    return !prClockTimeIsNone(state_->deadline) && prClockNow(systemClock()) >= state_->deadline;
 }
 
 void PageHost::collectAlways() {
@@ -1471,7 +1470,7 @@ PrHtmlPage* PR_NULLABLE PageHost::htmlPage(const Page* page) {
 
 void PageHost::setTimeout(double timeout) {
     HostState& s = *state_;
-    s.deadline = timeout >= 0 ? prTimeMonotonicMilliseconds() + timeout : -1;
+    s.deadline = timeout >= 0 ? prClockNow(systemClock()) + timeout : prClockTimeNone();
     s.virtualDeadline = timeout >= 0 && s.now != nullptr ? *s.now + kVirtualTimeoutScale * timeout : -1;
     s.sleepBudget = timeout;
 }
@@ -1480,7 +1479,7 @@ RunEnd PageHost::run(double timeout) {
     HostState& s = *state_;
     if (timeout >= 0)
         setTimeout(timeout);
-    const double deadline = s.deadline;
+    const PrClockTime deadline = s.deadline;
     const double virtualDeadline = s.virtualDeadline;
     for (;;) {
         // Each turn runs one task, one rendering update or one wait, so the reads of the clock count from here.
@@ -1488,13 +1487,13 @@ RunEnd PageHost::run(double timeout) {
         destroyClosed(s);
         // The deadline on the system's clock ends a run at a point that depends on how fast the machine is, so the run
         // says so (timing). The virtual clock's deadline does not.
-        if (deadline >= 0 && prTimeMonotonicMilliseconds() >= deadline) {
+        if (!prClockTimeIsNone(deadline) && prClockNow(systemClock()) >= deadline) {
             reportDeadline(s);
             return RunEnd_TimedOut;
         }
         // A job that the deadline interrupted ends the run as the deadline does.
         if (!s.engine->checkpoint()) {
-            if (deadline < 0 || prTimeMonotonicMilliseconds() < deadline)
+            if (prClockTimeIsNone(deadline) || prClockNow(systemClock()) < deadline)
                 return RunEnd_Failed;
             reportDeadline(s);
             return RunEnd_TimedOut;
@@ -1551,12 +1550,12 @@ RunEnd PageHost::run(double timeout) {
                     continue;
                 }
             }
-            double poll = -1;
+            PrClockTime poll = prClockTimeNone();
             if (s.control.connected()) {
-                poll = prTimeMonotonicMilliseconds() + s.controlPoll;
+                poll = prClockNow(systemClock()) + s.controlPoll;
                 s.controlPoll = std::min(s.controlPoll * 2, kControlPollLast);
             }
-            waitForWake(s, deadline < 0 ? poll : poll < 0 ? deadline : std::min(poll, deadline));
+            waitForWake(s, prClockTimeEarliest(poll, deadline));
             continue;
         }
         // Pages in which only animations want frames have nothing left to run, once their presentations fetch nothing
@@ -1591,13 +1590,6 @@ void PageHost::stopWaiting() {
 
 void PageHost::input(Page* page, const PrAppEvent& event) {
     dispatchEvent(*state_, page, event);
-}
-
-PrAppOutput PageHost::output(Page* page, double time) {
-    if (page->htmlPage == nullptr)
-        return PrAppOutput{};
-    prHtmlViewSetTime(viewOf(page), time);
-    return prHtmlViewOutput(viewOf(page));
 }
 
 void PageHost::setInteractive(Page* page, PrAppWindow* window) {
@@ -1707,13 +1699,14 @@ bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisp
 
 bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pageBox, PrVec2 viewport,
         PrDrawWriterBackend backend, const std::filesystem::path& path, DocumentTimings* PR_NULLABLE timings) {
-    PrTimePerf started = prTimePerfNow();
+    const PrClock* clock = systemClock();
+    PrClockTime started = prClockNow(clock);
     PrHtmlView* view = nullptr;
     if (media == Media_Print)
         view = preparePrint(page, pageBox, prAppDisplayDefault(), userPreferences());
     else
         view = prepareScreen(page, viewport, prAppDisplayDefault(), userPreferences());
-    PrTimePerf prepared = prTimePerfNow();
+    PrClockTime prepared = prClockNow(clock);
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = state_->compress;
     options.images = state_->images;
@@ -1723,14 +1716,14 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     options.tasks = state_->workers;
     PrDrawWriter* writer = nullptr;
     std::vector<std::string> outputs;
-    PrHtmlViewDocumentTimings phases{};
+    uint64_t scopes = prPerfCursor();
     bool ok = view != nullptr && prDrawWriterCreate(backend, &options, &writer) == PrStatus_Ok;
     ok = ok && prHtmlViewWriteDocument(view, writer, [](void* PR_NULLABLE context, uint32_t output, PrByteView data) {
         std::vector<std::string>& written = *static_cast<std::vector<std::string>*>(context);
         if (output >= written.size())
             written.resize(output + 1);
         written[output].append(reinterpret_cast<const char*>(data.data), data.size);
-    }, &outputs, &phases);
+    }, &outputs);
     prDrawWriterDestroy(writer);
     if (!ok) {
         fprintf(stderr, "%s: no rendering to write\n", pageName(page).c_str());
@@ -1738,7 +1731,7 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     }
     if (state_->verify && media == Media_Print)
         verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
-    PrTimePerf filing = prTimePerfNow();
+    PrClockTime filing = prClockNow(clock);
     // The files of an earlier write go first, so that what remains is this write's.
     std::error_code error;
     for (const std::filesystem::path& file : documentFiles(path))
@@ -1751,14 +1744,23 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     }
     if (timings != nullptr) {
         *timings = DocumentTimings{
-            .pages = phases.pages,
+            .pages = media == Media_Print ? prHtmlViewPageCount(view) : 1,
             .bytes = bytes,
-            .layout = prTimePerfMilliseconds(started, prepared),
-            .paint = phases.paint,
-            .semantics = phases.semantics,
-            .write = phases.write,
-            .file = prTimePerfMilliseconds(filing, prTimePerfNow()),
+            .layout = prepared - started,
+            .file = prClockNow(clock) - filing,
         };
+        // The view's phases are its profiling's scopes.
+        prPerfRead(&scopes, [](const PrPerfScope* scope, void* PR_NULLABLE context) {
+            DocumentTimings& phases = *static_cast<DocumentTimings*>(context);
+            double took = prPerfMilliseconds(scope->end - scope->begin);
+            PrStringView name = scope->site->name;
+            if (name == "html.view.paint")
+                phases.paint += took;
+            else if (name == "html.view.semantics")
+                phases.semantics += took;
+            else if (name == "html.view.write")
+                phases.write += took;
+        }, timings);
     }
     if (!ok)
         fprintf(stderr, "%s: cannot write %s\n", pageName(page).c_str(), path.string().c_str());
@@ -1771,7 +1773,7 @@ void PageHost::prepareWithFetches(PrHtmlView* view, void (*prepare)(PrHtmlView* 
     // names. The responses are used in tasks, which run before the document is prepared again with them. A page whose
     // styles were computed before its load ended had its load wait for them instead.
     HostState& s = *state_;
-    double deadline = prTimeMonotonicMilliseconds() + (s.timedOut ? 0 : kPaintNetworkWait);
+    PrClockTime deadline = prClockNow(systemClock()) + (s.timedOut ? 0 : kPaintNetworkWait);
     for (uint32_t pass = 0; pass < kMaxPaintPasses; ++pass) {
         // Every response that the server is to send arrives before the document is prepared again.
         bool ran = false;
@@ -1782,8 +1784,8 @@ void PageHost::prepareWithFetches(PrHtmlView* view, void (*prepare)(PrHtmlView* 
             if (!waitsForNetwork(s))
                 break;
             wakeServerSleeps(s);
-            double poll = s.control.connected() ? prTimeMonotonicMilliseconds() + kControlPollLast : deadline;
-            if (!waitForWake(s, std::min(poll, deadline)) && prTimeMonotonicMilliseconds() >= deadline)
+            PrClockTime poll = s.control.connected() ? prClockNow(systemClock()) + kControlPollLast : deadline;
+            if (!waitForWake(s, prClockTimeEarliest(poll, deadline)) && prClockNow(systemClock()) >= deadline)
                 break;
         }
         if (!ran)

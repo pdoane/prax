@@ -52,8 +52,8 @@ struct ScriptBinding;
 // The engine that runs the pages' scripts, with the shell's functions in every realm.
 class ScriptEngine {
 public:
-    // Creates an engine that asks `shell`.
-    explicit ScriptEngine(ScriptShell* shell);
+    // Creates an engine that asks `shell`, whose realms that have no page run on `clock`, which outlives the engine.
+    ScriptEngine(ScriptShell* shell, const PrClock* clock);
     ~ScriptEngine();
     ScriptEngine(const ScriptEngine&) = delete;
     ScriptEngine& operator=(const ScriptEngine&) = delete;

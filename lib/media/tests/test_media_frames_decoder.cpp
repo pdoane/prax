@@ -13,7 +13,12 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/wait.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -216,19 +221,21 @@ struct Decoding {
     }
 
     // Asks for the frame at frame `at`'s time until the decoder returns the current one, and returns it, or a frame
-    // without a picture if none comes within a few seconds.
+    // waiting for it (waitUntil).
     PrMediaFrame frameAt(uint32_t at) {
-        double deadline = prTimeMonotonicMilliseconds() + 5000;
-        while (prTimeMonotonicMilliseconds() < deadline) {
+        PrMediaFrame shown{};
+        waitUntil([&] {
             PrMediaFrame frame{};
-            if (prMediaDecoderFrame(decoder, timeOf(at), &frame)) {
-                if (frame.current && !prF64IsNan(frame.end))
-                    return frame;
-                prTextureSourceRelease(frame.picture);
+            if (!prMediaDecoderFrame(decoder, timeOf(at), &frame))
+                return false;
+            if (frame.current && !prF64IsNan(frame.end)) {
+                shown = frame;
+                return true;
             }
-            prThreadSleep(1);
-        }
-        return PrMediaFrame{};
+            prTextureSourceRelease(frame.picture);
+            return false;
+        });
+        return shown;
     }
 };
 

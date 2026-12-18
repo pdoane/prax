@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/canvas_js.h"
+#include "pr/clock_backend.h"
 #include "pr/css_js.h"
 #include "pr/dom_abort.h"
 #include "pr/dom_js.h"
@@ -76,9 +77,16 @@ struct HtmlJsAgent {
     uint32_t realms;
 };
 
+// A realm's clock (PrJsRealmDesc::clock): its window's (prHtmlPageClock), or the engine's once it has no window.
+struct HtmlJsRealmClock : PrClock {
+    HtmlJsRealm* realm;
+};
+
 // The realm of a window, or the engine's own, which has none. It is the context of its bindings' functions.
 struct HtmlJsRealm {
     HtmlJsEngine* engine;
+    HtmlJsRealmClock clock;
+    PrClockTime created;            // the time origin of a global that is not a window, on the realm's clock
     PrJsRealm* realm;
     PrDomJs* dom;
     PrFetchJs* fetch;               // Headers, Request and Response

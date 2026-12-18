@@ -18,6 +18,7 @@
 #include "pr/text_buffer.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 
 #include <cstdio>
 #include <cstring>
@@ -38,7 +39,7 @@ struct Prax {
 
     // Evaluates the script, and returns false with a message if it throws, or defines no run() or no checksum.
     bool load(PrStringView source, const char* name) {
-        heap = prJsHeapCreate();
+        heap = prJsHeapCreate(systemClock());
         realm = prJsRealmCreate(heap, nullptr);
         uint32_t scope = prJsScopeBegin(heap);
         PrJsValue function = prJsUndefined();

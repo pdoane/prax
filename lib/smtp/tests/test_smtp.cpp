@@ -5,7 +5,11 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 extern "C" int prTestSmtpCApi(void);
 
@@ -33,7 +37,7 @@ struct Fixture {
     String log;
 
     explicit Fixture(bool greeted = false) {
-        net = prNetNullCreate();
+        net = prNetNullCreate(manualClock());
         PrNetStream* clientEnd = nullptr;
         prNetNullCreatePair(net, onServer, this, nullptr, &server, &clientEnd);
         PrSmtpClientDesc desc = {
@@ -179,7 +183,7 @@ TEST_CASE("an SMTP client closes once its server stays silent past RFC 5321's ti
     Fixture fixture;
     fixture.greet("250 ENHANCEDSTATUSCODES\r\n");
     // With nothing to send, the client waits on nothing.
-    prNetNullAdvance(fixture.net, 3600);
+    prNetNullAdvance(fixture.net, 3600000);
     CHECK(fixture.takeLog() == "");
     PrStringView recipients[] = {"to@example.com"};
     PrSmtpMessage message = {
@@ -197,9 +201,9 @@ TEST_CASE("an SMTP client closes once its server stays silent past RFC 5321's ti
     fixture.serve("354 go ahead\r\n");
     CHECK(fixture.take() == "Subject: slow\r\n\r\nbody\r\n.\r\n");
     // The server has ten minutes to accept the message.
-    prNetNullAdvance(fixture.net, 9 * 60);
+    prNetNullAdvance(fixture.net, 9 * 60000);
     CHECK(fixture.takeLog() == "");
-    prNetNullAdvance(fixture.net, 2 * 60);
+    prNetNullAdvance(fixture.net, 2 * 60000);
     CHECK(fixture.takeLog() == format("closed {} body sent\n", uint32_t(PrNetError_TimedOut)));
 }
 

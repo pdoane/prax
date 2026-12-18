@@ -6,6 +6,7 @@ target_link_libraries(terminal_app PUBLIC prax::app prax::color prax::compress p
                                           prax::process prax::command prax::components_kit prax::terminal prax::ui
                                           prax::core_cpp
                                    PRIVATE prax::layout pr_warnings)
+target_link_libraries(terminal_app PUBLIC prax::clock)
 target_link_libraries(terminal_app PRIVATE prax::process_select)
 
 pr_app(terminal main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)

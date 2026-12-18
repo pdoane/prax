@@ -3,7 +3,7 @@
 pr_library(syntax INCLUDE include
     src/syntax.cpp
 )
-target_link_libraries(pr_syntax PUBLIC prax::core prax::text_edit PRIVATE prax::core_cpp prax::mime prax::regex)
+target_link_libraries(pr_syntax PUBLIC prax::clock prax::core prax::text_edit PRIVATE prax::core_cpp prax::mime prax::regex)
 
 # Adds the tree-sitter grammar of `language` to the tree-sitter backend, if PR_SYNTAX_LANGUAGES names it: a library of
 # the grammar's generated parser, in DIRECTORY/src, its source in the backend (syntax_treesitter_<language>.cpp), and a

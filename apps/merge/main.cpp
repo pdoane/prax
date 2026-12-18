@@ -5,14 +5,14 @@
 // with: the GPU device, a texture cache for SVG and bitmap glyphs such as emoji, the layout tree and compositor, the UI
 // context and the kit.
 //
-// Usage: merge [--trace] old new
-//        merge [--trace] base left right result
+// Usage: merge old new
+//        merge base left right result
 //
 // A comparison shows the old file beside the new, each editable. A merge shows the left side, the result and the right
 // side, and the base on request (Merge > Show Base). The result starts as the merge of the sides, each conflict between
 // diff3 markers, and is written to the result's file before the window opens. The merge exits with status 0 if the
 // result's file marks no conflicts once the window closes, and with status 1 otherwise, so that a tool that trusts the
-// exit status keeps an unresolved merge unresolved. --trace prints the times of each frame that takes long.
+// exit status keeps an unresolved merge unresolved.
 //
 // Git runs it as a difftool and a mergetool with:
 //
@@ -78,10 +78,8 @@ using namespace merge;
 
 namespace {
 
-// The height of the status line, in px, and the times of a frame that --trace reports, in milliseconds.
+// The height of the status line, in px.
 constexpr float kStatusHeight = 24;
-constexpr double kTraceSlowFrame = 16;
-constexpr double kTraceLongGap = 100;
 
 // A menu of the menu bar: the ids of its commands in order, with an empty id for a separator.
 struct Menu {
@@ -101,8 +99,7 @@ struct Gpu {
 
 // The merge and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop that the
 // last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU device, so
-// that the window shows before the device is ready. For --trace, `lastFrame` is when the last frame ended, and
-// `firstEvent` is when the oldest event that no frame has taken arrived.
+// that the window shows before the device is ready.
 struct MergeApp {
     Invocation invocation;
 
@@ -111,6 +108,7 @@ struct MergeApp {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
@@ -128,9 +126,7 @@ struct MergeApp {
     PrKit* kit = nullptr;
     Gpu gpu;
     PrKitWindow chrome{};
-    PrVec2 extent{};                            // the viewport extent of the last frame, in px
-    PrTimePerf lastFrame{};
-    PrTimePerf firstEvent{};
+    PrVec2 extent{};                // the viewport extent of the last frame, in px
 
     PrTextFont* PR_NULLABLE font = nullptr;
     PrSyntaxRegistry* languages = nullptr;
@@ -184,6 +180,7 @@ void openEditor(MergeApp& m) {
         .ui = m.ui,
         .font = m.font,
         .app = m.app,
+        .clock = m.clock,
         .fs = m.files,
         .languages = m.languages,
         .commands = m.commands,
@@ -395,46 +392,27 @@ bool openGpu(MergeApp& m) {
     return status == PrStatus_Ok;
 }
 
-// Prints the times of a frame that took long, by its phases, or that came after a long gap or long after input arrived,
-// in milliseconds.
-void trace(const MergeApp& m, PrTimePerf started, PrTimePerf waited, uint32_t rounds, PrTimePerf built,
-        PrTimePerf played, PrTimePerf ended) {
-    double total = prTimePerfMilliseconds(started, ended);
-    double gap = m.lastFrame.ticks != 0 ? prTimePerfMilliseconds(m.lastFrame, started) : 0;
-    double input = m.firstEvent.ticks != 0 ? prTimePerfMilliseconds(m.firstEvent, started) : 0;
-    if (total <= kTraceSlowFrame && gap <= kTraceLongGap && input <= kTraceLongGap)
-        return;
-    printError("frame {:.0f}x{:.0f}: total {:.1f} (wait {:.1f}, rounds {} {:.1f}, play {:.1f}, render {:.1f}), "
-        "gap {:.1f}, input waited {:.1f}\n", m.extent.x, m.extent.y, total, prTimePerfMilliseconds(started, waited),
-        rounds, prTimePerfMilliseconds(waited, built), prTimePerfMilliseconds(built, played),
-        prTimePerfMilliseconds(played, ended), gap, input);
-}
-
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color. Each window frame is also a frame of the texture cache, and an animated image
 // requests a frame for its next picture.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     MergeApp& m = appOf(context);
-    PrTimePerf started = prTimePerfNow();
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(m))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(m.gpu.presenter);
-    PrTimePerf waited = prTimePerfNow();
     prTextureCacheSetTime(m.textures, f->time);
     prKitSetStudioPalette(m.kit, f->preferences.colorScheme);
     m.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     m.extent = f->extent;
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
-    uint32_t rounds = prUiFrame(m.ui, &desc, build, &m);
+    prUiFrame(m.ui, &desc, build, &m);
     if (afterLayout(m))
         prUiRequestFrame(m.ui);
-    PrTimePerf built = prTimePerfNow();
     float ratio = f->display.pixelRatio;
     prDrawListClear(m.list);
     PrColor16 canvas = prLayoutCompositorPlay(m.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), m.list);
-    PrTimePerf played = prTimePerfNow();
     PrDrawPresentDesc present{
         .list = m.list,
         .extent = prAppFrameTargetExtent(f),
@@ -445,15 +423,8 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(m.textures);
-    PrTimePerf ended = prTimePerfNow();
-    if (m.invocation.trace)
-        trace(m, started, waited, rounds, built, played, ended);
-    m.lastFrame = ended;
-    m.firstEvent = PrTimePerf{};
     PrAppOutput output = prUiOutput(m.ui);
-    double next = prTextureCacheNextFrame(m.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(m.textures));
     return output;
 }
 
@@ -465,8 +436,6 @@ bool open(void*, PrAppWindow* window, const PrAppFrame*) {
 // Passes the event to the UI context. A request to close the window ends the merge.
 void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     MergeApp& m = appOf(context);
-    if (m.firstEvent.ticks == 0)
-        m.firstEvent = prTimePerfNow();
     if (e->kind == PrAppEventKind_CloseRequested) {
         prAppStop(m.app);
         return;
@@ -497,6 +466,7 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    m.clock = prAppClock(app);
     m.resources = prResourcesCreate(PrResourceBackend_Default);
     if (m.resources == nullptr) {
         printError("merge: the program has no resources\n");
@@ -504,9 +474,10 @@ bool start(void* context, PrApp* app) {
         return false;
     }
     m.commands = prCommandRegistryCreate();
-    m.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    m.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, m.clock) : nullptr;
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = m.clock,
         .name = "merge",
         .commands = m.commands,
         .net = m.net,
@@ -537,8 +508,8 @@ bool start(void* context, PrApp* app) {
     m.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = m.shaper};
     m.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = m.clock, .canvasFilled = true};
     m.compositor = prLayoutCompositorCreate(&compositorDesc);
     m.list = prDrawListCreate();
     PrUiDesc contextDesc{.tree = m.tree, .compositor = m.compositor};

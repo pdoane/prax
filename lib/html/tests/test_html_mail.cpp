@@ -9,8 +9,11 @@
 #include "pr/mime_message.h"
 
 #include "html/tests/support/html_test_fetch.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -25,16 +28,16 @@ String messageText();
 // A mail page over a test fetcher, which records the requests that reach it and answers each with a style sheet, and
 // the links that the page reports as followed.
 struct MailPage {
-    TestFetcher web;
+    TestFetcher web{manualClock()};
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
-    PrDomAgent* agent = prDomAgentCreate(nullptr);
+    PrDomAgent* agent = prDomAgentCreate(manualClock(), nullptr);
     Array<String> fetched;
     Array<String> followed;
     PrHtmlMail* mail = nullptr;
 
     MailPage() {
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(manualClock());
         host.agent = agent;
         host.fetcher = web.fetcher;
         host.images = images;

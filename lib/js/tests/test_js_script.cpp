@@ -6,8 +6,11 @@
 #include "pr/time_zones.h"
 
 #include "js/src/js_heap.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -26,7 +29,7 @@ struct Scripts {
     // Under stress, the heap collects at every safepoint, so a value that the engine fails to root is freed while it is
     // in use.
     explicit Scripts(bool stress = false) {
-        heap = prJsHeapCreate();
+        heap = prJsHeapCreate(manualClock());
         jsHeapSetCollectAlways(reinterpret_cast<JsHeap*>(heap), stress);
         realm = prJsRealmCreate(heap, nullptr);
     }

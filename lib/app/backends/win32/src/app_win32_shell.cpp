@@ -118,7 +118,7 @@ void win32NotifyIconAction(Win32App* app, UINT action) {
             PrAppEvent event{};
             event.kind = PrAppEventKind_Notification;
             event.tag = app->notificationTag;
-            event.time = win32SecondsNow();
+            event.time = win32Now();
             win32Deliver(app, nullptr, event);
             break;
         }

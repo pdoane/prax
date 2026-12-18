@@ -41,9 +41,10 @@ struct HtmlMessagePort : DomCountedTarget {
 // Releases what a message holds that no event took.
 void htmlMessageReset(HtmlMessage* message);
 
-// Fires a trusted message event at `target` (html/#messageevent). The event takes the message's bytes and ports, and
-// `origin`.
-void htmlFireMessage(PrDomEventTarget* target, HtmlMessage* message, PrRawString origin, PrHtmlWindow* PR_NULLABLE source);
+// Fires a trusted message event at `target` (html/#messageevent), created at `time`. The event takes the message's
+// bytes and ports, and `origin`.
+void htmlFireMessage(PrDomEventTarget* target, PrClockTime time, HtmlMessage* message, PrRawString origin,
+    PrHtmlWindow* PR_NULLABLE source);
 
 } // namespace pr_impl
 

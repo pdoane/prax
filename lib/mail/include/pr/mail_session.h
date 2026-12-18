@@ -12,16 +12,17 @@
 //
 // Failures. A failure that may pass, as a lost connection or a refusal for now (an IMAP reply of NO [UNAVAILABLE],
 // [INUSE] or [OVERQUOTA], or an SMTP reply of 4xx), is reported, and whatever it cut short goes again, from its start,
-// after a delay that starts at kPrMailSessionRetryFirstSeconds and doubles up to kPrMailSessionRetryLastSeconds for the
-// IMAP connection, and from kPrMailSendRetryFirstSeconds to kPrMailSendRetryLastSeconds for sending. The delays start
-// again once a connection does useful work: the IMAP connection all of its work, or the SMTP server deciding a message.
-// Nothing is given up. Something that the server cannot have received again whose answer was lost goes again too, so a
-// message may reach the server twice: a duplicate is a better outcome of a failure than a lost message. A refusal for
-// good fails the action, or holds the handoff in the store, with the server's reason.
+// after a delay that starts at kPrMailSessionRetryFirstMilliseconds and doubles up to
+// kPrMailSessionRetryLastMilliseconds for the IMAP connection, and from kPrMailSendRetryFirstMilliseconds to
+// kPrMailSendRetryLastMilliseconds for sending. The delays start again once a connection does useful work: the IMAP
+// connection all of its work, or the SMTP server deciding a message. Nothing is given up. Something that the server
+// cannot have received again whose answer was lost goes again too, so a message may reach the server twice: a duplicate
+// is a better outcome of a failure than a lost message. A refusal for good fails the action, or holds the handoff in
+// the store, with the server's reason.
 //
 // Accounts. One session at a time runs an account, in any process: a second reports PrMailState_Held, and takes the
 // account at a later check once the first is gone. The session signs in with a password, or with OAuth 2.0: it trades a
-// refresh token for access tokens, renews each kPrMailSessionRefreshEarlySeconds before it expires, and, when the
+// refresh token for access tokens, renews each kPrMailSessionRefreshEarlyMilliseconds before it expires, and, when the
 // server refuses one, renews it once more before it reports the account refused. It starts TLS with SMTP as the
 // server's port says: with STARTTLS on the submission port, 587, and port 25, and at once on any other (RFC 8314). A
 // message that is sent becomes a Sent handoff, which the session appends to the Sent folder, unless the account's
@@ -135,10 +136,10 @@ enum {
 };
 typedef uint8_t PrMailSendOutcome;
 
-// The first and last delays before a session sends again, in seconds.
+// The first and last delays before a session sends again, in milliseconds.
 enum {
-    kPrMailSendRetryFirstSeconds = 60,
-    kPrMailSendRetryLastSeconds = 960,
+    kPrMailSendRetryFirstMilliseconds = 60000,
+    kPrMailSendRetryLastMilliseconds = 960000,
 };
 
 // An event of a session. Its views are valid only during the call that delivers it.
@@ -178,14 +179,15 @@ typedef uint8_t PrMailSignIn;
 // the owner may destroy the session during the call.
 typedef void (*PrMailEventFn)(void* PR_NULLABLE context, const PrMailEvent* event);
 
-// How long before an access token expires the session renews it, and the least time between renewals, in seconds.
-enum { kPrMailSessionRefreshEarlySeconds = 300, kPrMailSessionRefreshLeastSeconds = 60 };
+// How long before an access token expires the session renews it, and the least time between renewals, in milliseconds.
+enum { kPrMailSessionRefreshEarlyMilliseconds = 300000, kPrMailSessionRefreshLeastMilliseconds = 60000 };
 
-// The first and last delays before an offline IMAP connection connects again, and the time between checks, in seconds.
+// The first and last delays before an offline IMAP connection connects again, and the time between checks, in
+// milliseconds.
 enum {
-    kPrMailSessionRetryFirstSeconds = 5,
-    kPrMailSessionRetryLastSeconds = 300,
-    kPrMailSessionCheckSeconds = 600,
+    kPrMailSessionRetryFirstMilliseconds = 5000,
+    kPrMailSessionRetryLastMilliseconds = 300000,
+    kPrMailSessionCheckMilliseconds = 600000,
 };
 
 // The servers that a session connects to.

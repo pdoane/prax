@@ -7,6 +7,7 @@
 #include "pr/tls.h"
 #include "pr/tls_select.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
 
 #include "tools/harness/test.h"
@@ -36,7 +37,7 @@ bool open(Fixture* fixture, PrHttpDesc desc = {}) {
         FAIL("the tests of lib/http need tools/harness/net_peer.py's servers: ./dev.sh test http");
         return false;
     }
-    fixture->net = prNetSocketsCreate();
+    fixture->net = prNetSocketsCreate(systemClock());
     fixture->tls = prTlsCreate(PrTlsBackend_Default, fixture->net);
     fixture->anchor = prBlobBytes(fixture->peer.ca);
     desc.net = fixture->net;
@@ -406,7 +407,7 @@ TEST_CASE("http: a host rule connects a host elsewhere, and the request keeps it
 
 TEST_CASE("http: a server that goes silent before its response or in its content fails the exchange in time") {
     Fixture fixture{};
-    if (!open(&fixture, {.timeout = 0.3}))
+    if (!open(&fixture, {.timeout = 300}))
         return;
     Probe unanswered{};
     run(&fixture, &unanswered, urlOf(fixture.peer.http, "/unanswered"));

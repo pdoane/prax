@@ -68,6 +68,7 @@ struct WordGuess {
     PrCompressCodecSet* compress = nullptr;
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
@@ -240,12 +241,14 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    w.clock = prAppClock(app);
     w.resources = prResourcesCreate(PrResourceBackend_Default);
     w.commands = prCommandRegistryCreate();
-    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, w.clock) : nullptr;
     w.compress = prCompressCodecSetCreateDefault();
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = w.clock,
         .name = "word_guess",
         .commands = w.commands,
         .net = w.net,
@@ -260,8 +263,8 @@ bool start(void* context, PrApp* app) {
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = w.shaper};
     w.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = w.clock, .canvasFilled = true};
     w.compositor = prLayoutCompositorCreate(&compositorDesc);
     w.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = w.tree, .compositor = w.compositor};

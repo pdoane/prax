@@ -472,8 +472,9 @@ void domSlotsFire(PrDomDocument* document) {
     slots->signals = {};
     PrDomEventInit init = prDomEventInitDefault();
     init.bubbles = true;
+    PrClockTime now = domDocumentNow(document);
     for (uint32_t i = 0; i < signals.count; ++i)
-        domEventFire(signals.data[i], "slotchange", init);
+        domEventFire(signals.data[i], "slotchange", now, init);
     for (uint32_t i = 0; i < signals.count; ++i)
         domNodeUnhold(signals.data[i]);
     signals.reset();

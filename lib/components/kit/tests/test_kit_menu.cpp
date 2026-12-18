@@ -236,7 +236,7 @@ TEST_CASE("a select's list longer than its room scrolls by the wheel, and its sc
     PrRect pageBox = f.bounds(page);
     PrVec2 beside{pageBox.right - 10, pageBox.top + 10};
     f.move(beside);
-    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .time = 1, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
     f.frame();
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 0);
     // Once it closes, the same wheel scrolls the page.
@@ -244,7 +244,7 @@ TEST_CASE("a select's list longer than its room scrolls by the wheel, and its sc
     f.frame();
     f.frame();
     REQUIRE(menu == kPrLayoutNodeNone);
-    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .time = 2, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
+    f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
     f.frame();
     CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);
     CHECK(kitVerified(f.tree));
@@ -541,12 +541,12 @@ TEST_CASE("a tooltip shows once the pointer has rested on its anchor for the del
     };
     f.frame();
     f.move(f.center(anchor));
-    f.frame(0.1);
+    f.frame(100);
     CHECK(tip == kPrLayoutNodeNone);
     CHECK(prUiOutput(f.ui).wantsFrame);
-    f.frame(0.2);
+    f.frame(200);
     CHECK(tip == kPrLayoutNodeNone);
-    f.frame(0.4);
+    f.frame(400);
     REQUIRE(tip != kPrLayoutNodeNone);
     f.frame();
     CHECK(f.bounds(tip).top > f.bounds(anchor).bottom);
@@ -573,7 +573,7 @@ TEST_CASE("a tooltip without text holds only the content that its caller lays ou
     f.frame();
     f.move(f.center(anchor));
     f.frame();
-    f.frame(0.6);
+    f.frame(600);
     f.frame();
     REQUIRE(tip != kPrLayoutNodeNone);
     REQUIRE(content != kPrLayoutNodeNone);
@@ -776,8 +776,8 @@ TEST_CASE("a frame with an open menu that changes nothing lays nothing out and m
     scene.openMenu();
     // The trigger's hover fades out over frames of its own.
     f.move(f.center(scene.items[0]));
-    f.frame(0.5);
-    f.frame(0.5);
+    f.frame(500);
+    f.frame(500);
     f.frame();
     PrLayoutTreeStats stats = prLayoutTreeStats(f.tree);
     CHECK(stats.frameNodesMade == 0);
@@ -804,7 +804,7 @@ TEST_CASE("a frame with an open palette and a shown tooltip that changes nothing
     f.frame();
     f.move(f.center(anchor));
     f.frame();
-    f.frame(1.0);
+    f.frame(1000);
     f.frame();
     prKitSetOpen(f.kit, f.root, true);
     f.frame();

@@ -14,6 +14,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/color.h"
 #include "pr/geom.h"
 #include "pr/layout_tree.h"
@@ -33,8 +34,9 @@ extern "C" {
 // A view of a buffer.
 typedef struct PrTextView PrTextView;
 
-// Creates a view of `buffer`, which must outlive the view, or frees one.
-PrTextView* prTextViewCreate(PrTextEditBuffer* buffer);
+// Creates a view of `buffer`, whose work for a budget is timed on `clock`, or frees one. The buffer and the clock must
+// outlive the view.
+PrTextView* prTextViewCreate(PrTextEditBuffer* buffer, const PrClock* clock);
 void prTextViewDestroy(PrTextView* PR_NULLABLE view);
 
 // The selections of the view. A caller may edit through it. The view follows every transaction of the buffer.
@@ -129,9 +131,9 @@ void prTextViewFrame(PrTextView* view, const PrTextViewFrameDesc* desc);
 // Returns true if another frame would show something different, because a row entered the window or an estimate moved.
 bool prTextViewLaidOut(PrTextView* view);
 
-// Improves the estimates of the heights of lines outside the window from their text, for about `milliseconds`. The
-// scroll position holds its text. Returns true if more is left to improve, or if the estimates changed, so that a
-// scrollbar has something new to show. A change of the width or the font starts the work again.
+// Improves the estimates of the heights of lines outside the window from their text, for about `milliseconds` of the
+// view's clock. The scroll position holds its text. Returns true if more is left to improve, or if the estimates
+// changed, so that a scrollbar has something new to show. A change of the width or the font starts the work again.
 bool prTextViewRefine(PrTextView* view, double milliseconds);
 
 // The scroll state along the block axis, in px, from estimates outside the window.

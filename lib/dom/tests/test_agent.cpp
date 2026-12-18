@@ -3,7 +3,11 @@
 #include "pr/string.h"
 #include "pr/thread.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -53,7 +57,7 @@ using namespace pr_impl;
 
 TEST_CASE("a task posted from another thread wakes the host and runs on the agent's thread in the order posted" *
         doctest::skip(!prThreadSupported())) {
-    PrDomAgent* agent = prDomAgentCreate(nullptr);
+    PrDomAgent* agent = prDomAgentCreate(manualClock(), nullptr);
     Posts posts{agent, ""};
     prDomAgentSetWake(agent, woken, &posts);
     CHECK(prDomAgentIsIdle(agent));
@@ -75,7 +79,7 @@ TEST_CASE("a task posted from another thread wakes the host and runs on the agen
 }
 
 TEST_CASE("an agent runs the tasks posted to it that have not run when it is destroyed") {
-    PrDomAgent* agent = prDomAgentCreate(nullptr);
+    PrDomAgent* agent = prDomAgentCreate(manualClock(), nullptr);
     Posts posts{agent, ""};
     prDomAgentPost(agent, appendA, &posts);
     prDomAgentDestroy(agent);
@@ -85,7 +89,7 @@ TEST_CASE("an agent runs the tasks posted to it that have not run when it is des
 TEST_CASE("an agent's loop waits for a posted task, runs it with its checkpoints, then updates, until it stops" *
         doctest::skip(!prThreadSupported())) {
     Posts posts{};
-    posts.agent = prDomAgentCreate(nullptr);
+    posts.agent = prDomAgentCreate(manualClock(), nullptr);
     prDomAgentAddCheckpoint(posts.agent, checkpoint, &posts);
     prDomAgentAddUpdate(posts.agent, update, &posts);
     // A wait with nothing to run lasts its time.

@@ -20,6 +20,7 @@
 
 #include "storage/src/storage_format.h"
 #include "storage/tests/storage_fixture.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/simulated_disk.h"
 #include "tools/harness/stress.h"
@@ -730,11 +731,11 @@ TEST_CASE("storage database: processes that commit at once and are killed at any
     PrRandom random{3};
     uint32_t killed = 0;
     uint32_t finished = 0;
-    double start = prTimeMonotonicMilliseconds();
-    double timed = start + stressMilliseconds();
-    double deadline = timed + 60000;
-    while (killed < 40 || finished < 2 || prTimeMonotonicMilliseconds() < timed) {
-        REQUIRE(prTimeMonotonicMilliseconds() < deadline);
+    PrClockTime start = prClockNow(systemClock());
+    PrClockTime timed = start + stressMilliseconds();
+    PrClockTime deadline = timed + 60000;
+    while (killed < 40 || finished < 2 || prClockNow(systemClock()) < timed) {
+        REQUIRE(prClockNow(systemClock()) < deadline);
         prThreadSleep(double(5 + prRandomU32Below(&random, 40)));
         // A worker that ended on its own made all of its commits, and every check passed.
         for (uint32_t worker = 0; worker < kWorkers; ++worker) {

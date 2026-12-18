@@ -67,8 +67,9 @@ void prDomAbortSignalSetReasonHandler(PrDomAbortSignal* signal, PrDomAbortReason
 
 // Aborts the signal with `reason`, then the signals that depend on it (dom/#abortsignal-signal-abort). Each signal runs
 // its abort algorithms and fires abort, and every signal is aborted, and its reason handler given `reason`, before the
-// first algorithm runs. Does nothing if the signal is already aborted.
-void prDomAbortSignalSignalAbort(PrDomAbortSignal* signal, const void* PR_NULLABLE reason);
+// first algorithm runs. Does nothing if the signal is already aborted. `time` is now on the clock of the signal's
+// relevant global, which the abort events carry.
+void prDomAbortSignalSignalAbort(PrDomAbortSignal* signal, const void* PR_NULLABLE reason, PrClockTime time);
 
 // Called when the signal aborts.
 typedef void (*PrDomAbortAlgorithmFn)(void* PR_NULLABLE context, PrDomAbortSignal* signal);
@@ -103,7 +104,7 @@ void prDomAbortControllerDestroy(PrDomAbortController* PR_NULLABLE controller);
 PrDomAbortSignal* prDomAbortControllerSignal(PrDomAbortController* controller);
 
 // Aborts the controller's signal with `reason` (dom/#dom-abortcontroller-abort), as prDomAbortSignalSignalAbort does.
-void prDomAbortControllerAbort(PrDomAbortController* controller, const void* PR_NULLABLE reason);
+void prDomAbortControllerAbort(PrDomAbortController* controller, const void* PR_NULLABLE reason, PrClockTime time);
 
 #if defined(__cplusplus)
 }

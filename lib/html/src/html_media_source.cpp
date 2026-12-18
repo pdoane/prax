@@ -32,11 +32,12 @@ void retainTarget(PrDomEventTarget* target) {
 struct TargetEvent {
     PrDomEventTarget* target;
     PrStringView name;
+    PrHtmlWindow* window;           // the target's relevant global, which the task's window holds
 };
 
 void fireTargetEvent(void* data) {
     TargetEvent* event = static_cast<TargetEvent*>(data);
-    domEventFire(event->target, event->name);
+    domEventFire(event->target, event->name, htmlWindowClockNow(event->window));
 }
 
 void dropTargetEvent(void* data) {
@@ -54,7 +55,7 @@ void runTargetEvent(void* data) {
 void queueEvent(PrHtmlWindow* window, PrDomEventTarget* target, PrStringView name) {
     TargetEvent* event = allocZeroed<TargetEvent>();
     retainTarget(target);
-    *event = TargetEvent{target, name};
+    *event = TargetEvent{target, name, window};
     htmlWindowQueueTask(window, runTargetEvent, event, dropTargetEvent);
 }
 

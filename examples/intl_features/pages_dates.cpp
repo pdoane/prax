@@ -18,8 +18,8 @@ constexpr PrStringView kStyles[] = {"None", "Full", "Long", "Medium", "Short"};
 constexpr PrStringView kHourCycles[] = {"Locale's", "h11", "h12", "h23", "h24"};
 
 // Returns now, as a time value: milliseconds since 1970.
-double now() {
-    return prTimeSystemToUnixMilliseconds(prTimeSystemNow());
+double now(const Features& f) {
+    return prTimeSystemToUnixMilliseconds(prClockSystemNow(f.clock));
 }
 
 // Returns the options of the Dates page: in the local zone, with the styles or the fields that it chose.
@@ -110,7 +110,7 @@ void pageDates(Features& f, UiBuilder& ui, PrLayoutNode page) {
     PrIntlDateTimeFormatOptions o = dateOptions(f);
     PrIntlDateTimeFormat* dates = prIntlDateTimeFormatCreate(f.locale, &o);
     UiElement result = section(ui, page, "Now");
-    formatDate(ui, result, dates, now());
+    formatDate(ui, result, dates, now(f));
     const PrIntlDateTimeFormatOptions& resolved = *prIntlDateTimeFormatOptions(dates);
     fact(ui, result, "Pattern", prIntlDateTimeFormatPattern(dates));
     fact(ui, result, "Calendar", prCalendarType(resolved.calendar));
@@ -142,7 +142,7 @@ void pageDateRanges(Features& f, UiBuilder& ui, PrLayoutNode page) {
     o.timeStyle = PrIntlDateStyle(f.rangeTimeStyle);
     PrIntlDateTimeFormat* dates = prIntlDateTimeFormatCreate(f.locale, &o);
     UiElement result = section(ui, page, "From now");
-    double start = now();
+    double start = now(f);
     PrIntlFormatted out = {};
     prIntlDateTimeFormatAppendRange(dates, start, start + kMilliseconds[f.rangeSpan], &out);
     formatted(ui, result, out, PartColors_BySource);

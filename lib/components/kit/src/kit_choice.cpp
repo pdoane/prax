@@ -46,20 +46,20 @@ constexpr float kRailWidth = 26;
 constexpr float kKnob = 10;
 constexpr float kKnobTravel = kRailWidth - kKnob - 4;
 
-// The number of seconds that a knob takes to cross its track.
-constexpr double kKnobSeconds = 0.12;
+// The milliseconds that a knob takes to cross its track.
+constexpr double kKnobMilliseconds = 120;
 
 // The height in px of a progress bar and of a meter.
 constexpr float kBarHeight = 6;
 
-// The number of seconds that an indeterminate band takes to cross its track, and the share of the track that the band
+// The milliseconds that an indeterminate band takes to cross its track, and the share of the track that the band
 // covers.
-constexpr double kSweepSeconds = 1.2;
+constexpr double kSweepMilliseconds = 1200;
 constexpr float kSweepShare = 0.3f;
 
-// The number of seconds that a spinner takes to turn once, and the number of steps per turn at which it is drawn, so
-// that each step's effects are kept.
-constexpr double kSpinSeconds = 1.0;
+// The milliseconds that a spinner takes to turn once, and the number of steps per turn at which it is drawn, so that
+// each step's effects are kept.
+constexpr double kSpinMilliseconds = 1000;
 constexpr uint32_t kSpinSteps = 48;
 
 // The side in px of a spinner's square if its style gives none.
@@ -74,9 +74,13 @@ float unitClamp(float value) {
     return value > 0 ? (value < 1 ? value : 1) : 0;
 }
 
-// Returns how far `seconds` is through a period of `period`, as a fraction.
-float phaseOf(double seconds, double period) {
-    double turns = seconds / period;
+// Returns how far the current round is through a period of `period` milliseconds of the kit's endless animations, as a
+// fraction (PrKit::phaseOrigin).
+float phaseOf(PrKit& k, double period) {
+    PrClockTime time = prUiCurrentRound(k.ui)->time;
+    if (prClockTimeIsNone(k.phaseOrigin))
+        k.phaseOrigin = time;
+    double turns = (time - k.phaseOrigin) / period;
     return float(turns - double(int64_t(turns)));
 }
 
@@ -488,7 +492,7 @@ PrLayoutNode checkRow(PrKit* kit, PrLayoutNode parent, const PrKitCheck& check, 
     if (rail) {
         // The knob eases along the track by its transform, which composites without a layout, and holds still at either
         // end.
-        float travel = prUiTween(k.ui, box, &kKitOwner, ChoiceStateKey_Knob, on ? 1.0f : 0.0f, kKnobSeconds, nullptr);
+        float travel = prUiTween(k.ui, box, &kKitOwner, ChoiceStateKey_Knob, on ? 1.0f : 0.0f, kKnobMilliseconds, nullptr);
         const PrKitPalette& p = k.theme.palette;
         PrLayoutStyleIndex knob = kitStyle(k, GlyphBox{.width = kKnob, .height = kKnob}, GlyphFlex{},
             KitColors{.background = on ? p.accentText : p.text2}, KnobEffects{.travel = travel});
@@ -886,7 +890,7 @@ PrLayoutNode prKitProgress(PrKit* kit, PrLayoutNode parent, PrKitProgress progre
     // track's width from the last layout.
     prUiRequestMotion(k.ui, bar);
     PrRect track = prLayoutRectToPx(prLayoutNodeBounds(k.tree, bar, PrLayoutCoordinates_Layout));
-    float lead = phaseOf(prUiCurrentRound(k.ui)->time, kSweepSeconds) * (1 + kSweepShare) - kSweepShare;
+    float lead = phaseOf(k, kSweepMilliseconds) * (1 + kSweepShare) - kSweepShare;
     RunEffects band{.scale = 1, .offset = lead * (track.right - track.left)};
     prLayoutTreeFrameElement(k.tree, bar, 0, kitStyle(k, RunBox{.percent = kSweepShare * 100}, KitFixed{}, fill, band));
     kitDeclare(k, bar, PrSemanticRole_ProgressBar, {}, PrSemanticStateFlag_Busy);
@@ -921,7 +925,7 @@ PrLayoutNode prKitSpinner(PrKit* kit, PrLayoutNode parent, PrKitSpinner spinner,
     float size = style.size > 0 ? style.size : kSpinnerSize;
     // The spinner turns by its transform, one step at a time, so that a turn composites without painting the icon
     // again, and each step's effects are kept.
-    float phase = phaseOf(prUiCurrentRound(k.ui)->time, kSpinSeconds);
+    float phase = phaseOf(k, kSpinMilliseconds);
     uint32_t step = uint32_t(phase * float(kSpinSteps)) % kSpinSteps;
     PrKitTone tone = disabledUnder(k, parent) ? PrKitTone_Faint : PrKitTone_Accent;
     PrLayoutNode node = prKitIcon(kit, parent, {.key = spinner.key, .icon = PrIconKind_Spinner}, {.size = size, .tone = tone});

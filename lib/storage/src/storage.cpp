@@ -23,6 +23,7 @@ void prStorageRecordRelease(PrStorage* storage, PrStorageRecord* record) {
 
 bool prStorageWrite(PrStorage* storage, PrStringView key, PrByteView bytes, PrTimeSystem expires) {
     PR_ASSERT(bytes.data != nullptr || bytes.size == 0);
+    PR_ASSERT(storage->clock != nullptr || expires.ticks == kPrStorageNeverExpires.ticks);
     return storage->writeFn(storage, key, bytes, expires);
 }
 
@@ -48,4 +49,8 @@ PrRawString prStorageKey(const PrStorage* storage, uint32_t position) {
 
 PrStatus prStorageStatus(const PrStorage* storage) {
     return storage->statusFn(storage);
+}
+
+const PrClock* PR_NULLABLE prStorageClock(const PrStorage* storage) {
+    return storage->clock;
 }

@@ -69,7 +69,7 @@ LRESULT CALLBACK messageProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
             app->wakePending.store(false);
             PrAppEvent event{};
             event.kind = PrAppEventKind_Wake;
-            event.time = win32SecondsNow();
+            event.time = win32Now();
             win32Deliver(app, nullptr, event);
             return 0;
         }
@@ -83,7 +83,7 @@ LRESULT CALLBACK messageProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
         case kMessageQuit: {
             PrAppEvent event{};
             event.kind = PrAppEventKind_QuitRequested;
-            event.time = win32SecondsNow();
+            event.time = win32Now();
             win32Deliver(app, nullptr, event);
             return 0;
         }
@@ -99,7 +99,7 @@ LRESULT CALLBACK messageProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
             appDisplayListReset(app->displays);
             PrAppEvent event{};
             event.kind = PrAppEventKind_DisplaysChanged;
-            event.time = win32SecondsNow();
+            event.time = win32Now();
             win32Deliver(app, nullptr, event);
             return 0;
         }
@@ -222,7 +222,7 @@ void openCommandLine(Win32App* app, const wchar_t* line) {
         win32BringForward(app->lastActive);
     PrAppEvent event{};
     event.kind = PrAppEventKind_Open;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.open.arguments = appStringsViews(strings);
     event.open.argumentCount = strings.ends.count;
     win32Deliver(app, nullptr, event);
@@ -278,8 +278,7 @@ Win32Timer* PR_NULLABLE timerOf(Win32App* app, uint64_t tag, uint32_t* index) {
     return nullptr;
 }
 
-UINT millisecondsOf(double seconds) {
-    double milliseconds = seconds * 1000.0;
+UINT millisecondsOf(double milliseconds) {
     if (milliseconds < USER_TIMER_MINIMUM)
         return USER_TIMER_MINIMUM;
     return milliseconds > double(USER_TIMER_MAXIMUM) ? USER_TIMER_MAXIMUM : UINT(milliseconds);
@@ -321,7 +320,7 @@ void timerFired(Win32App* app, UINT_PTR id) {
         }
         PrAppEvent event{};
         event.kind = PrAppEventKind_Timer;
-        event.time = win32SecondsNow();
+        event.time = win32Now();
         event.tag = tag;
         win32Deliver(app, nullptr, event);
         return;
@@ -338,7 +337,7 @@ LRESULT queryEndSession(Win32App* app) {
     bool held = app->inCallback;
     PrAppEvent event{};
     event.kind = PrAppEventKind_QuitRequested;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.quit.sessionEnding = true;
     win32Deliver(app, nullptr, event);
     return !held && app->quitAccepted ? TRUE : FALSE;
@@ -667,8 +666,23 @@ Win32App* appOf(const Win32Window* window) {
     return window->app;
 }
 
-double win32SecondsNow() {
-    return prTimeMonotonicMilliseconds() / 1e3;
+PrClockTime win32Now() {
+    // The performance counter, as Windows' input and frame timing read it. Its identity is one for the process.
+    static const PrClockId clock = prClockIdNew();
+    static const double kTicksPerMillisecond = [] {
+        LARGE_INTEGER frequency{};
+        QueryPerformanceFrequency(&frequency);
+        return double(frequency.QuadPart) / 1000;
+    }();
+    LARGE_INTEGER ticks{};
+    QueryPerformanceCounter(&ticks);
+    return PrClockTime{double(ticks.QuadPart) / kTicksPerMillisecond, clock};
+}
+
+PrTimeSystem win32SystemNow() {
+    FILETIME now{};
+    GetSystemTimePreciseAsFileTime(&now);
+    return prTimeSystemFromWindowsFileTime((uint64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime);
 }
 
 void win32EndCallback(Win32App* app) {
@@ -733,7 +747,7 @@ void win32DeliverKind(Win32App* app, PrAppEventKind kind) {
         return;
     PrAppEvent event{};
     event.kind = kind;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     win32Deliver(app, nullptr, event);
 }
 
@@ -784,7 +798,12 @@ PrApp* prAppWin32Create(const PrAppOptions* options) {
     app->notificationPostFn = win32NotificationPost;
     app->openUrlFn = win32OpenUrl;
     app->cancelFn = win32DataCancel;
-    app->nowFn = [](const PrApp*) { return win32SecondsNow(); };
+    app->eventClock = PrClock{
+        .destroyFn = [](PrClock*) { PR_FATAL("an application frees its own clock"); },
+        .nowFn = [](const PrClock*) { return win32Now(); },
+        .systemNowFn = [](const PrClock*) { return win32SystemNow(); },
+    };
+    app->clock = &app->eventClock;
     app->dataRetainFn = win32DataRetain;
     app->dataReleaseFn = win32DataRelease;
     app->dataReadFn = win32DataRead;

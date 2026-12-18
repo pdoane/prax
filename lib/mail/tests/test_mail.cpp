@@ -12,6 +12,7 @@
 #include "mail/src/mail_engine.h"
 #include "mail/src/mail_model.h"
 #include "mail/src/mail_store.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/simulated_disk.h"
 
@@ -79,7 +80,7 @@ struct Seen {
 
 // An engine on the null network, with the server end that the test scripts, its store, and the events it reported.
 struct Served {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrMailStore* store = nullptr;
     PrNetStream* server = nullptr;
     MailEngine* engine = nullptr;

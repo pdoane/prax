@@ -80,8 +80,8 @@ void prAppWake(PrApp* app) {
     app->wakeFn(app);
 }
 
-double prAppNow(const PrApp* app) {
-    return app->nowFn(app);
+PrClock* prAppClock(const PrApp* app) {
+    return app->clock;
 }
 
 void prAppCancel(PrApp* app, void* PR_NULLABLE context) {

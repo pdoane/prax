@@ -2,6 +2,7 @@
 
 #include "pr/image.h"
 #include "pr/image_svg.h"
+#include "pr/string_ops.h"
 
 #include "tools/harness/harness_textures.h"
 

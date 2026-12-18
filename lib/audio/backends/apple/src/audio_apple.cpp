@@ -102,7 +102,7 @@ PrAudioFormat formatOf(const PrAudioOutput* output) {
 
 using namespace pr_impl;
 
-PrAudioOutput* PR_NULLABLE prAudioAppleCreate(PrAudioFormat format) {
+PrAudioOutput* PR_NULLABLE prAudioAppleCreate(PrAudioFormat format, const PrClock* clock) {
     AudioComponentDescription description{};
     description.componentType = kAudioUnitType_Output;
 #if TARGET_OS_OSX
@@ -117,6 +117,7 @@ PrAudioOutput* PR_NULLABLE prAudioAppleCreate(PrAudioFormat format) {
         return nullptr;
     AppleOutput* output = allocZeroed<AppleOutput>();
     output->format = format;
+    output->clock = clock;
     output->destroyFn = destroy;
     output->formatFn = formatOf;
     output->startFn = start;

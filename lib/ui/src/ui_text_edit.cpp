@@ -52,7 +52,7 @@ struct TextEditState {
     bool dragging;                  // a press is moving the caret
     bool focused;                   // the control had focus in the last round
     bool reveal;                    // the next round scrolls the caret into view, once the layout shows it
-    double activity;                // the time of the last move of the caret, from which it blinks
+    PrClockTime activity;           // the time of the last move of the caret, from which it blinks
 };
 
 // Ends the editing of the text, and frees what held it.
@@ -581,7 +581,7 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
         .multiline = (desc->flags & PrUiTextEditFlag_Multiline) != 0,
         .masked = desc->inputKind == PrAppTextInputKind_Password,
     };
-    double time = prUiCurrentRound(ui)->time;
+    PrClockTime time = prUiCurrentRound(ui)->time;
     bool disabled = prUiIsDisabled(ui, desc->control);
     bool focused = !disabled && prUiIsFocused(ui, desc->control);
     state.changed = false;

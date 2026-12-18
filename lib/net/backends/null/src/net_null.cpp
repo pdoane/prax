@@ -21,7 +21,7 @@ struct Task {
 // `mutex` guards `tasks`, which other threads post to. The loop alone reaches the rest.
 struct NullNet : PrNet {
     RawArray<Task> running;
-    double now;                 // the loop's clock, which prNetNullAdvance moves
+    PrClock* manual;            // the network's clock, which prNetNullAdvance moves
     bool inRun;                 // true while prNetNullRun is on the stack
     PrMutex mutex;
     RawArray<Task> tasks;
@@ -57,10 +57,6 @@ bool run(NullNet* network) {
     }
     network->inRun = false;
     return ran;
-}
-
-double clock(const PrNet* net) {
-    return static_cast<const NullNet*>(net)->now;
 }
 
 void destroyNetwork(PrNet* base) {
@@ -280,14 +276,15 @@ PrNetError errorPipe(const PrNetStream*) {
 
 using namespace pr_impl;
 
-PrNet* prNetNullCreate(void) {
+PrNet* prNetNullCreate(PrClock* clock) {
     NullNet* network = allocZeroed<NullNet>();
     network->destroyFn = destroyNetwork;
     network->postFn = post;
     network->postBlockingFn = postBlocking;
     network->connectFn = connectNetwork;
     network->resolveFn = resolveNetwork;
-    network->clockFn = clock;
+    network->clock = clock;
+    network->manual = clock;
     prMutexInit(&network->mutex);
     return network;
 }
@@ -297,18 +294,18 @@ bool prNetNullRun(PrNet* net) {
     return run(static_cast<NullNet*>(net));
 }
 
-void prNetNullAdvance(PrNet* net, double seconds) {
+void prNetNullAdvance(PrNet* net, double milliseconds) {
     PR_ASSERT(net->destroyFn == destroyNetwork);
     NullNet* network = static_cast<NullNet*>(net);
-    double end = network->now + seconds;
+    double left = milliseconds;
     run(network);
     // Move to each timer's time in turn, so that a timer that another sets runs at its own time.
-    for (double wait = prNetBackendTimerWait(network); wait >= 0 && network->now + wait <= end;
-            wait = prNetBackendTimerWait(network)) {
-        network->now += wait;
+    for (double wait = prNetBackendTimerWait(network); wait >= 0 && wait <= left; wait = prNetBackendTimerWait(network)) {
+        prClockManualAdvance(network->manual, wait);
+        left -= wait;
         run(network);
     }
-    network->now = end;
+    prClockManualAdvance(network->manual, left);
     run(network);
 }
 

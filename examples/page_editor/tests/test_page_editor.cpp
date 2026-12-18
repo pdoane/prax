@@ -7,9 +7,11 @@
 
 #include "examples/page_editor/document.h"
 #include "examples/page_editor/editor.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
+using namespace harness;
 using namespace page_editor;
 
 namespace {
@@ -22,7 +24,7 @@ struct Edited {
     PrAppKeymap* keymap = prAppKeymapCreate();
 
     explicit Edited(const char* source) {
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(systemClock());
         page = prHtmlPageCreate(&host);
         editor.doc.page = page;
         editorOpenSource(editor, source);

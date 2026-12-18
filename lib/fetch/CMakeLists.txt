@@ -6,8 +6,8 @@ pr_library(fetch INCLUDE include
     src/fetch_intercept.cpp
     src/fetch_load.cpp
 )
-target_link_libraries(pr_fetch PUBLIC prax::net prax::http prax::compress prax::file prax::mime prax::storage PRIVATE
-                                      prax::core_cpp prax::url)
+target_link_libraries(pr_fetch PUBLIC prax::clock prax::net prax::http prax::compress prax::file prax::mime prax::storage
+                               PRIVATE prax::core_cpp prax::url)
 
 pr_backend(fetch builtin INCLUDE backends/builtin/include SOURCES
     backends/builtin/src/fetch_builtin.cpp

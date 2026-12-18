@@ -87,7 +87,7 @@ PR_HANDLE_UPCAST(HtmlPopStateEvent, DomEvent, Event)
 PrHtmlPopStateEvent* PR_NULLABLE prHtmlPopStateEventQuery(PrDomEvent* PR_NULLABLE object);
 
 // Creates a PopStateEvent of `type`, whose state the caller's binding holds. The caller holds the one reference.
-PrHtmlPopStateEvent* prHtmlPopStateEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlPopStateEvent* prHtmlPopStateEventCreate(PrStringView type, const PrDomEventInit* init,
     bool hasUAVisualTransition);
 
 // Returns true if the engine fired the event, which then carries its window's history state.
@@ -106,7 +106,7 @@ PR_HANDLE_UPCAST(HtmlHashChangeEvent, DomEvent, Event)
 PrHtmlHashChangeEvent* PR_NULLABLE prHtmlHashChangeEventQuery(PrDomEvent* PR_NULLABLE object);
 
 // Creates a HashChangeEvent of `type` from `oldUrl` to `newUrl`. The caller holds the one reference.
-PrHtmlHashChangeEvent* prHtmlHashChangeEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlHashChangeEvent* prHtmlHashChangeEventCreate(PrStringView type, const PrDomEventInit* init,
     PrStringView oldUrl, PrStringView newUrl);
 
 // html/#dom-hashchangeevent-oldurl and html/#dom-hashchangeevent-newurl

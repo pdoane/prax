@@ -433,8 +433,10 @@ struct CssPresentation {
 
     PrLayoutTree* tree;
 
-    // What scrolls the tree's containers for the document (pr/layout_scroller.h).
+    // What scrolls the tree's containers for the document (pr/layout_scroller.h), and the time of the window's clock at
+    // the last step of its smooth scrolls, at which a smooth scroll starts, or absent before the first.
     PrLayoutScroller* scroller;
+    PrClockTime scrollTime;
 
     PrLayoutNode root;                            // the box of the document's root, which the viewport lays out, or
                                                   // none
@@ -847,8 +849,9 @@ bool cssPresentationScrollsSmoothly(PrCssPresentation* presentation, PrLayoutNod
 // boxes, as scrolling into view is, tries each this way, and then puts it back and scrolls it.
 PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset);
 
-// Moves each smooth scroll to where it is at `milliseconds` on the document's timeline, which queues its scroll events.
-void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, double milliseconds);
+// Moves each smooth scroll to where it is at `time`, the time of the window's frame on its clock, which queues its
+// scroll events.
+void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, PrClockTime time);
 
 // Fires the scroll events, then the scrollend events, that are due (cssom-view-1/#document-run-the-scroll-steps). An
 // event at the document bubbles.

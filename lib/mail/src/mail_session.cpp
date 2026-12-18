@@ -263,7 +263,7 @@ void start(MailSession* session) {
 // Starts the session once it holds the account: at once with a password, and once the first access token arrives with
 // OAuth 2.0.
 void begin(MailSession* session) {
-    prNetTimerSet(session->checkTimer, kPrMailSessionCheckSeconds);
+    prNetTimerSet(session->checkTimer, kPrMailSessionCheckMilliseconds);
     if (session->desc.signIn != PrMailSignIn_Token) {
         start(session);
     } else if (servesToken(session)) {
@@ -288,7 +288,7 @@ void take(MailSession* session) {
         begin(session);
         return;
     }
-    prNetTimerSet(session->checkTimer, kPrMailSessionCheckSeconds);
+    prNetTimerSet(session->checkTimer, kPrMailSessionCheckMilliseconds);
     if (held == PrStatus_InvalidState) {
         if (session->heldElsewhere)
             return;
@@ -327,7 +327,7 @@ void refreshed(void* PR_NULLABLE context, const PrOauthEvent* event) {
     session->renewing.tries = 0;
     prTextBufferClear(&session->access);
     prTextBufferAppend(&session->access, event->accessToken);
-    prNetTimerSet(session->expiryTimer, event->expiresIn);
+    prNetTimerSet(session->expiryTimer, double(event->expiresIn) * 1000);
     // A provider that issues a new refresh token ends the old one.
     if (!event->refreshToken.isNull() && event->refreshToken != prTextBufferView(&session->secret)) {
         prTextBufferClear(&session->secret);
@@ -348,9 +348,11 @@ void refreshed(void* PR_NULLABLE context, const PrOauthEvent* event) {
     if (session->resumeSenderWhenRefreshed && session->sender != nullptr)
         mailSenderResume(session->sender);
     session->resumeSenderWhenRefreshed = false;
-    uint32_t lasts = kPrMailSessionRefreshLeastSeconds;
-    if (event->expiresIn > kPrMailSessionRefreshEarlySeconds + kPrMailSessionRefreshLeastSeconds)
-        lasts = event->expiresIn - kPrMailSessionRefreshEarlySeconds;
+    // The token's life is in the provider's seconds.
+    double expiresIn = double(event->expiresIn) * 1000;
+    double early = kPrMailSessionRefreshEarlyMilliseconds;
+    double least = kPrMailSessionRefreshLeastMilliseconds;
+    double lasts = expiresIn > early + least ? expiresIn - early : least;
     prNetTimerSet(session->refreshTimer, lasts);
 }
 
@@ -453,7 +455,7 @@ PrMailSession* prMailSessionCreate(const PrMailSessionDesc* desc) {
     session->expiryTimer = prNetTimerCreate(desc->net, [](void* PR_NULLABLE) {}, session);
     session->checkTimer = prNetTimerCreate(desc->net, [](void* PR_NULLABLE context) {
         MailSession* held = static_cast<MailSession*>(context);
-        prNetTimerSet(held->checkTimer, kPrMailSessionCheckSeconds);
+        prNetTimerSet(held->checkTimer, kPrMailSessionCheckMilliseconds);
         if (held->hold == nullptr) {
             take(held);
             return;
@@ -474,9 +476,10 @@ PrMailSession* prMailSessionCreate(const PrMailSessionDesc* desc) {
         if (held->sender != nullptr)
             mailSenderResume(held->sender);
     }, session);
-    session->connecting = MailBackoff{double(kPrMailSessionRetryFirstSeconds), double(kPrMailSessionRetryLastSeconds)};
+    session->connecting =
+        MailBackoff{double(kPrMailSessionRetryFirstMilliseconds), double(kPrMailSessionRetryLastMilliseconds)};
     session->renewing = session->connecting;
-    session->sending = MailBackoff{double(kPrMailSendRetryFirstSeconds), double(kPrMailSendRetryLastSeconds)};
+    session->sending = MailBackoff{double(kPrMailSendRetryFirstMilliseconds), double(kPrMailSendRetryLastMilliseconds)};
     // The session takes the account from a task of its own, so that what it reports comes after this call.
     prNetTimerSet(session->retryTimer, 0);
     return session;

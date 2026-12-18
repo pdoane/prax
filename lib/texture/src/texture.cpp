@@ -1076,26 +1076,28 @@ bool prTextureNeedTakesBlocks(const PrTextureNeed* need, PrGpuFormat format, PrT
 // ---------------------------------------------------------------------------------------------------------------------
 // Timelines
 
-PrTextureTimeline prTextureTimelineCreate(double hostTime) {
+PrTextureTimeline prTextureTimelineCreate(PrClockTime hostTime) {
     return PrTextureTimeline{.id = gNextTimelineId.fetchAdd(1) + 1, .hostTime = hostTime, .rate = 1};
 }
 
-double prTextureTimelineAt(const PrTextureTimeline* timeline, double hostTime) {
-    return timeline->time + (hostTime - timeline->hostTime) * timeline->rate;
+double prTextureTimelineAt(const PrTextureTimeline* timeline, PrClockTime hostTime) {
+    if (prClockTimeIsNone(timeline->hostTime) || prClockTimeIsNone(hostTime))
+        return timeline->time;
+    return timeline->time + (hostTime - timeline->hostTime) / 1000 * timeline->rate;
 }
 
-double prTextureTimelineHostTime(const PrTextureTimeline* timeline, double time) {
-    if (timeline->rate <= 0)
-        return time <= timeline->time ? timeline->hostTime : kPrF64Infinity;
-    return timeline->hostTime + (time - timeline->time) / timeline->rate;
+PrClockTime prTextureTimelineHostTime(const PrTextureTimeline* timeline, double time) {
+    if (prClockTimeIsNone(timeline->hostTime) || timeline->rate <= 0)
+        return time <= timeline->time ? timeline->hostTime : prClockTimeNone();
+    return timeline->hostTime + (time - timeline->time) / timeline->rate * 1000;
 }
 
-void prTextureTimelineSeek(PrTextureTimeline* timeline, double hostTime, double time) {
+void prTextureTimelineSeek(PrTextureTimeline* timeline, PrClockTime hostTime, double time) {
     timeline->hostTime = hostTime;
     timeline->time = time;
 }
 
-void prTextureTimelineSetRate(PrTextureTimeline* timeline, double hostTime, double rate) {
+void prTextureTimelineSetRate(PrTextureTimeline* timeline, PrClockTime hostTime, double rate) {
     timeline->time = prTextureTimelineAt(timeline, hostTime);
     timeline->hostTime = hostTime;
     timeline->rate = rate;

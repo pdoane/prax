@@ -531,11 +531,11 @@ double timeoutOf(const SmtpClient* client) {
     switch (client->stage) {
         case SmtpStage_Greeting:
         case SmtpStage_Data:
-            return 2 * 60;
+            return 2 * 60000;
         case SmtpStage_Body:
-            return 10 * 60;
+            return 10 * 60000;
         default:
-            return 5 * 60;
+            return 5 * 60000;
     }
 }
 

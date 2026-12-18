@@ -74,6 +74,8 @@ struct DomJs {
     void* PR_NULLABLE documentRealmContext;
     PrDomJsReportFn PR_NULLABLE reportFn;
     void* PR_NULLABLE reportContext;
+    PrDomJsTimeFromClockFn timeFromClockFn;
+    void* PR_NULLABLE timeFromClockContext;
 };
 
 // The key under which a realm keeps its binding (prDomJsFromRealm).
@@ -1248,6 +1250,20 @@ T pointerMember(PrDomPointerEvent* event) {
     return prDomPointerEventMembers(event).*Field;
 }
 
+// dom/#dom-event-timestamp: the milliseconds from the time origin of the event's relevant global to the event's
+// creation.
+bool eventTimeStamp(void* PR_NULLABLE, PrJsCall* call) {
+    void* handle = self(call, &kDomJsEventClass);
+    if (handle == nullptr)
+        return false;
+    // The event's relevant global is its wrapper's realm's, whichever realm's getter reads it.
+    PrJsRealm* realm = prJsWrapperRealm(prJsCallThisWrapper(call));
+    PR_ASSERT(realm != nullptr);
+    const DomJs* binding = realmBinding(realm);
+    PrClockTime time = prDomEventTimeStamp(static_cast<PrDomEvent*>(handle));
+    return prJsCallReturn(call, prJsNumber(binding->timeFromClockFn(binding->timeFromClockContext, time)));
+}
+
 template <float PrDomPointerEventInit::* Field>
 double pointerFloat(PrDomPointerEvent* event) {
     return double(prDomPointerEventMembers(event).*Field);
@@ -1769,7 +1785,7 @@ bool abortControllerAbort(void* PR_NULLABLE context, PrJsCall* call) {
     PrJsValue reason = prJsCallArg(call, 0);
     if (prJsValueIsUndefined(reason) && !abortError(binding, &reason))
         return false;
-    prDomAbortControllerAbort(controller, &reason);
+    prDomAbortControllerAbort(controller, &reason, prClockNow(prJsRealmClock(binding->realm)));
     return true;
 }
 
@@ -2730,13 +2746,24 @@ bool documentConstruct(void* PR_NULLABLE context, PrJsCall* call) {
     return madeNode(bindingOf(context), call, prDomDocumentAsNode(document));
 }
 
-// Document.createEvent(interface): creates an uninitialized event of the named interface
-// (dom/#dom-document-createevent).
-PrStatus documentCreateEvent(PrDomDocument*, PrStringView interface, PrDomEvent** out) {
+// Document.createEvent(interface): creates an uninitialized event of the named interface, created now on the realm's
+// clock (dom/#dom-document-createevent).
+bool documentCreateEvent(void* PR_NULLABLE context, PrJsCall* call) {
+    DomJs* binding = bindingOf(context);
+    PrStringView interface = {};
+    if (thisDocument(call) == nullptr || !argText(call, 0, &interface))
+        return false;
     PrDomEventKind kind = PrDomEventKind_Event;
     if (!prDomEventKindFromInterface(interface, &kind))
-        return PrStatus_NotSupported;
-    return prDomEventCreateUninitialized(kind, out);
+        return webIdlJsThrowStatus(call, PrStatus_NotSupported);
+    PrDomEvent* event = nullptr;
+    PrClockTime now = prClockNow(prJsRealmClock(binding->realm));
+    PrStatus status = prDomEventCreateUninitialized(kind, now, &event);
+    if (status != PrStatus_Ok)
+        return webIdlJsThrowStatus(call, status);
+    prJsCallReturn(call, prJsObjectValue(prJsWrap(binding->realm, eventClassOf(binding, event), event)));
+    prDomEventRelease(event);
+    return true;
 }
 
 // The steps of the members that are not one call of the DOM's.
@@ -3087,7 +3114,7 @@ constexpr PrJsMember kEventMembers[] = {
     jsAttribute("composed", jsBind<prDomEventComposed, idl::Boolean, EventTraits>),
     // [LegacyUnforgeable] (dom/#dom-event-istrusted): no script makes an event pass for the user agent's.
     jsUnforgeableAttribute("isTrusted", jsBind<prDomEventIsTrusted, idl::Boolean, EventTraits>),
-    jsAttribute("timeStamp", jsBind<prDomEventTimeStamp, idl::Double, EventTraits>),
+    jsAttribute("timeStamp", eventTimeStamp),
     jsOperation("initEvent", 1,
         jsBind<eventInitEvent, JsUndefined, EventTraits, idl::DomString, idl::Boolean, idl::Boolean>),
 };
@@ -3368,7 +3395,7 @@ constexpr PrJsMember kDocumentMembers[] = {
         jsBind<prDomAttrCreateNs, JsNew<AttrTraits>, NamespaceErrors<DocumentTraits>, idl::Nullable<idl::DomString>,
         idl::DomString>),
     jsOperation("createRange", 0, documentCreateRange),
-    jsOperation("createEvent", 1, jsBind<documentCreateEvent, JsNew<EventTraits>, DocumentTraits, idl::DomString>),
+    jsOperation("createEvent", 1, documentCreateEvent),
     jsOperation("createNodeIterator", 1, documentCreateTraversal<false>),
     jsOperation("createTreeWalker", 1, documentCreateTraversal<true>),
     // The partial interface of HTML (html/#the-document-object).
@@ -3913,9 +3940,12 @@ using namespace pr_impl;
 
 struct PrDomJs : DomJs {};
 
-PrDomJs* prDomJsCreate(PrJsRealm* realm, PrDomDocument* PR_NULLABLE document) {
+PrDomJs* prDomJsCreate(PrJsRealm* realm, PrDomDocument* PR_NULLABLE document, PrDomJsTimeFromClockFn timeFromClock,
+        void* PR_NULLABLE context) {
     PrDomJs* binding = allocZeroed<PrDomJs>();
     binding->realm = realm;
+    binding->timeFromClockFn = timeFromClock;
+    binding->timeFromClockContext = context;
     // The realm keeps the binding for prDomJsFromRealm. The binding's owner destroys it, as it frees the realm.
     prJsRealmSetData(realm, &kRealmKey, static_cast<DomJs*>(binding), [](void*) {}, nullptr);
     binding->heap = prJsRealmHeap(realm);
@@ -4248,6 +4278,7 @@ PrJsObject* prDomJsAbortSignalAny(PrDomJs* binding, PrDomAbortSignal* PR_NONNULL
 
 bool prDomJsEventInitRead(PrJsRealm* realm, PrJsValue dictionary, PrDomEventInit* out) {
     *out = prDomEventInitDefault();
+    out->timeStamp = prClockNow(prJsRealmClock(realm));
     if (prJsValueIsUndefined(dictionary) || prJsValueIsNull(dictionary))
         return true;
     if (prJsValueObject(dictionary) == nullptr)

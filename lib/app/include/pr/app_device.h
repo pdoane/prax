@@ -60,8 +60,8 @@ typedef uint8_t PrAppSensor;
 // Returns the name of a sensor, as in "Gyroscope", or the null view if `sensor` is not one.
 PrStringView prAppSensorName(PrAppSensor sensor);
 
-// Starts or stops readings from `sensor`. Readings arrive as Sensor events, roughly every `interval` seconds. Returns
-// NotSupported if the device does not have the sensor.
+// Starts or stops readings from `sensor`. Readings arrive as Sensor events, roughly every `interval` milliseconds.
+// Returns NotSupported if the device does not have the sensor.
 PrStatus prAppSensorEnable(PrApp* app, PrAppSensor sensor, bool enable, double interval);
 
 // The kinds of haptic feedback that the system's own controls use.

@@ -7,7 +7,7 @@ add_library(test_main STATIC test_main.cpp test_main.h test.cpp test.h)
 # Every test includes doctest through test.h, by its path under the root.
 target_include_directories(test_main PUBLIC ${PROJECT_SOURCE_DIR}
     PRIVATE ${PROJECT_SOURCE_DIR}/lib/core/include ${PROJECT_SOURCE_DIR}/lib/core/cpp/include)
-target_link_libraries(test_main PUBLIC doctest::doctest PRIVATE pr_warnings)
+target_link_libraries(test_main PUBLIC doctest::doctest harness_clock PRIVATE pr_warnings)
 # doctest's Approx takes a float as it is, without promoting it to a double, as it does with libc++ already.
 target_compile_definitions(test_main PUBLIC DOCTEST_CONFIG_INCLUDE_TYPE_TRAITS)
 # doctest reports a crash on an alternate signal stack, which tvOS lacks. The crash handler reports it there instead.
@@ -19,12 +19,13 @@ endif()
 # (stream_damage.h).
 add_library(harness_stress STATIC stress.cpp stress.h stream_damage.h)
 target_include_directories(harness_stress PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(harness_stress PUBLIC prax::core prax::core_cpp PRIVATE prax::file harness_files pr_warnings)
+target_link_libraries(harness_stress PUBLIC prax::clock prax::core prax::core_cpp
+    PRIVATE harness_clock prax::file harness_files pr_warnings)
 
 # Reading files and framed cases, writing JSON, and the CPU's counters.
 add_library(harness STATIC cpu_counters.cpp harness.cpp)
 target_include_directories(harness PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(harness PUBLIC prax::core prax::core_cpp PRIVATE pr_warnings)
+target_link_libraries(harness PUBLIC prax::core prax::core_cpp harness_clock PRIVATE pr_warnings)
 
 # The codec sets that the tests and the tools decode with: every codec, created once.
 add_library(harness_codecs STATIC harness_codecs.cpp)
@@ -37,6 +38,11 @@ add_library(harness_png STATIC harness_png.cpp)
 target_include_directories(harness_png PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(harness_png PUBLIC prax::compress_select prax::image_select prax::core PRIVATE harness_codecs
                                          pr_warnings)
+
+# The system's clock, for the tests and the tools.
+add_library(harness_clock STATIC harness_clock.cpp)
+target_include_directories(harness_clock PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(harness_clock PUBLIC prax::clock prax::core_cpp PRIVATE prax::clock_select pr_warnings)
 
 # The system's file system, for the tests and the tools.
 add_library(harness_files STATIC harness_files.cpp)

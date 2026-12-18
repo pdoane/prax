@@ -1099,13 +1099,13 @@ PrDomElement* PR_NULLABLE elementOfKey(PrDomNode* node, uint64_t key) {
 }
 
 // Dispatches an event that the act made to the view, as the system delivers its input, at `time`.
-void dispatch(PrHtmlView* view, PrAppEvent event, double time) {
+void dispatch(PrHtmlView* view, PrAppEvent event, PrClockTime time) {
     event.time = time;
     prHtmlViewEvent(view, &event);
 }
 
 // Dispatches the press and release of `key` with `modifiers`.
-void dispatchKey(PrHtmlView* view, PrAppKey key, PrAppModifierFlags modifiers, double time) {
+void dispatchKey(PrHtmlView* view, PrAppKey key, PrAppModifierFlags modifiers, PrClockTime time) {
     PrAppEvent down{.kind = PrAppEventKind_KeyDown, .modifiers = modifiers};
     down.keyboard = PrAppKeyboardEvent{.key = key};
     dispatch(view, down, time);
@@ -1115,7 +1115,7 @@ void dispatchKey(PrHtmlView* view, PrAppKey key, PrAppModifierFlags modifiers, d
 }
 
 // Types `text` a character at a time, each as a key that goes down, types it and comes up, as a keyboard does.
-void dispatchText(PrHtmlView* view, PrStringView text, double time) {
+void dispatchText(PrHtmlView* view, PrStringView text, PrClockTime time) {
     for (size_t at = 0; at < text.size;) {
         uint32_t codePoint = 0;
         uint32_t length = prWtf8Decode(text, at, &codePoint);
@@ -1134,7 +1134,7 @@ void dispatchText(PrHtmlView* view, PrStringView text, double time) {
 }
 
 // Dispatches a primary press and release at `position`, after a move there.
-void dispatchPress(PrHtmlView* view, PrVec2 position, double time) {
+void dispatchPress(PrHtmlView* view, PrVec2 position, PrClockTime time) {
     auto pointer = [&](PrAppEventKind kind, uint32_t clicks) {
         PrAppEvent event{.kind = kind};
         event.pointer = PrAppPointerEvent{
@@ -1395,7 +1395,7 @@ void prHtmlSemanticsAppend(PrHtmlPage* page, PrSemanticTree* tree, PrSemanticNod
 }
 
 bool prHtmlSemanticsAct(PrHtmlPage* page, PrHtmlView* view, uint64_t key, PrSemanticActionFlags action, PrStringView value,
-        double time) {
+        PrClockTime time) {
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
     PrDomElement* element = key != 0 ? elementOfKey(prDomDocumentAsNode(document), key) : nullptr;
     if (element == nullptr || domElementDisabled(element))

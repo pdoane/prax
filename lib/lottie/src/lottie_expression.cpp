@@ -9,6 +9,7 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/clock.h"
 #include "pr/js.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
@@ -21,6 +22,7 @@ namespace pr_impl {
 
 // An animation's expression evaluator, and the expressions it has compiled.
 struct LottieExpressions {
+    PrClock* clock;                     // stands at the Unix epoch, so that dates are the same on every frame
     PrJsHeap* heap;
     PrJsRealm* realm;
     PrJsRoot* PR_NULLABLE compile;      // converts an expression's source to its function
@@ -357,8 +359,9 @@ LottieExpressions* create(const LottieAnimation& a) {
         e->answered.push(0);
     }
     // Expressions get only the language's built-in objects. With no host APIs, an expression gives the same value for
-    // the same frame.
-    e->heap = prJsHeapCreate();
+    // the same frame, and dates read a clock that never moves.
+    e->clock = prClockManualCreate(0, PrTimeSystem{kPrTimeSystemUnixEpoch});
+    e->heap = prJsHeapCreate(e->clock);
     const PrJsRealmDesc desc = {.hostContext = e};
     e->realm = prJsRealmCreate(e->heap, &desc);
     uint32_t scope = prJsScopeBegin(e->heap);
@@ -508,6 +511,7 @@ void lottieExpressionsDestroy(LottieExpressions* PR_NULLABLE expressions) {
     prJsRootDestroy(e.compile);
     prJsRootDestroy(e.evaluate);
     prJsHeapDestroy(e.heap);
+    prClockDestroy(e.clock);
     prMemoryFree(expressions);
 }
 

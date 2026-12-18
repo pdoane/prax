@@ -15,6 +15,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/string_view.h"
 #include "pr/text_edit.h"
 
@@ -46,10 +47,10 @@ typedef struct PrSyntaxSpan {
 // ---------------------------------------------------------------------------------------------------------------------
 // Languages
 
-// Creates the syntax tree of `buffer` in `language`. The buffer must outlive the tree. `registry` interns the category
-// names that the tree's spans give.
+// Creates the syntax tree of `buffer` in `language`, whose updates' time is measured on `clock`. The buffer and the
+// clock must outlive the tree. `registry` interns the category names that the tree's spans give.
 typedef PrSyntaxTree* PR_NONNULL (*PrSyntaxTreeCreateFn)(const PrSyntaxLanguage* language, PrSyntaxRegistry* registry,
-    PrTextEditBuffer* buffer);
+    PrTextEditBuffer* buffer, const PrClock* clock);
 
 // A language: its names, and the constructor of its trees. A language is immutable, and outlives every registry that
 // holds it and every tree that it makes.
@@ -104,14 +105,17 @@ PrStringView prSyntaxRegistryCategoryName(const PrSyntaxRegistry* registry, PrSy
 // ---------------------------------------------------------------------------------------------------------------------
 // Syntax trees
 
-// Creates the syntax tree of `buffer` in `language`, or frees one. A new tree has parsed nothing.
-PrSyntaxTree* prSyntaxTreeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer);
+// Creates the syntax tree of `buffer` in `language`, whose updates' time is measured on `clock`, or frees one. A new
+// tree has parsed nothing. The buffer and the clock must outlive the tree.
+PrSyntaxTree* prSyntaxTreeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer,
+    const PrClock* clock);
 void prSyntaxTreeDestroy(PrSyntaxTree* PR_NULLABLE tree);
 
-// Parses what the buffer's edits since the last update changed, for about `milliseconds`, and returns true if the spans
-// may differ from what they were before the call. A parse that runs out of time resumes at the next update, and until
-// it finishes, the spans are those of the last parse that finished, moved by the edits. Infinity parses to the end. The
-// cost of a parse follows what the edits changed, and the first parse reads the whole text.
+// Parses what the buffer's edits since the last update changed, for about `milliseconds` of the tree's clock, and
+// returns true if the spans may differ from what they were before the call. A parse that runs out of time resumes at
+// the next update, and until it finishes, the spans are those of the last parse that finished, moved by the edits.
+// Infinity parses to the end. The cost of a parse follows what the edits changed, and the first parse reads the whole
+// text.
 bool prSyntaxTreeUpdate(PrSyntaxTree* tree, double milliseconds);
 
 // Returns true if the last update ran out of time before its parse finished.

@@ -122,9 +122,9 @@ bool anyButtonDown(WPARAM keyState) {
 
 // Returns the number of presses in the multi-click that a press of `button` at `at`, in client pixels, continues or
 // starts, by the system's settings.
-uint32_t countClick(Win32Window* window, uint8_t button, POINT at, double time) {
+uint32_t countClick(Win32Window* window, uint8_t button, POINT at, PrClockTime time) {
     bool continues = window->clicks != 0 && button == window->clickButton &&
-        time - window->clickTime <= double(GetDoubleClickTime()) / 1000 &&
+        time - window->clickTime <= double(GetDoubleClickTime()) &&
         abs(at.x - window->clickPoint.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
         abs(at.y - window->clickPoint.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
     window->clicks = continues ? window->clicks + 1 : 1;
@@ -150,7 +150,7 @@ void trackLeave(Win32Window* window, bool frame) {
 void deliverCrossing(Win32Window* window, PrAppEventKind kind, PrVec2 position) {
     PrAppEvent event{};
     event.kind = kind;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.modifiers = win32ModifiersNow();
     event.pointer.position = position;
     event.pointer.primary = true;
@@ -356,7 +356,7 @@ void win32DeliverRawInput(Win32Window* window, LPARAM lParam) {
         return;
     PrAppEvent event{};
     event.kind = PrAppEventKind_PointerMove;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.modifiers = win32ModifiersNow();
     event.pointer.position = window->lockedAt;
     event.pointer.type = PrAppPointerType_Mouse;
@@ -395,7 +395,7 @@ void win32SetLock(Win32Window* window, bool locked) {
 
 void win32DeliverPointer(Win32Window* window, UINT message, WPARAM wParam, LPARAM lParam, bool frame) {
     PrAppEvent event{};
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.modifiers = win32ModifiersNow();
     event.pointer.position = win32PositionOf(window, int16_t(LOWORD(lParam)), int16_t(HIWORD(lParam)));
     if (message == WM_MOUSEMOVE) {
@@ -476,7 +476,7 @@ bool win32DeliverPenOrTouch(Win32Window* window, UINT message, WPARAM wParam) {
     if (!GetPointerType(id, &type) || (type != PT_PEN && type != PT_TOUCH))
         return false;
     PrAppEvent event{};
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.modifiers = win32ModifiersNow();
     event.pointer.id = id + 1;
     POINTER_INFO info{};
@@ -552,7 +552,7 @@ void win32ReleaseButtons(Win32Window* window) {
         window->buttons &= uint8_t(~bit);
         PrAppEvent event{};
         event.kind = PrAppEventKind_PointerUp;
-        event.time = win32SecondsNow();
+        event.time = win32Now();
         event.modifiers = win32ModifiersNow();
         event.pointer.button = button;
         event.pointer.position = window->pointer;
@@ -571,7 +571,7 @@ void win32ReleaseKeys(Win32Window* window) {
         held.down = false;
         PrAppEvent event{};
         event.kind = PrAppEventKind_KeyUp;
-        event.time = win32SecondsNow();
+        event.time = win32Now();
         event.modifiers = win32ModifiersNow();
         event.keyboard.key = held.key;
         event.keyboard.code = PrAppKeyCode(code);
@@ -591,7 +591,7 @@ void win32DeliverScroll(Win32Window* window, WPARAM wParam, LPARAM lParam, bool 
     float notches = float(GET_WHEEL_DELTA_WPARAM(wParam)) / float(WHEEL_DELTA);
     PrAppEvent event{};
     event.kind = PrAppEventKind_Scroll;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.modifiers = win32ModifiersNow();
     event.scroll.position = win32PositionOf(window, point.x, point.y);
     event.scroll.unit = PrAppScrollUnit_Line;
@@ -608,7 +608,7 @@ void win32DeliverKey(Win32Window* window, UINT message, WPARAM virtualKey, LPARA
     bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
     PrAppEvent event{};
     event.kind = down ? PrAppEventKind_KeyDown : PrAppEventKind_KeyUp;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.modifiers = win32ModifiersNow();
     event.keyboard.code = codeOf(scanOf(virtualKey, flags));
     event.keyboard.repeat = down && (flags & (LPARAM(1) << 30)) != 0;
@@ -654,7 +654,7 @@ void win32DeliverKey(Win32Window* window, UINT message, WPARAM virtualKey, LPARA
 void win32DeliverText(Win32Window* window, PrAppEventKind kind, PrStringView text, PrAppTextRange selection) {
     PrAppEvent event{};
     event.kind = kind;
-    event.time = win32SecondsNow();
+    event.time = win32Now();
     event.input.text = text;
     event.input.selection = selection;
     win32Deliver(window, event);
@@ -771,7 +771,7 @@ void win32HotkeyPressed(Win32App* app, int id) {
             continue;
         PrAppEvent event{};
         event.kind = PrAppEventKind_Hotkey;
-        event.time = win32SecondsNow();
+        event.time = win32Now();
         event.modifiers = win32ModifiersNow();
         event.tag = app->hotkeys.data[i].tag;
         win32Deliver(app, nullptr, event);

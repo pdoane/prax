@@ -6,6 +6,7 @@ target_link_libraries(scribe_editor PUBLIC prax::app prax::file prax::process pr
                                            prax::components_kit prax::terminal prax::text_editor prax::layout prax::ui
                                            prax::core_cpp
                                     PRIVATE pr_warnings prax::color)
+target_link_libraries(scribe_editor PUBLIC prax::clock)
 target_link_libraries(scribe_editor PRIVATE prax::process_select)
 target_link_libraries(scribe_editor PRIVATE prax::syntax_select)
 # The tests of the languages' colors run where the build includes tree-sitter's languages.

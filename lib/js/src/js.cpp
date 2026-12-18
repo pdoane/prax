@@ -301,8 +301,9 @@ PrJsValue prJsSymbolCreate(PrJsHeap* heap, PrStringView description) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Heaps
 
-PrJsHeap* prJsHeapCreate(void) {
+PrJsHeap* prJsHeapCreate(const PrClock* clock) {
     PrJsHeap* heap = allocZeroed<PrJsHeap>();
+    heap->clock = clock;
     jsHeapInit(heap);
     return heap;
 }
@@ -505,10 +506,9 @@ PrJsRealm* prJsRealmCreate(PrJsHeap* heap, const PrJsRealmDesc* PR_NULLABLE desc
     PrJsRealm* realm = allocZeroed<PrJsRealm>();
     realm->heap = heap;
     realm->holds = 1;
+    realm->clock = desc != nullptr && desc->clock != nullptr ? desc->clock : heap->clock;
     if (desc != nullptr) {
         realm->insecure = desc->insecure;
-        realm->clockFn = desc->clockFn;
-        realm->clockContext = desc->clockContext;
         realm->hostContext = desc->hostContext;
         realm->freedFn = desc->freedFn;
     }
@@ -574,6 +574,10 @@ void* PR_NULLABLE prJsRealmData(const PrJsRealm* realm, const void* key) {
 
 void* PR_NULLABLE prJsRealmHostContext(const PrJsRealm* realm) {
     return realm->hostContext;
+}
+
+const PrClock* prJsRealmClock(const PrJsRealm* realm) {
+    return realm->clock;
 }
 
 PrJsObject* prJsObjectCreateArray(PrJsRealm* realm) {

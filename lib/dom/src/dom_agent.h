@@ -75,6 +75,7 @@ struct DomAgent {
     uint64_t queuedTasks;                   // tasks that the globals have queued, which gives each its order
     bool runningTask;
 
+    const PrClock* clock;                   // the clock that the event loop runs on
     PrDomAgentOptions options;
     PrLayoutWorker* PR_NULLABLE worker;     // created by the first job that a presentation posts
     PrDomAgentLayoutDoneFn PR_NULLABLE layoutDone;
@@ -102,8 +103,8 @@ struct DomAgent {
     RawArray<DomAgentTask> updates;
 };
 
-// Initializes an agent whose storage is zeroed, with `options`.
-void domAgentInit(PrDomAgent* agent, const PrDomAgentOptions& options);
+// Initializes an agent whose storage is zeroed, on `clock`, with `options`.
+void domAgentInit(PrDomAgent* agent, const PrClock* clock, const PrDomAgentOptions& options);
 
 // Adds a global object to the agent's event loop, or removes it.
 void domAgentAddGlobal(PrDomAgent* agent, void* global, const DomGlobalTasks* tasks);

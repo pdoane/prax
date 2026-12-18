@@ -48,7 +48,7 @@ struct HtmlMedia {
     RawArray<PrHtmlPromise> promises;     // html/#list-of-pending-play-promises
     RawArray<double> played;              // html/#dom-media-played: each range's start and end, in order
     double position;                      // html/#official-playback-position, in seconds, at `since`
-    double since;                         // the value of prTimeMonotonicMilliseconds at which `position` was taken
+    PrClockTime since;                    // when `position` was taken, or absent before a window ran the element
     double duration;                      // NaN if it is not known
     double defaultRate;
     double rate;

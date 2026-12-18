@@ -110,7 +110,7 @@ TEST_CASE("a system time is the date and time that a clock ahead of UTC by the o
     // A leap second is the second after 59.
     PrDateTime leap = utc;
     leap.second = 60;
-    CHECK(prDateTimeToSystem(leap).ticks == time.ticks + 55 * kPrTimeSystemTicksPerSecond);
+    CHECK(prDateTimeToSystem(leap).ticks == prTimeSystemAdd(time, 55000).ticks);
 
     // Every day across eras agrees with the count of days from the Unix epoch.
     for (int64_t days = -135080; days <= 800000; days += 997) {
@@ -142,6 +142,17 @@ TEST_CASE("a system time converts to and from Unix time, FILETIME and the millis
     CHECK(prTimeSystemFromUnixMilliseconds(1e300).ticks == UINT64_MAX);
     CHECK(prTimeSystemMilliseconds(precise, PrTimeSystem{precise.ticks + 25000}) == 2.5);
     CHECK(prTimeSystemMilliseconds(PrTimeSystem{precise.ticks + 25000}, precise) == -2.5);
+    // A time moves by milliseconds and the ticks within one, and stops at the ends of the system time's range.
+    CHECK(prTimeSystemAdd(precise, 2.5).ticks == precise.ticks + 25000);
+    CHECK(prTimeSystemAdd(precise, -2.5).ticks == precise.ticks - 25000);
+    CHECK(prTimeSystemAdd(precise, 0).ticks == precise.ticks);
+    CHECK(prTimeSystemAdd(PrTimeSystem{kPrTimeSystemUnixEpoch}, 86400000).ticks ==
+        kPrTimeSystemUnixEpoch + 86400 * kPrTimeSystemTicksPerSecond);
+    CHECK(prTimeSystemAdd(PrTimeSystem{10000}, -2).ticks == 0);
+    CHECK(prTimeSystemAdd(PrTimeSystem{UINT64_MAX - 10000}, 2).ticks == UINT64_MAX);
+    CHECK(prTimeSystemAdd(precise, -1e300).ticks == 0);
+    CHECK(prTimeSystemAdd(precise, 1e300).ticks == UINT64_MAX);
+    CHECK(prTimeSystemAdd(precise, kPrF64Nan).ticks == 0);
 }
 
 TEST_CASE("a date and time is written in each format, with the offset and the fraction that it has") {

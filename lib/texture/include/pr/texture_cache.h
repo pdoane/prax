@@ -189,19 +189,20 @@ void prTextureCacheSetDevice(PrTextureCache* cache, PrGpuDevice* PR_NULLABLE dev
 // Returns the number of times that the cache has moved to another device.
 uint64_t prTextureCacheGeneration(const PrTextureCache* cache);
 
-// Sets the time of the frame that the host draws, in seconds on the host's clock, which the timelines of the sources
-// that the cache plays are on (prTextureCachePlay). The cache reports an arrival when the time reaches the time at
-// which a source that it plays shows another picture, so that the host draws again. A cache whose time was never set is
-// at time zero.
-void prTextureCacheSetTime(PrTextureCache* cache, double time);
+// Sets the time of the frame that the host draws, on the host's clock, which the timelines of the sources that the
+// cache plays are on (prTextureCachePlay). The cache reports an arrival when the time reaches the time at which a
+// source that it plays shows another picture, so that the host draws again. A cache whose time was never set has the
+// absent time, at which every timeline stands still.
+void prTextureCacheSetTime(PrTextureCache* cache, PrClockTime time);
 
 // Returns the time of the frame that the host draws (prTextureCacheSetTime), on which a consumer anchors a timeline
 // (PrTextureTimeline::hostTime).
-double prTextureCacheTime(const PrTextureCache* cache);
+PrClockTime prTextureCacheTime(const PrTextureCache* cache);
 
-// Returns the earliest time on the host's clock at which a source that the cache plays shows another picture, or zero
-// if there is none. The host draws a frame at that time. A source that changes only when it notifies adds no time.
-double prTextureCacheNextFrame(const PrTextureCache* cache);
+// Returns the earliest time on the host's clock at which a source that the cache plays shows another picture, or the
+// absent time if there is none. The host draws a frame at that time. A source that changes only when it notifies adds
+// no time.
+PrClockTime prTextureCacheNextFrame(const PrTextureCache* cache);
 
 // Returns the number of realizations that have arrived since the cache was created. A consumer that kept a drawing made
 // while an ask was Pending or Partial records the count with it. If the count has changed, a texture has arrived, and

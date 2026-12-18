@@ -29,29 +29,6 @@ TEST_CASE("random bytes fill the whole of a request longer than one read of the 
     prRandomBytes(nullptr, 0);
 }
 
-TEST_CASE("the performance counter and the monotonic clock never run backward, and a difference converts alike") {
-    PrTimePerf start = prTimePerfNow();
-    double monotonic = prTimeMonotonicMilliseconds();
-    prThreadSleep(1);
-    PrTimePerf end = prTimePerfNow();
-    CHECK(end.ticks > start.ticks);
-    CHECK(prTimeMonotonicMilliseconds() > monotonic);
-    double measured = prTimePerfMilliseconds(start, end);
-    CHECK(double(prTimePerfNanoseconds(start, end)) / 1e6 == doctest::Approx(measured).epsilon(1e-6));
-    CHECK(prTimePerfSeconds(start, end) * 1e3 == doctest::Approx(measured).epsilon(1e-9));
-    // A long difference, whose ticks times a counter's rate would not fit in 64 bits, converts without overflow.
-    PrTimePerf later{start.ticks + 1000000000000000};
-    double milliseconds = prTimePerfMilliseconds(start, later);
-    CHECK(double(prTimePerfNanoseconds(start, later)) / 1e6 == doctest::Approx(milliseconds).epsilon(1e-9));
-}
-
-TEST_CASE("the system time is after the Unix epoch, and its offset from the epoch is a Unix time") {
-    PrTimeSystem now = prTimeSystemNow();
-    CHECK(now.ticks > kPrTimeSystemUnixEpoch);
-    // Any time after 2026-01-01.
-    CHECK(prTimeSystemToUnixMilliseconds(now) > 1767225600000.0);
-}
-
 TEST_CASE("the mimalloc backend allocates, resizes and frees") {
     uint8_t* bytes = static_cast<uint8_t*>(prCoreMimallocAllocBytes(32));
     REQUIRE(bytes != nullptr);

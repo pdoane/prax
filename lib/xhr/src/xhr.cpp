@@ -75,9 +75,15 @@ void setActive(Xhr* request, bool active) {
         domEventTargetUnhold(target);
 }
 
-// Fires a trusted ProgressEvent of `type` at `target` (xhr/#concept-event-fire-progress).
-void fireProgress(PrDomEventTarget* target, PrStringView type, uint64_t transmitted, uint64_t length) {
+// Returns the time now on the clock of the request's client's global, which its events carry.
+PrClockTime clientNow(const Xhr* request) {
+    return request->client.now(request->client.context);
+}
+
+// Fires a trusted ProgressEvent of `type` at `target` (xhr/#concept-event-fire-progress), created at `time`.
+void fireProgress(PrDomEventTarget* target, PrClockTime time, PrStringView type, uint64_t transmitted, uint64_t length) {
     PrXhrProgressEventInit init = prXhrProgressEventInitDefault();
+    init.event.timeStamp = time;
     init.lengthComputable = length != 0;
     init.loaded = double(transmitted);
     init.total = double(length);
@@ -88,7 +94,7 @@ void fireProgress(PrDomEventTarget* target, PrStringView type, uint64_t transmit
 }
 
 void fireReadyStateChange(Xhr* request) {
-    domEventFire(request, "readystatechange");
+    domEventFire(request, "readystatechange", clientNow(request));
 }
 
 // Cancels the request's timer, if it is set.
@@ -122,16 +128,16 @@ void requestError(Xhr* request, PrStringView type) {
     if (!request->uploadComplete) {
         request->uploadComplete = true;
         if (request->uploadListener) {
-            fireProgress(&request->upload, type, 0, 0);
-            fireProgress(&request->upload, "loadend", 0, 0);
+            fireProgress(&request->upload, clientNow(request), type, 0, 0);
+            fireProgress(&request->upload, clientNow(request), "loadend", 0, 0);
         }
     }
     if (request->generation != generation)
         return;
-    fireProgress(request, type, 0, 0);
+    fireProgress(request, clientNow(request), type, 0, 0);
     if (request->generation != generation)
         return;
-    fireProgress(request, "loadend", 0, 0);
+    fireProgress(request, clientNow(request), "loadend", 0, 0);
     if (request->generation == generation)
         setActive(request, false);
 }
@@ -153,9 +159,10 @@ void receive(Xhr* request, const PrFetchResult* response) {
     if (!request->uploadComplete) {
         request->uploadComplete = true;
         if (request->uploadListener) {
-            fireProgress(&request->upload, "progress", request->requestBytes, request->requestBytes);
-            fireProgress(&request->upload, "load", request->requestBytes, request->requestBytes);
-            fireProgress(&request->upload, "loadend", request->requestBytes, request->requestBytes);
+            uint64_t sent = request->requestBytes;
+            fireProgress(&request->upload, clientNow(request), "progress", sent, sent);
+            fireProgress(&request->upload, clientNow(request), "load", sent, sent);
+            fireProgress(&request->upload, clientNow(request), "loadend", sent, sent);
         }
         if (request->generation != generation)
             return;
@@ -169,7 +176,7 @@ void receive(Xhr* request, const PrFetchResult* response) {
     fireReadyStateChange(request);
     if (request->generation != generation)
         return;
-    fireProgress(request, "progress", length, length);
+    fireProgress(request, clientNow(request), "progress", length, length);
     if (request->generation != generation)
         return;
     request->state = PrXhrState_Done;
@@ -177,10 +184,10 @@ void receive(Xhr* request, const PrFetchResult* response) {
     fireReadyStateChange(request);
     if (request->generation != generation)
         return;
-    fireProgress(request, "load", length, length);
+    fireProgress(request, clientNow(request), "load", length, length);
     if (request->generation != generation)
         return;
-    fireProgress(request, "loadend", length, length);
+    fireProgress(request, clientNow(request), "loadend", length, length);
     if (request->generation == generation)
         setActive(request, false);
 }
@@ -265,8 +272,8 @@ PrXhrProgressEvent* PR_NULLABLE prXhrProgressEventQuery(PrDomEvent* PR_NULLABLE 
     return object != nullptr && object->kind == PrDomEventKind_Progress ? static_cast<PrXhrProgressEvent*>(object) : nullptr;
 }
 
-PrXhrProgressEvent* prXhrProgressEventCreate(PrStringView type, const PrXhrProgressEventInit* PR_NULLABLE init) {
-    PrXhrProgressEventInit values = init != nullptr ? *init : prXhrProgressEventInitDefault();
+PrXhrProgressEvent* prXhrProgressEventCreate(PrStringView type, const PrXhrProgressEventInit* init) {
+    PrXhrProgressEventInit values = *init;
     PrXhrProgressEvent* event = domEventCreate<PrXhrProgressEvent>(type, values.event, PrDomEventKind_Progress);
     XhrProgressData* data = allocZeroed<XhrProgressData>();
     *data = XhrProgressData{
@@ -433,11 +440,11 @@ PrStatus prXhrSend(PrXhr* xhr, PrByteView body, PrStringView contentType) {
     xhr->sendFlag = true;
     setActive(xhr, true);
     uint32_t generation = xhr->generation;
-    fireProgress(xhr, "loadstart", 0, 0);
+    fireProgress(xhr, clientNow(xhr), "loadstart", 0, 0);
     if (xhr->generation != generation || xhr->state != PrXhrState_Opened || !xhr->sendFlag)
         return PrStatus_Ok;
     if (xhr->uploadListener && !xhr->uploadComplete) {
-        fireProgress(&xhr->upload, "loadstart", 0, xhr->requestBytes);
+        fireProgress(&xhr->upload, clientNow(xhr), "loadstart", 0, xhr->requestBytes);
         if (xhr->generation != generation || xhr->state != PrXhrState_Opened || !xhr->sendFlag)
             return PrStatus_Ok;
     }

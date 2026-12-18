@@ -373,6 +373,7 @@ void openEditor(Scribe& s) {
         .ui = s.kit->ui,
         .font = s.font,
         .app = s.app,
+        .clock = s.clock,
         .fs = s.fs,
         .launcher = s.launcher,
         .languages = s.languages,
@@ -461,6 +462,7 @@ void openTerminal(Scribe& s) {
         directory = prTextEditorDocumentWorkspace(document);
     PrTerminalDesc desc{
         .app = s.app,
+        .clock = s.clock,
         .font = PrTextFontDesc{.set = s.fonts, .families = &mono, .familyCount = 1, .style = style},
         .shaper = s.shaper,
         .launcher = s.launcher,

@@ -4,6 +4,7 @@
 
 #include "pr/audio.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -11,9 +12,9 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// Creates an output on the system's default device in shared mode. The system converts `format` to the device's own.
-// Returns null if the system has no output device.
-PrAudioOutput* PR_NULLABLE prAudioWindowsCreate(PrAudioFormat format);
+// Creates an output on the system's default device in shared mode, whose time is on `clock`, which must outlive it. The
+// system converts `format` to the device's own. Returns null if the system has no output device.
+PrAudioOutput* PR_NULLABLE prAudioWindowsCreate(PrAudioFormat format, const PrClock* clock);
 
 #if defined(__cplusplus)
 }

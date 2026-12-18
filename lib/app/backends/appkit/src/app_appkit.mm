@@ -118,7 +118,7 @@ void wake(PrApp* app) {
         appKit->wakePending.store(false);
         PrAppEvent event{};
         event.kind = PrAppEventKind_Wake;
-        event.time = appKitUptime();
+        event.time = appKitNow();
         [(__bridge PrAppKitHost*)appKit->host deliver:event to:nullptr];
     });
 }
@@ -168,7 +168,8 @@ PrAppLifecycle lifecycle(const PrApp* app) {
 }
 
 void timerSet(PrApp* app, uint64_t tag, double delay, double interval) {
-    [appKitHostOf(app) setTimer:tag delay:delay interval:interval];
+    // The host's timers run on NSTimeInterval, in seconds.
+    [appKitHostOf(app) setTimer:tag delay:delay / 1000 interval:interval / 1000];
 }
 
 void timerCancel(PrApp* app, uint64_t tag) {
@@ -195,8 +196,14 @@ PrAppKitWindow* appKitObjectOf(const PrAppWindow* window) {
     return (__bridge PrAppKitWindow*)static_cast<const AppKitWindow*>(window)->object;
 }
 
-double appKitUptime() {
-    return NSProcessInfo.processInfo.systemUptime;
+PrClockTime appKitNow() {
+    return appKitTime(NSProcessInfo.processInfo.systemUptime);
+}
+
+PrClockTime appKitTime(NSTimeInterval timestamp) {
+    // The identity of AppKit's clock of events, which is one for the process.
+    static const PrClockId clock = prClockIdNew();
+    return PrClockTime{timestamp * 1000, clock};
 }
 
 bool appKitIsBundled() {
@@ -432,7 +439,7 @@ using namespace pr_impl;
     PrAppEvent event{};
     event.kind = PrAppEventKind_Notification;
     event.tag = tag;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     [self deliver:event to:nullptr];
 }
 // Shows a notification even while the application is active, because the program chose to post it.
@@ -463,7 +470,7 @@ using namespace pr_impl;
         appDisplayListReset(static_cast<AppKitApp*>(self.app)->displays);
     PrAppEvent event{};
     event.kind = PrAppEventKind_DisplaysChanged;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     [self deliver:event to:nullptr];
     for (PrAppKitWindow* window in self.windows)
         [window requestFrame];
@@ -518,7 +525,7 @@ using namespace pr_impl;
             continue;
         PrAppEvent event{};
         event.kind = PrAppEventKind_Hotkey;
-        event.time = appKitUptime();
+        event.time = appKitNow();
         event.modifiers = appKitModifiersOf(NSEvent.modifierFlags);
         event.tag = hotkeys.data[i].tag;
         [self deliver:event to:nullptr];
@@ -531,7 +538,7 @@ using namespace pr_impl;
     (void)application;
     PrAppEvent event{};
     event.kind = PrAppEventKind_QuitRequested;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     NSAppleEventDescriptor* request = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
     OSType reason = [request attributeDescriptorForKeyword:kAEQuitReason].enumCodeValue;
     event.quit.sessionEnding = reason == kAELogOut || reason == kAEReallyLogOut || reason == kAEShowRestartDialog ||
@@ -561,7 +568,7 @@ using namespace pr_impl;
             continue;
         PrAppEvent event{};
         event.kind = PrAppEventKind_CloseRequested;
-        event.time = appKitUptime();
+        event.time = appKitNow();
         [self deliver:event to:object.record];
     }
 }
@@ -590,7 +597,7 @@ using namespace pr_impl;
         return;
     PrAppEvent event{};
     event.kind = kind;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     [self deliver:event to:nullptr];
 }
 - (void)setPresence:(PrAppPresence)presence {
@@ -648,7 +655,7 @@ using namespace pr_impl;
         return;
     PrAppEvent event{};
     event.kind = PrAppEventKind_Timer;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.tag = tag;
     [self deliver:event to:nullptr];
 }
@@ -707,7 +714,7 @@ using namespace pr_impl;
         [NSApp activate];
     PrAppEvent event{};
     event.kind = PrAppEventKind_Open;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.open.arguments = views.data;
     event.open.argumentCount = views.count;
     [self deliver:event to:nullptr];
@@ -732,7 +739,7 @@ using namespace pr_impl;
     }
     PrAppEvent event{};
     event.kind = PrAppEventKind_Open;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.open.source = appDataSourceCreate(static_cast<AppKitApp*>(self.app)->sources, store, nullptr);
     [self deliver:event to:nullptr];
 }
@@ -817,7 +824,12 @@ PrApp* prAppAppKitCreate(const PrAppOptions* options) {
     app->notificationPostFn = appKitNotificationPost;
     app->openUrlFn = appKitOpenUrl;
     app->cancelFn = appKitDataCancel;
-    app->nowFn = [](const PrApp*) { return appKitUptime(); };
+    app->eventClock = PrClock{
+        .destroyFn = [](PrClock*) { PR_FATAL("an application frees its own clock"); },
+        .nowFn = [](const PrClock*) { return appKitNow(); },
+        .systemNowFn = [](const PrClock*) { return prTimeSystemFromUnixMilliseconds(NSDate.date.timeIntervalSince1970 * 1000); },
+    };
+    app->clock = &app->eventClock;
     app->quitCancelFn = quitCancel;
     app->requestQuitFn = requestQuit;
     app->dataRetainFn = appKitDataRetain;

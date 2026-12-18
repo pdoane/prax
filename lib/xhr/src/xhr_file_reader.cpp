@@ -19,6 +19,7 @@ namespace {
 
 void fireProgress(PrXhrFileReader* reader, PrStringView type, uint64_t loaded, uint64_t total) {
     PrXhrProgressEventInit init = prXhrProgressEventInitDefault();
+    init.event.timeStamp = reader->client.now(reader->client.context);
     init.lengthComputable = true;
     init.loaded = double(loaded);
     init.total = double(total);

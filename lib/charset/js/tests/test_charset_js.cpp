@@ -1,6 +1,10 @@
 #include "pr/charset_js.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -8,7 +12,7 @@ namespace {
 
 // A realm with the Encoding Standard's interfaces, in a heap of its own.
 struct Realm {
-    PrJsHeap* heap = prJsHeapCreate();
+    PrJsHeap* heap = prJsHeapCreate(manualClock());
     PrJsRealm* realm = prJsRealmCreate(heap, nullptr);
 
     Realm() {

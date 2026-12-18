@@ -90,14 +90,8 @@ void release(const PrHtmlIdleRequestCallback& callback) {
         callback.release(callback.context);
 }
 
-// Coarsens a time to 100 microseconds, as hr-time-3/#dfn-coarsen-time specifies for a context that is not cross-origin
-// isolated.
-double coarsen(double milliseconds) {
-    return prF64Floor(milliseconds * 10) / 10;
-}
-
 // Returns the time of the next rendering opportunity. Any frame requests run at that time.
-double nextFrame(const PrHtmlWindow* window) {
+PrClockTime nextFrame(const PrHtmlWindow* window) {
     return window->lastFrame + kHtmlFrameInterval;
 }
 
@@ -149,18 +143,18 @@ double framesToDue(const PrHtmlWindow* window) {
     if (window->animationFrames != PrHtmlAnimationFrames_Observed && !showsNothingNew(window, presentation))
         return 1;
     double event = cssAnimateNextEventTime(presentation->document);
-    double target = event >= 0 ? window->timeOrigin + event : -1;
+    PrClockTime target = event >= 0 ? window->timeOrigin + event : prClockTimeNone();
     uint32_t timer = nextTimerIndex(window);
-    if (timer != window->timers.count && (target < 0 || window->timers.data[timer].deadline < target))
-        target = window->timers.data[timer].deadline;
-    if (target < 0)
+    if (timer != window->timers.count)
+        target = prClockTimeEarliest(target, window->timers.data[timer].deadline);
+    if (prClockTimeIsNone(target))
         return 1;
     double frames = prF64Floor((target - window->lastFrame) / kHtmlFrameInterval);
     return frames > 1 ? frames : 1;
 }
 
 // Returns the time of the next rendering opportunity that runs a frame (framesToDue).
-double frameDue(const PrHtmlWindow* window) {
+PrClockTime frameDue(const PrHtmlWindow* window) {
     double frames = framesToDue(window);
     return frames > 1 ? window->lastFrame + frames * kHtmlFrameInterval : nextFrame(window);
 }
@@ -194,8 +188,9 @@ void reveal(PrHtmlWindow* window) {
     if (!window->revealing)
         return;
     window->revealing = false;
-    PrHtmlPageRevealEvent* event =
-        domEventCreate<PrHtmlPageRevealEvent>("pagereveal", prDomEventInitDefault(), PrDomEventKind_PageReveal);
+    PrDomEventInit init = prDomEventInitDefault();
+    init.timeStamp = htmlWindowClockNow(window);
+    PrHtmlPageRevealEvent* event = domEventCreate<PrHtmlPageRevealEvent>("pagereveal", init, PrDomEventKind_PageReveal);
     event->trusted = true;
     domEventDispatch(window, event);
     domEventRelease(event);
@@ -206,6 +201,7 @@ void reveal(PrHtmlWindow* window) {
 void reportResizeLoopError(PrHtmlWindow* window) {
     PrHtmlErrorEventInit init = prHtmlErrorEventInitDefault();
     init.event.cancelable = true;
+    init.event.timeStamp = htmlWindowClockNow(window);
     init.message = "ResizeObserver loop completed with undelivered notifications.";
     PrHtmlErrorEvent* event = prHtmlErrorEventCreate("error", &init);
     event->trusted = true;
@@ -229,7 +225,7 @@ void updateScreenOrientation(PrHtmlWindow* window) {
     if (type == orientation->reported)
         return;
     orientation->reported = type;
-    domEventFire(orientation, "change");
+    domEventFire(orientation, "change", htmlWindowClockNow(window));
 }
 
 // Runs a rendering update (html/#update-the-rendering). The document is revealed, a top-level document flushes its
@@ -240,7 +236,7 @@ void updateScreenOrientation(PrHtmlWindow* window) {
 // focused element that is no longer focusable loses the focus, its intersection observations are computed, and its host
 // lays it out afterward. The entries of the intersection observations wait for a task. A document with observations is
 // laid out to compute them, and a document whose text may request fonts is laid out so that the fonts start loading.
-void runFrame(PrHtmlWindow* window, double now) {
+void runFrame(PrHtmlWindow* window, PrClockTime now) {
     window->lastFrame = now;
     reveal(window);
     if (window->parent == nullptr && window->document != nullptr)
@@ -248,7 +244,7 @@ void runFrame(PrHtmlWindow* window, double now) {
     updateScreenOrientation(window);
     // The smooth scrolls move to the frame's time, and their scroll events are among those that the steps fire.
     if (PrCssPresentation* presentation = presentationOf(window)) {
-        cssPresentationStepSmoothScrolls(presentation, htmlWindowFrameTime(window));
+        cssPresentationStepSmoothScrolls(presentation, window->lastFrame);
         cssPresentationRunScrollSteps(presentation);
     }
     // The animated images that the document shows run their updates, and their painters draw again if they changed.
@@ -338,7 +334,7 @@ struct IdleTimeout {
 
 // Returns the first time after which the idle period must yield: `deadline`, or a timer of the page's own, or an
 // animation frame that the window wants. A request's own timeout does not end an idle period.
-double idleCap(const PrHtmlWindow* window, double deadline);
+PrClockTime idleCap(const PrHtmlWindow* window, PrClockTime deadline);
 
 // Removes the request `handle` from `list` and writes it to `out`. Returns false if the list does not hold it.
 bool takeIdleRequest(RawArray<HtmlIdleRequest>* list, uint32_t handle, HtmlIdleRequest* out) {
@@ -352,7 +348,7 @@ bool takeIdleRequest(RawArray<HtmlIdleRequest>* list, uint32_t handle, HtmlIdleR
     return false;
 }
 
-void invokeIdle(PrHtmlWindow* window, const HtmlIdleRequest& request, double deadline, bool didTimeout) {
+void invokeIdle(PrHtmlWindow* window, const HtmlIdleRequest& request, PrClockTime deadline, bool didTimeout) {
     bool running = window->runningIdle;
     uint32_t depth = window->runningIdleDepth;
     window->runningIdle = true;
@@ -371,31 +367,36 @@ void idleTimedOut(void* PR_NULLABLE context) {
     if (takeIdleRequest(&window->idleRequests, timeout->handle, &request) ||
             takeIdleRequest(&window->idleRunnable, timeout->handle, &request)) {
         request.timer = 0;
-        invokeIdle(window, request, htmlWindowClock(window), true);
+        invokeIdle(window, request, htmlWindowClockNow(window), true);
     }
+}
+
+// Returns true if the current idle period has not ended by `now`.
+bool periodRuns(const PrHtmlWindow* window, PrClockTime now) {
+    return !prClockTimeIsNone(window->idleDeadline) && now < window->idleDeadline;
 }
 
 // Returns the time at which an idle callback can run next: now, while the idle period has callbacks left, or else when
 // the period ends and the next one starts with the requests made since. A callback that requests another runs it in the
 // next period, not in its own (requestidlecallback/#start-an-idle-period-algorithm).
-double idleDue(const PrHtmlWindow* window, double now) {
-    return window->idleRunnable.count == 0 && now < window->idleDeadline ? window->idleDeadline : now;
+PrClockTime idleDue(const PrHtmlWindow* window, PrClockTime now) {
+    return window->idleRunnable.count == 0 && periodRuns(window, now) ? window->idleDeadline : now;
 }
 
 // Runs an idle callback, if the event loop has nothing else to do. An idle period starts once the last one has ended,
 // and takes the requests made so far. Returns false if no callback ran.
-bool runIdle(PrHtmlWindow* window, double now) {
+bool runIdle(PrHtmlWindow* window, PrClockTime now) {
     if (window->idleRunnable.count == 0 && window->idleRequests.count == 0)
         return false;
     if (idleDue(window, now) > now)
         return false;
-    if (now >= window->idleDeadline) {
+    if (!periodRuns(window, now)) {
         window->idleDeadline = idleCap(window, now + kIdleMaxPeriod);
         for (uint32_t i = 0; i < window->idleRequests.count; ++i)
             window->idleRunnable.push(window->idleRequests.data[i]);
         window->idleRequests.clear();
     }
-    if (window->idleRunnable.count == 0 || now >= window->idleDeadline)
+    if (window->idleRunnable.count == 0 || !periodRuns(window, now))
         return false;
     HtmlIdleRequest request = window->idleRunnable.data[0];
     window->idleRunnable.erase(0);
@@ -408,7 +409,7 @@ bool runIdle(PrHtmlWindow* window, double now) {
     return true;
 }
 
-double idleCap(const PrHtmlWindow* window, double deadline) {
+PrClockTime idleCap(const PrHtmlWindow* window, PrClockTime deadline) {
     for (uint32_t i = 0; i < window->timers.count; ++i) {
         const HtmlTimer& timer = window->timers.data[i];
         if (timer.handler.invoke != idleTimedOut && timer.deadline < deadline)
@@ -429,9 +430,9 @@ bool runNextTask(PrHtmlWindow* window) {
         return true;
     }
     uint32_t index = nextTimerIndex(window);
-    double now = htmlWindowClock(window);
+    PrClockTime now = htmlWindowClockNow(window);
     bool timer = index != window->timers.count && window->timers.data[index].deadline <= now;
-    double frameAt = frameDue(window);
+    PrClockTime frameAt = frameDue(window);
     bool frame = wantsFrame(window) && frameAt <= now;
     bool outer = window->runningTask;
     window->queuedRun = 0;
@@ -464,7 +465,7 @@ bool runNextTask(PrHtmlWindow* window) {
     if (fired.interval >= 0 && !window->runningTimerCleared) {
         fired.nesting = fired.nesting + 1;
         int32_t timeout = fired.nesting > 5 && fired.interval < 4 ? 4 : fired.interval;
-        fired.deadline = htmlWindowClock(window) + double(timeout);
+        fired.deadline = htmlWindowClockNow(window) + double(timeout);
         window->timers.push(fired);
     } else {
         release(fired.handler);
@@ -547,18 +548,20 @@ const PrHtmlWindow* originSource(const PrHtmlWindow* window) {
 }
 
 // Sets the last activation timestamp of the descendants of `window` that have the origin of `origin` to `now`.
-void notifyDescendants(PrHtmlWindow* window, const PrHtmlWindow* origin, double now) {
+void notifyDescendants(PrHtmlWindow* window, const PrHtmlWindow* origin, PrClockTime now) {
     for (uint32_t i = 0; i < window->frames.count; ++i) {
         PrHtmlWindow* frame = window->frames.data[i].window;
-        if (htmlWindowIsSameOrigin(frame, origin))
+        if (htmlWindowIsSameOrigin(frame, origin)) {
             frame->lastActivation = now;
+            frame->activationConsumed = false;
+        }
         notifyDescendants(frame, origin, now);
     }
 }
 
 void consumeActivation(PrHtmlWindow* window) {
-    if (window->lastActivation != kPrF64Infinity)
-        window->lastActivation = -kPrF64Infinity;
+    if (!prClockTimeIsNone(window->lastActivation))
+        window->activationConsumed = true;
     for (uint32_t i = 0; i < window->frames.count; ++i)
         consumeActivation(window->frames.data[i].window);
 }
@@ -610,7 +613,7 @@ int32_t htmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* han
     timeout = timeout > 0 ? timeout : 0;
     if (nesting > 5 && timeout < 4)
         timeout = 4;
-    HtmlTimer timer{*handler, htmlWindowClock(window) + double(timeout), id, repeats ? timeout : -1, nesting, endless};
+    HtmlTimer timer{*handler, htmlWindowClockNow(window) + double(timeout), id, repeats ? timeout : -1, nesting, endless};
     if (window->workDropped)
         return id;
     if (timer.handler.retain != nullptr)
@@ -636,7 +639,7 @@ void htmlWindowRunAfterTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* h
         return;
     HtmlTimer timer{
         .handler = *handler,
-        .deadline = htmlWindowClock(window) + (milliseconds > 0 ? milliseconds : 0),
+        .deadline = htmlWindowClockNow(window) + (milliseconds > 0 ? milliseconds : 0),
         .id = 0,
         .interval = -1,
     };
@@ -656,8 +659,8 @@ bool htmlWindowRenderBlocked(const PrHtmlWindow* window) {
         cssDocumentBlocksRendering(document);
 }
 
-double htmlWindowClock(const PrHtmlWindow* window) {
-    return window->clock != nullptr ? window->clock(window->clockContext) : prTimeMonotonicMilliseconds();
+PrClockTime htmlWindowClockNow(const PrHtmlWindow* window) {
+    return prClockNow(window->clock);
 }
 
 PrHtmlWindow* htmlWindowCreate(void) {
@@ -665,7 +668,6 @@ PrHtmlWindow* htmlWindowCreate(void) {
     window->type = DomTargetType_Window;
     window->references = 1;
     window->destroy = freeWindow;
-    window->lastActivation = kPrF64Infinity;
     for (PrHtmlPreference preference = 0; preference < PrHtmlPreference_Count; ++preference) {
         PrHtmlPreferenceObject& object = window->preferences[preference];
         object.type = DomTargetType_Preference;
@@ -684,14 +686,14 @@ PrHtmlWindow* htmlWindowCreate(void) {
 }
 
 void htmlWindowStartClock(PrHtmlWindow* window) {
-    window->timeOrigin = htmlWindowClock(window);
-    window->timeOriginWall = prTimeSystemToUnixMilliseconds(prTimeSystemNow());
+    window->timeOrigin = htmlWindowClockNow(window);
+    window->timeOriginWall = prTimeSystemToUnixMilliseconds(prClockSystemNow(window->clock));
     window->lastFrame = window->timeOrigin;
 }
 
-void htmlWindowBackdateClock(PrHtmlWindow* window, double elapsed) {
-    window->timeOrigin -= elapsed;
-    window->timeOriginWall -= elapsed;
+void htmlWindowBackdateClock(PrHtmlWindow* window, PrClockTime origin) {
+    window->timeOriginWall -= window->timeOrigin - origin;
+    window->timeOrigin = origin;
 }
 
 void htmlWindowRevokeObjectUrls(PrHtmlWindow* window) {
@@ -709,18 +711,26 @@ void htmlWindowRevokeObjectUrls(PrHtmlWindow* window) {
 }
 
 double htmlWindowNow(const PrHtmlWindow* window) {
-    return coarsen(htmlWindowClock(window) - window->timeOrigin);
+    return htmlWindowTimeFromClock(window, htmlWindowClockNow(window));
+}
+
+double htmlCoarsen(double milliseconds) {
+    return prF64Floor(milliseconds * 10) / 10;
+}
+
+double htmlWindowTimeFromClock(const PrHtmlWindow* window, PrClockTime time) {
+    return htmlCoarsen(time - window->timeOrigin);
 }
 
 double htmlWindowFrameTime(const PrHtmlWindow* window) {
-    return coarsen(window->lastFrame - window->timeOrigin);
+    return htmlWindowTimeFromClock(window, window->lastFrame);
 }
 
 bool htmlWindowWantsFrame(const PrHtmlWindow* window) {
     return rendersNext(window);
 }
 
-void htmlWindowRunFrame(PrHtmlWindow* window, double now) {
+void htmlWindowRunFrame(PrHtmlWindow* window, PrClockTime now) {
     runFrame(window, now);
 }
 
@@ -846,7 +856,7 @@ bool htmlWindowIsSameOrigin(const PrHtmlWindow* a, const PrHtmlWindow* b) {
     return same;
 }
 
-void htmlWindowNotifyDescendants(PrHtmlWindow* window, double now) {
+void htmlWindowNotifyDescendants(PrHtmlWindow* window, PrClockTime now) {
     notifyDescendants(window, window, now);
 }
 
@@ -896,8 +906,8 @@ void htmlWindowCancelIdleCallback(PrHtmlWindow* window, uint32_t handle) {
     release(request.callback);
 }
 
-double htmlWindowIdleTimeRemaining(const PrHtmlWindow* window, double deadline) {
-    double now = htmlWindowClock(window);
+double htmlWindowIdleTimeRemaining(const PrHtmlWindow* window, PrClockTime deadline) {
+    PrClockTime now = htmlWindowClockNow(window);
     double remaining = idleCap(window, deadline) - now;
     // The time to the next frame is also measured from the last frame, which is no later than now. A frame's time
     // rounds by its magnitude, which can put it past its intervals from now, and the time left never exceeds them.
@@ -907,7 +917,7 @@ double htmlWindowIdleTimeRemaining(const PrHtmlWindow* window, double deadline) 
     }
     // The time left is coarsened as the window's times are, which also drops what the sum of a period's start, or of a
     // timer's, and its length leaves past the length as it rounds.
-    return remaining > 0 ? coarsen(remaining) : 0;
+    return remaining > 0 ? htmlCoarsen(remaining) : 0;
 }
 
 uint32_t htmlWindowRequestAnimationFrame(PrHtmlWindow* window, const PrHtmlFrameRequestCallback* callback) {
@@ -1000,9 +1010,9 @@ bool htmlWindowIsFullyActive(const PrHtmlWindow* window) {
 double htmlWindowNextTaskDelay(const PrHtmlWindow* window) {
     if (window->taskHead != window->tasks.count)
         return 0;
-    double now = htmlWindowClock(window);
+    PrClockTime now = htmlWindowClockNow(window);
     bool idle = window->idleRequests.count != 0 || window->idleRunnable.count != 0;
-    double idleAt = idle ? idleDue(window, now) : -1;
+    PrClockTime idleAt = idle ? idleDue(window, now) : prClockTimeNone();
     if (idle && idleAt <= now)
         return 0;
     uint32_t index = nextTimerIndex(window);
@@ -1010,11 +1020,11 @@ double htmlWindowNextTaskDelay(const PrHtmlWindow* window) {
     if (index == window->timers.count && !frame && !idle)
         return -1;
     // The soonest of the next idle period, timer and frame, of those that there are.
-    double due = idle ? idleAt : -1;
-    if (index != window->timers.count && (due < 0 || window->timers.data[index].deadline < due))
-        due = window->timers.data[index].deadline;
-    if (frame && (due < 0 || frameDue(window) < due))
-        due = frameDue(window);
+    PrClockTime due = idleAt;
+    if (index != window->timers.count)
+        due = prClockTimeEarliest(due, window->timers.data[index].deadline);
+    if (frame)
+        due = prClockTimeEarliest(due, frameDue(window));
     double delay = due - now;
     return delay > 0 ? delay : 0;
 }

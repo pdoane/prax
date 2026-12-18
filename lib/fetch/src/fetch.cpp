@@ -301,10 +301,6 @@ bool prFetchAdmitsResponse(const PrFetchResponseCheck* check) {
     return check->redirectFollowed || passesMimeTypeChecks(*check);
 }
 
-double prFetchClockNow(PrFetchClock clock) {
-    return clock.now != nullptr ? clock.now(clock.context) : prTimeMonotonicMilliseconds();
-}
-
 void prFetchNetworkDestroy(PrFetchNetwork* PR_NULLABLE fetcher) {
     if (fetcher != nullptr)
         fetcher->destroyFn(fetcher);
@@ -318,8 +314,8 @@ PrNet* prFetchNetworkNet(const PrFetchNetwork* fetcher) {
     return fetcher->netFn(fetcher);
 }
 
-double prFetchNetworkNow(const PrFetchNetwork* fetcher) {
-    return fetcher->nowFn(fetcher);
+const PrClock* prFetchNetworkClock(const PrFetchNetwork* fetcher) {
+    return fetcher->clockFn(fetcher);
 }
 
 PrStatus prFetchCreate(PrFetchNetwork* fetcher, const PrFetchRequestDesc* desc, PrFetchFn PR_NULLABLE event,

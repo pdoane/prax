@@ -342,7 +342,7 @@ PrSurface surface(const PrAppWindow* window) {
 } // namespace
 
 PrAppFrame appKitFrameState(PrAppWindow* window) {
-    return [appKitObjectOf(window) frameAt:appKitUptime()];
+    return [appKitObjectOf(window) frameAt:appKitNow()];
 }
 
 void appKitWindowDestroy(PrAppWindow* window) {
@@ -378,7 +378,7 @@ void appKitRequestUnpacedFrame(PrAppWindow* window) {
     [appKitObjectOf(window) requestUnpacedFrame];
 }
 
-void appKitRequestFrameAt(PrAppWindow* window, double time) {
+void appKitRequestFrameAt(PrAppWindow* window, PrClockTime time) {
     [appKitObjectOf(window) requestFrameAt:time];
 }
 
@@ -706,7 +706,7 @@ using namespace pr_impl;
         [owner.host deliver:event to:owner.record];
 }
 // Delivers the pointer's crossing into the view or out of it, at `position`, once for each crossing.
-- (void)cross:(PrAppEventKind)kind at:(PrVec2)position time:(double)time modifiers:(NSEventModifierFlags)modifiers {
+- (void)cross:(PrAppEventKind)kind at:(PrVec2)position time:(PrClockTime)time modifiers:(NSEventModifierFlags)modifiers {
     PrAppKitWindow* owner = self.owner;
     if (owner == nil)
         return;
@@ -746,14 +746,14 @@ using namespace pr_impl;
     if (self.owner.locked)
         return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    [self cross:PrAppEventKind_PointerEnter at:PrVec2{float(p.x), float(p.y)} time:e.timestamp
+    [self cross:PrAppEventKind_PointerEnter at:PrVec2{float(p.x), float(p.y)} time:appKitTime(e.timestamp)
         modifiers:e.modifierFlags];
 }
 - (void)mouseExited:(NSEvent*)e {
     if (self.owner.locked)
         return;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
-    [self cross:PrAppEventKind_PointerLeave at:PrVec2{float(p.x), float(p.y)} time:e.timestamp
+    [self cross:PrAppEventKind_PointerLeave at:PrVec2{float(p.x), float(p.y)} time:appKitTime(e.timestamp)
         modifiers:e.modifierFlags];
 }
 - (void)pointer:(NSEvent*)source kind:(PrAppEventKind)kind {
@@ -765,12 +765,12 @@ using namespace pr_impl;
         position = owner.lockedAt;
     PrAppEvent event{};
     event.kind = kind;
-    event.time = source.timestamp;
+    event.time = appKitTime(source.timestamp);
     event.modifiers = appKitModifiersOf(source.modifierFlags);
     // The pointer is over the view before it moves or presses there, though the tracking area may not have seen it
     // come.
     if (kind != PrAppEventKind_Scroll && kind != PrAppEventKind_PointerUp && !owner.inside)
-        [self cross:PrAppEventKind_PointerEnter at:position time:source.timestamp modifiers:source.modifierFlags];
+        [self cross:PrAppEventKind_PointerEnter at:position time:event.time modifiers:source.modifierFlags];
     [owner pointerAt:position];
     if (kind == PrAppEventKind_Scroll) {
         // A mouse wheel's deltas are lines, and a trackpad's are pixels. A trackpad's gesture may begin as the fingers
@@ -826,7 +826,7 @@ using namespace pr_impl;
     // A pointer that left during the press leaves once its last button is up.
     if (kind == PrAppEventKind_PointerUp && owner.leaving && ![owner buttonsDown]) {
         owner.leaving = NO;
-        [self cross:PrAppEventKind_PointerLeave at:position time:source.timestamp modifiers:source.modifierFlags];
+        [self cross:PrAppEventKind_PointerLeave at:position time:event.time modifiers:source.modifierFlags];
     }
 }
 // Records which end of the pen points at the tablet.
@@ -886,7 +886,7 @@ using namespace pr_impl;
     NSPoint p = [self convertPoint:source.locationInWindow fromView:nil];
     PrAppEvent event{};
     event.kind = PrAppEventKind_Gesture;
-    event.time = source.timestamp;
+    event.time = appKitTime(source.timestamp);
     event.modifiers = appKitModifiersOf(source.modifierFlags);
     event.gesture.kind = kind;
     event.gesture.position = PrVec2{float(p.x), float(p.y)};
@@ -942,7 +942,7 @@ using namespace pr_impl;
     _touchIds = kept;
     PrAppEvent event{};
     event.kind = PrAppEventKind_TrackpadTouches;
-    event.time = e.timestamp;
+    event.time = appKitTime(e.timestamp);
     event.modifiers = appKitModifiersOf(e.modifierFlags);
     event.trackpad.touches = touches.data;
     event.trackpad.count = touches.count;
@@ -967,7 +967,7 @@ using namespace pr_impl;
     AppKitMacKey mac = appKitMacKeyOf(source);
     PrAppEvent event{};
     event.kind = kind;
-    event.time = source.timestamp;
+    event.time = appKitTime(source.timestamp);
     event.keyboard.code = mac.code;
     event.modifiers = appKitModifiersOf(source.modifierFlags);
     event.keyboard.repeat = kind == PrAppEventKind_KeyDown && source.isARepeat;
@@ -1026,7 +1026,7 @@ using namespace pr_impl;
     PrRawString utf8 = prAppleNSStringToRawString(text);
     PrAppEvent event{};
     event.kind = kind;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.input.text = prRawStringView(&utf8);
     if (selection.location != NSNotFound)
         event.input.selection = PrAppTextRange{
@@ -1063,7 +1063,7 @@ using namespace pr_impl;
         return;
     PrAppEvent event{};
     event.kind = PrAppEventKind_MenuItem;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.tag = uint64_t([(NSMenuItem*)sender tag]);
     [self deliver:event];
 }
@@ -1160,7 +1160,7 @@ using namespace pr_impl;
     return drag;
 }
 - (void)deliverDrag:(PrAppEventKind)kind drag:(const PrAppDragEvent&)drag {
-    PrAppEvent event{.kind = kind, .modifiers = appKitModifiersOf(NSEvent.modifierFlags), .time = appKitUptime(), .drag = drag};
+    PrAppEvent event{.kind = kind, .modifiers = appKitModifiersOf(NSEvent.modifierFlags), .time = appKitNow(), .drag = drag};
     [self deliver:event];
     [self.owner requestFrame];
 }
@@ -1254,7 +1254,7 @@ using namespace pr_impl;
         [self requestFrame];
         return;
     }
-    double now = appKitUptime();
+    PrClockTime now = appKitNow();
     PrAppFrame frame = [self frameAt:now];
     self.lastFrame = now;
     [host beginCallback];
@@ -1263,10 +1263,10 @@ using namespace pr_impl;
     [self startDrag];
 }
 // The window as a frame at `now` finds it.
-- (PrAppFrame)frameAt:(double)now {
+- (PrAppFrame)frameAt:(PrClockTime)now {
     PrAppFrame frame{};
     frame.time = now;
-    frame.delta = self.lastFrame == 0 ? 0 : now - self.lastFrame;
+    frame.delta = prClockTimeIsNone(self.lastFrame) ? 0 : now - self.lastFrame;
     frame.extent.x = float(self.view.bounds.size.width);
     frame.extent.y = float(self.view.bounds.size.height);
     frame.display = appKitDisplayOf(self.window.screen, self.window.backingScaleFactor);
@@ -1597,12 +1597,12 @@ using namespace pr_impl;
     }];
     [NSRunLoop.mainRunLoop addTimer:self.timer forMode:NSRunLoopCommonModes];
 }
-- (void)requestFrameAt:(double)time {
+- (void)requestFrameAt:(PrClockTime)time {
     [self.frameTimer invalidate];
     self.frameTimer = nil;
-    if (self.record == nullptr || !self.host.running || time == 0)
+    if (self.record == nullptr || !self.host.running || prClockTimeIsNone(time))
         return;
-    double delay = MAX(time - appKitUptime(), 0.0);
+    double delay = MAX((time - appKitNow()) / 1000, 0.0);
     __weak PrAppKitWindow* weak = self;
     self.frameTimer = [NSTimer timerWithTimeInterval:delay repeats:NO block:^(NSTimer*) {
         PrAppKitWindow* window = weak;
@@ -1656,7 +1656,7 @@ using namespace pr_impl;
 // being the key window.
 - (void)releaseHeld {
     PrAppModifierFlags modifiers = appKitModifiersOf(NSEvent.modifierFlags);
-    double now = appKitUptime();
+    PrClockTime now = appKitNow();
     for (uint8_t button = 0; button < kPointerButtons; ++button) {
         if ((_buttons & (1u << button)) == 0)
             continue;
@@ -1770,7 +1770,7 @@ using namespace pr_impl;
     PrAppEvent cancel{
         .kind = PrAppEventKind_PointerCancel,
         .modifiers = appKitModifiersOf(NSEvent.modifierFlags),
-        .time = appKitUptime(),
+        .time = appKitNow(),
         .pointer = {.position = _pointer, .type = PrAppPointerType_Mouse, .primary = true, .id = kPrAppPointerMouse},
     };
     [self.view deliver:cancel];
@@ -1786,7 +1786,7 @@ using namespace pr_impl;
     PrAppEvent event{
         .kind = PrAppEventKind_DragEnd,
         .modifiers = appKitModifiersOf(NSEvent.modifierFlags),
-        .time = appKitUptime(),
+        .time = appKitNow(),
         .drag = {
             .forms = appKit->drag.content.forms,
             .operations = appKit->drag.operations,
@@ -1817,7 +1817,7 @@ using namespace pr_impl;
     _promised[@(index)] = @[ @(destination), [done copy] ];
     PrAppEvent event{};
     event.kind = PrAppEventKind_DragPromise;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.promise = PrAppDragPromiseEvent{.index = index, .destination = destination};
     [self.view deliver:event];
 }
@@ -1869,7 +1869,7 @@ using namespace pr_impl;
     (void)sender;
     PrAppEvent event{};
     event.kind = PrAppEventKind_CloseRequested;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     [self.view deliver:event];
     return NO;
 }

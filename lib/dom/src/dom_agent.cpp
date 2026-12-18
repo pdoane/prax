@@ -102,7 +102,8 @@ void layoutDone(void* PR_NULLABLE context) {
 
 } // namespace
 
-void domAgentInit(PrDomAgent* agent, const PrDomAgentOptions& options) {
+void domAgentInit(PrDomAgent* agent, const PrClock* clock, const PrDomAgentOptions& options) {
+    agent->clock = clock;
     agent->options = options;
     prMutexInit(&agent->postMutex);
     prConditionInit(&agent->woken);
@@ -196,12 +197,12 @@ void domAgentCheckpoint(PrDomAgent* agent) {
 
 bool domAgentRun(PrDomAgent* agent, double milliseconds) {
     PR_ASSERT(!agent->runningTask);
-    double deadline = prTimeMonotonicMilliseconds() + milliseconds;
+    PrClockTime deadline = prClockNow(agent->clock) + milliseconds;
     bool ran = false;
     while (domAgentNextTaskDelay(agent) == 0 && runNextTask(agent)) {
         ran = true;
         domAgentCheckpoint(agent);
-        if (prTimeMonotonicMilliseconds() >= deadline)
+        if (prClockNow(agent->clock) >= deadline)
             break;
     }
     for (uint32_t i = 0; i < agent->updates.count; ++i)
@@ -255,7 +256,7 @@ PrTaskPool* PR_NULLABLE domAgentRestylePool(PrDomAgent* agent) {
 
 PrLayoutWorker* domAgentLayoutWorker(PrDomAgent* agent) {
     if (agent->worker == nullptr) {
-        agent->worker = prLayoutWorkerCreate();
+        agent->worker = prLayoutWorkerCreate(agent->clock);
         prLayoutWorkerSetDone(agent->worker, layoutDone, agent);
     }
     return agent->worker;

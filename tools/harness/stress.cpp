@@ -9,7 +9,10 @@
 #include "pr/string_ops.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
+
+using namespace harness;
 
 namespace harness {
 
@@ -42,11 +45,11 @@ StressSeeds::StressSeeds(uint64_t count) : count_(count) {
         only_ = true;
         return;
     }
-    end_ = prTimeMonotonicMilliseconds() + stressMilliseconds();
+    end_ = prClockNow(systemClock()) + stressMilliseconds();
 }
 
 bool StressSeeds::next(uint64_t* seed) {
-    if (next_ >= count_ && (only_ || prTimeMonotonicMilliseconds() >= end_))
+    if (next_ >= count_ && (only_ || prClockNow(systemClock()) >= end_))
         return false;
     *seed = next_++;
     return true;

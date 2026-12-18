@@ -8,6 +8,7 @@
 #include "pr/websocket.h"
 #include "pr/websocket_select.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
 
 #include "tools/harness/test.h"
@@ -34,7 +35,7 @@ bool open(Fixture* fixture) {
         FAIL("the tests of lib/websocket need tools/harness/net_peer.py's servers: ./dev.sh test websocket");
         return false;
     }
-    fixture->net = prNetSocketsCreate();
+    fixture->net = prNetSocketsCreate(manualClock());
     fixture->tls = prTlsCreate(PrTlsBackend_Default, fixture->net);
     fixture->anchor = prBlobBytes(fixture->peer.ca);
     PrWebSocketNetworkDesc desc{

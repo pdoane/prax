@@ -14,6 +14,7 @@
 #include "pr/raw_string.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
+#include "pr/time.h"
 #include "pr/vec.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -117,9 +118,9 @@ typedef struct PrProcessInfo {
     PrRawString executable;             // the path of the program's file
     PrRawString directory;              // the working directory
 
-    // When the process started, in seconds since the Unix epoch, or zero if it was not read. The system's id and this
-    // time together name one process, as the system reuses an id once its process ends.
-    double started;
+    // When the process started, or zero ticks if it was not read. The system's id and this time together name one
+    // process, as the system reuses an id once its process ends.
+    PrTimeSystem started;
 } PrProcessInfo;
 
 // The parts of PrProcessInfo that a call reads, beyond the id, which it always reads. A part that is not read is the

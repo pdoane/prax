@@ -87,7 +87,7 @@ typedef struct PrSmtpClientDesc {
     // client sends EHLO immediately (RFC 3207 section 4.2).
     bool greeted;
 
-    // The longest, in seconds, that the server may stay silent while the client waits for its reply, once what the
+    // The longest, in milliseconds, that the server may stay silent while the client waits for its reply, once what the
     // client wrote has gone out; or zero for the timeouts of RFC 5321 section 4.5.3.2, which give the server minutes,
     // and ten minutes to accept a message. A client that waits longer closes with TimedOut.
     double timeout;

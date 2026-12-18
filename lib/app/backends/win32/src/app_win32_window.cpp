@@ -67,11 +67,12 @@ void releaseDisplayObjects(Win32Window* window) {
 }
 
 // Reads the headroom and gamut of the display that shows the window again, if the window moved to another display, the
-// displays changed, or the last read is older than kDisplayRefreshSeconds. DXGI describes an output as it was when its
-// factory was created, so a stale factory is replaced.
-void refreshDisplay(Win32Window* window, double now) {
+// displays changed, or the last read is older than kDisplayRefreshMilliseconds. DXGI describes an output as it was when
+// its factory was created, so a stale factory is replaced.
+void refreshDisplay(Win32Window* window, PrClockTime now) {
     HMONITOR monitor = MonitorFromWindow(window->window, MONITOR_DEFAULTTONEAREST);
-    if (monitor == window->monitor && now - window->displayRead < kDisplayRefreshSeconds)
+    if (monitor == window->monitor && !prClockTimeIsNone(window->displayRead) &&
+            now - window->displayRead < kDisplayRefreshMilliseconds)
         return;
     window->displayRead = now;
     if (window->factory != nullptr && !window->factory->IsCurrent())
@@ -180,7 +181,7 @@ PrAppTitleBar titleBarOf(const Win32Window* window) {
 }
 
 // The window as a frame at `now` finds it, with the display refreshed.
-PrAppFrame frameAt(Win32Window* window, double now) {
+PrAppFrame frameAt(Win32Window* window, PrClockTime now) {
     PrAppFrame frame{};
     frame.time = now;
     frame.delta = window->framed ? now - window->lastFrame : 0;
@@ -209,7 +210,7 @@ void runFrame(Win32Window* window) {
     }
     window->frameRequested = false;
     uint64_t serial = window->serial;
-    double now = win32SecondsNow();
+    PrClockTime now = win32Now();
     PrAppFrame frame = frameAt(window, now);
     window->framed = true;
     window->lastFrame = now;
@@ -305,17 +306,17 @@ PrApp* windowApp(const PrAppWindow* base) {
     return static_cast<const Win32Window*>(base)->app;
 }
 
-void requestFrameAt(PrAppWindow* base, double time) {
+void requestFrameAt(PrAppWindow* base, PrClockTime time) {
     Win32Window* window = static_cast<Win32Window*>(base);
     if (!appOf(window)->running)
         return;
-    if (time == 0) {
+    if (prClockTimeIsNone(time)) {
         KillTimer(window->window, kTimerFrameAt);
         return;
     }
-    double delay = time - win32SecondsNow();
+    double delay = time - win32Now();
     // The timer rounds up, so that the frame finds the time reached.
-    UINT milliseconds = delay > 0 ? UINT(delay * 1000) + 1 : USER_TIMER_MINIMUM;
+    UINT milliseconds = delay > 0 ? UINT(delay) + 1 : USER_TIMER_MINIMUM;
     SetTimer(window->window, kTimerFrameAt, milliseconds, nullptr);
 }
 
@@ -758,7 +759,7 @@ void closePopups(Win32App* app, Win32Window* PR_NULLABLE except) {
             continue;
         PrAppEvent event{};
         event.kind = PrAppEventKind_CloseRequested;
-        event.time = win32SecondsNow();
+        event.time = win32Now();
         win32Deliver(window, event);
     }
 }
@@ -970,7 +971,7 @@ LRESULT CALLBACK win32WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             // The program closes the window if it chooses to.
             PrAppEvent event{};
             event.kind = PrAppEventKind_CloseRequested;
-            event.time = win32SecondsNow();
+            event.time = win32Now();
             win32Deliver(window, event);
             return 0;
         }
@@ -1336,7 +1337,7 @@ void win32WindowDestroy(PrAppWindow* base) {
 }
 
 PrAppFrame win32FrameState(PrAppWindow* base) {
-    return frameAt(static_cast<Win32Window*>(base), win32SecondsNow());
+    return frameAt(static_cast<Win32Window*>(base), win32Now());
 }
 
 void win32RequestFrame(PrAppWindow* base) {

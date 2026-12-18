@@ -201,7 +201,7 @@ TEST_CASE("a catalog opens a source on its pool, tells the host, and holds the s
     CHECK(prTextureCatalogSourceFromBytes(catalog, "a", png, &source) == PrTextureCatalogState_Pending);
     CHECK(prTextureCatalogSourceFromBytes(catalog, "a", png, &source) == PrTextureCatalogState_Pending);
     bytes.complete();
-    CHECK(textureCatalogSettle(catalog));
+    textureCatalogSettle(catalog);
     CHECK(opened.load() == 1);
     // The catalog held the source for the ask that takes it. It no longer holds the source.
     REQUIRE(prTextureCatalogSourceFromBytes(catalog, "a", png, &source) == PrTextureCatalogState_Ready);
@@ -213,7 +213,7 @@ TEST_CASE("a catalog opens a source on its pool, tells the host, and holds the s
     CHECK(prTextureCatalogSourceFromBytes(catalog, "b", png, &source) == PrTextureCatalogState_Pending);
     prTextureCatalogTrim(catalog);
     bytes.complete();
-    CHECK(textureCatalogSettle(catalog));
+    textureCatalogSettle(catalog);
     CHECK(prTextureCatalogNameCount(catalog) == 1);
     prTextureCatalogTrim(catalog);
     CHECK(prTextureCatalogNameCount(catalog) == 0);

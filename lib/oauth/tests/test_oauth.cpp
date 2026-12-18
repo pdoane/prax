@@ -8,7 +8,11 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 extern "C" int prTestOauthCApi(void);
 
@@ -52,7 +56,7 @@ struct FakeExchange {
 // The provider's requests and their answers, over the null network, whose clock the test moves: no poll waits for real
 // time to pass.
 struct Fixture {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrHttp http{};
     PrOauthExchange* exchange = nullptr;
     Array<Seen> seen;
@@ -213,16 +217,16 @@ TEST_CASE("oauth: a device sign-in reports its code, polls at the provider's int
     CHECK(f.seen[0].userCode == "ABCD-EFGH");
     CHECK(f.seen[0].verificationUri == "https://example.test/device");
     // The first poll waits for the interval of one second.
-    prNetNullAdvance(f.net, 0.9);
+    prNetNullAdvance(f.net, 900);
     CHECK(polls == 0);
-    prNetNullAdvance(f.net, 0.1);
+    prNetNullAdvance(f.net, 100);
     CHECK(polls == 1);
-    prNetNullAdvance(f.net, 1);
+    prNetNullAdvance(f.net, 1000);
     CHECK(polls == 2);
     // Slowing down adds five seconds to the interval.
-    prNetNullAdvance(f.net, 5.9);
+    prNetNullAdvance(f.net, 5900);
     CHECK(polls == 2);
-    prNetNullAdvance(f.net, 0.1);
+    prNetNullAdvance(f.net, 100);
     CHECK(polls == 3);
     REQUIRE(f.seen.count() == 2);
     CHECK(f.seen[1].kind == PrOauthEventKind_Tokens);
@@ -270,16 +274,16 @@ TEST_CASE("oauth: a poll that cannot reach the provider, or that the provider fa
     PrOauthProvider provider = f.provider();
     REQUIRE(prOauthExchangeBeginSignIn(&f.http, &provider, Fixture::onEvent, &f, &f.exchange) == PrStatus_Ok);
     prNetNullRun(f.net);
-    prNetNullAdvance(f.net, 1);
+    prNetNullAdvance(f.net, 1000);
     CHECK(polls == 1);
     // Each failure doubles the interval: two seconds, then four.
-    prNetNullAdvance(f.net, 1.9);
+    prNetNullAdvance(f.net, 1900);
     CHECK(polls == 1);
-    prNetNullAdvance(f.net, 0.1);
+    prNetNullAdvance(f.net, 100);
     CHECK(polls == 2);
-    prNetNullAdvance(f.net, 3.9);
+    prNetNullAdvance(f.net, 3900);
     CHECK(polls == 2);
-    prNetNullAdvance(f.net, 0.1);
+    prNetNullAdvance(f.net, 100);
     CHECK(polls == 3);
     REQUIRE(f.seen.count() == 2);
     CHECK(f.seen[1].kind == PrOauthEventKind_Tokens);
@@ -329,12 +333,12 @@ TEST_CASE("oauth: backing off after a failed poll never polls faster than the pr
     PrOauthProvider provider = f.provider();
     REQUIRE(prOauthExchangeBeginSignIn(&f.http, &provider, Fixture::onEvent, &f, &f.exchange) == PrStatus_Ok);
     prNetNullRun(f.net);
-    prNetNullAdvance(f.net, 90);
+    prNetNullAdvance(f.net, 90000);
     CHECK(polls == 1);
     // The interval of 90 seconds is past the minute that backing off grows to, so it stays.
-    prNetNullAdvance(f.net, 89);
+    prNetNullAdvance(f.net, 89000);
     CHECK(polls == 1);
-    prNetNullAdvance(f.net, 1);
+    prNetNullAdvance(f.net, 1000);
     CHECK(polls == 2);
 }
 
@@ -353,7 +357,7 @@ TEST_CASE("oauth: a sign-in that the user declines, or of a client that the prov
     PrOauthProvider declined = f.provider();
     REQUIRE(prOauthExchangeBeginSignIn(&f.http, &declined, Fixture::onEvent, &f, &f.exchange) == PrStatus_Ok);
     prNetNullRun(f.net);
-    prNetNullAdvance(f.net, 1);
+    prNetNullAdvance(f.net, 1000);
     REQUIRE(f.seen.count() == 2);
     CHECK(f.seen[1].kind == PrOauthEventKind_Failed);
     CHECK(f.seen[1].error == "authorization_declined");

@@ -1,7 +1,12 @@
 #include "pr/html.h"
 #include "pr/html_page.h"
 
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/html_host.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -21,11 +26,6 @@ PrHtmlTimerHandler handlerFor(State* state) {
     };
 }
 
-// A host clock that moves only when the test steps it.
-double steppedNow(void* PR_NULLABLE context) {
-    return *static_cast<double*>(context);
-}
-
 } // namespace
 
 } // namespace pr_impl
@@ -33,7 +33,7 @@ double steppedNow(void* PR_NULLABLE context) {
 using namespace pr_impl;
 
 TEST_CASE("an interval runs again with its id until it is cleared, by its own handler or from outside") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrHtmlWindow* window = prHtmlPageWindow(page);
     PrDomAgent* agent = prHtmlPageAgent(page);
     State state;
@@ -68,9 +68,9 @@ TEST_CASE("an interval runs again with its id until it is cleared, by its own ha
 
 TEST_CASE("a timer holds its handler until it fires or is cleared, and fires only when due and run") {
     double now = 0;
-    PrHtmlHost host = prHtmlHostDefault();
-    host.context = &now;
-    host.now = steppedNow;
+    VariableClock clock{&now};     // moves only when the test steps it
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    host.clock = &clock;
     PrHtmlPage* page = prHtmlPageCreate(&host);
     PrHtmlWindow* window = prHtmlPageWindow(page);
     State state;
@@ -112,7 +112,7 @@ TEST_CASE("a timer holds its handler until it fires or is cleared, and fires onl
 }
 
 TEST_CASE("a timer's handler can clear and set timers, and cannot run one itself") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrHtmlWindow* window = prHtmlPageWindow(page);
     State state;
     PrHtmlTimerHandler callback = handlerFor(&state);
@@ -147,8 +147,8 @@ TEST_CASE("a timer's handler can clear and set timers, and cannot run one itself
 }
 
 TEST_CASE("a Window clears only its own timers, and a new document releases the old one's") {
-    PrHtmlPage* first = prHtmlPageCreate(nullptr);
-    PrHtmlPage* second = prHtmlPageCreate(nullptr);
+    PrHtmlPage* first = prHtmlPageCreate(defaultHost());
+    PrHtmlPage* second = prHtmlPageCreate(defaultHost());
     CHECK(prHtmlPageLoad(first, "<p>first", "about:blank", nullptr) == PrStatus_Ok);
     State state;
     PrHtmlTimerHandler handler = handlerFor(&state);
@@ -178,8 +178,9 @@ TEST_CASE("a Window clears only its own timers, and a new document releases the 
 TEST_CASE("a host that waits the delay to the next rendering opportunity finds it due, whatever the clock's magnitude") {
     // At this time, adding a frame interval rounds up, so the next frame is slightly more than one interval away.
     static double now = 100000000.5;
-    PrHtmlHost host = prHtmlHostDefault();
-    host.now = [](void* PR_NULLABLE) { return now; };
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    static VariableClock clock{&now};
+    host.clock = &clock;
     PrHtmlPage* page = prHtmlPageCreate(&host);
     CHECK(prHtmlPageLoad(page, "<p>shown", "about:blank", nullptr) == PrStatus_Ok);
     PrDomAgent* agent = prHtmlPageAgent(page);
@@ -195,7 +196,7 @@ TEST_CASE("a host that waits the delay to the next rendering opportunity finds i
 
 TEST_CASE("no timer runs while the parser is running a script") {
     State state;
-    PrHtmlHost scripting = prHtmlHostDefault();
+    PrHtmlHost scripting = prHtmlHostDefault(manualClock());
     scripting.context = &state;
     scripting.execute = [](void* data, PrHtmlPage* page, const PrHtmlScript*) -> PrStatus {
         State* value = static_cast<State*>(data);
@@ -214,7 +215,7 @@ TEST_CASE("no timer runs while the parser is running a script") {
 }
 
 TEST_CASE("frame requests run together at a rendering opportunity, and a canceled one does not run") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrHtmlWindow* window = prHtmlPageWindow(page);
     struct Frame {
         State state;
@@ -250,7 +251,7 @@ TEST_CASE("frame requests run together at a rendering opportunity, and a cancele
 }
 
 TEST_CASE("an iframe's tasks run on its parent's agent, until the iframe is removed") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     PrDomAgent* agent = prHtmlPageAgent(page);
     REQUIRE(prHtmlPageLoad(page, "<iframe id=f srcdoc='<p>inner'></iframe>", "about:blank", nullptr) == PrStatus_Ok);
     while (prDomAgentNextTaskDelay(agent) == 0 && prDomAgentRunTask(agent)) {

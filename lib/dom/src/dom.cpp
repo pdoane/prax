@@ -351,11 +351,12 @@ using namespace pr_impl;
 // ---------------------------------------------------------------------------------------------------------------------
 // Event
 
-PrDomEvent* prDomEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init) {
-    return domEventCreate(type, init != nullptr ? *init : prDomEventInitDefault());
+PrDomEvent* prDomEventCreate(PrStringView type, const PrDomEventInit* init) {
+    return domEventCreate(type, *init);
 }
 
-PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrDomEvent* PR_NULLABLE* PR_NONNULL out) {
+PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrClockTime timeStamp, PrDomEvent* PR_NULLABLE* PR_NONNULL out) {
+    PR_ASSERT(!prClockTimeIsNone(timeStamp));
     *out = nullptr;
     // An event of any other kind holds data that only its constructor provides.
     if (kind != PrDomEventKind_Event && kind != PrDomEventKind_Custom && kind != PrDomEventKind_Ui &&
@@ -371,6 +372,7 @@ PrStatus prDomEventCreateUninitialized(PrDomEventKind kind, PrDomEvent* PR_NULLA
         case PrDomEventKind_Composition: *out = domEventCreateUninitialized<PrDomCompositionEvent>(kind); break;
         default: *out = domEventCreateUninitialized(kind); break;
     }
+    (*out)->timeStamp = timeStamp;
     return PrStatus_Ok;
 }
 
@@ -484,7 +486,7 @@ bool prDomEventIsTrusted(const PrDomEvent* event) {
     return event->trusted;
 }
 
-double prDomEventTimeStamp(const PrDomEvent* event) {
+PrClockTime prDomEventTimeStamp(const PrDomEvent* event) {
     return event->timeStamp;
 }
 
@@ -503,8 +505,8 @@ PrDomCustomEvent* PR_NULLABLE prDomCustomEventQuery(PrDomEvent* PR_NULLABLE obje
     return object != nullptr && object->kind == PrDomEventKind_Custom ? static_cast<PrDomCustomEvent*>(object) : nullptr;
 }
 
-PrDomCustomEvent* prDomCustomEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init) {
-    PrDomEventInit values = init != nullptr ? *init : prDomEventInitDefault();
+PrDomCustomEvent* prDomCustomEventCreate(PrStringView type, const PrDomEventInit* init) {
+    PrDomEventInit values = *init;
     return domEventCreate<PrDomCustomEvent>(type, values, PrDomEventKind_Custom);
 }
 
@@ -526,8 +528,8 @@ PrDomUiEvent* PR_NULLABLE prDomUiEventQuery(PrDomEvent* PR_NULLABLE object) {
     return ui ? static_cast<PrDomUiEvent*>(object) : nullptr;
 }
 
-PrDomUiEvent* prDomUiEventCreate(PrStringView type, const PrDomUiEventInit* PR_NULLABLE init) {
-    PrDomUiEventInit values = init != nullptr ? *init : prDomUiEventInitDefault();
+PrDomUiEvent* prDomUiEventCreate(PrStringView type, const PrDomUiEventInit* init) {
+    PrDomUiEventInit values = *init;
     PrDomUiEvent* event = domEventCreate<PrDomUiEvent>(type, values.event, PrDomEventKind_Ui);
     setUiMembers(event, values);
     return event;
@@ -568,8 +570,8 @@ PrDomFocusEvent* PR_NULLABLE prDomFocusEventQuery(PrDomEvent* PR_NULLABLE object
     return object != nullptr && object->kind == PrDomEventKind_Focus ? static_cast<PrDomFocusEvent*>(object) : nullptr;
 }
 
-PrDomFocusEvent* prDomFocusEventCreate(PrStringView type, const PrDomFocusEventInit* PR_NULLABLE init) {
-    PrDomFocusEventInit values = init != nullptr ? *init : prDomFocusEventInitDefault();
+PrDomFocusEvent* prDomFocusEventCreate(PrStringView type, const PrDomFocusEventInit* init) {
+    PrDomFocusEventInit values = *init;
     PrDomFocusEvent* event = domEventCreate<PrDomFocusEvent>(type, values.ui.event, PrDomEventKind_Focus);
     setUiMembers(event, values.ui);
     domEventTargetAssign(&event->related, values.relatedTarget);
@@ -611,8 +613,8 @@ PrDomMouseEvent* PR_NULLABLE prDomMouseEventQuery(PrDomEvent* PR_NULLABLE object
     return mouse ? static_cast<PrDomMouseEvent*>(object) : nullptr;
 }
 
-PrDomMouseEvent* prDomMouseEventCreate(PrStringView type, const PrDomMouseEventInit* PR_NULLABLE init) {
-    PrDomMouseEventInit values = init != nullptr ? *init : prDomMouseEventInitDefault();
+PrDomMouseEvent* prDomMouseEventCreate(PrStringView type, const PrDomMouseEventInit* init) {
+    PrDomMouseEventInit values = *init;
     PrDomMouseEvent* event = domEventCreate<PrDomMouseEvent>(type, values.ui.event, PrDomEventKind_Mouse);
     setMouseMembers(event, values);
     return event;
@@ -671,8 +673,8 @@ PrDomWheelEvent* PR_NULLABLE prDomWheelEventQuery(PrDomEvent* PR_NULLABLE object
     return object != nullptr && object->kind == PrDomEventKind_Wheel ? static_cast<PrDomWheelEvent*>(object) : nullptr;
 }
 
-PrDomWheelEvent* prDomWheelEventCreate(PrStringView type, const PrDomWheelEventInit* PR_NULLABLE init) {
-    PrDomWheelEventInit values = init != nullptr ? *init : prDomWheelEventInitDefault();
+PrDomWheelEvent* prDomWheelEventCreate(PrStringView type, const PrDomWheelEventInit* init) {
+    PrDomWheelEventInit values = *init;
     PrDomWheelEvent* event = domEventCreate<PrDomWheelEvent>(type, values.mouse.ui.event, PrDomEventKind_Wheel);
     setMouseMembers(event, values.mouse);
     event->wheel = alloc<DomWheelEventData>();
@@ -697,8 +699,8 @@ PrDomPointerEvent* PR_NULLABLE prDomPointerEventQuery(PrDomEvent* PR_NULLABLE ob
     return object != nullptr && object->kind == PrDomEventKind_Pointer ? static_cast<PrDomPointerEvent*>(object) : nullptr;
 }
 
-PrDomPointerEvent* prDomPointerEventCreate(PrStringView type, const PrDomPointerEventInit* PR_NULLABLE init) {
-    PrDomPointerEventInit values = init != nullptr ? *init : prDomPointerEventInitDefault();
+PrDomPointerEvent* prDomPointerEventCreate(PrStringView type, const PrDomPointerEventInit* init) {
+    PrDomPointerEventInit values = *init;
     PrDomPointerEvent* event = domEventCreate<PrDomPointerEvent>(type, values.mouse.ui.event, PrDomEventKind_Pointer);
     setMouseMembers(event, values.mouse);
     DomPointerEventData* data = allocZeroed<DomPointerEventData>();
@@ -773,8 +775,8 @@ PrDomKeyboardEvent* PR_NULLABLE prDomKeyboardEventQuery(PrDomEvent* PR_NULLABLE 
     return object != nullptr && object->kind == PrDomEventKind_Keyboard ? static_cast<PrDomKeyboardEvent*>(object) : nullptr;
 }
 
-PrDomKeyboardEvent* prDomKeyboardEventCreate(PrStringView type, const PrDomKeyboardEventInit* PR_NULLABLE init) {
-    PrDomKeyboardEventInit values = init != nullptr ? *init : prDomKeyboardEventInitDefault();
+PrDomKeyboardEvent* prDomKeyboardEventCreate(PrStringView type, const PrDomKeyboardEventInit* init) {
+    PrDomKeyboardEventInit values = *init;
     PrDomKeyboardEvent* event = domEventCreate<PrDomKeyboardEvent>(type, values.ui.event, PrDomEventKind_Keyboard);
     setUiMembers(event, values.ui);
     DomKeyboardEventData* keyboard = keyboardOf(event);
@@ -837,8 +839,8 @@ PrDomClipboardEvent* PR_NULLABLE prDomClipboardEventQuery(PrDomEvent* PR_NULLABL
     return static_cast<PrDomClipboardEvent*>(object);
 }
 
-PrDomClipboardEvent* prDomClipboardEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init, PrStringView text) {
-    PrDomEventInit values = init != nullptr ? *init : prDomEventInitDefault();
+PrDomClipboardEvent* prDomClipboardEventCreate(PrStringView type, const PrDomEventInit* init, PrStringView text) {
+    PrDomEventInit values = *init;
     PrDomClipboardEvent* event = domEventCreate<PrDomClipboardEvent>(type, values, PrDomEventKind_Clipboard);
     event->transfer = allocZeroed<PrDomDataTransfer>();
     event->transfer->references = 1;
@@ -887,9 +889,9 @@ PrDomInputEvent* PR_NULLABLE prDomInputEventQuery(PrDomEvent* PR_NULLABLE object
     return static_cast<PrDomInputEvent*>(object);
 }
 
-PrDomInputEvent* prDomInputEventCreate(PrStringView type, const PrDomUiEventInit* PR_NULLABLE init, PrStringView data,
+PrDomInputEvent* prDomInputEventCreate(PrStringView type, const PrDomUiEventInit* init, PrStringView data,
         PrStringView inputType, bool isComposing) {
-    PrDomUiEventInit values = init != nullptr ? *init : prDomUiEventInitDefault();
+    PrDomUiEventInit values = *init;
     PrDomInputEvent* event = domEventCreate<PrDomInputEvent>(type, values.event, PrDomEventKind_Input);
     setUiMembers(event, values);
     event->composition = prRawStringCopy(data);
@@ -919,9 +921,8 @@ PrDomCompositionEvent* PR_NULLABLE prDomCompositionEventQuery(PrDomEvent* PR_NUL
     return static_cast<PrDomCompositionEvent*>(object);
 }
 
-PrDomCompositionEvent* prDomCompositionEventCreate(PrStringView type, const PrDomUiEventInit* PR_NULLABLE init,
-        PrStringView data) {
-    PrDomUiEventInit values = init != nullptr ? *init : prDomUiEventInitDefault();
+PrDomCompositionEvent* prDomCompositionEventCreate(PrStringView type, const PrDomUiEventInit* init, PrStringView data) {
+    PrDomUiEventInit values = *init;
     PrDomCompositionEvent* event =
         domEventCreate<PrDomCompositionEvent>(type, values.event, PrDomEventKind_Composition);
     setUiMembers(event, values);
@@ -2901,16 +2902,17 @@ bool prDomElementAttachInternals(PrDomElement* element) {
 }
 
 PrDomAgentOptions prDomAgentOptionsDefault(void) {
-    PrDomAgentOptions options{};
-    options.restyleThreads = 0;
-    options.restylePool = nullptr;
-    return options;
+    return PrDomAgentOptions{.restyleThreads = 0, .restylePool = nullptr};
 }
 
-PrDomAgent* prDomAgentCreate(const PrDomAgentOptions* PR_NULLABLE options) {
+PrDomAgent* prDomAgentCreate(const PrClock* clock, const PrDomAgentOptions* PR_NULLABLE options) {
     PrDomAgent* agent = allocZeroed<PrDomAgent>();
-    domAgentInit(agent, options != nullptr ? *options : prDomAgentOptionsDefault());
+    domAgentInit(agent, clock, options != nullptr ? *options : prDomAgentOptionsDefault());
     return agent;
+}
+
+const PrClock* prDomAgentClock(const PrDomAgent* agent) {
+    return agent->clock;
 }
 
 void prDomAgentDestroy(PrDomAgent* PR_NULLABLE agent) {

@@ -25,6 +25,7 @@
 
 #include "pr/base64.h"
 #include "pr/blob.h"
+#include "pr/clock_select.h"
 #include "pr/construct.h"
 #include "pr/environment.h"
 #include "pr/file.h"
@@ -55,6 +56,7 @@ namespace {
 
 // What main composes for the commands: the system's processes and its files.
 struct Services {
+    PrClock* clock;
     PrProcessLauncher* launcher;
     PrFileSystem* files;
 };
@@ -80,10 +82,7 @@ constexpr PrStringView kUsage =
     "       prax logs <app> [--follow]\n"
     "       prax mcp <app>\n";
 
-double now() {
-    return double(prTimeSystemToUnixSeconds(prTimeSystemNow()));
-}
-
+// Returns the time on `clock`, in seconds since the Unix epoch.
 String fileText(PrFileSystem* fs, PrStringView path) {
     String text;
     if (const PrBlob* blob = prFileOpen(fs, path)) {
@@ -147,6 +146,7 @@ struct Pending {
 
 // An MCP client of a session's application, over a network and HTTP of its own, used on the network's loop.
 struct Connection {
+    const PrClock* clock = nullptr;
     PrNet* net = nullptr;
     PrHttp* PR_NULLABLE http = nullptr;
     PrMcpClient* PR_NULLABLE client = nullptr;
@@ -162,7 +162,8 @@ struct OnLoop {
 
 // Connects to the endpoint that the session's record on `fs` names. Returns false, saying why in `error`, if there is
 // none.
-bool connect(PrFileSystem* fs, const Session& session, Connection* connection, String* error) {
+bool connect(Services& services, const Session& session, Connection* connection, String* error) {
+    PrFileSystem* fs = services.files;
     String path = sessionEndpointRecord(fs, session);
     String record = path.isEmpty() ? String() : fileText(fs, path);
     PrJson* document = prJsonCreate();
@@ -178,7 +179,8 @@ bool connect(PrFileSystem* fs, const Session& session, Connection* connection, S
         *error = format("{} serves no automation: its host has not written where it listens", session.id);
         return false;
     }
-    connection->net = prNetCreate(PrNetBackend_Default);
+    connection->clock = services.clock;
+    connection->net = prNetCreate(PrNetBackend_Default, services.clock);
     OnLoop on{connection, url, token};
     prNetPostBlocking(connection->net, [](void* PR_NULLABLE context) {
         OnLoop& o = *static_cast<OnLoop*>(context);
@@ -246,10 +248,10 @@ bool request(Connection& connection, PrStringView method, PrStringView params, d
     Sending sending{&connection, String(prJsonWriterText(writer)), &pending};
     prJsonWriterDestroy(writer);
     prNetPostBlocking(connection.net, sendOnLoop, &sending);
-    double end = prTimeMonotonicMilliseconds() + wait;
+    PrClockTime end = prClockNow(connection.clock) + wait;
     prMutexLock(&pending.mutex);
-    while (!pending.done && prTimeMonotonicMilliseconds() < end)
-        prConditionWaitFor(&pending.condition, &pending.mutex, end - prTimeMonotonicMilliseconds());
+    while (!pending.done && prClockNow(connection.clock) < end)
+        prConditionWaitFor(&pending.condition, &pending.mutex, end - prClockNow(connection.clock));
     bool done = pending.done;
     PrStatus status = pending.status;
     *text = move(pending.text);
@@ -293,13 +295,13 @@ bool resolve(Services& services, PrStringView name, bool includeEnded, Session* 
 
 // Waits until the session ends or is lost, for up to `wait` milliseconds. Returns true if it did.
 bool waitForEnd(Services& services, Session* session, double wait) {
-    double end = prTimeMonotonicMilliseconds() + wait;
+    PrClockTime end = prClockNow(services.clock) + wait;
     for (;;) {
         sessionRead(services.files, session->directory, session);
         SessionState state = sessionState(services.launcher, *session);
         if (state == SessionState_Ended || state == SessionState_Lost)
             return true;
-        if (prTimeMonotonicMilliseconds() > end)
+        if (prClockNow(services.clock) > end)
             return false;
         prThreadSleep(kPoll);
     }
@@ -309,7 +311,7 @@ bool waitForEnd(Services& services, Session* session, double wait) {
 bool stopSession(Services& services, Session* session) {
     Connection connection;
     String error;
-    if (connect(services.files, *session, &connection, &error)) {
+    if (connect(services, *session, &connection, &error)) {
         String text;
         request(connection, "tools/call", R"({"name":"app.quit"})", kQuitWait, &text);
         disconnect(connection);
@@ -413,7 +415,7 @@ int commandRun(Services& services, Span<const PrStringView> arguments) {
     session.binary = binary;
     for (uint32_t i = at + 1; i < arguments.count(); ++i)
         session.arguments.push(String(arguments[i]));
-    session.created = now();
+    session.created = prClockSystemNow(services.clock);
     // In the foreground, the application lives as long as this program does.
     PrProcessInfo self{};
     PrProcessInfoFlags wanted = PrProcessInfoFlag_Executable | PrProcessInfoFlag_Started;
@@ -442,7 +444,7 @@ int commandRun(Services& services, Span<const PrStringView> arguments) {
     }
 
     // The session is ready once the application's host has written where it listens.
-    double end = prTimeMonotonicMilliseconds() + wait;
+    PrClockTime end = prClockNow(services.clock) + wait;
     for (;;) {
         sessionRead(services.files, session.directory, &session);
         SessionState state = sessionState(services.launcher, session);
@@ -453,7 +455,7 @@ int commandRun(Services& services, Span<const PrStringView> arguments) {
         }
         if (!sessionEndpointRecord(services.files, session).isEmpty())
             break;
-        if (prTimeMonotonicMilliseconds() > end) {
+        if (prClockNow(services.clock) > end) {
             printError("prax: {} runs, but its host does not listen; is PR_AUTOMATION honored, and does it pass a "
                 "network to its host?\n", session.id);
             return 1;
@@ -524,14 +526,14 @@ int commandSupervise(Services& services, PrStringView directory) {
     // supervisor looks for each second. Once the application exits, its output ends, unless a process that it started
     // still holds the pipes, which the supervisor waits for a little only.
     PrProcessState state = prProcessState(process);
-    double exited = 0;
+    PrClockTime exited{};
     prMutexLock(&supervised.mutex);
     while (!(state = prProcessState(process)).exited || !state.outputEnded) {
-        if (state.exited && exited == 0)
-            exited = prTimeMonotonicMilliseconds();
-        if (exited != 0 && prTimeMonotonicMilliseconds() - exited > kDrainWait)
+        if (state.exited && prClockTimeIsNone(exited))
+            exited = prClockNow(services.clock);
+        if (!prClockTimeIsNone(exited) && prClockElapsed(services.clock, exited) > kDrainWait)
             break;
-        prConditionWaitFor(&supervised.changed, &supervised.mutex, exited != 0 ? kPoll : 1000);
+        prConditionWaitFor(&supervised.changed, &supervised.mutex, !prClockTimeIsNone(exited) ? kPoll : 1000);
         if (session.attached != 0 && !state.exited &&
                 !processRuns(services.launcher, session.attached, session.attachedStarted)) {
             print("prax: the prax run that {} lived for ended, so it ends\n", session.name);
@@ -576,7 +578,7 @@ int commandPs(Services& services, Span<const PrStringView> arguments) {
             prJsonWriterString(writer, sessionLog(session));
             prJsonWriterEndObject(writer);
         } else {
-            uint64_t age = uint64_t(now() - session.created);
+            uint64_t age = uint64_t(prTimeSystemMilliseconds(session.created, prClockSystemNow(services.clock)) / 1000);
             print("{:<28} {:<16} {:>7}  {:<20} {}s ago\n", session.id, session.name, session.pid,
                 stateText(session, state), age);
         }
@@ -615,7 +617,7 @@ int commandTools(Services& services, Span<const PrStringView> arguments) {
         return 1;
     Connection connection;
     String text;
-    if (!connect(services.files, session, &connection, &text) || !request(connection, "tools/list", "", kCallWait, &text)) {
+    if (!connect(services, session, &connection, &text) || !request(connection, "tools/list", "", kCallWait, &text)) {
         disconnect(connection);
         printError("prax: {}\n", text);
         return 1;
@@ -730,7 +732,7 @@ int commandCall(Services& services, Span<const PrStringView> arguments) {
         return 1;
     Connection connection;
     String text;
-    if (!connect(services.files, session, &connection, &text)) {
+    if (!connect(services, session, &connection, &text)) {
         disconnect(connection);
         printError("prax: {}\n", text);
         return 1;
@@ -903,7 +905,7 @@ int commandMcp(Services& services, Span<const PrStringView> arguments) {
         return 1;
     Bridge bridge;
     String error;
-    if (!connect(services.files, session, &bridge.connection, &error)) {
+    if (!connect(services, session, &bridge.connection, &error)) {
         printError("prax: {}\n", error);
         return 1;
     }
@@ -969,7 +971,11 @@ int main(int argc, char** argv) {
         printError("prax: the build has no file system\n");
         return 1;
     }
-    Services services{.launcher = prProcessLauncherCreate(PrProcessBackend_Default), .files = files};
+    Services services{
+        .clock = prClockCreate(PrClockBackend_Default),
+        .launcher = prProcessLauncherCreate(PrProcessBackend_Default),
+        .files = files,
+    };
     int status = 2;
     if (command == "run")
         status = commandRun(services, arguments.span());
@@ -990,6 +996,7 @@ int main(int argc, char** argv) {
     else
         printError("{}", kUsage);
     prProcessLauncherDestroy(services.launcher);
+    prClockDestroy(services.clock);
     prFileSystemDestroy(files);
     return status;
 }

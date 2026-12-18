@@ -55,6 +55,7 @@ constexpr float kCaptionHeight = 28;
 struct Window {
     const char* PR_NULLABLE word = nullptr;     // a word of the name of the drawing to open on
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE appClock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     Array<Drawing> drawings;
     uint32_t drawing = 0;
@@ -184,7 +185,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
         return PrAppOutput{.wantsFrame = creatingDevice(w)};
     prDrawPresenterWait(w.presenter);
     if (!w.paused)
-        w.clock += f->delta;
+        w.clock += f->delta / 1000;
 
     // The drawing draws in logical pixels above the caption, and the list's transform takes them to the display's
     // target pixels. The caption is a label, which the drawing draws over what it drew.
@@ -239,6 +240,7 @@ bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
     w.files = prFileSystemCreate(PrFileBackend_Default);
+    w.appClock = prAppClock(app);
     w.resources = prResourcesCreate(PrResourceBackend_Default);
     if (w.files == nullptr || w.resources == nullptr) {
         printError("draw_features: the build has no file system, or the program has no resources\n");
@@ -247,9 +249,10 @@ bool start(void* context, PrApp* app) {
     }
     w.compressCodec = prCompressCodecSetCreateDefault();
     w.commands = prCommandRegistryCreate();
-    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    w.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, w.appClock) : nullptr;
     PrAppHostDesc host{
         .app = app,
+        .clock = w.appClock,
         .name = "draw_features",
         .commands = w.commands,
         .net = w.net,

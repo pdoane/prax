@@ -212,7 +212,7 @@ float contentWidth(Loaded& loaded);
 
 // Returns what a page reports to `window`, in its own px, at `time` of the window's clock, and gives it the window,
 // whose clipboard it uses. Any other source reports nothing.
-PrAppOutput output(Loaded& loaded, PrAppWindow* window, double time);
+PrAppOutput output(Loaded& loaded, PrAppWindow* window, PrClockTime time);
 
 // A named, ordered set of documents, listed on first access. Every document of the collection, and every reference, is
 // laid out in a viewport of `width` by `height` CSS pixels, the viewport that the collection's documents are written

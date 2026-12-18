@@ -1,12 +1,17 @@
 #include "pr/array.h"
 
 #include "dom/src/dom_node.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
 namespace pr_impl {
 
+using namespace harness;
+
 namespace {
+
+const PrDomEventInit kInit = {.timeStamp = manualTime(0)};
 
 struct ListenerState {
     int references = 0;
@@ -70,8 +75,9 @@ using namespace pr_impl;
 
 TEST_CASE("a trusted PointerEvent's coalesced events take its target as its dispatch sets it") {
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
-    PrDomPointerEvent* member = prDomPointerEventCreate("pointermove", nullptr);
     PrDomPointerEventInit init = prDomPointerEventInitDefault();
+    init.mouse.ui.event.timeStamp = manualTime(0);
+    PrDomPointerEvent* member = prDomPointerEventCreate("pointermove", &init);
     init.coalescedEvents = &member;
     init.coalescedCount = 1;
     PrDomPointerEvent* event = prDomPointerEventCreate("pointermove", &init);
@@ -93,7 +99,7 @@ TEST_CASE("a target holds no listener list until a listener is added") {
     PrDomNode* node = domDocumentFragmentCreate(document);
     ListenerState state;
     PrDomEventListener callback = listener(&state);
-    PrDomEvent* event = prDomEventCreate("test", nullptr);
+    PrDomEvent* event = prDomEventCreate("test", &kInit);
     CHECK(document->listeners == nullptr);
     CHECK(node->listeners == nullptr);
     prDomEventTargetRemoveEventListener(targetOf(node), "test", &callback, nullptr);
@@ -126,7 +132,7 @@ TEST_CASE("a listener added again with the same callback and capture is added on
     options.capture = true;
     prDomEventTargetAddEventListener(target, "test", &a, &options);
     CHECK(first.references == 2);
-    PrDomEvent* event = prDomEventCreate("test", nullptr);
+    PrDomEvent* event = prDomEventCreate("test", &kInit);
     bool dispatched = false;
     CHECK(prDomEventTargetDispatchEvent(target, event, &dispatched) == PrStatus_Ok);
     CHECK(dispatched);
@@ -154,7 +160,7 @@ TEST_CASE("two listeners with one identity are one listener, whatever context th
     prDomEventTargetAddEventListener(target, "test", &b, nullptr);
     CHECK(first.references == 1);
     CHECK(second.references == 0);
-    PrDomEvent* event = prDomEventCreate("test", nullptr);
+    PrDomEvent* event = prDomEventCreate("test", &kInit);
     prDomEventTargetDispatchEvent(target, event, nullptr);
     CHECK(first.calls == 1);
     CHECK(second.calls == 0);
@@ -189,7 +195,7 @@ TEST_CASE("an adopted node keeps its listeners, and a destroyed one releases the
     domAdopt(destination, root);
     domNodeRelease(source);
     CHECK(state.references == 4);
-    PrDomEvent* event = prDomEventCreate("test", nullptr);
+    PrDomEvent* event = prDomEventCreate("test", &kInit);
     for (PrDomNode* node : targets)
         prDomEventTargetDispatchEvent(targetOf(node), event, nullptr);
     CHECK(state.calls == 4);
@@ -210,7 +216,7 @@ TEST_CASE("a once listener is removed before it is called") {
     PrDomAddEventListenerOptions options = prDomAddEventListenerOptionsDefault(targetOf(document), "test");
     options.once = true;
     prDomEventTargetAddEventListener(targetOf(document), "test", &callback, &options);
-    PrDomEvent* event = prDomEventCreate("test", nullptr);
+    PrDomEvent* event = prDomEventCreate("test", &kInit);
     prDomEventTargetDispatchEvent(targetOf(document), event, nullptr);
     CHECK(state.calls == 1);
     CHECK(state.references == 0);
@@ -228,7 +234,7 @@ TEST_CASE("a target made on its own keeps its own listeners") {
     prDomEventTargetAddEventListener(first, "test", &callback, nullptr);
     prDomEventTargetAddEventListener(second, "test", &callback, nullptr);
     CHECK(state.references == 2);
-    PrDomEvent* event = prDomEventCreate("test", nullptr);
+    PrDomEvent* event = prDomEventCreate("test", &kInit);
     prDomEventTargetDispatchEvent(first, event, nullptr);
     CHECK(state.calls == 1);
     CHECK(state.currentTarget == first);
@@ -259,6 +265,7 @@ TEST_CASE("an event is captured from the root in, then bubbles from the target o
     addTrace(child, &state, true, 4);
 
     PrDomEventInit init = prDomEventInitDefault();
+    init.timeStamp = manualTime(0);
     init.bubbles = true;
     PrDomEvent* event = prDomEventCreate("test", &init);
     bool proceed = false;
@@ -296,6 +303,7 @@ TEST_CASE("stopping propagation ends dispatch after the current target, and canc
     addTrace(parent, &state, false, 3);
 
     PrDomEventInit init = prDomEventInitDefault();
+    init.timeStamp = manualTime(0);
     init.bubbles = true;
     PrDomEvent* event = prDomEventCreate("test", &init);
     bool proceed = false;
@@ -326,6 +334,7 @@ TEST_CASE("a passive listener cannot cancel, and wheel listeners on a document a
     options.passive = true;
     prDomEventTargetAddEventListener(targetOf(document), "test", &callback, &options);
     PrDomEventInit init = prDomEventInitDefault();
+    init.timeStamp = manualTime(0);
     init.cancelable = true;
     PrDomEvent* event = prDomEventCreate("test", &init);
     bool proceed = false;
@@ -345,8 +354,8 @@ TEST_CASE("an event createEvent makes cannot be dispatched until it is initializ
     CHECK(kind == PrDomEventKind_Mouse);
     REQUIRE(prDomEventKindFromInterface("CustomEvent", &kind));
     CHECK(kind == PrDomEventKind_Custom);
-    CHECK(prDomEventCreateUninitialized(PrDomEventKind_Message, &event) == PrStatus_NotSupported);
-    CHECK(prDomEventCreateUninitialized(kind, &event) == PrStatus_Ok);
+    CHECK(prDomEventCreateUninitialized(PrDomEventKind_Message, manualTime(0), &event) == PrStatus_NotSupported);
+    CHECK(prDomEventCreateUninitialized(kind, manualTime(0), &event) == PrStatus_Ok);
     REQUIRE(event != nullptr);
     CHECK(prDomCustomEventQuery(event) != nullptr);
     CHECK(prDomEventTargetDispatchEvent(targetOf(document), event, nullptr) == PrStatus_InvalidState);
@@ -359,6 +368,7 @@ TEST_CASE("an event createEvent makes cannot be dispatched until it is initializ
 
 TEST_CASE("a keyboard event keeps its init, and initKeyboardEvent sets only its key, location and modifiers") {
     PrDomKeyboardEventInit init = prDomKeyboardEventInitDefault();
+    init.ui.event.timeStamp = manualTime(0);
     init.ui.event.bubbles = true;
     init.key = "a";
     init.code = "KeyA";
@@ -375,6 +385,7 @@ TEST_CASE("a keyboard event keeps its init, and initKeyboardEvent sets only its 
     CHECK(prDomUiEventWhich(prDomKeyboardEventAsUiEvent(event)) == 65);
 
     PrDomKeyboardEventInit legacy = prDomKeyboardEventInitDefault();
+    legacy.ui.event.timeStamp = manualTime(0);
     legacy.key = "Enter";
     legacy.modifiers = PrDomModifier_Control;
     prDomKeyboardEventInitKeyboardEvent(event, "keyup", &legacy);
@@ -390,6 +401,7 @@ TEST_CASE("a keyboard event keeps its init, and initKeyboardEvent sets only its 
 
 TEST_CASE("which is a mouse button plus one, a key code or else a character code, and the init's value otherwise") {
     PrDomMouseEventInit mouse = prDomMouseEventInitDefault();
+    mouse.ui.event.timeStamp = manualTime(0);
     mouse.button = 2;
     mouse.ui.which = 9;
     PrDomMouseEvent* click = prDomMouseEventCreate("click", &mouse);
@@ -397,12 +409,14 @@ TEST_CASE("which is a mouse button plus one, a key code or else a character code
     prDomEventRelease(prDomMouseEventAsEvent(click));
 
     PrDomKeyboardEventInit key = prDomKeyboardEventInitDefault();
+    key.ui.event.timeStamp = manualTime(0);
     key.charCode = 97;
     PrDomKeyboardEvent* press = prDomKeyboardEventCreate("keypress", &key);
     CHECK(prDomUiEventWhich(prDomKeyboardEventAsUiEvent(press)) == 97);
     prDomEventRelease(prDomKeyboardEventAsEvent(press));
 
     PrDomUiEventInit ui = prDomUiEventInitDefault();
+    ui.event.timeStamp = manualTime(0);
     ui.which = 9;
     PrDomCompositionEvent* composition = prDomCompositionEventCreate("compositionend", &ui, "\xe6\xbc\xa2");
     CHECK(prDomUiEventWhich(prDomCompositionEventAsUiEvent(composition)) == 9);
@@ -412,6 +426,7 @@ TEST_CASE("which is a mouse button plus one, a key code or else a character code
 
 TEST_CASE("a wheel event is a mouse event with deltas") {
     PrDomWheelEventInit init = prDomWheelEventInitDefault();
+    init.mouse.ui.event.timeStamp = manualTime(0);
     init.mouse.clientX = 10;
     init.deltaY = 120;
     init.deltaMode = PrDomDeltaMode_Line;
@@ -455,7 +470,7 @@ TEST_CASE("an event in a shadow tree reaches the host retargeted, and past it on
     prDomEventTargetAddEventListener(targetOf(host), "test", &hostListener, nullptr);
     prDomEventTargetAddEventListener(targetOf(document), "test", &documentListener, nullptr);
 
-    PrDomEventInit composed = {true, false, true};
+    PrDomEventInit composed = {.bubbles = true, .composed = true, .timeStamp = manualTime(0)};
     PrDomEvent* event = prDomEventCreate("test", &composed);
     prDomEventTargetDispatchEvent(targetOf(inner), event, nullptr);
     CHECK(atHost.calls == 1);
@@ -466,7 +481,7 @@ TEST_CASE("an event in a shadow tree reaches the host retargeted, and past it on
     CHECK(prDomEventTarget(event) == targetOf(host));
     prDomEventRelease(event);
 
-    PrDomEventInit contained = {true, false, false};
+    PrDomEventInit contained = {.bubbles = true, .timeStamp = manualTime(0)};
     event = prDomEventCreate("test", &contained);
     prDomEventTargetDispatchEvent(targetOf(inner), event, nullptr);
     CHECK(atHost.calls == 1);

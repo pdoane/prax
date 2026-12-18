@@ -37,8 +37,8 @@ constexpr float kInset = 10;
 constexpr float kPadding = 6;
 constexpr float kGap = 4;
 
-// How long the pointer rests on an anchor before its hint shows, in seconds.
-constexpr double kHintDelay = 0.4;
+// How long the pointer rests on an anchor before its hint shows, in milliseconds.
+constexpr double kHintDelay = 400;
 
 // Writes a border `width` px wide on every side.
 void setBorder(PrLayoutBoxStyle& box, float width) {
@@ -252,7 +252,7 @@ PrLayoutNode hudSwitch(Hud* hud, PrLayoutNode parent, HudSwitch control) {
 
 void hudHint(Hud* hud, PrLayoutNode anchor, PrStringView text) {
     PrUi* ui = hud->ui;
-    double rested = prUiHoverSeconds(ui, anchor);
+    double rested = prUiHoverMilliseconds(ui, anchor);
     if (rested <= 0)
         return;
     if (rested < kHintDelay) {

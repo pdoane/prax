@@ -32,6 +32,7 @@
 #include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 
 using namespace harness;
@@ -103,7 +104,7 @@ Drawn drawLottie(PrStringView source) {
 
 Drawn printHtml(PrStringView source, const Text& text) {
     Drawn drawn;
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(systemClock());
     host.font = text.font;
     host.shaper = text.shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);

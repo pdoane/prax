@@ -19,17 +19,18 @@ constexpr PrColor kAbsent = prColorFromHex(0x3a3a3c);
 constexpr PrColor kKey = prColorFromHex(0x818384);
 constexpr PrColor kAccent = prColorFromHex(0x0a84ff);
 
-// The timing of the animations, in seconds: a tile's flip as its row is revealed, and the delay between the tiles'
+// The timing of the animations, in milliseconds: a tile's flip as its row is revealed, and the delay between the tiles'
 // flips; a letter's pop as it is typed; a rejected row's shake; and a won row's bounce, and the delay between tiles.
-constexpr double kFlip = 0.5;
-constexpr double kFlipStagger = 0.3;
-constexpr double kPop = 0.12;
-constexpr double kShake = 0.6;
-constexpr double kBounce = 0.45;
-constexpr double kBounceStagger = 0.1;
+constexpr double kFlip = 500;
+constexpr double kFlipStagger = 300;
+constexpr double kPop = 120;
+constexpr double kShake = 600;
+constexpr double kBounce = 450;
+constexpr double kBounceStagger = 100;
 
-// How long a rejection's message shows, in seconds.
-constexpr double kToast = 1.5;
+// How long a rejection's message shows, and how long it fades at its end, in milliseconds.
+constexpr double kToast = 1500;
+constexpr double kToastFade = 300;
 
 PrColor markColor(Mark mark) {
     switch (mark) {
@@ -41,17 +42,17 @@ PrColor markColor(Mark mark) {
 }
 
 // The time at which the last accepted row has finished flipping.
-double revealedAt(const Game& game) {
+PrClockTime revealedAt(const Game& game) {
     return game.submittedAt + kFlipStagger * (kWordLength - 1) + kFlip;
 }
 
 // Returns true while the last accepted row is still flipping.
-bool revealing(const Game& game, double time) {
-    return game.guessCount > 0 && time < revealedAt(game);
+bool revealing(const Game& game, PrClockTime time) {
+    return game.guessCount > 0 && !prClockTimeIsNone(game.submittedAt) && time < revealedAt(game);
 }
 
 // The best mark of a letter among the rows that have finished flipping, as the keyboard shows it.
-Mark shownMark(const Game& game, char letter, double time) {
+Mark shownMark(const Game& game, char letter, PrClockTime time) {
     uint32_t rows = game.guessCount - (revealing(game, time) ? 1 : 0);
     Mark best = Mark_Unknown;
     for (uint32_t row = 0; row < rows; ++row) {
@@ -71,7 +72,7 @@ PrStringView praise(uint32_t guesses) {
 
 // The message under the title: the game's outcome once its last row has flipped, or why a guess was rejected while that
 // shows.
-void message(UiBuilder& ui, PrLayoutNode parent, const Game& game, double time) {
+void message(UiBuilder& ui, PrLayoutNode parent, const Game& game, PrClockTime time) {
     UiElement line = ui.div(parent).h(24).textLg().medium();
     if (game.outcome != Outcome_Playing && !revealing(game, time)) {
         if (game.outcome == Outcome_Won) {
@@ -82,9 +83,9 @@ void message(UiBuilder& ui, PrLayoutNode parent, const Game& game, double time) 
                 answer[i] = game.answer[i];
             line.textColor(kPresent).text(PrStringView{answer, kWordLength});
         }
-    } else if (game.rejectedAt >= 0 && time - game.rejectedAt < kToast) {
+    } else if (!prClockTimeIsNone(game.rejectedAt) && time - game.rejectedAt < kToast) {
         // The message fades over the last part of the time that it shows.
-        float fade = ui.animate({.start = game.rejectedAt, .delay = kToast - 0.3, .duration = 0.3}, 1, 0);
+        float fade = ui.animate({.start = game.rejectedAt, .delay = kToast - kToastFade, .duration = kToastFade}, 1, 0);
         line.textColor(kText).opacity(fade)
             .text(game.rejection == Submit_TooShort ? "Not enough letters" : "Not in word list");
     }
@@ -114,11 +115,11 @@ void board(UiBuilder& ui, PrLayoutNode parent, const Game& game) {
     for (uint32_t r = 0; r < kMaxGuesses; ++r) {
         UiElement row = ui.div(rows).flexRow().gap(5);
         bool typing = r == game.guessCount && game.outcome == Outcome_Playing;
-        if (typing && game.rejectedAt >= 0) {
+        if (typing && !prClockTimeIsNone(game.rejectedAt)) {
             // A rejected guess shakes its row, less as the shake ends.
             float p = ui.progress({.start = game.rejectedAt, .duration = kShake, .ease = UiEase_Linear});
             if (p < 1)
-                row.translateX(prF32Sin(p * float(kShake) * 40) * 9 * (1 - p));
+                row.translateX(prF32Sin(p * float(kShake) * 0.04f) * 9 * (1 - p));
         }
         PrLayoutNode rowNode = row;
         for (uint32_t c = 0; c < kWordLength; ++c) {
@@ -126,7 +127,7 @@ void board(UiBuilder& ui, PrLayoutNode parent, const Game& game) {
                 Mark mark = game.marks[r][c];
                 float flip = 0;
                 float lift = 0;
-                if (r + 1 == game.guessCount) {
+                if (r + 1 == game.guessCount && !prClockTimeIsNone(game.submittedAt)) {
                     // The last row turns over each tile in turn, edge on at the halfway point, where its mark shows.
                     UiAnimation turn{
                         .start = game.submittedAt,
@@ -151,7 +152,9 @@ void board(UiBuilder& ui, PrLayoutNode parent, const Game& game) {
                 }
                 tile(ui, rowNode, game.guesses[r][c], mark, flip, 1, lift);
             } else if (typing && c < game.typed) {
-                float scale = ui.animate({.start = game.typedAt[c], .duration = kPop, .ease = UiEase_Out}, 1.12f, 1);
+                float scale = 1;
+                if (!prClockTimeIsNone(game.typedAt[c]))
+                    scale = ui.animate({.start = game.typedAt[c], .duration = kPop, .ease = UiEase_Out}, 1.12f, 1);
                 tile(ui, rowNode, game.typing[c], Mark_Unknown, 0, scale, 0);
             } else {
                 tile(ui, rowNode, 0, Mark_Unknown, 0, 1, 0);
@@ -168,7 +171,7 @@ enum {
 };
 typedef uint8_t KeyAction;
 
-void act(Game& game, KeyAction action, char letter, double time) {
+void act(Game& game, KeyAction action, char letter, PrClockTime time) {
     switch (action) {
         case KeyAction_Letter: typeLetter(game, letter, time); break;
         case KeyAction_Enter: submitGuess(game, time); break;
@@ -179,12 +182,12 @@ void act(Game& game, KeyAction action, char letter, double time) {
 // A key of the on-screen keyboard. Returns true if it was clicked.
 bool key(UiBuilder& ui, PrLayoutNode row, PrStringView label, float width, PrColor color) {
     UiElement k = ui.div(row).w(width).h(58).rounded(4).bg(color).flexRow().itemsCenter().justifyCenter()
-        .textSm().bold().textColor(kText).cursorPointer().transition(0.25f);
+        .textSm().bold().textColor(kText).cursorPointer().transition(250);
     return k.hoverOpacity(0.85f).activeScale(0.96f).text(label).clicked();
 }
 
 // The keyboard, whose letters take the color of the best mark that the revealed rows gave them.
-void keyboard(UiBuilder& ui, PrLayoutNode parent, Game& game, double time) {
+void keyboard(UiBuilder& ui, PrLayoutNode parent, Game& game, PrClockTime time) {
     constexpr PrStringView kRows[] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
     PrLayoutNode keys = ui.div(parent).flexCol().itemsCenter().gap(8).mt(24);
     for (uint32_t r = 0; r < 3; ++r) {
@@ -205,10 +208,10 @@ void keyboard(UiBuilder& ui, PrLayoutNode parent, Game& game, double time) {
 
 void buildWordGuess(WordGuessState& state, UiBuilder& ui, PrLayoutNode root) {
     PrUi* context = ui.ui();
-    double time = ui.time();
+    PrClockTime time = ui.time();
     if (!state.started) {
-        // The first game's answer comes from the clock, and each later game takes the next word.
-        state.next = uint32_t(time * 1000) % answerCount();
+        // The first game's answer comes from the clock's reading, and each later game takes the next word.
+        state.next = uint32_t(uint64_t(time.milliseconds) % answerCount());
         startGame(state.game, state.next++);
         state.started = true;
     }

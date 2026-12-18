@@ -11,6 +11,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
 #include "pr/text_buffer.h"
@@ -130,10 +131,10 @@ bool prAppIsHidden(const PrApp* app);
 // Delivers a Wake event soon. Several calls before the next delivery produce one event. Any thread may call it.
 void prAppWake(PrApp* app);
 
-// Returns the time now on the clock that the application's events and frames carry (PrAppEvent::time,
-// PrAppFrame::time), in seconds. The clock is monotonic, and it is the platform's own, which may stand still while the
-// system sleeps, so a time from another clock is not comparable with it. Any thread may call it.
-double prAppNow(const PrApp* app);
+// Returns the application's clock: the platform's clock of events, whose times the application's events and frames
+// carry (PrAppEvent::time, PrAppFrame::time). A program hands it to what times work against the application's frames,
+// such as a compositor. The application owns the clock, which lives as long as the application. Any thread may read it.
+PrClock* prAppClock(const PrApp* app);
 
 // Cancels the pending requests that were started with `context`: reads (pr/app_data.h), file dialogs and shares. Their
 // callbacks are never called, and an open dialog closes. If a callback with `context` is running on another thread,
@@ -215,8 +216,8 @@ void prAppImmersiveClose(PrApp* app);
 // ---------------------------------------------------------------------------------------------------------------------
 // Timers
 
-// Delivers a Timer event with `tag` after `delay` seconds, and then every `interval` seconds. If `interval` is zero,
-// the timer fires once. Setting a timer with an existing tag replaces that timer.
+// Delivers a Timer event with `tag` after `delay` milliseconds, and then every `interval` milliseconds. If `interval`
+// is zero, the timer fires once. Setting a timer with an existing tag replaces that timer.
 void prAppTimerSet(PrApp* app, uint64_t tag, double delay, double interval);
 
 // Stops the timer with `tag`, if one is set.

@@ -690,7 +690,7 @@ struct DropTarget final : IDropTarget {
         POINT client{point.x, point.y};
         ScreenToClient(window->window, &client);
         drag.position = win32PositionOf(window, client.x, client.y);
-        win32Deliver(window, PrAppEvent{.kind = kind, .modifiers = win32ModifiersNow(), .time = win32SecondsNow(), .drag = drag});
+        win32Deliver(window, PrAppEvent{.kind = kind, .modifiers = win32ModifiersNow(), .time = win32Now(), .drag = drag});
         if (!win32IsOpen(app, window, overSerial)) {
             over = nullptr;
             return DROPEFFECT_NONE;
@@ -707,7 +707,7 @@ struct DropTarget final : IDropTarget {
             PrAppEvent event{
                 .kind = PrAppEventKind_DragLeave,
                 .modifiers = win32ModifiersNow(),
-                .time = win32SecondsNow(),
+                .time = win32Now(),
                 .drag = dragOf(app, window, data, allowed),
             };
             win32Deliver(window, event);
@@ -782,7 +782,7 @@ struct DropTarget final : IDropTarget {
         POINT client{point.x, point.y};
         ScreenToClient(window->window, &client);
         drag.position = win32PositionOf(window, client.x, client.y);
-        PrAppEvent event{.kind = PrAppEventKind_Drop, .modifiers = win32ModifiersNow(), .time = win32SecondsNow(), .drag = drag};
+        PrAppEvent event{.kind = PrAppEventKind_Drop, .modifiers = win32ModifiersNow(), .time = win32Now(), .drag = drag};
         over = nullptr;
         if (data != nullptr)
             data->Release();
@@ -846,7 +846,7 @@ void endDrag(Win32Window* window, PrAppDragOperation operation) {
     PrAppEvent event{
         .kind = PrAppEventKind_DragEnd,
         .modifiers = win32ModifiersNow(),
-        .time = win32SecondsNow(),
+        .time = win32Now(),
         .drag = {
             .forms = window->drag.content.forms,
             .operations = window->drag.operations,
@@ -1041,7 +1041,7 @@ void win32StartDrag(Win32Window* window) {
     PrAppEvent cancel{
         .kind = PrAppEventKind_PointerCancel,
         .modifiers = win32ModifiersNow(),
-        .time = win32SecondsNow(),
+        .time = win32Now(),
         .pointer =
             {.position = window->pointer, .type = PrAppPointerType_Mouse, .primary = true, .id = kPrAppPointerMouse},
     };

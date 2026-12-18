@@ -7,6 +7,7 @@
 #include "pr/string_ops.h"
 #include "pr/thread.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
 
 #include "tools/harness/test.h"
@@ -56,7 +57,7 @@ void closed(void* PR_NULLABLE context, PrHttpServerExchange* exchange) {
 }
 
 void open(Fixture* fixture, size_t maxContentBytes = 0) {
-    fixture->net = prNetSocketsCreate();
+    fixture->net = prNetSocketsCreate(manualClock());
     struct Start {
         Fixture* fixture;
         size_t maxContentBytes;

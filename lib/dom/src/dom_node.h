@@ -32,7 +32,7 @@ PR_SIZE_AUDIT(DomText, 128);
 PR_SIZE_AUDIT(DomComment, 128);
 PR_SIZE_AUDIT(DomProcessingInstruction, 160);
 PR_SIZE_AUDIT(DomDocumentType, 192);
-PR_SIZE_AUDIT(DomDocument, 656);
+PR_SIZE_AUDIT(DomDocument, 664);
 
 // Returns the fragment that a template element holds (html/#the-template-element), or null for any other element.
 inline PrDomNode* PR_NULLABLE domElementContents(const PrDomElement* element) {
@@ -69,6 +69,11 @@ PrDomDocument* domDocumentTemplateDocument(PrDomDocument* document);
 // Returns the host that queues microtasks for `document`, or null if it has none. An inert document has no browsing
 // context, but observers and slots of the contents of a template run on the event loop of the template's document.
 const DomDocumentHost* PR_NULLABLE domDocumentMicrotaskHost(const PrDomDocument* document);
+
+// Returns the time now on the clock of the document's relevant global (DomDocument::clock), at which the engine creates
+// an event for the document: its own, that of the document whose templates it holds, or that of the document whose
+// DOMImplementation or DOMParser made it. Every document that the engine fires an event at has one.
+PrClockTime domDocumentNow(const PrDomDocument* document);
 
 // Adds or releases a counted reference. A reference to a node keeps its tree alive. A tree other than the document's
 // own tree keeps the document alive. The last release frees the tree.

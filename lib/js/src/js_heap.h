@@ -1177,8 +1177,7 @@ struct JsRealm {
     RawArray<uint32_t> importsFree;       // the requests that are finished, whose places new ones take
     PrJsModuleHost moduleHost;            // prJsRealmSetModuleHost
     PrRandom random;                      // the generator of Math.random (ecma262/#sec-math.random)
-    PrJsClockFn PR_NULLABLE clockFn;      // the clock that dates read, or null for the system's (PrJsRealmDesc)
-    void* PR_NULLABLE clockContext;
+    const PrClock* clock;                 // the realm's own, or the heap's (PrJsRealmDesc)
     void* PR_NULLABLE hostContext;        // PrJsRealmDesc
     PrJsRealmFreedFn PR_NULLABLE freedFn;
     RawArray<JsClassRecord> classes;      // the classes that hosts define, made or not
@@ -1481,6 +1480,7 @@ struct JsHeap {
     RawArray<JsWeak*> weakLive;          // the marked JsWeak cells of a collection
     JsHashTable liveRoots;               // the opaque roots of marked wrappers
     PrJsHeapStats stats;
+    const PrClock* clock;                // times the collections, and is the realms' unless they have their own
 
     // The execution of script that a native call entered last, or null while none runs. Stack traces walk from it, or
     // from the activation that runs innermost in its chain.

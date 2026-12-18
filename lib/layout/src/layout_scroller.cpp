@@ -16,7 +16,7 @@ struct SmoothScroll {
     PrLayoutScrollLink link;
     PrLayoutVec from;
     PrLayoutVec to;
-    double start;
+    PrClockTime start;
     double duration;
 };
 
@@ -81,7 +81,7 @@ PrLayoutVec headingOf(LayoutScroller* s, PrLayoutScrollLink link, PrLayoutVec of
 
 // Starts a smooth scroll of `link` from `from`, its offset now, to `to`, in place of one that runs, or has the host
 // start it.
-void startSmooth(LayoutScroller* s, PrLayoutScrollLink link, PrLayoutVec from, PrLayoutVec to, double time) {
+void startSmooth(LayoutScroller* s, PrLayoutScrollLink link, PrLayoutVec from, PrLayoutVec to, PrClockTime time) {
     if (s->host.glide != nullptr) {
         s->host.glide(s->host.context, link, to);
         return;
@@ -105,7 +105,7 @@ void cancelSmooth(LayoutScroller* s, PrLayoutScrollLink link) {
 
 // Scrolls along the chain, as prLayoutScrollerScrollBy describes.
 PrLayoutScrolled scrollAlong(LayoutScroller* s, const PrLayoutScrollLink* chain, uint32_t count, PrLayoutVec delta,
-        PrLayoutScrollerFlags flags, double time) {
+        PrLayoutScrollerFlags flags, PrClockTime time) {
     bool chains = (flags & PrLayoutScrollerFlag_Chains) != 0;
     bool smooth = (flags & PrLayoutScrollerFlag_Smooth) != 0;
     PrLayoutScrolled out{.rest = delta};
@@ -188,12 +188,12 @@ void prLayoutScrollerDestroy(PrLayoutScroller* PR_NULLABLE scroller) {
 }
 
 PrLayoutScrolled prLayoutScrollerScrollBy(PrLayoutScroller* scroller, const PrLayoutScrollLink* chain, uint32_t count,
-        PrLayoutVec delta, PrLayoutScrollerFlags flags, double time) {
+        PrLayoutVec delta, PrLayoutScrollerFlags flags, PrClockTime time) {
     return scrollAlong(scroller, chain, count, delta, flags, time);
 }
 
 PrLayoutScrolled prLayoutScrollerWheel(PrLayoutScroller* scroller, const PrLayoutScrollLink* chain, uint32_t count,
-        PrLayoutVec point, PrLayoutVec delta, PrLayoutWheelPhase phase, PrLayoutScrollerFlags flags, double time) {
+        PrLayoutVec point, PrLayoutVec delta, PrLayoutWheelPhase phase, PrLayoutScrollerFlags flags, PrClockTime time) {
     LayoutScroller* s = scroller;
     // A wheel that continues the sequence goes to the link that the sequence latched, and no further: a gesture that
     // brings a container to its end stops there, and the next gesture chains past it.
@@ -217,7 +217,7 @@ PrLayoutScrolled prLayoutScrollerWheel(PrLayoutScroller* scroller, const PrLayou
 }
 
 bool prLayoutScrollerKey(PrLayoutScroller* scroller, const PrLayoutScrollLink* chain, uint32_t count,
-        PrLayoutScrollKey key, PrVec2 direction, PrLayoutUnit line, PrLayoutScrollerFlags flags, double time) {
+        PrLayoutScrollKey key, PrVec2 direction, PrLayoutUnit line, PrLayoutScrollerFlags flags, PrClockTime time) {
     LayoutScroller* s = scroller;
     bool x = direction.x != 0;
     bool back = direction.x + direction.y < 0;
@@ -258,7 +258,7 @@ bool prLayoutScrollerKey(PrLayoutScroller* scroller, const PrLayoutScrollLink* c
 }
 
 void prLayoutScrollerScrollTo(PrLayoutScroller* scroller, PrLayoutScrollLink link, PrLayoutVec offset, bool smooth,
-        double time) {
+        PrClockTime time) {
     LayoutScroller* s = scroller;
     PrLayoutScrollLinkInfo info{};
     if (!s->host.describe(s->host.context, link, &info) || info.kind != PrLayoutScrollLinkKind_Container)
@@ -291,7 +291,7 @@ void prLayoutScrollerCancel(PrLayoutScroller* scroller, PrLayoutScrollLink link)
     cancelSmooth(scroller, link);
 }
 
-bool prLayoutScrollerStep(PrLayoutScroller* scroller, double time, PrLayoutScrollArrivedFn PR_NULLABLE arrived,
+bool prLayoutScrollerStep(PrLayoutScroller* scroller, PrClockTime time, PrLayoutScrollArrivedFn PR_NULLABLE arrived,
         void* PR_NULLABLE context) {
     LayoutScroller* s = scroller;
     // CSS's `ease` (css-easing-2/#cubic-bezier-easing-functions).
@@ -307,6 +307,8 @@ bool prLayoutScrollerStep(PrLayoutScroller* scroller, double time, PrLayoutScrol
     uint32_t kept = 0;
     for (uint32_t i = 0; i < s->scrolls.count; ++i) {
         SmoothScroll scroll = s->scrolls.data[i];
+        if (prClockTimeIsNone(scroll.start))
+            scroll.start = time;
         double input = scroll.duration > 0 ? (time - scroll.start) / scroll.duration : 1;
         bool done = input >= 1;
         PrLayoutVec offset = done ? scroll.to : between(scroll.from, scroll.to, prLayoutEase(&ease, input, false));
@@ -327,7 +329,7 @@ bool prLayoutScrollerStep(PrLayoutScroller* scroller, double time, PrLayoutScrol
 }
 
 bool prLayoutScrollerPressScrollbar(PrLayoutScroller* scroller, PrLayoutScrollLink link, const PrLayoutScrollbarHit* hit,
-        PrVec2 point, double time) {
+        PrVec2 point, PrClockTime time) {
     LayoutScroller* s = scroller;
     s->holding = false;
     PrLayoutScrollLinkInfo info{};
@@ -352,7 +354,7 @@ bool prLayoutScrollerPressScrollbar(PrLayoutScroller* scroller, PrLayoutScrollLi
     return true;
 }
 
-void prLayoutScrollerDragScrollbar(PrLayoutScroller* scroller, PrVec2 point, double time) {
+void prLayoutScrollerDragScrollbar(PrLayoutScroller* scroller, PrVec2 point, PrClockTime time) {
     LayoutScroller* s = scroller;
     if (!s->holding)
         return;

@@ -24,6 +24,7 @@
 #include "pr/text_select.h"
 #include "pr/ui.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_resources.h"
 #include "tools/viewer/document_tree.h"
 #include "tools/viewer/zoom.h"
@@ -519,7 +520,7 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
     PrLayoutTreeDesc tree{.shaper = ui->shaper};
     ui->layout = prLayoutTreeCreate(&tree);
     // The controls' frames record the compositor's frames, on the system's clock, which the frames' times count.
-    PrLayoutCompositorDesc compositor{.canvasFilled = true};
+    PrLayoutCompositorDesc compositor{.clock = systemClock(), .canvasFilled = true};
     ui->compositor = prLayoutCompositorCreate(&compositor);
     PrUiDesc uiDesc{.tree = ui->layout, .compositor = ui->compositor};
     ui->ui = prUiCreate(&uiDesc);

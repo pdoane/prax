@@ -5,6 +5,7 @@
 
 #include "pr/array.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/string.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -29,7 +30,7 @@ public:
 private:
     uint64_t next_ = 0;
     uint64_t count_ = 0;
-    double end_ = 0;
+    PrClockTime end_{};
     bool only_ = false;
 };
 

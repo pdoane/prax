@@ -257,9 +257,10 @@ bool interrupt(void* PR_NULLABLE context) {
 
 } // namespace
 
-ScriptEngine::ScriptEngine(ScriptShell* shell) : shell(shell) {
+ScriptEngine::ScriptEngine(ScriptShell* shell, const PrClock* clock) : shell(shell) {
     PrHtmlJsEngineDesc desc = {
         .context = this,
+        .clock = clock,
         .realmOpened = realmOpened,
         .report = report,
         .console = printConsole,

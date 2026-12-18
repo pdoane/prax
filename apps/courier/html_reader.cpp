@@ -4,6 +4,7 @@
 
 #include "pr/app_shell.h"
 #include "pr/array.h"
+#include "pr/clock.h"
 #include "pr/dom.h"
 #include "pr/html.h"
 #include "pr/html_mail.h"
@@ -20,10 +21,11 @@
 namespace courier {
 
 // The mail page and what it runs on. A reader without a remote fetcher runs the page's fetcher on a null network, on
-// the window's thread.
+// the window's thread, whose clock stands still, since nothing on it waits.
 struct HtmlReader {
     HtmlReaderDesc desc;
     PrDomAgent* agent = nullptr;
+    PrClock* PR_NULLABLE netClock = nullptr;
     PrNet* PR_NULLABLE ownNet = nullptr;
     PrHtmlMail* mail = nullptr;
     PrHtmlView* view = nullptr;
@@ -61,7 +63,7 @@ void routeInput(HtmlReader& r, PrUi* ui) {
 HtmlReader* htmlReaderCreate(const HtmlReaderDesc& desc) {
     HtmlReader* r = new HtmlReader;
     r->desc = desc;
-    r->agent = prDomAgentCreate(nullptr);
+    r->agent = prDomAgentCreate(desc.clock, nullptr);
     if (desc.app != nullptr) {
         prDomAgentSetWake(r->agent, [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); }, desc.app);
     }
@@ -69,10 +71,11 @@ HtmlReader* htmlReaderCreate(const HtmlReaderDesc& desc) {
     if (desc.remote != nullptr) {
         net = prFetchNetworkNet(desc.remote);
     } else {
-        r->ownNet = prNetNullCreate();
+        r->netClock = prClockManualCreate(0, PrTimeSystem{});
+        r->ownNet = prNetNullCreate(r->netClock);
         net = r->ownNet;
     }
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(nullptr);
     host.context = r;
     host.agent = r->agent;
     host.fetcher = desc.remote;
@@ -97,6 +100,7 @@ void htmlReaderDestroy(HtmlReader* PR_NULLABLE reader) {
     prHtmlMailDestroy(reader->mail);
     prDomAgentDestroy(reader->agent);
     prNetDestroy(reader->ownNet);
+    prClockDestroy(reader->netClock);
     delete reader;
 }
 

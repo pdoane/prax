@@ -67,12 +67,16 @@ void hostClose(Host& host);
 // from nothing, as a window's first frame does after its fonts are loaded.
 void hostReset(Host& host);
 
+// Returns the time of the hosts' clock, which their frames, their events and their compositors run on, and which each
+// frame moves.
+PrClockTime hostNow();
+
 // Queues an input event for the next frame.
 void hostEvent(Host& host, const PrAppEvent& event);
 
-// Runs a frame of up to `rounds` rounds over a viewport of `extent` logical pixels, for `display` and `preferences`,
-// and paints it into the host's list at the display's pixel ratio.
-void hostFrame(Host& host, double time, double delta, PrVec2 extent, const PrAppDisplay& display,
+// Runs a frame `delta` milliseconds after the last, of up to `rounds` rounds over a viewport of `extent` logical
+// pixels, for `display` and `preferences`, and paints it into the host's list at the display's pixel ratio.
+void hostFrame(Host& host, double delta, PrVec2 extent, const PrAppDisplay& display,
     const PrAppUserPreferences& preferences, uint32_t rounds);
 
 // Returns the clear color of a pass that fills the last frame's canvas, premultiplied.

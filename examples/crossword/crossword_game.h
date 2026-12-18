@@ -74,7 +74,7 @@ struct Game {
     Direction direction;
     uint32_t hints;                 // the letters that hints gave
     uint32_t checks;                // the checks that the solver asked for
-    double elapsed;                 // seconds of play, which pauses stop
+    double elapsed;                 // milliseconds of play, which pauses stop
     bool paused;
     bool solved;
 };
@@ -94,7 +94,7 @@ typedef uint8_t Progress;
 void startGameAt(Game& game, const PuzzleData* puzzle, Progress progress);
 
 // Advances the clock by `seconds` while the game is played.
-void tick(Game& game, double seconds);
+void tick(Game& game, double milliseconds);
 
 // The slot that holds `cell` in `direction`, or kNoCell if none does.
 uint32_t slotAt(const Game& game, uint32_t cell, Direction direction);

@@ -1,8 +1,10 @@
 #include "apps/browser/tab_info.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
 using namespace browser;
+using namespace harness;
 
 namespace {
 
@@ -40,7 +42,7 @@ TEST_CASE("a publication differs if its document's cursor, frame time or text in
     cursor.output.cursor = PrAppCursor_Text;
     CHECK(!tabInfoIsSame(loaded(), cursor));
     TabInfo timed = loaded();
-    timed.output.frameTime = 2.5;
+    timed.output.frameTime = manualTime(2500);
     CHECK(!tabInfoIsSame(loaded(), timed));
     TabInfo input = loaded();
     input.output.hasTextInput = true;

@@ -18,6 +18,7 @@
 
 #include "pr/base.h"
 #include "pr/byte_view.h"
+#include "pr/clock.h"
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
 #include "pr/time_zone.h"
@@ -128,8 +129,9 @@ PrJsValue prJsSymbolCreate(PrJsHeap* heap, PrStringView description);
 // ---------------------------------------------------------------------------------------------------------------------
 // Heaps
 
-// Creates an empty heap.
-PrJsHeap* prJsHeapCreate(void);
+// Creates an empty heap, which times its collections on `clock` (PrJsHeapStats), and whose realms' dates read it unless
+// a realm has a clock of its own (PrJsRealmDesc). The clock must outlive the heap.
+PrJsHeap* prJsHeapCreate(const PrClock* clock);
 
 // What script may take of a heap's host, past which what would take more throws a RangeError: the most units that a
 // string that script makes holds, at most kPrJsMaxStringLength, the bytes of native stack that the calls of script may
@@ -207,7 +209,7 @@ bool prJsHeapAskInterrupt(PrJsHeap* heap);
 // (prJsExceptionTerminates), and returns false.
 bool prJsTerminate(PrJsRealm* realm);
 
-// Statistics of a heap: what it holds now, and the work of its collections. Times are wall-clock durations.
+// Statistics of a heap: what it holds now, and the work of its collections. Times are durations on the heap's clock.
 typedef struct PrJsHeapStats {
     uint32_t cells;                         // every cell that the heap holds: objects, strings and the rest
     uint32_t objects;
@@ -323,24 +325,21 @@ PrJsValue prJsObjectOwnProperty(PrJsHeap* heap, const PrJsObject* object, PrStri
 // A function that runs script returns false if the script throws, with the exception pending in the heap until
 // prJsExceptionTake takes it. The values that such a function writes are in the current scope.
 
-// The current time that a realm's dates read, in milliseconds since 1970 in UTC, which Date floors to a time value.
-typedef double (*PrJsClockFn)(void* PR_NULLABLE context);
-
 // Called with a realm's host context as the heap frees the realm (prJsRealmRelease), once the wrappers of the realm are
 // finalized. It runs inside a collection, so it may destroy roots but neither allocates in the heap nor runs script.
 typedef void (*PrJsRealmFreedFn)(void* PR_NULLABLE context);
 
-// What a realm is, for its life. A zero desc, as null gives, is a secure context whose dates read the system's clock,
+// What a realm is, for its life. A zero desc, as null gives, is a secure context whose dates read the heap's clock,
 // with no host context.
 typedef struct PrJsRealmDesc {
     // Not a secure context (html/#secure-context): the realm defines none of the [SecureContext] members and classes
     // (PrJsMemberFlag_SecureContext, PrJsClassFlag_SecureContext). A realm of a host without a notion of one is secure.
     bool insecure;
 
-    // The clock that the realm's dates read in place of the system's, as a window's dates follow the window's own
-    // clock, or null for the system's.
-    PrJsClockFn PR_NULLABLE clockFn;
-    void* PR_NULLABLE clockContext;
+    // The clock that the realm's dates read the system time of, and its host reads for the realm's time stamps, in
+    // place of the heap's, as a window's dates follow the window's own clock, or null for the heap's. It must outlive
+    // the realm.
+    const PrClock* PR_NULLABLE clock;
 
     // What the host binds to the realm, which its functions that receive the realm and no context of their own find
     // through it (prJsRealmHostContext), as a host class's indexFn and namedFn do, and what `freedFn` frees once the
@@ -396,6 +395,9 @@ void* PR_NULLABLE prJsRealmData(const PrJsRealm* realm, const void* key);
 
 // The host's context of a realm (PrJsRealmDesc), or null.
 void* PR_NULLABLE prJsRealmHostContext(const PrJsRealm* realm);
+
+// The realm's clock (PrJsRealmDesc), or the heap's if the realm has none of its own.
+const PrClock* prJsRealmClock(const PrJsRealm* realm);
 
 // Creates an empty array of the realm, in the current scope, and appends a value to an array. Runs no script.
 PrJsObject* prJsObjectCreateArray(PrJsRealm* realm);

@@ -9,6 +9,7 @@
 #include "pr/string.h"
 #include "pr/task_builtin.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 
 #include "tools/harness/test.h"
@@ -44,7 +45,7 @@ String textOf(PrRawString value) {
 
 // A browsing context whose window's document is at `url`, with the providers given.
 PrHtmlPage* openAt(PrHtmlStorageProvider* local, PrHtmlStorageProvider* PR_NULLABLE session, const char* url) {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.localStorage = local;
     host.sessionStorage = session;
     PrHtmlPage* page = prHtmlPageCreate(&host);

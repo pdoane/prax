@@ -237,7 +237,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> shaper(prTextHarfBuzzCreate(), prTextShaperDestroy);
-    PageHost host(shaper.get(), nullptr, nullptr);
+    PageHost host(shaper.get(), nullptr);
     // The pages' images draw. They are realized in memory when they are first drawn.
     host.setTextures(harnessMemoryTextures());
     if (restyleThreads >= 0)

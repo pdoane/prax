@@ -10,8 +10,8 @@
 // Each lookup reveals to others whom the user receives mail from: Gravatar learns addresses, and DNS servers and logo
 // hosts learn domains. So no lookup happens at the moment a message is read. Wanting a sender queues it, and the queue
 // is looked up in one batch at a random time within a window, in a random order, so the timing of a lookup reveals
-// nothing about when the user read the mail. The cache keeps each result for kPrMailSenderImageLife seconds: the image
-// bytes, or no bytes if the sender has no image. A failed lookup caches nothing, so the sender is queued again.
+// nothing about when the user read the mail. The cache keeps each result for kPrMailSenderImageLife milliseconds: the
+// image bytes, or no bytes if the sender has no image. A failed lookup caches nothing, so the sender is queued again.
 //
 // The lookups run on the loop of the fetcher's network (pr/net.h), where their functions are called and their callbacks
 // run.
@@ -47,13 +47,14 @@ enum {
 };
 typedef uint8_t PrMailSenderImageKindFlags;
 
-// The window after the first sender is queued within which the batch runs, and how long the cache keeps a lookup's
-// result, in seconds.
+// The window after the first sender is queued within which the batch runs, in milliseconds.
 enum {
-    kPrMailSenderBatchEarliest = 60,
-    kPrMailSenderBatchLatest = 600,
-    kPrMailSenderImageLife = 7 * 24 * 60 * 60,
+    kPrMailSenderBatchEarliest = 60000,
+    kPrMailSenderBatchLatest = 600000,
 };
+
+// How long the cache keeps a lookup's result, in milliseconds of the system's time.
+enum { kPrMailSenderImageLife = 7 * 24 * 60 * 60 * 1000 };
 
 // The cache state of a sender image.
 enum {
@@ -113,8 +114,8 @@ void prMailSenderImageKey(PrMailSenderImageKind kind, PrStringView address, PrTe
 PrMailSenderImageState prMailSenderImageRead(PrStorage* cache, PrStringView key,
     const PrBlobSource* PR_NULLABLE* PR_NONNULL bytes);
 
-// Stores `bytes` in `cache` at `key` for kPrMailSenderImageLife seconds: an image, or empty bytes for a sender without
-// one.
+// Stores `bytes` in `cache` at `key` for kPrMailSenderImageLife milliseconds of the cache's clock (prStorageClock),
+// which it must have: an image, or empty bytes for a sender without one.
 void prMailSenderImageWrite(PrStorage* cache, PrStringView key, PrByteView bytes);
 
 #if defined(__cplusplus)

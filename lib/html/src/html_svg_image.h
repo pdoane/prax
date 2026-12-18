@@ -45,7 +45,7 @@ bool htmlSvgImagesWantFrame(const PrHtmlPage* page);
 
 // Runs the rendering update of each animated image that `page` shows, at the time of the page's update, `now` on the
 // page's clock, and forgets each image that nothing shows any more. Returns true if what a painter plays changed.
-bool htmlSvgImagesFrame(PrHtmlPage* page, double now);
+bool htmlSvgImagesFrame(PrHtmlPage* page, PrClockTime now);
 
 // Destroys the pages of the animated images that `page` shows, as `page` is destroyed. Their painters draw their last
 // scenes from then on.

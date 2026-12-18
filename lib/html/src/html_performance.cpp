@@ -177,7 +177,8 @@ void fireBufferFull(void* data) {
     while (timeline->secondaryResources.count != 0) {
         uint32_t before = timeline->secondaryResources.count;
         if (timeline->buffers[PrHtmlPerformanceEntryType_Resource].count >= timeline->resourceLimit)
-            domEventFire(prHtmlPerformanceAsEventTarget(performance), "resourcetimingbufferfull");
+            domEventFire(prHtmlPerformanceAsEventTarget(performance), "resourcetimingbufferfull",
+                htmlWindowClockNow(performance->window));
         // A listener can close the window, which frees the timeline.
         timeline = performance->timeline;
         if (timeline == nullptr)
@@ -210,13 +211,15 @@ void addResource(PrHtmlPerformance* performance, PrHtmlPerformanceEntry* entry) 
     timeline->secondaryResources.push(entry);
 }
 
-// Converts a moment of a fetch to the window's time, or leaves 0 for one that has not happened.
-double fetchMoment(const HtmlFetchAnchor& anchor, double moment, double now) {
-    if (moment == 0)
+// Returns the time that an entry reports for `time`, a time of a fetch: its window time (htmlWindowTimeFromClock),
+// never later than `now`, when the window learns of it, and never as early as 0, which an entry reports for what has
+// not happened.
+double entryTime(const PrHtmlWindow* window, PrClockTime time, double now) {
+    if (prClockTimeIsNone(time))
         return 0;
-    double time = anchor.windowTime + moment - anchor.fetcher;
-    time = time < now ? time : now;
-    return time > kFirstMoment ? time : kFirstMoment;
+    double at = htmlWindowTimeFromClock(window, time);
+    at = at < now ? at : now;
+    return at > kFirstMoment ? at : kFirstMoment;
 }
 
 // What a report's entry shows of its fetch.
@@ -313,20 +316,19 @@ void fillFromReport(PrHtmlPerformanceEntry* entry, const PrHtmlWindow* window, c
     bool revealTiming = (reveal & FetchRevealFlag_Timing) != 0;
     double now = htmlWindowNow(window);
     const PrFetchTiming& timing = report->timing;
-    const HtmlFetchAnchor& anchor = report->anchor;
     double* moments = entry->moments;
-    double start = fetchMoment(anchor, timing.startTime, now);
-    double end = fetchMoment(anchor, timing.endTime, now);
-    if (timing.startTime == 0)
-        start = anchor.windowTime;
-    if (timing.endTime == 0)
-        end = now;
+    double start = htmlWindowTimeFromClock(window, report->requested);
+    if (!prClockTimeIsNone(timing.startTime))
+        start = entryTime(window, timing.startTime, now);
+    double end = prClockTimeIsNone(timing.endTime) ? now : entryTime(window, timing.endTime, now);
     moments[PrHtmlPerformanceMoment_ResponseEnd] = end;
     if (!revealTiming) {
         moments[PrHtmlPerformanceMoment_FetchStart] = start;
     } else {
-        double fetchStart = timing.postRedirectStart != 0 ? fetchMoment(anchor, timing.postRedirectStart, now) : start;
-        double responseStart = fetchMoment(anchor, timing.responseStart, now);
+        double fetchStart = start;
+        if (!prClockTimeIsNone(timing.postRedirectStart))
+            fetchStart = entryTime(window, timing.postRedirectStart, now);
+        double responseStart = entryTime(window, timing.responseStart, now);
         moments[PrHtmlPerformanceMoment_FetchStart] = fetchStart;
         moments[PrHtmlPerformanceMoment_DomainLookupStart] = fetchStart;
         moments[PrHtmlPerformanceMoment_DomainLookupEnd] = fetchStart;
@@ -334,13 +336,13 @@ void fillFromReport(PrHtmlPerformanceEntry* entry, const PrHtmlWindow* window, c
         moments[PrHtmlPerformanceMoment_ConnectEnd] = fetchStart;
         if (prAsciiStartsWithFold(report->url, "https:"))
             moments[PrHtmlPerformanceMoment_SecureConnectionStart] = fetchStart;
-        moments[PrHtmlPerformanceMoment_RequestStart] = fetchMoment(anchor, timing.requestStart, now);
+        moments[PrHtmlPerformanceMoment_RequestStart] = entryTime(window, timing.requestStart, now);
         moments[PrHtmlPerformanceMoment_ResponseStart] = responseStart;
         moments[PrHtmlPerformanceMoment_FinalResponseHeadersStart] = responseStart;
     }
     if ((reveal & FetchRevealFlag_Redirects) != 0) {
-        moments[PrHtmlPerformanceMoment_RedirectStart] = fetchMoment(anchor, timing.redirectStart, now);
-        moments[PrHtmlPerformanceMoment_RedirectEnd] = fetchMoment(anchor, timing.redirectEnd, now);
+        moments[PrHtmlPerformanceMoment_RedirectStart] = entryTime(window, timing.redirectStart, now);
+        moments[PrHtmlPerformanceMoment_RedirectEnd] = entryTime(window, timing.redirectEnd, now);
         entry->redirectCount = timing.redirectCount;
     }
     bool opaque = report->responseType == PrFetchResponseType_Opaque ||
@@ -425,20 +427,15 @@ PrHtmlPerformanceError timestampOf(const PrHtmlPerformance* performance, const P
 
 } // namespace
 
-HtmlFetchAnchor htmlPerformanceFetchAnchor(const PrHtmlWindow* window, const PrFetchNetwork* PR_NULLABLE fetcher) {
-    double moment = fetcher != nullptr ? prFetchNetworkNow(fetcher) : prTimeMonotonicMilliseconds();
-    return HtmlFetchAnchor{htmlWindowNow(window), htmlWindowClock(window), moment};
-}
-
 void htmlPerformanceMarkResource(PrHtmlWindow* window, const HtmlResourceReport* report) {
     if (!isHttpUrl(report->url))
         return;
     PrHtmlPerformance* performance = &window->performance;
     PrHtmlPerformanceEntry* entry = createEntry(performance, PrHtmlPerformanceEntryType_Resource, report->url);
     entry->initiator = report->initiator;
-    double start = report->anchor.windowTime;
-    if (report->timing.startTime != 0)
-        start = fetchMoment(report->anchor, report->timing.startTime, htmlWindowNow(window));
+    double start = htmlWindowTimeFromClock(window, report->requested);
+    if (!prClockTimeIsNone(report->timing.startTime))
+        start = entryTime(window, report->timing.startTime, htmlWindowNow(window));
     entry->startTime = start;
     FetchRevealFlags reveal = 0;
     if (report->timing.timingAllowPassed)

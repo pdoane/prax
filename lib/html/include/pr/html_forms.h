@@ -405,13 +405,12 @@ PrHtmlCommandEvent* PR_NULLABLE prHtmlCommandEventQuery(PrDomEvent* PR_NULLABLE 
 
 // Create each event of `type`, with one reference that the caller holds. An event holds a reference to its submitter,
 // source and form data, and copies its strings.
-PrHtmlSubmitEvent* prHtmlSubmitEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlSubmitEvent* prHtmlSubmitEventCreate(PrStringView type, const PrDomEventInit* init,
     PrHtmlElement* PR_NULLABLE submitter);
-PrHtmlFormDataEvent* prHtmlFormDataEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
-    PrHtmlFormData* formData);
-PrHtmlToggleEvent* prHtmlToggleEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlFormDataEvent* prHtmlFormDataEventCreate(PrStringView type, const PrDomEventInit* init, PrHtmlFormData* formData);
+PrHtmlToggleEvent* prHtmlToggleEventCreate(PrStringView type, const PrDomEventInit* init,
     PrStringView oldState, PrStringView newState, PrDomElement* PR_NULLABLE source);
-PrHtmlCommandEvent* prHtmlCommandEventCreate(PrStringView type, const PrDomEventInit* PR_NULLABLE init,
+PrHtmlCommandEvent* prHtmlCommandEventCreate(PrStringView type, const PrDomEventInit* init,
     PrStringView command, PrDomElement* PR_NULLABLE source);
 
 // html/#dom-submitevent-submitter and html/#dom-formdataevent-formdata

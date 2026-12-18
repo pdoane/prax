@@ -8,7 +8,11 @@
 #include "pr/js.h"
 #include "pr/string.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -32,8 +36,9 @@ struct Browser {
     };
     Array<PageRealm> realms;
 
-    Browser() : agent(prDomAgentCreate(nullptr)) {
-        PrHtmlJsEngineDesc desc = {.context = this, .realmOpened = realmOpened};
+    Browser() {
+        agent = prDomAgentCreate(manualClock(), nullptr);
+        PrHtmlJsEngineDesc desc = {.context = this, .clock = manualClock(), .realmOpened = realmOpened};
         engine = prHtmlJsEngineCreate(&desc);
         PrHtmlHost host = hostOf();
         page = prHtmlPageCreate(&host);
@@ -52,7 +57,7 @@ struct Browser {
 
     // The host of each page, before the engine runs its scripts, which the engine gives the pages of its iframes too.
     PrHtmlHost plainHost() {
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(manualClock());
         host.agent = agent;
         host.context = this;
         host.frame = frame;

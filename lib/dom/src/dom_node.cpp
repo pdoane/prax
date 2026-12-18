@@ -1764,6 +1764,14 @@ const DomDocumentHost* PR_NULLABLE domDocumentMicrotaskHost(const PrDomDocument*
     return document->templateOwner != nullptr ? document->templateOwner->host : document->host;
 }
 
+PrClockTime domDocumentNow(const PrDomDocument* document) {
+    if (document->clock != nullptr)
+        return prClockNow(document->clock);
+    const PrDomDocument* from = document->templateOwner != nullptr ? document->templateOwner : document->originDocument;
+    PR_ASSERT(from != nullptr);
+    return domDocumentNow(from);
+}
+
 void domNodeRetain(PrDomNode* node) {
     domNodeRetainBy(node, 1);
 }

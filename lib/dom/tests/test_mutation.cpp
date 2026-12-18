@@ -3,10 +3,13 @@
 
 #include "dom/src/dom_mutation.h"
 #include "dom/src/dom_node.h"
+#include "tools/harness/harness_clock.h"
 
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -78,6 +81,7 @@ TEST_CASE("a mutation observer is told of the changes it observes in one microta
     Microtasks microtasks;
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
     document->host = &microtasks.host;
+    document->clock = manualClock();
     PrDomElement* parent = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Div, PrStringView{});
     domNodeRetain(parent);
     Delivered delivered;

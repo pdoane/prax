@@ -35,16 +35,16 @@ struct Session {
     String directory;               // the session's own
     String binary;                  // the absolute path of the program
     Array<String> arguments;
-    double created = 0;             // when `prax run` made the session, in seconds since the Unix epoch
+    PrTimeSystem created{};         // when `prax run` made the session
     uint32_t supervisor = 0;        // the supervisor's system id, once it runs
 
     // The `prax run` in the foreground that the session lives as long as, and when it started, or zero for a session
     // that runs detached. The supervisor ends the application once that process is gone, as when it is interrupted.
     uint32_t attached = 0;
-    double attachedStarted = 0;
+    PrTimeSystem attachedStarted{};
 
     uint32_t pid = 0;               // the application's system id, once it started
-    double started = 0;             // when the application started, as the system reports it
+    PrTimeSystem started{};         // when the application started, as the system reports it
     bool ended = false;
     bool signaled = false;          // the application ended by a signal, whose number `code` holds
     int32_t code = 0;               // the status that it exited with
@@ -87,8 +87,8 @@ String sessionLog(const Session& session);
 // Returns the path of the record that the application's host wrote on `fs`, or empty while there is none.
 String sessionEndpointRecord(PrFileSystem* fs, const Session& session);
 
-// Returns true if the process `id` that started at `started` still runs.
-bool processRuns(PrProcessLauncher* launcher, uint32_t id, double started);
+// Returns true if the process `id` that started at `started` still runs. A `started` of zero ticks matches any process.
+bool processRuns(PrProcessLauncher* launcher, uint32_t id, PrTimeSystem started);
 
 // Returns the session that `name` names among the sessions of `workspace` on `fs`: the session of that id, or else the
 // most recent session of that name that runs, or else, if `includeEnded`, the most recent of that name. Returns false

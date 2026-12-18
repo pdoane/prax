@@ -1,17 +1,8 @@
-// Clocks through the platform.
+// The system time's conversions.
 
 #include "pr/time.h"
 
 #include "pr/float.h"
-
-#include "core/src/config.h"
-
-#if !defined(PR_PLATFORM_TIME_PERF_NOW)
-#error "a target without a default for the group binds PR_PLATFORM_TIME_PERF_NOW"
-#endif
-#if !defined(PR_PLATFORM_TIME_SYSTEM_NOW)
-#error "a target without a default for the group binds PR_PLATFORM_TIME_SYSTEM_NOW"
-#endif
 
 namespace pr_impl {
 
@@ -25,30 +16,6 @@ constexpr uint64_t kTicksPerMillisecond = kTicksPerSecond / 1000;
 } // namespace pr_impl
 
 using namespace pr_impl;
-
-PrTimePerf prTimePerfNow(void) {
-    return PR_PLATFORM_TIME_PERF_NOW();
-}
-
-uint64_t prTimePerfNanoseconds(PrTimePerf start, PrTimePerf end) {
-    return PR_PLATFORM_TIME_PERF_NANOSECONDS(end.ticks - start.ticks);
-}
-
-double prTimePerfMilliseconds(PrTimePerf start, PrTimePerf end) {
-    return PR_PLATFORM_TIME_PERF_MILLISECONDS(end.ticks - start.ticks);
-}
-
-double prTimePerfSeconds(PrTimePerf start, PrTimePerf end) {
-    return PR_PLATFORM_TIME_PERF_MILLISECONDS(end.ticks - start.ticks) / 1e3;
-}
-
-double prTimeMonotonicMilliseconds(void) {
-    return PR_PLATFORM_TIME_MONOTONIC_MILLISECONDS();
-}
-
-PrTimeSystem prTimeSystemNow(void) {
-    return PR_PLATFORM_TIME_SYSTEM_NOW();
-}
 
 PrTimeSystem prTimeSystemFromUnix(int64_t seconds, uint32_t nanoseconds) {
     constexpr int64_t kEpochSeconds = int64_t(kPrTimeSystemUnixEpoch / kTicksPerSecond);
@@ -93,4 +60,18 @@ double prTimeSystemToUnixMilliseconds(PrTimeSystem time) {
 
 double prTimeSystemMilliseconds(PrTimeSystem start, PrTimeSystem end) {
     return double(int64_t(end.ticks - start.ticks)) / double(kTicksPerMillisecond);
+}
+
+PrTimeSystem prTimeSystemAdd(PrTimeSystem time, double milliseconds) {
+    constexpr double kAllMilliseconds = double(UINT64_MAX / kTicksPerMillisecond);
+    if (!(milliseconds > -kAllMilliseconds))
+        return PrTimeSystem{0};
+    if (milliseconds >= kAllMilliseconds)
+        return PrTimeSystem{UINT64_MAX};
+    double whole = prF64Floor(milliseconds);
+    int64_t ticks = int64_t(whole) * int64_t(kTicksPerMillisecond) +
+        int64_t((milliseconds - whole) * double(kTicksPerMillisecond));
+    if (ticks < 0)
+        return PrTimeSystem{uint64_t(-ticks) > time.ticks ? 0 : time.ticks - uint64_t(-ticks)};
+    return PrTimeSystem{uint64_t(ticks) > UINT64_MAX - time.ticks ? UINT64_MAX : time.ticks + uint64_t(ticks)};
 }

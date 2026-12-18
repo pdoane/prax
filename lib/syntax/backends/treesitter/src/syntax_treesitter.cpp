@@ -129,7 +129,8 @@ struct TreeSitterTree : PrSyntaxTree {
 
     // The parser holds a parse that ran out of time, which the next update resumes unless the text changes first.
     bool halted;
-    double deadline;                // of the parse that runs, on the clock of prTimeMonotonicMilliseconds
+    const PrClock* clock;           // measures the updates' time
+    PrClockTime deadline;           // of the parse that runs, on the clock
     uint32_t reports;               // of the running parse's progress, since its last look at the clock
 
     // By the capture index of a language's highlights query: the registry's category. A tree keeps one map for its own
@@ -893,7 +894,7 @@ bool outOfTime(TSParseState* state) {
     TreeSitterTree* h = static_cast<TreeSitterTree*>(state->payload);
     if (++h->reports % kProgressStride != 0)
         return false;
-    return prTimeMonotonicMilliseconds() > h->deadline;
+    return prClockNow(h->clock) > h->deadline;
 }
 
 bool treeUpdate(PrSyntaxTree* tree, double milliseconds) {
@@ -925,7 +926,7 @@ bool treeUpdate(PrSyntaxTree* tree, double milliseconds) {
     }
     if (h->parsed != nullptr && !edited && !h->halted)
         return false;
-    h->deadline = prTimeMonotonicMilliseconds() + milliseconds;
+    h->deadline = prClockNow(h->clock) + milliseconds;
     TSParseOptions options{};
     options.payload = h;
     options.progress_callback = milliseconds < kPrF64Infinity ? outOfTime : nullptr;
@@ -957,7 +958,8 @@ uint32_t treeSpans(PrSyntaxTree* tree, uint32_t start, uint32_t end, PrSyntaxSpa
     return flatten(h, out, capacity);
 }
 
-PrSyntaxTree* treeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer) {
+PrSyntaxTree* treeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* registry, PrTextEditBuffer* buffer,
+        const PrClock* clock) {
     TreeSitterTree* h = allocZeroed<TreeSitterTree>();
     h->destroyFn = treeDestroy;
     h->updateFn = treeUpdate;
@@ -966,6 +968,7 @@ PrSyntaxTree* treeCreate(const PrSyntaxLanguage* language, PrSyntaxRegistry* reg
     h->language = prepared(language);
     h->registry = registry;
     h->buffer = buffer;
+    h->clock = clock;
     h->stream = prTextEditStreamCreate(buffer);
     h->parser = ts_parser_new();
     ts_parser_set_language(h->parser, h->language->grammar);

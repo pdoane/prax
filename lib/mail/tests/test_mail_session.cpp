@@ -10,6 +10,7 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/simulated_disk.h"
 
@@ -70,7 +71,7 @@ struct TokenRequest {
 
 // A session of an account whose servers the test plays, recording what the session reports.
 struct Sessioned {
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrMailStore* store = nullptr;
     PrMailAccountId account = 0;
     PrMailSessionDesc desc{};
@@ -366,33 +367,34 @@ TEST_CASE("a session with a password connects at once, and reconnects after dela
     s.drop();
     REQUIRE(!s.states.isEmpty());
     CHECK(s.states.last() == PrMailState_Offline);
-    prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds - 1);
+    prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds - 1000);
     CHECK(s.imapConnects() == 1);
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     CHECK(s.imapConnects() == 2);
     // Each later delay is twice the one before.
     s.drop();
-    prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds * 2 - 1);
+    prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds * 2 - 1000);
     CHECK(s.imapConnects() == 2);
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     CHECK(s.imapConnects() == 3);
 }
 
 TEST_CASE("a session's delays double up to the last, and stay there for as long as the failures last") {
     Sessioned s("backoff-cap", PrMailSignIn_Password);
-    // Each connection is lost as it starts. The waits before each next one, in seconds, are measured.
+    // Each connection is lost as it starts. The waits before each next one, in milliseconds, are measured to the
+    // second.
     Array<uint32_t> waits;
     for (uint32_t attempt = 0; attempt < 10; ++attempt) {
         s.drop();
         uint32_t connects = s.imapConnects();
         uint32_t waited = 0;
-        while (s.imapConnects() == connects && waited <= kPrMailSessionRetryLastSeconds) {
-            prNetNullAdvance(s.net, 1);
-            ++waited;
+        while (s.imapConnects() == connects && waited <= kPrMailSessionRetryLastMilliseconds) {
+            prNetNullAdvance(s.net, 1000);
+            waited += 1000;
         }
         waits.push(waited);
     }
-    uint32_t expected[] = {5, 10, 20, 40, 80, 160, 300, 300, 300, 300};
+    uint32_t expected[] = {5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000, 300000, 300000};
     REQUIRE(waits.count() == 10);
     for (uint32_t i = 0; i < 10; ++i)
         CHECK(waits[i] == expected[i]);
@@ -401,7 +403,7 @@ TEST_CASE("a session's delays double up to the last, and stay there for as long 
 TEST_CASE("a session keeps backing off from an engine that signs in and loses the connection, until one settles") {
     Sessioned s("backoff", PrMailSignIn_Password);
     s.drop();
-    prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds);
+    prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds);
     REQUIRE(s.imapConnects() == 2);
     // The engine signs in, and the server drops it before any work is done, as a server that turns it away after
     // signing in does, and as a store that fails makes the engine do. Each time it goes offline the session's delay
@@ -411,15 +413,15 @@ TEST_CASE("a session keeps backing off from an engine that signs in and loses th
     REQUIRE(s.states.last() == PrMailState_Ready);
     s.drop();
     REQUIRE(s.states.last() == PrMailState_Offline);
-    prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds * 2 - 1);
+    prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds * 2 - 1000);
     CHECK(s.imapConnects() == 2);
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     REQUIRE(s.imapConnects() == 3);
     s.drop();
     REQUIRE(s.states.last() == PrMailState_Offline);
-    prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds * 4 - 1);
+    prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds * 4 - 1000);
     CHECK(s.imapConnects() == 3);
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     REQUIRE(s.imapConnects() == 4);
     // Once a connection does all its work, the delay starts again from the first.
     size_t before = s.imapSent.count();
@@ -429,9 +431,9 @@ TEST_CASE("a session keeps backing off from an engine that signs in and loses th
     prNetNullRun(s.net);
     s.answerAll(before);
     s.drop();
-    prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds - 1);
+    prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds - 1000);
     CHECK(s.imapConnects() == 4);
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     CHECK(s.imapConnects() == 5);
 }
 
@@ -453,13 +455,13 @@ TEST_CASE("a second session of an account says that the account is in use, and t
     CHECK(second.connects.isEmpty());
     // A check tries again, while the first still has the account, which says nothing more.
     uint32_t states = second.states.count();
-    prNetNullAdvance(second.net, kPrMailSessionCheckSeconds);
+    prNetNullAdvance(second.net, kPrMailSessionCheckMilliseconds);
     CHECK(second.connects.isEmpty());
     CHECK(second.states.count() == states);
     // Once the first is gone, the next check takes the account, connects, and sends.
     prMailSessionDestroy(first.session);
     first.session = nullptr;
-    prNetNullAdvance(second.net, kPrMailSessionCheckSeconds);
+    prNetNullAdvance(second.net, kPrMailSessionCheckMilliseconds);
     CHECK(second.imapConnects() == 1);
     CHECK(second.smtpConnects() == 1);
 }
@@ -477,9 +479,9 @@ TEST_CASE("a session whose store cannot take the account says so, and tries agai
     CHECK(s.connects.isEmpty());
     // Once the disk takes the lock, the session connects after its delay.
     disk.directories.clear();
-    prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds - 1);
+    prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds - 1000);
     CHECK(s.connects.isEmpty());
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     CHECK(s.imapConnects() == 1);
 }
 
@@ -487,11 +489,11 @@ TEST_CASE("a session that renews its token while its engine waits out its delay 
     Sessioned s("token-backoff", PrMailSignIn_Token, 465, false, false, nullptr, true);
     // A token whose renewal comes in a minute.
     REQUIRE(s.requests.count() == 1);
-    s.answerToken("access-1", kPrMailSessionRefreshEarlySeconds + 60);
+    s.answerToken("access-1", kPrMailSessionRefreshEarlyMilliseconds / 1000 + 60);
     REQUIRE(s.imapConnects() == 1);
     // The server drops each connection: the delays are 5, 10, 20 and then 40 seconds, the last from 35 to 75.
     s.drop();
-    uint32_t delay = kPrMailSessionRetryFirstSeconds;
+    uint32_t delay = kPrMailSessionRetryFirstMilliseconds;
     for (uint32_t i = 0; i < 3; ++i) {
         prNetNullAdvance(s.net, delay);
         s.drop();
@@ -499,13 +501,13 @@ TEST_CASE("a session that renews its token while its engine waits out its delay 
     }
     REQUIRE(s.imapConnects() == 4);
     // The token is renewed at 60, which says nothing of the server: the engine waits until 75.
-    prNetNullAdvance(s.net, 25);
+    prNetNullAdvance(s.net, 25000);
     REQUIRE(s.requests.count() == 2);
     s.answerToken("access-2", 3600);
     CHECK(s.imapConnects() == 4);
-    prNetNullAdvance(s.net, 14);
+    prNetNullAdvance(s.net, 14000);
     CHECK(s.imapConnects() == 4);
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     CHECK(s.imapConnects() == 5);
 }
 
@@ -530,13 +532,13 @@ TEST_CASE("a session sends again after delays that double up to the last, never 
     for (uint32_t attempt = 0; attempt < 7; ++attempt) {
         uint32_t connects = s.smtpConnects();
         uint32_t waited = 0;
-        while (s.smtpConnects() == connects && waited <= kPrMailSendRetryLastSeconds) {
-            prNetNullAdvance(s.net, 1);
-            ++waited;
+        while (s.smtpConnects() == connects && waited <= kPrMailSendRetryLastMilliseconds) {
+            prNetNullAdvance(s.net, 1000);
+            waited += 1000;
         }
         waits.push(waited);
     }
-    uint32_t expected[] = {60, 120, 240, 480, 960, 960, 960};
+    uint32_t expected[] = {60000, 120000, 240000, 480000, 960000, 960000, 960000};
     for (uint32_t i = 0; i < 7; ++i)
         CHECK(waits[i] == expected[i]);
     REQUIRE(s.sendTries.count() == 8);
@@ -549,7 +551,7 @@ TEST_CASE("a session sends again after delays that double up to the last, never 
     CHECK(s.sendTries.last() == 1);
     // Once the server takes the message, a later failure counts from the first, and waits the first delay.
     s.playsSmtp = true;
-    prNetNullAdvance(s.net, kPrMailSendRetryFirstSeconds);
+    prNetNullAdvance(s.net, kPrMailSendRetryFirstMilliseconds);
     s.takeMessage();
     CHECK(s.sent.last() == "m@example.com ");
     s.playsSmtp = false;
@@ -557,9 +559,9 @@ TEST_CASE("a session sends again after delays that double up to the last, never 
     prNetNullRun(s.net);
     CHECK(s.sendTries.last() == 1);
     uint32_t connects = s.smtpConnects();
-    prNetNullAdvance(s.net, kPrMailSendRetryFirstSeconds - 1);
+    prNetNullAdvance(s.net, kPrMailSendRetryFirstMilliseconds - 1000);
     CHECK(s.smtpConnects() == connects);
-    prNetNullAdvance(s.net, 1);
+    prNetNullAdvance(s.net, 1000);
     CHECK(s.smtpConnects() == connects + 1);
 }
 
@@ -644,13 +646,13 @@ TEST_CASE("a session copies a message that waited once it is sent, and none of o
         s.serve(s.smtp, "421 4.3.2 busy\r\n");
         REQUIRE(s.sent.count() == 1);
         CHECK(s.sent[0] == "m@example.com deferred the server refused the connection: 4.3.2 busy");
-        prNetNullAdvance(s.net, kPrMailSendRetryFirstSeconds);
+        prNetNullAdvance(s.net, kPrMailSendRetryFirstMilliseconds);
         s.takeMessage();
         REQUIRE(s.sent.count() == 2);
         CHECK(s.sent[1] == "m@example.com ");
         // The IMAP connection, which the test never greeted, timed out meanwhile: the session connects again after its
         // first delay.
-        prNetNullAdvance(s.net, kPrMailSessionRetryFirstSeconds);
+        prNetNullAdvance(s.net, kPrMailSessionRetryFirstMilliseconds);
         s.listFolders("IMAP4rev1 IMAP4rev2 LIST-STATUS SPECIAL-USE MOVE UIDPLUS");
         s.takeCopy();
         CHECK(s.appendsToSent() == 1);
@@ -663,7 +665,7 @@ TEST_CASE("a session copies a message that waited once it is sent, and none of o
         prNetNullRun(s.net);
         s.serve(s.smtp, "421 4.3.2 busy\r\n");
         REQUIRE(prMailStoreDiscard(s.store, "m@example.com"));
-        prNetNullAdvance(s.net, kPrMailSendRetryLastSeconds);
+        prNetNullAdvance(s.net, kPrMailSendRetryLastMilliseconds);
         CHECK(s.smtpConnects() == 1);
         CHECK(s.sent.count() == 1);
         s.listFolders("IMAP4rev1 IMAP4rev2 LIST-STATUS SPECIAL-USE MOVE UIDPLUS");
@@ -699,7 +701,7 @@ TEST_CASE("a session says when a message was sent but the store could not record
     disk.failed = false;
     disk.failAfter = 0;
     // Once the store can, the sender records it: it is not sent again, and its copy waits for Sent.
-    prNetNullAdvance(s.net, kPrMailSendRetryFirstSeconds);
+    prNetNullAdvance(s.net, kPrMailSendRetryFirstMilliseconds);
     CHECK(handoffsOf(s.store, s.account) == "sent");
     CHECK(s.sent.count() == 2);
     CHECK(s.smtpConnects() == 1);
@@ -718,7 +720,7 @@ TEST_CASE("a session sends, at its check, a message that another process put in 
     prMailStoreClose(other);
     prNetNullRun(s.net);
     CHECK(s.smtpConnects() == 0);
-    prNetNullAdvance(s.net, kPrMailSessionCheckSeconds);
+    prNetNullAdvance(s.net, kPrMailSessionCheckMilliseconds);
     CHECK(s.smtpConnects() == 1);
 }
 
@@ -741,7 +743,7 @@ TEST_CASE("a session sends again a message whose connection closed before the se
     CHECK(s.sent[0] == "m@example.com deferred the connection closed before the server confirmed the message");
     CHECK(handoffsOf(s.store, s.account) == "submit");
     // It goes again after the delay, which may make a duplicate, and loses nothing.
-    prNetNullAdvance(s.net, kPrMailSendRetryFirstSeconds);
+    prNetNullAdvance(s.net, kPrMailSendRetryFirstMilliseconds);
     CHECK(s.smtpConnects() == 2);
     s.takeMessage();
     CHECK(s.sent.last() == "m@example.com ");
@@ -767,7 +769,7 @@ TEST_CASE("a session resumed with an expired token renews it before its engine o
     REQUIRE(s.requests.count() == 1);
     s.answerToken("access-1", 10);
     CHECK(s.imapConnects() == 1);
-    prNetNullAdvance(s.net, 11);
+    prNetNullAdvance(s.net, 11000);
     // A message to send, which cannot go now.
     putMessage(s.store, s.account);
     prNetNullRun(s.net);

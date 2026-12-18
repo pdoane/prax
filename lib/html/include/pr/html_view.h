@@ -44,21 +44,9 @@ typedef struct PrHtmlViewUpdate {
     bool busy;                      // true if a job is running on the agent's layout thread after the update
     bool current;                   // true if the last scene shows every change, and no job runs or needs to start
     PrVec2 extent;                  // the viewport now, which a job started by this update lays out in
-    PrVec2 committedExtent;         // if committed, the viewport that the committed scene was laid out in
-    double committedMillis;         // if committed, how long the committed job took on the layout thread
-    double startMillis;             // if started, how long this thread took to prepare and post the job
-    bool startedForView;            // if started, the viewport, the frames' sizes or the pixel ratio changed
-    bool startedForPage;            // if started, the window's document has changes that the last scene lacks
-    uint32_t startedForFrames;      // if started, the iframes whose documents have changes that their scenes lack
-    uint32_t framesStyled;          // if started, the elements styled in the iframes' documents
-    uint32_t framesAnimated;        // if started, the elements whose animations were sampled in those documents
-    uint32_t framesBlocks;          // if committed, the block boxes laid out in the iframes' documents
     PrLayoutTreeStats layout;       // if committed, the statistics of the job that recorded the scene
     PrCssPresentationStats style;   // if started, the statistics of bringing the job's styles and boxes up to date
 } PrHtmlViewUpdate;
-
-// Called on the agent's thread with the result of each update that the view's agent runs (prDomAgentAddUpdate).
-typedef void (*PrHtmlViewUpdatedFn)(void* PR_NULLABLE context, const PrHtmlViewUpdate* update);
 
 // Parameters for creating a view.
 typedef struct PrHtmlViewDesc {
@@ -77,10 +65,6 @@ typedef struct PrHtmlViewDesc {
     // The approximate duration of each job of the layout thread, in milliseconds, or 0 for no limit. The presentation
     // interprets it as prCssPresentationSetJobBudget describes.
     double jobBudget;
-
-    // Told of each update that the agent runs, if not null. This is for a host that reports what the view's jobs did.
-    PrHtmlViewUpdatedFn PR_NULLABLE updated;
-    void* PR_NULLABLE updatedContext;
 } PrHtmlViewDesc;
 
 // Creates a view of the browsing context's documents, in the page's viewport (prHtmlPageSetViewport). The view follows
@@ -127,9 +111,9 @@ void prHtmlViewSetCaretHidden(PrHtmlView* view, bool hidden);
 // structure (pr/html_semantics.h).
 void prHtmlViewSetMarking(PrHtmlView* view, PrLayoutMarking marking);
 
-// Sets the time that a text control's caret blinks by, in seconds of the clock that events carry. A posted frame sets
-// it (prHtmlViewPostFrame). A caret that no time reaches is steady.
-void prHtmlViewSetTime(PrHtmlView* view, double time);
+// Sets the time that a text control's caret blinks by, on the clock that events carry. A posted frame sets it
+// (prHtmlViewPostFrame). A caret that no time reaches is steady.
+void prHtmlViewSetTime(PrHtmlView* view, PrClockTime time);
 
 // Waits for the agent's layout thread to finish its jobs.
 void prHtmlViewWait(PrHtmlView* view);
@@ -169,23 +153,14 @@ PrLayoutPage prHtmlViewPage(PrHtmlView* view, uint32_t index);
 // (prLayoutTreePaintPage). The index must be below the page count.
 void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list);
 
-// How long each part of writing a document took, in milliseconds, and how many pages it wrote.
-typedef struct PrHtmlViewDocumentTimings {
-    double paint;           // the paint of every page
-    double semantics;       // the document's semantic tree
-    double write;           // the writer
-    uint32_t pages;
-} PrHtmlViewDocumentTimings;
-
 // Writes the view's document by `writer` (pr/draw_writer.h), whose outputs go to `write` with `context`: a paged view's
 // pages as its last layout laid them out, each on its sheet, or else one page of the viewport as the compositor's next
 // frame shows it. The pages mark their content, and the document's structure (pr/html_semantics.h), title and language
 // tag it. A host prints the document as a browser does, in the document it shows: it makes the view paged for the paper
 // (prHtmlViewSetPaged), runs what the print's styles fetch until its page count settles (prHtmlViewPageCount), writes,
-// and makes the view continuous again. Writes `timings` if it is not null. Returns false, writing nothing, while the
-// document is render-blocked.
-bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWriterWriteFn write, void* PR_NULLABLE context,
-    PrHtmlViewDocumentTimings* PR_NULLABLE timings);
+// and makes the view continuous again. Its phases are profiling's scopes (pr/perf.h): "html.view.paint",
+// "html.view.semantics" and "html.view.write". Returns false, writing nothing, while the document is render-blocked.
+bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWriterWriteFn write, void* PR_NULLABLE context);
 
 // Returns what the view reports to the window, in viewport px, which a host places (prAppOutputPlaced). The cursor is
 // what the document under the pointer shows there (css-ui-4/#cursor). The view finds it again at each hover, and after
@@ -241,7 +216,8 @@ typedef uint8_t PrHtmlViewEventResult;
 // the view then releases the rest of the sequence in its compositor (prLayoutCompositorReleaseWheel). A wheel that
 // turns by lines scrolls in the document, smoothly.
 //
-// The events that the view fires are trusted.
+// The events that the view fires are trusted, and carry the time of the event that fires them, which is on the clock
+// that the page's windows run on (PrHtmlHost::clock).
 PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event);
 
 // Resolves the offset and layer coordinates of a MouseEvent that a view dispatches (PrDomMousePlace), against its

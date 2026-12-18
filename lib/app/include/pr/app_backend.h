@@ -5,6 +5,7 @@
 
 #include "pr/app.h"
 #include "pr/base.h"
+#include "pr/clock_backend.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -51,7 +52,6 @@ struct PrApp {
     void (*stopFn)(PrApp* app);
     void (*wakeFn)(PrApp* app);
     void (*cancelFn)(PrApp* app, void* PR_NULLABLE context);
-    double (*nowFn)(const PrApp* app);
     void (*PR_NULLABLE setPresenceFn)(PrApp* app, PrAppPresence presence);
     PrAppWindowModel (*PR_NULLABLE windowModelFn)(const PrApp* app);
     void (*PR_NULLABLE setHiddenFn)(PrApp* app, bool hidden);
@@ -109,6 +109,9 @@ struct PrApp {
     void (*PR_NULLABLE hapticPlayFn)(PrApp* app, PrAppHaptic haptic);
 
     PrStatus (*windowCreateFn)(PrApp* app, const PrAppWindowDesc* desc, PrAppWindow* PR_NULLABLE* PR_NONNULL out);
+
+    // The application's clock (prAppClock), which the backend owns and sets as it creates the application.
+    PrClock* clock;
 
     // State of the public layer, which a backend allocates zeroed: the status that prAppRun returns, which prAppExit
     // sets, and the observer of the application's windows (prAppSetWindowObserver).

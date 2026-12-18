@@ -10,6 +10,7 @@
 #include "mail/src/mail_record.h"
 #include "mail/src/mail_send.h"
 #include "mail/src/mail_store.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/simulated_disk.h"
 
 #include "tools/harness/test.h"
@@ -96,7 +97,7 @@ void putSend(PrMailStore* store, PrStringView subject, PrStringView recipient = 
 struct Fixture {
     SimulatedDisk disk;
     PrMailStore* store = nullptr;
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     PrNetStream* PR_NULLABLE server = nullptr;
     String sentBytes;
     Array<String> outcomes;
@@ -281,7 +282,7 @@ struct SmtpConnection {
 struct SmtpServer {
     SimulatedDisk* disk;
     PrMailStore* store = nullptr;
-    PrNet* net = prNetNullCreate();
+    PrNet* net = prNetNullCreate(manualClock());
     SmtpConnection connections[16];  // in place, as each one's stream reports to it
     uint32_t connectionCount = 0;
     uint32_t commands = 0;
@@ -577,7 +578,7 @@ TEST_CASE("a sender whose try fails waits for its owner: neither time, nor the s
     REQUIRE(f.outcomes.count() == 1);
     CHECK(f.outcomes[0] == "one deferred cannot connect to the server");
     CHECK(handoffsOf(f.store) == "one submit\n");
-    prNetNullAdvance(f.net, kPrMailSendRetryLastSeconds * 4);
+    prNetNullAdvance(f.net, kPrMailSendRetryLastMilliseconds * 4);
     f.send("two");
     mailSenderCheck(f.sender);
     prNetNullRun(f.net);

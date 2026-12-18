@@ -12,6 +12,7 @@
 #include "pr/websocket_select.h"
 
 #include "apps/alchemy/comfy_client.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
 
 #include "tools/harness/test.h"
@@ -51,7 +52,7 @@ struct Fixture {
             FAIL("the tests of alchemy's client need tools/harness/net_peer.py's servers: ./dev.sh test alchemy_comfy");
             return false;
         }
-        net = prNetSocketsCreate();
+        net = prNetSocketsCreate(systemClock());
         PrHttpDesc httpDesc{.net = net};
         http = prHttpCreate(PrHttpBackend_Default, &httpDesc);
         PrWebSocketNetworkDesc socketDesc{.net = net};
@@ -89,7 +90,7 @@ struct Fixture {
 
     // Waits for the next event of `kind`, and returns it. Events of other kinds before it are kept in `skipped`.
     ComfyEvent next(ComfyEventKind kind) {
-        double deadline = prTimeMonotonicMilliseconds() + 10000;
+        PrClockTime deadline = prClockNow(systemClock()) + 10000;
         for (;;) {
             ComfyEvent event;
             if (comfyPoll(client, &event)) {
@@ -99,7 +100,7 @@ struct Fixture {
                 continue;
             }
             Lock lock(&mutex);
-            if (!prConditionWaitFor(&woken, &mutex, deadline - prTimeMonotonicMilliseconds())) {
+            if (!prConditionWaitFor(&woken, &mutex, deadline - prClockNow(systemClock()))) {
                 FAIL("no event of the kind waited for");
                 return ComfyEvent{};
             }

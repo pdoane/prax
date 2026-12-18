@@ -1,6 +1,11 @@
 #include "pr/html_page.h"
 
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/html_host.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 TEST_CASE("a style element's sheet is in the document's list before the next script runs") {
     struct State {
@@ -8,7 +13,7 @@ TEST_CASE("a style element's sheet is in the document's list before the next scr
         PrCssStyleSheet* first = nullptr;
         uint32_t calls = 0;
     } state;
-    PrHtmlHost scripting = prHtmlHostDefault();
+    PrHtmlHost scripting = prHtmlHostDefault(manualClock());
     scripting.context = &state;
     scripting.execute = [](void* data, PrHtmlPage* page, const PrHtmlScript*) -> PrStatus {
         State* state = static_cast<State*>(data);
@@ -41,7 +46,7 @@ TEST_CASE("a style element's sheet is in the document's list before the next scr
 }
 
 TEST_CASE("an SVG style element in an HTML document makes a sheet, with its end tag or without one") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     CHECK(prHtmlPageLoad(page, "<svg><style>rect { fill: blue; }</style><rect/></svg>"
         "<svg><style>circle { fill: red; } circle { r: 1px; }<p>", "about:blank", nullptr) == PrStatus_Ok);
     PrCssStyleSheetList* list = prCssDocumentStyleSheets(prHtmlWindowDocument(prHtmlPageWindow(page)));
@@ -66,7 +71,7 @@ TEST_CASE("a style element outside a template makes a sheet when its type is emp
         }
         CHECK(prCssStyleSheetListStyleSheetAt(list, 3) == nullptr);
     };
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     CHECK(prHtmlPageLoad(page, source, "about:blank", nullptr) == PrStatus_Ok);
     checkSheets(prHtmlWindowDocument(prHtmlPageWindow(page)));
     prHtmlPageDestroy(page);

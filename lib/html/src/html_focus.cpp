@@ -101,6 +101,7 @@ void fireFocusEvent(PrDomElement* target, PrStringView type, bool bubbles, PrDom
     PrDomEventInit init = prDomEventInitDefault();
     init.bubbles = bubbles;
     init.composed = true;
+    init.timeStamp = domDocumentNow(target->document);
     PrDomFocusEvent* event = domEventCreate<PrDomFocusEvent>(type, init, PrDomEventKind_Focus);
     event->trusted = true;
     event->view = target->document->global;

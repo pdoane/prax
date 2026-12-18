@@ -35,9 +35,8 @@ TEST_CASE("merge: two paths compare, four merge, and anything else is refused") 
     CHECK(compare.old == "old.c");
     CHECK(compare.young == "new.c");
     Invocation merge;
-    REQUIRE(parsed({"--trace", "base.c", "local.c", "remote.c", "merged.c"}, &merge));
+    REQUIRE(parsed({"base.c", "local.c", "remote.c", "merged.c"}, &merge));
     CHECK(merge.task == Task_Merge);
-    CHECK(merge.trace);
     CHECK(merge.base == "base.c");
     CHECK(merge.left == "local.c");
     CHECK(merge.right == "remote.c");

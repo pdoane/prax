@@ -399,7 +399,7 @@ using namespace pr_impl;
     }
     PrAppEvent event{};
     event.kind = kind;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.tag = tag;
     event.modifiers = appKitModifiersOf(NSEvent.modifierFlags);
     [host deliver:event to:target];
@@ -425,7 +425,7 @@ using namespace pr_impl;
         return;
     PrAppEvent event{};
     event.kind = PrAppEventKind_StatusItem;
-    event.time = appKitUptime();
+    event.time = appKitNow();
     event.tag = self.tag;
     [host deliver:event to:nullptr];
 }

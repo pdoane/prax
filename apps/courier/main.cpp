@@ -104,6 +104,7 @@ struct CourierApp {
     Courier courier;
 
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
 
     PrNet* PR_NULLABLE net = nullptr;
@@ -248,9 +249,9 @@ bool openGpu(CourierApp& r) {
     return status == PrStatus_Ok;
 }
 
-void build(void* context, PrUi*, const PrUiRound* round) {
+void build(void* context, PrUi*, const PrUiRound*) {
     CourierApp& r = appOf(context);
-    buildCourier(r.courier, prKitWindow(r.kit, &r.chrome).content, r.extent, round->time);
+    buildCourier(r.courier, prKitWindow(r.kit, &r.chrome).content, r.extent);
 }
 
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
@@ -283,9 +284,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterPresent(r.gpu.presenter, &present);
     prTextureCacheTrim(r.textures);
     PrAppOutput output = prUiOutput(r.ui);
-    double next = prTextureCacheNextFrame(r.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(r.textures));
     return output;
 }
 
@@ -475,6 +474,7 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    r.clock = prAppClock(app);
     r.resources = prResourcesCreate(PrResourceBackend_Default);
     if (r.resources == nullptr) {
         printError("courier: the program has no resources\n");
@@ -506,7 +506,7 @@ bool start(void* context, PrApp* app) {
     r.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = r.shaper};
     r.tree = prLayoutTreeCreate(&treeDesc);
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    PrLayoutCompositorDesc compositorDesc{.clock = r.clock, .canvasFilled = true};
     r.compositor = prLayoutCompositorCreate(&compositorDesc);
     r.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = r.tree, .compositor = r.compositor};
@@ -519,6 +519,7 @@ bool start(void* context, PrApp* app) {
     c.kit = r.kit;
     c.ui = r.ui;
     c.app = r.app;
+    c.clock = r.clock;
     c.quit = [&r] { prAppStop(r.app); };
     // Draft text uses the system sans-serif font.
     PrFontFamily bodyFamily{.generic = PrFontGeneric_SansSerif};
@@ -575,7 +576,7 @@ bool start(void* context, PrApp* app) {
         }, new Wanted{.r = &r, .address = String(address), .privacy = privacy});
     };
 
-    r.net = prNetCreate(PrNetBackend_Default);
+    r.net = prNetCreate(PrNetBackend_Default, r.clock);
     r.tls = r.net != nullptr ? prTlsCreate(PrTlsBackend_Default, r.net) : nullptr;
     if (r.tls != nullptr) {
         PrHttpDesc http{.net = r.net, .tls = r.tls};
@@ -601,6 +602,7 @@ bool start(void* context, PrApp* app) {
     // The application's host serves Courier's commands, and observes the window that follows it.
     PrAppHostDesc appHost{
         .app = app,
+        .clock = r.clock,
         .name = "courier",
         .commands = c.commands,
         .net = r.net,
@@ -630,6 +632,7 @@ bool start(void* context, PrApp* app) {
     r.htmlReader = htmlReaderCreate(HtmlReaderDesc{
         .app = r.app,
         .window = r.window,
+        .clock = r.clock,
         .font = r.pageFont,
         .shaper = r.shaper,
         .compositor = r.compositor,

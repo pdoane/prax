@@ -38,10 +38,10 @@ void prHtmlSemanticsAppend(PrHtmlPage* page, PrSemanticTree* tree, PrSemanticNod
 // of the element; a focus focuses it; a new value focuses it, selects all of its text and types `value` over it; an
 // increment or a decrement presses the up or the down arrow in it; and a scroll into view scrolls it into the viewport.
 // The input is dispatched during the call, as events of `time`, on the clock that the application's events carry
-// (prAppNow). Returns false if no element of the document has the key, or the element is disabled, or an action at its
-// middle finds the middle outside the viewport.
+// (prAppClock). Returns false if no element of the document has the key, or the element is disabled, or an action at
+// its middle finds the middle outside the viewport.
 bool prHtmlSemanticsAct(PrHtmlPage* page, PrHtmlView* view, uint64_t key, PrSemanticActionFlags action, PrStringView value,
-    double time);
+    PrClockTime time);
 
 // Writes the role that the element takes in its document's semantic tree to `*role`: its node's role, or generic for an
 // element that adds no node of its own. Returns false if the element is presentational, as role none makes it.

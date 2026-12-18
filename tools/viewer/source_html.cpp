@@ -36,6 +36,7 @@
 #include "pr/tls.h"
 #include "pr/tls_select.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_resources.h"
 #include "tools/shell/capture_fetcher.h"
@@ -104,8 +105,13 @@ constexpr double kTaskBudget = 8;
 // The most that the page's HTTP cache holds.
 constexpr uint64_t kCacheBytes = uint64_t(64) << 20;
 
-// The app that the pages' event loops wake, or null for none.
+// The app whose clock the pages run on, and which their event loops wake, or null for none (htmlUseApp).
 PrApp* PR_NULLABLE wokenApp = nullptr;
+
+// Returns the clock that the pages, their fetches and their compositors run on: the app's, or else the system's.
+const PrClock* pagesClock() {
+    return wokenApp != nullptr ? prAppClock(wokenApp) : systemClock();
+}
 
 // The ports of WPT's server and of the third-party server, or zero without one.
 uint16_t wptHttp = 0;
@@ -160,7 +166,7 @@ void printReport(void* PR_NULLABLE, PrJsRealm*, PrStringView text) {
 
 // Returns the host of the page, before the script engine takes it. An iframe's page has the same host.
 PrHtmlHost pageHost(HtmlSource& html) {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(nullptr);
     host.context = &html;
     host.fetcher = html.fetcher;
     host.frame = [](void* PR_NULLABLE context, PrHtmlPage*, PrHtmlHost* child) {
@@ -228,7 +234,7 @@ HtmlSource::~HtmlSource() {
     prFontSetDestroy(fonts);
 }
 
-void htmlWake(PrApp* app) {
+void htmlUseApp(PrApp* app) {
     wokenApp = app;
 }
 
@@ -293,12 +299,19 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     h.compress = prCompressCodecSetCreateDefault();
     h.images = prImageCodecSetCreateDefault(h.compress);
 
-    h.net = prNetCreate(PrNetBackend_Default);
+    h.net = prNetCreate(PrNetBackend_Default, systemClock());
     h.tls = prTlsCreate(PrTlsBackend_Default, h.net);
     PrHttpDesc http{.net = h.net, .tls = h.tls};
     h.http = prHttpCreate(PrHttpBackend_Default, &http);
-    h.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);
-    PrFetchNetworkDesc fetch{.net = h.net, .http = h.http, .fs = systemFiles(), .compress = h.compress, .cache = h.cache};
+    h.cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed, systemClock());
+    PrFetchNetworkDesc fetch{
+        .net = h.net,
+        .clock = pagesClock(),
+        .http = h.http,
+        .fs = systemFiles(),
+        .compress = h.compress,
+        .cache = h.cache,
+    };
     h.network = prFetchNetworkCreate(PrFetchNetworkBackend_Default, &fetch);
     h.fetcher = h.network;
     std::string captured;
@@ -310,13 +323,12 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     PrHtmlStorageProviderDesc storage{.quotaBytes = kPrHtmlStorageQuotaBytes};
     h.localStorage = prHtmlStorageProviderCreate(&storage);
     h.sessionStorage = prHtmlStorageProviderCreate(&storage);
-    PrDomAgentOptions agentOptions = prDomAgentOptionsDefault();
-    h.agent = prDomAgentCreate(&agentOptions);
+    h.agent = prDomAgentCreate(pagesClock(), nullptr);
     // A task that another thread posts, as the network's responses are, wakes the app, whose next frame runs it.
     if (wokenApp != nullptr)
         prDomAgentSetWake(h.agent, [](void* PR_NULLABLE context) { prAppWake(static_cast<PrApp*>(context)); }, wokenApp);
     // The viewer calls a source from its own thread and from its panes' threads, one at a time, as a heap allows.
-    PrHtmlJsEngineDesc engine{.report = printReport, .console = printConsole};
+    PrHtmlJsEngineDesc engine{.clock = pagesClock(), .report = printReport, .console = printConsole};
     h.engine = prHtmlJsEngineCreate(&engine);
     prHtmlJsEngineSetTimeZone(h.engine, systemTimeZone());
     h.history = prHtmlSessionHistoryCreate();
@@ -324,7 +336,7 @@ std::shared_ptr<HtmlSource> loadHtml(const fs::path& path, const std::string& qu
     PrHtmlHost host = pageHost(h);
     PrHtmlHost scripted = prHtmlJsEngineHost(h.engine, &host, scripts);
     h.page = prHtmlPageCreate(&scripted);
-    PrLayoutCompositorDesc compositor{};
+    PrLayoutCompositorDesc compositor{.clock = pagesClock()};
     h.compositor = prLayoutCompositorCreate(&compositor);
     PrHtmlViewDesc view{.page = h.page, .compositor = h.compositor};
     h.view = prHtmlViewCreate(&view);
@@ -359,19 +371,15 @@ void htmlInput(HtmlSource& html, const PrAppEvent& event) {
     prHtmlViewEvent(html.view, &event);
 }
 
-PrAppOutput htmlOutput(HtmlSource& html, double time) {
+PrAppOutput htmlOutput(HtmlSource& html, PrClockTime time) {
     prHtmlViewSetTime(html.view, time);
     PrAppOutput output = prHtmlViewOutput(html.view);
     output.wantsFrame = output.wantsFrame || prLayoutCompositorWantsFrame(html.compositor);
     // A task of the event loop, and a scrollbar that fades, each want a frame at a known time.
-    auto earliest = [&](double at) {
-        if (at > 0 && (output.frameTime == 0 || at < output.frameTime))
-            output.frameTime = at;
-    };
     double delay = prDomAgentNextTaskDelay(html.agent);
     if (delay >= 0)
-        earliest(time + delay / 1000);
-    earliest(prLayoutCompositorFrameTime(html.compositor) / 1000);
+        output.frameTime = prClockTimeEarliest(output.frameTime, time + delay);
+    output.frameTime = prClockTimeEarliest(output.frameTime, prLayoutCompositorFrameTime(html.compositor));
     return output;
 }
 
@@ -419,7 +427,7 @@ bool printHtml(HtmlSource& html, const fs::path& out, PrDrawWriterBackend format
             if (output >= written.size())
                 written.resize(output + 1);
             written[output].append(reinterpret_cast<const char*>(data.data), data.size);
-        }, &outputs, nullptr);
+        }, &outputs);
     prDrawWriterDestroy(writer);
     setMedia(html);
     if (!ok) {

@@ -15,6 +15,7 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 
 #include "tools/harness/test.h"
@@ -48,7 +49,7 @@ struct FakeApp : PrApp {
     Array<FakeWindow*> windows;
     struct Timer {
         uint64_t tag;
-        double due;
+        PrClockTime due;
     };
     Array<Timer> timers;
     bool running;
@@ -66,10 +67,6 @@ void signal(FakeApp& fake, bool stop) {
         fake.woken = true;
     prConditionSignal(&fake.changed);
     prMutexUnlock(&fake.mutex);
-}
-
-double now() {
-    return prTimeMonotonicMilliseconds() / 1000;
 }
 
 void runFake(PrApp* app, PrAppHandler handler) {
@@ -90,7 +87,7 @@ void runFake(PrApp* app, PrAppHandler handler) {
                 handler.event(handler.context, app, &wake);
             }
             for (uint32_t i = 0; i < fake.timers.count();) {
-                if (fake.timers[i].due > now()) {
+                if (fake.timers[i].due > prClockNow(fake.clock)) {
                     ++i;
                     continue;
                 }
@@ -104,7 +101,11 @@ void runFake(PrApp* app, PrAppHandler handler) {
                 if (!window->frameRequested)
                     continue;
                 window->frameRequested = false;
-                PrAppFrame frame{.time = now(), .extent = {800, 600}, .display = prAppDisplayDefault()};
+                PrAppFrame frame{
+                    .time = prClockNow(fake.clock),
+                    .extent = {800, 600},
+                    .display = prAppDisplayDefault(),
+                };
                 if (!window->opened) {
                     window->opened = true;
                     window->handler.open(window->handler.context, window, &frame);
@@ -150,9 +151,9 @@ void createFake(FakeApp& fake) {
     fake.stopFn = [](PrApp* app) { signal(fakeOf(app), true); };
     fake.wakeFn = [](PrApp* app) { signal(fakeOf(app), false); };
     fake.cancelFn = [](PrApp*, void* PR_NULLABLE) {};
-    fake.nowFn = [](const PrApp*) { return now(); };
+    fake.clock = manualClock();
     fake.timerSetFn = [](PrApp* app, uint64_t tag, double delay, double) {
-        fakeOf(app).timers.push(FakeApp::Timer{tag, now() + delay});
+        fakeOf(app).timers.push(FakeApp::Timer{tag, prClockNow(app->clock) + delay});
     };
     fake.timerCancelFn = [](PrApp* app, uint64_t tag) {
         FakeApp& f = fakeOf(app);
@@ -177,7 +178,6 @@ void createFake(FakeApp& fake) {
 // the times of its frames.
 struct Seen {
     Array<String> events;
-    Array<double> deltas;
     uint32_t counted = 0;
     uint32_t pinged = 0;
     Array<String> acts;             // each action that the window's tree was asked for, as its address and action
@@ -214,14 +214,13 @@ void windowEvent(void* PR_NULLABLE context, PrAppWindow*, const PrAppEvent* even
 
 PrAppOutput windowFrame(void* PR_NULLABLE context, PrAppWindow*, const PrAppFrame* frame) {
     Seen& seen = static_cast<Test*>(context)->seen;
-    seen.deltas.push(frame->delta);
     seen.events.push(String(frame->drain ? "Frame drain" : "Frame"));
     return PrAppOutput{};
 }
 
 // Answers MCP calls over HTTP from the client's thread, each waited for.
 struct Client {
-    PrNet* net = prNetSocketsCreate();
+    PrNet* net = prNetSocketsCreate(manualClock());
     PrHttp* http = nullptr;
     String url;
     String token;
@@ -324,7 +323,6 @@ void runClient(void* PR_NULLABLE context) {
     test->replies.push(callTool(client, "app.input.key", R"({"chord":"Shift A"})"));
     test->replies.push(callTool(client, "app.input.click", R"({"x":10,"y":20})"));
     test->replies.push(callTool(client, "test.count"));
-    test->replies.push(callTool(client, "app.clock.step", R"({"frames":3})"));
     test->replies.push(callTool(client, "app.screenshot"));
     test->replies.push(callTool(client, "app.windows"));
     test->replies.push(callTool(client, "nothing.here"));
@@ -349,6 +347,7 @@ bool start(void* PR_NULLABLE context, PrApp* app) {
     Test* test = static_cast<Test*>(context);
     PrAppHostDesc hostCreate{
         .app = app,
+        .clock = manualClock(),
         .name = "host test",
         .version = "1",
         .commands = test->commands,
@@ -409,7 +408,7 @@ TEST_CASE("app host: the public header compiles as C") {
     CHECK(prTestAppHostCApi() == 0);
 }
 
-TEST_CASE("app host: an agent lists the commands as tools, calls them, injects input, steps the clock and captures") {
+TEST_CASE("app host: an agent lists the commands as tools, calls them, injects input and captures") {
     PrRawString temporary = prFileLocationPath(systemFiles(), PrFileLocation_Temporary);
     String directory = format("{}/prax_app_host_test", prRawStringView(&temporary));
     prRawStringReset(&temporary);
@@ -444,7 +443,7 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
         .context = &test,
     };
     prCommandRegistryAdd(test.windowCommands, &ping);
-    test.net = prNetSocketsCreate();
+    test.net = prNetSocketsCreate(manualClock());
     int status = prAppRun(&test.fake, PrAppHandler{
         .context = &test,
         .start = start,
@@ -463,7 +462,7 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
     prEnvironmentRemoveVariable("PR_AUTOMATION_DIRECTORY");
 
     const Array<String>& r = test.replies;
-    REQUIRE(r.count() == 16);
+    REQUIRE(r.count() == 15);
     auto has = [](const String& text, PrStringView part) { return prStringFind(text, part) < text.count(); };
     CHECK(r[0] == "host test");
     CHECK(has(r[1], R"("name":"app.screenshot")"));
@@ -490,29 +489,20 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
     CHECK(after("Frame drain", pointerUp) < after("Count", pointerUp));
     CHECK(after("Count", pointerUp) < events.count());
     CHECK(has(r[5], R"("structuredContent":{"count":2})"));
-    CHECK(has(r[6], R"("isError":false)"));
-    // Three frames in a row each moved the paused clock by one step.
-    bool stepped = false;
-    const Array<double>& deltas = test.seen.deltas;
-    for (uint32_t i = 0; i + 3 <= deltas.count() && !stepped; ++i) {
-        auto step = [](double delta) { return delta > 0.0166 && delta < 0.0167; };
-        stepped = step(deltas[i]) && step(deltas[i + 1]) && step(deltas[i + 2]);
-    }
-    CHECK(stepped);
-    CHECK(has(r[7], R"({"type":"image","data":"iVBORw0KGgo)"));
-    CHECK(has(r[7], R"("mimeType":"image/png")"));
-    CHECK(has(r[7], R"("structuredContent":{"width":4,"height":2})"));
-    CHECK(has(r[8], R"("title":"Host Test")"));
-    CHECK(has(r[9], R"("error":{"code":-32602)"));
+    CHECK(has(r[6], R"({"type":"image","data":"iVBORw0KGgo)"));
+    CHECK(has(r[6], R"("mimeType":"image/png")"));
+    CHECK(has(r[6], R"("structuredContent":{"width":4,"height":2})"));
+    CHECK(has(r[7], R"("title":"Host Test")"));
+    CHECK(has(r[8], R"("error":{"code":-32602)"));
     // A window's command is a tool too, which takes the window to run on, and runs there.
-    CHECK(has(r[10], R"("isError":false)"));
+    CHECK(has(r[9], R"("isError":false)"));
     CHECK(test.seen.pinged == 1);
     // The window's tree, and an action of one of its nodes by its address.
-    CHECK(has(r[11], R"("text":"application\n  button \"Go\" [press] @3\n")"));
-    CHECK(has(r[12], R"("isError":false)"));
+    CHECK(has(r[10], R"("text":"application\n  button \"Go\" [press] @3\n")"));
+    CHECK(has(r[11], R"("isError":false)"));
     CHECK(test.seen.acts == Array<String>({"3 press"}));
-    CHECK(has(r[13], R"("isError":true)"));
-    CHECK(has(r[14], R"("name":"window.ping")"));
-    CHECK(has(r[14], R"("window":{"type":"integer")"));
-    CHECK(has(r[15], R"("isError":false)"));
+    CHECK(has(r[12], R"("isError":true)"));
+    CHECK(has(r[13], R"("name":"window.ping")"));
+    CHECK(has(r[13], R"("window":{"type":"integer")"));
+    CHECK(has(r[14], R"("isError":false)"));
 }

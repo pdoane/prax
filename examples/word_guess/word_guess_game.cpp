@@ -31,11 +31,10 @@ void markGuess(const char* guess, const char* answer, Mark* out) {
 }
 
 void startGame(Game& game, uint32_t index) {
-    game = Game{.rejectedAt = -1};
+    game = Game{};
     PrStringView answer = answerAt(index % answerCount());
     for (uint32_t i = 0; i < kWordLength; ++i)
         game.answer[i] = char(answer.data[i] - 'a' + 'A');
-    game.submittedAt = -1;
 }
 
 bool startGameWith(Game& game, PrStringView answer, Span<const PrStringView> guesses) {
@@ -61,13 +60,13 @@ bool startGameWith(Game& game, PrStringView answer, Span<const PrStringView> gue
         game.answer[i] = upper(answer.data[i]);
     for (PrStringView guess : guesses) {
         for (uint32_t i = 0; i < kWordLength; ++i)
-            typeLetter(game, upper(guess.data[i]), 0);
-        submitGuess(game, 0);
+            typeLetter(game, upper(guess.data[i]), prClockTimeNone());
+        submitGuess(game, prClockTimeNone());
     }
     return true;
 }
 
-void typeLetter(Game& game, char letter, double time) {
+void typeLetter(Game& game, char letter, PrClockTime time) {
     if (game.outcome != Outcome_Playing || game.typed == kWordLength)
         return;
     game.typing[game.typed] = letter;
@@ -80,7 +79,7 @@ void eraseLetter(Game& game) {
         --game.typed;
 }
 
-Submit submitGuess(Game& game, double time) {
+Submit submitGuess(Game& game, PrClockTime time) {
     Submit result = Submit_Accepted;
     if (game.outcome != Outcome_Playing)
         result = Submit_Over;

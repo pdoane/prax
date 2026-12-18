@@ -29,7 +29,7 @@ constexpr uint32_t kReadChunkBytes = 16 * 1024;
 
 constexpr uint32_t kDefaultConnectionsPerOrigin = 6;
 
-constexpr double kDefaultTimeoutSeconds = 30;
+constexpr double kDefaultTimeoutMilliseconds = 30000;
 
 struct BuiltinHttp;
 struct Connection;
@@ -1099,7 +1099,7 @@ PrHttp* prHttpBuiltinCreate(const PrHttpDesc* desc) {
         http->hostRules.push(copied);
     }
     http->perOrigin = desc->connectionsPerOrigin != 0 ? desc->connectionsPerOrigin : kDefaultConnectionsPerOrigin;
-    http->timeout = desc->timeout > 0 ? desc->timeout : kDefaultTimeoutSeconds;
+    http->timeout = desc->timeout > 0 ? desc->timeout : kDefaultTimeoutMilliseconds;
     http->publicOnly = desc->publicOnly;
     return http;
 }

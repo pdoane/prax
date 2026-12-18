@@ -266,6 +266,7 @@ struct Example {
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
     PrCompressCodecSet* PR_NULLABLE compress = nullptr;
@@ -415,7 +416,7 @@ void reapWindows(Example& x) {
 // Sets the texture cache's time. If this window has already begun a frame since the last trim, trims the cache and
 // starts a new period for every window. If the trim cancelled a realization that was waiting, a window that has not
 // drawn since the last trim may have asked for it, and is asked for a frame.
-void beginWindowFrame(Example& x, Composed& w, double time) {
+void beginWindowFrame(Example& x, Composed& w, PrClockTime time) {
     prTextureCacheSetTime(x.textures, time);
     if (w.framed) {
         bool anyCancelled = prTextureCacheTrim(x.textures);
@@ -465,9 +466,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterPresent(w.presenter, &present);
     PrAppOutput output = prUiOutput(w.ui);
     // An animated image changes at a known time, so the window requests a frame for then.
-    double next = prTextureCacheNextFrame(x.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(x.textures));
     reapWindows(x);
     return output;
 }
@@ -519,8 +518,8 @@ PrStatus openComposed(void* PR_NULLABLE context, const WindowDesc& desc, Window*
     w->transparent = desc.window.transparent || desc.window.backdrop != PrAppWindowBackdrop_Opaque;
     PrLayoutTreeDesc treeDesc{.shaper = x.shaper};
     w->tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = x.clock, .canvasFilled = true};
     w->compositor = prLayoutCompositorCreate(&compositorDesc);
     w->list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = w->tree, .compositor = w->compositor};
@@ -596,12 +595,14 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    x.clock = prAppClock(app);
     x.resources = prResourcesCreate(PrResourceBackend_Default);
     x.compress = prCompressCodecSetCreateDefault();
     x.commands = prCommandRegistryCreate();
-    x.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    x.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, x.clock) : nullptr;
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = x.clock,
         .name = "app_features",
         .commands = x.commands,
         .net = x.net,

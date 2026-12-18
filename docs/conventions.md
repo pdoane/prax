@@ -253,7 +253,8 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   `kHashMissing`).
 - **Memory.** Use `alloc<T>`, `allocZeroed<T>`, and `prMemoryAlloc`/`prMemoryFree`. No `new`, `delete` or `<new>`, and
   no constructors or destructors in the implementation (`lint.py`, `destructor`). A class of core's with a constructor
-  or destructor is the managed layer's, and lint.py lists its header (`MANAGED`). A module's C++ layer
+  or destructor is the managed layer's, and lint.py lists its header (`MANAGED`). A scope that owns nothing and records
+  the end of its block, as profiling's (`PR_PERF_SCOPE`), may have a destructor (`SCOPE_DESTRUCTORS`). A module's C++ layer
   (`lib/<module>/cpp`) is an API for applications, so its classes own their state with constructors and destructors,
   and a library includes its headers only where lint.py approves (`cpp-layer-include`). Growable storage is a
   `RawArray`. Its elements are copied as bytes, and its owner resets it. Text is a `PrRawString`. Storage with a known

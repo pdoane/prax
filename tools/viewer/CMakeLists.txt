@@ -40,7 +40,7 @@ if (APPLE OR WIN32)
     if (APPLE)
         target_link_libraries(viewer_documents PRIVATE "-framework CoreGraphics")
     endif()
-    target_link_libraries(viewer_documents PRIVATE prax::file harness_files harness_resources)
+    target_link_libraries(viewer_documents PRIVATE prax::file harness_clock harness_files harness_resources)
 
     # The viewer: the documents, rendered by each renderer, beside its controls in Studio Kit.
     add_executable(viewer viewer.cpp ui.cpp)
@@ -56,7 +56,7 @@ if (APPLE OR WIN32)
     target_link_libraries(viewer PRIVATE prax::webview_select)
     target_link_libraries(viewer PRIVATE prax::draw_fragment)
     target_link_libraries(viewer PRIVATE prax::app_host prax::command prax::net_select)
-    target_link_libraries(viewer PRIVATE harness_files harness_resources)
+    target_link_libraries(viewer PRIVATE harness_clock harness_files harness_resources)
 
     # The tests of the viewer's own logic.
     add_executable(viewer_tests tests/test_source_html.cpp tests/test_zoom.cpp)

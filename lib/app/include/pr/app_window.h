@@ -9,6 +9,7 @@
 #include "pr/app_input.h"
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/geom.h"
 #include "pr/pixels.h"
@@ -199,8 +200,8 @@ typedef struct PrAppTitleBarRegion {
 // `safeArea` is the part of the content that is clear of the system's interface and of the display's shape, such as a
 // notch or a home indicator. `keyboard` is the part of the content that the on-screen keyboard covers, or empty.
 typedef struct PrAppFrame {
-    double time;                // seconds, from a monotonic clock
-    double delta;               // seconds since the window's previous frame, or zero for its first
+    PrClockTime time;           // on the application's clock (prAppClock)
+    double delta;               // milliseconds since the window's previous frame, or zero for its first
     PrVec2 extent;              // logical pixels
     PrAppDisplay display;
     PrAppUserPreferences preferences;
@@ -241,9 +242,9 @@ typedef struct PrAppOutput {
     PrRect textInput;
     PrAppWindow* PR_NULLABLE textInputWindow;
 
-    // The time of the next frame for content that changes on its own at a known time, on the clock of PrAppFrame::time.
-    // Zero means none. Each output replaces the previous one's time.
-    double frameTime;
+    // The time of the next frame for content that changes on its own at a known time, on the application's clock
+    // (prAppClock), or the absent time for none. Each output replaces the previous one's time.
+    PrClockTime frameTime;
 
     // The regions of a custom title bar, in the window's logical pixels. They replace the previous output's regions,
     // and the window copies them. Where regions overlap, the later one wins, so a control in a drag region is a Client

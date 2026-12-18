@@ -1,7 +1,7 @@
 # Surfaces, and immersive sessions that provide the surfaces of a headset's displays, through the backends that the
 # build enables, and their selector.
 pr_library(surface INCLUDE include src/surface.cpp)
-target_link_libraries(pr_surface PUBLIC prax::core prax::geom PRIVATE prax::core_cpp)
+target_link_libraries(pr_surface PUBLIC prax::clock prax::core prax::geom PRIVATE prax::core_cpp)
 if (EMSCRIPTEN)
     pr_js_library(pr_surface src/surface_web.js)
 endif()

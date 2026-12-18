@@ -5,6 +5,7 @@
 #include "pr/tls.h"
 #include "pr/tls_select.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/net_peer.h"
 
 #include "tools/harness/test.h"
@@ -98,7 +99,7 @@ bool open(Fixture* fixture, const Backend& backend) {
         FAIL("the tests of lib/tls need tools/harness/net_peer.py's servers: ./dev.sh test tls");
         return false;
     }
-    fixture->net = prNetSocketsCreate();
+    fixture->net = prNetSocketsCreate(manualClock());
     fixture->tls = prTlsCreate(backend.backend, fixture->net);
     fixture->anchor = prBlobBytes(fixture->peer.ca);
     return true;

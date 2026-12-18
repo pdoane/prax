@@ -801,7 +801,7 @@ PrLayoutNode prKitTooltip(PrKit* kit, PrLayoutNode anchor, PrKitTooltip tooltip)
     PrUi* ui = kit->ui;
     if (!prUiIsHovered(ui, anchor) || prUiIsPressed(ui, anchor, 0))
         return kPrLayoutNodeNone;
-    if (prUiHoverSeconds(ui, anchor) < kPrKitTooltipDelay) {
+    if (prUiHoverMilliseconds(ui, anchor) < kPrKitTooltipDelay) {
         // The rest of the delay is timed frame by frame. A host that draws only on input would stop short of it.
         prUiRequestFrame(ui);
         return kPrLayoutNodeNone;

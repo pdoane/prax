@@ -15,7 +15,7 @@ struct NetTimer {
     PrNet* net;
     PrNetTaskFn fn;
     void* PR_NULLABLE context;
-    double due;                     // while `set`
+    PrClockTime due;                // while `set`, on the network's clock
     uint64_t pass;                  // the pass of the timers (NetTimers::pass) during which it was last set
     bool set;
 };

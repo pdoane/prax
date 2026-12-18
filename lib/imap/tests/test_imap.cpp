@@ -4,7 +4,11 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -24,7 +28,7 @@ struct Fixture {
     bool destroyOnClose = false;
 
     Fixture() {
-        net = prNetNullCreate();
+        net = prNetNullCreate(manualClock());
         PrNetStream* clientEnd = nullptr;
         prNetNullCreatePair(net, onServer, this, nullptr, &server, &clientEnd);
         PrImapClientDesc desc = {.net = net, .stream = clientEnd, .event = onEvent, .context = this};
@@ -480,15 +484,15 @@ TEST_CASE("an IMAP client closes once its server stays silent past the timeout w
     // Silent before the greeting.
     {
         Fixture fixture;
-        prNetNullAdvance(fixture.net, 59);
+        prNetNullAdvance(fixture.net, 59000);
         CHECK(fixture.takeLog() == "");
-        prNetNullAdvance(fixture.net, 2);
+        prNetNullAdvance(fixture.net, 2000);
         CHECK(fixture.takeLog() == format("closed {}\n", uint32_t(PrNetError_TimedOut)));
     }
     Fixture fixture;
     fixture.serve("* OK [CAPABILITY IMAP4rev1 IDLE] ready\r\n");
     // With nothing in flight, the client waits on nothing.
-    prNetNullAdvance(fixture.net, 600);
+    prNetNullAdvance(fixture.net, 600000);
     CHECK(fixture.takeLog() == "* OK\n");
     prImapClientBegin(fixture.client, "FETCH");
     prImapClientAtom(fixture.client, "1:*");
@@ -496,7 +500,7 @@ TEST_CASE("an IMAP client closes once its server stays silent past the timeout w
     CHECK(fixture.take() == "A1 FETCH 1:*\r\n");
     // Each part of the answer starts the wait again.
     for (int i = 0; i < 3; ++i) {
-        prNetNullAdvance(fixture.net, 40);
+        prNetNullAdvance(fixture.net, 40000);
         fixture.serve("* 1 EXISTS\r\n");
     }
     fixture.serve("A1 OK done\r\n");
@@ -504,11 +508,11 @@ TEST_CASE("an IMAP client closes once its server stays silent past the timeout w
     // The server may stay silent through an IDLE, until the client ends it.
     prImapClientIdle(fixture.client);
     fixture.serve("+ idling\r\n");
-    prNetNullAdvance(fixture.net, 600);
+    prNetNullAdvance(fixture.net, 600000);
     CHECK(fixture.takeLog() == "");
     prImapClientIdleDone(fixture.client);
     CHECK(fixture.take() == "A2 IDLE\r\nDONE\r\n");
-    prNetNullAdvance(fixture.net, 61);
+    prNetNullAdvance(fixture.net, 61000);
     CHECK(fixture.takeLog() == format("closed {}\n", uint32_t(PrNetError_TimedOut)));
 }
 

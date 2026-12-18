@@ -27,8 +27,8 @@ double prAudioOutputLatency(PrAudioOutput* output) {
     return output->latencyFn(output);
 }
 
-double prAudioOutputNow(const PrAudioOutput* output) {
-    return output->nowFn != nullptr ? output->nowFn(output) : prTimeMonotonicMilliseconds();
+PrClockTime prAudioOutputNow(const PrAudioOutput* output) {
+    return output->nowFn != nullptr ? output->nowFn(output) : prClockNow(output->clock);
 }
 
 bool prAudioOutputIsHostPaced(const PrAudioOutput* output) {

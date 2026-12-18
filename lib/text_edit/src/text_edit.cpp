@@ -1053,12 +1053,14 @@ void prTextEditBufferSetHistory(PrTextEditBuffer* buffer, PrUndoHistory* PR_NULL
     buffer->history = history;
 }
 
-PrTextEditCaretBlink prTextEditCaretBlinkAt(double activity, double time) {
+PrTextEditCaretBlink prTextEditCaretBlinkAt(PrClockTime activity, PrClockTime time) {
     // A caret shows for half a second, then hides for half a second.
-    constexpr double kPartSeconds = 0.5;
+    constexpr double kPartMilliseconds = 500;
+    if (prClockTimeIsNone(activity))
+        activity = time;
     if (time < activity)
-        return PrTextEditCaretBlink{.on = true, .next = activity + kPartSeconds};
-    double part = prF64Floor((time - activity) / kPartSeconds);
+        return PrTextEditCaretBlink{.on = true, .next = activity + kPartMilliseconds};
+    double part = prF64Floor((time - activity) / kPartMilliseconds);
     bool on = part - 2 * prF64Floor(part / 2) == 0;
-    return PrTextEditCaretBlink{.on = on, .next = activity + (part + 1) * kPartSeconds};
+    return PrTextEditCaretBlink{.on = on, .next = activity + (part + 1) * kPartMilliseconds};
 }

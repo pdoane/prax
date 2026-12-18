@@ -94,7 +94,7 @@ constexpr UINT_PTR kTimerFrameAt = 2;
 
 // How often the display's headroom is read again, in seconds, while frames run. The headroom changes with the SDR
 // brightness that the user sets, which Windows announces to no window.
-constexpr double kDisplayRefreshSeconds = 1.0;
+constexpr double kDisplayRefreshMilliseconds = 1000;
 
 // The luminance of SDR white in nits that Windows assumes when it reports none.
 constexpr float kDefaultSdrWhiteNits = 80.0f;
@@ -321,6 +321,8 @@ struct Win32App : PrApp {
     // the first launch holds.
     RawArray<wchar_t> instanceName;
     HANDLE PR_NULLABLE instanceMutex;
+
+    PrClock eventClock;         // the application's clock (prAppClock): the platform's clock of events
 };
 
 // A window's state, after its function table (pr/app_backend.h).
@@ -362,10 +364,10 @@ struct Win32Window : PrAppWindow {
     bool framed;                // a frame ran
     bool inSizeMove;            // the user moves or resizes the window, in the system's modal loop
     bool composing;             // an input method composes text
-    double lastFrame;
+    PrClockTime lastFrame;
 
     // The last press, which the next continues as a multi-click by the system's settings.
-    double clickTime;
+    PrClockTime clickTime;
     POINT clickPoint;
     uint8_t clickButton;
     uint32_t clicks;
@@ -405,7 +407,7 @@ struct Win32Window : PrAppWindow {
     // The display that shows the window, as it was last read, and the DXGI objects that it was read from.
     PrAppDisplay display;
     HMONITOR monitor;
-    double displayRead;
+    PrClockTime displayRead;
     IDXGIFactory1* factory;
     IDXGIOutput6* output;
 
@@ -479,8 +481,12 @@ struct Win32Request {
 // Returns the application that a window belongs to.
 Win32App* appOf(const Win32Window* window);
 
-// Returns the time of the monotonic clock that events and frames report, in seconds.
-double win32SecondsNow();
+// Returns the time now on the clock that events and frames report, the application's clock (prAppClock): the
+// performance counter, as Windows' input and frame timing read it.
+PrClockTime win32Now();
+
+// Returns the system time now, on the calendar.
+PrTimeSystem win32SystemNow();
 
 // Ends a callback, and delivers the events that arrived during it, and those that arrive during their own delivery, in
 // order. The events of a run that stopped are dropped, and so are those of a window that closed (forgetWindow).

@@ -267,6 +267,7 @@ struct ProgressState {
     float memory = 0.62f;
     float budget = 11.2f;
     bool running = true;
+    PrClockTime bakeOrigin{};    // the round time that the bake's turns count from, or absent before the first round
 };
 
 // The collection's groups, and the assets in each.

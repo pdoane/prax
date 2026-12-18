@@ -6,6 +6,7 @@ int prTestXhrCApi(void);
 
 int prTestXhrCApi(void) {
     PrXhrProgressEventInit init = prXhrProgressEventInitDefault();
+    init.event.timeStamp = (PrClockTime){.milliseconds = 0, .clock = prClockIdNew()};
     init.loaded = 1;
     PrXhrProgressEvent* event = prXhrProgressEventCreate(PR_SV("progress"), &init);
     PrDomEvent* base = prXhrProgressEventAsEvent(event);

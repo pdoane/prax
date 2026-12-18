@@ -196,6 +196,7 @@ constexpr float kFirstAdvance = 8;
 // A view: its text, the height index, the window of rows and the scroll position.
 struct TextViewState {
     PrTextEditBuffer* buffer;
+    const PrClock* clock;           // times the work that runs for a budget (prTextViewRefine)
     PrTextEditView* edit;
     PrTextEditStream* stream;
     HeightIndex heights;
@@ -852,9 +853,10 @@ using namespace pr_impl;
 // C opaque types
 struct PrTextView : TextViewState {};
 
-PrTextView* prTextViewCreate(PrTextEditBuffer* buffer) {
+PrTextView* prTextViewCreate(PrTextEditBuffer* buffer, const PrClock* clock) {
     PrTextView* v = allocZeroed<PrTextView>();
     v->buffer = buffer;
+    v->clock = clock;
     v->edit = prTextEditViewCreate(buffer);
     v->stream = prTextEditStreamCreate(buffer);
     v->anchor = prTextEditAnchorCreate(buffer, 0, PrTextEditBias_Left);
@@ -1202,7 +1204,7 @@ bool prTextViewRefine(PrTextView* view, double milliseconds) {
     followEdits(v);
     if (!v->refining)
         return false;
-    double end = prTimeMonotonicMilliseconds() + milliseconds;
+    PrClockTime end = prClockNow(v->clock) + milliseconds;
     uint32_t lines = prTextEditBufferLineCount(v->buffer);
     bool changed = false;
     uint32_t line = v->refineLine;
@@ -1217,7 +1219,7 @@ bool prTextViewRefine(PrTextView* view, double milliseconds) {
                 changed = true;
             }
         }
-        if (prTimeMonotonicMilliseconds() >= end)
+        if (prClockNow(v->clock) >= end)
             break;
     }
     v->refineLine = line;

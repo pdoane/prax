@@ -7,7 +7,7 @@ pr_library(storage INCLUDE include
     src/storage_index.cpp
     src/storage_memory.cpp
 )
-target_link_libraries(pr_storage PUBLIC prax::core prax::file prax::task PRIVATE prax::core_cpp)
+target_link_libraries(pr_storage PUBLIC prax::core prax::clock prax::file prax::task PRIVATE prax::core_cpp)
 
 if (PR_DEVELOP)
     pr_module_tests(storage

@@ -25,9 +25,11 @@
 #endif
 
 #include "text_editor/src/text_editor_diff.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
 #include "tools/harness/test_files.h"
+#include "tools/harness/wait.h"
 
 #include "tools/harness/test.h"
 
@@ -38,9 +40,6 @@ using namespace harness;
 namespace pr_impl {
 
 namespace {
-
-// How long a test waits for a language server, in milliseconds.
-constexpr double kPatience = 10000;
 
 // An editor in a kit of its own. The kit is 800 by 600 px, and the editor fills it below `top` px of empty space.
 struct Editor {
@@ -65,6 +64,7 @@ struct Editor {
         PrTextEditorDesc desc{
             .ui = f.ui,
             .font = font,
+            .clock = manualClock(),
             .fs = systemFiles(),
             .launcher = launcher,
             .languages = languages,
@@ -97,15 +97,15 @@ struct Editor {
             f.frame();
     }
 
-    // Runs frames until `done` holds, or fails once the patience runs out.
+    // Runs frames until `done` holds.
     template <typename Done>
     void waitFor(Done done) {
-        double end = prTimeMonotonicMilliseconds() + kPatience;
-        while (!done()) {
-            REQUIRE(prTimeMonotonicMilliseconds() < end);
-            prThreadSleep(2);
+        waitUntil([&] {
+            if (done())
+                return true;
             settle();
-        }
+            return done();
+        });
     }
 
     void run(const char* id) {
@@ -137,7 +137,7 @@ struct Editor {
     }
 };
 
-// Writes `text` to a file of `name` in the binary's folder (harness::testFolder), and returns its path.
+// Writes `text` to a file of `name` in the binary's folder (testFolder), and returns its path.
 String writeFile(PrStringView name, PrStringView text) {
     String path = format("{}/{}", testFolder(), name);
     REQUIRE(prFileWrite(systemFiles(), path, prStringBytes(text)));

@@ -17,6 +17,7 @@
 #include "pr/text_harfbuzz.h"
 #include "pr/text_transform.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -59,8 +60,7 @@ struct Page {
         PrTextFontDesc defaultFontDesc{.set = fonts, .style = prFontStyleDefault()};
         defaultFont = prTextFontCreate(&defaultFontDesc);
         document = prHtmlDomParserParseFromString(nullptr, html, PrHtmlDomParserSupportedType_TextHtml);
-        PrDomAgentOptions agentOptions = prDomAgentOptionsDefault();
-        agent = prDomAgentCreate(&agentOptions);
+        agent = prDomAgentCreate(manualClock(), nullptr);
         uint32_t count = 0;
         const PrCssUserAgentSheet* sheets = prHtmlUserAgentSheets(&count);
         PrCssPresentationDesc desc{

@@ -219,6 +219,7 @@ void openCourier(Courier& c) {
             .ui = c.ui,
             .font = c.bodyFont,
             .app = c.app,
+            .clock = c.clock,
             .launcher = nullptr,
             .languages = nullptr,
             .commands = c.commands,
@@ -663,7 +664,7 @@ String repairText(PrStatus status, const PrMailStoreRepair& repair) {
     return text;
 }
 
-void buildCourier(Courier& c, PrLayoutNode root, PrVec2 extent, double time) {
+void buildCourier(Courier& c, PrLayoutNode root, PrVec2 extent) {
     if (c.choosingProfile) {
         buildProfileChoice(c, root);
         return;
@@ -724,7 +725,7 @@ void buildCourier(Courier& c, PrLayoutNode root, PrVec2 extent, double time) {
     // Reread the store at most once per round, to pick up all changes since the last read, such as downloaded bodies.
     if (c.stale)
         readStore(c);
-    autosaveDraft(c, time);
+    autosaveDraft(c);
     // The last frame's sender images have been drawn by now, so release them, and let the catalog evict the ones no
     // frame uses.
     for (const PrTextureSource* source : c.senderSources)

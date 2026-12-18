@@ -10,6 +10,7 @@ target_link_libraries(courier_mail PUBLIC prax::app prax::compress prax::credent
                                           prax::components_kit prax::text_editor prax::task prax::text
                                           prax::text_edit prax::texture prax::ui prax::core_cpp
                                    PRIVATE prax::net_null pr_warnings)
+target_link_libraries(courier_mail PUBLIC prax::clock)
 
 pr_app(courier main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)
 target_link_libraries(courier PRIVATE courier_mail prax::app prax::dns prax::draw prax::fetch prax::file prax::gpu

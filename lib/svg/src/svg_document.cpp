@@ -68,7 +68,7 @@ void readinessChanged(void* PR_NULLABLE context, PrDomDocument*) {
 // Fires load at an svg element (SVG2/interact.html#LoadEvent), which neither bubbles nor can be canceled.
 void fireLoad(void* data) {
     PrDomElement* svg = static_cast<PrDomElement*>(data);
-    domEventFire(svg, "load");
+    domEventFire(svg, "load", domDocumentNow(svg->document));
     domNodeRelease(svg);
 }
 

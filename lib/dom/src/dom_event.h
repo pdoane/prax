@@ -201,7 +201,7 @@ struct DomEvent {
 
     int32_t detail;                              // detail attribute of a UIEvent
     uint32_t which;                              // which attribute of a UIEvent, as its init gave it
-    double timeStamp;                            // in prTimeMonotonicMilliseconds()
+    PrClockTime timeStamp;                       // as its creator gave it (PrDomEventInit)
     PrDomEventKind kind;
     PrDomEventPhase phase;
     bool bubbles;
@@ -258,7 +258,7 @@ struct DomListeners {
 void domEventStart(PrDomEvent* event, PrDomEventKind kind);
 
 // Initializes a started event with the steps of its constructor (dom/#concept-event-constructor). The event is
-// untrusted.
+// untrusted. Every event has a time (PrDomEventInit::timeStamp).
 void domEventConstruct(PrDomEvent* event, PrStringView type, const PrDomEventInit& init);
 
 // Gives a TransitionEvent or an AnimationEvent its data.
@@ -303,9 +303,9 @@ bool domEventDispatch(PrDomEventTarget* target, PrDomEvent* event, PrDomEventTar
 // holds `target` and does not hold `other`. A null `other` is in no tree.
 PrDomEventTarget* PR_NULLABLE domRetarget(PrDomEventTarget* PR_NULLABLE target, PrDomEventTarget* PR_NULLABLE other);
 
-// Fires a new trusted event of `type` at `target` (dom/#concept-event-fire). Returns true if the event was not
-// canceled.
-bool domEventFire(PrDomEventTarget* target, PrStringView type, const PrDomEventInit& init = {},
+// Fires a new trusted event of `type` at `target` (dom/#concept-event-fire), created at `time`, on the clock of the
+// target's relevant global. Returns true if the event was not canceled.
+bool domEventFire(PrDomEventTarget* target, PrStringView type, PrClockTime time, PrDomEventInit init = {},
     PrDomEventTarget* PR_NULLABLE targetOverride = nullptr);
 
 // Frees the listeners and handlers, and releases the references that their callbacks hold.

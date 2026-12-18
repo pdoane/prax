@@ -7,6 +7,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/clock.h"
 #include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -45,10 +46,10 @@ void prAudioOutputStop(PrAudioOutput* output);
 // The time between a render call and the moment that its first sample is heard, in seconds.
 double prAudioOutputLatency(PrAudioOutput* output);
 
-// The time on the output's clock, in milliseconds. It is the system's monotonic clock (prTimeMonotonicMilliseconds)
-// unless the output keeps a clock of its own. During a render, the render's first frame is heard at this time plus the
+// The time of the output, on the clock that it was created with: the clock's time now, or for an output that its host
+// paces, the time up to which it has played. During a render, the render's first frame is heard at this time plus the
 // output's latency.
-double prAudioOutputNow(const PrAudioOutput* output);
+PrClockTime prAudioOutputNow(const PrAudioOutput* output);
 
 // Returns true if the output renders on its host's thread as the host advances it, rather than in real time on a thread
 // of its own. A render of such an output may wait for what it plays, so what it renders does not depend on how fast its

@@ -4,11 +4,10 @@
 // device, a texture cache for the terminals' images and for SVG and bitmap glyphs such as emoji, the layout tree and
 // compositor, the UI context and the kit, and Scribe's interface, whose text is set in the window's monospace font.
 //
-// Usage: scribe [--trace] [--debug program] [file | --diff old new]
+// Usage: scribe [--debug program] [file | --diff old new]
 //
 // --diff shows the comparison of two files, each editable. --debug makes lldb-dap the debugger, which launches
-// `program` (Debug > Start or Continue Debugging). --trace prints each frame that takes long, by its phases, each long
-// gap between frames, and how long input waited for the frame that took it, all in milliseconds.
+// `program` (Debug > Start or Continue Debugging).
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -53,10 +52,6 @@ using namespace scribe;
 
 namespace {
 
-// How long a frame takes, or how long a gap or input's wait lasts, for --trace to report it, in milliseconds.
-constexpr double kTraceSlowFrame = 16;
-constexpr double kTraceLongGap = 100;
-
 // The GPU objects that the window renders with: the device, its renderer, the display shader and the window's
 // presenter. They are created once the device is ready. If the device is lost, all of them are destroyed and created
 // again on a new device. The texture cache realizes textures on the device while the device exists.
@@ -69,21 +64,20 @@ struct Gpu {
 
 // What the command line asks for, the editor that it opens, and everything main composes for its window. `chrome` holds
 // the title bar, safe area and backdrop that the last frame reported, for the round that builds the window's root
-// (prKitWindow). `pool` creates the GPU device, so that the window shows before the device is ready. For --trace,
-// `lastFrame` is when the last frame ended, and `firstEvent` is when the oldest event that no frame has taken arrived.
+// (prKitWindow). `pool` creates the GPU device, so that the window shows before the device is ready.
 struct ScribeApp {
     Scribe scribe;
     PrStringView path;
     PrStringView compared;          // the old file of --diff
     PrStringView debuggee;          // the program of --debug
     bool diff = false;
-    bool tracing = false;
 
     PrApp* app = nullptr;
     PrCommandRegistry* commands = nullptr;
     PrNet* PR_NULLABLE net = nullptr;           // only while automation is asked for
     PrAppHost* host = nullptr;
     PrFileSystem* PR_NULLABLE files = nullptr;
+    PrClock* PR_NULLABLE clock = nullptr;
     PrResources* PR_NULLABLE resources = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrTaskPool* PR_NULLABLE pool = nullptr;
@@ -102,8 +96,6 @@ struct ScribeApp {
     Gpu gpu;
     PrKitWindow chrome{};
     PrVec2 extent{};                // the viewport extent of the last frame, in px
-    PrTimePerf lastFrame{};
-    PrTimePerf firstEvent{};
 };
 
 ScribeApp& appOf(void* context) {
@@ -182,46 +174,27 @@ void build(void* context, PrUi*, const PrUiRound*) {
     buildScribe(r.scribe, prKitWindow(r.kit, &r.chrome).content, r.extent);
 }
 
-// Prints the times of a frame that took long, by its phases, or that came after a long gap or long after input arrived,
-// in milliseconds.
-void trace(const ScribeApp& r, PrTimePerf started, PrTimePerf waited, uint32_t rounds, PrTimePerf built, PrTimePerf played,
-        PrTimePerf ended) {
-    double total = prTimePerfMilliseconds(started, ended);
-    double gap = r.lastFrame.ticks != 0 ? prTimePerfMilliseconds(r.lastFrame, started) : 0;
-    double input = r.firstEvent.ticks != 0 ? prTimePerfMilliseconds(r.firstEvent, started) : 0;
-    if (total <= kTraceSlowFrame && gap <= kTraceLongGap && input <= kTraceLongGap)
-        return;
-    printError("frame {:.0f}x{:.0f}: total {:.1f} (wait {:.1f}, rounds {} {:.1f}, play {:.1f}, render {:.1f}), "
-        "gap {:.1f}, input waited {:.1f}\n", r.extent.x, r.extent.y, total, prTimePerfMilliseconds(started, waited),
-        rounds, prTimePerfMilliseconds(waited, built), prTimePerfMilliseconds(built, played),
-        prTimePerfMilliseconds(played, ended), gap, input);
-}
-
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color. Each window frame is also a frame of the texture cache, and an animated image
 // requests a frame for its next picture.
 PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     ScribeApp& r = appOf(context);
-    PrTimePerf started = prTimePerfNow();
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(r))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(r.gpu.presenter);
-    PrTimePerf waited = prTimePerfNow();
     prTextureCacheSetTime(r.textures, f->time);
     prKitSetStudioPalette(r.kit, f->preferences.colorScheme);
     r.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     r.extent = f->extent;
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
-    uint32_t rounds = prUiFrame(r.ui, &desc, build, &r);
+    prUiFrame(r.ui, &desc, build, &r);
     if (afterLayout(r.scribe))
         prUiRequestFrame(r.ui);
-    PrTimePerf built = prTimePerfNow();
     float ratio = f->display.pixelRatio;
     prDrawListClear(r.list);
     PrColor16 canvas = prLayoutCompositorPlay(r.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), r.list);
-    PrTimePerf played = prTimePerfNow();
     PrDrawPresentDesc present{
         .list = r.list,
         .extent = prAppFrameTargetExtent(f),
@@ -232,15 +205,8 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(r.textures);
-    PrTimePerf ended = prTimePerfNow();
-    if (r.tracing)
-        trace(r, started, waited, rounds, built, played, ended);
-    r.lastFrame = ended;
-    r.firstEvent = PrTimePerf{};
     PrAppOutput output = prUiOutput(r.ui);
-    double next = prTextureCacheNextFrame(r.textures);
-    if (next != 0 && (output.frameTime == 0 || next < output.frameTime))
-        output.frameTime = next;
+    output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(r.textures));
     return output;
 }
 
@@ -252,8 +218,6 @@ bool open(void*, PrAppWindow* window, const PrAppFrame*) {
 // Passes the event to the UI context. A request to close the window stops Scribe.
 void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     ScribeApp& r = appOf(context);
-    if (r.firstEvent.ticks == 0)
-        r.firstEvent = prTimePerfNow();
     if (e->kind == PrAppEventKind_CloseRequested) {
         prAppStop(r.app);
         return;
@@ -284,6 +248,7 @@ bool start(void* context, PrApp* app) {
         prAppExit(app, 1);
         return false;
     }
+    r.clock = prAppClock(app);
     r.resources = prResourcesCreate(PrResourceBackend_Default);
     if (r.resources == nullptr) {
         printError("scribe: the program has no resources\n");
@@ -292,9 +257,10 @@ bool start(void* context, PrApp* app) {
     }
     r.compress = prCompressCodecSetCreateDefault();
     r.commands = prCommandRegistryCreate();
-    r.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default) : nullptr;
+    r.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, r.clock) : nullptr;
     PrAppHostDesc hostDesc{
         .app = app,
+        .clock = r.clock,
         .name = "scribe",
         .commands = r.commands,
         .net = r.net,
@@ -326,8 +292,8 @@ bool start(void* context, PrApp* app) {
     r.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = r.shaper};
     r.tree = prLayoutTreeCreate(&treeDesc);
-    // The compositor's clock is the monotonic clock in milliseconds, the clock that PrAppFrame::time counts in seconds.
-    PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+    // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
+    PrLayoutCompositorDesc compositorDesc{.clock = r.clock, .canvasFilled = true};
     r.compositor = prLayoutCompositorCreate(&compositorDesc);
     r.list = prDrawListCreate();
     PrUiDesc uiDesc{.tree = r.tree, .compositor = r.compositor};
@@ -346,6 +312,7 @@ bool start(void* context, PrApp* app) {
     s.kit = r.kit;
     s.ui = r.ui;
     s.app = r.app;
+    s.clock = r.clock;
     s.commands = r.commands;
     s.fs = r.files;
     openEditor(s);
@@ -424,9 +391,7 @@ int main(int argc, char** argv) {
     static ScribeApp r;
     for (int i = 1; i < argc; ++i) {
         PrStringView argument = argv[i];
-        if (argument == "--trace") {
-            r.tracing = true;
-        } else if (argument == "--debug" && i + 1 < argc) {
+        if (argument == "--debug" && i + 1 < argc) {
             r.debuggee = argv[++i];
         } else if (argument == "--diff" && i + 2 < argc) {
             r.diff = true;
@@ -435,7 +400,7 @@ int main(int argc, char** argv) {
         } else if (r.path.isEmpty()) {
             r.path = argument;
         } else {
-            printError("usage: scribe [--trace] [--debug program] [file | --diff old new]\n");
+            printError("usage: scribe [--debug program] [file | --diff old new]\n");
             return 2;
         }
     }

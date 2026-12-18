@@ -20,6 +20,8 @@
 #include "pr/text_buffer.h"
 
 #include "tools/harness/harness.h"
+#include "tools/harness/harness_clock.h"
+#include "tools/harness/html_host.h"
 
 using namespace harness;
 using namespace pr_impl;
@@ -462,7 +464,7 @@ int main(int argc, char** argv) {
     PrTextBuffer html = {};
     markup(&html, 3, 10);
 
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     prHtmlPageLoad(page, "<!doctype html><body>", "about:blank", nullptr);
     Work work = {};
     work.document = prHtmlWindowDocument(prHtmlPageWindow(page));

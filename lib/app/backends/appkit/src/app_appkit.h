@@ -82,7 +82,7 @@ PR_ASSUME_NONNULL_BEGIN
 @property(nonatomic, strong) NSTimer* PR_NULLABLE timer;        // a headless window's frame
 @property(nonatomic, strong) NSTimer* PR_NULLABLE frameTimer;   // the frame at the time that the last frame asked for
 @property(nonatomic) BOOL frameRequested;
-@property(nonatomic) double lastFrame;
+@property(nonatomic) PrClockTime lastFrame;
 @property(nonatomic) BOOL eraser;   // the pen near the tablet points its eraser at it
 
 // The state to take once the window leaves fullscreen, which AppKit does in steps, or Fullscreen for none.
@@ -150,10 +150,10 @@ PR_ASSUME_NONNULL_BEGIN
 - (void)place;
 - (void)setSecureInput:(BOOL)secure;
 - (void)frame;
-- (PrAppFrame)frameAt:(double)now;
+- (PrAppFrame)frameAt:(PrClockTime)now;
 - (void)requestFrame;
 - (void)requestUnpacedFrame;
-- (void)requestFrameAt:(double)time;
+- (void)requestFrameAt:(PrClockTime)time;
 - (void)pointerAt:(PrVec2)position;
 - (void)pointerDown:(uint8_t)button;
 - (BOOL)pointerUp:(uint8_t)button;
@@ -348,6 +348,8 @@ struct AppKitApp : PrApp {
     // application fills. An empty label that is computed means the key's name.
     mutable PrRawString keyLabels[PrAppKeyCode_Count];
     mutable bool keyLabeled[PrAppKeyCode_Count];
+
+    PrClock eventClock;         // the application's clock (prAppClock): the platform's clock of events
 };
 
 // A window's state, after its function table (pr/app_backend.h).
@@ -380,8 +382,12 @@ struct AppKitMacKey {
 PrAppKitHost* appKitHostOf(const PrApp* app);
 PrAppKitWindow* appKitObjectOf(const PrAppWindow* window);
 
-// Returns the seconds since the system started, the clock of AppKit's events.
-double appKitUptime();
+// Returns the time now on the application's clock (prAppClock): AppKit's clock of events, the seconds since the system
+// started, which every application of the process shares.
+PrClockTime appKitNow();
+
+// Returns the time on the application's clock of an AppKit timestamp, in seconds since the system started.
+PrClockTime appKitTime(NSTimeInterval timestamp);
 
 // Returns true if the process runs from an application bundle. In any other process, the notification center raises an
 // exception, even if the executable embeds an Info.plist with a bundle identifier. The older NSUserNotificationCenter

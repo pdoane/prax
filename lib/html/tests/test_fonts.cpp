@@ -16,7 +16,9 @@
 #include "css/src/css_presentation.h"
 #include "css/src/css_root.h"
 #include "html/tests/support/html_test_fetch.h"
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
+#include "tools/harness/html_host.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -100,7 +102,7 @@ struct Served {
     PrTextFont* defaultFont = nullptr;
     Array<String> fetched;      // the files fetched, in order
     bool hold = false;          // if true, fetches wait until release() answers them
-    TestFetcher fetcher;
+    TestFetcher fetcher{manualClock()};
 
     Served() {
         gServedNet = fetcher.net;
@@ -164,7 +166,7 @@ struct Served {
     // Creates a browsing context that has loaded `html`. If `decompress` is false, the host gives no codec. If
     // `presentation` is false, it gives no font or shaper, so the document has no presentation.
     PrHtmlPage* load(PrStringView html, bool decompress = true, bool presentation = true) {
-        PrHtmlHost host = prHtmlHostDefault();
+        PrHtmlHost host = prHtmlHostDefault(manualClock());
         host.context = this;
         host.font = presentation ? defaultFont : nullptr;
         host.shaper = presentation ? shaper : nullptr;
@@ -270,7 +272,7 @@ void verifyUpdate(PrHtmlPage* page) {
 using namespace pr_impl;
 
 TEST_CASE("a style sheet's @font-face rules are the document's faces, before those added") {
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     String source = format("<style>@font-face {{ font-family: A; src: {}; }} @layer x {{ @font-face {{ font-family: B; "
         "src: url(b) }} }} @media print {{ @font-face {{ font-family: C; src: url(c) }} }}</style>", fontUrl());
     CHECK(prHtmlPageLoad(page, source, "about:blank", nullptr) == PrStatus_Ok);
@@ -307,7 +309,7 @@ TEST_CASE("a face loads in a task, and its set switches to loading and back") {
         },
         &heard,
     };
-    PrHtmlPage* page = prHtmlPageCreate(nullptr);
+    PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     CHECK(prHtmlPageLoad(page, "<p>text", "about:blank", nullptr) == PrStatus_Ok);
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
     prCssDocumentSetFontCallback(document, &callback);
@@ -357,6 +359,7 @@ TEST_CASE("a family that is no name as written is a string") {
 TEST_CASE("a FontFaceSetLoadEvent holds the faces it names") {
     PrCssFontFace* face = prCssFontFaceCreate("A", "url(a)", nullptr);
     PrCssFontFaceSetLoadEventInit init = prCssFontFaceSetLoadEventInitDefault();
+    init.event.timeStamp = manualTime(0);
     init.fontfaces = &face;
     init.count = 1;
     PrCssFontFaceSetLoadEvent* event = prCssFontFaceSetLoadEventCreate("loadingdone", &init);

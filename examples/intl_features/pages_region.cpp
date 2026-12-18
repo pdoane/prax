@@ -173,7 +173,7 @@ void pageRegion(Features& f, UiBuilder& ui, PrLayoutNode page) {
 }
 
 void pageTimeZones(Features& f, UiBuilder& ui, PrLayoutNode page) {
-    int64_t now = prTimeSystemToUnixSeconds(prTimeSystemNow());
+    int64_t now = prTimeSystemToUnixSeconds(prClockSystemNow(f.clock));
 
     UiElement local = section(ui, page, "Local");
     PrTimeZone here = f.localZone;

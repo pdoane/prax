@@ -33,7 +33,8 @@ void deliver(void* data) {
             port->queue.count = 0;
             port->queueHead = 0;
         }
-        htmlFireMessage(prHtmlMessagePortAsEventTarget(port), &message, prRawStringEmpty(), nullptr);
+        htmlFireMessage(prHtmlMessagePortAsEventTarget(port), htmlWindowClockNow(port->window), &message,
+            prRawStringEmpty(), nullptr);
     }
     deliveryEnded(port);
 }
@@ -95,9 +96,11 @@ void htmlMessageReset(HtmlMessage* message) {
     message->ports.reset();
 }
 
-void htmlFireMessage(PrDomEventTarget* target, HtmlMessage* message, PrRawString origin, PrHtmlWindow* PR_NULLABLE source) {
-    PrHtmlMessageEvent* event =
-        domEventCreate<PrHtmlMessageEvent>("message", prDomEventInitDefault(), PrDomEventKind_Message);
+void htmlFireMessage(PrDomEventTarget* target, PrClockTime time, HtmlMessage* message, PrRawString origin,
+        PrHtmlWindow* PR_NULLABLE source) {
+    PrDomEventInit init = prDomEventInitDefault();
+    init.timeStamp = time;
+    PrHtmlMessageEvent* event = domEventCreate<PrHtmlMessageEvent>("message", init, PrDomEventKind_Message);
     event->trusted = true;
     event->message = allocZeroed<DomMessageEventData>();
     event->message->data = message->data;

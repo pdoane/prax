@@ -8,6 +8,7 @@
 #pragma once
 
 #include "pr/app.h"
+#include "pr/clock.h"
 #include "pr/intl.h"
 #include "pr/intl_collator.h"
 #include "pr/intl_date_format.h"
@@ -53,6 +54,7 @@ typedef uint32_t Page;
 // The model: the locale, the page, and what each page's controls hold.
 struct Features {
     PrApp* PR_NULLABLE app = nullptr;
+    const PrClock* PR_NULLABLE clock = nullptr;     // the clock that the pages read the time from
 
     // The local time zone as it was at the start or at the latest TimeZoneChanged event (refreshTimeZone).
     PrTimeZone localZone = PrTimeZone_UTC;

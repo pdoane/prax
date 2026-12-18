@@ -321,10 +321,6 @@ void printReport(void* PR_NULLABLE, PrJsRealm*, PrStringView text) {
     printError("agent_harness: visual: {}\n", text);
 }
 
-double now(void* PR_NULLABLE) {
-    return prTimeMonotonicMilliseconds();
-}
-
 PrDomNode* nodeOf(PrDomElement* element) {
     return prDomElementAsNode(element);
 }
@@ -343,17 +339,27 @@ PrDomElement* decorated(PrDomElement* element, PrStringView className, PrStringV
 // ---------------------------------------------------------------------------------------------------------------------
 // The page
 
-Conversation::Conversation() : agent(prDomAgentCreate(nullptr)), display(prAppDisplayDefault()),
-        preferences(prAppUserPreferencesDefault()), json(prJsonCreate()) {
+Conversation::Conversation() : display(prAppDisplayDefault()), preferences(prAppUserPreferencesDefault()),
+        json(prJsonCreate()) {}
+
+Conversation::~Conversation() {
+    stop();
+    prJsonDestroy(json);
+}
+
+void Conversation::start(PrClock* pageClock) {
+    stop();
+    clock = pageClock;
+    agent = prDomAgentCreate(clock, nullptr);
     // A task that a fetch posts from the network's loop wakes the host to run it.
     prDomAgentSetWake(agent, [](void* PR_NULLABLE context) {
         Conversation* c = static_cast<Conversation*>(context);
         if (c->wake != nullptr)
             c->wake(c->hostContext);
     }, this);
-    net = prNetCreate(PrNetBackend_Default);
+    net = prNetCreate(PrNetBackend_Default, clock);
     tls = net != nullptr ? prTlsCreate(PrTlsBackend_Default, net) : nullptr;
-    cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed);
+    cache = prStorageMemoryCreate(kCacheBytes, PrStorageEviction_LeastRecentlyUsed, clock);
     if (net != nullptr) {
         PrHttpDesc httpDesc{.net = net, .tls = tls};
         http = prHttpCreate(PrHttpBackend_Default, &httpDesc);
@@ -363,9 +369,10 @@ Conversation::Conversation() : agent(prDomAgentCreate(nullptr)), display(prAppDi
 }
 
 // The fetchers and HTTP are freed on the network's loop.
-Conversation::~Conversation() {
+void Conversation::stop() {
     destroyPage();
     prDomAgentDestroy(agent);
+    agent = nullptr;
     if (net != nullptr) {
         auto destroyOnLoop = [&] {
             prFetchNetworkDestroy(network);
@@ -373,10 +380,15 @@ Conversation::~Conversation() {
         };
         prNetPostBlocking(net, PR_SCOPED_CALLBACK(destroyOnLoop));
     }
+    network = nullptr;
+    http = nullptr;
     prTlsDestroy(tls);
+    tls = nullptr;
     prNetDestroy(net);
+    net = nullptr;
     prStorageDestroy(cache);
-    prJsonDestroy(json);
+    cache = nullptr;
+    clock = nullptr;
 }
 
 void Conversation::closePage() {
@@ -410,15 +422,14 @@ void Conversation::setHost(ConversationWakeFn wakeFn, ConversationReplyFn replyF
 
 void Conversation::makePage() {
     // The visuals see what a browser's pages see. They reach the conversation by postMessage alone.
-    PrHtmlJsEngineDesc engineDesc{.report = printReport, .console = printConsole};
+    PrHtmlJsEngineDesc engineDesc{.clock = clock, .report = printReport, .console = printConsole};
     engine = prHtmlJsEngineCreate(&engineDesc);
     prHtmlJsEngineSetTimeZone(engine, timeZone);
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(nullptr);
     host.context = this;
     host.agent = agent;
     host.font = font;
     host.shaper = shaper;
-    host.now = now;
     host.renderer = renderer;
     host.fetcher = network;
     // The page runs no script. Its iframes, the visuals, run theirs in the engine, as far as their sandbox allows.
@@ -466,7 +477,7 @@ void Conversation::makePage() {
     // The window's tree draws the canvas beneath the page, so the page draws none. In a window, the page fills the slot
     // that place makes, for the conversation's embed.
     if (compositor == nullptr) {
-        PrLayoutCompositorDesc compositorDesc{.canvasFilled = true};
+        PrLayoutCompositorDesc compositorDesc{.clock = clock, .canvasFilled = true};
         own = prLayoutCompositorCreate(&compositorDesc);
         compositor = own;
     }

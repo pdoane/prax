@@ -9,7 +9,11 @@
 #include "pr/layout_tree.h"
 #include "pr/ui.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -21,7 +25,11 @@ struct UiFixture {
     PrLayoutTree* tree;
     PrLayoutCompositor* compositor;     // presents the tree, on the fixture's clock
     PrUi* ui;
-    double time = 0;
+    double time = 0;                    // in milliseconds
+    VariableClock clock{&time};
+
+    // Returns the time of the fixture's clock now.
+    PrClockTime now() const { return prClockNow(&clock); }
     PrLayoutNode root = kPrLayoutNodeNone;
     PrUiViewport viewport = kPrUiViewportMain;     // the viewport that the queued input comes from
     PrAppUserPreferences preferences{};            // scrollbars that take no room, unless a test sets otherwise
@@ -35,10 +43,7 @@ struct UiFixture {
     UiFixture() {
         PrLayoutTreeDesc desc{.targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
-        PrLayoutCompositorDesc compositorDesc{
-            .context = this,
-            .now = [](void* PR_NULLABLE context) { return static_cast<UiFixture*>(context)->time * 1000; },
-        };
+        PrLayoutCompositorDesc compositorDesc{.context = this, .clock = &clock};
         compositor = prLayoutCompositorCreate(&compositorDesc);
         PrUiDesc uiDesc{.tree = tree, .compositor = compositor};
         ui = prUiCreate(&uiDesc);
@@ -50,9 +55,9 @@ struct UiFixture {
         prLayoutTreeDestroy(tree);
     }
 
-    // Runs a frame of at most `rounds` rounds, `delta` seconds after the previous frame. Each round declares a root and
-    // calls the test's build function. Returns the number of rounds run.
-    uint32_t frame(double delta = 1.0 / 60, uint32_t rounds = 4) {
+    // Runs a frame of at most `rounds` rounds, `delta` milliseconds after the previous frame. Each round declares a
+    // root and calls the test's build function. Returns the number of rounds run.
+    uint32_t frame(double delta = 1000.0 / 60, uint32_t rounds = 4) {
         uint32_t ran = run(delta, rounds);
         if (!allowsDuplicates)
             CHECK(prLayoutTreeDuplicateKeys(tree, nullptr, 0) == 0);
@@ -63,7 +68,7 @@ struct UiFixture {
     uint32_t run(double delta, uint32_t rounds) {
         time += delta;
         PrUiFrameDesc desc{
-            .time = time,
+            .time = now(),
             .delta = delta,
             .extent = PrVec2{800, 600},
             .drain = drain,
@@ -150,7 +155,7 @@ struct UiFixture {
     }
 
     void push(PrAppEvent event) {
-        event.time = time;
+        event.time = now();
         prUiPushEvent(ui, viewport, &event);
     }
     void move(float x, float y) {
@@ -181,7 +186,7 @@ struct UiFixture {
     void wheel(float x, float y, float dx, float dy, PrAppScrollPhase phase = PrAppScrollPhase_None) {
         push(PrAppEvent{
             .kind = PrAppEventKind_Scroll,
-            .time = time,
+            .time = now(),
             .scroll = {.position = PrVec2{x, y}, .delta = PrVec2{dx, dy}, .phase = phase},
         });
     }

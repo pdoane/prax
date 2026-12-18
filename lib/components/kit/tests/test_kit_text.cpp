@@ -377,16 +377,16 @@ TEST_CASE("the caret blinks while the field has focus, and holds still if the us
     Edited e("abc");
     e.focus();
     CHECK(!prLayoutTreeCaretsHidden(e.f.tree));
-    CHECK(prUiOutput(e.f.ui).frameTime != 0);
+    CHECK(!prClockTimeIsNone(prUiOutput(e.f.ui).frameTime));
     CHECK_FALSE(prUiOutput(e.f.ui).wantsFrame);
-    e.f.frame(0.6);
+    e.f.frame(600);
     CHECK(prLayoutTreeCaretsHidden(e.f.tree));
-    e.f.frame(0.5);
+    e.f.frame(500);
     CHECK(!prLayoutTreeCaretsHidden(e.f.tree));
     e.f.preferences.reducedMotion = true;
-    e.f.frame(0.6);
+    e.f.frame(600);
     CHECK(!prLayoutTreeCaretsHidden(e.f.tree));
-    CHECK(prUiOutput(e.f.ui).frameTime == 0);
+    CHECK(prClockTimeIsNone(prUiOutput(e.f.ui).frameTime));
 }
 
 TEST_CASE("Return inserts a line feed in a text area, and Up and Down move between its lines") {

@@ -16,6 +16,7 @@
 #include "pr/app.h"
 #include "pr/app_keymap.h"
 #include "pr/array.h"
+#include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/function.h"
 #include "pr/image.h"
@@ -242,6 +243,7 @@ struct Courier {
     PrUi* PR_NULLABLE ui = nullptr;
     PrApp* PR_NULLABLE app = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;      // the window that owns file dialogs
+    const PrClock* PR_NULLABLE clock = nullptr;     // dates drafts and problems and paces autosaves; set by the owner
     Formats formats;
 
     // The profile, whose accounts and settings the interface shows, changes and saves (saveProfile), and the store that
@@ -336,7 +338,7 @@ struct Courier {
     uint64_t draftGeneration = 0;       // counts drafts, so a file read late attaches to its own
     uint32_t attaching = 0;             // the draft's files being read to attach, which keep it from being sent
     String draftSaved;                  // the bytes of the draft's last save, which a save of the same skips
-    double draftSavedAt = 0;            // when the draft was last saved, in monotonic milliseconds
+    PrClockTime draftSavedAt{};         // when the draft was last saved, on the clock
     String composeStatus;               // why the draft could not be sent or saved
     uint32_t toSend = 0;                // the accounts' messages to send that are not held, as of the last read
     PrLayoutNode editorBox = kPrLayoutNodeNone;
@@ -550,8 +552,8 @@ enum {
 };
 typedef uint8_t ReadMark;
 
-// The longest that a changed draft goes unsaved, in seconds.
-constexpr double kAutosaveSeconds = 30;
+// The longest that a changed draft goes unsaved, in milliseconds.
+constexpr double kAutosaveMilliseconds = 30000;
 
 // Answers a request to close Courier, from the user or the system. Returns true if it may close now: the store holds
 // the draft, if there is one, with all of its files. Otherwise returns false and asks the user whether to keep Courier
@@ -585,8 +587,8 @@ void applyRepair(Courier& c, PrStatus status, const PrMailStoreRepair& repair);
 // it lost nothing.
 String repairText(PrStatus status, const PrMailStoreRepair& repair);
 
-// Declares one round of Courier's interface under `root`, at `time`, the round's (PrUiRound::time).
-void buildCourier(Courier& c, PrLayoutNode root, PrVec2 extent, double time);
+// Declares one round of Courier's interface under `root`.
+void buildCourier(Courier& c, PrLayoutNode root, PrVec2 extent);
 
 // Records the menu bar's height from the frame's layout. Returns true if another frame would look different.
 bool afterLayout(Courier& c);

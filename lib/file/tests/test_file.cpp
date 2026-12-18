@@ -7,7 +7,9 @@
 #include "pr/thread.h"
 #include "pr/time.h"
 
+#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
+#include "tools/harness/wait.h"
 
 #include "tools/harness/test.h"
 
@@ -42,10 +44,9 @@ String absolute(PrStringView path, PrStringView base) {
     return String::adopt(prFilePathAbsolute(path, base));
 }
 
-// What the callback of a watch counts, under a lock, and the condition that the callback signals.
+// What the callback of a watch counts, under a lock.
 struct Watched {
     PrMutex mutex;
-    PrCondition changed;
     uint32_t calls;
 };
 
@@ -53,18 +54,18 @@ void watchCalled(void* PR_NULLABLE context) {
     Watched& watched = *static_cast<Watched*>(context);
     prMutexLock(&watched.mutex);
     ++watched.calls;
-    prConditionSignal(&watched.changed);
     prMutexUnlock(&watched.mutex);
 }
 
-// Waits up to five seconds for the watch to call back more than `seen` times, and returns the number of calls.
+// Waits for the watch to call back more than `seen` times, and returns the number of calls.
 uint32_t waitForCall(Watched& watched, uint32_t seen) {
-    prMutexLock(&watched.mutex);
-    PrTimePerf start = prTimePerfNow();
-    while (watched.calls <= seen && prTimePerfMilliseconds(start, prTimePerfNow()) < 5000)
-        prConditionWaitFor(&watched.changed, &watched.mutex, 100);
-    uint32_t calls = watched.calls;
-    prMutexUnlock(&watched.mutex);
+    uint32_t calls = 0;
+    waitUntil([&] {
+        prMutexLock(&watched.mutex);
+        calls = watched.calls;
+        prMutexUnlock(&watched.mutex);
+        return calls > seen;
+    });
     return calls;
 }
 
@@ -340,7 +341,7 @@ TEST_CASE("a lock that a handle waits for is taken once its holder closes" * doc
 TEST_CASE("a file's info is its kind, its size and when it changed") {
     REQUIRE(prFileDirectoryCreate(systemFiles(), pathOf("info"), PrFileDirectoryMode_Shared));
     String path = pathOf("info/sized.txt");
-    PrTimeSystem before = prTimeSystemNow();
+    PrTimeSystem before = prClockSystemNow(systemClock());
     REQUIRE(prFileWrite(systemFiles(), path, bytesOf("12345")));
     PrFileInfo info{};
     REQUIRE(prFileInfo(systemFiles(), path, &info));
@@ -348,7 +349,7 @@ TEST_CASE("a file's info is its kind, its size and when it changed") {
     CHECK(info.size == 5);
     // File systems record times more coarsely than the system time reads them.
     CHECK(prTimeSystemMilliseconds(before, info.modified) > -2000.0);
-    CHECK(prTimeSystemMilliseconds(info.modified, prTimeSystemNow()) > -2000.0);
+    CHECK(prTimeSystemMilliseconds(info.modified, prClockSystemNow(systemClock())) > -2000.0);
     REQUIRE(prFileInfo(systemFiles(), pathOf("info"), &info));
     CHECK(info.kind == PrFileKind_Directory);
     CHECK(info.size == 0);
@@ -493,7 +494,6 @@ TEST_CASE("a watch calls back when a file is added to its directory, renamed in 
     REQUIRE(prFileDirectoryCreate(systemFiles(), pathOf("watched"), PrFileDirectoryMode_Shared));
     Watched watched{};
     prMutexInit(&watched.mutex);
-    prConditionInit(&watched.changed);
     PrFileWatch* watch = prFileWatchCreate(systemFiles(), pathOf("watched"), watchCalled, &watched);
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
     REQUIRE(watch != nullptr);
@@ -511,7 +511,6 @@ TEST_CASE("a watch calls back when a file is added to its directory, renamed in 
         prFileWatchDestroy(watch);
     }
     prFileWatchDestroy(nullptr);
-    prConditionReset(&watched.changed);
     prMutexReset(&watched.mutex);
     CHECK(prFileRemove(systemFiles(), pathOf("watched")));
 }

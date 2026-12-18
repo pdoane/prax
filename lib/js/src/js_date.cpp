@@ -1050,9 +1050,7 @@ JsObject* jsDateCreate(JsRealm* realm, double time) {
 }
 
 double jsDateNow(const JsRealm* realm) {
-    if (realm->clockFn != nullptr)
-        return timeClip(prF64Floor(realm->clockFn(realm->clockContext)));
-    return prF64Floor(prTimeSystemToUnixMilliseconds(prTimeSystemNow()));
+    return timeClip(prF64Floor(prTimeSystemToUnixMilliseconds(prClockSystemNow(realm->clock))));
 }
 
 } // namespace pr_impl

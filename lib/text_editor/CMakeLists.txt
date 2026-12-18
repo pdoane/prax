@@ -7,8 +7,8 @@ pr_library(text_editor INCLUDE include
     src/text_editor_server.cpp
     src/text_editor_style.cpp
 )
-target_link_libraries(pr_text_editor PUBLIC prax::app prax::file prax::layout prax::process prax::command prax::syntax prax::text
-                                            prax::text_diff prax::text_edit prax::text_view prax::ui
+target_link_libraries(pr_text_editor PUBLIC prax::clock prax::app prax::file prax::layout prax::process prax::command
+                                            prax::syntax prax::text prax::text_diff prax::text_edit prax::text_view prax::ui
                                      PRIVATE prax::core_cpp prax::color prax::dap prax::lsp prax::mime)
 
 if (PR_DEVELOP)

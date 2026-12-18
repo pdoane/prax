@@ -3,7 +3,11 @@
 #include "pr/js.h"
 #include "pr/wasm_js.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
@@ -16,7 +20,7 @@ struct Realm {
     PrJsRealm* realm;
 
     explicit Realm(bool stress) {
-        heap = prJsHeapCreate();
+        heap = prJsHeapCreate(manualClock());
         prJsHeapSetCollectAlways(heap, stress);
         realm = prJsRealmCreate(heap, nullptr);
         prWasmJsBind(realm);

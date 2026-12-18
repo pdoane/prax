@@ -10,7 +10,6 @@
 #include "pr/memory.h"
 #include "pr/raw_string.h"
 #include "pr/string_ops.h"
-#include "pr/time.h"
 #include "pr/utf8.h"
 
 #include "app/backends/shared/src/app_shared_data.h"
@@ -79,7 +78,7 @@ namespace {
 
 // The longest time, and the farthest distance in logical pixels, that two presses may be apart to count as one
 // multi-click.
-constexpr double kClickSeconds = 0.5;
+constexpr double kClickMilliseconds = 500;
 constexpr float kClickDistance = 4;
 
 // The height of a window's title bar in CSS px: the bar that the page draws for a System window, and the band that a
@@ -168,6 +167,8 @@ struct WebApp : PrApp {
     // query of the application fills. An empty label that is computed means the key's name.
     mutable PrRawString keyLabels[PrAppKeyCode_Count];
     mutable bool keyLabeled[PrAppKeyCode_Count];
+
+    PrClock eventClock;         // the application's clock (prAppClock): the platform's clock of events
 };
 
 // A window: a canvas in a frame that the backend adds to the host.
@@ -179,7 +180,7 @@ struct WebWindow : PrAppWindow {
     PrRawString title;
     bool frameRequested;            // true if an animation frame is requested
     int frameTimeout;               // the timeout that requests a frame at the time that the last frame asked for, or 0
-    double lastFrame;               // the time of the last frame, in seconds, or zero before the first
+    PrClockTime lastFrame;          // the time of the last frame, or absent before the first
 
     WebWindow* PR_NULLABLE parent;  // of a Dialog or a Popup, while the parent is open
     PrAppWindowRole role;
@@ -214,7 +215,7 @@ struct WebWindow : PrAppWindow {
     // The presses of a multi-click.
     uint32_t clicks;
     uint8_t clickButton;
-    double clickTime;
+    PrClockTime clickTime;
     PrVec2 clickPosition;
 
     PrAppDragOperation dropOperation;   // the answer to a drag over the canvas, from the latest output
@@ -247,8 +248,12 @@ const WebWindow* windowOf(const void* window) {
 // The running application, which receives the page's events, or null if none is running.
 WebApp* PR_NULLABLE runningApp = nullptr;
 
-double now() {
-    return prTimeMonotonicMilliseconds() / 1000;
+// The time now on the page's monotonic clock, which the application's events and frames carry: the application's clock
+// (prAppClock).
+PrClockTime now() {
+    // The identity of the page's clock, which is one for the process.
+    static const PrClockId clock = prClockIdNew();
+    return PrClockTime{emscripten_get_now(), clock};
 }
 
 // Returns the window of the running application with `id`, or null.
@@ -314,7 +319,7 @@ PrAppFrame frameNow(WebWindow* window) {
     emscripten_get_element_css_size(prRawStringView(&window->selector).data, &width, &height);
     PrAppDisplay display = prAppDisplayDefault();
     display.pixelRatio = float(emscripten_get_device_pixel_ratio());
-    double time = now();
+    PrClockTime time = now();
     // The page reports the user's preferences through its media queries.
     double read[8] = {};
     prAppWebPreferences(read);
@@ -326,7 +331,7 @@ PrAppFrame frameNow(WebWindow* window) {
     preferences.accentColor = PrColor{float(read[4]), float(read[5]), float(read[6]), float(read[7])};
     PrAppFrame frame{
         .time = time,
-        .delta = window->lastFrame != 0 ? time - window->lastFrame : 0,
+        .delta = !prClockTimeIsNone(window->lastFrame) ? time - window->lastFrame : 0,
         .extent = PrVec2{float(width), float(height)},
         .display = display,
         .preferences = preferences,
@@ -653,13 +658,13 @@ void frameAtTime(void* context) {
     requestFrame(window);
 }
 
-void requestFrameAt(PrAppWindow* base, double time) {
+void requestFrameAt(PrAppWindow* base, PrClockTime time) {
     WebWindow* window = windowOf(base);
     if (window->frameTimeout != 0)
         emscripten_clear_timeout(window->frameTimeout);
     window->frameTimeout = 0;
-    if (time != 0) {
-        double wait = (time - now()) * 1000;
+    if (!prClockTimeIsNone(time)) {
+        double wait = time - now();
         window->frameTimeout = emscripten_set_timeout(frameAtTime, wait > 0 ? wait : 0,
             reinterpret_cast<void*>(uintptr_t(window->id)));
     }
@@ -1155,9 +1160,10 @@ uint8_t buttonOf(unsigned short button) {
 }
 
 // Returns the number of presses in the multi-click that a press of `button` at `position` continues or starts.
-uint32_t countClick(WebWindow* window, uint8_t button, PrVec2 position, double time) {
+uint32_t countClick(WebWindow* window, uint8_t button, PrVec2 position, PrClockTime time) {
     PrVec2 moved{position.x - window->clickPosition.x, position.y - window->clickPosition.y};
-    bool continues = window->clicks != 0 && button == window->clickButton && time - window->clickTime <= kClickSeconds &&
+    bool continues =
+        window->clicks != 0 && button == window->clickButton && time - window->clickTime <= kClickMilliseconds &&
         moved.x * moved.x + moved.y * moved.y <= kClickDistance * kClickDistance;
     window->clicks = continues ? window->clicks + 1 : 1;
     window->clickButton = button;
@@ -1538,8 +1544,7 @@ void share(PrAppWindow* window, const PrAppDataContent* content, PrRect, PrAppSh
 void deliverTimer(void* context);
 
 // Arms the timeout of a timer, which carries the timer's id.
-void timerArm(WebTimer& timer, double seconds) {
-    double milliseconds = seconds * 1000;
+void timerArm(WebTimer& timer, double milliseconds) {
     timer.timeout = emscripten_set_timeout(deliverTimer, milliseconds > 0 ? milliseconds : 0,
         reinterpret_cast<void*>(uintptr_t(timer.id)));
 }
@@ -1839,7 +1844,12 @@ PrApp* PR_NULLABLE prAppWebCreate(const PrAppOptions* options, const PrAppWebOpt
     app->notificationPostFn = notificationPost;
     app->openUrlFn = openUrl;
     app->cancelFn = dataCancel;
-    app->nowFn = [](const PrApp*) { return now(); };
+    app->eventClock = PrClock{
+        .destroyFn = [](PrClock*) { PR_FATAL("an application frees its own clock"); },
+        .nowFn = [](const PrClock*) { return now(); },
+        .systemNowFn = [](const PrClock*) { return prTimeSystemFromUnixMilliseconds(emscripten_date_now()); },
+    };
+    app->clock = &app->eventClock;
     app->dataRetainFn = dataRetain;
     app->dataReleaseFn = dataRelease;
     app->dataReadFn = dataRead;

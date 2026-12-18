@@ -1,9 +1,13 @@
 #include "pr/dom_abort.h"
 #include "pr/string.h"
 
+#include "tools/harness/harness_clock.h"
+
 #include "tools/harness/test.h"
 
 namespace pr_impl {
+
+using namespace harness;
 
 namespace {
 
@@ -87,8 +91,8 @@ TEST_CASE("a controller's abort gives its signal the reason, runs its algorithms
 
     int reason = 0;
     int later = 0;
-    prDomAbortControllerAbort(controller, &reason);
-    prDomAbortControllerAbort(controller, &later);
+    prDomAbortControllerAbort(controller, &reason, manualTime(0));
+    prDomAbortControllerAbort(controller, &later, manualTime(0));
     CHECK(log.text == "kae");
     CHECK(prDomAbortSignalAborted(signal));
     CHECK(keeper.reason == &reason);
@@ -124,7 +128,7 @@ TEST_CASE("a dependent signal follows the signals at the root of the signals it 
     keep(root, &keptRoot);
     keep(second, &keptSecond);
     int reason = 0;
-    prDomAbortSignalSignalAbort(root, &reason);
+    prDomAbortSignalSignalAbort(root, &reason, manualTime(0));
     CHECK(log.text == "RSr123");
     CHECK(heardRoot.othersAborted);
     CHECK(!prDomAbortSignalAborted(other));
@@ -132,7 +136,7 @@ TEST_CASE("a dependent signal follows the signals at the root of the signals it 
     CHECK(keptSecond.reason == &reason);
 
     // A signal made from an aborted signal is aborted, and the caller gives it the first such signal's reason.
-    prDomAbortSignalSignalAbort(other, &reason);
+    prDomAbortSignalSignalAbort(other, &reason, manualTime(0));
     PrDomAbortSignal* signals[] = {other, root};
     PrDomAbortSignal* aborted = prDomAbortSignalCreateDependent(signals, 2);
     CHECK(prDomAbortSignalAborted(aborted));
@@ -175,13 +179,14 @@ TEST_CASE("a listener with a signal is removed when the signal aborts, and not a
     prDomEventTargetRelease(freed);
 
     auto dispatch = [&] {
-        PrDomEvent* event = prDomEventCreate("test", nullptr);
+        PrDomEventInit init = {.timeStamp = manualTime(0)};
+        PrDomEvent* event = prDomEventCreate("test", &init);
         CHECK(prDomEventTargetDispatchEvent(target, event, nullptr) == PrStatus_Ok);
         prDomEventRelease(event);
     };
     dispatch();
     CHECK(log.text == "h");
-    prDomAbortSignalSignalAbort(signal, nullptr);
+    prDomAbortSignalSignalAbort(signal, nullptr, manualTime(0));
     dispatch();
     prDomEventTargetAddEventListener(target, "test", &callback, &options);
     dispatch();

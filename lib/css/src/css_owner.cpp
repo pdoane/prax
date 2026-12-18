@@ -74,13 +74,13 @@ void takeOwnerAttributes(PrCssStyleSheet* sheet, PrDomElement* element) {
 // Fires load or error at a style element for one update of its block. Releases the element that the task held.
 void fireStyleLoad(void* data) {
     PrDomElement* element = static_cast<PrDomElement*>(data);
-    domEventFire(element, "load");
+    domEventFire(element, "load", domDocumentNow(element->document));
     domNodeUnhold(element);
 }
 
 void fireStyleError(void* data) {
     PrDomElement* element = static_cast<PrDomElement*>(data);
-    domEventFire(element, "error");
+    domEventFire(element, "error", domDocumentNow(element->document));
     domNodeUnhold(element);
 }
 

@@ -299,7 +299,7 @@ HtmlResourceReport reportOf(const HtmlFetch* fetch) {
         .url = prRawStringView(&fetch->url),
         .initiator = fetch->initiator,
         .timing = fetch->timing,
-        .anchor = fetch->anchor,
+        .requested = fetch->requested,
         .responseType = fetch->responseType,
         .responseStatus = fetch->responseStatus,
         .contentType = prRawStringView(&fetch->contentType),
@@ -765,7 +765,7 @@ HtmlFetch* createFetch(PrHtmlPage* page, PrStringView url, DomFetchDestination d
     if (settings.delaysLoad)
         ++page->delayingFetches;
     fetch->destination = destination;
-    fetch->anchor = htmlPerformanceFetchAnchor(page->window, page->host.fetcher);
+    fetch->requested = htmlWindowClockNow(page->window);
     fetch->delaysLoad = settings.delaysLoad;
     fetch->agent = page->window->agent;
     fetch->fetcher = page->host.fetcher;
@@ -1129,7 +1129,7 @@ PrStatus executeScript(PrHtmlPage* page, const PreparedScript* prepared) {
     // a failed module that another graph fetches again since is no module of this one's.
     bool failed = module ? prepared->moduleFailed : prRawStringIsNull(&prepared->source);
     if (failed) {
-        domEventFire(prepared->element, "error");
+        domEventFire(prepared->element, "error", domDocumentNow(prepared->element->document));
         return PrStatus_Ok;
     }
     PrHtmlScript script{
@@ -1155,7 +1155,7 @@ PrStatus executeScript(PrHtmlPage* page, const PreparedScript* prepared) {
     page->window->currentScript = previous;
     page->runningScript = running;
     if (status == PrStatus_Ok && prepared->external)
-        domEventFire(prepared->element, "load");
+        domEventFire(prepared->element, "load", domDocumentNow(prepared->element->document));
     return status;
 }
 
@@ -1541,6 +1541,7 @@ void newDocument(PrHtmlPage* page) {
     window->document->media = &window->media;
     window->document->global = window;
     window->document->host = &page->documentHost;
+    window->document->clock = window->clock;
     window->document->customElements = window->customElements;
     if (page->host.font != nullptr && page->host.shaper != nullptr) {
         PrCssPresentationEmbedding embedding =
@@ -1571,7 +1572,7 @@ void fireElementEvents(PrHtmlPage* page) {
         HtmlElementEvent event = page->elementEvents.data[0];
         page->elementEvents.erase(0);
         if (event.generation == event.element->state->generation)
-            domEventFire(event.element, event.error ? "error" : "load");
+            domEventFire(event.element, event.error ? "error" : "load", domDocumentNow(event.element->document));
         domNodeUnhold(event.element);
     }
 }
@@ -1760,7 +1761,7 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
         sandbox = *snapshot;
     else if (element->tag == PrDomTag_Iframe && domAttribute(element, PrDomNamespace_None, "sandbox") != nullptr)
         sandbox |= htmlSandboxParse(domAttributeValue(element, "sandbox"));
-    PrHtmlHost childHost = prHtmlHostDefault();
+    PrHtmlHost childHost = prHtmlHostDefault(nullptr);
     childHost.navigatorCompatibilityMode = page->host.navigatorCompatibilityMode;
     if (page->host.frame != nullptr)
         page->host.frame(page->host.context, page, &childHost);
@@ -1772,6 +1773,8 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
     }
     if (childHost.agent == nullptr)
         childHost.agent = window->agent;
+    if (childHost.clock == nullptr)
+        childHost.clock = window->clock;
     if (childHost.font == nullptr)
         childHost.font = page->host.font;
     if (childHost.shaper == nullptr)
@@ -2091,7 +2094,7 @@ void frameChanged(PrHtmlPage* page, PrDomElement* element) {
         PrRawString href = parsed ? prUrlSerialize(resolved, PrUrlSerialization_Whole) : prRawStringCopy("about:blank");
         attachFrame(page, element, "", prRawStringView(&href), PrHtmlResponseHeaders{}, FrameDocument_InitialBlank);
         prRawStringReset(&href);
-        domEventFire(element, "load");
+        domEventFire(element, "load", domDocumentNow(element->document));
     } else if (parsed && isBlank(resolved)) {
         attachFrame(page, element, "", "about:blank", PrHtmlResponseHeaders{}, FrameDocument_InitialBlank);
         page->children.data[page->children.count - 1]->awaitingSource = true;
@@ -2236,7 +2239,7 @@ struct BrokenImage {
 void fireBrokenImage(void* data) {
     BrokenImage* broken = static_cast<BrokenImage*>(data);
     if (broken->element->state->generation == broken->generation)
-        domEventFire(broken->element, "error");
+        domEventFire(broken->element, "error", domDocumentNow(broken->element->document));
     domNodeUnhold(broken->element);
     prMemoryFree(broken);
 }
@@ -2867,7 +2870,7 @@ void setReadiness(PrDomDocument* document, DomReadiness readiness) {
     document->readiness = readiness;
     cssFontsReadinessChanged(document);
     domNotifyReadinessChanged(document);
-    domEventFire(document, "readystatechange");
+    domEventFire(document, "readystatechange", domDocumentNow(document));
 }
 
 // Prepares the context's parser for `document`. The parser runs the scripts that it inserts if the host runs scripts.
@@ -2986,7 +2989,7 @@ void continueEnd(PrHtmlPage* page) {
         page->contentLoaded = true;
         if (page->endStatus == PrStatus_Ok) {
             htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_DomContentLoadedEventStart);
-            domEventFire(document, "DOMContentLoaded", {.bubbles = true});
+            domEventFire(document, "DOMContentLoaded", domDocumentNow(document), {.bubbles = true});
             htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_DomContentLoadedEventEnd);
         }
         // A page discarded before now, or by a listener of DOMContentLoaded, ends without the steps that run its script
@@ -3036,7 +3039,7 @@ void continueEnd(PrHtmlPage* page) {
         htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_DomComplete);
         setReadiness(document, DomReadiness_Complete);
         htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_LoadEventStart);
-        domEventFire(page->window, "load", {}, document);
+        domEventFire(page->window, "load", htmlWindowClockNow(page->window), {}, document);
         htmlPerformanceLoadMoment(page->window, PrHtmlPerformanceMoment_LoadEventEnd);
         htmlPerformanceQueueNavigation(page->window);
     }
@@ -3093,9 +3096,8 @@ void rendered(void* context);
 // Gives `window` what every window of the page shares: the host's clock and services, and the page's rendering
 // callback. Starts the window's clock.
 void shareWithWindow(PrHtmlPage* page, PrHtmlWindow* window) {
-    window->clock = page->host.now;
-    window->wallClock = page->host.wallNow;
-    window->clockContext = page->host.context;
+    PR_ASSERT(page->host.clock != nullptr || page->host.agent != nullptr);
+    window->clock = page->host.clock != nullptr ? page->host.clock : prDomAgentClock(page->host.agent);
     window->storage[PrHtmlStorageKind_Local].provider = page->host.localStorage;
     window->storage[PrHtmlStorageKind_Session].provider = page->host.sessionStorage;
     window->renderer = page->host.renderer;
@@ -3399,11 +3401,9 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     htmlWindowStartClock(page->window);
     HtmlResourceReport report{};
     bool fetched = documentFetchReport(page, &report);
-    if (fetched) {
-        // The time origin is the start of the navigation, which the fetch began.
-        htmlWindowBackdateClock(page->window, htmlWindowClock(page->window) - report.anchor.clock);
-        report.anchor.windowTime = 0;
-    }
+    // The time origin is the start of the navigation, which the fetch began.
+    if (fetched)
+        htmlWindowBackdateClock(page->window, report.requested);
     PrStringView committedUrl = prRawStringView(&committed);
     htmlPerformanceBeginNavigation(page->window, committedUrl, fetched ? &report : nullptr, navigationType);
     // The document's referrer is what its request sent. A srcdoc document's is its container's URL.
@@ -4123,7 +4123,7 @@ void runJavascriptUrl(PrHtmlPage* page, const Navigation* navigation) {
         // A script that leaves the initial about:blank of an inserted iframe in place ends with the iframe's load event
         // (html/#navigate-to-a-javascript:-url).
         if (PrDomElement* container = htmlFrameContainer(page->window->document))
-            domEventFire(container, "load");
+            domEventFire(container, "load", domDocumentNow(container->document));
     }
     prRawStringReset(&result);
 }
@@ -4373,10 +4373,8 @@ void receivePiece(void* PR_NULLABLE data) {
                     break;
                 load->timing = piece->timing;
                 HtmlResourceReport report{};
-                if (documentFetchReport(page, &report)) {
-                    report.anchor.windowTime = 0;
+                if (documentFetchReport(page, &report))
                     htmlPerformanceEndNavigationFetch(page->window, &report);
-                }
                 endDocumentLoad(page);
                 prHtmlPageEndLoad(page);
                 break;
@@ -4601,6 +4599,7 @@ void queueVisibilityChange(PrHtmlWindow* window) {
         PrDomDocument* held = static_cast<PrDomDocument*>(data);
         PrDomEventInit init = prDomEventInitDefault();
         init.bubbles = true;
+        init.timeStamp = domDocumentNow(held);
         PrDomEvent* event = prDomEventCreate("visibilitychange", &init);
         event->trusted = true;
         domEventDispatch(held, event);
@@ -4615,7 +4614,9 @@ void queueVisibilityChange(PrHtmlWindow* window) {
 void queueLanguageChange(PrHtmlWindow* window) {
     auto fire = [](void* data) {
         PrHtmlWindow* held = static_cast<PrHtmlWindow*>(data);
-        PrDomEvent* event = prDomEventCreate("languagechange", nullptr);
+        PrDomEventInit init = prDomEventInitDefault();
+        init.timeStamp = htmlWindowClockNow(held);
+        PrDomEvent* event = prDomEventCreate("languagechange", &init);
         event->trusted = true;
         domEventDispatch(held, event);
         domEventRelease(event);
@@ -4642,7 +4643,7 @@ bool documentFetchReport(PrHtmlPage* page, HtmlResourceReport* out) {
         .url = prRawStringView(&load->url),
         .initiator = PrFetchInitiator_Navigation,
         .timing = load->timing,
-        .anchor = load->anchor,
+        .requested = load->requested,
         .responseType = PrFetchResponseType_Basic,
         .responseStatus = load->responseStatus,
         .contentType = prRawStringView(&load->contentType),
@@ -4690,7 +4691,7 @@ PrStatus startNavigation(PrHtmlPage* page, PrStringView url, PrStringView origin
     load->destination = navigationDestinationOf(page);
     load->url = prRawStringCopy(url);
     load->origin = prRawStringCopy(origin);
-    load->anchor = htmlPerformanceFetchAnchor(page->window, page->host.fetcher);
+    load->requested = htmlWindowClockNow(page->window);
     load->referrer = page->nextReferrer;
     load->referrerPolicy = page->nextReferrerPolicy;
     page->nextReferrer = prRawStringNull();
@@ -5242,11 +5243,11 @@ void htmlImagesDrop(PrHtmlWindow* window) {
     decodes.reset();
 }
 
-PrHtmlPage* htmlPageCreate(const PrHtmlHost* PR_NULLABLE host, const HtmlPageOptions* PR_NULLABLE options) {
+PrHtmlPage* htmlPageCreate(const PrHtmlHost* host, const HtmlPageOptions* PR_NULLABLE options) {
     HtmlPageOptions setup = options != nullptr ? *options : HtmlPageOptions{};
     PrHtmlPage* page = allocZeroed<PrHtmlPage>();
     page->window = htmlWindowCreate();
-    page->host = host != nullptr ? *host : prHtmlHostDefault();
+    page->host = *host;
     const PrHtmlWindowOpening* opening = setup.opening;
     // An opened page runs where the page that opens it does, so that their scripts reach each other's objects.
     if (opening != nullptr)
@@ -5289,7 +5290,11 @@ PrHtmlPage* htmlPageCreate(const PrHtmlHost* PR_NULLABLE host, const HtmlPageOpt
         page->window->historyDocument = htmlHistoryCommit(page->window->history, page->window->historyNavigable,
             "about:blank", HtmlHistoryCommit_Initial, 0);
     page->ownsAgent = page->host.agent == nullptr;
-    page->window->agent = page->ownsAgent ? prDomAgentCreate(nullptr) : page->host.agent;
+    if (page->ownsAgent) {
+        page->window->agent = prDomAgentCreate(page->window->clock, nullptr);
+    } else {
+        page->window->agent = page->host.agent;
+    }
     domAgentAddGlobal(page->window->agent, page, &kWindowTasks);
     cssMediaEnvironmentInit(&page->window->media, page->host.execute != nullptr);
     page->defaultCharset = PrCharset_Windows1252;
@@ -5349,11 +5354,11 @@ PrStringView prHtmlWindowOpeningUrl(const PrHtmlWindowOpening* opening) {
     return opening->url;
 }
 
-PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* PR_NULLABLE host) {
+PrHtmlPage* prHtmlPageCreate(const PrHtmlHost* host) {
     return htmlPageCreate(host, nullptr);
 }
 
-PrHtmlPage* prHtmlPageOpen(const PrHtmlHost* PR_NULLABLE host, const PrHtmlWindowOpening* opening) {
+PrHtmlPage* prHtmlPageOpen(const PrHtmlHost* host, const PrHtmlWindowOpening* opening) {
     HtmlPageOptions options{.opening = opening};
     return htmlPageCreate(host, &options);
 }
@@ -5416,6 +5421,10 @@ PrHtmlPage* PR_NULLABLE prHtmlWindowPage(PrHtmlWindow* window) {
 
 PrDomAgent* prHtmlPageAgent(PrHtmlPage* page) {
     return page->window->agent;
+}
+
+const PrClock* prHtmlPageClock(const PrHtmlPage* page) {
+    return page->window->clock;
 }
 
 PrStatus prHtmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url,
@@ -5774,7 +5783,7 @@ void prHtmlPresentationStart(PrCssPresentation* presentation, PrLayoutVec extent
     cssPresentationPostJob(presentation, extent, extent);
 }
 
-double prHtmlPageTimeOrigin(PrHtmlPage* page) {
+PrClockTime prHtmlPageTimeOrigin(PrHtmlPage* page) {
     return page->window->timeOrigin;
 }
 

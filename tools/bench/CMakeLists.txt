@@ -39,7 +39,7 @@ target_link_libraries(text_view_bench PRIVATE prax::draw_select prax::gpu_select
                                               prax::layout prax::mime prax::syntax)
 target_link_libraries(text_view_bench PRIVATE prax::syntax_select)
 target_link_libraries(text_view_bench PRIVATE prax::text_harfbuzz)
-target_link_libraries(text_view_bench PRIVATE prax::file harness_files)
+target_link_libraries(text_view_bench PRIVATE prax::file harness_clock harness_files)
 target_compile_definitions(text_view_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
 # The vterm benchmark (./dev.sh bench vterm), which writes program output to lib/vterm. The vterm comparison builds the
@@ -96,7 +96,7 @@ target_link_libraries(doc_bench PRIVATE prax::text_harfbuzz)
 target_link_libraries(doc_bench PRIVATE prax::net_null)
 target_link_libraries(doc_bench PRIVATE prax::task_select)
 target_link_libraries(doc_bench PRIVATE prax::draw_fragment)
-target_link_libraries(doc_bench PRIVATE harness_files harness_resources)
+target_link_libraries(doc_bench PRIVATE harness_clock harness_files harness_resources)
 pr_font_bundle_resources(doc_bench Complete)
 
 # What each drawing of draw_features costs to record and render with each backend, which needs the examples' drawings.
@@ -117,5 +117,5 @@ endif()
 pr_harness(limits_bench prax::html limits_bench.cpp)
 target_link_libraries(limits_bench PRIVATE prax::dom prax::draw prax::font prax::layout prax::lottie prax::svg prax::text)
 target_link_libraries(limits_bench PRIVATE prax::text_harfbuzz)
-target_link_libraries(limits_bench PRIVATE prax::file harness_files)
+target_link_libraries(limits_bench PRIVATE prax::file harness_clock harness_files)
 target_compile_definitions(limits_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")

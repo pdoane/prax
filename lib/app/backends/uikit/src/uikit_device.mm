@@ -70,7 +70,7 @@ void deliverReading(PrApp* app, PrAppSensor sensor, float x, float y, float z, f
         return;
     PrAppEvent event{};
     event.kind = PrAppEventKind_Sensor;
-    event.time = uiKitUptime();
+    event.time = uiKitNow();
     event.sensor.sensor = sensor;
     event.sensor.values[0] = x;
     event.sensor.values[1] = y;
@@ -165,7 +165,7 @@ PrStatus uiKitSensorEnable(PrApp* app, PrAppSensor sensor, bool enable, double i
                 [motion stopAccelerometerUpdates];
                 break;
             }
-            motion.accelerometerUpdateInterval = interval;
+            motion.accelerometerUpdateInterval = interval / 1000;
             [motion startAccelerometerUpdatesToQueue:main withHandler:^(CMAccelerometerData* data, NSError*) {
                 CMAcceleration a = data.acceleration;
                 deliverReading(app, sensor, float(-a.x * kGravity), float(-a.y * kGravity), float(-a.z * kGravity));
@@ -178,7 +178,7 @@ PrStatus uiKitSensorEnable(PrApp* app, PrAppSensor sensor, bool enable, double i
                 [motion stopGyroUpdates];
                 break;
             }
-            motion.gyroUpdateInterval = interval;
+            motion.gyroUpdateInterval = interval / 1000;
             [motion startGyroUpdatesToQueue:main withHandler:^(CMGyroData* data, NSError*) {
                 CMRotationRate r = data.rotationRate;
                 deliverReading(app, sensor, float(r.x), float(r.y), float(r.z));
@@ -192,7 +192,7 @@ PrStatus uiKitSensorEnable(PrApp* app, PrAppSensor sensor, bool enable, double i
                 [motion stopMagnetometerUpdates];
                 break;
             }
-            motion.magnetometerUpdateInterval = interval;
+            motion.magnetometerUpdateInterval = interval / 1000;
             [motion startMagnetometerUpdatesToQueue:main withHandler:^(CMMagnetometerData* data, NSError*) {
                 CMMagneticField m = data.magneticField;
                 deliverReading(app, sensor, float(m.x), float(m.y), float(m.z));
@@ -206,7 +206,7 @@ PrStatus uiKitSensorEnable(PrApp* app, PrAppSensor sensor, bool enable, double i
                 [motion stopDeviceMotionUpdates];
                 break;
             }
-            motion.deviceMotionUpdateInterval = interval;
+            motion.deviceMotionUpdateInterval = interval / 1000;
             [motion startDeviceMotionUpdatesToQueue:main withHandler:^(CMDeviceMotion* data, NSError*) {
                 CMQuaternion q = data.attitude.quaternion;
                 deliverReading(app, sensor, float(q.x), float(q.y), float(q.z), float(q.w));
@@ -363,7 +363,7 @@ using namespace pr_impl;
                 return;
             PrAppEvent event{};
             event.kind = PrAppEventKind_Notification;
-            event.time = uiKitUptime();
+            event.time = uiKitNow();
             event.tag = value;
             [host deliver:event to:nullptr];
         });

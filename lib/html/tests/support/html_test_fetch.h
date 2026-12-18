@@ -20,7 +20,8 @@ namespace pr_impl {
 
 using namespace pr;
 
-// The fetcher and its network, and the requests that wait for the test to answer them.
+// The fetcher and its network, and the requests that wait for the test to answer them. The fetcher measures its fetches
+// on the clock of the pages that it fetches for, which must outlive it.
 struct TestFetcher {
     PrNet* net;
     PrFetchNetwork* fetcher;
@@ -30,7 +31,7 @@ struct TestFetcher {
     Function<void(PrFetchInterceptRequest*)> answer;
     Array<PrFetchInterceptRequest*> held;
 
-    TestFetcher();
+    explicit TestFetcher(const PrClock* clock);
 
     // Fails the requests that wait, runs what is still posted to the loop, such as the cancels of the fetches that a
     // destroyed browsing context dropped, then frees the fetcher.

@@ -35,7 +35,7 @@ struct HtmlMediaSourceUrl {
 // A timeout or an interval waiting to run (html/#timers).
 struct HtmlTimer {
     PrHtmlTimerHandler handler;
-    double deadline;        // the time on the window's clock at which the timer is due
+    PrClockTime deadline;   // the time on the window's clock at which the timer is due
     int32_t id;             // zero for a timer that no id names (htmlWindowRunAfterTimeout)
     int32_t interval;       // the milliseconds between the runs of an interval, or -1 for a timeout
     uint32_t nesting;       // html/#timer-nesting-level
@@ -220,9 +220,10 @@ struct HtmlWindow : DomCountedTarget {
     PrHtmlNavigatorCompatibilityMode navigatorCompatibilityMode;
     PrRawString languages;                          // the user's preferred languages, as the window's page has them
 
-    // The clock's time of the last activation notification (html/#last-activation-timestamp). It is positive infinity
-    // until the first notification, and negative infinity once an API consumes the activation.
-    double lastActivation;
+    // The clock's time of the last activation notification (html/#last-activation-timestamp), absent until the first
+    // notification, and whether an API consumed the activation since.
+    PrClockTime lastActivation;
+    bool activationConsumed;
 
     bool inErrorReportingMode;                // true during an error event's dispatch (html/#report-an-exception)
     bool workDropped;                         // htmlWindowClearTasks ran: what is scheduled after is let go at once
@@ -248,15 +249,13 @@ struct HtmlWindow : DomCountedTarget {
     // The requests that the running frame took over. A canceled request has a null invoke.
     RawArray<HtmlFrameRequest> frameRunning;
 
-    double (*PR_NULLABLE clock)(void* PR_NULLABLE context);     // the host's clock, or null for the system's
-    double (*PR_NULLABLE wallClock)(void* PR_NULLABLE context); // the host's wall clock (PrHtmlHost::wallNow), or null
-    void* PR_NULLABLE clockContext;
+    const PrClock* clock;                                    // the host's or its agent's (PrHtmlHost::clock)
     PrHtmlAnimationFrames animationFrames;                   // which animation frames the host's event loop runs
     void (*PR_NULLABLE rendered)(void* PR_NULLABLE context); // called after each rendering update, or null
     void* PR_NULLABLE renderedContext;
-    double lastFrame;          // the clock's time of the last rendering opportunity
+    PrClockTime lastFrame;     // the clock's time of the last rendering opportunity
     uint64_t renderedVersion;  // the presentation's version that the last rendering update ended with
-    double timeOrigin;         // hr-time-3/#sec-time-origin, on the clock
+    PrClockTime timeOrigin;    // hr-time-3/#sec-time-origin, on the clock
     double timeOriginWall;     // the same moment of the system time, in milliseconds since the Unix epoch
     PrHtmlPerformance performance;
     PrHtmlScreenOrientation orientation;
@@ -282,7 +281,7 @@ struct HtmlWindow : DomCountedTarget {
     RawArray<HtmlIdleRequest> idleRequests;
     RawArray<HtmlIdleRequest> idleRunnable;
     uint32_t nextIdleHandle;
-    double idleDeadline;       // the end of the current idle period, on the clock
+    PrClockTime idleDeadline;  // the end of the current idle period, on the clock, or absent before the first
     bool runningIdle;          // true during an idle callback
     uint32_t runningIdleDepth; // the depth of the request whose callback runs (HtmlIdleRequest::depth)
 
@@ -325,8 +324,8 @@ void htmlWindowRunAfterTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* h
 // its parser added there. The rendering of a render-blocked document is not updated.
 bool htmlWindowRenderBlocked(const PrHtmlWindow* window);
 
-// Returns the time on the window's clock, which is its host's clock or the system's monotonic clock.
-double htmlWindowClock(const PrHtmlWindow* window);
+// Returns the time now on the window's clock, its host's or its agent's (PrHtmlHost::clock).
+PrClockTime htmlWindowClockNow(const PrHtmlWindow* window);
 
 // Creates a window, with none of its document's state, and the objects that it presents as members. The caller holds
 // the one reference (domEventTargetRelease). The last release frees the window, whose tasks, listeners and document
@@ -337,9 +336,9 @@ PrHtmlWindow* htmlWindowCreate(void);
 // so is the time of the last rendering opportunity.
 void htmlWindowStartClock(PrHtmlWindow* window);
 
-// Moves the window's time origin back by `elapsed` milliseconds, to the start of the navigation of its document
+// Moves the window's time origin back to `origin`, the start of the navigation of its document, on the window's clock
 // (hr-time-3/#sec-time-origin). Frame times stay where they are.
-void htmlWindowBackdateClock(PrHtmlWindow* window, double elapsed);
+void htmlWindowBackdateClock(PrHtmlWindow* window, PrClockTime origin);
 
 // Revokes the blob URLs that the window's scripts created, as the window closes (FileAPI/#lifeTime).
 void htmlWindowRevokeObjectUrls(PrHtmlWindow* window);
@@ -348,14 +347,22 @@ void htmlWindowRevokeObjectUrls(PrHtmlWindow* window);
 // (hr-time-3/#dom-performance-now).
 double htmlWindowNow(const PrHtmlWindow* window);
 
-// Returns the time of the window's last rendering opportunity, on the same clock as htmlWindowNow.
+// Coarsens a time to 100 microseconds, as hr-time-3/#dfn-coarsen-time specifies for a context that is not cross-origin
+// isolated, as every context is.
+double htmlCoarsen(double milliseconds);
+
+// Returns the milliseconds from the window's time origin to `time`, on the window's clock, coarsened as htmlWindowNow
+// is.
+double htmlWindowTimeFromClock(const PrHtmlWindow* window, PrClockTime time);
+
+// Returns the time of the window's last rendering opportunity, as htmlWindowNow measures it.
 double htmlWindowFrameTime(const PrHtmlWindow* window);
 
 // Returns true if the window's next rendering opportunity would update the rendering, whether or not its event loop
 // runs its updates (PrHtmlWindow::driven), and runs a rendering update at `now` on its clock
 // (html/#update-the-rendering).
 bool htmlWindowWantsFrame(const PrHtmlWindow* window);
-void htmlWindowRunFrame(PrHtmlWindow* window, double now);
+void htmlWindowRunFrame(PrHtmlWindow* window, PrClockTime now);
 
 // Queues `run` with `data` in a task. `drop` frees `data` if the task is cleared before it runs. If `delaysLoad` is
 // set, the document's load event waits for the task.
@@ -401,7 +408,7 @@ bool htmlWindowIsSameOrigin(const PrHtmlWindow* a, const PrHtmlWindow* b);
 constexpr double kHtmlTransientActivationDuration = 5000;
 
 // Sets the last activation timestamp of the descendants of `window` that have its origin to `now`.
-void htmlWindowNotifyDescendants(PrHtmlWindow* window, double now);
+void htmlWindowNotifyDescendants(PrHtmlWindow* window, PrClockTime now);
 
 // Consumes the transient activation of every window in the tree of `window` (html/#consume-user-activation).
 void htmlWindowConsumeActivation(PrHtmlWindow* window);
@@ -409,7 +416,7 @@ void htmlWindowConsumeActivation(PrHtmlWindow* window);
 // Implements prHtmlWindowRequestIdleCallback, prHtmlWindowCancelIdleCallback and prHtmlWindowIdleTimeRemaining.
 uint32_t htmlWindowRequestIdleCallback(PrHtmlWindow* window, const PrHtmlIdleRequestCallback* callback, uint32_t timeout);
 void htmlWindowCancelIdleCallback(PrHtmlWindow* window, uint32_t handle);
-double htmlWindowIdleTimeRemaining(const PrHtmlWindow* window, double deadline);
+double htmlWindowIdleTimeRemaining(const PrHtmlWindow* window, PrClockTime deadline);
 
 // Requests that `callback` run at the next rendering opportunity, and returns the request's handle.
 uint32_t htmlWindowRequestAnimationFrame(PrHtmlWindow* window, const PrHtmlFrameRequestCallback* callback);

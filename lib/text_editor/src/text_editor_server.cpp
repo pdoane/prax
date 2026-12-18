@@ -4,7 +4,6 @@
 #include "text_editor/src/text_editor_server.h"
 
 #include "pr/alloc.h"
-#include "pr/thread.h"
 #include "pr/time.h"
 
 namespace pr_impl {
@@ -73,18 +72,23 @@ TextEditorServer* textEditorServerCreate(const TextEditorServerConfig& config, u
     return server;
 }
 
-void textEditorServerDestroy(TextEditorServer* server) {
-    if (server->process != nullptr) {
+void textEditorServerEnd(TextEditorServer* server, PrClockTime now) {
+    if (server->process != nullptr)
         prLspClientShutdown(server->client);
-        double end = prTimeMonotonicMilliseconds() + kExitPatience;
-        while (!prProcessState(server->process).exited && prTimeMonotonicMilliseconds() < end) {
-            if (!textEditorServerPump(server))
-                prThreadSleep(1);
-            // A server that stopped answering is asked to exit all the same, by the end of its input.
-            if (prLspClientState(server->client) == PrLspClientState_Stopped)
-                prProcessCloseInput(server->process);
-        }
-    }
+    server->endBy = now + kExitPatience;
+}
+
+bool textEditorServerEnded(TextEditorServer* server, PrClockTime now) {
+    if (server->process == nullptr)
+        return true;
+    textEditorServerPump(server);
+    // A server that stopped answering is asked to exit all the same, by the end of its input.
+    if (prLspClientState(server->client) == PrLspClientState_Stopped)
+        prProcessCloseInput(server->process);
+    return prProcessState(server->process).exited || now >= server->endBy;
+}
+
+void textEditorServerDestroy(TextEditorServer* server) {
     prLspClientDestroy(server->client);
     prProcessDestroy(server->process);
     prRawStringReset(&server->root);

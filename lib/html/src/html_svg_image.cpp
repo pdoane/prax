@@ -89,7 +89,7 @@ struct HtmlSvgImage {
     const PrSvgImage* still;            // the document as it is, drawn until the first scene
     SvgImageFit fit;
     SvgImageTimes times;
-    double origin;                      // the showing page's clock at the image's first update, or NaN before it
+    PrClockTime origin;                 // the showing page's clock at the image's first update, or absent before
     bool finished;                      // the image's time reached the end of its media fragment
 
     // What the painter plays: the last scene, the effects that the composited animations give its layers at the image's
@@ -292,10 +292,8 @@ uint64_t painterRevision(void* PR_NULLABLE context) {
 // attribute: they run no script, have an opaque origin and navigate nowhere. Its host has no fetcher, so nothing but a
 // data: URL loads.
 PrHtmlPage* imagePage(PrHtmlPage* owner, PrStringView bytes, PrStringView url, bool dark) {
-    PrHtmlHost host = prHtmlHostDefault();
+    PrHtmlHost host = prHtmlHostDefault(owner->window->clock);
     host.context = owner->host.context;
-    host.now = owner->host.now;
-    host.wallNow = owner->host.wallNow;
     host.agent = owner->window->agent;
     host.font = owner->host.font;
     host.shaper = owner->host.shaper;
@@ -321,9 +319,9 @@ PrHtmlPage* imagePage(PrHtmlPage* owner, PrStringView bytes, PrStringView url, b
 
 // Runs the image's rendering update at `now` on the showing page's clock, lays its document out and records its scene.
 // Returns true if what the painter plays changed.
-bool update(HtmlSvgImage* image, double now) {
+bool update(HtmlSvgImage* image, PrClockTime now) {
     PrHtmlWindow* window = image->page->window;
-    if (prF64IsNan(image->origin)) {
+    if (prClockTimeIsNone(image->origin)) {
         image->origin = now;
         // The document's animations begin at its first update (svg-animations/#DocumentBegin), from which the media
         // fragment's start is reached.
@@ -530,7 +528,7 @@ PrLayoutPainter painterOf(PrHtmlPage* page, PrStringView bytes, PrStringView url
     HtmlSvgImage* image = allocZeroed<HtmlSvgImage>();
     image->references.storeRelaxed(2);      // the painter's and the showing page's
     image->still = still;
-    image->origin = kPrF64Nan;
+    image->origin = prClockTimeNone();
     image->times = svgImageTimes(fragment);
     prMutexInit(&image->mutex);
     image->page = imagePage(page, bytes, url, dark);
@@ -633,13 +631,13 @@ DomImageVariants htmlSvgImageVariants(PrHtmlPage* page, PrStringView bytes, PrSt
 
 bool htmlSvgImagesWantFrame(const PrHtmlPage* page) {
     for (const HtmlSvgImage* image : page->svgImages) {
-        if (!image->finished && (prF64IsNan(image->origin) || htmlWindowWantsFrame(image->page->window)))
+        if (!image->finished && (prClockTimeIsNone(image->origin) || htmlWindowWantsFrame(image->page->window)))
             return true;
     }
     return false;
 }
 
-bool htmlSvgImagesFrame(PrHtmlPage* page, double now) {
+bool htmlSvgImagesFrame(PrHtmlPage* page, PrClockTime now) {
     // Variants that nothing shows any more are forgotten, as the page's reference is their last.
     for (uint32_t i = page->svgImageVariants.count; i-- > 0;) {
         HtmlSvgImageVariants* variants = page->svgImageVariants.data[i];
@@ -658,7 +656,7 @@ bool htmlSvgImagesFrame(PrHtmlPage* page, double now) {
             forget(image);
             continue;
         }
-        if (!image->finished && (prF64IsNan(image->origin) || htmlWindowWantsFrame(image->page->window)))
+        if (!image->finished && (prClockTimeIsNone(image->origin) || htmlWindowWantsFrame(image->page->window)))
             changed = update(image, now) || changed;
     }
     return changed;

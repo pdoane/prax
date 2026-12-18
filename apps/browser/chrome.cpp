@@ -666,7 +666,7 @@ void buildHistory(Browser& b, PrLayoutNode root) {
         prKitLabel(b.kit, list, {.text = "No page in the history matches the search."}, faint);
         return;
     }
-    PrTimeSystem now = prTimeSystemNow();
+    PrTimeSystem now = prClockSystemNow(b.clock);
     PrTimeZone zone = b.localZone;
     int32_t nowOffset = prTimeZoneOffsetSeconds(zone, prTimeSystemToUnixSeconds(now));
     int64_t today = prDateTimeToDays(prDateTimeFromSystem(now, nowOffset));

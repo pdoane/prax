@@ -477,9 +477,9 @@ public:
     UiElement& perspective(float px) { return set(uiOpFloat(UiOpCode_Perspective, px)); }
     UiElement& backfaceHidden() { return set(uiOpValue(UiOpCode_BackfaceHidden, 1)); }
 
-    // Moves the element's colors, opacity and transform to new values over `seconds` instead of at once, eased as
+    // Moves the element's colors, opacity and transform to new values over `milliseconds` instead of at once, eased as
     // Tailwind's transitions are, wherever the call stands in the chain.
-    UiElement& transition(float seconds = 0.15f) { return set(uiOpFloat(UiOpCode_Transition, seconds)); }
+    UiElement& transition(float milliseconds = 150) { return set(uiOpFloat(UiOpCode_Transition, milliseconds)); }
 
     // ---- Text, which the element's descendants inherit
 
@@ -591,9 +591,9 @@ public:
     bool hovered() const { return prUiIsHovered(ui(), node_); }
     bool pressed() const { return prUiIsPressed(ui(), node_, 0); }
 
-    // Returns true once the pointer has rested over the element or its descendants for `seconds`. A tooltip waits this
-    // way before it shows. While the element waits, it requests the frame at which the wait ends.
-    bool hoveredFor(double seconds) const;
+    // Returns true once the pointer has rested over the element or its descendants for `milliseconds`. A tooltip waits
+    // this way before it shows. While the element waits, it requests the frame at which the wait ends.
+    bool hoveredFor(double milliseconds) const;
 
     // Returns true while the element holds a drag of `button`, and in the round that ends the drag. Writes the drag's
     // state to `out` (prUiDrag). The element takes presses.
@@ -708,12 +708,13 @@ enum : uint8_t {
 };
 typedef uint8_t UiEase;
 
-// When an animation runs, in seconds on the clock of the round's time (UiBuilder::time), and how its iterations play:
-// each from its start to its end, or, if they alternate, every other one back.
+// When an animation runs, from `start` on the clock of the round's time (UiBuilder::time), with its other times in
+// milliseconds, and how its iterations play: each from its start to its end, or, if they alternate, every other one
+// back.
 struct UiAnimation {
-    double start;
+    PrClockTime start;
     double delay = 0;
-    double duration = 0.3;
+    double duration = 300;
     double iterations = 1;          // may be infinite
     bool alternate = false;
     UiEase ease = UiEase_InOut;
@@ -941,11 +942,11 @@ public:
     }
 
     // The context that the builder creates elements on, what it draws with, its tree, and the time of the round being
-    // built, in seconds.
+    // built.
     PrUi* ui() const;
     UiResources* PR_NULLABLE resources() const;
     PrLayoutTree* tree() const;
-    double time() const;
+    PrClockTime time() const;
 
     // Returns the eased progress of `animation` at the round's time: 0 before it starts, rising to 1 over each
     // iteration, and where its last iteration left it once it ends. While it runs, or waits out its delay, the context

@@ -42,6 +42,7 @@ struct Session : PrSurfaceSession {
     void* PR_NULLABLE drawable;         // the begun frame's cp_drawable_t, which the surface points to
     float near;
     float far;
+    const PrClock* clock;               // the frames' times are on
 };
 
 PrCompositorServicesState* stateOf(const PrSurfaceSession* session) {
@@ -82,10 +83,10 @@ PrSurfaceSessionState state(const PrSurfaceSession* session) {
     }
 }
 
-// Returns the time on lib/core's monotonic clock, in milliseconds, of a time of CompositorServices' clock.
-double millisecondsOf(cp_time_t time) {
+// Returns the time on `clock` of a time of CompositorServices' clock.
+PrClockTime timeOn(const PrClock* clock, cp_time_t time) {
     double ahead = cp_time_to_cf_time_interval(time) - CACurrentMediaTime();
-    return prTimeMonotonicMilliseconds() + ahead * 1000;
+    return prClockNow(clock) + ahead * 1000;
 }
 
 PrStatus frameBegin(PrSurfaceSession* session, PrSurfaceFrame* out) {
@@ -134,7 +135,7 @@ PrStatus frameBegin(PrSurfaceSession* session, PrSurfaceFrame* out) {
     // CompositorServices takes the far plane first.
     cp_drawable_set_depth_range(drawable, simd_make_float2(s->far, s->near));
     size_t views = cp_drawable_get_view_count(drawable);
-    out->time = millisecondsOf(presentation);
+    out->time = timeOn(s->clock, presentation);
     out->viewCount = uint8_t(views < kPrSurfaceMaxViews ? views : kPrSurfaceMaxViews);
     for (uint8_t i = 0; i < out->viewCount; ++i) {
         simd_float4x4 worldFromView = simd_mul(worldFromDevice, cp_view_get_transform(cp_drawable_get_view(drawable, i)));
@@ -189,6 +190,7 @@ PrStatus prSurfaceCompositorServicesCreate(const PrSurfaceSessionDesc* desc, PrS
     s->state = (__bridge_retained void*)state;
     s->near = desc->near;
     s->far = desc->far;
+    s->clock = desc->clock;
     *out = s;
     return PrStatus_Ok;
 }
