@@ -42,6 +42,7 @@ pr_library(layout INCLUDE include
     src/layout_stacking.cpp
     src/layout_sticky.cpp
     src/layout_table.cpp
+    src/layout_text_geometry.cpp
     src/layout_text_position.cpp
     src/layout_tree.cpp
     src/layout_unit.cpp
@@ -85,6 +86,7 @@ if (PR_DEVELOP)
         tests/test_layout_split.cpp
         tests/test_layout_table.cpp
         tests/test_layout_text.cpp
+        tests/test_layout_text_geometry.cpp
         tests/test_layout_text_position.cpp
         tests/test_layout_scroller.cpp
         tests/test_layout_tree.cpp
@@ -95,7 +97,7 @@ if (PR_DEVELOP)
                                                prax::locale prax::path
                                               )
     target_link_libraries(layout_tests PRIVATE prax::font_freetype)
-    target_link_libraries(layout_tests PRIVATE prax::text_harfbuzz)
+    target_link_libraries(layout_tests PRIVATE prax::text prax::text_harfbuzz)
     target_link_libraries(layout_tests PRIVATE harness_textures)
     target_link_libraries(layout_tests PRIVATE prax::draw_cpu)
     target_link_libraries(layout_tests PRIVATE test_files)

@@ -4,11 +4,15 @@ pr_library(text INCLUDE include
     src/text_break.cpp
     src/text_estimate.cpp
     src/text_font.cpp
+    src/text_geometry.cpp
     src/text_grid.cpp
     src/text_layout.cpp
+    src/text_motion.cpp
+    src/text_selection.cpp
     src/text_shaping.cpp
     src/text_transform.cpp
     src/text_itemize.cpp
+    src/text_unit.cpp
 )
 target_link_libraries(pr_text PUBLIC prax::font prax::geom prax::unicode prax::locale PRIVATE prax::core_cpp)
 
@@ -53,9 +57,11 @@ if (PR_DEVELOP)
         tests/test_text_break.cpp
         tests/test_text_c.c
         tests/test_text_estimate.cpp
+        tests/test_text_geometry.cpp
         tests/test_text_grid.cpp
         tests/test_text_shaping.cpp
         tests/test_text_transform.cpp
+        tests/test_text_unit.cpp
         backends/simple/tests/test_text_simple.cpp
         backends/simple/tests/test_text_simple_c.c
     )

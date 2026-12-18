@@ -64,11 +64,11 @@ typedef uint8_t PrTextCaps;
 
 // Subscript and superscript forms, as CSS font-variant-position names them.
 enum {
-    PrTextPosition_Normal,
-    PrTextPosition_Subscript,       // subs
-    PrTextPosition_Superscript,     // sups
+    PrTextVariantPosition_Normal,
+    PrTextVariantPosition_Subscript,        // subs
+    PrTextVariantPosition_Superscript,      // sups
 };
-typedef uint8_t PrTextPosition;
+typedef uint8_t PrTextVariantPosition;
 
 // The forms that are synthesized when the font lacks the features that provide them. Small capitals are uppercase
 // glyphs scaled to the x-height. Subscripts and superscripts are the glyphs of the run, scaled and moved by the metrics
@@ -107,7 +107,7 @@ typedef struct PrTextRun {
 
     PrTextKerning kerning;
     PrTextCaps caps;
-    PrTextPosition position;
+    PrTextVariantPosition position;
     PrTextSynthesisFlags synthesis;
 
     // The space added after each grapheme cluster of the text as it is shaped, after the case mapping that synthesized
@@ -140,7 +140,7 @@ typedef struct PrTextFeatureSet PrTextFeatureSet;
 // What a feature set is made from.
 typedef struct PrTextFeatureSetDesc {
     PrTextCaps caps;
-    PrTextPosition position;
+    PrTextVariantPosition position;
     PrTextKerning kerning;
     PrTextSynthesisFlags synthesis;
     const PrTextFeature* PR_NULLABLE features; // each over the whole run

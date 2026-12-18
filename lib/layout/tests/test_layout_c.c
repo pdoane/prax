@@ -3,6 +3,7 @@
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_style.h"
+#include "pr/layout_text_geometry.h"
 #include "pr/layout_tree.h"
 #include "pr/layout_worker.h"
 #include "pr/text_harfbuzz.h"

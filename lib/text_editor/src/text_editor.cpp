@@ -148,7 +148,7 @@ struct KeyCommand {
     const char* title;
     const char* chord;
     PrTextEditCommand command;
-    PrTextEditSelectionMove kind;
+    PrTextSelectionMove kind;
 };
 
 #if defined(__APPLE__)
@@ -158,85 +158,73 @@ struct KeyCommand {
 #endif
 
 constexpr KeyCommand kKeyCommands[] = {
-    {"cursor.left", "Move Left", "Left", PrTextEditCommand_Left, PrTextEditSelectionMove_Collapse},
-    {"cursor.right", "Move Right", "Right", PrTextEditCommand_Right, PrTextEditSelectionMove_Collapse},
-    {"cursor.up", "Move Up", "Up", PrTextEditCommand_Up, PrTextEditSelectionMove_Collapse},
-    {"cursor.down", "Move Down", "Down", PrTextEditCommand_Down, PrTextEditSelectionMove_Collapse},
-    {"select.left", "Select Left", "Shift Left", PrTextEditCommand_Left, PrTextEditSelectionMove_Extend},
-    {"select.right", "Select Right", "Shift Right", PrTextEditCommand_Right, PrTextEditSelectionMove_Extend},
-    {"select.up", "Select Up", "Shift Up", PrTextEditCommand_Up, PrTextEditSelectionMove_Extend},
-    {"select.down", "Select Down", "Shift Down", PrTextEditCommand_Down, PrTextEditSelectionMove_Extend},
+    {"cursor.left", "Move Left", "Left", PrTextEditCommand_Left, PrTextSelectionMove_Collapse},
+    {"cursor.right", "Move Right", "Right", PrTextEditCommand_Right, PrTextSelectionMove_Collapse},
+    {"cursor.up", "Move Up", "Up", PrTextEditCommand_Up, PrTextSelectionMove_Collapse},
+    {"cursor.down", "Move Down", "Down", PrTextEditCommand_Down, PrTextSelectionMove_Collapse},
+    {"select.left", "Select Left", "Shift Left", PrTextEditCommand_Left, PrTextSelectionMove_Extend},
+    {"select.right", "Select Right", "Shift Right", PrTextEditCommand_Right, PrTextSelectionMove_Extend},
+    {"select.up", "Select Up", "Shift Up", PrTextEditCommand_Up, PrTextSelectionMove_Extend},
+    {"select.down", "Select Down", "Shift Down", PrTextEditCommand_Down, PrTextSelectionMove_Extend},
     {
         "cursor.wordLeft", "Move Word Left", TEXT_EDITOR_WORD " Left", PrTextEditCommand_WordLeft,
-        PrTextEditSelectionMove_Collapse,
+        PrTextSelectionMove_Collapse,
     },
     {
         "cursor.wordRight", "Move Word Right", TEXT_EDITOR_WORD " Right", PrTextEditCommand_WordRight,
-        PrTextEditSelectionMove_Collapse,
+        PrTextSelectionMove_Collapse,
     },
     {
         "select.wordLeft", "Select Word Left", TEXT_EDITOR_WORD " Shift Left", PrTextEditCommand_WordLeft,
-        PrTextEditSelectionMove_Extend,
+        PrTextSelectionMove_Extend,
     },
     {
         "select.wordRight", "Select Word Right", TEXT_EDITOR_WORD " Shift Right", PrTextEditCommand_WordRight,
-        PrTextEditSelectionMove_Extend,
+        PrTextSelectionMove_Extend,
     },
     {
         "edit.deleteWordBefore", "Delete Word Before", TEXT_EDITOR_WORD " Backspace",
-        PrTextEditCommand_DeleteWordBefore, PrTextEditSelectionMove_Collapse,
+        PrTextEditCommand_DeleteWordBefore, PrTextSelectionMove_Collapse,
     },
     {
         "edit.deleteWordAfter", "Delete Word After", TEXT_EDITOR_WORD " Delete", PrTextEditCommand_DeleteWordAfter,
-        PrTextEditSelectionMove_Collapse,
+        PrTextSelectionMove_Collapse,
     },
 #if defined(__APPLE__)
-    {"cursor.lineLeft", "Move to Line Start", "Cmd Left", PrTextEditCommand_EdgeLeft, PrTextEditSelectionMove_Collapse},
-    {
-        "cursor.lineRight", "Move to Line End", "Cmd Right", PrTextEditCommand_EdgeRight,
-        PrTextEditSelectionMove_Collapse,
-    },
+    {"cursor.lineLeft", "Move to Line Start", "Cmd Left", PrTextEditCommand_EdgeLeft, PrTextSelectionMove_Collapse},
+    {"cursor.lineRight", "Move to Line End", "Cmd Right", PrTextEditCommand_EdgeRight, PrTextSelectionMove_Collapse},
     {
         "select.lineLeft", "Select to Line Start", "Cmd Shift Left", PrTextEditCommand_EdgeLeft,
-        PrTextEditSelectionMove_Extend,
+        PrTextSelectionMove_Extend,
     },
     {
         "select.lineRight", "Select to Line End", "Cmd Shift Right", PrTextEditCommand_EdgeRight,
-        PrTextEditSelectionMove_Extend,
+        PrTextSelectionMove_Extend,
     },
-    {"cursor.textStart", "Move to Text Start", "Cmd Up", PrTextEditCommand_TextStart, PrTextEditSelectionMove_Collapse},
-    {"cursor.textEnd", "Move to Text End", "Cmd Down", PrTextEditCommand_TextEnd, PrTextEditSelectionMove_Collapse},
+    {"cursor.textStart", "Move to Text Start", "Cmd Up", PrTextEditCommand_TextStart, PrTextSelectionMove_Collapse},
+    {"cursor.textEnd", "Move to Text End", "Cmd Down", PrTextEditCommand_TextEnd, PrTextSelectionMove_Collapse},
     {
         "select.textStart", "Select to Text Start", "Cmd Shift Up", PrTextEditCommand_TextStart,
-        PrTextEditSelectionMove_Extend,
+        PrTextSelectionMove_Extend,
     },
-    {
-        "select.textEnd", "Select to Text End", "Cmd Shift Down", PrTextEditCommand_TextEnd,
-        PrTextEditSelectionMove_Extend,
-    },
+    {"select.textEnd", "Select to Text End", "Cmd Shift Down", PrTextEditCommand_TextEnd, PrTextSelectionMove_Extend},
 #else
-    {
-        "cursor.textStart", "Move to Text Start", "Ctrl Home", PrTextEditCommand_TextStart,
-        PrTextEditSelectionMove_Collapse,
-    },
-    {"cursor.textEnd", "Move to Text End", "Ctrl End", PrTextEditCommand_TextEnd, PrTextEditSelectionMove_Collapse},
+    {"cursor.textStart", "Move to Text Start", "Ctrl Home", PrTextEditCommand_TextStart, PrTextSelectionMove_Collapse},
+    {"cursor.textEnd", "Move to Text End", "Ctrl End", PrTextEditCommand_TextEnd, PrTextSelectionMove_Collapse},
     {
         "select.textStart", "Select to Text Start", "Ctrl Shift Home", PrTextEditCommand_TextStart,
-        PrTextEditSelectionMove_Extend,
+        PrTextSelectionMove_Extend,
     },
-    {
-        "select.textEnd", "Select to Text End", "Ctrl Shift End", PrTextEditCommand_TextEnd,
-        PrTextEditSelectionMove_Extend,
-    },
+    {"select.textEnd", "Select to Text End", "Ctrl Shift End", PrTextEditCommand_TextEnd, PrTextSelectionMove_Extend},
 #endif
-    {"cursor.home", "Move to Line Start", "Home", PrTextEditCommand_LineStart, PrTextEditSelectionMove_Collapse},
-    {"cursor.end", "Move to Line End", "End", PrTextEditCommand_LineEnd, PrTextEditSelectionMove_Collapse},
-    {"select.home", "Select to Line Start", "Shift Home", PrTextEditCommand_LineStart, PrTextEditSelectionMove_Extend},
-    {"select.end", "Select to Line End", "Shift End", PrTextEditCommand_LineEnd, PrTextEditSelectionMove_Extend},
-    {"edit.deleteLeft", "Delete Left", "Backspace", PrTextEditCommand_DeleteBackward, PrTextEditSelectionMove_Collapse},
-    {"edit.deleteRight", "Delete Right", "Delete", PrTextEditCommand_DeleteForward, PrTextEditSelectionMove_Collapse},
-    {"edit.newline", "Insert Line Break", "Enter", PrTextEditCommand_InsertLineBreak, PrTextEditSelectionMove_Collapse},
-    {"edit.selectAll", "Select All", "Cmd A", PrTextEditCommand_SelectAll, PrTextEditSelectionMove_Collapse},
+    {"cursor.home", "Move to Line Start", "Home", PrTextEditCommand_LineStart, PrTextSelectionMove_Collapse},
+    {"cursor.end", "Move to Line End", "End", PrTextEditCommand_LineEnd, PrTextSelectionMove_Collapse},
+    {"select.home", "Select to Line Start", "Shift Home", PrTextEditCommand_LineStart, PrTextSelectionMove_Extend},
+    {"select.end", "Select to Line End", "Shift End", PrTextEditCommand_LineEnd, PrTextSelectionMove_Extend},
+    {"edit.deleteLeft", "Delete Left", "Backspace", PrTextEditCommand_DeleteBackward, PrTextSelectionMove_Collapse},
+    {"edit.deleteRight", "Delete Right", "Delete", PrTextEditCommand_DeleteForward, PrTextSelectionMove_Collapse},
+    {"edit.newline", "Insert Line Break", "Enter", PrTextEditCommand_InsertLineBreak, PrTextSelectionMove_Collapse},
+    {"edit.selectAll", "Select All", "Cmd A", PrTextEditCommand_SelectAll, PrTextSelectionMove_Collapse},
 };
 
 #undef TEXT_EDITOR_WORD
@@ -470,7 +458,7 @@ void loadPieces(TextEditorDocument* document, double milliseconds) {
             if (lineFeed != window.size) {
                 stop = at + uint32_t(lineFeed) + 1;
             } else {
-                uint32_t start = prTextEditCodePointStart(source, stop);
+                uint32_t start = prTextCodePointStart(source, stop);
                 stop = start > at ? start : stop;
                 if (source.data[stop - 1] == '\r' && source.data[stop] == '\n')
                     ++stop;
@@ -1417,27 +1405,27 @@ void registerCommands(TextEditor* e) {
     }
     addCommand(e, "cursor.pageUp", "Page Up", "PageUp", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
-            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextEditSelectionMove_Collapse);
+            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextSelectionMove_Collapse);
     }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.pageDown", "Page Down", "PageDown", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
-            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextEditSelectionMove_Collapse);
+            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextSelectionMove_Collapse);
     }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "select.pageUp", "Select Page Up", "Shift PageUp", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
-            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextEditSelectionMove_Extend);
+            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Up, PrTextSelectionMove_Extend);
     }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "select.pageDown", "Select Page Down", "Shift PageDown", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
-            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextEditSelectionMove_Extend);
+            prTextViewRunPage(editorOf(c).shown->view, PrTextViewPage_Down, PrTextSelectionMove_Extend);
     }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.addBelow", "Add Cursor Below", "Cmd Alt Down", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
-            prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextEditLineStep_Next);
+            prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextStep_Next);
     }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.addAbove", "Add Cursor Above", "Cmd Alt Up", [](void* c, PrCommandCall*) {
         if (editorOf(c).shown != nullptr)
-            prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextEditLineStep_Previous);
+            prTextViewAddCaretOnLine(editorOf(c).shown->view, PrTextStep_Previous);
     }, e, needsDocument, kPrTextEditorKeyContext);
     addCommand(e, "cursor.single", "Keep Primary Cursor", "Escape", [](void* c, PrCommandCall*) {
         TextEditor& editor = editorOf(c);

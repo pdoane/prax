@@ -31,7 +31,7 @@
 #include "pr/layout_tree.h"
 #include "pr/string_view.h"
 #include "pr/text_edit.h"
-#include "pr/text_edit_motion.h"
+#include "pr/text_edit_command.h"
 #include "pr/ui.h"
 
 PR_ASSUME_NONNULL_BEGIN

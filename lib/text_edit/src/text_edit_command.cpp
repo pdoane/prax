@@ -1,6 +1,6 @@
 #include "pr/text_edit_command.h"
 
-#include "pr/locale.h"
+#include "pr/text_unit.h"
 #include "pr/unicode.h"
 #include "pr/unicode_grapheme.h"
 #include "pr/utf8.h"
@@ -8,43 +8,6 @@
 namespace pr_impl {
 
 namespace {
-
-// Returns the script whose runs make one word: UAX #29 ends a word at each Han and Hiragana character, and a reader
-// selecting Japanese or Chinese expects the run. A dictionary could divide these runs further. Returns zero for others.
-PrScript runScript(PrStringView text, uint32_t at) {
-    uint32_t codePoint = 0;
-    prWtf8Decode(text, at, &codePoint);
-    PrScript script = prUnicodeScript(codePoint);
-    return script == PrScript_Hani || script == PrScript_Hira ? script : PrScript(0);
-}
-
-// Returns where the word segment that starts at the boundary `at` ends, with runs of one script taken whole.
-uint32_t segmentEnd(PrStringView text, uint32_t at) {
-    PrScript run = runScript(text, at);
-    uint32_t end = uint32_t(prUnicodeWordNext(text, at));
-    while (run != PrScript(0) && end < text.size && runScript(text, end) == run)
-        end = uint32_t(prUnicodeWordNext(text, end));
-    return end;
-}
-
-// Returns true if the segment that starts at `at` is a word: it holds a letter, a number or a mark rather than spaces
-// or punctuation alone.
-bool isWord(PrStringView text, uint32_t at) {
-    uint32_t codePoint = 0;
-    prWtf8Decode(text, at, &codePoint);
-    switch (prUnicodeGeneralCategory(codePoint)) {
-        case PrUnicodeGeneralCategory_UppercaseLetter:
-        case PrUnicodeGeneralCategory_LowercaseLetter:
-        case PrUnicodeGeneralCategory_TitlecaseLetter:
-        case PrUnicodeGeneralCategory_ModifierLetter:
-        case PrUnicodeGeneralCategory_OtherLetter:
-        case PrUnicodeGeneralCategory_DecimalNumber:
-        case PrUnicodeGeneralCategory_LetterNumber:
-        case PrUnicodeGeneralCategory_OtherNumber:
-        case PrUnicodeGeneralCategory_ConnectorPunctuation: return true;
-        default: return false;
-    }
-}
 
 // Returns true if the code point makes its cluster mean one thing only as a whole.
 bool bindsCluster(uint32_t codePoint) {
@@ -57,9 +20,22 @@ bool bindsCluster(uint32_t codePoint) {
     return prUnicodeGraphemeBreak(codePoint) == PrUnicodeGraphemeBreak_RegionalIndicator;
 }
 
-uint32_t clamped(PrStringView text, uint32_t at) {
-    return at < text.size ? at : uint32_t(text.size);
-}
+// A motion in terms of the line: along it or across the lines.
+enum {
+    LineAxis_Left,
+    LineAxis_Right,
+    LineAxis_Previous,
+    LineAxis_Next,
+};
+typedef uint8_t LineAxis;
+
+// The motion along or across the line of each arrow, by PrTextFlow and the order of the arrows in PrTextEditCommand.
+constexpr LineAxis kArrowAxes[4][4] = {
+    {LineAxis_Left, LineAxis_Right, LineAxis_Previous, LineAxis_Next},
+    {LineAxis_Next, LineAxis_Previous, LineAxis_Left, LineAxis_Right},
+    {LineAxis_Previous, LineAxis_Next, LineAxis_Left, LineAxis_Right},
+    {LineAxis_Previous, LineAxis_Next, LineAxis_Right, LineAxis_Left},
+};
 
 } // namespace
 
@@ -67,56 +43,9 @@ uint32_t clamped(PrStringView text, uint32_t at) {
 
 using namespace pr_impl;
 
-uint32_t prTextEditCodePointStart(PrStringView text, uint32_t at) {
-    at = clamped(text, at);
-    while (at > 0 && at < text.size && (uint8_t(text.data[at]) & 0xc0) == 0x80)
-        --at;
-    return at;
-}
-
-uint32_t prTextEditLineStart(PrStringView text, uint32_t at) {
-    at = clamped(text, at);
-    while (at > 0 && text.data[at - 1] != '\n')
-        --at;
-    return at;
-}
-
-uint32_t prTextEditLineEnd(PrStringView text, uint32_t at) {
-    at = clamped(text, at);
-    while (at < text.size && text.data[at] != '\n')
-        ++at;
-    return at;
-}
-
-uint32_t prTextEditClusterAfter(PrStringView text, uint32_t at) {
-    if (at >= text.size)
-        return uint32_t(text.size);
-    // Clusters never cross a line feed, so the clusters of a line are found from its start.
-    uint32_t b = prTextEditLineStart(text, at);
-    while (b <= at)
-        b = uint32_t(prUnicodeGraphemeNext(text, b));
-    return b;
-}
-
-uint32_t prTextEditClusterBefore(PrStringView text, uint32_t at) {
-    at = clamped(text, at);
-    if (at == 0)
-        return 0;
-    uint32_t start = prTextEditLineStart(text, at);
-    if (start == at)
-        return at - 1;
-    uint32_t b = start;
-    for (;;) {
-        uint32_t next = uint32_t(prUnicodeGraphemeNext(text, b));
-        if (next >= at)
-            return b;
-        b = next;
-    }
-}
-
 uint32_t prTextEditBackspaceStart(PrStringView text, uint32_t at) {
-    at = clamped(text, at);
-    uint32_t cluster = prTextEditClusterBefore(text, at);
+    at = at < text.size ? at : uint32_t(text.size);
+    uint32_t cluster = prTextClusterBefore(text, at);
     uint32_t last = cluster;
     for (uint32_t b = cluster; b < at;) {
         uint32_t codePoint = 0;
@@ -127,70 +56,6 @@ uint32_t prTextEditBackspaceStart(PrStringView text, uint32_t at) {
         b += uint32_t(size != 0 ? size : 1);
     }
     return last;
-}
-
-uint32_t prTextEditWordAfter(PrStringView text, uint32_t at) {
-    at = clamped(text, at);
-    uint32_t b = prTextEditLineStart(text, at);
-    while (b < text.size) {
-        uint32_t end = segmentEnd(text, b);
-        if (end > at && isWord(text, b))
-            return end;
-        b = end;
-    }
-    return uint32_t(text.size);
-}
-
-uint32_t prTextEditWordBefore(PrStringView text, uint32_t at) {
-    at = clamped(text, at);
-    for (;;) {
-        uint32_t line = prTextEditLineStart(text, at);
-        uint32_t found = at;
-        for (uint32_t b = line; b < at; b = segmentEnd(text, b)) {
-            if (isWord(text, b))
-                found = b;
-        }
-        if (found != at)
-            return found;
-        if (line == 0)
-            return 0;
-        at = line - 1;
-    }
-}
-
-void prTextEditUnitAround(PrStringView text, uint32_t at, PrTextEditUnit unit, uint32_t* low, uint32_t* high) {
-    at = clamped(text, at);
-    switch (unit) {
-        case PrTextEditUnit_Word: {
-            // At the end of a line, the unit is the segment before the position.
-            uint32_t line = prTextEditLineStart(text, at);
-            uint32_t end = prTextEditLineEnd(text, at);
-            uint32_t within = at == end && at > line ? at - 1 : at;
-            uint32_t lo = line;
-            uint32_t hi = line;
-            while (hi < end) {
-                lo = hi;
-                hi = segmentEnd(text, lo);
-                if (hi > within)
-                    break;
-            }
-            *low = lo;
-            *high = hi < end ? hi : end;
-            return;
-        }
-        case PrTextEditUnit_Line:
-            *low = prTextEditLineStart(text, at);
-            *high = prTextEditLineEnd(text, at);
-            return;
-        case PrTextEditUnit_All:
-            *low = 0;
-            *high = uint32_t(text.size);
-            return;
-        default:
-            *low = at;
-            *high = at;
-            return;
-    }
 }
 
 PrTextEditCommand prTextEditCommandFromKey(const PrAppEvent* event, bool* extend) {
@@ -222,4 +87,62 @@ PrTextEditCommand prTextEditCommandFromKey(const PrAppEvent* event, bool* extend
         case 'Z': return *extend ? PrTextEditCommand_Redo : PrTextEditCommand_Undo;
         default: return PrTextEditCommand_None;
     }
+}
+
+PrTextMotion prTextEditMotionFromCommand(const PrTextGeometry* geometry, PrTextPosition at,
+        PrTextEditCommand command, PrTextEditArrowMotion arrowMotion) {
+    switch (command) {
+        case PrTextEditCommand_LineStart: return PrTextMotion_LineStart;
+        case PrTextEditCommand_LineEnd: return PrTextMotion_LineEnd;
+        case PrTextEditCommand_TextStart: return PrTextMotion_TextStart;
+        case PrTextEditCommand_TextEnd: return PrTextMotion_TextEnd;
+        default: break;
+    }
+    if (command < PrTextEditCommand_Left || command > PrTextEditCommand_EdgeDown)
+        return PrTextMotion_None;
+    PrTextLine line{};
+    PrTextFlow flow = PrTextFlow_HorizontalTb;
+    bool rtl = false;
+    if (geometry->line(geometry->context, at, PrTextStep_Same, &line)) {
+        flow = line.flow;
+        rtl = line.direction == PrTextDirection_Rtl;
+    }
+    uint32_t arrows = command - PrTextEditCommand_Left;
+    LineAxis axis = kArrowAxes[flow][arrows % 4];
+    if (axis == LineAxis_Previous || axis == LineAxis_Next) {
+        if (arrows / 4 == 2)
+            return axis == LineAxis_Previous ? PrTextMotion_TextStart : PrTextMotion_TextEnd;
+        return axis == LineAxis_Previous ? PrTextMotion_LinePrevious : PrTextMotion_LineNext;
+    }
+    bool left = axis == LineAxis_Left;
+    switch (arrows / 4) {
+        case 0: {
+            bool forward = left == rtl;
+            switch (arrowMotion) {
+                case PrTextEditArrowMotion_Visual: return left ? PrTextMotion_Left : PrTextMotion_Right;
+                case PrTextEditArrowMotion_LogicalStops:
+                    return forward ? PrTextMotion_StopAfter : PrTextMotion_StopBefore;
+                default: return forward ? PrTextMotion_ClusterAfter : PrTextMotion_ClusterBefore;
+            }
+        }
+        case 1: return left ? PrTextMotion_WordLeft : PrTextMotion_WordRight;
+        default: return left ? PrTextMotion_LineLeft : PrTextMotion_LineRight;
+    }
+}
+
+PrTextEditSelection prTextEditSelectionMove(const PrTextGeometry* geometry, uint64_t node,
+        PrTextEditSelection selection, PrTextMotion motion, PrTextSelectionMove kind) {
+    PrTextSelection moved = prTextSelectionMove(geometry, PrTextSelection{
+        .anchor = PrTextPosition{node, selection.anchor, PrTextAffinity_Downstream},
+        .focus = PrTextPosition{node, selection.caret, selection.affinity},
+        .goal = selection.goal,
+        .hasGoal = selection.hasGoal,
+    }, motion, kind);
+    return PrTextEditSelection{
+        .anchor = moved.anchor.offset,
+        .caret = moved.focus.offset,
+        .goal = moved.goal,
+        .hasGoal = moved.hasGoal,
+        .affinity = moved.focus.affinity,
+    };
 }

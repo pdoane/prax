@@ -39,7 +39,7 @@ struct Block {
     }
 
     // Returns the caret before `offset`, in px.
-    PrRect caret(uint32_t offset, PrLayoutTextAffinity affinity = PrLayoutTextAffinity_Downstream) {
+    PrRect caret(uint32_t offset, PrTextAffinity affinity = PrTextAffinity_Downstream) {
         PrLayoutRect rect{};
         REQUIRE(prLayoutNodeTextCaret(f.tree, text, offset, affinity, PrLayoutCoordinates_Viewport, &rect));
         return prLayoutRectToPx(rect);
@@ -145,8 +145,8 @@ TEST_CASE("a caret on a line that holds only a preserved break stands at that li
 
 TEST_CASE("at a soft wrap, a caret stands at the next line's start downstream, and the line's end upstream") {
     Block b("aaaa bbbb", 60, PrLayoutWhiteSpaceCollapse_Collapse);
-    PrRect down = b.caret(5, PrLayoutTextAffinity_Downstream);
-    PrRect up = b.caret(5, PrLayoutTextAffinity_Upstream);
+    PrRect down = b.caret(5, PrTextAffinity_Downstream);
+    PrRect up = b.caret(5, PrTextAffinity_Upstream);
     CHECK(down.top == doctest::Approx(b.caret(0).top + 40));
     CHECK(down.left == doctest::Approx(b.caret(0).left));
     CHECK(up.top == doctest::Approx(b.caret(0).top));
@@ -198,7 +198,7 @@ TEST_CASE("a line's stops run along it, with a stop for each part where a level 
     Block b("abc \xd7\x90\xd7\x91\xd7\x92");
     PrLayoutLineStop stops[16];
     PrLayoutTextPosition at{b.text, 0};
-    uint32_t count = prLayoutLineStops(b.f.tree, b.root, at, PrLayoutTextAffinity_Downstream, PrLayoutLineStep_Same,
+    uint32_t count = prLayoutLineStops(b.f.tree, b.root, at, PrTextAffinity_Downstream, PrLayoutLineStep_Same,
         nullptr, stops, 16);
     const uint32_t offsets[] = {0, 1, 2, 3, 4, 10, 8, 6, 4};
     REQUIRE(count == 9);
@@ -209,11 +209,10 @@ TEST_CASE("a line's stops run along it, with a stop for each part where a level 
         }
     }
     // The boundary's offset stands with the Latin at one end of the Hebrew, and with the Hebrew at the other.
-    CHECK(stops[4].affinity == PrLayoutTextAffinity_Upstream);
-    CHECK(stops[8].affinity == PrLayoutTextAffinity_Downstream);
+    CHECK(stops[4].affinity == PrTextAffinity_Upstream);
+    CHECK(stops[8].affinity == PrTextAffinity_Downstream);
     CHECK(stops[8].along > stops[4].along);
-    CHECK(prLayoutLineStops(b.f.tree, b.root, at, PrLayoutTextAffinity_Downstream, PrLayoutLineStep_Next, nullptr,
-        nullptr, 0) == 0);
+    CHECK(prLayoutLineStops(b.f.tree, b.root, at, PrTextAffinity_Downstream, PrLayoutLineStep_Next, nullptr, nullptr, 0) == 0);
 }
 
 TEST_CASE("the position nearest a point: the nearer edge of the character under it, on the nearest line") {

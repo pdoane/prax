@@ -89,10 +89,10 @@ uint32_t capsFeatures(PrTextCaps caps, uint32_t out[2]) {
     }
 }
 
-uint32_t positionFeature(PrTextPosition position) {
-    if (position == PrTextPosition_Subscript)
+uint32_t positionFeature(PrTextVariantPosition position) {
+    if (position == PrTextVariantPosition_Subscript)
         return tagOf('s', 'u', 'b', 's');
-    if (position == PrTextPosition_Superscript)
+    if (position == PrTextVariantPosition_Superscript)
         return tagOf('s', 'u', 'p', 's');
     return 0;
 }
@@ -445,7 +445,7 @@ PrStatus shapeRun(PrTextShaper* shaper, const PrTextRun* run, PrTextGlyphBuffer&
     float positionScale = 1;
     float shift = 0;
     if (synthesizePosition) {
-        bool sub = run->position == PrTextPosition_Subscript;
+        bool sub = run->position == PrTextVariantPosition_Subscript;
         positionScale = (sub ? metrics.subscriptSize : metrics.superscriptSize) / sizeAdjust;
         shift = sub ? metrics.subscriptPosition : metrics.superscriptPosition;
     }
@@ -580,7 +580,7 @@ bool prTextFeatureSetEquals(const PrTextFeatureSet* PR_NULLABLE a, const PrTextF
 void prTextFeatureSetApply(const PrTextFeatureSet* PR_NULLABLE set, PrTextRun* run) {
     if (set == nullptr) {
         run->caps = PrTextCaps_Normal;
-        run->position = PrTextPosition_Normal;
+        run->position = PrTextVariantPosition_Normal;
         run->kerning = PrTextKerning_Auto;
         run->synthesis = PrTextSynthesisFlag_SmallCaps | PrTextSynthesisFlag_Position;
         run->features = nullptr;

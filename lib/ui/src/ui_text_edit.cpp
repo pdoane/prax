@@ -5,12 +5,11 @@
 #include "pr/assert.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
+#include "pr/layout_text_geometry.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/text_edit.h"
 #include "pr/text_edit_command.h"
-#include "pr/text_edit_layout.h"
-#include "pr/text_edit_motion.h"
 
 namespace pr_impl {
 
@@ -43,10 +42,10 @@ struct TextEditState {
     // The unit that the press selected, around where the press landed.
     uint32_t unitLow;
     uint32_t unitHigh;
-    PrTextEditUnit unit;
+    PrTextUnit unit;
 
-    PrLayoutTextAffinity affinity;  // where the caret stands at a soft wrap
-    float column;                   // the x in viewport px that Up and Down keep, if `hasColumn`
+    PrTextAffinity affinity;  // where the caret stands at a soft wrap
+    float column;             // the x in viewport px that Up and Down keep, if `hasColumn`
     bool hasColumn;
     bool changed;                   // the last prUiTextEdit changed the text
     bool dragging;                  // a press is moving the caret
@@ -93,7 +92,7 @@ struct TextEditor {
     PrLayoutTree* tree;
     const PrUiTextEditDesc& desc;
     PrLayoutNode node;                    // the first text node
-    RawArray<PrTextEditLayoutRun> pieces; // the text nodes, each with where its text starts in the text
+    RawArray<PrLayoutTextRun> pieces;     // the text nodes, each with where its text starts in the text
     RawArray<PrLayoutNode> boxes;         // the inline box of each of `pieces`, if the text has style runs
     TextEditState& state;
     bool multiline;
@@ -106,7 +105,7 @@ struct TextEditor {
     // The selection, as this round moves it.
     uint32_t anchor;
     uint32_t caret;
-    PrLayoutTextAffinity affinity;
+    PrTextAffinity affinity;
     float column;
     bool hasColumn;
 
@@ -189,7 +188,7 @@ struct TextEditor {
     }
 
     // Moves the caret to `at`, and the anchor with it unless `extend` is true.
-    void moveTo(uint32_t at, bool extend, PrLayoutTextAffinity toward = PrLayoutTextAffinity_Downstream) {
+    void moveTo(uint32_t at, bool extend, PrTextAffinity toward = PrTextAffinity_Downstream) {
         caret = at;
         if (!extend)
             anchor = at;
@@ -253,24 +252,24 @@ struct TextEditor {
 
     // Returns the piece that shows `offset`. An offset where two pieces meet is in the second, or in the first if it
     // stands upstream.
-    const PrTextEditLayoutRun& pieceAt(uint32_t offset, PrLayoutTextAffinity side) const {
+    const PrLayoutTextRun& pieceAt(uint32_t offset, PrTextAffinity side) const {
         uint32_t i = 0;
         while (i + 1 < pieces.count && pieces.data[i + 1].start <= offset)
             ++i;
-        if (side == PrLayoutTextAffinity_Upstream && i > 0 && pieces.data[i].start == offset)
+        if (side == PrTextAffinity_Upstream && i > 0 && pieces.data[i].start == offset)
             --i;
         return pieces.data[i];
     }
 
     // Returns the geometry of the text as the last layout shows it.
-    PrTextEditGeometry geometry(PrStringView t) const {
+    PrTextGeometry geometry(PrStringView t) const {
         if (pieces.count == 1)
-            return prTextEditGeometryFromLayoutText(tree, node, t);
-        return prTextEditGeometryFromLayoutRuns(tree, desc.parent, pieces.data, pieces.count, t);
+            return prLayoutTextGeometryFromText(tree, node, t);
+        return prLayoutTextGeometryFromRuns(tree, desc.parent, pieces.data, pieces.count, t, node);
     }
 
     // Returns the position nearest `point` in viewport px, and the affinity that puts the caret on the line under it.
-    bool positionAt(PrVec2 point, uint32_t* out, PrLayoutTextAffinity* side) {
+    bool positionAt(PrVec2 point, uint32_t* out, PrTextAffinity* side) {
         PrLayoutVec at = prLayoutVecFromPx(point);
         uint32_t offset = 0;
         uint32_t start = 0;
@@ -287,14 +286,14 @@ struct TextEditor {
                     start = pieces.data[i].start;
             }
         }
-        *out = prTextEditCodePointStart(text(), textOffset(start + offset));
+        *out = prTextCodePointStart(text(), textOffset(start + offset));
         return true;
     }
 
     // Writes the caret at `offset` in viewport px.
-    bool caretAt(uint32_t offset, PrLayoutTextAffinity side, PrRect* out) {
+    bool caretAt(uint32_t offset, PrTextAffinity side, PrRect* out) {
         PrLayoutRect rect{};
-        const PrTextEditLayoutRun& piece = pieceAt(offset, side);
+        const PrLayoutTextRun& piece = pieceAt(offset, side);
         if (!prLayoutNodeTextCaret(tree, piece.node, shownOffset(offset) - piece.start, side,
                 PrLayoutCoordinates_Viewport, &rect))
             return false;
@@ -305,11 +304,11 @@ struct TextEditor {
     // Carries out a motion of the caret, and returns false if the edit does not take it. The motion runs over the text
     // that the node shows, so a mask moves as one word.
     bool move(PrTextEditCommand command, bool extend) {
-        PrTextEditGeometry shape = geometry(shownText());
-        PrTextEditPosition at{node, shownOffset(caret), affinity};
-        PrTextEditMotion motion = prTextEditMotionFromCommand(&shape, at, command, desc.arrowMotion);
-        bool between = motion == PrTextEditMotion_LinePrevious || motion == PrTextEditMotion_LineNext;
-        if (motion != PrTextEditMotion_None && (multiline || !between)) {
+        PrTextGeometry shape = geometry(shownText());
+        PrTextPosition at{node, shownOffset(caret), affinity};
+        PrTextMotion motion = prTextEditMotionFromCommand(&shape, at, command, desc.arrowMotion);
+        bool between = motion == PrTextMotion_LinePrevious || motion == PrTextMotion_LineNext;
+        if (motion != PrTextMotion_None && (multiline || !between)) {
             PrTextEditSelection s{
                 .anchor = shownOffset(anchor),
                 .caret = shownOffset(caret),
@@ -317,7 +316,7 @@ struct TextEditor {
                 .hasGoal = hasColumn,
                 .affinity = affinity,
             };
-            PrTextEditSelectionMove kind = extend ? PrTextEditSelectionMove_Extend : PrTextEditSelectionMove_Collapse;
+            PrTextSelectionMove kind = extend ? PrTextSelectionMove_Extend : PrTextSelectionMove_Collapse;
             s = prTextEditSelectionMove(&shape, node, s, motion, kind);
             anchor = textOffset(s.anchor);
             caret = textOffset(s.caret);
@@ -326,8 +325,8 @@ struct TextEditor {
             hasColumn = s.hasGoal;
             moved = true;
         }
-        prTextEditGeometryReset(&shape);
-        return motion != PrTextEditMotion_None;
+        prTextGeometryReset(&shape);
+        return motion != PrTextMotion_None;
     }
 
     void key(const PrAppEvent& e) {
@@ -339,11 +338,11 @@ struct TextEditor {
             return;
         switch (command) {
             case PrTextEditCommand_DeleteBackward: erase(prTextEditBackspaceStart(t, caret)); return;
-            case PrTextEditCommand_DeleteForward: erase(prTextEditClusterAfter(t, caret)); return;
+            case PrTextEditCommand_DeleteForward: erase(prTextClusterAfter(t, caret)); return;
             // A masked edit hides where its words end, so it deletes to the ends of the text.
-            case PrTextEditCommand_DeleteWordBefore: erase(masked ? 0 : prTextEditWordBefore(t, caret)); return;
+            case PrTextEditCommand_DeleteWordBefore: erase(masked ? 0 : prTextWordBefore(t, caret)); return;
             case PrTextEditCommand_DeleteWordAfter:
-                erase(masked ? uint32_t(t.size) : prTextEditWordAfter(t, caret));
+                erase(masked ? uint32_t(t.size) : prTextWordAfter(t, caret));
                 return;
             case PrTextEditCommand_InsertLineBreak:
                 if (multiline)
@@ -383,7 +382,7 @@ struct TextEditor {
         if ((press && e.pointer.button != 0) || (!press && !state.dragging))
             return;
         uint32_t at = 0;
-        PrLayoutTextAffinity side = 0;
+        PrTextAffinity side = 0;
         if (!positionAt(e.pointer.position, &at, &side))
             return;
         PrStringView t = text();
@@ -391,37 +390,37 @@ struct TextEditor {
             // A drag keeps whole the unit that the press selected.
             uint32_t low = 0;
             uint32_t high = 0;
-            prTextEditUnitAround(t, at, state.unit, &low, &high);
+            prTextUnitAround(t, at, state.unit, &low, &high);
             if (at < state.unitLow) {
                 anchor = state.unitHigh;
                 moveTo(low, true, side);
             } else {
                 anchor = state.unitLow;
-                moveTo(state.unit == PrTextEditUnit_Character ? at : high, true, side);
+                moveTo(state.unit == PrTextUnit_Character ? at : high, true, side);
             }
             return;
         }
         state.dragging = true;
         if ((e.modifiers & PrAppModifierFlag_Shift) != 0) {
-            state.unit = PrTextEditUnit_Character;
+            state.unit = PrTextUnit_Character;
             state.unitLow = state.unitHigh = anchor;
             moveTo(at, true, side);
             return;
         }
         uint32_t presses = prUiPressCount(ui, 0);
         if (presses <= 1)
-            state.unit = PrTextEditUnit_Character;
+            state.unit = PrTextUnit_Character;
         else if (presses == 2)
-            state.unit = PrTextEditUnit_Word;
+            state.unit = PrTextUnit_Word;
         else if (presses == 3 && multiline)
-            state.unit = PrTextEditUnit_Line;
+            state.unit = PrTextUnit_Paragraph;
         else
-            state.unit = PrTextEditUnit_All;
-        if (masked && state.unit != PrTextEditUnit_Character)
-            state.unit = PrTextEditUnit_All;
-        prTextEditUnitAround(t, at, state.unit, &state.unitLow, &state.unitHigh);
+            state.unit = PrTextUnit_All;
+        if (masked && state.unit != PrTextUnit_Character)
+            state.unit = PrTextUnit_All;
+        prTextUnitAround(t, at, state.unit, &state.unitLow, &state.unitHigh);
         anchor = state.unitLow;
-        moveTo(state.unit == PrTextEditUnit_Character ? at : state.unitHigh, true, side);
+        moveTo(state.unit == PrTextUnit_Character ? at : state.unitHigh, true, side);
     }
 
     // Replaces the text being composed, or the selection, with an update's text, and marks what it inserted. An update
@@ -461,11 +460,11 @@ struct TextEditor {
             }
         }
         // Up and Down run along the line where lines are vertical, even in a one-line edit.
-        PrTextEditGeometry shape = geometry(shownText());
-        PrTextEditLine line{};
-        bool vertical = shape.line(shape.context, PrTextEditPosition{node, shownOffset(caret), affinity},
-            PrTextEditLineStep_Same, &line) && line.flow != PrTextEditFlow_HorizontalTb;
-        prTextEditGeometryReset(&shape);
+        PrTextGeometry shape = geometry(shownText());
+        PrTextLine line{};
+        bool vertical = shape.line(shape.context, PrTextPosition{node, shownOffset(caret), affinity},
+            PrTextStep_Same, &line) && line.flow != PrTextFlow_HorizontalTb;
+        prTextGeometryReset(&shape);
         static const PrAppKey kLines[] = {PrAppKey_Up, PrAppKey_Down};
         for (uint32_t i = 0; (multiline || vertical) && i < 2; ++i) {
             for (PrAppModifierFlags modifiers : kMoveModifiers) {
@@ -532,7 +531,7 @@ struct TextEditor {
             } else {
                 PrLayoutNode box = prLayoutTreeFrameElement(tree, desc.parent, 0, boxStyle(runs[i].style));
                 boxes.push(box);
-                pieces.push(PrTextEditLayoutRun{prLayoutTreeFrameText(tree, box, 0, part), start});
+                pieces.push(PrLayoutTextRun{prLayoutTreeFrameText(tree, box, 0, part), start});
             }
         }
         for (uint32_t i = count; i < pieces.count; ++i)
@@ -547,7 +546,7 @@ struct TextEditor {
         if (styled) {
             showRuns();
         } else {
-            pieces.push(PrTextEditLayoutRun{prLayoutTreeFrameText(tree, desc.parent, 0, shown()), 0});
+            pieces.push(PrLayoutTextRun{prLayoutTreeFrameText(tree, desc.parent, 0, shown()), 0});
         }
         node = pieces.data[0].node;
     }
@@ -599,8 +598,8 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
     }
     PrStringView text = editor.text();
     editor.loadSelection();
-    editor.anchor = prTextEditCodePointStart(text, editor.anchor);
-    editor.caret = prTextEditCodePointStart(text, editor.caret);
+    editor.anchor = prTextCodePointStart(text, editor.anchor);
+    editor.caret = prTextCodePointStart(text, editor.caret);
     if (state.markEnd > text.size || state.markStart > state.markEnd)
         state.markStart = state.markEnd = 0;
     editor.declare();
@@ -609,7 +608,7 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
     if (state.reveal) {
         state.reveal = false;
         PrLayoutRect rect{};
-        const PrTextEditLayoutRun& piece = editor.pieceAt(editor.caret, editor.affinity);
+        const PrLayoutTextRun& piece = editor.pieceAt(editor.caret, editor.affinity);
         if (prLayoutNodeTextCaret(editor.tree, piece.node, editor.shownOffset(editor.caret) - piece.start,
                 editor.affinity, PrLayoutCoordinates_Viewport, &rect)) {
             rect.right = rect.left + prLayoutUnitFromPx(1);
@@ -703,7 +702,7 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
         bool still = prUiUserPreferences(ui).reducedMotion;
         PrTextEditCaretBlink blink = prTextEditCaretBlinkAt(state.activity, time);
         if (editor.anchor == editor.caret) {
-            const PrTextEditLayoutRun& piece = editor.pieceAt(editor.caret, editor.affinity);
+            const PrLayoutTextRun& piece = editor.pieceAt(editor.caret, editor.affinity);
             PrLayoutCaret shownCaret{
                 .position = {piece.node, editor.shownOffset(editor.caret) - piece.start},
                 .affinity = editor.affinity,
@@ -759,6 +758,6 @@ void prUiTextEditSetSelection(PrUi* ui, PrLayoutNode control, PrUiTextSelection 
     }
     state.anchor = selection.anchor;
     state.caret = selection.caret;
-    state.affinity = PrLayoutTextAffinity_Downstream;
+    state.affinity = PrTextAffinity_Downstream;
     state.hasColumn = false;
 }

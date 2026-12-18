@@ -139,7 +139,7 @@ PrLayoutUnit prLayoutNodeBorderWidth(const PrLayoutTree* tree, PrLayoutNode node
 // Writes the caret before byte `offset` of the text node `text`, clamped to the text's size, from the last layout, in
 // `coordinates`, to `out`. The caret has no extent along its line and spans the content area of the text across it, so
 // it is a vertical segment on a horizontal line. Returns false if the last layout drew none of the node's text.
-bool prLayoutNodeTextCaret(PrLayoutTree* tree, PrLayoutNode text, uint32_t offset, PrLayoutTextAffinity affinity,
+bool prLayoutNodeTextCaret(PrLayoutTree* tree, PrLayoutNode text, uint32_t offset, PrTextAffinity affinity,
     PrLayoutCoordinates coordinates, PrLayoutRect* out);
 
 // Returns the rectangles that the bytes from `start` to `end` of the text node `text` cover in the last layout, in
@@ -178,8 +178,7 @@ bool prLayoutTextPositionFromPoint(PrLayoutTree* tree, PrLayoutNode root, PrLayo
 // Writes the offset nearest `point` in the text node `text`, in viewport coordinates as painted, and the affinity that
 // puts a caret there on the line nearer the point: a position at a soft wrap stands on either line. Returns false as
 // prLayoutTextPositionFromPoint does.
-bool prLayoutTextOffsetNear(PrLayoutTree* tree, PrLayoutNode text, PrLayoutVec point, uint32_t* offset,
-    PrLayoutTextAffinity* affinity);
+bool prLayoutTextOffsetNear(PrLayoutTree* tree, PrLayoutNode text, PrLayoutVec point, uint32_t* offset, PrTextAffinity* affinity);
 
 // Which line a query of lines answers for, relative to the line that holds a position.
 enum {
@@ -193,10 +192,11 @@ typedef uint8_t PrLayoutLineStep;
 // space that collapsed to one space has a place at each end only.
 typedef struct PrLayoutLineStop {
     PrLayoutTextPosition position;
-    PrLayoutTextAffinity affinity;
+    PrTextAffinity affinity;
 
-    // The distance along the line in the line-right direction, in px of layout coordinates, from an origin that all the
-    // lines of a block share. A goal in these units survives transforms and scrolling.
+    // The layout coordinate in px along the line's axis, which grows in the line-right direction: x on a horizontal
+    // line, y on a vertical line, and -y on a line that runs upward. A goal in these units survives transforms and
+    // scrolling.
     float along;
 } PrLayoutLineStop;
 
@@ -209,6 +209,9 @@ typedef struct PrLayoutLineInfo {
     // The stops of a query of lines that come first and last in the order of the text.
     uint32_t startStop;
     uint32_t endStop;
+
+    // The line box of a query of lines, in layout coordinates.
+    PrLayoutRect bounds;
 } PrLayoutLineInfo;
 
 // Writes the direction and the writing mode of the line that would hold `offset` of the text node `text` to `info`,
@@ -223,7 +226,7 @@ void prLayoutNodeLineInfo(const PrLayoutTree* tree, PrLayoutNode text, uint32_t 
 // line, or if the text of `position`'s node changed since the last layout. The cost is proportional to the number of
 // text fragments of `root`.
 uint32_t prLayoutLineStops(PrLayoutTree* tree, PrLayoutNode root, PrLayoutTextPosition position,
-    PrLayoutTextAffinity affinity, PrLayoutLineStep step, PrLayoutLineInfo* PR_NULLABLE info,
+    PrTextAffinity affinity, PrLayoutLineStep step, PrLayoutLineInfo* PR_NULLABLE info,
     PrLayoutLineStop* PR_NULLABLE out, uint32_t capacity);
 
 // Returns the text node after or before `text` in the content of `root` that the last layout placed, or

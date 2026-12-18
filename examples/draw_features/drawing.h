@@ -256,7 +256,7 @@ struct TextStyle {
     uint32_t featureCount = 0;
     PrTextKerning kerning = PrTextKerning_Auto;
     PrTextCaps caps = PrTextCaps_Normal;
-    PrTextPosition position = PrTextPosition_Normal;
+    PrTextVariantPosition position = PrTextVariantPosition_Normal;
     PrTextSynthesisFlags synthesis = 0;
     uint32_t palette = 0;
 };

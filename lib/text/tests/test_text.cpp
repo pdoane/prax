@@ -759,7 +759,7 @@ TEST_CASE("a superscript the font lacks is scaled and raised as its metrics say"
     PrTextShaper* hb = prTextHarfBuzzCreate();
     PrTextRun run = runOf(flex, "x2");
     Array<PrTextGlyph> plain = shape(hb, run);
-    run.position = PrTextPosition_Superscript;
+    run.position = PrTextVariantPosition_Superscript;
     run.synthesis = PrTextSynthesisFlag_Position;
     Array<PrTextGlyph> raised = shape(hb, run);
     PrFontMetrics m = prFontMetrics(flex);
@@ -1139,8 +1139,8 @@ TEST_CASE("a text layout breaks lines where text may break, the spaces a line en
     desc.width = whole - 1;
     prTextLayoutSet(layout, &desc);
     REQUIRE(prTextLayoutLineCount(layout) == 2);
-    PrTextLine first = prTextLayoutLine(layout, 0);
-    PrTextLine second = prTextLayoutLine(layout, 1);
+    PrTextLayoutLine first = prTextLayoutLine(layout, 0);
+    PrTextLayoutLine second = prTextLayoutLine(layout, 1);
     CHECK(first.start == 0);
     CHECK(first.end == 8);
     CHECK(second.start == 8);
@@ -1217,7 +1217,7 @@ TEST_CASE("a text layout orders a line's runs for display, and puts carets at th
     PrTextLayoutDesc desc{.text = text, .font = font, .shaper = hb, .direction = PrTextDirection_Rtl};
     prTextLayoutSet(layout, &desc);
     REQUIRE(prTextLayoutLineCount(layout) == 1);
-    PrTextLine line = prTextLayoutLine(layout, 0);
+    PrTextLayoutLine line = prTextLayoutLine(layout, 0);
     REQUIRE(line.runCount >= 2);
     CHECK(prTextLayoutRunStart(layout, line.runStart) >= 4);
     CHECK(prTextLayoutRunStart(layout, line.runStart + line.runCount - 1) == 0);
@@ -1465,12 +1465,12 @@ TEST_CASE("a cluster that the list's faces lack falls back past the default fami
 
 TEST_CASE("a feature set gives a run its forms, kerning, synthesis and features, and null gives the defaults") {
     PrTextFeature features[] = {{PR_FONT_TAG('l', 'i', 'g', 'a'), 0, 0, UINT32_MAX}};
-    PrTextFeatureSetDesc desc{PrTextCaps_Small, PrTextPosition_Superscript, PrTextKerning_None, 0, features, 1};
+    PrTextFeatureSetDesc desc{PrTextCaps_Small, PrTextVariantPosition_Superscript, PrTextKerning_None, 0, features, 1};
     PrTextFeatureSet* set = prTextFeatureSetCreate(&desc);
     PrTextRun run{};
     prTextFeatureSetApply(set, &run);
     CHECK(run.caps == PrTextCaps_Small);
-    CHECK(run.position == PrTextPosition_Superscript);
+    CHECK(run.position == PrTextVariantPosition_Superscript);
     CHECK(run.kerning == PrTextKerning_None);
     CHECK(run.synthesis == 0);
     REQUIRE(run.featureCount == 1);

@@ -305,8 +305,7 @@ TEST_CASE("a press places the caret at the nearer edge of the character under it
     CHECK(e.selection().anchor == 0);
     // The second word is past the middle of the text, and a double press there selects it.
     PrLayoutRect caret{};
-    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), 8, PrLayoutTextAffinity_Downstream,
-        PrLayoutCoordinates_Viewport, &caret));
+    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), 8, PrTextAffinity_Downstream, PrLayoutCoordinates_Viewport, &caret));
     PrVec2 beta{prLayoutUnitToPx(caret.left), start.y};
     e.f.click(beta);
     e.f.frame();
@@ -409,10 +408,8 @@ TEST_CASE("Return inserts a line feed in a text area, and Up and Down move betwe
     e.f.frame();
     PrLayoutRect two{};
     PrLayoutRect after{};
-    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), 4, PrLayoutTextAffinity_Downstream,
-        PrLayoutCoordinates_Layout, &two));
-    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), 8, PrLayoutTextAffinity_Downstream,
-        PrLayoutCoordinates_Layout, &after));
+    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), 4, PrTextAffinity_Downstream, PrLayoutCoordinates_Layout, &two));
+    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), 8, PrTextAffinity_Downstream, PrLayoutCoordinates_Layout, &after));
     CHECK(after.top > two.top);
     CHECK(after.left == two.left);
     e.f.key(PrAppKey_Up);
@@ -480,7 +477,7 @@ TEST_CASE("a text area scrolls to keep the caret in view") {
     REQUIRE(prLayoutNodeScrollInfo(e.f.tree, e.node, &info));
     CHECK(info.offset.y.raw > 0);
     PrLayoutRect caret{};
-    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), e.selection().caret, PrLayoutTextAffinity_Downstream,
+    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), e.selection().caret, PrTextAffinity_Downstream,
         PrLayoutCoordinates_Viewport, &caret));
     PrRect box = e.f.bounds(e.node);
     CHECK(prLayoutUnitToPx(caret.bottom) <= box.bottom);
@@ -499,7 +496,7 @@ TEST_CASE("a text field scrolls along its line to keep the caret in view, and ba
     REQUIRE(prLayoutNodeScrollInfo(e.f.tree, value, &info));
     CHECK(info.offset.x.raw > 0);
     PrLayoutRect caret{};
-    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), e.selection().caret, PrLayoutTextAffinity_Downstream,
+    REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), e.selection().caret, PrTextAffinity_Downstream,
         PrLayoutCoordinates_Viewport, &caret));
     CHECK(prLayoutUnitToPx(caret.left) <= e.f.bounds(value).right);
     e.f.key(PrAppKey_Home);

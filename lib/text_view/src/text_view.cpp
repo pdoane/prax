@@ -9,10 +9,10 @@
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
+#include "pr/layout_text_geometry.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/search.h"
-#include "pr/text_edit_layout.h"
 #include "pr/text_estimate.h"
 #include "pr/text_font.h"
 #include "pr/time.h"
@@ -240,7 +240,7 @@ struct TextViewState {
     uint32_t lineTextLine;
     bool hasLineText;
     RawArray<PrLayoutLineStop> found;
-    RawArray<PrTextEditLineStop> stops;
+    RawArray<PrTextLineStop> stops;
 
     RawArray<char> bytes;
     RawArray<PrLayoutHighlight> highlights;
@@ -516,12 +516,12 @@ void placeScroll(TextViewState* v) {
     prLayoutNodeSetScroll(v->frame.tree, v->frame.parent, prLayoutVecFromPx(offset));
 }
 
-PrTextEditPosition positionOf(const TextViewState* v, uint32_t offset, PrTextEditAffinity affinity) {
+PrTextPosition positionOf(const TextViewState* v, uint32_t offset, PrTextAffinity affinity) {
     PrTextEditPoint point = prTextEditBufferPointFromOffset(v->buffer, offset);
-    return PrTextEditPosition{uint64_t(point.line) + 1, point.column, affinity};
+    return PrTextPosition{uint64_t(point.line) + 1, point.column, affinity};
 }
 
-uint32_t offsetOf(const TextViewState* v, PrTextEditPosition position) {
+uint32_t offsetOf(const TextViewState* v, PrTextPosition position) {
     return prTextEditBufferLineStart(v->buffer, uint32_t(position.node - 1)) + position.offset;
 }
 
@@ -569,12 +569,12 @@ const Row* PR_NULLABLE rowOf(const TextViewState* v, uint32_t line) {
 
 // Returns the piece of `row` that shows byte `column` of its line. An offset where two pieces meet is in the second, or
 // in the first if it stands upstream.
-const RowPiece& pieceAt(const TextViewState* v, const Row& row, uint32_t column, PrTextEditAffinity affinity) {
+const RowPiece& pieceAt(const TextViewState* v, const Row& row, uint32_t column, PrTextAffinity affinity) {
     const RowPiece* pieces = v->pieces.data + row.pieceStart;
     uint32_t i = 0;
     while (i + 1 < row.pieceCount && pieces[i + 1].start <= column)
         ++i;
-    if (affinity == PrTextEditAffinity_Upstream && i > 0 && pieces[i].start == column)
+    if (affinity == PrTextAffinity_Upstream && i > 0 && pieces[i].start == column)
         --i;
     return pieces[i];
 }
@@ -594,31 +594,33 @@ const RowPiece* PR_NULLABLE pieceOfNode(TextViewState* v, PrLayoutNode node) {
 }
 
 // Answers for a line outside the window: the clusters of its bytes as one line, at the advance of the view.
-bool estimatedLine(TextViewState* v, uint32_t line, PrTextEditLine* out) {
+bool estimatedLine(TextViewState* v, uint32_t line, PrTextLine* out) {
     PrLayoutLineInfo info{};
     if (v->rows.count != 0)
         prLayoutNodeLineInfo(v->frame.tree, v->pieces.data[0].node, 0, &info);
     PrStringView text = lineTextOf(v, line);
-    PrTextEditGeometry own = prTextEditGeometryFromText(text, info.direction);
-    PrTextEditLine answered{};
-    PrTextEditPosition at{uint64_t(line) + 1, 0, PrTextEditAffinity_Downstream};
-    bool ok = own.line(own.context, at, PrTextEditLineStep_Same, &answered);
+    PrTextGeometry own = prTextGeometryFromText(text, uint64_t(line) + 1, info.direction);
+    PrTextLine answered{};
+    PrTextPosition at{uint64_t(line) + 1, 0, PrTextAffinity_Downstream};
+    bool ok = own.line(own.context, at, PrTextStep_Same, &answered);
     v->stops.clear();
     for (uint32_t i = 0; ok && i < answered.stopCount; ++i) {
-        PrTextEditLineStop stop = answered.stops[i];
+        PrTextLineStop stop = answered.stops[i];
         stop.along *= v->advance;
         v->stops.push(stop);
     }
-    prTextEditGeometryReset(&own);
+    prTextGeometryReset(&own);
     if (!ok)
         return false;
     *out = answered;
     out->stops = v->stops.data;
-    out->flow = prTextEditFlowFromWritingMode(info.writingMode);
+    out->flow = prLayoutTextFlow(info.writingMode);
+    // An estimated line has no place across: the view neither hit tests nor highlights through its geometry.
+    out->bounds = PrRect{answered.bounds.left * v->advance, 0, answered.bounds.right * v->advance, 0};
     return true;
 }
 
-bool geometryLine(void* PR_NULLABLE context, PrTextEditPosition at, PrTextEditLineStep step, PrTextEditLine* out) {
+bool geometryLine(void* PR_NULLABLE context, PrTextPosition at, PrTextStep step, PrTextLine* out) {
     TextViewState* v = static_cast<TextViewState*>(context);
     uint32_t line = uint32_t(at.node - 1);
     uint32_t count = prTextEditBufferLineCount(v->buffer);
@@ -626,9 +628,9 @@ bool geometryLine(void* PR_NULLABLE context, PrTextEditPosition at, PrTextEditLi
     if (row != nullptr) {
         PrLayoutLineInfo info{};
         PrLayoutLineStep layoutStep = PrLayoutLineStep_Same;
-        if (step == PrTextEditLineStep_Next)
+        if (step == PrTextStep_Next)
             layoutStep = PrLayoutLineStep_Next;
-        else if (step == PrTextEditLineStep_Previous)
+        else if (step == PrTextStep_Previous)
             layoutStep = PrLayoutLineStep_Previous;
         const RowPiece& piece = pieceAt(v, *row, at.offset, at.affinity);
         PrLayoutTextPosition position{piece.node, at.offset - piece.start};
@@ -664,12 +666,12 @@ bool geometryLine(void* PR_NULLABLE context, PrTextEditPosition at, PrTextEditLi
                     continue;
                 // Where two runs meet, each has a stop at one place, which is one place for a caret, with the text
                 // after it.
-                PrTextEditLineStop* last = v->stops.count != 0 ? &v->stops.last() : nullptr;
+                PrTextLineStop* last = v->stops.count != 0 ? &v->stops.last() : nullptr;
                 if (last != nullptr && last->position.node == uint64_t(held) + 1 && last->position.offset == offset &&
                         last->along == stop.along) {
-                    last->position.affinity = PrTextEditAffinity_Downstream;
+                    last->position.affinity = PrTextAffinity_Downstream;
                 } else {
-                    v->stops.push(PrTextEditLineStop{{uint64_t(held) + 1, offset, stop.affinity}, stop.along});
+                    v->stops.push(PrTextLineStop{{uint64_t(held) + 1, offset, stop.affinity}, stop.along});
                 }
                 if (i == info.startStop)
                     startStop = v->stops.count - 1;
@@ -677,24 +679,25 @@ bool geometryLine(void* PR_NULLABLE context, PrTextEditPosition at, PrTextEditLi
                     endStop = v->stops.count - 1;
             }
             if (v->stops.count != 0) {
-                *out = PrTextEditLine{
+                *out = PrTextLine{
                     .stops = v->stops.data,
                     .stopCount = v->stops.count,
-                    .flow = prTextEditFlowFromWritingMode(info.writingMode),
+                    .flow = prLayoutTextFlow(info.writingMode),
                     .direction = info.direction,
                     .startStop = startStop,
                     .endStop = endStop,
+                    .bounds = prLayoutRectToPx(info.bounds),
                 };
                 return true;
             }
         }
     }
     // Past the window's edge, or outside it, the next line is the next logical line.
-    if (step == PrTextEditLineStep_Next) {
+    if (step == PrTextStep_Next) {
         if (line + 1 >= count)
             return false;
         line += 1;
-    } else if (step == PrTextEditLineStep_Previous) {
+    } else if (step == PrTextStep_Previous) {
         if (line == 0)
             return false;
         line -= 1;
@@ -706,16 +709,27 @@ PrStringView geometryText(void* PR_NULLABLE context, uint64_t node) {
     return lineTextOf(static_cast<TextViewState*>(context), uint32_t(node - 1));
 }
 
-uint64_t geometryStep(void* PR_NULLABLE context, uint64_t node, PrTextEditLineStep step, bool* contiguous) {
+uint64_t geometryStep(void* PR_NULLABLE context, uint64_t node, PrTextStep step, PrTextSeparation* separation) {
     const TextViewState* v = static_cast<const TextViewState*>(context);
-    *contiguous = false;
-    if (step == PrTextEditLineStep_Next)
+    *separation = PrTextSeparation_Line;
+    if (step == PrTextStep_Next)
         return node < prTextEditBufferLineCount(v->buffer) ? node + 1 : 0;
     return node > 1 ? node - 1 : 0;
 }
 
-PrTextEditGeometry geometryOf(TextViewState* v) {
-    return PrTextEditGeometry{.context = v, .line = geometryLine, .nodeText = geometryText, .nodeStep = geometryStep};
+int32_t geometryOrder(void* PR_NULLABLE, uint64_t a, uint64_t b) {
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// The geometry of the buffer, whose nodes are its lines, each named by its index plus one.
+PrTextGeometry geometryOf(TextViewState* v) {
+    return PrTextGeometry{
+        .context = v,
+        .line = geometryLine,
+        .nodeText = geometryText,
+        .nodeStep = geometryStep,
+        .nodeOrder = geometryOrder,
+    };
 }
 
 // Writes the selections in the order of the document to `out`.
@@ -748,51 +762,36 @@ void setPrimary(TextViewState* v, PrTextEditSelection selection) {
     setSelections(v, &selection, 1);
 }
 
-// Returns `s` after `motion`, as prTextEditSelectionMove does for a text of one node.
-PrTextEditSelection movedSelection(TextViewState* v, PrTextEditSelection s, PrTextEditMotion motion,
-        PrTextEditSelectionMove kind) {
-    PrTextEditGeometry g = geometryOf(v);
-    bool extend = kind == PrTextEditSelectionMove_Extend;
-    uint32_t low = prTextEditSelectionStart(s);
-    uint32_t high = prTextEditSelectionEnd(s);
-    PrTextEditPosition at = positionOf(v, s.caret, s.affinity);
-    if (motion == PrTextEditMotion_TextStart || motion == PrTextEditMotion_TextEnd) {
-        uint32_t to = motion == PrTextEditMotion_TextStart ? 0 : prTextEditBufferSize(v->buffer);
+// Returns `s` after `motion`, as prTextSelectionMove moves it over the buffer's lines. A motion to an end of the text
+// goes there directly, rather than through every line.
+PrTextEditSelection movedSelection(TextViewState* v, PrTextEditSelection s, PrTextMotion motion, PrTextSelectionMove kind) {
+    bool extend = kind == PrTextSelectionMove_Extend;
+    if (motion == PrTextMotion_TextStart || motion == PrTextMotion_TextEnd) {
+        uint32_t to = motion == PrTextMotion_TextStart ? 0 : prTextEditBufferSize(v->buffer);
         return PrTextEditSelection{.anchor = extend ? s.anchor : to, .caret = to};
     }
-    bool between = motion == PrTextEditMotion_LinePrevious || motion == PrTextEditMotion_LineNext;
-    PrTextEditLine line{};
-    PrTextDirection direction = PrTextDirection_Ltr;
-    if (g.line(g.context, at, PrTextEditLineStep_Same, &line))
-        direction = line.direction;
-    PrTextEditSelectionEnd end = PrTextEditSelectionEnd_None;
-    if (!extend && low != high)
-        end = prTextEditMotionCollapseEnd(motion, direction);
-    if (end != PrTextEditSelectionEnd_None) {
-        uint32_t collapsed = end == PrTextEditSelectionEnd_Low ? low : high;
-        if (!between)
-            return PrTextEditSelection{.anchor = collapsed, .caret = collapsed};
-        at = positionOf(v, collapsed, PrTextEditAffinity_Downstream);
-    }
-    float goal = s.goal;
-    bool hasGoal = between && s.hasGoal && end == PrTextEditSelectionEnd_None;
-    PrTextEditPosition moved = prTextEditMotionMove(&g, at, motion, &goal, &hasGoal);
-    uint32_t to = offsetOf(v, moved);
+    PrTextGeometry g = geometryOf(v);
+    PrTextSelection moved = prTextSelectionMove(&g, PrTextSelection{
+        .anchor = positionOf(v, s.anchor, PrTextAffinity_Downstream),
+        .focus = positionOf(v, s.caret, s.affinity),
+        .goal = s.goal,
+        .hasGoal = s.hasGoal,
+    }, motion, kind);
     return PrTextEditSelection{
-        .anchor = extend ? s.anchor : to,
-        .caret = to,
-        .goal = hasGoal ? goal : 0,
-        .hasGoal = hasGoal,
-        .affinity = moved.affinity,
+        .anchor = offsetOf(v, moved.anchor),
+        .caret = offsetOf(v, moved.focus),
+        .goal = moved.goal,
+        .hasGoal = moved.hasGoal,
+        .affinity = moved.focus.affinity,
     };
 }
 
 // Returns where a logical motion from a caret lands.
-uint32_t landing(TextViewState* v, PrTextEditSelection s, PrTextEditMotion motion) {
-    PrTextEditGeometry g = geometryOf(v);
+uint32_t landing(TextViewState* v, PrTextEditSelection s, PrTextMotion motion) {
+    PrTextGeometry g = geometryOf(v);
     float goal = 0;
     bool hasGoal = false;
-    return offsetOf(v, prTextEditMotionMove(&g, positionOf(v, s.caret, s.affinity), motion, &goal, &hasGoal));
+    return offsetOf(v, prTextMotionMove(&g, positionOf(v, s.caret, s.affinity), motion, &goal, &hasGoal));
 }
 
 // Returns where a deletion by `command` from a caret reaches.
@@ -804,9 +803,9 @@ uint32_t deletionEnd(TextViewState* v, PrTextEditSelection s, PrTextEditCommand 
                 return s.caret != 0 ? s.caret - 1 : 0;
             return s.caret - point.column + prTextEditBackspaceStart(lineTextOf(v, point.line), point.column);
         }
-        case PrTextEditCommand_DeleteForward: return landing(v, s, PrTextEditMotion_ClusterAfter);
-        case PrTextEditCommand_DeleteWordBefore: return landing(v, s, PrTextEditMotion_WordBefore);
-        default: return landing(v, s, PrTextEditMotion_WordAfter);
+        case PrTextEditCommand_DeleteForward: return landing(v, s, PrTextMotion_ClusterAfter);
+        case PrTextEditCommand_DeleteWordBefore: return landing(v, s, PrTextMotion_WordBefore);
+        default: return landing(v, s, PrTextMotion_WordAfter);
     }
 }
 
@@ -1275,7 +1274,7 @@ void prTextViewReveal(PrTextView* view) {
     view->changedView = true;
 }
 
-bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextEditSelectionMove kind) {
+bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextSelectionMove kind) {
     PrTextView* v = view;
     v->hasLineText = false;
     followEdits(v);
@@ -1290,14 +1289,14 @@ bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextEditSelect
             return true;
         default: break;
     }
-    PrTextEditGeometry g = geometryOf(v);
+    PrTextGeometry g = geometryOf(v);
     uint32_t count = prTextEditViewSelectionCount(v->edit);
     v->scratch.clear();
     for (uint32_t i = 0; i < count; ++i) {
         PrTextEditSelection s = prTextEditViewSelections(v->edit)[i];
-        PrTextEditMotion motion = prTextEditMotionFromCommand(&g, positionOf(v, s.caret, s.affinity), command,
+        PrTextMotion motion = prTextEditMotionFromCommand(&g, positionOf(v, s.caret, s.affinity), command,
             v->frame.arrowMotion);
-        if (motion == PrTextEditMotion_None)
+        if (motion == PrTextMotion_None)
             return false;
         v->scratch.push(movedSelection(v, s, motion, kind));
     }
@@ -1305,7 +1304,7 @@ bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextEditSelect
     return true;
 }
 
-void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextEditSelectionMove kind) {
+void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextSelectionMove kind) {
     PrTextView* v = view;
     v->hasLineText = false;
     followEdits(v);
@@ -1323,7 +1322,7 @@ void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextEditSelectio
             line -= 1;
         // The goal stands as an estimate on a line that may be outside the window, and the rows settle what shows.
         float goal = s.hasGoal ? s.goal : float(point.column) * v->advance;
-        PrTextEditLine answered{};
+        PrTextLine answered{};
         uint32_t to = prTextEditBufferLineStart(v->buffer, line);
         if (estimatedLine(v, line, &answered)) {
             float nearest = kPrF32Infinity;
@@ -1336,11 +1335,11 @@ void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextEditSelectio
             }
         }
         v->scratch.push(PrTextEditSelection{
-            .anchor = kind == PrTextEditSelectionMove_Extend ? s.anchor : to,
+            .anchor = kind == PrTextSelectionMove_Extend ? s.anchor : to,
             .caret = to,
             .goal = goal,
             .hasGoal = true,
-            .affinity = PrTextEditAffinity_Downstream,
+            .affinity = PrTextAffinity_Downstream,
         });
     }
     setScroll(v, scrollTop(v) + distance);
@@ -1378,15 +1377,14 @@ PrRawString prTextViewSelectedText(const PrTextView* view) {
     return prRawStringCopy(PrStringView{v->bytes.data, v->bytes.count});
 }
 
-void prTextViewAddCaretOnLine(PrTextView* view, PrTextEditLineStep step) {
+void prTextViewAddCaretOnLine(PrTextView* view, PrTextStep step) {
     PrTextView* v = view;
-    if (step == PrTextEditLineStep_Same)
+    if (step == PrTextStep_Same)
         return;
     v->hasLineText = false;
     followEdits(v);
     PrTextEditSelection primary = prTextEditViewPrimary(v->edit);
-    PrTextEditMotion motion =
-        step == PrTextEditLineStep_Next ? PrTextEditMotion_LineNext : PrTextEditMotion_LinePrevious;
+    PrTextMotion motion = step == PrTextStep_Next ? PrTextMotion_LineNext : PrTextMotion_LinePrevious;
     PrTextEditSelection caret{
         .anchor = primary.caret,
         .caret = primary.caret,
@@ -1394,7 +1392,7 @@ void prTextViewAddCaretOnLine(PrTextView* view, PrTextEditLineStep step) {
         .hasGoal = primary.hasGoal,
         .affinity = primary.affinity,
     };
-    caret = movedSelection(v, caret, motion, PrTextEditSelectionMove_Collapse);
+    caret = movedSelection(v, caret, motion, PrTextSelectionMove_Collapse);
     if (caret.caret == primary.caret)
         return;
     uint32_t count = prTextEditViewSelectionCount(v->edit);
@@ -1404,7 +1402,7 @@ void prTextViewAddCaretOnLine(PrTextView* view, PrTextEditLineStep step) {
     setSelections(v, v->scratch.data, v->scratch.count);
 }
 
-void prTextViewAddCaret(PrTextView* view, uint32_t offset, PrTextEditAffinity affinity) {
+void prTextViewAddCaret(PrTextView* view, uint32_t offset, PrTextAffinity affinity) {
     PrTextView* v = view;
     uint32_t count = prTextEditViewSelectionCount(v->edit);
     v->scratch.clear();
@@ -1417,7 +1415,7 @@ void prTextViewKeepPrimary(PrTextView* view) {
     setPrimary(view, prTextEditViewPrimary(view->edit));
 }
 
-bool prTextViewOffsetFromPoint(PrTextView* view, PrVec2 point, uint32_t* offset, PrTextEditAffinity* affinity) {
+bool prTextViewOffsetFromPoint(PrTextView* view, PrVec2 point, uint32_t* offset, PrTextAffinity* affinity) {
     PrTextView* v = view;
     if (!v->framed)
         return false;
@@ -1438,7 +1436,7 @@ bool prTextViewOffsetFromPoint(PrTextView* view, PrVec2 point, uint32_t* offset,
     if (!prLayoutTextPositionFromPoint(v->frame.tree, v->frame.parent, at, &position))
         return false;
     uint32_t within = 0;
-    PrLayoutTextAffinity side = 0;
+    PrTextAffinity side = 0;
     if (!prLayoutTextOffsetNear(v->frame.tree, position.node, at, &within, &side))
         return false;
     const RowPiece* piece = pieceOfNode(v, position.node);
@@ -1453,10 +1451,10 @@ bool prTextViewOffsetFromPoint(PrTextView* view, PrVec2 point, uint32_t* offset,
     return true;
 }
 
-void prTextViewUnitAround(PrTextView* view, uint32_t offset, PrTextEditUnit unit, uint32_t* low, uint32_t* high) {
+void prTextViewUnitAround(PrTextView* view, uint32_t offset, PrTextUnit unit, uint32_t* low, uint32_t* high) {
     PrTextEditPoint point = prTextEditBufferPointFromOffset(view->buffer, offset);
     uint32_t start = prTextEditBufferLineStart(view->buffer, point.line);
-    if (unit == PrTextEditUnit_All) {
+    if (unit == PrTextUnit_All) {
         *low = 0;
         *high = prTextEditBufferSize(view->buffer);
         return;
@@ -1464,7 +1462,7 @@ void prTextViewUnitAround(PrTextView* view, uint32_t offset, PrTextEditUnit unit
     view->hasLineText = false;
     uint32_t first = 0;
     uint32_t last = 0;
-    prTextEditUnitAround(lineTextOf(view, point.line), point.column, unit, &first, &last);
+    prTextUnitAround(lineTextOf(view, point.line), point.column, unit, &first, &last);
     *low = start + first;
     *high = start + last;
 }

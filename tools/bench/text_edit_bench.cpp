@@ -14,11 +14,11 @@
 #include "pr/file.h"
 #include "pr/font_set.h"
 #include "pr/layout_style.h"
+#include "pr/layout_text_geometry.h"
 #include "pr/layout_tree.h"
 #include "pr/string_view.h"
 #include "pr/text_edit.h"
-#include "pr/text_edit_layout.h"
-#include "pr/text_edit_motion.h"
+#include "pr/text_edit_command.h"
 #include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
@@ -143,19 +143,19 @@ void measureMotion(const std::string& document, uint32_t lines, bool& first) {
     prLayoutTreeLayout(tree, &viewport, 1);
     PrTextEditSelection caret{.anchor = uint32_t(document.size() / 2), .caret = uint32_t(document.size() / 2)};
     // A press makes its own geometry, whose answers last only as long as it does.
-    auto report = [&](const char* label, PrTextEditMotion motion) {
+    auto report = [&](const char* label, PrTextMotion motion) {
         std::string name = std::to_string(lines) + " lines " + label;
         HarnessCounters cost = harnessMeasure([&] {
-            PrTextEditGeometry geometry = prTextEditGeometryFromLayoutText(tree, text, document);
-            prTextEditSelectionMove(&geometry, text, caret, motion, PrTextEditSelectionMove_Collapse);
-            prTextEditGeometryReset(&geometry);
+            PrTextGeometry geometry = prLayoutTextGeometryFromText(tree, text, document);
+            prTextEditSelectionMove(&geometry, text, caret, motion, PrTextSelectionMove_Collapse);
+            prTextGeometryReset(&geometry);
         });
         harnessWriteCase(first, name.c_str(), cost);
         first = false;
     };
-    report("motion logical", PrTextEditMotion_ClusterAfter);
-    report("motion visual", PrTextEditMotion_Right);
-    report("motion next line", PrTextEditMotion_LineNext);
+    report("motion logical", PrTextMotion_ClusterAfter);
+    report("motion visual", PrTextMotion_Right);
+    report("motion next line", PrTextMotion_LineNext);
     prLayoutTreeDestroy(tree);
     prTextFontRelease(font);
     prTextShaperDestroy(shaper);

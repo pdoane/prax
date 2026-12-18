@@ -31,7 +31,7 @@ struct TextLayout {
     float width;                    // the width that the lines take
     float height;
 
-    RawArray<PrTextLine> lines;
+    RawArray<PrTextLayoutLine> lines;
     RawArray<PrFontGlyph> glyphs;
     RawArray<PrAffine2> transforms;    // by glyph, for runs that are scaled
     RawArray<PlacedRun> placed;
@@ -57,10 +57,10 @@ void breakLines(TextLayout& t, float width) {
     for (uint32_t first = 0;;) {
         PrTextShapingLine line{.start = first, .end = t.text.count};
         uint32_t end = prTextShapingBreakLine(t.shaping, text, &line, width > 0 ? width : kPrF32Infinity, nullptr);
-        t.lines.push(PrTextLine{.start = first, .end = end});
+        t.lines.push(PrTextLayoutLine{.start = first, .end = end});
         if (end >= t.text.count) {
             if (end != 0 && isLineFeed(t, end - 1))
-                t.lines.push(PrTextLine{.start = end, .end = end});
+                t.lines.push(PrTextLayoutLine{.start = end, .end = end});
             return;
         }
         first = end;
@@ -68,7 +68,7 @@ void breakLines(TextLayout& t, float width) {
 }
 
 // Returns the end of the content of a line, which leaves out its line feed and the hanging spaces before it.
-uint32_t contentEnd(const TextLayout& t, const PrTextLine& line) {
+uint32_t contentEnd(const TextLayout& t, const PrTextLayoutLine& line) {
     uint32_t end = line.end;
     while (end > line.start && (isLineFeed(t, end - 1) || t.text.data[end - 1] == ' '))
         --end;
@@ -76,7 +76,7 @@ uint32_t contentEnd(const TextLayout& t, const PrTextLine& line) {
 }
 
 // Fills `t.parts` with the parts of `line`, in visual order.
-void orderLine(TextLayout& t, const PrTextLine& line) {
+void orderLine(TextLayout& t, const PrTextLayoutLine& line) {
     uint32_t content = contentEnd(t, line);
     uint32_t count = prTextShapingLineRuns(t.shaping, line.start, line.end, content, nullptr, 0);
     t.parts.resize(count);
@@ -84,7 +84,7 @@ void orderLine(TextLayout& t, const PrTextLine& line) {
 }
 
 // Places the parts of `line` from `left` on its baseline, as runs of glyphs, and records the edges of each cluster.
-void placeLine(TextLayout& t, PrTextLine& line, const PrTextLayoutDesc& d, float left) {
+void placeLine(TextLayout& t, PrTextLayoutLine& line, const PrTextLayoutDesc& d, float left) {
     line.left = left;
     line.runStart = t.placed.count;
     float pen = left;
@@ -223,7 +223,7 @@ void prTextLayoutSet(PrTextLayout* layout, const PrTextLayoutDesc* desc) {
     // that width.
     float widest = 0;
     for (uint32_t i = 0; i < layout->lines.count; ++i) {
-        PrTextLine& line = layout->lines.data[i];
+        PrTextLayoutLine& line = layout->lines.data[i];
         PrTextShapingLine content{.start = line.start, .end = contentEnd(*layout, line)};
         line.width = prTextShapingLineWidth(layout->shaping, &content);
         widest = line.width > widest ? line.width : widest;
@@ -231,7 +231,7 @@ void prTextLayoutSet(PrTextLayout* layout, const PrTextLayoutDesc* desc) {
     layout->width = desc->width > 0 ? desc->width : widest;
     float top = 0;
     for (uint32_t i = 0; i < layout->lines.count; ++i) {
-        PrTextLine& line = layout->lines.data[i];
+        PrTextLayoutLine& line = layout->lines.data[i];
         bool rightToLeft = (prTextShapingParagraphLevel(layout->shaping, line.start) & 1) != 0;
         orderLine(*layout, line);
         float room = layout->width - line.width;
@@ -260,7 +260,7 @@ uint32_t prTextLayoutLineCount(const PrTextLayout* layout) {
     return layout->lines.count;
 }
 
-PrTextLine prTextLayoutLine(const PrTextLayout* layout, uint32_t index) {
+PrTextLayoutLine prTextLayoutLine(const PrTextLayout* layout, uint32_t index) {
     PR_ASSERT(index < layout->lines.count);
     return layout->lines.data[index];
 }
@@ -290,7 +290,7 @@ PrVec2 prTextLayoutCaret(const PrTextLayout* layout, uint32_t offset) {
     const TextLayout& t = *layout;
     if (t.lines.count == 0)
         return PrVec2{0, 0};
-    const PrTextLine& line = t.lines.data[lineOf(t, offset)];
+    const PrTextLayoutLine& line = t.lines.data[lineOf(t, offset)];
     if (offset < t.text.count && !prF32IsNan(t.clusterLeft.data[offset])) {
         bool rightToLeft = (t.clusterLevel.data[offset] & 1) != 0;
         return PrVec2{rightToLeft ? t.clusterRight.data[offset] : t.clusterLeft.data[offset], line.baseline};
@@ -312,7 +312,7 @@ uint32_t prTextLayoutHitTest(const PrTextLayout* layout, PrVec2 point) {
     uint32_t index = 0;
     while (index + 1 < t.lines.count && point.y >= t.lines.data[index + 1].top)
         ++index;
-    const PrTextLine& line = t.lines.data[index];
+    const PrTextLayoutLine& line = t.lines.data[index];
     PrStringView text{t.text.data, t.text.count};
     uint32_t end = contentEnd(t, line);
     uint32_t best = end;

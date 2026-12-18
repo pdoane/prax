@@ -23,7 +23,7 @@ struct TextViewState {
     // The unit that the press selected, around where the press landed.
     uint32_t unitLow;
     uint32_t unitHigh;
-    PrTextEditUnit unit;
+    PrTextUnit unit;
 
     bool dragging;                  // a press is moving the caret
     PrClockTime activity;           // the time of the last change of the caret, from which it blinks
@@ -34,7 +34,7 @@ TextViewState& stateOf(PrUi* ui, PrLayoutNode control) {
     return *static_cast<TextViewState*>(prUiState(ui, control, &kUiTextViewOwner, 0, sizeof(TextViewState)));
 }
 
-void select(PrTextView* view, uint32_t anchor, uint32_t caret, PrTextEditAffinity affinity) {
+void select(PrTextView* view, uint32_t anchor, uint32_t caret, PrTextAffinity affinity) {
     PrTextEditSelection s{.anchor = anchor, .caret = caret, .affinity = affinity};
     prTextEditViewSetSelections(prTextViewEdit(view), &s, 1);
     prTextViewReveal(view);
@@ -49,7 +49,7 @@ void pointerEvent(PrUi* ui, PrTextView* view, TextViewState& state, const PrAppE
     if ((press && e.pointer.button != 0) || (!press && !state.dragging))
         return;
     uint32_t at = 0;
-    PrTextEditAffinity side = 0;
+    PrTextAffinity side = 0;
     if (!prTextViewOffsetFromPoint(view, e.pointer.position, &at, &side))
         return;
     if (!press) {
@@ -60,7 +60,7 @@ void pointerEvent(PrUi* ui, PrTextView* view, TextViewState& state, const PrAppE
         if (at < state.unitLow)
             select(view, state.unitHigh, low, side);
         else
-            select(view, state.unitLow, state.unit == PrTextEditUnit_Character ? at : high, side);
+            select(view, state.unitLow, state.unit == PrTextUnit_Character ? at : high, side);
         return;
     }
     if ((e.modifiers & PrAppModifierFlag_Alt) != 0) {
@@ -70,21 +70,21 @@ void pointerEvent(PrUi* ui, PrTextView* view, TextViewState& state, const PrAppE
     state.dragging = true;
     if ((e.modifiers & PrAppModifierFlag_Shift) != 0) {
         uint32_t anchor = prTextEditViewPrimary(prTextViewEdit(view)).anchor;
-        state.unit = PrTextEditUnit_Character;
+        state.unit = PrTextUnit_Character;
         state.unitLow = state.unitHigh = anchor;
         select(view, anchor, at, side);
         return;
     }
     uint32_t presses = prUiPressCount(ui, 0);
-    state.unit = PrTextEditUnit_Character;
+    state.unit = PrTextUnit_Character;
     if (presses == 2)
-        state.unit = PrTextEditUnit_Word;
+        state.unit = PrTextUnit_Word;
     else if (presses == 3)
-        state.unit = PrTextEditUnit_Line;
+        state.unit = PrTextUnit_Paragraph;
     else if (presses > 3)
-        state.unit = PrTextEditUnit_All;
+        state.unit = PrTextUnit_All;
     prTextViewUnitAround(view, at, state.unit, &state.unitLow, &state.unitHigh);
-    select(view, state.unitLow, state.unit == PrTextEditUnit_Character ? at : state.unitHigh, side);
+    select(view, state.unitLow, state.unit == PrTextUnit_Character ? at : state.unitHigh, side);
 }
 
 // Inserts text from outside the program, with its line endings and tabs, and without its other control characters.
@@ -101,7 +101,7 @@ void insertOutside(PrTextView* view, PrStringView text, PrTextEditMerge merge) {
 void composeEvent(PrTextView* view, TextViewState& state, const PrAppEvent& e) {
     PrTextEditView* edit = prTextViewEdit(view);
     if (state.markEnd > state.markStart)
-        select(view, state.markStart, state.markEnd, PrTextEditAffinity_Downstream);
+        select(view, state.markStart, state.markEnd, PrTextAffinity_Downstream);
     PrTextEditSelection s = prTextEditViewPrimary(prTextViewEdit(view));
     uint32_t low = prTextEditSelectionStart(s);
     uint32_t high = prTextEditSelectionEnd(s);
@@ -138,7 +138,7 @@ void prUiTextView(PrUi* ui, const PrUiTextViewDesc* desc) {
                 if (!focused)
                     break;
                 if (state.markEnd > state.markStart) {
-                    select(view, state.markStart, state.markEnd, PrTextEditAffinity_Downstream);
+                    select(view, state.markStart, state.markEnd, PrTextAffinity_Downstream);
                     state.markStart = state.markEnd = 0;
                 }
                 insertOutside(view, e.input.text, PrTextEditMerge_Typing);
