@@ -95,6 +95,7 @@ enum {
     PrIconKind_WindowMinimize,       // a window's buttons, as a custom title bar draws them
     PrIconKind_WindowMaximize,
     PrIconKind_WindowRestore,
+    PrIconKind_Sidebar,              // a panel along a window's start, which shows or hides
     PrIconKind_Count,
 };
 typedef uint16_t PrIconKind;

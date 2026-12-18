@@ -52,6 +52,8 @@ struct ListScene {
     uint32_t count = kMaxRows;
     bool bound = true;
     bool focus = false;
+    uint32_t reveal = kPrKitRowNone;    // a row to bring into view in the next round
+    bool revealed = false;              // whether the last reveal could place its row
     bool selected[kMaxRows] = {};
     PrKitSelection selection{};
     Rows rows{};
@@ -69,6 +71,10 @@ struct ListScene {
         if (focus) {
             prUiSetFocus(f.ui, rows.view);
             focus = false;
+        }
+        if (reveal != kPrKitRowNone) {
+            revealed = prKitListReveal(f.kit, view, reveal);
+            reveal = kPrKitRowNone;
         }
         for (uint32_t i = 0; i < rows.count; ++i) {
             uint32_t index = rows.first + i;
@@ -462,6 +468,37 @@ TEST_CASE("a key that moves the lead past the view scrolls it into view and decl
     CHECK(scene.selection.lead == 0);
     CHECK(scene.scrollY() == 0.0f);
     CHECK(scene.rows.first == 0);
+    CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("a revealed row scrolls into view by the smallest amount, and the view shows it from the next round") {
+    KitFixture f;
+    ListScene scene(f);
+    // Before its first layout, the view cannot place a row.
+    scene.reveal = 500;
+    f.frame(1.0 / 60, 1);
+    CHECK_FALSE(scene.revealed);
+    CHECK(scene.scrollY() == 0.0f);
+    f.frame();
+    f.frame();
+    // A row below the view scrolls up to the view's bottom, and the selection stays as it was.
+    scene.reveal = 500;
+    f.frame();
+    CHECK(scene.revealed);
+    CHECK(scene.scrollY() == doctest::Approx(501 * double(kRowHeight) - double(kViewHeight)));
+    CHECK(scene.rows.first <= 500);
+    CHECK(scene.rows.first + scene.rows.count > 500);
+    PrRect view = f.bounds(scene.rows.view);
+    CHECK(f.bounds(scene.cells[500]).bottom == doctest::Approx(double(view.bottom)));
+    CHECK(scene.selectedCount() == 0);
+    // A row in view leaves the scroll where it is, and a row above the view scrolls down to its top.
+    scene.reveal = 499;
+    f.frame();
+    CHECK(scene.scrollY() == doctest::Approx(501 * double(kRowHeight) - double(kViewHeight)));
+    scene.reveal = 20;
+    f.frame();
+    CHECK(scene.scrollY() == doctest::Approx(20 * double(kRowHeight)));
+    CHECK(f.bounds(scene.cells[20]).top == doctest::Approx(double(view.top)));
     CHECK(kitVerified(f.tree));
 }
 

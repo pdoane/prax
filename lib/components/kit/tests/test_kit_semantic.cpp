@@ -1,6 +1,8 @@
 #include "pr/array.h"
+#include "pr/kit_box.h"
 #include "pr/kit_button.h"
 #include "pr/kit_choice.h"
+#include "pr/kit_collection.h"
 #include "pr/kit_input.h"
 #include "pr/semantic.h"
 #include "pr/string.h"
@@ -110,6 +112,38 @@ TEST_CASE("kit semantic: a new value replaces a text field's text, as typing ove
     REQUIRE(prUiSemanticAct(f.ui, uint64_t(field), PrSemanticActionFlag_SetValue, "final"));
     f.frame();
     CHECK(text == "final");
+}
+
+TEST_CASE("kit semantic: names name a field, a list, a tree, a row and a tile where nothing that shows does") {
+    KitFixture f;
+    PrKitTreeItem items[] = {{.depth = 0, .hasChildren = false, .open = false}};
+    f.build = [&](PrLayoutNode root) {
+        PrKitTextField page{.text = "12", .placeholder = "Page", .name = "Current page"};
+        prKitTextField(f.kit, root, page, {});
+        // A field's own name names it in place of the label of the row that holds it.
+        PrLayoutNode size = prKitInspectorRow(f.kit, root, {.key = 4, .label = "Size"}, {});
+        prKitTextField(f.kit, size, {.key = 5, .name = "Width"}, {});
+        PrKitListViewStyle rows{.rowHeight = 24, .place = {.height = prKitPx(60)}};
+        PrLayoutNode list = prKitListView(f.kit, root, {.key = 1, .count = 1, .name = "Pages"}, rows);
+        prKitBox(f.kit, prKitListRow(f.kit, list, {.index = 0, .item = 1, .name = "Page 1"}), {}, {});
+        PrLayoutNode tree = prKitTreeView(f.kit, root, {.key = 2, .count = 1, .items = items, .name = "Outline"}, rows);
+        prKitRowLabel(f.kit, prKitTreeRow(f.kit, tree, {.index = 0, .item = 1}), {.text = "Introduction"}, {});
+        PrKitListViewStyle tiles{.rowHeight = 60, .tileWidth = 60, .place = {.height = prKitPx(60)}};
+        PrLayoutNode grid = prKitListView(f.kit, root, {.key = 3, .count = 1, .name = "Thumbnails"}, tiles);
+        prKitListTile(f.kit, grid, {.index = 0, .item = 1, .selected = true, .name = "Page 2"});
+    };
+    f.frame();
+    Array<String> roles = rolesOf(f);
+    REQUIRE(roles.count() >= 5);
+    // The name names the field, and the placeholder then describes it.
+    CHECK(roles[0] == "textbox \"Current page\"");
+    CHECK(roles.contains(String("textbox \"Width\"")));
+    CHECK(roles.contains(String("listbox \"Pages\"")));
+    CHECK(roles.contains(String("option \"Page 1\"")));
+    CHECK(roles.contains(String("tree \"Outline\"")));
+    CHECK(roles.contains(String("treeitem \"Introduction\"")));
+    CHECK(roles.contains(String("listbox \"Thumbnails\"")));
+    CHECK(roles.contains(String("option \"Page 2\"")));
 }
 
 TEST_CASE("kit semantic: an inspector group is a group that its header discloses, and its rows' labels name their fields") {

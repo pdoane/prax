@@ -63,11 +63,13 @@ void prKitSelectionApply(const PrKitSelectionEdit* edit, bool* selected, uint32_
 // focus, and keys and clicks on its rows edit the selection. The arrow keys, Home, End and the page keys move the lead
 // row; with Shift, they extend the selection from the anchor. In a grid, Up and Down move by a row of tiles, and Left
 // and Right by one tile. Space toggles the lead row. Command-A or Control-A selects every row without moving the cursor
-// or the scroll position. A view without a selection shows rows and takes no keys.
+// or the scroll position. A view without a selection shows rows and takes no keys. `name` is the view's accessible
+// name, where nothing that shows names it.
 typedef struct PrKitListView {
     PrUiKey key;
     uint32_t count;
     PrKitSelection* PR_NULLABLE selection;
+    PrStringView name;
 } PrKitListView;
 
 // The style of a list, tree or table view: the height of its rows, its placement in its parent, and, for a grid, the
@@ -93,18 +95,26 @@ typedef struct PrKitRowWindow {
 // where the round's wheel and keys left it, plus a few rows on either side. The caller creates them in order.
 PrKitRowWindow prKitListWindow(const PrKit* kit, PrLayoutNode view);
 
+// Scrolls a list, tree or table view by the smallest amount that brings row `index` into its scrollport, as a key that
+// moves the lead does, such as to follow what the application shows as current. The view shows its new window from the
+// next round, which it asks for. Returns false, and scrolls nothing, before the view's first layout, which places its
+// scrollport.
+bool prKitListReveal(PrKit* kit, PrLayoutNode view, uint32_t index);
+
 // Returns true if a key or a click on a row edited the selection of a list, tree or table view in the current round,
 // and writes the edit to `edit`. The caller applies the edit once it has created the rows.
 bool prKitSelectionEdited(const PrKit* kit, PrLayoutNode view, PrKitSelectionEdit* edit);
 
 // A row of a list or tree view: row `index`, which shows `item`. The row's node is keyed by `item`, so it persists as
 // the view scrolls. A heading row introduces the rows after it, as an account introduces its folders, and is set apart
-// by the header's background and a rule below it.
+// by the header's background and a rule below it. `name` is the row's accessible name, in place of the text of its
+// cells, as for a row that shows a picture.
 typedef struct PrKitRow {
     uint32_t index;
     uint64_t item;
     bool selected;
     bool heading;
+    PrStringView name;
 } PrKitRow;
 
 // Creates a row of a list view. A click edits the view's selection: a plain click replaces the selection with the row,
@@ -124,11 +134,13 @@ PrLayoutNode prKitRowLabel(PrKit* kit, PrLayoutNode row, PrKitLabel label, PrKit
 // Creates a row's meta text, such as a type, a count or a size, faint and on one line.
 PrLayoutNode prKitRowMeta(PrKit* kit, PrLayoutNode row, PrKitLabel label);
 
-// A tile of a grid: tile `index` of the view, which shows `item`, and is keyed by it.
+// A tile of a grid: tile `index` of the view, which shows `item`, and is keyed by it. `name` is the tile's accessible
+// name, as a row's is.
 typedef struct PrKitTile {
     uint32_t index;
     uint64_t item;
     bool selected;
+    PrStringView name;
 } PrKitTile;
 
 // Creates a tile of a grid, which selects in the same way as prKitListRow. A tile is a column that the caller fills
@@ -198,13 +210,14 @@ typedef struct PrKitTreeDrop {
 // the selection that it edits. The view moves the lead in the same way as a list view. Right and Left walk the tree:
 // Right opens a closed row and steps into an open one, and Left closes an open row and climbs to the parent of any
 // other row. If `dragKind` is nonzero, rows drag as payloads of that kind that carry their items, and take drops of
-// that kind.
+// that kind. `name` is the view's accessible name, as a list view's is.
 typedef struct PrKitTreeView {
     PrUiKey key;
     uint32_t count;
     PrKitSelection* PR_NULLABLE selection;
     const PrKitTreeItem* PR_NULLABLE items;
     uint64_t dragKind;
+    PrStringView name;
 } PrKitTreeView;
 
 // Creates a tree view under `parent`, in the same way that prKitListView creates a list.

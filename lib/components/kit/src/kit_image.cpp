@@ -111,17 +111,17 @@ struct AvatarFill {
 };
 PR_NO_PADDING_END
 
-// Creates the replaced element of an image of `texels` under `parent`, fitted as `style` says.
-PrLayoutNode imageNode(PrKit* kit, PrLayoutNode parent, PrUiKey key, PrUVec2 texels, const PrKitImageStyle& style) {
+// Creates the replaced element of an image of `size` px under `parent`, fitted as `style` says.
+PrLayoutNode imageNode(PrKit* kit, PrLayoutNode parent, PrUiKey key, PrVec2 size, const PrKitImageStyle& style) {
     PR_ASSERT(style.fit <= PrKitImageFit_ScaleDown);
     PrLayoutTree* tree = kit->tree;
     ImageFill fill{.fit = style.fit, .alignX = style.alignX, .alignY = style.alignY};
     PrLayoutNode node =
         prLayoutTreeFrameReplaced(tree, parent, kitKey(*kit, parent, key), kitStyle(*kit, KitBlock{}, KitFixed{}, fill));
     PrLayoutNaturalSize natural{
-        .width = prLayoutUnitFromPx(float(texels.x)),
-        .height = prLayoutUnitFromPx(float(texels.y)),
-        .ratio = texels.y != 0 ? float(texels.x) / float(texels.y) : 0,
+        .width = prLayoutUnitFromPx(size.x),
+        .height = prLayoutUnitFromPx(size.y),
+        .ratio = size.y != 0 ? size.x / size.y : 0,
     };
     prLayoutTreeFrameSetNaturalSize(tree, node, natural);
     return node;
@@ -135,8 +135,8 @@ using namespace pr_impl;
 
 PrLayoutNode prKitImage(PrKit* kit, PrLayoutNode parent, PrKitImage image, PrKitImageStyle style) {
     PrLayoutTree* tree = kit->tree;
-    PrLayoutNode node =
-        imageNode(kit, parent, image.key, prTextureDescDisplayedExtent(prTextureSourceDesc(image.image)), style);
+    PrUVec2 texels = prTextureDescDisplayedExtent(prTextureSourceDesc(image.image));
+    PrLayoutNode node = imageNode(kit, parent, image.key, PrVec2{float(texels.x), float(texels.y)}, style);
     PrLayoutContent content{};
     content.kind = PrLayoutContentKind_Image;
     content.image = image.image;
@@ -179,7 +179,7 @@ PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture,
     PrTextureView view{};
     prTextureView(texture.texture, &view);
     PrUVec2 extent = view.source.x != 0 ? view.source : view.extent;
-    PrLayoutNode node = imageNode(kit, parent, texture.key, extent, style);
+    PrLayoutNode node = imageNode(kit, parent, texture.key, PrVec2{float(extent.x), float(extent.y)}, style);
     // The list draws the texture over the content's natural space, and painting maps that space onto the box. A node
     // that persists from the previous frame may have shown another texture. The content's revision therefore combines
     // the texture and the extent, and the list is rebuilt when either changes. The list samples what the texture holds
@@ -193,6 +193,36 @@ PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture,
         PrDrawSource source = prDrawSourceTexture(texture.texture, texels, 0);
         PrDrawBrush brush = prDrawBrushImage(source, texels, PrDrawSampling_Linear);
         prDrawListRect(list, texels, {.brush = &brush});
+        PrLayoutContent content{};
+        content.kind = PrLayoutContentKind_DrawList;
+        content.list = list;
+        content.revision = revision;
+        prLayoutTreeFrameSetContent(tree, node, &content);
+        prDrawListRelease(list);
+    }
+    prKitPlace(kit, node, style.place);
+    return node;
+}
+
+PrLayoutNode prKitDrawing(PrKit* kit, PrLayoutNode parent, PrKitDrawing drawing, PrKitImageStyle style) {
+    PrLayoutTree* tree = kit->tree;
+    PrLayoutNode node = imageNode(kit, parent, drawing.key, drawing.extent, style);
+    // The content's list fills the content's natural space with the drawing, as a list source, and is made again when
+    // the node, which may persist from the previous frame, shows another list or extent.
+    PrColor16 background = prColor16FromColor(drawing.background);
+    uint64_t id = drawing.list != nullptr ? prDrawListId(drawing.list) : 0;
+    uint64_t revision = prHashBytes(&drawing.extent, sizeof(drawing.extent), id);
+    revision = prHashBytes(&background, sizeof(background), revision);
+    PrLayoutContent current = prLayoutNodeContent(tree, node);
+    if (current.kind != PrLayoutContentKind_DrawList || current.revision != revision) {
+        PrDrawList* list = prDrawListCreate();
+        PrRect area{0, 0, drawing.extent.x, drawing.extent.y};
+        if (drawing.background.a > 0)
+            prDrawListRect(list, area, {.color = background});
+        if (drawing.list != nullptr) {
+            PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(drawing.list, area), area, PrDrawSampling_Linear);
+            prDrawListRect(list, area, {.brush = &brush});
+        }
         PrLayoutContent content{};
         content.kind = PrLayoutContentKind_DrawList;
         content.list = list;
