@@ -517,14 +517,15 @@ class HtmlHostTests(unittest.TestCase):
             self.assertLessEqual(int(result.stdout), 3000)
 
     def test_pages_whose_own_work_moves_the_virtual_clock_past_its_deadline_end_at_it(self):
-        # No wait comes before the deadline, since each load navigates the frame again, and its commit moves the clock.
-        # The deadline on the system's clock is far past the time that the loads up to the virtual one take.
+        # No wait comes before the deadline, since each message posts the next, and a chain of tasks moves the clock.
+        # The deadline on the system's clock is far past the time that the tasks up to the virtual one take, which are
+        # cheap: a chain of loads that moves the clock as far takes a debug build most of that deadline.
         with tempfile.TemporaryDirectory() as directory:
             result = self.run_page(Path(directory),
-                                   "<!doctype html><iframe></iframe><script>\n"
-                                   "const frame = document.querySelector('iframe');\n"
-                                   "frame.onload = () => { frame.src = 'about:blank'; };\n"
-                                   "frame.src = 'about:blank';</script>", "--virtual-time", "--timeout", "10000")
+                                   "<!doctype html><script>\n"
+                                   "const channel = new MessageChannel();\n"
+                                   "channel.port1.onmessage = () => channel.port2.postMessage(0);\n"
+                                   "channel.port2.postMessage(0);</script>", "--virtual-time", "--timeout", "10000")
             self.assertEqual(result.returncode, 124, result.stderr)
             self.assertNotIn("timing:", result.stderr)
 
