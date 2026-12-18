@@ -217,6 +217,12 @@ struct CssKeyframeEffect {
     const CssCustomProperties* PR_NULLABLE custom;
     bool substitutes;
 
+    // True if a keyframe's value was relative to the target's font or line height (CssStyleContext::readsFont), as the
+    // style `font` gave them, which the effect holds a reference to, so that the keyframes compute again for another
+    // font. Null otherwise.
+    bool readsFont;
+    const CssComputedStyle* PR_NULLABLE font;
+
     bool computed;
     CssKeyframePlacement placement; // of the computed keyframes' timeline offsets
     bool inheritsReset;             // true if a keyframe takes the parent's value of a property that does not inherit
@@ -341,16 +347,34 @@ struct CssAnimateEvent {
     double scheduled;               // the time on the document's timeline that orders the events, or NaN
 };
 
+// A value that the effects of a target give a property that the cascade reads (cssCascadeReads), which the cascade
+// takes as a declaration of the animation origin, or of the transition origin if `transition` is true.
+struct CssAnimatedCascadeValue {
+    PrCssProperty property;
+    bool transition;
+    CssValueSpan value; // in the pool that the list of values keeps beside it
+};
+
 // A target that effects animate, and the effects of animations that target it, in the order that they came to.
 struct CssAnimatedTarget {
     const PrDomElement* element;
     CssPseudo pseudo;
     RawArray<PrCssKeyframeEffect* PR_NONNULL> effects;
 
-    // The target's base style with the values that the effects gave its custom properties when the presentation last
-    // sampled them, with a reference, or null if they gave none (cssAnimateCustom).
-    const CssComputedStyle* PR_NULLABLE custom;
+    // The target's base style as the cascade computed it with what the effects gave the values that it reads when the
+    // presentation last sampled them, with a reference, or null if they changed none (cssAnimateCascade).
+    const CssComputedStyle* PR_NULLABLE cascaded;
+
+    // What `cascaded` computed from, if no animation of a custom property decided it, so that a sampling that gives the
+    // same keeps it: the base style, with a reference, and the values of the properties that the cascade reads, whose
+    // runs `cascadePool` holds. Null `cascadedFrom` keeps nothing.
+    const CssComputedStyle* PR_NULLABLE cascadedFrom;
+    RawArray<CssAnimatedCascadeValue> cascadeValues;
+    CssValuePool cascadePool;
 };
+
+// Releases what the target keeps of the style that cssAnimateCascade last returned for it.
+void cssAnimatedTargetForget(CssAnimatedTarget* target);
 
 // A driver of a document's animations other than its CSS animations and Web Animations, such as SVG's animation
 // elements. The document's timeline drives it. Each update of the timeline updates the driver after the timeline's own
@@ -413,8 +437,12 @@ struct CssAnimations {
     CssValuePool scratch;               // values that a target's effects override
     RawArray<PrCssProperty> overridden; // property of each override; its value is the span at the same index
     RawArray<CssValueSpan> overrides;
-    RawArray<CssCustomAnimation> custom; // the animations of a target's custom properties
-    RawArray<PrLayoutTrack> tracks;      // tracks that cssAnimateTracks made last
+    RawArray<CssCustomAnimation> custom;             // the animations of a target's custom properties
+    RawArray<CssAnimatedCascadeValue> cascadeValues; // the values that a target's effects give the properties that
+    CssValuePool cascadePool;                        // the cascade reads, and their runs
+    CssDeclarationBlock animationDeclarations;       // those of the animation origin, as declarations
+    CssDeclarationBlock transitionDeclarations;      // those of the transition origin, as declarations
+    RawArray<PrLayoutTrack> tracks;                  // tracks that cssAnimateTracks made last
     RawArray<PrLayoutKeyframe> keyframes;
 };
 

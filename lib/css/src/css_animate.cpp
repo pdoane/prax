@@ -237,6 +237,7 @@ struct KeyframeContext {
     CssStyleContext lineHeight;
     CssStyleContext own;
     const CssComputedStyle* PR_NULLABLE parent;     // the style that inherit takes its values from
+    const CssComputedStyle* style;                  // the target's style, whose font the keyframes are relative to
 
     // The target and its presentation, which compute the style that revert rolls back to the first time that a keyframe
     // needs it. The context holds a reference to that style.
@@ -260,12 +261,25 @@ KeyframeContext keyframeContext(const CssComputedStyle* base, const CssAnimateCo
     context.parentWeight = c.parent != nullptr ? cssStyleFontWeight(c.parent) : 400;
     context.parentColor = c.parent != nullptr ? cssStyleColor(c.parent, kCssDefaultColorEnvironment) : PrColor{0, 0, 0, 1};
     context.viewport = c.viewport;
-    KeyframeContext contexts{context, context, context, c.parent, nullptr, nullptr, c, nullptr, base->custom};
+    KeyframeContext contexts{
+        .fontSize = context,
+        .lineHeight = context,
+        .own = context,
+        .parent = c.parent,
+        .style = base,
+        .presentation = nullptr,
+        .target = nullptr,
+        .animation = c,
+        .reverted = nullptr,
+        .custom = base->custom,
+    };
     contexts.lineHeight.font = cssFontBases(cssStyleFontSize(base), context.font.lh);
     contexts.own.font = cssStyleFontBases(base);
     if (c.parent == nullptr) {
         contexts.lineHeight.root = cssFontBases(contexts.lineHeight.font.em, context.root.lh);
+        contexts.lineHeight.rootIsFont = true;
         contexts.own.root = contexts.own.font;
+        contexts.own.rootIsFont = true;
     }
     return contexts;
 }
@@ -304,10 +318,17 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
         cssCustomPropertiesRetain(effect->custom);
     effect->substitutes = false;
     effect->inheritsReset = false;
+    effect->readsFont = false;
+    cssComputedStyleRelease(effect->font);
+    effect->font = nullptr;
     effect->computed = true;
     effect->placement = cssKeyframePlacement(effect);
     if (effect->keyframes == nullptr)
         return;
+    // The values relative to the target's font, its line height among them, record that they read it.
+    bool readsFont = false;
+    context.own.readsFont = &readsFont;
+    context.lineHeight.readsFont = &readsFont;
     // A keyframe of a custom property, as runs of the effect's custom text and values, which grow as the keyframes are
     // computed.
     struct Custom {
@@ -552,6 +573,13 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
     cssValuePoolReset(&counted);
     cssPresentationReadStructure(context.presentation, target.structure.span());
     target.structure.reset();
+    context.own.readsFont = nullptr;
+    context.lineHeight.readsFont = nullptr;
+    effect->readsFont = readsFont;
+    if (readsFont) {
+        effect->font = context.style;
+        cssComputedStyleRetain(effect->font);
+    }
 }
 
 // The most keyframes of one property that an effect's value reads.
@@ -661,6 +689,138 @@ CssValueRun underlyingOf(const CssAnimations& a, PrCssProperty property, CssValu
             return cssValuePoolRun(&a.scratch, a.overrides.data[i]);
     }
     return base;
+}
+
+// Records in `a`'s overrides the values that the effects of `stack` give over `base` to the properties that the cascade
+// reads (cssCascadeReads) if `cascaded` is true, and to those that apply over the computed style otherwise: those of
+// the animation origin if `transitions` is false, each over what those below it give, and those of the transitions over
+// `base` otherwise. An animation leaves a property that an important declaration of `base` sets. The composited effects
+// apply only if `composited` is true or the presentation composites none. Returns true if an effect that applies
+// animates a property whose value is inherited from a reset one.
+bool addEffectValues(const PrCssPresentation* presentation, CssAnimations& a,
+        const RawArray<PrCssKeyframeEffect*>& stack, const CssComputedStyle* base, bool transitions, bool composited,
+        bool cascaded, const CssInterpolationContext& interpolation) {
+    bool inheritsReset = false;
+    for (const PrCssKeyframeEffect* effect : stack) {
+        const PrCssAnimation* animation = effect->animation;
+        bool transition = animation->kind == PrCssAnimationKind_Transition && animation->owner != nullptr;
+        if (transition != transitions || !effect->computed ||
+                (animation->composited && presentation->compositing && !composited) ||
+                animation->replaceState == PrCssReplaceState_Removed)
+            continue;
+        PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
+        if (prF64IsNan(timing.progress))
+            continue;
+        inheritsReset = inheritsReset || effect->inheritsReset;
+        for (uint32_t k = 0; k < effect->frames.count; ++k) {
+            PrCssProperty property = effect->frames.data[k].property;
+            if (cssCascadeReads(property) != cascaded || (!transition && cssStyleIsImportant(base, property)))
+                continue;
+            bool seen = false;
+            for (uint32_t j = 0; j < k && !seen; ++j)
+                seen = effect->frames.data[j].property == property;
+            if (seen)
+                continue;
+            CssValueRun under = cssComputedValue(base, property);
+            CssValueRun underlying = transition ? under : underlyingOf(a, property, under);
+            // The underlying run may refer to the scratch pool, which grows as the value is added. It is copied first.
+            CssValuePool held{};
+            if (underlying.values != under.values) {
+                cssValuePoolAddRun(&held, underlying);
+                underlying = cssValuePoolRun(&held, CssValueSpan{0, held.values.count});
+            }
+            uint32_t start = a.scratch.values.count;
+            if (addEffectValue(&a.scratch, effect, property, timing, underlying, under, interpolation))
+                override(a, property, CssValueSpan{start, a.scratch.values.count - start});
+            cssValuePoolReset(&held);
+        }
+    }
+    return inheritsReset;
+}
+
+// Returns true if the effect animates a property that the cascade reads (cssCascadeReads).
+bool animatesRead(const PrCssKeyframeEffect* effect) {
+    for (const CssAnimateKeyframe& frame : effect->frames) {
+        if (cssCascadeReads(frame.property))
+            return true;
+    }
+    return false;
+}
+
+// Returns true if the effect's keyframes read a font or line height other than those of `style`. The groups are
+// interned, so that the same values are the same group.
+bool readsOtherFont(const PrCssKeyframeEffect* effect, const CssComputedStyle* style) {
+    if (!effect->readsFont)
+        return false;
+    const CssComputedStyle* font = effect->font;
+    return font->groups[CssStyleGroup_Font] != style->groups[CssStyleGroup_Font] ||
+        cssStyleFontBases(font).lh != cssStyleFontBases(style).lh;
+}
+
+// Collects into `out`, with their runs in `pool`, the values that the effects of `stack` give over `base` to the
+// properties that the cascade reads: the animation origin's, then the transitions'. Each is a computed value, from
+// which the cascade derives what it derives from a declared one: an absolutely positioned box whose display is given as
+// block is block-level for its static position, whatever display it was declared with.
+void collectCascadeValues(const PrCssPresentation* presentation, CssAnimations& a,
+        const RawArray<PrCssKeyframeEffect*>& stack, const CssComputedStyle* base, RawArray<CssAnimatedCascadeValue>& out,
+        CssValuePool& pool) {
+    out.clear();
+    pool.values.count = 0;
+    pool.text.count = 0;
+    // No property that the cascade reads is a color, so that their interpolation reads no color environment.
+    CssInterpolationContext interpolation = cssStyleInterpolationContext(base, kCssDefaultColorEnvironment);
+    for (int pass = 0; pass < 2; ++pass) {
+        a.scratch.values.count = 0;
+        a.scratch.text.count = 0;
+        a.overridden.clear();
+        a.overrides.clear();
+        addEffectValues(presentation, a, stack, base, pass == 1, false, true, interpolation);
+        for (uint32_t o = 0; o < a.overridden.count; ++o) {
+            PrCssProperty property = a.overridden.data[o];
+            CssValueRun run = cssValuePoolRun(&a.scratch, a.overrides.data[o]);
+            out.push(CssAnimatedCascadeValue{
+                .property = property,
+                .transition = pass == 1,
+                .value = cssValuePoolAddRun(&pool, run),
+            });
+        }
+    }
+    a.overridden.clear();
+    a.overrides.clear();
+}
+
+// Returns true if the lists of values that the cascade reads, each with the pool of its runs, are the same.
+bool sameCascadeValues(const RawArray<CssAnimatedCascadeValue>& a, const CssValuePool& aPool,
+        const RawArray<CssAnimatedCascadeValue>& b, const CssValuePool& bPool) {
+    if (a.count != b.count)
+        return false;
+    for (uint32_t k = 0; k < a.count; ++k) {
+        const CssAnimatedCascadeValue& x = a.data[k];
+        const CssAnimatedCascadeValue& y = b.data[k];
+        if (x.property != y.property || x.transition != y.transition ||
+                !cssValueRunEquals(cssValuePoolRun(&aPool, x.value), cssValuePoolRun(&bPool, y.value)))
+            return false;
+    }
+    return true;
+}
+
+// Makes `block` declare the values of `values`, whose runs `pool` holds, of the transition origin if `transition` is
+// true and of the animation origin otherwise. Returns `block`, or null if it declares none.
+const CssDeclarationBlock* PR_NULLABLE declareCascadeValues(const RawArray<CssAnimatedCascadeValue>& values,
+        const CssValuePool& pool, bool transition, CssDeclarationBlock* block) {
+    cssDeclarationBlockReset(block);
+    bool any = false;
+    for (const CssAnimatedCascadeValue& value : values) {
+        if (value.transition != transition)
+            continue;
+        CssEditResult result = cssDeclarationBlockSetValue(block, cssPropertyDeclaredName(value.property),
+            cssValuePoolRun(&pool, value.value), false, false, nullptr);
+        // A computed value of each such property is one of its declared values.
+        PR_ASSERT(result != CssEditResult_Rejected);
+        (void)result;
+        any = true;
+    }
+    return any ? block : nullptr;
 }
 
 // Returns true if a compositor can run an animation of the target's opacity or transform, which it shows on the
@@ -2018,7 +2178,7 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
     stack.reset();
 }
 
-const CssComputedStyle* cssAnimateCustom(PrCssPresentation* presentation, const PrDomNode* target,
+const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const PrDomNode* target,
         const CssComputedStyle* base, const CssCascadeInput& input, const CssAnimateContext& context) {
     CssAnimations& a = animationsOf(presentation);
     uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
@@ -2053,52 +2213,114 @@ const CssComputedStyle* cssAnimateCustom(PrCssPresentation* presentation, const 
             }
         }
     }
-    const CssComputedStyle* style = base;
-    if (a.custom.count == 0) {
-        cssComputedStyleRetain(base);
-    } else {
+    // The values of the properties that the cascade reads are declarations of the animation and the transition origins,
+    // which it reads as it reads any other.
+    collectCascadeValues(presentation, a, stack, base, a.cascadeValues, a.cascadePool);
+    CssAnimatedTarget* kept = at != kHashMissing ? &a.targets.data[at] : nullptr;
+    // Returns the style that the cascade gives with the values of the custom properties and those it reads, with one
+    // reference that the caller holds. A style that no animation of a custom property decides is kept with what it
+    // computed from, and the same inputs give it again.
+    auto cascade = [&]() -> const CssComputedStyle* {
+        if (a.custom.count == 0 && a.cascadeValues.count == 0) {
+            cssComputedStyleRetain(base);
+            return base;
+        }
+        bool keeps = a.custom.count == 0 && kept != nullptr;
+        if (keeps && kept->cascaded != nullptr && kept->cascadedFrom == base &&
+                sameCascadeValues(kept->cascadeValues, kept->cascadePool, a.cascadeValues, a.cascadePool)) {
+            cssComputedStyleRetain(kept->cascaded);
+            return kept->cascaded;
+        }
         // The style is the element's at this time alone, which no memo of its styles keeps.
         CssCascadeInput animated = input;
         animated.fresh = false;
         animated.memo = nullptr;
         animated.customAnimations = a.custom.data;
         animated.customAnimationCount = a.custom.count;
+        animated.animations = declareCascadeValues(a.cascadeValues, a.cascadePool, false, &a.animationDeclarations);
+        animated.transitions = declareCascadeValues(a.cascadeValues, a.cascadePool, true, &a.transitionDeclarations);
         PrCssPresentation* r = presentation;
-        style = cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, animated);
+        const CssComputedStyle* style =
+            cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, animated);
+        if (kept != nullptr) {
+            cssAnimatedTargetForget(kept);
+            if (keeps) {
+                kept->cascadedFrom = base;
+                cssComputedStyleRetain(base);
+                for (const CssAnimatedCascadeValue& value : a.cascadeValues) {
+                    CssAnimatedCascadeValue copy = value;
+                    copy.value = cssValuePoolAddRun(&kept->cascadePool, cssValuePoolRun(&a.cascadePool, value.value));
+                    kept->cascadeValues.push(copy);
+                }
+            }
+        }
+        return style;
+    };
+    const CssComputedStyle* style = cascade();
+    // The keyframes that substitute custom properties compute again for those that the style presents, which keyframes
+    // of the custom properties may animate (web-animations-1/#computing-property-values), and so do those relative to
+    // the font, for the font and line height that the style's animated values give. If that changes a value that the
+    // cascade reads, the style cascades again with it, and the keyframes compute again for the style it gives. The
+    // cascade computes the custom properties, the font group, the line height and then the rest, each of which reads
+    // only those before it, so that each round settles at least one more of them, and rounds past those settle nothing.
+    const uint32_t kRounds = 4;
+    for (uint32_t round = 0; round < kRounds; ++round) {
+        bool contexted = false;
+        bool reads = false;
+        KeyframeContext keyframes{};
+        for (uint32_t i = 0; i < stack.count; ++i) {
+            PrCssKeyframeEffect* effect = stack.data[i];
+            bool stale = (effect->substitutes && !cssCustomPropertiesEqual(effect->custom, style->custom)) ||
+                readsOtherFont(effect, style);
+            if (!effect->computed || cssEffectHasEndpoints(effect) || !stale)
+                continue;
+            if (!contexted) {
+                keyframes = keyframeContext(style, context);
+                keyframes.presentation = presentation;
+                keyframes.target = target;
+                contexted = true;
+            }
+            computeKeyframes(effect, keyframes);
+            reads = reads || animatesRead(effect);
+        }
+        if (contexted)
+            cssComputedStyleRelease(keyframes.reverted);
+        if (!reads)
+            break;
+        RawArray<CssAnimatedCascadeValue> substituted;
+        CssValuePool pool{};
+        collectCascadeValues(presentation, a, stack, base, substituted, pool);
+        bool same = sameCascadeValues(substituted, pool, a.cascadeValues, a.cascadePool);
+        if (!same) {
+            a.cascadeValues.clear();
+            a.cascadePool.values.count = 0;
+            a.cascadePool.text.count = 0;
+            for (const CssAnimatedCascadeValue& value : substituted) {
+                CssAnimatedCascadeValue copy = value;
+                copy.value = cssValuePoolAddRun(&a.cascadePool, cssValuePoolRun(&pool, value.value));
+                a.cascadeValues.push(copy);
+            }
+        }
+        substituted.reset();
+        cssValuePoolReset(&pool);
+        if (same)
+            break;
+        cssComputedStyleRelease(style);
+        style = cascade();
     }
     a.custom.clear();
-    // The keyframes that substitute custom properties compute again for those that the style presents, which keyframes
-    // of the custom properties may animate (web-animations-1/#computing-property-values).
-    bool contexted = false;
-    KeyframeContext keyframes{};
-    for (uint32_t i = 0; i < stack.count; ++i) {
-        PrCssKeyframeEffect* effect = stack.data[i];
-        if (!effect->computed || !effect->substitutes || cssEffectHasEndpoints(effect) ||
-                cssCustomPropertiesEqual(effect->custom, style->custom))
-            continue;
-        if (!contexted) {
-            keyframes = keyframeContext(style, context);
-            keyframes.presentation = presentation;
-            keyframes.target = target;
-            contexted = true;
-        }
-        computeKeyframes(effect, keyframes);
-    }
-    if (contexted)
-        cssComputedStyleRelease(keyframes.reverted);
     stack.reset();
     // The target is indexed while an effect targets it.
-    if (at != kHashMissing) {
-        CssAnimatedTarget& kept = a.targets.data[at];
-        cssComputedStyleRelease(kept.custom);
-        kept.custom = style != base ? style : nullptr;
-        if (kept.custom != nullptr)
-            cssComputedStyleRetain(kept.custom);
+    if (kept != nullptr) {
+        cssComputedStyleRelease(kept->cascaded);
+        kept->cascaded = style != base ? style : nullptr;
+        if (kept->cascaded != nullptr)
+            cssComputedStyleRetain(kept->cascaded);
     }
     return style;
 }
 
-bool cssAnimateInvolvesCustom(PrCssPresentation* presentation, const PrDomNode* target) {
+bool cssAnimateInvolvesCascade(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base) {
     CssAnimations& a = animationsOf(presentation);
     uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
     if (at == kHashMissing)
@@ -2106,18 +2328,17 @@ bool cssAnimateInvolvesCustom(PrCssPresentation* presentation, const PrDomNode* 
     CssAnimatedTarget& kept = a.targets.data[at];
     for (uint32_t i = 0; i < kept.effects.count; ++i) {
         const PrCssKeyframeEffect* effect = kept.effects.data[i];
-        if (effect->customProperties.count != 0 || effect->substitutes)
+        if (effect->customProperties.count != 0 || effect->substitutes || animatesRead(effect) || readsOtherFont(effect, base))
             return true;
     }
-    cssComputedStyleRelease(kept.custom);
-    kept.custom = nullptr;
+    cssAnimatedTargetForget(&kept);
     return false;
 }
 
-const CssComputedStyle* PR_NULLABLE cssAnimateCustomStyle(const PrCssPresentation* presentation, const PrDomNode* target) {
+const CssComputedStyle* PR_NULLABLE cssAnimateCascadeStyle(const PrCssPresentation* presentation, const PrDomNode* target) {
     const CssAnimations& a = animationsOf(presentation);
     uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
-    return at != kHashMissing ? a.targets.data[at].custom : nullptr;
+    return at != kHashMissing ? a.targets.data[at].cascaded : nullptr;
 }
 
 void cssAnimateCompositingChanged(PrCssPresentation* presentation) {
@@ -2137,49 +2358,14 @@ const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const P
     a.overridden.clear();
     a.overrides.clear();
     CssInterpolationContext interpolation = cssStyleInterpolationContext(base, environment);
-    bool inheritsReset = false;
     RawArray<PrCssKeyframeEffect*> stack;
     stackOf(presentation, target, stack);
     // The effects apply in composite order, each over what those below it give: the animation origin first, which
-    // important declarations override, and then the transitions over it (css-cascade-5/#cascade-origin).
-    for (int pass = 0; pass < 2; ++pass) {
-        for (uint32_t i = 0; i < stack.count; ++i) {
-            PrCssKeyframeEffect* effect = stack.data[i];
-            const PrCssAnimation* animation = effect->animation;
-            bool transition = animation->kind == PrCssAnimationKind_Transition && animation->owner != nullptr;
-            if (transition != (pass == 1) || !effect->computed ||
-                    (animation->composited && presentation->compositing && !composited) ||
-                    animation->replaceState == PrCssReplaceState_Removed)
-                continue;
-            PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
-            if (prF64IsNan(timing.progress))
-                continue;
-            inheritsReset = inheritsReset || effect->inheritsReset;
-            for (uint32_t k = 0; k < effect->frames.count; ++k) {
-                PrCssProperty property = effect->frames.data[k].property;
-                if (!transition && cssStyleIsImportant(base, property))
-                    continue;
-                bool seen = false;
-                for (uint32_t j = 0; j < k && !seen; ++j)
-                    seen = effect->frames.data[j].property == property;
-                if (seen)
-                    continue;
-                CssValueRun under = cssComputedValue(base, property);
-                CssValueRun underlying = transition ? under : underlyingOf(a, property, under);
-                // The underlying run may refer to the scratch pool, which grows as the value is added. It is copied
-                // first.
-                CssValuePool held{};
-                if (underlying.values != under.values) {
-                    cssValuePoolAddRun(&held, underlying);
-                    underlying = cssValuePoolRun(&held, CssValueSpan{0, held.values.count});
-                }
-                uint32_t start = a.scratch.values.count;
-                if (addEffectValue(&a.scratch, effect, property, timing, underlying, under, interpolation))
-                    override(a, property, CssValueSpan{start, a.scratch.values.count - start});
-                cssValuePoolReset(&held);
-            }
-        }
-    }
+    // important declarations override, and then the transitions over it (css-cascade-5/#cascade-origin). Those of the
+    // properties that the cascade reads apply in the cascade (cssAnimateCascade).
+    bool inheritsReset = addEffectValues(presentation, a, stack, base, false, composited, false, interpolation);
+    inheritsReset =
+        addEffectValues(presentation, a, stack, base, true, composited, false, interpolation) || inheritsReset;
     stack.reset();
     if (a.overridden.count == 0) {
         cssComputedStyleRetain(base);

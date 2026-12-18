@@ -471,6 +471,18 @@ TEST_CASE("a shadow tree's faces set the text whose family a declaration of the 
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("a shadow tree's keyframes animate the text to a family that the tree defines") {
+    Served served;
+    PrHtmlPage* page = served.load(format("<div id=h><template shadowrootmode=open><style>@font-face {{ font-family: "
+        "Web; src: url(Arimo-Regular.ttf) }} @keyframes web {{ to {{ font-family: Web, serif }} }} span {{ display: "
+        "inline-block; font-family: serif; animation: web 10s step-start }}</style><span id=in>Hamburgefonstiv</span>"
+        "</template></div>{}", kFamilies));
+    prCssPresentationSetTime(prHtmlPagePresentation(page), 10);
+    settle(page);
+    CHECK(widthOfElement(page, inShadowOf(page, "h", "#in")) == widthOf(page, "sans"));
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("a shadow tree's family is found from the trees in it, and not from a tree whose sheet shares its text") {
     Served served;
     // Both trees hold one sheet, whose declarations each tree computes for itself, whichever is first.

@@ -1681,12 +1681,19 @@ PrCssKeyword wideKeyword(CssValueRun run) {
     return PrCssKeyword_Count;
 }
 
+// The layers past kCssUnlayered of the blocks that no rule holds (CssPlace::layer): the element-attached declarations,
+// the animation origin and the transition origin. Each is a layer of its own for revert-layer and revert-rule, and all
+// are of the author origin for revert (css-cascade-5/#default), which leaves out the animation origin with the
+// author's.
+constexpr uint32_t kCssPlaceAttached = uint32_t(kCssUnlayered) + 1;
+constexpr uint32_t kCssPlaceAnimations = uint32_t(kCssUnlayered) + 2;
+constexpr uint32_t kCssPlaceTransitions = uint32_t(kCssUnlayered) + 3;
+
 // The place of a block of declarations in the cascade.
 struct CssPlace {
     CssOrigin origin;
     uint32_t depth;                        // the encapsulation context of the block's rule (CssRuleEntry::depth)
-    uint32_t layer;                        // the block's layer, or past kCssUnlayered for the style attribute and the
-                                           // animations
+    uint32_t layer;                        // the block's layer, or one of the kCssPlace layers past kCssUnlayered
     const CssSheetData* PR_NULLABLE sheet; // the sheet of the rule that holds the block, or null for no rule
     const PrDomNode* PR_NULLABLE tree;     // the root of the rule's tree (CssCascaded::tree)
 };
@@ -1748,8 +1755,9 @@ PR_FORCE_INLINE void eachEntry(const CssCascadeScratch& s, CssOrigin origin, boo
 // Calls `visit(block, important, place)` for each block of the element's declarations at each importance, in the order
 // that the cascade applies them (css-cascade-5/#cascade-sort): normal declarations of each origin, the style
 // attribute's after the author's, then important declarations in the reverse order. The hints are the whole of the hint
-// origin. The style attribute follows every author layer of its element's context, and the animations follow the
-// author's normal declarations. The cascade and each rollback of it visit the same blocks in the same order, so that a
+// origin. The style attribute follows every author layer of its element's context, the animated attributes and the
+// animations follow the author's normal declarations, and the transitions follow every other declaration, each in its
+// own place (kCssPlaceAttached). The cascade and each rollback of it visit the same blocks in the same order, so that a
 // declaration has the same order in both.
 template <typename Visit>
 void eachBlock(const CssCascadeScratch& s, Visit&& visit) {
@@ -1769,20 +1777,25 @@ void eachBlock(const CssCascadeScratch& s, Visit&& visit) {
         visit(in.hints.shared, false, hinted);
     if (in.hints.own != nullptr)
         visit(in.hints.own, false, hinted);
+    CssPlace attached{CssOrigin_Author, in.depth, kCssPlaceAttached, nullptr, nullptr};
+    CssPlace animations{CssOrigin_Author, in.depth, kCssPlaceAnimations, nullptr, nullptr};
     if (!in.userAgentOnly) {
-        CssPlace attached{CssOrigin_Author, in.depth, uint32_t(kCssUnlayered) + 1, nullptr, nullptr};
         eachEntry(s, CssOrigin_Author, false, in.depth, visit, [&] {
             if (in.inlineStyle != nullptr)
                 visit(in.inlineStyle, false, attached);
         });
         if (in.animated != nullptr)
             visit(in.animated, false, attached);
+        if (in.animations != nullptr)
+            visit(in.animations, false, animations);
         eachEntry(s, CssOrigin_Author, true, in.depth, visit, [&] {
             if (in.inlineStyle != nullptr)
                 visit(in.inlineStyle, true, attached);
         });
     }
     eachEntry(s, CssOrigin_UserAgent, true, 0, visit, none);
+    if (!in.userAgentOnly && in.transitions != nullptr)
+        visit(in.transitions, false, CssPlace{CssOrigin_Author, in.depth, kCssPlaceTransitions, nullptr, nullptr});
 }
 
 // Records that `property` has a winner, which it did not have before.
@@ -1915,11 +1928,12 @@ CssPlace placeOf(const CssCascadeScratch& s, const CssCascaded& from) {
 // Leaves out of the rollbacks of `s` what `keyword`, declared or given by its substitutions, rolls back from `from`,
 // which has the order that the cascade gives it (css-cascade-5/#default). Every exclusion leaves out `from` itself, so
 // that a rollback ends. They leave out:
-// - for revert, the declarations of its origin, of which the hints and the animations are part, or every declaration
-//   for the user agent's;
+// - for revert, the declarations of its origin, of which the hints and the animated attributes are part, or every
+//   declaration for the user agent's;
 // - for revert-layer, those from the normal declarations of its layer to its important ones in the cascade, of which
-//   the hints are one layer, or for an important declaration of the style attribute, the style attribute and the
-//   animations only. A layer is one of an encapsulation context (css-cascade-5/#cascade-context);
+//   the hints, the animation origin and the transition origin are each one layer, or for an important declaration of
+//   the style attribute, the element-attached declarations and the animation origin that intervenes, and no author
+//   rule's (css-cascade-5/#revert-layer). A layer is one of an encapsulation context (css-cascade-5/#cascade-context);
 // - for revert-rule, those of its rule (css-cascade-5/#revert-rule-keyword).
 void exclude(CssCascadeScratch& s, const CssCascaded& from, PrCssKeyword keyword) {
     if (keyword == PrCssKeyword_Revert) {
@@ -1948,6 +1962,8 @@ void exclude(CssCascadeScratch& s, const CssCascaded& from, PrCssKeyword keyword
         block(in.inlineStyle, at);
         if (in.animated != nullptr)
             block(in.animated, at);
+        if (in.animations != nullptr)
+            block(in.animations, CssPlace{at.origin, at.depth, kCssPlaceAnimations, nullptr, nullptr});
         return;
     }
     uint32_t position = 0;
@@ -6337,6 +6353,24 @@ CssTruth cssCascadeContainerQuery(const CssRuleSet* set, CssCascadeScratch* scra
     return cssContainerQueryEvaluate(clause, prelude, container, context);
 }
 
+bool cssCascadeReads(PrCssProperty property) {
+    switch (property) {
+        case PrCssProperty_Display:
+        case PrCssProperty_Position:
+        case PrCssProperty_Float:
+        case PrCssProperty_OverflowX:
+        case PrCssProperty_OverflowY:
+        case PrCssProperty_Continue:
+        case PrCssProperty_WebkitBoxOrient:
+        case PrCssProperty_Appearance:
+        case PrCssProperty_MathDepth:
+        case PrCssProperty_LineHeight:
+            return true;
+        default:
+            return cssStyleSlot(property).group == CssStyleGroup_Font;
+    }
+}
+
 const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* builder, CssCascadeScratch* scratch,
         const CssCascadeInput& input) {
     CssCascadeScratch& s = *scratch;
@@ -6403,7 +6437,8 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         conditions |= entry.appearance != CssAppearance_None ? 1u << entry.appearance : 0;
     }
     bool cacheable = !input.fresh && !input.userAgentOnly && inlineStyle == nullptr && hints == nullptr &&
-        animated == nullptr && !attributes && input.highlight == CssHighlightParent_None && input.customAnimationCount == 0;
+        animated == nullptr && !attributes && input.highlight == CssHighlightParent_None && input.customAnimationCount == 0 &&
+        input.animations == nullptr && input.transitions == nullptr;
     CssCascadeMemo* memo = cacheable ? input.memo : nullptr;
     if (input.memo != nullptr && memo == nullptr)
         cssCascadeMemoClear(input.memo);
@@ -6455,6 +6490,8 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         .hints = CssHintBlocks{shared, hints},
         .inlineStyle = inlineStyle,
         .animated = animated,
+        .animations = input.animations,
+        .transitions = input.transitions,
         .userAgentOnly = input.userAgentOnly,
         .depth = contextDepth(set, input.element),
     };
