@@ -7,6 +7,7 @@
 #include "pr/compress_select.h"
 #include "pr/html_forms.h"
 #include "pr/html_page.h"
+#include "pr/html_performance.h"
 #include "pr/image.h"
 #include "pr/image_select.h"
 #include "pr/string_ops.h"
@@ -91,6 +92,44 @@ PrHtmlDocumentReadyState readiness(PrHtmlPage* page) {
 bool has(PrHtmlPage* page, const char* id) {
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
     return prDomNodeGetElementById(prDomDocumentAsNode(document), id) != nullptr;
+}
+
+// Returns the event target of the element whose ID is `id`, which must exist.
+PrDomEventTarget* byId(PrHtmlPage* page, const char* id) {
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+    PrDomElement* element = prDomNodeGetElementById(prDomDocumentAsNode(document), id);
+    REQUIRE(element != nullptr);
+    return prDomElementAsEventTarget(element);
+}
+
+// What a navigation's request asked for.
+struct Requested {
+    String url;
+    String method;
+    String body;
+    String contentType;
+};
+
+// Returns the request of the last fetch that waits for a URL that contains `name`.
+Requested requestedFor(TestFetcher* fetcher, const char* name) {
+    fetcher->waiting();
+    Requested requested;
+    for (PrFetchInterceptRequest* request : fetcher->held) {
+        String url = TestFetcher::urlOf(request);
+        if (prStringFind(url, name) == url.count())
+            continue;
+        const PrFetchRequestDesc& desc = request->desc;
+        requested = Requested{
+            .url = url,
+            .method = desc.method.data != nullptr ? String(desc.method) : String("GET"),
+            .body = String(prStringFromBytes(desc.body)),
+        };
+        for (uint32_t i = 0; i < desc.headerCount; ++i) {
+            if (prAsciiEqualsFold(desc.headers[i].name, "content-type"))
+                requested.contentType = String(desc.headers[i].value);
+        }
+    }
+    return requested;
 }
 
 // Returns the media text of the document's sheet at `index`.
@@ -967,6 +1006,37 @@ TEST_CASE("an element's crossorigin attribute decides its request's mode and cre
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("a fetch that its CORS check blocks has a resource entry, which shows a network error's response") {
+    LaterHost later;
+    PrHtmlHost host = later.host();
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    CHECK(prHtmlPageLoad(page, "<img src=https://other.test/blocked.png crossorigin>", "https://example.test/",
+        nullptr) == PrStatus_Ok);
+    // The img fetches again as its crossorigin is set, and its last request is current. The response comes from another
+    // origin, and does not allow the page's.
+    REQUIRE(later.fetcher.waiting() != 0);
+    PrFetchHeader header{"Content-Type", "image/png"};
+    later.fetcher.respondWith(later.fetcher.held.last(), PrFetchInterceptResponse{
+        .status = 200,
+        .type = PrFetchResponseType_Cors,
+        .headers = &header,
+        .headerCount = 1,
+        .body = prStringBytes("image"),
+    });
+    later.settle(page);
+    PrHtmlPerformance* performance = prHtmlWindowPerformance(prHtmlPageWindow(page));
+    PrHtmlPerformanceEntry* entry = nullptr;
+    REQUIRE(prHtmlPerformanceEntries(performance, PrHtmlPerformanceEntryType_Resource, PrStringView{nullptr, 0}, &entry, 1) == 1);
+    CHECK(String(prHtmlPerformanceEntryName(entry)) == "https://other.test/blocked.png");
+    PrHtmlResourceInfo info = prHtmlPerformanceEntryResourceInfo(entry);
+    CHECK(info.initiator == PrFetchInitiator_Img);
+    CHECK(info.responseStatus == 0);
+    CHECK(info.encodedBodySize == 0);
+    CHECK(info.contentType.size == 0);
+    CHECK(prHtmlPerformanceEntryMoment(entry, PrHtmlPerformanceMoment_RequestStart) == 0);
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("an XML document's parse pauses at an external script until it arrives, and runs it where it stands") {
     LaterHost later;
     PrHtmlHost host = later.host();
@@ -1612,6 +1682,112 @@ TEST_CASE("a navigation fetches its document, keeps the current one until the re
     CHECK(loaded == PrStatus_Ok);
     CHECK_FALSE(prHtmlPageIsFetching(page));
     CHECK(url() == "https://example.test/page.html#middle");
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a form submits its entries in its action's query with GET, and as the body of a POST in its enctype") {
+    LaterHost later;
+    PrHtmlHost host = later.host();
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    CHECK(prHtmlPageLoad(page, "<meta charset=utf-8><form id=get action=get.html><input name='a b' value='x y'><input name=c value=\xC3\xA9>"
+        "</form><form id=empty action=empty.html></form>"
+        "<form id=text method=POST enctype=TEXT/PLAIN action=text.html><textarea name=t>1\n2</textarea></form>"
+        "<form id=encoded method=post action=encoded.html accept-charset='unknown windows-1252'>"
+        "<input name=e value='\xC3\xA9 \xE3\x81\x82'></form>", "https://example.test/form.html", nullptr) ==
+        PrStatus_Ok);
+    later.settle(page);
+    auto submit = [&](const char* id) {
+        prHtmlFormElementSubmit(prHtmlFormElementQuery(byId(page, id)));
+        later.settle(page);
+    };
+    submit("get");
+    Requested get = requestedFor(&later.fetcher, "get.html");
+    CHECK(get.url == "https://example.test/get.html?a+b=x+y&c=%C3%A9");
+    CHECK(get.method == "GET");
+    // An empty entry list leaves an empty query.
+    submit("empty");
+    CHECK(requestedFor(&later.fetcher, "empty.html").url == "https://example.test/empty.html?");
+    // The line breaks of a pair are CRLF.
+    submit("text");
+    Requested text = requestedFor(&later.fetcher, "text.html");
+    CHECK(text.method == "POST");
+    CHECK(text.contentType == "text/plain");
+    CHECK(text.body == "t=1\r\n2\r\n");
+    // The first label of accept-charset that names a charset is the charset, which writes the code points that it lacks
+    // as character references.
+    submit("encoded");
+    Requested encoded = requestedFor(&later.fetcher, "encoded.html");
+    CHECK(encoded.contentType == "application/x-www-form-urlencoded");
+    CHECK(encoded.body == "e=%E9+%26%2312354%3B");
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a submit button submits its overrides, after submit fires, which a listener can cancel") {
+    LaterHost later;
+    PrHtmlHost host = later.host();
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    CHECK(prHtmlPageLoad(page, "<form id=form action=form.html><input name=a value=1>"
+        "<button id=go name=b value=2 formaction=button.html formmethod=post formenctype=multipart/form-data></button>"
+        "<button id=plain type=button></button></form><form id=other><input id=input type=submit></form>",
+        "https://example.test/", nullptr) == PrStatus_Ok);
+    later.settle(page);
+    PrHtmlFormElement* form = prHtmlFormElementQuery(byId(page, "form"));
+    PrHtmlElement* go = prHtmlElementQuery(byId(page, "go"));
+    CHECK(prHtmlFormElementRequestSubmit(form, prHtmlElementQuery(byId(page, "plain"))) == PrStatus_WrongType);
+    CHECK(prHtmlFormElementRequestSubmit(form, prHtmlElementQuery(byId(page, "input"))) == PrStatus_NotFound);
+    struct Seen {
+        uint32_t submits;
+        bool fromButton;
+    } seen{};
+    PrDomEventListener listener{
+        [](void* data, PrDomEvent* event) {
+            Seen* seen = static_cast<Seen*>(data);
+            seen->fromButton = prHtmlSubmitEventSubmitter(prHtmlSubmitEventQuery(event)) != nullptr;
+            if (++seen->submits == 1)
+                prDomEventPreventDefault(event);
+        },
+        &seen,
+        1,
+        nullptr,
+        nullptr,
+    };
+    prDomEventTargetAddEventListener(prHtmlFormElementAsEventTarget(form), "submit", &listener, nullptr);
+    // The first submission is canceled, and fetches nothing.
+    CHECK(prHtmlFormElementRequestSubmit(form, nullptr) == PrStatus_Ok);
+    later.settle(page);
+    CHECK(seen.submits == 1);
+    CHECK_FALSE(seen.fromButton);
+    CHECK(later.fetcher.waiting() == 0);
+    prHtmlElementClick(go);
+    later.settle(page);
+    CHECK(seen.submits == 2);
+    CHECK(seen.fromButton);
+    Requested posted = requestedFor(&later.fetcher, "button.html");
+    CHECK(posted.method == "POST");
+    CHECK(prStringStartsWith(posted.contentType, "multipart/form-data; boundary="));
+    CHECK(prStringFind(posted.body, "name=\"a\"\r\n\r\n1\r\n") != posted.body.count());
+    CHECK(prStringFind(posted.body, "name=\"b\"\r\n\r\n2\r\n") != posted.body.count());
+    // submit() fires no submit event.
+    prHtmlFormElementSubmit(form);
+    later.settle(page);
+    CHECK(seen.submits == 2);
+    CHECK(requestedFor(&later.fetcher, "form.html?a=1").method == "GET");
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a form submitted with the dialog method closes its dialog with its submitter's value, and fetches nothing") {
+    LaterHost later;
+    PrHtmlHost host = later.host();
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    CHECK(prHtmlPageLoad(page, "<dialog id=dialog open><form method=dialog><button id=button value=chosen></button>"
+        "</form></dialog>", "https://example.test/", nullptr) == PrStatus_Ok);
+    later.settle(page);
+    prHtmlElementClick(prHtmlElementQuery(byId(page, "button")));
+    later.settle(page);
+    PrHtmlDialogElement* dialog = prHtmlDialogElementQuery(byId(page, "dialog"));
+    CHECK_FALSE(prHtmlDialogElementOpen(dialog));
+    CHECK(String(prHtmlDialogElementReturnValue(dialog)) == "chosen");
+    CHECK(later.fetcher.waiting() == 0);
     prHtmlPageDestroy(page);
 }
 

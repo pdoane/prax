@@ -165,7 +165,14 @@ struct HtmlDocumentLoadPiece {
 // `lock` guards `dropped`. The loop posts a piece only while the load is not dropped, and holds the lock while it
 // posts. So once the page drops a load, the pieces already posted find no page, and none follows. A dropped load whose
 // fetch still runs is cancelled by a task on the loop. The page, the loop, and each piece in flight hold a reference,
-// and the last one frees the load.
+// and the last one frees the load. A POST resource (html/#post-resource): the body that the request for a navigation's
+// document sends with POST, and its Content-Type. A navigation without one requests its document with GET.
+struct HtmlPostResource {
+    PrRawString body;
+    PrRawString contentType;
+};
+
+// The fetch of the document that a navigation loads into a page, which the agent's thread and the fetcher's loop share.
 struct HtmlDocumentLoad {
     // The measurements of the fetch that the agent's thread has received, and what the navigation's entry reports.
     PrClockTime requested;      // the time on the window's clock at which the page asked for the fetch
@@ -179,6 +186,8 @@ struct HtmlDocumentLoad {
     PrRawString referrer;
     PrFetchReferrerPolicy referrerPolicy;
     PrRawString sentReferrer;
+
+    HtmlPostResource* PR_NULLABLE post;     // what the request sends with POST, or null for GET
 
     PrHtmlPage* PR_NULLABLE page;           // the agent's side: null once the page no longer waits for the load
     PrDomAgent* agent;
@@ -285,6 +294,7 @@ struct HtmlPage {
     const HtmlFetch* PR_NULLABLE completingFetch; // the fetch whose callback is running
     PrRawString nextReferrer;                     // what the next startNavigation sends, or the null string for none
     PrFetchReferrerPolicy nextReferrerPolicy;
+    HtmlPostResource* PR_NULLABLE nextPost;       // what the next startNavigation sends with POST, or null for GET
 
     // The embedder policy of the document that started the navigation that the page commits next, which a document at a
     // URL of a local scheme inherits (html/#determining-navigation-params-policy-container).
@@ -353,7 +363,7 @@ struct HtmlPage {
     bool awaitingSource;
     uint32_t pendingNavigation;   // the id of the navigation that waits for its task, or zero
     uint32_t insertionNavigation; // the javascript: navigation that the iframe's insertion began, or zero
-    uint32_t navigations;         // the ids that navigations have taken
+    uint32_t navigations;         // the ids that navigations and the navigations that forms plan have taken
 
     // The target name (html/#nav-target). An iframe's page takes it from the iframe's name attribute.
     PrRawString targetName;
@@ -506,16 +516,21 @@ uint64_t htmlPageEmbed(const PrHtmlPage* page);
 // gone has.
 bool htmlWindowIsCompletelyLoaded(const PrHtmlWindow* window);
 
+// Returns a copy of `post`, or null for null. The caller frees it with htmlPostResourceDestroy, which frees a copy and
+// does nothing for null.
+HtmlPostResource* PR_NULLABLE htmlPostResourceCopy(const HtmlPostResource* PR_NULLABLE post);
+void htmlPostResourceDestroy(HtmlPostResource* PR_NULLABLE post);
+
 // Navigates the browsing context whose current window is `window` to the document at `url` (html/#navigate), through
 // its host, from a task. `source` is the window that starts the navigation, whose origin fetches the document, or null
 // for a traversal of the session history. A javascript: URL runs only if `source` has the origin of `window`. Any call
 // but a traversal replaces the ongoing navigation of the browsing context. The request for the document has the
-// referrer policy `referrerPolicy`, or the source document's if it is Default (fetch/#concept-request-referrer-policy).
-// Returns false, and does nothing, if the window is not its browsing context's current window or the host does not
-// navigate.
+// referrer policy `referrerPolicy`, or the source document's if it is Default (fetch/#concept-request-referrer-policy),
+// and sends `post` with POST if it is not null. Returns false, and does nothing, if the window is not its browsing
+// context's current window or the host does not navigate.
 bool htmlPageNavigate(PrHtmlWindow* window, const PrHtmlWindow* PR_NULLABLE source, PrStringView url,
     HtmlHistoryCommit commit = HtmlHistoryCommit_Push, uint32_t step = 0,
-    PrFetchReferrerPolicy referrerPolicy = PrFetchReferrerPolicy_Default);
+    PrFetchReferrerPolicy referrerPolicy = PrFetchReferrerPolicy_Default, const HtmlPostResource* PR_NULLABLE post = nullptr);
 
 // How the rules for choosing a navigable came to their choice (html/#the-rules-for-choosing-a-navigable).
 enum {

@@ -2967,6 +2967,34 @@ TEST_CASE("an imported sheet applies in the layer that it names, unless its supp
     CHECK(resolved("q", PrCssProperty_BackgroundColor) == "rgb(0, 0, 255)");
 }
 
+TEST_CASE("a sheet of another type than text/css applies only in quirks mode, and only from the document's origin") {
+    auto color = [](Viewed& page, const char* id) {
+        PrCssDeclarationName name = prCssDeclarationNameFromProperty(PrCssProperty_Color);
+        PrRawString read = prCssStyleDeclarationGetPropertyValue(
+            prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(page.byId(id), "")), &name);
+        String value(prRawStringView(&read));
+        prRawStringReset(&read);
+        return value;
+    };
+    constexpr const char* kBody = "<link rel=stylesheet href=a.txt><link rel=stylesheet href=https://elsewhere.test/b.txt>"
+        "<style>@import url(c.txt);</style><p id=p>text</p><p id=q>text</p><p id=r>text</p>";
+    for (int pass = 0; pass < 2; ++pass) {
+        bool quirks = pass == 0;
+        CAPTURE(quirks);
+        Array<uint8_t> none;
+        Viewed page(format("{}{}", quirks ? "" : "<!doctype html>", kBody), nullptr, &none, true,
+            "https://example.test/page.html");
+        page.answer("a.txt", "#p { color: rgb(0, 0, 255) }", "text/plain");
+        page.answer("b.txt", "#q { color: rgb(0, 0, 255) }", "text/plain");
+        page.answer("c.txt", "#r { color: rgb(0, 0, 255) }", "text/plain");
+        prHtmlViewUpdate(page.view);
+        page.settle();
+        CHECK((color(page, "p") == "rgb(0, 0, 255)") == quirks);
+        CHECK(color(page, "q") == "rgb(0, 0, 0)");
+        CHECK((color(page, "r") == "rgb(0, 0, 255)") == quirks);
+    }
+}
+
 TEST_CASE("a use and a paint server of another document of the page's origin draw once the document loads") {
     Array<uint8_t> none;
     Viewed page("<style>body { margin: 0 } svg { display: block }</style><svg width=40 height=40>"

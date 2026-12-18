@@ -154,12 +154,15 @@ struct DomMessageEventData {
     RawArray<PrDomEventTarget* PR_NONNULL> ports;
 };
 
-// The data of a PopStateEvent or a HashChangeEvent (html/#popstateevent, html/#hashchangeevent).
+// The data of a PopStateEvent, a HashChangeEvent, a PageTransitionEvent or a BeforeUnloadEvent (html/#popstateevent,
+// html/#hashchangeevent, html/#pagetransitionevent, html/#beforeunloadevent).
 struct DomHistoryEventData {
     PrRawString oldUrl;
     PrRawString newUrl;
+    PrRawString returnValue;        // the string that a BeforeUnloadEvent asks a prompt to show
     bool historyState;              // a popstate that carries the history state of the window it is fired at
     bool hasUAVisualTransition;
+    bool persisted;                 // a PageTransitionEvent for a document that a session history entry keeps
 };
 
 // The data of a SubmitEvent, a FormDataEvent, a ToggleEvent or a CommandEvent (html/#submitevent, html/#formdataevent,
@@ -182,7 +185,7 @@ struct DomEvent {
     RawArray<PrDomEventTarget* PR_NONNULL> path;  // during dispatch, from the target outward (dom/#event-path)
     DomErrorEventData* PR_NULLABLE error;         // data of an ErrorEvent, or null for any other event
     DomMessageEventData* PR_NULLABLE message;     // data of a MessageEvent, or null for any other event
-    DomHistoryEventData* PR_NULLABLE history;     // data of a PopStateEvent or HashChangeEvent, or null
+    DomHistoryEventData* PR_NULLABLE history;     // data of an event of session history, or null
     DomControlEventData* PR_NULLABLE control;     // data of a SubmitEvent, FormDataEvent, ToggleEvent or CommandEvent
     DomAnimationEventData* PR_NULLABLE animation; // data of a TransitionEvent or AnimationEvent, or null
     DomMouseEventData* PR_NULLABLE mouse;         // data of a MouseEvent, or null for one that createEvent made

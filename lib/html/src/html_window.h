@@ -65,6 +65,7 @@ constexpr double kHtmlFrameInterval = 1000.0 / kHtmlFrameRate;
 struct HtmlWindow;
 struct HtmlMedia;
 struct HtmlBrowsingContext;
+struct HtmlPostResource;
 
 // The flags of a sandboxing flag set (html/#sandboxing-flag-set). A set flag takes the capability away.
 enum {
@@ -403,6 +404,9 @@ void htmlWindowSetDomain(PrHtmlWindow* window, PrStringView domain);
 // Returns true if two windows' documents have the same origin (html/#same-origin).
 bool htmlWindowIsSameOrigin(const PrHtmlWindow* a, const PrHtmlWindow* b);
 
+// Returns true if the window's document has the origin of `url` (html/#same-origin).
+bool htmlWindowIsSameOriginAsUrl(const PrHtmlWindow* window, const PrUrl* url);
+
 // How long an activation notification gives a window transient activation, in milliseconds
 // (html/#transient-activation-duration).
 constexpr double kHtmlTransientActivationDuration = 5000;
@@ -486,11 +490,22 @@ PrDomElement* PR_NULLABLE htmlIndicatedElement(PrDomDocument* document, PrString
 void htmlWindowScrollToFragment(PrHtmlWindow* window);
 
 // Navigates `window` to `url` (html/#navigate), which the call takes. `source` is the window that starts the
-// navigation. A URL that differs from the document's only in a fragment navigates to that fragment
-// (html/#navigate-fragid). Any other URL navigates through htmlPageNavigate with `referrerPolicy`. Returns NotAllowed
-// if `source` may not navigate `window` (htmlWindowAllowedToNavigate), and NotSupported if the host does not navigate.
+// navigation. A URL that differs from the document's only in a fragment, without `post`, navigates to that fragment
+// (html/#navigate-fragid). Any other URL navigates through htmlPageNavigate with `referrerPolicy`, sending `post` with
+// POST if it is not null. Returns NotAllowed if `source` may not navigate `window` (htmlWindowAllowedToNavigate), and
+// NotSupported if the host does not navigate.
 PrStatus htmlWindowNavigate(PrHtmlWindow* window, PrHtmlWindow* source, PrUrl* url, PrHtmlHistoryHandling handling,
-    PrFetchReferrerPolicy referrerPolicy);
+    PrFetchReferrerPolicy referrerPolicy, const HtmlPostResource* PR_NULLABLE post = nullptr);
+
+// Returns the target of an a, area or form element (html/#get-an-element's-target): `target` unless it is the null
+// view, or else the element's target attribute, or else that of the first base element of its document that has one. A
+// value that looks like dangling markup means a new browsing context.
+PrStringView htmlElementTarget(const PrDomElement* element, PrStringView target = PrStringView{nullptr, 0});
+
+// Returns true if an a, area or form element opens what it navigates without an opener
+// (html/#get-an-element's-noopener): if its rel says so, or if `target`, its target, names a new browsing context and
+// its rel does not ask for an opener.
+bool htmlElementNoopener(const PrDomElement* element, PrStringView target);
 
 // Follows the hyperlink of the a, area or SVG a element `element` of the window's document
 // (html/#following-hyperlinks-2) in the browsing context that its target chooses. The request for the document has the

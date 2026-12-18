@@ -272,7 +272,9 @@ bool paramsSort(void* PR_NULLABLE context, PrJsCall* call) {
 bool paramsToString(void* PR_NULLABLE context, PrJsCall* call) {
     (void)context;
     PrUrlSearchParams* params = thisParams(call);
-    return params != nullptr && prJsCallReturn(call, takeText(prJsCallRealm(call), prUrlSearchParamsToString(params)));
+    if (params == nullptr)
+        return false;
+    return prJsCallReturn(call, takeText(prJsCallRealm(call), prUrlSearchParamsToString(params, PrCharset_Utf8)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

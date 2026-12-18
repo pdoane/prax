@@ -2112,6 +2112,12 @@ PrCssFontFaceSetLoadStatus prCssFontFaceSetStatus(const PrCssFontFaceSet* set) {
     return set->status;
 }
 
+void prCssFontFaceSetRequestFonts(PrCssFontFaceSet* set) {
+    const CssRoot* style = cssDocumentRoot(set->document);
+    if (style->presentationHooks != nullptr)
+        style->presentationHooks->requestFonts(style->presentation);
+}
+
 PrStatus prCssFontFaceSetCheck(const PrCssFontFaceSet* set, PrStringView font, bool* out) {
     RawArray<PrCssFontFace* PR_NONNULL> matched;
     PrStatus status = cssFontFaceSetMatch(set, font, &matched);

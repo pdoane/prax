@@ -889,12 +889,12 @@ PrRawString formDecode(PrTextBuffer* bytes, PrStringView text) {
     return prTextBufferTake(&decoded);
 }
 
-// Encodes a name or value for url/#concept-urlencoded-serializer.
-void formEncode(PrTextBuffer* out, PrStringView text) {
+// Encodes a name or value in `charset` for url/#concept-urlencoded-serializer.
+void formEncode(PrTextBuffer* out, PrStringView text, PrCharset charset) {
     for (size_t first = 0; first <= text.size;) {
         PrStringView rest = prStringFrom(text, first);
         size_t space = prStringFindByte(rest, ' ');
-        urlAppendPercentEncoded(out, prStringSlice(rest, 0, space), PrUrlPercentEncodeSet_Form);
+        urlAppendPercentEncodedIn(out, prStringSlice(rest, 0, space), charset, PrUrlPercentEncodeSet_Form);
         if (space != rest.size)
             prTextBufferAppendChar(out, '+');
         first += space + 1;
@@ -1039,14 +1039,14 @@ void urlSearchParamsParse(UrlSearchParams* params, PrStringView input) {
     prTextBufferReset(&bytes);
 }
 
-PrRawString urlSearchParamsSerialize(const UrlSearchParams* params) {
+PrRawString urlSearchParamsSerialize(const UrlSearchParams* params, PrCharset charset) {
     PrTextBuffer out = {};
     for (uint32_t i = 0; i < params->pairs.count; ++i) {
         if (i != 0)
             prTextBufferAppendChar(&out, '&');
-        formEncode(&out, prRawStringView(&params->pairs.data[i].name));
+        formEncode(&out, prRawStringView(&params->pairs.data[i].name), charset);
         prTextBufferAppendChar(&out, '=');
-        formEncode(&out, prRawStringView(&params->pairs.data[i].value));
+        formEncode(&out, prRawStringView(&params->pairs.data[i].value), charset);
     }
     return prTextBufferTake(&out);
 }
@@ -1054,7 +1054,7 @@ PrRawString urlSearchParamsSerialize(const UrlSearchParams* params) {
 void urlSearchParamsUpdate(UrlSearchParams* params) {
     if (params->url == nullptr)
         return;
-    PrRawString query = urlSearchParamsSerialize(params);
+    PrRawString query = urlSearchParamsSerialize(params, PrCharset_Utf8);
     prRawStringReset(&params->url->query);
     if (!prRawStringIsEmpty(&query))
         params->url->query = query;

@@ -445,6 +445,55 @@ bool hashChangeUrl(void* PR_NULLABLE context, PrJsCall* call) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// PageTransitionEvent (html/#pagetransitionevent) and BeforeUnloadEvent (html/#beforeunloadevent)
+
+// PageTransitionEventInit, after EventInit: persisted.
+bool pageTransitionConstruct(void* PR_NULLABLE context, PrJsCall* call) {
+    HtmlJsRealm* realm = realmOf(context);
+    PrJsRealm* jsRealm = prJsCallRealm(call);
+    PrStringView type = {};
+    PrDomEventInit init = prDomEventInitDefault();
+    PrJsValue dictionary = prJsCallArg(call, 1);
+    PrJsValue persisted = prJsUndefined();
+    if (!eventConstructed(jsRealm, call, &type) || !prDomJsEventInitRead(jsRealm, dictionary, &init))
+        return false;
+    if (prJsValueObject(dictionary) != nullptr && !prJsValueProperty(jsRealm, dictionary, "persisted", &persisted))
+        return false;
+    PrHtmlPageTransitionEvent* event = prHtmlPageTransitionEventCreate(type, &init, prJsValueToBoolean(persisted));
+    PrJsObject* wrapper = prJsWrap(jsRealm, &realm->engine->classes[HtmlJsClass_PageTransitionEvent],
+        prHtmlPageTransitionEventAsEvent(event));
+    prDomEventRelease(prHtmlPageTransitionEventAsEvent(event));
+    return prJsCallReturn(call, prJsObjectValue(wrapper));
+}
+
+bool pageTransitionPersisted(void* PR_NULLABLE context, PrJsCall* call) {
+    void* handle = prJsCallThisHandle(call, &realmOf(context)->engine->classes[HtmlJsClass_PageTransitionEvent]);
+    PrHtmlPageTransitionEvent* event =
+        handle != nullptr ? prHtmlPageTransitionEventQuery(static_cast<PrDomEvent*>(handle)) : nullptr;
+    return event != nullptr && prJsCallReturn(call, prJsBool(prHtmlPageTransitionEventPersisted(event)));
+}
+
+PrHtmlBeforeUnloadEvent* PR_NULLABLE thisBeforeUnload(HtmlJsRealm* realm, PrJsCall* call) {
+    void* handle = prJsCallThisHandle(call, &realm->engine->classes[HtmlJsClass_BeforeUnloadEvent]);
+    return handle != nullptr ? prHtmlBeforeUnloadEventQuery(static_cast<PrDomEvent*>(handle)) : nullptr;
+}
+
+bool beforeUnloadReturnValue(void* PR_NULLABLE context, PrJsCall* call) {
+    PrHtmlBeforeUnloadEvent* event = thisBeforeUnload(realmOf(context), call);
+    return event != nullptr &&
+        prJsCallReturn(call, text(prJsCallRealm(call), prHtmlBeforeUnloadEventReturnValue(event)));
+}
+
+bool beforeUnloadSetReturnValue(void* PR_NULLABLE context, PrJsCall* call) {
+    PrHtmlBeforeUnloadEvent* event = thisBeforeUnload(realmOf(context), call);
+    PrStringView value = {};
+    if (event == nullptr || !prJsValueToString(prJsCallRealm(call), prJsCallArg(call, 0), &value))
+        return false;
+    prHtmlBeforeUnloadEventSetReturnValue(event, value);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Navigator (html/#the-navigator-object), UserActivation (html/#the-useractivation-interface), PreferenceManager and
 // PreferenceObject (mediaqueries-5/#auto-pref)
 
@@ -1018,6 +1067,12 @@ constexpr PrJsMember kHashChangeEventMembers[] = {
     jsAttribute("newURL", hashChangeUrl<prHtmlHashChangeEventNewUrl>),
 };
 
+constexpr PrJsMember kPageTransitionEventMembers[] = {jsAttribute("persisted", pageTransitionPersisted)};
+
+constexpr PrJsMember kBeforeUnloadEventMembers[] = {
+    jsAttribute("returnValue", beforeUnloadReturnValue, beforeUnloadSetReturnValue),
+};
+
 constexpr PrJsMember kNavigatorMembers[] = {
     jsAttribute("appCodeName", navigatorFixed<"Mozilla">),
     jsAttribute("appName", navigatorFixed<"Netscape">),
@@ -1204,6 +1259,22 @@ void htmlJsDefineWindowMembers(HtmlJsRealm* realm) {
             .length = 1,
             .members = kHashChangeEventMembers,
             .memberCount = countOf(kHashChangeEventMembers),
+        },
+        {
+            .name = "PageTransitionEvent",
+            .parent = "Event",
+            .hostClass = &engine->classes[HtmlJsClass_PageTransitionEvent],
+            .constructor = pageTransitionConstruct,
+            .length = 1,
+            .members = kPageTransitionEventMembers,
+            .memberCount = countOf(kPageTransitionEventMembers),
+        },
+        {
+            .name = "BeforeUnloadEvent",
+            .parent = "Event",
+            .hostClass = &engine->classes[HtmlJsClass_BeforeUnloadEvent],
+            .members = kBeforeUnloadEventMembers,
+            .memberCount = countOf(kBeforeUnloadEventMembers),
         },
         {
             .name = "ScreenOrientation",

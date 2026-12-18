@@ -122,6 +122,8 @@ enum {
     PrDomEventKind_Clipboard,          // clipboard-apis/#clipboardevent
     PrDomEventKind_PopState,           // html/#popstateevent
     PrDomEventKind_HashChange,         // html/#hashchangeevent
+    PrDomEventKind_PageTransition,     // html/#pagetransitionevent
+    PrDomEventKind_BeforeUnload,       // html/#beforeunloadevent
     PrDomEventKind_Submit,             // html/#submitevent
     PrDomEventKind_FormData,           // html/#formdataevent
     PrDomEventKind_Toggle,             // html/#toggleevent
@@ -728,19 +730,33 @@ PrStatus prDomEventTargetDispatchEvent(PrDomEventTarget* target, PrDomEvent* eve
 // from null to a callback adds a listener for its events to the end of the target's list. That listener runs whatever
 // callback the handler holds at the time. Setting it to null removes that listener.
 
-// The value that an event handler's callback returns, as the processing algorithm reads it
+// How an event handler's callback is called, as the processing algorithm calls it
 // (html/#the-event-handler-processing-algorithm).
+enum {
+    PrDomEventHandlerCall_Event, // with the event
+    PrDomEventHandlerCall_Error, // with an ErrorEvent's message, filename, lineno, colno and error, as a Window's
+                                 // handler receives an ErrorEvent of type error
+
+    // With the event, as an OnBeforeUnloadEventHandler, whose return value is a DOMString?
+    PrDomEventHandlerCall_BeforeUnload,
+};
+typedef uint8_t PrDomEventHandlerCall;
+
+// The value that an event handler's callback returns, as the processing algorithm reads it. A callback called as an
+// OnBeforeUnloadEventHandler returns Null or String, and any other returns Other, True or False.
 enum {
     PrDomEventHandlerResult_Other,
     PrDomEventHandlerResult_True,
     PrDomEventHandlerResult_False,
+    PrDomEventHandlerResult_Null,
+    PrDomEventHandlerResult_String,
 };
 typedef uint8_t PrDomEventHandlerResult;
 
-// Called with each event that the handler receives. `error` is set when the handler belongs to a Window and the event
-// is an ErrorEvent of type error. A script callback then receives the event's message, filename, lineno, colno and
-// error instead of the event.
-typedef PrDomEventHandlerResult (*PrDomEventHandlerFn)(void* PR_NULLABLE context, PrDomEvent* event, bool error);
+// Called with each event that the handler receives, as `call` says. A callback that returns String writes the string to
+// `string`, which the caller owns.
+typedef PrDomEventHandlerResult (*PrDomEventHandlerFn)(void* PR_NULLABLE context, PrDomEvent* event,
+    PrDomEventHandlerCall call, PrRawString* string);
 
 // The callback of an event handler. The target keeps a copy, and calls retain and release on the copy's context if they
 // are given.

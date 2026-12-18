@@ -55,6 +55,25 @@ TEST_CASE("a URL's parameters stay live across href replacement") {
     prUrlDestroy(url);
 }
 
+TEST_CASE("a query set as it is kept serializes, empty or null, and the pairs serialize in a charset") {
+    PrUrl* url = parse("https://example.org/a?old#f");
+    prUrlSetQuery(url, "");
+    CHECK(href(url) == "https://example.org/a?#f");
+    CHECK(prUrlSearchParamsSize(prUrlSearchParams(url)) == 0);
+    prUrlSetQuery(url, "b=%E9");
+    CHECK(href(url) == "https://example.org/a?b=%E9#f");
+    CHECK(text(prUrlSearchParamsGet(prUrlSearchParams(url), "b")) == "\xEF\xBF\xBD");
+    prUrlSetQuery(url, PrStringView{nullptr, 0});
+    CHECK(href(url) == "https://example.org/a#f");
+    prUrlDestroy(url);
+    // A code point that the charset lacks is a numeric character reference, percent-encoded, and a space is a plus.
+    PrUrlSearchParams* params = prUrlSearchParamsCreate();
+    prUrlSearchParamsAppend(params, "n m", "\xC3\xA9\xE2\x82\xAC\xE3\x81\x82");
+    CHECK(take(prUrlSearchParamsToString(params, PrCharset_Utf8)) == "n+m=%C3%A9%E2%82%AC%E3%81%82");
+    CHECK(take(prUrlSearchParamsToString(params, PrCharset_Windows1252)) == "n+m=%E9%80%26%2312354%3B");
+    prUrlSearchParamsDestroy(params);
+}
+
 TEST_CASE("URLSearchParams sorts names by UTF-16 code units") {
     // U+E000 sorts after U+10FFFF, because U+10FFFF's surrogates come first.
     PrUrl* url = parse("https://example.org/?%EE%80%80=1&%F4%8F%BF%BF=2&%F0%9F%98%80=3&z=4");
