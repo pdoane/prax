@@ -93,7 +93,7 @@
 | css/css-images                      |     507/508 |     3819/4061 |   94.0% |
 | css/css-inline                      |     251/251 |      739/1047 |   70.5% |
 | css/css-lists                       |     224/224 |     1067/1159 |   92.0% |
-| css/css-logical                     |       91/92 |     1223/1371 |   89.2% |
+| css/css-logical                     |       92/92 |     1233/1372 |   89.8% |
 | css/css-masking                     |     559/559 |     6432/6855 |   93.8% |
 | css/css-mixins                      |       55/55 |       175/603 |   29.0% |
 | css/css-motion-path                 |         1/1 |           1/1 |  100.0% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
-| **total**                           | 32634/32780 | 185969/217726 |   85.4% |
+| **total**                           | 32635/32780 | 185979/217727 |   85.4% |
 
 ## dom
 
