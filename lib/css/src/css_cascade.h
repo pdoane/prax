@@ -517,6 +517,18 @@ void cssCascadeMemoClear(CssCascadeMemo* memo);
 // Frees what a memo holds.
 void cssCascadeMemoReset(CssCascadeMemo* memo);
 
+// What a highlight pseudo-element inherits from (css-pseudo-4/#highlight-cascade). Every property of a highlight
+// inherits from the same highlight of its originating element's parent, whether the property is inherited or not, and
+// its custom properties come from its originating element. The root element's highlight inherits from the root element
+// as a pseudo-element does, except for color, whose inherited value there is currentcolor: the color of the originating
+// element of the highlighted text, which the highlight's user resolves.
+enum {
+    CssHighlightParent_None,        // not a highlight
+    CssHighlightParent_Element,     // the root element's highlight, whose parent style is the root element's
+    CssHighlightParent_Highlight,   // a highlight whose parent style is its originating element's parent's highlight
+};
+typedef uint8_t CssHighlightParent;
+
 // The inputs that style an element relative to its surroundings.
 struct CssCascadeInput {
     const PrDomElement* element;                // the element, or the originating element of `pseudo`
@@ -540,6 +552,12 @@ struct CssCascadeInput {
 
     // The element's memo of its last style, which the cascade reads and updates, or null.
     CssCascadeMemo* PR_NULLABLE memo;
+
+    // What the highlight pseudo-element `pseudo` inherits from, and the style of its originating element, which a
+    // highlight needs. A highlight's style is computed whole, with no cache, and records whether it has highlight
+    // colors (CssComputedStyle::highlightColors).
+    CssHighlightParent highlight;
+    const CssComputedStyle* PR_NULLABLE originating;
 };
 
 // Returns the computed style of an element, or of its pseudo-element, with one reference that the caller holds. The
@@ -571,10 +589,10 @@ void cssCascadeDeclaredValues(CssCascadeScratch* scratch, const CssDeclarationBl
     const CssDeclaration* declaration, const CssCustomProperties* PR_NULLABLE custom, const PrDomElement* element,
     CssDeclaredValueFn fn, void* PR_NULLABLE context);
 
-// Returns the pseudo-elements among ::first-line and ::first-letter that `element` originates, as bits by CssPseudo. An
-// element originates one if an entry of `set` for that pseudo-element matches it. If `set` has no such entries, returns
-// 0 without matching.
-uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element);
+// Returns the pseudo-elements among `pseudos`, bits by CssPseudo, that `element` originates, as bits by CssPseudo. An
+// element originates one if an entry of `set` for that pseudo-element matches it. A pseudo-element of which `set` has
+// no entries is not matched.
+uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element, uint32_t pseudos);
 
 // Returns the pseudo-elements of `element` that may generate a box, as bits by CssPseudo: ::before and ::after where
 // they match an entry whose declarations set content. Without one, content computes to none, which generates no box

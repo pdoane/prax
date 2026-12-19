@@ -174,11 +174,14 @@ uint32_t prLayoutScrollbarActivityStates(const PrLayoutScrollbarActivity* activi
 }
 
 bool prLayoutNodeScrollbarHit(PrLayoutTree* tree, PrLayoutNode node, PrLayoutVec point, PrLayoutScrollbarHit* out) {
+    LayoutTree* t = tree;
+    uint32_t index = layoutNodeIndex(t, node);
+    // The scrolling area of a box that is no scroll container reads each of its children.
+    if (index != kPrLayoutNodeNone && !layoutNodeIsScrollContainer(t, index))
+        return false;
     PrLayoutScrollInfo info{};
     if (!prLayoutNodeScrollInfo(tree, node, &info) || !info.scrollContainer || info.scrollbars == 0)
         return false;
-    LayoutTree* t = tree;
-    uint32_t index = layoutNodeIndex(t, node);
     LayoutNodeIndex owner = index == kPrLayoutNodeNone ? t->root : index;
     if (owner == kPrLayoutNodeNone)
         return false;

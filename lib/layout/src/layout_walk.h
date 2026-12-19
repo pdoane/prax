@@ -139,6 +139,11 @@ PrLayoutRect layoutOverflowClipEdge(const LayoutTree* tree, const LayoutFragment
 // from the whole scrollport.
 PrLayoutRect layoutScrollClip(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect port);
 
+// Returns the clip of the scroll container `fragment` whose scrollport is `port`, in the space of `port`, for its
+// content as laid out, where no scroll offset moves it: its clip rectangle if it has one, and else no limit, since an
+// offset can bring any of the content into the scrollport.
+PrLayoutRect layoutScrollClipLaid(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect port);
+
 // Returns the viewport's scroll offset, within its range.
 PrLayoutVec layoutViewportScroll(const LayoutTree* tree, const LayoutFragment* viewport);
 
@@ -226,6 +231,10 @@ struct LayoutWalkVisitor {
     // Called for the content of a replaced box, and for a text run. Only the first `drawn` glyphs of the run paint.
     void replaced(const LayoutFragment*, PrLayoutVec, bool) {}
     void text(const LayoutFragment*, PrLayoutVec, bool, uint32_t) {}
+
+    // Called for a line box at `at` in the inlines phase before the content of it that the walk visits there, which may
+    // be all of the line's content or the content of one inline box that paints whole.
+    void line(const LayoutFragment*, PrLayoutVec) {}
 
     // Called for a table at `at` in the blocks phase (LayoutFragmentFlag_Table). gridBackgrounds is called before the
     // table's parts, for the backgrounds of its tracks and track groups behind its cells. gridBorders is called after
@@ -315,6 +324,20 @@ struct LayoutWalkVisitor {
         return false;
     }
     void leaveEntries() {}
+
+    // A visitor with kPicks picks the boxes of a stacking context's list that it visits, as a query that needs only
+    // those near a point does, so that its walk need not look at each box of a long list. picks starts on the boxes of
+    // the list of `context` from `first` up to `end`, whose painting starts in the containers `base`, with the
+    // context's reference box at `origin` in them and at `reference` in the viewport's content as laid out. It returns
+    // false for the walk to visit them all. Otherwise pick returns the first box from `from` that the walk visits, or
+    // `end` if there is none: one whose subtree the visitor may enter at that time, which may have become nearer.
+    static constexpr bool kPicks = false;
+    struct Picks {};
+    bool picks(LayoutNodeIndex, const LayoutStackedBoxes&, uint32_t, uint32_t, const RawArray<LayoutNodeIndex>&,
+            PrLayoutVec, PrLayoutVec, Picks&) {
+        return false;
+    }
+    uint32_t pick(const Picks&, uint32_t from) { return from; }
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -559,6 +582,7 @@ struct LayoutWalk {
         // ellipsis, each atomic inline that starts at or past the ellipsis along the line, and the parts of inline
         // boxes that the ellipsis marks (LayoutFragmentFlag_Elided). If the ellipsis does not show, all of the line
         // paints.
+        visitor.line(line, offset);
         PrLayoutUnit ellipsisAt = ellipsisStart(line);
         bool ellipsis = ellipsisAt != PrLayoutUnit{kLayoutUnitMax};
         for (uint32_t i = first; i < end; ++i) {
@@ -684,6 +708,17 @@ struct LayoutWalk {
             base.push(containers.data[i]);
         }
         PrLayoutVec reference = layoutNodePosition(tree, context);
+        if constexpr (Visitor::kPicks) {
+            typename Visitor::Picks picks{};
+            if (visitor.picks(context, list, first, end, around, origin, reference, picks)) {
+                for (uint32_t i = visitor.pick(picks, first); i < end; i = visitor.pick(picks, i + 1))
+                    paintEntry(list.boxes[i].node, base, origin, reference);
+                enterChain(around, base, origin, reference);
+                around.reset();
+                base.reset();
+                return;
+            }
+        }
         // A list of more than kPaintRun boxes paints in runs. Each run starts in the containers that the list's
         // painting starts in.
         bool runs = list.count > kPaintRun;
@@ -832,9 +867,11 @@ struct LayoutWalk {
         }
         place = LayoutWalkPlace{at.container, at.base, piece.at};
         const LayoutFragment* line = piece.fragment;
+        // The group is part of its line, which the walk enters only where it would enter the whole line.
         if (phase == LayoutPhase_Floats) {
             lineFloats(line, piece.parts, piece.end);
-        } else if (phase == LayoutPhase_Inlines || phase == LayoutPhase_Outlines) {
+        } else if ((phase == LayoutPhase_Inlines || phase == LayoutPhase_Outlines) &&
+                visitor.enters(line, piece.offset)) {
             for (uint32_t k = piece.first; k < piece.parts; ++k) {
                 const LayoutChild& part = line->children[k];
                 PrLayoutRect rect = layoutRectAt(piece.offset + part.offset, part.fragment->extent);

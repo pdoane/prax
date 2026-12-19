@@ -224,10 +224,12 @@ struct CssPresentationFirsts {
 
     // The box of the first letter, an inline box or a float around the first-letter text, or none. It sits before
     // `letterSource`, the text box that the letter was taken from. `letterFull` is the text that box held before the
-    // letter was taken, and the box keeps the part of it after `letterEnd`.
+    // letter was taken. The letter's text is its part from `letterStart` to `letterEnd`, and the box keeps the part
+    // after `letterEnd`. No box shows the part before `letterStart`.
     PrLayoutNode letterBox;
     PrLayoutNode letterSource;
     RawArray<char> letterFull;
+    uint32_t letterStart;
     uint32_t letterEnd;
 };
 
@@ -569,6 +571,7 @@ struct CssPresentation {
     void* PR_NULLABLE svgState;
     RawArray<CssPresentationSvgNote> svgNotes;
     bool svgInvalid;
+    bool svgStale;                  // a record is new or stale since lib/svg last brought the records up to date
 
     // What resolves the clipPaths, masks and filters that the boxes' effects name by URL, and the nodes whose records
     // name one of them. Those nodes take their sources again when what the sources draw may have changed.
@@ -580,6 +583,11 @@ struct CssPresentation {
     // Holds a reference to each group and set.
     RawArray<CssPresentationFeatures> featureSets;
     HashIndex featureSetIndex;      // `featureSets` by group
+
+    // The selectable text boxes that the range of the document's selection reached when its highlights were last marked
+    // (css_selection.h), in order, and whether the selection or its range changed since.
+    RawArray<PrLayoutNode> selected;
+    bool selectionStale;
 
     // The styles of the ::first-line and ::first-letter of each element that originates either, which few do.
     RawArray<CssPresentationFirsts> firsts;
@@ -718,10 +726,10 @@ bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec ex
 bool cssPresentationSvgsResized(PrCssPresentation* presentation);
 
 // Returns true if lib/svg has nothing to bring up to date in the presentation: it keeps no state for it, or the
-// presentation has no outermost svg element with a box, no notes, and nothing invalidated.
+// presentation has no record of an outermost svg element that is new or stale, no notes, and nothing invalidated.
 inline bool cssPresentationSvgIdle(const CssPresentation* presentation) {
     return presentation->svgState == nullptr ||
-        (presentation->svgs.count == 0 && presentation->svgNotes.count == 0 && !presentation->svgInvalid);
+        (!presentation->svgStale && presentation->svgNotes.count == 0 && !presentation->svgInvalid);
 }
 
 // Returns the layout node that presents `node`, which is an element or a text node, as of the last update, or
@@ -754,6 +762,19 @@ bool cssPresentationIsInteractive(PrCssPresentation* presentation, const PrDomEl
 
 // Returns the node of the document that the box `box` presents, or null for an anonymous box.
 const PrDomNode* PR_NULLABLE cssPresentationBoxNode(const PrCssPresentation* presentation, PrLayoutNode box);
+
+// Returns the Text node whose data the text box `text` shows part of, and writes to `start` the byte of the data that
+// the box's text starts at, or returns null for a box that shows no node's data, as generated content's does. The boxes
+// of a Text node show its data from its first byte, except where a ::first-letter takes the letter into a box of its
+// own, which shows the letter, and the node's box the rest.
+const PrDomNode* PR_NULLABLE cssPresentationTextSource(const PrCssPresentation* presentation, PrLayoutNode text,
+    uint32_t* start);
+
+// Writes to `out` the position in a text box that shows byte `offset` of the data of the Text node `text`, and returns
+// false if no box shows the node. Where the letter's box and the node's box meet, `upstream` chooses the letter's. A
+// byte that no box shows, before the letter, is at the start of the letter.
+bool cssPresentationTextBox(const PrCssPresentation* presentation, const PrDomNode* text, uint32_t offset, bool upstream,
+    PrLayoutTextPosition* out);
 
 // Returns the style of `element` matched where it is, but inheriting from `parent`, as an element of a use element's
 // shadow tree inherits (SVG2/struct.html#UseElement). `element` may be outside the document, as such a tree's elements

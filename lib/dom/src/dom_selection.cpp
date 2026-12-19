@@ -2,6 +2,8 @@
 
 #include "pr/alloc.h"
 
+#include "dom/src/dom_hooks.h"
+
 namespace pr_impl {
 
 namespace {
@@ -60,14 +62,18 @@ void domSelectionSetRange(PrDomSelection* selection, PrDomRange* PR_NULLABLE ran
     bool changed = range != domSelectionRange(selection) || direction != selection->direction;
     weakSet(&selection->range, range != nullptr ? &range->weak : nullptr, range);
     selection->direction = direction;
-    if (changed)
-        schedule(selection);
+    if (!changed)
+        return;
+    schedule(selection);
+    domNotifySelectionChanged(selection->document);
 }
 
 void domSelectionRangeChanged(PrDomRange* range) {
     PrDomDocument* document = range->document;
-    if (document != nullptr && document->selection != nullptr && domSelectionRange(document->selection) == range)
-        schedule(document->selection);
+    if (document == nullptr || document->selection == nullptr || domSelectionRange(document->selection) != range)
+        return;
+    schedule(document->selection);
+    domNotifySelectionChanged(document);
 }
 
 bool domSelectionAnchor(const PrDomSelection* selection, DomBoundary* out) {

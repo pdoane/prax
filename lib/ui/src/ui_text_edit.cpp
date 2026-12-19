@@ -278,7 +278,7 @@ struct TextEditor {
                 return false;
         } else {
             PrLayoutTextPosition position{};
-            if (!prLayoutTextPositionFromPoint(tree, desc.parent, at, &position) ||
+            if (!prLayoutTextPositionFromPoint(tree, desc.parent, at, PrLayoutCoordinates_Viewport, nullptr, &position) ||
                     !prLayoutTextOffsetNear(tree, position.node, at, &offset, side))
                 return false;
             for (uint32_t i = 0; i < pieces.count; ++i) {

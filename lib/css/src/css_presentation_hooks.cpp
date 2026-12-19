@@ -5,6 +5,7 @@
 #include "css/src/css_animate.h"
 #include "css/src/css_presentation.h"
 #include "css/src/css_root.h"
+#include "css/src/css_selection.h"
 #include "dom/src/dom_hooks.h"
 
 namespace pr_impl {
@@ -56,6 +57,8 @@ constexpr DomDocumentHooks kDomHooks = {
     .metaChanged = [](void* PR_NULLABLE context, PrDomDocument*) { cssPresentationMetaChanged(presentationOf(context)); },
     .resourceLoaded =
         [](void* PR_NULLABLE context, PrDomDocument*) { cssPresentationResourceLoaded(presentationOf(context)); },
+    .selectionChanged =
+        [](void* PR_NULLABLE context, PrDomDocument*) { cssPresentationSelectionChanged(presentationOf(context)); },
 };
 
 // The functions through which CSS reaches the presentation.

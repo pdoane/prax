@@ -220,11 +220,11 @@ PrStatus parseXmlFragment(PrDomElement* context, PrStringView markup, PrDomNode*
 // (html/#html-fragment-parsing-algorithm) in an HTML document, and as XML in any other. Writes its children in a
 // fragment of the context's document, whose one reference the caller releases, or returns Syntax for XML that is not
 // well-formed.
-PrStatus parseFragment(PrDomElement* context, PrStringView markup, PrDomNode** out) {
+PrStatus parseFragment(PrDomElement* context, PrStringView markup, PrDomNode** out, HtmlParseFlags flags = 0) {
     if (context->document->kind != DomDocumentKind_Html)
         return parseXmlFragment(context, markup, out);
     HtmlParser parser = {};
-    htmlParserInit(&parser, context->document, 0);
+    htmlParserInit(&parser, context->document, flags);
     *out = htmlParseFragment(&parser, context, markup);
     htmlParserReset(&parser);
     return PrStatus_Ok;
@@ -405,6 +405,27 @@ int32_t mediaInteger(const PrHtmlWindow* window, PrCssDescriptor feature) {
     return prF64IsFinite(number) ? int32_t(prF64Floor(number + 0.5)) : 0;
 }
 
+// Replaces the children of `node` with `markup` parsed with `flags`, as prHtmlSetInnerHtml describes.
+PrStatus setHtml(PrDomNode* node, PrStringView markup, HtmlParseFlags flags) {
+    PrDomShadowRoot* shadow = domNodeShadowRoot(node);
+    PrDomElement* context = shadow != nullptr ? shadow->host : domElementFromNode(node);
+    // A template's contents parse in the context of their template, which is their host.
+    if (context == nullptr && node->type == PrDomNodeType_DocumentFragment)
+        context = static_cast<const PrDomDocumentFragment*>(node)->host;
+    if (context == nullptr)
+        return PrStatus_InvalidState;
+    PrDomNode* fragment = nullptr;
+    PrStatus status = parseFragment(context, markup, &fragment, flags);
+    if (status != PrStatus_Ok)
+        return status;
+    PrDomNode* target = node;
+    if (domIsHtml(context, PrDomTag_Template) && shadow == nullptr)
+        target = domElementContents(context);
+    domReplaceAll(target, fragment);
+    domNodeRelease(fragment);
+    return PrStatus_Ok;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -480,23 +501,11 @@ PrStatus prHtmlSerializeFragment(const PrDomNode* node, bool requireWellFormed, 
 }
 
 PrStatus prHtmlSetInnerHtml(PrDomNode* node, PrStringView markup) {
-    PrDomShadowRoot* shadow = domNodeShadowRoot(node);
-    PrDomElement* context = shadow != nullptr ? shadow->host : domElementFromNode(node);
-    // A template's contents parse in the context of their template, which is their host.
-    if (context == nullptr && node->type == PrDomNodeType_DocumentFragment)
-        context = static_cast<const PrDomDocumentFragment*>(node)->host;
-    if (context == nullptr)
-        return PrStatus_InvalidState;
-    PrDomNode* fragment = nullptr;
-    PrStatus status = parseFragment(context, markup, &fragment);
-    if (status != PrStatus_Ok)
-        return status;
-    PrDomNode* target = node;
-    if (domIsHtml(context, PrDomTag_Template) && shadow == nullptr)
-        target = domElementContents(context);
-    domReplaceAll(target, fragment);
-    domNodeRelease(fragment);
-    return PrStatus_Ok;
+    return setHtml(node, markup, 0);
+}
+
+PrStatus prHtmlSetHtmlUnsafe(PrDomNode* node, PrStringView markup) {
+    return setHtml(node, markup, HtmlParseFlag_DeclarativeShadowRoots);
 }
 
 PrStatus prHtmlOuterHtml(const PrDomElement* element, PrRawString* out) {

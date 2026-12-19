@@ -77,6 +77,19 @@ inline constexpr PrJsHostClass kDomJsAbstractRangeClass = {
     .traceFn = prDomJsRangeTrace,
 };
 
+// Selection's class. A selection lives as long as its document, which its wrappers keep alive and whose tree they live
+// by. Its stringifier, which reads the rendered text, is CSS's.
+inline PrDomEventTarget* domJsSelectionDocument(void* handle) {
+    PrDomDocument* document = prDomSelectionDocument(static_cast<PrDomSelection*>(handle));
+    return prDomNodeAsEventTarget(prDomDocumentAsNode(document));
+}
+inline constexpr PrJsHostClass kDomJsSelectionClass = {
+    .name = "Selection",
+    .retainFn = [](void* handle) { prDomEventTargetRetain(domJsSelectionDocument(handle)); },
+    .releaseFn = [](void* handle) { prDomEventTargetRelease(domJsSelectionDocument(handle)); },
+    .rootFn = [](void* handle) { return prDomJsNodeTargetRoot(domJsSelectionDocument(handle)); },
+};
+
 // The class of a collection's wrappers, whose named properties, where it has them, are not enumerable
 // ([LegacyUnenumerableNamedProperties]).
 constexpr PrJsHostClass domJsCollectionClass(PrStringView name, bool named = false) {

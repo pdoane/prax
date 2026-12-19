@@ -304,6 +304,37 @@ them over through `clipboardData`. The clipboard is the application's, through t
 (`prHtmlViewSetWindow`). A paste reads it, and the view posts the text that the read returns to its agent as a Paste
 event. A paste that the user chooses from a system menu reaches the view as a Paste event from the host.
 
+## Selecting a document's text
+
+The user selects a document's text through the view, and the result is the document's selection (selection-api), so
+scripts read it and selectionchange fires as for a script's change. The view keeps the range that it gives the
+selection alive, as the selection holds its range only weakly.
+
+- **Shown text.** A selection moves over the geometry of the text boxes that show the document's Text nodes
+  (`prLayoutTextGeometry`), with a filter that leaves out text the user cannot select: generated content, a text
+  control's field, hidden text, and text whose used `user-select` is `none`. CSS maps between the two
+  (`css/src/css_selection.h`): a boundary point stands at the nearest such text, in flat tree order, and a position of a
+  box at the boundary point in its node. A position in a shadow tree goes into the selection at its host's edge, since
+  the selection holds no point outside the document tree.
+- **Input.** A press places a caret, two select a word and three a paragraph, and a drag extends from what the press
+  selected, keeping its unit whole. Shift extends from the anchor, by a press or an arrow. Select-all selects the
+  children of the editing host or the body, and copy writes the selection's text as rendered. A press on a link, an
+  image, a draggable element, a widget or unselectable text leaves the selection alone, and a press in a text control
+  selects in the control and collapses the document's selection before it, as focusing a control does in browsers.
+  A mousedown that a listener cancels selects nothing. A drag's moves between two updates extend the selection once,
+  to the last of them, before any other input.
+- **A point off text.** A press or a drag stands at the text of the box under the pointer: the topmost box there that
+  holds text, or the nearest box around it that does, and in it, the nearest line and the nearest position along it
+  (`prLayoutTextPositionFromPoint`). A box takes the text in its flow, not that of the floats and the boxes out of flow
+  inside it, which the pointer reaches only over them. Between paragraphs, beside a line or below a column's end, the
+  pointer so stays in its column, rather than reaching text level with it in a box beside it. CSSOM View leaves this to
+  hit testing, which no specification defines yet, and caretPositionFromPoint answers the same way.
+- **selectstart.** A change that the user makes to an empty or collapsed selection first fires selectstart at the node
+  where the new selection starts, and a listener that cancels it keeps the selection as it was. A drag continues what
+  its press started and fires none.
+- **Painting.** The presentation marks the text boxes that the selection covers with highlights in the colors of
+  their element's `::selection`, again when the selection or the boxes change.
+
 ## Semantics
 
 A document's semantics (`pr/html_semantics.h`) is a pass over the DOM, apart from painting, that builds the semantic

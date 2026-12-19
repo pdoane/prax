@@ -14,6 +14,7 @@ namespace {
 struct LayoutLines {
     PrLayoutTree* tree;
     PrLayoutNode root;
+    PrLayoutNodeFilter filter;      // the text nodes that the geometry leaves out
     bool flat;                      // text nodes show `text`, and offsets count in it
     PrStringView text;
     uint64_t flatNode;                       // the node of a position in flat text
@@ -91,13 +92,14 @@ bool answerFromLayout(LayoutLines& lines, PrTextPosition at, PrTextStep step, Pr
     else if (step == PrTextStep_Previous)
         layoutStep = PrLayoutLineStep_Previous;
     uint32_t capacity = lines.found.count;
-    uint32_t count = prLayoutLineStops(lines.tree, lines.root, position, at.affinity, layoutStep, &info,
+    uint32_t count = prLayoutLineStops(lines.tree, lines.root, position, at.affinity, layoutStep, &lines.filter, &info,
         lines.found.data, capacity);
     if (count == 0)
         return false;
     if (count > capacity) {
         lines.found.resize(count);
-        prLayoutLineStops(lines.tree, lines.root, position, at.affinity, layoutStep, &info, lines.found.data, count);
+        prLayoutLineStops(lines.tree, lines.root, position, at.affinity, layoutStep, &lines.filter, &info,
+            lines.found.data, count);
     }
     lines.stops.clear();
     uint32_t startStop = 0;
@@ -184,11 +186,16 @@ uint64_t layoutLinesNodeStep(void* PR_NULLABLE context, uint64_t node, PrTextSte
     bool contiguous = false;
     PrLayoutNode adjacent = kPrLayoutNodeNone;
     if (step == PrTextStep_Next)
-        adjacent = prLayoutNodeTextNext(lines.tree, lines.root, node, &contiguous);
+        adjacent = prLayoutNodeTextNext(lines.tree, lines.root, node, &lines.filter, &contiguous);
     else
-        adjacent = prLayoutNodeTextPrevious(lines.tree, lines.root, node, &contiguous);
+        adjacent = prLayoutNodeTextPrevious(lines.tree, lines.root, node, &lines.filter, &contiguous);
     *separation = contiguous ? PrTextSeparation_None : PrTextSeparation_Line;
     return adjacent;
+}
+
+int32_t layoutLinesNodeOrder(void* PR_NULLABLE context, uint64_t a, uint64_t b) {
+    LayoutLines& lines = *static_cast<LayoutLines*>(context);
+    return lines.flat ? 0 : prLayoutNodeOrder(lines.tree, a, b);
 }
 
 // Returns how far `point` lies from `line` across it, and along it.
@@ -200,41 +207,65 @@ void distanceTo(const PrTextLine& line, PrVec2 point, float* across, float* alon
     *along = horizontal ? outside(point.x, b.left, b.right) : outside(point.y, b.top, b.bottom);
 }
 
-// Finds the nearest line by walking the lines from the first: a layout tree has no index of its lines by place.
-bool layoutLinesNear(void* PR_NULLABLE context, PrVec2 point, PrTextLine* out) {
-    LayoutLines& lines = *static_cast<LayoutLines*>(context);
-    PrTextPosition at{};
-    if (lines.flat) {
-        at = PrTextPosition{lines.flatNode, 0, PrTextAffinity_Downstream};
-    } else {
-        bool contiguous = false;
-        PrLayoutNode first = prLayoutNodeTextNext(lines.tree, lines.root, lines.root, &contiguous);
-        if (first == kPrLayoutNodeNone)
-            return false;
-        at = PrTextPosition{first, 0, PrTextAffinity_Downstream};
+// Keeps `line` as the answer to lineNear if it is nearer `point` than the one kept, at `nearestAcross` and
+// `nearestAlong`.
+void keepNearer(LayoutLines& lines, const PrTextLine& line, PrVec2 point, float* nearestAcross, float* nearestAlong,
+        PrTextLine* out) {
+    float across = 0;
+    float along = 0;
+    distanceTo(line, point, &across, &along);
+    if (across > *nearestAcross || (across == *nearestAcross && along >= *nearestAlong))
+        return;
+    *nearestAcross = across;
+    *nearestAlong = along;
+    *out = line;
+    lines.nearStops.clear();
+    lines.nearStops.append(line.stops, line.stopCount);
+    out->stops = lines.nearStops.data;
+}
+
+// Finds the nearest line of a layout tree's text through the position nearest the point, whose line is the one that
+// holds it at either affinity, where a line wraps.
+bool layoutNear(LayoutLines& lines, PrVec2 point, PrTextLine* out) {
+    PrLayoutTextPosition position{};
+    if (!prLayoutTextPositionFromPoint(lines.tree, lines.root, prLayoutVecFromPx(point), PrLayoutCoordinates_Layout,
+            &lines.filter, &position))
+        return false;
+    float nearestAcross = kPrF32Infinity;
+    float nearestAlong = kPrF32Infinity;
+    bool found = false;
+    const PrTextAffinity kAffinities[] = {PrTextAffinity_Downstream, PrTextAffinity_Upstream};
+    for (PrTextAffinity affinity : kAffinities) {
+        PrTextLine line{};
+        if (!layoutLinesLine(&lines, PrTextPosition{position.node, position.offset, affinity}, PrTextStep_Same, &line) ||
+                line.stopCount == 0)
+            continue;
+        keepNearer(lines, line, point, &nearestAcross, &nearestAlong, out);
+        found = true;
     }
+    return found;
+}
+
+// Finds the nearest line of flat text by walking its lines from the first, since what the text's own lines answer is
+// not where the layout placed it.
+bool flatNear(LayoutLines& lines, PrVec2 point, PrTextLine* out) {
     PrTextLine line{};
-    if (!layoutLinesLine(context, at, PrTextStep_Same, &line))
+    if (!layoutLinesLine(&lines, PrTextPosition{lines.flatNode, 0, PrTextAffinity_Downstream}, PrTextStep_Same, &line))
         return false;
     float nearestAcross = kPrF32Infinity;
     float nearestAlong = kPrF32Infinity;
     for (;;) {
-        float across = 0;
-        float along = 0;
-        distanceTo(line, point, &across, &along);
-        if (across < nearestAcross || (across == nearestAcross && along < nearestAlong)) {
-            nearestAcross = across;
-            nearestAlong = along;
-            *out = line;
-            lines.nearStops.clear();
-            lines.nearStops.append(line.stops, line.stopCount);
-            out->stops = lines.nearStops.data;
-        }
+        keepNearer(lines, line, point, &nearestAcross, &nearestAlong, out);
         PrTextPosition on = line.stops[line.endStop].position;
-        if (!layoutLinesLine(context, on, PrTextStep_Next, &line) || line.stopCount == 0)
+        if (!layoutLinesLine(&lines, on, PrTextStep_Next, &line) || line.stopCount == 0)
             break;
     }
     return true;
+}
+
+bool layoutLinesNear(void* PR_NULLABLE context, PrVec2 point, PrTextLine* out) {
+    LayoutLines& lines = *static_cast<LayoutLines*>(context);
+    return lines.flat ? flatNear(lines, point, out) : layoutNear(lines, point, out);
 }
 
 void layoutLinesDestroy(void* PR_NULLABLE context) {
@@ -253,6 +284,7 @@ PrTextGeometry geometryOf(LayoutLines* lines) {
         .line = layoutLinesLine,
         .nodeText = layoutLinesText,
         .nodeStep = layoutLinesNodeStep,
+        .nodeOrder = layoutLinesNodeOrder,
         .lineNear = layoutLinesNear,
         .destroy = layoutLinesDestroy,
     };
@@ -274,10 +306,12 @@ PrTextFlow prLayoutTextFlow(PrLayoutWritingMode mode) {
     }
 }
 
-PrTextGeometry prLayoutTextGeometry(PrLayoutTree* tree, PrLayoutNode root) {
+PrTextGeometry prLayoutTextGeometry(PrLayoutTree* tree, PrLayoutNode root, const PrLayoutNodeFilter* PR_NULLABLE filter) {
     LayoutLines* lines = allocZeroed<LayoutLines>();
     lines->tree = tree;
     lines->root = root;
+    if (filter != nullptr)
+        lines->filter = *filter;
     return geometryOf(lines);
 }
 

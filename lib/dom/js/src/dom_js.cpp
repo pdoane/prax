@@ -2949,17 +2949,7 @@ constexpr PrJsMember kDocumentTypeMembers[] = {
 //
 // The selection refers to its range only weakly, so the wrapper keeps the range alive: it stores the range's wrapper in
 // internal slot kInternalSelectionRange. Every member that can change the range updates that slot.
-PrDomEventTarget* selectionDocument(void* handle) {
-    PrDomDocument* document = prDomSelectionDocument(static_cast<PrDomSelection*>(handle));
-    return prDomNodeAsEventTarget(prDomDocumentAsNode(document));
-}
-
-constexpr PrJsHostClass kSelectionClass = {
-    .name = "Selection",
-    .retainFn = [](void* handle) { prDomEventTargetRetain(selectionDocument(handle)); },
-    .releaseFn = [](void* handle) { prDomEventTargetRelease(selectionDocument(handle)); },
-    .rootFn = [](void* handle) { return prDomJsNodeTargetRoot(selectionDocument(handle)); },
-};
+constexpr const PrJsHostClass& kSelectionClass = kDomJsSelectionClass;
 
 struct SelectionTraits : WebIdlJsTraits {
     using Native = PrDomSelection*;
@@ -3808,7 +3798,6 @@ constexpr PrJsMember kSelectionMembers[] = {
     jsOperation("deleteFromDocument", 0, selectionChange<selectionDeleteFromDocument>),
     jsOperation("containsNode", 1,
         jsBind<prDomSelectionContainsNode, idl::Boolean, SelectionTraits, NodeTraits, idl::Boolean>),
-    jsOperation("toString", 0, jsBind<prDomSelectionToString, idl::DomString, SelectionTraits>),
 };
 
 constexpr PrJsClassDesc kSelection = {

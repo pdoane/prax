@@ -1357,6 +1357,14 @@ PrStatus elementSetInnerHtml(PrDomElement* element, PrStringView markup) {
     return prHtmlSetInnerHtml(prDomElementAsNode(element), markup);
 }
 
+PrStatus elementSetHtmlUnsafe(PrDomElement* element, PrStringView markup) {
+    return prHtmlSetHtmlUnsafe(prDomElementAsNode(element), markup);
+}
+
+PrStatus shadowRootSetHtmlUnsafe(PrDomShadowRoot* shadow, PrStringView markup) {
+    return prHtmlSetHtmlUnsafe(prDomShadowRootAsNode(shadow), markup);
+}
+
 PrStatus elementInsertAdjacentHtml(PrDomElement* element, PrStringView where, PrStringView markup) {
     PrDomInsertPosition position = 0;
     PrStatus status = prDomInsertPositionParse(where, &position);
@@ -1423,6 +1431,7 @@ constexpr PrJsMember kElementMembers[] = {
         jsBindSetter<prHtmlSetOuterHtml, ElementTraits, idl::NullToEmptyString>),
     jsOperation("insertAdjacentHTML", 2,
         jsBind<elementInsertAdjacentHtml, JsUndefined, ElementTraits, idl::DomString, idl::DomString>),
+    jsOperation("setHTMLUnsafe", 1, jsBind<elementSetHtmlUnsafe, JsUndefined, ElementTraits, idl::DomString>),
     jsOperation("setPointerCapture", 1, jsBind<prHtmlElementSetPointerCapture, JsUndefined, ElementTraits, idl::Long>),
     jsOperation("releasePointerCapture", 1,
         jsBind<prHtmlElementReleasePointerCapture, JsUndefined, ElementTraits, idl::Long>),
@@ -1432,6 +1441,7 @@ constexpr PrJsMember kElementMembers[] = {
 constexpr PrJsMember kShadowRootMembers[] = {
     jsAttribute("innerHTML", jsBind<shadowRootInnerHtml, idl::DomString, ShadowRootTraits>,
         jsBindSetter<shadowRootSetInnerHtml, ShadowRootTraits, idl::NullToEmptyString>),
+    jsOperation("setHTMLUnsafe", 1, jsBind<shadowRootSetHtmlUnsafe, JsUndefined, ShadowRootTraits, idl::DomString>),
 };
 
 // A DOMParser has no state. It parses on behalf of the document of its realm's window.

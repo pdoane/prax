@@ -638,11 +638,11 @@ bool geometryLine(void* PR_NULLABLE context, PrTextPosition at, PrTextStep step,
         // A line of the gutter, which holds no text of the document, is stepped past to the next line of a row.
         for (uint32_t attempt = 0; attempt < 4; ++attempt) {
             uint32_t capacity = v->found.count;
-            stops = prLayoutLineStops(v->frame.tree, v->frame.parent, position, at.affinity, layoutStep, &info,
+            stops = prLayoutLineStops(v->frame.tree, v->frame.parent, position, at.affinity, layoutStep, nullptr, &info,
                 v->found.data, capacity);
             if (stops > capacity) {
                 v->found.resize(stops);
-                prLayoutLineStops(v->frame.tree, v->frame.parent, position, at.affinity, layoutStep, &info,
+                prLayoutLineStops(v->frame.tree, v->frame.parent, position, at.affinity, layoutStep, nullptr, &info,
                     v->found.data, stops);
             }
             if (stops == 0 || layoutStep == PrLayoutLineStep_Same || pieceOfNode(v, v->found.data[0].position.node))
@@ -1433,7 +1433,8 @@ bool prTextViewOffsetFromPoint(PrTextView* view, PrVec2 point, uint32_t* offset,
     }
     PrLayoutVec at = prLayoutVecFromPx(point);
     PrLayoutTextPosition position{};
-    if (!prLayoutTextPositionFromPoint(v->frame.tree, v->frame.parent, at, &position))
+    if (!prLayoutTextPositionFromPoint(v->frame.tree, v->frame.parent, at, PrLayoutCoordinates_Viewport, nullptr,
+            &position))
         return false;
     uint32_t within = 0;
     PrTextAffinity side = 0;

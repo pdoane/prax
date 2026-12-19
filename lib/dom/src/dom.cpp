@@ -2778,10 +2778,6 @@ bool prDomSelectionContainsNode(const PrDomSelection* selection, PrDomNode* node
     return domBoundaryCompare(range->start, first) <= 0 && domBoundaryCompare(range->end, last) >= 0;
 }
 
-PrRawString prDomSelectionToString(const PrDomSelection* selection) {
-    return domSelectionRange(selection) != nullptr ? domRangeString(domSelectionRange(selection)) : prRawStringEmpty();
-}
-
 uint32_t prDomSelectionComposedRanges(PrDomSelection* selection, PrDomShadowRoot* const PR_NONNULL* PR_NULLABLE roots,
         uint32_t count, PrDomRange* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;

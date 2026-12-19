@@ -3129,9 +3129,10 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             float a = layoutTextCaretAlong(tree, fragment, from);
             float b = layoutTextCaretAlong(tree, fragment, to);
             stretches.push(HighlightStretch{a < b ? a : b, a < b ? b : a, i});
+            // A highlight's background snaps its edges to pixels, as a box's background does.
             if (h.background.a > 0) {
                 PrRect rect = prLayoutRectToPx(layoutTextSpanRect(tree, fragment, offset, a, b));
-                prDrawListRect(into, rect, {.color = h.background});
+                prDrawListRect(into, rect, {.color = h.background, .edges = PrDrawEdges_Snapped});
                 record();
             }
         }

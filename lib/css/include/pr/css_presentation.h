@@ -161,6 +161,7 @@ typedef struct PrCssPresentationStats {
     uint32_t boxesErased;             // layout nodes erased because their DOM node no longer generates a box
     uint32_t counterSteps;            // nodes and ends of subtrees that the counter pass walked
     uint32_t svgNodesBuilt;           // nodes of the SVG trees of svg elements, built whole or as changes reach them
+    uint32_t svgsVisited;             // records of outermost svg elements that lib/svg looked at to bring up to date
 } PrCssPresentationStats;
 
 // Returns the work counts of the last update.
@@ -192,8 +193,11 @@ PrLayoutNode prCssPresentationFieldText(const PrCssPresentation* presentation, c
 // one mark of three bytes for each code point.
 bool prCssPresentationFieldMasked(const PrCssPresentation* presentation, const PrDomElement* element);
 
-// Writes the colors that `element`'s ::selection gives what it has selected, which are transparent if no rule styles it
-// (css-pseudo-4/#highlight-styling).
+// Writes the colors that `element`'s ::selection gives the text that it holds and that is selected, as the highlight
+// cascade gives them (css-pseudo-4/#highlight-cascade): each property inherits from the parent element's ::selection,
+// and the root's color inherits as currentcolor, the element's color. A highlight whose color and background-color have
+// no author's value along that chain takes the paired defaults, HighlightText on Highlight
+// (css-pseudo-4/#paired-defaults).
 void prCssPresentationSelectionColors(PrCssPresentation* presentation, const PrDomElement* element, PrColor16* color,
     PrColor16* background);
 

@@ -89,6 +89,7 @@ void cssPresentationSvgUpdated(PrCssPresentation* presentation, CssPresentationS
 
 void cssPresentationSvgStale(PrCssPresentation* presentation, CssPresentationSvg* svg) {
     svg->stale = true;
+    presentation->svgStale = true;
     presentation->changed = true;
 }
 

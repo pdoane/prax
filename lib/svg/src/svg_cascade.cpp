@@ -160,7 +160,7 @@ const CssComputedStyle* svgCascadeStyleUnder(SvgCascade* cascade, const PrDomEle
 const CssComputedStyle* PR_NULLABLE svgCascadePseudoStyleUnder(SvgCascade* cascade, const PrDomElement* element,
         CssPseudo pseudo, const CssComputedStyle* PR_NULLABLE parent) {
     cssStylePrepare(const_cast<PrDomElement*>(element));
-    if ((cssCascadeOriginating(&cascade->rules, &cascade->scratch, element) & (1u << pseudo)) == 0)
+    if (cssCascadeOriginating(&cascade->rules, &cascade->scratch, element, 1u << pseudo) == 0)
         return nullptr;
     CssCascadeInput input{
         .element = element,

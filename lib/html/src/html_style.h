@@ -176,7 +176,6 @@ constexpr char kHtmlStyle[] = "@namespace \"http://www.w3.org/1999/xhtml\";\n"
     // A placeholder sits in its control's line and flow, whatever a page asks.
     "::placeholder { color: GrayText; line-height: initial !important; writing-mode: inherit !important;"
     " direction: inherit !important; text-orientation: inherit !important; }\n"
-    "::selection { color: HighlightText; background-color: Highlight; }\n"
     "input:disabled, textarea:disabled { color: GrayText; }\n"
     // html/#the-hr-element-2
     "hr { color: gray; border-style: inset; border-width: 1px; margin-block: 0.5em; margin-inline: auto; overflow: hidden; }\n"

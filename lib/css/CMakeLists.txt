@@ -35,6 +35,7 @@ pr_library(css INCLUDE include
     src/css_presentation_svg.cpp
     src/css_resize_observer.cpp
     src/css_root.cpp
+    src/css_selection.cpp
     src/css_rule.cpp
     src/css_selector.cpp
     src/css_selector_match.cpp

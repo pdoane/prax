@@ -1382,6 +1382,144 @@ bool documentElementsFromPoint(void* PR_NULLABLE context, PrJsCall* call) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// CaretPosition (cssom-view-1/#the-caretposition-interface)
+
+// A caret position, which holds its node.
+struct CaretPositionHandle {
+    PrCssCaretPosition position;
+};
+
+constexpr PrJsHostClass kCaretPositionClass = {
+    .name = "CaretPosition",
+    .releaseFn = [](void* handle) {
+        CaretPositionHandle* caret = static_cast<CaretPositionHandle*>(handle);
+        prDomNodeRelease(caret->position.node);
+        prMemoryFree(caret);
+    },
+    .traceFn = [](void* handle, PrJsTracer* tracer) {
+        PrDomNode* node = static_cast<CaretPositionHandle*>(handle)->position.node;
+        prJsTracerVisitHandle(tracer, &kDomJsNodeClass, prDomNodeAsEventTarget(node));
+    },
+};
+
+CaretPositionHandle* PR_NULLABLE thisCaretPosition(PrJsCall* call) {
+    return static_cast<CaretPositionHandle*>(self(call, &kCaretPositionClass));
+}
+
+bool caretPositionOffsetNode(void* PR_NULLABLE context, PrJsCall* call) {
+    CaretPositionHandle* caret = thisCaretPosition(call);
+    if (caret == nullptr)
+        return illegalInvocation(call);
+    PrJsObject* node = prDomJsWrap(bindingOf(context)->dom, prDomNodeAsEventTarget(caret->position.node));
+    return prJsCallReturn(call, prJsObjectValue(node));
+}
+
+bool caretPositionOffset(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    CaretPositionHandle* caret = thisCaretPosition(call);
+    if (caret == nullptr)
+        return illegalInvocation(call);
+    return prJsCallReturn(call, prJsNumber(caret->position.offset));
+}
+
+bool caretPositionClientRect(void* PR_NULLABLE context, PrJsCall* call) {
+    CaretPositionHandle* caret = thisCaretPosition(call);
+    if (caret == nullptr)
+        return illegalInvocation(call);
+    PrDomRect rect{};
+    if (!prCssCaretPositionGetClientRect(caret->position, &rect))
+        return prJsCallReturn(call, prJsNull());
+    return prJsCallReturn(call, prJsObjectValue(prDomJsRect(bindingOf(context)->dom, rect)));
+}
+
+// The shadow roots of a CaretPositionFromPointOptions dictionary.
+struct ShadowRootList {
+    PrJsRealm* realm;
+    RawArray<PrDomShadowRoot* PR_NONNULL> roots;
+};
+
+bool shadowRootItem(void* PR_NULLABLE context, PrJsValue value) {
+    ShadowRootList* list = static_cast<ShadowRootList*>(context);
+    void* handle = prJsValueHandle(value, &kDomJsShadowRootClass);
+    PrDomShadowRoot* root = handle != nullptr ? prDomShadowRootQuery(static_cast<PrDomEventTarget*>(handle)) : nullptr;
+    if (root == nullptr)
+        return prJsThrowError(list->realm, PrJsErrorKind_TypeError, "The value is not a ShadowRoot");
+    list->roots.push(root);
+    return true;
+}
+
+// document.caretPositionFromPoint(x, y, options) (cssom-view-1/#dom-document-caretpositionfrompoint).
+bool documentCaretPositionFromPoint(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrDomDocument* document = thisDocument(call);
+    if (document == nullptr)
+        return illegalInvocation(call);
+    PrJsRealm* realm = prJsCallRealm(call);
+    double x = 0;
+    double y = 0;
+    if (!pointArguments(call, &x, &y))
+        return false;
+    PrJsValue options = prJsCallArg(call, 2);
+    ShadowRootList list{.realm = realm};
+    bool ok = true;
+    if (prJsValueObject(options) != nullptr) {
+        PrJsValue roots = prJsUndefined();
+        ok = prJsValueProperty(realm, options, "shadowRoots", &roots) &&
+            (prJsValueIsUndefined(roots) || prJsValueSequence(realm, roots, shadowRootItem, &list));
+    } else if (!prJsValueIsUndefined(options) && !prJsValueIsNull(options)) {
+        ok = prJsThrowError(realm, PrJsErrorKind_TypeError, "The value is not a CaretPositionFromPointOptions");
+    }
+    PrCssCaretPosition position{};
+    bool found =
+        ok && prCssDocumentCaretPositionFromPoint(document, x, y, list.roots.data, list.roots.count, &position);
+    list.roots.reset();
+    if (!ok)
+        return false;
+    if (!found)
+        return prJsCallReturn(call, prJsNull());
+    CaretPositionHandle* caret = allocZeroed<CaretPositionHandle>();
+    caret->position = position;
+    prDomNodeRetain(position.node);
+    return prJsCallReturn(call, prJsObjectValue(prJsWrap(realm, &kCaretPositionClass, caret)));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Range (cssom-view-1/#extensions-to-the-range-interface) and Selection (selection-api/#dom-selection-stringifier)
+
+PrDomRange* PR_NULLABLE thisRange(PrJsCall* call) {
+    PrDomRange* range = static_cast<PrDomRange*>(self(call, &kDomJsAbstractRangeClass));
+    return range != nullptr && prDomRangeIsLive(range) ? range : nullptr;
+}
+
+bool rangeClientRects(void* PR_NULLABLE context, PrJsCall* call) {
+    PrDomRange* range = thisRange(call);
+    if (range == nullptr)
+        return illegalInvocation(call);
+    RawArray<PrDomRect> rects{};
+    rects.resize(prCssRangeGetClientRects(range, nullptr, 0));
+    prCssRangeGetClientRects(range, rects.data, rects.count);
+    PrJsObject* list = prDomJsRectList(bindingOf(context)->dom, rects.data, rects.count);
+    rects.reset();
+    return prJsCallReturn(call, prJsObjectValue(list));
+}
+
+bool rangeBoundingClientRect(void* PR_NULLABLE context, PrJsCall* call) {
+    PrDomRange* range = thisRange(call);
+    if (range == nullptr)
+        return illegalInvocation(call);
+    PrDomRect rect = prCssRangeGetBoundingClientRect(range);
+    return prJsCallReturn(call, prJsObjectValue(prDomJsRect(bindingOf(context)->dom, rect)));
+}
+
+bool selectionToString(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrDomSelection* selection = static_cast<PrDomSelection*>(self(call, &kDomJsSelectionClass));
+    if (selection == nullptr)
+        return illegalInvocation(call);
+    return resultRaw(call, prCssSelectionToString(selection));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // MediaQueryList (cssom-view-1/#mediaquerylist)
 
 PrCssMediaQueryList* PR_NULLABLE thisMediaQueryList(PrJsCall* call) {
@@ -2107,8 +2245,24 @@ constexpr PrJsMember kElementMembers[] = {
 constexpr PrJsMember kDocumentMembers[] = {
     jsOperation("elementFromPoint", 2, documentElementFromPoint),
     jsOperation("elementsFromPoint", 2, documentElementsFromPoint),
+    jsOperation("caretPositionFromPoint", 2, documentCaretPositionFromPoint),
     jsAttribute("scrollingElement", documentScrollingElement),
 };
+
+constexpr PrJsMember kCaretPositionMembers[] = {
+    jsAttribute("offsetNode", caretPositionOffsetNode),
+    jsAttribute("offset", caretPositionOffset),
+    jsOperation("getClientRect", 0, caretPositionClientRect),
+};
+
+// The members of CSSOM View on Range (cssom-view-1/#extensions-to-the-range-interface).
+constexpr PrJsMember kRangeMembers[] = {
+    jsOperation("getClientRects", 0, rangeClientRects),
+    jsOperation("getBoundingClientRect", 0, rangeBoundingClientRect),
+};
+
+// Selection's stringifier, whose text is rendered.
+constexpr PrJsMember kSelectionMembers[] = {jsOperation("toString", 0, selectionToString)};
 
 constexpr PrJsMember kMediaQueryListMembers[] = {
     jsAttribute("media", mediaQueryListMedia),
@@ -2162,6 +2316,10 @@ void defineInterfaces(PrCssJs* binding) {
 
     jsExtendClass(realm, "Element", kElementMembers, binding);
     jsExtendClass(realm, "Document", kDocumentMembers, binding);
+    jsExtendClass(realm, "Range", kRangeMembers, binding);
+    jsExtendClass(realm, "Selection", kSelectionMembers, binding);
+    const PrJsClassDesc caretPosition = classDesc(&kCaretPositionClass, {}, kCaretPositionMembers);
+    prJsRealmDefineClass(realm, &caretPosition, binding);
 
     const PrJsClassDesc mediaQueryList = {
         .name = "MediaQueryList",

@@ -58,7 +58,8 @@ struct Block {
     // Returns the offset nearest `point`, in px.
     uint32_t at(PrVec2 point) {
         PrLayoutTextPosition position{};
-        REQUIRE(prLayoutTextPositionFromPoint(f.tree, root, prLayoutVecFromPx(point), &position));
+        REQUIRE(prLayoutTextPositionFromPoint(f.tree, root, prLayoutVecFromPx(point), PrLayoutCoordinates_Viewport, nullptr,
+            &position));
         CHECK(position.node == text);
         return position.offset;
     }
@@ -198,7 +199,7 @@ TEST_CASE("a line's stops run along it, with a stop for each part where a level 
     Block b("abc \xd7\x90\xd7\x91\xd7\x92");
     PrLayoutLineStop stops[16];
     PrLayoutTextPosition at{b.text, 0};
-    uint32_t count = prLayoutLineStops(b.f.tree, b.root, at, PrTextAffinity_Downstream, PrLayoutLineStep_Same,
+    uint32_t count = prLayoutLineStops(b.f.tree, b.root, at, PrTextAffinity_Downstream, PrLayoutLineStep_Same, nullptr,
         nullptr, stops, 16);
     const uint32_t offsets[] = {0, 1, 2, 3, 4, 10, 8, 6, 4};
     REQUIRE(count == 9);
@@ -212,7 +213,8 @@ TEST_CASE("a line's stops run along it, with a stop for each part where a level 
     CHECK(stops[4].affinity == PrTextAffinity_Upstream);
     CHECK(stops[8].affinity == PrTextAffinity_Downstream);
     CHECK(stops[8].along > stops[4].along);
-    CHECK(prLayoutLineStops(b.f.tree, b.root, at, PrTextAffinity_Downstream, PrLayoutLineStep_Next, nullptr, nullptr, 0) == 0);
+    CHECK(prLayoutLineStops(b.f.tree, b.root, at, PrTextAffinity_Downstream, PrLayoutLineStep_Next, nullptr, nullptr, nullptr,
+        0) == 0);
 }
 
 TEST_CASE("the position nearest a point: the nearer edge of the character under it, on the nearest line") {
@@ -413,4 +415,103 @@ TEST_CASE("rendered text: white space is processed, and removed only at the edge
     CHECK(renderedOf(" a \n b ", PrLayoutWhiteSpaceCollapse_PreserveBreaks) == "a\nb");
     // A line that wraps keeps its collapsible space.
     CHECK(renderedOf("aaaa bbbb", PrLayoutWhiteSpaceCollapse_Collapse, 60) == "aaaa bbbb");
+}
+
+// Two paragraphs, the first holding "one " and a span of "two  three" in upper case, the second "four", in 20px Arimo
+// that collapses white space.
+struct Paragraphs {
+    Fixture f;
+    PrLayoutNode root = kPrLayoutNodeNone;
+    PrLayoutNode one = kPrLayoutNodeNone;
+    PrLayoutNode two = kPrLayoutNodeNone;
+    PrLayoutNode four = kPrLayoutNodeNone;
+
+    Paragraphs() {
+        PrLayoutFontStyle font = prLayoutFontStyleDefault();
+        font.font = textFontOf(20);
+        font.lineHeight = prLayoutLineHeightPx(40);
+        PrLayoutFontStyle upper = font;
+        upper.textTransform = PrTextTransform_Uppercase;
+        root = f.element(kPrLayoutNodeNone, block(), nullptr, nullptr, &font);
+        PrLayoutNode first = f.element(root, block(), nullptr, nullptr, &font);
+        one = f.text(first, "one ");
+        two = f.text(f.element(first, inlineBox(), nullptr, nullptr, &upper), "two  three");
+        four = f.text(f.element(root, block(), nullptr, nullptr, &font), "four");
+        f.layout(px(800, 600));
+    }
+
+    String between(PrLayoutTextPosition start, PrLayoutTextPosition end, const PrLayoutNodeFilter* PR_NULLABLE filter = nullptr) {
+        return String::adopt(prLayoutRangeRenderedText(f.tree, root, start, end, filter));
+    }
+};
+
+TEST_CASE("the rendered text of a range takes the processed text between its ends, and what separates boxes") {
+    Paragraphs p;
+    CHECK(p.between({p.one, 0}, {p.four, 4}) == "one TWO THREE\nfour");
+    CHECK(p.between({p.one, 2}, {p.two, 3}) == "e TWO");
+    // Collapsed white space stands for the first space of its run.
+    CHECK(p.between({p.two, 3}, {p.two, 10}) == " THREE");
+    CHECK(p.between({p.two, 4}, {p.two, 10}) == "THREE");
+    CHECK(p.between({p.two, 5}, {p.four, 2}) == "THREE\nfo");
+    CHECK(p.between({p.two, 2}, {p.two, 2}) == "");
+    // A position outside the root's text reads nothing.
+    CHECK(p.between({p.root, 0}, {p.four, 2}) == "");
+}
+
+TEST_CASE("a filter leaves text nodes out of rendered text, of positions near a point, and of the steps between nodes") {
+    Paragraphs p;
+    struct Skipped {
+        PrLayoutNode node;
+    } skipped{p.two};
+    PrLayoutNodeFilter filter{
+        .context = &skipped,
+        .skips = [](void* PR_NULLABLE context, PrLayoutNode node) { return static_cast<Skipped*>(context)->node == node; },
+    };
+    // The space before a node left out is no longer at the end of its line, so it stays.
+    CHECK(String::adopt(prLayoutNodeRenderedText(p.f.tree, p.root, &filter)) == "one \nfour");
+    // A range that ends in a node left out ends there, and one that starts in it starts there.
+    CHECK(p.between({p.one, 0}, {p.two, 5}, &filter) == "one ");
+    CHECK(p.between({p.two, 5}, {p.four, 4}, &filter) == "four");
+
+    PrRect span = p.f.bounds(p.two);
+    PrVec2 inSpan{(span.left + span.right) / 2, (span.top + span.bottom) / 2};
+    PrLayoutTextPosition position{};
+    REQUIRE(prLayoutTextPositionFromPoint(p.f.tree, p.root, prLayoutVecFromPx(inSpan), PrLayoutCoordinates_Layout,
+        nullptr, &position));
+    CHECK(position.node == p.two);
+    REQUIRE(prLayoutTextPositionFromPoint(p.f.tree, p.root, prLayoutVecFromPx(inSpan), PrLayoutCoordinates_Layout,
+        &filter, &position));
+    CHECK(position.node == p.one);
+    CHECK(position.offset == 4);
+
+    bool contiguous = false;
+    CHECK(prLayoutNodeTextNext(p.f.tree, p.root, p.one, &filter, &contiguous) == p.four);
+    CHECK(!contiguous);
+    CHECK(prLayoutNodeTextNext(p.f.tree, p.root, p.one, nullptr, &contiguous) == p.two);
+    CHECK(contiguous);
+    // From a node that is not text, the first text node in it, which nothing joins to it.
+    CHECK(prLayoutNodeTextNext(p.f.tree, p.root, p.root, &filter, &contiguous) == p.one);
+    CHECK(!contiguous);
+}
+
+TEST_CASE("nodes are ordered as preorder visits them: a node before its descendants, and siblings in turn") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode a = f.element(root, block());
+    PrLayoutNode a1 = f.text(a, "a1");
+    PrLayoutNode a2 = f.element(a, block());
+    PrLayoutNode a21 = f.text(a2, "a21");
+    PrLayoutNode b = f.element(root, block());
+    PrLayoutNode c = f.element(root, block());
+    PrLayoutNode c1 = f.text(c, "c1");
+    f.layout(px(400, 400));
+    const PrLayoutNode preorder[] = {root, a, a1, a2, a21, b, c, c1};
+    for (uint32_t i = 0; i < 8; ++i) {
+        for (uint32_t j = 0; j < 8; ++j) {
+            CAPTURE(i);
+            CAPTURE(j);
+            int32_t order = prLayoutNodeOrder(f.tree, preorder[i], preorder[j]);
+            CHECK((i < j ? order < 0 : i > j ? order > 0 : order == 0));
+        }
+    }
 }
