@@ -1,6 +1,7 @@
 # HTML: its elements, parsing, and the Window, which runs documents' scripts in its lib/js layer.
 pr_library(html INCLUDE include
     src/html_page.cpp
+    src/html_print.cpp
     src/html_browsing_context.cpp
     src/html_pointer.cpp
     src/html.cpp
@@ -85,6 +86,7 @@ if (PR_DEVELOP)
     target_link_libraries(html_test_fetch PUBLIC prax::fetch)
     pr_module_tests(html
         tests/test_html_page.cpp
+        tests/test_html_print.cpp
         tests/test_html_browsing_context.cpp
         tests/test_html_c.c
         tests/test_html_charset.cpp
@@ -115,7 +117,7 @@ if (PR_DEVELOP)
     target_link_libraries(html_tests PRIVATE prax::text_harfbuzz)
     target_link_libraries(html_tests PRIVATE prax::task_builtin prax::task_select)
     target_link_libraries(html_tests PRIVATE harness_textures)
-    target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::fetch)
+    target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::draw_select prax::fetch)
     target_link_libraries(html_tests PRIVATE harness_files test_files)
     target_link_libraries(html_tests PRIVATE prax::semantic)
     target_link_libraries(html_tests PRIVATE prax::file)
