@@ -420,6 +420,34 @@ TEST_CASE("what PDF cannot draw is rasterized into an image with a soft mask") {
     prDrawListRelease(list);
 }
 
+TEST_CASE("a page writes its rasterizer's textures as images, among the images of what it rasterizes again and again") {
+    const uint8_t texels[8] = {255, 0, 0, 255, 0, 0, 255, 255};
+    const PrTextureSource* image =
+        prTextureSourceCreateCopy(PrPixelView{texels, 8, {2, 1}}, PrPixelFormat_Rgba8, PrTextureAlpha_Straight);
+    PrDrawList* list = prDrawListCreate();
+    // The texture is on the memory device that the rasterizer renders on, whose texels the writer reads in place.
+    PrDrawBrush brush = prDrawBrushImage(harnessMemoryImage(image, PrRect{0, 0, 2, 1}), PrRect{0, 0, 8, 4},
+        PrDrawSampling_Nearest);
+    prDrawListRect(list, PrRect{0, 0, 8, 4}, {.brush = &brush});
+    prTextureSourceRelease(image);
+    // Each shadow is rasterized on its own, into the walk's scratch pixels.
+    PrDrawShadow first{.shape = {.rect = PrRect{4, 8, 12, 16}}, .sigma = 2};
+    PrDrawShadow second{.shape = {.rect = PrRect{20, 8, 28, 16}}, .sigma = 2};
+    prDrawListDropShadow(list, &first, {.color = PrColor{0, 0, 0, 1}});
+    prDrawListDropShadow(list, &second, {.color = PrColor{0, 0, 0, 1}});
+    PrDrawPage page{.list = list, .extent = PrVec2{32, 24}};
+    Pdf pdf(&page, 1);
+    String content = pdf.pageContent();
+    CHECK(contains(content, "/I0 Do"));
+    CHECK(contains(content, "/I1 Do"));
+    CHECK(contains(content, "/I2 Do"));
+    // The texture's image is its 2 by 1 texels, as they are, with no soft mask.
+    size_t texture = pdf.find("/Width 2 /Height 1");
+    REQUIRE(texture != 0);
+    CHECK_FALSE(contains(pdf.object(texture), "/SMask"));
+    prDrawListRelease(list);
+}
+
 TEST_CASE("text is a subset font that maps back to the run's characters") {
     const PrFont* font = notoSans();
     uint16_t h = prFontCodePointGlyph(font, 'H');

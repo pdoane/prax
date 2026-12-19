@@ -3,6 +3,7 @@
 
 #include "draw/backends/shared/src/draw_shared_writer.h"
 
+#include "pr/assert.h"
 #include "pr/draw_glyph.h"
 #include "pr/draw_list.h"
 #include "pr/draw_lower.h"
@@ -115,7 +116,8 @@ PrRect rasterize(DrawSharedWalker& w, const PrDrawList* list, uint32_t first, ui
     PrAffine2 placement{scale, 0, 0, scale, -float(area.left), -float(area.top)};
     PrDrawPart part{.first = first, .count = count, .transform = placedTransform(w, placement)};
     size_t stride = size_t(extent.x) * 4;
-    w.pixels.resizeZeroed(uint32_t(stride * extent.y));
+    w.pixels.resize(uint32_t(stride * extent.y));
+    prMemZero(w.pixels.data, w.pixels.count);
     PrPixels pixels{w.pixels.data, stride, extent};
     if (w.rasterizer == nullptr ||
             prDrawRendererRenderPartPixels(w.rasterizer, list, &part, pixels, PrPixelFormat_Rgba8) != PrStatus_Ok)
@@ -217,8 +219,8 @@ bool borderIsNative(const DrawSharedWalker& w, const PrDrawBorder* border) {
 }
 
 // Writes to `out` the image of the whole texels that the rect of a Texture source touches, and to `texels` the source's
-// rect relative to that image. Returns false if the walker's device does not hold the texture's texels in memory, or if
-// the rect touches no texel.
+// rect relative to that image. Returns false if the walker has no rasterizer, whose device holds the texture's texels
+// in memory, or if the rect touches no texel.
 bool textureImage(const DrawSharedWalker& w, const PrDrawSource& source, DrawSharedImage* out, PrRect* texels) {
     PrGpuNativeTexture held{};
     PrPixelFormat format{};
@@ -648,6 +650,7 @@ void drawSharedGradientStops(const PrDrawBrush* brush, PrColor color, RawArray<D
 
 void drawSharedWalkerInit(DrawSharedWalker& walker, const DrawSharedWriterOps& ops,
         PrDrawRenderer* PR_NULLABLE rasterizer, float rasterScale) {
+    PR_ASSERT(rasterizer == nullptr || prDrawRendererRendersInMemory(rasterizer));
     walker = DrawSharedWalker{};
     walker.ops = ops;
     walker.rasterizer = rasterizer;

@@ -1,9 +1,11 @@
 // Tests of pages as the viewer shows them (source_html.h), through its documents (documents.h).
 
 #include "pr/draw_list.h"
+#include "pr/draw_renderer.h"
 #include "pr/time.h"
 
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_textures.h"
 #include "tools/harness/wait.h"
 #include "tools/viewer/documents.h"
 
@@ -63,6 +65,27 @@ TEST_CASE("a page loads on its own clock and draws for the screen, and for print
     CHECK(viewer::print(*screen, reference));
     CHECK(std::filesystem::file_size(reference.printed.path) > 0);
     CHECK(drawLoaded(*screen).right - drawLoaded(*screen).left < 816);
+}
+
+TEST_CASE("a printed page's images are read in memory from the device of the renderer that presents it") {
+    // A red pixel, as a PNG.
+    std::filesystem::path path = pageFile("viewer-image.html",
+        "<style>body { margin: 0 } img { width: 40px; height: 40px }</style><img src='data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=='>");
+    Source source = fileSource(path);
+    // As the viewer's reference configuration presents a page that it prints: a renderer in memory, and its cache.
+    PrDrawRenderer* renderer = harnessRasterizer();
+    REQUIRE(prDrawRendererRendersInMemory(renderer));
+    std::shared_ptr<Loaded> page = load(source, TextBackends{}, Media_Screen, renderer, harnessMemoryTextures());
+    drawLoaded(*page);
+    REQUIRE(loaded(*page));
+    Reference reference{"Prax PDF", source};
+    reference.printed = Printed{.path = std::filesystem::temp_directory_path() / "viewer-image.pdf"};
+    std::filesystem::remove(reference.printed.path);
+    CHECK(viewer::print(*page, reference));
+    std::ifstream in(reference.printed.path, std::ios::binary);
+    std::string pdf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(pdf.find("/Subtype /Image") != std::string::npos);
 }
 
 TEST_CASE("a page's capture answers what it loads from other origins from the capture's files") {

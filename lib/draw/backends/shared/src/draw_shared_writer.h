@@ -116,7 +116,8 @@ struct DrawSharedWriterOps {
     void (*stroke)(void* PR_NULLABLE context, const PrPath* path, const PrDrawStroke* stroke, PrAffine2 transform,
         const DrawSharedPaint* paint);
 
-    // Draws the texels of `source` stretched over `destination`, with the image's alpha, times `opacity`.
+    // Draws the texels of `source` stretched over `destination`, with the image's alpha, times `opacity`. The image's
+    // pixels are valid only during the call.
     void (*image)(void* PR_NULLABLE context, const DrawSharedImage& image, PrRect source, PrRect destination,
         PrAffine2 transform, float opacity);
 
@@ -165,8 +166,8 @@ struct DrawSharedWalker {
     PrVec2 page;
 };
 
-// Prepares a walker that calls `ops`. The walker rasterizes with `rasterizer`, and reads the pages' textures from the
-// rasterizer's device. Without a rasterizer, the walker rasterizes nothing and reads no textures.
+// Prepares a walker that calls `ops`. The walker rasterizes with `rasterizer`, which renders in memory, and reads the
+// pages' textures in place on its device. Without a rasterizer, the walker rasterizes nothing and reads no textures.
 void drawSharedWalkerInit(DrawSharedWalker& walker, const DrawSharedWriterOps& ops,
     PrDrawRenderer* PR_NULLABLE rasterizer, float rasterScale);
 
