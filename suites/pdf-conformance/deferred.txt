@@ -1,0 +1,7 @@
+# The documents that a plain run leaves out until the engine prints them as it should. An entry is its keys, then its
+# sentence on indented lines, which starts with the need, and the entries are sorted by their first key.
+
+wpt/css/css-page/root-element-display-none-print.html
+    a page for a root without a box: a printed document has at least one page, but lib/layout paginates only a root
+    that generates a box, so a root of display: none prints no page, and a PDF without pages is no PDF that veraPDF
+    reads.

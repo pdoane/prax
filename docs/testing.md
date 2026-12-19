@@ -55,6 +55,7 @@ Run the suites of the areas that a change touches:
 | image decoders | `bmpsuite`, `pillow`, `qoi`, `exr`, `avif`, `jbig2`, `jpeg2000` |
 | AV1 and HEIF (`lib/av1`, `lib/heif`, `lib/isobmff`) | `av1`, `avif` |
 | PDF files (`lib/pdf`): cross-reference data, objects, recovery, filters | `pdf-objects` |
+| PDF writing (`lib/draw`'s PDF backend), tagging (`lib/html`, `lib/layout`'s semantics) | `pdf-conformance` |
 | PDF pages (`lib/pdf`'s document layer): the interpreter, color, images, shadings, patterns, transparency | `pdfium`, `pdfjs` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
 | the build, a library's public headers or its links | `./dev.sh package` |

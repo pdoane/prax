@@ -50,7 +50,8 @@
 // --pdf and --svg write the next page as a document of PDF or SVG (pr/draw_writer.h) once the run ends: the page
 // printed for print media, as the pages of the page boxes that its @page rules give. --snapshot, before the next page,
 // writes it instead as it renders in the viewport, as one page of the viewport's size. A PDF is tagged with the
-// document's structure (pr/html_semantics.h), and its streams are compressed. An SVG of several pages is a file for
+// document's structure (pr/html_semantics.h), and its streams are compressed. --archival, before the next page, writes
+// its documents for archiving (PrDrawWriterOptions::archival), a PDF as PDF/A-4. An SVG of several pages is a file for
 // each page (documentFiles in tools/shell/document_files.h). The writer reads the page's images in memory, so a page
 // that is written draws with a renderer in memory, as the cpu renderer is (prDrawRendererRendersInMemory).
 //
@@ -437,6 +438,7 @@ struct Request {
     std::string pdf;                // empty for none
     std::string svg;                // empty for none
     Media media;
+    bool archival;                  // true if the documents are written for archiving (--archival)
     bool timings;                   // true if the run reports how long each phase of the document's writing took
     bool wait;                      // true if the page must be ready, as a captured page is, by the run's end (--wait)
     bool drawStats;                 // true if the run reports what the renderer prepared for the page (--draw-stats)
@@ -454,9 +456,9 @@ struct Request {
 // document starts from the page box `pageBox`. Reports how long each phase took if asked. Returns false, saying why on
 // stderr, if it cannot.
 bool writeDocument(PageHost& host, Page* page, PrVec2 viewport, const PrLayoutPageBox& pageBox, Media media,
-        PrDrawWriterBackend backend, const std::string& path, bool timings) {
+        PrDrawWriterBackend backend, bool archival, const std::string& path, bool timings) {
     PageHost::DocumentTimings phases{};
-    if (!host.writeDocument(page, media, pageBox, viewport, backend, path, &phases))
+    if (!host.writeDocument(page, media, pageBox, viewport, backend, archival, path, &phases))
         return false;
     if (timings && prPerfEnabled()) {
         fprintf(stderr, "%s: %u pages, %zu bytes. layout %.0f ms, paint %.0f ms, semantics %.0f ms, write %.0f ms, "
@@ -579,12 +581,12 @@ void printDrawStats(const std::string& name, const PrDrawStats& stats, uint64_t 
 bool answer(PageHost& host, const Request& request, PrVec2 viewport, const PrLayoutPageBox& pageBox, float pixelRatio,
         PrDrawRendererBackend backend, Renderers& renderers) {
     if (!request.pdf.empty() &&
-            !writeDocument(host, request.page, viewport, pageBox, request.media, PrDrawWriterBackend_Pdf, request.pdf,
-                request.timings))
+            !writeDocument(host, request.page, viewport, pageBox, request.media, PrDrawWriterBackend_Pdf,
+                request.archival, request.pdf, request.timings))
         return false;
     if (!request.svg.empty() &&
-            !writeDocument(host, request.page, viewport, pageBox, request.media, PrDrawWriterBackend_Svg, request.svg,
-                request.timings))
+            !writeDocument(host, request.page, viewport, pageBox, request.media, PrDrawWriterBackend_Svg,
+                request.archival, request.svg, request.timings))
         return false;
     if (!request.drawList.empty() && !writeDrawList(host, request.page, viewport, pixelRatio, request.drawList))
         return false;
@@ -665,6 +667,7 @@ struct Run {
     std::string svg;
     Media media = page_host::Media_Print;
     bool print = false;             // true if the next page is rendered printed (--print)
+    bool archival = false;          // true if the next page's documents are written for archiving (--archival)
     std::string contentLanguage;    // the Content-Language that the next page is served with (--content-language)
     bool wait = false;              // true if the next page waits until it is ready, as a captured page does (--wait)
 
@@ -773,6 +776,8 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
             run.repaint = true;
         } else if (option == "--print") {
             run.print = true;
+        } else if (option == "--archival") {
+            run.archival = true;
         } else if (option == "--wait") {
             run.wait = true;
         } else if (!takesOne) {
@@ -905,6 +910,7 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                     .pdf = run.pdf,
                     .svg = run.svg,
                     .media = run.media,
+                    .archival = run.archival,
                     .timings = run.timings,
                     .wait = run.wait,
                     .drawStats = run.drawStats,
@@ -931,6 +937,7 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                 run.wait = false;
                 run.media = page_host::Media_Print;
                 run.print = false;
+                run.archival = false;
                 run.contentLanguage.clear();
                 run.pages.clear();
                 run.referencePages.clear();
@@ -1046,7 +1053,7 @@ int main(int argc, char** argv) {
             "[--viewport WxH] [--pixel-ratio <target pixels per px>] [--renderer <name>] [--page-size WxH] "
             "[--page-margin <px>] [--timeout <ms>] [--restyle-threads <n>] [--shaper <name>] [--hinting none|light|full] "
             "[--media <name>] [--serve] [--timings] [--draw-stats] [--render-again] [--repaint] <script | [--print] [--wait] [--screenshot <png>] [--draw-list <txt>] [[--pages <ranges>] "
-            "--reference <page>]... [--write <stem>] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] [--content-language <tags>] "
+            "--reference <page>]... [--write <stem>] [--archival] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] [--content-language <tags>] "
             "--html <url | page.html | capture.json>>...\n");
         return 2;
     }

@@ -466,9 +466,33 @@ switch on each command's kind, and keep their complexity in the libraries.
   soft mask for alpha, compressed the same way. A writer without a codec writes them as they are. With a codec, a
   PDF's objects that are not streams, such as its structure elements and annotations, are compressed in object
   streams, which a cross-reference stream finds (ISO 32000-2, 7.5.7 and 7.5.8). A writer given a task pool
-  (`PrDrawWriterOptions::tasks`) compresses several streams at once on its threads, and writes them in order.
+  (`PrDrawWriterOptions::tasks`) compresses several streams at once on its threads, and writes them in order, so the
+  file is the same with or without one. The file's syntax and structure are `lib/pdf`'s writer's ([pdf.md](pdf.md)).
 - **A PDF has an identifier**, which PDF 2.0 requires: a hash of the bytes before its trailer, so the same pages make
-  the same file. Its XMP metadata gives its title and language, and a tagged PDF claims PDF/UA-2 there.
+  the same file. Its XMP metadata gives its title and language.
+- **A tagged PDF is accessible** as PDF/UA-2 (ISO 14289-2) defines it, where the writer can make it so. Content that no
+  node names is an artifact. A destination within the document leads to the structure element as well as to the page.
+  Every glyph maps to Unicode, through its cluster's text or the font's character map when the run gives it none. A
+  heading without a level is written as `H2`, and a note as `FENote`, since PDF/UA-2 allows neither `H` nor `Note`. A
+  table's cells are placed on its grid, their spans cut where they would overlap, and short rows padded with empty
+  cells, so that it is regular. A description list has `Description` numbering. A form field's element holds the
+  content within it, since a `Form` element holds no element that content could be in, with `PrintField` attributes
+  that give its kind, its checked state and its name. What only the document's producer knows the writer does not make
+  up: it claims PDF/UA-2 in the metadata only if the document has a title and a language, every figure and formula has
+  alternate or replacement text, and every table has at most one caption, at its start or its end. A document without
+  them is tagged all the same, without the claim. An HTML document gets these from its `title`, its `lang` and its
+  images' `alt` (HTML-AAM): the writer reads an image without `alt` as content that lacks its description, not as
+  decoration.
+- **An archival PDF is PDF/A-4** (ISO 19005-4), which a writer writes when it is asked to
+  (`PrDrawWriterOptions::archival`), and claims in its metadata. Its device colors are sRGB, the space that every color
+  of the writer is in, which the document's output intent gives as an ICC profile that `lib/color` writes
+  (`prColorProfileWrite`). Its images do not ask the reader to smooth them, as PDF/A requires. Everything else that
+  PDF/A requires every PDF of the writer already is: fonts embedded with their widths, every glyph mapped to Unicode,
+  no encryption, nothing external, links as the only annotations, and an identifier. The level is plain PDF/A-4, not
+  4f or 4e, since the writer embeds no files and no 3D content. A tagged archival document claims PDF/UA-2 as well when
+  it meets it. Archiving is a choice and not the default, since a reader then scales images without smoothing: a
+  user asks for it, as `--archival` of `pr_shell`, the browser's Print for Archiving, and the viewer's Prax → PDF/A
+  do.
 
 ### Native, lowered and rasterized
 

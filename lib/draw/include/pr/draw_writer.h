@@ -79,6 +79,10 @@ typedef struct PrDrawWriterOptions {
 
     float rasterScale;                              // the target pixels per px at which a writer rasterizes what its
                                                     // format cannot draw, finite and above zero
+
+    // Writes each document for long-term archiving, as its format's archival standard defines it, and claims it:
+    // PDF/A-4 (ISO 19005-4) for PDF, whose colors are sRGB. A format without an archival standard ignores it.
+    bool archival;
 } PrDrawWriterOptions;
 
 // Returns options without codecs or a glyph decoder, which rasterize at two target pixels per px.

@@ -471,6 +471,12 @@ MATHFONTS_COMMIT = "9182b146cb64ac1a5e9cb92a09cd79612ca95d1c"
 QPDF_COMMIT = "ef1d5e746fff340928cbc8ee4dffe82074abbbc7"
 PDFJS_COMMIT = "93350465316c0a183223700a5ca484596fb61cd1"
 VERAPDF_CORPUS_COMMIT = "bb75f4f0073d9350dfd058c0162a367e6fadf25e"
+# veraPDF's greenfield release, the PDF Association's validator of PDF/A and PDF/UA, which the pdf-conformance suite
+# runs over the PDFs that the writer makes (tools/suite/pdf_conformance.py). It is dual-licensed under GPLv3+ and
+# MPLv2+, and is a tool that the suite runs, not code that Prax builds or ships. Its installer installs it on first use,
+# which needs Java.
+VERAPDF_VERSION = "1.30.4"
+VERAPDF_DIGEST = "04415ef3f149526a3048b9889723e81320ddf013bd891bcc7f0f297f3eadcc23"
 # PDFium's pixel tests, which the pdfium suite renders against PDFium's own renders of them.
 PDFIUM_COMMIT = "f9921f2b7843b19d227a0eb829390f74773f9dfd"
 # The Arlington PDF Model, whose TSV files the PDF generator reads.
@@ -991,6 +997,9 @@ CHECKOUTS = {
         Links("pdf.js-links", "pdf.js/test/pdfs", "pdfjs_links.txt", pdfjs_md5s),
         Git("veraPDF-corpus", "https://github.com/veraPDF/veraPDF-corpus.git", VERAPDF_CORPUS_COMMIT),
     ],
+    # veraPDF's installer, which the pdf-conformance suite installs from (tools/suite/pdf_conformance.py).
+    "verapdf": lambda: [Zip("verapdf-installer", "https://software.verapdf.org/releases/%s/verapdf-greenfield-%s-"
+                            "installer.zip" % (VERAPDF_VERSION.rsplit(".", 1)[0], VERAPDF_VERSION), VERAPDF_DIGEST)],
     # PDFium's pixel tests (tools/suite/reftest.py): templates of PDF files and plain files, each beside the PNG of each
     # page that PDFium renders.
     "pdfium": lambda: [Git("pdfium", "https://pdfium.googlesource.com/pdfium", PDFIUM_COMMIT, "testing/resources/pixel")],

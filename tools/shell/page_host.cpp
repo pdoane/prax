@@ -1857,7 +1857,7 @@ bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisp
 }
 
 bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pageBox, PrVec2 viewport,
-        PrDrawWriterBackend backend, const std::filesystem::path& path, DocumentTimings* PR_NULLABLE timings) {
+        PrDrawWriterBackend backend, bool archival, const std::filesystem::path& path, DocumentTimings* PR_NULLABLE timings) {
     const PrClock* clock = systemClock();
     PrClockTime started = prClockNow(clock);
     PrHtmlView* view = nullptr;
@@ -1873,6 +1873,7 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     // memory, and reads the pages' textures in place on its device.
     options.rasterizer = state_->renderer;
     options.tasks = state_->workers;
+    options.archival = archival;
     PrDrawWriter* writer = nullptr;
     std::vector<std::string> outputs;
     uint64_t scopes = prPerfCursor();
