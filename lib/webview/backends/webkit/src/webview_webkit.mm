@@ -6,6 +6,7 @@
 
 #include "pr/alloc.h"
 #include "pr/apple_string.h"
+#include "pr/hash.h"
 #include "pr/raw_array.h"
 #include "pr/webview_backend.h"
 
@@ -69,7 +70,45 @@
 @property(nonatomic) PrRect shownFrame;
 @property(nonatomic, copy, nullable) void (^loaded)(BOOL ok);
 @property(nonatomic, copy, nullable) void (^printed)(BOOL ok);
+@property(nonatomic) BOOL pdf;                  // the main frame's response is a PDF, which WebKit's viewer shows
+@property(nonatomic) uint64_t load;             // incremented by each load, so that a wait for an earlier one ends
 - (void)layOut;
+@end
+
+// What the window server composites of a page, which is what a capture reads, and so shows the page whether its window
+// is seen or the page is shown over its host.
+@interface WKWebView (Composited)
+// Returns an image of `points` of the page, in the view's points, at the screen's resolution if `best` and otherwise at
+// one pixel to the point, or null if there is none.
+- (nullable CGImageRef)compositedIn:(NSRect)points best:(BOOL)best;
+
+// Returns a hash of the pixels of the page, or zero if there are none.
+- (uint64_t)compositedHash;
+@end
+
+@implementation WKWebView (Composited)
+- (nullable CGImageRef)compositedIn:(NSRect)points best:(BOOL)best {
+    if (self.window == nil || ![self respondsToSelector:@selector(_windowSnapshotInRect:withOptions:)])
+        return nullptr;
+    NSRect screen = [self.window convertRectToScreen:[self convertRect:points toView:nil]];
+    CGFloat top = NSScreen.screens.count > 0 ? NSScreen.screens[0].frame.size.height : 0;
+    CGRect global =
+        CGRectMake(screen.origin.x, top - screen.origin.y - screen.size.height, screen.size.width, screen.size.height);
+    CGWindowImageOption resolution = best ? kCGWindowImageBestResolution : kCGWindowImageNominalResolution;
+    NSImage* image = [self _windowSnapshotInRect:global withOptions:resolution];
+    return image != nil ? [image CGImageForProposedRect:nullptr context:nil hints:nil] : nullptr;
+}
+- (uint64_t)compositedHash {
+    CGImageRef image = [self compositedIn:self.bounds best:NO];
+    if (image == nullptr)
+        return 0;
+    CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(image));
+    if (data == nullptr)
+        return 0;
+    uint64_t hash = prHashBytes(CFDataGetBytePtr(data), size_t(CFDataGetLength(data)), 1);
+    CFRelease(data);
+    return hash;
+}
 @end
 
 @implementation PrWebKitView
@@ -111,9 +150,48 @@
     if (printed != nil)
         printed(success);
 }
+- (void)webView:(WKWebView*)webView decidePolicyForNavigationResponse:(WKNavigationResponse*)response
+        decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    (void)webView;
+    if (response.isForMainFrame)
+        self.pdf = [response.response.MIMEType isEqualToString:@"application/pdf"];
+    decisionHandler(WKNavigationResponsePolicyAllow);
+}
+// Ends load `load` once what the page shows has stayed the same for kStillSamples samples, each kSampleFrames of the
+// screen's frames apart, or once kMaxSamples samples have been taken. The samples are of the window server's composite,
+// which is what a capture reads. `samples` have been taken, the last of which hashed to `last`, after `still` samples
+// that it matched.
+- (void)finishOnceStill:(uint64_t)load samples:(uint32_t)samples still:(uint32_t)still last:(uint64_t)last {
+    constexpr uint32_t kStillSamples = 4;
+    constexpr uint32_t kMaxSamples = 90;
+    constexpr int kSampleFrames = 2;
+    if (load != self.load || self.loaded == nil)
+        return;
+    uint64_t hash = [self.view compositedHash];
+    still = hash != 0 && hash == last ? still + 1 : 0;
+    if (still + 1 >= kStillSamples || samples + 1 >= kMaxSamples) {
+        [self finish:YES];
+        return;
+    }
+    __weak PrWebKitView* weak = self;
+    PrWebKitFrames* frames = [[PrWebKitFrames alloc] init];
+    frames.left = kSampleFrames;
+    frames.then = ^{
+        [weak finishOnceStill:load samples:samples + 1 still:still last:hash];
+    };
+    NSScreen* screen = self.view.window.screen != nil ? self.view.window.screen : NSScreen.mainScreen;
+    [[screen displayLinkWithTarget:frames selector:@selector(frame:)] addToRunLoop:NSRunLoop.mainRunLoop
+        forMode:NSRunLoopCommonModes];
+}
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {
     (void)webView;
     (void)navigation;
+    // WebKit's viewer draws a PDF on its own schedule after the navigation ends, so a PDF has loaded once its drawing
+    // stands still.
+    if (self.pdf) {
+        [self finishOnceStill:self.load samples:0 still:0 last:0];
+        return;
+    }
     [self finish:YES];
 }
 - (void)webView:(WKWebView*)webView didFailNavigation:(WKNavigation*)navigation withError:(NSError*)error {
@@ -199,6 +277,8 @@ void load(PrWebView* view, PrStringView url, PrWebViewDoneFn done, void* PR_NULL
     __weak PrWebKitView* weak = object;
     // A load that replaces a pending one completes the pending one as failed.
     [object finish:NO];
+    object.load += 1;
+    object.pdf = NO;
     object.loaded = ^(BOOL ok) {
         if (weak != nil)
             done(context, ok ? PrStatus_Ok : PrStatus_NotFound);
@@ -255,22 +335,14 @@ void capture(PrWebView* view, PrRect rect, PrUVec2 size, PrWebViewCaptureFn done
         if (strong == nil)
             return;
         WKWebView* page = strong.view;
-        // Convert the rect to the view's points, whether or not the viewport is shown at some scale, and then to the
-        // screen's coordinates from the main screen's top left.
+        // Convert the rect to the view's points, whether or not the viewport is shown at some scale.
         NSSize viewport = strong.viewport;
         NSSize bounds = page.bounds.size;
         CGFloat sx = viewport.width > 0 ? bounds.width / viewport.width : 1;
         CGFloat sy = viewport.height > 0 ? bounds.height / viewport.height : 1;
         NSRect points = NSMakeRect(CGFloat(rect.left) * sx, CGFloat(rect.top) * sy,
             CGFloat(rect.right - rect.left) * sx, CGFloat(rect.bottom - rect.top) * sy);
-        NSRect screen = [page.window convertRectToScreen:[page convertRect:points toView:nil]];
-        CGFloat top = NSScreen.screens.count > 0 ? NSScreen.screens[0].frame.size.height : 0;
-        CGRect global = CGRectMake(screen.origin.x, top - screen.origin.y - screen.size.height, screen.size.width,
-            screen.size.height);
-        NSImage* image = nil;
-        if ([page respondsToSelector:@selector(_windowSnapshotInRect:withOptions:)])
-            image = [page _windowSnapshotInRect:global withOptions:kCGWindowImageBestResolution];
-        CGImageRef cg = image != nil ? [image CGImageForProposedRect:nullptr context:nil hints:nil] : nullptr;
+        CGImageRef cg = [page compositedIn:points best:YES];
         if (cg == nullptr) {
             done(context, PrStatus_NotFound, PrPixelView{});
             return;

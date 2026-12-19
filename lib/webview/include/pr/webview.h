@@ -67,7 +67,8 @@ void prWebViewDestroy(PrWebView* PR_NULLABLE view);
 void prWebViewResize(PrWebView* view, PrUVec2 viewport);
 
 // Loads the page at `url`, and calls `done` once it has loaded or failed. A page from a file URL, and its scripts, may
-// read the files beside it.
+// read the files beside it. A document that the engine shows in a viewer of its own, as a PDF, which the viewer draws
+// on its own schedule, has loaded once it is drawn, so that a capture then shows it.
 void prWebViewLoad(PrWebView* view, PrStringView url, PrWebViewDoneFn done, void* PR_NULLABLE context);
 
 // Runs `script` in the page as global code, and calls `done` with its result. If the result is a promise, `done` is
