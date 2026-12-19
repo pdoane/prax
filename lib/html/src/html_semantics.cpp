@@ -256,6 +256,17 @@ StructureRole inputRole(const PrDomElement* element) {
     return StructureRole{StructureKind_Leaf, PrSemanticStructure_Form, role};
 }
 
+// Returns true if a table element holds the element, so that a cell, a row or a group of rows of it is a part of a
+// table, as HTML-AAM maps them, and not of no corresponding role (html-aam-1.0/#el-td).
+bool inTable(const PrDomElement* element) {
+    for (PrDomNode* up = prDomNodeParentNode(asNode(element)); up != nullptr; up = prDomNodeParentNode(up)) {
+        PrDomElement* ancestor = asElement(up);
+        if (ancestor != nullptr && isHtml(ancestor) && prDomElementTag(ancestor) == PrDomTag_Table)
+            return true;
+    }
+    return false;
+}
+
 // Returns the role of an HTML element that states none, as HTML-AAM maps it.
 StructureRole implicitRole(const PrDomElement* element) {
     auto node = [](PrSemanticStructure type, PrSemanticRole role) { return StructureRole{StructureKind_Node, type, role}; };
@@ -324,12 +335,24 @@ StructureRole implicitRole(const PrDomElement* element) {
         case PrDomTag_Ruby: return generic(PrSemanticStructure_Ruby);
         case PrDomTag_Strong: return node(PrSemanticStructure_Strong, PrSemanticRole_Strong);
         case PrDomTag_Table: return node(PrSemanticStructure_Table, PrSemanticRole_Table);
-        case PrDomTag_Tbody: return node(PrSemanticStructure_TBody, PrSemanticRole_RowGroup);
-        case PrDomTag_Td: return node(PrSemanticStructure_TD, PrSemanticRole_Cell);
-        case PrDomTag_Tfoot: return node(PrSemanticStructure_TFoot, PrSemanticRole_RowGroup);
-        case PrDomTag_Th: return node(PrSemanticStructure_TH, PrSemanticRole_ColumnHeader);
-        case PrDomTag_Thead: return node(PrSemanticStructure_THead, PrSemanticRole_RowGroup);
-        case PrDomTag_Tr: return node(PrSemanticStructure_TR, PrSemanticRole_Row);
+        // The parts of a table outside one have no corresponding role, and their content is their parent's.
+        case PrDomTag_Tbody:
+        case PrDomTag_Td:
+        case PrDomTag_Tfoot:
+        case PrDomTag_Th:
+        case PrDomTag_Thead:
+        case PrDomTag_Tr: {
+            if (!inTable(element))
+                return StructureRole{StructureKind_Contents, PrSemanticStructure_Span};
+            switch (tag) {
+                case PrDomTag_Tbody: return node(PrSemanticStructure_TBody, PrSemanticRole_RowGroup);
+                case PrDomTag_Td: return node(PrSemanticStructure_TD, PrSemanticRole_Cell);
+                case PrDomTag_Tfoot: return node(PrSemanticStructure_TFoot, PrSemanticRole_RowGroup);
+                case PrDomTag_Th: return node(PrSemanticStructure_TH, PrSemanticRole_ColumnHeader);
+                case PrDomTag_Thead: return node(PrSemanticStructure_THead, PrSemanticRole_RowGroup);
+                default: return node(PrSemanticStructure_TR, PrSemanticRole_Row);
+            }
+        }
         // Form controls, which are PDF's form fields: a control whose content is its label holds it, and one that shows
         // a value of its own is a leaf.
         case PrDomTag_Button: return node(PrSemanticStructure_Form, PrSemanticRole_Button);
@@ -443,6 +466,20 @@ bool isBlockLevel(const PrDomElement* element) {
         default:
             return false;
     }
+}
+
+// Returns true if the element is block-level, or holds a block-level element through elements that are not: content
+// that a paragraph cannot hold, which splits the paragraph around it, as a block splits the inline box that holds it
+// (CSS2/visuren.html#anonymous-block-level).
+bool breaksParagraph(const PrDomElement* element) {
+    if (isBlockLevel(element))
+        return true;
+    for (PrDomNode* child = prDomNodeFirstChild(asNode(element)); child != nullptr; child = prDomNodeNextSibling(child)) {
+        const PrDomElement* inner = asElement(child);
+        if (inner != nullptr && breaksParagraph(inner))
+            return true;
+    }
+    return false;
 }
 
 // Returns true if content of the type holds paragraphs, so that text directly in it takes a paragraph of its own.
@@ -1237,6 +1274,20 @@ PrSemanticNode paragraphOf(StructurePass& pass, PrSemanticNode parent, PrSemanti
     return *slot;
 }
 
+// Appends a text node to `target` as a key whose text is its data, unless it shows nothing.
+void appendText(StructurePass& pass, PrDomNode* child, PrSemanticNode target) {
+    PrDomCharacterData* text = prDomCharacterDataQuery(prDomNodeAsEventTarget(child));
+    if (text == nullptr)
+        return;
+    if (pass.presentation != nullptr && prCssPresentationLayoutNode(pass.presentation, child) == kPrLayoutNodeNone)
+        return;
+    // Text shows where its own boxes do.
+    PrRect bounds{};
+    if ((pass.flags & PrHtmlSemanticsFlag_Bounds) != 0 && pass.presentation != nullptr)
+        bounds = textBounds(pass, child);
+    prSemanticTreeAppendKey(pass.structure, target, keyOf(child), prDomCharacterDataData(text), kPrSemanticPageNone, bounds);
+}
+
 // Appends the content of `node`'s children, then of the elements that it owns, to `parent`. Text and inline content
 // directly in a node that holds paragraphs is gathered into a paragraph, which starts when its first content does. The
 // paragraph is in `shared` for the content of an element that adds no node of its own, so that it continues past the
@@ -1251,26 +1302,18 @@ void walkChildren(StructurePass& pass, PrDomNode* node, PrSemanticNode parent, P
     auto walkOne = [&](PrDomNode* child) {
         PrDomNodeType type = prDomNodeType(child);
         if (type == PrDomNodeType_Text) {
-            PrDomCharacterData* text = prDomCharacterDataQuery(prDomNodeAsEventTarget(child));
-            if (text == nullptr)
-                return;
-            if (pass.presentation != nullptr &&
-                    prCssPresentationLayoutNode(pass.presentation, child) == kPrLayoutNodeNone)
-                return;
             // White space between words belongs to their paragraph, and white space alone starts none.
-            if (isBlank(prDomCharacterDataData(text)) && grouping && paragraph == kPrSemanticNodeNone)
+            PrDomCharacterData* text = prDomCharacterDataQuery(prDomNodeAsEventTarget(child));
+            bool blank = text != nullptr && isBlank(prDomCharacterDataData(text));
+            if (blank && grouping && paragraph == kPrSemanticNodeNone)
                 return;
-            // Text shows where its own boxes do.
-            PrRect bounds{};
-            if ((pass.flags & PrHtmlSemanticsFlag_Bounds) != 0 && pass.presentation != nullptr)
-                bounds = textBounds(pass, child);
-            prSemanticTreeAppendKey(pass.structure, target(), keyOf(child), prDomCharacterDataData(text), 0, bounds);
+            appendText(pass, child, target());
             return;
         }
         PrDomElement* element = asElement(child);
         if (element == nullptr || isOwned(pass, element))
             return;
-        if (isBlockLevel(element)) {
+        if (breaksParagraph(element)) {
             paragraph = kPrSemanticNodeNone;
             walkElement(pass, element, parent, language, nullptr);
             paragraph = kPrSemanticNodeNone;
@@ -1291,9 +1334,63 @@ void walkChildren(StructurePass& pass, PrDomNode* node, PrSemanticNode parent, P
             continue;
         pass.walked.push(pass.owned.data[i].element);
         PrDomElement* owned = const_cast<PrDomElement*>(pass.owned.data[i].element);
-        if (isBlockLevel(owned))
+        if (breaksParagraph(owned))
             paragraph = kPrSemanticNodeNone;
-        walkElement(pass, owned, parent, language, isBlockLevel(owned) || !grouping ? nullptr : &paragraph);
+        walkElement(pass, owned, parent, language, breaksParagraph(owned) || !grouping ? nullptr : &paragraph);
+    }
+}
+
+// Appends the content of a ruby element to `ruby`, which `parent` holds, as PDF's ruby structure holds it (ISO 32000-2,
+// 14.8.4.7.4, and ISO 14289-2, 8.2.5.23): each base text and its annotation in a ruby of their own, the base in an RB,
+// as an rb element is, and the annotation in its RT, between the RP of its parentheses if it has them. A ruby element
+// of HTML pairs each run of its base with the rt element that follows it (html/#the-ruby-element), so a run that
+// follows an annotation starts the next Ruby, beside `ruby` in `parent`. A base's further annotations, which HTML shows
+// as further levels of it, join its RT, since a Ruby has one. White space alone is no base.
+void walkRuby(StructurePass& pass, const PrDomElement* element, PrSemanticNode parent, PrSemanticNode ruby,
+        PrStringView language) {
+    PrSemanticNodeDesc rubyDesc = prSemanticTreeNodeDesc(pass.structure, ruby);
+    rubyDesc.language = {};
+    PrSemanticNode base = kPrSemanticNodeNone;
+    PrSemanticNode annotation = kPrSemanticNodeNone;
+    bool annotated = false;
+    for (PrDomNode* child = prDomNodeFirstChild(asNode(element)); child != nullptr; child = prDomNodeNextSibling(child)) {
+        PrDomElement* childElement = asElement(child);
+        PrDomTag tag = childElement != nullptr && isHtml(childElement) ? prDomElementTag(childElement) : PrDomTag_Count;
+        if (tag == PrDomTag_Rt && annotated && !isHidden(pass, childElement)) {
+            walkChildren(pass, child, annotation, language);
+            continue;
+        }
+        if (tag == PrDomTag_Rt || tag == PrDomTag_Rp) {
+            uint32_t before = prSemanticTreeItemCount(pass.structure, ruby);
+            walkElement(pass, childElement, ruby, language, nullptr);
+            if (tag == PrDomTag_Rt && prSemanticTreeItemCount(pass.structure, ruby) != before) {
+                annotation = prSemanticTreeItem(pass.structure, ruby, before).node;
+                annotated = annotation != kPrSemanticNodeNone;
+            }
+            continue;
+        }
+        PrDomCharacterData* text = prDomCharacterDataQuery(prDomNodeAsEventTarget(child));
+        if (text != nullptr && isBlank(prDomCharacterDataData(text)))
+            continue;
+        if (text == nullptr && (childElement == nullptr || isOwned(pass, childElement) || isHidden(pass, childElement)))
+            continue;
+        if (annotated) {
+            ruby = prSemanticTreeAppendNode(pass.structure, parent, &rubyDesc);
+            base = kPrSemanticNodeNone;
+            annotated = false;
+        }
+        if (tag == PrDomTag_Rb) {
+            walkElement(pass, childElement, ruby, language, nullptr);
+            continue;
+        }
+        if (base == kPrSemanticNodeNone) {
+            PrSemanticNodeDesc desc = describedAs(PrSemanticRole_Generic, PrSemanticStructure_RB);
+            base = prSemanticTreeAppendNode(pass.structure, ruby, &desc);
+        }
+        if (text != nullptr)
+            appendText(pass, child, base);
+        else
+            walkElement(pass, childElement, base, language, nullptr);
     }
 }
 
@@ -1357,6 +1454,10 @@ void walkElement(StructurePass& pass, const PrDomElement* element, PrSemanticNod
         PrSemanticNodeDesc body =
             describedAs(PrSemanticRole_Generic, term ? PrSemanticStructure_Lbl : PrSemanticStructure_LBody);
         node = prSemanticTreeAppendNode(pass.structure, node, &body);
+    }
+    if (role.type == PrSemanticStructure_Ruby && isHtml(element)) {
+        walkRuby(pass, element, parent, node, inherited);
+        return;
     }
     walkChildren(pass, asNode(element), node, inherited);
 }

@@ -7294,11 +7294,13 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     if (outsideChanged || everyBox)
         svgInvalidate(r);
     // The replaced elements that show SVG images take their content again, because the variant that draws them may
-    // change.
+    // change. An element that loads an image without showing it as a replaced element, as an image button that shows
+    // its alternative text does, has no content to take.
     for (uint32_t i = 0; mediaChanged && i < r->entries.count; ++i) {
         const CssPresentationEntry& entry = r->entries.data[i];
         const PrDomElement* element = entry.node != nullptr ? domElementFromNode(entry.node) : nullptr;
-        if (element != nullptr && entry.boxed && element->state != nullptr && element->state->variants.painter != nullptr)
+        if (element != nullptr && entry.boxed && entry.replaced && element->state != nullptr &&
+                element->state->variants.painter != nullptr)
             queueBox(r, i, CssPresentationBoxOp_Content);
     }
     for (uint32_t i = 0; reproject && i < r->entries.count; ++i) {

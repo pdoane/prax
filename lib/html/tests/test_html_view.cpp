@@ -3352,6 +3352,22 @@ TEST_CASE("an SVG image that reads no color scheme has one variant for both") {
     CHECK_FALSE(same("scheme"));
 }
 
+TEST_CASE("an SVG image's root follows a prolog whose comments, instructions and doctype hold markup") {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    // The comment holds an element, as WPT's object-fit SVGs do, and the doctype's internal subset holds a '>'.
+    CHECK(htmlSvgImageSize("<?xml version='1.0'?>\n<!-- An <img> of <svg width='9'> -->\n<!DOCTYPE svg [ <!ENTITY a "
+        "'>'> ]>\n<?style href='a>b'?><svg width='40' height='20'/>", &width, &height));
+    CHECK(width == 40);
+    CHECK(height == 20);
+    CHECK(htmlImageIsSvg("<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'a>b'><svg></svg>"));
+    // A comment, instruction or declaration that does not end leaves no root.
+    CHECK_FALSE(htmlImageIsSvg("<!-- <svg width='40'>"));
+    CHECK_FALSE(htmlImageIsSvg("<?xml <svg>"));
+    CHECK_FALSE(htmlImageIsSvg("<!DOCTYPE svg [ <svg> "));
+    CHECK_FALSE(htmlImageIsSvg("<!-- a --><html></html>"));
+}
+
 TEST_CASE("an SVG image that reads its size is laid out at the size it is drawn at, as an img and a background") {
     // The image has no natural size and draws a rect of half its viewport. Layout places the img's content at 40 by 20,
     // and the background's tile at its box's 40 by 20, and the update that paints builds the image at that size before
@@ -4511,6 +4527,18 @@ TEST_CASE("a paged view's viewport units are of the first page's area, and its m
     prHtmlViewSetPaged(v.view, nullptr, 0);
     CHECK(extent("a") == "400x300");
     CHECK(extent("b") == "800x10");
+}
+
+TEST_CASE("a paged view keeps the image buttons that show an image and those that show their alternative text") {
+    const char* image = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E"
+        "%3Crect width='20' height='20'/%3E%3C/svg%3E";
+    Viewed v(format("<input type=image src=\"{}\" alt=Shown><input type=image src=http://test/missing.png alt=Missing>", image));
+    prHtmlViewUpdate(v.view);
+    v.settle();
+    PrLayoutPageBox paper = prLayoutPageBoxDefault();
+    paper.extent = PrLayoutVec{prLayoutUnitFromPx(200), prLayoutUnitFromPx(400)};
+    prHtmlViewSetPaged(v.view, &paper, 0);
+    CHECK(prHtmlViewPageCount(v.view) == 1);
 }
 
 TEST_CASE("a paged view's first page takes the name of the root's start page value, which sizes viewport units") {
