@@ -30,10 +30,12 @@ typedef uint8_t PrAppBackend;
 // includes.
 const PrBackendInterface* prAppSelectInterface(void);
 
-// Creates an application with `backend`. Null options mean the defaults. Returns null if the build does not include the
-// backend, or if the backend cannot run in the current environment, as the web backend cannot outside a web page. For
-// Default, it also returns null if PR_BACKEND_APP names a backend that is unknown or not built
-// (prBackendFromEnvironment).
+// Creates an application with `backend`. Null options mean the defaults. The environment variable PR_APP_WINDOW_MODEL,
+// if it names a window model (prAppWindowModelName, as in "Multiple"), is the most that the application has, whatever
+// the options ask for. At Multiple, the application's popups and dialogs draw in the frames of its windows, where its
+// screenshots see them. Returns null if the build does not include the backend, or if the backend cannot run in the
+// current environment, as the web backend cannot outside a web page. For Default, it also returns null if
+// PR_BACKEND_APP names a backend that is unknown or not built (prBackendFromEnvironment).
 PrApp* PR_NULLABLE prAppCreate(PrAppBackend backend, const PrAppOptions* PR_NULLABLE options);
 
 #if defined(__cplusplus)

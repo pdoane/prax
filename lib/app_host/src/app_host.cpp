@@ -64,7 +64,6 @@ struct HostWindow {
     PrVec2 extent;
     bool wantsFrame;
     uint32_t frames;                // the frames that began
-    bool settling;                  // the window's last frame was settling (PrAppOutput::settling)
     PrVec2 pointer;                 // where the injected pointer is
     bool shown;                     // a frame of the window was not settling, so the window shows the application
 };
@@ -76,9 +75,15 @@ struct Capture {
     HostWindow* PR_NULLABLE window;     // null once the window is destroyed
     PrCommandCall* PR_NULLABLE call;    // null once the call is cancelled
     bool delivered;
-    RawArray<uint8_t> rgba;             // rows of 4 bytes a pixel, without padding
+    RawArray<uint8_t> rgba;             // the last frame delivered: rows of 4 bytes a pixel, without padding
     PrUVec2 extent;
     PrClockTime deadline;               // until when an empty capture asks again, on the host's clock
+
+    // The window's frame that the capture is of, the next to begin once it was asked for (HostWindow::frames), and
+    // whether that frame ran and was settling. A capture is judged by its own frame, not by the window's latest.
+    uint32_t frame;
+    bool framed;
+    bool settling;
 };
 
 // A tool call of the endpoint. The loop owns `mcp`, and the application's thread the rest until the job's outcome is
@@ -345,12 +350,14 @@ void runWindows(Host* host, PrCommandCall* call) {
     prJsonWriterEndObject(writer);
 }
 
-// Takes the pixels of a capture, on any thread, and wakes the application to encode them.
+// Takes the pixels of a capture, on any thread, and wakes the application to encode them. Each delivery is a whole
+// frame that replaces the one before it, as a capture that asks again receives a frame each time.
 void captured(void* PR_NULLABLE context, PrPixelView rgba) {
     Capture* state = static_cast<Capture*>(context);
     Host* host = state->host;
     prMutexLock(&host->mutex);
     state->extent = rgba.data != nullptr ? rgba.extent : PrUVec2{};
+    state->rgba.clear();
     size_t row = size_t(state->extent.x) * 4;
     for (uint32_t y = 0; y < state->extent.y; ++y)
         state->rgba.append(rgba.data + size_t(y) * rgba.stride, uint32_t(row));
@@ -368,6 +375,7 @@ void runScreenshot(Host* host, PrCommandCall* call) {
     capture->window = window;
     capture->call = call;
     capture->deadline = prClockNow(host->clock) + kCaptureWaitMilliseconds;
+    capture->frame = window->frames + 1;
     // The pixels arrive no sooner than the window's next frame, after this call returns, and the wake that they send
     // finds the capture among the host's.
     if (!prAppWindowRequestCapture(window->window, captured, capture)) {
@@ -396,11 +404,19 @@ void finishCaptures(Host* host) {
             continue;
         }
         // A window that presents nothing yet, as while its device is made, answers with no pixels, and the capture asks
-        // again at the next frame, until its deadline. A window whose frame was settling is not ready to draw, and the
-        // capture asks again until it is, within the call's limit.
+        // again at the next frame, until its deadline. A capture of a frame that was settling is not of a frame ready
+        // to draw, and asks again until it is, within the call's limit. Pixels that arrive before their frame has
+        // reported whether it settled wait for the report (windowFrame).
+        bool waiting = capture->call != nullptr && capture->window != nullptr;
         bool empty = capture->rgba.count == 0 && prClockNow(host->clock) < capture->deadline;
-        if (capture->call != nullptr && capture->window != nullptr && (empty || capture->window->settling)) {
+        if (waiting && !empty && !capture->framed) {
+            ++i;
+            continue;
+        }
+        if (waiting && (empty || capture->settling)) {
             capture->delivered = false;
+            capture->framed = false;
+            capture->frame = capture->window->frames + 1;
             again.push(capture);
             ++i;
             continue;
@@ -806,7 +822,9 @@ constexpr BuiltIn kBuiltIns[] = {
         PrCommandFlags(PrCommandFlag_Hidden | PrCommandFlag_Query), nullptr, 0, &kWindowList, runWindows,
     },
     {
-        "app.screenshot", "Screenshot", "Answers with a PNG of the window's next frame.",
+        "app.screenshot", "Screenshot",
+        "Answers with a PNG of the window's next settled frame: what the application draws in the window. Popups and "
+            "dialogs in windows of their own, and native views over the window, such as a live web page, are not in it.",
         PrCommandFlags(PrCommandFlag_Hidden | PrCommandFlag_Query | PrCommandFlag_Image), &kWindowParam, 1,
         &kScreenshotResult, runScreenshot,
     },
@@ -1419,7 +1437,19 @@ PrAppOutput windowFrame(void* PR_NULLABLE context, PrAppWindow* window, const Pr
     ++hostWindow->frames;
     PrAppOutput output = hostWindow->inner.frame(hostWindow->inner.context, window, &timed);
     hostWindow->wantsFrame = output.wantsFrame;
-    hostWindow->settling = output.settling;
+    // The captures of this frame are judged by whether it settled. Pixels that arrived first wait for this.
+    bool judged = false;
+    prMutexLock(&host->mutex);
+    for (Capture* capture : host->captures) {
+        if (capture->window != hostWindow || capture->framed || capture->frame != hostWindow->frames)
+            continue;
+        capture->framed = true;
+        capture->settling = output.settling;
+        judged = judged || capture->delivered;
+    }
+    prMutexUnlock(&host->mutex);
+    if (judged)
+        prAppWake(host->app);
     showJobs(host, hostWindow, true);
     if (!output.settling && !hostWindow->shown) {
         hostWindow->shown = true;
