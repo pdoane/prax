@@ -123,14 +123,14 @@
 | css/css-transitions                 |     141/142 |     3226/3453 |   93.4% |
 | css/css-typed-om                    |     370/372 |    9295/12919 |   71.9% |
 | css/css-ui                          |   1076/1076 |     2751/2899 |   94.8% |
-| css/css-values                      |     512/512 |    6954/10398 |   66.8% |
+| css/css-values                      |     512/512 |    6955/10398 |   66.8% |
 | css/css-variables                   |     249/249 |       716/774 |   92.5% |
 | css/css-view-transitions            |     429/494 |     1205/1753 |   68.7% |
 | css/css-viewport                    |     136/137 |       576/743 |   77.5% |
 | css/css-will-change                 |       53/53 |       221/221 |  100.0% |
 | css/css-writing-modes               |   1234/1234 |     1297/1555 |   83.4% |
 | css/css-zoom                        |         1/1 |           1/1 |  100.0% |
-| css/cssom                           |     283/283 |     3527/4403 |   80.1% |
+| css/cssom                           |     283/283 |     3528/4403 |   80.1% |
 | css/cssom-view                      |     238/239 |     2036/2615 |   77.8% |
 | css/fetching                        |         0/1 |           1/1 |  100.0% |
 | css/fill-stroke                     |       11/11 |       374/410 |   91.2% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
-| **total**                           | 32634/32780 | 185967/217726 |   85.4% |
+| **total**                           | 32634/32780 | 185969/217726 |   85.4% |
 
 ## dom
 

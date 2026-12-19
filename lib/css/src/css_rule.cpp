@@ -608,6 +608,52 @@ void unshare(CssDeclarationBlock* block, uint32_t index) {
     prMemoryFree(held);
 }
 
+// Returns true if a declaration of the block after the one at `index` declares a longhand of the logical property group
+// of `property` with the other mapping logic (css-logical-1/#logical-property-group), which the declaration at `index`
+// is to come after once it is set (cssom-1/#set-a-css-declaration).
+bool mappedAfter(const CssDeclarationBlock* block, uint32_t index, PrCssProperty property) {
+    uint8_t group = kCssPropertyLogicalGroup[property];
+    if (group == 0)
+        return false;
+    bool flowRelative = bitsetTest(kCssPropertyFlowRelative, property);
+    for (uint32_t i = index + 1; i < block->count; ++i) {
+        PrCssProperty held = block->declarations[i].property;
+        if (held == PrCssProperty_Count)
+            continue;
+        CssPropertyList sets = cssIsShorthand(held) ? cssPropertyLonghands(held) : CssPropertyList{&held, 1};
+        for (uint32_t l = 0; l < sets.count; ++l) {
+            if (kCssPropertyLogicalGroup[sets.data[l]] == group &&
+                    bitsetTest(kCssPropertyFlowRelative, sets.data[l]) != flowRelative)
+                return true;
+        }
+    }
+    return false;
+}
+
+// Returns true if the declaration at `index` of the block is to move after the rest once it is set: it, or a longhand
+// that it lists, has a logical property group in which a later declaration has the other mapping logic.
+bool movesLast(const CssDeclarationBlock* block, uint32_t index) {
+    PrCssProperty property = block->declarations[index].property;
+    if (property == PrCssProperty_Count)
+        return false;
+    CssPropertyList sets = cssIsShorthand(property) ? cssPropertyLonghands(property) : CssPropertyList{&property, 1};
+    for (uint32_t l = 0; l < sets.count; ++l) {
+        if (mappedAfter(block, index, sets.data[l]))
+            return true;
+    }
+    return false;
+}
+
+// Moves the declaration at `index` of a mutable block after the rest.
+void moveLast(CssDeclarationBlock* block, uint32_t index) {
+    CssDeclaration declaration = block->declarations[index];
+    CssValueNode* held = block->stored[index];
+    splice(block, index, 1, 0);
+    splice(block, block->count, 0, 1);
+    block->declarations[block->count - 1] = declaration;
+    block->stored[block->count - 1] = held;
+}
+
 // Returns the index of the block's declaration with the same name as `staged`, or the block's count if there is none.
 // `text` holds the name of `staged`.
 uint32_t indexOfName(const CssDeclarationBlock* block, const CssDeclaration& staged, const char* text) {
@@ -624,18 +670,27 @@ uint32_t indexOfName(const CssDeclarationBlock* block, const CssDeclaration& sta
 // (cssom-1/#set-a-css-declaration). A longhand is set at the position where it is listed, so a shared declaration that
 // lists it is first rewritten as its longhands. A shared declaration takes over the longhands that it sets. Their own
 // declarations take its value, and another shared declaration that sets one of them is first rewritten as its
-// longhands.
+// longhands. A declaration that is set moves after the declarations of its logical property group that have the other
+// mapping logic, so that it wins over them as the last one set.
 void setDeclaration(CssDeclarationBlock* block, const CssParser* parser, const CssDeclaration& staged) {
     const CssValuePool* pool = &parser->pool;
     CssValueRun run = cssValuePoolRun(pool, {staged.value, staged.valueCount});
     PrStringView name = {pool->text.data + staged.name, staged.nameSize};
     if (isShared(staged)) {
-        for (uint32_t i = 0; i < block->count; ++i) {
+        // The declarations that move go after the rest in the order in which they are set, and are not visited again.
+        uint32_t moved = 0;
+        for (uint32_t i = 0; i + moved < block->count; ++i) {
             const CssDeclaration& held = block->declarations[i];
-            if (isShared(held) && held.property != staged.property && overlaps(held.property, staged.property))
+            if (isShared(held) && held.property != staged.property && overlaps(held.property, staged.property)) {
                 unshare(block, i--);
-            else if (setBy(held, staged.property))
+            } else if (setBy(held, staged.property)) {
                 storeAt(block, i, run, name, asLonghand(staged, held.property));
+                if (movesLast(block, i)) {
+                    // The declaration that takes the place at `i` is the next to visit.
+                    moveLast(block, i--);
+                    ++moved;
+                }
+            }
         }
     } else if (staged.property != PrCssProperty_Count) {
         uint32_t declarer = declarerOf(block->declarations, block->count, staged.property);
@@ -647,6 +702,10 @@ void setDeclaration(CssDeclarationBlock* block, const CssParser* parser, const C
     if (index == block->count)
         splice(block, index, 0, 1);
     storeAt(block, index, run, name, staged);
+    if (movesLast(block, index)) {
+        moveLast(block, index);
+        index = block->count - 1;
+    }
     if (isShared(staged) && listedBy(block->declarations, block->count, index) == 0)
         eraseDeclaration(block, index);
 }
@@ -697,7 +756,8 @@ bool holds(const CssDeclarationBlock* block, uint32_t index, const CssDeclaratio
 }
 
 // Returns true if setting the parser's `incoming` declarations in the block changes the block. It does if a declaration
-// that they set, or the declaration of a longhand of a shared one, does not already have that value and importance
+// that they set, or the declaration of a longhand of a shared one, does not already have that value and importance, or
+// moves after a declaration of its logical property group with the other mapping logic
 // (cssom-1/#set-a-css-declaration).
 bool incomingChanges(const CssDeclarationBlock* block, const CssParser* parser) {
     const CssValuePool* pool = &parser->pool;
@@ -714,7 +774,8 @@ bool incomingChanges(const CssDeclarationBlock* block, const CssParser* parser) 
         else
             longhands = CssPropertyList{&staged.property, 1};
         for (uint32_t i = 0; i < longhands.count; ++i) {
-            if (!holds(block, declarerOf(cssDeclarations(block), block->count, longhands.data[i]), staged, pool))
+            uint32_t declarer = declarerOf(cssDeclarations(block), block->count, longhands.data[i]);
+            if (!holds(block, declarer, staged, pool) || mappedAfter(block, declarer, longhands.data[i]))
                 return true;
         }
     }
