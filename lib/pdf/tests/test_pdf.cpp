@@ -1,4 +1,5 @@
 #include "pr/arena.h"
+#include "pr/float.h"
 #include "pr/pdf.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -277,7 +278,7 @@ TEST_CASE("pdf: a value writes as syntax that parses back to it") {
     CHECK(written(prPdfValueFromReal(1000000)) == "1000000.0");
     CHECK(written(prPdfValueFromReal(1e-7)) == "0.0000001");
     CHECK(written(prPdfValueFromReal(123.456)) == "123.456");
-    CHECK(written(prPdfValueFromReal(1.0 / 0.0)) == "0.0");
+    CHECK(written(prPdfValueFromReal(kPrF64Infinity)) == "0.0");
     CHECK(written(prPdfValueFromName("Lime Green")) == "/Lime#20Green");
     CHECK(written(prPdfValueFromName("A/B#")) == "/A#2FB#23");
     const uint8_t bytes[] = {'a', '(', ')', '\\', '\r', '\n', 0};
@@ -373,7 +374,7 @@ TEST_CASE("pdf: a number is an integer if it is whole, and a real otherwise") {
     CHECK(written(prPdfValueFromNumber(-12.5)) == "-12.5");
     // Past 2^53 a whole double may stand for several integers, and a number that is not finite is 0.
     CHECK(prPdfValueFromNumber(1e18).kind == PrPdfKind_Real);
-    CHECK(written(prPdfValueFromNumber(1.0 / 0.0)) == "0");
+    CHECK(written(prPdfValueFromNumber(kPrF64Infinity)) == "0");
 }
 
 TEST_CASE("pdf: a builder nests arrays and dictionaries, and copies the names and strings that it is given") {

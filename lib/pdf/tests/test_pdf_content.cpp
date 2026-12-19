@@ -1,4 +1,5 @@
 #include "pr/array.h"
+#include "pr/float.h"
 #include "pr/pdf.h"
 #include "pr/pdf_content.h"
 #include "pr/string.h"
@@ -54,7 +55,7 @@ TEST_CASE("pdf content: operands are separated only where tokens would run toget
     prPdfContentWriteValue(&content, &properties);
     prPdfContentWriteOperator(&content, PrPdfOperator_BDC);
     prPdfContentWriteNumber(&content, -0.5);
-    prPdfContentWriteNumber(&content, 1.0 / 0.0);
+    prPdfContentWriteNumber(&content, kPrF64Infinity);
     prPdfContentWriteOperator(&content, PrPdfOperator_Td);
     prPdfContentWriteOperator(&content, PrPdfOperator_EMC);
     CHECK(prTextBufferView(&content) ==
