@@ -16,6 +16,7 @@ pr_library(core INCLUDE include
     src/file_path.cpp
     src/pixels.cpp
     src/random.cpp
+    src/stack_trace.cpp
     src/status.cpp
     src/string_ops.cpp
     src/raw_string.cpp
@@ -120,6 +121,7 @@ if (WIN32)
     target_sources(pr_core PRIVATE
         backends/windows/src/core_windows_environment.cpp
         backends/windows/src/core_windows_fail.cpp
+        backends/windows/src/core_windows_stack_trace.cpp
         backends/windows/src/core_windows_random.cpp
         backends/windows/src/core_windows_stdio.cpp
         backends/windows/src/core_windows_thread.cpp
@@ -127,12 +129,13 @@ if (WIN32)
         backends/windows/src/core_windows_vmem.cpp
     )
     pr_headers(pr_core PUBLIC backends/windows/include)
-    # BCryptGenRandom, which the random bytes read, and DbgHelp, which names the functions of a failure's stack.
+    # BCryptGenRandom, which the random bytes read, and DbgHelp, which names the functions of a stack trace.
     target_link_libraries(pr_core PRIVATE bcrypt dbghelp)
 elseif (UNIX)
     target_sources(pr_core PRIVATE
         backends/posix/src/core_posix_environment.cpp
         backends/posix/src/core_posix_fail.cpp
+        backends/posix/src/core_posix_stack_trace.cpp
         backends/posix/src/core_posix_random.cpp
         backends/posix/src/core_posix_stdio.cpp
         backends/posix/src/core_posix_thread.cpp

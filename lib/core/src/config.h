@@ -32,6 +32,9 @@
 #if defined(PR_PLATFORM_FAIL) != defined(PR_PLATFORM_CRASH_HANDLER)
 #error "PR_PLATFORM_FAIL and PR_PLATFORM_CRASH_HANDLER are defined together or not at all"
 #endif
+#if defined(PR_PLATFORM_STACK_TRACE_WRITE) != defined(PR_PLATFORM_STACK_TRACE_WRITE_THREADS)
+#error "PR_PLATFORM_STACK_TRACE_WRITE and PR_PLATFORM_STACK_TRACE_WRITE_THREADS are defined together or not at all"
+#endif
 #if defined(PR_PLATFORM_THREAD_START) != defined(PR_PLATFORM_THREAD_JOIN)
 #error "PR_PLATFORM_THREAD_START and PR_PLATFORM_THREAD_JOIN are defined together or not at all"
 #endif
@@ -132,6 +135,17 @@
 #include "pr/core_posix_fail.h"
 #define PR_PLATFORM_FAIL(message, file, line) prCorePosixFailed(message, file, line)
 #define PR_PLATFORM_CRASH_HANDLER() prCorePosixCrashHandler()
+#endif
+
+// The default stack traces, from Windows or POSIX, if the build binds none.
+#if !defined(PR_PLATFORM_STACK_TRACE_WRITE) && defined(PR_CORE_WINDOWS_TARGET)
+#include "pr/core_windows_stack_trace.h"
+#define PR_PLATFORM_STACK_TRACE_WRITE(skip) prCoreWindowsStackTraceWrite(skip)
+#define PR_PLATFORM_STACK_TRACE_WRITE_THREADS() prCoreWindowsStackTraceWriteThreads()
+#elif !defined(PR_PLATFORM_STACK_TRACE_WRITE) && defined(PR_CORE_POSIX_TARGET)
+#include "pr/core_posix_stack_trace.h"
+#define PR_PLATFORM_STACK_TRACE_WRITE(skip) prCorePosixStackTraceWrite(skip)
+#define PR_PLATFORM_STACK_TRACE_WRITE_THREADS() prCorePosixStackTraceWriteThreads()
 #endif
 
 // The default threads, mutexes and conditions, if the build binds none. A build without threads

@@ -6,6 +6,7 @@
 #include "tools/harness/test_main.h"
 
 #include "pr/assert.h"
+#include "pr/stack_trace.h"
 
 #define DOCTEST_CONFIG_IMPLEMENT
 #include "doctest/doctest.h"
@@ -38,10 +39,10 @@ struct RunEnd {
 
 std::vector<RunEnd> gRunEnds;
 
-// Ends the run once a test case takes longer than PR_TEST_CASE_TIMEOUT seconds, after naming the case on standard
-// error, so that a case that hangs is reported as itself rather than as its binary's time running out. A run without
-// the variable, or with 0, gives cases as long as they take, as a run under a debugger needs. The time is the whole
-// case's, with all of its subcases.
+// Ends the run once a test case takes longer than PR_TEST_CASE_TIMEOUT seconds, after naming the case and writing the
+// stacks of the other threads on standard error, so that a case that hangs is reported as itself, with where it waits
+// or spins, rather than as its binary's time running out. A run without the variable, or with 0, gives cases as long as
+// they take, as a run under a debugger needs. The time is the whole case's, with all of its subcases.
 struct Watchdog : doctest::IReporter {
     using SteadyClock = std::chrono::steady_clock;
 
@@ -84,6 +85,8 @@ struct Watchdog : doctest::IReporter {
             std::fflush(stdout);
             std::fprintf(stderr, "\nTIMEOUT: the test case \"%s\" ran longer than %g seconds (PR_TEST_CASE_TIMEOUT)\n",
                 name.c_str(), seconds);
+            std::fflush(stderr);
+            prStackTraceWriteThreads();
             std::fflush(stderr);
             std::_Exit(3);
         }
