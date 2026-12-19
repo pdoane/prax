@@ -1,0 +1,101 @@
+<!doctype html>
+<!--
+  Draws the pages of pdf.js's reftests with pdf.js's library, the references of Prax's pdfjs suite
+  (compare/pdfjs.py): capture.html?<shard>. The page reads its work from /config?<shard>: the
+  library's URLs, and the entries to draw, each a file with the pages to draw of it. It draws each
+  page as pdf.js's reftest driver draws an eq test (test/driver.js), at the scale that the work
+  gives, and posts it as a PNG. Before each file and each page it posts where it is, so that the
+  runner can tell which page hangs, and it posts what pdf.js could not draw.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>pdf.js references</title>
+</head>
+<body>
+<script type="module">
+  const shard = location.search.slice(1);
+  const config = await (await fetch("/config?" + shard)).json();
+  const pdfjs = await import(config.library);
+  pdfjs.GlobalWorkerOptions.workerSrc = config.worker;
+
+  function post(path, query, body) {
+    const search = new URLSearchParams({ shard, ...query });
+    return fetch(path + "?" + search, { method: "POST", body: body ?? "" });
+  }
+
+  // Whether `page`, counted from 0, is one of the entry's pages.
+  function drawn(entry, page) {
+    if (page < entry.first || page > entry.last)
+      return false;
+    return !entry.skip.some(([first, last]) => page >= first && page <= last);
+  }
+
+  // The canvas is opaque, as the driver's is, and every page is drawn over the white that pdf.js fills it with.
+  const canvas = document.createElement("canvas");
+
+  async function draw(doc, entry, number) {
+    const page = await doc.getPage(number);
+    // The driver's viewport and output scale, multiplied into one scale: a viewport of `scale` pixels to the point,
+    // within the driver's largest canvas.
+    let viewport = page.getViewport({ scale: config.scale });
+    const largest = Math.max(viewport.width, viewport.height);
+    if (Math.floor(largest) > config.largest)
+      viewport = page.getViewport({ scale: config.scale * config.largest / largest });
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+    const context = canvas.getContext("2d", { alpha: false });
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const intent = entry.print ? "print" : "display";
+    await page.render({
+      canvas,
+      viewport,
+      intent,
+      optionalContentConfigPromise: doc.getOptionalContentConfig({ intent }),
+    }).promise;
+    page.cleanup();
+    return new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  }
+
+  // Each load draws one entry, the first that the shard has yet to finish, and loads the page again for the next, so
+  // that nothing of one file outlives it: a document is never destroyed in place.
+  const entry = config.entries[0];
+  if (!entry) {
+    await post("/done", {});
+  } else {
+    await post("/start", { id: entry.id, page: -1 });
+    let doc = null;
+    try {
+      doc = await pdfjs.getDocument({
+        url: entry.url,
+        password: entry.password ?? undefined,
+        cMapUrl: config.cmaps,
+        iccUrl: config.iccs,
+        standardFontDataUrl: config.standardFonts,
+        wasmUrl: config.wasm,
+        disableRange: true,
+        disableStream: true,
+        useSystemFonts: false,
+        enableHWA: false,
+        enableWebGPU: false,
+        disableWorkerRendering: true,
+      }).promise;
+    } catch (error) {
+      await post("/failed", { id: entry.id, page: -1 }, String(error));
+    }
+    for (let page = entry.first; doc && page < doc.numPages && page <= entry.last; ++page) {
+      if (!drawn(entry, page))
+        continue;
+      await post("/start", { id: entry.id, page });
+      try {
+        await post("/page", { id: entry.id, page }, await draw(doc, entry, page + 1));
+      } catch (error) {
+        await post("/failed", { id: entry.id, page }, String(error));
+      }
+    }
+    await post("/finished", { id: entry.id });
+    location.reload();
+  }
+</script>
+</body>
+</html>

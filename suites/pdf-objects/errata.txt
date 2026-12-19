@@ -1,0 +1,246 @@
+# The cases of the pdf-objects suite in which lib/pdf is right and qpdf is wrong, each with why, argued from ISO
+# 32000-2. An entry is its keys, then its sentence on indented lines, and the entries are sorted by their first key.
+
+pdf.js-links/bug1393476.pdf
+pdf.js-links/issue7496.pdf
+qpdf/append-page-content-damaged.pdf
+qpdf/append-xref-loop.pdf
+qpdf/issue-149.pdf
+    The file writes an object number at two generations, and qpdf keeps both, or only the higher if an update writes
+    the lower. ISO 32000-2, 7.5.4 and 7.3.10: an object number has one entry in the cross-reference data, with one
+    generation, and an object is identified by both. lib/pdf keeps the newest definition only.
+
+pdf.js-links/bug1723568.pdf
+pdf.js/issue17069.pdf
+    qpdf decrypts the /Contents of a signature dictionary in an encrypted file. ISO 32000-2, 7.6.2, leaves a
+    signature's /Contents unencrypted, and lib/pdf's reading of it is the DER of a PKCS #7 signature, as /SubFilter
+    says it is (12.8.3.3).
+
+pdf.js-links/bug808084.pdf
+pdf.js-links/issue11678.pdf
+    qpdf gives up on a damaged object, after a run of tokens that begin no value or at a stray delimiter, and makes
+    the whole object null. ISO 32000-2, 7.3.7, makes a dictionary its pairs of a key and a value, and the pairs
+    before the damage are well formed. lib/pdf keeps what parsed, as it does for every damaged object.
+
+pdf.js-links/ibwa-bad.pdf
+    The startxref offset misses the first page's cross-reference table by two bytes, and both readers rebuild.
+    qpdf's rebuild does not look inside object streams, so it loses every object that one holds. ISO 32000-2, 7.5.7,
+    defines the objects of an object stream by its header, and lib/pdf's rebuild reads each object stream that it
+    finds.
+
+pdf.js-links/issue13783.pdf
+qpdf/issue-1503.pdf
+    qpdf gives up on damaged objects and makes them null, then repairs the page tree around them: it drops the kids that
+    are not pages, rewrites /Kids, /Count and /Parent, and sets a default /MediaBox. ISO 32000-2, 7.3.7, makes a
+    dictionary its pairs of a key and a value, of which those before the damage are well formed, and 7.3 and 7.5 define
+    a file's objects as what its bytes say. The page tree's repairs are document repairs, which lib/pdf's file layer
+    does not make.
+
+pdf.js-links/issue14269.pdf
+    The file's cross-reference data is in streams alone, and its startxref is wrong, so both readers rebuild. qpdf
+    takes the trailer from the cross-reference stream with the lowest object number, whose /ID is the original
+    file's. ISO 32000-2, 7.5.6 and 7.5.8.2, make the newest section's dictionary the file's trailer, and lib/pdf
+    takes the last in the file, which the /Prev chains lead back from.
+
+pdf.js-links/issue1536.pdf
+pdf.js-links/issue15833.pdf
+pdf.js-links/issue2098.pdf
+pdf.js/bug1795263.pdf
+pdf.js/helloworld-bad.pdf
+pdf.js/issue1293r.pdf
+pdf.js/issue15150.pdf
+pdf.js/issue17554.pdf
+pdf.js/issue6069.pdf
+pdf.js/mesh_shading_empty.pdf
+pdf.js/operator-in-TJ-array.pdf
+pdf.js/operator_list_cycle.pdf
+pdf.js/poppler-91414-0-53.pdf
+pdf.js/poppler-91414-0-54.pdf
+pdf.js/xobject-image.pdf
+qpdf/bad22.pdf
+qpdf/bad23.pdf
+qpdf/object-stream-length-loop.pdf
+veraPDF/PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t03-fail-a.pdf
+veraPDF/PDF_A-4/6.1 File structure/6.1.6 Stream objects/6.1.6.1 General/veraPDF test suite 6-1-6-1-t01-fail-a.pdf
+veraPDF/PDF_A-4/6.2 Graphics/6.2.2 Content streams/veraPDF test suite 6-2-2-t04-fail-a.pdf
+    qpdf keeps the end-of-line marker before endstream in the data of a stream whose /Length is wrong. ISO 32000-2,
+    7.3.8.1 and Table 5, put an end-of-line marker after the data and before endstream, outside the stream's length and
+    its data, so a reading that finds the data's end at endstream ends it before that marker, as lib/pdf does.
+
+pdf.js-links/issue15577.pdf
+pdf.js/bug1250079.pdf
+qpdf/bad16.pdf
+    qpdf rejects the file's only trailer, which is damaged or whose /Root names no object, and makes a trailer of
+    the catalog alone. ISO 32000-2, 7.5.5, makes the trailer's entries the file's, and the entries that parse stand.
+    lib/pdf keeps them, among them an array that the dictionary's end closes and an /ID whose string runs to the end
+    of the file. If /Root names no object, which is null (7.3.10), lib/pdf finds the catalog by its type.
+
+pdf.js-links/issue15803.pdf
+pdf.js/bug1980958.pdf
+pdf.js/issue5334.pdf
+pdf.js/outline_goto_action.pdf
+pdf.js/outlines_for_editor.pdf
+qpdf/bad-direct-root.pdf
+qpdf/catalgg.pdf
+    qpdf repairs the catalog and the page tree as it reads: it sets /Type /Catalog and /Type /Page, a default
+    /MediaBox and an empty /Resources where the file has none or other values. Those are document repairs. ISO
+    32000-2, 7.3 and 7.5, define a file's objects as what its bytes say, and lib/pdf's file layer gives them so.
+
+pdf.js-links/issue19510.pdf
+    Object 9 is a content stream that the cross-reference stream's row lists at its offset; the cross-reference
+    stream's own /Length refers to it. qpdf loses the object; ISO 32000-2, 7.5.8.3, makes the row the object's
+    location, and lib/pdf reads it there.
+
+pdf.js-links/issue20872.pdf
+    A form's /BBox holds integers too large for 64 bits, and qpdf drops the object. ISO 32000-2, 7.3.3, makes a
+    number an integer or a real, and the array is a well-formed array of numbers; lib/pdf reads those integers as
+    reals, as the bounding box expects.
+
+pdf.js-links/issue6549.pdf
+pdf.js-links/issue8895.pdf
+qpdf/png-filters-1-column.pdf
+qpdf/png-filters-no-columns.pdf
+    The PNG predictor's rows here, under the stream's /Columns and /Colors, carry filter types past 4. ISO 32000-2,
+    7.4.4.4, takes the PNG predictors from the PNG specification, which defines filter types 0 to 4 only and makes
+    any other an error. lib/pdf reports the data as damaged after the rows that decode; qpdf copies the rows with
+    unknown types through unfiltered and pads the last row, which is data the file does not hold.
+
+pdf.js-links/issue6692.pdf
+qpdf/bad21.pdf
+qpdf/name-pound-images.pdf
+qpdf/pound-in-name.pdf
+    A number sign in a name is not followed by two hexadecimal digits. ISO 32000-2, 7.3.5, defines #xx only for two
+    hexadecimal digits; lib/pdf keeps the number sign as itself and reports the damage, where qpdf writes a NUL
+    byte, which 7.3.5 forbids in a name.
+
+pdf.js-links/issue7303.pdf
+    The file is an unencrypted file with an encrypted update appended. qpdf decrypts the strings of the first part's
+    cross-reference stream, object 95, and leaves the /ITXT string of the update's object 8 encrypted. ISO 32000-2,
+    7.6.2, leaves a cross-reference stream unencrypted and encrypts every string of an indirect object of an encrypted
+    file; lib/pdf decrypts /ITXT to the version of iText, 2.1.7, that wrote the update.
+
+pdf.js-links/issue9462.pdf
+    Object 340's /Length is short of its data, and the cross-reference stream gives object 341 an offset inside that
+    data, where no object starts. qpdf reads object 340 before object 341 sends it to rebuild the cross-reference
+    data, takes the wrong offset for an object that starts before 340's endstream, and makes 340's data empty. ISO
+    32000-2, 7.5.8.3, makes the offset of a row where its object begins, so the row is wrong, and 7.3.8.1 makes a
+    stream's data the bytes between stream and endstream. lib/pdf rebuilds the data as the file opens, and reads 340's
+    font program up to its endstream.
+
+pdf.js-links/issue9552.pdf
+pdf.js/Brotli-Prototype-FileA.pdf
+pdf.js/REDHAT-1531897-0.pdf
+pdf.js/bug1011159.pdf
+pdf.js/bug1020226.pdf
+pdf.js/bug1811668_reduced.pdf
+pdf.js/issue15590.pdf
+pdf.js/issue16091.pdf
+pdf.js/issue18986.pdf
+pdf.js/issue4573.pdf
+pdf.js/issue9105_other.pdf
+pdf.js/issue9418.pdf
+pdf.js/poppler-395-0-fuzzed.pdf
+pdf.js/poppler-742-0-fuzzed.pdf
+pdf.js/poppler-85140-0.pdf
+pdf.js/poppler-937-0-fuzzed.pdf
+qpdf/inspect.pdf
+qpdf/issue-100.pdf
+qpdf/issue-101.pdf
+qpdf/issue-119.pdf
+qpdf/issue-120.pdf
+qpdf/issue-141a.pdf
+qpdf/issue-141b.pdf
+qpdf/issue-143.pdf
+qpdf/issue-146.pdf
+qpdf/issue-148.pdf
+qpdf/issue-150.pdf
+qpdf/issue-335a.pdf
+qpdf/issue-99.pdf
+qpdf/issue-99b.pdf
+qpdf/minimal-linearize-pass1.pdf
+    qpdf gives no reading of the file: it cannot find a trailer while it recovers, or a catalog or page tree it
+    requires, or fails internally. ISO 32000-2, 7.3 and 7.5, define the file's objects by their syntax and the
+    cross-reference data, and lib/pdf, which recovers from damage that the specification leaves undefined, reads the
+    objects without a page tree.
+
+pdf.js/auth-event-ef-open.pdf
+    The file encrypts its embedded files alone, by a crypt filter whose /AuthEvent is /EFOpen, and qpdf asks for the
+    password to open the file. ISO 32000-2, 7.6.5, Table 25, asks for it as an embedded file is opened, so lib/pdf
+    opens the file without it, as pdf.js's test expects, and reports that the embedded file needs it.
+
+pdf.js/crypt_filters.pdf
+    qpdf decrypts a stream whose /Crypt filter names no filter, and an embedded file of a file whose /EFF is
+    /Identity, by /StmF. ISO 32000-2, 7.4.10, makes a /Crypt filter without /Name the Identity filter, and 7.6.5,
+    Table 27, decrypts embedded files by /EFF, so lib/pdf leaves both as they are, which is their plain text.
+
+pdf.js/issue1045.pdf
+pdf.js/issue3323.pdf
+pdf.js/issue3566.pdf
+qpdf/issue-117.pdf
+    An object's body is a malformed token such as 20184endobj, and qpdf reads it as a string. ISO 32000-2, 7.3.4,
+    writes a string between parentheses or angle brackets, and 7.2.3 makes such a run of regular characters one
+    token, which is not a number or a keyword. lib/pdf reads the object as damaged, and null.
+
+pdf.js/issue11549_reduced.pdf
+qpdf/bad20.pdf
+qpdf/bad29.pdf
+qpdf/bad36.pdf
+qpdf/indirect-r-arg.pdf
+qpdf/reserved-objects.pdf
+    qpdf invents a key /QPDFFakeN for each value that stands where a key belongs. ISO 32000-2, 7.3.7: a dictionary's
+    keys are names that the file writes, and a value where a key belongs is no entry. lib/pdf skips the stray value.
+
+pdf.js/issue15716.pdf
+    The table lists objects 1000 and 1001 past the trailer's /Size of 8, and objects 10 to 13 too. qpdf drops 1000 and
+    1001 alone, since their numbers exceed a third of the file's length. No clause of ISO 32000-2 gives that bound, and
+    its Table 15 would make every object past /Size missing, 10 to 13 among them. lib/pdf reads every object that the
+    table lists, as qpdf does below its bound, since files that understate /Size are common (pr/pdf_file.h).
+
+pdf.js/issue17147.pdf
+    A hybrid file whose startxref is wrong. qpdf's recovery keeps the table's free entries for objects 12 to 21 and
+    drops them; the trailer's /XRefStm names a cross-reference stream that gives them in an object stream, which a
+    reader of PDF 1.5 or later uses (ISO 32000-2, 7.5.8.4). lib/pdf's rebuild finds them there.
+
+pdf.js/issue19484_1.pdf
+pdf.js/issue19484_2.pdf
+    The encryption dictionary of algorithm 4 gives /Length 40 and a crypt filter of /V2, and qpdf finds no password
+    that opens it. ISO 32000-2, Table 20, gives the key's length by /Length, and the file opens with the empty user
+    password at 40 bits, as pdf.js opens it.
+
+pdf.js/poppler-90-0-fuzzed.pdf
+    The table's entry for object 193 holds object 142, so the cross-reference data is rebuilt. The file defines
+    objects 128 and 142 twice, and in the rebuilt data the later definitions supersede the earlier, as an update's
+    do (ISO 32000-2, 7.5.6). qpdf's rebuild takes the later definitions too, but qpdf keeps the earlier objects that
+    it had read before it rebuilt, so its reading depends on the order in which it resolves objects.
+
+pdf.js/saslprep-r6.pdf
+    qpdf does not prepare a password of revision 6 by SASLprep, and the manifest's password does not open the file
+    as it is. ISO 32000-2, 7.6.4.3.3, algorithm 2.A, prepares it by SASLprep (RFC 4013), which maps the soft hyphen
+    to nothing and the feminine ordinal to a, and the prepared password opens the file.
+
+qpdf/eof-reading-token.pdf
+    Object 13, in an object stream, is a literal string that the stream's data ends inside, and qpdf makes it null.
+    ISO 32000-2, 7.5.7, ends the object with the stream's data, and 7.3.4.2 makes the bytes after the left
+    parenthesis the string's. lib/pdf keeps the string and reports the damage.
+
+qpdf/fuzz-16214.pdf
+    qpdf reads the cross-reference data that startxref leads to, then rebuilds. Its rebuild keeps that data's
+    entries of compressed objects, and the objects that it had read already. So its object 5 and its trailer are the
+    cross-reference stream at startxref, where the object stream and the newest trailer later in the file supersede
+    them (ISO 32000-2, 7.5.6). Its objects 8 and 12 are null, in streams that do not decode or are not object
+    streams (7.5.7), and it gives up on object 15. qpdf also invents /QPDFFake1 and sets /Type in the catalog, and
+    keeps the end-of-line marker before endstream in object 21's data, as other entries record (7.3.7 and 7.3.8.1).
+
+veraPDF/Isartor test files/PDFA-1b/6.1 File structure/6.1.7 Stream objects/isartor-6-1-7-t04-fail-a.pdf
+veraPDF/Isartor test files/PDFA-1b/6.1 File structure/6.1.7 Stream objects/isartor-6-1-7-t04-fail-b.pdf
+veraPDF/Isartor test files/PDFA-1b/6.1 File structure/6.1.7 Stream objects/isartor-6-1-7-t04-fail-c.pdf
+veraPDF/PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t04-fail-a.pdf
+veraPDF/PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t04-fail-b.pdf
+veraPDF/PDF_A-2b/6.1 File structure/6.1.7.1 General/veraPDF test suite 6-1-7-1-t04-fail-c.pdf
+veraPDF/PDF_A-4/6.1 File structure/6.1.6 Stream objects/6.1.6.1 General/veraPDF test suite 6-1-6-1-t02-fail-a.pdf
+veraPDF/PDF_A-4/6.1 File structure/6.1.6 Stream objects/6.1.6.1 General/veraPDF test suite 6-1-6-1-t02-fail-b.pdf
+veraPDF/PDF_A-4/6.1 File structure/6.1.6 Stream objects/6.1.6.1 General/veraPDF test suite 6-1-6-1-t02-fail-c.pdf
+veraPDF/PDF_UA-1/7.5 Tables/7.5-t01-fail-c.pdf
+    The stream has /F, so its data is in an external file. ISO 32000-2, 7.3.8.2, Table 5: if /F is present, the
+    bytes between stream and endstream shall be ignored. lib/pdf gives no data and reports the external file as not
+    supported; qpdf hashes the bytes in the file.

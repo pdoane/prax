@@ -17,7 +17,10 @@ SOURCE = os.path.join(dev.ROOT, "compare")
 
 def build(targets, prax=()):
     """Builds and installs Prax, then builds `targets` of this project against the installed package, and `prax`, the
-    programs of Prax's release build that the comparisons run whole."""
+    programs of Prax's release build that the comparisons run whole. Nothing is built for comparisons that run no
+    program of either, as one that runs only another implementation's does."""
+    if not targets and not prax:
+        return
     downloads = "-DPR_DOWNLOAD_DIR=" + os.path.join(dev.ROOT, "third_party", "downloads")
     if dev.WINDOWS:
         builds.msvc_environment(ROOT)

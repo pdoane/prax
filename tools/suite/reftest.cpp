@@ -3,16 +3,21 @@
 //
 // `--render <settings>` renders as a suite's settings say (tools/suite/suite_render.h), `--shaper <name>` shapes text
 // with the shaper of lib/text that it names, the default shaper otherwise, and `--hinting <name>` hints fonts as it
-// names with the default hinter, none by default. A case's input is lines: the document; its reference, a PNG or
-// another document; the size to render at, `<width>x<height>`, or `-` for the reference PNG's size; where to write the
-// render, the reference and their difference, each `-` for nowhere; and, optionally, when an animation is rendered: a
-// time in seconds for an SVG document, and a frame, counted from the in point, for a Lottie animation.
+// names with the default hinter, none by default. A case's input is lines: the document; its reference, an image or
+// another document; the size to render at, `<width>x<height>`, or `-` for the reference image's size; where to write
+// the render, the reference and their difference, each `-` for nowhere; and, optionally, when an animation is rendered:
+// a time in seconds for an SVG document, and a frame, counted from the in point, for a Lottie animation; or for a PDF
+// file, the index of the page to render, from zero, and, optionally, the password that opens the file, which may be
+// empty, and `print` to draw the page for print rather than for display.
 //
 // The cpu backend renders a document according to its type. lib/svg renders an SVG, as a standalone document or as an
 // image if the settings say so. lib/lottie renders a Lottie animation (`.json`, or a dotLottie archive's first
 // animation) over the settings' background, fitted to the size as its players fit it. Its text is set in the settings'
-// fonts, or in the system's without settings. A PNG is a render made elsewhere, such as a page that pr_shell captured
-// (--screenshot), and must have the requested size. A type that the engine does not render returns NotSupported.
+// fonts, or in the system's without settings. lib/pdf renders a page of a PDF file over the settings' background,
+// stretched to the size, as PDFium's test renderer stretches a page to its bitmap. An image, a PNG or a WebP file, is a
+// render made elsewhere, such as a page that pr_shell captured (--screenshot) or pdf.js drew, and must have the
+// requested size. A type that the engine does not render returns NotSupported. A reference image is composited over the
+// background if the settings say so.
 //
 // The answer holds the status; the image corpora's figures (draw/tests/compare.h); WPT's figures, which are the largest
 // channel difference and the number of pixels that differ; whether the reference draws anything at all; and the number
@@ -34,6 +39,9 @@
 #include "pr/image_texture_source.h"
 #include "pr/lottie.h"
 #include "pr/lottie_archive.h"
+#include "pr/pdf_document.h"
+#include "pr/pdf_draw.h"
+#include "pr/pdf_file.h"
 #include "pr/string_ops.h"
 #include "pr/svg.h"
 #include "pr/svg_glyph.h"
@@ -71,8 +79,13 @@ struct Image {
     std::vector<uint8_t> rgba;          // straight
 };
 
-// Reads the PNG at `path` as straight RGBA. Returns false if it cannot be read.
-bool readPng(const PrImageCodecSet* imageCodec, const std::string& path, Image* out) {
+// Returns true if the file at `path` is an image, a render made elsewhere, by its extension.
+bool isImage(const std::string& path) {
+    return path.ends_with(".png") || path.ends_with(".webp");
+}
+
+// Reads the image at `path` as straight RGBA. Returns false if it cannot be read.
+bool readImage(const PrImageCodecSet* imageCodec, const std::string& path, Image* out) {
     const PrBlobSource* source = prFileSource(systemFiles(), path.c_str());
     PrImageDecoder* decoder = prImageDecoderCreate(imageCodec);
     bool ok = prImageDecoderOpen(decoder, source, nullptr) == PrStatus_Ok;
@@ -88,6 +101,21 @@ bool readPng(const PrImageCodecSet* imageCodec, const std::string& path, Image* 
     }
     prImageDecoderDestroy(decoder);
     return ok;
+}
+
+// Composites the straight RGBA of `image` over `background`, where the image is not opaque.
+void compositeOver(Image* image, PrColor background) {
+    float under[3] = {background.r, background.g, background.b};
+    for (size_t i = 0; i + 3 < image->rgba.size(); i += 4) {
+        float alpha = float(image->rgba[i + 3]) / 255;
+        float a = alpha + background.a * (1 - alpha);
+        for (size_t c = 0; c < 3; ++c) {
+            float color = float(image->rgba[i + c]) / 255;
+            float mixed = a > 0 ? (color * alpha + under[c] * background.a * (1 - alpha)) / a : 0;
+            image->rgba[i + c] = uint8_t(std::lround(std::fmin(std::fmax(mixed, 0.0f), 1.0f) * 255));
+        }
+        image->rgba[i + 3] = uint8_t(std::lround(a * 255));
+    }
 }
 
 bool writePng(const std::string& path, const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height) {
@@ -319,25 +347,73 @@ PrStatus recordLottie(const PrCompressCodecSet* compressCodec, const PrImageCode
     return PrStatus_Ok;
 }
 
+// Records page `page` of the PDF file at `path`, opened with `password`, over the suite's background, stretched to
+// `width` by `height`, for `intent`.
+PrStatus recordPdf(const PrCompressCodecSet* compressCodec, const PrImageCodecSet* imageCodec, PrTextureCache* textures,
+        const SuiteRender& suite, const std::string& path, PrStringView password, PrPdfIntent intent, float width,
+        float height, uint32_t page, PrDrawList* list) {
+    PrTextBuffer source = {};
+    if (!harnessReadFile(&source, path.c_str()))
+        return PrStatus_NotFound;
+    PrStringView view = prTextBufferView(&source);
+    const PrBlob* bytes = prBlobCopy(PrByteView{reinterpret_cast<const uint8_t*>(view.data), view.size});
+    prTextBufferReset(&source);
+    PrPdfFileOptions fileOptions = prPdfFileOptionsDefault();
+    fileOptions.password = password;
+    PrPdfFile* file = nullptr;
+    PrStatus status = prPdfFileCreate(bytes, compressCodec, &fileOptions, &file);
+    prBlobRelease(bytes);
+    PrPdfDocument* document = nullptr;
+    PrPdfDocumentOptions documentOptions = prPdfDocumentOptionsDefault();
+    documentOptions.fonts = suite.fonts;
+    if (status == PrStatus_Ok)
+        status = prPdfDocumentCreate(file, &documentOptions, &document);
+    if (status == PrStatus_Ok && page >= prPdfDocumentPageCount(document))
+        status = PrStatus_OutOfRange;
+    if (status == PrStatus_Ok) {
+        PrPdfPage shown = prPdfDocumentPage(document, page);
+        PrVec2 extent = prPdfPageExtent(&shown);
+        prDrawListClearRect(list, PrRect{0, 0, width, height}, suite.background);
+        prDrawListPushTransformAffine2(list, PrAffine2{
+            extent.x > 0 ? width / extent.x : 1, 0, 0, extent.y > 0 ? height / extent.y : 1, 0, 0,
+        });
+        PrPdfDrawOptions options = prPdfDrawOptionsDefault();
+        options.codec = imageCodec;
+        options.textures = textures;
+        options.intent = intent;
+        prPdfPageDraw(document, page, &options, list);
+        prDrawListPopTransform(list);
+    }
+    prPdfDocumentDestroy(document);
+    prPdfFileDestroy(file);
+    return status;
+}
+
 // Renders the document onto transparent pixels of the given size, as straight RGBA. `time` is a time in seconds for an
-// SVG document, and a frame for a Lottie animation.
+// SVG document, a frame for a Lottie animation, and a page for a PDF file, which `password` opens and which is drawn
+// for `intent`.
 PrStatus render(PrDrawRenderer* renderer, const PrCompressCodecSet* compressCodec, const PrImageCodecSet* imageCodec,
         PrTextureCache* textures, const SuiteRender& suite, PrTextShaper* shaper, const std::string& path,
-        uint32_t width, uint32_t height, double time, std::vector<uint8_t>* rgba) {
+        uint32_t width, uint32_t height, double time, PrStringView password, PrPdfIntent intent, std::vector<uint8_t>* rgba) {
     rgba->assign(size_t(width) * height * 4, 0);
-    if (path.ends_with(".png")) {
+    if (isImage(path)) {
         Image image;
-        if (!readPng(imageCodec, path, &image))
+        if (!readImage(imageCodec, path, &image))
             return PrStatus_NotFound;
         if (image.width != width || image.height != height)
             return PrStatus_InvalidData;
         *rgba = std::move(image.rgba);
         return PrStatus_Ok;
     }
-    if (path.ends_with(".json") || path.ends_with(".lottie")) {
+    if (path.ends_with(".json") || path.ends_with(".lottie") || path.ends_with(".pdf")) {
         PrDrawList* list = prDrawListCreate();
-        PrStatus status =
-            recordLottie(compressCodec, imageCodec, textures, suite, shaper, path, float(width), float(height), time, list);
+        PrStatus status = PrStatus_Ok;
+        if (path.ends_with(".pdf"))
+            status = recordPdf(compressCodec, imageCodec, textures, suite, path, password, intent, float(width),
+                float(height), uint32_t(time), list);
+        else
+            status = recordLottie(compressCodec, imageCodec, textures, suite, shaper, path, float(width),
+                float(height), time, list);
         PrPixels pixels{rgba->data(), size_t(width) * 4, {width, height}};
         if (status == PrStatus_Ok)
             status = prDrawRendererRenderPixels(renderer, list, pixels, PrPixelFormat_Bgra8);
@@ -443,14 +519,18 @@ int main(int argc, char** argv) {
                 start = i + 1;
             }
         }
-        if (paths.size() != 6 && paths.size() != 7)
+        if (paths.size() < 6 || paths.size() > 9)
             return 1;
-        double time = paths.size() == 7 ? std::strtod(paths[6].c_str(), nullptr) : 0;
+        double time = paths.size() >= 7 ? std::strtod(paths[6].c_str(), nullptr) : 0;
+        PrStringView password{};
+        if (paths.size() >= 8)
+            password = paths[7];
+        PrPdfIntent intent = paths.size() == 9 && paths[8] == "print" ? PrPdfIntent_Print : PrPdfIntent_Display;
 
         PrTextBuffer out = {};
         Image reference;
         PrStatus status = PrStatus_Ok;
-        if (!paths[1].ends_with(".png")) {
+        if (!isImage(paths[1])) {
             unsigned width = 0;
             unsigned height = 0;
             if (std::sscanf(paths[2].c_str(), "%ux%u", &width, &height) != 2)
@@ -458,11 +538,13 @@ int main(int argc, char** argv) {
             reference.width = width;
             reference.height = height;
             status = render(renderer, compressCodec, imageCodec, textures, suite, textShaper, paths[1], width, height, time,
-                &reference.rgba);
+                password, intent, &reference.rgba);
             if (status != PrStatus_Ok)
                 reference.rgba.clear();
-        } else if (!readPng(imageCodec, paths[1], &reference)) {
+        } else if (!readImage(imageCodec, paths[1], &reference)) {
             status = PrStatus_NotFound;
+        } else if (suite.referencesOverBackground) {
+            compositeOver(&reference, suite.background);
         }
         if (status == PrStatus_Ok && paths[4] != "-")
             writePng(paths[4], reference.rgba, reference.width, reference.height);
@@ -470,7 +552,7 @@ int main(int argc, char** argv) {
         PrClockTime started = prClockNow(systemClock());
         if (status == PrStatus_Ok)
             status = render(renderer, compressCodec, imageCodec, textures, suite, textShaper, paths[0], reference.width,
-                reference.height, time, &rendered);
+                reference.height, time, password, intent, &rendered);
         double ms = prClockNow(systemClock()) - started;
         prTextBufferAppend(&out, "{\"status\":");
         harnessWriteString(&out, prStatusName(status));

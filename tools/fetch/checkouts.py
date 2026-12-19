@@ -11,9 +11,12 @@ reads one directory of each. A checkout fetches only what it lacks, and a file w
 commit names it, is fetched again.
 """
 
+import concurrent.futures
 import contextlib
 import hashlib
+import json
 import os
+import re
 import shutil
 import tempfile
 import urllib.request
@@ -213,6 +216,95 @@ class Zip:
             os.remove(archive)
 
 
+class Links:
+    """The files that a checkout names by URL instead of holding them: each `<name>.link` file in `links`, a directory
+    under third_party, holds the URL of the file `<name>`, which is fetched into `directory`. Their servers have no
+    versions, so each file is pinned by its SHA-256 in `pins`, a file beside this one whose lines are `<digest> <name>`,
+    and only the files that it lists are fetched. `md5s()` returns the MD5 that the checkout records for each file, by
+    name, which says what bytes its tests were written against. Pinning (`pin`) keeps each file that is fetched whole
+    with that MD5, and leaves out each that its server no longer serves, or serves changed."""
+
+    def __init__(self, directory, links, pins, md5s):
+        self.directory = directory
+        self.links = links
+        self.pins = pins
+        self.md5s = md5s
+
+    def urls(self):
+        """Returns the URL of each file that the checkout names, by name."""
+        links = os.path.join(THIRD_PARTY, self.links)
+        out = {}
+        for entry in sorted(os.listdir(links)):
+            if entry.endswith(".link"):
+                with open(os.path.join(links, entry), encoding="utf-8") as f:
+                    out[entry[:-len(".link")]] = archived_original(f.read().strip())
+        return out
+
+    def pinned(self):
+        """Returns the SHA-256 of each pinned file, by name."""
+        with open(os.path.join(os.path.dirname(__file__), self.pins), encoding="utf-8") as f:
+            return dict(reversed(line.split(None, 1)) for line in f.read().splitlines() if line)
+
+    def fetch(self):
+        directory = os.path.join(THIRD_PARTY, self.directory)
+        urls = self.urls()
+        missing = [(name, digest) for name, digest in sorted(self.pinned().items())
+                   if not os.path.exists(os.path.join(directory, name))]
+        if not missing:
+            return
+        print("fetching %d files of %s" % (len(missing), self.directory), flush=True)
+
+        def fetch(entry):
+            name, digest = entry
+            download(urls[name], os.path.join(directory, name), digest)
+
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for _ in pool.map(fetch, missing):
+                pass
+
+    def pin(self):
+        directory = os.path.join(THIRD_PARTY, self.directory)
+        md5s = self.md5s()
+        urls = self.urls()
+        print("pinning %d files of %s" % (len(urls), self.directory), flush=True)
+
+        def pinned(name):
+            path = os.path.join(directory, name)
+            if not os.path.exists(path):
+                try:
+                    downloaded(urls[name], path, timeout=120)
+                except Exception as error:
+                    return name, None, "cannot fetch %s: %s" % (urls[name], error)
+            with open(path, "rb") as f:
+                data = f.read()
+            if hashlib.md5(data).hexdigest() != md5s.get(name):
+                os.remove(path)
+                return name, None, "its MD5 is not the %s that the checkout records" % md5s.get(name)
+            return name, hashlib.sha256(data).hexdigest(), None
+
+        lines = []
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            for name, digest, problem in pool.map(pinned, sorted(urls)):
+                if digest:
+                    lines.append("%s %s\n" % (digest, name))
+                else:
+                    print("left out %s: %s" % (name, problem), flush=True)
+        with open(os.path.join(os.path.dirname(__file__), self.pins), "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        print("pinned %d of %d files" % (len(lines), len(urls)), flush=True)
+
+
+# A capture of the Wayback Machine, whose address serves the capture inside a page of the archive's own.
+WAYBACK = re.compile(r"^(https?://web\.archive\.org/web/\d+)(/https?://.+)$")
+
+
+def archived_original(url):
+    """Returns the address of what `url` names as it was served: for a capture of the Wayback Machine, the address
+    that serves the captured bytes alone, which `if_` after its timestamp asks for."""
+    match = WAYBACK.match(url)
+    return match.group(1) + "if_" + match.group(2) if match else url
+
+
 class Pages:
     """The real pages that the benchmarks read, captured by tools/pages/pages.py."""
 
@@ -226,14 +318,15 @@ class Pages:
 USER_AGENT = "Mozilla/5.0 (compatible; Prax)"
 
 
-def download(url, path, digest=None):
-    """Writes what `url` holds to `path`, through a temporary file, so that a failed download leaves nothing. With a
-    `digest`, what it holds must have that SHA-256."""
+def downloaded(url, path, digest=None, timeout=None):
+    """Writes what `url` holds to `path`, through a temporary file, so that a failed download leaves nothing, or raises
+    why it cannot. With a `digest`, what it holds must have that SHA-256. A `timeout`, in seconds, bounds each wait on
+    the server."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path))
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with os.fdopen(handle, "wb") as out, urllib.request.urlopen(request) as response:
+        with os.fdopen(handle, "wb") as out, urllib.request.urlopen(request, timeout=timeout) as response:
             shutil.copyfileobj(response, out)
         if digest is not None:
             with open(temporary, "rb") as f:
@@ -241,8 +334,16 @@ def download(url, path, digest=None):
             if got != digest:
                 raise ValueError("its SHA-256 is %s, not the pinned %s" % (got, digest))
         os.replace(temporary, path)
-    except Exception as error:
+    except BaseException:
         os.remove(temporary)
+        raise
+
+
+def download(url, path, digest=None):
+    """Writes what `url` holds to `path`, as `downloaded` does, or fails saying why it cannot."""
+    try:
+        downloaded(url, path, digest)
+    except Exception as error:
         dev.fail("cannot fetch %s: %s" % (url, error))
 
 
@@ -364,9 +465,33 @@ SILESIA_FILES = ("dickens", "mozilla", "mr", "nci", "ooffice", "osdb", "reymont"
 # Fred Wang's MathFonts, which holds math fonts as web fonts and Mozilla's MathML torture test, whose formulas stand
 # beside images of TeX's setting of them. The commit is of the site's branch (gh-pages), which holds the built fonts.
 MATHFONTS_COMMIT = "9182b146cb64ac1a5e9cb92a09cd79612ca95d1c"
+# The corpora of the pdf-objects suite, whose objects lib/pdf reads beside qpdf's reading of them: qpdf's own test
+# files, damaged ones among them; pdf.js's test files, with the files that it names by URL; and the veraPDF corpus of
+# PDF/A and PDF/UA files.
+QPDF_COMMIT = "ef1d5e746fff340928cbc8ee4dffe82074abbbc7"
+PDFJS_COMMIT = "93350465316c0a183223700a5ca484596fb61cd1"
+VERAPDF_CORPUS_COMMIT = "bb75f4f0073d9350dfd058c0162a367e6fadf25e"
+# PDFium's pixel tests, which the pdfium suite renders against PDFium's own renders of them.
+PDFIUM_COMMIT = "f9921f2b7843b19d227a0eb829390f74773f9dfd"
+# The Arlington PDF Model, whose TSV files the PDF generator reads.
+ARLINGTON_COMMIT = "cdc485e4238c55bbd6204f6fda31997245d54b71"
 # The Adobe Glyph List and the list of ITC Zapf Dingbats (BSD-3-Clause), whose names the font generator maps to code
 # points.
 AGL_COMMIT = "4036a9ca80a62f64f9de4f7321a9a045ad0ecfd6"
+# Adobe's archive of the AFM files of the standard 14 fonts, with the notice under which Adobe licenses them for any use
+# (MustRead.html), for the PDF fonts generator. The archive has no versions, so its digest pins it.
+CORE14_AFM_URL = "https://download.macromedia.com/pub/developer/opentype/tech-notes/Core14_AFMs.zip"
+CORE14_AFM_DIGEST = "8c892c3c49553cfd2d2a27c4495b4bb12e2875115be7fd127ed3876df19d8654"
+
+# adobe-type-tools/cmap-resources (BSD-3-Clause): the predefined CMaps of the CJK character collections, from which the
+# PDF CMaps generator takes those that ISO 32000-2 predefines (Table 116). The directories are of the newest
+# supplement of each collection.
+CMAP_RESOURCES_COMMIT = "f5cf3bca7fdfeaceb77aa82847e974f2306c20b4"
+CMAP_RESOURCES = ("Adobe-CNS1-7/CMap", "Adobe-GB1-6/CMap", "Adobe-Japan1-7/CMap", "Adobe-Korea1-2/CMap")
+# adobe-type-tools/mapping-resources-pdf (BSD-3-Clause): the CMaps from the CIDs of each CJK character collection to
+# Unicode (Adobe-Japan1-UCS2 and the others), which give a character its text when its font has no ToUnicode (ISO
+# 32000-2, 9.10.2), for the PDF CMaps generator.
+MAPPING_RESOURCES_PDF_COMMIT = "2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5"
 
 UCD = "https://www.unicode.org/Public/17.0.0/ucd/"
 OFL = "https://raw.githubusercontent.com/google/fonts/%s/ofl/" % GOOGLE_FONTS_COMMIT
@@ -644,6 +769,12 @@ def eyeasme():
     return [Files("eyeasme", [(name, EYEASME + name) for name in EYEASME_FILES], digests=EYEASME_FILES)]
 
 
+def pdfjs_md5s():
+    """The MD5 of each of pdf.js's test files, by name, as its test manifest records them."""
+    with open(os.path.join(THIRD_PARTY, "pdf.js", "test", "test_manifest.json"), encoding="utf-8") as f:
+        return {os.path.basename(entry["file"]): entry["md5"] for entry in json.load(f) if "md5" in entry}
+
+
 # The checkouts, by name, each as what it fetches.
 CHECKOUTS = {
     # metadata for code generation.
@@ -851,10 +982,35 @@ CHECKOUTS = {
     "cmark_gfm": lambda: [Git("cmark-gfm", "https://github.com/github/cmark-gfm.git", CMARK_GFM_COMMIT, "test")],
     # ThomasDickey/esctest2: the corpus of the esctest suite, which lib/vterm runs (tools/suite/esctest.py).
     "esctest": lambda: [Git("esctest2", "https://github.com/ThomasDickey/esctest2.git", ESCTEST2_COMMIT, "esctest")],
+    # The corpora of the pdf-objects suite (tools/suite/pdf_objects.py). pdf.js names most of its test files by URL,
+    # and its manifest records the MD5 of each. pdf.js is whole: the pdfjs suite's references are drawn by its library,
+    # built from this checkout (compare/pdfjs.py).
+    "pdf_corpora": lambda: [
+        Git("qpdf", "https://github.com/qpdf/qpdf.git", QPDF_COMMIT, "qpdf/qtest/qpdf"),
+        Git("pdf.js", "https://github.com/mozilla/pdf.js.git", PDFJS_COMMIT),
+        Links("pdf.js-links", "pdf.js/test/pdfs", "pdfjs_links.txt", pdfjs_md5s),
+        Git("veraPDF-corpus", "https://github.com/veraPDF/veraPDF-corpus.git", VERAPDF_CORPUS_COMMIT),
+    ],
+    # PDFium's pixel tests (tools/suite/reftest.py): templates of PDF files and plain files, each beside the PNG of each
+    # page that PDFium renders.
+    "pdfium": lambda: [Git("pdfium", "https://pdfium.googlesource.com/pdfium", PDFIUM_COMMIT, "testing/resources/pixel")],
+    # pdf-association/arlington-pdf-model: every object of PDF, its keys and their types, as TSV files, for the PDF
+    # generator. tsv/latest is the model merged across versions, and the other directories of tsv/ are each version's.
+    "arlington": lambda: [Git("arlington-pdf-model", "https://github.com/pdf-association/arlington-pdf-model.git",
+                              ARLINGTON_COMMIT, "tsv")],
     # adobe-type-tools/agl-aglfn: the Adobe Glyph List, and the names of ITC Zapf Dingbats, for the font generator.
     "agl": lambda: [Files("agl", [
         (name, "https://raw.githubusercontent.com/adobe-type-tools/agl-aglfn/%s/%s" % (AGL_COMMIT, name))
         for name in ("glyphlist.txt", "zapfdingbats.txt", "LICENSE.md")], ("commit", AGL_COMMIT))],
+    # The AFM files of the standard 14 fonts, with Adobe's notice, for the PDF fonts generator.
+    "core14_afm": lambda: [Zip("core14-afm", CORE14_AFM_URL, CORE14_AFM_DIGEST)],
+    # The predefined CMaps and the CMaps of the character collections to Unicode, for the PDF CMaps generator.
+    "cmaps": lambda: [
+        Git("cmap-resources", "https://github.com/adobe-type-tools/cmap-resources.git", CMAP_RESOURCES_COMMIT,
+            *CMAP_RESOURCES),
+        Git("mapping-resources-pdf", "https://github.com/adobe-type-tools/mapping-resources-pdf.git",
+            MAPPING_RESOURCES_PDF_COMMIT, "pdf2unicode"),
+    ],
     # yeslogic/prince-samples: documents written for print, each with the PDF that Prince made of it, which the viewer
     # shows beside the engine's own PDF (tools/viewer/suite_prince.cpp). The repository provides a file without license
     # information only for evaluating Prince, so only the directories whose README licenses both the HTML and its PDF
@@ -872,6 +1028,22 @@ CHECKOUTS = {
                  ("commit", PRINCE_SAMPLES_COMMIT)),
     ],
 }
+
+
+def pin(*names):
+    """Pins anew what the checkouts named fetch without a version of their own, from the pins that name it."""
+    for name in names:
+        if name not in CHECKOUTS:
+            dev.fail("no checkout named %s; one of: %s" % (name, " ".join(CHECKOUTS)))
+        parts = CHECKOUTS[name]()
+        if not any(hasattr(part, "pin") for part in parts):
+            dev.fail("%s has nothing to pin but its commits and versions" % name)
+        # The parts that come before one to pin are what it reads, such as the manifest of a checkout.
+        for part in parts:
+            if hasattr(part, "pin"):
+                part.pin()
+            else:
+                part.fetch()
 
 
 def fetch(*names, pages_args=()):

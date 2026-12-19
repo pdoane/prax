@@ -10,7 +10,7 @@ chapter of SVG 2 (svg2-styling, svg2-painting), whose source is that chapter's f
 that w3c/svgwg holds beside SVG 2 (svg-animations); of a Houdini draft (css-typed-om-1, css-properties-values-api-1),
 whose source is the Overview.bs in its directory of w3c/css-houdini-drafts; or of a W3C
 specification in a repository of its own (uievents, uievents-key, pointerevents, mathml-core, mathml4, accname,
-html-aam, wai-aria), whose source
+html-aam, pdf-aam, wai-aria), whose source
 is its Bikeshed file, or the HTML that ReSpec publishes from, with its includes inlined, where the repository keeps no
 Bikeshed source; or of an Ecma standard that TC39 keeps (ecma262, ecma402), whose source is its ecmarkup, with the
 files that it imports inlined. The source is text as its editors write it, so a match is shown with its section's
@@ -46,13 +46,14 @@ W3C = {"uievents": "main/index.bs", "uievents-key": "gh-pages/index.html", "uiev
        "server-timing": "main/index.bs", "file-api": "main/index.bs", "media-source-2": "main/media-source-respec.html",
        "mse-byte-stream-format-isobmff": "gh-pages/index.html", "mathml-core": "main/spec.html",
        "mathml4": "main/spec.html", "pointerlock-2": "gh-pages/index.html", "accname": "main/accname/index.html",
-       "html-aam": "main/html-aam/index.html", "core-aam": "main/core-aam/index.html", "wai-aria": "main/index.html",
-       "selection-api": "gh-pages/index.html"}
+       "html-aam": "main/html-aam/index.html", "core-aam": "main/core-aam/index.html", "pdf-aam": "main/pdf-aam/index.html",
+       "wai-aria": "main/index.html", "selection-api": "gh-pages/index.html"}
 
 # The repositories of the W3C specifications whose repository is not named for the specification.
 W3C_REPOSITORIES = {"intersection-observer": "IntersectionObserver", "file-api": "FileAPI",
                     "media-source-2": "media-source", "mathml4": "mathml", "pointerlock-2": "pointerlock",
-                    "accname": "aria", "html-aam": "aria", "core-aam": "aria", "wai-aria": "aria"}
+                    "accname": "aria", "html-aam": "aria", "core-aam": "aria", "pdf-aam": "aria",
+                    "wai-aria": "aria"}
 
 # The prefix of an SVG 2 chapter's name: svg2-styling is master/styling.bs, or master/styling.html for a chapter that
 # is not yet in Bikeshed.

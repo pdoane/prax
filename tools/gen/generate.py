@@ -91,6 +91,9 @@ GENERATORS = {
                         + pairs("locale/src", "locale_data", "locale_id_data")),
     "mathml": Generator(("mathml",), pairs("font/src", "font_math_unicode") + pairs("mathml/src", "mathml_dictionary")
                         + pairs("tex/src", "tex_dictionary")),
+    "pdf": Generator(("arlington",), pairs("pdf/src", "pdf_model_data")),
+    "pdf_cmaps": Generator(("cmaps",), pairs("pdf/src", "pdf_cmap_data")),
+    "pdf_fonts": Generator(("core14_afm",), pairs("pdf/src", "pdf_standard_fonts")),
     "svg": Generator(("webref",), files("svg/include/pr", "svg_attribute.h")
                      + pairs("svg/src", "svg_animate_names", "svg_attribute")),
     "time_zone": Generator(("tzdb", "cldr"), files("date_time/include/pr", "time_zones.h")

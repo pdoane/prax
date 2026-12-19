@@ -77,7 +77,7 @@ struct PdfGraphicsState {
 };
 
 // A content stream being written: a page's, or a group's form.
-struct PdfStream {
+struct PdfContentStream {
     PrTextBuffer content{};
     uint32_t object;                    // the form, or the page for a page's stream
     uint32_t structParents;             // its key in the parent tree, if the document is tagged
@@ -127,7 +127,7 @@ struct PdfPending {
 };
 
 // A page as the document holds it.
-struct PdfPage {
+struct WrittenPage {
     uint32_t object;
     uint32_t content;
     uint32_t structParents;
@@ -165,8 +165,8 @@ struct PdfWriter : PrDrawWriter {
     uint32_t pendingCount;
     size_t pendingBytes;
 
-    RawArray<PdfPage> pages;
-    RawArray<PdfStream> streams;        // the streams being written, innermost last
+    RawArray<WrittenPage> pages;
+    RawArray<PdfContentStream> streams;        // the streams being written, innermost last
     uint32_t streamDepth;
 
     RawArray<PdfFont> fonts;
@@ -209,7 +209,7 @@ void reference(PrTextBuffer& out, uint32_t object) {
 
 // Appends the page's box `key`, `box` in px from the page's top left, to a page's dictionary in default user space (ISO
 // 32000-2, 14.11.2), unless the box is empty or is the media box, which a missing box defaults to.
-void appendBox(PrTextBuffer& out, PrStringView key, const PdfPage& page, PrRect box) {
+void appendBox(PrTextBuffer& out, PrStringView key, const WrittenPage& page, PrRect box) {
     if (box.right <= box.left || box.bottom <= box.top)
         return;
     if (box.left == 0 && box.top == 0 && box.right == page.extent.x && box.bottom == page.extent.y)
@@ -466,7 +466,7 @@ void rect(PrTextBuffer& out, PrRect r) {
 }
 
 // Returns a rect of page px in the page's default space, in points with y up.
-PrRect pageRect(const PdfPage& page, PrRect r) {
+PrRect pageRect(const WrittenPage& page, PrRect r) {
     double height = double(page.extent.y);
     return PrRect{
         float(double(r.left) * kPointsPerPx), float((height - double(r.bottom)) * kPointsPerPx),
@@ -477,14 +477,14 @@ PrRect pageRect(const PdfPage& page, PrRect r) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Content
 
-PdfStream& current(PdfWriter& p) {
+PdfContentStream& current(PdfWriter& p) {
     return p.streams.data[p.streamDepth - 1];
 }
 
 // The current stream's content, after the text object that it has open, for an operator that a text object may not hold
 // (ISO 32000-2, 8.2, figure 9).
 PrTextBuffer& content(PdfWriter& p) {
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     if (s.text) {
         prTextBufferAppend(&s.content, "ET\n");
         s.text = false;
@@ -494,7 +494,7 @@ PrTextBuffer& content(PdfWriter& p) {
 
 // Closes the stream's artifact sequence, if it has one open.
 void endArtifact(PdfWriter& p) {
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     if (!s.artifact)
         return;
     prTextBufferAppend(&content(p), "EMC\n");
@@ -505,14 +505,14 @@ void endArtifact(PdfWriter& p) {
 void save(PdfWriter& p) {
     endArtifact(p);
     prTextBufferAppend(&content(p), "q\n");
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     s.saved.push(s.state);
 }
 
 void restore(PdfWriter& p) {
     endArtifact(p);
     prTextBufferAppend(&content(p), "Q\n");
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     s.state = s.saved.last();
     s.saved.pop();
 }
@@ -762,7 +762,7 @@ PrAffine2 toPatternSpace(const PdfWriter& p) {
 // Selects the paint as the fill or the stroke color, unless the stream has it selected, and returns its alpha. A text
 // object may hold the operators, so the stream's text object stays open.
 float selectPaint(PdfWriter& p, const DrawSharedPaint& paint, PrAffine2 transform, bool stroke) {
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     PrTextBuffer& out = s.content;
     if (paint.brush != nullptr) {
         float alpha = 1;
@@ -1115,7 +1115,7 @@ PrAffine2 writtenMatrix(PrAffine2 t) {
 
 // Returns true if the text matrix `next`, as written, has the linear part of the stream's text line matrix, and that
 // part can be inverted, so that a move by Td from the line reaches the origin of `next`.
-bool continuesLine(const PdfStream& s, PrAffine2 next) {
+bool continuesLine(const PdfContentStream& s, PrAffine2 next) {
     PrAffine2 written = writtenMatrix(next);
     const PrAffine2& line = s.line;
     double det = double(line.a) * double(line.d) - double(line.b) * double(line.c);
@@ -1125,7 +1125,7 @@ bool continuesLine(const PdfStream& s, PrAffine2 next) {
 
 // Returns the point (x, y) of the stream's space in the space of its text line, which the text line matrix maps to the
 // stream's space. The line's linear part must be invertible.
-PrDVec2 onLine(const PdfStream& s, double x, double y) {
+PrDVec2 onLine(const PdfContentStream& s, double x, double y) {
     const PrAffine2& l = s.line;
     double dx = x - double(l.e);
     double dy = y - double(l.f);
@@ -1135,7 +1135,7 @@ PrDVec2 onLine(const PdfStream& s, double x, double y) {
 
 // Starts a text line at the origin of the text matrix `next`: by Td from the line before if `next` continues it, and by
 // Tm otherwise. The stream must have a text object open.
-void moveLine(PdfStream& s, PrAffine2 next) {
+void moveLine(PdfContentStream& s, PrAffine2 next) {
     PrTextBuffer& out = s.content;
     if (!continuesLine(s, next)) {
         s.line = writtenMatrix(next);
@@ -1165,7 +1165,7 @@ constexpr double kLineTolerance = 1e-3;
 // between words.
 double charSpacingOf(PdfWriter& p, const PdfFont& font, const PrFontGlyphRun* run, PrAffine2 toStream,
         uint32_t first, double size) {
-    const PdfStream& s = current(p);
+    const PdfContentStream& s = current(p);
     p.gaps.clear();
     PrVec2 start = prAffine2MapPoint(toStream, run->glyphs[first].position);
     PrDVec2 before = onLine(s, double(start.x), double(start.y));
@@ -1209,7 +1209,7 @@ double charSpacingOf(PdfWriter& p, const PdfFont& font, const PrFontGlyphRun* ru
 // adjusts the text position only where a glyph's place differs from where the font's width leaves it, and a glyph off
 // the line starts another line by Td.
 void showGlyphs(PdfWriter& p, PdfFont& font, uint32_t fontNumber, const PrFontGlyphRun* run, PrAffine2 toStream, uint8_t mode) {
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     PrTextBuffer& out = s.content;
     if (!s.text) {
         prTextBufferAppend(&out, "BT\n");
@@ -1363,12 +1363,12 @@ void pdfPopClip(void* PR_NULLABLE context) {
     restore(p);
 }
 
-PdfStream& pushStream(PdfWriter& p) {
+PdfContentStream& pushStream(PdfWriter& p) {
     if (p.streamDepth == p.streams.count) {
-        PdfStream& made = p.streams.emplace();
-        made = PdfStream{};
+        PdfContentStream& made = p.streams.emplace();
+        made = PdfContentStream{};
     }
-    PdfStream& s = p.streams.data[p.streamDepth++];
+    PdfContentStream& s = p.streams.data[p.streamDepth++];
     prTextBufferClear(&s.content);
     s.nextMcid = 0;
     s.form = false;
@@ -1388,7 +1388,7 @@ PdfStream& pushStream(PdfWriter& p) {
 
 void pdfPushGroup(void* PR_NULLABLE context, const DrawSharedGroup* group) {
     PdfWriter& p = *static_cast<PdfWriter*>(context);
-    PdfStream& s = pushStream(p);
+    PdfContentStream& s = pushStream(p);
     s.form = true;
     s.object = allocate(p);
     s.group = *group;
@@ -1400,7 +1400,7 @@ void pdfPopGroup(void* PR_NULLABLE context) {
     PdfWriter& p = *static_cast<PdfWriter*>(context);
     endArtifact(p);
     content(p);
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     PrTextBuffer dictionary{};
     prTextBufferAppend(&dictionary, " /Type /XObject /Subtype /Form /BBox ");
     PrRect box = prRectIsEmpty(s.bounds) ? PrRect{0, 0, 1, 1} : s.bounds;
@@ -1441,7 +1441,7 @@ uint32_t nodeOfKey(const PdfWriter& p, uint64_t key) {
 void openSequence(PdfWriter& p, uint32_t index) {
     PdfOpenMark& open = p.openMarks.data[index];
     uint32_t node = nodeOfKey(p, open.key);
-    PdfStream& s = current(p);
+    PdfContentStream& s = current(p);
     uint32_t mark = p.marks.count;
     p.marks.push(PdfMark{
         .key = open.key,
@@ -1763,7 +1763,7 @@ uint32_t findFirstMark(const PdfWriter& p, PdfStructure& s, PrSemanticNode node)
 // Appends a destination at the top left of the mark (ISO 32000-2, 12.3.2.2).
 void destination(PdfWriter& p, PrTextBuffer& out, uint32_t mark) {
     const PdfMark& m = p.marks.data[mark];
-    const PdfPage& page = p.pages.data[m.page];
+    const WrittenPage& page = p.pages.data[m.page];
     PrRect r = pageRect(page, m.bounds);
     prTextBufferAppendChar(&out, '[');
     reference(out, page.object);
@@ -1777,7 +1777,7 @@ void destination(PdfWriter& p, PrTextBuffer& out, uint32_t mark) {
 // Appends a destination at `point` of the page `index`, in px from its top left, a coordinate of which is NaN to keep
 // the reader's (ISO 32000-2, 12.3.2.2).
 void pageDestination(PdfWriter& p, PrTextBuffer& out, uint32_t index, PrVec2 point) {
-    const PdfPage& page = p.pages.data[index];
+    const WrittenPage& page = p.pages.data[index];
     prTextBufferAppendChar(&out, '[');
     reference(out, page.object);
     prTextBufferAppend(&out, " /XYZ ");
@@ -2501,8 +2501,8 @@ void begin(PrDrawWriter* writer, const PrDrawDocumentDesc* desc) {
 
 void addPage(PrDrawWriter* writer, const PrDrawPage* drawn) {
     PdfWriter& p = *static_cast<PdfWriter*>(writer);
-    PdfPage& page = p.pages.emplace();
-    page = PdfPage{};
+    WrittenPage& page = p.pages.emplace();
+    page = WrittenPage{};
     page.object = allocate(p);
     page.content = allocate(p);
     PrVec2 extent = drawn->extent;
@@ -2511,7 +2511,7 @@ void addPage(PrDrawWriter* writer, const PrDrawPage* drawn) {
     page.trim = drawn->trim;
     page.structParents = tagged(p) ? p.nextStructParents++ : 0;
     p.streamDepth = 0;
-    PdfStream& s = pushStream(p);
+    PdfContentStream& s = pushStream(p);
     s.object = page.object;
     s.structParents = page.structParents;
     // The page's content is in px with y down, from its top left.
@@ -2526,7 +2526,7 @@ void addPage(PrDrawWriter* writer, const PrDrawPage* drawn) {
     drawSharedWalk(p.walker, drawn->list, extent);
     endArtifact(p);
     content(p);
-    PdfStream& done = p.streams.data[0];
+    PdfContentStream& done = p.streams.data[0];
     writeStream(p, page.content, "", reinterpret_cast<const uint8_t*>(done.content.data), done.content.size);
     p.streamDepth = 0;
 }
@@ -2544,7 +2544,7 @@ void end(PrDrawWriter* writer) {
         structTree = writeStructure(p, &outline);
     // The pages, each with its annotations.
     for (uint32_t i = 0; i < p.pages.count; ++i) {
-        const PdfPage& page = p.pages.data[i];
+        const WrittenPage& page = p.pages.data[i];
         prTextBufferAppend(&p.out, "<< /Type /Page /Parent ");
         reference(p.out, kPages);
         prTextBufferAppend(&p.out, " /MediaBox [0 0 ");

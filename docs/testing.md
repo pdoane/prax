@@ -2,8 +2,8 @@
 
 Each runner's docstring (`tools/suite/wpt/wpt.py`, `tools/suite/css_parsing.py`, `tools/suite/html_tokens.py`,
 `tools/suite/html_tree.py`, `tools/suite/markdown/markdown_spec.py`, `tools/suite/markdown/markdown_dom.py`,
-`tools/suite/reftest.py`, `tools/suite/esctest.py`, `tools/suite/unicode.py`) documents its selection, counting and
-exclusions.
+`tools/suite/reftest.py`, `tools/suite/esctest.py`, `tools/suite/unicode.py`, `tools/suite/pdf_objects.py`)
+documents its selection, counting and exclusions.
 
 ## Kinds of testing
 
@@ -54,6 +54,8 @@ Run the suites of the areas that a change touches:
 | font bundles | `font-coverage` |
 | image decoders | `bmpsuite`, `pillow`, `qoi`, `exr`, `avif`, `jbig2`, `jpeg2000` |
 | AV1 and HEIF (`lib/av1`, `lib/heif`, `lib/isobmff`) | `av1`, `avif` |
+| PDF files (`lib/pdf`): cross-reference data, objects, recovery, filters | `pdf-objects` |
+| PDF pages (`lib/pdf`'s document layer): the interpreter, color, images, shadings, patterns, transparency | `pdfium`, `pdfjs` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
 | the build, a library's public headers or its links | `./dev.sh package` |
 | invalidation, caching, rendering cost | the `*-wpt` suites with `--verify`, and `./dev.sh pages invalidation` |
@@ -212,6 +214,24 @@ lottie-web's SVG renderer, Skottie's with Skottie, rlottie's with rlottie, and l
 that lottie-ios's own tests took. An erratum of a Lottie suite therefore says that one player is wrong, as decided from
 After Effects, the players and the specification. The comparison finds the cases to look at, and a person decides them
 in the viewer (`tools/viewer`), which shows the engine beside each suite's reference.
+
+`pdfium` is PDFium's pixel tests (`testing/resources/pixel`), each page of each a case keyed `<file>:<page>`. Most are
+templates, `.in` files that PDFium's fixup script turns into PDF files by filling in their offsets and lengths, and the
+runner does the same into the build directory. A page renders at a pixel to the point over white, and is compared with
+the reference of PDFium's own rasterizer, AGG, composited over white as PDFium shows it. The tests of XFA forms are left
+out. A case whose page draws what lib/pdf does not draw yet, such as text, an annotation or a mesh shading, is a
+failure in the scoreboard until it draws. An erratum argues from ISO 32000-2 that PDFium's reference is wrong.
+
+`pdfjs` is pdf.js's reftests, each page of each entry of its manifest a case keyed `<id>:<page>`, against pdf.js's own
+image of it. pdf.js commits no images of its tests, so `./dev.sh compare pdfjs` draws them, as the pdf comparison
+records qpdf's readings for pdf-objects: as pdf.js's reftest driver draws them, with pdf.js's library built from the
+pinned checkout, in Chrome without a window, at a pixel to the point over white as the pdfium suite renders. It writes
+them as lossless WebP into `third_party/pdfjs-references/<commit>`, once for each pdf.js that the checkout pins, with a
+pin of the browser that drew them, and the suite runs from that capture, without pdf.js's build or the browser. The
+suite takes the tests whose image is the page as drawn, leaves out those that depend on what lib/pdf is not given, such
+as form values set through pdf.js's API or XFA forms, and draws at most an entry's first five pages, which bounds the
+capture (`tools/suite/reftest.py`). An encrypted file is drawn with the password that its entry gives, and an entry
+that pdf.js draws for print is drawn for print, with the annotations that print, as pdf.js draws it.
 
 `./dev.sh probe <page> --screenshot <directory>` captures a page in the browsers and in the engine, side by side.
 `--viewport 600x800` lays out a page of `suites/prax` as the suite is meant to be read.

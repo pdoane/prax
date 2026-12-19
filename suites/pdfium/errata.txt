@@ -1,0 +1,55 @@
+# Cases in which lib/pdf is right and PDFium's reference is wrong, as ISO 32000-2 decides. They count as passing. An
+# entry lists its keys, a test's file and page, one per line, followed by the indented reason: what the standard says
+# and why the reference loses. A case that lib/pdf has yet to draw, such as text, is a failure and not an erratum. A
+# case that starts agreeing is reported so its entry can be removed.
+
+bug_1314.in:1
+    Function 11 is a calculator whose program is 3123412341.1 truncate -3123412340.5 add, which is 0.5. Real objects
+    represent mathematical real numbers (7.3.3), and the operators of a calculator are those of PostScript on them
+    (7.10.5); double precision, which Annex C, Table C.1, names as a usual representation, keeps both operands whole,
+    so the component is 0.5 and the shading paints green of half intensity. PDFium computes in single precision, which
+    rounds both operands to 3123412288, and paints black. Core Graphics paints 0.5, as lib/pdf does.
+
+bug_1639_1.in:0
+bug_1693.in:0
+    The content builds paths that no painting operator ends: they close at Q, or at the end of the content. A path
+    object ends with a path-painting operator, which is what paints it (8.5.2, 8.5.3), and n ends one without painting
+    it. A path that is never painted paints nothing. PDFium fills such a path.
+
+bug_1822.in:0
+    The dash phase is 96636760 and the pattern [1.8 1.8], whose period is 3.6, so the line starts 1.6 into it: 0.2 of a
+    dash, then a gap (8.4.3.6). lib/pdf reduces the phase by the period in double precision and draws that. PDFium
+    starts the line at the start of a dash, the phase lost to single precision. Core Graphics starts it as lib/pdf does.
+
+bug_412524377.in:1
+    The inline image has no EI. Its data follows ID and runs to EI (8.9.7), so everything after ID is the image's
+    data and no operator follows it: the green rectangle is part of the data, not content. The ASCIIHexDecode filter
+    ends its data at > (7.4.2), and the 2 by 2 image decodes whole and is painted over the blue. PDFium paints neither
+    the image nor anything after it. Core Graphics paints the image, as lib/pdf does.
+
+bug_42270333.in:0
+    The green component's function is a calculator whose program leaves 0, within its Range of [-1 1], so the
+    component is 0 everywhere (7.10.5). A DeviceRGB component of 0 has none of its colorant (8.6.4.3), so the shading
+    is red. PDFium paints green of one half.
+
+bug_42270732.in:0
+bug_557320961.in:0
+bug_718762.in:0
+    The images and colors are in DeviceCMYK, and nothing characterizes it: the files have no output intent (14.11.5),
+    and no ICCBased space or default color space applies (8.6.5.6). bug_42270732's DefaultCMYK is DeviceRGB, of three
+    components where a default space shall have DeviceCMYK's four, and is ignored. A DeviceCMYK color is converted for
+    display as 10.4.2.5 defines: each of red, green and blue is 1 less the sum of its complementary ink and black, at
+    most 1. Pure inks are pure primaries: magenta and yellow are red. PDFium converts by a table of its own, in which
+    they are 236 28 35.
+
+bug_42270979_3.in:0
+    The cubic Bézier curve 0 0 m 2 10000 20 9000 40 -10000 c under a scale of 5 is the curve that its control points
+    define (8.5.2.2), whose descending part crosses the page at x 136, where lib/pdf and Core Graphics draw it. PDFium
+    draws it near x 105, its flattening of the curve far from the curve.
+
+radial_shading_point_at_border.in:0
+    The radial shading's starting circle is a point on the border of its ending circle. Extending a shading at its
+    smaller end continues the blend circles only as far as the radius falls to 0 (8.7.4.5.4, NOTE 1), so the start's
+    extension adds nothing, and the ending circle's extension covers only the half plane on its side of the tangent
+    at that point. The rest of the plane is on no blend circle and is not painted. PDFium paints it in the starting
+    color.
