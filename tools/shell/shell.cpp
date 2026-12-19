@@ -54,6 +54,10 @@
 // each page (documentFiles in tools/shell/document_files.h). The writer reads the page's images in memory, so a page
 // that is written draws with a renderer in memory, as the cpu renderer is (prDrawRendererRendersInMemory).
 //
+// --content-language <tags>, before the next page, serves the page's file with that Content-Language, as a site's
+// configuration gives the language of what it serves. It is the language of a document that declares none
+// (html/#pragma-set-default-language), as Markdown without front matter does.
+//
 // --page-size WxH and --page-margin <px> set the page box that a printed document starts from before its @page rules
 // apply, as a printer's paper and margins give it, in CSS pixels: a US letter page with no margins
 // (prLayoutPageBoxDefault) unless they are given.
@@ -661,6 +665,7 @@ struct Run {
     std::string svg;
     Media media = page_host::Media_Print;
     bool print = false;             // true if the next page is rendered printed (--print)
+    std::string contentLanguage;    // the Content-Language that the next page is served with (--content-language)
     bool wait = false;              // true if the next page waits until it is ready, as a captured page does (--wait)
 
     // The pages that --pages selects of the next document named, and of each reference named since the last page, or no
@@ -730,7 +735,8 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
             option == "--timeout" || option == "--restyle-threads" || option == "--shaper" || option == "--media" ||
             option == "--audio" || option == "--audio-write" || option == "--hinting" || option == "--ca" ||
             option == "--capture-wait" || option == "--cache" || option == "--pdf" || option == "--svg" ||
-            option == "--server-control" || option == "--pages" || option == "--page-size" || option == "--page-margin";
+            option == "--server-control" || option == "--pages" || option == "--page-size" || option == "--page-margin" ||
+            option == "--content-language";
         if ((takesOne && i + 1 >= args.size()) || (takesTwo && i + 2 >= args.size())) {
             fprintf(stderr, "%s needs %s\n", option.c_str(), takesTwo ? "two arguments" : "an argument");
             run.ok = false;
@@ -790,6 +796,8 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                 run.drawList = value;
             } else if (option == "--write") {
                 run.write = value;
+            } else if (option == "--content-language") {
+                run.contentLanguage = value;
             } else if (option == "--pdf") {
                 run.pdf = value;
             } else if (option == "--svg") {
@@ -890,7 +898,7 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                         !run.pdf.empty() || !run.svg.empty() || run.print || run.wait)
                     capture = page_host::Capture_Wait;
                 Request request{
-                    .page = run.ok ? host.load(page, capture) : nullptr,
+                    .page = run.ok ? host.load(page, capture, run.contentLanguage) : nullptr,
                     .screenshot = run.screenshot,
                     .drawList = run.drawList,
                     .write = run.write,
@@ -923,6 +931,7 @@ void parse(PageHost& host, const std::vector<std::string>& args, Run& run, Rende
                 run.wait = false;
                 run.media = page_host::Media_Print;
                 run.print = false;
+                run.contentLanguage.clear();
                 run.pages.clear();
                 run.referencePages.clear();
             }
@@ -1037,7 +1046,7 @@ int main(int argc, char** argv) {
             "[--viewport WxH] [--pixel-ratio <target pixels per px>] [--renderer <name>] [--page-size WxH] "
             "[--page-margin <px>] [--timeout <ms>] [--restyle-threads <n>] [--shaper <name>] [--hinting none|light|full] "
             "[--media <name>] [--serve] [--timings] [--draw-stats] [--render-again] [--repaint] <script | [--print] [--wait] [--screenshot <png>] [--draw-list <txt>] [[--pages <ranges>] "
-            "--reference <page>]... [--write <stem>] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] "
+            "--reference <page>]... [--write <stem>] [--pdf <pdf>] [--svg <svg>] [--pages <ranges>] [--content-language <tags>] "
             "--html <url | page.html | capture.json>>...\n");
         return 2;
     }

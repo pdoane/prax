@@ -248,9 +248,12 @@ public:
     void collectAlways();
 
     // Starts loading the page at `location`, an absolute URL or a path, which loads at its file: URL. The page loads as
-    // the host runs its tasks (run, advance). Returns null, saying why on stderr, if a path names no file. A page that
-    // fails to load is returned, and pageOk reports the failure once it arrives.
-    Page* PR_NULLABLE load(const std::string& location, Capture capture = Capture_None);
+    // the host runs its tasks (run, advance). A page from a path is served with `contentLanguage` as its
+    // Content-Language, unless it is empty, as a site's configuration gives the language of what it serves. Returns
+    // null, saying why on stderr, if a path names no file, or if a page at a URL is given a Content-Language. A page
+    // that fails to load is returned, and pageOk reports the failure once it arrives.
+    Page* PR_NULLABLE load(const std::string& location, Capture capture = Capture_None,
+        const std::string& contentLanguage = {});
 
     // Returns true if the page has loaded and run without an error so far.
     static bool pageOk(const Page* page);

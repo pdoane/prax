@@ -113,6 +113,28 @@ bool streams(PrStringView source, const PrMarkdownOptions& options) {
     return same;
 }
 
+// The title of `source` parsed whole with `options`, or "(none)" if it has none.
+String titleOf(PrStringView source, const PrMarkdownOptions& options) {
+    PrMarkdown* document = prMarkdownCreate(&options);
+    prMarkdownParse(document, source);
+    PrRawString title = prRawStringEmpty();
+    bool has = prMarkdownAppendTitle(document, &title);
+    String out = has ? String(prRawStringView(&title)) : String("(none)");
+    prRawStringReset(&title);
+    prMarkdownDestroy(document);
+    return out;
+}
+
+// The language of `source` parsed whole with `options`, or "(none)" if it declares none.
+String languageOf(PrStringView source, const PrMarkdownOptions& options) {
+    PrMarkdown* document = prMarkdownCreate(&options);
+    prMarkdownParse(document, source);
+    PrStringView language = prMarkdownLanguage(document);
+    String out = language.data != nullptr ? String(language) : String("(none)");
+    prMarkdownDestroy(document);
+    return out;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -430,6 +452,101 @@ TEST_CASE("front matter is held as it is written, and keeps the blocks after its
 
     CHECK(html("---\nno closing fence\n", &options) == "<hr />\n<p>no closing fence</p>\n");
     CHECK(streams("---\na: 1\n...\nBody\n", options));
+}
+
+TEST_CASE("a document's title is its front matter's, or else the text of its first level-1 heading") {
+    PrMarkdownOptions options = everything();
+    CHECK(titleOf("---\ntitle: Given\n---\n# Heading\n", options) == "Given");
+    CHECK(titleOf("Intro\n\n## Second\n\n# First\n\n# Later\n", options) == "First");
+    CHECK(titleOf("Setext\n======\n\n# Later\n", options) == "Setext");
+    CHECK(titleOf("Text\n\n## Only a second level\n", options) == "(none)");
+    CHECK(titleOf("", options) == "(none)");
+
+    // The heading's text, without its markup.
+    CHECK(titleOf("# A *b* **c** `d` [e](/u) ![f *g*](i.png) <span>h</span> &amp; i\\*\n", options) == "A b c d e f g h & i*");
+    CHECK(titleOf("# Water: $H_2O$ ==hot==~sub~\n", options) == "Water: H_2O hotsub");
+    CHECK(titleOf("Two\nlines\n===\n", options) == "Two lines");
+    CHECK(titleOf("#   Spaced    out   \n", options) == "Spaced out");
+    CHECK(titleOf("# Noted[^1]\n\n[^1]: The note.\n", options) == "Noted");
+    CHECK(titleOf("# Unnoted[^x]\n", options) == "Unnoted[^x]");
+
+    // Only a top-level heading titles the document.
+    CHECK(titleOf("> # Quoted\n\n- # Listed\n", options) == "(none)");
+    CHECK(titleOf("<h1>Raw</h1>\n", options) == "(none)");
+
+    // Without the extension, a document's front matter is content.
+    PrMarkdownOptions gfmOnly = *gfm();
+    CHECK(titleOf("---\ntitle: Given\n---\n# Heading\n", gfmOnly) == "Heading");
+    CHECK(languageOf("---\nlang: en\n---\n", gfmOnly) == "(none)");
+}
+
+TEST_CASE("front matter's title and lang are YAML scalars on their keys' lines") {
+    PrMarkdownOptions options = everything();
+    auto title = [&](const char* yaml) {
+        String source("---\n");
+        source.append(yaml);
+        source.append("---\n# Heading\n");
+        return titleOf(source.view(), options);
+    };
+    CHECK(title("title: Plain # a comment\n") == "Plain");
+    CHECK(title("title: Plain#not a comment\n") == "Plain#not a comment");
+    CHECK(title("title: 'It''s quoted' # a comment\n") == "It's quoted");
+    CHECK(title("title: \"Esc\\\"aped\\t\\u00e9\\x41\"\n") == "Esc\"aped \xc3\xa9" "A");
+    CHECK(title("title:   A long\n  title that\n\n  continues\nlang: en\n") == "A long title that continues");
+    CHECK(title("title: Line\n# a comment ends it\n  not this\n") == "Line");
+    CHECK(title("date: 2024\ntitle : Spaced key\n") == "Spaced key");
+    CHECK(title("title: First\ntitle: Second\n") == "First");
+    CHECK(title("titles: Not it\n") == "Heading");
+    CHECK(title("meta:\n  title: Nested\n") == "Heading");
+    CHECK(title("title: -dash\n") == "-dash");
+
+    // What gives no title, so that the heading titles the document.
+    CHECK(title("title:\n") == "Heading");
+    CHECK(title("title: ''\n") == "Heading");
+    CHECK(title("title: ~\n") == "Heading");
+    CHECK(title("title: null\n") == "Heading");
+    CHECK(title("title: |\n  Block\n") == "Heading");
+    CHECK(title("title: [a, b]\n") == "Heading");
+    CHECK(title("title: &anchor A\n") == "Heading");
+    CHECK(title("title: !!str A\n") == "Heading");
+    CHECK(title("title: \"unclosed\n  quote\"\n") == "Heading");
+    CHECK(title("title: \"bad \\q escape\"\n") == "Heading");
+    CHECK(title("title: 'trailing' text\n") == "Heading");
+    CHECK(title("title:value\n") == "Heading");
+
+    CHECK(languageOf("---\nlang: en-GB\n---\nText\n", options) == "en-GB");
+    CHECK(languageOf("---\r\nlang: \"fr\"\r\n---\r\nText\r\n", options) == "fr");
+    CHECK(languageOf("---\nlang: ''\n---\nText\n", options) == "(none)");
+    CHECK(languageOf("---\ntitle: x\n---\nText\n", options) == "(none)");
+    CHECK(languageOf("Text\n", options) == "(none)");
+}
+
+TEST_CASE("a document's title and language follow its source as it streams") {
+    PrMarkdownOptions options = everything();
+    PrMarkdown* document = prMarkdownCreate(&options);
+    auto title = [&] {
+        PrRawString out = prRawStringEmpty();
+        String text = prMarkdownAppendTitle(document, &out) ? String(prRawStringView(&out)) : String("(none)");
+        prRawStringReset(&out);
+        return text;
+    };
+    prMarkdownAppend(document, "---\nlang: de\ntitle: Front\n\n# Not yet\n");
+    CHECK(prMarkdownLanguage(document).data == nullptr);
+    CHECK(title() == "Not yet");
+    prMarkdownAppend(document, "...\n# Body");
+    CHECK(String(prMarkdownLanguage(document)) == "de");
+    CHECK(title() == "Front");
+    prMarkdownEnd(document);
+    CHECK(title() == "Front");
+
+    prMarkdownClear(document);
+    CHECK(prMarkdownLanguage(document).data == nullptr);
+    prMarkdownAppend(document, "# Typ");
+    CHECK(title() == "Typ");
+    prMarkdownAppend(document, "ed\n\n# Second\n");
+    CHECK(title() == "Typed");
+    prMarkdownEnd(document);
+    prMarkdownDestroy(document);
 }
 
 TEST_CASE("a last line waits for its line ending only if the ending can change what it shows") {

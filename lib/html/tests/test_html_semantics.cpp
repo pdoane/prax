@@ -32,7 +32,7 @@ struct Structured {
     PrDrawList* list = prDrawListCreate();
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
 
-    explicit Structured(const char* html) {
+    explicit Structured(const char* html, const PrHtmlResponseHeaders* PR_NULLABLE headers = nullptr) {
         const PrFont* font = nullptr;
         REQUIRE(prFontCreate(openFile(PR_FONTS_DIR "/Tinos-Regular.ttf"), 0, nullptr, &font) == PrStatus_Ok);
         PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
@@ -45,7 +45,7 @@ struct Structured {
         host.font = defaultFont;
         host.shaper = shaper;
         page = prHtmlPageCreate(&host);
-        REQUIRE(prHtmlPageLoad(page, html, "https://example.org/page.html", nullptr) == PrStatus_Ok);
+        REQUIRE(prHtmlPageLoad(page, html, "https://example.org/page.html", headers) == PrStatus_Ok);
         PrLayoutCompositorDesc compositorDesc{.clock = stillClock.get()};
         compositor = prLayoutCompositorCreate(&compositorDesc);
         PrHtmlViewDesc viewDesc{.page = page, .compositor = compositor};
@@ -176,6 +176,25 @@ TEST_CASE("a document's structure follows its roles in reading order, and leaves
     s.structureKeys(kPrSemanticRoot, named);
     for (uint64_t key : named)
         CHECK(painted.contains(key));
+}
+
+TEST_CASE("a document's language is its root's, or else its default, from a pragma or the Content-Language header") {
+    Structured pragma("<!DOCTYPE html><meta http-equiv=content-language content=de><p>Text</p><p lang=de>Mehr</p>");
+    CHECK(pragma.dump() == "Document lang=\"de\"\n  P\n    \"Text\"\n  P\n    \"Mehr\"\n");
+
+    PrHtmlResponseHeaders headers{.contentType = "text/html", .contentLanguage = "fr, en"};
+    Structured header("<!DOCTYPE html><p>Texte</p>", &headers);
+    CHECK(header.dump() == "Document lang=\"fr\"\n  P\n    \"Texte\"\n");
+    Structured declared("<!DOCTYPE html><html lang=en><p>Text</p>", &headers);
+    CHECK(declared.dump() == "Document lang=\"en\"\n  P\n    \"Text\"\n");
+
+    // Markdown declares its language in its front matter, and a host gives the language of Markdown that declares none
+    // as the Content-Language of its response.
+    headers.contentType = "text/markdown";
+    Structured served("# Titre\n", &headers);
+    CHECK(served.dump() == "Document lang=\"fr\"\n  H1 name=\"Titre\" title=\"Titre\"\n    \"Titre\"\n");
+    Structured fronted("---\nlang: de\n---\n# Titel\n", &headers);
+    CHECK(fronted.dump() == "Document lang=\"de\"\n  H1 name=\"Titel\" title=\"Titel\"\n    \"Titel\"\n");
 }
 
 TEST_CASE("a link to a fragment leads to the first text of its target, and aria-owns moves what it owns") {

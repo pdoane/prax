@@ -1517,7 +1517,7 @@ void PageHost::collectAlways() {
         s.engine->collectAlways();
 }
 
-Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture) {
+Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture, const std::string& contentLanguage) {
     HostState& s = *state_;
     std::string url = location;
     if (!isUrl(location)) {
@@ -1527,6 +1527,15 @@ Page* PR_NULLABLE PageHost::load(const std::string& location, Capture capture) {
             return nullptr;
         }
         url = urlOfPath(location);
+        // A file with a Content-Language is served from the captures, which answer with the header, and one without is
+        // fetched as any file is.
+        if (!contentLanguage.empty())
+            s.captures.add(url, location, Captures::contentTypeOf(location), contentLanguage);
+        else
+            s.captures.remove(url);
+    } else if (!contentLanguage.empty()) {
+        fprintf(stderr, "%s: --content-language serves a page from its file, not from a URL\n", location.c_str());
+        return nullptr;
     }
     PrHtmlHost host = startPage(s, location, url);
     Page& run = *static_cast<Page*>(host.context);

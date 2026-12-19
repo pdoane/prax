@@ -36,8 +36,10 @@ enum {
     // are a strikethrough.
     PrMarkdownExtensionFlag_Scripts = 1u << 10,
 
-    // A leading block between "---" lines, which the document holds as it is written, and does not parse. While a
-    // source that starts with "---" is open and has no closing line, no block of it is final.
+    // A leading block of YAML between "---" lines, which the document holds as it is written and does not show. Its
+    // top-level `title` and `lang` are the document's title and language (prMarkdownAppendTitle, prMarkdownLanguage),
+    // and the rest is a client's to read. While a source that starts with "---" is open and has no closing line, no
+    // block of it is final.
     PrMarkdownExtensionFlag_FrontMatter = 1u << 11,
 
     PrMarkdownExtensionFlag_Gfm = PrMarkdownExtensionFlag_Tables | PrMarkdownExtensionFlag_TaskLists |
@@ -117,6 +119,23 @@ uint32_t prMarkdownBlockCount(const PrMarkdown* document);
 
 // Returns the number of top-level blocks that are final. They are the first blocks of the document.
 uint32_t prMarkdownFinalCount(const PrMarkdown* document);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Title and language
+
+// Appends the document's title to `out`, and returns true if it has one. The title is what an HTML document of the
+// Markdown holds in its title element: the `title` of the front matter (PrMarkdownExtensionFlag_FrontMatter), or else
+// the text of the first top-level heading of level 1, as static site generators and many renderers title a page. A
+// heading's text is its characters, its code, the descriptions of its images and the TeX of its math, without markup.
+// Whitespace is stripped and collapsed, as a document's title is (html/#document.title). The title follows the blocks,
+// so a title from a tentative block can change as the source grows.
+bool prMarkdownAppendTitle(const PrMarkdown* document, PrRawString* out);
+
+// Returns the language of the document's content, as the `lang` of the front matter declares it, or the null view if
+// nothing declares it. An HTML document of the Markdown holds it in its root element's lang attribute. The language is
+// never inferred from the content: a host that knows it otherwise, as a Content-Language header or a site's
+// configuration gives it, supplies it as a default. The view is valid until the document changes.
+PrStringView prMarkdownLanguage(const PrMarkdown* document);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Changes

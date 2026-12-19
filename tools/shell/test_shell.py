@@ -322,6 +322,27 @@ class HtmlHostTests(unittest.TestCase):
             self.assertIn("<title>T</title>", drawing)
             self.assertIn('aria-label="Heading"', drawing)
 
+    def test_markdown_is_titled_by_its_heading_and_takes_the_content_language_it_is_served_with(self):
+        with tempfile.TemporaryDirectory() as directory:
+            page = Path(directory) / "notes.md"
+            page.write_text("# Field *notes*\n\nText.\n")
+            pdf = Path(directory) / "notes.pdf"
+            result = subprocess.run([SHELL, "--content-language", "en-GB", "--pdf", str(pdf), "--html", str(page)],
+                                    capture_output=True, encoding="utf-8", timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            written = pdf_text(pdf.read_bytes())
+            self.assertIn(b"/Lang (en-GB)", written)
+            self.assertIn(b"/Title (Field notes)", written)
+            # Without one, the document declares no language.
+            result = subprocess.run([SHELL, "--pdf", str(pdf), "--html", str(page)], capture_output=True,
+                                    encoding="utf-8", timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b"/Lang", pdf_text(pdf.read_bytes()))
+            # A page at a URL takes its Content-Language from its response.
+            result = subprocess.run([SHELL, "--content-language", "en", "--html", "https://example.com/"],
+                                    capture_output=True, encoding="utf-8", timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+
     def test_a_printed_page_is_written_as_the_pages_of_its_page_boxes(self):
         with tempfile.TemporaryDirectory() as directory:
             pdf = Path(directory) / "page.pdf"

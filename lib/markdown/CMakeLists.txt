@@ -2,6 +2,7 @@
 pr_library(markdown INCLUDE include
     src/markdown.cpp
     src/markdown_block.cpp
+    src/markdown_front_matter.cpp
     src/markdown_html.cpp
     src/markdown_inline.cpp
     src/markdown_scan.cpp
