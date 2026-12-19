@@ -157,7 +157,7 @@ const PdfColorSpace* PR_NULLABLE createNamed(const PdfColorContext& context, PrS
     const PrPdfDocument* document = context.document;
     if (device != nullptr) {
         // A device family's default space (8.6.5.6) stands in for it, unless it is the default itself.
-        PrStringView defaultName;
+        PrStringView defaultName{};
         if (device == &kDeviceGray)
             defaultName = "DefaultGray";
         else if (device == &kDeviceRgb)
