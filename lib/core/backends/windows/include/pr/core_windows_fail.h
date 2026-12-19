@@ -18,7 +18,9 @@ extern "C" {
 PR_NORETURN void prCoreWindowsFailed(PrStringView message, PrStringView file, uint32_t line);
 
 // Makes an exception that no handler takes, such as an access violation, report its code, its address and the stack of
-// the thread that crashed before it ends the process.
+// the thread that crashed before it ends the process. With the debug C runtime, a report of the runtime's own, such as
+// a run-time check's (/RTC) or an assertion of the runtime's, is written to the standard error rather than shown in a
+// dialog that waits, and one that is not a warning ends the process with the stack, as a failure does.
 void prCoreWindowsCrashHandler(void);
 
 #if defined(__cplusplus)

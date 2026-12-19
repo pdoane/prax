@@ -2,19 +2,13 @@
 
 #include "pr/core_posix_fail.h"
 
+#include "pr/core_posix_stack_trace.h"
+
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-// The C library's backtraces, where it has them. WebAssembly's has none, and its runtime reports the stack of an abort.
-#if __has_include(<execinfo.h>)
-#include <execinfo.h>
-#define PR_POSIX_BACKTRACE 1
-#else
-#define PR_POSIX_BACKTRACE 0
-#endif
 
 // An alternate stack for signals, which tvOS lacks. There, a crash reports on the stack that it happened on, which a
 // stack that overflowed cannot do.
@@ -54,20 +48,6 @@ void writeHex(uintptr_t value) {
     writeText(at);
 }
 
-// Writes the stack of the calling thread to the standard error, one frame a line, without its `skip` innermost frames.
-// It allocates nothing, so a signal handler may call it.
-void writeStack(int skip) {
-#if PR_POSIX_BACKTRACE
-    constexpr int kMaxFrames = 128;
-    void* frames[kMaxFrames];
-    int count = backtrace(frames, kMaxFrames);
-    if (count > skip)
-        backtrace_symbols_fd(frames + skip, count - skip, STDERR_FILENO);
-#else
-    (void)skip;
-#endif
-}
-
 const char* nameOf(int number) {
     switch (number) {
         case SIGSEGV: return "SIGSEGV";
@@ -91,8 +71,8 @@ void crashed(int number, siginfo_t* info, void*) {
     writeText(" at address ");
     writeHex(reinterpret_cast<uintptr_t>(info->si_addr));
     writeText("\n");
-    // The frames of the handler and of the system's trampoline.
-    writeStack(2);
+    // Without the frames of the handler and of the system's trampoline.
+    prCorePosixStackTraceWrite(2);
     raise(number);
 }
 
@@ -104,7 +84,7 @@ using namespace pr_impl;
 void prCorePosixFailed(PrStringView message, PrStringView file, uint32_t line) {
     fprintf(stderr, "%.*s:%u: %.*s\n", int(file.size), file.data, line, int(message.size), message.data);
     fflush(stderr);
-    writeStack(1);
+    prCorePosixStackTraceWrite(1);
     // The stack is written: the abort ends the process without the crash's report.
     signal(SIGABRT, SIG_DFL);
     abort();
