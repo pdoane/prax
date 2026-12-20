@@ -27,8 +27,8 @@ static_assert(countOf(kWindowStates) == PrAppWindowState_Fullscreen + 1, "a name
 
 using namespace pr_impl;
 
-PrRect prAppPopupRect(const PrAppPopupPlacement* placement, PrVec2 extent, PrRect work, PrAppLayoutDirection direction) {
-    return appPopupPlace(*placement, placement->anchor, extent, work, direction == PrAppLayoutDirection_RightToLeft);
+PrRect prAppPopupRect(PrAppPopupPlacement placement, PrVec2 extent, PrRect work) {
+    return appPopupPlace(placement, placement.anchor, extent, work);
 }
 
 PrStringView prAppWindowStateName(PrAppWindowState state) {

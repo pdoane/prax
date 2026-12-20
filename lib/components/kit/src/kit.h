@@ -312,7 +312,6 @@ enum : uint64_t {
     KitContext_Graph,
     KitContext_Timeline,
     KitContext_Split,
-    KitContext_Modal,
     KitContext_RowLabel,
     KitContext_Search,
     KitContext_ProfileChoice,

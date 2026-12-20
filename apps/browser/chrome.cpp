@@ -318,11 +318,11 @@ void buildAddress(Browser& b, PrLayoutNode toolbar, Tab& tab) {
     if (suggestions.isEmpty())
         return;
     PrRect box = prLayoutRectToPx(prLayoutNodeBounds(b.tree, node, PrLayoutCoordinates_Viewport));
-    PrKitPopoverStyle placed{.offset = PrVec2{0, 4}, .minWidth = box.right - box.left};
+    PrKitPopoverStyle placed{.offset = PrVec2{0, 4}, .minWidth = box.right - box.left, .leavesFocus = true};
     PrLayoutNode popover = prKitPopover(b.kit, node, {}, placed);
     if (popover == kPrLayoutNodeNone)
         return;
-    PrLayoutNode menu = prKitMenu(b.kit, popover, {}, {.leavesFocus = true});
+    PrLayoutNode menu = prKitMenu(b.kit, popover, {}, {});
     for (uint32_t i = 0; i < suggestions.count(); ++i) {
         const Favorite& suggestion = suggestions[i];
         String text = suggestion.url;

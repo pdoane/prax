@@ -433,7 +433,7 @@ void placePopup(Win32Window* window) {
         float(origin.y) + a.bottom * scale,
     };
     PrAppPopupPlacement placement = window->popup;
-    placement.offset = PrVec2{placement.offset.x * scale, placement.offset.y * scale};
+    placement.gap *= scale;
     RECT client{};
     GetClientRect(window->window, &client);
     PrVec2 extent{float(client.right - client.left), float(client.bottom - client.top)};
@@ -441,10 +441,8 @@ void placePopup(Win32Window* window) {
         float(monitor.work.left), float(monitor.work.top), float(monitor.work.right),
         float(monitor.work.bottom),
     };
-    bool rightToLeft = (GetWindowLongPtrW(parent->window, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0;
     placement.anchor = anchor;
-    PrRect placed = prAppPopupRect(&placement, extent, work,
-        PrAppLayoutDirection(rightToLeft ? PrAppLayoutDirection_RightToLeft : PrAppLayoutDirection_LeftToRight));
+    PrRect placed = prAppPopupRect(placement, extent, work);
     SetWindowPos(window->window, nullptr, int(placed.left), int(placed.top), int(placed.right - placed.left),
         int(placed.bottom - placed.top), SWP_NOZORDER | SWP_NOACTIVATE);
 }

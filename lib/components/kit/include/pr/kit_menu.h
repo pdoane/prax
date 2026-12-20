@@ -46,16 +46,21 @@ typedef struct PrKitPopover {
     PrUiKey key;
 } PrKitPopover;
 
-// The placement of a popover against its trigger. Zero places it flush with the trigger's bottom left corner, as wide
-// as its content.
+// The placement of a popover against its trigger, and whether it takes focus. Zero places it flush with the trigger's
+// bottom left corner, as wide as its content, and moves focus into it as it opens.
 typedef struct PrKitPopoverStyle {
     PrVec2 offset;                  // px from the trigger's bottom left corner
     float minWidth;                 // px
+
+    // True to leave focus where it is, as a field's list of suggestions leaves it in the field.
+    bool leavesFocus;
 } PrKitPopoverStyle;
 
 // Creates the raised panel that `trigger` opens, and returns it. The panel is a column that holds the popover's
 // content. Returns none while the popover is closed. The popover sits below its trigger, or above it if it does not fit
-// below. The round that dismisses the popover closes it and returns none.
+// below. Focus moves into it as it opens, unless its style leaves focus where it is (PrUiPortalDesc::takesFocus). The
+// trigger declares that it expands, and whether it is expanded. The round that dismisses the popover closes it and
+// returns none.
 PrLayoutNode prKitPopover(PrKit* kit, PrLayoutNode trigger, PrKitPopover popover, PrKitPopoverStyle style);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -66,18 +71,13 @@ typedef struct PrKitMenu {
     PrUiKey key;
 } PrKitMenu;
 
-// The width of a menu and how it takes the keyboard. Zero makes the menu as wide as its widest item, and makes it hold
-// the keyboard while it is open.
+// The width of a menu. Zero makes the menu as wide as its widest item.
 typedef struct PrKitMenuStyle {
     float minWidth;                 // px
-
-    // True to leave focus where it is, as a field's list of suggestions leaves it in the field.
-    bool leavesFocus;
 } PrKitMenuStyle;
 
-// Creates a menu: a column of items that is a focus scope. A menu in a popover or a context menu holds the keyboard
-// while it is open, unless its style leaves focus where it is. Focus moves onto the menu's first item once the menu has
-// been laid out, and Up and Down move focus between items.
+// Creates a menu: a column of items that is a focus scope and a focus group, whose items Up and Down move focus between
+// (PrUiFlag_FocusGroupY). A popover or a context menu that holds the menu gives focus to its first item as it opens.
 PrLayoutNode prKitMenu(PrKit* kit, PrLayoutNode parent, PrKitMenu menu, PrKitMenuStyle style);
 
 // The content of a caption above a group of a menu's items.
@@ -134,13 +134,14 @@ typedef struct PrKitSelect {
     bool disabled;
 } PrKitSelect;
 
-// Creates a select: a field that shows the chosen option and opens a menu of options. In a row, the select is as wide
-// as its content. A caller sets its width with prKitPlace.
+// Creates a select: a field that shows the chosen option and opens a menu of options, as activating it or Alt and Down
+// does, and Alt and Up closes. In a row, the select is as wide as its content. A caller sets its width with prKitPlace.
 PrLayoutNode prKitSelect(PrKit* kit, PrLayoutNode parent, PrKitSelect select, PrKitChoiceStyle style);
 
 // Returns the menu of the select's options while it is open, or none. The caller creates each option as a menu item
 // (prKitMenuItem) that is checked if it is the chosen option. Activating an option closes the menu and gives the select
-// focus. The chosen option is scrolled into view when the menu opens. A menu taller than the room it is given scrolls.
+// focus. Focus enters the menu at the chosen option, which scrolls into view. A menu taller than the room it is given
+// scrolls.
 PrLayoutNode prKitSelectMenu(PrKit* kit, PrLayoutNode select);
 
 // Returns true if Up or Down was pressed in the current round while the select had focus and its menu was closed.
@@ -188,9 +189,10 @@ typedef struct PrKitContextMenu {
 } PrKitContextMenu;
 
 // Creates the context menu of `host`, which is a node that the current round created, and returns its menu. Returns
-// none while the menu is closed. The host takes presses in the round. A secondary click opens the menu at the pointer
-// if the click is on the host itself, or on a part of it that takes no presses. Escape, a press outside the menu, or
-// the activation of an item closes the menu.
+// none while the menu is closed. The host offers a context menu in the round (PrUiFlag_ContextMenu): a request for one
+// within it opens the menu, at the pointer for a secondary press, or below the focused node for a key or an assistive
+// technology's action (prUiMenuRequested). Escape, a press outside the menu, or the activation of an item closes the
+// menu.
 PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu menu, PrKitMenuStyle style);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -249,15 +251,11 @@ typedef struct PrKitModalStyle {
 
 // Creates the modal that `trigger` opens and returns its content, which is a column that is a focus scope. Returns none
 // while the modal is closed. The modal is a modal Dialog portal. In the overlay, a scrim covers the viewport under the
-// content and takes the pointer from what is under it. Once the content has been laid out, focus moves to the node that
-// prKitModalAutofocus names, or else to the content's first focusable node. Tab keeps focus within the content. Escape,
-// or a primary press outside the content, closes the modal, and the call returns none.
+// content and takes the pointer from what is under it. As the modal opens, focus moves to its node that is the focus
+// default (PrUiFlag_FocusDefault), as an HTML dialog's autofocus control, or else to its first focusable node. Tab
+// keeps focus within the content. Escape, or a primary press outside the content, closes the modal, and the call
+// returns none.
 PrLayoutNode prKitModal(PrKit* kit, PrLayoutNode trigger, PrKitModal modal, PrKitModalStyle style);
-
-// Makes `node` the node that receives focus when the modal opens, like the autofocus attribute in an HTML dialog.
-// `node` is focusable, created in the current round, and inside an open modal's content. The call does nothing if focus
-// is already in the modal.
-void prKitModalAutofocus(PrKit* kit, PrLayoutNode node);
 
 // The content of a dialog.
 typedef struct PrKitDialog {

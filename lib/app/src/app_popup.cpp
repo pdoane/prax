@@ -32,16 +32,15 @@ PrRect placedOn(PrAppPopupSide side, const PrAppPopupPlacement& placement, PrRec
         bool rightToLeft) {
     float left = 0;
     float top = 0;
+    float gap = placement.gap;
     if (side == PrAppPopupSide_Below || side == PrAppPopupSide_Above) {
-        top = side == PrAppPopupSide_Below ? anchor.bottom : anchor.top - extent.y;
+        top = side == PrAppPopupSide_Below ? anchor.bottom + gap : anchor.top - gap - extent.y;
         left = alignedOn(placement.align, anchor.left, anchor.right, extent.x, !rightToLeft);
     } else {
         bool right = (side == PrAppPopupSide_After) != rightToLeft;
-        left = right ? anchor.right : anchor.left - extent.x;
+        left = right ? anchor.right + gap : anchor.left - gap - extent.x;
         top = alignedOn(placement.align, anchor.top, anchor.bottom, extent.y, true);
     }
-    left += placement.offset.x;
-    top += placement.offset.y;
     return PrRect{left, top, left + extent.x, top + extent.y};
 }
 
@@ -58,7 +57,8 @@ bool withinAcross(PrAppPopupSide side, PrRect rect, PrRect work) {
 
 } // namespace
 
-PrRect appPopupPlace(const PrAppPopupPlacement& placement, PrRect anchor, PrVec2 extent, PrRect work, bool rightToLeft) {
+PrRect appPopupPlace(PrAppPopupPlacement placement, PrRect anchor, PrVec2 extent, PrRect work) {
+    bool rightToLeft = placement.direction == PrAppLayoutDirection_RightToLeft;
     // A flip moves the popup only across its side's axis, so only that axis decides it.
     PrAppPopupSide side = placement.side;
     PrRect rect = placedOn(side, placement, anchor, extent, rightToLeft);

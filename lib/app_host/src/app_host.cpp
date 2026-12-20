@@ -738,7 +738,7 @@ constexpr PrCommandField kPointParams[] = {
 constexpr PrCommandField kClickParams[] = {
     kPointParams[0],
     kPointParams[1],
-    {.name = "button", .kind = PrCommandValueKind_Integer, .description = "0 for the primary button, 1 for the middle, 2 for the secondary"},
+    {.name = "button", .kind = PrCommandValueKind_Integer, .description = "0 for the primary button, 1 for the secondary, 2 for the middle"},
     {.name = "count", .kind = PrCommandValueKind_Integer, .description = "The presses, as 2 for a double click"},
     kWindowParam,
 };

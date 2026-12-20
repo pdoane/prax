@@ -859,7 +859,7 @@ UiElement UiBuilder::tooltip(PrLayoutNode anchor, PrUiKey key) {
             .side = PrAppPopupSide_Below,
             .align = PrAppPopupAlign_Center,
             .adjust = PrAppPopupAdjustFlag_Flip | PrAppPopupAdjustFlag_Slide,
-            .offset = PrVec2{0, 6},
+            .gap = 6,
         },
     };
     PrLayoutNode portal = prUiPortal(b.ui, key, &desc, PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent);

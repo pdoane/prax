@@ -5,6 +5,7 @@
 
 #include "pr/align.h"
 #include "pr/alloc.h"
+#include "pr/app_keymap.h"
 #include "pr/assert.h"
 #include "pr/count_of.h"
 #include "pr/hash.h"
@@ -30,6 +31,11 @@ constexpr uint32_t kUiNone = 0xffffffffu;
 // The pointer buttons the context tracks.
 constexpr uint32_t kUiButtons = 8;
 
+// The milliseconds of a drag's latest motion that its velocity measures, and the points of a drag that its button
+// keeps, enough to span them at the rate at which a pointer reports its moves.
+constexpr double kUiVelocitySpan = 100;
+constexpr uint32_t kUiDragSamples = 16;
+
 // The rounds that a frame runs at most to resolve the user's input, unless the application sets its own limit.
 constexpr uint32_t kUiRoundLimit = 4;
 
@@ -46,8 +52,16 @@ constexpr uint32_t kUiHitCapacity = 64;
 struct UiSlot {
     PrLayoutNode node;
     uint32_t flagsRound;            // the round that set `flags`
+
+    // The flags that the current round replaced, and the round that set them, so that routing and focus steps read the
+    // committed tree's flags (builtFlags) while the round flags the node again.
+    uint32_t replacedRound;
+    PrUiFlags replacedFlags;
+
     uint32_t hoverRound;            // the round whose hover chain includes the node
+    uint32_t enterRound;            // the round whose hover chain last reached the node from outside it
     uint32_t focusRound;            // the round whose focus chain includes the node
+    PrLayoutNode groupFocus;        // of a focus group, the item of it that last had focus
     uint32_t pressRound;            // the round whose press chain includes the node
     uint32_t cursorRound;           // the round that requested `cursor`
     uint32_t state;                 // the node's first state, or kUiNone
@@ -285,7 +299,15 @@ struct UiClaim {
 };
 
 // The state of one pointer button: the node that its press captured, and its drag, in px of the viewport of the press.
+// A point that a drag's pointer passed, and the time of the event that moved it there.
+struct UiDragSample {
+    PrClockTime time;
+    PrVec2 position;
+};
+
 struct UiButton {
+    UiDragSample samples[kUiDragSamples];   // the latest points of the drag, from its press, as a ring
+    uint32_t sampled;                       // the points that the drag has kept, which names the next slot of the ring
     PrUiViewport viewport;
     PrLayoutNode capture;
     PrLayoutNode node;              // the node that owns the drag, kept through the round that ends it
@@ -337,14 +359,22 @@ struct UiPortal {
     PrUiPortalDesc desc;
     PrUiFlags flags;
     uint32_t round;                 // the round that last created it
+    uint32_t opened;                // the round that opened it
     uint32_t order;                 // its place among the portals of that round
     PrLayoutNode root;              // the root of its own viewport, or none in the overlay
     PrLayoutNode node;
     PrVec2 extent;                  // of `node` at the last layout, in px
     PrVec2 at;                      // where `style` places `node` in its parent, in px
+    PrUiDialogEdge edge;            // the edge of the overlay that `style` places `node` against, or None
+    PrLayoutGroupIndex font;        // the text that `style` inherits from the owner, or 0 for the defaults
+    PrLayoutGroupIndex color;
     PrLayoutStyleIndex style;       // the record of `node`, or 0 before the first round places it
     PrLayoutStyleIndex coverBase;   // the cover's record that `cover` places
     PrLayoutStyleIndex cover;       // the record of the element beneath a modal Dialog in the overlay, or 0
+
+    // The node that had focus when the portal opened, which takes focus back when the portal closes with focus inside
+    // it, or none.
+    PrLayoutNode returnFocus;
 };
 
 // A drop target that a build declared, and the kind of payload it takes.
@@ -552,8 +582,9 @@ struct Ui {
     RawArray<UiMotion> motions;
     UiButton buttons[kUiButtons];
     PrLayoutNode clicked[kUiButtons];
-    bool pressedRound[kUiButtons];  // true if the button was pressed in the current round
-    PrRect textInput;               // the caret of the text being edited, if hasTextInput
+    bool pressedRound[kUiButtons];       // true if the button was pressed in the current round
+    PrLayoutNode pressModal[kUiButtons]; // the topmost modal dialog as the button was pressed, or none
+    PrRect textInput;                    // the caret of the text being edited, if hasTextInput
     bool hasTextInput;
     PrAppTextInputKind textInputKind;
     PrAppCursor cursor;
@@ -629,6 +660,8 @@ struct Ui {
     PrLayoutNode lastKeyRoot;
     bool focusVisible;
     PrLayoutNode keyActivated;          // the node activated by Enter or Space
+    PrLayoutNode menuRequested;         // the node asked for a context menu (prUiMenuRequested)
+    PrUiMenuRequest menuRequest;
     RawArray<PrLayoutNode> activations; // nodes activated in this round, which prUiActivate marked in the previous
                                         // round
     RawArray<PrLayoutNode> nextActivations;
@@ -709,10 +742,24 @@ const UiSlot* PR_NULLABLE findSlot(const Ui* ui, PrLayoutNode node) {
     return &ui->slots.data[slot];
 }
 
-// Returns the flags set on `node` by the round that built the committed tree. Routing reads these flags.
+// Returns the flags set on `node` by the round that built the committed tree, during a build as after it. Routing and
+// focus steps read these flags.
 PrUiFlags builtFlags(const Ui* ui, PrLayoutNode node) {
     const UiSlot* s = findSlot(ui, node);
-    return s != nullptr && s->flagsRound == ui->built ? s->flags : PrUiFlags(0);
+    if (s == nullptr)
+        return 0;
+    if (s->flagsRound == ui->built)
+        return s->flags;
+    return s->replacedRound == ui->built ? s->replacedFlags : PrUiFlags(0);
+}
+
+// Notes the flags of `s` as those that the current round replaces, unless the round has set them already.
+void replaceFlags(Ui* ui, UiSlot& s) {
+    if (s.flagsRound == ui->roundId)
+        return;
+    s.replacedFlags = s.flags;
+    s.replacedRound = s.flagsRound;
+    s.flagsRound = ui->roundId;
 }
 
 // Returns true if the node has `flag` and is not disabled, according to the flags of the committed tree.
@@ -735,6 +782,15 @@ bool disabledWithin(Ui* ui, PrLayoutNode node) {
     resolved.disabledRound = ui->roundId;
     resolved.disabled = disabled;
     return disabled;
+}
+
+// Returns the node that `node` takes contexts from after its own: the node it was created under, or for a portal's node
+// that the round created, the portal's owner, so that the content of a menu or a dialog sees the contexts of what it
+// floats from.
+PrLayoutNode contextParent(const Ui* ui, PrLayoutNode node) {
+    const UiSlot* s = findSlot(ui, node);
+    bool owned = s != nullptr && s->ownerRound == ui->roundId && s->owner != kPrLayoutNodeNone;
+    return owned ? s->owner : prLayoutTreeFrameParent(ui->tree, node);
 }
 
 // Returns `size` bytes of zeroed storage, aligned to 16, that stay in place until the round ends.
@@ -760,6 +816,19 @@ PrLayoutNode parentOf(const Ui* ui, PrLayoutNode node) {
     return prLayoutNodeIsValid(ui->tree, node) ? prLayoutNodeParent(ui->tree, node) : kPrLayoutNodeNone;
 }
 
+// Returns the viewport that shows `node` (prUiNodeViewport).
+PrUiViewport nodeViewportOf(const Ui* ui, PrLayoutNode node) {
+    PrLayoutNode top = node;
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at))
+        top = at;
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        const UiPortal& s = ui->portals.data[i];
+        if (s.root != kPrLayoutNodeNone && s.root == top)
+            return s.key;
+    }
+    return kPrUiViewportMain;
+}
+
 // Returns the node that a press on `node` passes to next: for the node of a portal of the committed tree that has an
 // owner, the owner, and otherwise its parent.
 PrLayoutNode ownerOrParent(const Ui* ui, PrLayoutNode node) {
@@ -771,6 +840,15 @@ PrLayoutNode ownerOrParent(const Ui* ui, PrLayoutNode node) {
 // Returns true if `node` is `ancestor` or one of its descendants in the committed tree.
 bool within(const Ui* ui, PrLayoutNode node, PrLayoutNode ancestor) {
     for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+        if (at == ancestor)
+            return true;
+    }
+    return false;
+}
+
+// Returns true if `node` is `ancestor`, or is within it through parents and the owners of portals (ownerOrParent).
+bool owned(const Ui* ui, PrLayoutNode node, PrLayoutNode ancestor) {
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = ownerOrParent(ui, at)) {
         if (at == ancestor)
             return true;
     }
@@ -802,9 +880,9 @@ void markState(Ui* ui, PrLayoutNode node, uint32_t round) {
 }
 
 // Records a change that the queries of the node and of every node above it answer, as input routed to the node does,
-// which a node above it takes as its claim or its wheel.
+// which a node above it takes as its claim or its wheel. The chain goes on from a portal to its owner.
 void markChain(Ui* ui, PrLayoutNode node, uint32_t round) {
-    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at))
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = ownerOrParent(ui, at))
         markState(ui, at, round);
 }
 
@@ -836,15 +914,36 @@ PrLayoutNode innermost(const Ui* ui, PrLayoutNode node, PrUiFlags flag) {
     return kPrLayoutNodeNone;
 }
 
-// Returns the next node after `node` whose key claims a key press can reach: its parent, or none at a modal Dialog,
-// which keeps key presses inside it from reaching the nodes beneath it.
+// Asks for a context menu at `anchor`, in px of `viewport`, of the nearest node around `node` that offers one, if one
+// does (prUiMenuRequested). Returns true if one does.
+bool requestMenu(Ui* ui, PrLayoutNode node, PrUiViewport viewport, PrRect anchor) {
+    PrLayoutNode offers = innermost(ui, node, PrUiFlag_ContextMenu);
+    if (offers == kPrLayoutNodeNone)
+        return false;
+    ui->menuRequested = offers;
+    ui->menuRequest = PrUiMenuRequest{.viewport = viewport, .anchor = anchor};
+    return true;
+}
+
+// Returns true if `node` is that of a portal.
+bool isPortal(const Ui* ui, PrLayoutNode node) {
+    for (uint32_t i = 0; i < ui->portals.count; ++i) {
+        if (ui->portals.data[i].node == node)
+            return true;
+    }
+    return false;
+}
+
+// Returns the next node after `node` whose key claims a key press can reach: its parent, or a portal's owner, as a key
+// that a submenu does not claim reaches the menu that it opened from, or none at a modal Dialog, which keeps key
+// presses inside it from reaching the nodes beneath it.
 PrLayoutNode keyParentOf(const Ui* ui, PrLayoutNode node) {
     for (uint32_t i = 0; i < ui->portals.count; ++i) {
         const UiPortal& s = ui->portals.data[i];
         if (s.node == node && s.desc.kind == PrUiPortalKind_Dialog && s.desc.modal)
             return kPrLayoutNodeNone;
     }
-    return parentOf(ui, node);
+    return ownerOrParent(ui, node);
 }
 
 // Returns the portal whose own viewport is `viewport`, or null.
@@ -893,6 +992,58 @@ bool mapPoint(const Ui* ui, PrUiViewport from, PrUiViewport to, PrVec2 point, Pr
 // Returns true if `point` lies inside a viewport of `extent`.
 bool insideViewport(PrVec2 point, PrVec2 extent) {
     return point.x >= 0 && point.y >= 0 && point.x < extent.x && point.y < extent.y;
+}
+
+// The px that the apex of a pointer's path toward a target moves back from where the pointer left (prUiPointerAims), so
+// that the point where it left lies within the path, and a pointer that wavers there stays on it.
+constexpr float kAimSlack = 4;
+
+// What the pointer's travel from a node toward a target keeps (prUiPointerAims), under the node from which it travels:
+// where the pointer was last over the node and where it was in the latest round that asked, both in px of the target's
+// viewport, when it last moved, and whether the travel can go on, which it can from the time the pointer leaves the
+// node until it arrives, rests or strays.
+struct UiAim {
+    PrVec2 exit;
+    PrVec2 last;
+    PrClockTime movedAt;
+    bool armed;
+};
+
+// The owner of the state that keeps a pointer's travel (UiAim).
+constexpr char kUiAimOwner = 0;
+
+// Returns the cross product of `b - a` and `c - a`, positive if `c` lies to one side of the line from `a` to `b`,
+// negative if it lies to the other, and zero on the line.
+float cross(PrVec2 a, PrVec2 b, PrVec2 c) {
+    return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+}
+
+// Returns true if `point` lies within the triangle from `apex` to the edge of `rect` that faces it, with the apex moved
+// back from the rectangle by kAimSlack.
+bool headsFor(PrVec2 point, PrVec2 apex, PrRect rect) {
+    PrVec2 a{};
+    PrVec2 b{};
+    if (apex.x <= rect.left) {
+        a = {rect.left, rect.top};
+        b = {rect.left, rect.bottom};
+        apex.x -= kAimSlack;
+    } else if (apex.x >= rect.right) {
+        a = {rect.right, rect.top};
+        b = {rect.right, rect.bottom};
+        apex.x += kAimSlack;
+    } else if (apex.y <= rect.top) {
+        a = {rect.left, rect.top};
+        b = {rect.right, rect.top};
+        apex.y -= kAimSlack;
+    } else {
+        a = {rect.left, rect.bottom};
+        b = {rect.right, rect.bottom};
+        apex.y += kAimSlack;
+    }
+    float ab = cross(apex, a, point);
+    float bc = cross(a, b, point);
+    float ca = cross(b, apex, point);
+    return (ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0);
 }
 
 // Finds the topmost viewport that shows `point`, in px of `from`, which a portal that lets the pointer through does
@@ -955,8 +1106,10 @@ void stampHover(Ui* ui) {
     for (PrLayoutNode at = ui->hovered; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
         UiSlot& s = slotOf(ui, at);
         bool reached = s.hoverRound + 1 != ui->roundId;
-        if (reached)
+        if (reached) {
             s.hoverSince = ui->time;
+            s.enterRound = ui->roundId;
+        }
         s.hoverRound = ui->roundId;
         if (reached)
             markState(ui, at, ui->roundId);
@@ -975,20 +1128,20 @@ void stampHover(Ui* ui) {
     }
 }
 
-// Stamps the current round on the focus chain. A change of focus changes the chain that focus left and the one that it
-// reached. What changes while focus holds reaches its node by itself: the input routed to it, and a caret's blink
-// (prUiRequestMotionAt).
+// Stamps the current round on the focus chain, the nodes that the focused node's key presses reach (keyParentOf). A
+// change of focus changes the chain that focus left and the one that it reached. What changes while focus holds reaches
+// its node by itself: the input routed to it, and a caret's blink (prUiRequestMotionAt).
 void stampFocus(Ui* ui) {
     // As for hover, the nodes that the chain reached and those that it left change, and so do the node that focus left
     // and the one that it reached, which a query of focus on the node itself answers (prUiIsFocused).
-    for (PrLayoutNode at = ui->focus; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+    for (PrLayoutNode at = ui->focus; at != kPrLayoutNodeNone; at = keyParentOf(ui, at)) {
         UiSlot& s = slotOf(ui, at);
         bool reached = s.focusRound + 1 != ui->roundId;
         s.focusRound = ui->roundId;
         if (reached)
             markState(ui, at, ui->roundId);
     }
-    for (PrLayoutNode at = ui->lastFocus; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+    for (PrLayoutNode at = ui->lastFocus; at != kPrLayoutNodeNone; at = keyParentOf(ui, at)) {
         const UiSlot* s = findSlot(ui, at);
         if (s == nullptr || s->focusRound == ui->roundId)
             break;
@@ -1022,8 +1175,37 @@ bool isTransition(PrAppEventKind kind) {
         kind == PrAppEventKind_PointerCancel || kind == PrAppEventKind_KeyDown || kind == PrAppEventKind_Drop;
 }
 
-// Moves the drag of `b` to `position`.
-void moveDrag(UiButton& b, PrVec2 position) {
+// Keeps the point that the pointer of `b`'s drag passed at `time`, unless the event that moved it there has no time.
+void sampleDrag(UiButton& b, PrClockTime time, PrVec2 position) {
+    if (prClockTimeIsNone(time))
+        return;
+    b.samples[b.sampled % kUiDragSamples] = UiDragSample{.time = time, .position = position};
+    ++b.sampled;
+}
+
+// Returns the velocity of `b`'s drag, in px per millisecond, from its earliest point within kUiVelocitySpan of its
+// latest to its latest, or zero if no earlier point is that recent, as a pointer that rested has none.
+PrVec2 dragVelocity(const UiButton& b) {
+    if (b.sampled == 0)
+        return PrVec2{};
+    const UiDragSample& latest = b.samples[(b.sampled - 1) % kUiDragSamples];
+    const UiDragSample* earliest = &latest;
+    uint32_t kept = b.sampled < kUiDragSamples ? b.sampled : kUiDragSamples;
+    for (uint32_t i = 1; i < kept; ++i) {
+        const UiDragSample& sample = b.samples[(b.sampled - 1 - i) % kUiDragSamples];
+        if (prClockTimeSince(latest.time, sample.time) > kUiVelocitySpan)
+            break;
+        earliest = &sample;
+    }
+    double elapsed = prClockTimeSince(latest.time, earliest->time);
+    if (elapsed <= 0)
+        return PrVec2{};
+    return (latest.position - earliest->position) * float(1 / elapsed);
+}
+
+// Moves the drag of `b` to `position`, by an event at `time`.
+void moveDrag(UiButton& b, PrClockTime time, PrVec2 position) {
+    sampleDrag(b, time, position);
     b.delta = b.delta + position - b.position;
     b.position = position;
     float dx = position.x - b.origin.x;
@@ -1242,31 +1424,61 @@ PrLayoutNode stepPreorder(const Ui* ui, PrLayoutNode node, PrLayoutNode scope, b
     return previous;
 }
 
-// Returns the next focusable node after `from` within `scope`, in the order of the committed tree, wrapping at the
-// ends. If `reverse` is true, returns the previous one. Returns none if there is no such node.
-PrLayoutNode focusStep(const Ui* ui, PrLayoutNode from, PrLayoutNode scope, bool reverse) {
+// Returns the descendant of `scope` that `step` reaches from `from` in the order of the committed tree, among those
+// that `accepts`, or none if there is no such node.
+template <typename Accepts>
+PrLayoutNode stepWhere(const Ui* ui, PrLayoutNode from, PrLayoutNode scope, PrUiStep step, bool wrap, Accepts&& accepts) {
     if (scope == kPrLayoutNodeNone)
         scope = prLayoutTreeRoot(ui->tree);
     if (scope == kPrLayoutNodeNone || !prLayoutNodeIsValid(ui->tree, scope))
         return kPrLayoutNodeNone;
-    PrLayoutNode start = from != kPrLayoutNodeNone && within(ui, from, scope) ? from : scope;
+    bool relative = (step == PrUiStep_Next || step == PrUiStep_Previous) && from != kPrLayoutNodeNone &&
+        from != scope && within(ui, from, scope);
+    bool reverse = step == PrUiStep_Previous || step == PrUiStep_Last;
+    // The walk goes through the subtree in preorder and comes back to `scope` past either end. A walk from the scope,
+    // to the first or the last node, ends there. A walk from a node in it wraps through it once, if it may.
+    PrLayoutNode start = relative ? from : scope;
     PrLayoutNode at = start;
+    bool wrapped = false;
     for (;;) {
         at = stepPreorder(ui, at, scope, reverse);
-        if (takes(ui, at, PrUiFlag_Focusable))
-            return at;
+        if (at == scope) {
+            if (!relative || !wrap || wrapped)
+                return kPrLayoutNodeNone;
+            wrapped = true;
+            continue;
+        }
         if (at == start)
-            return takes(ui, start, PrUiFlag_Focusable) && start != from ? start : kPrLayoutNodeNone;
+            return kPrLayoutNodeNone;
+        if (accepts(at))
+            return at;
     }
 }
 
-// Returns the innermost focus scope that encloses `node`, or none if the scope is the whole tree.
+// Returns the focusable descendant of `scope` that `step` reaches from `from`, in the order of the committed tree
+// (prUiFind), or none if there is no such node.
+PrLayoutNode focusStep(const Ui* ui, PrLayoutNode from, PrLayoutNode scope, PrUiStep step, bool wrap) {
+    return stepWhere(ui, from, scope, step, wrap, [&](PrLayoutNode at) { return takes(ui, at, PrUiFlag_Focusable); });
+}
+
+// Returns the node of the topmost modal dialog that shows, or none.
+PrLayoutNode topModal(const Ui* ui) {
+    for (uint32_t i = ui->portals.count; i-- > 0;) {
+        const UiPortal& s = ui->portals.data[i];
+        if (s.desc.kind == PrUiPortalKind_Dialog && s.desc.modal && (s.flags & PrUiFlag_Disabled) == 0)
+            return s.node;
+    }
+    return kPrLayoutNodeNone;
+}
+
+// Returns the innermost focus scope that encloses `node`: its nearest FocusScope ancestor, or else the topmost modal
+// dialog, beside which everything is inert, or none if the scope is the whole tree.
 PrLayoutNode focusScopeOf(const Ui* ui, PrLayoutNode node) {
     for (PrLayoutNode at = parentOf(ui, node); at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
         if ((builtFlags(ui, at) & PrUiFlag_FocusScope) != 0)
             return at;
     }
-    return kPrLayoutNodeNone;
+    return topModal(ui);
 }
 
 // Returns the modifiers of the key press `e` that take part in routing it. Caps Lock is a lock, not a held modifier,
@@ -1275,18 +1487,62 @@ PrAppModifierFlags heldOf(const PrAppEvent& e) {
     return PrAppModifierFlags(e.modifiers & ~PrAppModifierFlag_CapsLock);
 }
 
-// Returns the claim of `at` for the key press `e`, as a capture or as a plain claim, or null if there is none.
-const UiClaim* PR_NULLABLE claimOf(const Ui* ui, PrLayoutNode at, const PrAppEvent& e, bool capture) {
-    for (uint32_t i = 0; i < ui->lastClaims.count; ++i) {
-        const UiClaim& c = ui->lastClaims.data[i];
-        if (c.node == at && c.key == e.keyboard.key && c.modifiers == heldOf(e) && c.capture == capture)
-            return &c;
+// Returns the innermost focus group that `node` is an item of, or none.
+PrLayoutNode focusGroupOf(const Ui* ui, PrLayoutNode node) {
+    for (PrLayoutNode at = parentOf(ui, node); at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+        if ((builtFlags(ui, at) & PrUiFlag_FocusGroup) != 0)
+            return at;
     }
-    return nullptr;
+    return kPrLayoutNodeNone;
 }
 
-// Routes a key press. It goes to the outermost capture on the focused node or its ancestors, then to the nearest claim
-// on them, then to focus traversal, then to activation. Scrolls `node` to `offset` as `behavior` says (prUiScrollTo).
+// Returns true if `node` is a focusable item of `group`.
+bool groupItem(const Ui* ui, PrLayoutNode node, PrLayoutNode group) {
+    return takes(ui, node, PrUiFlag_Focusable) && focusGroupOf(ui, node) == group;
+}
+
+// Returns the item of `group` that `step` reaches from `from` among the group's items, wrapping at either end.
+PrLayoutNode groupStep(const Ui* ui, PrLayoutNode group, PrLayoutNode from, PrUiStep step) {
+    return stepWhere(ui, from, group, step, true, [&](PrLayoutNode at) { return groupItem(ui, at, group); });
+}
+
+// Returns the item that Tab traversal enters `group` at, from `reached`, the item that it reached first: the group's
+// default item, or else the item that last had focus, or else `reached`.
+PrLayoutNode groupEntry(Ui* ui, PrLayoutNode group, PrLayoutNode reached) {
+    PrLayoutNode chosen = stepWhere(ui, kPrLayoutNodeNone, group, PrUiStep_First, false, [&](PrLayoutNode at) {
+        return groupItem(ui, at, group) && (builtFlags(ui, at) & PrUiFlag_FocusDefault) != 0;
+    });
+    if (chosen != kPrLayoutNodeNone)
+        return chosen;
+    const UiSlot* s = findSlot(ui, group);
+    if (s != nullptr && s->groupFocus != kPrLayoutNodeNone && prLayoutNodeIsValid(ui->tree, s->groupFocus) &&
+            groupItem(ui, s->groupFocus, group))
+        return s->groupFocus;
+    return reached;
+}
+
+// Returns the node that Tab traversal reaches from `from`, which focus groups each count once for: the walk passes over
+// the rest of the group that `from` is in, and enters another group at its entry item (groupEntry).
+PrLayoutNode tabStep(Ui* ui, PrLayoutNode from, bool reverse) {
+    PrLayoutNode left = from != kPrLayoutNodeNone ? focusGroupOf(ui, from) : kPrLayoutNodeNone;
+    auto beyond = [&](PrLayoutNode at) {
+        return takes(ui, at, PrUiFlag_Focusable) && (left == kPrLayoutNodeNone || focusGroupOf(ui, at) != left);
+    };
+    PrLayoutNode next = stepWhere(ui, from, focusScopeOf(ui, from), reverse ? PrUiStep_Previous : PrUiStep_Next, true, beyond);
+    PrLayoutNode group = next != kPrLayoutNodeNone ? focusGroupOf(ui, next) : kPrLayoutNodeNone;
+    return group != kPrLayoutNodeNone ? groupEntry(ui, group, next) : next;
+}
+
+// Returns true if the committed tree lays out the content of `node` right to left.
+bool rightToLeft(const Ui* ui, PrLayoutNode node) {
+    PrLayoutStyleIndex record = prLayoutNodeStyle(ui->tree, node);
+    if (record == kPrLayoutStyleNone)
+        return false;
+    PrLayoutGroupIndex font = prLayoutStyleRecord(ui->tree, record).groups[PrLayoutGroup_Font];
+    return prLayoutFontStyleRecord(ui->tree, font).direction == PrTextDirection_Rtl;
+}
+
+// Scrolls `node` to `offset` as `behavior` says (prUiScrollTo).
 void scrollTo(Ui* ui, PrLayoutNode node, PrLayoutScrollVec offset, PrUiScrollBehavior behavior) {
     bool smooth = behavior == PrUiScrollBehavior_Smooth && !ui->preferences.reducedMotion;
     prLayoutScrollerScrollTo(ui->scroller, PrLayoutScrollLink{.node = node}, offset, smooth, ui->time);
@@ -1298,6 +1554,90 @@ void revealRect(Ui* ui, PrLayoutNode node, PrLayoutRect rect, PrUiScrollBehavior
     PrLayoutScrollVec offset{};
     while ((node = prLayoutNodeRevealStep(ui->tree, node, &rect, &offset)) != kPrLayoutNodeNone)
         scrollTo(ui, node, offset, behavior);
+}
+
+// Scrolls each container around `node` to bring its border box, outset by its scroll margin, into view.
+void revealNode(Ui* ui, PrLayoutNode node, PrUiScrollBehavior behavior) {
+    if (!prLayoutNodeIsValid(ui->tree, node))
+        return;
+    PrLayoutRect rect = prLayoutNodeBounds(ui->tree, node, PrLayoutCoordinates_Viewport);
+    PrLayoutUnit margin[PrRectSide_Count] = {};
+    prLayoutNodeScrollMargin(ui->tree, node, margin);
+    rect.left.raw -= margin[PrRectSide_Left].raw;
+    rect.top.raw -= margin[PrRectSide_Top].raw;
+    rect.right.raw += margin[PrRectSide_Right].raw;
+    rect.bottom.raw += margin[PrRectSide_Bottom].raw;
+    revealRect(ui, node, rect, behavior);
+}
+
+// Moves focus to `node`, as a key does, and scrolls the containers around it by the least that shows it.
+void focusByKey(Ui* ui, PrLayoutNode node) {
+    ui->focus = node;
+    revealNode(ui, node, PrUiScrollBehavior_Instant);
+}
+
+// Moves focus within the focus group of the focused node by the key press `e`, which no node that it reached claimed,
+// and returns true if the key is one that the group takes. An arrow along an axis of the group steps to the item before
+// or after, the arrow toward the inline end being after, and Home and End go to the first and the last item. If the
+// group activates as focus moves (PrUiFlag_FocusActivates), the item that focus moves to is activated.
+bool navigateGroup(Ui* ui, const PrAppEvent& e) {
+    PrLayoutNode group = ui->focus != kPrLayoutNodeNone ? focusGroupOf(ui, ui->focus) : kPrLayoutNodeNone;
+    if (group == kPrLayoutNodeNone || heldOf(e) != 0)
+        return false;
+    PrUiFlags flags = builtFlags(ui, group);
+    bool across = (flags & PrUiFlag_FocusGroupX) != 0;
+    bool down = (flags & PrUiFlag_FocusGroupY) != 0;
+    bool rtl = across && rightToLeft(ui, group);
+    PrUiStep step;
+    switch (e.keyboard.key) {
+        case PrAppKey_Left:
+            if (!across)
+                return false;
+            step = rtl ? PrUiStep_Next : PrUiStep_Previous;
+            break;
+        case PrAppKey_Right:
+            if (!across)
+                return false;
+            step = rtl ? PrUiStep_Previous : PrUiStep_Next;
+            break;
+        case PrAppKey_Up:
+            if (!down)
+                return false;
+            step = PrUiStep_Previous;
+            break;
+        case PrAppKey_Down:
+            if (!down)
+                return false;
+            step = PrUiStep_Next;
+            break;
+        case PrAppKey_Home: step = PrUiStep_First; break;
+        case PrAppKey_End: step = PrUiStep_Last; break;
+        default: return false;
+    }
+    PrLayoutNode next = groupStep(ui, group, ui->focus, step);
+    if (next == kPrLayoutNodeNone || next == ui->focus)
+        return true;
+    focusByKey(ui, next);
+    if ((flags & PrUiFlag_FocusActivates) != 0 && takes(ui, next, PrUiFlag_Pressable))
+        ui->keyActivated = next;
+    return true;
+}
+
+// Returns true if a modal dialog shows and `node` is outside the topmost one, as its cover is, and as the dialogs
+// beneath it are. The portals that the dialog's nodes own, as a menu that opens from its button, are within it.
+bool besideModal(const Ui* ui, PrLayoutNode node) {
+    PrLayoutNode modal = topModal(ui);
+    return modal != kPrLayoutNodeNone && !owned(ui, node, modal);
+}
+
+// Returns the claim of `at` for the key press `e`, as a capture or as a plain claim, or null if there is none.
+const UiClaim* PR_NULLABLE claimOf(const Ui* ui, PrLayoutNode at, const PrAppEvent& e, bool capture) {
+    for (uint32_t i = 0; i < ui->lastClaims.count; ++i) {
+        const UiClaim& c = ui->lastClaims.data[i];
+        if (c.node == at && c.key == e.keyboard.key && c.modifiers == heldOf(e) && c.capture == capture)
+            return &c;
+    }
+    return nullptr;
 }
 
 // Returns where `node` is scrolling to (prUiScrollTarget).
@@ -1341,6 +1681,8 @@ bool scrollByKey(Ui* ui, const PrAppEvent& e) {
     return moved;
 }
 
+// Routes a key press. It goes to the outermost capture on the focused node or its ancestors, then to the nearest claim
+// on them, then to focus traversal, then to activation, and a key that none of them take scrolls.
 void routeKey(Ui* ui, const PrAppEvent& e) {
     // A modifier key alone does not show the focus.
     bool modifier =
@@ -1377,6 +1719,11 @@ void routeKey(Ui* ui, const PrAppEvent& e) {
             deliver(ui, at, e);
             return;
         }
+        // The items of a portal, as a menu's, are nearer than what claims the key around the portal's owner.
+        if (e.kind == PrAppEventKind_KeyDown && isPortal(ui, at) && navigateGroup(ui, e)) {
+            deliver(ui, ui->focus, e);
+            return;
+        }
     }
     if (e.keyboard.key == PrAppKey_Escape && ui->payload.carried && !ui->payload.external) {
         endDrag(ui->buttons[0], false);
@@ -1385,11 +1732,25 @@ void routeKey(Ui* ui, const PrAppEvent& e) {
     }
     PrAppModifierFlags held = heldOf(e);
     if (e.keyboard.key == PrAppKey_Tab && (held & ~PrAppModifierFlag_Shift) == 0) {
-        bool reverse = (held & PrAppModifierFlag_Shift) != 0;
-        PrLayoutNode next = focusStep(ui, ui->focus, focusScopeOf(ui, ui->focus), reverse);
+        PrLayoutNode next = tabStep(ui, ui->focus, (held & PrAppModifierFlag_Shift) != 0);
         if (next != kPrLayoutNodeNone)
-            ui->focus = next;
+            focusByKey(ui, next);
         return;
+    }
+    if (e.kind == PrAppEventKind_KeyDown && navigateGroup(ui, e)) {
+        deliver(ui, ui->focus, e);
+        return;
+    }
+    // The Menu key, and Shift+F10 where the keyboard has none, ask for the focused node's context menu, which opens
+    // against it.
+    bool menu = (e.keyboard.key == PrAppKey_ContextMenu && held == 0) ||
+        (e.keyboard.key == PrAppKey_F10 && held == PrAppModifierFlag_Shift);
+    if (menu && e.kind == PrAppEventKind_KeyDown && ui->focus != kPrLayoutNodeNone) {
+        PrRect bounds = prLayoutRectToPx(prLayoutNodeBounds(ui->tree, ui->focus, PrLayoutCoordinates_Viewport));
+        if (requestMenu(ui, ui->focus, nodeViewportOf(ui, ui->focus), bounds)) {
+            deliver(ui, ui->focus, e);
+            return;
+        }
     }
     bool activates = e.keyboard.key == PrAppKey_Enter || e.keyboard.key == ' ';
     if (activates && held == 0 && takes(ui, ui->focus, PrUiFlag_Pressable)) {
@@ -1661,7 +2022,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             for (uint32_t b = 0; b < kUiButtons; ++b) {
                 UiButton& button = ui->buttons[b];
                 if (button.dragging)
-                    moveDrag(button, pressPosition(ui, button, viewport, raw.pointer.position));
+                    moveDrag(button, raw.time, pressPosition(ui, button, viewport, raw.pointer.position));
                 if (button.capture != kPrLayoutNodeNone) {
                     to = button.capture;
                     delivered = atPress(ui, button, viewport, raw);
@@ -1683,12 +2044,21 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
                 break;
             ui->focusVisible = false;
             ui->pressedRound[e.pointer.button] = true;
+            ui->pressModal[e.pointer.button] = topModal(ui);
             // The system holds the pointer while it carries a payload, so a press means that the drag is over, even if
             // the backend's DragEnd never came.
             if (e.pointer.button == 0)
                 ui->hasExported = false;
             for (PrLayoutNode at = ui->hovered; at != kPrLayoutNodeNone; at = ownerOrParent(ui, at))
                 slotOf(ui, at).pressRound = ui->roundId;
+            // A secondary press asks for a context menu, and so does a primary press with the platform's modifier for
+            // one, which presses nothing if a node offers one.
+            PrRect point{ui->pointer.x, ui->pointer.y, ui->pointer.x, ui->pointer.y};
+            if (e.pointer.button == 1)
+                requestMenu(ui, ui->hovered, ui->pointerViewport, point);
+            bool contextClick = e.pointer.button == 0 && prAppContextClick(heldOf(e));
+            if (contextClick && requestMenu(ui, ui->hovered, ui->pointerViewport, point))
+                break;
             PrLayoutNode target = innermost(ui, ui->hovered, PrUiFlag_Pressable);
             UiButton& b = ui->buttons[e.pointer.button];
             // A multi-click continues only on the node that it began on.
@@ -1707,8 +2077,14 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
                 .presses = presses,
                 .dragging = target != kPrLayoutNodeNone,
             };
-            if (e.pointer.button == 0)
-                ui->focus = innermost(ui, ui->hovered, PrUiFlag_Focusable | PrUiFlag_PressFocus);
+            sampleDrag(b, raw.time, b.origin);
+            // A press beside the topmost modal dialog lands on its cover, beneath which everything is inert, so it
+            // leaves focus where it is, as a press within a node that keeps focus does.
+            PrLayoutNode focus =
+                innermost(ui, ui->hovered, PrUiFlag_Focusable | PrUiFlag_PressFocus | PrUiFlag_KeepsFocus);
+            bool keeps = focus != kPrLayoutNodeNone && (builtFlags(ui, focus) & PrUiFlag_KeepsFocus) != 0;
+            if (e.pointer.button == 0 && !keeps && (focus != kPrLayoutNodeNone || !besideModal(ui, ui->hovered)))
+                ui->focus = focus;
             deliver(ui, target != kPrLayoutNodeNone ? target : ui->hovered, e);
             break;
         }
@@ -1722,7 +2098,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             }
             UiButton& b = ui->buttons[e.pointer.button];
             if (b.dragging)
-                moveDrag(b, pressPosition(ui, b, viewport, raw.pointer.position));
+                moveDrag(b, raw.time, pressPosition(ui, b, viewport, raw.pointer.position));
             bool carried = e.pointer.button == 0 && ui->payload.carried && !ui->payload.external;
             if (carried) {
                 ui->dropped = dropTargetOf(ui, ui->hovered);
@@ -2062,7 +2438,7 @@ void keepSlots(Ui* ui) {
             continue;
         UiSlot& s = ui->slots.data[slot];
         if (s.flagsRound == ui->built) {
-            s.flagsRound = ui->roundId;
+            replaceFlags(ui, s);
             s.disabledRound = ui->roundId;
             ui->roundDisables = ui->roundDisables || s.disabled;
         }
@@ -2213,8 +2589,8 @@ void setFlags(Ui* ui, PrLayoutNode node, PrUiFlags flags) {
         flags |= PrUiFlag_Disabled;
     ui->roundDisables = ui->roundDisables || (flags & PrUiFlag_Disabled) != 0;
     UiSlot& s = slotOf(ui, node);
+    replaceFlags(ui, s);
     s.flags = flags;
-    s.flagsRound = ui->roundId;
     if ((flags & PrUiFlag_Scrollable) != 0 && !s.scrollable) {
         s.scrollable = true;
         ui->scrollables.push(node);
@@ -2261,15 +2637,45 @@ PrLayoutBoxStyle placedBox(PrVec2 at) {
     return box;
 }
 
-// Gives the node of the portal the record that places it at `at`, if the node has no such record yet. Returns true if
-// the record changed.
+// Returns the box of a Dialog against `edge` of the overlay, on the left or the right for Start and End as the text
+// goes right to left or not: inset by zero from the edge and from the edges beside it, so that it is as long as the
+// edge.
+PrLayoutBoxStyle edgeBox(PrUiDialogEdge edge, bool rtl) {
+    PrLayoutBoxStyle box = prLayoutBoxStyleDefault();
+    box.display = PrLayoutDisplay_Block;
+    box.position = PrLayoutPosition_Absolute;
+    PrRectSide side = PrRectSide_Top;
+    if (edge == PrUiDialogEdge_Bottom)
+        side = PrRectSide_Bottom;
+    else if (edge == PrUiDialogEdge_Start || edge == PrUiDialogEdge_End)
+        side = (edge == PrUiDialogEdge_End) != rtl ? PrRectSide_Right : PrRectSide_Left;
+    bool across = side == PrRectSide_Left || side == PrRectSide_Right;
+    box.inset[side] = prLayoutLengthPx(0);
+    box.inset[across ? PrRectSide_Top : PrRectSide_Left] = prLayoutLengthPx(0);
+    box.inset[across ? PrRectSide_Bottom : PrRectSide_Right] = prLayoutLengthPx(0);
+    return box;
+}
+
+// Gives the node of the portal the record that places it at `at`, with the text that it inherits from its owner, if the
+// node has no such record yet. Returns true if the record changed.
 bool placePortal(Ui* ui, UiPortal& s, PrVec2 at) {
-    if (s.style != 0 && s.at.x == at.x && s.at.y == at.y)
+    // A Dialog against an edge of the overlay is placed by its edge, and a portal in its own viewport at its origin.
+    bool inOverlay = s.desc.kind == PrUiPortalKind_Dialog && s.root == kPrLayoutNodeNone;
+    PrUiDialogEdge edge = inOverlay ? s.desc.dialog.edge : PrUiDialogEdge(PrUiDialogEdge_None);
+    if (s.style != 0 && s.at.x == at.x && s.at.y == at.y && s.edge == edge)
         return false;
     if (s.style != 0)
         prLayoutStyleRelease(ui->tree, s.style);
-    s.style = boxedStyle(ui, 0, placedBox(at));
+    PrLayoutStyle record = prLayoutStyleDefault();
+    record.groups[PrLayoutGroup_Font] = s.font;
+    record.groups[PrLayoutGroup_Color] = s.color;
+    bool rtl = prLayoutFontStyleRecord(ui->tree, s.font).direction == PrTextDirection_Rtl;
+    PrLayoutBoxStyle box = edge != PrUiDialogEdge_None ? edgeBox(edge, rtl) : placedBox(at);
+    record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(ui->tree, &box);
+    s.style = prLayoutStyleIntern(ui->tree, &record);
+    prLayoutStyleRetain(ui->tree, s.style);
     s.at = at;
+    s.edge = edge;
     return true;
 }
 
@@ -2291,15 +2697,18 @@ PrLayoutStyleIndex coverOf(Ui* ui, UiPortal& s) {
 }
 
 // Returns where the portal goes in the overlay, whose bounds are `area` in px of the main viewport, from the overlay's
-// top left: a Popup against its anchor, and a Dialog centered, or at its desc's distance from the top.
+// top left: a Popup against its anchor, and a Dialog centered, or at its placement's distance from the top. A Dialog
+// against an edge is placed by the edge, and goes nowhere apart from it.
 PrVec2 portalPlace(const UiPortal& s, PrRect area) {
     PrVec2 extent = s.extent;
     if (s.desc.kind == PrUiPortalKind_Popup) {
-        PrRect r = prAppPopupRect(&s.desc.placement, extent, area, PrAppLayoutDirection_LeftToRight);
+        PrRect r = prAppPopupRect(s.desc.placement, extent, area);
         return PrVec2{r.left - area.left, r.top - area.top};
     }
+    if (s.desc.dialog.edge != PrUiDialogEdge_None)
+        return PrVec2{};
     float x = (area.right - area.left - extent.x) / 2;
-    float y = s.desc.top > 0 ? s.desc.top : (area.bottom - area.top - extent.y) / 2;
+    float y = s.desc.dialog.top > 0 ? s.desc.dialog.top : (area.bottom - area.top - extent.y) / 2;
     return PrVec2{x > 0 ? x : 0, y > 0 ? y : 0};
 }
 
@@ -2418,6 +2827,7 @@ void beginRound(Ui* ui, uint32_t index, const PrUiFrameDesc* desc) {
     ui->keyed = UiClaim{};
     ui->keyedRepeat = false;
     ui->keyActivated = kPrLayoutNodeNone;
+    ui->menuRequested = kPrLayoutNodeNone;
     ui->dropped = kPrLayoutNodeNone;
     releaseRetained(ui);
     ui->dropEnded = false;
@@ -2516,6 +2926,32 @@ void routeQueue(Ui* ui) {
     }
 }
 
+// Moves focus into each portal that the round opened and that takes focus, unless focus is in it already: to its
+// FocusDefault node, or else to its first Focusable node, which scrolls into view, or else to its first node that a
+// press focuses, so that the keys that the portal claims reach it. It runs on the committed tree of the round, which
+// holds the portal's content, and asks for a round whose build sees the new focus.
+void enterPortals(Ui* ui) {
+    for (const UiPortal& portal : ui->portals) {
+        if (portal.opened != ui->roundId || !portal.desc.takesFocus || within(ui, ui->focus, portal.node))
+            continue;
+        PrLayoutNode entry = stepWhere(ui, kPrLayoutNodeNone, portal.node, PrUiStep_First, false,
+            [&](PrLayoutNode at) { return takes(ui, at, PrUiFlag_Focusable) && takes(ui, at, PrUiFlag_FocusDefault); });
+        if (entry == kPrLayoutNodeNone)
+            entry = focusStep(ui, kPrLayoutNodeNone, portal.node, PrUiStep_First, false);
+        if (entry == kPrLayoutNodeNone && takes(ui, portal.node, PrUiFlag_PressFocus))
+            entry = portal.node;
+        if (entry == kPrLayoutNodeNone) {
+            entry = stepWhere(ui, kPrLayoutNodeNone, portal.node, PrUiStep_First, false,
+                [&](PrLayoutNode at) { return takes(ui, at, PrUiFlag_PressFocus); });
+        }
+        if (entry == kPrLayoutNodeNone)
+            continue;
+        focusByKey(ui, entry);
+        ui->focusSettling = true;
+        ui->roundRequested = true;
+    }
+}
+
 // Ends a round's build. Resolves focus, capture and the cursor against the nodes that the build declared, and frees the
 // states that it did not ask for.
 void endRound(Ui* ui) {
@@ -2524,14 +2960,32 @@ void endRound(Ui* ui) {
         return s != nullptr && s->flagsRound == ui->roundId && (s->flags & flag) != 0 && (s->flags & PrUiFlag_Disabled) == 0;
     };
     PrLayoutNode focused = ui->focus;
+    bool requested = ui->focusRequested;
     if (ui->focusRequested) {
         // A request focuses any node that a press focuses. Tab traversal focuses only a Focusable node.
         bool takes = declaredTaking(ui->focusRequest, PrUiFlag_Focusable | PrUiFlag_PressFocus);
         ui->focus = takes ? ui->focusRequest : kPrLayoutNodeNone;
         ui->focusRequested = false;
     }
+    // A portal that the round closed or made inert with focus inside it, such as a menu or a dialog, gives focus back
+    // to the node that had it when the portal opened, unless the round asked for focus elsewhere. So the keyboard
+    // returns to where it was. A portal that closes with its parent, such as a submenu with its menu, gives focus to
+    // the parent, which passes it on in turn.
+    for (uint32_t i = ui->portals.count; !requested && i-- > 0;) {
+        const UiPortal& portal = ui->portals.data[i];
+        bool leaving = portal.round != ui->roundId || (portal.flags & PrUiFlag_Disabled) != 0;
+        if (leaving && !declaredTaking(ui->focus, PrUiFlag_Focusable | PrUiFlag_PressFocus) &&
+                within(ui, ui->focus, portal.node))
+            ui->focus = portal.returnFocus;
+    }
     if (!declaredTaking(ui->focus, PrUiFlag_Focusable | PrUiFlag_PressFocus))
         ui->focus = kPrLayoutNodeNone;
+    // A focus group remembers its item that has focus, for Tab traversal to return to (groupEntry).
+    if (ui->focus != kPrLayoutNodeNone) {
+        PrLayoutNode group = focusGroupOf(ui, ui->focus);
+        if (group != kPrLayoutNodeNone)
+            slotOf(ui, group).groupFocus = ui->focus;
+    }
     // The build of the round claimed keys for the focus that it saw, so keys wait for a build that sees the new focus.
     ui->focusSettling = ui->focus != focused;
     for (uint32_t b = 0; b < kUiButtons; ++b) {
@@ -2914,19 +3368,6 @@ void queueEvent(Ui* ui, PrUiViewport viewport, const PrAppEvent* event) {
     ui->queue.push(queued);
 }
 
-// Returns the viewport that shows `node` (prUiNodeViewport).
-PrUiViewport nodeViewportOf(const Ui* ui, PrLayoutNode node) {
-    PrLayoutNode top = node;
-    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at))
-        top = at;
-    for (uint32_t i = 0; i < ui->portals.count; ++i) {
-        const UiPortal& s = ui->portals.data[i];
-        if (s.root != kPrLayoutNodeNone && s.root == top)
-            return s.key;
-    }
-    return kPrUiViewportMain;
-}
-
 // Returns the context's output (prUiOutput).
 PrAppOutput outputOf(const Ui* ui) {
     // A caret in a portal's viewport is in that viewport's window.
@@ -2968,7 +3409,7 @@ PrUVec2 portalWindowExtent(PrVec2 extent) {
 
 bool samePlacement(const PrAppPopupPlacement& a, const PrAppPopupPlacement& b) {
     return prMemEquals(&a.anchor, &b.anchor, sizeof a.anchor) && a.side == b.side && a.align == b.align &&
-        a.adjust == b.adjust && a.offset.x == b.offset.x && a.offset.y == b.offset.y;
+        a.adjust == b.adjust && a.direction == b.direction && a.gap == b.gap;
 }
 
 // Returns the extent of the work area of the display that shows the context's window, in px, or zero if the platform
@@ -3604,7 +4045,10 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
             ++ui->epoch;
         }
         ui->built = ui->roundId;
-        settle = ui->transitioned || remeasured(ui) || ui->roundRequested || ui->nextActivations.count != 0;
+        enterPortals(ui);
+        // A round that input or an activation reached is followed by one that shows what they produced.
+        settle = ui->transitioned || ui->activations.count != 0 || remeasured(ui) || ui->roundRequested ||
+            ui->nextActivations.count != 0;
         // A frame that drains runs the rounds for the next frame now.
         if (desc->drain && ui->laterRound) {
             settle = true;
@@ -3715,7 +4159,7 @@ PrLayoutNode prUiPortal(PrUi* ui, PrUiKey key, const PrUiPortalDesc* desc, PrUiF
     }
     if (found == nullptr) {
         found = &ui->portals.emplace();
-        *found = UiPortal{};
+        *found = UiPortal{.opened = ui->roundId, .returnFocus = ui->focus};
     }
     UiPortal& s = *found;
     PR_ASSERT(s.round != ui->roundId);
@@ -3725,6 +4169,18 @@ PrLayoutNode prUiPortal(PrUi* ui, PrUiKey key, const PrUiPortalDesc* desc, PrUiF
     s.round = ui->roundId;
     s.order = ui->portalOrder++;
     PrLayoutTree* tree = ui->tree;
+    // The portal's node inherits the text of its owner, its font, which holds the direction of the text, and its color,
+    // as if the content were created under the owner.
+    PrLayoutStyle owner = prLayoutStyleDefault();
+    if (desc->owner != kPrLayoutNodeNone)
+        owner = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, desc->owner));
+    if (owner.groups[PrLayoutGroup_Font] != s.font || owner.groups[PrLayoutGroup_Color] != s.color) {
+        s.font = owner.groups[PrLayoutGroup_Font];
+        s.color = owner.groups[PrLayoutGroup_Color];
+        if (s.style != 0)
+            prLayoutStyleRelease(tree, s.style);
+        s.style = 0;
+    }
     if (ui->hosted) {
         // The portal's node is at the top left of its own viewport, which is as large as the node.
         if (ui->portalRootStyle == 0)
@@ -3795,7 +4251,7 @@ void* prUiProvide(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, 
 void* PR_NULLABLE prUiContext(const PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key,
         PrLayoutNode* PR_NULLABLE provider) {
     PR_ASSERT(ui->building);
-    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = prLayoutTreeFrameParent(ui->tree, at)) {
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = contextParent(ui, at)) {
         const UiSlot* s = findSlot(ui, at);
         if (s == nullptr || s->contextRound != ui->roundId)
             continue;
@@ -3873,6 +4329,12 @@ PrLayoutNode prUiNodeAt(const PrUi* ui, PrUiViewport viewport, PrVec2 point) {
     return hitAt(ui, viewport, point);
 }
 
+bool prUiIsEntered(const PrUi* ui, PrLayoutNode node) {
+    trackNode(ui, node);
+    const UiSlot* s = findSlot(ui, node);
+    return s != nullptr && s->hoverRound == ui->roundId && s->enterRound == ui->roundId;
+}
+
 double prUiHoverMilliseconds(const PrUi* ui, PrLayoutNode node) {
     trackNode(ui, node);
     const UiSlot* s = findSlot(ui, node);
@@ -3889,6 +4351,46 @@ PrClockTime prUiHoverStart(const PrUi* ui, PrLayoutNode node) {
         return prClockTimeNone();
     trackTime(ui);
     return s->hoverSince;
+}
+
+bool prUiIsHoveredFor(PrUi* ui, PrLayoutNode node, double milliseconds) {
+    if (!prUiIsHovered(ui, node))
+        return false;
+    PrClockTime rested = prUiHoverStart(ui, node) + milliseconds;
+    if (prUiCurrentRound(ui)->time >= rested)
+        return true;
+    prUiRequestFrameAt(ui, rested);
+    return false;
+}
+
+bool prUiPointerAims(PrUi* ui, PrLayoutNode from, PrLayoutNode target, double milliseconds) {
+    trackGlobal(ui, UiGlobal_Pointer);
+    UiAim& aim = *static_cast<UiAim*>(stateOf(ui, from, &kUiAimOwner, 0, sizeof(UiAim)).data);
+    PrVec2 at{};
+    if (!ui->hasPointer || !mapPoint(ui, ui->pointerViewport, nodeViewportOf(ui, target), ui->pointer, &at))
+        return false;
+    if (prUiIsHovered(ui, from)) {
+        aim = UiAim{.exit = at, .last = at, .movedAt = ui->time, .armed = true};
+        return false;
+    }
+    if (!aim.armed)
+        return false;
+    if (prUiIsHovered(ui, target)) {
+        aim.armed = false;
+        return false;
+    }
+    if (at.x != aim.last.x || at.y != aim.last.y) {
+        aim.last = at;
+        aim.movedAt = ui->time;
+    }
+    // A rest ends the travel at the very time that it asks for, so that the frame at that time sees it end.
+    trackTime(ui);
+    PrClockTime end = aim.movedAt + milliseconds;
+    PrRect rect = prLayoutRectToPx(prLayoutNodeBounds(ui->tree, target, PrLayoutCoordinates_Viewport));
+    aim.armed = ui->time < end && headsFor(at, aim.exit, rect);
+    if (aim.armed)
+        prUiRequestFrameAt(ui, end);
+    return aim.armed;
 }
 
 void prUiSetCursor(PrUi* ui, PrLayoutNode node, PrAppCursor cursor) {
@@ -3918,6 +4420,14 @@ bool prUiIsPressed(const PrUi* ui, PrLayoutNode node, uint8_t button) {
     return button < kUiButtons && node != kPrLayoutNodeNone && ui->buttons[button].capture == node;
 }
 
+bool prUiIsPressWithin(const PrUi* ui, PrLayoutNode node, uint8_t button) {
+    trackNode(ui, node);
+    if (button >= kUiButtons || node == kPrLayoutNodeNone)
+        return false;
+    PrLayoutNode capture = ui->buttons[button].capture;
+    return capture != kPrLayoutNodeNone && within(ui, capture, node);
+}
+
 bool prUiClicked(const PrUi* ui, PrLayoutNode node, uint8_t button) {
     trackNode(ui, node);
     return button < kUiButtons && node != kPrLayoutNodeNone && ui->clicked[button] == node;
@@ -3942,8 +4452,23 @@ bool prUiPressedOutside(const PrUi* ui, PrLayoutNode node, uint8_t button) {
     trackGlobal(ui, UiGlobal_Press);
     if (button >= kUiButtons || !ui->pressedRound[button])
         return false;
+    // What is beside the topmost modal dialog is inert, and no press reaches it, outside it or not.
+    PrLayoutNode modal = ui->pressModal[button];
+    if (modal != kPrLayoutNodeNone && !owned(ui, node, modal))
+        return false;
     const UiSlot* s = findSlot(ui, node);
     return s == nullptr || s->pressRound != ui->roundId;
+}
+
+bool prUiDismissed(PrUi* ui, PrLayoutNode node, PrLayoutNode from) {
+    bool escape = prUiKeyPressed(ui, node, PrAppKey_Escape, 0);
+    if (from != kPrLayoutNodeNone)
+        escape = prUiKeyPressed(ui, from, PrAppKey_Escape, 0) || escape;
+    bool outside = false;
+    for (uint8_t button = 0; button < 3 && !outside; ++button) {
+        outside = prUiPressedOutside(ui, node, button) && (from == kPrLayoutNodeNone || prUiPressedOutside(ui, from, button));
+    }
+    return escape || outside;
 }
 
 uint32_t prUiPressRepeats(PrUi* ui, PrLayoutNode node, uint8_t button, double delay, double interval) {
@@ -3982,6 +4507,15 @@ void prUiActivate(PrUi* ui, PrLayoutNode node) {
     touchNode(ui, node, ui->roundId + 1, ui->building);
 }
 
+bool prUiMenuRequested(const PrUi* ui, PrLayoutNode node, PrUiMenuRequest* PR_NULLABLE request) {
+    trackNode(ui, node);
+    if (node == kPrLayoutNodeNone || ui->menuRequested != node)
+        return false;
+    if (request != nullptr)
+        *request = ui->menuRequest;
+    return true;
+}
+
 bool prUiDrag(const PrUi* ui, PrLayoutNode node, uint8_t button, float threshold, PrUiDrag* out) {
     trackNode(ui, node);
     *out = PrUiDrag{};
@@ -3994,12 +4528,26 @@ bool prUiDrag(const PrUi* ui, PrLayoutNode node, uint8_t button, float threshold
         .origin = b.origin,
         .position = b.position,
         .delta = b.delta,
+        .velocity = dragVelocity(b),
         .active = b.dragging,
         .moved = b.reach > threshold * threshold,
         .released = b.released,
         .cancelled = b.cancelled,
     };
     return true;
+}
+
+void prUiCancelDrag(PrUi* ui, PrLayoutNode node) {
+    PR_ASSERT(ui->building);
+    for (uint32_t i = 0; i < kUiButtons; ++i) {
+        UiButton& b = ui->buttons[i];
+        if (node == kPrLayoutNodeNone || b.node != node || !b.dragging)
+            continue;
+        endDrag(b, false);
+        b.capture = kPrLayoutNodeNone;
+        if (i == 0 && !ui->payload.external)
+            ui->payload = UiCarry{};
+    }
 }
 
 bool prUiWheel(const PrUi* ui, PrLayoutNode node, PrVec2* out) {
@@ -4139,9 +4687,14 @@ bool prUiIsFocusVisible(const PrUi* ui, PrLayoutNode node) {
     return node != kPrLayoutNodeNone && ui->focus == node && ui->focusVisible;
 }
 
-PrLayoutNode prUiFocusMove(PrUi* ui, PrLayoutNode scope, bool reverse) {
-    PrLayoutNode next = focusStep(ui, ui->focus, scope, reverse);
-    prUiSetFocus(ui, next);
+PrLayoutNode prUiFind(const PrUi* ui, PrLayoutNode from, PrLayoutNode scope, PrUiStep step, PrUiFlags flags, bool wrap) {
+    return stepWhere(ui, from, scope, step, wrap, [&](PrLayoutNode at) { return takes(ui, at, flags); });
+}
+
+PrLayoutNode prUiFocusMove(PrUi* ui, PrLayoutNode scope, PrUiStep step, bool wrap) {
+    PrLayoutNode next = focusStep(ui, ui->focus, scope, step, wrap);
+    if (next != kPrLayoutNodeNone)
+        prUiSetFocus(ui, next);
     return next;
 }
 
@@ -4464,8 +5017,7 @@ void prUiScrollTarget(const PrUi* ui, PrLayoutNode node, PrLayoutScrollVec* out)
 }
 
 void prUiReveal(PrUi* ui, PrLayoutNode node, PrUiScrollBehavior behavior) {
-    if (prLayoutNodeIsValid(ui->tree, node))
-        prUiRevealRect(ui, node, prLayoutNodeBounds(ui->tree, node, PrLayoutCoordinates_Viewport), behavior);
+    revealNode(ui, node, behavior);
 }
 
 void prUiRevealRect(PrUi* ui, PrLayoutNode node, PrLayoutRect rect, PrUiScrollBehavior behavior) {

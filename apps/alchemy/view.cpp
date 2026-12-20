@@ -859,7 +859,7 @@ void buildImportDialog(PrKit* kit, PrLayoutNode trigger, AppState& state, View& 
     PrLayoutNode footer = prKitDialogFooter(kit, body);
     PrLayoutNode paste = commandButton(kit, footer, commands, "alchemy.pasteImage", "Paste", PrIconKind_Image, {});
     // The dialog's chord applies while focus is in its body, which the first focusable of the dialog is not.
-    prKitModalAutofocus(kit, paste);
+    prUiAddFlags(kit->ui, paste, PrUiFlag_FocusDefault);
     prKitSpacer(kit, footer, {});
     if (prKitActivated(kit, prKitButton(kit, footer, {.text = "Cancel"}, {})))
         closeImport(state);

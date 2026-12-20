@@ -2,7 +2,9 @@
 #include "pr/semantic.h"
 #include "pr/ui.h"
 
-#include "ui/tests/ui_fixture.h"
+#include "tools/harness/ui_fixture.h"
+
+using namespace harness;
 
 namespace pr_impl {
 
