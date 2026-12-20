@@ -1207,9 +1207,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// The example's stream, and everything that start composes for its window. `chrome` holds the title bar, safe area and
-// backdrop that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the
-// GPU device, so that the window shows before the device is ready.
+// The example's stream, and everything that start composes for its window. `pool` creates the GPU device, so that the
+// window shows before the device is ready.
 struct Example {
     Stream stream;
     PrAudioOutput* audioOutput = nullptr;   // plays the movie's sound, unless the example runs under automation
@@ -1240,7 +1239,6 @@ struct Example {
     PrTextureCache* textures = nullptr;
     PrDrawGlyphDecoder* glyphs = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
 };
 
 Example& exampleOf(void* context) {
@@ -1332,13 +1330,13 @@ bool needsFrame(const Example& e) {
 // Declares a round: the window's root, and the controls and the pane in its content.
 void build(void* context, PrUi*, const PrUiRound*) {
     Example& e = exampleOf(context);
-    buildApp(&e.stream, e.kit, prKitWindow(e.kit, &e.chrome).content);
+    buildApp(&e.stream, e.kit, prKitWindow(e.kit, {}).content);
 }
 
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color. Each window frame also ends a frame of the texture cache, and an animated image
 // requests a frame for its next picture.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Example& e = exampleOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(e))
@@ -1347,7 +1345,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterWait(e.gpu.presenter);
     prTextureCacheSetTime(e.textures, f->time);
     beginFrame(e, f);
-    e.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(e.ui, &desc, build, &e);
     if (needsFrame(e))

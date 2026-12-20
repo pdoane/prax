@@ -117,6 +117,8 @@ struct KitFixture {
     bool drain = false;                            // the frames drain (PrUiFrameDesc::drain)
     PrAppDisplay display = prAppDisplayDefault();  // the display that each frame is shown on
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
+    PrAppInsets safeArea{};                        // the window's safe area and backdrop in each frame
+    PrAppWindowBackdrop backdrop = PrAppWindowBackdrop_Opaque;
     Function<void(PrLayoutNode root)> build;
 
     // The edit sink that each frame sets on the root, if `edit` is not null.
@@ -164,6 +166,8 @@ struct KitFixture {
             .drain = drain,
             .display = display,
             .preferences = preferences,
+            .safeArea = safeArea,
+            .backdrop = backdrop,
         };
         prUiSetRoundLimit(ui, rounds);
         auto round = [this](PrUi*, const PrUiRound*) {
@@ -175,7 +179,7 @@ struct KitFixture {
                 .background = background,
             };
             if (window != nullptr) {
-                parts = prKitWindow(kit, window);
+                parts = prKitWindow(kit, *window);
                 root = parts.content;
             } else {
                 root = prKitPanel(kit, kPrLayoutNodeNone, {}, style);

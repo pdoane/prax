@@ -296,8 +296,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     tabsRefresh(b);
     prCachePump(b.icons);
     prKitSetStudioPalette(b.kit, f->preferences.colorScheme);
-    b.safeArea = f->safeArea;
-    b.backdrop = f->backdrop;
     // The figures change before the chrome is built, so that the statistics panel shows them in this frame.
     b.frameCauses = frameCausesOf(b, *f);
     figureStats(b, f->time);

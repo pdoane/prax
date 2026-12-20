@@ -79,8 +79,9 @@ TEST_CASE("a title bar keeps its content out of the system's insets, and a windo
 
 TEST_CASE("a window's root pads its content to the safe area, below its own title bar, where keys start") {
     KitFixture f;
-    PrKitWindow window{.safeArea = {.top = 20, .right = 0, .bottom = 10, .left = 30}};
+    PrKitWindow window{};
     f.window = &window;
+    f.safeArea = PrAppInsets{.top = 20, .right = 0, .bottom = 10, .left = 30};
     PrLayoutNode inner = kPrLayoutNodeNone;
     f.build = [&](PrLayoutNode root) { inner = prKitBox(f.kit, root, PrKitBox{}, {}); };
     f.frame();
@@ -109,7 +110,7 @@ TEST_CASE("over a backdrop, a window's root leaves the canvas to the backdrop") 
     f.frame();
     PrColor opaque = prColorFromColor16(prLayoutSceneCanvasColor(prLayoutTreeScene(f.tree)));
     CHECK(opaque.a == 1);
-    window.backdrop = PrAppWindowBackdrop_Blur;
+    f.backdrop = PrAppWindowBackdrop_Blur;
     f.frame();
     PrColor shown = prColorFromColor16(prLayoutSceneCanvasColor(prLayoutTreeScene(f.tree)));
     CHECK(shown.a == 0);
@@ -131,7 +132,7 @@ TEST_CASE("a kit's palette follows the color scheme, and the same palette change
     CHECK(prMemEquals(&f.kit->theme.palette, &dark, sizeof dark));
 }
 
-TEST_CASE("a kit window takes its title bar, safe area, backdrop and decoration from the window's frame") {
+TEST_CASE("a kit window takes its title bar and decoration from the window's frame") {
     PrAppFrame frame{
         .titleBar = {.height = 28},
         .backdrop = PrAppWindowBackdrop_Blur,
@@ -142,8 +143,6 @@ TEST_CASE("a kit window takes its title bar, safe area, backdrop and decoration 
     window.stateFn = [](const PrAppWindow*) -> PrAppWindowState { return PrAppWindowState_Maximized; };
     PrKitWindow kitWindow = prKitWindowFromAppFrame(&frame, &window, PrAppWindowDecoration_Custom);
     CHECK(kitWindow.titleBar.height == 28);
-    CHECK(kitWindow.backdrop == PrAppWindowBackdrop_Blur);
-    CHECK(kitWindow.safeArea.left == 6);
     CHECK(kitWindow.decoration == PrAppWindowDecoration_Custom);
     CHECK(kitWindow.maximized);
 }

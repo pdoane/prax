@@ -106,7 +106,6 @@ struct Editor {
     PrHtmlPage* page = nullptr;
     PrHtmlView* pageView = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
 };
 
 Editor& editorOf(void* context) {
@@ -174,7 +173,7 @@ bool openGpu(Editor& e) {
 // Declares a round: the window's root, whose commands run by their chords, and the editor in its content.
 void build(void* context, PrUi* ui, const PrUiRound*) {
     Editor& e = editorOf(context);
-    PrLayoutNode content = prKitWindow(e.kit, &e.chrome).content;
+    PrLayoutNode content = prKitWindow(e.kit, {}).content;
     prUiCommandScope(ui, content, e.commands, e.keymap, "");
     viewBuild(e.kit, content, e.editor, e.view, kPageEmbed);
 }
@@ -182,14 +181,13 @@ void build(void* context, PrUi* ui, const PrUiRound*) {
 // Runs the page's tasks, whose rendering updates commit the page at the canvas's extent to the compositor, then the
 // UI's rounds, and renders the compositor's frame, which shows both. Asks for the next frame when the UI or the
 // compositor wants one, or when the page's next task or the compositor's next frame is due.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Editor& e = editorOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(e))
         return PrAppOutput{.settling = true};
     prDrawPresenterWait(e.gpu.presenter);
     prKitSetStudioPalette(e.kit, f->preferences.colorScheme);
-    e.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     const PrRect& canvas = e.view.canvasBounds;
     PrVec2 extent{canvas.right - canvas.left, canvas.bottom - canvas.top};
     if (extent.x > 0 && extent.y > 0)

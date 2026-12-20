@@ -62,9 +62,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// What the command line asks for, the editor that it opens, and everything main composes for its window. `chrome` holds
-// the title bar, safe area and backdrop that the last frame reported, for the round that builds the window's root
-// (prKitWindow). `pool` creates the GPU device, so that the window shows before the device is ready.
+// What the command line asks for, the editor that it opens, and everything main composes for its window. `pool` creates
+// the GPU device, so that the window shows before the device is ready.
 struct ScribeApp {
     Scribe scribe;
     PrStringView path;
@@ -94,7 +93,6 @@ struct ScribeApp {
     PrTextureCache* textures = nullptr;
     PrDrawGlyphDecoder* glyphs = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
     PrVec2 extent{};                // the viewport extent of the last frame, in px
 };
 
@@ -171,13 +169,13 @@ bool openGpu(ScribeApp& r) {
 // Declares a round: the window's root, and Scribe in its content.
 void build(void* context, PrUi*, const PrUiRound*) {
     ScribeApp& r = appOf(context);
-    buildScribe(r.scribe, prKitWindow(r.kit, &r.chrome).content, r.extent);
+    buildScribe(r.scribe, prKitWindow(r.kit, {}).content, r.extent);
 }
 
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color. Each window frame is also a frame of the texture cache, and an animated image
 // requests a frame for its next picture.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     ScribeApp& r = appOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(r))
@@ -186,7 +184,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterWait(r.gpu.presenter);
     prTextureCacheSetTime(r.textures, f->time);
     prKitSetStudioPalette(r.kit, f->preferences.colorScheme);
-    r.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     r.extent = f->extent;
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(r.ui, &desc, build, &r);

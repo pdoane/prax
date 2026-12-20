@@ -60,9 +60,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// The model and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop that the
-// last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU device, so
-// that the window shows before the device is ready.
+// The model and everything main composes for its window. `pool` creates the GPU device, so that the window shows before
+// the device is ready.
 struct IntlFeatures {
     Features features;
     PrApp* app = nullptr;
@@ -85,7 +84,6 @@ struct IntlFeatures {
     PrKit* PR_NULLABLE kit = nullptr;
     UiBuilder* PR_NULLABLE builder = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
 };
 
 IntlFeatures& intlOf(void* context) {
@@ -255,20 +253,19 @@ bool openGpu(IntlFeatures& i) {
 // Declares a round: the window's root, and the features in its content.
 void build(void* context, PrUi*, const PrUiRound*) {
     IntlFeatures& i = intlOf(context);
-    PrKitWindowParts parts = prKitWindow(i.kit, &i.chrome);
+    PrKitWindowParts parts = prKitWindow(i.kit, {});
     buildWindow(i.features, *i.builder, parts.content);
 }
 
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     IntlFeatures& i = intlOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(i))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(i.gpu.presenter);
-    i.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(i.ui, &desc, build, &i);
     float ratio = f->display.pixelRatio;

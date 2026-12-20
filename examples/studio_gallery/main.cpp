@@ -53,9 +53,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// The gallery's state and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop
-// that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
-// device, so that the window shows before the device is ready.
+// The gallery's state and everything main composes for its window. `pool` creates the GPU device, so that the window
+// shows before the device is ready.
 struct Gallery {
     GalleryState state;
     PrApp* app = nullptr;
@@ -77,7 +76,6 @@ struct Gallery {
     PrKit* kit = nullptr;
     PrTextureCache* PR_NULLABLE textures = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
 };
 
 Gallery& galleryOf(void* context) {
@@ -151,7 +149,7 @@ bool openGpu(Gallery& g) {
 // Declares a round: the window's root, and the gallery in its content.
 void build(void* context, PrUi*, const PrUiRound*) {
     Gallery& g = galleryOf(context);
-    buildGallery(g.kit, prKitWindow(g.kit, &g.chrome).content, g.state);
+    buildGallery(g.kit, prKitWindow(g.kit, {}).content, g.state);
 }
 
 // Sets the palette of the theme that the gallery chose, or of the user's color scheme.
@@ -167,7 +165,7 @@ void setPalette(Gallery& g, PrAppColorScheme scheme) {
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color. Each window frame is also a frame of the texture cache, and an animated image
 // requests a frame for its next picture.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Gallery& g = galleryOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(g))
@@ -176,7 +174,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterWait(g.gpu.presenter);
     prTextureCacheSetTime(g.textures, f->time);
     setPalette(g, f->preferences.colorScheme);
-    g.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(g.ui, &desc, build, &g);
     float ratio = f->display.pixelRatio;

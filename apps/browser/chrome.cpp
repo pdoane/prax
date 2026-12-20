@@ -980,8 +980,7 @@ void chromeBuild(Browser& b) {
         prUiSetFocus(b.ui, kPrLayoutNodeNone);
         chrome.releaseFocus = false;
     }
-    PrKitWindow window{.safeArea = b.safeArea, .backdrop = b.backdrop};
-    PrLayoutNode root = prKitWindow(b.kit, &window).content;
+    PrLayoutNode root = prKitWindow(b.kit, {}).content;
     prUiCommandScope(b.ui, root, b.commands, b.keymap, "");
     buildTabs(b, root);
     buildStorageStatuses(b, root);

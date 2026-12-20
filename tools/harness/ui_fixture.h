@@ -36,6 +36,9 @@ struct UiFixture {
     PrUiViewport viewport = kPrUiViewportMain;     // the viewport that the queued input comes from
     PrAppUserPreferences preferences{};            // scrollbars that take no room, unless a test sets otherwise
     bool drain = false;                            // the frames drain (PrUiFrameDesc::drain)
+    PrAppInsets safeArea{};                        // the window's safe area and backdrop in each frame
+    PrAppWindowBackdrop backdrop = PrAppWindowBackdrop_Opaque;
+    bool buildsRoot = false;                       // the build creates the root, as a window's does, not the fixture
     Function<void()> build;
 
     // True for a test whose frames give a key twice on purpose. Otherwise a frame that gives a key twice fails the
@@ -76,11 +79,14 @@ struct UiFixture {
             .drain = drain,
             .display = prAppDisplayDefault(),
             .preferences = preferences,
+            .safeArea = safeArea,
+            .backdrop = backdrop,
         };
         prUiSetRoundLimit(ui, rounds);
         uint32_t ran = prUiFrame(ui, &desc, [](void* context, PrUi*, const PrUiRound*) {
             UiFixture* f = static_cast<UiFixture*>(context);
-            f->root = prLayoutTreeFrameElement(f->tree, kPrLayoutNodeNone, 0, f->rootStyle());
+            if (!f->buildsRoot)
+                f->root = prLayoutTreeFrameElement(f->tree, kPrLayoutNodeNone, 0, f->rootStyle());
             if (f->build)
                 f->build();
         }, this);

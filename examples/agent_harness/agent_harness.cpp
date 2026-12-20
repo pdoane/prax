@@ -96,9 +96,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// The example's state and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop
-// that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
-// device, so that the window shows before the device is ready.
+// The example's state and everything main composes for its window. `pool` creates the GPU device, so that the window
+// shows before the device is ready.
 struct Harness {
     PrClock* clock = nullptr;                   // the application's clock, which everything here runs on
     PrApp* app = nullptr;
@@ -118,7 +117,6 @@ struct Harness {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
     Array<Store> stores;
     Array<SessionInfo> sessions;
     uint32_t store = kNone;         // the store whose sessions the list shows, or every store's
@@ -377,7 +375,7 @@ void buildAgents(Harness& h, PrKit* kit, PrLayoutNode pane) {
 void build(void* context, PrUi*, const PrUiRound*) {
     Harness& h = harnessOf(context);
     PrKit* kit = h.kit;
-    PrLayoutNode root = prKitWindow(kit, &h.chrome).content;
+    PrLayoutNode root = prKitWindow(kit, {}).content;
     PrLayoutNode split = prKitSplit(kit, root, {.count = 2, .weights = h.split}, {
         .direction = PrKitDirection_Row,
         .minShare = 0.12f,
@@ -479,7 +477,7 @@ bool openGpu(Harness& h) {
 // Runs the conversation's due tasks and the UI's rounds, then requests the next frame at once if a task is due, or a
 // timer for when the next one is. Records the compositor's frame at the display's pixel ratio, and renders it into the
 // window cleared to the scene's canvas color.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Harness& h = harnessOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(h))
@@ -489,7 +487,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prKitSetStudioPalette(h.kit, f->preferences.colorScheme);
     h.conversation.setDisplay(f->display, f->preferences);
     h.conversation.runTasks();
-    h.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(h.ui, &desc, build, &h);
     double next = h.conversation.nextTask();

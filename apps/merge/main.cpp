@@ -97,9 +97,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// The merge and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop that the
-// last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU device, so
-// that the window shows before the device is ready.
+// The merge and everything main composes for its window. `pool` creates the GPU device, so that the window shows before
+// the device is ready.
 struct MergeApp {
     Invocation invocation;
 
@@ -125,7 +124,6 @@ struct MergeApp {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
     PrVec2 extent{};                // the viewport extent of the last frame, in px
 
     PrTextFont* PR_NULLABLE font = nullptr;
@@ -284,7 +282,7 @@ String statusLine(MergeApp& m) {
 // Declares a round: the window's root, and the menu bar, the editor below it, and the status line in its content.
 void build(void* context, PrUi*, const PrUiRound*) {
     MergeApp& m = appOf(context);
-    PrLayoutNode root = prKitWindow(m.kit, &m.chrome).content;
+    PrLayoutNode root = prKitWindow(m.kit, {}).content;
     PrVec2 extent = m.extent;
     prUiCommandScope(m.ui, root, m.commands, m.keymap, "");
     m.menuBar = prKitMenuBar(m.kit, root, {});
@@ -395,7 +393,7 @@ bool openGpu(MergeApp& m) {
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color. Each window frame is also a frame of the texture cache, and an animated image
 // requests a frame for its next picture.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     MergeApp& m = appOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(m))
@@ -404,7 +402,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     prDrawPresenterWait(m.gpu.presenter);
     prTextureCacheSetTime(m.textures, f->time);
     prKitSetStudioPalette(m.kit, f->preferences.colorScheme);
-    m.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     m.extent = f->extent;
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(m.ui, &desc, build, &m);
