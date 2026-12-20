@@ -1,6 +1,7 @@
 #include "dom/src/dom_mutation.h"
 
 #include "pr/alloc.h"
+#include "pr/hash.h"
 #include "pr/string_array.h"
 #include "pr/string_ops.h"
 
@@ -14,6 +15,46 @@ namespace {
 void resetRegistration(DomObserverRegistration* registration) {
     stringsReset(&registration->attributeFilter);
     domNodeRelease(registration->node);
+}
+
+uint32_t transientHash(const PrDomNode* node, const PrDomNode* source) {
+    return uint32_t(prHashMixKeys(uint64_t(uintptr_t(node)), uint64_t(uintptr_t(source))));
+}
+
+// Returns true if the observer has a transient registration on `node` that comes from its registration on `source`.
+bool hasTransient(const PrDomMutationObserver* observer, const PrDomNode* node, const PrDomNode* source) {
+    return observer->transientIndex.find(transientHash(node, source), [&](uint32_t at) {
+        return observer->transients.data[at].node == node && observer->transients.data[at].source == source;
+    }) != kHashMissing;
+}
+
+// Removes the observer's transient registrations: all of them if `source` is null, and otherwise those that come from
+// its registration on `source`.
+void dropTransients(PrDomMutationObserver* observer, const PrDomNode* PR_NULLABLE source) {
+    if (observer->transients.count == 0)
+        return;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < observer->transients.count; ++i) {
+        DomTransientRegistration transient = observer->transients.data[i];
+        if (source == nullptr || transient.source == source)
+            domNodeRelease(transient.node);
+        else
+            observer->transients.data[kept++] = transient;
+    }
+    observer->transients.resize(kept);
+    observer->transientIndex.clear();
+    for (uint32_t i = 0; i < kept; ++i)
+        observer->transientIndex.insert(transientHash(observer->transients.data[i].node,
+            observer->transients.data[i].source), i);
+}
+
+// Returns the observer's registration on `node`, or null if it has none.
+DomObserverRegistration* PR_NULLABLE registrationOn(PrDomMutationObserver* observer, const PrDomNode* node) {
+    for (uint32_t i = 0; i < observer->registrations.count; ++i) {
+        if (observer->registrations.data[i].node == node)
+            return &observer->registrations.data[i];
+    }
+    return nullptr;
 }
 
 DomMutationObservers* observersOf(PrDomDocument* document) {
@@ -39,6 +80,7 @@ void clear(PrDomMutationObserver* observer) {
     for (uint32_t i = 0; i < observer->registrations.count; ++i)
         resetRegistration(&observer->registrations.data[i]);
     observer->registrations.clear();
+    dropTransients(observer, nullptr);
     for (uint32_t i = 0; i < observer->records.count; ++i)
         domMutationRecordDestroy(observer->records.data[i]);
     observer->records.clear();
@@ -54,6 +96,7 @@ void clear(PrDomMutationObserver* observer) {
 void notify(void* data) {
     PrDomMutationObserver* observer = static_cast<PrDomMutationObserver*>(data);
     observer->pending = false;
+    dropTransients(observer, nullptr);
     if (observer->records.count != 0)
         observer->callback.invoke(observer->callback.context, reinterpret_cast<PrDomMutationObserver*>(observer));
     for (uint32_t i = 0; i < observer->documents.count; ++i)
@@ -67,6 +110,7 @@ void notify(void* data) {
 void notifyDropped(void* data) {
     PrDomMutationObserver* observer = static_cast<PrDomMutationObserver*>(data);
     observer->pending = false;
+    dropTransients(observer, nullptr);
     if (observer->callback.pending != nullptr)
         observer->callback.pending(observer->callback.context, reinterpret_cast<PrDomMutationObserver*>(observer), false);
     domMutationObserverRelease(observer);
@@ -92,15 +136,6 @@ struct Interested {
     bool oldValue;
 };
 
-// Returns the observer's registration on `node`, or null if it has none.
-const DomObserverRegistration* PR_NULLABLE registrationOn(const PrDomMutationObserver* observer, const PrDomNode* node) {
-    for (uint32_t i = 0; i < observer->registrations.count; ++i) {
-        if (observer->registrations.data[i].node == node)
-            return &observer->registrations.data[i];
-    }
-    return nullptr;
-}
-
 PrDomNode* PR_NULLABLE retained(PrDomNode* PR_NULLABLE node) {
     if (node != nullptr)
         domNodeRetain(node);
@@ -119,34 +154,40 @@ void queueRecord(PrDomNode* target, PrDomMutationType type, PrStringView name, P
     for (PrDomNode* node = target; node != nullptr; node = domNodeParent(node)) {
         for (uint32_t k = 0; k < observers->observers.count; ++k) {
             PrDomMutationObserver* observer = observers->observers.data[k];
-            const DomObserverRegistration* registration = registrationOn(observer, node);
-            if (registration == nullptr)
-                continue;
-            const PrDomMutationObserverInit& options = registration->options;
-            if (node != target && !options.subtree)
-                continue;
-            if (type == PrDomMutationType_Attributes) {
-                if (!options.attributes)
+            for (uint32_t r = 0; r < observer->registrations.count; ++r) {
+                // The registration applies on its own node, and through a transient registration on `node` that comes
+                // from it.
+                const DomObserverRegistration* registration = &observer->registrations.data[r];
+                const PrDomMutationObserverInit& options = registration->options;
+                bool own = registration->node == node;
+                if (!own && (!options.subtree || observer->transients.count == 0 ||
+                        !hasTransient(observer, node, registration->node)))
                     continue;
-                bool filtered = registration->attributeFilter.count != 0 || options.hasAttributeFilter;
-                bool listed = false;
-                for (uint32_t j = 0; j < registration->attributeFilter.count; ++j)
-                    listed |= prRawStringView(&registration->attributeFilter.data[j]) == name;
-                if (filtered && (!listed || space.size != 0))
+                if (node != target && !options.subtree)
                     continue;
+                if (type == PrDomMutationType_Attributes) {
+                    if (!options.attributes)
+                        continue;
+                    bool filtered = registration->attributeFilter.count != 0 || options.hasAttributeFilter;
+                    bool listed = false;
+                    for (uint32_t j = 0; j < registration->attributeFilter.count; ++j)
+                        listed |= prRawStringView(&registration->attributeFilter.data[j]) == name;
+                    if (filtered && (!listed || space.size != 0))
+                        continue;
+                }
+                if ((type == PrDomMutationType_CharacterData && !options.characterData) ||
+                        (type == PrDomMutationType_ChildList && !options.childList))
+                    continue;
+                bool old = (type == PrDomMutationType_Attributes && options.attributeOldValue) ||
+                    (type == PrDomMutationType_CharacterData && options.characterDataOldValue);
+                uint32_t at = 0;
+                while (at < interested.count && interested.data[at].observer != observer)
+                    ++at;
+                if (at == interested.count)
+                    interested.push(Interested{observer, old});
+                else
+                    interested.data[at].oldValue |= old;
             }
-            if ((type == PrDomMutationType_CharacterData && !options.characterData) ||
-                    (type == PrDomMutationType_ChildList && !options.childList))
-                continue;
-            bool old = (type == PrDomMutationType_Attributes && options.attributeOldValue) ||
-                (type == PrDomMutationType_CharacterData && options.characterDataOldValue);
-            uint32_t at = 0;
-            while (at < interested.count && interested.data[at].observer != observer)
-                ++at;
-            if (at == interested.count)
-                interested.push(Interested{observer, old});
-            else
-                interested.data[at].oldValue |= old;
         }
     }
     for (uint32_t i = 0; i < interested.count; ++i) {
@@ -189,6 +230,8 @@ void domMutationObserverRelease(PrDomMutationObserver* PR_NULLABLE observer) {
         return;
     clear(observer);
     observer->registrations.reset();
+    observer->transients.reset();
+    observer->transientIndex.reset();
     observer->records.reset();
     if (observer->callback.release != nullptr)
         observer->callback.release(observer->callback.context);
@@ -197,26 +240,27 @@ void domMutationObserverRelease(PrDomMutationObserver* PR_NULLABLE observer) {
 
 PrStatus domMutationObserverObserve(PrDomMutationObserver* observer, PrDomNode* target,
         const PrDomMutationObserverInit* options, const PrStringView* PR_NULLABLE filter, uint32_t filterCount) {
-    // dom/#dom-mutationobserver-observe: an old value or a filter implies the kind of change that it applies to.
+    // dom/#dom-mutationobserver-observe: an old value or a filter that is given, whatever its value, implies the kind
+    // of change that it applies to. A true old value is given.
     PrDomMutationObserverInit effective = *options;
-    if (!effective.hasAttributes && (effective.attributeOldValue || effective.hasAttributeFilter))
+    if (!effective.hasAttributes &&
+            (effective.hasAttributeOldValue || effective.attributeOldValue || effective.hasAttributeFilter))
         effective.attributes = true;
-    if (!effective.hasCharacterData && effective.characterDataOldValue)
+    if (!effective.hasCharacterData && (effective.hasCharacterDataOldValue || effective.characterDataOldValue))
         effective.characterData = true;
     if ((!effective.childList && !effective.attributes && !effective.characterData) ||
             (effective.attributeOldValue && !effective.attributes) ||
             (effective.hasAttributeFilter && !effective.attributes) ||
             (effective.characterDataOldValue && !effective.characterData))
         return PrStatus_InvalidData;
-    for (uint32_t i = 0; i < observer->registrations.count; ++i) {
-        DomObserverRegistration* registration = &observer->registrations.data[i];
-        if (registration->node == target) {
-            stringsClear(&registration->attributeFilter);
-            for (uint32_t j = 0; j < filterCount; ++j)
-                registration->attributeFilter.push(prRawStringCopy(filter[j]));
-            registration->options = effective;
-            return PrStatus_Ok;
-        }
+    if (DomObserverRegistration* registration = registrationOn(observer, target)) {
+        // dom/#dom-mutationobserver-observe: the transient registrations that come from it go.
+        dropTransients(observer, target);
+        stringsClear(&registration->attributeFilter);
+        for (uint32_t j = 0; j < filterCount; ++j)
+            registration->attributeFilter.push(prRawStringCopy(filter[j]));
+        registration->options = effective;
+        return PrStatus_Ok;
     }
     DomObserverRegistration registration = {target, effective, {}};
     for (uint32_t j = 0; j < filterCount; ++j)
@@ -268,9 +312,11 @@ void domMutationObserversDeliver(PrDomDocument* document) {
     DomMutationObservers* observers = document->observers;
     if (observers == nullptr)
         return;
+    // dom/#notify-mutation-observers: every observer's transient registrations go, whether or not it has records.
     RawArray<PrDomMutationObserver* PR_NONNULL> delivering;
     for (uint32_t i = 0; i < observers->observers.count; ++i) {
         PrDomMutationObserver* observer = observers->observers.data[i];
+        dropTransients(observer, nullptr);
         if (observer->records.count != 0) {
             domMutationObserverRetain(observer);
             delivering.push(observer);
@@ -300,12 +346,13 @@ void domMutationObserversAdopted(PrDomDocument* from, PrDomDocument* to) {
         return;
     for (uint32_t i = 0; i < from->observers->observers.count; ++i) {
         PrDomMutationObserver* observer = from->observers->observers.data[i];
-        for (uint32_t j = 0; j < observer->registrations.count; ++j) {
-            if (observer->registrations.data[j].node->document == to) {
-                list(observer, to);
-                break;
-            }
-        }
+        bool reaches = false;
+        for (uint32_t j = 0; j < observer->registrations.count; ++j)
+            reaches |= observer->registrations.data[j].node->document == to;
+        for (uint32_t j = 0; j < observer->transients.count; ++j)
+            reaches |= observer->transients.data[j].node->document == to;
+        if (reaches)
+            list(observer, to);
     }
 }
 
@@ -325,6 +372,37 @@ void domQueueTreeRecord(PrDomNode* target, PrDomNode* const PR_NONNULL* PR_NULLA
         return;
     queueRecord(target, PrDomMutationType_ChildList, PrStringView{}, PrStringView{}, PrStringView{},
         added, addedCount, removed, removedCount, previous, next);
+}
+
+void domMutationNodeRemoved(PrDomNode* parent, PrDomNode* node) {
+    // Without an agent no notification would ever drop a transient registration, so none is added.
+    DomMutationObservers* observers = parent->document->observers;
+    if (observers == nullptr || domDocumentAgent(parent->document) == nullptr)
+        return;
+    for (uint32_t k = 0; k < observers->observers.count; ++k) {
+        PrDomMutationObserver* observer = observers->observers.data[k];
+        bool transients = observer->transients.count != 0;
+        bool added = false;
+        for (uint32_t r = 0; r < observer->registrations.count; ++r) {
+            // dom/#concept-node-remove: a transient registration takes its source from the registration on the
+            // ancestor, or from the one that a transient registration there comes from.
+            PrDomNode* source = observer->registrations.data[r].node;
+            if (!observer->registrations.data[r].options.subtree || (transients && hasTransient(observer, node, source)))
+                continue;
+            PrDomNode* ancestor = parent;
+            while (ancestor != nullptr && ancestor != source && !(transients && hasTransient(observer, ancestor, source)))
+                ancestor = domNodeParent(ancestor);
+            if (ancestor == nullptr)
+                continue;
+            domNodeRetain(node);
+            observer->transientIndex.insert(transientHash(node, source), observer->transients.count);
+            observer->transients.push(DomTransientRegistration{node, source});
+            added = true;
+        }
+        // The notification drops the transient registrations, even if no record is queued for the observer.
+        if (added)
+            schedule(observer, parent->document);
+    }
 }
 
 bool domMutationsSuppressed(const PrDomDocument* document) {

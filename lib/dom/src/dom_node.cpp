@@ -2639,9 +2639,9 @@ void domReplaceAll(PrDomNode* parent, PrDomNode* PR_NULLABLE node) {
     domNodeRetain(parent);
     if (node != nullptr)
         domNodeRetain(node);
-    if (node != nullptr && node->parent != nullptr)
-        domRemove(node);
-    // dom/#concept-node-replace-all: one record for the children and the nodes that replace them.
+    // dom/#concept-node-replace-all: one record for the children and the nodes that replace them. A node that is one of
+    // the children is removed with them, under that record. One in another parent leaves it once they are removed, as
+    // inserting it adopts it, with a record of its own.
     bool observed = domMutationsObserved(parent->document);
     RawArray<PrDomNode* PR_NONNULL> removed;
     RawArray<PrDomNode* PR_NONNULL> added;
@@ -2657,6 +2657,13 @@ void domReplaceAll(PrDomNode* parent, PrDomNode* PR_NULLABLE node) {
     // The children are removed in tree order, so that each has no earlier sibling left for its removal to reach.
     while (parent->first != nullptr)
         domRemove(parent->first);
+    if (node != nullptr && node->parent != nullptr) {
+        if (observed)
+            domSuppressMutations(document, false);
+        domRemove(node);
+        if (observed)
+            domSuppressMutations(document, true);
+    }
     if (node != nullptr)
         domInsert(parent, node, nullptr);
     if (observed) {
@@ -2692,6 +2699,8 @@ void domRemove(PrDomNode* node) {
         PrDomNode* removed[] = {node};
         domQueueTreeRecord(parent, nullptr, 0, removed, 1, node->previous, node->next);
     }
+    if (parent->document->observers != nullptr)
+        domMutationNodeRemoved(parent, node);
     RawArray<PrDomElement* PR_NONNULL> stepped;
     PrDomNode* next = node->next;
     domDetach(node, connected ? &stepped : nullptr);

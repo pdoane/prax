@@ -5,6 +5,7 @@
 #pragma once
 
 #include "pr/dom.h"
+#include "pr/hash_index.h"
 #include "pr/raw_array.h"
 #include "pr/string_view.h"
 
@@ -29,11 +30,22 @@ struct DomMutationRecord {
     PrRawString oldValue;            // the null string if the observer did not ask for it
 };
 
-// The registration of an observer on a node (dom/#registered-observer). The registration holds a reference to the node.
+// The registration of an observer on a node that observe() made (dom/#registered-observer). The registration holds a
+// reference to the node.
 struct DomObserverRegistration {
     PrDomNode* node;
     PrDomMutationObserverInit options;
     RawArray<PrRawString> attributeFilter;
+};
+
+// A transient registration (dom/#transient-registered-observer), which a node is given as it leaves the subtree of a
+// node with a registration that observes its subtree, so that the observer still sees the changes in the node's subtree
+// until it is next notified. `source` is the node of that registration, whose options the transient one shares: a new
+// observe() on the source drops the transient registrations that come from it. A transient registration holds a
+// reference to its node, and the source's registration holds one to the source.
+struct DomTransientRegistration {
+    PrDomNode* node;
+    PrDomNode* source;
 };
 
 // The observers registered on a document's nodes. The document holds no references to them. Each observer holds a
@@ -48,6 +60,8 @@ struct DomMutationObservers {
 struct DomMutationObserver {
     PrDomMutationCallback callback;
     RawArray<DomObserverRegistration> registrations;
+    RawArray<DomTransientRegistration> transients;   // at most one for each node and source
+    HashIndex transientIndex;                        // the transient registrations by node and source
     RawArray<PrDomMutationRecord* PR_NONNULL> records;
     RawArray<PrDomDocument* PR_NONNULL> documents;   // documents that list the observer, with a reference to each
     uint32_t references;
@@ -101,6 +115,10 @@ void domQueueCharacterDataRecord(PrDomNode* target, PrStringView oldValue);
 void domQueueTreeRecord(PrDomNode* target, PrDomNode* const PR_NONNULL* PR_NULLABLE added,
     uint32_t addedCount, PrDomNode* const PR_NONNULL* PR_NULLABLE removed,
     uint32_t removedCount, PrDomNode* PR_NULLABLE previous, PrDomNode* PR_NULLABLE next);
+
+// dom/#concept-node-remove: gives `node`, which is leaving `parent`, a transient registration for each registration on
+// an inclusive ancestor of `parent` that observes its subtree, whether or not records are suppressed.
+void domMutationNodeRemoved(PrDomNode* parent, PrDomNode* node);
 
 // Returns true if a record of a change to the document's nodes could reach an observer, which means that some node of
 // the document is observed and records are not suppressed. A mutation algorithm checks this before it gathers the

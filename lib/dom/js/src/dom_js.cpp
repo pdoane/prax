@@ -1954,11 +1954,12 @@ bool observerObserve(void* PR_NULLABLE context, PrJsCall* call) {
                 return true;
             }, &gather);
         }
-        ok = ok && boolProperty(realm, options, "attributeOldValue", &init.attributeOldValue, nullptr) &&
+        ok =
+            ok && boolProperty(realm, options, "attributeOldValue", &init.attributeOldValue, &init.hasAttributeOldValue) &&
             boolProperty(realm, options, "attributes", &init.attributes, &init.hasAttributes) &&
             boolProperty(realm, options, "characterData", &init.characterData, &init.hasCharacterData) &&
-            boolProperty(realm, options, "characterDataOldValue", &init.characterDataOldValue, nullptr) &&
-            boolProperty(realm, options, "childList", &init.childList, nullptr) &&
+            boolProperty(realm, options, "characterDataOldValue", &init.characterDataOldValue,
+                &init.hasCharacterDataOldValue) && boolProperty(realm, options, "childList", &init.childList, nullptr) &&
             boolProperty(realm, options, "subtree", &init.subtree, nullptr);
     }
     PrStatus status = PrStatus_Ok;

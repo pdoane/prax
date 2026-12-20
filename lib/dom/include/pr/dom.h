@@ -1666,7 +1666,9 @@ typedef struct PrDomMutationObserverInit {
     bool hasCharacterData;
     bool subtree;
     bool attributeOldValue;
+    bool hasAttributeOldValue;
     bool characterDataOldValue;
+    bool hasCharacterDataOldValue;
     bool hasAttributeFilter;
 } PrDomMutationObserverInit;
 
@@ -1711,8 +1713,8 @@ void* PR_NULLABLE prDomMutationObserverContext(const PrDomMutationObserver* obse
 // Returns true if a delivery of the observer's records is queued.
 bool prDomMutationObserverPending(const PrDomMutationObserver* observer);
 
-// Return the number of the observer's registrations, and the node of the one at `index`. A node that the observer is
-// registered on keeps it, as a script reaches it (dom/#registered-observer-list).
+// Return the number of the observer's registrations, transient ones included, and the node of the one at `index`. A
+// node that the observer is registered on keeps it, as a script reaches it (dom/#registered-observer-list).
 uint32_t prDomMutationObserverRegistrationCount(const PrDomMutationObserver* observer);
 PrDomNode* prDomMutationObserverRegistrationNode(const PrDomMutationObserver* observer, uint32_t index);
 
