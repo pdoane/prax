@@ -113,17 +113,17 @@
 | css/css-shadow                      |     203/203 |       424/480 |   88.3% |
 | css/css-shapes                      |     382/382 |     7282/7752 |   93.9% |
 | css/css-size-adjust                 |         5/5 |       207/215 |   96.2% |
-| css/css-sizing                      |     786/787 |     6045/6574 |   91.9% |
+| css/css-sizing                      |     786/787 |     6074/6574 |   92.3% |
 | css/css-style-attr                  |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                      |       50/50 |       443/446 |   99.3% |
-| css/css-tables                      |     340/340 |      949/1113 |   85.2% |
+| css/css-tables                      |     340/340 |      959/1123 |   85.3% |
 | css/css-text                        |   1877/1877 |     4931/7222 |   68.2% |
 | css/css-text-decor                  |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms                  |     920/922 |     5697/6326 |   90.0% |
 | css/css-transitions                 |     141/142 |     3226/3453 |   93.4% |
 | css/css-typed-om                    |     370/372 |    9295/12919 |   71.9% |
 | css/css-ui                          |   1076/1076 |     2751/2899 |   94.8% |
-| css/css-values                      |     512/512 |    6955/10398 |   66.8% |
+| css/css-values                      |     512/512 |    7990/10398 |   76.8% |
 | css/css-variables                   |     249/249 |       716/774 |   92.5% |
 | css/css-view-transitions            |     429/494 |     1205/1753 |   68.7% |
 | css/css-viewport                    |     136/137 |       576/743 |   77.5% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
-| **total**                           | 32635/32780 | 185979/217727 |   85.4% |
+| **total**                           | 32635/32780 | 187053/217737 |   85.9% |
 
 ## dom
 

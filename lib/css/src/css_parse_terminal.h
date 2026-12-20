@@ -134,6 +134,14 @@ bool cssParseVoiceFamilyName(const CssMatcher* m);
 // (css-values-5/#typedef-calc-size-size-keyword).
 bool cssParseSizeKeyword(const CssMatcher* m);
 
+// <calc-size-sum>, <calc-size-calculation>: an argument of calc-size() that is a calculation, stored as its tree. Only
+// the calculation of a calc-size() whose basis is not `any` reads the `size` keyword (css-values-5/#calc-size).
+bool cssParseCalcSizeSum(const CssMatcher* m);
+bool cssParseCalcSizeCalculation(const CssMatcher* m);
+
+// <calc-size-keyword>: the `size` keyword, a <length> in a calc-size() calculation (css-values-5/#calc-size).
+bool cssParseCalcSizeKeyword(const CssMatcher* m);
+
 // <id>: an ID selector, stored as an <id-selector> (css-ui-4/#typedef-id).
 bool cssParseId(const CssMatcher* m);
 

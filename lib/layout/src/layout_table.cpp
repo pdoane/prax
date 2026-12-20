@@ -160,11 +160,6 @@ constexpr uint32_t kNone = 0xffffffffu;
 // The largest size a table gives a column, so that sums over many columns do not saturate.
 constexpr int32_t kColumnMax = 1 << 28;
 
-// Returns the unit nearest to `raw` units.
-PrLayoutUnit unitOf(double raw) {
-    return prLayoutUnitClamped(int64_t(prF64Round(raw)));
-}
-
 // Returns the box style of the table part `node`, or that of an anonymous cell for kPrLayoutNodeNone.
 const PrLayoutBoxStyle& boxOf(const LayoutTree* tree, LayoutNodeIndex node) {
     if (node != kPrLayoutNodeNone)
@@ -329,9 +324,11 @@ Table beginTable(LayoutState& state, LayoutNodeIndex node, LayoutNodeIndex runLa
         t.inlineSpacing = t.style.borderSpacing[horizontal ? 0 : 1];
         t.blockSpacing = t.style.borderSpacing[horizontal ? 1 : 0];
     }
-    // A table is laid out in fixed mode if its table-layout is fixed and its width is neither auto nor max-content.
+    // A table is laid out in fixed mode if its table-layout is fixed and its width is neither auto nor max-content
+    // (css-tables-3/#in-fixed-mode). Those are the keywords themselves, and a calc-size() based on one is neither, as
+    // csswg-drafts#10937 resolved.
     PrLayoutLength width = layoutLogicalBox(*t.boxStyle, t.mode).inlineSize;
-    t.fixed = t.style.tableLayout == PrLayoutTableLayout_Fixed && !layoutLengthIsAuto(width) &&
+    t.fixed = t.style.tableLayout == PrLayoutTableLayout_Fixed && width.bits != prLayoutLengthAuto().bits &&
         width.bits != prLayoutLengthMaxContent().bits;
     return t;
 }
@@ -1186,13 +1183,13 @@ void measureColumns(Table& t) {
             for (uint32_t c = first; c < first + span; ++c) {
                 double room = double((before(c).maxContent - before(c).minContent).raw);
                 double share = baseMax > baseMin ? between * room / (baseMax - baseMin) : 0;
-                PrLayoutUnit contribution = unitOf(double(before(c).minContent.raw) + share + shares[c - first]);
+                PrLayoutUnit contribution = prLayoutUnitRounded(double(before(c).minContent.raw) + share + shares[c - first]);
                 t.column(c).minContent = layoutUnitMax(t.column(c).minContent, contribution);
             }
             shareOut(prF64Max(cellMax - baseMax, 0), first, span,
                 [&](uint32_t c) { return double(before(c).maxContent.raw); }, shares);
             for (uint32_t c = first; c < first + span; ++c) {
-                PrLayoutUnit contribution = unitOf(double(before(c).maxContent.raw) + shares[c - first]);
+                PrLayoutUnit contribution = prLayoutUnitRounded(double(before(c).maxContent.raw) + shares[c - first]);
                 t.column(c).maxContent = layoutUnitMax(t.column(c).maxContent, contribution);
             }
             // The percentage contribution goes to the columns that have none, in proportion to their max-content widths
@@ -1270,8 +1267,8 @@ GridWidths gridWidths(const Table& t) {
     PrLayoutUnit spacing = spacingAcross(t.inlineSpacing, visibleColumns(t, 0, t.columnCount));
     double fixed = double((spacing + layoutEdgesInline(t.edges)).raw);
     return GridWidths{
-        .minContent = unitOf(min + fixed),
-        .maxContent = unitOf(prF64Min(max, double(kColumnMax)) + fixed),
+        .minContent = prLayoutUnitRounded(min + fixed),
+        .maxContent = prLayoutUnitRounded(prF64Min(max, double(kColumnMax)) + fixed),
         .unbounded = unbounded,
     };
 }
@@ -1304,7 +1301,7 @@ void distributeAuto(Table& t, double width) {
     PrLayoutUnit placed = kLayoutUnitZero;
     auto assign = [&](uint32_t c, double size) {
         sum += size;
-        PrLayoutUnit end = unitOf(sum);
+        PrLayoutUnit end = prLayoutUnitRounded(sum);
         t.column(c).size = layoutUnitMax(kLayoutUnitZero, end - placed);
         placed = end;
     };
@@ -1408,7 +1405,7 @@ void distributeFixed(Table& t, double width) {
                 size += left / double(visible);
         }
         sum += size;
-        PrLayoutUnit end = unitOf(sum);
+        PrLayoutUnit end = prLayoutUnitRounded(sum);
         t.column(c).size = layoutUnitMax(kLayoutUnitZero, end - placed);
         placed = end;
     }
@@ -1654,7 +1651,7 @@ void sizeRows(Table& t) {
                     sum += double(excess.raw) * double(row.blockSize.raw) / total;
                 else
                     sum += double(excess.raw) / double(count);
-                PrLayoutUnit end = unitOf(sum);
+                PrLayoutUnit end = prLayoutUnitRounded(sum);
                 row.blockSize = row.blockSize + end - placed;
                 placed = end;
             }
@@ -1679,7 +1676,7 @@ void distributeHeight(Table& t, PrLayoutUnit content) {
         LayoutTableRow& row = t.gridRow(grid);
         if (row.percent <= 0)
             continue;
-        PrLayoutUnit wanted = layoutUnitMin(unitOf(row.percent * double(rows.raw)), row.blockSize + rows - sum);
+        PrLayoutUnit wanted = layoutUnitMin(prLayoutUnitRounded(row.percent * double(rows.raw)), row.blockSize + rows - sum);
         if (wanted > row.blockSize) {
             sum = sum + wanted - row.blockSize;
             row.blockSize = wanted;
@@ -1701,7 +1698,7 @@ void distributeHeight(Table& t, PrLayoutUnit content) {
         if (autos != 0 && (row.styledBlock != kLayoutUnitZero || row.percent != 0))
             continue;
         ++k;
-        PrLayoutUnit end = unitOf(double(excess.raw) * double(k) / double(count));
+        PrLayoutUnit end = prLayoutUnitRounded(double(excess.raw) * double(k) / double(count));
         row.blockSize = row.blockSize + end - placed;
         placed = end;
     }

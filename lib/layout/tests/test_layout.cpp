@@ -3,6 +3,8 @@
 #include "pr/layout_tree.h"
 #include "pr/text_harfbuzz.h"
 
+#include "layout/src/layout_value.h"
+
 #include "tools/harness/test.h"
 
 extern "C" int prTestLayoutCApi(void);
@@ -92,8 +94,14 @@ TEST_CASE("a word's kind is the prefix code in its low bits, and its payload rea
     CHECK(prLayoutWordPercentValue(prLayoutWordPercent(-12.5f)) == -12.5f);
     CHECK(prLayoutWordKind(prLayoutWordNumber(-0.75f)) == PrLayoutWordKind_Number);
     CHECK(prLayoutWordNumberValue(prLayoutWordNumber(-0.75f)) == -0.75f);
-    CHECK(prLayoutWordKind(prLayoutWordCompound(12345)) == PrLayoutWordKind_Compound);
-    CHECK(prLayoutWordCompoundIndex(prLayoutWordCompound(12345)) == 12345);
+    CHECK(prLayoutWordKind(prLayoutWordCompound(12345, PrLayoutSizeBasis_Content, true)) == PrLayoutWordKind_Compound);
+    CHECK(prLayoutWordCompoundIndex(prLayoutWordCompound(12345, PrLayoutSizeBasis_Content, true)) == 12345);
+    CHECK(prLayoutWordCompoundBasis(prLayoutWordCompound(12345, PrLayoutSizeBasis_Content, true)) ==
+        PrLayoutSizeBasis_Content);
+    CHECK(prLayoutWordCompoundReadsBase(prLayoutWordCompound(12345, PrLayoutSizeBasis_Content, true)));
+    CHECK(!prLayoutWordCompoundReadsBase(prLayoutWordCompound(kLayoutCompoundsMax - 1, PrLayoutSizeBasis_Content, false)));
+    CHECK(prLayoutWordCompoundIndex(prLayoutWordCompound(kLayoutCompoundsMax - 1, PrLayoutSizeBasis_Any, false)) ==
+        kLayoutCompoundsMax - 1);
     CHECK(prLayoutWordKind(prLayoutWordInteger(-7)) == PrLayoutWordKind_Integer);
     CHECK(prLayoutWordIntegerValue(prLayoutWordInteger(-7)) == -7);
     CHECK(prLayoutWordKind(prLayoutWordKeyword(PrLayoutKeyword_Normal)) == PrLayoutWordKind_Keyword);
@@ -151,6 +159,43 @@ TEST_CASE("a calculation interns as pixels, a percentage, or one compound for eq
         px(8), op(PrLayoutCalcOp_Invert, 1), px(1),
     };
     CHECK(resolved(c, prLayoutLengthIntern(c.tree, cancelled, 5), 520) == 832.0f);
+}
+
+TEST_CASE("a calc-size() is a compound that acts as its basis, and resolves its percentages against zero if indefinite") {
+    Tree c;
+    PrLayoutCalcNode size = prLayoutCalcLeaf(PrLayoutCalcLeaf_Size, 0);
+    // calc-size(any, 10px) stays a compound, and calc-size(any, 10px + 50%) is definite against any base.
+    PrLayoutCalcNode ten[] = {px(10)};
+    PrLayoutLength any = prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_Any, ten, 1);
+    CHECK(prLayoutWordKind(any.bits) == PrLayoutWordKind_Compound);
+    CHECK(prLayoutWordCompoundBasis(any.bits) == PrLayoutSizeBasis_Any);
+    PrLayoutCalcNode half[] = {op(PrLayoutCalcOp_Sum, 2), px(10), percent(50)};
+    PrLayoutLength anyHalf = prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_Any, half, 3);
+    CHECK(resolved(c, anyHalf, 200) == 110.0f);
+    CHECK(resolved(c, anyHalf, -1) == 10.0f);
+    // The calculation of calc-size(100%, size * 0.5) reads the whole base as its size.
+    PrLayoutCalcNode scaled[] = {op(PrLayoutCalcOp_Product, 2), size, number(0.5)};
+    CHECK(resolved(c, prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_Percent, scaled, 3), 300) == 150.0f);
+    // A calculation based on a keyword shares the compound of an equal calculation, in a word of its own.
+    PrLayoutLength content = prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_MinContent, scaled, 3);
+    PrLayoutLength percentScaled = prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_Percent, scaled, 3);
+    CHECK(prLayoutWordCompoundIndex(content.bits) == prLayoutWordCompoundIndex(percentScaled.bits));
+    CHECK(content.bits != percentScaled.bits);
+    // Only a calculation with a percentage, or a percentage basis, reads the base.
+    CHECK(layoutLengthReadsBase(anyHalf));
+    CHECK(!layoutLengthReadsBase(any));
+    CHECK(!layoutLengthReadsBase(content));
+    CHECK(layoutLengthReadsBase(percentScaled));
+    // A NaN makes the calculation 0, and it still acts as its basis.
+    PrLayoutCalcNode nan[] = {op(PrLayoutCalcOp_Product, 2), size, number(kPrF64Nan)};
+    PrLayoutLength zero = prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_Auto, nan, 3);
+    CHECK(prLayoutWordCompoundBasis(zero.bits) == PrLayoutSizeBasis_Auto);
+    CHECK(layoutLengthIsAuto(zero));
+    // A calculation that reads `size` without a size to read, or is not a length, is what its basis gives alone.
+    CHECK(prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_Any, scaled, 3).bits == prLayoutLengthAuto().bits);
+    PrLayoutCalcNode area[] = {op(PrLayoutCalcOp_Product, 2), size, size};
+    CHECK(prLayoutLengthInternSize(c.tree, PrLayoutSizeBasis_MinContent, area, 3).bits ==
+        prLayoutLengthMinContent().bits);
 }
 
 TEST_CASE("a calculation computes in doubles, and only its result becomes units") {

@@ -26,7 +26,8 @@ enum {
     PrLayoutWordKind_Px,            // ...0: 31-bit signed 26.6 pixels, as PrLayoutUnit counts them
     PrLayoutWordKind_Percent,       // ...01: 30-bit signed 14.16 percent
     PrLayoutWordKind_Number,        // ...011: a float with its three lowest mantissa bits dropped; no -0 and no NaN
-    PrLayoutWordKind_Compound,      // ...0111: a 28-bit index into the context's compound values
+    PrLayoutWordKind_Compound,      // ...0111: a 4-bit PrLayoutSizeBasis, a bit set if it reads its base, then a 23-bit
+                                    // index into the context's compound values
     PrLayoutWordKind_Integer,       // ...01111: 27-bit signed
     PrLayoutWordKind_Keyword,       // ...11111: a 27-bit PrLayoutKeyword
 };
@@ -49,6 +50,24 @@ enum {
     PrLayoutKeyword_Content,
 };
 typedef uint32_t PrLayoutKeyword;
+
+// What a compound length's calculation is based on. A calc-size() (css-values-5/#calc-size) is based on a size that its
+// calculation reads as `size`: the size that a sizing keyword gives, or the base that a percentage of the property
+// resolves against (100%, which is what a basis that is a percentage becomes, css-values-5/#simplifying-calc-size). A
+// calc-size() based on `any` reads no size. Any other calculation is based on nothing.
+enum {
+    PrLayoutSizeBasis_None,
+    PrLayoutSizeBasis_Any,
+    PrLayoutSizeBasis_Percent,
+    PrLayoutSizeBasis_Auto,
+    PrLayoutSizeBasis_Stretch,
+    PrLayoutSizeBasis_MinContent,
+    PrLayoutSizeBasis_MaxContent,
+    PrLayoutSizeBasis_FitContent,
+    PrLayoutSizeBasis_Content,
+    PrLayoutSizeBasis_Count,
+};
+typedef uint8_t PrLayoutSizeBasis;
 
 // The largest and smallest payloads of pixels, in units, and of percentages, in units of 1/65536 %.
 enum {
@@ -150,8 +169,8 @@ PR_CONSTEXPR uint32_t prLayoutWordNumber(float number) {
 #endif
     return (bits & ~7u) | 3u;
 }
-PR_CONSTEXPR uint32_t prLayoutWordCompound(uint32_t index) {
-    return index << 4 | 7u;
+PR_CONSTEXPR uint32_t prLayoutWordCompound(uint32_t index, PrLayoutSizeBasis basis, bool readsBase) {
+    return index << 9 | PR_VALUE_CAST(uint32_t, readsBase) << 8 | PR_VALUE_CAST(uint32_t, basis) << 4 | 7u;
 }
 PR_CONSTEXPR uint32_t prLayoutWordInteger(int32_t value) {
     return PR_VALUE_CAST(uint32_t, value) << 5 | 15u;
@@ -180,7 +199,13 @@ PR_CONSTEXPR float prLayoutWordNumberValue(uint32_t word) {
 #endif
 }
 PR_CONSTEXPR uint32_t prLayoutWordCompoundIndex(uint32_t word) {
-    return word >> 4;
+    return word >> 9;
+}
+PR_CONSTEXPR bool prLayoutWordCompoundReadsBase(uint32_t word) {
+    return ((word >> 8) & 1u) != 0;
+}
+PR_CONSTEXPR PrLayoutSizeBasis prLayoutWordCompoundBasis(uint32_t word) {
+    return PR_VALUE_CAST(PrLayoutSizeBasis, (word >> 4) & 15u);
 }
 PR_CONSTEXPR int32_t prLayoutWordIntegerValue(uint32_t word) {
     return PR_VALUE_CAST(int32_t, word) >> 5;
@@ -195,8 +220,8 @@ PR_CONSTEXPR PrLayoutKeyword prLayoutWordKeywordValue(uint32_t word) {
 PR_NO_PADDING_BEGIN
 // A length, as a computed <length-percentage> or sizing value: pixels, a percentage, a compound calculation of both
 // (prLayoutLengthIntern), auto, none (the maximum size with no limit), stretch (the size that fills the containing
-// block less the margins, css-sizing-3/#stretch-fit-sizing), or min-content, max-content or fit-content (the sizes from
-// the box's content, css-sizing-3/#sizing-values).
+// block less the margins, css-sizing-3/#stretch-fit-sizing), min-content, max-content or fit-content (the sizes from
+// the box's content, css-sizing-3/#sizing-values), or a calc-size() (prLayoutLengthInternSize).
 typedef struct PrLayoutLength {
     uint32_t bits;
 } PrLayoutLength;
@@ -406,6 +431,7 @@ enum {
     PrLayoutCalcLeaf_Percent,
     PrLayoutCalcLeaf_Number,
     PrLayoutCalcLeaf_None,          // a bound of Clamp left out
+    PrLayoutCalcLeaf_Size,          // the `size` of a calc-size(): the size of its basis
 };
 typedef uint8_t PrLayoutCalcLeaf;
 

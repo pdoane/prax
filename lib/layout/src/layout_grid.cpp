@@ -334,11 +334,6 @@ constexpr uint64_t kSubgridSeed = 0x53756267726964ull;
 // ---------------------------------------------------------------------------------------------------------------------
 // Containers
 
-// Returns the unit nearest to `raw` units.
-PrLayoutUnit unitOf(double raw) {
-    return prLayoutUnitClamped(int64_t(prF64Round(raw)));
-}
-
 // Returns the units of `unit`, as the algorithm counts them.
 double rawOf(PrLayoutUnit unit) {
     return double(unit.raw);
@@ -1189,7 +1184,8 @@ double trackEnd(const LayoutGridContainer& g, PrLayoutGridAxis axis, int32_t t) 
 // margins along that axis (LayoutGridItem::extra).
 PrLayoutUnit areaOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutGridAxis axis) {
     PrLayoutUnit extra = it.extra[startSideOf(axis)] + it.extra[endSideOf(axis)];
-    return unitOf(trackEnd(g, axis, it.end[axis] - 1)) - unitOf(trackStart(g, axis, it.start[axis])) - extra;
+    return prLayoutUnitRounded(trackEnd(g, axis, it.end[axis] - 1)) -
+        prLayoutUnitRounded(trackStart(g, axis, it.start[axis])) - extra;
 }
 
 // Returns true if the tracks of `axis` of `g` are placed. A subgridded axis that shares its parent's tracks is placed
@@ -1286,12 +1282,12 @@ const LayoutSubgridSpace* PR_NULLABLE beginSubgridInputs(const LayoutGridContain
         sub.gap = a.gap;
         sub.gutter = a.gutter;
         if (axisPlaced(g, axis)) {
-            PrLayoutUnit contentStart = unitOf(trackStart(g, axis, first)) + startOuter;
-            PrLayoutUnit contentEnd = unitOf(trackEnd(g, axis, it.end[axis] - 1)) - endOuter;
+            PrLayoutUnit contentStart = prLayoutUnitRounded(trackStart(g, axis, first)) + startOuter;
+            PrLayoutUnit contentEnd = prLayoutUnitRounded(trackEnd(g, axis, it.end[axis] - 1)) - endOuter;
             for (int32_t u = 0; u < span; ++u) {
                 int32_t t = link.against ? first + span - 1 - u : first + u;
-                PrLayoutUnit trackFrom = unitOf(trackStart(g, axis, t));
-                PrLayoutUnit trackTo = unitOf(trackEnd(g, axis, t));
+                PrLayoutUnit trackFrom = prLayoutUnitRounded(trackStart(g, axis, t));
+                PrLayoutUnit trackTo = prLayoutUnitRounded(trackEnd(g, axis, t));
                 inputs.starts[own].push(link.against ? contentEnd - trackTo : trackFrom - contentStart);
                 inputs.ends[own].push(link.against ? contentEnd - trackFrom : trackTo - contentStart);
             }
@@ -1304,7 +1300,7 @@ const LayoutSubgridSpace* PR_NULLABLE beginSubgridInputs(const LayoutGridContain
             const double* extents = s.sizes.data + g.baselineMark;
             for (uint32_t edge = 0; edge < 2; ++edge) {
                 for (int32_t u = 0; u < span; ++u)
-                    inputs.baselines.push(unitOf(extents[edge * rowCount + uint32_t(first + u)]));
+                    inputs.baselines.push(prLayoutUnitRounded(extents[edge * rowCount + uint32_t(first + u)]));
             }
         }
     }
@@ -1406,7 +1402,7 @@ bool takesContentMinimum(const LayoutGridContainer& g, const LayoutGridItem& it,
 // Returns the border-box size of the item along its own inline axis, in an area of `area` along that axis, with its
 // edges `e` in the container's mode (css-grid-1/#grid-item-sizing). A stretched item fills the area less its margins,
 // floored by its automatic minimum size. An item with an auto size that is not stretched fits its content. A preferred
-// size resolves against the area. The limits clamp each.
+// size resolves against the area. A calc-size() makes its size of each (layoutSizedBy). The limits clamp each.
 PrLayoutUnit inlineSizeOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutUnit area, const LayoutEdges& e,
         PrLayoutUnit percentBlock) {
     PrLayoutGridAxis axis = inlineAxisOf(it);
@@ -1435,13 +1431,18 @@ PrLayoutUnit inlineSizeOf(const LayoutGridContainer& g, const LayoutGridItem& it
         size = layoutBorderSize(*it.box, layoutResolve(g.state->styles, sizes.size, area), edges);
     else
         size = keyword(layoutLengthIsContentBased(sizes.size) ? sizes.size : prLayoutLengthFitContent());
-    PrLayoutUnit clamped = layoutClampSize(g.state->styles, *it.box, size, sizes.min, sizes.max, area, edges, stretch, keyword);
-    // A stretched item does not shrink below its content-based minimum size, which a fixed area caps.
-    if (stretched && layoutLengthIsAuto(sizes.min) && takesContentMinimum(g, it, axis)) {
-        PrLayoutUnit least = keyword(prLayoutLengthMinContent());
+    size = layoutSizedBy(g.state->styles, *it.box, sizes.size, size, edges, area);
+    // A stretched item does not shrink below its content-based minimum size, which a fixed area caps. The limits then
+    // leave the minimum to it.
+    bool contentMinimum = stretched && layoutLengthIsAuto(sizes.min) && takesContentMinimum(g, it, axis);
+    PrLayoutLength minimum = contentMinimum ? prLayoutLengthAuto() : sizes.min;
+    PrLayoutUnit clamped = layoutClampSize(g.state->styles, *it.box, size, minimum, sizes.max, area, edges, stretch, keyword);
+    if (contentMinimum) {
+        PrLayoutUnit least =
+            layoutSizedBy(g.state->styles, *it.box, sizes.min, keyword(prLayoutLengthMinContent()), edges, area);
         double cap = fixedSpanOf(g, it, axis);
         if (cap >= 0)
-            least = layoutUnitMin(least, layoutUnitMax(unitOf(cap) - marginsAcross(e, axis), edges));
+            least = layoutUnitMin(least, layoutUnitMax(prLayoutUnitRounded(cap) - marginsAcross(e, axis), edges));
         if (layoutResolves(sizes.max, area))
             least = layoutUnitMin(least, layoutBorderSize(*it.box, layoutResolve(g.state->styles, sizes.max, area), edges));
         clamped = layoutUnitMax(clamped, least);
@@ -1450,8 +1451,8 @@ PrLayoutUnit inlineSizeOf(const LayoutGridContainer& g, const LayoutGridItem& it
 }
 
 // Returns what the container asks of the item's size along its own block axis, in an area of `area` along that axis,
-// which is negative if indefinite. A stretched item with an auto size is fixed to the area less its margins, clamped by
-// its limits. Any other item sizes itself.
+// which is negative if indefinite. A stretched item with an auto size is fixed to the area less its margins, which a
+// calc-size() makes its size of (layoutSizedBy), clamped by its limits. Any other item sizes itself.
 LayoutRequest blockRequestOf(const LayoutGridContainer& g, const LayoutGridItem& it, PrLayoutUnit area,
         const LayoutEdges& e) {
     PrLayoutGridAxis axis =
@@ -1464,8 +1465,8 @@ LayoutRequest blockRequestOf(const LayoutGridContainer& g, const LayoutGridItem&
     PrLayoutUnit stretch = layoutStretchFit(area, e.margin[startSideOf(axis)], e.margin[endSideOf(axis)]);
     if (it.subgridded[axis])
         return LayoutRequest{.size = layoutUnitMax(stretch, edges), .kind = LayoutRequestKind_Fixed, .definite = true};
-    PrLayoutUnit size = layoutClampSize(g.state->styles, *it.box, layoutUnitMax(stretch, edges), sizes.min, sizes.max,
-        area, edges, stretch, layoutNoKeyword);
+    PrLayoutUnit size = layoutSizedBy(g.state->styles, *it.box, sizes.size, layoutUnitMax(stretch, edges), edges, area);
+    size = layoutClampSize(g.state->styles, *it.box, size, sizes.min, sizes.max, area, edges, stretch, layoutNoKeyword);
     return LayoutRequest{.size = size, .kind = LayoutRequestKind_Fixed, .definite = true};
 }
 
@@ -1518,7 +1519,7 @@ void findContentContributions(LayoutGridContainer& g, uint32_t i, PrLayoutGridAx
                 rows = rawOf(areaOf(g, copy, PrLayoutGridAxis_Rows));
             else
                 rows = fixedSpanOf(g, copy, PrLayoutGridAxis_Rows);
-            input.percentBlock = rows >= 0 ? unitOf(rows) : layoutUnit(-1);
+            input.percentBlock = rows >= 0 ? prLayoutUnitRounded(rows) : layoutUnit(-1);
         } else {
             input.mode = layoutOwnMode(g.state->tree, copy.node);
             input.percentBlock = areaOf(g, copy, PrLayoutGridAxis_Columns);
@@ -1615,11 +1616,11 @@ double minimumOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
                 content = layoutMeasure(*g.state, copy.node, space, requests, LayoutMeasureKind_Size).blockSize;
                 endSubgridInputs(g, layoutSpaceSubgrid(space));
             } else {
-                content = unitOf(unshimmedMinContentOf(g, i, axis)) - margins;
+                content = prLayoutUnitRounded(unshimmedMinContentOf(g, i, axis)) - margins;
             }
             double cap = fixedSpanOf(g, copy, axis);
             if (cap >= 0)
-                content = layoutUnitMin(content, layoutUnitMax(unitOf(cap) - margins, edges));
+                content = layoutUnitMin(content, layoutUnitMax(prLayoutUnitRounded(cap) - margins, edges));
             // The maximum size caps the suggestion, and the preferred size too for a compressible replaced item, whose
             // percentages of the area resolve against zero for this.
             PrLayoutNodeKind kind = layoutTreeNode(g.state->tree, copy.node).kind;
@@ -2939,7 +2940,7 @@ PrLayoutUnit sizeRows(LayoutGridContainer& g) {
         return g.size[rows];
     }
     sizeTracks(g, rows, LayoutGridSpace_MaxContent, 0);
-    PrLayoutUnit size = layoutUnitMax(unitOf(totalOf(g, rows)), g.minSize[rows]);
+    PrLayoutUnit size = layoutUnitMax(prLayoutUnitRounded(totalOf(g, rows)), g.minSize[rows]);
     if (layoutIsDefinite(g.maxSize[rows]))
         size = layoutUnitMax(layoutUnitMin(size, g.maxSize[rows]), g.minSize[rows]);
     // A flexible row takes its share of the free space that the size leaves, which can differ from its share of the
@@ -3072,9 +3073,9 @@ void placeOutOfFlow(LayoutGridContainer& g, LayoutLogicalOffset origin, PrLayout
                 end[axis] = end[axis] + padding[endSideOf(axis)];
                 auto position = [&](uint32_t line) {
                     if (line < a.trackCount)
-                        return unitOf(trackStart(g, axis, int32_t(line)));
+                        return prLayoutUnitRounded(trackStart(g, axis, int32_t(line)));
                     if (a.trackCount != 0)
-                        return unitOf(trackEnd(g, axis, int32_t(a.trackCount) - 1));
+                        return prLayoutUnitRounded(trackEnd(g, axis, int32_t(a.trackCount) - 1));
                     return kLayoutUnitZero;
                 };
                 absoluteEdges(templates, linesOf(g, axis), a.explicitStart, a.trackCount, starts[axis],
@@ -3139,11 +3140,12 @@ void keepLines(LayoutGridContainer& g, LayoutLogicalOffset origin, LayoutGridLin
         kept.explicitCount[axis] = a.explicitCount;
         kept.repetitions[axis] = a.repetitions;
         for (uint32_t t = 0; t < a.trackCount; ++t) {
-            s.keptPositions.push(unitOf(trackStart(g, axis, int32_t(t))));
-            s.keptSizes.push(unitOf(trackEnd(g, axis, int32_t(t))) - unitOf(trackStart(g, axis, int32_t(t))));
+            s.keptPositions.push(prLayoutUnitRounded(trackStart(g, axis, int32_t(t))));
+            s.keptSizes.push(prLayoutUnitRounded(trackEnd(g, axis, int32_t(t))) -
+                prLayoutUnitRounded(trackStart(g, axis, int32_t(t))));
         }
         if (a.trackCount != 0)
-            s.keptPositions.push(unitOf(trackEnd(g, axis, int32_t(a.trackCount) - 1)));
+            s.keptPositions.push(prLayoutUnitRounded(trackEnd(g, axis, int32_t(a.trackCount) - 1)));
         else
             s.keptPositions.push(kLayoutUnitZero);
         kept.nameCount[axis] = a.nameCount;
@@ -3272,7 +3274,7 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
             if (layoutIsDefinite(g.size[PrLayoutGridAxis_Rows]))
                 return g.size[PrLayoutGridAxis_Rows];
             const LayoutGridContainerAxis& a = g.axes[PrLayoutGridAxis_Rows];
-            PrLayoutUnit end = unitOf(trackEnd(g, PrLayoutGridAxis_Rows, int32_t(a.trackCount) - 1));
+            PrLayoutUnit end = prLayoutUnitRounded(trackEnd(g, PrLayoutGridAxis_Rows, int32_t(a.trackCount) - 1));
             return layoutUnitMax(kLayoutUnitZero, end - a.outerEnd);
         }
         PrLayoutUnit size = sizeRows(g);
@@ -3347,7 +3349,8 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
             PrLayoutUnit free = area - copy.size[axis] - start - copy.margin[endSideOf(axis)];
             bool autoStart = copy.autoMargins[axis] && layoutLengthIsAuto(logical.margin[startSideOf(axis)]);
             bool autoEnd = copy.autoMargins[axis] && layoutLengthIsAuto(logical.margin[endSideOf(axis)]);
-            copy.offset[axis] = unitOf(trackStart(g, axis, copy.start[axis])) + copy.extra[startSideOf(axis)] +
+            copy.offset[axis] =
+                prLayoutUnitRounded(trackStart(g, axis, copy.start[axis])) + copy.extra[startSideOf(axis)] +
                 offsetInArea(copy.place[axis], copy.safe[axis], free, start, autoStart, autoEnd);
         }
         g.item(i) = copy;
@@ -3438,12 +3441,12 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
         if (first) {
             double extent = extents.data[extentMark + uint32_t(it.start[PrLayoutGridAxis_Rows])];
             double start = trackStart(g, PrLayoutGridAxis_Rows, it.start[PrLayoutGridAxis_Rows]);
-            it.offset[PrLayoutGridAxis_Rows] = unitOf(start + extent - rawOf(baseline));
+            it.offset[PrLayoutGridAxis_Rows] = prLayoutUnitRounded(start + extent - rawOf(baseline));
         } else {
             double extent = extents.data[extentMark + rowCount + uint32_t(it.end[PrLayoutGridAxis_Rows] - 1)];
             double end = trackEnd(g, PrLayoutGridAxis_Rows, it.end[PrLayoutGridAxis_Rows] - 1);
             PrLayoutUnit size = it.size[PrLayoutGridAxis_Rows];
-            it.offset[PrLayoutGridAxis_Rows] = unitOf(end - extent + rawOf(size - baseline)) - size;
+            it.offset[PrLayoutGridAxis_Rows] = prLayoutUnitRounded(end - extent + rawOf(size - baseline)) - size;
         }
     }
     extents.count = extentMark;
@@ -3487,12 +3490,12 @@ LayoutContentOutcome layoutGridContent(LayoutState& state, LayoutNodeIndex node,
     if (input.scrolls && builds) {
         LayoutLogicalOffset gridStart{};
         if (g.axes[PrLayoutGridAxis_Columns].trackCount != 0)
-            gridStart.inlineOffset = unitOf(trackStart(g, PrLayoutGridAxis_Columns, 0));
+            gridStart.inlineOffset = prLayoutUnitRounded(trackStart(g, PrLayoutGridAxis_Columns, 0));
         if (g.axes[PrLayoutGridAxis_Rows].trackCount != 0)
-            gridStart.blockOffset = unitOf(trackStart(g, PrLayoutGridAxis_Rows, 0));
+            gridStart.blockOffset = prLayoutUnitRounded(trackStart(g, PrLayoutGridAxis_Rows, 0));
         LayoutLogicalOffset gridEnd{
-            gridStart.inlineOffset + unitOf(totalOf(g, PrLayoutGridAxis_Columns)),
-            gridStart.blockOffset + unitOf(totalOf(g, PrLayoutGridAxis_Rows)),
+            gridStart.inlineOffset + prLayoutUnitRounded(totalOf(g, PrLayoutGridAxis_Columns)),
+            gridStart.blockOffset + prLayoutUnitRounded(totalOf(g, PrLayoutGridAxis_Rows)),
         };
         // Along a subgridded axis, the tracks are the parent's, which extend past the content box into the subgrid's
         // padding, border and margin. The grid's extent along that axis is the content box.
@@ -3642,9 +3645,9 @@ LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex nod
     g.subgrid = nullptr;
     LayoutIntrinsicSizes sizes{};
     sizeTracks(g, PrLayoutGridAxis_Columns, LayoutGridSpace_MinContent, 0);
-    sizes.minContent = unitOf(totalOf(g, PrLayoutGridAxis_Columns));
+    sizes.minContent = prLayoutUnitRounded(totalOf(g, PrLayoutGridAxis_Columns));
     sizeTracks(g, PrLayoutGridAxis_Columns, LayoutGridSpace_MaxContent, 0);
-    sizes.maxContent = layoutUnitMax(unitOf(totalOf(g, PrLayoutGridAxis_Columns)), sizes.minContent);
+    sizes.maxContent = layoutUnitMax(prLayoutUnitRounded(totalOf(g, PrLayoutGridAxis_Columns)), sizes.minContent);
     sizes.readsPercentBlock = layoutIsDefinite(input.percentBlock);
     tearDownGrid(g);
     return sizes;
@@ -3659,7 +3662,7 @@ PrLayoutUnit layoutGridItemlessBlockSize(LayoutState& state, LayoutNodeIndex nod
     setUpGrid(g);
     g.subgrid = nullptr;
     sizeTracks(g, PrLayoutGridAxis_Rows, LayoutGridSpace_MaxContent, 0);
-    PrLayoutUnit size = unitOf(totalOf(g, PrLayoutGridAxis_Rows));
+    PrLayoutUnit size = prLayoutUnitRounded(totalOf(g, PrLayoutGridAxis_Rows));
     tearDownGrid(g);
     return size;
 }

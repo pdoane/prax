@@ -67,10 +67,22 @@ enum {
 };
 typedef uint8_t LayoutContentGoal;
 
+// How a box whose block size is a calc-size() based on a keyword makes its block size from the block size that its
+// content decides (css-values-5/#calc-size): its block size, the padding and borders that box-sizing counts across the
+// block axis, the room for scrollbars that its content box holds, and the base of its percentages. A box whose block
+// size is any other length takes the size that its content decides.
+struct LayoutContentSizing {
+    PrLayoutLength length;
+    PrLayoutUnit edges;
+    PrLayoutUnit gutters;
+    PrLayoutUnit base;
+};
+
 // What the shell of a box that establishes an independent formatting context gives the layout of its content. `content`
 // is the box's content box, which is the space that the content is laid out in. Its percentages resolve against its
 // block size if that size is definite. `blockSize` is the block size if the box's style or request decides it.
-// Otherwise `minBlock` and `maxBlock` limit the block size that the content decides.
+// Otherwise `sizing` makes the block size that the content decides into the box's (layoutContentSized), which
+// `minBlock` and `maxBlock` then limit.
 struct LayoutContentInput {
     const LayoutSpace* content;
     LayoutLogicalOffset origin;             // the start corner of the content box in the box's border box
@@ -78,6 +90,7 @@ struct LayoutContentInput {
     PrLayoutUnit blockSize;                 // of the content box; negative if the content decides it
     PrLayoutUnit minBlock;                  // of the content box; zero if there is none
     PrLayoutUnit maxBlock;                  // negative if there is none
+    LayoutContentSizing sizing;
     bool scrolls;                           // true for a scroll container, whose scrollable overflow holds the item
                                             // margin boxes
     LayoutContentGoal goal;

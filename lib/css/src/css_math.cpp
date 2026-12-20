@@ -284,6 +284,29 @@ uint32_t addLeaf(Builder* b, uint32_t index) {
     return node;
 }
 
+// Builds the value of a keyword in a calculation: a <calc-keyword>, which is a <number>; a relative color's component
+// keyword, a <number> that the origin color decides; or `size`, a <length> in a calc-size() calculation
+// (css-values-5/#calc-size). The matcher accepts the last two only where they have those meanings. Any other keyword is
+// invalid.
+Built buildKeyword(Builder* b, uint32_t index) {
+    PrCssKeyword keyword = cssValueKeyword(&b->values[index]);
+    CssValueNode number = cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, 0);
+    if (keywordNumber(keyword, &number.number))
+        return Built{addNode(b, number), kNumberType};
+    if (componentKeyword(keyword))
+        return Built{addLeaf(b, index), kNumberType};
+    if (keyword == PrCssKeyword_Size)
+        return Built{addLeaf(b, index), typeOf(PrCssNumericBaseType_Length)};
+    return kInvalid;
+}
+
+// Returns true if a keyword among a math function's arguments is a value of a calculation, as buildKeyword builds it,
+// rather than a keyword that the function's grammar accepts.
+bool valueKeyword(PrCssKeyword keyword) {
+    double ignored;
+    return keywordNumber(keyword, &ignored) || componentKeyword(keyword) || keyword == PrCssKeyword_Size;
+}
+
 // Builds a leaf for a function that is not a math function. An anchor function resolves to a <length>
 // (css-anchor-position-1/#anchor-pos), and a tree-counting function to an <integer> (css-values-5/#tree-counting).
 Built buildLeafFunction(Builder* b, uint32_t index) {
@@ -327,15 +350,8 @@ Built buildValue(Builder* b, Cursor* c) {
             value.next = 1;
             return Built{addNode(b, value), typeOf(base)};
         }
-        case PrCssValueKind_Keyword: {
-            CssValueNode number = {};
-            number.kind = PrCssValueKind_Number;
-            if (keywordNumber(cssValueKeyword(&value), &number.number))
-                return Built{addNode(b, number), kNumberType};
-            if (componentKeyword(cssValueKeyword(&value)))
-                return Built{addLeaf(b, index), kNumberType};
-            return kInvalid;
-        }
+        case PrCssValueKind_Keyword:
+            return buildKeyword(b, index);
         case PrCssValueKind_Literal: {
             if (cssValueLiteral(&value) != '(' || ++b->depth > kCssMathMaxDepth)
                 return kInvalid;
@@ -435,9 +451,7 @@ bool buildArguments(Builder* b, uint32_t index, Arguments* args) {
     Cursor c = {index + 1, index + b->values[index].next};
     while (c.at < c.end) {
         const CssValueNode* value = &b->values[c.at];
-        double ignored;
-        bool keyword = value->kind == PrCssValueKind_Keyword && !keywordNumber(cssValueKeyword(value), &ignored) &&
-            !componentKeyword(cssValueKeyword(value));
+        bool keyword = value->kind == PrCssValueKind_Keyword && !valueKeyword(cssValueKeyword(value));
         if (keyword || value->kind == PrCssValueKind_Ident || atLiteral(b, &c, ',')) {
             if (keyword && args->keyword == PrCssKeyword_Unknown)
                 args->keyword = cssValueKeyword(value);
@@ -550,9 +564,7 @@ bool adoptArguments(Builder* b, uint32_t index, Arguments* args) {
     uint32_t end = index + b->values[index].next;
     for (uint32_t at = index + 1; at < end; at += b->values[at].next) {
         const CssValueNode* value = &b->values[at];
-        double ignored;
-        bool keyword = value->kind == PrCssValueKind_Keyword && !keywordNumber(cssValueKeyword(value), &ignored) &&
-            !componentKeyword(cssValueKeyword(value));
+        bool keyword = value->kind == PrCssValueKind_Keyword && !valueKeyword(cssValueKeyword(value));
         if (keyword || value->kind == PrCssValueKind_Ident || cssValueIsLiteral(value, ',')) {
             if (keyword && args->keyword == PrCssKeyword_Unknown)
                 args->keyword = cssValueKeyword(value);
@@ -634,14 +646,9 @@ Built adoptNode(Builder* b, uint32_t index) {
                 built = Built{addNode(b, value), typeOf(base)};
             break;
         }
-        case PrCssValueKind_Keyword: {
-            CssValueNode number = cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, 0);
-            if (keywordNumber(cssValueKeyword(&value), &number.number))
-                built = Built{addNode(b, number), kNumberType};
-            else if (componentKeyword(cssValueKeyword(&value)))
-                built = Built{addLeaf(b, index), kNumberType};
+        case PrCssValueKind_Keyword:
+            built = buildKeyword(b, index);
             break;
-        }
         case PrCssValueKind_Calc:
             built = adoptOperator(b, index);
             break;
@@ -949,10 +956,13 @@ bool computeFunction(Builder* b, uint32_t node, CssValueNode* out) {
                 ++count;
             else if (cssValueIsKeyword(&value, PrCssKeyword_Fixed))
                 fixed = true;
-            else if (value.kind == PrCssValueKind_Keyword)
+            else if (value.kind == PrCssValueKind_Keyword && !valueKeyword(cssValueKeyword(&value)))
                 strategy = cssValueKeyword(&value);
             else if (fixed && prF64IsNan(base))
                 base = cssRandomFixedBase(b->scratch->leaves.data + argument.leaf);
+            else if (value.kind != PrCssValueKind_Ident && !cssValueIsLiteral(&value, ','))
+                // A value that the tree keeps as written, such as `size` or anchor(), is known only later.
+                return false;
             continue;
         }
         if (!isNumeric(argument) || (numeric && !unitEquals(first, value)) ||
@@ -1486,6 +1496,140 @@ bool countRange(CssValuePool* out, CssValueRun run, uint32_t begin, uint32_t end
     return counted;
 }
 
+// The place of a calc-size() calculation: a <length-percentage> whose percentages resolve against a length.
+constexpr CssMathSlot kCalcSizeSlot = {
+    .category = CssUnitCategory_Length,
+    .percentages = CssUnitCategory_Length,
+    .integer = false,
+};
+
+// The index of the root of a prepared calc-size()'s calculation tree, inside the calculation's PrCssValueKind_Math
+// value.
+constexpr uint32_t kCalcSizeRoot = kCssCalcSizeCalculation + 1;
+
+CssValueNode calcOperator(PrCssCalc op) {
+    CssValueNode node = {};
+    node.kind = PrCssValueKind_Calc;
+    node.aux = op;
+    return node;
+}
+
+// Appends the calculation tree at `index` of `run`, with each `size` keyword replaced by the tree `size`, if given
+// (css-values-5/#substitute-into-a-calc-size-calculation), and, if `percentages` is given, each percentage replaced by
+// `size` times its fraction (css-values-5/#de-percentify-a-calc-size-calculation), which it counts. The operators and
+// math functions are rewritten through. Any other function is kept whole. Returns false if the pool would have more
+// than `limit` values.
+bool addRewritten(CssValuePool* out, CssValueRun run, uint32_t index, const CssValueRun* PR_NULLABLE size,
+        uint32_t* PR_NULLABLE percentages, uint32_t limit) {
+    const CssValueNode* value = &run.values[index];
+    if (size != nullptr && cssValueIsKeyword(value, PrCssKeyword_Size)) {
+        if (out->values.count + size->count > limit)
+            return false;
+        cssValuePoolAddRun(out, *size);
+        return true;
+    }
+    if (out->values.count + 3 > limit)
+        return false;
+    if (percentages != nullptr && value->kind == PrCssValueKind_Percentage) {
+        ++*percentages;
+        uint32_t at = cssValuePoolAdd(out, calcOperator(PrCssCalc_Product));
+        cssValuePoolAdd(out, cssKeywordValue(PrCssKeyword_Size));
+        cssValuePoolAdd(out, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, value->number / 100));
+        out->values.data[at].next = out->values.count - at;
+        return true;
+    }
+    bool through = value->kind == PrCssValueKind_Math || value->kind == PrCssValueKind_Calc ||
+        (value->kind == PrCssValueKind_Function && cssMathFunction(cssValueKeyword(value)) != CssValueDef_Count);
+    if (!through) {
+        CssValueRun whole = cssValueSubtree(run, index);
+        if (out->values.count + whole.count > limit)
+            return false;
+        cssValuePoolAddRun(out, whole);
+        return true;
+    }
+    uint32_t at = out->values.count;
+    cssValuePoolAddRun(out, CssValueRun{value, 1, run.text});
+    for (uint32_t i = index + 1; i < index + value->next; i += run.values[i].next) {
+        if (!addRewritten(out, run, i, size, percentages, limit))
+            return false;
+    }
+    out->values.data[at].next = out->values.count - at;
+    return true;
+}
+
+// Appends a calc-size() of the basis `basis` whose calculation is built by `calculation` as the tree of a
+// PrCssValueKind_Math value, which it appends to the pool. The calculation is simplified. Returns false, appending
+// nothing, if `calculation` does, or the result is not a calculation of a calc-size().
+template <typename Calculation>
+bool addCalcSize(CssValuePool* out, CssValueNode basis, CssMathScratch* scratch, Calculation calculation) {
+    uint32_t start = out->values.count;
+    uint32_t text = out->text.count;
+    uint32_t function = cssValuePoolAdd(out, cssFunctionValue(PrCssKeyword_CalcSize));
+    cssValuePoolAdd(out, basis);
+    cssValuePoolAdd(out, cssLiteralValue(','));
+    CssValueNode math = {};
+    math.kind = PrCssValueKind_Math;
+    uint32_t at = cssValuePoolAdd(out, math);
+    bool held = calculation();
+    if (held) {
+        out->values.data[at].next = out->values.count - at;
+        held = cssMathAdopt(out, at, kCalcSizeSlot, scratch) && out->values.count - start <= kCssCalcSizeValuesMax;
+    }
+    if (!held) {
+        out->values.count = start;
+        out->text.count = text;
+        return false;
+    }
+    out->values.data[function].next = out->values.count - function;
+    return true;
+}
+
+// Appends the computed calc-size() at `index` of `run` prepared for interpolation
+// (css-values-5/#simplifying-calc-size). Returns false, appending nothing, if its preparation fails.
+bool addPrepared(CssValuePool* out, CssValueRun run, uint32_t index, CssMathScratch* scratch) {
+    CssValueRun arguments = cssValueChildren(run, index);
+    uint32_t calculation = arguments.values[0].next + 1;
+    if (calculation >= arguments.count)
+        return false;
+    // A calculation or a basis that simplified to one value is that value, rather than a PrCssValueKind_Math value over
+    // it.
+    auto root = [&](uint32_t index) { return arguments.values[index].kind == PrCssValueKind_Math ? index + 1 : index; };
+    const CssValueNode* given = &arguments.values[0];
+    CssValuePool inserted{};
+    CssValueNode basis = *given;
+    bool held = true;
+    if (given->kind == PrCssValueKind_Keyword) {
+        cssValuePoolAdd(&inserted, cssKeywordValue(PrCssKeyword_Size));
+    } else if (cssValueIsFunction(given, PrCssKeyword_CalcSize)) {
+        // A calc-size() basis gives its own basis, and its calculation is the size.
+        CssValuePool inner{};
+        held = addPrepared(&inner, arguments, 0, scratch);
+        if (held) {
+            basis = inner.values.data[kCssCalcSizeBasis];
+            CssValueRun prepared = cssValuePoolRun(&inner, CssValueSpan{0, inner.values.count});
+            cssValuePoolAddRun(&inserted, cssValueSubtree(prepared, kCalcSizeRoot));
+        }
+        cssValuePoolReset(&inner);
+    } else if (given->kind == PrCssValueKind_Math || cssValueIsNumeric(given->kind)) {
+        // A basis that is a calculation is `any` if it reads no percentage, and is substituted as it is. One that reads
+        // a percentage is 100%, and each of its percentages is that fraction of `size`.
+        uint32_t percentages = 0;
+        held = addRewritten(&inserted, arguments, root(0), nullptr, &percentages, kCssCalcSizeValuesMax);
+        basis = cssKeywordValue(PrCssKeyword_Any);
+        if (percentages != 0)
+            basis = cssNumberValue(PrCssValueKind_Percentage, PrCssUnit_Percent, 100);
+    } else {
+        held = false;
+    }
+    CssValueRun size = cssValuePoolRun(&inserted, CssValueSpan{0, inserted.values.count});
+    held = held && addCalcSize(out, basis, scratch, [&] {
+        return addRewritten(out, arguments, root(calculation), &size, nullptr,
+            out->values.count + kCssCalcSizeValuesMax);
+    });
+    cssValuePoolReset(&inserted);
+    return held;
+}
+
 } // namespace
 
 void cssMathScratchReset(CssMathScratch* scratch) {
@@ -1760,6 +1904,31 @@ void cssResolveTreeCounting(CssValuePool* out, CssValueRun run, const CssTreeCou
     CssMathScratch math{};
     countRange(out, run, 0, run.count, counting, &math);
     cssMathScratchReset(&math);
+}
+
+bool cssCalcSizeOf(CssValuePool* out, CssValueRun value, CssMathScratch* scratch) {
+    if (value.count == 0 || value.values[0].next != value.count)
+        return false;
+    const CssValueNode* given = value.values;
+    if (cssValueIsFunction(given, PrCssKeyword_CalcSize))
+        return addPrepared(out, value, 0, scratch);
+    if (given->kind == PrCssValueKind_Keyword) {
+        if (cssValueIsKeyword(given, PrCssKeyword_None))
+            return false;
+        return addCalcSize(out, *given, scratch, [&] {
+            cssValuePoolAdd(out, cssKeywordValue(PrCssKeyword_Size));
+            return true;
+        });
+    }
+    bool length = given->kind == PrCssValueKind_Percentage ||
+        (given->kind == PrCssValueKind_Dimension && cssUnitCategory(given->unit) == CssUnitCategory_Length);
+    if (!length && given->kind != PrCssValueKind_Math)
+        return false;
+    // A calculation that is not a <length-percentage> fails to be adopted into the calc-size().
+    return addCalcSize(out, cssKeywordValue(PrCssKeyword_Any), scratch, [&] {
+        cssValuePoolAddRun(out, given->kind == PrCssValueKind_Math ? cssValueSubtree(value, 1) : value);
+        return true;
+    });
 }
 
 } // namespace pr_impl

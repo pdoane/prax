@@ -1723,7 +1723,7 @@ typedef struct PrLayoutFlexStyle {
     // (css-flexbox-2/#flex-property, css-display-4/#order-property).
     float grow;
     float shrink;
-    PrLayoutLength basis;                       // auto, content, or a size
+    PrLayoutLength basis;                       // auto, content, or a size, which may be stretch
     int32_t order;
 
     // The gaps between a flex container's items and between its lines (css-gaps-1/#column-row-gap). Normal is zero.
@@ -2458,6 +2458,17 @@ PrLayoutScrollStyle prLayoutScrollStyleRecord(const PrLayoutTree* tree, PrLayout
 // lengths name a compound keep it until a layout of the tree frees it. Equal calculations are one compound. A malformed
 // calculation, or one whose types do not make a length, is auto.
 PrLayoutLength prLayoutLengthIntern(PrLayoutTree* tree, const PrLayoutCalcNode* nodes, uint32_t count);
+
+// Interns a calc-size() (css-values-5/#calc-size) as prepared for layout (css-values-5/#simplifying-calc-size): a basis
+// other than PrLayoutSizeBasis_None, and the calculation of its size, given as for prLayoutLengthIntern. The
+// calculation reads the basis's size through its PrLayoutCalcLeaf_Size leaves, which a calculation based on `any` does
+// not have. Its percentages resolve against the property's base if that is definite, and against zero otherwise. A
+// calculation based on a percentage reads the base as its size, so it acts as auto where the base is indefinite, as a
+// percentage does. The length is always a compound, which acts as its basis for every purpose but its size. A malformed
+// calculation, or one whose types do not make a length, is its basis's keyword, 100% for a percentage basis, or auto
+// for `any`.
+PrLayoutLength prLayoutLengthInternSize(PrLayoutTree* tree, PrLayoutSizeBasis basis, const PrLayoutCalcNode* nodes,
+    uint32_t count);
 
 // Returns the units `length` resolves to against `base`: its pixels, its percentage of the base, or what its
 // calculation computes with the base. A keyword is zero.

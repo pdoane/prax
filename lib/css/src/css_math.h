@@ -166,6 +166,32 @@ bool cssHoldsTreeCounting(CssValueRun run);
 // it was parsed.
 void cssResolveTreeCounting(CssValuePool* out, CssValueRun run, const CssTreeCounting& counting);
 
+// ---------------------------------------------------------------------------------------------------------------------
+// calc-size() (css-values-5/#calc-size)
+//
+// A computed calc-size() is a PrCssValueKind_Function value over its basis, a comma and its calculation. Its basis is a
+// <size-keyword>, `any`, a calc-size() or a PrCssValueKind_Math value, and its calculation is a PrCssValueKind_Math
+// value. A prepared calc-size() (css-values-5/#simplifying-calc-size) has a basis of a <size-keyword>, `any` or 100%,
+// into whose calculation what the basis was is substituted: its calculation is the size that it resolves to, as a
+// length of `size`, the size that its basis gives.
+
+// The places in the run of a prepared calc-size() of its basis, which is one value, and of its calculation, after the
+// comma that follows the basis.
+constexpr uint32_t kCssCalcSizeBasis = 1;
+constexpr uint32_t kCssCalcSizeCalculation = 3;
+
+// The most values that a prepared calc-size() may have. Each nesting of calc-size() in a basis can multiply the values
+// of its calculation, so the limit guards against an exponential value, as the limit on variable substitution does
+// (css-values-5/#substitute-into-a-calc-size-calculation).
+constexpr uint32_t kCssCalcSizeValuesMax = 4096;
+
+// Appends `value`, one computed value of a property that takes calc-size(), as a prepared calc-size(): a calc-size() in
+// its simplified form (css-values-5/#simplifying-calc-size), a <size-keyword> as calc-size(keyword, size), and a
+// <length-percentage> as calc-size(any, value) (css-values-5/#interpolate-calc-size). Returns false, appending nothing,
+// if `value` is none of those, or its preparation fails: it would have more than kCssCalcSizeValuesMax values, or its
+// calculation would nest deeper than kCssMathMaxDepth.
+bool cssCalcSizeOf(CssValuePool* out, CssValueRun value, CssMathScratch* scratch);
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END

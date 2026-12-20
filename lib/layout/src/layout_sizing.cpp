@@ -21,6 +21,7 @@ LayoutEdges layoutEdgesFromBox(const LayoutStyles* styles, const LayoutLogicalBo
 }
 
 PrLayoutUnit layoutKeywordSize(PrLayoutLength keyword, const LayoutIntrinsicSizes& sizes, PrLayoutUnit available) {
+    keyword = layoutLengthActsAs(keyword);
     if (keyword.bits == prLayoutLengthMinContent().bits)
         return sizes.minContent;
     if (keyword.bits == prLayoutLengthMaxContent().bits || !layoutIsDefinite(available))
@@ -46,7 +47,7 @@ LayoutBlockBase layoutBlockBase(const LayoutStyles* styles, const PrLayoutBoxSty
         return base;
     PrLayoutUnit size;
     if (stretchSize)
-        size = layoutUnitMax(stretch, edges);
+        size = layoutSizedBy(styles, box, logical.blockSize, layoutUnitMax(stretch, edges), edges, percentBlock);
     else
         size = layoutBorderSize(box, layoutResolve(styles, logical.blockSize, percentBlock), edges);
     base.size = layoutClampSize(styles, box, size, logical.minBlockSize, logical.maxBlockSize, percentBlock, edges,
@@ -73,16 +74,24 @@ PrLayoutUnit layoutContentBlockSize(const LayoutStyles* styles, const PrLayoutBo
         content = axis.contained + axis.edges;
         grown = content;
     }
-    // The limits are of the whole box, whose edges hold those that a fragment after a break leaves out.
-    PrLayoutUnit size = layoutIsDefinite(axis.size) ? axis.size : content;
+    // The limits are of the whole box, whose edges hold those that a fragment after a break leaves out, and so is the
+    // size that a calc-size() makes of what the content decides.
     PrLayoutUnit edges = axis.edges - axis.gutters + axis.dropped;
+    PrLayoutUnit size = axis.size;
+    if (!layoutIsDefinite(size) && clamps)
+        size = layoutSizedBy(styles, box, logical.blockSize, content + axis.dropped, edges, percentBlock) -
+            axis.dropped;
+    else if (!layoutIsDefinite(size))
+        size = content;
     if (clamps)
         size = layoutClampSize(styles, box, size + axis.dropped, logical.minBlockSize, logical.maxBlockSize,
             percentBlock, edges, axis.stretch, [&](PrLayoutLength) { return content + axis.dropped; }) - axis.dropped;
     if (!axis.growsToContent)
         return size;
+    // The automatic minimum is the content's size, or what a calc-size() based on auto makes of it.
     PrLayoutUnit whole = grown + axis.dropped;
-    return layoutUnitMax(size, layoutClampSize(styles, box, whole, logical.minBlockSize, logical.maxBlockSize,
+    PrLayoutUnit least = layoutSizedBy(styles, box, logical.minBlockSize, whole, edges, percentBlock);
+    return layoutUnitMax(size, layoutClampSize(styles, box, least, logical.minBlockSize, logical.maxBlockSize,
         percentBlock, edges, axis.stretch, [&](PrLayoutLength) { return whole; }) - axis.dropped);
 }
 

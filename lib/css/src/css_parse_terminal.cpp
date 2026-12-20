@@ -139,8 +139,9 @@ bool keywordOf(const CssMatcher* m, Takes takes) {
     return true;
 }
 
-// Returns true if the grammar at `index` accepts the ident `keyword`, directly or through the types that it names. The
-// arguments of a function count as the function's own.
+// Returns true if the grammar at `index` accepts the ident `keyword`, directly or through the types and properties that
+// it names. A keyword among the arguments of a function is not the grammar's own, so that calc-size()'s `any` is not a
+// keyword of the <size-keyword> that names it.
 bool takesKeyword(CssGrammarIndex index, PrCssKeyword keyword) {
     CssGrammarNode node = kCssGrammarNodes[index];
     uint32_t value = cssGrammarValue(node);
@@ -149,6 +150,8 @@ bool takesKeyword(CssGrammarIndex index, PrCssKeyword keyword) {
             return value == keyword;
         case CssGrammarType_Type:
             return kCssValueDefGrammarRoot[value] != CssGrammarRoot_None && takesKeyword(kCssValueDefGrammarRoot[value], keyword);
+        case CssGrammarType_Property:
+            return takesKeyword(kCssPropertyGrammarRoot[value], keyword);
         case CssGrammarType_OneOf:
         case CssGrammarType_AnyOf:
         case CssGrammarType_AllOf:
@@ -372,6 +375,55 @@ bool numericFunction(const CssMatcher* m, CssMathSlot slot) {
         return true;
     }
     m->ts->pos = pos;
+    m->pool->values.count = values;
+    m->pool->text.count = text;
+    return false;
+}
+
+// Matches a <calc-sum> as an argument of calc-size() (css-values-5/#calc-size), which runs to the comma that ends the
+// argument, and stores it as its calculation tree, simplified, as calc() stores its own. Its type must match
+// <length-percentage>. The `size` keyword is a <length> in it if `sizes` is set.
+bool calcSizeSum(const CssMatcher* m, bool sizes) {
+    CssTokenStream* ts = m->ts;
+    uint32_t pos = ts->pos;
+    uint32_t values = m->pool->values.count;
+    uint32_t text = m->pool->text.count;
+    constexpr CssMathSlot kSlot = {CssUnitCategory_Length, CssUnitCategory_Length};
+    if (const CssValueNode* given = givenValue(ts)) {
+        if (given->kind != PrCssValueKind_Math)
+            return false;
+        takeGiven(ts, m->pool);
+        if (cssMathAdopt(m->pool, values, kSlot, &m->match->math))
+            return true;
+        ts->pos = pos;
+        m->pool->values.count = values;
+        m->pool->text.count = text;
+        return false;
+    }
+    if (m->depth == kCssMathMaxDepth)
+        return false;
+
+    // The function's arguments are read in place, so the argument ends at its comma or at the function's ')'.
+    CssTokenStream scan = *ts;
+    while (cssPeek(&scan) != CssTokenKind_Eof && cssPeek(&scan) != CssTokenKind_Comma &&
+            cssPeek(&scan) != CssTokenKind_CloseParen) {
+        CssTokenSpan span;
+        cssConsumeComponentValue(&scan, &span);
+    }
+    CssTokenSpan span = {pos, scan.pos - pos};
+    CssTokenStream sum = cssSubStream(ts, span);
+    CssMatcher nested = cssMatchNested(m, &sum);
+    ++nested.depth;
+    nested.sizes = sizes;
+    CssValueNode calc = {.kind = PrCssValueKind_Function, .aux = PrCssKeyword_Calc};
+    uint32_t function = cssValuePoolAdd(m->pool, calc);
+    if (operatorsSpaced(ts, span) && cssMatchWhole(&nested, CssGrammarRoot_None, CssValueDef_CalcSum, false)) {
+        m->pool->values.data[function].next = m->pool->values.count - function;
+        if (cssMathReplace(m->pool, values, kSlot, &m->match->math)) {
+            ts->pos = scan.pos;
+            return true;
+        }
+    }
     m->pool->values.count = values;
     m->pool->text.count = text;
     return false;
@@ -1133,6 +1185,28 @@ bool cssParseSizeKeyword(const CssMatcher* m) {
     });
 }
 
+// <calc-size-sum>: a calculation as an argument of calc-size() that does not read `size`: its basis, or its calculation
+// if the basis is `any` (css-values-5/#calc-size).
+bool cssParseCalcSizeSum(const CssMatcher* m) {
+    return calcSizeSum(m, false);
+}
+
+// <calc-size-calculation>: the calculation of calc-size(), whose basis is not `any` and gives the `size` keyword its
+// value (css-values-5/#calc-size).
+bool cssParseCalcSizeCalculation(const CssMatcher* m) {
+    return calcSizeSum(m, true);
+}
+
+// <calc-size-keyword>: `size`, a <length> in a calc-size() calculation (css-values-5/#calc-size).
+bool cssParseCalcSizeKeyword(const CssMatcher* m) {
+    CssTokenStream* ts = m->ts;
+    if (!m->sizes || cssPeek(ts) != CssTokenKind_Ident || cssTokenKeyword(ts->tokens, ts->pos) != PrCssKeyword_Size)
+        return false;
+    ++ts->pos;
+    cssValuePoolAdd(m->pool, cssKeywordValue(PrCssKeyword_Size));
+    return true;
+}
+
 // <id>: an ID selector (css-ui-4/#typedef-id), which is a <hash-token> whose value is an identifier
 // (selectors-4/#id-selectors), stored as an <id-selector>.
 bool cssParseId(const CssMatcher* m) {
@@ -1783,6 +1857,9 @@ bool cssParseTerminal(const CssMatcher* m, CssTerminal terminal) {
         case CssTerminal_Id:                          return cssParseId(m);
         case CssTerminal_VoiceFamilyName:             return cssParseVoiceFamilyName(m);
         case CssTerminal_SizeKeyword:                 return cssParseSizeKeyword(m);
+        case CssTerminal_CalcSizeSum:                 return cssParseCalcSizeSum(m);
+        case CssTerminal_CalcSizeCalculation:         return cssParseCalcSizeCalculation(m);
+        case CssTerminal_CalcSizeKeyword:             return cssParseCalcSizeKeyword(m);
         case CssTerminal_ViewTransitionType:          return cssParseViewTransitionType(m);
         case CssTerminal_OutlineLineStyle:            return cssParseOutlineLineStyle(m);
 

@@ -128,9 +128,11 @@ LayoutIntrinsicSizes containerIntrinsic(LayoutState& state, LayoutNodeIndex node
             return content;
         PrLayoutUnit size = layoutAspectInline(aspect, base.size, layoutEdgesInline(e), layoutEdgesBlock(e));
         if (layoutLengthIsAuto(logical.minInlineSize) && !layoutIsScrollContainer(box))
-            size = layoutUnitMax(size, content.minContent);
+            size = layoutUnitMax(size, layoutSizedBy(state.styles, box, logical.minInlineSize, content.minContent,
+                layoutEdgesInline(e), layoutUnit(-1)));
         content.minContent = size;
         content.maxContent = size;
+        content.transferred = true;
         return content;
     };
     LayoutOuterMode mode = layoutNodeOuterMode(state.tree, node);
@@ -385,17 +387,24 @@ LayoutIntrinsicSizes layoutContribution(LayoutState& state, LayoutNodeIndex node
     for (uint32_t kind = 0; kind < 2; ++kind) {
         bool min = kind == 0;
         auto ofKind = [&](const LayoutIntrinsicSizes& of) { return min ? of.minContent : of.maxContent; };
-        // A keyword names an intrinsic size. In a contribution, fit-content is the size of the kind being computed.
-        auto keyword = [&](PrLayoutLength length) {
+        // A keyword names an intrinsic size. In a contribution, fit-content is the size of the kind being computed. A
+        // calc-size() based on a keyword makes its size of the keyword's, with its percentages of zero
+        // (css-values-5/#calc-size).
+        auto named = [&](PrLayoutLength length) {
             if (length.bits == prLayoutLengthMinContent().bits)
                 return intrinsic().minContent;
             if (length.bits == prLayoutLengthMaxContent().bits)
                 return intrinsic().maxContent;
             return ofKind(intrinsic());
         };
+        auto keyword = [&](PrLayoutLength length) {
+            if (!layoutLengthIsSized(length))
+                return named(length);
+            return layoutSizedBy(state.styles, box, length, named(layoutLengthActsAs(length)), edges, layoutUnit(-1));
+        };
         PrLayoutLength preferred = logical.inlineSize;
         PrLayoutUnit size = kLayoutUnitZero;
-        if (layoutLengthIsFixed(preferred) && !layoutLengthReadsBase(preferred))
+        if (layoutResolves(preferred, layoutUnit(-1)))
             size = layoutBorderSize(box, layoutResolve(state.styles, preferred, kLayoutUnitZero), edges);
         else if (layoutLengthIsContentBased(preferred))
             size = keyword(preferred);
@@ -407,11 +416,11 @@ LayoutIntrinsicSizes layoutContribution(LayoutState& state, LayoutNodeIndex node
         else if (replaced && layoutReplacedHasUnsizedRatio(state, node, logical, input, reads))
             size = edges;
         else
-            size = ofKind(intrinsic());
+            size = layoutLengthIsSized(preferred) ? keyword(preferred) : ofKind(intrinsic());
         // A maximum with a cyclic percentage counts as none, but at min-content it compresses a replaced box, as a
         // cyclic preferred size does. A minimum resolves its percentages against zero.
         PrLayoutLength maxLength = logical.maxInlineSize;
-        if (layoutLengthIsFixed(maxLength) && !layoutLengthReadsBase(maxLength))
+        if (layoutResolves(maxLength, layoutUnit(-1)))
             size = layoutUnitMin(size, layoutBorderSize(box, layoutResolve(state.styles, maxLength, kLayoutUnitZero), edges));
         else if (layoutLengthIsContentBased(maxLength))
             size = layoutUnitMin(size, keyword(maxLength));
@@ -423,6 +432,8 @@ LayoutIntrinsicSizes layoutContribution(LayoutState& state, LayoutNodeIndex node
             least = layoutBorderSize(box, layoutResolve(state.styles, minLength, kLayoutUnitZero), edges);
         else if (layoutLengthIsContentBased(minLength))
             least = keyword(minLength);
+        else if (layoutLengthIsSizedBy(minLength, PrLayoutSizeBasis_Auto))
+            least = layoutSizedBy(state.styles, box, minLength, edges, edges, layoutUnit(-1));
         size = layoutUnitMax(layoutUnitMax(size, least), edges) + margins;
         (min ? result.minContent : result.maxContent) = size;
     }
