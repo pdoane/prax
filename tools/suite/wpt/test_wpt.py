@@ -65,7 +65,8 @@ class CrashtestTests(unittest.TestCase):
     def test_a_crashtest_passes_a_document_that_is_not_well_formed_and_fails_any_other_failure(self):
         def outcome(stderr):
             process = subprocess.CompletedProcess([], 1, "", stderr)
-            with patch.object(wpt.LANES, "run", return_value=process):
+            # The shell's run is stood in for, with the script that it would wait on, which is WPT's checkout's.
+            with patch.object(wpt.LANES, "run", return_value=process), patch.object(wpt, "capture_wait"):
                 return wpt.crash("shell", wpt.Test("page.xhtml")).harness
         self.assertIsNone(outcome("page.xhtml: XML Parsing Error: an element is not closed\n"))
         self.assertEqual(outcome("page.xhtml: HTML load failed: Io\n"), "CRASH: page.xhtml: HTML load failed: Io")
