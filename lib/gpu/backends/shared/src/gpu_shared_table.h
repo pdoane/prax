@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
 #include "pr/base.h"
@@ -37,8 +38,8 @@ struct GpuSharedTable {
     // Allocates the records and counts of `idCount` ids from `first`.
     void init(uint32_t first, uint32_t idCount) {
         PR_ASSERT(first != 0);
-        records = static_cast<T*>(prMemoryAllocZeroed(size_t(idCount) * sizeof(T)));
-        references = static_cast<Atomic<uint32_t>*>(prMemoryAllocZeroed(size_t(idCount) * sizeof(Atomic<uint32_t>)));
+        records = allocZeroedArray<T>(size_t(idCount));
+        references = allocZeroedArray<Atomic<uint32_t>>(size_t(idCount));
         prMutexInit(&mutex);
         firstId = first;
         count = idCount;

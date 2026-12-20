@@ -1,5 +1,6 @@
 #include "webp/src/vp8l.h"
 
+#include "pr/alloc.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
 #include "pr/raw_array.h"
@@ -348,7 +349,7 @@ bool readCode(Bits& in, uint32_t alphabet, CodeScratch& scratch, uint32_t* outSi
 // Reads `count` groups of codes, keeping those that `map` gives an index, or all of them in order if `map` is null.
 PrStatus readGroups(Bits& in, uint32_t count, const uint32_t* PR_NULLABLE map, uint32_t kept, uint32_t cacheBits,
         WebpBudget& budget, Groups& out) {
-    CodeScratch* scratch = static_cast<CodeScratch*>(prMemoryAlloc(sizeof(CodeScratch)));
+    CodeScratch* scratch = alloc<CodeScratch>();
     const uint64_t groupBytes = uint64_t(kept) * sizeof(Group);
     if (!webpBudgetTake(budget, groupBytes + sizeof(CodeScratch))) {
         prMemoryFree(scratch);

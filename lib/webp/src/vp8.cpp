@@ -1,5 +1,6 @@
 #include "webp/src/vp8.h"
 
+#include "pr/alloc.h"
 #include "pr/integer.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
@@ -1210,7 +1211,7 @@ PrStatus vp8Decode(PrByteView bytes, WebpBudget& budget, Vp8Planes* out) {
     Vp8Header size = {};
     if (!vp8ReadHeader(bytes, &size))
         return PrStatus_InvalidData;
-    Frame* frame = static_cast<Frame*>(prMemoryAllocZeroed(sizeof(Frame)));
+    Frame* frame = allocZeroed<Frame>();
     frame->mbWidth = (size.width + 15) >> 4;
     frame->mbHeight = (size.height + 15) >> 4;
     PrStatus status = readHeaders(bytes, *frame);

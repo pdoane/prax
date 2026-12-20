@@ -2204,11 +2204,11 @@ size_t prZstdEncode(PrZstdLevel level, PrByteView input, uint8_t* output) {
     e.repeats[1] = 4;
     e.repeats[2] = 8;
     e.literals = static_cast<uint8_t*>(prMemoryAlloc(size_t(blockSize + kLiteralSlack)));
-    e.literalLengths = static_cast<uint32_t*>(prMemoryAlloc(size_t(kSequences) * sizeof(uint32_t)));
-    e.matchLengths = static_cast<uint32_t*>(prMemoryAlloc(size_t(kSequences) * sizeof(uint32_t)));
-    e.offsetValues = static_cast<uint32_t*>(prMemoryAlloc(size_t(kSequences) * sizeof(uint32_t)));
+    e.literalLengths = allocArray<uint32_t>(size_t(kSequences));
+    e.matchLengths = allocArray<uint32_t>(size_t(kSequences));
+    e.offsetValues = allocArray<uint32_t>(size_t(kSequences));
     e.codes = static_cast<uint8_t*>(prMemoryAlloc(size_t(3 * kSequences)));
-    e.tables = static_cast<uint32_t*>(prMemoryAlloc(size_t(tableSize) * sizeof(uint32_t)));
+    e.tables = allocArray<uint32_t>(size_t(tableSize));
     prMemZero(e.tables, size_t(tableSize) * sizeof(uint32_t));
     uint8_t* scratch = static_cast<uint8_t*>(prMemoryAlloc(size_t(scratchSize)));
 

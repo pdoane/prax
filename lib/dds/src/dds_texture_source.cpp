@@ -152,7 +152,7 @@ PrStatus readTexture(const DdsSource& source, PrByteView bytes, PrTextureRead* r
 
 void sourceRead(void* PR_NULLABLE context, PrTextureRead* read) {
     const DdsSource* source = static_cast<const DdsSource*>(context);
-    DdsRead* held = static_cast<DdsRead*>(prMemoryAlloc(sizeof(DdsRead)));
+    DdsRead* held = alloc<DdsRead>();
     *held = DdsRead{source, read};
     PrBlobReadDesc bytes = prBlobReadDescDefault();
     bytes.done = [](void* PR_NULLABLE context, PrBlobRead* blob) {

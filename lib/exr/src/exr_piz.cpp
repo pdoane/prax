@@ -6,6 +6,7 @@
 
 #include "exr/src/exr_piz.h"
 
+#include "pr/alloc.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
 
@@ -285,7 +286,7 @@ PrStatus exrHuffmanDecode(ExrCodec& codec, PrByteView packed, uint16_t* out, siz
     if (low >= kHuffmanSymbols || high >= kHuffmanSymbols || low > high)
         return PrStatus_InvalidData;
     if (codec.huffman == nullptr)
-        codec.huffman = static_cast<ExrHuffman*>(prMemoryAlloc(sizeof(ExrHuffman)));
+        codec.huffman = alloc<ExrHuffman>();
     ExrHuffman* h = codec.huffman;
     size_t tableBytes = 0;
     const uint8_t* table = packed.data + kHeaderBytes;

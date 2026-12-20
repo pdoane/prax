@@ -1,6 +1,7 @@
 // Tests of the texture catalog. They cover one source for each name, names that last as long as their sources,
 // failures, and names that are forgotten.
 
+#include "pr/alloc.h"
 #include "pr/atomic.h"
 #include "pr/blob.h"
 #include "pr/memory.h"
@@ -45,7 +46,7 @@ struct CountingFormat {
     }
 
     PrTextureFormatSet* set() const {
-        Record* record = static_cast<Record*>(prMemoryAllocZeroed(sizeof(Record)));
+        Record* record = allocZeroed<Record>();
         record->destroyFn = [](PrTextureFormat* made) { prMemoryFree(made); };
         record->supportsTypeFn = [](const PrTextureFormat*, PrStringView type) { return type == "image/png"; };
         record->createFn = create;

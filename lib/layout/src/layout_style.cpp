@@ -83,7 +83,7 @@ uint32_t tableAdd(LayoutTable<T>& table, const T& value, uint32_t hash, bool int
     } else {
         at = table.references.count;
         if (at % kLayoutTableBlock == 0)
-            table.blocks.push(static_cast<T*>(prMemoryAlloc(sizeof(T) * kLayoutTableBlock)));
+            table.blocks.push(allocArray<T>(kLayoutTableBlock));
         table.references.push(0);
         table.hashes.push(0);
         table.indexed.push(false);
@@ -407,8 +407,7 @@ bool covered(const LayoutTable<T>& table) {
 // `index` as layout reads it (LayoutStyles::usedBox), making room for it.
 void writeUsedBox(LayoutStyles* styles, uint32_t index) {
     while (styles->usedBox.count * kLayoutTableBlock <= index)
-        styles->usedBox.push(
-            static_cast<PrLayoutBoxStyle*>(prMemoryAlloc(sizeof(PrLayoutBoxStyle) * kLayoutTableBlock)));
+        styles->usedBox.push(allocArray<PrLayoutBoxStyle>(kLayoutTableBlock));
     PrLayoutBoxStyle& used = styles->usedBox.data[index / kLayoutTableBlock][index % kLayoutTableBlock];
     used = layoutTableAt(styles->box, index);
     // Without a ratio there is nothing to snap to. Setting the ratio writes every used box again.

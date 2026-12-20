@@ -906,8 +906,7 @@ bool allocatePlanes(Jpeg& jpeg) {
             return false;
         prMemoryFree(component.coefficients);
         prMemoryFree(component.samples);
-        component.coefficients = static_cast<int16_t*>(
-            prMemoryAllocZeroed(size_t(blocks) * kBlockSamples * sizeof(int16_t)));
+        component.coefficients = allocZeroedArray<int16_t>(size_t(blocks) * kBlockSamples);
         component.samples = static_cast<uint8_t*>(prMemoryAllocZeroed(size_t(blocks) * kBlockSamples));
     }
     return true;

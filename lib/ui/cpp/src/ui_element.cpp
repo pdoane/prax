@@ -882,7 +882,7 @@ void UiBuilder::memoEnd(void* PR_NULLABLE context, PrLayoutNode root) {
     const UiOp* ops = opsGiven(b, root, &count);
     if (count > kept.opCount || (count == 0 && kept.ops != nullptr)) {
         prMemoryFree(kept.ops);
-        kept.ops = count != 0 ? static_cast<UiOp*>(prMemoryAlloc(count * sizeof(UiOp))) : nullptr;
+        kept.ops = count != 0 ? allocArray<UiOp>(count) : nullptr;
     }
     if (count != 0)
         prMemCopy(kept.ops, ops, count * sizeof(UiOp));

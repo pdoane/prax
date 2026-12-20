@@ -1,5 +1,6 @@
 #include "layout/src/layout_value.h"
 
+#include "pr/alloc.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/mem.h"
@@ -239,7 +240,7 @@ PrLayoutLength layoutCompoundsIntern(LayoutCompounds* compounds, const PrLayoutC
         at = compounds->entries.count;
         compounds->entries.push(LayoutCompound{});
     }
-    PrLayoutCalcNode* copy = static_cast<PrLayoutCalcNode*>(prMemoryAlloc(sizeof(PrLayoutCalcNode) * count));
+    PrLayoutCalcNode* copy = allocArray<PrLayoutCalcNode>(count);
     prMemCopy(copy, nodes, sizeof(PrLayoutCalcNode) * count);
     compounds->entries.data[at] = LayoutCompound{copy, count, hash, 0};
     compounds->index.insert(hash, at);

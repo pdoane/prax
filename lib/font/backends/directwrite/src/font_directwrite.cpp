@@ -36,7 +36,7 @@ PrRawString nameOf(IDWriteLocalizedStrings* names) {
         at = 0;
     UINT32 length = 0;
     if (names->GetCount() > at && SUCCEEDED(names->GetStringLength(at, &length)) && length != 0) {
-        wchar_t* wide = static_cast<wchar_t*>(prMemoryAlloc((size_t(length) + 1) * sizeof(wchar_t)));
+        wchar_t* wide = allocArray<wchar_t>(size_t(length) + 1);
         if (SUCCEEDED(names->GetString(at, wide, length + 1)))
             name = prWindowsNarrowToRawString(wide, length);
         prMemoryFree(wide);
@@ -56,7 +56,7 @@ PrRawString pathOf(IDWriteFontFaceReference* reference) {
     if (SUCCEEDED(reference->GetFontFile(&file)) && SUCCEEDED(file->GetLoader(&loader)) &&
             SUCCEEDED(loader->QueryInterface(IID_PPV_ARGS(&local))) && SUCCEEDED(file->GetReferenceKey(&key, &keySize)) &&
             SUCCEEDED(local->GetFilePathLengthFromKey(key, keySize, &length)) && length != 0) {
-        wchar_t* wide = static_cast<wchar_t*>(prMemoryAlloc((size_t(length) + 1) * sizeof(wchar_t)));
+        wchar_t* wide = allocArray<wchar_t>(size_t(length) + 1);
         if (SUCCEEDED(local->GetFilePathFromKey(key, keySize, wide, length + 1)))
             path = prWindowsNarrowToRawString(wide, length);
         prMemoryFree(wide);

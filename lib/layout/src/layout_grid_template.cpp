@@ -33,7 +33,7 @@ template <typename T>
 T* PR_NULLABLE copyOf(const T* PR_NULLABLE items, uint32_t count) {
     if (count == 0)
         return nullptr;
-    T* copy = static_cast<T*>(prMemoryAlloc(sizeof(T) * count));
+    T* copy = allocArray<T>(count);
     prMemCopy(copy, items, sizeof(T) * count);
     return copy;
 }

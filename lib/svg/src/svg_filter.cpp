@@ -4,6 +4,7 @@
 
 #include "svg/src/svg_filter.h"
 
+#include "pr/alloc.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
 #include "pr/mem.h"
@@ -1057,15 +1058,15 @@ void svgBuildFilter(SvgBuilder& b, SvgResourceIndex index, const PrDomElement* e
     SvgFilter& built = b.tree->resources.data[index].filter;
     built.primitiveCount = parts.primitives.count;
     if (parts.primitives.count != 0) {
-        built.primitives = static_cast<SvgPrimitive*>(prMemoryAlloc(parts.primitives.count * sizeof(SvgPrimitive)));
+        built.primitives = allocArray<SvgPrimitive>(parts.primitives.count);
         prMemCopy(built.primitives, parts.primitives.data, parts.primitives.count * sizeof(SvgPrimitive));
     }
     if (parts.numbers.count != 0) {
-        built.numbers = static_cast<float*>(prMemoryAlloc(parts.numbers.count * sizeof(float)));
+        built.numbers = allocArray<float>(parts.numbers.count);
         prMemCopy(built.numbers, parts.numbers.data, parts.numbers.count * sizeof(float));
     }
     if (parts.merges.count != 0) {
-        built.merges = static_cast<SvgFilterInput*>(prMemoryAlloc(parts.merges.count * sizeof(SvgFilterInput)));
+        built.merges = allocArray<SvgFilterInput>(parts.merges.count);
         prMemCopy(built.merges, parts.merges.data, parts.merges.count * sizeof(SvgFilterInput));
     }
     parts.primitives.reset();

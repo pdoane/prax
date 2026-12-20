@@ -2,6 +2,7 @@
 
 #include "pr/file_posix.h"
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/file_backend.h"
 #include "pr/memory.h"
@@ -403,7 +404,7 @@ ProcessLock* PR_NULLABLE processLockOf(Handle* file) {
         if (lock->device == info.st_dev && lock->inode == info.st_ino)
             return lock;
     }
-    ProcessLock* lock = static_cast<ProcessLock*>(prMemoryAllocZeroed(sizeof(ProcessLock)));
+    ProcessLock* lock = allocZeroed<ProcessLock>();
     lock->next = processLocks().first;
     lock->device = info.st_dev;
     lock->inode = info.st_ino;
@@ -755,7 +756,7 @@ PrStatus handleOpen(PrFileSystem*, PrStringView path, PrFileAccess access, PrFil
         close(fd);
         return status;
     }
-    Handle* file = static_cast<Handle*>(prMemoryAllocZeroed(sizeof(Handle)));
+    Handle* file = allocZeroed<Handle>();
     file->closeFn = handleClose;
     file->sizeFn = handleSize;
     file->readFn = handleRead;
@@ -898,7 +899,7 @@ PrStatus handleMap(PrFileHandle* handle, size_t size, void* PR_NULLABLE* PR_NONN
             prMemoryFree(memory);
             status = PrStatus_Io;
         } else {
-            mapping = static_cast<ProcessMapping*>(prMemoryAllocZeroed(sizeof(ProcessMapping)));
+            mapping = allocZeroed<ProcessMapping>();
             *mapping = ProcessMapping{table.mappings, info.st_dev, info.st_ino, memory, size, 0};
             table.mappings = mapping;
         }
@@ -962,7 +963,7 @@ PrFileWatch* PR_NULLABLE watchCreate(PrFileSystem*, PrStringView path, PrFileWat
             close(notify);
         return nullptr;
     }
-    Watch* watch = static_cast<Watch*>(prMemoryAllocZeroed(sizeof(Watch)));
+    Watch* watch = allocZeroed<Watch>();
     watch->destroyFn = watchDestroy;
     watch->notify = notify;
     watch->stop[0] = stop[0];
@@ -995,7 +996,7 @@ PrFileWatch* PR_NULLABLE watchCreate(PrFileSystem*, PrStringView path, PrFileWat
         close(directory);
         return nullptr;
     }
-    Watch* watch = static_cast<Watch*>(prMemoryAllocZeroed(sizeof(Watch)));
+    Watch* watch = allocZeroed<Watch>();
     watch->destroyFn = watchDestroy;
     watch->queue = queue;
     watch->directory = directory;
@@ -1096,7 +1097,7 @@ PrRawString workingDirectory(PrFileSystem*) {
 using namespace pr_impl;
 
 PrFileSystem* prFilePosixCreate(void) {
-    PrFileSystem* fs = static_cast<PrFileSystem*>(prMemoryAllocZeroed(sizeof(PrFileSystem)));
+    PrFileSystem* fs = allocZeroed<PrFileSystem>();
     fs->destroyFn = destroy;
     fs->openFn = openFile;
     fs->infoFn = info;

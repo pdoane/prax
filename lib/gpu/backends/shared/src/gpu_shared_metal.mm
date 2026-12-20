@@ -1525,7 +1525,7 @@ void gpuMetalUploadsRecord(GpuMetalDevice* d, PrGpuFence fence) {
 GpuMetalDone* PR_NULLABLE gpuMetalDonesCopy(const GpuMetalCommands* c) {
     if (c->dones.count == 0)
         return nullptr;
-    GpuMetalDone* dones = static_cast<GpuMetalDone*>(prMemoryAlloc(sizeof(GpuMetalDone) * c->dones.count));
+    GpuMetalDone* dones = allocArray<GpuMetalDone>(c->dones.count);
     prMemCopy(dones, c->dones.data, sizeof(GpuMetalDone) * c->dones.count);
     return dones;
 }

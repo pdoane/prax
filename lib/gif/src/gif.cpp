@@ -236,7 +236,7 @@ struct LzwTables {
 
 LzwTables lzwTables() {
     return {
-        static_cast<uint16_t*>(prMemoryAlloc(kMaxCodes * sizeof(uint16_t))),
+        allocArray<uint16_t>(kMaxCodes),
         static_cast<uint8_t*>(prMemoryAlloc(kMaxCodes)),
         static_cast<uint8_t*>(prMemoryAlloc(kMaxCodes)),
     };

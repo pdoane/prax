@@ -1542,7 +1542,7 @@ PrAppHost* prAppHostCreate(const PrAppHostDesc* desc) {
     host->compress = desc->compress != nullptr ? desc->compress : host->stored;
     host->record = prRawStringNull();
     prMutexInit(&host->mutex);
-    host->builtIns = static_cast<BuiltInContext*>(prMemoryAlloc(sizeof(BuiltInContext) * countOf(kBuiltIns)));
+    host->builtIns = allocArray<BuiltInContext>(countOf(kBuiltIns));
     for (uint32_t i = 0; i < countOf(kBuiltIns); ++i) {
         const BuiltIn& builtIn = kBuiltIns[i];
         host->builtIns[i] = BuiltInContext{host, builtIn.run};

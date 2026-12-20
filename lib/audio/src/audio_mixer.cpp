@@ -91,7 +91,7 @@ struct AudioMixer {
 };
 
 float* allocSamples(size_t count) {
-    return static_cast<float*>(prMemoryAllocZeroed(count * sizeof(float)));
+    return allocZeroedArray<float>(count);
 }
 
 void lock(AudioMixer* mixer) {

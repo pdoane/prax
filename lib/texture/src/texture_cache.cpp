@@ -431,7 +431,7 @@ void encodedDone(void* PR_NULLABLE context, PrTextureRead* inner) {
 
 void encodedRead(void* PR_NULLABLE context, PrTextureRead* read) {
     const EncodedSource* source = static_cast<const EncodedSource*>(context);
-    EncodedRead* held = static_cast<EncodedRead*>(prMemoryAlloc(sizeof(EncodedRead)));
+    EncodedRead* held = alloc<EncodedRead>();
     *held = EncodedRead{source, read};
     PrTextureReadDesc inner = *prTextureReadInfo(read);
     inner.storage = nullptr;

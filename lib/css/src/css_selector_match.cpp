@@ -6,6 +6,7 @@
 
 #include "css/src/css_selector_match.h"
 
+#include "pr/alloc.h"
 #include "pr/hash.h"
 #include "pr/memory.h"
 #include "pr/perfect_hash.h"
@@ -363,7 +364,7 @@ void addMemo(CssSelectorMatcher* m, const PrDomElement* element, uint32_t key, u
         CssMatchMemo* old = memos->slots;
         uint32_t size = old == nullptr ? 0 : memos->mask + 1;
         uint32_t grown = size == 0 ? kCssMemoInitial : size * 2;
-        memos->slots = static_cast<CssMatchMemo*>(prMemoryAllocZeroed(sizeof(CssMatchMemo) * grown));
+        memos->slots = allocZeroedArray<CssMatchMemo>(grown);
         memos->mask = grown - 1;
         for (uint32_t i = 0; i < size; ++i) {
             if (old[i].element != nullptr)

@@ -114,7 +114,7 @@ bool openReaders(Font* font) {
     font->svg = sfntTable(sfnt, tagOf('S', 'V', 'G', ' ')).size != 0;
     if ((font->outlineTable == FontOutlines_None && !font->strikes) || font->glyphCount == 0)
         return false;
-    font->boundsFilled = static_cast<Atomic<uint8_t>*>(prMemoryAllocZeroed(sizeof(Atomic<uint8_t>) * font->glyphCount));
+    font->boundsFilled = allocZeroedArray<Atomic<uint8_t>>(font->glyphCount);
     sfntCmapUnicode(sfnt, &font->cmap);
     sfntCmapSequencesOpen(sfnt, &font->sequences);
     colrOpen(sfnt, &font->colr);
@@ -421,8 +421,8 @@ void appendDesign(const Font* font, uint32_t glyph, float strength, PrPath* out)
 const PrPath* cachedOutline(const Font* font, uint32_t glyph) {
     if (font->outlines == nullptr) {
         font->outlines = static_cast<PrPath**>(prMemoryAllocZeroed(sizeof(PrPath*) * font->glyphCount));
-        font->outlineBounds = static_cast<PrRect*>(prMemoryAllocZeroed(sizeof(PrRect) * font->glyphCount));
-        font->inkBounds = static_cast<PrRect*>(prMemoryAllocZeroed(sizeof(PrRect) * font->glyphCount));
+        font->outlineBounds = allocZeroedArray<PrRect>(font->glyphCount);
+        font->inkBounds = allocZeroedArray<PrRect>(font->glyphCount);
     }
     PrPath*& outline = font->outlines[glyph];
     if (outline == nullptr) {

@@ -1438,8 +1438,8 @@ void passDrawIndexedIndirect(PrGpuPass* pass, PrGpuBuffer buffer, uint64_t offse
 // reports none.
 void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost) {
     uint32_t count = min(c->spanCount, uint32_t(kPrGpuMaxSpans));
-    PrGpuSpanTime* times = static_cast<PrGpuSpanTime*>(prMemoryAlloc(sizeof(PrGpuSpanTime) * (count + 1)));
-    uint64_t* ticks = static_cast<uint64_t*>(prMemoryAlloc(sizeof(uint64_t) * (2 * size_t(count) + 1)));
+    PrGpuSpanTime* times = allocArray<PrGpuSpanTime>(count + 1);
+    uint64_t* ticks = allocArray<uint64_t>(2 * size_t(count) + 1);
     prMemZero(times, sizeof(PrGpuSpanTime) * (count + 1));
     bool read = !lost && count != 0 && d->vk.GetQueryPoolResults(d->device, c->slot.queries, kVulkanSpanQueryFirst, 2 * count,
         sizeof(uint64_t) * 2 * count, ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;

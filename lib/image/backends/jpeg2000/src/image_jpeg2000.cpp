@@ -39,7 +39,7 @@ PrStatus read(PrImageReader* reader, uint32_t, uint32_t, PrPixels output) {
     Jpeg2000Reader* jpeg2000 = static_cast<Jpeg2000Reader*>(reader);
     const PrJpeg2000Info& info = *prJpeg2000DecoderInfo(jpeg2000->jpeg2000);
     const uint32_t stride = info.channelCount * output.extent.x;
-    uint16_t* samples = static_cast<uint16_t*>(prMemoryAlloc(size_t(stride) * output.extent.y * sizeof(uint16_t)));
+    uint16_t* samples = allocArray<uint16_t>(size_t(stride) * output.extent.y);
     const PrStatus status = prJpeg2000DecoderRead(jpeg2000->jpeg2000, 0, samples, stride);
     if (status == PrStatus_Ok || status == PrStatus_Truncated || status == PrStatus_InvalidData) {
         const uint32_t most = jpeg2000->wide ? 65535 : 255;

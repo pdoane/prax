@@ -511,7 +511,7 @@ uint32_t findUnits(const JsString* haystack, const JsString* needle, uint32_t fr
 
 void buildIndex(const JsString* string) {
     uint32_t entries = string->length / kJsStringStride + 1;
-    uint32_t* index = static_cast<uint32_t*>(prMemoryAlloc(entries * sizeof(uint32_t)));
+    uint32_t* index = allocArray<uint32_t>(entries);
     PrStringView text = jsStringView(string);
     uint32_t offset = 0;
     uint16_t unit = 0;

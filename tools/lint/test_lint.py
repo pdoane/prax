@@ -1227,6 +1227,51 @@ class CountOf(unittest.TestCase):
                 self.assertEqual(self.problems('auto n = %s;\n' % expression), [])
 
 
+class TypedAllocation(unittest.TestCase):
+    def problems(self, source, path='lib/dom/src/example.cpp'):
+        report = lint.Report()
+        lint.check_typed_allocation(report, os.path.join(lint.ROOT, path), source)
+        return [message for _, _, _, message in report.problems]
+
+    def test_raw_allocations_of_a_type(self):
+        for expression, call in (('static_cast<Job*>(prMemoryAlloc(sizeof(Job)))', 'alloc<Job>()'),
+                                 ('static_cast<Job *>(prMemoryAllocZeroed(sizeof(Job)))', 'allocZeroed<Job>()'),
+                                 ('static_cast<Job*>(prMemoryAlloc(sizeof(Job) * count))', 'allocArray<Job>(count)'),
+                                 ('static_cast<Job*>(prMemoryAllocZeroed(size_t(n) * sizeof(Job)))',
+                                  'allocZeroedArray<Job>(size_t(n))'),
+                                 ('static_cast<ns::Job*>(prMemoryAlloc(sizeof(ns::Job) * (a + b)))',
+                                  'allocArray<ns::Job>(a + b)'),
+                                 ('static_cast<Job*>(prMemoryAlloc(sizeof(Job) * list->count))',
+                                  'allocArray<Job>(list->count)'),
+                                 ('static_cast<Job*>(prMemoryAlloc(sizeof(Job) * (size_t(n) + 1)))',
+                                  'allocArray<Job>(size_t(n) + 1)'),
+                                 ('static_cast<Job*>(prMemoryAlloc(sizeof(Job) * count(size_t(n))))',
+                                  'allocArray<Job>(count(size_t(n)))')):
+            with self.subTest(expression=expression):
+                problems = self.problems('Job* job = %s;\n' % expression)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(call, problems[0])
+
+    def test_other_allocations(self):
+        for expression in ('static_cast<Job*>(prMemoryAlloc(sizeof(Job) + extra))',
+                           'static_cast<Job*>(prMemoryAlloc(sizeof(Job) * count + tail))',
+                           'static_cast<Job*>(prMemoryAlloc(sizeof(Job) * n / 2))',
+                           'static_cast<Job*>(prMemoryAlloc(sizeof(Job) * n % 2))',
+                           'static_cast<Job*>(prMemoryAlloc(sizeof(Job) * n << 1))',
+                           'static_cast<Job*>(prMemoryAlloc(wide ? a : b * sizeof(Job)))',
+                           'static_cast<Job*>(prMemoryAlloc(sizeof(Job) * list->count - 1))',
+                           'static_cast<Job*>(prMemoryAlloc(sizeof(Other)))', 'static_cast<char*>(prMemoryAlloc(size))',
+                           'alloc<Job>()', '// static_cast<Job*>(prMemoryAlloc(sizeof(Job)))'):
+            with self.subTest(expression=expression):
+                self.assertEqual(self.problems('Job* job = %s;\n' % expression), [])
+
+    def test_code_beneath_pr_alloc(self):
+        source = 'Job* job = static_cast<Job*>(prMemoryAlloc(sizeof(Job)));\n'
+        self.assertEqual(self.problems(source, 'lib/core/src/example.cpp'), [])
+        self.assertEqual(self.problems(source, 'lib/core/example.c'), [])
+        self.assertEqual(len(self.problems(source, 'lib/core/cpp/src/example.cpp')), 1)
+
+
 class AlignUp(unittest.TestCase):
     def problems(self, source):
         report = lint.Report()

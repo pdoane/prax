@@ -3,6 +3,7 @@
 
 #include "pr/file.h"
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/file_backend.h"
 #include "pr/file_path.h"
@@ -220,7 +221,7 @@ void prFileSystemDestroy(PrFileSystem* PR_NULLABLE fs) {
 
 PrFileSystem* prFileSystemCreateSubtree(PrFileSystem* fs, PrStringView root, PrFileSubtreeAccess access) {
     PR_ASSERT(access <= PrFileSubtreeAccess_Write);
-    FileSubtree* subtree = static_cast<FileSubtree*>(prMemoryAllocZeroed(sizeof(FileSubtree)));
+    FileSubtree* subtree = allocZeroed<FileSubtree>();
     subtree->destroyFn = subtreeDestroy;
     subtree->openFn = subtreeOpen;
     subtree->infoFn = subtreeInfo;
@@ -421,7 +422,7 @@ PrRawString prFileWorkingDirectory(PrFileSystem* fs) {
 }
 
 const PrBlobSource* prFileSource(PrFileSystem* fs, PrStringView path) {
-    FileSource* file = static_cast<FileSource*>(prMemoryAllocZeroed(sizeof(FileSource)));
+    FileSource* file = allocZeroed<FileSource>();
     file->fs = fs;
     file->path = prRawStringCopy(path);
     PrBlobSourceDesc desc{.start = startFile, .release = releaseFile, .context = file, .size = kPrBlobSizeUnknown};

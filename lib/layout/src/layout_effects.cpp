@@ -8,6 +8,7 @@
 
 #include "layout/src/layout_effects.h"
 
+#include "pr/alloc.h"
 #include "pr/draw_list.h"
 #include "pr/draw_lower.h"
 #include "pr/float.h"
@@ -173,18 +174,17 @@ void copyInto(LayoutEffectEntry& entry, LayoutEffectKind kind, const PrLayoutSha
                 imageFilters += mask->layers[i].image.filterCount;
             }
             if (stopCount != 0)
-                entry.stops = static_cast<PrLayoutColorStop*>(prMemoryAlloc(sizeof(PrLayoutColorStop) * stopCount));
+                entry.stops = allocArray<PrLayoutColorStop>(stopCount);
             else
                 entry.stops = nullptr;
             if (imageFilters != 0)
-                entry.filters = static_cast<PrLayoutFilter*>(prMemoryAlloc(sizeof(PrLayoutFilter) * imageFilters));
+                entry.filters = allocArray<PrLayoutFilter>(imageFilters);
             else
                 entry.filters = nullptr;
             uint32_t next = 0;
             uint32_t nextFilter = 0;
             if (mask->layerCount != 0) {
-                PrLayoutMaskLayer* layers =
-                    static_cast<PrLayoutMaskLayer*>(prMemoryAlloc(sizeof(PrLayoutMaskLayer) * mask->layerCount));
+                PrLayoutMaskLayer* layers = allocArray<PrLayoutMaskLayer>(mask->layerCount);
                 prMemCopy(layers, mask->layers, sizeof(PrLayoutMaskLayer) * mask->layerCount);
                 for (uint32_t i = 0; i < mask->layerCount; ++i) {
                     takeStops(layers[i].image, entry.stops, &next);
@@ -197,12 +197,12 @@ void copyInto(LayoutEffectEntry& entry, LayoutEffectKind kind, const PrLayoutSha
             break;
         }
         case LayoutEffectKind_Shadow:
-            entry.shadows = static_cast<PrLayoutShadow*>(prMemoryAlloc(sizeof(PrLayoutShadow) * filterCount));
+            entry.shadows = allocArray<PrLayoutShadow>(filterCount);
             prMemCopy(entry.shadows, shadows, sizeof(PrLayoutShadow) * filterCount);
             entry.shadowCount = filterCount;
             break;
         default:
-            entry.filters = static_cast<PrLayoutFilter*>(prMemoryAlloc(sizeof(PrLayoutFilter) * filterCount));
+            entry.filters = allocArray<PrLayoutFilter>(filterCount);
             prMemCopy(entry.filters, filters, sizeof(PrLayoutFilter) * filterCount);
             entry.filterCount = filterCount;
             break;

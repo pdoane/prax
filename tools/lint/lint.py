@@ -1426,6 +1426,76 @@ def check_count_of(report, path, text):
                    "%s is countOf's; use pr/count_of.h" % match.group(0).strip())
 
 
+# Parentheses with at most three levels of parentheses inside them.
+NESTED_PARENS = r"\([^()]*\)"
+for _ in range(3):
+    NESTED_PARENS = r"\((?:[^()]|%s)*\)" % NESTED_PARENS
+
+# A cast of what pr/memory.h allocates to a pointer to a type, whose size is the argument: its type, the allocator, and
+# the size.
+RAW_TYPED_ALLOCATION = re.compile(
+    r"static_cast<\s*(?P<type>[\w:]+(?:<[^<>()]*>)?)\s*\*\s*>\s*\(\s*(?P<allocator>prMemoryAlloc(?:Zeroed)?)\s*\("
+    r"(?P<size>(?:[^()]|%s)*)\)\s*\)" % NESTED_PARENS)
+
+
+def outside_parens(expression):
+    """Returns `expression` with what each outermost pair of parentheses holds left out."""
+    while True:
+        stripped = re.sub(r"\([^()]*\)", "", expression)
+        if stripped == expression:
+            return stripped
+        expression = stripped
+
+
+def wrapped(expression):
+    """Returns true if one pair of parentheses holds all of `expression`."""
+    return expression.startswith("(") and expression.endswith(")") and outside_parens(expression) == ""
+
+
+def typed_allocation(match):
+    """Returns the call of pr/alloc.h that a raw allocation's match stands for, or None if its size is not one `T` or
+    a count of `T`, as a record with a tail of another size is not."""
+    type_name = match.group("type")
+    zeroed = match.group("allocator") == "prMemoryAllocZeroed"
+    size = match.group("size").strip()
+    one = r"sizeof\s*\(\s*" + re.escape(type_name) + r"\s*\)"
+    if re.fullmatch(one, size):
+        return "%s<%s>()" % ("allocZeroed" if zeroed else "alloc", type_name)
+    array = re.fullmatch(one + r"\s*\*\s*(?P<after>.+)|(?P<before>.+?)\s*\*\s*" + one, size)
+    if array is None:
+        return None
+    count = (array.group("after") or array.group("before")).strip()
+    # Outside parentheses, a count holds only products: an operator that binds as loosely as `*` or more loosely, as a
+    # sum, a quotient or a comparison does, makes a size that is not a count of `T`, or one that means another count
+    # once it moves into the call. A member access is part of an operand.
+    if re.search(r"[/%+\-<>=&|^?:,!]", outside_parens(count).replace("->", ".")):
+        return None
+    if wrapped(count):
+        count = count[1:-1].strip()
+    return "%s<%s>(%s)" % ("allocZeroedArray" if zeroed else "allocArray", type_name, count)
+
+
+def reaches_typed_allocation(path):
+    """Returns true for C++ that can include pr/alloc.h: all but core's own sources, beneath the C++ layer that has it,
+    and pr/alloc.h itself."""
+    relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
+    if path.endswith(".c") or relative == "lib/core/cpp/include/pr/alloc.h":
+        return False
+    return not relative.startswith("lib/core/") or relative.startswith("lib/core/cpp/")
+
+
+def check_typed_allocation(report, path, text):
+    """Storage for a type, or for a count of it, is allocated through pr/alloc.h, which names the type once. Casting
+    what pr/memory.h returns is a second way to say the same thing, which may name a size of another type."""
+    if not reaches_typed_allocation(path):
+        return
+    for match in RAW_TYPED_ALLOCATION.finditer(mask_non_code(text)):
+        call = typed_allocation(match)
+        if call is not None:
+            report.add(path, line_of(text, match.start()), "typed-allocation",
+                       "%s is %s; use pr/alloc.h" % (re.sub(r"\s+", " ", match.group(0)), call))
+
+
 # An operand of a rounding: anything on one line, with at most one level of parentheses inside it.
 ROUNDED = r"(?:[^()\n]|\([^()\n]*\))+?"
 
@@ -2960,6 +3030,7 @@ def check_any_source(path):
     if not path.endswith(".c") and not is_public(path):
         check_count_of(report, path, text)
         check_align_up(report, path, text)
+        check_typed_allocation(report, path, text)
     if not path.endswith(".c"):
         check_literal_views(report, path, text)
         check_container_views(report, path, text)

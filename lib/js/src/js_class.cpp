@@ -5,6 +5,7 @@
 #include "pr/js_class.h"
 #include "js/src/js_class.h"
 
+#include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/js.h"
 
@@ -431,7 +432,7 @@ void prJsRealmExtendClass(PrJsRealm* realm, PrStringView name, const PrJsMember*
         for (uint32_t i = 0; i < count; ++i)
             text += members[i].name.size;
         JsClassExtension extension = {
-            .members = static_cast<PrJsMember*>(prMemoryAlloc(sizeof(PrJsMember) * (count != 0 ? count : 1))),
+            .members = allocArray<PrJsMember>(count != 0 ? count : 1),
             .names = static_cast<char*>(prMemoryAlloc(text != 0 ? text : 1)),
             .count = count,
             .context = context,

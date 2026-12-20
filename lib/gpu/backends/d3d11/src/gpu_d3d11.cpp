@@ -2646,12 +2646,12 @@ PrGpuFence endCommands(PrGpuCommands* commands, PrGpuOutcome outcome) {
     D3d11Submission s{.fence = fence, .clock = clock, .outcome = outcome};
     s.doneCount = c->dones.count;
     if (s.doneCount != 0) {
-        s.dones = static_cast<D3d11Done*>(prMemoryAlloc(sizeof(D3d11Done) * s.doneCount));
+        s.dones = allocArray<D3d11Done>(s.doneCount);
         prMemCopy(s.dones, c->dones.data, sizeof(D3d11Done) * s.doneCount);
     }
     s.readbackCount = r.readbacks.count;
     if (s.readbackCount != 0) {
-        s.readbacks = static_cast<D3d11Readback*>(prMemoryAlloc(sizeof(D3d11Readback) * s.readbackCount));
+        s.readbacks = allocArray<D3d11Readback>(s.readbackCount);
         prMemCopy(s.readbacks, r.readbacks.data, sizeof(D3d11Readback) * s.readbackCount);
     }
     prMutexLock(&d->doneMutex);

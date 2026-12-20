@@ -1,3 +1,4 @@
+#include "pr/alloc.h"
 #include "pr/array.h"
 #include "pr/color_space.h"
 #include "pr/float16.h"
@@ -127,7 +128,7 @@ struct FakeFormat {
     }
 
     PrTextureFormat* entry() const {
-        Record* record = static_cast<Record*>(prMemoryAllocZeroed(sizeof(Record)));
+        Record* record = allocZeroed<Record>();
         record->destroyFn = [](PrTextureFormat* made) { prMemoryFree(made); };
         record->supportsTypeFn = supportsType;
         record->createFn = create;

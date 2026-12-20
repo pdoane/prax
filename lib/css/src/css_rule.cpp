@@ -467,7 +467,7 @@ PrStringView authorText(const CssDeclarationBlock* block, const CssDeclaration* 
 // Copies the declarations of `from`, in either form, into `out` in the mutable form, with room for `capacity` of them.
 void copyMutable(CssDeclarationBlock* out, const CssDeclarationBlock* from, uint32_t capacity) {
     PR_ASSERT(capacity >= from->count && capacity != 0);
-    CssDeclaration* declarations = static_cast<CssDeclaration*>(prMemoryAlloc(sizeof(CssDeclaration) * capacity));
+    CssDeclaration* declarations = allocArray<CssDeclaration>(capacity);
     CssValueNode** stored = static_cast<CssValueNode**>(prMemoryAlloc(sizeof(CssValueNode*) * capacity));
     for (uint32_t i = 0; i < from->count; ++i) {
         const CssDeclaration* declaration = &from->declarations[i];

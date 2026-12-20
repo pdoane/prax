@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "pr/alloc.h"
 #include "pr/base.h"
 #include "pr/memory.h"
 #include "pr/span.h"
@@ -81,7 +82,7 @@ void stableSortItems(Span<T> items, Less less) {
         return;
     }
     T* data = items.data();
-    T* buffer = static_cast<T*>(prMemoryAlloc(size_t(count) * sizeof(T)));
+    T* buffer = allocArray<T>(size_t(count));
     T* from = data;
     T* to = buffer;
     // Runs of `width` items merge in pairs. A later run's item goes first only if it is less, which keeps equal items
