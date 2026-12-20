@@ -32,10 +32,12 @@ class KeysTest(unittest.TestCase):
                 self.assertIn(modifier, probe.WEBDRIVER_KEYS)
 
     def test_every_key_of_a_mac_command_is_known(self):
-        for key, modifier in probe.MAC_COMMANDS:
-            with self.subTest(key=key, modifier=modifier):
-                self.assertIn(key, probe.CHROME_KEY_CODES)
-                if modifier:
+        for key, modifiers in probe.MAC_COMMANDS:
+            with self.subTest(key=key, modifiers=modifiers):
+                self.assertIsInstance(probe.chrome_key_code(key), int)
+                held = modifiers.split("+") if modifiers else []
+                self.assertEqual(held, sorted(held))
+                for modifier in held:
                     self.assertIn(modifier, probe.CHROME_MODIFIERS)
 
 

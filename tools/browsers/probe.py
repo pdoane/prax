@@ -43,6 +43,9 @@ shell's sendInput. The build's
 WebKit host takes no input, so its column is left out. --no-key-commands leaves macOS's commands out, which shows what
 Chrome's own key map does, as on other systems.
 
+A page may be a URL of the web, which every column loads from its server, the engine over sockets. It has no cases, so
+it shows only in screenshots.
+
 Usage: python3 -m tools.browsers.probe --build <directory> <page> [--browser NAME]... [--timeout S] [--json]
                               [--screenshot <directory>] [--scan] [--viewport WxH] [--pixel-ratio <pixels per px>]
 """
@@ -413,7 +416,8 @@ class SafariDriver:
             self.process.kill()
 
 
-# The WebDriver code points of the keys that a page may ask for, and of the modifiers.
+# The WebDriver code points of the named keys that a page may ask for, and of the modifiers. A key that is one printable
+# character is its own code point.
 WEBDRIVER_KEYS = {
     "ArrowLeft": "\ue012",
     "ArrowUp": "\ue013",
@@ -429,14 +433,22 @@ WEBDRIVER_KEYS = {
     "Shift": "\ue008",
 }
 
-# The virtual key codes of those keys in the DevTools protocol, and the bits of its modifiers.
+# The virtual key codes of those keys in the DevTools protocol, and the bits of its modifiers. A letter's or a digit's
+# is its code point in upper case (chrome_key_code).
 CHROME_KEY_CODES = {"ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "Home": 36, "End": 35,
                     "Backspace": 8, "Delete": 46, "Shift": 16, "Control": 17, "Alt": 18, "Meta": 91}
 CHROME_MODIFIERS = {"Alt": 1, "Control": 2, "Meta": 4, "Shift": 8}
 
-# The editing commands that macOS's standard key bindings give each key, by its modifier, which a window's text input
-# sends with a key press and the DevTools protocol does not.
+# The editing commands that macOS's standard key bindings give each key, by its modifiers in alphabetical order joined
+# by +, which a window's text input sends with a key press and the DevTools protocol does not.
 MAC_COMMANDS = {
+    ("a", "Meta"): "selectAll",
+    ("ArrowLeft", "Shift"): "moveLeftAndModifySelection",
+    ("ArrowRight", "Shift"): "moveRightAndModifySelection",
+    ("ArrowUp", "Shift"): "moveUpAndModifySelection",
+    ("ArrowDown", "Shift"): "moveDownAndModifySelection",
+    ("ArrowLeft", "Alt+Shift"): "moveWordLeftAndModifySelection",
+    ("ArrowRight", "Alt+Shift"): "moveWordRightAndModifySelection",
     ("ArrowLeft", ""): "moveLeft",
     ("ArrowRight", ""): "moveRight",
     ("ArrowUp", ""): "moveUp",
@@ -464,10 +476,15 @@ def webdriver_wheel(wheel):
 def webdriver_actions(key, modifiers):
     """Returns the WebDriver actions that press `key` with `modifiers` held."""
     held = [WEBDRIVER_KEYS[m] for m in modifiers]
-    code = WEBDRIVER_KEYS[key]
+    code = key if len(key) == 1 else WEBDRIVER_KEYS[key]
     events = [{"type": "keyDown", "value": v} for v in held + [code]]
     events += [{"type": "keyUp", "value": v} for v in [code] + held[::-1]]
     return [{"type": "key", "id": "keyboard", "actions": events}]
+
+
+def chrome_key_code(key):
+    """Returns the DevTools protocol's virtual key code of `key`."""
+    return ord(key.upper()) if len(key) == 1 and key.isalnum() else CHROME_KEY_CODES[key]
 
 
 class ChromeKeys:
@@ -511,9 +528,9 @@ class ChromeKeys:
 
     def press(self, key, modifiers):
         bits = sum(CHROME_MODIFIERS[m] for m in modifiers)
-        code = CHROME_KEY_CODES[key]
+        code = chrome_key_code(key)
         down = {"type": "rawKeyDown", "key": key, "code": key, "windowsVirtualKeyCode": code, "modifiers": bits}
-        command = MAC_COMMANDS.get((key, "+".join(modifiers)))
+        command = MAC_COMMANDS.get((key, "+".join(sorted(modifiers))))
         if self.commands and sys.platform == "darwin" and command is not None:
             down["commands"] = [command]
         self.call("Input.dispatchKeyEvent", down)
@@ -778,8 +795,12 @@ def main():
     parser.add_argument("--query", default="", metavar="QUERY",
                         help="the query of the page's URL, as fontFamily=NewComputerModern")
     options = parser.parse_args()
-    page = os.path.abspath(options.page)
-    if not os.path.exists(page):
+    # A page on the web has no cases to measure, and only its screenshots show it.
+    web = options.page.startswith(("http://", "https://"))
+    if web and (options.scan or options.keys or not options.screenshot):
+        sys.exit("a page on the web has no cases, scanlines or keys; --screenshot shows it")
+    page = options.page if web else os.path.abspath(options.page)
+    if not web and not os.path.exists(page):
         sys.exit("no page %s" % options.page)
 
     if options.pixel_ratio is not None and options.pixel_ratio <= 0:
@@ -793,12 +814,14 @@ def main():
     # A page under the root is served, so that its resources load as they do for every column, and one outside it is
     # opened as a file. The engine loads the page from the server, over sockets, if the root or the query is the
     # caller's, and otherwise opens its file, as the shell takes no query on a path.
-    inside = not os.path.relpath(page, root).startswith("..")
-    served = inside and bool(options.root or options.query)
+    inside = not web and not os.path.relpath(page, root).startswith("..")
+    served = web or (inside and bool(options.root or options.query))
 
     def page_url(*parameters):
         """Returns the page's URL, with the caller's query and `parameters`."""
         joined = "&".join(p for p in (options.query,) + parameters if p)
+        if web:
+            return page + ("&" if "?" in page else "?") + joined if joined else page
         query = "?" + joined if joined else ""
         if inside:
             return "http://127.0.0.1:%d%s%s" % (server.server_address[1], browsers.url_of(page, root), query)
