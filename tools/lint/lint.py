@@ -777,7 +777,6 @@ WRAPPERS = {
     "tools/harness/harness.cpp": {"arm_neon.h", "stdarg.h", "stdio.h", "stdlib.h"},
     "tools/harness/harness_streams.cpp": {"fcntl.h", "initializer_list", "io.h", "stdio.h", "unistd.h"},
     "tools/harness/net_peer.cpp": {"stdlib.h"},
-    "tools/viewer/source_pdf.cpp": {"CoreGraphics/CoreGraphics.h"},
     # The tests that check a backend against the facility that it wraps, which they reach directly.
     "lib/file/backends/posix/tests/test_file_posix.cpp": {"stdio.h", "sys/stat.h"},
     "lib/file/backends/windows/tests/test_file_windows.cpp": {"windows.h"},

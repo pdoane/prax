@@ -83,7 +83,7 @@ struct LottieSource {
 };
 
 std::shared_ptr<LottieSource> loadLottie(const fs::path& path, const fs::path& settings, PrTextShaper* shaper,
-        PrFontHinting hinting, PrFontHinter* PR_NULLABLE hinter, PrTextureCache* PR_NULLABLE textures) {
+        PrFontHinting hinting, PrFontHinter* PR_NULLABLE hinter, PrTextureCache* PR_NULLABLE textures, LoadFailure* failure) {
     std::string json = readFile(path);
     Beside beside{path.parent_path(), {}};
     std::shared_ptr<LottieSource> lottie = std::make_shared<LottieSource>();
@@ -102,8 +102,13 @@ std::shared_ptr<LottieSource> loadLottie(const fs::path& path, const fs::path& s
     prFontSetSetHinting(fonts, hinting, hinter);
     options.fonts = fonts;
     options.shaper = shaper;
-    prLottieAnimationCreate(json, &options, &lottie->animation);
-    return lottie->animation != nullptr ? lottie : nullptr;
+    PrStatus status = prLottieAnimationCreate(json, &options, &lottie->animation);
+    if (lottie->animation != nullptr)
+        return lottie;
+    PrStatus failed = status != PrStatus_Ok ? status : PrStatus(PrStatus_InvalidData);
+    PrStringView name = prStatusName(failed);
+    *failure = LoadFailure{failed, "Not read as a Lottie animation: " + std::string(name.data, name.size) + "."};
+    return nullptr;
 }
 
 PrVec2 lottieSize(const LottieSource& lottie) {

@@ -1,4 +1,10 @@
-// The viewer's controls: the lists, choices and figures beside the documents, in Studio Kit.
+// The viewer's controls, in Studio Kit. The sidebar beside the documents holds what the panes share: the collection,
+// the list of documents and the document's description, the view and how a comparison looks, the zoom, the clock and
+// the comparison's figures. Each pane holds its own: a strip at its top shows its pipeline's name and its figures, and
+// the name opens the pane's panel, anchored to the strip, which chooses the pane's pipeline and its renderers' settings
+// and shows its figures in full. The panel closes on Escape and on a press outside it. The semantic view docks a panel
+// beside the first pane that lists the semantic tree of its document, whose selected node the pane highlights, and
+// which the pointer over the pane selects.
 
 #pragma once
 
@@ -11,6 +17,8 @@
 #include "tools/harness/compare.h"
 #include "tools/harness/draw_renderers.h"
 #include "tools/viewer/documents.h"
+#include "tools/viewer/pipeline.h"
+#include "tools/viewer/semantics.h"
 
 #include <string>
 #include <vector>
@@ -21,8 +29,9 @@ namespace viewer {
 
 using namespace harness;
 
-// What the documents' area shows: the first pane alone, or both panes compared.
-enum { View_Single, View_Compare };
+// What the documents' area shows: the first pane alone, both panes compared, or the first pane beside its document's
+// semantic tree, which the pointer over the pane selects in and whose selection the pane highlights.
+enum { View_Single, View_Compare, View_Semantic };
 typedef uint8_t View;
 
 // The clock's rate in frames per second, and one step of the clock in seconds.
@@ -33,24 +42,16 @@ constexpr double kFrame = 1.0 / kFrameRate;
 enum { Look_SideBySide, Look_Flip, Look_Difference };
 typedef uint8_t Look;
 
-// What renders a pane: the engine, Prax, in a configuration of its renderers, or one of the document's references, such
-// as another player or an image.
-enum { Renderer_Prax, Renderer_Reference };
-typedef uint8_t Renderer;
-
-// What a pane shows.
+// What a pane shows: a pipeline, and how Prax takes part in it.
 struct PaneChoice {
-    Renderer renderer = Renderer_Prax;
+    // The pipeline as chosen, by name, which shows as what the shown document offers (resolve).
+    Pipeline pipeline;
 
-    // Prax: the renderer that renders the document, and the text renderers and the media that it loads with, so that a
-    // pane loads its own copy of the document. The media applies to a document that the engine prints (prints).
+    // Prax's renderer configuration, where Prax renders, and the text renderers and the media where Prax renders or
+    // converts, so that a pane loads its own copy of what it shows. The media applies to a page (paneMedia).
     uint32_t config = 0;
     TextBackends text{};
     Media media = Media_Screen;
-
-    // Reference: one of the document's references (referencesOf). The first is the reference that its suite compares
-    // the engine with. A pane whose document has no such reference shows Prax.
-    uint32_t reference = 0;
 
     // For each family of renderers, the renderer that the pane last showed from it.
     std::vector<uint32_t> shown;
@@ -61,9 +62,9 @@ struct Choices {
     uint32_t collection = 0;
     uint32_t document = 0;
 
-    // The panes, which are alike. The single view shows the first. Comparison shows the first on the left and the
-    // second on the right, or flips between them, or shows their difference. The keys that choose renderers choose the
-    // first's.
+    // The panes, which are alike. The single and semantic views show the first. Comparison shows the first on the left
+    // and the second on the right, or flips between them, or shows their difference. The keys that choose Prax's
+    // renderers choose the first's.
     PaneChoice panes[2];
 
     View view = View_Single;
@@ -101,10 +102,16 @@ struct Rendered {
     double rendererMs = 0;      // the part of `ms` the renderer spent on the CPU: preparing and encoding, or rendering
     double gpuMs = 0;           // the part of `ms` that the GPU spent executing
     bool onGpu = false;         // true if the renderer renders on the GPU
-    PrStatus status = PrStatus_Ok;
 
-    // The frames per second that the source finishes, measured on the source's own thread: a pane's frames, or the
-    // browser's round trips.
+    // How the render ended: PrStatus_Ok, or the status of the render, or of the load or conversion before it, that
+    // failed, and why, which the pane says in place of the document, or empty to say no more than the status.
+    PrStatus status = PrStatus_Ok;
+    std::string reason;
+    bool converting = false;    // true while the conversion before the render runs, so that nothing renders yet
+
+    // The frames per second of the source that the window presents: the new renders of a pane that the viewer's frames
+    // take, as of the browser's captures while the clock stands, or while the browser's page plays live, the rate that
+    // the page reports, or else that of its rendering updates. Zero once the source has not changed for a second.
     double fps = 0;
 
     // The time that the render shows, in seconds, and the document's frame at that time. Each is negative if unknown,
@@ -128,6 +135,9 @@ struct Figures {
     bool comparing = false;     // true while a difference of the shown renders is being computed
     bool playing = false;       // true if the clock runs, so that the renders are not compared
     ImageDifference difference{};
+
+    // The frames per second that the window presents, each of which shows the panes' latest renders.
+    double presented = 0;
 };
 
 // The controls and what they draw with.
@@ -137,15 +147,21 @@ struct Ui;
 // family's configuration.
 void chooseFamily(PaneChoice& pane, const std::vector<RendererConfig>& configs, uint32_t family);
 
-// Returns the pane's name: Prax's configuration, or the reference's name. `references` are the shown document's. The
-// name of Prax, or of the browser showing the document's page, says "(print)" if `media` is print, the media that the
-// pane renders the document for (paneMedia).
-std::string paneName(const PaneChoice& pane, const std::vector<RendererConfig>& configs,
-    const std::vector<Reference>& references, Media media);
+// Returns the pane's name: its pipeline (pipelineName), with Prax's configuration where Prax renders, and "(print)"
+// where a page renders or converts for print media.
+std::string paneName(const PaneChoice& pane, const Resolved& pipeline, const Document& document,
+    const std::vector<RendererConfig>& configs);
 
-// Returns the media that the pane renders the document of `source` for: its choice for a source that the engine prints,
-// and the screen for any other.
-Media paneMedia(const PaneChoice& pane, const Source& source);
+// Returns true if the pane's choice of media applies to its pipeline: Prax renders the input itself, or converts it,
+// and the input is a page with a media (hasMedia). The browser and its prints have their own.
+bool mediaApplies(const Resolved& pipeline, const Document& document);
+
+// Returns the media that the pane's pipeline renders or converts the document's page for: the pane's choice where it
+// applies (mediaApplies), and otherwise the screen.
+Media paneMedia(const PaneChoice& pane, const Resolved& pipeline, const Document& document);
+
+// Returns true if Prax sets the text of the pane's pipeline: it renders, or it converts.
+bool setsText(const Resolved& pipeline);
 
 // Creates controls drawn on the device, a device of prGpuDeviceCreate, which renders them into the frame over the
 // documents, in `window`, whose clipboard they use.
@@ -155,16 +171,40 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window);
 void uiDestroy(Ui* ui);
 
 // Passes an input to the controls. Returns true if they take it, so that nothing else acts on it. The pointer is theirs
-// over them and while a press on them is held. The keys are theirs while a text field or a menu has focus, and the keys
-// that move in the list of documents are always theirs. A page that holds the keyboard is sent its keys without passing
-// them here.
+// over them and while a press on them is held. The keys are theirs while the filter, a pane's panel or a menu has
+// focus, and the keys that move in the list of documents are always theirs. A page that holds the keyboard is sent its
+// keys without passing them here.
 bool uiEvent(Ui* ui, const PrAppEvent& event);
 
+// Where the panes' documents show, in logical pixels, under their strips. Side by side, each pane has its own
+// rectangle; otherwise both are the one rectangle that the shown pane, or the difference, fills.
+//
+// `trees` is true for a pane whose semantic tree the semantic view lists, which the pane keeps current. `keys` are the
+// keys of the nodes of the controls' semantic tree that stand for the panes' documents, or zero for a pane that shows
+// none.
+struct PaneAreas {
+    PrRect panes[2] = {};
+    bool trees[2] = {};
+    uint64_t keys[2] = {};
+};
+
+// What the semantic view lists of a pane's document's semantic tree: the outline of the tree, or, while the outline
+// shows none, why the pane has none.
+struct PaneTree {
+    SemanticOutline* PR_NULLABLE outline = nullptr;
+    std::string absent;
+};
+
 // Lays out the controls for the frame, and applies what they changed to `choices`. `pageKeys` is true while a page
-// holds the keyboard, so that the controls give up focus. `references` are the shown document's own references. Returns
-// the rectangle left for documents, in logical pixels.
-PrRect uiLayout(Ui* ui, const PrAppFrame* frame, bool pageKeys, const std::vector<RendererConfig>& configs,
-    const std::vector<Reference>& references, const Figures& figures, Choices& choices);
+// holds the keyboard, so that the controls give up focus. `pipelines` are the panes' pipelines as they show the shown
+// document, and `trees` what their panels list of their documents' trees. Returns where the panes' documents show.
+PaneAreas uiLayout(Ui* ui, const PrAppFrame* frame, bool pageKeys, const std::vector<RendererConfig>& configs,
+    const Resolved (&pipelines)[2], const Figures& figures, const PaneTree (&trees)[2], Choices& choices);
+
+// Appends the controls' semantic tree, with bounds in the window's logical pixels, to the children of `parent`
+// (prUiSemanticAppend), and has the node of the controls that `key` names do `action` (prUiSemanticAct).
+void uiSemanticAppend(Ui* ui, PrSemanticTree* tree, PrSemanticNode parent);
+bool uiSemanticAct(Ui* ui, uint64_t key, PrSemanticActionFlags action, PrStringView value);
 
 // The cursor that the controls show at the pointer.
 PrAppOutput uiOutput(const Ui* ui);
@@ -174,6 +214,10 @@ PrAppOutput uiOutput(const Ui* ui);
 // show as squares. The device scales the texture as it draws the frame. The texture is in the accesses of shader reads
 // while the frame draws it.
 void uiImage(Ui* ui, PrGpuTexture texture, PrRect clip, PrRect destination, bool nearest);
+
+// Draws a highlight of `rect` into the frame, clipped to `clip`, over the textures and under the controls, as the node
+// of a document's semantic tree that the semantic view selected shows. Both rectangles are in logical pixels.
+void uiHighlight(Ui* ui, PrRect clip, PrRect rect);
 
 // Prepares the images and controls of the frame's layout, for a frame of `extent` target pixels in `format`. This comes
 // before the pass that uiEncode draws in.

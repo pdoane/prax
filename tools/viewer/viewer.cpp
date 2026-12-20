@@ -1,59 +1,91 @@
-// A viewer for what the engine draws: collections of documents, each shown in one pane or compared across two. A pane
-// shows Prax, the engine, in a configuration of its renderers: a renderer, a text shaper and a font hinting. Prax
-// renders a page for a media: on the screen, or printed, as the pages that a printed document holds. Each collection
-// chooses the media that its pages open in. Otherwise a pane shows one of the document's references, by the document's
-// type: the system's browser, another player such as lottie-web, Skottie or rlottie's captures, an image such as a
-// suite's reference, or a printed document. A printed document is a PDF that another engine printed, a PDF or SVG that
-// Prax prints of the page when the document opens, or a PDF that the browser prints of the page for print media. The
-// platform rasterizes a PDF where it can, and the system's browser shows it elsewhere. The engine shows an SVG as the
-// document of a page (documents.h). The panes are alike, so two of Prax's configurations, or two players, compare as
-// Prax and a reference do. A document's first reference is the one that its suite compares the engine with, which the
-// second pane opens on.
+// A viewer for what the engine draws: collections of documents, each shown in one pane or compared across two.
+//
+// A pane shows a pipeline (pipeline.h): one of the document's inputs, the files that represent it (Input); a converter,
+// None, Prax into PDF or SVG, or the system's browser printing into PDF; and a renderer of the converter's output:
+// Prax, in a configuration of its renderers, a text shaper and a font hinting, the system's browser, or a Lottie player
+// in the browser. The panes are alike, and nothing in a pane depends on the collection beyond the documents and the
+// pipelines that it opens with, so any two pipelines compare: Prax against the browser, Prax's PDF of a page against
+// another program's, a reftest against its reference, an animation against a player's snapshots. A pane offers only the
+// stages that the stage before it allows, by format, and a choice that the shown document does not offer shows the
+// collection's pipeline instead, so that a choice survives a turn to a document of another format. A page renders, or
+// Prax converts it, for a media: the screen, or print, as the pages that a printed document holds; each collection
+// chooses the media that its pages open in. Conversions are made once for an input, a converter and the settings that
+// the input's format reads, into the viewer's cache (conversions.h), off the viewer's thread; a pane shows nothing
+// while its conversion runs, and a failed stage shows as the pane's failure. lib/pdf draws every PDF that Prax renders.
 //
 // Each collection declares the viewport that its documents are written for, and each pane lays its document out in that
 // viewport, in either view. A viewport smaller than its pane is centered in it, the pane shows as much of a larger one
 // as fits, and the document scrolls through its own overflow in both axes. A document that has an extent of its own and
-// no viewport, an image or a Lottie animation, is fitted to the viewport and centered. A printed page or a PDF shows
-// its pages as the engine's paged view does: down the viewport with a gap between them, centered across it. The zoom is
+// no viewport, an image or a Lottie animation, is fitted to the viewport and centered. A document of pages shows its
+// pages as the engine's paged view does: down the viewport with a gap between them, centered across it. The zoom is
 // page zoom: the viewport is drawn at the zoom, and its target pixels per CSS pixel are the display's times the zoom.
 // It starts at 100%, or at `--zoom <percent>`, and changes only by the zoom commands, and Fit width zooms the first
 // pane's document so that what its viewport scrolls through is as wide as the pane. A document opens at its top left,
-// and a change of media opens it there again. In comparison, the pane that was last scrolled leads, and the other
-// pane's document, or the browser's by scrollTo, scrolls to the same offset.
+// and a change of what a pane loads opens it there again. In comparison, the pane that was last scrolled leads, the
+// browser's by the offset that its page reports, and the other pane's document, or the browser's by scrollTo, scrolls
+// to the same offset. The browser shows a PDF's pages as Prax does, each page the image of a PDF of that page alone,
+// since its own viewer of PDFs fits them to its width, with margins and gaps of its own, and scrolls where no script
+// reaches.
 //
-// The controls beside the documents choose the collection, the document, each pane and the view. Keys: the arrows move
-// through the tree of documents, opening and closing its directories. [ and ] turn the document. 1 through 9 choose a
-// renderer's family for the first pane, returning to the configuration that it last showed. V turns through the
-// family's configurations. T turns through the shapers, which reloads the document. P switches the first pane's page
-// between the screen and print, which reloads it too. X swaps the panes. C switches between the single view and the
-// comparison view. S, F and D show a comparison side by side, flipping between the two panes, or as their difference.
-// Command = and Command - zoom in and out through the standard steps, and Command 0 shows the actual size. Every
-// document renders again at each of the display's refreshes, so that its figures are steady. B renders back to back
-// instead, as fast as the device allows, to measure; the figures say which. H presents in half floats, so that colors
-// past SDR white and past sRGB's gamut show on a display that can show them; the panes then render in half floats, tone
-// mapped to the display's headroom. Space plays and pauses the document's clock. Q or Escape quits. The pointer and the
-// wheel over a document go to the document, and after a click on a page, so do keys other than Command chords, until a
-// click elsewhere. A wheel that a page cannot take at its scroll limit stays with the page.
+// The documents' area shows one of three views: Single, the first pane alone; Compare, both panes, side by side,
+// flipped between, or as their difference; and Semantic, the first pane beside a panel docked at the area's right that
+// lists its document's semantic tree.
+//
+// The sidebar beside the documents chooses what the panes share: the collection, the document, the view and its look,
+// the zoom and the clock. Each pane's own choices are in a panel that the strip at its top opens, which names its
+// pipeline and shows its figures (ui.h); the panel closes on Escape or a press outside it. The viewer is a Desktop
+// application, so that its panels and menus float in windows of their own, above a page that shows live over the
+// window.
+//
+// The semantic view lists the semantic tree of the document that Prax draws in the first pane (semantics.h): a page's
+// document's tree, those of the formats that show as pages, and a PDF's (pr/pdf_semantics.h), with each node's role,
+// name and states. The pane makes the tree again only once its page changed, as the pane's version says
+// (Pane::version), while the view lists it. The node selected in the list is highlighted over the pane, where it or its
+// content shows, and the pointer over the pane selects the deepest node under it and reveals it in the list
+// (prSemanticTreeNodeAt). A pane that another renderer draws has no tree, nor does an animation. The window's semantic
+// tree (app.inspect) holds the tree of each shown pane's document below the pane's node, placed where the pane shows
+// it, as a scope of the document's keys, so that app.act acts on the document's nodes as a user's input would.
+//
+// Keys: the arrows move through the tree of documents, opening and closing its directories. [ and ] turn the document.
+// 1 through 9 make the first pane's renderer Prax in a family of its renderers, returning to the configuration that it
+// last showed. V turns through the family's configurations. T turns through the shapers, which reloads the document. P
+// switches the first pane's page between the screen and print, which reloads it too; where its pipeline has no media,
+// Prax renders the page itself. X swaps the panes. C switches between the single view and the comparison view, and A
+// between the single view and the semantic view. S, F and D show a comparison side by side, flipping between the two
+// panes, or as their difference. Command = and Command - zoom in and out through the standard steps, and Command 0
+// shows the actual size. Every document renders again at each of the display's refreshes, so that its figures are
+// steady. B renders back to back instead, as fast as the device allows, to measure; the figures say which. H presents
+// in half floats, so that colors past SDR white and past sRGB's gamut show on a display that can show them; the panes
+// then render in half floats, tone mapped to the display's headroom. Space plays and pauses the document's clock. Q
+// quits, and so does Escape while no panel or menu is open. The pointer and the wheel over a document go to the
+// document, and after a click on a page, so do keys other than Command chords, until a click elsewhere. A wheel that a
+// page cannot take at its scroll limit stays with the page.
 //
 // `--document <which>` opens the window at the first of the documents that it names, by number or by a word of the
 // name.
 //
-// The window opens on `--collection <word>`, the collection whose name contains the word, with the first pane on
-// `--renderer <name>`, or on fragment in its default configuration. The first pane, and the renders, shape text with
-// `--shaper <name>`, or with the default shaper, and hint fonts as `--hinting <name>` says, or not at all. They render
-// pages for `--media screen` or `--media print`, or for the collection's media. With `--reference <name>`, which names
-// a renderer or one of the document's own references for the second pane, by its name or its file name (`prax-svg` for
-// "Prax SVG"), the window opens in comparison, at `--zoom <percent>` of the natural size rather than fitted, shown as
-// `--look side`, `flip` or `difference`. While the figures are not settled, the viewer's frames are settling
-// (PrAppOutput::settling), so that automation's commands answer once they are, and app.screenshot then takes the
-// settled frame, the controls included. The figures settle only while the clock stands, as `--time` stands it. `--tour
-// <passes>` turns through every document that many times, one per frame, and quits. `--rendering back-to-back` opens
-// rendering back to back, as B does, and `--rendering paced` paced by the display. `--present hdr` opens presenting in
-// half floats, as H does, and `--present sdr` in 8 bits. `--wpt-server <http port> <https port>` loads WPT's reftests
-// over HTTP from WPT's server (tools/suite/wpt/wpt_serve.py), which `./dev.sh viewer` starts, and the WPT collection is
-// listed only with it. `--third-party-server <http port>` loads the other pages of third_party from an HTTP server that
-// serves the directory at its root, which `./dev.sh viewer` starts too. With PR_VIEWER_PROFILE set, which prints each
-// frame's phases, the tour measures what moving between documents costs.
+// The window opens on `--collection <word>`, the collection whose name contains the word, with the panes on the
+// collection's pipelines, or on `--first <pipeline>` and `--second <pipeline>`, which name a pipeline by its stages
+// (parsePipeline): `[input/][converter/]renderer`, as `prax-pdf/prax`, `browser-pdf/prax` or `reference/prax`. A
+// renderer that names one of Prax's renderer configurations, as `fragment-tiles`, is Prax in that configuration.
+// `--view single`, `compare` or `semantic` opens in that view, and otherwise the single view does. The first pane, and
+// the renders, shape text with `--shaper <name>`, or with the default shaper, and hint fonts as `--hinting <name>`
+// says, or not at all. They render pages for `--media screen` or `--media print`, or for the collection's media. The
+// comparison is at `--zoom <percent>` of the natural size, shown as `--look side`, `flip` or `difference`. While the
+// figures are not settled, the viewer's frames are settling (PrAppOutput::settling), so that automation's commands
+// answer once they are, and app.screenshot then takes the settled frame, the controls included. Under `prax run`, which
+// caps the window model at Multiple (PR_APP_WINDOW_MODEL), the panels and menus draw in the window, and so in the
+// frame. A page that plays live over a browser's pane is not in the frame; while the viewer's clock is paused, by space
+// or Pause, the pane draws the page's capture, which is. A frame settles once every conversion that a pane waits for is
+// done and each pane shows a render of the clock's time: while the clock plays, the render of the frame's time, and
+// while it stands, as `--time` stands it, the render that the comparison's figures are of. `--tour <passes>` turns
+// through every document that many times, one per frame, and quits. `--rendering back-to-back` opens rendering back to
+// back, as B does, and `--rendering paced` paced by the display. `--present hdr` opens presenting in half floats, as H
+// does, and `--present sdr` in 8 bits. `--wpt-server <http port> <https port>` loads WPT's reftests over HTTP from
+// WPT's server (tools/suite/wpt/wpt_serve.py), which `./dev.sh viewer` starts, and the WPT collection is listed only
+// with it. `--third-party-server <http port>` loads the other pages of third_party from an HTTP server that serves the
+// directory at its root, which `./dev.sh viewer` starts too. With PR_VIEWER_PROFILE set, which prints each frame's
+// phases, the tour measures what moving between documents costs.
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -80,8 +112,11 @@
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
+#include "tools/viewer/conversions.h"
 #include "tools/viewer/documents.h"
 #include "tools/viewer/panes.h"
+#include "tools/viewer/pipeline.h"
+#include "tools/viewer/semantics.h"
 #include "tools/viewer/source_html.h"
 #include "tools/viewer/ui.h"
 #include "tools/viewer/zoom.h"
@@ -96,6 +131,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -106,19 +142,12 @@ using namespace viewer;
 
 namespace {
 
-// The gap between the comparison's panes, in logical pixels.
-constexpr float kGap = 8;
-
 // The window's initial size, in logical pixels.
 constexpr float kWindowWidth = 1400;
 constexpr float kWindowHeight = 800;
 
-// What the window shows where nothing else is: around the controls and the panes, and in each pane wherever its
-// document draws nothing, as between a printed document's pages.
-constexpr PrColor kBackdrop{0.12f, 0.12f, 0.13f, 1};
-
-// The renderer configuration that draws a reference that the engine draws. It is the cpu renderer, which is the first
-// configuration. A reference's images realize in this configuration's texture cache.
+// The renderer configuration that Prax's conversions rasterize with. It is the cpu renderer, which is the first
+// configuration. Their inputs' images realize in this configuration's texture cache.
 constexpr uint32_t kReferenceConfig = 0;
 
 // Returns the swap chain that the viewer presents with, for SDR or for HDR.
@@ -129,9 +158,10 @@ PrGpuSwapChainDesc swapChainDesc(bool hdr) {
     };
 }
 
-int indexOf(const std::vector<RendererConfig>& configs, const char* name) {
+// Returns the index of the renderer configuration that `name` names (names), or -1.
+int indexOf(const std::vector<RendererConfig>& configs, const std::string& name) {
     for (uint32_t b = 0; b < uint32_t(configs.size()); ++b)
-        if (std::strcmp(configs[b].name, name) == 0)
+        if (names(name, configs[b].name))
             return int(b);
     return -1;
 }
@@ -267,60 +297,25 @@ private:
     std::thread thread_;
 };
 
-// How far a print of a printed reference has come.
-enum {
-    PrintState_Pending,
-    PrintState_Printed,
-    PrintState_Failed,
-};
-typedef uint8_t PrintState;
-
-// A print of a printed reference, of a page of its own that the reference configuration presents, whatever the panes
-// render with: the writer reads the page's images in memory (PrDrawWriterOptions::rasterizer). The print waits until
-// the page has loaded, and then lets the page go.
-struct PrintJob {
-    Reference reference;
-    std::shared_ptr<Loaded> page;
-    PrintState state = PrintState_Pending;
-};
-
-// A pane's own load of a document, and the text renderers, the renderer configuration and the media that it was loaded
-// for.
+// A pane's own load of the source that Prax draws for it, and the key of what it was loaded for: the source, the text
+// renderers, the renderer configuration and the media.
 struct PaneLoad {
-    TextBackends text;
-    uint32_t config = 0;
-    Media media = Media_Screen;
+    std::string key;
     std::shared_ptr<Loaded> loaded;
 };
 
-// The system's browser printing the document's page to a PDF, for the browser's reference in print media. The browser
-// loads the page, waits for its fonts, and prints on the paper that the engine's prints start from
-// (prLayoutPageBoxDefault). Its callbacks run on the application's thread, so no frame waits for the print. The print
-// ends with its browser, which calls nothing more once destroyed.
+// The system's browser printing a page into a PDF, the browser's conversion (ConverterKind_Browser). The browser loads
+// the page, waits for its fonts, and prints on the paper that the engine's prints start from (prLayoutPageBoxDefault).
+// Its callbacks run on the application's thread, so no frame waits for the print. The print ends with its browser,
+// which calls nothing more once destroyed.
 struct BrowserPrint {
     PrWebView* PR_NULLABLE browser = nullptr;
-    std::filesystem::path path;                     // where the PDF is written
-    PrintState state = PrintState_Pending;
-    std::shared_ptr<Loaded> loaded;                 // the PDF as a source, once printed, if the platform draws PDFs
+    std::shared_ptr<Conversion> conversion;
 
     BrowserPrint() = default;
     BrowserPrint(const BrowserPrint&) = delete;
     BrowserPrint& operator=(const BrowserPrint&) = delete;
     ~BrowserPrint() { prWebViewDestroy(browser); }
-};
-
-// A document, loaded with the references that the engine draws, and loaded again by each pane, so that each pane's view
-// is independent of the other's.
-struct Opened {
-    std::vector<Reference> references;              // the document's references (referencesOf)
-
-    // Each reference's source, or null for a browser's page. A printed PDF's source is loaded once it is printed, if
-    // the platform draws PDFs.
-    std::vector<std::shared_ptr<Loaded>> loaded;
-
-    std::vector<std::shared_ptr<PrintJob>> prints;  // each printed reference's print, or null for another reference
-    std::shared_ptr<BrowserPrint> browserPrint;     // the browser's print of the page, once a pane asks for it
-    PaneLoad panes[2];                              // by pane: the pane's own load
 };
 
 // The system's browser of a pane that shows a page, created when the pane first shows one. It is shown live over the
@@ -337,11 +332,23 @@ struct PaneBrowser {
     std::chrono::steady_clock::time_point asked;
     Rendered figures;
 
-    PrVec2 scrolled{-1, -1};            // the scroll offset that it was last told, negative for none
+    // The scroll offset that it was last told or last reported, negative for none, and when it was last asked for its
+    // offset, which a user's scroll of the live page moves.
+    PrVec2 scrolled{-1, -1};
+    std::chrono::steady_clock::time_point polled;
 
     // Incremented on each load. A reply tagged with an older value is dropped. The next load is sent without waiting
     // for replies from earlier pages.
     uint64_t generation = 0;
+};
+
+// The semantic tree of what a pane's engine draws, as the semantic view lists it: the source that it is of, and the
+// pane's version that it was made at (Pane::version), which a change of the page moves on, so that the tree is made
+// again only once the page changed.
+struct PaneSemantics {
+    std::shared_ptr<Loaded> loaded;
+    uint64_t version = 0;
+    SemanticOutline outline;
 };
 
 struct Viewer {
@@ -387,7 +394,9 @@ struct Viewer {
     Comparer::Result result;
     Choices choices;
     Figures figures;
-    PrRect content{};           // where documents go, in logical pixels
+    FpsMeter presents;          // counts the frames that the window presents
+    PaneAreas areas{};          // where the panes' documents go, in logical pixels
+    PaneSemantics trees[2];     // as Choices::panes
     float zoomed = 1;           // the zoom that the panes last showed, which a change of zoom scrolls from
 
     // The engine's render of a page takes input as the browser's live page does: a press on it gives it the keyboard,
@@ -400,20 +409,27 @@ struct Viewer {
     float pointerY = 0;
     uint32_t touring = 0;       // frames left to turn through, two for each document
 
-    // The command line's names, resolved to renderers or references once they exist.
-    const char* configName = nullptr;
-    const char* referenceName = nullptr;
+    // The command line's pipelines for the panes, if it names them, and its collection.
+    std::optional<Pipeline> pipelines[2];
     const char* collectionName = nullptr;
 
     // The pane whose document the wheel or a zoom last scrolled, and when, which the other pane follows.
     uint32_t scrolledPane = 0;
     std::chrono::steady_clock::time_point scrolledAt;
 
-    // The document shown, loaded from the collection's listing, with its references and the collection and document it
-    // was loaded for. Another document replaces it.
-    std::shared_ptr<Opened> open;
+    // The document whose stages the panes loaded, and each pane's load of what Prax draws for it. Another document
+    // replaces them.
+    bool opened = false;
     uint32_t openCollection = 0;
     uint32_t openDocument = 0;
+    PaneLoad loads[2];
+
+    // The conversions that the pipelines make, kept for as long as the viewer runs, and the browser's prints that make
+    // its conversions, until each is done. A conversion of an animation is of the time that each pane's clock last
+    // stood at.
+    std::unique_ptr<Conversions> conversions;
+    std::vector<std::unique_ptr<BrowserPrint>> browserPrints;
+    double convertedAt[2] = {0, 0};
 
     SharedClock clock;
     uint64_t clockSets = 0;             // the number of times the clock was set, each a start to play from
@@ -425,21 +441,15 @@ struct Viewer {
     bool profile = std::getenv("PR_VIEWER_PROFILE") != nullptr;
 };
 
-// Returns a pane's rectangle in logical pixels. Side by side, the first pane is on the left and the second on the
-// right. Otherwise, the pane is the whole content area.
+// Returns a pane's rectangle in logical pixels, as the controls lay it out (PaneAreas).
 PrRect paneRect(const Viewer& v, uint32_t index) {
-    PrRect c = v.content;
-    if (v.choices.view != View_Compare || v.choices.look != Look_SideBySide)
-        return c;
-    float w = (prRectWidth(c) - kGap) / 2;
-    float left = c.left + (index == 1 ? w + kGap : 0);
-    return PrRect{left, c.top, left + w, c.bottom};
+    return v.areas.panes[index];
 }
 
 // Returns true if the view shows the pane's own render: alone, side by side, or flipped to it. A difference shows
 // neither.
 bool paneShown(const Viewer& v, uint32_t index) {
-    if (v.choices.view == View_Single)
+    if (v.choices.view != View_Compare)
         return index == 0;
     if (v.choices.look == Look_SideBySide)
         return true;
@@ -455,24 +465,33 @@ void showTexture(const Viewer& v, const Slot& slot, PrGpuTexture texture, PrRect
         uiImage(v.ui, texture, rect, slot.at, true);
 }
 
-// Returns true if the pane shows Prax, either by its choice or because the document has no such reference.
-bool showsPrax(const PaneChoice& pane, const Opened& document) {
-    return pane.renderer == Renderer_Prax || pane.reference >= document.references.size();
-}
+// What a pane's pipeline shows: a source that Prax draws in a renderer configuration, a page that the browser loads, or
+// neither, while the conversion before the renderer runs or once a stage failed. `stage` names what the pipeline's
+// stages made, so that a pane renders again once they change.
+struct Shown {
+    std::shared_ptr<Loaded> loaded;
+    uint32_t config = 0;
+    std::string url;
+    std::string stage;
+    bool converting = false;
+    PrStatus status = PrStatus_Ok;
+    std::string reason;         // why the stage that failed failed, or empty to say no more than its status
+};
 
-// Returns what a pane shows, except the time: the document, what draws it, and the view of it that the source renders.
-std::string paneStem(const Viewer& v, const PaneChoice& pane, const Opened& document, const PaneSource& source) {
-    char stem[320];
+// Returns what a pane shows, except the time: the document, its pipeline and what its stages made, and the view of it
+// that the source renders.
+std::string paneStem(const Viewer& v, const Document& document, const PaneChoice& pane, const Resolved& pipeline,
+        const Shown& shown, const PaneSource& source) {
+    char view[320];
     const PaneOutput& output = source.output;
-    bool prax = showsPrax(pane, document);
-    std::snprintf(stem, sizeof(stem), "%u %u %s %u %u %u %u %ux%u %gx%g %g %g %g %u %g %u %u",
-        v.choices.collection, v.choices.document, prax ? "prax" : "reference", prax ? pane.config : pane.reference,
-        uint32_t(pane.text.shaper), uint32_t(pane.text.hinting), uint32_t(pane.media), source.width, source.height,
-        double(source.docWidth), double(source.docHeight), double(source.pixelRatio), double(source.scroll.x),
-        double(source.scroll.y),
-        uint32_t(output.format), double(output.display.color.headroom), uint32_t(output.display.color.gamut),
+    std::snprintf(view, sizeof(view), "%u %u %u %u %u %u %d %u %ux%u %gx%g %g %g %g %u %g %u %u",
+        v.choices.collection, v.choices.document, shown.config, uint32_t(pane.text.shaper),
+        uint32_t(pane.text.hinting), uint32_t(pane.media), int(shown.status), uint32_t(shown.converting),
+        source.width, source.height, double(source.docWidth), double(source.docHeight), double(source.pixelRatio),
+        double(source.scroll.x), double(source.scroll.y), uint32_t(output.format),
+        double(output.display.color.headroom), uint32_t(output.display.color.gamut),
         uint32_t(output.preferences.colorScheme));
-    return stem;
+    return pipelineName(document, pipeline) + "\n" + shown.stage + "\n" + view;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -523,6 +542,26 @@ void browserLoaded(void* context, PrStatus status) {
 
 void browserPlays(void* context, PrStatus, PrStringView) {
     answered(context);
+}
+
+// Handles the page's scroll offset, as [x, y]. An offset other than the last that it was told or reported is the user's
+// scroll of the live page, which makes the browser's pane the one that leads (followScroll).
+void browserScrolled(void* context, PrStatus status, PrStringView json) {
+    BrowserCommand* command = static_cast<BrowserCommand*>(context);
+    Viewer* v = command->v;
+    uint32_t pane = command->pane;
+    PaneBrowser* b = answered(context);
+    if (b == nullptr || status != PrStatus_Ok || json.size == 0)
+        return;
+    std::string text(json.data, json.size);
+    PrVec2 offset{};
+    if (std::sscanf(text.c_str(), "[%f,%f]", &offset.x, &offset.y) != 2)
+        return;
+    if (offset.x == b->scrolled.x && offset.y == b->scrolled.y)
+        return;
+    b->scrolled = offset;
+    v->scrolledPane = pane;
+    v->scrolledAt = std::chrono::steady_clock::now();
 }
 
 void browserStats(void* context, PrStatus status, PrStringView json) {
@@ -606,6 +645,17 @@ void browserStood(void* context, PrStatus status, PrStringView json) {
     prWebViewCapture(c->v->browsers[c->index].browser, region, PrUVec2{source.width, source.height}, browserCaptured, c);
 }
 
+// How often a pane's browser is asked for its page's scroll offset, in milliseconds.
+constexpr double kScrollPollMs = 50;
+
+// Reports how fast the page draws, as {fps, frame}: the page's own report (window.prStats), as a player's, or else the
+// rate of its rendering updates, each of which runs its animation frame callbacks, over the last second. The first
+// report of a page without its own starts counting, and is of no frames.
+constexpr const char* kBrowserStats = "(window.prStats || (window.prStats = (function() { var times = [];"
+    " function tick(t) { times.push(t); while (t - times[0] > 1000) times.shift(); requestAnimationFrame(tick); }"
+    " requestAnimationFrame(tick); return function() {  var span = times.length > 1 ? times[times.length - 1] - times[0] : 0;"
+    "  return {fps: span > 0 ? (times.length - 1) * 1000 / span : 0}; };})()))()";
+
 // Tells the browser of pane `index`, which shows a page, the next thing that the pane needs, if nothing is pending.
 // That is loading the page. While the clock runs, it is playing from the clock's setting, then reporting how fast it
 // draws once a second. While the clock stands, it is standing at its time and capturing.
@@ -641,6 +691,14 @@ void browserNext(Viewer& v, uint32_t index, bool running) {
         prWebViewEvaluate(b.browser, script, browserPlays, new BrowserCommand{&v, index, b.generation});
         return;
     }
+    // The user may scroll the live page, which then leads.
+    if (millisSince(b.polled) >= kScrollPollMs) {
+        b.polled = std::chrono::steady_clock::now();
+        b.busy = true;
+        prWebViewEvaluate(b.browser, "[window.scrollX, window.scrollY]", browserScrolled,
+            new BrowserCommand{&v, index, b.generation});
+        return;
+    }
     if (running) {
         if (!b.playing || b.playedFrom != v.clockSets) {
             b.playing = true;
@@ -656,8 +714,7 @@ void browserNext(Viewer& v, uint32_t index, bool running) {
         } else if (millisSince(b.asked) >= 1000) {
             b.asked = std::chrono::steady_clock::now();
             b.busy = true;
-            prWebViewEvaluate(b.browser, "window.prStats ? window.prStats() : null", browserStats,
-                new BrowserCommand{&v, index, b.generation});
+            prWebViewEvaluate(b.browser, kBrowserStats, browserStats, new BrowserCommand{&v, index, b.generation});
         }
         return;
     }
@@ -704,188 +761,158 @@ void browserShow(Viewer& v, uint32_t index) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The panes
 
-// Returns the document that the choices show, reopened if they have turned to another document since it was last
-// opened.
-Opened& shownDocument(Viewer& v) {
-    if (v.open == nullptr || v.openCollection != v.choices.collection || v.openDocument != v.choices.document) {
-        v.open.reset();
+// Returns the document that the choices show. A change of document drops the panes' loads of the last one's stages, and
+// opens the new one at its top left.
+const Document& shownDocument(Viewer& v) {
+    if (!v.opened || v.openCollection != v.choices.collection || v.openDocument != v.choices.document) {
+        v.opened = true;
         v.openCollection = v.choices.collection;
         v.openDocument = v.choices.document;
-        const Document& listed = allCollections()[v.openCollection].documents()[v.openDocument];
-        v.open = std::make_shared<Opened>();
-        v.open->references = referencesOf(listed);
-        v.choices.scroll = PrVec2{0, 0};
-        // Each opening prints the printed references again, each from a page that it loads in the reference
-        // configuration (PrintJob), so that the document shows the engine and the page as they are.
-        for (const Reference& reference : v.open->references) {
-            bool printed = !reference.printed.path.empty();
-            bool drawn = reference.url.empty() && !printed;
-            std::shared_ptr<Loaded> loaded;
-            if (drawn)
-                loaded = load(reference.source, TextBackends{}, Media_Screen, nullptr,
-                    v.configs[kReferenceConfig].textures);
-            v.open->loaded.push_back(std::move(loaded));
-            std::shared_ptr<PrintJob> job;
-            if (printed) {
-                job = std::make_shared<PrintJob>(PrintJob{
-                    .reference = reference,
-                    .page = load(reference.source, TextBackends{}, Media_Screen, v.configs[kReferenceConfig].renderer,
-                        v.configs[kReferenceConfig].textures),
-                });
-            }
-            v.open->prints.push_back(std::move(job));
-        }
-        // Finds a reference named on the command line that belongs to the document rather than to a renderer.
-        for (uint32_t r = 0; v.referenceName != nullptr && r < v.open->references.size(); ++r) {
-            const std::string& name = v.open->references[r].name;
-            if (name == v.referenceName || fileNameOf(name) == fileNameOf(v.referenceName)) {
-                v.choices.panes[1].renderer = Renderer_Reference;
-                v.choices.panes[1].reference = r;
-                v.choices.view = View_Compare;
-            }
-        }
-    }
-    return *v.open;
-}
-
-// Returns the document as pane `index` loaded it. Loads it again if the pane's text renderers, renderer configuration
-// or media changed since its last load. The load is presented on the device that the configuration's renderer renders
-// on.
-std::shared_ptr<Loaded> paneDocument(Viewer& v, Opened& document, uint32_t index) {
-    const PaneChoice& choice = v.choices.panes[index];
-    PaneLoad& pane = document.panes[index];
-    const Document& listed = allCollections()[v.openCollection].documents()[v.openDocument];
-    Media media = paneMedia(choice, listed.source);
-    if (pane.loaded == nullptr || pane.text != choice.text || pane.config != choice.config || pane.media != media) {
-        pane = PaneLoad{
-            choice.text, choice.config, media, load(listed.source, choice.text, media,
-                v.configs[choice.config].renderer, v.configs[choice.config].textures),
-        };
-        // A load opens at the top of the document, and the other pane follows it there.
+        for (PaneLoad& load : v.loads)
+            load = PaneLoad{};
         v.choices.scroll = PrVec2{0, 0};
     }
-    return pane.loaded;
+    return allCollections()[v.openCollection].documents()[v.openDocument];
 }
 
-// Runs the page of each printed reference that waits, and draws it as a pane would, without showing it, until it has
-// loaded. Then prints it, as a user prints the page that they see.
-void runPrints(Viewer& v) {
-    if (v.open == nullptr)
-        return;
-    const Collection& collection = allCollections()[v.openCollection];
-    double time = v.clock.now();
-    for (const std::shared_ptr<PrintJob>& job : v.open->prints) {
-        if (job == nullptr || job->state != PrintState_Pending)
-            continue;
-        Loaded& page = *job->page;
-        update(page, time);
-        PrDrawList* list = prDrawListCreate();
-        draw(page, list, collection.width, collection.height, v.display, v.preferences);
-        prDrawListRelease(list);
-        if (!loaded(page))
-            continue;
-        // The writer rasterizes with the reference configuration's renderer, which the panes' threads also use.
-        std::lock_guard<std::mutex> lock(*v.configLocks[kReferenceConfig]);
-        job->state = print(page, job->reference) ? PrintState_Printed : PrintState_Failed;
-        job->page.reset();
-    }
-}
-
-// Returns true if the pane shows the browser's reference printed: its choice is the browser showing the document's
-// page, in print media.
-bool printsBrowser(const Viewer& v, const Opened& document, const PaneChoice& choice) {
-    const Document& listed = allCollections()[v.openCollection].documents()[v.openDocument];
-    return !showsPrax(choice, document) && document.references[choice.reference].browsed &&
-        paneMedia(choice, listed.source) == Media_Print;
+// Returns the pipeline that pane `index` shows the shown document through: its choice, where the document offers it,
+// and otherwise the collection's (resolve).
+Resolved panePipeline(Viewer& v, uint32_t index) {
+    const Pipeline& fallback = allCollections()[v.choices.collection].panes[index];
+    return resolve(shownDocument(v), v.choices.panes[index].pipeline, fallback);
 }
 
 void browserPrintDone(void* context, PrStatus status) {
     BrowserPrint* print = static_cast<BrowserPrint*>(context);
-    print->state = status == PrStatus_Ok ? PrintState_Printed : PrintState_Failed;
     if (status != PrStatus_Ok)
-        std::fprintf(stderr, "viewer: the browser did not print %s\n", print->path.string().c_str());
+        std::fprintf(stderr, "viewer: the browser did not print %s\n", print->conversion->path().string().c_str());
+    print->conversion->finish(status);
 }
 
 void browserPrintReady(void* context, PrStatus, PrStringView) {
     BrowserPrint* print = static_cast<BrowserPrint*>(context);
     PrLayoutVec paper = prLayoutPageBoxDefault().extent;
-    if (prWebViewPrint(print->browser, print->path.string(), prLayoutVecToPx(paper), browserPrintDone, print) !=
-            PrStatus_Ok)
-        print->state = PrintState_Failed;
+    PrStatus status = prWebViewPrint(print->browser, print->conversion->path().string(), prLayoutVecToPx(paper),
+        browserPrintDone, print);
+    if (status != PrStatus_Ok)
+        print->conversion->finish(status);
 }
 
 void browserPrintLoaded(void* context, PrStatus status) {
     BrowserPrint* print = static_cast<BrowserPrint*>(context);
     if (status != PrStatus_Ok) {
-        print->state = PrintState_Failed;
+        print->conversion->finish(status);
         return;
     }
     prWebViewEvaluate(print->browser, "document.fonts.ready.then(() => 0)", browserPrintReady, print);
 }
 
-// Starts the browser's print of the document's page at `url`, unless it has started, and returns it.
-BrowserPrint& browserPrint(Viewer& v, Opened& document, const std::string& url) {
-    if (document.browserPrint == nullptr) {
-        document.browserPrint = std::make_shared<BrowserPrint>();
-        BrowserPrint& print = *document.browserPrint;
-        const Document& listed = allCollections()[v.openCollection].documents()[v.openDocument];
-        print.path = viewerCache() / "browser" / (fileNameOf(listed.name) + ".pdf");
-        std::error_code error;
-        std::filesystem::create_directories(print.path.parent_path(), error);
-        PrLayoutVec paper = prLayoutPageBoxDefault().extent;
-        PrVec2 px = prLayoutVecToPx(paper);
-        PrWebViewDesc desc{.viewport = PrUVec2{uint32_t(std::lround(px.x)), uint32_t(std::lround(px.y))}};
-        if (prWebViewCreate(PrWebViewBackend_Default, &desc, &print.browser) != PrStatus_Ok) {
-            print.state = PrintState_Failed;
-        } else {
-            prWebViewLoad(print.browser, url, browserPrintLoaded, &print);
+// Starts the browser's print of the page at `url` for the conversion.
+void startBrowserPrint(Viewer& v, std::shared_ptr<Conversion> conversion, const std::string& url) {
+    std::unique_ptr<BrowserPrint> print = std::make_unique<BrowserPrint>();
+    print->conversion = std::move(conversion);
+    std::error_code error;
+    std::filesystem::create_directories(print->conversion->path().parent_path(), error);
+    PrVec2 px = prLayoutVecToPx(prLayoutPageBoxDefault().extent);
+    PrWebViewDesc desc{.viewport = PrUVec2{uint32_t(std::lround(px.x)), uint32_t(std::lround(px.y))}};
+    PrStatus status = prWebViewCreate(PrWebViewBackend_Default, &desc, &print->browser);
+    if (status != PrStatus_Ok) {
+        print->conversion->finish(status);
+        return;
+    }
+    prWebViewLoad(print->browser, url, browserPrintLoaded, print.get());
+    v.browserPrints.push_back(std::move(print));
+}
+
+// Returns the time that pane `index` converts an animation at: the clock's while it stands, and while it runs, the time
+// that it last stood at, so that a conversion is not made again for each frame.
+double conversionTime(Viewer& v, uint32_t index) {
+    if (!v.clock.running())
+        v.convertedAt[index] = v.clock.now();
+    return v.convertedAt[index];
+}
+
+// Returns the key of a pane's load of the source.
+std::string loadKey(const Source& source, TextBackends text, uint32_t config, Media media) {
+    char settings[64];
+    std::snprintf(settings, sizeof(settings), " %u %u %u %u %u %u", uint32_t(source.format), uint32_t(source.fitted),
+        uint32_t(text.shaper), uint32_t(text.hinting), config, uint32_t(media));
+    return source.path.string() + "?" + source.query + settings + " " + source.password;
+}
+
+// Returns what pane `index` shows of the shown document through its pipeline. The input converts, unless it is shown
+// itself, by its converter for the pane's text renderers and media, in the collection's viewport. Prax draws the stage
+// in the pane's configuration, and the browser's renderers load its page.
+Shown paneShows(Viewer& v, uint32_t index, const Resolved& pipeline) {
+    const Document& document = shownDocument(v);
+    const PaneChoice& choice = v.choices.panes[index];
+    const Collection& collection = allCollections()[v.choices.collection];
+    const Source& input = document.inputs[pipeline.input].source;
+    Shown shown;
+    Source stage = input;
+    Media media = paneMedia(choice, pipeline, document);
+    switch (pipeline.converter.kind) {
+        case ConverterKind_None:
+            break;
+        case ConverterKind_Prax:
+        case ConverterKind_Browser: {
+            PrVec2 viewport{collection.width, collection.height};
+            ConversionSettings settings{choice.text, media, conversionTime(v, index), viewport};
+            bool created = false;
+            std::shared_ptr<Conversion> conversion = v.conversions->get(input, pipeline.converter, settings, &created);
+            if (created)
+                startBrowserPrint(v, conversion, browserUrl(input));
+            shown.stage = conversion->path().string() + "\n";
+            if (!conversion->done()) {
+                shown.converting = true;
+                return shown;
+            }
+            if (conversion->status() != PrStatus_Ok) {
+                shown.status = conversion->status();
+                return shown;
+            }
+            // The conversion's file is laid out already, for its own media.
+            stage = conversion->output();
+            media = Media_Screen;
+            break;
         }
     }
-    BrowserPrint& print = *document.browserPrint;
-    if (print.state == PrintState_Printed && print.loaded == nullptr && pdfDrawn())
-        print.loaded = loadPrinted(print.path, PrDrawWriterBackend_Pdf, v.configs[kReferenceConfig].textures);
-    return print;
-}
-
-// Returns the source that the engine draws for the reference that the pane chooses, or null if a browser shows it or
-// nothing shows yet. A printed PDF is drawn once its print ends, if the platform draws PDFs, and so is the browser's
-// print of the page in print media.
-std::shared_ptr<Loaded> shownReference(Viewer& v, Opened& document, const PaneChoice& choice) {
-    if (printsBrowser(v, document, choice))
-        return browserPrint(v, document, document.references[choice.reference].url).loaded;
-    const Reference& reference = document.references[choice.reference];
-    std::shared_ptr<Loaded>& loaded = document.loaded[choice.reference];
-    const std::shared_ptr<PrintJob>& job = document.prints[choice.reference];
-    bool pdf = reference.printed.format == PrDrawWriterBackend_Pdf;
-    if (loaded == nullptr && job != nullptr && job->state == PrintState_Printed && (!pdf || pdfDrawn()))
-        loaded = loadPrinted(reference.printed.path, reference.printed.format, v.configs[kReferenceConfig].textures);
-    return loaded;
-}
-
-// Returns the URL that the system's browser shows for the reference that the pane chooses, or empty while it has none:
-// a printed document shows nothing until its print ends.
-std::string referenceUrl(Viewer& v, Opened& document, const PaneChoice& choice) {
-    const Reference& reference = document.references[choice.reference];
-    if (printsBrowser(v, document, choice)) {
-        const BrowserPrint& print = browserPrint(v, document, reference.url);
-        return print.state == PrintState_Printed ? fileUrl(print.path) : std::string();
+    if (pipeline.renderer.kind == RendererKind_Prax) {
+        TextBackends text = choice.text;
+        shown.config = choice.config;
+        std::string key = loadKey(stage, text, shown.config, media);
+        PaneLoad& load = v.loads[index];
+        if (load.loaded == nullptr || load.key != key) {
+            const RendererConfig& config = v.configs[shown.config];
+            load = PaneLoad{key, viewer::load(stage, text, media, config.renderer, config.textures)};
+            // A load opens at the top of the document, and the other pane follows it there.
+            v.choices.scroll = PrVec2{0, 0};
+        }
+        const LoadFailure& failure = loadFailure(*load.loaded);
+        if (failure.status != PrStatus_Ok) {
+            shown.status = failure.status;
+            shown.reason = failure.reason;
+        } else {
+            shown.loaded = load.loaded;
+        }
+        shown.stage += key;
+        return shown;
     }
-    const std::shared_ptr<PrintJob>& job = document.prints[choice.reference];
-    if (job == nullptr)
-        return reference.url;
-    return job->state == PrintState_Printed ? fileUrl(reference.printed.path) : std::string();
+    v.loads[index] = PaneLoad{};
+    shown.url = rendererUrl(pipeline.renderer, stage);
+    if (shown.url.empty())
+        shown.status = PrStatus_NotSupported;
+    shown.stage += shown.url;
+    return shown;
 }
 
-// Gives pane `index` what its choice says that it shows: the document rendered by Prax, or one of its references, at
-// the view's zoom, in target pixels of a display of `pixelRatio`, laid out in the viewport that its collection
-// declares. The viewport is centered in the pane, and the pane shows as much of it as fits. In comparison, the pane's
-// renders go to the comparer while the clock stands.
-void showPane(Viewer& v, uint32_t index, float pixelRatio) {
-    Opened& document = shownDocument(v);
-    const PaneChoice& choice = v.choices.panes[index];
-    bool prax = showsPrax(choice, document);
-    std::shared_ptr<Loaded> engine = paneDocument(v, document, prax ? index : 0);
-    std::shared_ptr<Loaded> shown = prax ? engine : shownReference(v, document, choice);
+// Gives pane `index` what its pipeline shows (paneShows), at the view's zoom, in target pixels of a display of
+// `pixelRatio`, laid out in the viewport that its collection declares. The viewport is centered in the pane, and the
+// pane shows as much of it as fits. In comparison, the pane's renders go to the comparer while the clock stands.
+// Returns true while the pane waits for a conversion.
+bool showPane(Viewer& v, uint32_t index, float pixelRatio) {
+    Resolved pipeline = panePipeline(v, index);
+    Shown shown = paneShows(v, index, pipeline);
     float zoom = v.choices.zoom;
     PrRect rect = paneRect(v, index);
     const Collection& collection = allCollections()[v.choices.collection];
@@ -905,18 +932,20 @@ void showPane(Viewer& v, uint32_t index, float pixelRatio) {
     source.height = uint32_t(std::lround(visible.y * source.pixelRatio));
     if (source.width == 0 || source.height == 0) {
         v.panes[index]->show(PaneSource{});
-        return;
+        return shown.converting;
     }
     PrPixelFormat format = v.choices.hdr ? PrPixelFormat_RgbaF16 : PrPixelFormat_Bgra8;
     source.output = PaneOutput{format, v.display, v.preferences};
     source.background = kBackdrop;
     source.backToBack = v.choices.backToBack;
-    source.config = prax ? choice.config : kReferenceConfig;
-    source.loaded = shown;
-    if (shown == nullptr)
-        source.url = referenceUrl(v, document, choice);
+    source.config = shown.config;
+    source.loaded = shown.loaded;
+    source.url = shown.url;
+    source.converting = shown.converting;
+    source.status = shown.status;
+    source.reason = shown.reason;
     source.scroll = v.choices.scroll;
-    source.stem = paneStem(v, choice, document, source);
+    source.stem = paneStem(v, shownDocument(v), v.choices.panes[index], pipeline, shown, source);
     if (v.choices.view == View_Compare && !v.clock.running()) {
         Comparer* comparer = v.comparer.get();
         source.compare = [comparer, index](const std::string& shown, PrPixelView texels) {
@@ -924,6 +953,7 @@ void showPane(Viewer& v, uint32_t index, float pixelRatio) {
         };
     }
     v.panes[index]->show(std::move(source));
+    return shown.converting;
 }
 
 // Asks the comparer for the difference of the shown panes, and takes its result if it is of those panes, keeping the
@@ -943,6 +973,113 @@ void updateDifference(Viewer& v, const std::string& first, const std::string& se
         PrPixels texels{v.result.diff.data(), size_t(v.result.width) * 4, {v.result.width, v.result.height}};
         prGpuTextureWrite(v.device, v.difference, PrIVec2{0, 0}, prPixelsView(texels));
     }
+}
+
+// Returns why a pane of `pipeline` has no semantic tree, for its panel to say while it shows none: a renderer other
+// than Prax draws it, or its format has none that the engine makes. Returns empty for a pane that has one once it
+// loads.
+std::string semanticsAbsent(const Resolved& pipeline) {
+    if (pipeline.renderer.kind != RendererKind_Prax)
+        return pipeline.renderer.name + " draws this pane, so it has no semantic tree.";
+    if (pipeline.converter.output == Format_Lottie)
+        return "A Lottie animation has no semantic tree.";
+    return std::string();
+}
+
+// Makes pane `index`'s semantic tree again while the semantic view lists it and its page changed since the tree was
+// made, and forgets the tree of a source that the pane no longer shows.
+void refreshSemantics(Viewer& v, uint32_t index) {
+    PaneSemantics& semantics = v.trees[index];
+    const PaneSource& source = v.panes[index]->source();
+    if (source.loaded != semantics.loaded) {
+        semantics.outline.clear();
+        semantics.loaded = source.loaded;
+        semantics.version = 0;
+    }
+    if (!v.areas.trees[index] || semantics.loaded == nullptr)
+        return;
+    uint64_t version = v.panes[index]->version();
+    if (version == semantics.version && semantics.outline.tree() != nullptr)
+        return;
+    semantics.outline.show(viewer::semantics(*semantics.loaded));
+    semantics.version = version;
+}
+
+// Returns where a rectangle of pane `index`'s document, in its viewport's CSS pixels, shows in the window, in logical
+// pixels, as pageAt maps the window to the document.
+PrRect windowRectOf(const Viewer& v, uint32_t index, PrRect rect) {
+    const PaneSource& source = v.panes[index]->source();
+    float zoom = v.choices.zoom;
+    return PrRect{
+        source.at.left + rect.left * zoom, source.at.top + rect.top * zoom, source.at.left + rect.right * zoom,
+        source.at.top + rect.bottom * zoom,
+    };
+}
+
+// Highlights the node of pane `index`'s semantic tree that its panel selected, where the pane shows it.
+void highlightSemantics(Viewer& v, uint32_t index) {
+    const PaneSemantics& semantics = v.trees[index];
+    const PrSemanticTree* tree = semantics.outline.tree();
+    if (!v.areas.trees[index] || tree == nullptr || !paneShown(v, index) ||
+            semantics.outline.selected() == kPrSemanticNodeNone)
+        return;
+    // A node without bounds of its own, as a PDF's element, shows where its content does.
+    PrRect bounds = semantics.outline.semantics().bounds(semantics.outline.selected());
+    if (!prRectIsEmpty(bounds))
+        uiHighlight(v.ui, paneRect(v, index), windowRectOf(v, index, bounds));
+}
+
+// Makes the window's semantic tree: the controls', from the UI context, and below the node of each pane's document that
+// the engine draws, its document's tree, placed where the pane shows it, as a scope whose keys are the document's.
+void windowSemantics(void* PR_NULLABLE context, PrAppSemanticsFn done, void* PR_NULLABLE doneContext) {
+    Viewer& v = *static_cast<Viewer*>(context);
+    PrSemanticNodeDesc root = prSemanticNodeDescDefault(PrSemanticRole_Application);
+    root.name = "Prax draw viewer";
+    OwnedSemanticTree tree(prSemanticTreeCreate(&root));
+    uiSemanticAppend(v.ui, tree.get(), kPrSemanticRoot);
+    for (uint32_t i = 0; i < 2; ++i) {
+        const PaneSource& source = v.panes[i]->source();
+        if (v.areas.keys[i] == 0 || source.loaded == nullptr || !paneShown(v, i))
+            continue;
+        PrSemanticTree* controls = tree.get();
+        PrSemanticNode box = kPrSemanticNodeNone;
+        for (PrSemanticNode node = 0; node < prSemanticTreeNodeCount(controls); ++node) {
+            if (prSemanticTreeNodeDesc(controls, node).key == v.areas.keys[i])
+                box = node;
+        }
+        SourceSemantics page = semantics(*source.loaded);
+        if (box == kPrSemanticNodeNone || !page)
+            continue;
+        // The document shows within its pane.
+        PrSemanticPlacement placement{
+            .offset = PrVec2{source.at.left, source.at.top},
+            .scale = v.choices.zoom,
+            .clip = paneRect(v, i),
+        };
+        page.appendTo(controls, box, placement);
+    }
+    done(doneContext, tree.get());
+}
+
+// Acts on a node of the controls, or through a pane's document's scope on a node of its document.
+void windowAct(void* PR_NULLABLE context, const PrSemanticAddress* address, PrSemanticActionFlags action,
+        PrStringView value, PrAppActedFn done, void* PR_NULLABLE doneContext) {
+    Viewer& v = *static_cast<Viewer*>(context);
+    if (address->scopeCount == 0) {
+        done(doneContext, uiSemanticAct(v.ui, address->key, action, value));
+        return;
+    }
+    for (uint32_t i = 0; i < 2 && address->scopeCount == 1; ++i) {
+        const PaneSource& source = v.panes[i]->source();
+        if (address->scopes[0] != v.areas.keys[i] || source.loaded == nullptr || !paneShown(v, i))
+            continue;
+        bool acted = act(*source.loaded, address->key, action, value, prClockNow(prAppClock(v.app)));
+        if (acted)
+            v.panes[i]->touch();
+        done(doneContext, acted);
+        return;
+    }
+    done(doneContext, false);
 }
 
 // Makes the device that the viewer presents with, its swap chain over the window, and what renders on the device.
@@ -968,20 +1105,22 @@ bool openViewer(Viewer& v) {
         pane.config = defaultConfig(v.configs);
     }
     v.comparer = std::make_unique<Comparer>(app);
-    if (v.configName != nullptr && indexOf(v.configs, v.configName) >= 0)
-        v.choices.panes[0].config = uint32_t(indexOf(v.configs, v.configName));
-    // The second pane shows the document's first reference, unless the command line names a renderer for it. It sets
-    // its text and its media as the first does.
-    v.choices.panes[1].renderer = Renderer_Reference;
+    // A pipeline's renderer that names one of Prax's renderer configurations is Prax in that configuration. The second
+    // pane sets its text and its media as the first does.
     v.choices.panes[1].text = v.choices.panes[0].text;
     v.choices.panes[1].media = v.choices.panes[0].media;
-    if (v.referenceName != nullptr && indexOf(v.configs, v.referenceName) >= 0) {
-        v.choices.panes[1].renderer = Renderer_Prax;
-        v.choices.panes[1].config = uint32_t(indexOf(v.configs, v.referenceName));
-        v.choices.view = View_Compare;
+    for (PaneChoice& pane : v.choices.panes) {
+        int config = indexOf(v.configs, pane.pipeline.renderer);
+        if (config >= 0) {
+            pane.config = uint32_t(config);
+            pane.pipeline.renderer = "Prax";
+        }
     }
     for (size_t b = 0; b < v.configs.size(); ++b)
         v.configLocks.push_back(std::make_unique<std::mutex>());
+    const RendererConfig& rasterizer = v.configs[kReferenceConfig];
+    v.conversions = std::make_unique<Conversions>(
+        Rasterizer{rasterizer.renderer, rasterizer.textures, v.configLocks[kReferenceConfig].get()});
     PaneContext shared{
         app,      v.device,      &v.configs,    &v.configLocks,
         &v.clock, &v.framesDone, &v.framesMutex, &v.framesDoneChanged,
@@ -989,6 +1128,7 @@ bool openViewer(Viewer& v) {
     for (std::unique_ptr<Pane>& pane : v.panes)
         pane = std::make_unique<Pane>(shared, true);
     v.ui = uiCreate(v.device, window);
+    prAppWindowSetSemantics(window, windowSemantics, windowAct, &v);
     return true;
 }
 
@@ -1010,15 +1150,21 @@ bool inside(PrRect r, float x, float y) {
 }
 
 // Scrolls the other pane's document to the offset of the document that was last scrolled, so that the panes show the
-// same part of the document. A browser's document follows by its source (browserNext). A page reports its scroll once
-// its rendering update takes the scroll, so the panes follow for a while after the last scroll.
+// same part of the document. A browser's document follows by its source (browserNext), and leads by the offset that it
+// reports (browserScrolled). A page reports its scroll once its rendering update takes the scroll, so the panes follow
+// for a while after the last scroll.
 void followScroll(Viewer& v) {
     if (millisSince(v.scrolledAt) > 2000)
         return;
     const PaneSource& leader = v.panes[v.scrolledPane]->source();
-    if (leader.loaded == nullptr)
+    const PaneBrowser& browser = v.browsers[v.scrolledPane];
+    PrVec2 offset;
+    if (leader.loaded != nullptr)
+        offset = scroll(*leader.loaded);
+    else if (!leader.url.empty() && browser.scrolled.x >= 0)
+        offset = browser.scrolled;
+    else
         return;
-    PrVec2 offset = scroll(*leader.loaded);
     if (offset.x == v.choices.scroll.x && offset.y == v.choices.scroll.y)
         return;
     v.choices.scroll = offset;
@@ -1069,7 +1215,7 @@ PrAppOutput pageOutput(Viewer& v, const PrAppOutput& controls, PrClockTime time)
             continue;
         PrAppOutput page = output(*shown.loaded, v.window, time);
         if (page.wantsFrame || !prClockTimeIsNone(page.frameTime))
-            v.panes[i]->touch();
+            v.panes[i]->advance();
         panel.wantsFrame = panel.wantsFrame || page.wantsFrame;
         panel.frameTime = prClockTimeEarliest(panel.frameTime, page.frameTime);
     }
@@ -1083,7 +1229,7 @@ PrAppOutput pageOutput(Viewer& v, const PrAppOutput& controls, PrClockTime time)
         v.choices.zoom);
     // A caret that blinks changes the page's render.
     if (page.wantsFrame || !prClockTimeIsNone(page.frameTime))
-        v.panes[index]->touch();
+        v.panes[index]->advance();
     return prAppOutputMerge(panel, page, inside(source.at, v.pointerX, v.pointerY));
 }
 
@@ -1097,7 +1243,8 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     // frame of the viewer. A document holds its images while it is open, so a trim takes only what closed documents
     // leave behind.
     trimConfigs();
-    runPrints(v);
+    // A browser's print that is done goes, outside its own callbacks.
+    std::erase_if(v.browserPrints, [](const std::unique_ptr<BrowserPrint>& print) { return print->conversion->done(); });
     float pixelRatio = frame->display.pixelRatio;
     uint32_t width = uint32_t(std::lround(frame->extent.x * pixelRatio));
     uint32_t height = uint32_t(std::lround(frame->extent.y * pixelRatio));
@@ -1149,11 +1296,16 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
         bool browsed = (i == 0 || compared) && !v.panes[i]->source().url.empty();
         v.figures.panes[i] = browsed && played ? v.browsers[i].figures : slots[i]->rendered;
     }
-    v.content = uiLayout(v.ui, frame, v.pageKeys, v.configs, shownDocument(v).references, v.figures, v.choices);
+    const Resolved pipelines[2] = {panePipeline(v, 0), panePipeline(v, 1)};
+    PaneTree trees[2];
+    for (uint32_t i = 0; i < 2; ++i)
+        trees[i] = PaneTree{.outline = &v.trees[i].outline, .absent = semanticsAbsent(pipelines[i])};
+    v.areas = uiLayout(v.ui, frame, v.pageKeys, v.configs, pipelines, v.figures, trees, v.choices);
     double layoutMs = millisSince(begin);
 
-    // The clock starts from zero on each document that the controls or keys turn to, and runs while it plays. When
-    // stepped, it stands.
+    // The clock starts from zero on each document that the controls or keys turn to, and runs with the frames' time
+    // while it plays. When stepped, it stands.
+    v.clock.tick(frame->time);
     bool running = v.choices.playing;
     if (v.timedCollection != v.choices.collection || v.timedDocument != v.choices.document) {
         v.timedCollection = v.choices.collection;
@@ -1175,10 +1327,14 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     uint32_t paneCount = compare ? 2 : 1;
     followScroll(v);
     applyZoom(v);
+    // A pane that waits for a conversion shows nothing yet, which is not its settled render.
+    bool converting = false;
     for (uint32_t i = 0; i < paneCount; ++i)
-        showPane(v, i, pixelRatio);
+        converting = showPane(v, i, pixelRatio) || converting;
     if (!compare)
         v.panes[1]->show(PaneSource{});
+    for (uint32_t i = 0; i < 2; ++i)
+        refreshSemantics(v, i);
     bool live[2] = {};
     bool liveShown[2] = {};
     for (uint32_t i = 0; i < 2; ++i) {
@@ -1211,11 +1367,13 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
     }
     if (compare && v.choices.look == Look_Difference) {
         if (v.figures.compared)
-            showTexture(v, *slots[0], v.difference, v.content);
+            showTexture(v, *slots[0], v.difference, paneRect(v, 0));
     } else {
         for (uint32_t i = 0; i < paneCount; ++i)
             if (paneShown(v, i) && !liveShown[i])
                 showTexture(v, *slots[i], slots[i]->texture, paneRect(v, i));
+        for (uint32_t i = 0; i < paneCount; ++i)
+            highlightSemantics(v, i);
     }
     // One pass clears the frame to the backdrop, then draws the panes' renders and the controls.
     uiPrepare(v.ui, commands, PrUVec2{width, height}, format);
@@ -1254,39 +1412,36 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* frame) {
         prGpuPassEnd(mapPass);
         prGpuCommandsTextureBarrier(commands, drawable, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
         prGpuSwapChainPresent(v.swapChain, commands);
-    }
-    // A pane that waits for its reference's print shows nothing yet, which is not its settled render.
-    bool printing = false;
-    for (uint32_t i = 0; i < paneCount; ++i) {
-        const PaneChoice& choice = v.choices.panes[i];
-        if (showsPrax(choice, *v.open))
-            continue;
-        const std::shared_ptr<PrintJob>& job = v.open->prints[choice.reference];
-        printing = printing || (job != nullptr && job->state == PrintState_Pending);
+        v.figures.presented = v.presents.done();
+    } else {
+        v.figures.presented = v.presents.rate();
     }
     // A pane whose page is still loading shows the page as it loads, which is not its settled render either.
     bool loading = false;
     for (uint32_t i = 0; i < paneCount; ++i) {
-        const std::shared_ptr<Loaded>& page = v.open->panes[i].loaded;
-        loading = loading || (showsPrax(v.choices.panes[i], *v.open) && (page == nullptr || !loaded(*page)));
+        const std::shared_ptr<Loaded>& page = v.panes[i]->source().loaded;
+        loading = loading || (page != nullptr && !loaded(*page));
     }
-    bool settled = !running && !printing && !loading && v.panes[0]->settled() &&
-        (!compare || v.panes[1]->settled()) && !v.browsers[0].busy && !v.browsers[1].busy;
+    // While the clock runs, the panes show it running, and a frame is settled once each shows a render of what it shows
+    // at any time: content that changes with time is settled when it shows its time. While the clock stands, each shows
+    // a render at its time.
+    auto paneSettled = [&](uint32_t i) {
+        if (running)
+            return live[i] || v.panes[i]->current();
+        return v.panes[i]->settled();
+    };
+    bool settled = !converting && !loading && paneSettled(0) && (!compare || paneSettled(1)) && !v.browsers[0].busy &&
+        !v.browsers[1].busy;
     prGpuCommandsSubmit(commands);
     if (v.profile)
-        std::fprintf(stderr, "frame %llu: layout %.2f ms, whole %.2f ms; first %.1f FPS %s, %.2f ms, GPU %.3f ms, at %.3f s, "
-            "frame %.2f; second %.1f FPS, %.2f ms, GPU %.3f ms, at frame %.2f\n",
-            static_cast<unsigned long long>(v.frames), layoutMs, millisSince(begin), v.figures.panes[0].fps,
-            v.figures.panes[0].backToBack ? "back to back" : "paced", v.figures.panes[0].ms,
+        std::fprintf(stderr, "frame %llu: layout %.2f ms, whole %.2f ms, %.1f FPS presented; first %.1f FPS %s, %.2f ms, "
+            "GPU %.3f ms, at %.3f s, frame %.2f; second %.1f FPS, %.2f ms, GPU %.3f ms, at frame %.2f\n",
+            static_cast<unsigned long long>(v.frames), layoutMs, millisSince(begin), v.figures.presented,
+            v.figures.panes[0].fps, v.figures.panes[0].backToBack ? "back to back" : "paced", v.figures.panes[0].ms,
             v.figures.panes[0].gpuMs, v.figures.panes[0].time, v.figures.panes[0].frame,
             v.figures.panes[1].fps, v.figures.panes[1].ms, v.figures.panes[1].gpuMs, v.figures.panes[1].frame);
-    // A tour moves on once the panes show the document. While the clock runs, they never stand at its time, so any
-    // render of the document will do.
-    bool toured = settled;
-    if (running)
-        toured = (live[0] || v.panes[0]->current()) && (!compare || live[1] || v.panes[1]->current()) &&
-            !v.browsers[0].busy && !v.browsers[1].busy;
-    if (v.touring != 0 && toured) {
+    // A tour moves on once the panes show the document.
+    if (v.touring != 0 && settled) {
         if (--v.touring == 0) {
             prAppStop(app);
             return {};
@@ -1326,10 +1481,10 @@ void keyDown(Viewer& v, PrApp* app, PrAppKey key, PrAppModifierFlags modifiers) 
         c.document = (c.document + count - 1) % count;
         c.documentChanged = true;
     } else if (key >= '1' && key <= '9' && uint32_t(key - '1') < first.shown.size()) {
-        first.renderer = Renderer_Prax;
+        first.pipeline.renderer = "Prax";
         chooseFamily(first, v.configs, uint32_t(key - '1'));
     } else if (key == 'V') {
-        first.renderer = Renderer_Prax;
+        first.pipeline.renderer = "Prax";
         first.config = nextInFamily(v.configs, first.config);
     } else if (key == 'T') {
         // The next shaper that the build has, Default among them.
@@ -1337,12 +1492,19 @@ void keyDown(Viewer& v, PrApp* app, PrAppKey key, PrAppModifierFlags modifiers) 
             first.text.shaper = PrTextShaperBackend((first.text.shaper + 1) % PrTextShaperBackend_Count);
         while (!prBackendIsBuilt(prTextShaperSelectInterface(), first.text.shaper));
     } else if (key == 'P') {
-        first.renderer = Renderer_Prax;
+        // Where the media does not apply to the first pane's pipeline, Prax renders the document itself instead.
+        Resolved pipeline = panePipeline(v, 0);
+        if (!mediaApplies(pipeline, shownDocument(v)) && pipeline.converter.kind != ConverterKind_Prax) {
+            first.pipeline.converter = "None";
+            first.pipeline.renderer = "Prax";
+        }
         first.media = first.media == Media_Print ? Media_Screen : Media_Print;
     } else if (key == 'X') {
         std::swap(c.panes[0], c.panes[1]);
     } else if (key == 'C') {
-        c.view = c.view == View_Single ? View_Compare : View_Single;
+        c.view = c.view == View_Compare ? View_Single : View_Compare;
+    } else if (key == 'A') {
+        c.view = c.view == View_Semantic ? View_Single : View_Semantic;
     } else if (key == 'S') {
         c.view = View_Compare;
         c.look = Look_SideBySide;
@@ -1380,6 +1542,19 @@ Loaded* PR_NULLABLE pageAt(Viewer& v, uint32_t index, PrVec2 window, PrVec2* out
     *out = PrVec2{(window.x - source.at.left) / zoom, (window.y - source.at.top) / zoom};
     bool onPage = inside(source.at, window.x, window.y);
     return onPage || (v.pagePressed && v.pagePane == index) ? source.loaded.get() : nullptr;
+}
+
+// Selects the deepest node of a shown pane's semantic tree under the pointer, at `window` in the window's logical
+// pixels, while the semantic view lists the tree, and reveals it in the list.
+void hoverSemantics(Viewer& v, PrVec2 window) {
+    for (uint32_t i = 0; i < 2; ++i) {
+        PaneSemantics& semantics = v.trees[i];
+        PrVec2 position{};
+        if (!v.areas.trees[i] || semantics.outline.tree() == nullptr || pageAt(v, i, window, &position) == nullptr ||
+                v.panes[i]->source().loaded != semantics.loaded)
+            continue;
+        semantics.outline.selectAt(position);
+    }
 }
 
 // Sends the event to the engine's render of the page under it, as the browser's live page takes it. Returns true if the
@@ -1463,6 +1638,10 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* event) {
         v.pointerX = event->pointer.position.x;
         v.pointerY = event->pointer.position.y;
     }
+    // The pointer over a document selects the node of its semantic tree under it, while the semantic view lists the
+    // tree.
+    if (!taken && event->kind == PrAppEventKind_PointerMove)
+        hoverSemantics(v, event->pointer.position);
     // The pointer and the wheel over a document go to the document.
     if (!taken && !key && toPage(v, *event))
         return;
@@ -1537,13 +1716,22 @@ void closeDevice(Viewer& v) {
         prWebViewDestroy(b.browser);
         b.browser = nullptr;
     }
+    v.browserPrints.clear();
+    // The conversions stop before the renderer that they rasterize with goes.
+    v.conversions.reset();
     v.comparer.reset();
     prDrawDisplayDestroy(v.displayShader);
     prGpuTextureRelease(v.device, v.difference);
     prGpuTextureRelease(v.device, v.frame);
     uiDestroy(v.ui);
-    // The documents are released before the device, because a page's canvases keep their bitmaps on it.
-    v.open.reset();
+    // The documents are released before the device, because a page's canvases keep their bitmaps on it. The panes'
+    // semantic trees hold their documents too.
+    for (PaneSemantics& semantics : v.trees) {
+        semantics.outline.clear();
+        semantics.loaded.reset();
+    }
+    for (PaneLoad& load : v.loads)
+        load = PaneLoad{};
     destroyConfigs(v.configs);
     prGpuSwapChainDestroy(v.swapChain);
     prGpuDeviceDestroy(v.device);
@@ -1569,8 +1757,9 @@ int main(int argc, char** argv) {
     Viewer viewer;
     auto usage = [](FILE* to) {
         std::fprintf(to, "usage: viewer [--document <which>]"
-            " [--renderer <name>] [--shaper <name>] [--hinting <name>] [--media screen|print] [--reference <name>]"
-            " [--look side|flip|difference] [--tour <passes>] [--collection <word>] [--zoom <percent>]"
+            " [--first <pipeline>] [--second <pipeline>] [--shaper <name>] [--hinting <name>] [--media screen|print]"
+            " [--view single|compare|semantic] [--look side|flip|difference] [--tour <passes>] [--collection <word>]"
+            " [--zoom <percent>]"
             " [--time <seconds>] [--rendering paced|back-to-back] [--present sdr|hdr] [--wpt-server <http port> <https port>]"
             " [--third-party-server <http port>]\n");
     };
@@ -1594,10 +1783,18 @@ int main(int argc, char** argv) {
             return 2;
         }
         const char* value = argv[i + 1];
+        Pipeline pipeline;
         if (std::strcmp(argv[i], "--document") == 0) {
             which = value;
-        } else if (std::strcmp(argv[i], "--renderer") == 0) {
-            viewer.configName = value;
+        } else if ((std::strcmp(argv[i], "--first") == 0 || std::strcmp(argv[i], "--second") == 0) &&
+                parsePipeline(value, &pipeline)) {
+            viewer.pipelines[argv[i][2] == 's' ? 1 : 0] = pipeline;
+        } else if (std::strcmp(argv[i], "--view") == 0 && std::strcmp(value, "single") == 0) {
+            viewer.choices.view = View_Single;
+        } else if (std::strcmp(argv[i], "--view") == 0 && std::strcmp(value, "compare") == 0) {
+            viewer.choices.view = View_Compare;
+        } else if (std::strcmp(argv[i], "--view") == 0 && std::strcmp(value, "semantic") == 0) {
+            viewer.choices.view = View_Semantic;
         } else if (std::strcmp(argv[i], "--shaper") == 0 &&
                 prBackendIsBuilt(prTextShaperSelectInterface(), prBackendFromName(prTextShaperSelectInterface(), value))) {
             viewer.choices.panes[0].text.shaper = PrTextShaperBackend(prBackendFromName(prTextShaperSelectInterface(), value));
@@ -1609,8 +1806,6 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--media") == 0 && std::strcmp(value, "print") == 0) {
             viewer.choices.panes[0].media = Media_Print;
             mediaChosen = true;
-        } else if (std::strcmp(argv[i], "--reference") == 0) {
-            viewer.referenceName = value;
         } else if (std::strcmp(argv[i], "--look") == 0 && std::strcmp(value, "side") == 0) {
             viewer.choices.look = Look_SideBySide;
         } else if (std::strcmp(argv[i], "--look") == 0 && std::strcmp(value, "flip") == 0) {
@@ -1647,12 +1842,15 @@ int main(int argc, char** argv) {
             break;
         }
     }
-    // The engine renders the collection's pages for its media, unless the command line chooses another.
+    const Collection& opened = collections[viewer.choices.collection];
+    // The panes open on the collection's pipelines, unless the command line names others, and the engine renders the
+    // collection's pages for its media, unless the command line chooses another.
+    for (uint32_t p = 0; p < 2; ++p)
+        viewer.choices.panes[p].pipeline = viewer.pipelines[p].value_or(opened.panes[p]);
     if (!mediaChosen)
-        viewer.choices.panes[0].media = collections[viewer.choices.collection].media;
+        viewer.choices.panes[0].media = opened.media;
     // The list opens scrolled to the chosen document.
     viewer.choices.documentChanged = true;
-    const Collection& opened = collections[viewer.choices.collection];
     // A tour's passes cover the collection that it opens.
     viewer.touring *= uint32_t(opened.documents().size());
     for (uint32_t d = 0; d < uint32_t(opened.documents().size()); ++d) {
@@ -1664,6 +1862,10 @@ int main(int argc, char** argv) {
     // The clock starts where the command line puts it, on the document that the viewer opens.
     viewer.timedCollection = viewer.choices.collection;
     viewer.timedDocument = viewer.choices.document;
-    PrApp* app = prAppCreate(PrAppBackend_Default, nullptr);
+    // The panels and menus show in windows of their own, as a Desktop application's do, which float above the pages
+    // that show live over the window.
+    PrAppOptions options = prAppOptionsDefault();
+    options.windowModel = PrAppWindowModel_Desktop;
+    PrApp* app = prAppCreate(PrAppBackend_Default, &options);
     return prAppRun(app, {.context = &viewer, .start = start, .event = appEvent, .shutdown = shutdown});
 }

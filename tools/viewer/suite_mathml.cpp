@@ -3,8 +3,9 @@
 // Mozilla's MathML torture test names its script and its fonts' style sheets from the root of the server, as
 // /MathFonts/..., so it loads from the third-party server, once for each math font of the checkout, which its query
 // chooses. eyeasme.com's browser test is listed whole, and each of its formulas on its own, written to the viewer's
-// cache as a page of the formula with the test's styles, against pages of the images of TeX's and Firefox's settings of
-// it. lib/tex's sample is a Markdown document, which the engine loads as text/markdown.
+// cache as a page of the formula with the test's styles: a document of three inputs, the formula's page and pages of
+// the images of TeX's and Firefox's settings of it. lib/tex's sample is a Markdown document, which the engine loads as
+// text/markdown.
 
 #include "tools/viewer/suite_mathml.h"
 
@@ -77,7 +78,9 @@ std::vector<Document> torture(const fs::path& checkout) {
     for (const std::string& font : fonts) {
         Source source = fileSource(checkout / "mozilla_mathml_test" / "index.html");
         source.query = "fontFamily=" + queryEscaped(font);
-        Document d{"mozilla/" + font, "Mozilla's MathML torture test in " + fontTitle(selection, font), source};
+        Document d{
+            "mozilla/" + font, "Mozilla's MathML torture test in " + fontTitle(selection, font), {formatInput(source)},
+        };
         d.folders = {"Mozilla MathML test"};
         documents.push_back(std::move(d));
     }
@@ -89,7 +92,7 @@ std::vector<Document> torture(const fs::path& checkout) {
 std::vector<Document> eyeasme(const fs::path& checkout) {
     fs::path page = checkout / "MathML_browser_test.html";
     std::vector<Document> documents;
-    Document whole{"eyeasme/MathML_browser_test", "eyeasme.com's MathML browser test", fileSource(page)};
+    Document whole{"eyeasme/MathML_browser_test", "eyeasme.com's MathML browser test", {formatInput(fileSource(page))}};
     whole.folders = {"eyeasme"};
     documents.push_back(std::move(whole));
 
@@ -122,7 +125,7 @@ std::vector<Document> eyeasme(const fs::path& checkout) {
         Document d{
             "eyeasme/" + name,
             (title.empty() ? name : title) + ", from eyeasme.com's MathML browser test",
-            fileSource(formula),
+            {Input{"MathML", fileSource(formula)}},
         };
         // Each image shows at the page's top left at one pixel to the px, where the formula sits at its own size,
         // rather than fitted to the viewport as an image's own page shows it (imagePage).
@@ -131,10 +134,10 @@ std::vector<Document> eyeasme(const fs::path& checkout) {
             fs::path shown = cache / (name + "." + directory + ".html");
             writeIfChanged(shown, "<!DOCTYPE html>\n<style>html, body { margin: 0 } img { display: block }</style>\n"
                 "<img src=\"" + fileUrl(image) + "\">\n");
-            return Reference{engine, fileSource(shown)};
+            d.inputs.push_back(Input{engine, fileSource(shown)});
         };
-        d.references.push_back(setting("TeX", "TeX"));
-        d.references.push_back(setting("Firefox", "MathML"));
+        setting("TeX image", "TeX");
+        setting("Firefox image", "MathML");
         d.folders = {"eyeasme", "Formulas"};
         documents.push_back(std::move(d));
     }
@@ -156,7 +159,11 @@ std::vector<Document> mathml() {
     }
     fs::path sample = fs::path(PR_TEX_TESTS_DIR) / "mathematics.md";
     if (fs::is_regular_file(sample, error)) {
-        Document d{"tex/mathematics.md", "Real mathematics in TeX, through lib/tex and Markdown", fileSource(sample)};
+        Document d{
+            "tex/mathematics.md",
+            "Real mathematics in TeX, through lib/tex and Markdown",
+            {formatInput(fileSource(sample))},
+        };
         d.folders = {"TeX"};
         documents.push_back(std::move(d));
     }

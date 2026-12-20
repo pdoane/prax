@@ -1,13 +1,23 @@
-// What the viewer shows: documents, each a source that the engine draws beside the references that it is compared
-// against. Collections list the documents, and the viewer opens one at a time.
+// What the viewer shows: collections of documents, and the pipelines that a pane shows a document through.
+//
+// A collection is a set of documents. A document is a set of named inputs: files that represent it, each of a format,
+// an HTML, XHTML or Markdown page, an SVG document, a Lottie animation, a PDF or an image, such as a reftest and its
+// reference, a sample's page and another program's PDF of it, or an animation and the snapshots that players took of
+// it. No input is privileged: each is a representation of the document, and every input goes through the same
+// pipelines. A pane shows a pipeline: one of the document's inputs, an optional conversion of the input into a file of
+// another format, and a renderer that draws the result. The formats decide what can follow: a converter takes an input
+// of a format that it reads and writes a format of its own, and a renderer draws the formats that it shows
+// (pipeline.h).
+//
+// Collections declare only what they hold: each document with its inputs, the viewport that they are written for, the
+// two pipelines that the panes open with, and the media that pages open in. A collection names no other collection.
 //
 // Every source is the document of a viewport: it is laid out in the viewport that its collection declares, drawn from
 // the viewport's top left, and scrolled through its own overflow. A source that has an extent of its own and no
-// viewport is fitted to the viewport and centered (fittedIn). A source is a page wherever the engine can host one: an
-// HTML, XHTML or Markdown page, an SVG document, and an image or a series of images, which a page made for it shows
-// (imagePage, snapshotPage). Only what no page hosts has a type of its own: a Lottie animation, which lib/lottie draws
-// and no page element plays, and a PDF, which the platform rasterizes. A reference that the engine draws is also a
-// source, opened in the same way as the document.
+// viewport, an image, an SVG shown as an image, or a Lottie animation, is fitted to the viewport and centered
+// (fittedIn). A source shows as a page wherever the engine can host one; only a Lottie animation, which lib/lottie
+// draws, and a PDF, which lib/pdf draws page by page, have loaders of their own. A document of pages, such as a PDF or
+// a page printed for print media, shows its pages down the viewport, kPageGap apart, centered across it.
 
 #pragma once
 
@@ -18,16 +28,20 @@
 #include "pr/draw_select.h"
 #include "pr/draw_writer.h"
 #include "pr/font.h"
+#include "pr/image.h"
+#include "pr/semantic.h"
 #include "pr/text.h"
 #include "pr/text_select.h"
 #include "pr/vec.h"
 
 #include "tools/viewer/source_html.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,58 +60,101 @@ struct TextBackends {
     bool operator==(const TextBackends&) const = default;
 };
 
-// The types of source: a page, or what no page hosts.
+// The formats of a document, or of a stage of a pipeline. A format decides what converts it and what renders it.
 enum {
-    SourceType_Page,          // a page that the engine loads and runs (source_html.h)
-    SourceType_Lottie,        // a Lottie animation, drawn by lib/lottie
-    SourceType_Pdf,           // a PDF, whose pages the platform rasterizes
+    Format_Html,              // an HTML or XHTML page, or a page that the viewer made
+    Format_Markdown,          // a Markdown page, which the engine loads as text/markdown
+    Format_Svg,               // an SVG document
+    Format_Lottie,            // a Lottie animation, drawn by lib/lottie
+    Format_Pdf,               // a PDF, drawn by lib/pdf
+    Format_Image,             // an image, such as a PNG, fitted to the viewport
+    Format_Count,
 };
-typedef uint8_t SourceType;
+typedef uint8_t Format;
 
-// What draws: a file of a type.
+// Returns the format's name, as the controls show it: "HTML", "Markdown", "SVG", "Lottie", "PDF" or "Image".
+const char* formatName(Format format);
+
+// Returns true if the format is a page that lays out for a media, screen or print: HTML and Markdown.
+bool hasMedia(Format format);
+
+// What draws: a file of a format.
 struct Source {
-    SourceType type = SourceType_Page;
+    Format format = Format_Html;
     std::filesystem::path path{};
 
-    // Page and Lottie: the suite's render settings that its text is set with (tools/suite/suite_render.h), or empty for
-    // the defaults.
+    // The suite's render settings that its text is set with (tools/suite/suite_render.h), or empty for the defaults:
+    // for a page and an animation, the fonts that it names, and for a PDF, the fonts that substitute for those that it
+    // names and does not embed, beside the viewer's (installViewerFonts).
     std::filesystem::path settings{};
 
-    // Page: the capture that answers what the page loads from other origins (tools/shell/capture_fetcher.h), or empty
-    // for none, so that the page loads its fonts, sheets and images from the local copy that the capture holds.
+    // HTML and Markdown: the capture that answers what the page loads from other origins
+    // (tools/shell/capture_fetcher.h), or empty for none, so that the page loads its fonts, sheets and images from the
+    // local copy that the capture holds.
     std::filesystem::path capture{};
 
-    bool scripts = true;                        // Page: false loads the page without running its scripts
+    bool scripts = true;                        // HTML: false loads the page without running its scripts
 
-    std::string query{};                        // Page: the query of its URL, without its `?`, or empty for none
+    std::string query{};                        // HTML and SVG: the query of its URL, without its `?`, or empty
+
+    bool fitted = false;                        // SVG: shown as an image is, fitted to the viewport (imagePage)
+
+    // HTML: a page of pages (pagesPage), which Prax shows as its pages wherever it shows it, laid out for print media.
+    // An image of each page of a document shows as the document's pages do.
+    bool pages = false;
+
+    std::string password{};                     // PDF: the password that opens it, as UTF-8, or empty for none
+
+    bool printed = false;                       // PDF: drawn as it prints rather than as it displays
+
+    bool operator==(const Source&) const = default;
 };
 
-// The space between the pages of a printed document wherever the viewer shows them, in CSS pixels: a printed page's
-// paged view, and a PDF's pages.
+// Why a source did not load: the status of what failed, and a sentence that says why for the pane that shows it.
+struct LoadFailure {
+    PrStatus status = PrStatus_Ok;
+    std::string reason;
+};
+
+// The space between the pages of a document of pages wherever the viewer shows them, in CSS pixels: a printed page's
+// paged view, a PDF's pages, and a page of images of pages (pagesPage).
 constexpr float kPageGap = 12;
 
-// A loaded source: what its type read, ready to draw. It is drawn from one thread at a time, which its calls ensure.
+// What the window shows where nothing else is: around the controls and the panes, and in each pane wherever its
+// document draws nothing, as between a printed document's pages, which a page of pages shows between its pages too.
+constexpr PrColor kBackdrop{0.12f, 0.12f, 0.13f, 1};
+
+// CSS pixels per PDF point, the size that a PDF's pages show at.
+constexpr float kCssPxPerPoint = 96.0f / 72;
+
+// A loaded source: what its format read, ready to draw. It is drawn from one thread at a time, which its calls ensure.
 struct Loaded;
 
-// Returns true if the engine prints the source, which a pane's media applies to: a page.
-bool prints(const Source& source);
-
-// Returns the directory that the viewer writes the documents that it prints and the pages that it makes into, which
-// outlives the process.
+// Returns the directory that the viewer writes its conversions and the pages that it makes into, which outlives the
+// process.
 std::filesystem::path viewerCache();
 
-// Returns the source for a file, by its extension: a Lottie animation for JSON, a page that shows the image for a PNG
-// (imagePage), and otherwise a page of the file, which is HTML, XHTML, Markdown or SVG by the type that the page host
-// serves it as. A page or an animation sets its text with `settings`.
+// Installs the fonts that every source that the engine sets text in starts from into `fonts`: the substitutes for PDF's
+// standard 14 fonts (PrFontBundle_Standard14), then the Complete bundle for what they lack, whose fallback families
+// serve every script in modern use, the CJK fonts that a PDF's CIDFonts are substituted with among them. The documents'
+// library declares both bundles' files as its resources, so every program that links it carries them.
+void installViewerFonts(PrFontSet* fonts);
+
+// Returns the source for a file, by its extension: a Lottie animation for JSON, a PDF for PDF, an image for PNG, an SVG
+// document for SVG, a Markdown page for .md and .markdown, and otherwise an HTML page. A page, an animation or a PDF
+// sets its text with `settings`.
 Source fileSource(const std::filesystem::path& path, const std::filesystem::path& settings = {});
 
 // Returns a page, made in the viewer's cache, that shows the image at `path` as its document, fitted to the viewport
 // and centered, as an SVG document without a size of its own fills it.
 std::filesystem::path imagePage(const std::filesystem::path& path);
 
-// Returns a page, made in the viewer's cache, that prints each SVG document of `pages` as a page of its own size, in
-// order, so that print media shows them as the engine's paged view shows its own pages.
-std::filesystem::path pagesPage(const std::vector<std::filesystem::path>& pages);
+// Returns a page of pages, made in the viewer's cache, that prints each image of `pages` as a page of the image's
+// extent in CSS pixels, in order, so that print media shows them as the engine's paged view shows its own pages, and as
+// a PDF shows its pages: images of a PDF's pages at its pages' extents line up with the PDF. An empty path is a blank
+// page of its extent, which keeps the pages after it in line where there is no image of a page. On the screen, as the
+// browser shows it, the images go down the viewport the same way.
+Source pagesPage(const std::vector<std::pair<std::filesystem::path, PrVec2>>& pages);
 
 // Returns a page, made in the viewer's cache, that shows each image of `snapshots` at the time in seconds that it
 // holds, nearest first, looping over `length` seconds on the page's clock. Each image is fitted to the viewport and
@@ -109,81 +166,81 @@ std::filesystem::path snapshotPage(const std::vector<std::pair<double, std::file
 // an animation. Both extents are in CSS pixels.
 PrRect fittedIn(PrVec2 extent, PrVec2 viewport);
 
-// A document that the engine prints of a page, as a user prints the page that they see (printHtml): paginated by its
-// @page rules, its content marked, and written by the writer `format`, as a PDF tagged with its document's structure or
-// as an SVG.
-struct Printed {
-    std::filesystem::path path;         // where the document is written; empty for none
-    PrDrawWriterBackend format = PrDrawWriterBackend_Pdf;
+// Returns true if the system's browser shows documents of the format: HTML, SVG, PDF and images. It shows Markdown as
+// plain text, and only a player plays Lottie.
+bool browserShows(Format format);
+
+// Returns the URL that the system's browser loads to show the source as the engine does, or empty for a format that it
+// does not show (browserShows). An image, and an SVG shown fitted, show on their page (imagePage).
+std::string browserUrl(const Source& source);
+
+// Returns the source that shows the document of pages that a writer wrote to `path` in `format`: a PDF, or for SVG,
+// which writes a file for each page (tools/shell/document_files.h), a page of its pages (pagesPage). A document of one
+// SVG file that is not `paged` is the SVG document itself, at its own size from the viewport's top left.
+Source writtenSource(const std::filesystem::path& path, PrDrawWriterBackend format, bool paged);
+
+// Writes the outputs of a writer's document to `out`: the whole document as one file, or, for a format without pages,
+// one file for each page (tools/shell/document_files.h). The files of an earlier document at `out` go first. Returns
+// false, saying why on stderr, if a file cannot be written.
+bool writeDocumentFiles(const std::vector<std::string>& outputs, const std::filesystem::path& out);
+
+// What a document is converted with, besides its converter: the text renderers that set its text, the media that a page
+// lays out for, the time that an animation draws at, the viewport that a document without pages of its own draws in, in
+// CSS pixels, and whether the document is written for archiving (PrDrawWriterOptions::archival), which its converter
+// gives. Only what the input's format reads is part of a conversion (conversionSettings).
+struct ConversionSettings {
+    TextBackends text{};
+    Media media = Media_Print;
+    double time = 0;
+    PrVec2 viewport{0, 0};
+    bool archival = false;
+
+    bool operator==(const ConversionSettings&) const = default;
 };
 
-// A named render that a document is compared against: a source the engine draws, a page that the system's browser loads
-// from `url`, or a document that the engine prints of the source (`printed`), which shows once it is printed
-// (loadPrinted). A reference's name says what it is and, for a document, its format, such as "Prince PDF", in title
-// case.
-struct Reference {
-    std::string name;
-    Source source{};
-    std::string url{};
-    Printed printed{};
+// Returns `settings` with what the format does not read cleared, so that settings that convert alike compare equal: the
+// media for a format without one, the time for a format that does not animate, and the viewport for a document of pages
+// (convertsPaged).
+ConversionSettings conversionSettings(Format format, ConversionSettings settings);
 
-    // True for the system's browser showing the document's page (browserReference). For print media, the browser prints
-    // the page itself, and its PDF is shown instead.
-    bool browsed = false;
+// Returns true if Prax converts a document of `format` in `media` into its pages: a PDF, or a page printed for print
+// media, as a user prints it. Any other document converts into one page of its viewport, as the engine draws it there.
+bool convertsPaged(Format format, Media media);
+
+// What Prax's conversions draw with: the renderer that rasterizes what a writer's format cannot express, which they use
+// while holding `lock`, and the cache on its device that their inputs' images realize in. Without a renderer, what the
+// format cannot express is left out.
+struct Rasterizer {
+    PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrTextureCache* PR_NULLABLE textures = nullptr;
+    std::mutex* PR_NULLABLE lock = nullptr;
 };
 
-// A document, as a collection lists it.
-struct Document {
-    std::string name;
-    std::string description;
-    Source source;
-
-    // The references that it is compared against, after the browser that shows its source (browserReference). Every
-    // document whose source has a page gets that reference first.
-    std::vector<Reference> references{};
-
-    // The directories that the tree lists it under, outermost first, if they are not the ones that its name's slashes
-    // separate.
-    std::vector<std::string> folders{};
-};
-
-// Returns the system's browser showing the source, or a reference with no url for a source that the browser does not
-// show.
-Reference browserReference(const Source& source);
-
-// Returns true if the platform rasterizes PDFs, as Core Graphics does on macOS.
-bool pdfDrawn();
-
-// Returns a reference named `name` to the PDF at `path`: a PDF source if the platform draws PDFs (pdfDrawn), and
-// otherwise the system's browser showing the PDF.
-Reference pdfReference(const std::string& name, const std::filesystem::path& path);
-
-// Loads the source that shows the printed document at `path` in `format`: a PDF source where the platform rasterizes
-// PDFs, and for SVG, a page of the document's files (tools/shell/document_files.h) printed as pages (pagesPage).
-// Returns null for a PDF that the system's browser shows instead. The source's images realize in `textures`, a cache on
-// the device of the renderer that draws the source. The cache must outlive the source.
-std::shared_ptr<Loaded> loadPrinted(const std::filesystem::path& path, PrDrawWriterBackend format,
-    PrTextureCache* PR_NULLABLE textures);
-
-// Returns the document's references: the browser's, then its own.
-std::vector<Reference> referencesOf(const Document& document);
-
-// Prints `loaded`, a page that shows the reference's source, to the reference's document (Printed), as a user prints
-// the page that they see. Returns false, saying why on stderr, if the source is not a page or the page does not print.
-// A print may take seconds.
-bool print(Loaded& loaded, const Reference& reference);
+// Prax's conversion of `input` into a document written by the writer `format` to `out`, within `timeout` milliseconds
+// of waiting for it to load. A page in print media prints as a user prints it, afresh through lib/html's print job
+// (printHtml), which waits for its document and the images that its pages draw, and writes its pages tagged with its
+// document's structure. Any other input loads with the settings, draws until it has loaded with the images that it
+// draws, and writes its pages (convertsPaged), each drawn into a draw list. Returns PrStatus_Ok, or the status of what
+// failed, saying why on stderr, or PrStatus_Cancelled once `stop` is set. A conversion may take seconds.
+PrStatus convert(const Source& input, PrDrawWriterBackend format, const ConversionSettings& settings,
+    const Rasterizer& rasterizer, const std::filesystem::path& out, const std::atomic<bool>* PR_NULLABLE stop = nullptr,
+    double timeout = 30000);
 
 // Returns true once `loaded` has loaded what it shows and its last draw showed it, as a page's document has once its
 // load ends. A source other than a page has loaded once it is loaded.
 bool loaded(Loaded& loaded);
 
 // Loads the source with its own shaper, of the kind that `text` names, which sets its text, and with its fonts hinted
-// as `text` says. A source that the engine prints (prints) renders for `media`, and any other ignores it. A page runs
-// on the system's clock from the start of its load, as a browser shows it (loadHtml). The source is presented by
-// `renderer`, or by a renderer in memory if `renderer` is null. Its images realize in `textures`, a cache on that
-// renderer's device. Both must outlive the source. A source that does not load draws nothing.
+// as `text` says. A page of a format with a media (hasMedia) renders for `media`, and any other source ignores it. A
+// page runs on the system's clock from the start of its load, as a browser shows it (loadHtml). The source is presented
+// by `renderer`, or by a renderer in memory if `renderer` is null. Its images realize in `textures`, a cache on that
+// renderer's device. Both must outlive the source. A source that does not load draws nothing, and says why
+// (loadFailure).
 std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media media, PrDrawRenderer* PR_NULLABLE renderer,
     PrTextureCache* PR_NULLABLE textures);
+
+// Returns why the source did not load, or a status of Ok if it loaded.
+const LoadFailure& loadFailure(const Loaded& loaded);
 
 // Brings the source to `time` in seconds, and returns its frame at that time, as its format numbers frames. Returns a
 // negative value for a source whose format has no frames. A still source ignores the time, and a page runs its event
@@ -214,9 +271,85 @@ float contentWidth(Loaded& loaded);
 // whose clipboard it uses. Any other source reports nothing.
 PrAppOutput output(Loaded& loaded, PrAppWindow* window, PrClockTime time);
 
-// A named, ordered set of documents, listed on first access. Every document of the collection, and every reference, is
-// laid out in a viewport of `width` by `height` CSS pixels, the viewport that the collection's documents are written
-// for, in a pane and in a render alike.
+// A semantic tree (pr/semantic.h) that frees itself.
+struct SemanticTreeFree {
+    void operator()(PrSemanticTree* tree) const { prSemanticTreeDestroy(tree); }
+};
+using OwnedSemanticTree = std::unique_ptr<PrSemanticTree, SemanticTreeFree>;
+
+// The semantic tree of what a source shows now, in CSS pixels of the viewport that it last drew in, with keys that are
+// its document's nodes. A source whose document has a paged tree of its own, as a PDF does, shares that tree, which the
+// source keeps and reads the shown pages of, and places each of its pages where the viewport shows it, so that a long
+// document's tree is never copied to be shown; any other source's tree is made for it, in the viewport's pixels.
+struct SourceSemantics {
+    std::shared_ptr<const void> keep;                   // what keeps a shared tree
+    OwnedSemanticTree owned;                            // a tree made for the source
+    const PrSemanticTree* PR_NULLABLE tree = nullptr;   // the owned tree, or the shared one
+    std::vector<PrSemanticPlacement> placements;        // of a shared tree, page 1 first: where each shows
+
+    explicit operator bool() const { return tree != nullptr; }
+
+    // Returns the deepest node that shows at `point` of the viewport, or kPrSemanticNodeNone (prSemanticTreeNodeAt).
+    PrSemanticNode nodeAt(PrVec2 point) const;
+
+    // Returns where `node` shows in the viewport: its own bounds, or else the extent of its content on the pages that
+    // show, clipped to the viewport; or empty if it shows nowhere.
+    PrRect bounds(PrSemanticNode node) const;
+
+    // Appends a copy of the tree to the children of `parent` of `into`, as the scope of its keys, where `placement`
+    // places the viewport (prSemanticTreeAppendTree).
+    void appendTo(PrSemanticTree* into, PrSemanticNode parent, const PrSemanticPlacement& placement) const;
+};
+
+// Returns the semantic tree of what the source shows now: its root a document, holding a page's document's tree
+// (prHtmlSemanticsAppend), with bounds clipped to the viewport. The formats that show as pages, SVG, Markdown and
+// images, have their pages' trees, and a PDF shares its own, with its pages where the viewport shows them
+// (pdfSemantics). Returns no tree for a source whose format has none that the engine makes, a Lottie animation.
+SourceSemantics semantics(Loaded& loaded);
+
+// Has the node of the source's tree that `key` names do `action`, with `value` for an action that sets one, as a user
+// would (prHtmlSemanticsAct), at `time` of the window's clock. Returns false if the source has no tree, no node of it
+// has the key, or the node cannot do the action.
+bool act(Loaded& loaded, uint64_t key, PrSemanticActionFlags action, PrStringView value, PrClockTime time);
+
+// An input of a document: a file that represents it. Its name says what the file is, unique among the document's
+// inputs: its format or its file's kind for a file that is simply the document, as "HTML", "SVG" or "Markdown", and
+// otherwise what made it, as "Reference" for a reftest's reference, "Prince PDF" for Prince's PDF of a page, "PDFium
+// pages" for PDFium's images of a PDF's pages (pagesPage), or "rlottie snapshots" for rlottie's renders of an animation
+// (snapshotPage).
+struct Input {
+    std::string name;
+    Source source;
+};
+
+// Returns the input of a file that is simply the document, named for its format (formatName).
+Input formatInput(Source source);
+
+// A document, as a collection lists it.
+struct Document {
+    std::string name;
+    std::string description;
+
+    std::vector<Input> inputs;              // at least one, the first of which a pane opens on by default
+
+    // The directories that the tree lists it under, outermost first, if they are not the ones that its name's slashes
+    // separate.
+    std::vector<std::string> folders{};
+};
+
+// A pane's pipeline, as a collection or a person chooses it, each stage by name: the input, by the name of one of the
+// document's inputs or empty for its first, the converter ("None", "Prax → PDF") and the renderer ("Prax", "Browser",
+// "lottie-web"). A name matches what a document offers by its file name (fileNameOf), so "prax-pdf" names "Prax → PDF".
+// A pipeline that names what a document does not offer shows something else (resolve).
+struct Pipeline {
+    std::string input;
+    std::string converter = "None";
+    std::string renderer = "Prax";
+};
+
+// A named, ordered set of documents, listed on first access. Every document of the collection, and every stage of its
+// pipelines, is laid out in a viewport of `width` by `height` CSS pixels, the viewport that the collection's documents
+// are written for, in a pane and in a conversion alike.
 struct Collection {
     Collection(std::string name, float width, float height, std::function<std::vector<Document>()> list) :
             name(std::move(name)), width(width), height(height), list(std::move(list)) {}
@@ -226,8 +359,12 @@ struct Collection {
     float height;
     std::function<std::vector<Document>()> list;    // lists the documents
 
-    // The media that the engine renders the documents' pages for, until a pane chooses another.
+    // The media that the engine renders and converts the documents' pages for, until a pane chooses another.
     Media media = Media_Screen;
+
+    // The pipelines that the panes open with, which a pane falls back to for a document that does not offer its own
+    // choice: by default, Prax against the system's browser.
+    Pipeline panes[2] = {Pipeline{}, Pipeline{.renderer = "Browser"}};
 
     // Returns the documents, which `list` lists on first access.
     const std::vector<Document>& documents() const;
@@ -249,10 +386,14 @@ std::string fileUrl(const std::filesystem::path& path);
 // Returns the file's bytes, or empty if it cannot be read.
 std::string readFile(const std::filesystem::path& path);
 
+// Returns the extent in pixels of the image at `path`, read with `decoder`, or zero if it cannot be read.
+PrUVec2 imageExtent(PrImageDecoder* decoder, const std::filesystem::path& path);
+
 // Returns the text of the title element of the HTML file at `path`, or empty if it has none.
 std::string htmlTitle(const std::filesystem::path& path);
 
-// Returns the document's name as a file name: lowercase letters and digits, with dashes between words.
+// Returns the name as a file name: lowercase letters and digits, with a dash for each run of anything else between
+// them, as "prince-pdf" is for "Prince → PDF".
 std::string fileNameOf(const std::string& name);
 
 // Returns true if `which` names the document at `index`, either by its number from one or by part of its name. Names

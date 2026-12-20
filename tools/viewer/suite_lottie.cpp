@@ -1,15 +1,14 @@
 // The Lottie corpora that dev.sh fetches, as one collection each (suite_lottie.h). Each holds every animation in its
-// corpus, drawn as its suite renders it (suites/<suite>/render.txt), beside the players: first the reference that its
-// suite compares the engine with (tools/suite/reftest.py), then the other players. lottie-web, Skottie and dotLottie's
-// player play in the browser (tools/suite/lottie), and rlottie's renders and lottie-ios's are stills: the references
-// that ./dev.sh compare lottie captures with rlottie, and the snapshots of lottie-ios's tests.
+// corpus, drawn as its suite renders it (suites/<suite>/render.txt), and compared with the player that its suite
+// compares the engine with (tools/suite/reftest.py). lottie-web, Skottie and dotLottie's player play in the browser
+// (pipeline.h). An animation is a document whose inputs are its JSON and the snapshots that players took of it, each a
+// page of stills on the page's clock: the snapshots of lottie-ios's tests, and rlottie's renders, which `./dev.sh
+// compare lottie` captures.
 
 #include "tools/viewer/suite_lottie.h"
 
 #include "pr/count_of.h"
 #include "pr/json.h"
-
-#include "tools/viewer/source_lottie.h"
 
 #include <algorithm>
 #include <map>
@@ -24,16 +23,6 @@ namespace fs = std::filesystem;
 
 constexpr const char* kThirdParty = PR_THIRD_PARTY_DIR;
 constexpr const char* kSuites = PR_SUITES_DIR;
-
-// The players that a collection offers beside the engine.
-enum {
-    Player_LottieWeb,
-    Player_Skottie,
-    Player_DotLottie,
-    Player_Rlottie,
-    Player_LottieIos,           // lottie-ios's snapshots, of its main thread engine and of its Core Animation engine
-};
-typedef uint8_t Player;
 
 // The animation's timing, as the snapshots' frames need it: the in point, the length in frames, and the frame rate.
 struct Timing {
@@ -90,17 +79,16 @@ std::map<std::string, std::vector<Snapshot>> snapshotsOf(const std::string& engi
     return snapshots;
 }
 
-// Returns a reference of lottie-ios's snapshots of the animation, at the times they show, or none if there are none. A
-// progress of 100% shows the animation's end.
-std::vector<Reference> lottieIosReferences(const fs::path& path, const fs::path& root) {
+// Adds lottie-ios's snapshots of the animation, of its main thread engine and of its Core Animation engine, at the
+// times they show, to its inputs. A progress of 100% shows the animation's end.
+void addLottieIos(Document& d, const fs::path& path, const fs::path& root) {
     static const std::pair<const char*, std::map<std::string, std::vector<Snapshot>>> engines[] = {
-        {"lottie-ios", snapshotsOf("testMainThreadRenderingEngine")},
-        {"lottie-ios (Core Animation)", snapshotsOf("testCoreAnimationRenderingEngine")},
+        {"lottie-ios snapshots", snapshotsOf("testMainThreadRenderingEngine")},
+        {"lottie-ios (Core Animation) snapshots", snapshotsOf("testCoreAnimationRenderingEngine")},
     };
     std::string name = fs::relative(path, root).replace_extension().string();
     std::replace(name.begin(), name.end(), '/', '-');
     Timing timing = timingOf(path);
-    std::vector<Reference> references;
     for (const auto& [title, snapshots] : engines) {
         std::map<std::string, std::vector<Snapshot>>::const_iterator found = snapshots.find(name);
         if (found == snapshots.end() || !(timing.rate > 0))
@@ -112,17 +100,16 @@ std::vector<Reference> lottieIosReferences(const fs::path& path, const fs::path&
             shots.emplace_back(std::min(frame / timing.rate, length), snapshot.path);
         }
         std::sort(shots.begin(), shots.end());
-        references.push_back(Reference{title, Source{.path = snapshotPage(shots, length)}});
+        d.inputs.push_back(Input{title, Source{.path = snapshotPage(shots, length)}});
     }
-    return references;
 }
 
 // The frames of an animation that the Lottie suites compare, as fractions of its length (tools/suite/reftest.py).
 constexpr double kSuiteFractions[] = {0, 0.25, 0.5, 0.75};
 
-// Returns rlottie's renders of the animation at `path` under `root`, as the references of the rlottie suite that
-// ./dev.sh compare lottie captured, at each frame that the suite compares, or none if they were not captured.
-std::vector<Reference> rlottieReferences(const fs::path& path, const fs::path& root) {
+// Adds rlottie's renders of the animation at `path` under `root` to its inputs, as the references of the rlottie suite
+// that ./dev.sh compare lottie captured, at each frame that the suite compares, if they were captured.
+void addRlottie(Document& d, const fs::path& path, const fs::path& root) {
     fs::path captures = fs::path(kThirdParty) / "lottie-references" / "rlottie";
     std::error_code error;
     fs::path newest;
@@ -135,7 +122,7 @@ std::vector<Reference> rlottieReferences(const fs::path& path, const fs::path& r
     }
     Timing timing = timingOf(path);
     if (newest.empty() || !(timing.rate > 0))
-        return {};
+        return;
     double length = std::max(timing.length, 0.0) / timing.rate;
     std::string relative = fs::relative(path, root).string();
     std::vector<std::pair<double, fs::path>> shots;
@@ -144,50 +131,23 @@ std::vector<Reference> rlottieReferences(const fs::path& path, const fs::path& r
         if (fs::exists(shot))
             shots.emplace_back(std::round(kSuiteFractions[i] * std::max(timing.length, 0.0)) / timing.rate, shot);
     }
-    if (shots.empty())
-        return {};
-    return {Reference{"rlottie", Source{.path = snapshotPage(shots, length)}}};
+    if (!shots.empty())
+        d.inputs.push_back(Input{"rlottie snapshots", Source{.path = snapshotPage(shots, length)}});
 }
 
-// Returns the player's references of the animation, or none if the player is not fetched.
-std::vector<Reference> referencesOf(Player player, const fs::path& path, const fs::path& root) {
-    fs::path thirdParty = kThirdParty;
-    switch (player) {
-        case Player_LottieWeb:
-            if (fs::exists(thirdParty / "lottie-web" / "lottie.min.js"))
-                return {Reference{"lottie-web", {}, lottiePlayerUrl("player.html", path)}};
-            break;
-        case Player_Skottie:
-            if (fs::exists(thirdParty / "canvaskit" / "canvaskit.wasm"))
-                return {Reference{"Skottie", {}, lottiePlayerUrl("skottie.html", path)}};
-            break;
-        case Player_DotLottie:
-            if (fs::exists(thirdParty / "dotlottie-web" / "index.js"))
-                return {Reference{"dotLottie", {}, lottiePlayerUrl("dotlottie.html", path)}};
-            break;
-        case Player_Rlottie:
-            return rlottieReferences(path, root);
-        case Player_LottieIos:
-            return lottieIosReferences(path, root);
-    }
-    return {};
-}
-
-// The players that every collection offers after its own.
-constexpr Player kPlayers[] = {Player_LottieWeb, Player_Skottie, Player_DotLottie, Player_Rlottie};
-
-// A corpus: the suite that runs it, its directory, and its own player, whose references come first.
+// A corpus: the suite that runs it, its directory, and the pipeline that the suite compares the engine with: its player
+// playing the animation, or its player's snapshots, an input.
 struct Corpus {
     const char* name;
     const char* suite;
     fs::path root;
     const char* description;
-    Player player;
+    Pipeline compared;
 };
 
 // Returns a collection of every animation under the corpus's root, in path order.
 Collection collectionOf(const Corpus& c) {
-    return Collection{
+    Collection collection{
         c.name,
         512,
         512,
@@ -204,19 +164,18 @@ Collection collectionOf(const Corpus& c) {
             fs::path settings = fs::path(kSuites) / c.suite / "render.txt";
             std::vector<Document> documents;
             for (const fs::path& path : files) {
-                Document d{fs::relative(path, c.root).string(), c.description, fileSource(path, settings)};
-                d.references = referencesOf(c.player, path, c.root);
-                for (Player other : kPlayers) {
-                    if (other == c.player)
-                        continue;
-                    for (Reference& reference : referencesOf(other, path, c.root))
-                        d.references.push_back(std::move(reference));
-                }
+                Document d{
+                    fs::relative(path, c.root).string(), c.description, {formatInput(fileSource(path, settings))},
+                };
+                addLottieIos(d, path, c.root);
+                addRlottie(d, path, c.root);
                 documents.push_back(std::move(d));
             }
             return documents;
         },
     };
+    collection.panes[1] = c.compared;
+    return collection;
 }
 
 } // namespace
@@ -226,14 +185,20 @@ std::vector<Collection> lottieCollections() {
     const Corpus corpora[] = {
         {
             "Lottie: lottie-ios", "lottie-ios", lottie / "lottie-ios" / "Tests" / "Samples", "lottie-ios's samples",
-            Player_LottieIos,
+            Pipeline{.input = "lottie-ios snapshots"},
         },
-        {"Lottie: Skottie", "skottie", lottie / "skia" / "resources" / "skottie", "Skottie's tests", Player_Skottie},
+        {
+            "Lottie: Skottie", "skottie", lottie / "skia" / "resources" / "skottie", "Skottie's tests",
+            Pipeline{.renderer = "Skottie"},
+        },
         {
             "Lottie: rlottie", "rlottie", lottie / "rlottie" / "example" / "resource", "rlottie's examples",
-            Player_Rlottie,
+            Pipeline{.input = "rlottie snapshots"},
         },
-        {"Lottie: lottie-web", "lottie-web", lottie / "lottie-web", "lottie-web's animations", Player_LottieWeb},
+        {
+            "Lottie: lottie-web", "lottie-web", lottie / "lottie-web", "lottie-web's animations",
+            Pipeline{.renderer = "lottie-web"},
+        },
     };
     std::vector<Collection> collections;
     for (const Corpus& c : corpora)

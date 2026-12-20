@@ -4,9 +4,10 @@
 //
 // A sample loads from the checkout, so its style sheets, images, fonts and scripts resolve as they do in a browser that
 // opens the file. What it loads from other origins is answered by its capture, which `./dev.sh fetch prince_samples`
-// makes, so that it prints the same on every run and without the network. Each sample is compared with Prince's PDF,
-// with the engine's PDF and SVG, which the engine prints into the viewer's cache when the sample opens (print), and
-// with the system's browser showing the page.
+// makes, so that it prints the same on every run and without the network.
+//
+// Each sample is a document of two inputs: its page, which the viewer prints into PDF, by Prax and by the system's
+// browser, and the PDF that Prince printed of it, which lib/pdf reads as a test input of its own.
 
 #include "tools/viewer/suite_prince.h"
 
@@ -49,18 +50,6 @@ constexpr Sample kSamples[] = {
     {"winelist", "winelist", "winelist.html", "winelist.pdf", false},
 };
 
-// A document that the engine prints of each sample: its reference's name, its writer and its file's extension.
-struct Written {
-    const char* name;
-    PrDrawWriterBackend format;
-    const char* extension;
-};
-
-constexpr Written kWritten[] = {
-    {"Prax PDF", PrDrawWriterBackend_Pdf, ".pdf"},
-    {"Prax SVG", PrDrawWriterBackend_Svg, ".svg"},
-};
-
 fs::path root() {
     return fs::path(kThirdParty) / "prince-samples";
 }
@@ -87,22 +76,16 @@ std::vector<Document> samples() {
     std::vector<Document> documents;
     for (const Sample& sample : kSamples) {
         fs::path directory = root() / sample.directory;
-        Document d{sample.name, readmeTitle(directory), fileSource(directory / sample.page)};
         // Most samples load their fonts from the web, as Prince did when it printed them, so what they load from there
         // is answered by their capture. A sample runs its scripts only if Prince ran them.
-        d.source.capture = captureOf(sample);
-        d.source.scripts = sample.scripts;
-        d.references.push_back(pdfReference("Prince PDF", directory / sample.pdf));
-        // The engine prints the sample by each of its writers, into the viewer's cache.
-        for (const Written& written : kWritten) {
-            Reference prax{written.name, d.source};
-            prax.printed = Printed{
-                .path = viewerCache() / "prince-samples" / (std::string(sample.name) + written.extension),
-                .format = written.format,
-            };
-            d.references.push_back(std::move(prax));
-        }
-        documents.push_back(std::move(d));
+        Source page = fileSource(directory / sample.page);
+        page.capture = captureOf(sample);
+        page.scripts = sample.scripts;
+        documents.push_back(Document{
+            sample.name,
+            readmeTitle(directory),
+            {formatInput(std::move(page)), Input{"Prince PDF", fileSource(directory / sample.pdf)}},
+        });
     }
     return documents;
 }
@@ -113,11 +96,13 @@ std::vector<Collection> princeCollections() {
     std::error_code error;
     if (!fs::exists(root() / "README.md", error))
         return {};
-    // A US letter page in CSS pixels, which most of the samples print on. The samples are written for print, and every
-    // render that they are compared with is printed except the browser's, so the engine prints them by default.
-    Collection collection{"Prince samples", 816, 1056, samples};
-    collection.media = Media_Print;
-    return {collection};
+    // A US letter page in CSS pixels, which most of the samples print on. The samples are written for print, so the
+    // engine prints them by default, and Prax's PDF of each is compared with Prince's, both drawn by lib/pdf.
+    Collection prince{"Prince", 816, 1056, samples};
+    prince.media = Media_Print;
+    prince.panes[0] = Pipeline{.input = "HTML", .converter = "Prax → PDF"};
+    prince.panes[1] = Pipeline{.input = "Prince PDF"};
+    return {prince};
 }
 
 } // namespace viewer

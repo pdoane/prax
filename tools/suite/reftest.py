@@ -389,8 +389,12 @@ def lottie_ios_cases():
 
 PDFIUM_PIXEL = os.path.join(THIRD_PARTY, "pdfium", "testing", "resources", "pixel")
 
-# Where the templates of the pixel tests are expanded into PDF files.
-PDFIUM_EXPANDED = os.path.join(corpus.BUILD, "suites", "pdfium")
+
+def pdfium_expanded(build):
+    """Returns where the templates of the pixel tests are expanded into PDF files for `build`, the directory of a build,
+    which the viewer of that build reads them from (tools/viewer/suite_pdfium.cpp)."""
+    return os.path.join(build, "suites", "pdfium")
+
 
 # The directories of the pixel tests that need an XFA build.
 PDFIUM_XFA = "xfa_specific"
@@ -500,11 +504,12 @@ def pdfium_reference(stem, page):
     return None
 
 
-def pdfium_cases():
-    """Returns the cases of the pdfium suite: each page of each test that has an image of it."""
-    if not os.path.isdir(PDFIUM_PIXEL):
-        sys.exit("PDFium's pixel tests missing; run ./dev.sh fetch pdfium")
-    cases = []
+def pdfium_tests(build):
+    """Returns the pixel tests that PDFium rendered a page of, outside the tests of XFA forms, each as its path within
+    the tests, its PDF file and the path of the test without its extension, which its renders are named from. A test
+    written as a template is the PDF file that it expands into for `build` (pdfium_expanded), which is written unless it
+    holds what the template expands to."""
+    tests = []
     for directory, subdirectories, files in os.walk(PDFIUM_PIXEL):
         subdirectories[:] = sorted(d for d in subdirectories if d != PDFIUM_XFA)
         for name in sorted(files):
@@ -516,20 +521,30 @@ def pdfium_cases():
             if pdfium_reference(stem, 0) is None:
                 continue
             if name.endswith(".in"):
-                expanded = os.path.join(PDFIUM_EXPANDED, os.path.splitext(relative)[0] + ".pdf")
+                expanded = os.path.join(pdfium_expanded(build), os.path.splitext(relative)[0] + ".pdf")
                 os.makedirs(os.path.dirname(expanded), exist_ok=True)
                 data = pdfium_expand(source)
                 if not os.path.exists(expanded) or open(expanded, "rb").read() != data:
                     with open(expanded, "wb") as f:
                         f.write(data)
                 source = expanded
-            page = 0
-            while True:
-                reference = pdfium_reference(stem, page)
-                if reference is None:
-                    break
-                cases.append(Case("%s:%d" % (relative, page), source, reference, "-", "%d" % page))
-                page += 1
+            tests.append((relative, source, stem))
+    return tests
+
+
+def pdfium_cases():
+    """Returns the cases of the pdfium suite: each page of each test that has an image of it."""
+    if not os.path.isdir(PDFIUM_PIXEL):
+        sys.exit("PDFium's pixel tests missing; run ./dev.sh fetch pdfium")
+    cases = []
+    for relative, source, stem in pdfium_tests(corpus.BUILD):
+        page = 0
+        while True:
+            reference = pdfium_reference(stem, page)
+            if reference is None:
+                break
+            cases.append(Case("%s:%d" % (relative, page), source, reference, "-", "%d" % page))
+            page += 1
     return cases
 
 

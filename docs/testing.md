@@ -214,14 +214,17 @@ beside them. Each Lottie corpus is compared with the player that it was written 
 lottie-web's SVG renderer, Skottie's with Skottie, rlottie's with rlottie, and lottie-ios's samples with the snapshots
 that lottie-ios's own tests took. An erratum of a Lottie suite therefore says that one player is wrong, as decided from
 After Effects, the players and the specification. The comparison finds the cases to look at, and a person decides them
-in the viewer (`tools/viewer`), which shows the engine beside each suite's reference.
+in the viewer (`tools/viewer`), which shows the engine beside each suite's reference: another player, or the
+snapshots that a player took, which are inputs of the animation's document beside its JSON.
 
 `pdfium` is PDFium's pixel tests (`testing/resources/pixel`), each page of each a case keyed `<file>:<page>`. Most are
 templates, `.in` files that PDFium's fixup script turns into PDF files by filling in their offsets and lengths, and the
 runner does the same into the build directory. A page renders at a pixel to the point over white, and is compared with
 the reference of PDFium's own rasterizer, AGG, composited over white as PDFium shows it. The tests of XFA forms are left
 out. A case whose page draws what lib/pdf does not draw yet, such as text, an annotation or a mesh shading, is a
-failure in the scoreboard until it draws. An erratum argues from ISO 32000-2 that PDFium's reference is wrong.
+failure in the scoreboard until it draws. An erratum argues from ISO 32000-2 that PDFium's reference is wrong. The
+viewer's PDFium collection shows each file, from the same expansion, beside PDFium's images of its pages, an input of
+the same document, or the system's browser.
 
 `pdfjs` is pdf.js's reftests, each page of each entry of its manifest a case keyed `<id>:<page>`, against pdf.js's own
 image of it. pdf.js commits no images of its tests, so `./dev.sh compare pdfjs` draws them, as the pdf comparison
@@ -232,7 +235,8 @@ pin of the browser that drew them, and the suite runs from that capture, without
 suite takes the tests whose image is the page as drawn, leaves out those that depend on what lib/pdf is not given, such
 as form values set through pdf.js's API or XFA forms, and draws at most an entry's first five pages, which bounds the
 capture (`tools/suite/reftest.py`). An encrypted file is drawn with the password that its entry gives, and an entry
-that pdf.js draws for print is drawn for print, with the annotations that print, as pdf.js draws it.
+that pdf.js draws for print is drawn for print, with the annotations that print, as pdf.js draws it. The viewer's
+pdf.js collection shows each entry beside pdf.js's images of its pages.
 
 `./dev.sh probe <page> --screenshot <directory>` captures a page in the browsers and in the engine, side by side.
 `--viewport 600x800` lays out a page of `suites/prax` as the suite is meant to be read.
@@ -244,7 +248,8 @@ fontFamily=NewComputerModern`). The other is eyeasme.com's MathML browser test
 (`third_party/eyeasme/MathML_browser_test.html`). `lib/tex/tests/mathematics.md` is a sample of real mathematics in
 TeX, which pr_shell renders through lib/markdown. The viewer's MathML collection holds all three. It lists the torture
 test once for each of MathFonts' math fonts, loaded from a server of `third_party` that `./dev.sh viewer` runs beside
-it, and each of eyeasme's formulas beside its image of TeX's setting.
+it, and each of eyeasme's formulas as a document whose inputs are the formula and the images of TeX's and Firefox's
+settings of it.
 
 ## Our pages (`suites/prax`)
 

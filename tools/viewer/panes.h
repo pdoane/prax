@@ -6,6 +6,7 @@
 #include "pr/app.h"
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
+#include "pr/clock.h"
 #include "pr/draw_renderer.h"
 #include "pr/gpu.h"
 
@@ -41,6 +42,7 @@ struct Slot {
     PrDrawRenderer* PR_NULLABLE drawnBy = nullptr;  // the renderer that made `drawn`
     PrDrawList* PR_NULLABLE prepared = nullptr;     // the list that `drawn` prepared, unchanged while the frame lives
     std::string shown;                              // what the texture holds; empty for nothing
+    uint64_t version = 0;                           // the version of the pane's source that it is a render of
     Rendered rendered;
     PrRect at{};                                    // where the texture goes, in the window's logical pixels
     uint64_t frame = 0;                             // the last of the viewer's frames that draws the slot
@@ -78,11 +80,15 @@ Rendered renderSlot(Slot& slot, const std::vector<RendererConfig>& configs, uint
     PrColor background, PrGpuCommands* commands, PaneOutput output);
 
 // The time that documents draw at. Every pane reads the clock when it starts a render, and the panes of one document
-// start together. The clock holds a fixed time, or runs on from when it was set.
+// start together. The clock holds a fixed time, or runs on from when it was set with the times of the window's frames
+// (PrAppFrame::time), so that what stands the frames' clock stands it too.
 class SharedClock {
 public:
     // Sets the time to `seconds`, and whether it runs on from there.
     void set(double seconds, bool running);
+
+    // Moves the clock to the time of the window's frame, which a clock that runs runs on with.
+    void tick(PrClockTime frameTime);
 
     // Return the current time in seconds, and whether the clock runs.
     double now();
@@ -91,15 +97,19 @@ public:
 private:
     std::mutex mutex_;
     double base_ = 0;
-    std::chrono::steady_clock::time_point at_;
+    PrClockTime frame_{};           // the time of the latest frame, or absent before the first
+    PrClockTime at_{};              // the time of the frame that the clock was set at, or absent before the first
     bool running_ = false;
 };
 
-// Measures frames per second, over the frames that a source finished in the last second.
+// Measures frames per second, over the frames counted in the last second.
 class FpsMeter {
 public:
-    // Counts a finished frame, and returns the frames per second.
+    // Counts a frame, and returns the frames per second.
     double done();
+
+    // Returns the frames per second now, without counting a frame: zero once a second has passed without one.
+    double rate();
 
 private:
     std::vector<std::chrono::steady_clock::time_point> times_;
@@ -108,8 +118,14 @@ private:
 // What a pane shows and how it renders it, as given by the viewer thread.
 struct PaneSource {
     std::string stem;                   // what the pane shows, except the time; empty for nothing
-    std::shared_ptr<Loaded> loaded;     // the source that the engine or an in-process player draws, kept loaded
+    std::shared_ptr<Loaded> loaded;     // the source that the engine draws, kept loaded
     std::string url;                    // the page that the browser renders
+
+    // With neither a source nor a page: what the pane's render reports instead, the conversion that it waits for, or
+    // the status of the stage that failed and why.
+    bool converting = false;
+    PrStatus status = PrStatus_Ok;
+    std::string reason;
     uint32_t config = 0;
     bool backToBack = false;            // true to render again as soon as a render ends, rather than once it is taken
 
@@ -155,9 +171,9 @@ struct PaneContext {
 // once for each of the viewer's frames. A change of source is rendered without waiting. A source that renders back to
 // back is not paced, so that its figures are those of the device working without pause. Each render reads the clock's
 // time, renders into the texture that is neither shown nor the latest, waits for the device if the render is on it, and
-// makes that texture the latest. The pane measures its frame rate as it goes. A pane that the browser draws has no
-// thread. The browser's callbacks fill it through the same textures, because only the browser's own thread drives the
-// browser.
+// makes that texture the latest. The pane's frame rate is that of the renders that the viewer's frames take, the
+// renders that the window presents. A pane that the browser draws has no thread. The browser's callbacks fill it
+// through the same textures, because only the browser's own thread drives the browser.
 //
 // The viewer thread and the panes use the device concurrently, each with its own commands and textures (pr/gpu.h). A
 // pane writes only a texture that the viewer does not show, once the frames that showed it are done, and it waits for
@@ -177,20 +193,27 @@ public:
     // once and is not settled until that render is taken.
     void touch();
 
+    // Notes that the source moved on with time, as a page that animates on its own clock does, so that the pane's next
+    // render, which the display paces, is of a new version. A render of the source taken before then still settles the
+    // pane, since content that changes with time is settled when it shows its time.
+    void advance();
+
     // Returns what the pane shows, as the viewer thread last set it.
     const PaneSource& source() const { return source_; }
 
     // For the viewer thread: returns the latest render, which the viewer's frame `frame` draws, if it is in `format`,
     // or else the render that the viewer last took, so that a frame never draws a render made for another output. The
-    // pane does not write the slot until that frame is done.
+    // pane does not write the slot until that frame is done. A render taken for the first time counts toward the pane's
+    // frame rate (Rendered::fps).
     const Slot& take(uint64_t frame, PrPixelFormat format);
 
-    // Returns true if the latest render is of the pane's source at the clock's current time, and the viewer has taken
-    // it.
+    // Returns true if the render that the viewer last took is of the pane's source at the clock's current time, since
+    // its last change (show, touch). A later render of the same source, which the pane makes while it renders
+    // continuously, does not unsettle it.
     bool settled();
 
-    // Returns true if the latest render is of the pane's source at any time, and the viewer has taken it. A pane that
-    // shows nothing is current.
+    // Returns true if the render that the viewer last took is of the pane's source at any time, since its last change.
+    // A pane that shows nothing is current.
     bool current();
 
     // For a pane that its caller fills. begin() returns the index of the slot that the next render goes into, once the
@@ -226,12 +249,13 @@ private:
     PaneSource wanted_;                 // what the thread renders next
     uint64_t version_ = 0;              // the number of changes to `wanted_`
     uint64_t latestVersion_ = 0;        // the version that the latest render is of
+    uint64_t settles_ = 0;              // the version that a render settles the pane from: the last change's
     Slot slots_[3];
     uint32_t shown_ = 0;
     uint32_t latest_ = 0;
     bool rendering_ = false;
     bool stopping_ = false;
-    FpsMeter fps_;
+    FpsMeter presented_;                // counts the renders that the viewer takes
     std::thread thread_;
 };
 
