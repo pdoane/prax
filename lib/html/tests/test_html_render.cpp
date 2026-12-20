@@ -2659,6 +2659,25 @@ TEST_CASE("a restyle while an animation runs starts no transition of what the an
     CHECK(verified(page.presentation));
 }
 
+TEST_CASE("a sizing keyword transitions as interpolate-size allows when it starts, whatever it allows later") {
+    Page page("<style>#p { width: 200px } #a { width: 0px; height: 10px; transition: width 10s linear }"
+        "#a.open { width: auto; interpolate-size: allow-keywords }#a.open.later { interpolate-size: numeric-only }"
+        "#b { width: 0px; height: 10px; transition: width 10s linear }"
+        "#b.open { width: auto }</style><div id=p><div id=a></div><div id=b></div></div>");
+    frame(page, 0);
+    prDomElementSetAttribute(byId(page, "a"), "class", "open");
+    prDomElementSetAttribute(byId(page, "b"), "class", "open");
+    frame(page, 0);
+    frame(page, 2500);
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "50px");
+    // Without allow-keywords, auto does not interpolate with a length, and no transition starts.
+    CHECK(resolved(page, "b", PrCssProperty_Width) == "200px");
+    prDomElementSetAttribute(byId(page, "a"), "class", "open later");
+    frame(page, 5000);
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "100px");
+    CHECK(verified(page.presentation));
+}
+
 TEST_CASE("the relative URLs of @keyframes resolve against their style sheet's URL, as its declarations' do") {
     Page page("<base href='http://example.com/'><style>@keyframes inline { from, to { background-image: url(c.png) } }"
         "#c { animation: inline 1s paused }</style><div id=a></div><div id=b></div><div id=c></div>");

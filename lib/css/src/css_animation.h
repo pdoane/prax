@@ -67,11 +67,13 @@ double cssKeyframeEase(CssValueRun easing, CssValueRun fallback, double local);
 PrLayoutTransformList cssTransformFunctions(CssValueRun translate, CssValueRun rotate, CssValueRun scale,
     CssValueRun transform);
 
-// What an element's computed values interpolate and combine in: its colors, and its font size in px, which a keyword
-// that animates as a length resolves against.
+// What an element's computed values interpolate and combine in: its colors, its font size in px, which a keyword that
+// animates as a length resolves against, and whether its sizing keywords combine with lengths, as its interpolate-size
+// allows (css-values-5/#interpolate-size).
 struct CssInterpolationContext {
     CssColorContext colors;
     double fontSize;
+    bool sizeKeywords;
 };
 
 // Returns the context that the values of a computed style interpolate in, with its colors in `environment`.
@@ -98,6 +100,9 @@ bool cssInterpolable(PrCssProperty property, CssValueRun from, CssValueRun to, c
 //   radii or text-decoration-inset's ends, value by value, with a missing second value the first.
 // - text-decoration-inset's auto interpolates with a length as the length that it stands for in the context's font
 //   (cssTextDecorationInsetAuto), and with auto stays auto (w3c/csswg-drafts#13036).
+// - A value of a property that takes calc-size() interpolates as a calc-size() (cssCalcSizeOf) if either value is a
+//   calc-size(), or one is a sizing keyword and the other a <length-percentage> and the context's sizeKeywords allows
+//   it (css-values-5/#interpolate-calc-size). It interpolates so only if their bases agree, and otherwise discretely.
 //
 // Any other pair interpolates discretely, as does every pair of a property whose animation type is discrete
 // (kCssPropertyDiscrete): the result is `from` below a progress of one half, and `to` from one half on
@@ -117,8 +122,9 @@ PrCssComposite cssCompositeFromValue(CssValueRun item);
 // scales add less one. The functions of transform lists accumulate argument by argument if the lists have the same
 // shape. The functions of filter lists that pair by name sum argument by argument, one-based for a function that does
 // nothing at an amount of one (filter-effects-1/#accumulation). Any other pair, and every pair of a discrete property,
-// gives `value`, as replace does. text-decoration-inset's auto combines with a length as it interpolates with one.
-// Colors resolve in the context's.
+// gives `value`, as replace does. text-decoration-inset's auto combines with a length as it interpolates with one, and
+// the value of a property that takes calc-size() combines as a calc-size() as it interpolates as one. Colors resolve in
+// the context's.
 void cssComposite(CssValuePool* out, PrCssProperty property, CssValueRun underlying, CssValueRun value,
     PrCssComposite composite, const CssInterpolationContext& context);
 

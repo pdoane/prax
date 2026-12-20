@@ -1087,6 +1087,13 @@ STYLE_GROUPS = [
             "list-style-type", "list-style-position", "list-style-image", "quotes",
         ]),
     StyleGroup(
+        "Interpolation", True, "read by the presentation's animations: how sizes interpolate",
+        ("Whether a sizing keyword interpolates with a length (css-values-5/#interpolate-size), which a page declares on "
+         "its root for every element to inherit, so that nearly every style shares the root's group."),
+        [
+            "interpolate-size",
+        ]),
+    StyleGroup(
         "Svg", True, "read by SVG: fills, strokes, markers and how shapes render",
         ("SVG's inherited properties: how shapes and text are filled, stroked, marked and rendered. An HTML element "
          "declares none of them, so its style shares its parent's group."),
@@ -1179,7 +1186,7 @@ NOT_COMPUTED = {
     "fill-size", "flex-line-count", "float-defer", "float-offset", "float-reference", "flow-from", "flow-into",
     "flow-tolerance", "footnote-display", "footnote-policy", "forced-color-adjust", "frame-sizing",
     "hanging-punctuation", "image-animation", "image-resolution", "initial-letter", "initial-letter-align",
-    "initial-letter-wrap", "inline-sizing", "interest-delay-end", "interest-delay-start", "interpolate-size",
+    "initial-letter-wrap", "inline-sizing", "interest-delay-end", "interest-delay-start",
     "line-break", "line-fit-edge", "line-grid", "line-height-step", "line-padding", "line-snap", "link-parameters",
     "margin-break", "margin-trim", "marker-side", "min-intrinsic-sizing", "nav-down", "nav-left", "nav-right", "nav-up",
     "object-view-box", "offset-anchor", "offset-distance", "offset-path", "offset-position", "offset-rotate",
@@ -3288,6 +3295,9 @@ def emit_property_header(path, props):
     body.append("\n// Whether every number that the property's grammar takes is bounded below by zero or more, as\n"
                 "// <length [0,∞]> is, so that a number that an animation combines is clamped to zero.\nextern const "
                 "uint64_t kCssPropertyNonNegative[bitsetWords(PrCssProperty_Count)];\n")
+    body.append("\n// Whether the property's grammar takes calc-size() (css-values-5/#calc-size), whose sizing keywords "
+                "and values\n// interpolate as calc-size()s do (css-values-5/#interpolate-calc-size).\nextern const "
+                "uint64_t kCssPropertyCalcSize[bitsetWords(PrCssProperty_Count)];\n")
     body.append("\n// Whether every SVG element has a presentation attribute of the property, spelled as the "
                 "property is\n// (SVG2/styling.html#PresentationAttributes).\nextern const uint64_t "
                 "kCssPropertyPresentation[bitsetWords(PrCssProperty_Count)];\n")
@@ -3536,6 +3546,26 @@ def emit_property_source(path, props, g, shorthands, values):
     body.append(bitset("extern const uint64_t "
                        "kCssPropertyNonNegative[bitsetWords(PrCssProperty_Count)]",
                        [nonnegative(name) for name in props], names=list(props)))
+
+    def reaches(tree, target, seen):
+        """Returns true if `tree` names the type `target`, through the types and properties that it names."""
+        for node in walk(tree):
+            if node.type == "type" and normalize_ref(node.value) == target:
+                return True
+            key = ("property", node.value) if node.type == "property" else \
+                ("type", normalize_ref(node.value)) if node.type == "type" else None
+            if key is not None and key in g.trees and key not in seen:
+                seen.add(key)
+                if reaches(g.trees[key], target, seen):
+                    return True
+        return False
+
+    def takes_calc_size(name):
+        tree = g.trees.get(("property", props[name].alias_of() or name))
+        return tree is not None and reaches(tree, "calc-size()", set())
+    body.append(bitset("extern const uint64_t "
+                       "kCssPropertyCalcSize[bitsetWords(PrCssProperty_Count)]",
+                       [takes_calc_size(name) for name in props], names=list(props)))
     missing = PRESENTATION - set(props)
     if missing:
         sys.exit("gen_css: presentation attributes of unknown properties: " + ", ".join(sorted(missing)))
