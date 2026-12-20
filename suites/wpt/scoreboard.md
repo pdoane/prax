@@ -1,12 +1,8 @@
-# WPT scoreboard
-
-What a plain run of each suite of tools/suite/wpt/wpt.py passes: of each module, the files complete
-or excused, the tests passed, and the rate. A plain run writes its suite's table, and a run of modules
-their rows; the diff of a change to it is what the change did.
+# wpt scoreboard
 
 ## accessibility
 
-| Module                                  | Files |     Tests | Passing |
+| Part                                    | Files |     Tests | Passing |
 |-----------------------------------------|------:|----------:|--------:|
 | accname                                 |   2/2 |      8/11 |   72.7% |
 | accname/name                            | 17/17 |   410/476 |   86.1% |
@@ -25,7 +21,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## css
 
-| Module                           |       Files |         Tests | Passing |
+| Part                             |       Files |         Tests | Passing |
 |----------------------------------|------------:|--------------:|--------:|
 | compat                           |       38/38 |       104/163 |   63.8% |
 | css/CSS2                         |       14/14 |          8/14 |   57.1% |
@@ -156,7 +152,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## dom
 
-| Module                           |     Files |         Tests | Passing |
+| Part                             |     Files |         Tests | Passing |
 |----------------------------------|----------:|--------------:|--------:|
 | dom                              |     11/12 |     1895/2056 |   92.1% |
 | dom/abort                        |       9/9 |         40/40 |  100.0% |
@@ -211,7 +207,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## encoding
 
-| Module                      |     Files |           Tests | Passing |
+| Part                        |     Files |           Tests | Passing |
 |-----------------------------|----------:|----------------:|--------:|
 | encoding                    |     50/50 |     11949/12042 |   99.2% |
 | encoding/legacy-mb-japanese |   482/482 |   447723/447723 |  100.0% |
@@ -223,7 +219,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## html
 
-| Module                                              |     Files |         Tests | Passing |
+| Part                                                |     Files |         Tests | Passing |
 |-----------------------------------------------------|----------:|--------------:|--------:|
 | apng                                                |       2/2 |           1/2 |   50.0% |
 | custom-elements                                     |     43/44 |       320/633 |   50.5% |
@@ -290,7 +286,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## infrastructure
 
-| Module                       |   Files |   Tests | Passing |
+| Part                         |   Files |   Tests | Passing |
 |------------------------------|--------:|--------:|--------:|
 | infrastructure               |     1/1 |     1/1 |  100.0% |
 | infrastructure/assumptions   |   11/11 |   25/27 |   92.5% |
@@ -308,7 +304,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## mathml
 
-| Module                     |   Files |     Tests | Passing |
+| Part                       |   Files |     Tests | Passing |
 |----------------------------|--------:|----------:|--------:|
 | mathml                     |     1/1 |     88/89 |   98.8% |
 | mathml/crashtests          | 114/114 |   114/114 |  100.0% |
@@ -318,7 +314,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## media-source
 
-| Module                         | Files |   Tests | Passing |
+| Part                           | Files |   Tests | Passing |
 |--------------------------------|------:|--------:|--------:|
 | media-source                   | 67/72 | 372/470 |   79.1% |
 | media-source/dedicated-worker  |   4/7 |    1/58 |    1.7% |
@@ -327,7 +323,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## mimesniff
 
-| Module               | Files |     Tests | Passing |
+| Part                 | Files |     Tests | Passing |
 |----------------------|------:|----------:|--------:|
 | mimesniff/media      |   1/1 |     42/42 |  100.0% |
 | mimesniff/mime-types |   2/2 | 1072/1939 |   55.2% |
@@ -336,7 +332,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## networking
 
-| Module                             |     Files |       Tests | Passing |
+| Part                               |     Files |       Tests | Passing |
 |------------------------------------|----------:|------------:|--------:|
 | FileAPI                            |       6/6 |     173/204 |   84.8% |
 | FileAPI/BlobURL                    |       2/2 |         1/3 |   33.3% |
@@ -400,7 +396,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## performance
 
-| Module                         |   Files |     Tests | Passing |
+| Part                           |   Files |     Tests | Passing |
 |--------------------------------|--------:|----------:|--------:|
 | hr-time                        |   13/13 |     47/52 |   90.3% |
 | navigation-timing              |   55/58 |   415/454 |   91.4% |
@@ -414,7 +410,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## svg
 
-| Module                 |     Files |     Tests | Passing |
+| Part                   |     Files |     Tests | Passing |
 |------------------------|----------:|----------:|--------:|
 | svg                    |       3/3 | 1749/1749 |  100.0% |
 | svg/animations         |   319/319 |   364/364 |  100.0% |
@@ -445,14 +441,14 @@ their rows; the diff of a change to it is what the change did.
 
 ## url
 
-| Module    | Files |      Tests | Passing |
+| Part      | Files |      Tests | Passing |
 |-----------|------:|-----------:|--------:|
 | url       | 49/49 | 9962/10036 |   99.2% |
 | **total** | 49/49 | 9962/10036 |   99.2% |
 
 ## wasm
 
-| Module             |   Files |         Tests | Passing |
+| Part               |   Files |         Tests | Passing |
 |--------------------|--------:|--------------:|--------:|
 | wasm/core          | 185/185 | 176215/176241 |   99.9% |
 | wasm/jsapi         |   79/84 |     1104/1322 |   83.5% |
@@ -463,7 +459,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## webaudio
 
-| Module                 |   Files |    Tests | Passing |
+| Part                   |   Files |    Tests | Passing |
 |------------------------|--------:|---------:|--------:|
 | webaudio               |     2/2 |  15/1173 |    1.2% |
 | webaudio/the-audio-api | 301/350 | 705/1774 |   39.7% |
@@ -471,7 +467,7 @@ their rows; the diff of a change to it is what the change did.
 
 ## xhr
 
-| Module       |   Files |    Tests | Passing |
+| Part         |   Files |    Tests | Passing |
 |--------------|--------:|---------:|--------:|
 | xhr          | 301/335 | 821/1432 |   57.3% |
 | xhr/formdata |   18/18 |    63/81 |   77.7% |

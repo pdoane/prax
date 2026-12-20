@@ -201,7 +201,6 @@ def main():
     # esctest's failures are counted, as a scoreboard counts them, and its errata record where esctest is wrong.
     results = corpus.Results(args, data, keys={case.key for _, part in parts for case in part},
                              requires_errata=False)
-    results.left = sum(1 for _, part in parts for case in part if corpus.selected(case.key, args.match)) - len(selected)
     cut = corpus.clip(args.match)
     skipped = 0
     for name, part in parts:

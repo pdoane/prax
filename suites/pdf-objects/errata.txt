@@ -29,6 +29,7 @@ pdf.js-links/ibwa-bad.pdf
     finds.
 
 pdf.js-links/issue13783.pdf
+qpdf/bad-content.pdf
 qpdf/issue-1503.pdf
     qpdf gives up on damaged objects and makes them null, then repairs the page tree around them: it drops the kids that
     are not pages, rewrites /Kids, /Count and /Parent, and sets a default /MediaBox. ISO 32000-2, 7.3.7, makes a

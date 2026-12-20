@@ -1,15 +1,18 @@
-"""The stress tests: the modules' stress programs, and the suites that run under the collector's stress.
+"""The stress tests: the slow tests, which ./dev.sh test, the fast loop, does not run.
 
-A stress test checks the engine's own invariants over more than a unit test holds: every point at which a fault can
-come, inputs made at random or damaged at every byte, or runs as long as their caller asks. It passes or fails, as a
-unit test does. A module's stress test is doctest's cases in stress_<module>[_<topic>].cpp, beside the module's unit
-tests, which pr_module_stress builds as <module>_stress and the unit tests do not run. `./dev.sh stress <module>`
-builds it and runs it.
+A stress test passes or fails, as a unit test does, and is one because it is slow: it walks every point at which a fault
+can come, inputs made at random or damaged at every byte, or runs as long as its caller asks, or it reads what the unit
+tests do not fetch, as a whole corpus. A module's stress test is doctest's cases in stress_<module>[_<topic>].cpp,
+beside the module's unit tests, which pr_module_stress builds as <module>_stress and the unit tests do not run. A tool's
+stress test is a unittest module, stress_<topic>.py, beside the tool's tests. `./dev.sh stress <name>` builds what a
+test runs, fetches what it reads, and runs it.
 """
 
 import argparse
+import sys
 
 from tools import dev
+from tools.fetch import checkouts as fetched
 
 
 class Stress:
@@ -46,11 +49,22 @@ def module(name, summary, others=()):
     return Stress(name, summary, (program, *others), run)
 
 
+def tool(name, summary, module, checkouts, harnesses):
+    """The stress test of a tool: the unittest module `module`, which reads the `checkouts` (tools/fetch/checkouts.py)
+    and drives the build's `harnesses`. Its arguments go to unittest, as -k names tests."""
+
+    def run(mode, args):
+        fetched.fetch(*checkouts)
+        return dev.run([sys.executable, "-m", module, *args], env=mode.environment(), check=False) == 0
+
+    return Stress(name, summary, harnesses, run)
+
+
 def gc(mode, args):
     """Runs a suite plainly and with lib/js collecting at every safepoint, and reports the cases that differ."""
     from tools.suite import commands
     if not args:
-        dev.fail("./dev.sh stress gc names a suite whose runner collects at every safepoint: test262 or a WPT suite")
+        dev.fail("./dev.sh stress gc names a suite whose runner collects at every safepoint: test262 or wpt")
     return commands.gc_stress(args[0], args[1:], mode)
 
 
@@ -67,6 +81,8 @@ STRESSES = [
            "killed at random", others=("storage_worker",)),
     module("mail", "the engine through each scenario with a fault at every command and every write of its store"),
     module("courier_mail", "Courier with the server cutting or refusing each command that it receives"),
+    tool("wpt-runner", "the WPT runner's tests that drive pr_shell against WPT's checkout and its server",
+         "tools.suite.wpt.stress_runner", ("wpt", "webfeatures"), ("pr_shell", "reftest")),
     Stress("gc", "a suite run plainly and with lib/js collecting at every safepoint, and the cases that differ",
            (), gc, named=True),
 ]

@@ -1,9 +1,6 @@
 # test262 scoreboard
 
-The cases that a plain run passes, by part of the suite, and the rate. The run writes this table, and
-the diff of a change to it is what the change did.
-
-| Part                                     |       Cases | Passing |
+| Part                                     |       Tests | Passing |
 |------------------------------------------|------------:|--------:|
 | annexB/built-ins                         |     241/241 |  100.0% |
 | annexB/language                          |     845/845 |  100.0% |
@@ -117,16 +114,3 @@ the diff of a change to it is what the change did.
 | language/types                           |     113/113 |  100.0% |
 | language/white-space                     |       67/67 |  100.0% |
 | **total**                                | 44694/44694 |  100.0% |
-
-112 cases left out for $262.agent: Waits on agents that run on threads of their own, each with its heap, which the harness does not start.
-28 cases left out for Intl.Era-monthcode: Waits on Temporal. Intl.Era-monthcode is the eras and month codes of Temporal's calendars.
-64 cases left out for ShadowRealm: Waits on ShadowRealm, a proposal that the standard has not taken yet.
-6713 cases left out for Temporal: Waits on Temporal. Intl.Era-monthcode is the eras and month codes of Temporal's calendars.
-89 cases left out for await-dictionary: Waits on await dictionaries (Promise.allKeyed), a proposal that the standard has not taken yet.
-24 cases left out for decorators: Waits on decorators, a proposal that the standard has not taken yet.
-35 cases left out for error-stack-accessor: Cut: an error's stack is its own property, which script may set to any value, as browsers keep it and as web code assigns it, where the proposal makes it an accessor of Error.prototype that takes only strings.
-5 cases left out for import-bytes: Waits on modules of bytes and of text, which the harness does not load.
-252 cases left out for import-defer: Waits on deferred module evaluation (import defer), a proposal that the standard has not taken yet.
-6 cases left out for import-text: Waits on modules of bytes and of text, which the harness does not load.
-251 cases left out for source-phase-imports: Waits on the source phase of imports (import source), a proposal that the standard has not taken yet.
-35 cases left out for tail-call-optimization: Cut: a proper tail call drops its caller's frame, which a stack trace would show, on every call in tail position. Code should opt in to that trade, as WebAssembly's return_call does, and portable JavaScript cannot rely on proper tail calls.

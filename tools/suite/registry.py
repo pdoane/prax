@@ -1,7 +1,7 @@
 """The suites: what each reads, the runner that drives it, and the harnesses that the runner needs.
 
 `./dev.sh suite <name>` fetches what a suite reads, builds, and runs it. A suite's data, its errata and its scoreboard,
-is under suites/, in the directory that its runner names.
+is under suites/<name>.
 """
 
 import os
@@ -14,10 +14,9 @@ class Suite:
     """A suite, which `summary` says in a line. `checkouts` are what it reads (tools/fetch/checkouts.py), and `corpus`
     the paths under third_party whose presence says that it is checked out. `runner` is the module that runs it and the
     arguments before the run's own, and `harnesses` the build's targets that the runner drives. `unsupported` says why
-    the suite cannot run on this platform, or is None if it can. `outcomes` is true if the runner writes each case's
-    outcome (corpus.outcomes), as every runner of a corpus does."""
+    the suite cannot run on this platform, or is None if it can."""
 
-    def __init__(self, name, summary, checkouts, corpus, runner, harnesses, unsupported=None, outcomes=True):
+    def __init__(self, name, summary, checkouts, corpus, runner, harnesses, unsupported=None):
         self.name = name
         self.summary = summary
         self.checkouts = checkouts
@@ -25,7 +24,6 @@ class Suite:
         self.runner = runner
         self.harnesses = harnesses
         self.unsupported = unsupported
-        self.outcomes = outcomes
 
     def ready(self, directory):
         """Returns true if the suite's corpus is checked out and its harnesses are built in `directory`."""
@@ -38,22 +36,9 @@ def reftest(name, summary, checkouts, corpus, harnesses=("reftest",)):
     return Suite(name, summary, checkouts, corpus, ("tools.suite.reftest", name), harnesses)
 
 
-def wpt(name, summary):
-    """A suite of web-platform-tests, run in pr_shell (tools/suite/wpt/wpt.py). The runner renders the SVG documents of
-    reftests with the reftest harness."""
-    return Suite(name + "-wpt", "WPT: " + summary, ("wpt", "webfeatures", "fonts"), ("wpt/.git",),
-                 ("tools.suite.wpt.wpt", name), ("pr_shell", "reftest"))
-
-
 SUITES = [
     Suite("css-parsing", "lib/css's tokenizer and parser against rust-cssparser's tests", ("cssparser",),
           ("cssparser/src",), ("tools.suite.css_parsing",), ("css_parsing",)),
-    wpt("css", "CSS"),
-    wpt("dom", "the node tree, events and input"),
-    wpt("encoding", "text encodings"),
-    wpt("html", "HTML"),
-    wpt("infrastructure", "the test harness itself"),
-    wpt("networking", "fetch, CORS and the network's protocols"),
     Suite("html-tokens", "lib/html's tokenizer against html5lib's tests", ("html5lib",), ("html5lib/tokenizer",),
           ("tools.suite.html_tokens",), ("html_tokens",)),
     Suite("html-tree", "lib/html's tree construction against WPT's html5lib trees", ("wpt",), ("wpt/.git",),
@@ -62,18 +47,9 @@ SUITES = [
           ("tools.suite.url_parsing",), ("url_parsing",)),
     Suite("unicode", "lib/unicode against the Unicode Character Database's and UTS #46's conformance files",
           ("unicode",), ("unicode/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
-    wpt("url", "URLs"),
-    wpt("mathml", "MathML"),
-    wpt("media-source", "Media Source Extensions"),
-    wpt("mimesniff", "MIME types and sniffing"),
-    wpt("performance", "performance timelines and timing"),
-    wpt("svg", "SVG"),
-    wpt("wasm", "WebAssembly"),
-    wpt("webaudio", "Web Audio"),
-    wpt("xhr", "XMLHttpRequest"),
-    wpt("accessibility", "the names and roles of the documents' semantic trees"),
-    Suite("wpt-runner", "the WPT runner's own tests, and the rulings of web_features.txt", ("wpt", "webfeatures"),
-          ("wpt/.git",), ("tools.suite.wpt.runner_tests",), ("pr_shell", "reftest"), outcomes=False),
+    # A run names the areas that it takes, every one unless it names some, as `./dev.sh suite wpt css`.
+    Suite("wpt", "web-platform-tests in pr_shell, by area: CSS, the DOM, HTML, SVG, MathML, networking and the rest",
+          ("wpt", "webfeatures", "fonts"), ("wpt/.git",), ("tools.suite.wpt.wpt",), ("pr_shell", "reftest")),
     Suite("intl-calendars", "lib/intl's calendars against ICU's dates, which compare intl records", (),
           ("intl-references/calendars",), ("tools.suite.intl.calendars",), ("intl_calendars",)),
     Suite("intl-collation", "lib/intl's collator against CLDR's root collation conformance files", ("cldr",),

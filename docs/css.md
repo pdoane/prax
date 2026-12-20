@@ -479,4 +479,4 @@ or elementary math also projects again the MathML elements below it.
   by the change of math-depth from the parent's. The scale reads the MATH table of the parent's first available font
   through the producer of styles (`CssFontMetric_ScriptPercentScaleDown`), so a style that scales reads font metrics.
 
-Suites: `css-parsing` (the tokenizer and consume algorithms, tested directly) and `css-wpt`.
+Suites: `css-parsing` (the tokenizer and consume algorithms, tested directly) and `wpt css`.

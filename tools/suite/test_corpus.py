@@ -1,4 +1,4 @@
-"""Tests of the runners' shared scoreboard: its rates and its table."""
+"""Tests of what the runners share: the scoreboard, the outcomes, the results, the errata and --match."""
 
 import argparse
 from contextlib import redirect_stdout
@@ -18,9 +18,9 @@ class ScoreboardTests(unittest.TestCase):
         self.assertEqual(corpus.pass_rate(0, 0), 100.0)
 
     def test_a_table_lines_up_its_columns(self):
-        lines = corpus.table(("Part", "Cases"), [("a", "1/2"), ("longer", "10/10")])
+        lines = corpus.table(("Part", "Tests"), [("a", "1/2"), ("longer", "10/10")])
         self.assertEqual(lines, [
-            "| Part   | Cases |",
+            "| Part   | Tests |",
             "|--------|------:|",
             "| a      |   1/2 |",
             "| longer | 10/10 |",
@@ -29,13 +29,47 @@ class ScoreboardTests(unittest.TestCase):
     def test_a_scoreboard_rates_each_part_and_ends_with_the_total(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(corpus, "SUITES", directory):
             data = corpus.Data("sample")
-            data.write_scoreboard([("one", 1, 2), ("two", 3, 3)])
+            data.write_scoreboard([corpus.Row("one", 1, 2, 2, 2), corpus.Row("two", 3, 3, 3, 3)])
             with open(data.path(corpus.SCOREBOARD), encoding="utf-8") as f:
                 text = f.read()
         self.assertTrue(text.startswith("# sample scoreboard\n"))
-        self.assertIn("| Part      | Cases | Passing |\n", text)
+        self.assertIn("| Part      | Tests | Passing |\n", text)
         self.assertIn("| one       |   1/2 |   50.0% |\n", text)
         self.assertTrue(text.endswith("| **total** |   4/5 |   80.0% |\n"))
+
+    def test_a_suite_whose_tests_come_in_files_counts_the_files_that_finished(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(corpus, "SUITES", directory):
+            data = corpus.Data("sample")
+            rows = [corpus.Row("css/a", 40, 40, 1, 1), corpus.Row("css/b", 1, 8, 1, 2)]
+            data.write_scoreboard(rows, files=True)
+            self.assertEqual(data.read_scoreboard(), rows)
+            with open(data.path(corpus.SCOREBOARD), encoding="utf-8") as f:
+                text = f.read()
+        self.assertIn("| Part      | Files | Tests | Passing |\n", text)
+        self.assertTrue(text.endswith("| **total** |   2/3 | 41/48 |   85.4% |\n"))
+
+    def test_a_scoreboard_with_sections_totals_each_section_apart(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(corpus, "SUITES", directory):
+            data = corpus.Data("sample")
+            rows = [corpus.Row("css/a", 3, 4, 1, 1, "css"), corpus.Row("css/b", 1, 4, 1, 1, "css"),
+                    corpus.Row("url", 1, 2, 1, 1, "url")]
+            data.write_scoreboard(rows, files=True)
+            self.assertEqual(data.read_scoreboard(), rows)
+            with open(data.path(corpus.SCOREBOARD), encoding="utf-8") as f:
+                text = f.read()
+        self.assertIn("## css\n\n| Part      | Files | Tests | Passing |\n", text)
+        self.assertIn("| **total** |   2/2 |   4/8 |   50.0% |\n\n## url\n", text)
+        self.assertTrue(text.endswith("| **total** |   1/1 |   1/2 |   50.0% |\n"))
+
+    def test_a_run_of_some_parts_replaces_their_rows_and_keeps_the_others(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(corpus, "SUITES", directory):
+            data = corpus.Data("sample")
+            data.write_scoreboard([corpus.Row("css/a", 3, 10, 1, 2), corpus.Row("css/a/deep", 1, 1, 1, 1),
+                                   corpus.Row("css/b", 5, 10, 2, 2)], files=True)
+            data.write_scoreboard([corpus.Row("css/a", 8, 10, 2, 2)], files=True,
+                                  covers=lambda part: part.startswith("css/a"))
+            self.assertEqual(data.read_scoreboard(), [corpus.Row("css/a", 8, 10, 2, 2),
+                                                      corpus.Row("css/b", 5, 10, 2, 2)])
 
 
 class OutcomeTests(unittest.TestCase):
@@ -102,7 +136,7 @@ class ResultsTests(unittest.TestCase):
     def test_a_case_that_fails_without_an_entry_fails_a_suite_that_requires_one(self):
         code, out = self.run_cases([("a:0", 1, 1, corpus.OK), ("a:1", 0, 1, corpus.OK)])
         self.assertEqual(code, 1)
-        self.assertIn("1 failing without an entry in the errata:\n  a:1    0/1    FAIL: why", out)
+        self.assertIn("1 failing without an entry in errata.txt:\n  a:1    0/1    FAIL: why", out)
 
     def test_a_scoreboard_suite_counts_its_failures(self):
         code, out = self.run_cases([("a:0", 0, 1, "TIMEOUT")], requires_errata=False)
@@ -132,6 +166,25 @@ class ResultsTests(unittest.TestCase):
         self.assertIn("part  2/2  100.0%   (1 recorded)", out)
         self.assertIn("1 to look at:\n  b:0 agrees now; drop its entry", out)
 
+    def test_the_summary_says_what_the_rows_do_not(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(corpus, "SUITES", directory):
+            os.makedirs(os.path.join(directory, "sample"))
+            for name, key in (("errata.txt", "a:0"), ("cut.txt", "b:0"), ("deferred.txt", "b:1"),
+                              ("skip.txt", "b:2")):
+                with open(os.path.join(directory, "sample", name), "w", encoding="utf-8") as f:
+                    f.write("%s\n    why.\n" % key)
+            args = argparse.Namespace(json=None, against=None, match=None, verbose=False, failures=False,
+                                      shaper=None, hinting=None)
+            results = corpus.Results(args, corpus.Data("sample"), keys={"a:0", "a:1", "b:0", "b:1", "b:2"})
+            out = io.StringIO()
+            with redirect_stdout(out), patch.object(corpus, "BUILD", "elsewhere"):
+                results.case("a:0", 0, part="part")
+                results.case("a:1", 1, part="part")
+                code = results.finish()
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "part  2/2  100.0%   (1 recorded)\n\nerrata.txt excuses 1 test\n"
+                                         "deferred.txt leaves out 1 test\nskip.txt leaves out 1 test\n")
+
     def test_a_void_run_fails_and_records_neither_its_scoreboard_nor_its_outcomes(self):
         with tempfile.TemporaryDirectory() as directory:
             written = os.path.join(directory, "outcomes.json")
@@ -155,6 +208,40 @@ class FuzzyTests(unittest.TestCase):
     def test_a_shift_other_than_a_pixel_is_refused(self):
         with self.assertRaises(SystemExit):
             corpus.fuzzy_shift("shift=2;maxDifference=0-2;totalPixels=0-90")
+
+
+class ErrataTests(unittest.TestCase):
+    def test_errata_entries_expand_their_keys(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "errata.txt")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write("# a comment\n\na.html:0,3-5\nb.html\n    One sentence\n    over two "
+                        "lines.\n\nc.html:2\n    Another.\n")
+            errata = corpus.read_errata(path)
+        self.assertEqual(sorted(errata),
+                         ["a.html:0", "a.html:3", "a.html:4", "a.html:5", "b.html", "c.html:2"])
+        self.assertEqual(errata["b.html"], "One sentence over two lines.")
+        self.assertEqual(errata["c.html:2"], "Another.")
+
+
+class MatchTests(unittest.TestCase):
+    def test_a_glob_without_an_index_names_files_or_directories(self):
+        self.assertTrue(corpus.selected("css-syntax/a.html:3", ["css-syntax"]))
+        self.assertTrue(corpus.selected("css-syntax/charset/b.html:0", ["css-syntax"]))
+        self.assertTrue(corpus.selected("css-syntax/a.html:3", ["css-syntax/a.html"]))
+        self.assertFalse(corpus.selected("css-syntax-x/a.html:3", ["css-syntax"]))
+        self.assertTrue(corpus.holds("css-syntax/charset/b.html", ["css-syntax/charset"]))
+        self.assertTrue(corpus.selected("template:43", ["template:4*"]))
+        self.assertFalse(corpus.selected("template:53", ["template:4*"]))
+
+    def test_several_globs_select_what_any_of_them_names(self):
+        match = ["css-syntax/a.html", "template:4*"]
+        self.assertTrue(corpus.selected("css-syntax/a.html:3", match))
+        self.assertTrue(corpus.selected("template:43", match))
+        self.assertFalse(corpus.selected("template:53", match))
+        self.assertTrue(corpus.holds("template", match))
+        self.assertFalse(corpus.holds("css-syntax/b.html", match))
+        self.assertTrue(corpus.selected("anything:1", None))
 
 
 if __name__ == "__main__":

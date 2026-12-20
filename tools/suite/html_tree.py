@@ -5,7 +5,7 @@ web-platform-tests carries the html5lib tree construction tests as .dat files. E
 it parses to, printed one node per line. The .html files beside them are wrappers that feed each case through a
 browser. The .dat files need no DOM API, so this runner reads them directly and compares the printed tree as text.
 The cases in the scripted_ files run scripts while they parse, and this harness has no script engine. The shell runs
-those files, as it runs every file, through the wrappers of the html-wpt suite.
+those files, as it runs every file, through the wrappers of the wpt suite's html area.
 
 If the corpus and the current spec disagree, the spec wins, and the case is recorded in suites/html-tree/errata.txt with
 the sentence that settles it. A recorded case that starts agreeing also fails, so an entry cannot outlive its reason.
@@ -21,7 +21,7 @@ import sys
 
 from tools.suite import corpus
 
-# The prefix of the files whose cases run scripts while they parse. The html-wpt suite runs them.
+# The prefix of the files whose cases run scripts while they parse. The wpt suite's html area runs them.
 SCRIPTED = "scripted_"
 
 # The sections that a test is written in. A line that starts with '#' may name one of them.

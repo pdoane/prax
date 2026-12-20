@@ -86,7 +86,6 @@ def run(name, harness, tests, parts, fetch):
             if not corpus.selected(key, args.match):
                 continue
             if index in left:
-                outcome.left += 1
                 continue
             outcome.case(key, 0 if index in disagreeing else 1, detail=disagreeing.get(index, ""), part=part)
     # The entries of the parts that the run took name cases among those parts' indices.

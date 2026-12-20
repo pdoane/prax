@@ -758,7 +758,6 @@ def main():
     cases = [c for c in every if data.runs(c.key, args.match)]
     if not cases:
         sys.exit("no cases matched %s" % corpus.described(args.match))
-    left = sum(1 for c in every if corpus.selected(c.key, args.match)) - len(cases)
     if args.list:
         print("%d cases" % len(cases))
         return 0
@@ -769,7 +768,6 @@ def main():
     # The suite's failures are counted, as a scoreboard counts them, and its errata record where the reference is wrong.
     # An entry names a case or a file, and is stale once every case that it covers passes.
     results = corpus.Results(args, data, keys={c.key for c in every}, requires_errata=False)
-    results.left = left
     entries = {}
     for case, answer in zip(cases, run(args.binary, cases, args.write, max(1, args.jobs),
                                    data.optional("render.txt"), corpus.text_backends(args))):
@@ -798,8 +796,7 @@ def main():
     for entry, fails in sorted(entries.items()):
         if not fails:
             results.look("%s passes; drop its entry" % entry)
-    rows = [(name, counted, count) for name, (counted, count, _) in sorted(results.parts.items())]
-    return results.finish(rows=rows)
+    return results.finish(sort=True)
 
 if __name__ == "__main__":
     sys.exit(main())

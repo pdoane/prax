@@ -787,7 +787,7 @@ CHECKOUTS = {
     "webref": lambda: [Git("webref", "https://github.com/w3c/webref.git", WEBREF_COMMIT, "ed/css", "ed/dfns",
                            "ed/elements", "ed/headings", "ed/ids", "ed/idl")],
     # web-platform-tests, the conformance corpus, whole: a suite's pages load from across it, and
-    # tools/suite/wpt/wpt.py's SUITES chooses the directories that each suite runs.
+    # tools/suite/wpt/wpt.py's AREAS chooses the directories that each area runs.
     "wpt": lambda: [Git("wpt", "https://github.com/web-platform-tests/wpt.git", WPT_COMMIT)],
     # servo/rust-cssparser, for css-parsing-tests.
     "cssparser": lambda: [Git("cssparser", "https://github.com/servo/rust-cssparser.git", CSSPARSER_COMMIT,
