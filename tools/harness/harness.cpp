@@ -225,6 +225,10 @@ HarnessCounters harnessCounters() {
     };
 }
 
+uint64_t harnessMemory() {
+    return processMemory();
+}
+
 HarnessCounters harnessSpent(const HarnessCounters& from, const HarnessCounters& to) {
     return HarnessCounters{
         to.instructions - from.instructions, to.cycles - from.cycles,

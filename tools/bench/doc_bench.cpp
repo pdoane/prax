@@ -2,11 +2,12 @@
 // presented the way a browser presents it, through a view and a compositor (pr/html_view.h), and prints the rows as
 // JSON.
 //
-// ./dev.sh bench long-doc runs this and records its rows. The page loads in one piece and parses in the event loop's
-// slices. Frames are paced at 60 per second, like a window's frames. Each frame runs the page's tasks for a while and
-// presents through the platform's GPU into a texture the size of the window. Meanwhile, whenever the layout thread
-// finishes a job, the page commits the scene that the job recorded to a compositor and starts the next job. Each job
-// takes about as long as its budget. No scripts run.
+// ./dev.sh bench long-doc runs this and records its rows, and ./dev.sh bench pdf-doc runs it on long PDFs: a page whose
+// file ends in .pdf loads as a PDF, which shows in the PDF viewer's document that the engine builds for it. The page
+// loads in one piece and parses in the event loop's slices. Frames are paced at 60 per second, like a window's frames.
+// Each frame runs the page's tasks for a while and presents through the platform's GPU into a texture the size of the
+// window. Meanwhile, whenever the layout thread finishes a job, the page commits the scene that the job recorded to a
+// compositor and starts the next job. Each job takes about as long as its budget. No scripts run.
 //
 // A measure is a number of samples. Its row gives what a typical sample cost on the process's CPUs, as harnessCounters
 // counts it, which is comparable from run to run. The row also gives the median and the worst time that a sample took,
@@ -24,16 +25,22 @@
 //   - restyle: a change to the root's font size, which restyles every element, through a read of a computed style at
 //     the end of the document, as a script that waits on a restyle of the document would do
 //   - resize: a frame in a viewport of another width, and back
+//   - select: a drag that selects across the window, each move with the frame that shows what it selected, and then
+//     a select all and its frame
+//   - semantics: the page's semantic tree made, with bounds, as a reader of the tree asks for it, with its node count
+//     and the memory that the process holds once it is made (harnessMemory)
 //
 // `--job-budget` sets about how long each job takes on the layout thread, in milliseconds (PrHtmlViewDesc::jobBudget).
 // `--restyle-threads` sets the number of threads that a restyle divides its work among
 // (PrDomAgentOptions::restyleThreads).
 //
-// Usage: doc_bench <page.html> [--pixel-ratio <pixels per px>] [--job-budget MS] [--restyle-threads N]
+// Usage: doc_bench <page.html | page.pdf> [--pixel-ratio <pixels per px>] [--job-budget MS] [--restyle-threads N]
 
+#include "pr/app_keymap.h"
 #include "pr/assert.h"
 #include "pr/compress_select.h"
 #include "pr/css_presentation.h"
+#include "pr/css_view.h"
 #include "pr/draw_fragment.h"
 #include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
@@ -46,6 +53,7 @@
 #include "pr/gpu_select.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
+#include "pr/html_semantics.h"
 #include "pr/html_view.h"
 #include "pr/image_select.h"
 #include "pr/layout_compositor.h"
@@ -53,6 +61,7 @@
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/net_null.h"
+#include "pr/semantic.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text_harfbuzz.h"
@@ -109,6 +118,14 @@ constexpr uint32_t kLinkSamples = 10;
 constexpr uint32_t kGeometrySamples = 10;
 constexpr uint32_t kRestyleSamples = 2;
 constexpr uint32_t kResizeSamples = 2;
+constexpr uint32_t kDragSamples = 30;
+constexpr uint32_t kSelectAllSamples = 2;
+
+// Where a drag that selects starts and ends in the window: from the first point that holds text below the top left of a
+// typical page's content, looking a step at a time down, to the bottom right of the window.
+constexpr PrVec2 kSelectFrom{120, 120};
+constexpr float kSelectStep = 8;
+constexpr PrVec2 kSelectTo{900, 740};
 
 // The milliseconds since the bench's first reading, on the system's clock, which the page runs on.
 double now() {
@@ -318,14 +335,14 @@ void row(bool& first, const char* name, double time, const char* rest, const Mea
     first = false;
 }
 
-// Prints a measure's row: the median and the worst time of its samples, and what a sample cost.
-void row(bool& first, const char* name, const Measure& measure) {
+// Prints a measure's row: the median and the worst time of its samples, the fields in `extra`, and what a sample cost.
+void row(bool& first, const char* name, const Measure& measure, const char* extra = "") {
     std::vector<double> sorted = measure.times;
     std::sort(sorted.begin(), sorted.end());
     double median = sorted.empty() ? 0 : sorted[sorted.size() / 2];
     double worst = sorted.empty() ? 0 : sorted.back();
-    char rest[96];
-    std::snprintf(rest, sizeof(rest), ", \"worst\": %.4f, \"samples\": %zu", worst, sorted.size());
+    char rest[192];
+    std::snprintf(rest, sizeof(rest), ", \"worst\": %.4f, \"samples\": %zu%s", worst, sorted.size(), extra);
     row(first, name, median, rest, &measure);
 }
 
@@ -403,7 +420,10 @@ int main(int argc, char** argv) {
     // The load, frame by frame.
     HarnessCounters loadFrom = harnessCounters();
     double started = now();
-    prHtmlPageBeginLoad(b.page, url, nullptr);
+    // A PDF loads as the PDF viewer's document, which the engine builds to show it.
+    bool pdf = std::filesystem::path(page).extension() == ".pdf";
+    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
+    prHtmlPageBeginLoad(b.page, url, pdf ? &headers : nullptr);
     prHtmlPageAppendLoad(b.page, source);
     prHtmlPageEndLoad(b.page);
     PrCssPresentation* presentation = prHtmlPagePresentation(b.page);
@@ -634,6 +654,74 @@ int main(int argc, char** argv) {
         resizes.sample([&] { frameNow(b, size); });
     }
     row(first, "resize", resizes);
+
+    // Selects text as a user drags down the window, a move a frame, from the first point down its left side where a
+    // press places a caret, and then selects all of it. A sample is a move and the frame that shows what it selected.
+    Measure drags;
+    PrDomSelection* selection = prDomDocumentSelection(document);
+    PrAppEvent pointer{.kind = PrAppEventKind_PointerMove, .pointer = {.clicks = 1}};
+    auto send = [&](PrAppEventKind kind, PrVec2 position) {
+        pointer.kind = kind;
+        pointer.pointer.position = position;
+        prHtmlViewEvent(b.view, &pointer);
+    };
+    PrVec2 from{kSelectFrom.x, kSelectFrom.y};
+    for (; from.y < kSelectTo.y; from.y += kSelectStep) {
+        send(PrAppEventKind_PointerMove, from);
+        send(PrAppEventKind_PointerDown, from);
+        bool caret = prDomSelectionRangeCount(selection) != 0;
+        send(PrAppEventKind_PointerUp, from);
+        if (caret)
+            break;
+    }
+    frameNow(b, extent);
+    send(PrAppEventKind_PointerDown, from);
+    frameNow(b, extent);
+    for (uint32_t i = 1; i <= kDragSamples; ++i) {
+        float t = float(i) / float(kDragSamples);
+        PrVec2 to{from.x + (kSelectTo.x - from.x) * t, from.y + (kSelectTo.y - from.y) * t};
+        drags.sample([&] {
+            send(PrAppEventKind_PointerMove, to);
+            frameNow(b, extent);
+        });
+    }
+    send(PrAppEventKind_PointerUp, kSelectTo);
+    frameNow(b, extent);
+    PrRawString dragged = prCssSelectionToString(selection);
+    char draggedText[64];
+    std::snprintf(draggedText, sizeof(draggedText), ", \"selected\": %zu", prRawStringView(&dragged).size);
+    prRawStringReset(&dragged);
+    row(first, "select drag", drags, draggedText);
+    Measure selectAll;
+    for (uint32_t i = 0; i < kSelectAllSamples; ++i) {
+        prDomSelectionRemoveAllRanges(selection);
+        frameNow(b, extent);
+        PrAppEvent key{.kind = PrAppEventKind_KeyDown, .modifiers = kPrAppPrimaryModifier, .keyboard = {.key = 'A'}};
+        selectAll.sample([&] {
+            prHtmlViewEvent(b.view, &key);
+            frameNow(b, extent);
+        });
+        key.kind = PrAppEventKind_KeyUp;
+        prHtmlViewEvent(b.view, &key);
+    }
+    PrRawString all = prCssSelectionToString(selection);
+    char allText[64];
+    std::snprintf(allText, sizeof(allText), ", \"selected\": %zu", prRawStringView(&all).size);
+    prRawStringReset(&all);
+    row(first, "select all", selectAll, allText);
+    prDomSelectionRemoveAllRanges(selection);
+    frameNow(b, extent);
+
+    // Makes the page's semantic tree.
+    PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
+    Measure semantics;
+    prHtmlViewFlush(b.view);
+    semantics.sample([&] { prHtmlSemanticsAppend(b.page, tree, kPrSemanticRoot, PrHtmlSemanticsFlag_Bounds); });
+    char counted[96];
+    std::snprintf(counted, sizeof(counted), ", \"nodes\": %u, \"memory\": %llu", prSemanticTreeNodeCount(tree),
+        static_cast<unsigned long long>(harnessMemory()));
+    row(first, "semantics", semantics.times[0], counted, &semantics);
+    prSemanticTreeDestroy(tree);
     printf("\n]\n");
     tearDown(b);
     return 0;

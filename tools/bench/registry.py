@@ -167,6 +167,10 @@ BENCHES = [
     Bench("long-doc", "a long specification in the browser example",
           ["doc_bench"], fetch=["docs", "fonts"], run=engine.long_doc, options=engine.long_doc_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "doc_bench.cpp")]),
+    Bench("pdf-doc", "long PDFs read through lib/pdf and shown in the browser's PDF viewer",
+          ["pdf_bench", "doc_bench", "pr_shell"], fetch=["docs", "fonts", "pdf_corpora"], run=engine.pdf_doc,
+          options=engine.pdf_doc_options, sources=[os.path.join(common.ROOT, "tools", "bench", name)
+                   for name in ("pdf_bench.cpp", "doc_bench.cpp")]),
     Bench("limits", "documents whose content multiplies or runs long",
           ["limits_bench"], fetch=["fonts"], run=engine.limits,
           sources=[os.path.join(common.ROOT, "tools", "bench", "limits_bench.cpp")]),
