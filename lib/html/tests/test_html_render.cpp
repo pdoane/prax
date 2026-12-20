@@ -8321,6 +8321,28 @@ TEST_CASE("the boxes of the top layer paint above every other box of the root's,
     CHECK(found[1] == byId(page, "a"));
 }
 
+TEST_CASE("a property that is not animatable neither animates nor transitions, whatever its style group") {
+    Page page("<style>@keyframes k { from { will-change: transform; contain: paint; direction: rtl; opacity: 0 } }"
+        " #a { width: 10px; height: 10px; animation: k 10s linear }"
+        " #t { width: 10px; height: 10px; transition: all 1s linear allow-discrete }"
+        " #t.c { will-change: transform; contain: paint; scroll-behavior: smooth; container-type: size; opacity: 0 }"
+        "</style><div id=a></div><div id=t></div>");
+    frame(page, 0);
+    CHECK(resolved(page, "a", PrCssProperty_Opacity) == "0");
+    CHECK(resolved(page, "a", PrCssProperty_WillChange) == "auto");
+    CHECK(resolved(page, "a", PrCssProperty_Contain) == "none");
+    CHECK(resolved(page, "a", PrCssProperty_Direction) == "ltr");
+    prDomElementSetAttribute(byId(page, "t"), "class", "c");
+    frame(page, 0);
+    frame(page, 100);
+    // A discrete transition would keep the old values to its midpoint.
+    CHECK(resolved(page, "t", PrCssProperty_Opacity) == "0.9");
+    CHECK(resolved(page, "t", PrCssProperty_WillChange) == "transform");
+    CHECK(resolved(page, "t", PrCssProperty_Contain) == "paint");
+    CHECK(resolved(page, "t", PrCssProperty_ScrollBehavior) == "smooth");
+    CHECK(resolved(page, "t", PrCssProperty_ContainerType) == "size");
+}
+
 TEST_CASE("a transition of display to none keeps the element rendered while its other transitions run") {
     Page page("<style>#t { width: 100px; height: 100px; opacity: 1; transition: opacity 1s linear, display 1s;"
         " transition-behavior: allow-discrete } #t.gone { display: none; opacity: 0 }"
