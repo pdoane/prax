@@ -469,7 +469,7 @@ PrLayoutNode checkRow(PrKit* kit, PrLayoutNode parent, const PrKitCheck& check, 
     if (rail) {
         // The knob eases along the track by its transform, which composites without a layout, and holds still at either
         // end.
-        float travel = prUiTween(k.ui, box, &kKitOwner, ChoiceStateKey_Knob, on ? 1.0f : 0.0f, kKnobMilliseconds, nullptr);
+        float travel = prUiTween(k.ui, box, &kKitOwner, ChoiceStateKey_Knob, on ? 1.0f : 0.0f, kKnobMilliseconds, 0, nullptr);
         const PrKitPalette& p = k.theme.palette;
         PrLayoutStyleIndex knob = kitStyle(k, GlyphBox{.width = kKnob, .height = kKnob}, GlyphFlex{},
             KitColors{.background = on ? p.accentText : p.text2}, KnobEffects{.travel = travel});

@@ -281,7 +281,9 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   declaration that departs from its library's default says so.
 - **One name, one type.** `PrX` and `pr_impl::X` are the same type. The only internal declaration that uses a public
   type's name is the base of its handle (`struct PrX : pr_impl::X {}`). A public enum, structure or typedef is used as
-  it is. An internal type with a different meaning gets a different name.
+  it is. An internal type with a different meaning gets a different name. A module's C++ layer names a class or a
+  structure for the C type that it is the C++ face of (`pr::UiBuilder` wraps `PrUiBuilder`), so the internal base of
+  such a handle takes another name.
 - **Handles.** A handle is a C opaque type whose base is the internal type, as in `struct PrSketch : Sketch {};`. It is
   declared once the internal type is complete, after the `pr_impl` block of the source or internal header that defines
   the type. Creation allocates the opaque type, so a handle converts to its internal type, and the object is returned

@@ -2148,6 +2148,40 @@ PrLayoutNode prLayoutNodeNextSibling(const PrLayoutTree* tree, PrLayoutNode node
     return layoutNodeName(t, layoutTreeNode(t, layoutNodeIndex(t, node)).next);
 }
 
+int32_t prLayoutNodeCompareOrder(const PrLayoutTree* tree, PrLayoutNode a, PrLayoutNode b) {
+    if (a == b)
+        return 0;
+    auto depthOf = [&](PrLayoutNode node) {
+        uint32_t depth = 0;
+        for (PrLayoutNode at = prLayoutNodeParent(tree, node); at != kPrLayoutNodeNone; at = prLayoutNodeParent(tree, at))
+            ++depth;
+        return depth;
+    };
+    uint32_t depthA = depthOf(a);
+    uint32_t depthB = depthOf(b);
+    // The deeper node rises to the other's depth, where meeting the other makes the other its ancestor.
+    PrLayoutNode x = a;
+    PrLayoutNode y = b;
+    for (; depthA > depthB; --depthA)
+        x = prLayoutNodeParent(tree, x);
+    for (; depthB > depthA; --depthB)
+        y = prLayoutNodeParent(tree, y);
+    if (x == y)
+        return a == x ? -1 : 1;
+    // Both rise until they are children of one node, whose order of children orders them.
+    while (prLayoutNodeParent(tree, x) != prLayoutNodeParent(tree, y)) {
+        x = prLayoutNodeParent(tree, x);
+        y = prLayoutNodeParent(tree, y);
+    }
+    if (prLayoutNodeParent(tree, x) == kPrLayoutNodeNone)
+        return 0;
+    for (PrLayoutNode at = prLayoutNodeNextSibling(tree, x); at != kPrLayoutNodeNone; at = prLayoutNodeNextSibling(tree, at)) {
+        if (at == y)
+            return -1;
+    }
+    return 1;
+}
+
 void prLayoutNodeSetStyle(PrLayoutTree* tree, PrLayoutNode node, PrLayoutStyleIndex style) {
     PR_ASSERT(!tree->frame.open);
     layoutTreeChangeStyle(tree, layoutNodeIndex(tree, node), style);

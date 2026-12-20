@@ -1036,7 +1036,7 @@ PrLayoutNode prKitTileImage(PrKit* kit, PrLayoutNode tile, PrKitImage image, PrK
     if (style.hoverZoom > 0) {
         static const char kOwner = 0;
         float target = prUiIsHovered(kit->ui, tile) ? 1.0f : 0.0f;
-        zoom = prUiTween(kit->ui, thumbnail, &kOwner, 0, target, kTileZoomMilliseconds, nullptr) * style.hoverZoom;
+        zoom = prUiTween(kit->ui, thumbnail, &kOwner, 0, target, kTileZoomMilliseconds, 0, nullptr) * style.hoverZoom;
     }
     // The thumbnail centers the image, so that it grows evenly past every edge.
     float percent = 100.0f * (1.0f + zoom);

@@ -161,7 +161,7 @@ void board(UiBuilder& ui, PrLayoutNode parent, Game& game, float cell) {
         bool cursor = i == game.cursor && !game.solved;
         PrColor fill = cursor ? kCursor : inWord && !game.solved ? kWord : kCell;
         UiElement c = ui.div(grid).relative().h(cell).bg(fill).borderR(1).borderB(1).borderColor(kCellLine)
-            .flexRow().itemsCenter().justifyCenter().cursorPointer().transition(120);
+            .flexRow().itemsCenter().justifyCenter().cursorPointer().transition().duration(120);
         if (cursor)
             c.shadow(0, 0, 0, 2, kCursorRing, true);
         else if (!game.solved)
@@ -187,7 +187,7 @@ void board(UiBuilder& ui, PrLayoutNode parent, Game& game, float cell) {
 
 // A clue of the list: its number and text, lit while it is the cursor's slot. Returns true if it was clicked.
 bool clueRow(UiBuilder& ui, PrLayoutNode list, const Slot& slot, bool current, bool crossing) {
-    UiElement row = ui.div(list).flexRow().gap(10).px(10).py(6).rounded(8).cursorPointer().transition(120);
+    UiElement row = ui.div(list).flexRow().gap(10).px(10).py(6).rounded(8).cursorPointer().transition().duration(120);
     if (current)
         row.bg(prColorWithAlpha(kAccent, 0.35f));
     else if (crossing)

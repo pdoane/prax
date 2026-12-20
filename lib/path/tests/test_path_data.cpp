@@ -1,5 +1,6 @@
 // Path data: paths written in the SVG path syntax.
 
+#include "pr/integer.h"
 #include "pr/path.h"
 #include "pr/path_data.h"
 #include "pr/string.h"
@@ -216,4 +217,37 @@ TEST_CASE("a cache gives the same path for the same data, parsed once, and anoth
     CHECK(other != first);
     CHECK(prPathId(other) != prPathId(first));
     prPathCacheDestroy(cache);
+}
+
+TEST_CASE("a collection frees the cache's paths that no clone shares, and keeps the same path for data in use") {
+    PrPathCache* cache = prPathCacheCreate();
+    PrPath* icon = prPathClone(prPathCacheFind(cache, "M0 0L10 10"));
+    uint64_t id = prPathId(icon);
+    // Data that changes in every frame, whose clone the next frame replaces.
+    PrPath* wire = nullptr;
+    String data;
+    for (uint32_t frame = 0; frame < 1000; ++frame) {
+        prPathDestroy(wire);
+        char digits[kPrU64TextMaxBytes];
+        data.assign("M0 0L").append(PrStringView{digits, prU64Format(frame, digits, 10)}).append(" 5");
+        wire = prPathClone(prPathCacheFind(cache, data));
+        CHECK(prPathCacheFind(cache, "M0 0L10 10") == prPathCacheFind(cache, "M0 0L10 10"));
+        prPathCacheCollect(cache);
+        CHECK(prPathCacheCount(cache) == 2);
+    }
+    CHECK(prPathVerbCount(wire) == 2);
+    // The clone kept the cache's path, which the same text finds without parsing it again.
+    CHECK(prPathId(prPathCacheFind(cache, "M0 0L10 10")) == id);
+    prPathDestroy(wire);
+    prPathCacheCollect(cache);
+    CHECK(prPathCacheCount(cache) == 1);
+    // A path that a find returns stays valid until the next collection, and a clone outlives its cache.
+    const PrPath* unkept = prPathCacheFind(cache, "M0 0L20 20");
+    CHECK(prPathVerbCount(unkept) == 2);
+    prPathCacheCollect(cache);
+    CHECK(prPathCacheCount(cache) == 1);
+    prPathCacheDestroy(cache);
+    CHECK(prPathVerbCount(icon) == 2);
+    CHECK(prPathId(icon) == id);
+    prPathDestroy(icon);
 }

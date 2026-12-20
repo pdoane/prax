@@ -71,7 +71,7 @@ UiElement labeledRow(UiBuilder& ui, PrLayoutNode parent, PrStringView label, boo
     UiElement line = ui.div(parent).flexRow().itemsBaseline().gap(12);
     UiElement cell = ui.div(line).w(190).shrink0().textSm().textColor(kTextDim);
     if (number)
-        cell.mono();
+        cell.fontMono();
     cell.text(label);
     return line;
 }
@@ -130,7 +130,7 @@ void pagePlurals(Features& f, UiBuilder& ui, PrLayoutNode page) {
         uint32_t count = prIntlPluralCategories(f.locale, types[t], list, PrIntlPluralCategory_Count);
         UiElement line = labeledRow(ui, categories, typeNames[t], false);
         for (uint32_t i = 0; i < count; ++i)
-            ui.div(line).mono().textSm().medium().text(prIntlPluralCategoryName(list[i]));
+            ui.div(line).fontMono().textSm().medium().text(prIntlPluralCategoryName(list[i]));
     }
     note(ui, categories, "A cardinal category agrees a count with its noun, as 1 file and 2 files. An ordinal "
         "category chooses a suffix, as 1st and 2nd. A language has from one category to all six.");
@@ -145,8 +145,8 @@ void pagePlurals(Features& f, UiBuilder& ui, PrLayoutNode page) {
     UiElement samples = section(ui, page, "Numbers");
     for (const char* sample : kSampleNumbers) {
         UiElement line = labeledRow(ui, samples, sample, true);
-        ui.div(line).w(80).mono().textSm().medium().text(categoryOf(f, PrIntlPluralType_Cardinal, sample));
-        ui.div(line).mono().textSm().textColor(kTextDim).text(categoryOf(f, PrIntlPluralType_Ordinal, sample));
+        ui.div(line).w(80).fontMono().textSm().medium().text(categoryOf(f, PrIntlPluralType_Cardinal, sample));
+        ui.div(line).fontMono().textSm().textColor(kTextDim).text(categoryOf(f, PrIntlPluralType_Ordinal, sample));
     }
     note(ui, samples, "Each number's cardinal category, then its ordinal category.");
 }

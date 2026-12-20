@@ -463,12 +463,12 @@ PrKitWrap kitTextWrap(const PrKit& kit, PrKitTextRole role, PrKitWrap wrap) {
 
 float kitHoverFactor(PrKit& kit, PrLayoutNode node) {
     bool over = prUiIsHovered(kit.ui, node) && (prUiFlags(kit.ui, node) & PrUiFlag_Disabled) == 0;
-    return prUiTween(kit.ui, node, &kKitOwner, KitStateKey_Hover, over ? 1.0f : 0.0f, over ? kHoverIn : kHoverOut, nullptr);
+    return prUiTween(kit.ui, node, &kKitOwner, KitStateKey_Hover, over ? 1.0f : 0.0f, over ? kHoverIn : kHoverOut, 0, nullptr);
 }
 
 float kitPressFactor(PrKit& kit, PrLayoutNode node) {
     bool down = prUiIsPressed(kit.ui, node, 0);
-    return prUiTween(kit.ui, node, &kKitOwner, KitStateKey_Press, down ? 1.0f : 0.0f, kPress, nullptr);
+    return prUiTween(kit.ui, node, &kKitOwner, KitStateKey_Press, down ? 1.0f : 0.0f, kPress, 0, nullptr);
 }
 
 PrVec2 kitExtent(const PrKit& kit, PrLayoutNode node) {

@@ -15,6 +15,8 @@
 #include "pr/raw_string.h"
 #include "pr/string_ops.h"
 
+#include "path/src/path.h"
+
 namespace pr_impl {
 
 namespace {
@@ -617,4 +619,32 @@ const PrPath* prPathCacheFind(PrPathCache* cache, PrStringView data) {
     cache->entries.push(PathCacheEntry{.text = prRawStringCopy(data), .hash = hash, .path = path});
     cache->index.insert(uint32_t(hash), cache->entries.count - 1);
     return path;
+}
+
+void prPathCacheCollect(PrPathCache* cache) {
+    RawArray<PathCacheEntry>& entries = cache->entries;
+    // A cache whose paths are all in use, as a stable view's icons are, frees none and keeps its index.
+    uint32_t first = 0;
+    while (first < entries.count && pathIsShared(entries.data[first].path))
+        ++first;
+    if (first == entries.count)
+        return;
+    uint32_t kept = first;
+    for (uint32_t i = first; i < entries.count; ++i) {
+        PathCacheEntry& entry = entries.data[i];
+        if (pathIsShared(entry.path)) {
+            entries.data[kept++] = entry;
+            continue;
+        }
+        prRawStringReset(&entry.text);
+        prPathDestroy(entry.path);
+    }
+    entries.count = kept;
+    cache->index.clear();
+    for (uint32_t i = 0; i < kept; ++i)
+        cache->index.insert(uint32_t(entries.data[i].hash), i);
+}
+
+uint32_t prPathCacheCount(const PrPathCache* cache) {
+    return cache->entries.count;
 }

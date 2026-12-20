@@ -201,7 +201,7 @@ void buildPalette(ElementEditor& editor) {
         icon(ui, row, kCommands[i].which, 14, kSecondary);
         body(ui.span(row).flex1()).text(kCommands[i].text);
         caption(ui.span(row)).textColor(kFaint).text(kCommands[i].category);
-        caption(ui.span(row)).textColor(kMuted).mono().text(kCommands[i].shortcut);
+        caption(ui.span(row)).textColor(kMuted).fontMono().text(kCommands[i].shortcut);
         if (row.clicked())
             ran = int32_t(i);
     }
@@ -424,7 +424,7 @@ void buildProjectPanel(ElementEditor& editor, PrLayoutNode parent) {
             UiElement header = panelHeader(ui, root, "PROJECT");
             iconButton(ui, header, {.which = PrIconKind_Plus, .size = 18});
             iconButton(ui, header, {.which = PrIconKind_Filter, .size = 18});
-            UiElement crumbs = bar(ui, root, kPanel, kRow, 4).borderB(1).borderColor(kLine).mono();
+            UiElement crumbs = bar(ui, root, kPanel, kRow, 4).borderB(1).borderColor(kLine).fontMono();
             constexpr PrStringView kSegments[] = {"Assets", "Models", "Textures"};
             for (uint32_t i = 0; i < 3; ++i) {
                 label(ui, crumbs, kSegments[i], i == 2 ? kText : kMuted);

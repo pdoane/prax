@@ -59,34 +59,16 @@ creates them, and interns its records (component_library.md, Records).
 
 ### Inheritance
 
-Inheritance is designed for the immediate-mode producer, not for the DOM, whose projection is retained, is under our
-control, and can supply records in any form. A component library declares its records over `lib/ui`, which routes
-input over the layout tree ([ui.md](ui.md)), so inheritance is a question for `lib/layout` and the producers that build
-its trees.
+`lib/layout` resolves no inheritance. A record holds computed values, so a node's record is all that layout reads of
+its style, and the producer gives each box the values that it inherits: the DOM's projection from its cascade, and
+`lib/ui`'s builder by giving an element its parent's font and color groups, changed by the text properties that the
+element sets ([ui.md](ui.md), Elements). A change to a value that descendants inherit reaches them as the producer
+gives them new records.
 
-- **The producer rebuilds the whole tree after any change or event**, so its cost is bounded by building and comparing
-  records, which are plain data, hashed and compared as bits.
-- **Styles are set late.** A reusable component builds a node, and its caller restyles the node afterward (for
-  example, giving a kit's button a border), so a node's style, and its parent's, may change at any point before
-  layout. Inheritance cannot be fixed when a node is created.
-- **Inheritance is by group.** Any group index of a record may be a value that means "the parent's group", which an
-  inherited kind takes by default. A late set replaces a whole group, never one property of it. Layout resolves the
-  values once, in a pass before it lays out, into one record per node, which everything that reads a node's style
-  reads. A node counts as changed if its resolved record changes, whether its own style or an ancestor's style caused
-  the change.
-- **Group boundaries follow what is set together.** A producer that sets a group states all of it, so properties that
-  callers set independently belong in different groups: the faces of a font apart from how text sits on lines, the
-  sizes of a box apart from its edges, and what a box paints apart from what lays it out. A record holds at most 16
-  groups (64 bytes), and the aim is about 8.
-- **Why not by property.** A mask of the fields that a node sets would let a node override one property and inherit
-  the rest of its group, but it tracks properties per node and merges groups to resolve them. It is the next step only
-  if real components are seen restating properties that they do not own, and boundaries that fit better come first.
-
-Two earlier prototypes bracket the design. The first inherited at construction, in tree order, so a style set later
-did not reach the nodes built before it. Tree-order construction was workable but often awkward. The second had two
-groups, one read by layout and one by painting, and no inheritance. It was fast, but every component set every
-property. Group-level inheritance aims at the second's speed without its restating. Once `lib/ui` runs real
-workloads, its cost is measured, and the second prototype's model is the fallback.
+**Group boundaries follow what is set together.** A producer that sets a group states all of it, so properties that
+callers set independently belong in different groups: the faces of a font apart from how text sits on lines, the sizes
+of a box apart from its edges, and what a box paints apart from what lays it out. A record holds at most 16 groups (64
+bytes), and the aim is about 8.
 
 ## Frames (`pr/layout_frame.h`)
 

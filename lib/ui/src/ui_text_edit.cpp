@@ -676,6 +676,14 @@ PrLayoutNode prUiTextEdit(PrUi* ui, const PrUiTextEditDesc* desc) {
     if (editor.changed)
         editor.showEdited();
     editor.storeSelection();
+    // The focused edit's selection is the window's, which the semantic tree holds. A password's text stays unread.
+    if (focused) {
+        PrStringView t = editor.text();
+        PrStringView selected{};
+        if (!editor.masked)
+            selected = PrStringView{t.data + editor.low(), editor.high() - editor.low()};
+        prUiSetTextSelection(ui, desc->control, PrUiTextSelection{editor.anchor, editor.caret}, selected);
+    }
 
     // The selection shows while the control has focus, and the caret while it has focus and blinks on.
     if (focused && editor.anchor != editor.caret) {

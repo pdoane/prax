@@ -70,7 +70,9 @@ them. Documents take the same events, so one host feeds native UI and documents 
 
 Retained state and tweens are kept on a node, identified by an owner and a key. The owner is an address that its
 library owns, so the keys of different libraries never collide. They are kept as long as every round asks for them,
-and the match carries them from round to round at no cost.
+and the match carries them from round to round at no cost. Content that comes and goes, such as a menu, animates by its presence
+(`prUiPresence`), a tween kept on a node that stays: the build creates the content while it moves in or out, and inert
+while it leaves, so that it takes no input and a portal gives focus back as it starts to leave.
 
 ## What libraries share
 
@@ -138,10 +140,15 @@ directly for content the library does not provide, such as a 3D viewport.
 
 ## Elements
 
-lib/ui's C++ layer (`pr/ui_element.h`) styles nodes directly, for views that a component library's widgets do not
-make, and composes with any library's widgets in one tree. A builder creates an element under a parent, and the
-element's chained calls write its style in the vocabulary of Tailwind CSS's utilities:
-`ui.div(row).flexRow().gap(8).px(12).rounded(6).bg(color)`.
+A builder (`pr/ui_builder.h`) styles nodes directly, for views that a component library's widgets do not make, and
+composes with any library's widgets in one tree. It creates an element under a parent and opens it, and each setter
+appends one op of the open element's style, named for the CSS property that it writes. A list of ops is a style kept as
+data, which a call appends at once, as bound or generated code passes styles. The builder is C, so that every language
+binds the same one.
+
+lib/ui's C++ layer (`pr/ui_element.h`) wraps a builder and adds no state: an element's chained calls append its ops in
+short calls, each named for the property or the common group of properties that it sets,
+`ui.div(row).flexRow().gap(8).px(12).rounded(6).bg(color)`, and each inlines to the same append as a setter from C.
 
 - **Immediate.** An element's node exists once `div` returns, so its chain asks about it as it goes: whether it was
   clicked, or is under the pointer (`hover`). Events are queries on nodes, as they are for widgets, and nothing runs
@@ -149,6 +156,14 @@ element's chained calls write its style in the vocabulary of Tailwind CSS's util
 - **Style is complete before children.** The builder turns an element's style into its record once the build creates
   its next element, or returns (`prUiDefer`). So an element's children inherit its text properties as CSS's do. An
   element styled again later opens again, and finds its record once more.
+- **Place.** An op may apply only where the element is first, last, odd or even among its siblings, or not first or
+  last, as CSS's structural pseudo-classes select (`e.notLast().mb(4)`, `PrUiWhere`). An element may give ops to each
+  of its children instead (`e.children().notFirst().roundedS(0)`), which follow the child's own and override them. So
+  a widget styles children that its callers create, as a group joins the buttons in it. What an element's children
+  inherit follows its place. Whether a child is the last is known only at the build's end, so a child takes its place
+  as the last if it was the last before. If another is the last now, the build's end styles the two again with no
+  transition, and builds again, in another round of the frame, what inherits a text property that changed. A memo's
+  kept root takes the ops of a new place with no build unless they change what its descendants inherit.
 - **Records.** An element's style is a part whose bytes are its properties in the order that its chain set them
   (component_library.md, Records). An element unchanged since the last frame costs one comparison.
 - **Motion.** A transition moves an element's colors, opacity and transform toward new values over a duration, through

@@ -75,17 +75,31 @@ uint32_t prPathDataSegmentAtLength(const PrPathDataCommand* PR_NULLABLE commands
 void prPathDataWrite(const PrPathDataCommand* PR_NULLABLE commands, uint32_t count, PrRawString* out);
 
 // A cache of the paths that path data describes, each parsed once and kept by the data's text, so that the same text
-// gives the same path, with the same id (prPathId), for as long as the cache lives. What a renderer derives from a path
-// it keys by the id, so drawing an icon's path from the cache in every frame reuses what was derived from it. A cache
-// is used from one thread.
+// gives the same path, with the same id (prPathId), while the cache keeps it. What a renderer derives from a path it
+// keys by the id, so drawing an icon's path from the cache in every frame reuses what was derived from it. A cache is
+// used from one thread.
+//
+// The cache owns its paths, and a collection (prPathCacheCollect) frees each one that no clone shares (prPathClone). A
+// path that a find returns stays valid until the next collection, so a user that keeps a path longer keeps a clone of
+// it, as a layout tree does of its content's paths. A clone keeps the cache's path too: while any clone lives, the same
+// text gives the same path, parsed once. A collection therefore bounds the cache by the paths in use, which a user
+// whose path data changes in every frame needs, and a cache that no one collects keeps every path until it is
+// destroyed.
 typedef struct PrPathCache PrPathCache;
 
-// Creates an empty cache, and destroys a cache with the paths that it parsed.
+// Creates an empty cache, and destroys a cache with the paths that it parsed. Clones of its paths outlive it.
 PrPathCache* prPathCacheCreate(void);
 void prPathCacheDestroy(PrPathCache* PR_NULLABLE cache);
 
 // Returns the path that `data` describes (prPathAppendData), which the cache parses on its first use and owns.
 const PrPath* prPathCacheFind(PrPathCache* cache, PrStringView data);
+
+// Frees each path of the cache that no clone shares, with its text. Cost: one pass over the cache's paths, and a
+// rebuild of its index if it frees any.
+void prPathCacheCollect(PrPathCache* cache);
+
+// Returns the number of paths that the cache holds, one for each text that it has parsed and still keeps.
+uint32_t prPathCacheCount(const PrPathCache* cache);
 
 #if defined(__cplusplus)
 }

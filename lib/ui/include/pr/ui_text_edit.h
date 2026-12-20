@@ -80,13 +80,6 @@ typedef struct PrUiTextEditDesc {
     PrColor16 caret;
 } PrUiTextEditDesc;
 
-// The selection of an edit: the bytes between the anchor, where it started, and the caret, where it ends. The caret is
-// at the anchor if nothing is selected.
-typedef struct PrUiTextSelection {
-    uint32_t anchor;
-    uint32_t caret;
-} PrUiTextSelection;
-
 // Creates the text node that shows the edit's text, applies the input that the current round routed to the edit's
 // control, and shows its selection and caret while the control has focus. Each change of the text is a gesture of its
 // own (prUiEdit). An input method's marked text is no gesture and no change until it commits. Requests frames while the

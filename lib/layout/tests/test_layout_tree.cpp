@@ -575,6 +575,21 @@ TEST_CASE("a node erased is named by nothing, even once another takes its place"
     CHECK(prLayoutNodeBoxes(f.tree, erased, PrLayoutCoordinates_Layout, nullptr, 0) == 0);
 }
 
+TEST_CASE("nodes compare in preorder, an ancestor first, and nodes of separate trees compare equal") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode first = f.element(root, block());
+    PrLayoutNode inner = f.text(first, "inner");
+    PrLayoutNode second = f.text(root, "second");
+    PrLayoutNode other = f.element(kPrLayoutNodeNone, block());
+    CHECK(prLayoutNodeCompareOrder(f.tree, inner, second) < 0);
+    CHECK(prLayoutNodeCompareOrder(f.tree, second, inner) > 0);
+    CHECK(prLayoutNodeCompareOrder(f.tree, first, inner) < 0);
+    CHECK(prLayoutNodeCompareOrder(f.tree, inner, root) > 0);
+    CHECK(prLayoutNodeCompareOrder(f.tree, second, second) == 0);
+    CHECK(prLayoutNodeCompareOrder(f.tree, other, second) == 0);
+}
+
 TEST_CASE("a node is found by its key, until the key moves or the node is erased") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());

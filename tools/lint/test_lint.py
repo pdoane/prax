@@ -701,6 +701,14 @@ class ModuleDependencies(unittest.TestCase):
                  'lib/path/tests/test_flatten.cpp': '#include "path/src/flatten.h"\n'}
         self.assertEqual(self.problems(cmake, files), [])
 
+    def test_a_harness_include_uses_what_the_harness_header_includes(self):
+        cmake = self.CMAKE + 'add_executable(path_tests lib/path/tests/test_flatten.cpp)\n' \
+                             'target_link_libraries(path_tests PRIVATE path geom)\n'
+        files = {'lib/path/src/path.cpp': '#include "pr/geom.h"\n',
+                 'tools/harness/geom_fixture.h': '#include "pr/geom.h"\n',
+                 'lib/path/tests/test_flatten.cpp': '#include "pr/path.h"\n#include "tools/harness/geom_fixture.h"\n'}
+        self.assertEqual(self.problems(cmake, files), [])
+
     def test_a_target_named_as_a_module_is_apart_from_its_library(self):
         cmake = ('pr_library(geom INCLUDE lib/geom/include lib/geom/src/geom.cpp)\n'
                  'pr_example(geom examples/geom/main.cpp)\n'
@@ -1149,6 +1157,7 @@ class ImplementationNames(unittest.TestCase):
         self.assertEqual(len(self.problems('// As lottie-web draws it.\n')), 1)
         self.assertEqual(len(self.problems('// Yoga and Taffy place it at the start.\n')), 2)
         self.assertEqual(len(self.problems('// Joined as Skia and Cairo join them.\n')), 2)
+        self.assertEqual(len(self.problems("// A shadow of Tailwind's scale (tailwindcss.com/docs/box-shadow).\n")), 2)
 
     def test_implementations_as_a_group(self):
         self.assertEqual(len(self.problems('// A whole turn is the identity, as browsers make it.\n')), 1)
