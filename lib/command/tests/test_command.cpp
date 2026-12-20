@@ -261,6 +261,62 @@ TEST_CASE("an entry point runs a command with no arguments and wants no result")
     prCommandRegistryDestroy(registry);
 }
 
+TEST_CASE("the state generation changes as commands change, run, or the application says that their states changed") {
+    Log log;
+    PrCommandRegistry* registry = prCommandRegistryCreate();
+    uint64_t state = prCommandRegistryStateGeneration(registry);
+    PrCommandDesc flip{
+        .id = "view.wrap",
+        .flags = PrCommandFlag_Checkable,
+        .run = [](void* PR_NULLABLE context, PrCommandCall*) {
+            Log* log = static_cast<Log*>(context);
+            log->checked = !log->checked;
+        },
+        .state = stateOf,
+        .context = &log,
+    };
+    prCommandRegistryAdd(registry, &flip);
+    PrCommandDesc ask{.id = "app.ask", .flags = PrCommandFlag_Query, .run = record, .context = &log};
+    prCommandRegistryAdd(registry, &ask);
+    CHECK(prCommandRegistryStateGeneration(registry) != state);
+
+    // A query changes nothing, and a disabled command does not run.
+    state = prCommandRegistryStateGeneration(registry);
+    uint64_t generation = prCommandRegistryGeneration(registry);
+    CHECK(prCommandRegistryRunDirect(registry, "app.ask") == PrStatus_Ok);
+    CHECK(prCommandRegistryStateGeneration(registry) == state);
+    CHECK(prCommandRegistryRunDirect(registry, "view.wrap") == PrStatus_Ok);
+    CHECK(prCommandRegistryState(registry, 0) == PrCommandStateFlag_Checked);
+    CHECK(prCommandRegistryStateGeneration(registry) != state);
+    state = prCommandRegistryStateGeneration(registry);
+    log.disabled = true;
+    CHECK(prCommandRegistryRunDirect(registry, "view.wrap") == PrStatus_InvalidState);
+    CHECK(prCommandRegistryStateGeneration(registry) == state);
+
+    // The application's model changed what the state function reports.
+    prCommandRegistryStateChanged(registry);
+    CHECK(prCommandRegistryStateGeneration(registry) != state);
+    CHECK(prCommandRegistryGeneration(registry) == generation);
+
+    // A deferred call may change the state as it ends.
+    PrCommandDesc hold{
+        .id = "test.hold",
+        .run = [](void* PR_NULLABLE context, PrCommandCall* call) {
+            static_cast<Log*>(context)->held = call;
+            prCommandCallDefer(call, nullptr, nullptr);
+        },
+        .context = &log,
+    };
+    prCommandRegistryAdd(registry, &hold);
+    PrCommandRequest request{.id = "test.hold"};
+    PrCommandCall* call = prCommandRegistryRun(registry, &request);
+    REQUIRE(call != nullptr);
+    state = prCommandRegistryStateGeneration(registry);
+    prCommandCallComplete(call);
+    CHECK(prCommandRegistryStateGeneration(registry) != state);
+    prCommandRegistryDestroy(registry);
+}
+
 TEST_CASE("a command fails a call with a status and a sentence, and gives an image result") {
     PrCommandRegistry* registry = prCommandRegistryCreate();
     PrCommandDesc fail{

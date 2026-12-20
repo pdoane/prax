@@ -81,6 +81,10 @@ void prAppKeymapDestroy(PrAppKeymap* PR_NULLABLE keymap);
 bool prAppKeymapBind(PrAppKeymap* keymap, PrStringView chord, PrStringView commandId, PrStringView context,
     PrAppKeyBindingKind kind);
 
+// Returns a number that changes whenever a binding is made, so that what shows a command's chord, as a kept build does,
+// knows when to show it again.
+uint64_t prAppKeymapGeneration(const PrAppKeymap* keymap);
+
 // Return the number of bindings, and the binding at `index`, in the order that they were made.
 uint32_t prAppKeymapCount(const PrAppKeymap* keymap);
 PrAppKeyBinding prAppKeymapBinding(const PrAppKeymap* keymap, uint32_t index);

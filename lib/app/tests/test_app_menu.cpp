@@ -29,6 +29,7 @@ PrCommandRegistry* registryOf(Menu& menu) {
     PrCommandDesc wrap{
         .id = "view.wrap",
         .title = "Wrap Lines",
+        .flags = PrCommandFlag_Checkable,
         .run = [](void* PR_NULLABLE context, PrCommandCall*) {
             Menu* menu = static_cast<Menu*>(context);
             menu->wrap = !menu->wrap;
