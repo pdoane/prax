@@ -6067,20 +6067,6 @@ void prUiRevealRect(PrUi* ui, PrLayoutNode node, PrLayoutRect rect, PrUiScrollBe
     revealRect(ui, node, rect, behavior);
 }
 
-void prUiFollowEnd(PrUi* ui, PrLayoutNode node) {
-    PR_ASSERT(ui->building);
-    PrLayoutScrollInfo info{};
-    bool laidOut = prLayoutNodeScrollInfo(ui->tree, node, &info) && info.scrollContainer;
-    if (laidOut && info.offset.y < info.range.bottom)
-        return;
-    // The content of this round is not measured yet, so the offset overshoots, and layout clamps it to the bottom of
-    // the range that the content then makes. An offset that already overshoots is left as it is.
-    PrLayoutScrollVec far{info.offset.x, INT32_MAX};
-    PrLayoutScrollVec offset = prLayoutNodeScroll(ui->tree, node);
-    if (offset.x != far.x || offset.y != far.y)
-        prLayoutNodeSetScroll(ui->tree, node, far);
-}
-
 void prUiSetSemantics(PrUi* ui, PrLayoutNode node, const PrSemanticNodeDesc* desc) {
     PR_ASSERT(ui->building && desc->role < PrSemanticRole_Count);
     UiSemantic& semantic = semanticSlot(ui, node);

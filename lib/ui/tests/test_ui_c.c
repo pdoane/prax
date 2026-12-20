@@ -1,6 +1,7 @@
 #include "pr/layout_query.h"
 #include "pr/ui.h"
 #include "pr/ui_builder.h"
+#include "pr/ui_virtual_list.h"
 
 int prTestUiCApi(void);
 int prTestUiBuilderCApi(void);
