@@ -774,9 +774,13 @@ constexpr PrCommandField kInspectParams[] = {
     },
     kWindowParam,
 };
+
+// Each of the semantic actions, by its name (prSemanticActionName).
 constexpr PrStringView kActions[] = {
-    "press", "focus", "setValue", "increment", "decrement", "expand", "collapse", "select", "scrollIntoView",
+    "press", "focus", "setValue", "increment", "decrement", "expand", "collapse", "select", "scrollIntoView", "showMenu",
 };
+static_assert(countOf(kActions) == kPrSemanticActionCount, "app.act takes each of the semantic actions");
+
 constexpr PrCommandField kActParams[] = {
     {.name = "address", .kind = PrCommandValueKind_String, .description = "The node's address, from app.inspect"},
     {.name = "role", .kind = PrCommandValueKind_String, .description = "The node's role, which with its name finds it in place of an address"},

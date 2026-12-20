@@ -506,6 +506,7 @@ PrLayoutNode prKitPopover(PrKit* kit, PrLayoutNode trigger, PrKitPopover popover
     OpenState& state = openOf(*kit, trigger);
     if (state.open && dismissed(*kit, state.portal, trigger))
         state.open = false;
+    prUiOpens(kit->ui, trigger, PrSemanticPopup_None, state.open);
     if (!state.open) {
         state.portal = kPrLayoutNodeNone;
         return kPrLayoutNodeNone;
@@ -632,6 +633,7 @@ PrLayoutNode prKitSelect(PrKit* kit, PrLayoutNode parent, PrKitSelect select, Pr
     PrSemanticNodeDesc combobox = prSemanticNodeDescDefault(PrSemanticRole_Combobox);
     combobox.value = select.label;
     combobox.states = expanded;
+    combobox.popup = PrSemanticPopup_Listbox;
     combobox.actions = PrSemanticActionFlag_Press | PrSemanticActionFlag_Expand | PrSemanticActionFlag_Collapse;
     prUiSetSemantics(ui, field.node, &combobox);
     prKitSpacer(kit, field.node, {});
@@ -712,8 +714,8 @@ PrLayoutNode prKitMenuBarItem(PrKit* kit, PrLayoutNode bar, PrKitMenuBarItem ite
         state.items[state.count++] = entry.node;
     if (open)
         state.open = entry.node;
-    PrSemanticStateFlags expanded = PrSemanticStateFlag_Expandable | (open ? PrSemanticStateFlag_Expanded : 0);
-    kitDeclare(k, entry.node, PrSemanticRole_MenuItem, {}, expanded, PrSemanticActionFlag_Press);
+    kitDeclare(k, entry.node, PrSemanticRole_MenuItem, {}, 0, PrSemanticActionFlag_Press);
+    prUiOpens(k.ui, entry.node, PrSemanticPopup_Menu, open);
     return entry.node;
 }
 
@@ -762,6 +764,8 @@ PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu me
 
 PrLayoutNode prKitTooltip(PrKit* kit, PrLayoutNode anchor, PrKitTooltip tooltip) {
     PrUi* ui = kit->ui;
+    // The tooltip's text describes the anchor, whether it shows or not.
+    prUiDescribes(ui, anchor, tooltip.text);
     if (!prUiIsHoveredFor(ui, anchor, kPrKitTooltipDelay) || prUiIsPressed(ui, anchor, 0))
         return kPrLayoutNodeNone;
     PrLayoutNode node = floating(*kit, anchor, floatKey(*kit, anchor, FloatKind_Tooltip, tooltip.key),

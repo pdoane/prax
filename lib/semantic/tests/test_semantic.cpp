@@ -119,6 +119,17 @@ TEST_CASE("semantic: roles and structure types have their standards' names, and 
     prSemanticTreeDestroy(tree);
 }
 
+TEST_CASE("semantic: a role's name may come from its content, and its children may be part of it") {
+    CHECK(prSemanticRoleNamedFromContent(PrSemanticRole_Link));
+    CHECK_FALSE(prSemanticRoleNamedFromContent(PrSemanticRole_Textbox));
+    // A link's content is reachable within it, while a button's and an image's are part of them.
+    CHECK_FALSE(prSemanticRoleChildrenPresentational(PrSemanticRole_Link));
+    CHECK(prSemanticRoleChildrenPresentational(PrSemanticRole_Button));
+    CHECK(prSemanticRoleChildrenPresentational(PrSemanticRole_Image));
+    CHECK(prSemanticRoleChildrenPresentational(PrSemanticRole_Slider));
+    CHECK_FALSE(prSemanticRoleChildrenPresentational(PrSemanticRole_Combobox));
+}
+
 TEST_CASE("semantic: a tree holds nodes and keys in reading order, with the descriptions of its nodes") {
     PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
     PrSemanticNodeDesc slider = prSemanticNodeDescDefault(PrSemanticRole_Slider);
@@ -139,8 +150,10 @@ TEST_CASE("semantic: a tree holds nodes and keys in reading order, with the desc
     CHECK(prSemanticTreeItem(tree, node, 0).key == 8);
     // A new description keeps the node's place and children.
     read.value = "25%";
+    read.placeholder = "None";
     prSemanticTreeNodeSetDesc(tree, node, &read);
     CHECK(prSemanticTreeNodeDesc(tree, node).value == "25%");
+    CHECK(prSemanticTreeNodeDesc(tree, node).placeholder == "None");
     CHECK(prSemanticTreeNodeDesc(tree, node).name == "Volume");
     CHECK(prSemanticTreeItemCount(tree, node) == 1);
     prSemanticTreeDestroy(tree);
@@ -175,15 +188,106 @@ TEST_CASE("semantic: a tree embeds another producer's tree below a node, which s
     prSemanticTreeDestroy(window);
 }
 
+TEST_CASE("semantic: a selection spans the text of keys and a value, and the writers end with it") {
+    PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
+    PrSemanticNodeDesc paragraph = prSemanticNodeDescDefault(PrSemanticRole_Paragraph);
+    paragraph.key = 1;
+    PrSemanticNode text = prSemanticTreeAppendNode(tree, kPrSemanticRoot, &paragraph);
+    prSemanticTreeAppendKey(tree, text, 2, "Two new", 0, PrRect{});
+    prSemanticTreeAppendKey(tree, text, 3, "messages", 0, PrRect{});
+    PrSemanticNodeDesc field = prSemanticNodeDescDefault(PrSemanticRole_Textbox);
+    field.key = 4;
+    field.value = "draft";
+    PrSemanticNode input = prSemanticTreeAppendNode(tree, kPrSemanticRoot, &field);
+
+    PrSemanticSelection out{};
+    CHECK(!prSemanticTreeSelection(tree, &out));
+    PrSemanticSelection across{
+        .anchor = PrSemanticTextPoint{.node = text, .key = 2, .offset = 4},
+        .focus = PrSemanticTextPoint{.node = text, .key = 3, .offset = 8},
+        .text = "new\nmessages",
+    };
+    prSemanticTreeSetSelection(tree, &across);
+    REQUIRE(prSemanticTreeSelection(tree, &out));
+    CHECK(out.text == "new\nmessages");
+    CHECK(out.focus.key == 3);
+
+    PrRawString outline = prRawStringEmpty();
+    PrSemanticWriteDesc desc{.root = kPrSemanticRoot};
+    prSemanticTreeWriteOutline(tree, &desc, &outline);
+    CHECK(prRawStringView(&outline) == "document\n"
+        "  paragraph @1\n"
+        "    \"Two new messages\"\n"
+        "  textbox = \"draft\" @4\n"
+        "selection \"new messages\" @2+4..@3+8\n");
+    prRawStringReset(&outline);
+
+    // A selection backward in a field's value runs from its anchor to its focus before it.
+    PrSemanticSelection caret{
+        .anchor = PrSemanticTextPoint{.node = input, .offset = 5},
+        .focus = PrSemanticTextPoint{.node = input, .offset = 2},
+        .text = "aft",
+    };
+    prSemanticTreeSetSelection(tree, &caret);
+    PrJsonWriter* writer = prJsonWriterCreate();
+    prSemanticTreeWriteJson(tree, &desc, writer);
+    CHECK(prJsonWriterText(writer) ==
+        R"({"role":"document","selection":{"text":"aft","anchor":"4+5","focus":"4+2"},"children":[)"
+        R"({"role":"paragraph","address":"1","children":["Two new messages"]},)"
+        R"({"role":"textbox","value":"draft","address":"4"}]})");
+    prJsonWriterDestroy(writer);
+
+    prSemanticTreeSetSelection(tree, nullptr);
+    CHECK(!prSemanticTreeSelection(tree, &out));
+    prSemanticTreeDestroy(tree);
+}
+
+TEST_CASE("semantic: an embedded tree's selection is the tree's, in the scope of the node that embeds it") {
+    PrSemanticTree* page = prSemanticTreeCreate(nullptr);
+    prSemanticTreeAppendKey(page, kPrSemanticRoot, 7, "Hello world", 0, PrRect{});
+    PrSemanticSelection word{
+        .anchor = PrSemanticTextPoint{.node = kPrSemanticRoot, .key = 7, .offset = 6},
+        .focus = PrSemanticTextPoint{.node = kPrSemanticRoot, .key = 7, .offset = 11},
+        .text = "world",
+    };
+    prSemanticTreeSetSelection(page, &word);
+
+    PrSemanticTree* window = prSemanticTreeCreate(nullptr);
+    PrSemanticNodeDesc box = prSemanticNodeDescDefault(PrSemanticRole_Document);
+    box.key = 40;
+    PrSemanticNode content = prSemanticTreeAppendNode(window, kPrSemanticRoot, &box);
+    PrSemanticPlacement placement{.scale = 1, .clip = PrRect{0, 0, 100, 100}};
+    prSemanticTreeAppendTree(window, content, page, &placement, 1);
+    prSemanticTreeDestroy(page);
+
+    PrSemanticSelection out{};
+    REQUIRE(prSemanticTreeSelection(window, &out));
+    CHECK(out.anchor.node == content);
+    CHECK(out.text == "world");
+    PrRawString point = prRawStringEmpty();
+    prSemanticTextPointFormat(window, out.focus, &point);
+    CHECK(prRawStringView(&point) == "40/7+11");
+    prRawStringReset(&point);
+    prSemanticTreeDestroy(window);
+}
+
 TEST_CASE("semantic: states and actions have names, and an action is found by its name") {
     CHECK(prSemanticStateName(PrSemanticStateFlag_Focusable) == "focusable");
     CHECK(prSemanticStateName(PrSemanticStateFlag_Ranged) == "ranged");
+    CHECK(prSemanticCurrentName(PrSemanticCurrent_None) == "");
+    CHECK(prSemanticCurrentName(PrSemanticCurrent_Page) == "page");
+    CHECK(prSemanticCurrentName(PrSemanticCurrent_Time) == "time");
+    CHECK(prSemanticSortName(PrSemanticSort_None) == "");
+    CHECK(prSemanticSortName(PrSemanticSort_Descending) == "descending");
+    CHECK(prSemanticPopupName(PrSemanticPopup_None) == "");
+    CHECK(prSemanticPopupName(PrSemanticPopup_Listbox) == "listbox");
     CHECK(prSemanticStateName(PrSemanticStateFlag_Checked | PrSemanticStateFlag_Checkable).size == 0);
-    for (uint32_t bit = 0; bit < 9; ++bit) {
+    for (uint32_t bit = 0; bit < kPrSemanticActionCount; ++bit) {
         PrSemanticActionFlags action = PrSemanticActionFlags(1u << bit);
         CHECK(prSemanticActionFromName(prSemanticActionName(action)) == action);
     }
     CHECK(prSemanticActionName(PrSemanticActionFlag_ScrollIntoView) == "scrollIntoView");
+    CHECK(prSemanticActionName(PrSemanticActionFlag_ShowMenu) == "showMenu");
     CHECK(prSemanticActionFromName("click") == 0);
 }
 
@@ -246,6 +350,64 @@ TEST_CASE("semantic: a tree is written as JSON, its nodes with their states, act
         R"("range":[0.5,0,1],"states":["focusable"],"actions":["increment","decrement"],"bounds":[10,20,100,20],)"
         R"("address":"5"}]})");
     prJsonWriterDestroy(writer);
+    prSemanticTreeDestroy(tree);
+}
+
+TEST_CASE("semantic: a node names the nodes that it controls and that are active in it by their addresses") {
+    PrSemanticNodeDesc root = prSemanticNodeDescDefault(PrSemanticRole_Application);
+    PrSemanticTree* tree = prSemanticTreeCreate(&root);
+    // An embedded producer's combobox, whose keys are its own, names its list and the list's active option.
+    PrSemanticNodeDesc frame = prSemanticNodeDescDefault(PrSemanticRole_Group);
+    frame.key = 9;
+    frame.scope = true;
+    PrSemanticNode embedded = prSemanticTreeAppendNode(tree, kPrSemanticRoot, &frame);
+    PrSemanticNodeDesc field = prSemanticNodeDescDefault(PrSemanticRole_Combobox);
+    field.name = "Fruit";
+    field.key = 1;
+    field.controls = 2;
+    field.activeDescendant = 3;
+    prSemanticTreeAppendNode(tree, embedded, &field);
+    PrSemanticNodeDesc list = prSemanticNodeDescDefault(PrSemanticRole_Listbox);
+    list.key = 2;
+    PrSemanticNode box = prSemanticTreeAppendNode(tree, embedded, &list);
+    PrSemanticNodeDesc option = prSemanticNodeDescDefault(PrSemanticRole_Option);
+    option.name = "Apple";
+    option.key = 3;
+    prSemanticTreeAppendNode(tree, box, &option);
+
+    PrSemanticWriteDesc all{.root = kPrSemanticRoot};
+    PrRawString out = prRawStringEmpty();
+    prSemanticTreeWriteOutline(tree, &all, &out);
+    CHECK(prRawStringView(&out) == "application\n"
+        "  group @9\n"
+        "    combobox \"Fruit\" @9/1 controls=@9/2 active=@9/3\n"
+        "    listbox @9/2\n"
+        "      option \"Apple\" @9/3\n");
+    prRawStringReset(&out);
+    PrJsonWriter* writer = prJsonWriterCreate();
+    PrSemanticWriteDesc one{.root = 2};
+    prSemanticTreeWriteJson(tree, &one, writer);
+    CHECK(prJsonWriterText(writer) ==
+        R"({"role":"combobox","name":"Fruit","address":"9/1","controls":"9/2","activeDescendant":"9/3"})");
+    prJsonWriterDestroy(writer);
+    PrSemanticAddress active{};
+    REQUIRE(prSemanticAddressParse("9/3", &active));
+    CHECK(prSemanticTreeNodeDesc(tree, prSemanticTreeFindAddress(tree, &active)).name == "Apple");
+    prSemanticTreeDestroy(tree);
+}
+
+TEST_CASE("semantic: an outline writes a control's placeholder after its value") {
+    PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
+    PrSemanticNodeDesc search = prSemanticNodeDescDefault(PrSemanticRole_Searchbox);
+    search.name = "Search";
+    search.value = "mail";
+    search.placeholder = "From or subject";
+    prSemanticTreeAppendNode(tree, kPrSemanticRoot, &search);
+    PrRawString out = prRawStringEmpty();
+    PrSemanticWriteDesc desc{.root = kPrSemanticRoot};
+    prSemanticTreeWriteOutline(tree, &desc, &out);
+    CHECK(prRawStringView(&out) == "document\n  searchbox \"Search\" = \"mail\" placeholder=\"From or subject\"\n");
+    prRawStringReset(&out);
     prSemanticTreeDestroy(tree);
 }
 

@@ -273,7 +273,7 @@ void semantics(void* context, PrAppSemanticsFn done, void* doneContext) {
     PrSemanticTree* tree = prSemanticTreeCreate(&root);
     prUiSemanticAppend(e.ui, kPrUiViewportMain, tree, kPrSemanticRoot);
     for (PrSemanticNode node = 0; node < prSemanticTreeNodeCount(tree) && e.view.canvas != kPrLayoutNodeNone; ++node) {
-        if (prSemanticTreeNodeDesc(tree, node).key != uint64_t(e.view.canvas))
+        if (prSemanticTreeNodeDesc(tree, node).key != prUiSemanticId(e.ui, e.view.canvas))
             continue;
         PrSemanticTree* page = prSemanticTreeCreate(nullptr);
         prHtmlSemanticsAppend(e.page, page, kPrSemanticRoot, PrHtmlSemanticsFlag_Bounds);
@@ -297,7 +297,7 @@ void act(void* context, const PrSemanticAddress* address, PrSemanticActionFlags 
     bool acted = false;
     if (address->scopeCount == 0)
         acted = prUiSemanticAct(e.ui, address->key, action, value);
-    else if (address->scopeCount == 1 && address->scopes[0] == uint64_t(e.view.canvas))
+    else if (address->scopeCount == 1 && address->scopes[0] == prUiSemanticId(e.ui, e.view.canvas))
         acted = prHtmlSemanticsAct(e.page, e.pageView, address->key, action, value, prClockNow(e.clock));
     if (acted && e.window != nullptr)
         prAppWindowRequestFrame(e.window);

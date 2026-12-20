@@ -210,8 +210,8 @@ typedef struct PrKitTooltip {
 
 // Shows the tooltip of `anchor` below it, once the pointer has rested on the anchor for kPrKitTooltipDelay
 // milliseconds, and returns the tooltip's panel: a row holding the text and the shortcut, after which the caller may
-// add its own content. Returns kPrLayoutNodeNone until then, and requests frames while waiting. The tooltip does not
-// intercept the pointer.
+// add its own content. Returns kPrLayoutNodeNone until then, and requests the frame at which the wait ends. The tooltip
+// does not intercept the pointer. Its text describes the anchor, whether it shows or not (prUiDescribes).
 PrLayoutNode prKitTooltip(PrKit* kit, PrLayoutNode anchor, PrKitTooltip tooltip);
 
 // ---------------------------------------------------------------------------------------------------------------------

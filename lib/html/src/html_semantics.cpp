@@ -914,6 +914,25 @@ uint64_t firstTextKey(const StructurePass& pass, PrDomNode* node) {
     return 0;
 }
 
+// Returns the key of the first element that `ids`, a list of ids that whitespace separates, names, or zero if it names
+// none, as aria-controls and aria-activedescendant name the elements that an element relates to.
+uint64_t referencedKey(const StructurePass& pass, PrStringView ids) {
+    for (size_t at = 0; at < ids.size;) {
+        while (at < ids.size && prAsciiIsSpace(ids.data[at]))
+            ++at;
+        size_t start = at;
+        while (at < ids.size && !prAsciiIsSpace(ids.data[at]))
+            ++at;
+        if (at == start)
+            break;
+        PrDomElement* target =
+            prDomNodeGetElementById(prDomDocumentAsNode(pass.document), PrStringView{ids.data + start, at - start});
+        if (target != nullptr)
+            return keyOf(asNode(target));
+    }
+    return 0;
+}
+
 // Fills in what a node of the element's type carries beyond its content.
 void describe(StructurePass& pass, const PrDomElement* element, PrSemanticNodeDesc& desc, RawArray<char>& name,
         RawArray<char>& title, PrRawString& uri) {
@@ -937,6 +956,13 @@ void describe(StructurePass& pass, const PrDomElement* element, PrSemanticNodeDe
                 desc.uri = PrStringView{};
             }
         }
+    }
+    desc.controls = referencedKey(pass, prDomElementGetAttribute(element, "aria-controls"));
+    // aria-activedescendant names one element, which its value is the id of.
+    PrStringView active = prDomElementGetAttribute(element, "aria-activedescendant");
+    if (active.size != 0) {
+        PrDomElement* target = prDomNodeGetElementById(prDomDocumentAsNode(pass.document), active);
+        desc.activeDescendant = target != nullptr ? keyOf(asNode(target)) : 0;
     }
     nameOf(pass, element, name);
     if (name.count != 0)
@@ -1079,6 +1105,8 @@ void describeState(const StructurePass& pass, const PrDomElement* element, PrSem
     }
     if (attributeIs(element, "aria-modal", "true"))
         states |= PrSemanticStateFlag_Modal;
+    if (attributeIs(element, "aria-orientation", "vertical"))
+        states |= PrSemanticStateFlag_Vertical;
     if (attributeIs(element, "aria-busy", "true"))
         states |= PrSemanticStateFlag_Busy;
 
@@ -1134,11 +1162,51 @@ void describeState(const StructurePass& pass, const PrDomElement* element, PrSem
         value = prHtmlSelectElementValue(select);
     if (!prRawStringIsNull(&value))
         desc.value = prRawStringView(&value);
+    // A text control's placeholder, or else aria-placeholder (html-aam-1.0/#att-placeholder).
+    bool hinted = area != nullptr || (input != nullptr && (typedInput(type) || type == PrDomInputType_Number));
+    PrStringView placeholder = hinted ? prDomElementGetAttribute(element, "placeholder") : PrStringView{};
+    if (placeholder.data == nullptr)
+        placeholder = prDomElementGetAttribute(element, "aria-placeholder");
+    desc.placeholder = placeholder;
     if (input != nullptr || area != nullptr) {
         if (!ranged && (textual || area != nullptr) && !domElementReadWrite(element))
             states |= PrSemanticStateFlag_ReadOnly;
     }
     desc.states = states;
+
+    // aria-sort's token is the order of a header cell's column or row. Another value, or none, leaves it unsorted.
+    if (desc.role == PrSemanticRole_ColumnHeader || desc.role == PrSemanticRole_RowHeader) {
+        PrStringView sort = prDomElementGetAttribute(element, "aria-sort");
+        for (uint8_t order = PrSemanticSort_Ascending; sort.size != 0 && order < PrSemanticSort_Count; ++order) {
+            if (prAsciiEqualsFold(sort, prSemanticSortName(order)))
+                desc.sort = order;
+        }
+    }
+
+    // aria-haspopup's token is the kind of popup that the element opens, true says a menu, and false says none. Any
+    // other value leaves the role's own: a combobox opens a listbox, and any other role none.
+    if (desc.role == PrSemanticRole_Combobox)
+        desc.popup = PrSemanticPopup_Listbox;
+    PrStringView popup = prDomElementGetAttribute(element, "aria-haspopup");
+    if (prAsciiEqualsFold(popup, "false"))
+        desc.popup = PrSemanticPopup_None;
+    if (prAsciiEqualsFold(popup, "true"))
+        desc.popup = PrSemanticPopup_Menu;
+    for (uint8_t kind = PrSemanticPopup_Menu; popup.size != 0 && kind < PrSemanticPopup_Count; ++kind) {
+        if (prAsciiEqualsFold(popup, prSemanticPopupName(kind)))
+            desc.popup = kind;
+    }
+
+    // aria-current's token is the kind of item that the element is the current one of. False and the empty value say
+    // that it is not, and any value that is no token says that it is, of no kind more specific.
+    PrStringView current = prDomElementGetAttribute(element, "aria-current");
+    if (current.size != 0 && !prAsciiEqualsFold(current, "false")) {
+        desc.current = PrSemanticCurrent_True;
+        for (uint8_t kind = PrSemanticCurrent_Page; kind < PrSemanticCurrent_Count; ++kind) {
+            if (prAsciiEqualsFold(current, prSemanticCurrentName(kind)))
+                desc.current = kind;
+        }
+    }
 
     // The actions of the node's role.
     PrSemanticActionFlags actions = 0;
