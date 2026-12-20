@@ -20,6 +20,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/date_time.h"
 #include "pr/string_view.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -71,6 +72,9 @@ PrTimeZoneOffset prTimeZoneOffset(PrTimeZone zone, int64_t time);
 
 // Returns a zone's offset from UTC at `time`, in seconds, which the zone's clock is ahead of UTC.
 int32_t prTimeZoneOffsetSeconds(PrTimeZone zone, int64_t time);
+
+// Returns the date and time that a zone's clock shows at `time`.
+PrDateTime prTimeZoneDateTime(PrTimeZone zone, PrTimeSystem time);
 
 // Writes the offsets that a zone's clock has when it shows `local` to `out`, the earlier moment's first, and returns
 // their number: one, two where the clock goes back and shows the time twice, or none where it skips the time.

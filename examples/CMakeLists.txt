@@ -256,6 +256,22 @@ target_link_libraries(ui_features PRIVATE prax::task_select)
 target_link_libraries(ui_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(ui_features PRIVATE prax::file prax::file_select prax::resource_select)
 
+# The Forma features: each of Forma's widgets on a page of its own, and its theme's tokens, in each scheme and density.
+pr_example(forma_features
+    forma_features/main.cpp
+    forma_features/pages.cpp
+    FONT_BUNDLES Plex
+)
+target_link_libraries(forma_features PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu
+                                             prax::gpu_select prax::font prax::font_bundle prax::layout
+                                             prax::forma prax::semantic prax::text prax::ui
+                                             prax::ui_cpp prax::core_cpp prax::task prax::date_time prax::clock
+                                             prax::texture)
+target_link_libraries(forma_features PRIVATE prax::text_select)
+target_link_libraries(forma_features PRIVATE prax::task_select)
+target_link_libraries(forma_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
+target_link_libraries(forma_features PRIVATE prax::file prax::file_select prax::resource_select)
+
 # The Studio Kit gallery: every widget of the kit, live, over a model of its own.
 pr_example(studio_gallery
     studio_gallery/main.cpp

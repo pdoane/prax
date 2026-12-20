@@ -115,7 +115,7 @@ void pageKeys(Features& f, Window& window, PrLayoutNode parent) {
     for (uint32_t i = 0; i < countOf(f.fields); ++i) {
         PrAppTextInputKind kind = PrAppTextInputKind(i);
         PrLayoutNode r = row(kit, fields);
-        line(kit, r, format("{:<9}", prAppTextInputKindName(kind)));
+        line(kit, r, format("{:<11}", prAppTextInputKindName(kind)));
         textField(kit, r, 100 + i, f.fields[i], prAppTextInputKindName(kind), kind);
     }
     note(kit, fields, "A mobile system or browser shows the keyboard of each kind. A password bypasses the input "

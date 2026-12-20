@@ -53,6 +53,9 @@ PrIntlNumber prIntlNumberFromString(PrStringView text);
 // Frees the number's digits, and makes it zero.
 void prIntlNumberReset(PrIntlNumber* number);
 
+// Returns the double nearest `number`.
+double prIntlNumberToDouble(const PrIntlNumber* number);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Digit options (ECMA-402 #sec-setnfdigitoptions)
 
@@ -214,6 +217,15 @@ void prIntlNumberFormatAppend(PrIntlNumberFormat* format, const PrIntlNumber* nu
 
 // Appends `value` as prIntlNumberFormatAppend appends the number of its exact value, prIntlNumberFromDouble's.
 void prIntlNumberFormatAppendDouble(PrIntlNumberFormat* format, double value, PrIntlFormatted* out);
+
+// Reads `text` as a number that a person writes for a format of decimals or percents, in standard notation, and writes
+// it to `out`, in place of what it held. The text is the number's digits, in the format's numbering system or ASCII,
+// with its decimal separator, or a full stop where the locale's separators are others, its group separators among the
+// integer digits, which the read skips, a minus or a plus sign, the locale's or ASCII, before or after the digits, and
+// a percent format's percent sign, between white space and marks of direction anywhere. A percent format's number is
+// the fraction that the text writes the percent of, with or without its sign. Returns false, leaving `out` as it was,
+// for text that is no such number.
+bool prIntlNumberFormatParse(const PrIntlNumberFormat* format, PrStringView text, PrIntlNumber* out);
 
 // Appends the range from `start` to `end`, numbers that are not NaN, formatted to `out` (ECMA-402
 // #sec-partitionnumberrangepattern), each part with the end of the range that it belongs to, or Shared. Two ends that

@@ -565,9 +565,9 @@ void buildStart(Browser& b, PrLayoutNode root) {
 }
 
 // Creates a row of the history page: the visit's time, and its title and site, which load the page, and a control that
-// removes the visit. A middle click or a click with the command modifier opens the page in a new tab. `offset` is the
-// local time zone's offset at the visit. Returns true if the user asked to remove the visit.
-bool historyRow(Browser& b, PrLayoutNode list, const Visit& visit, int32_t offset) {
+// removes the visit. A middle click or a click with the command modifier opens the page in a new tab. The time is as
+// the clock of `zone` shows it. Returns true if the user asked to remove the visit.
+bool historyRow(Browser& b, PrLayoutNode list, const Visit& visit, PrTimeZone zone) {
     PrLayoutNode row = prKitBox(b.kit, list, {.key = prHashString(visit.url, 0)}, {
         .direction = PrKitDirection_Row,
         .align = PrKitAlign_Center,
@@ -589,7 +589,7 @@ bool historyRow(Browser& b, PrLayoutNode list, const Visit& visit, int32_t offse
     PrStringView title = visit.title;
     PrStringView host = addressHost(url);
     PrStringView site = host.isEmpty() ? url : host;
-    prKitLabel(b.kit, link, {.text = historyTimeLabel(visit.time, offset)}, meta);
+    prKitLabel(b.kit, link, {.text = historyTimeLabel(visit.time, zone)}, meta);
     PrLayoutNode heading = prKitLabel(b.kit, link, {.text = title.isEmpty() ? site : title}, strong);
     prKitPlace(b.kit, heading, {.flex = PrKitFlex_Auto});
     prKitLabel(b.kit, link, {.text = title.isEmpty() ? url : site}, meta);
@@ -746,22 +746,20 @@ void buildHistory(Browser& b, PrLayoutNode root) {
     }
     PrTimeSystem now = prClockSystemNow(b.clock);
     PrTimeZone zone = b.localZone;
-    int32_t nowOffset = prTimeZoneOffsetSeconds(zone, prTimeSystemToUnixSeconds(now));
-    int64_t today = prDateTimeToDays(prDateTimeFromSystem(now, nowOffset));
+    int64_t today = prDateTimeToDays(prTimeZoneDateTime(zone, now));
     int64_t shownDay = INT64_MIN;
     String removing;
     PrKitTextStyle day{.role = PrKitTextRole_Heading};
     PrKitPlace dayPlace{.margin = {12, 0, 4, 0}};
     for (uint32_t i = 0; i < found.count() && i < kMaxHistoryRows; ++i) {
         const Visit& visit = b.history[found[i]];
-        int32_t offset = prTimeZoneOffsetSeconds(zone, prTimeSystemToUnixSeconds(visit.time));
-        int64_t visitDay = prDateTimeToDays(prDateTimeFromSystem(visit.time, offset));
+        int64_t visitDay = prDateTimeToDays(prTimeZoneDateTime(zone, visit.time));
         if (visitDay != shownDay) {
             shownDay = visitDay;
             PrLayoutNode label = prKitLabel(b.kit, list, {.text = historyDayLabel(visitDay, today)}, day);
             prKitPlace(b.kit, label, dayPlace);
         }
-        if (historyRow(b, list, visit, offset))
+        if (historyRow(b, list, visit, zone))
             removing = visit.url;
     }
     if (found.count() > kMaxHistoryRows)

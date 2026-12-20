@@ -1,5 +1,6 @@
 #include "pr/array.h"
 #include "pr/string.h"
+#include "pr/time_zone.h"
 
 #include "apps/browser/history.h"
 
@@ -81,9 +82,9 @@ TEST_CASE("a day is headed by its name near today, and by its weekday and date f
 
 TEST_CASE("a visit's time of day is local, on a 24-hour clock") {
     PrTimeSystem time = at(1768519800000.0);  // 2026-01-15 at 23:30 UTC
-    CHECK(historyTimeLabel(time, 0) == "23:30");
-    CHECK(historyTimeLabel(time, 2 * 3600) == "01:30");
-    CHECK(historyTimeLabel(time, -5 * 3600 - 1800) == "18:00");
+    CHECK(historyTimeLabel(time, prTimeZoneFromOffset(0)) == "23:30");
+    CHECK(historyTimeLabel(time, prTimeZoneFromOffset(2 * 60)) == "01:30");
+    CHECK(historyTimeLabel(time, prTimeZoneFromOffset(-5 * 60 - 30)) == "18:00");
 }
 
 TEST_CASE("the history survives being written and read back, and text that is not an array is refused") {

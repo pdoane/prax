@@ -54,8 +54,8 @@ selectors or the cascade. A client builds a tree of nodes, each styled by a reco
   nothing and reads no table.
 
 A producer fills a group, interns it with its `Intern` function or creates it, and interns or creates a record of the
-group indices. The DOM's projection interns its groups. A component library finds its groups by its own recipes,
-creates them, and interns its records (component_library.md, Records).
+group indices. The DOM's projection interns its groups. lib/ui's element builder interns the groups and records that an element's
+ops make (component_library.md, Records).
 
 ### Inheritance
 

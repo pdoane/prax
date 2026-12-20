@@ -4,6 +4,7 @@
 
 #include "pr/base.h"
 #include "pr/float16.h"
+#include "pr/string_view.h"
 #include "pr/vec.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -95,6 +96,11 @@ PR_CONSTEXPR PrColor prColorFromHex(uint32_t hex) {
     };
     return color;
 }
+
+// Reads `text` as a CSS hex color (css-color-4/#hex-notation): a "#" and then 3, 4, 6 or 8 hex digits of either case,
+// as #rgb, #rgba, #rrggbb or #rrggbbaa, with straight alpha. Writes the sRGB color to `out` and returns true, or
+// returns false and leaves `out` unchanged if `text` is not one.
+bool prColorFromHexText(PrStringView text, PrColor* PR_NONNULL out);
 
 // Returns the sRGB color that `hex` writes as 0xRRGGBBAA, with straight alpha, as CSS writes #RRGGBBAA.
 PR_CONSTEXPR PrColor prColorFromHexAlpha(uint32_t hex) {

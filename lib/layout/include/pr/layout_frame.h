@@ -91,6 +91,11 @@ uint32_t prLayoutTreeFrameRoots(const PrLayoutTree* tree, PrLayoutNode* PR_NULLA
 // Returns the parent that a node was created under in the open frame, or none for a node created with none.
 PrLayoutNode prLayoutTreeFrameParent(const PrLayoutTree* tree, PrLayoutNode node);
 
+// Writes up to `capacity` of the children that the open frame has created under `node`, a node that it created, to
+// `out`, in their order. Returns the number of children. The cost is the node's committed children while the frame
+// keeps them in order, and the creations after the node's own otherwise.
+uint32_t prLayoutTreeFrameChildren(const PrLayoutTree* tree, PrLayoutNode node, PrLayoutNode* PR_NULLABLE out, uint32_t capacity);
+
 // Returns the place of `node` among the open frame's creations, counting those continued by a keep
 // (prLayoutTreeFrameKeepChildren), or kPrLayoutFrameNotCreated if the frame has not created it. The frame creates in
 // preorder, so the nodes that it creates under a node while it creates the node's children follow the node.

@@ -158,6 +158,10 @@ int32_t prTimeZoneOffsetSeconds(PrTimeZone zone, int64_t time) {
     return prTimeZoneOffset(zone, time).seconds;
 }
 
+PrDateTime prTimeZoneDateTime(PrTimeZone zone, PrTimeSystem time) {
+    return prDateTimeFromSystem(time, prTimeZoneOffsetSeconds(zone, prTimeSystemToUnixSeconds(time)));
+}
+
 uint32_t prTimeZoneLocalOffsets(PrTimeZone zone, int64_t local, int32_t out[PR_NONNULL 2]) {
     // The offsets a day before and after bound those that the clock may have at `local`, as no zone of the database
     // changes its offset twice within two days. Each is the clock's at `local` if the moment that it gives has it.

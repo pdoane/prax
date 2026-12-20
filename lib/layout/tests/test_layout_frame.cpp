@@ -119,6 +119,41 @@ TEST_CASE("a frame's insertion makes one node, and every node after it keeps its
     CHECK(verified(f.tree));
 }
 
+TEST_CASE("a frame answers the children that it created under a node, in order, whether or not they changed") {
+    Fixture f;
+    // Whether the frame's children of `list` are `rows`, in order.
+    auto childrenAre = [&](PrLayoutNode list, const Array<PrLayoutNode>& rows) {
+        PrLayoutNode out[8] = {};
+        uint32_t count = prLayoutTreeFrameChildren(f.tree, list, out, 8);
+        if (count != rows.count())
+            return false;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (out[i] != rows[i])
+                return false;
+        }
+        return true;
+    };
+    // The list is new, and its rows with it.
+    const Item firstItems[] = {{1, "a"}, {2, "b"}, {3, "c"}};
+    ListFrame first = declareList(f, firstItems);
+    CHECK(childrenAre(first.list, first.rows));
+    layOut(f);
+    // The rows again, in their order.
+    ListFrame again = declareList(f, firstItems);
+    CHECK(childrenAre(again.list, again.rows));
+    layOut(f);
+    // A row less at the end, which leaves the others in their order.
+    const Item fewerItems[] = {{1, "a"}, {2, "b"}};
+    ListFrame fewer = declareList(f, fewerItems);
+    CHECK(childrenAre(fewer.list, fewer.rows));
+    layOut(f);
+    // The rows in another order, and one new.
+    const Item movedItems[] = {{2, "b"}, {4, "d"}, {1, "a"}};
+    ListFrame moved = declareList(f, movedItems);
+    CHECK(childrenAre(moved.list, moved.rows));
+    layOut(f);
+}
+
 TEST_CASE("keyed rows follow their keys through an insertion, a removal and a reorder") {
     Fixture f;
     const Item firstItems[] = {{1, "a"}, {2, "b"}, {3, "c"}};

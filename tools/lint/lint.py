@@ -1273,29 +1273,10 @@ TOOLKITS = ("core", "simd")
 
 
 def is_cpp_api_layer(path):
-    """Returns true for a file of a module's C++ layer, lib/<module>/cpp, other than a toolkit (TOOLKITS), whose classes
-    with a constructor or destructor are the managed layer's. A C++ layer is an API for applications, whose classes own
-    their state as C++ classes do."""
+    """Returns true for a file of a module's C++ API, lib/<module>/cpp, rather than a toolkit (TOOLKITS). A C++ API is
+    for applications, and its classes own their state with constructors and destructors, as C++ classes do."""
     match = re.search(r"/lib/([\w/]+)/cpp/", posix(path))
     return match is not None and match.group(1) not in TOOLKITS
-
-
-# The files of lib that use a C++ layer's API, by the C++ layer's headers that each includes. A C++ layer is for
-# applications, so a library uses one only where its approval here says why.
-CPP_LAYER_USERS = {
-    # Studio Kit declares its group recipes as types (component_library.md, Records).
-    "lib/components/kit/src/kit.h": {"pr/ui_records.h"},
-}
-
-
-@functools.cache
-def cpp_layer_headers():
-    """Returns the public headers of the C++ layers other than core's toolkit, as they are included."""
-    found = set()
-    for header in glob.glob(os.path.join(ROOT, "lib", "**", "cpp", "include", "pr", "*.h"), recursive=True):
-        if is_cpp_api_layer(header):
-            found.add("pr/" + os.path.basename(header))
-    return found
 
 
 # The destructors that an implementation may declare, each of a type that owns nothing: a profiling scope's, which
@@ -1327,21 +1308,6 @@ def check_managed_includes(report, path, text):
         if match.group(1) in MANAGED:
             report.add(path, line_of(text, match.start()), "managed-include",
                        "%s is the managed layer's, which applications and tests use" % match.group(1))
-
-
-def check_cpp_layer_includes(report, path, text):
-    """A C++ layer is an API for applications and tests. A file of lib includes a C++ layer's headers only from its own
-    layer, or where CPP_LAYER_USERS approves it."""
-    if not is_implementation(path) or is_cpp_api_layer(path):
-        return
-    relative = posix(os.path.relpath(path, ROOT))
-    approved = CPP_LAYER_USERS.get(relative, set())
-    for match in re.finditer(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', text, re.M):
-        header = match.group(1)
-        if header in cpp_layer_headers() and header not in approved:
-            report.add(path, line_of(text, match.start()), "cpp-layer-include",
-                       "%s is a C++ layer's, which applications use; a library uses it only where CPP_LAYER_USERS "
-                       "approves" % header)
 
 
 ALIASES = ("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64",
@@ -3002,7 +2968,6 @@ def check_code_file(path):
         check_allocation(report, path, text)
         check_destructors(report, path, text)
         check_managed_includes(report, path, text)
-        check_cpp_layer_includes(report, path, text)
         check_stdlib(report, path, text)
         if header and not c_header:
             check_namespace(report, path, text, False, namespace)

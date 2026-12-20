@@ -41,7 +41,7 @@ String grouped(const Courier& c, uint64_t number) {
 }
 
 PrDateTime localTime(const Courier& c, PrTimeSystem time) {
-    return prDateTimeFromSystem(time, prTimeZoneOffsetSeconds(c.formats.zone, prTimeSystemToUnixSeconds(time)));
+    return prTimeZoneDateTime(c.formats.zone, time);
 }
 
 void destroyFormats(Formats& f) {

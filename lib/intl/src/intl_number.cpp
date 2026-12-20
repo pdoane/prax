@@ -117,6 +117,98 @@ bool parseDecimal(PrStringView text, IntlDecimal* out) {
     return true;
 }
 
+// Returns the size of a mark that sets the direction of text, which a locale's signs carry and a parse skips, at the
+// start of `text`, or zero.
+size_t directionMarkAt(PrStringView text) {
+    uint32_t codePoint = 0;
+    size_t size = prWtf8Decode(text, 0, &codePoint);
+    return codePoint == 0x200e || codePoint == 0x200f || codePoint == 0x061c ? size : 0;
+}
+
+// A symbol that a parse reads: its text without the marks of direction that it carries.
+struct ParseSymbol {
+    char text[16];
+    size_t size;
+};
+
+// Returns `symbol` without its marks of direction.
+ParseSymbol parseSymbolOf(PrStringView symbol) {
+    ParseSymbol out = {};
+    while (symbol.size > 0) {
+        size_t mark = directionMarkAt(symbol);
+        uint32_t codePoint = 0;
+        size_t size = mark != 0 ? mark : max<size_t>(prWtf8Decode(symbol, 0, &codePoint), 1);
+        if (mark == 0 && out.size + size <= sizeof(out.text)) {
+            prMemCopy(out.text + out.size, symbol.data, size);
+            out.size += size;
+        }
+        symbol = prStringFrom(symbol, size);
+    }
+    return out;
+}
+
+// Returns the size of `symbol` at the start of `text`, or zero if it is not there or is empty.
+size_t symbolAt(PrStringView text, const ParseSymbol& symbol) {
+    PrStringView view{symbol.text, symbol.size};
+    return symbol.size != 0 && prStringStartsWith(text, view) ? symbol.size : 0;
+}
+
+// The symbols that a parse reads in a format's locale, without their marks of direction.
+struct ParseSymbols {
+    ParseSymbol decimal;
+    ParseSymbol group;
+    ParseSymbol minus;
+    ParseSymbol plus;
+    ParseSymbol percent;
+    bool stop;                      // a full stop is a decimal separator too, as the locale's are others
+};
+
+// Returns the size of a decimal separator at the start of `text`, or zero.
+size_t decimalAt(PrStringView text, const ParseSymbols& symbols) {
+    if (size_t size = symbolAt(text, symbols.decimal))
+        return size;
+    return symbols.stop && text.size > 0 && text.data[0] == '.' ? 1 : 0;
+}
+
+// Returns the size of a sign at the start of `text`, the locale's or ASCII or U+2212 MINUS SIGN, and writes whether it
+// is a minus sign to `negative`, or returns zero.
+size_t signAt(PrStringView text, const ParseSymbols& symbols, bool* negative) {
+    *negative = true;
+    if (size_t size = symbolAt(text, symbols.minus))
+        return size;
+    if (prStringStartsWith(text, "-"))
+        return 1;
+    if (prStringStartsWith(text, "\xe2\x88\x92"))
+        return 3;
+    *negative = false;
+    if (size_t size = symbolAt(text, symbols.plus))
+        return size;
+    return prStringStartsWith(text, "+") ? 1 : 0;
+}
+
+// Returns the size of a percent sign at the start of `text`, the locale's or ASCII, or zero.
+size_t percentAt(PrStringView text, const ParseSymbols& symbols) {
+    if (size_t size = symbolAt(text, symbols.percent))
+        return size;
+    return prStringStartsWith(text, "%") ? 1 : 0;
+}
+
+// Returns the value of the decimal digit at the start of `text`, an ASCII digit or one of `numbering`'s, and writes its
+// size to `size`, or returns -1.
+int32_t digitAt(PrStringView text, PrNumberingSystem numbering, size_t* size) {
+    uint32_t codePoint = 0;
+    *size = prWtf8Decode(text, 0, &codePoint);
+    if (*size == 0)
+        return -1;
+    if (codePoint >= '0' && codePoint <= '9')
+        return int32_t(codePoint - '0');
+    for (int32_t d = 0; d < 10 && numbering < kIntlNumberingSystemCount; ++d) {
+        if (kIntlNumberingDigits[numbering][d] == codePoint)
+            return d;
+    }
+    return -1;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -198,6 +290,28 @@ PrIntlNumber prIntlNumberFromString(PrStringView text) {
 void prIntlNumberReset(PrIntlNumber* number) {
     prRawStringReset(&number->digits);
     *number = {};
+}
+
+double prIntlNumberToDouble(const PrIntlNumber* number) {
+    if (number->kind == PrIntlNumberKind_Nan)
+        return kPrF64Nan;
+    if (number->kind == PrIntlNumberKind_Infinity)
+        return number->negative ? -kPrF64Infinity : kPrF64Infinity;
+    double magnitude = 0;
+    PrStringView digits = prRawStringView(&number->digits);
+    if (digits.size > 0) {
+        // The digits and the exponent as a decimal literal: "digits" "e" "-"? "exponent".
+        char exponent[16] = {'e', '-'};
+        size_t sign = number->exponent < 0 ? 2 : 1;
+        uint64_t power = uint64_t(number->exponent < 0 ? -int64_t(number->exponent) : int64_t(number->exponent));
+        size_t size = sign + prU64FormatDecimal(power, exponent + sign);
+        PrTextBuffer text = {};
+        prTextBufferAppend(&text, digits);
+        prTextBufferAppend(&text, PrStringView{exponent, size});
+        prF64ParsePrefix(prTextBufferView(&text), &magnitude);
+        prTextBufferReset(&text);
+    }
+    return number->negative ? -magnitude : magnitude;
 }
 
 PrIntlDigitOptions prIntlDigitOptionsDefault(void) {
@@ -286,6 +400,74 @@ void prIntlNumberFormatAppend(PrIntlNumberFormat* format, const PrIntlNumber* nu
 
 void prIntlNumberFormatAppendDouble(PrIntlNumberFormat* format, double value, PrIntlFormatted* out) {
     intlNumberFormatAppend(*format, intlNumberSourceOfDouble(value), out);
+}
+
+bool prIntlNumberFormatParse(const PrIntlNumberFormat* format, PrStringView text, PrIntlNumber* out) {
+    const IntlText* symbols = format->symbols->symbols;
+    ParseSymbols parse = {
+        .decimal = parseSymbolOf(intlNumberText(symbols[IntlNumberSymbol_Decimal])),
+        .group = parseSymbolOf(intlNumberText(symbols[IntlNumberSymbol_Group])),
+        .minus = parseSymbolOf(intlNumberText(symbols[IntlNumberSymbol_MinusSign])),
+        .plus = parseSymbolOf(intlNumberText(symbols[IntlNumberSymbol_PlusSign])),
+        .percent = parseSymbolOf(intlNumberText(symbols[IntlNumberSymbol_PercentSign])),
+    };
+    parse.stop = !(parse.decimal.size == 1 && parse.decimal.text[0] == '.') &&
+        !(parse.group.size == 1 && parse.group.text[0] == '.');
+    PrTextBuffer ascii = {};
+    bool negative = false;
+    bool sign = false;              // a sign was read
+    bool percent = false;           // a percent sign was read
+    bool fraction = false;          // the decimal separator was read
+    bool digits = false;
+    bool closed = false;            // a sign or a percent sign followed the digits, after which no digit may come
+    bool valid = true;
+    while (valid && text.size > 0) {
+        size_t size = whiteSpaceAt(text);
+        if (size == 0)
+            size = directionMarkAt(text);
+        if (size != 0) {
+            text = prStringFrom(text, size);
+            continue;
+        }
+        bool minus = false;
+        int32_t digit = digitAt(text, format->numbering, &size);
+        if (digit >= 0) {
+            valid = !closed;
+            prTextBufferAppendChar(&ascii, char('0' + digit));
+            digits = true;
+        } else if ((size = decimalAt(text, parse)) != 0) {
+            valid = !fraction && !closed;
+            prTextBufferAppendChar(&ascii, '.');
+            fraction = true;
+        } else if ((size = symbolAt(text, parse.group)) != 0) {
+            valid = digits && !fraction && !closed;
+        } else if ((size = signAt(text, parse, &minus)) != 0) {
+            valid = !sign;
+            sign = true;
+            negative = minus;
+            closed = digits;
+        } else if ((size = percentAt(text, parse)) != 0) {
+            valid = format->percent && !percent;
+            percent = true;
+            closed = digits;
+        } else {
+            valid = false;
+        }
+        text = prStringFrom(text, size);
+    }
+    if (!valid || !digits) {
+        prTextBufferReset(&ascii);
+        return false;
+    }
+    PrIntlNumber number = prIntlNumberFromString(prTextBufferView(&ascii));
+    prTextBufferReset(&ascii);
+    number.negative = negative;
+    // A percent format's number is the fraction that the text writes the percent of.
+    if (format->percent && !prRawStringIsEmpty(&number.digits))
+        number.exponent -= 2;
+    prIntlNumberReset(out);
+    *out = number;
+    return true;
 }
 
 void prIntlNumberFormatAppendRange(PrIntlNumberFormat* format, const PrIntlNumber* start,
