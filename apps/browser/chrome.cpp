@@ -1,9 +1,11 @@
 // The chrome: the browser's own interface around the page, in Studio Kit.
 //
 // From the top, the chrome is the tab strip, the toolbar with the address bar, and the favorites bar. Below them, the
-// active tab's page fills a box that the chrome leaves empty, and the window draws the page there. A tab that shows no
-// document shows the start page instead, which the chrome draws: the favorites and the pages visited recently. The
-// chrome draws the history page over the empty document at the history's address (kAddressHistory).
+// active tab's page fills a box that the chrome leaves empty, and the window draws the page there. A tab that shows a
+// PDF adds the page field to the toolbar, and a sidebar beside the page that shows the PDF's thumbnails or its outline.
+// A tab that shows no document shows the start page instead, which the chrome draws: the favorites and the pages
+// visited recently. The chrome draws the history page over the empty document at the history's address
+// (kAddressHistory).
 //
 // The chrome's buttons, its menus and the keyboard run the browser's commands (commands.h) alike.
 
@@ -14,10 +16,12 @@
 #include "pr/date_time.h"
 #include "pr/float.h"
 #include "pr/hash.h"
+#include "pr/html_pdf.h"
 #include "pr/html_storage.h"
 #include "pr/kit_box.h"
 #include "pr/kit_button.h"
 #include "pr/kit_choice.h"
+#include "pr/kit_collection.h"
 #include "pr/kit_command.h"
 #include "pr/kit_image.h"
 #include "pr/kit_input.h"
@@ -26,6 +30,8 @@
 #include "pr/kit_text.h"
 #include "pr/kit_window.h"
 #include "pr/min_max.h"
+#include "pr/pdf_document.h"
+#include "pr/pdf_outline.h"
 #include "pr/print.h"
 #include "pr/storage.h"
 #include "pr/string.h"
@@ -38,6 +44,7 @@
 #include "apps/browser/address.h"
 #include "apps/browser/commands.h"
 #include "apps/browser/icons.h"
+#include "apps/browser/pdf_navigation.h"
 #include "apps/browser/tab.h"
 
 namespace browser {
@@ -69,6 +76,15 @@ constexpr uint32_t kMaxLabel = 28;
 
 // The side of the square that a tab fits its page's icon into, in px.
 constexpr float kTabIconSize = 16;
+
+// The page field's width, the sidebar's width, the height of its outline's rows and of its thumbnails' tiles, and the
+// least width of a tile, past twice which the thumbnails share a row, in px. The thumbnails that workers draw at once.
+constexpr float kPageFieldWidth = 64;
+constexpr float kSidebarWidth = 220;
+constexpr float kOutlineRowHeight = 26;
+constexpr float kThumbnailHeight = 188;
+constexpr float kThumbnailWidth = 160;
+constexpr uint32_t kThumbnailJobs = 2;
 
 // Returns true if the tab shows the start page: it shows no document and loads none.
 bool showsStart(const Tab& tab) {
@@ -351,8 +367,64 @@ void buildMenu(Browser& b, PrLayoutNode toolbar) {
     commandItem(b, menu, kCommandToggleStatistics);
 }
 
+// Leaves the page field: focus leaves the chrome, and the field shows the current page again.
+void leavePageField(Browser& b) {
+    prUiSetFocus(b.ui, kPrLayoutNodeNone);
+    b.chrome.pageTab = nullptr;
+}
+
+// The page field of a tab that shows a PDF: the current page's number, and the PDF's page count after it. Enter goes to
+// the page whose number the user typed, and Escape restores the current page's.
+void buildPageField(Browser& b, PrLayoutNode toolbar, Tab& tab) {
+    Chrome& chrome = b.chrome;
+    uint32_t count = prPdfDocumentPageCount(tab.info.pdf.document());
+    // The field follows the current page while the user is not editing it.
+    if (!chrome.pageFocused || chrome.pageTab != &tab) {
+        chrome.pageText = format("{}", tab.info.pdfPage + 1);
+        chrome.pageTab = &tab;
+    }
+    PrKitBoxStyle line{.direction = PrKitDirection_Row, .align = PrKitAlign_Center, .gap = 6, .padding = {0, 4, 0, 4}};
+    PrLayoutNode group = prKitBox(b.kit, toolbar, {}, line);
+    PrKitTextField field{
+        .text = chrome.pageText,
+        .name = "Page",
+        .selectOnFocus = true,
+        .inputKind = PrAppTextInputKind_Number,
+    };
+    PrLayoutNode node = prKitTextField(b.kit, group, field, {.size = PrKitControlSize_Md});
+    prKitPlace(b.kit, node, {.width = prKitPx(kPageFieldWidth), .flex = PrKitFlex_Fixed});
+    String total = format("of {}", count);
+    prKitLabel(b.kit, group, {.text = total}, {.role = PrKitTextRole_Body, .tone = PrKitTone_Muted});
+    PrStringView changed{};
+    if (prKitTextChanged(b.kit, node, &changed))
+        chrome.pageText = changed;
+    if (chrome.focusPage) {
+        prUiSetFocus(b.ui, node);
+        chrome.focusPage = false;
+    }
+    chrome.pageFocused = prUiIsFocused(b.ui, node);
+    PrUiEvents events = prUiEvents(b.ui, node);
+    for (uint32_t i = 0; i < events.count; ++i) {
+        const PrAppEvent& e = events.events[i];
+        if (e.kind != PrAppEventKind_KeyDown)
+            continue;
+        if (e.keyboard.key == PrAppKey_Enter) {
+            uint32_t index = 0;
+            if (pageFieldParse(chrome.pageText, count, &index))
+                tabGoToPage(b, tab, index);
+            leavePageField(b);
+            return;
+        }
+        if (e.keyboard.key == PrAppKey_Escape) {
+            leavePageField(b);
+            return;
+        }
+    }
+}
+
 // The toolbar: back, forward and reload, the address bar, the favorite's star, the zoom while it is not 100%, and the
-// menu. A bar along its bottom shows while the page loads. The menu comes last, since it can close the tab.
+// menu. A tab that shows a PDF adds the sidebar's button after reload, and the page field after the address bar. A bar
+// along its bottom shows while the page loads. The menu comes last, since it can close the tab.
 void buildToolbar(Browser& b, PrLayoutNode root, Tab& tab) {
     bool loading = tab.info.loading;
     PrLayoutNode stack = prKitStack(b.kit, root, {}, {});
@@ -365,7 +437,12 @@ void buildToolbar(Browser& b, PrLayoutNode root, Tab& tab) {
     commandButton(b, toolbar, kCommandBack, {.icon = PrIconKind_ArrowLeft}, kToolStyle);
     commandButton(b, toolbar, kCommandForward, {.icon = PrIconKind_ArrowRight}, kToolStyle);
     commandButton(b, toolbar, kCommandReload, {.icon = PrIconKind_Restart}, kToolStyle);
+    bool pdf = bool(tab.info.pdf);
+    if (pdf)
+        commandButton(b, toolbar, kCommandToggleSidebar, {.icon = PrIconKind_Sidebar}, kToolStyle);
     buildAddress(b, toolbar, tab);
+    if (pdf)
+        buildPageField(b, toolbar, tab);
     commandButton(b, toolbar, kCommandToggleFavorite, {.icon = PrIconKind_Star}, kToolStyle);
     if (tab.zoom != 1) {
         String percent = format("{}%", int(prF32Round(tab.zoom * 100)));
@@ -698,6 +775,203 @@ void buildStatistics(Browser& b, PrLayoutNode parent) {
     statsPanel(b.kit, parent, statsParts(b.statsShown));
 }
 
+// Returns true if a view of the sidebar should bring the current page's row into view: the PDF, its current page or the
+// view changed since a view last did.
+bool follows(const Chrome& chrome, const Tab& tab, PdfSidebarView view) {
+    return chrome.followedPdf != tab.info.pdf || chrome.followedPage != tab.info.pdfPage || chrome.followedView != view;
+}
+
+// Notes that a view of the sidebar brought the current page's row into view.
+void followed(Chrome& chrome, const Tab& tab, PdfSidebarView view) {
+    chrome.followedPdf = tab.info.pdf;
+    chrome.followedPage = tab.info.pdfPage;
+    chrome.followedView = view;
+}
+
+// Draws a page's thumbnail for the chrome on a worker (ThumbnailJob).
+void drawThumbnail(void* PR_NULLABLE context) {
+    ThumbnailJob* job = static_cast<ThumbnailJob*>(context);
+    prHtmlPdfThumbnailDraw(job->pdf.get(), job->page);
+    browserWantFrame(*job->browser, frameCauseBit(FrameCause_Image));
+    job->done.store(true);
+}
+
+// Frees the thumbnails' jobs that are done.
+void collectThumbnails(Chrome& chrome) {
+    Array<ThumbnailJob*>& jobs = chrome.thumbnailJobs;
+    for (uint32_t i = jobs.count(); i-- > 0;) {
+        if (jobs[i]->done.load()) {
+            delete jobs[i];
+            jobs.erase(i);
+        }
+    }
+}
+
+// Asks a worker to draw the thumbnail of the page at `index` of `pdf`, unless one draws it already, or as many as
+// kThumbnailJobs draw others. The rows that show ask each round, so a page asks again once a worker is free.
+void requestThumbnail(Browser& b, const PdfRef& pdf, uint32_t index) {
+    Array<ThumbnailJob*>& jobs = b.chrome.thumbnailJobs;
+    if (jobs.count() >= kThumbnailJobs)
+        return;
+    for (const ThumbnailJob* job : jobs) {
+        if (job->pdf == pdf && job->page == index)
+            return;
+    }
+    ThumbnailJob* job = new ThumbnailJob{.browser = &b, .pdf = pdf, .page = index};
+    job->done.store(false);
+    jobs.push(job);
+    prTaskPoolPost(b.workers != nullptr ? b.workers : b.pool, drawThumbnail, job);
+}
+
+// The sidebar's thumbnails: a tile for each page, which shows the page as the PDF keeps its recording for the thumbnail
+// (prHtmlPdfThumbnail), on white paper until a worker draws it, and its number. The current page's tile is selected,
+// and a click or a key that selects a tile goes to its page.
+void buildThumbnails(Browser& b, PrLayoutNode panel, Tab& tab) {
+    Chrome& chrome = b.chrome;
+    PrHtmlPdf* pdf = tab.info.pdf.get();
+    const PrPdfDocument* document = tab.info.pdf.document();
+    uint32_t current = tab.info.pdfPage;
+    PrKitListView list{
+        .key = prHashString("pdf.thumbnails", 0),
+        .count = prPdfDocumentPageCount(document),
+        .selection = &chrome.thumbnailSelection,
+        .name = "Thumbnails",
+    };
+    PrKitListViewStyle style{
+        .rowHeight = kThumbnailHeight,
+        .tileWidth = kThumbnailWidth,
+        .place = {.flex = PrKitFlex_Fill},
+    };
+    PrLayoutNode view = prKitListView(b.kit, panel, list, style);
+    if (follows(chrome, tab, PdfSidebarView_Thumbnails) && prKitListReveal(b.kit, view, current)) {
+        chrome.thumbnailSelection = PrKitSelection{.anchor = current, .lead = current};
+        followed(chrome, tab, PdfSidebarView_Thumbnails);
+    }
+    collectThumbnails(chrome);
+    PrKitRowWindow window = prKitListWindow(b.kit, view);
+    PrKitTextStyle number{.role = PrKitTextRole_BodySmall, .tone = PrKitTone_Muted, .align = PrKitTextAlign_Center};
+    PrKitImageStyle fitted{
+        .fit = PrKitImageFit_Contain,
+        .place = {
+            .width = prKitPercent(100),
+            .minWidth = prKitPx(0),
+            .minHeight = prKitPx(0),
+            .margin = {0, 0, 4, 0},
+            .flex = PrKitFlex_Fill,
+        },
+    };
+    for (uint32_t i = window.first; i < window.first + window.count; ++i) {
+        String label = format("Page {}", i + 1);
+        PrLayoutNode tile = prKitListTile(b.kit, view, {.index = i, .item = i, .selected = i == current, .name = label});
+        PrPdfPage page = prPdfDocumentPage(document, i);
+        bool fresh = false;
+        PrDrawList* recording = prHtmlPdfThumbnail(pdf, i, &fresh);
+        if (!fresh)
+            requestThumbnail(b, tab.info.pdf, i);
+        PrKitDrawing drawing{.list = recording, .extent = prPdfPageExtent(&page), .background = PrColor{1, 1, 1, 1}};
+        prKitDrawing(b.kit, tile, drawing, fitted);
+        prDrawListRelease(recording);
+        prKitLabel(b.kit, tile, {.text = format("{}", i + 1)}, number);
+    }
+    PrKitSelectionEdit edit{};
+    if (prKitSelectionEdited(b.kit, view, &edit) && edit.op != PrKitSelectionOp_None && edit.count == 1)
+        tabGoToPage(b, tab, edit.first);
+}
+
+// Goes where the outline item at `index` leads: to its destination in the PDF, or to its URI in the tab.
+void goToOutlineItem(Browser& b, Tab& tab, const PrPdfOutlineItem& item) {
+    const PrPdfAction& action = item.action;
+    if (action.type == PrPdfActionType_GoTo && action.destination.page != kPrPdfPageNone)
+        tabGoTo(b, tab, action.destination);
+    else if (action.type == PrPdfActionType_URI && !action.uri.isEmpty())
+        tabNavigate(b, tab, action.uri);
+}
+
+// The sidebar's outline: a tree of the PDF's outline items, which opens and closes as the user asks. The row of the
+// section that the current page is in is selected, and a click or a key that selects a row goes where its item leads.
+void buildOutline(Browser& b, PrLayoutNode panel, Tab& tab) {
+    Chrome& chrome = b.chrome;
+    OutlineRows& outline = chrome.outline;
+    if (chrome.outlineFold.row != kPrKitRowNone) {
+        outlineRowsFold(outline, chrome.outlineFold.row, chrome.outlineFold.open);
+        chrome.outlineFold.row = kPrKitRowNone;
+    }
+    // Of the items that lead to the current page, the one that the user went to is its section, rather than the first.
+    uint32_t section = outlineRowsSectionRow(outline, tab.info.pdfPage);
+    uint32_t chosen = chrome.outlineChosen;
+    if (chosen < outline.itemCount && outline.items[chosen].action.destination.page == tab.info.pdfPage)
+        section = outlineRowsItemRow(outline, chosen);
+    PrKitTreeView tree{
+        .key = prHashString("pdf.outline", 0),
+        .count = outline.rows.count(),
+        .selection = &chrome.outlineSelection,
+        .items = outline.rows.data(),
+        .name = "Outline",
+    };
+    PrKitListViewStyle style{.rowHeight = kOutlineRowHeight, .place = {.flex = PrKitFlex_Fill}};
+    PrLayoutNode view = prKitTreeView(b.kit, panel, tree, style);
+    if (follows(chrome, tab, PdfSidebarView_Outline)) {
+        if (section == kPrKitRowNone) {
+            followed(chrome, tab, PdfSidebarView_Outline);
+        } else if (prKitListReveal(b.kit, view, section)) {
+            chrome.outlineSelection = PrKitSelection{.anchor = section, .lead = section};
+            followed(chrome, tab, PdfSidebarView_Outline);
+        }
+    }
+    PrKitRowWindow window = prKitListWindow(b.kit, view);
+    for (uint32_t i = window.first; i < window.first + window.count; ++i) {
+        uint32_t item = outline.rowItems[i];
+        PrLayoutNode row = prKitTreeRow(b.kit, view, {.index = i, .item = item, .selected = i == section});
+        prKitRowLabel(b.kit, row, {.text = outline.items[item].title}, PrKitTone_Primary);
+    }
+    PrKitTreeFold fold{};
+    if (prKitFolded(b.kit, view, &fold))
+        chrome.outlineFold = fold;
+    PrKitSelectionEdit edit{};
+    if (prKitSelectionEdited(b.kit, view, &edit) && edit.op != PrKitSelectionOp_None && edit.count == 1 &&
+            edit.first < outline.rowItems.count()) {
+        chrome.outlineChosen = outline.rowItems[edit.first];
+        goToOutlineItem(b, tab, outline.items[chrome.outlineChosen]);
+    }
+    if (chrome.outlineFold.row != kPrKitRowNone)
+        prUiRequestRound(b.ui, PrUiRoundTiming_ThisFrame);
+}
+
+// The sidebar beside a PDF that the tab shows: the choice of its view, above the thumbnails or the outline. A PDF
+// without an outline shows its thumbnails.
+void buildSidebar(Browser& b, PrLayoutNode parent, Tab& tab) {
+    Chrome& chrome = b.chrome;
+    if (chrome.outlinePdf != tab.info.pdf) {
+        chrome.outlinePdf = tab.info.pdf;
+        outlineRowsShow(chrome.outline, tab.info.pdf.document());
+        chrome.outlineFold.row = kPrKitRowNone;
+        chrome.outlineChosen = kPrPdfOutlineItemNone;
+    }
+    bool outlined = chrome.outline.itemCount != 0;
+    PdfSidebarView shown = outlined ? chrome.pdfView : PdfSidebarView(PdfSidebarView_Thumbnails);
+    PrKitPanelStyle style{
+        .box = {.gap = 0, .place = {.width = prKitPx(kSidebarWidth), .flex = PrKitFlex_Fixed}},
+        .background = PrKitBackground_Panel,
+        .rules = PrKitRuleFlag_Right,
+    };
+    PrLayoutNode panel = prKitPanel(b.kit, parent, {}, style);
+    PrSemanticNodeDesc region = prSemanticNodeDescDefault(PrSemanticRole_Complementary);
+    region.name = "Sidebar";
+    prUiSetSemantics(b.ui, panel, &region);
+    PrLayoutNode header = prKitBox(b.kit, panel, {}, {.padding = prKitEdgesAll(8)});
+    PrLayoutNode views = prKitSegmented(b.kit, header, {.key = prHashString("pdf.sidebarViews", 0)}, {});
+    PrKitChoice thumbnails{.label = "Thumbnails", .selected = shown == PdfSidebarView_Thumbnails};
+    if (prKitActivated(b.kit, prKitSegment(b.kit, views, thumbnails)))
+        chrome.pdfView = PdfSidebarView_Thumbnails;
+    PrKitChoice outline{.label = "Outline", .selected = shown == PdfSidebarView_Outline, .disabled = !outlined};
+    if (prKitActivated(b.kit, prKitSegment(b.kit, views, outline)))
+        chrome.pdfView = PdfSidebarView_Outline;
+    if (shown == PdfSidebarView_Outline)
+        buildOutline(b, panel, tab);
+    else
+        buildThumbnails(b, panel, tab);
+}
+
 } // namespace
 
 void chromeBuild(Browser& b) {
@@ -726,9 +1000,17 @@ void chromeBuild(Browser& b) {
         buildStart(b, root);
         chrome.slot = kPrLayoutNodeNone;
     } else {
-        // The page's box shows the active tab's page, which the window's compositor embeds for the tab's id. The
-        // statistics sit over it in its top right corner.
-        PrLayoutNode area = prKitStack(b.kit, root, {}, {.place = {.flex = PrKitFlex_Fill}});
+        // The page's box shows the active tab's page, which the window's compositor embeds for the tab's id, after the
+        // sidebar of a PDF while it shows. The statistics sit over it in its top right corner.
+        PrLayoutNode body = root;
+        if (shown.info.pdf && chrome.pdfSidebar) {
+            PrKitBoxStyle row{.direction = PrKitDirection_Row, .gap = 0, .place = {.flex = PrKitFlex_Fill}};
+            body = prKitBox(b.kit, root, {}, row);
+            buildSidebar(b, body, shown);
+        } else {
+            chrome.followedPdf = PdfRef();
+        }
+        PrLayoutNode area = prKitStack(b.kit, body, {}, {.place = {.flex = PrKitFlex_Fill}});
         chrome.slot = prLayoutTreeFrameReplaced(b.tree, area, prUiLayoutKey(b.ui, area, 0x70616765), 0);
         prKitPlace(b.kit, chrome.slot, {.flex = PrKitFlex_Fill});
         PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = tabId(shown)};
@@ -742,6 +1024,19 @@ void chromeBuild(Browser& b) {
             buildStatistics(b, prKitLayer(b.kit, area, {}, over));
         }
     }
+}
+
+void chromeClose(Browser& b) {
+    Chrome& chrome = b.chrome;
+    for (ThumbnailJob* job : chrome.thumbnailJobs) {
+        while (!job->done.load())
+            prThreadSleep(1);
+        delete job;
+    }
+    chrome.thumbnailJobs.clear();
+    chrome.outlinePdf = PdfRef();
+    outlineRowsShow(chrome.outline, nullptr);
+    chrome.followedPdf = PdfRef();
 }
 
 } // namespace browser

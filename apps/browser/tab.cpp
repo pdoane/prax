@@ -12,6 +12,7 @@
 #include "pr/dom.h"
 #include "pr/draw_select.h"
 #include "pr/html.h"
+#include "pr/html_pdf.h"
 #include "pr/html_print.h"
 #include "pr/layout_page.h"
 #include "pr/locale_id.h"
@@ -224,6 +225,8 @@ enum {
     TaskKind_Visit,
     TaskKind_Forget,
     TaskKind_Print,
+    TaskKind_GoToPage,
+    TaskKind_GoTo,
     TaskKind_Languages,
     TaskKind_TimeZone,
     TaskKind_Shutdown,
@@ -245,6 +248,12 @@ struct TabTask {
     // Print: the file to write the document to, and whether the document is written for archiving.
     PrAppDataSource file = kPrAppDataSourceNone;
     bool archival = false;
+
+    // GoToPage, GoTo: the PDF that the window's thread saw the tab's viewer show, which the move is for, and the index
+    // of the page or the destination to move to.
+    PdfRef pdf;
+    uint32_t page = 0;
+    PrPdfDestination destination{};
 };
 
 // Returns a copy of `string`, and releases it.
@@ -349,6 +358,18 @@ void runTask(void* PR_NULLABLE context) {
         case TaskKind_Print:
             startPrint(b, *task->tab, task->file, task->archival);
             break;
+        case TaskKind_GoToPage:
+        case TaskKind_GoTo: {
+            // A move is for the PDF that the chrome showed, and is dropped if the tab's document has moved on since.
+            PrHtmlPdfViewer* viewer = prHtmlWindowPdfViewer(prHtmlPageWindow(task->tab->page));
+            if (viewer == nullptr || prHtmlPdfViewerPdf(viewer) != task->pdf.get())
+                break;
+            if (task->kind == TaskKind_GoToPage)
+                prHtmlPdfViewerGoToPage(viewer, task->page);
+            else
+                prHtmlPdfViewerGoTo(viewer, &task->destination);
+            break;
+        }
         case TaskKind_Forget:
             if (task->url.isEmpty())
                 b.visitedUrls.clear();
@@ -408,6 +429,10 @@ TabInfo infoOf(Tab& tab) {
     info.canGoForward = index + 1 < length;
     if (const PrHtmlView* view = tab.view.load())
         info.output = prHtmlViewOutput(view);
+    if (const PrHtmlPdfViewer* viewer = prHtmlWindowPdfViewer(prHtmlPageWindow(tab.page))) {
+        info.pdf = PdfRef(prHtmlPdfViewerPdf(viewer));
+        info.pdfPage = prHtmlPdfViewerCurrentPage(viewer);
+    }
     return info;
 }
 
@@ -604,6 +629,26 @@ void tabNavigate(Browser& b, Tab& tab, PrStringView url) {
 void tabTraverse(Tab& tab, int32_t delta) {
     if (PrHtmlView* view = tab.view.load())
         prHtmlViewPostTraverse(view, delta);
+}
+
+void tabGoToPage(Browser& b, Tab& tab, uint32_t index) {
+    if (!tab.info.pdf || index >= prPdfDocumentPageCount(tab.info.pdf.document()))
+        return;
+    tab.info.pdfPage = index;
+    post(b, new TabTask{.browser = &b, .tab = &tab, .kind = TaskKind_GoToPage, .pdf = tab.info.pdf, .page = index});
+}
+
+void tabGoTo(Browser& b, Tab& tab, const PrPdfDestination& destination) {
+    if (!tab.info.pdf || destination.page >= prPdfDocumentPageCount(tab.info.pdf.document()))
+        return;
+    tab.info.pdfPage = destination.page;
+    post(b, new TabTask{
+        .browser = &b,
+        .tab = &tab,
+        .kind = TaskKind_GoTo,
+        .pdf = tab.info.pdf,
+        .destination = destination,
+    });
 }
 
 void tabPrint(Browser& b, Tab& tab, PrAppDataSource file, bool archival) {

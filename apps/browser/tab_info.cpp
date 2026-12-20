@@ -18,8 +18,9 @@ bool tabInfoIsSame(const TabInfo& a, const TabInfo& b) {
         x.textInput.left == y.textInput.left && x.textInput.top == y.textInput.top &&
         x.textInput.right == y.textInput.right && x.textInput.bottom == y.textInput.bottom &&
         x.textInputWindow == y.textInputWindow;
-    return tabInfoShowsSameDocument(a, b) && x.cursor == y.cursor && x.wantsFrame == y.wantsFrame && sameInput &&
-        x.frameTime == y.frameTime && x.dropOperation == y.dropOperation;
+    bool samePdf = a.pdf == b.pdf && a.pdfPage == b.pdfPage;
+    return tabInfoShowsSameDocument(a, b) && samePdf && x.cursor == y.cursor && x.wantsFrame == y.wantsFrame &&
+        sameInput && x.frameTime == y.frameTime && x.dropOperation == y.dropOperation;
 }
 
 } // namespace browser

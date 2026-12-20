@@ -61,6 +61,7 @@
 #include "apps/browser/favorites.h"
 #include "apps/browser/frame_state.h"
 #include "apps/browser/history.h"
+#include "apps/browser/pdf_navigation.h"
 #include "apps/browser/statistics.h"
 #include "apps/browser/tab_info.h"
 
@@ -156,6 +157,22 @@ struct StorageNotice {
     bool open = false;
 };
 
+// The views of the sidebar beside a PDF.
+enum {
+    PdfSidebarView_Thumbnails,      // a thumbnail of each page
+    PdfSidebarView_Outline,         // the PDF's outline (pr/pdf_outline.h)
+};
+typedef uint8_t PdfSidebarView;
+
+// A thumbnail of a page of a PDF that a worker draws for the chrome (prHtmlPdfThumbnailDraw), and asks the window for a
+// frame to show. `done` is set last, once the job no longer touches what it holds, and the chrome then frees it.
+struct ThumbnailJob {
+    Browser* browser;
+    PdfRef pdf;
+    uint32_t page = 0;
+    Atomic<bool> done;
+};
+
 // The chrome's state between rounds, on the window's thread.
 struct Chrome {
     // The address bar. While the bar has focus, its text is the user's. Otherwise it shows the URL of the active tab.
@@ -181,6 +198,37 @@ struct Chrome {
 
     StorageNotice siteData;         // the sites' local storage (prHtmlStorageProviderStatus)
     StorageNotice cache;            // the HTTP cache (browserCacheStatus)
+
+    // The page field of a tab that shows a PDF, which shows the current page's number. While the field has focus, its
+    // text is the user's. `pageTab` is the tab whose page the field shows, and `focusPage` is true to move focus to the
+    // field in the next round.
+    String pageText;
+    const Tab* PR_NULLABLE pageTab = nullptr;
+    bool pageFocused = false;
+    bool focusPage = false;
+
+    // The sidebar beside a PDF that the active tab shows: whether it shows, and the view that the user chose, which is
+    // the thumbnails' for a PDF without an outline. `outlinePdf` keeps the PDF whose outline `outline` shows, and
+    // `outlineFold` is the fold that a round asked for, which the next round applies before its rows read the outline.
+    // A view brings the current page's row into view when the PDF, the page or the view changes.
+    bool pdfSidebar = false;
+    PdfSidebarView pdfView = PdfSidebarView_Thumbnails;
+    PdfRef outlinePdf;
+    OutlineRows outline;
+    PrKitTreeFold outlineFold{.row = kPrKitRowNone};
+
+    // The item that the user went to last, which is the current section while its page is current.
+    uint32_t outlineChosen = kPrPdfOutlineItemNone;
+
+    // The cursors of the sidebar's views, and the PDF, page and view that a view last brought into view.
+    PrKitSelection outlineSelection{};
+    PrKitSelection thumbnailSelection{};
+    PdfRef followedPdf;
+    uint32_t followedPage = 0;
+    PdfSidebarView followedView = PdfSidebarView_Thumbnails;
+
+    // The thumbnails that workers draw, which the chrome frees once they are done (ThumbnailJob).
+    Array<ThumbnailJob*> thumbnailJobs;
 
     // The box that the active tab's page fills, or none while the tab shows the start page. Its bounds come from the
     // layout of the last frame, in px, and are empty while there is no box.
