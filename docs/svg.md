@@ -434,7 +434,7 @@ for the query at the svg element's natural size. A tspan or a textPath is measur
 - **Interfaces.** Each shape has its own interface, SVGRectElement through SVGPolygonElement, under
   SVGGeometryElement.
 
-Suites: `svg-wpt`, the SVG render corpora ([testing.md](testing.md)), and `suites/prax`'s SVG 2 chapters. The
+Suites: `wpt svg`, the SVG render corpora ([testing.md](testing.md)), and `suites/prax`'s SVG 2 chapters. The
 invalidation check over real pages checks every tree against a fresh build after each change.
 
 ## Typed attributes (`pr/svg_attribute.h`, `pr/svg_types.h`)

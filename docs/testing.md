@@ -11,15 +11,17 @@ Each kind of testing is a command of its own, set apart by what it checks agains
 
 | command | checks the engine against | gates every change |
 | --- | --- | --- |
-| `./dev.sh test` | the assertions of its unit tests | yes |
-| `./dev.sh stress` | its own invariants, over more than a unit test holds | no |
+| `./dev.sh test` | the assertions of its unit tests, which are fast | yes |
+| `./dev.sh stress` | the assertions of tests too slow for the fast loop | no |
 | `./dev.sh suite` | a body of cases: a standard's tests, our own pages, or what another implementation recorded | no |
 | `./dev.sh bench` | its own speed, over time | no |
 | `./dev.sh compare` | other implementations, in speed and in what each produces | no |
 
-A unit test is bounded by what it checks, never by how long its machine takes: a check that walks every point at which
-a fault can come, every byte of an input, many random seeds, or a span of time, is a stress test, and the unit tests keep
-a small, fixed sample of it. A suite reports what passes, and its cases may be judged by a person, as our own pages are.
+The unit tests are fast, and the stress tests are the slow ones. A unit test is bounded by what it checks, never by how
+long its machine takes: a check that walks every point at which a fault can come, every byte of an input, many random
+seeds, or a span of time, or that reads what the build does not fetch, as a whole corpus, is a stress test, and the unit
+tests keep a small, fixed sample of it. A suite reports what passes, and its cases may be judged by a person, as our own
+pages are.
 
 ## Running
 
@@ -41,16 +43,16 @@ Run the suites of the areas that a change touches:
 
 | area | suites |
 | --- | --- |
-| CSS | `css-parsing`, `css-wpt` |
-| node tree, events and input | `dom-wpt` |
-| HTML, focus | `html-tokens`, `html-tree`, `html-wpt` |
-| MathML | `mathml-wpt` |
+| CSS | `css-parsing`, `wpt css` |
+| node tree, events and input | `wpt dom` |
+| HTML, focus | `html-tokens`, `html-tree`, `wpt html` |
+| MathML | `wpt mathml` |
 | Markdown | `commonmark`, `gfm`, `markdown-dom` |
-| URL | `url-parsing`, `url-wpt` |
+| URL | `url-parsing`, `wpt url` |
 | JavaScript (`lib/js`) | `test262` |
 | terminals (`lib/vterm`) | `esctest` |
 | Unicode's algorithms (`lib/unicode`): bidi, normalization, segmentation, IDNA | `unicode` |
-| shell, runner, anything every page uses | every `*-wpt` suite, `wpt-runner` |
+| shell, runner, anything every page uses | `wpt`, and `./dev.sh stress wpt-runner` |
 | font bundles | `font-coverage` |
 | image decoders | `bmpsuite`, `pillow`, `qoi`, `exr`, `avif`, `jbig2`, `jpeg2000` |
 | AV1 and HEIF (`lib/av1`, `lib/heif`, `lib/isobmff`) | `av1`, `avif` |
@@ -59,7 +61,7 @@ Run the suites of the areas that a change touches:
 | PDF pages (`lib/pdf`'s document layer): the interpreter, color, images, shadings, patterns, transparency | `pdfium`, `pdfjs` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
 | the build, a library's public headers or its links | `./dev.sh package` |
-| invalidation, caching, rendering cost | the `*-wpt` suites with `--verify`, and `./dev.sh pages invalidation` |
+| invalidation, caching, rendering cost | `wpt` with `--verify`, and `./dev.sh pages invalidation` |
 
 Corpus revisions are pinned in `tools/fetch/checkouts.py`. A case's key is `<file>:<index>`. `--shaper` and `--hinting`
 run a suite with another of lib/text's shapers or a hinting of lib/font's default hinter, as pr_shell, the reftest
@@ -84,13 +86,15 @@ fails as a unit test does (`tools/stress/registry.py`). Run those of the areas t
 | lib/storage's database: random batches, power losses and damage, processes killed | `storage` |
 | lib/mail's engine: a fault at every command and every write of its store | `mail` |
 | Courier: the server cutting or refusing each command | `courier_mail` |
-| roots and write barriers of lib/js | `gc test262`, or `gc` of a WPT suite |
+| roots and write barriers of lib/js | `gc test262`, or `gc wpt` with its areas |
+| the WPT runner (`tools/suite/wpt`), against pr_shell, WPT's checkout and its server | `wpt-runner` |
 
 A module's stress test is doctest's cases in `stress_<module>[_<topic>].cpp`, beside the module's unit tests, which
 `pr_module_stress` builds as `<module>_stress` and the unit tests do not run; what the two share is a fixture beside
 them, as a unit test's is. Its cases make or find their own inputs, in the module's `tests/fixtures`. A case that runs
 for a time goes on for `--minutes M`, and one that draws from seeds prints the seed of a failure, which `--seed S` runs
-again (`tools/harness/stress.h`). lib/font's readers are compared with FreeType's by `./dev.sh compare font`.
+again (`tools/harness/stress.h`). A tool's stress test is a unittest module, `stress_<topic>.py`, beside the tool's
+tests, whose arguments go to unittest. lib/font's readers are compared with FreeType's by `./dev.sh compare font`.
 
 ## A suite's data
 
@@ -115,7 +119,9 @@ that alters it. Its diff is the report.
 ## Errata
 
 Every runner shares `tools/suite/corpus.py`. An errata entry records a case in which the engine is right and the corpus
-is wrong. A run fails on an unrecorded failure, a recorded case that starts passing, or an entry that names no case.
+is wrong. A run fails on a recorded case that starts passing or an entry that names no case. A suite that the engine
+passes whole fails on an unrecorded failure too; a suite that the engine is still building toward, as `wpt`,
+`test262`, `esctest` and the render corpora are, counts its failures in its scoreboard instead.
 Errata never excuse a failure of the engine's own, such as a feature that it has yet to build.
 
 A disagreement between the corpus and the specification is not settled by either one alone. It is decided as
@@ -144,8 +150,10 @@ lacks. The pages whose WEB_FEATURES.yml names a feature that `tools/suite/wpt/we
 excluded. The pages that `suites/wpt/deferred.txt` lists wait on what the engine will build. The pages that
 `suites/wpt/cut.txt` lists test what the engine has decided not to build. The pages that `suites/wpt/skip.txt` lists
 are pages that we choose not to run: they cost more than they test, or their result varies for a reason that the engine
-does not control. Every WPT suite shares `suites/wpt/`, and a plain run of the default build, with or without `--verify`,
-rewrites its own table in the scoreboard.
+does not control. `wpt` is one suite, whose areas, as `css` or `dom`, are families of specs that a run names to take
+them alone, as `./dev.sh suite wpt css`. The scoreboard has a table for each area, with its total, so that each area's
+progress is followed apart. A plain run of the default build, with or without `--verify`, writes a row for each module,
+and a run of some areas or modules rewrites their rows and keeps the others.
 
 ## Invalidation over real pages
 
@@ -186,7 +194,7 @@ A failure is a defect wherever it lies, and is cut down to a test before it is f
 ## Reftests
 
 `tools/suite/reftest.cpp` renders with the cpu backend and reports both WPT's measure and ThorVG's
-(`tools/harness/compare.h`). WPT's reftests run in every `*-wpt` suite. `pr_shell --screenshot` captures an HTML or
+(`tools/harness/compare.h`). WPT's reftests run in every area of `wpt`. `pr_shell --screenshot` captures an HTML or
 XHTML page once it is ready, as WPT captures one, and the harness renders SVG documents itself and compares the two. A
 page is ready by WPT's reftest protocol, which a script in the page runs on its own events: its fonts are ready, it has
 rendered two frames, and its root has no `reftest-wait`, which a page that has it is sent `TestRendered` to remove

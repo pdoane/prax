@@ -2,7 +2,7 @@
 # and a ruling is a starting point for a decision, not the decision.
 #
 # The plan for each web-features feature (https://github.com/web-platform-dx/web-features), as of
-# the version below, that the WPT suites of tools/suite/wpt/wpt.py test.
+# the version below, that the wpt suite (tools/suite/wpt/wpt.py) tests.
 #
 #   build     the engine implements it, when the work of its phase reaches it
 #   cut       the engine does not implement it

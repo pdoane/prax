@@ -1,9 +1,6 @@
 # pdf-conformance scoreboard
 
-The cases that a plain run passes, by part of the suite, and the rate. The run writes this table, and
-the diff of a change to it is what the change did.
-
-| Part            |     Cases | Passing |
+| Part            |     Tests | Passing |
 |-----------------|----------:|--------:|
 | prax PDF/UA-2   |   536/536 |  100.0% |
 | docs PDF/UA-2   |     30/30 |  100.0% |

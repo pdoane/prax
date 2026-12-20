@@ -9,6 +9,7 @@ be looked at. What the engine decides about the cases, and the scores, are the s
 """
 
 import argparse
+import collections
 import concurrent.futures
 import fnmatch
 import json
@@ -218,6 +219,38 @@ def table(header, rows):
     return lines
 
 
+# A row of a scoreboard: a part of the suite, its tests that count of its tests, its files that ran to their end or that
+# the errata excuse of its files, in a suite whose tests come in files that run whole, and the section of the
+# scoreboard that it is in, if the suite has sections.
+Row = collections.namedtuple("Row", "name counted tests finished files section", defaults=("",))
+
+
+def total_of(rows, section=""):
+    """Returns the Row that sums `rows`, in `section`."""
+    return Row(TOTAL, sum(r.counted for r in rows), sum(r.tests for r in rows), sum(r.finished for r in rows),
+               sum(r.files for r in rows), section)
+
+
+def sections(rows):
+    """Returns `rows` by section, as (section, rows), the sections in order of name and the rows in their order. A suite
+    without sections has one, named ""."""
+    out = {}
+    for row in rows:
+        out.setdefault(row.section, []).append(row)
+    return sorted(out.items())
+
+
+def fraction(text):
+    """Returns the two numbers of a scoreboard's cell, "done/count"."""
+    done, _, count = text.partition("/")
+    return int(done), int(count)
+
+
+def counted(count, noun):
+    """Returns `count` with `noun`, plural unless it is one."""
+    return "%d %s%s" % (count, noun, "" if count == 1 else "s")
+
+
 def file_of(key):
     """Returns the file that a case's key names: the key without its index."""
     return key.rsplit(":", 1)[0]
@@ -288,19 +321,48 @@ class Data:
                                                   ("fuzzy", self.fuzzy))
                 for key in sorted(entries) if key not in keys and key not in files]
 
-    def write_scoreboard(self, rows, notes=()):
-        """Writes the scoreboard: a row for each part of the suite, from (name, passed, count), and their total, each
-        with its pass rate. `notes` are lines that follow the table, for what the run counts apart from its parts."""
+    def read_scoreboard(self):
+        """Returns the rows of the scoreboard without its total, or none if there is none (write_scoreboard)."""
+        if not os.path.exists(self.path(SCOREBOARD)):
+            return []
+        rows = []
+        section = ""
+        with open(self.path(SCOREBOARD), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("## "):
+                    section = line[3:].strip()
+                cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+                if not line.startswith("|") or not cells[-1].endswith("%") or cells[0].startswith("**"):
+                    continue
+                counted, tests = fraction(cells[-2])
+                finished, files = fraction(cells[1]) if len(cells) == 4 else (counted, tests)
+                rows.append(Row(cells[0], counted, tests, finished, files, section))
+        return rows
+
+    def write_scoreboard(self, rows, notes=(), files=False, covers=None):
+        """Writes the scoreboard: a row for each part of the suite, from `rows`, and their total, each with its tests
+        that count and its pass rate. A suite whose rows name sections, as WPT's areas, has a table for each section,
+        with its own total. A suite whose tests come in `files` that run whole, as WPT's pages, gives each row its files
+        that ran to their end or that the errata excuse too. A run that took some of the suite's parts whole gives
+        `covers`, which says whether it took a part: the rows of the parts that it did not take are kept from the
+        scoreboard. `notes` are lines that follow the tables, for what the run counts apart from its parts."""
         rows = list(rows)
-        total = (TOTAL, sum(r[1] for r in rows), sum(r[2] for r in rows))
-        cells = [(name, "%d/%d" % (passed, count), "%.1f%%" % pass_rate(passed, count))
-                 for name, passed, count in rows]
-        name, passed, count = total
-        cells.append(("**%s**" % name, "%d/%d" % (passed, count), "%.1f%%" % pass_rate(passed, count)))
-        lines = ["# %s scoreboard" % self.name, "",
-                 "The cases that a plain run passes, by part of the suite, and the rate. The run writes this table, and",
-                 "the diff of a change to it is what the change did.", ""]
-        lines += table(("Part", "Cases", "Passing"), cells)
+        if covers is not None:
+            rows += [row for row in self.read_scoreboard() if not covers(row.name)]
+            rows.sort(key=lambda row: (row.section, row.name))
+
+        def cells(name, row):
+            counts = ["%d/%d" % (row.finished, row.files)] if files else []
+            return (name, *counts, "%d/%d" % (row.counted, row.tests), "%.1f%%" % pass_rate(row.counted, row.tests))
+
+        lines = ["# %s scoreboard" % self.name, ""]
+        header = ("Part", "Files", "Tests", "Passing") if files else ("Part", "Tests", "Passing")
+        for section, some in sections(rows):
+            lines += ["## " + section, ""] if section else []
+            lines += table(header, [cells(row.name, row) for row in some] + [cells("**%s**" % TOTAL, total_of(some))])
+            lines += [""] if section else []
+        if lines[-1] == "":
+            lines.pop()
         if notes:
             lines += ["", *notes]
         os.makedirs(self.directory, exist_ok=True)
@@ -309,9 +371,11 @@ class Data:
 
 
 def writes_scoreboard(args):
-    """Returns true if the run is a plain run of the default build, which writes the suite's scoreboard. A diagnostic
-    run, which a runner marks with `diagnostic`, as test262's --gc-stress is, does not."""
+    """Returns true if the run is a plain run of the default build's harness, which writes the suite's scoreboard. A
+    diagnostic run, which a runner marks with `diagnostic`, as test262's --gc-stress is, does not."""
+    harness = getattr(args, "binary", None)
     return (args.match is None and not text_backends(args) and BUILD == DEFAULT and
+            (harness is None or os.path.dirname(os.path.abspath(harness)) == os.path.abspath(DEFAULT)) and
             not getattr(args, "diagnostic", False))
 
 
@@ -399,8 +463,8 @@ def listing(files, detail=None):
     width = max(len(name) for name, _ in files)
     for name, cases in files:
         extra = ", " + detail(cases) if detail else ""
-        print("%s  %5d cases%s" % (name.ljust(width), len(cases), extra))
-    print("\n%d cases" % sum(len(cases) for _, cases in files))
+        print("%s  %5d tests%s" % (name.ljust(width), len(cases), extra))
+    print("\n%d tests" % sum(len(cases) for _, cases in files))
     return 0
 
 
@@ -547,7 +611,8 @@ class Results:
     """The cases of a run, as every runner reports them. The runner owns its corpus, its harness and what agreeing
     means, and gives each case to the run's results (case): its key, the tests that it passed of its tests, which are
     one unless the runner counts a file's tests as WPT does, its status, and what went wrong, in a line and in lines
-    below it. The results keep the rest, the same for every suite:
+    below it. A suite whose tests come in `files` that run whole, as WPT's pages, gives a file as a case, and counts
+    each part's files that ran to their end as well as its tests. The results keep the rest, the same for every suite:
 
     - The errata's account. An entry for a case, or for its file, excuses each test that the case fails, and the tests
       that pass or are excused count. A case that passes despite its entry, and an entry that names no case of `keys`,
@@ -555,35 +620,41 @@ class Results:
       errata record only where the corpus is wrong, such as WPT, counts its failures in its scoreboard instead.
     - The output. --verbose prints every case's line, and --failures, or --match, every failing case's line with its
       lines below. Each failing case to look at is listed at the end, the first SHOWN unless the run is narrowed.
-    - The run's rows, by part of the suite, and its scoreboard, which a plain run of the default build writes.
+    - The run's rows, by part of the suite, and its scoreboard, which a plain run of the default build writes. Below
+      them, what the rows do not say: the tests that the errata excuse, and the cases that a plain run leaves out by
+      deferred.txt and skip.txt, which the run finds among `keys` or a runner records (leave). What cut.txt leaves out
+      is what the engine chooses not to build, as test262's features.txt is, and is not reported.
     - The run's outcomes, each case's passes and status, which --json writes and --against compares (outcomes).
 
     The run fails if anything is to be looked at. A run is void if what it ran on failed, as a run whose server stopped
     answering, since its outcomes then measure that failure and not the cases (void); it records neither its scoreboard
     nor its outcomes, and fails."""
 
-    def __init__(self, args, data, keys=None, requires_errata=True, width=0, out=print):
+    def __init__(self, args, data, keys=None, requires_errata=True, files=False, width=0, out=print):
         self.out = out           # prints a case's lines, as a runner that shows its progress prints around it
         self.args = args
         self.data = data
         self.keys = keys
         self.requires_errata = requires_errata
+        self.files = files
         self.width = width
         self.passed = {}
         self.statuses = {}
-        self.parts = {}          # by part, in the order first met: [tests that count, tests, cases recorded]
+        self.parts = {}          # by part, in the order first met: [tests that count, tests, tests excused,
+        #                          files finished or excused, files]
         self.failing = []        # (line, lines) of each case that fails without an entry, in a suite that requires one
         self.problems = []       # what else is to be looked at
-        self.left = 0            # the cases that the run was asked for and leaves out, as cut, deferred or skipped
-        self.failed = 0          # the cases that failed a test or did not run to their end
+        self.left = collections.Counter()  # the cases that a plain run leaves out, by list: deferred or skip
         self.shown = bool(args.verbose or getattr(args, "failures", False) or args.match)
         self.voided = []         # why the run is void (void)
 
-    def case(self, key, passed, count=1, status=OK, detail="", lines=(), part="", excused=None, label="", tries=()):
+    def case(self, key, passed, count=1, status=OK, detail="", lines=(), part="", excused=None, label="", tries=(),
+             finished=None):
         """Records a case and returns the tests of it that count: those that it passed and those whose failure the
         errata excuse. An entry for the case or its file excuses every test that it fails, unless `excused` gives the
         number, for a runner whose entries excuse some of a case's tests, as WPT's entries for subtests do; that runner
-        looks at its own entries (look).
+        looks at its own entries (look). A file is finished if it ran to its end, unless `finished` says otherwise, as
+        for a file that did not end and whose entry excuses it.
 
         `tries` are the outcomes, each (passed, count, status), of the case's runs after the first, which a runner makes
         when timing may have decided the first (timing). If they differ from the first, a case that timing.txt lists
@@ -596,7 +667,6 @@ class Results:
                 self.problems.append("%s differs between runs (%s); fix it, or list it in timing.txt with why"
                                      % (key, ", ".join("%d/%d %s" % outcome for outcome in outcomes)))
         failed = passed < count or status != OK
-        self.failed += 1 if failed else 0
         reason = None
         if excused is None:
             reason = self.data.recorded(key)
@@ -605,10 +675,12 @@ class Results:
                 self.problems.append("%s agrees now; drop its entry" % key)
         self.passed[key] = passed
         self.statuses[key] = status
-        tally = self.parts.setdefault(part, [0, 0, 0])
+        tally = self.parts.setdefault(part, [0, 0, 0, 0, 0])
         tally[0] += passed + excused
         tally[1] += count
-        tally[2] += 1 if excused else 0
+        tally[2] += excused
+        tally[3] += 1 if (status == OK if finished is None else finished) else 0
+        tally[4] += 1
         line = case_line(key, passed, count, status, detail, self.width)
         if self.args.verbose or (failed and self.shown):
             self.out(line)
@@ -625,38 +697,73 @@ class Results:
         finish then says so, records nothing, and fails the run."""
         self.voided.append(reason)
 
+    def leave(self, kind, count=1):
+        """Records `count` cases that a plain run leaves out by the list `kind`, deferred or skip. A runner given `keys`
+        need not: the run finds the cases of `keys` that the lists leave out (finish)."""
+        self.left[kind] += count
+
     def look(self, text):
         """Adds something to be looked at, which fails the run."""
         self.problems.append(text)
 
-    def finish(self, rows=None, notes=(), table=True):
+    def rows(self, section_of=None):
+        """Returns the run's Rows, by part in the order first met, each in the section that `section_of` gives for its
+        part, if the suite has sections."""
+        return [Row(name, counted, count, finished, files, section_of(name) if section_of else "")
+                for name, (counted, count, _, finished, files) in self.parts.items()]
+
+    def finish(self, notes=(), sort=False, covers=None, section_of=None):
         """Ends the run: prints its rows and a summary, writes its scoreboard and its outcomes unless the run is void,
-        and lists what is to be looked at. `rows`, a list of (part, tests that count, tests), replaces the rows of the
-        parts that the cases named, and `notes` follow them on the scoreboard. A runner with a table of its own passes
-        `table` false, and prints and records its rows itself. Returns the run's exit status."""
+        and lists what is to be looked at. The rows are the parts in the order first met, or by name if `sort`, and
+        `notes` follow them on the scoreboard. `section_of` gives the section of a part, in a suite whose scoreboard
+        has sections. A run that took some parts whole gives `covers`, which says whether it took a part, and its
+        scoreboard keeps the rows of the others (Data.write_scoreboard). Returns the run's exit status."""
         args = self.args
-        if table:
-            if rows is None:
-                rows = [(name, counted, count) for name, (counted, count, _) in self.parts.items()]
-            column = max(len(name) for name, _, _ in rows) if rows else 0
-            counts = ["%d/%d" % (counted, count) for _, counted, count in rows]
-            width = max(len(text) for text in counts) if counts else 0
-            for (name, counted, count), text in zip(rows, counts):
-                recorded = self.parts.get(name, [0, 0, 0])[2]
-                print("%s  %s  %5.1f%%%s" % (name.ljust(column), text.rjust(width), pass_rate(counted, count),
-                                             "   (%d recorded)" % recorded if recorded else ""))
-            for note in notes:
-                print(note)
-            if writes_scoreboard(args) and not self.voided:
-                self.data.write_scoreboard(rows, notes)
-        recorded = sum(tally[2] for tally in self.parts.values())
-        print("\n%d cases: %d pass, %d fail and are recorded in the errata, %d fail without an entry%s"
-              % (len(self.passed), len(self.passed) - self.failed, recorded, self.failed - recorded,
-                 ", %d left out as cut, deferred or skipped" % self.left if self.left else ""))
+        rows = self.rows(section_of)
+        rows = sorted(rows, key=lambda row: row.name) if sort else rows
+        # The printed tables are the scoreboard's: each section under its name, with its total where it has more than
+        # one part, and each row with the tests that the errata excuse.
+        tables = []
+        for section, some in sections(rows):
+            listed = [(row, self.parts[row.name][2]) for row in some]
+            if len(some) > 1:
+                listed.append((total_of(some), sum(recorded for _, recorded in listed)))
+            tables.append((section, listed))
+        every = [row for _, listed in tables for row, _ in listed]
+        column = max((len(row.name) for row in every), default=0)
+        files_width = max((len("%d/%d" % (row.finished, row.files)) for row in every), default=0)
+        tests_width = max((len("%d/%d" % (row.counted, row.tests)) for row in every), default=0)
+        for section, listed in tables:
+            if section:
+                print("\n## " + section)
+            for row, recorded in listed:
+                files = ("%d/%d" % (row.finished, row.files)).rjust(files_width) + "  " if self.files else ""
+                print("%s  %s%s  %5.1f%%%s" % (row.name.ljust(column), files,
+                                               ("%d/%d" % (row.counted, row.tests)).rjust(tests_width),
+                                               pass_rate(row.counted, row.tests),
+                                               "   (%d recorded)" % recorded if recorded else ""))
+        for note in notes:
+            print(note)
+        if writes_scoreboard(args) and not self.voided:
+            self.data.write_scoreboard(rows, notes, self.files, covers)
+        # What the rows do not say: the tests that count because the errata excuse them, and what a plain run leaves
+        # out to be built or by choice. A narrowed run runs what the lists name, as any other case.
+        if self.keys is not None and not args.match:
+            for key in self.keys:
+                listed = self.data.left_out(key) if key not in self.passed else None
+                if listed is not None:
+                    self.left[listed[0]] += 1
+        excused = sum(tally[2] for tally in self.parts.values())
+        unit = "file" if self.files else "test"
+        summary = (["errata.txt excuses %s" % counted(excused, "test")] if excused else []) + [
+            "%s.txt leaves out %s" % (kind, counted(self.left[kind], unit)) for kind in ("deferred", "skip")
+            if self.left[kind]]
+        if summary:
+            print("\n" + "\n".join(summary))
         if not self.voided:
             outcomes(args, self.passed, self.statuses)
         if self.failing and not self.shown:
-            print("\n%d failing without an entry in the errata:" % len(self.failing))
+            print("\n%d failing without an entry in errata.txt:" % len(self.failing))
             for line, lines in self.failing[:SHOWN]:
                 print("  " + line)
                 for text in lines:
@@ -688,7 +795,6 @@ def compare(files, args, data, width, answer, agrees, show):
     cut = clip(args.match)
     for name, cases in files:
         batch = [case for case in cases if data.runs(case.key, args.match)]
-        results.left += sum(1 for case in cases if selected(case.key, args.match)) - len(batch)
         if not batch:
             continue
         for case, got in zip(batch, answer(name, batch)):

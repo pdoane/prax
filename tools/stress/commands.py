@@ -10,8 +10,8 @@ USAGE = {
     "stress": """\
 ./dev.sh stress [debug|asan] [name] [args...]
 ./dev.sh stress list
-    the engine's own invariants over more than a unit test holds: every point at which a fault can come, inputs made at
-    random or damaged at every byte, or runs as long as asked (tools/stress/registry.py). With no name, every test runs
+    the slow tests, which ./dev.sh test does not run: every point at which a fault can come, inputs made at random or
+    damaged at every byte, runs as long as asked, or tests that read a whole corpus (tools/stress/registry.py). With no name, every test runs
     that need not be named, past any that fails. Extra arguments go to the test named. `debug` and `asan` run that
     build's harnesses. `list` names the tests""",
 }

@@ -244,7 +244,6 @@ def main():
     validations = {suffix: validate(java_path, flavour, printed, args.jobs) for suffix, flavour, _ in PROFILES}
     keys = {case.key for _, cases in files for case in cases}
     results = corpus.Results(args, data, keys=keys, width=min(max(len(key) for key in keys), 70))
-    results.left = sum(1 for key in keys if corpus.selected(key, args.match) and not data.runs(key, args.match))
     failures = {}               # by (profile, rule): the documents that fail it
     unclaimed = 0
     for suffix, _, profile in PROFILES:

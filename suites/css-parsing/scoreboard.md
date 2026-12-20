@@ -1,9 +1,6 @@
 # css-parsing scoreboard
 
-The cases that a plain run passes, by part of the suite, and the rate. The run writes this table, and
-the diff of a change to it is what the change did.
-
-| Part                 |   Cases | Passing |
+| Part                 |   Tests | Passing |
 |----------------------|--------:|--------:|
 | component_value_list |   44/44 |  100.0% |
 | one_component_value  |   10/10 |  100.0% |

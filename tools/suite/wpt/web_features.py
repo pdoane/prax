@@ -1,7 +1,7 @@
 """Reads the engine's rulings on web features, and the features that WPT's pages test.
 
 tools/suite/wpt/web_features.txt rules on each feature of web-features
-(https://github.com/web-platform-dx/web-features), at the version that its header states, that the WPT suites test. It
+(https://github.com/web-platform-dx/web-features), at the version that its header states, that the wpt suite tests. It
 also rules on each feature that the engine has considered and web-features does not name, which it names by the anchor
 of its definition (css-color-5/#at-profile). ./dev.sh fetch webfeatures fetches that version. A WPT directory's
 WEB_FEATURES.yml maps its files to features. Each rule pairs a file name pattern with the features that the matching

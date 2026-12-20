@@ -41,11 +41,9 @@ def run(suite, args, env, cwd=dev.ROOT, check=True, out=None, label=None):
 
 
 def whole_run(suite, mode):
-    """Returns the arguments of a whole run of the suite, the run that writes its scoreboard: none, or for a runner that
-    writes outcomes, --json with where they are kept. The outcomes of the whole run before move aside, rather than
-    being overwritten, so that the two can be compared."""
-    if not suite.outcomes:
-        return []
+    """Returns the arguments of a whole run of the suite, the run that writes its scoreboard: --json with where its
+    outcomes are kept. The outcomes of the whole run before move aside, rather than being overwritten, so that the two
+    can be compared."""
     kept = os.path.join(mode.directory, "suites", suite.name + ".json")
     os.makedirs(os.path.dirname(kept), exist_ok=True)
     if os.path.exists(kept):

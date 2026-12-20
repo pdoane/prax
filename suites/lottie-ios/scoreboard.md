@@ -1,9 +1,6 @@
 # lottie-ios scoreboard
 
-The cases that a plain run passes, by part of the suite, and the rate. The run writes this table, and
-the diff of a change to it is what the change did.
-
-| Part         |   Cases | Passing |
+| Part         |   Tests | Passing |
 |--------------|--------:|--------:|
 | DotLottie    |   25/30 |   83.3% |
 | Issues       | 390/467 |   83.5% |

@@ -212,18 +212,11 @@ def main():
     if args.list:
         return corpus.listing(files)
 
-    # A plain run leaves out the cases of a feature that waits; a narrowed run runs them.
-    waiting = {}
+    # A plain run leaves out the tests of a feature that the engine does not build yet, or never will; a narrowed run
+    # runs them.
     if args.match is None and not args.every_feature:
         for name, cases in files:
-            kept = []
-            for case in cases:
-                listed = [feature for feature in case.features if feature in features]
-                if listed:
-                    waiting[listed[0]] = waiting.get(listed[0], 0) + 1
-                else:
-                    kept.append(case)
-            cases[:] = kept
+            cases[:] = [case for case in cases if not any(feature in features for feature in case.features)]
         files = [(name, cases) for name, cases in files if cases]
     corpus.require(args.binary, suite)
     command = [args.binary, os.path.join(TEST262, "harness"), str(SECONDS * corpus.SLOWDOWN)]
@@ -252,7 +245,6 @@ def main():
     cut = corpus.clip(args.match)
     for name, cases in files:
         batch = [case for case in cases if data.runs(case.key, args.match)]
-        results.left += sum(1 for case in cases if corpus.selected(case.key, args.match)) - len(batch)
         if not batch:
             continue
         for case in batch:
@@ -260,9 +252,7 @@ def main():
             results.case(case.key, int(got["ok"]), lines=() if got["ok"] else show(case, got, cut), part=name)
     if not results.parts:
         sys.exit("no cases matched %s" % corpus.described(args.match))
-    notes = ["%d cases left out for %s: %s" % (count, feature, features[feature])
-             for feature, count in sorted(waiting.items())]
-    status = results.finish(notes=notes)
+    status = results.finish()
     stale = sorted(feature for feature in features if feature not in needed)
     for feature in stale:
         print("features.txt names %s, which no case needs" % feature)

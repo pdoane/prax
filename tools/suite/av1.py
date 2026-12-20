@@ -189,8 +189,8 @@ def main():
             totals["cases"] += 1
             totals["decoded"] += 1 if result["status"] == "" else 0
 
-    notes = ["Of the %d cases, lib/av1 decodes %d." % (totals["cases"], totals["decoded"]),
-             "lib/heif refuses %d AVIF files, which have no cases." % len(refused)]
+    notes = ["Of the %d tests, lib/av1 decodes %d." % (totals["cases"], totals["decoded"]),
+             "lib/heif refuses %d AVIF files, which have no tests." % len(refused)]
     if args.verbose:
         for name, status in refused:
             print("%s  refused by lib/heif: %s" % (name, status))

@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""The WPT runner's own suite (./dev.sh suite wpt-runner): integration tests that drive the pr_shell of the build that
-the runners use against the WPT checkout and its server, and the check of tools/suite/wpt/web_features.txt's rulings
-against the features that the checkout's pages test.
+"""The WPT runner's stress test (./dev.sh stress wpt-runner): the runner's tests that drive the pr_shell of the build
+that the runners use against the WPT checkout and its server. They read the whole checkout, which the unit tests do
+not fetch, and take longer than the fast loop gives them; the runner's tests that need neither are
+tools/suite/wpt/test_wpt.py's.
 
-Usage: python3 -m tools.suite.wpt.runner_tests [unittest's arguments]
+Usage: python3 -m tools.suite.wpt.stress_runner [unittest's arguments]
 """
 
 import io
 import json
 import os
-import re
 import socket
 import subprocess
 import tempfile
@@ -20,13 +20,12 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from tools.suite import corpus
-from tools.suite.wpt import web_features
 from tools.suite.wpt import wpt
 from tools.suite.wpt import wpt_serve
 
 # A run that the tests make writes its scoreboard here, not over the checkout's scoreboard.
 SCRATCH = tempfile.TemporaryDirectory()
-SCOREBOARD = patch.object(wpt, "SCOREBOARD_FILE", os.path.join(SCRATCH.name, "scoreboard.md"))
+SCOREBOARD = patch.object(wpt.DATA, "directory", SCRATCH.name)
 
 
 def setUpModule():
@@ -209,10 +208,10 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(result.complete)
         self.assertEqual(result.results, [("PASS", "completed", "")])
         self.assertEqual(result.harness, "ERROR: Error: top-level failure")
-        found = [(result.path, "test.html", wpt.TESTHARNESS)]
+        found = [(result.path, "css/test.html", wpt.TESTHARNESS)]
         with patch.object(wpt, "run", return_value=result), \
              patch.object(wpt, "select", return_value=(found, {})), \
-             patch("sys.argv", ["wpt.py", "--match", "test.html"]), \
+             patch("sys.argv", ["wpt.py", "--match", "css/test.html"]), \
              redirect_stdout(io.StringIO()):
             wpt.main()
 
@@ -227,33 +226,33 @@ class RunnerTests(unittest.TestCase):
     def test_a_case_that_reaches_for_what_the_engine_lacks_fails(self):
         result = run_page('''
             test(() => {}, "inside");
-            test(() => { document.createRange().getBoundingClientRect(); }, "lacking");
+            test(() => { document.anEntryPointThatNoEngineDefines(); }, "lacking");
             test(() => { assert_true(false); }, "failing");
         ''')
         self.assertTrue(result.complete, result.harness)
         self.assertEqual([status for status, _, _ in result.results], ["PASS", "FAIL", "FAIL"])
-        found = [(result.path, "css-a/test.html", wpt.TESTHARNESS)]
+        found = [(result.path, "css/css-a/test.html", wpt.TESTHARNESS)]
         output = io.StringIO()
         with patch.object(wpt, "run", return_value=result), \
              patch.object(wpt, "select", return_value=(found, {})), \
              patch.dict(wpt.ERRATA, {}, clear=True), \
-             patch("sys.argv", ["wpt.py", "--match", "css-a"]), redirect_stdout(output):
+             patch("sys.argv", ["wpt.py", "--match", "css/css-a"]), redirect_stdout(output):
             self.assertEqual(wpt.main(), 0)
         self.assertRegex(output.getvalue(), r"css-a\s+1/1\s+1/3\s+33.3%")
 
     def test_a_file_whose_harness_reaches_for_what_the_engine_lacks_is_incomplete(self):
         result = run_page('''
             test(() => {}, "before");
-            document.createRange().getBoundingClientRect();
+            document.anEntryPointThatNoEngineDefines();
         ''')
         self.assertFalse(result.complete)
         self.assertRegex(result.harness, r"^ERROR: TypeError")
-        found = [(result.path, "css-a/test.html", wpt.TESTHARNESS)]
+        found = [(result.path, "css/css-a/test.html", wpt.TESTHARNESS)]
         output = io.StringIO()
         with patch.object(wpt, "run", return_value=result), \
              patch.object(wpt, "select", return_value=(found, {})), \
              patch.dict(wpt.ERRATA, {}, clear=True), \
-             patch("sys.argv", ["wpt.py", "--match", "css-a"]), redirect_stdout(output):
+             patch("sys.argv", ["wpt.py", "--match", "css/css-a"]), redirect_stdout(output):
             self.assertEqual(wpt.main(), 0)
         self.assertRegex(output.getvalue(), r"css-a\s+0/1\s+1/1")
 
@@ -347,16 +346,6 @@ class RunnerTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
-    def test_scoreboard_round_trip(self):
-        boards = {"css": {"css/b": wpt.Score("2/2", "1/8", 12.5),
-                          "css/a": wpt.Score("1/1", "40/40", 100.0),
-                          corpus.TOTAL: wpt.Score("3/3", "41/48", 85.4)},
-                  "url": {"url": wpt.Score("1/1", "1/2", 50.0),
-                          corpus.TOTAL: wpt.Score("1/1", "1/2", 50.0)}}
-        text = wpt.format_scoreboard(boards)
-        self.assertEqual(wpt.parse_scoreboard(text), boards)
-        self.assertLess(text.index("| css/b"), text.index("| **total**"))
-
     def test_a_run_stops_on_rulings_that_do_not_match_the_suites(self):
         problems = [(0, "a-feature has no ruling"), (0, "b-feature is tested by no suite")]
         with patch.object(wpt.web_features, "data", return_value={}), \
@@ -370,20 +359,8 @@ class GateTests(unittest.TestCase):
         self.assertIn("b-feature is tested by no suite", str(stopped.exception.code))
         select.assert_not_called()
 
-    def test_errata_entries_expand_their_keys(self):
-        with tempfile.TemporaryDirectory() as root:
-            path = os.path.join(root, "errata.txt")
-            with open(path, "w", encoding="utf-8", newline="\n") as f:
-                f.write("# a comment\n\na.html:0,3-5\nb.html\n    One sentence\n    over two "
-                        "lines.\n\nc.html:2\n    Another.\n")
-            errata = corpus.read_errata(path)
-        self.assertEqual(sorted(errata),
-                         ["a.html:0", "a.html:3", "a.html:4", "a.html:5", "b.html", "c.html:2"])
-        self.assertEqual(errata["b.html"], "One sentence over two lines.")
-        self.assertEqual(errata["c.html:2"], "Another.")
-
-    def test_file_errata_counts_a_file_as_complete_and_says_so(self):
-        result = wpt.Test("css-a/test.html")
+    def test_file_errata_counts_a_file_as_finished(self):
+        result = wpt.Test("css/css-a/test.html")
         result.harness = "ERROR: setup failed"
         found = [(result.path, result.path, wpt.TESTHARNESS)]
         output = io.StringIO()
@@ -394,7 +371,6 @@ class GateTests(unittest.TestCase):
             self.assertEqual(wpt.main(), 0)
         self.assertRegex(output.getvalue(), r"css-a\s+1/1\s+0/0")
         self.assertIn("ERROR: setup failed", output.getvalue())
-        self.assertIn("1 file(s) excused by ERRATA", output.getvalue())
         output = io.StringIO()
         with patch.object(wpt, "run", return_value=result), \
              patch.object(wpt, "select", return_value=(found, {})), \
@@ -404,41 +380,37 @@ class GateTests(unittest.TestCase):
         self.assertRegex(output.getvalue(), r"css-a\s+0/1")
 
     def test_a_plain_run_of_the_debug_build_records_its_scores(self):
-        result = wpt.Test("css-a/test.html")
+        result = wpt.Test("css/css-a/test.html")
         result.complete = True
         result.result_indices = list(range(10))
         result.results = [("PASS", "pass", "")] * 9 + [("FAIL", "fail", "wrong")]
         found = [(result.path, result.path, wpt.TESTHARNESS)]
         debug = corpus.binary("pr_shell", corpus.DEFAULT)
         other = corpus.binary("pr_shell", os.path.join(corpus.ROOT, "build-asan"))
-        for argv, recorded in ((["wpt.py", "--binary", debug], []),
-                               (["wpt.py", "--binary", debug, "--module", "css-*"], ["css-*"]),
-                               (["wpt.py", "--binary", debug, "--match", "css-a"], None),
-                               (["wpt.py", "--binary", other], None)):
+        # A plain run records every row, a run of modules the rows of those modules, and any other run nothing.
+        for argv, covered in ((["wpt.py", "--binary", debug], None),
+                              (["wpt.py", "--binary", debug, "--module", "css/*"], ("css/css-a", "dom/dom-a")),
+                              (["wpt.py", "--binary", debug, "--match", "css/css-a"], False),
+                              (["wpt.py", "--binary", debug, "--raw"], False),
+                              (["wpt.py", "--binary", other], False)):
             with patch.object(wpt, "run", return_value=result), \
                  patch.object(wpt, "select", return_value=(found, {})), \
                  patch.object(corpus, "require"), \
                  patch.dict(wpt.ERRATA, {}, clear=True), \
-                 patch.object(wpt, "record_scoreboard") as record, \
+                 patch.object(corpus.Data, "write_scoreboard") as record, \
                  patch("sys.argv", argv), redirect_stdout(io.StringIO()):
                 wpt.main()
-            if recorded is not None:
-                record.assert_called_once_with("css", {"css-a": wpt.Score("1/1", "9/10", 90.0)}, recorded)
-            else:
+            if covered is False:
                 record.assert_not_called()
+                continue
+            rows, _, tests, covers = record.call_args.args
+            self.assertEqual(rows, [corpus.Row("css/css-a", 9, 10, 1, 1, "css")])
+            self.assertTrue(tests)
+            if covered is None:
+                self.assertIsNone(covers)
+            else:
+                self.assertEqual([covers(module) for module in covered], [True, False])
 
-    def test_a_run_of_modules_replaces_their_rows_and_sums_the_total(self):
-        with open(wpt.SCOREBOARD_FILE, "w", encoding="utf-8") as f:
-            f.write(wpt.format_scoreboard({"css": {"css-a": wpt.Score("1/2", "3/10", 30.0),
-                                                   "css-a/deep": wpt.Score("1/1", "1/1", 100.0),
-                                                   "css-b": wpt.Score("2/2", "5/10", 50.0),
-                                                   corpus.TOTAL: wpt.Score("4/5", "9/21", 42.8)}}))
-        wpt.record_scoreboard("css", {"css-a": wpt.Score("2/2", "8/10", 80.0)}, ["css-a"])
-        with open(wpt.SCOREBOARD_FILE, encoding="utf-8") as f:
-            board = wpt.parse_scoreboard(f.read())["css"]
-        self.assertEqual(board, {"css-a": wpt.Score("2/2", "8/10", 80.0),
-                                 "css-b": wpt.Score("2/2", "5/10", 50.0),
-                                 corpus.TOTAL: wpt.Score("4/4", "13/20", 65.0)})
 
 
 class ReftestTests(unittest.TestCase):
@@ -454,11 +426,11 @@ class ReftestTests(unittest.TestCase):
             fuzzy = os.path.join(directory, "fuzzy.txt")
             with open(fuzzy, "w", encoding="utf-8", newline="\n") as f:
                 f.write(overrides.replace("DIR", os.path.relpath(directory, wpt.WPT).replace(os.sep, "/")))
-            found = [(os.path.join(directory, name), "css-a/" + name, wpt.REFTEST) for name in tests]
+            found = [(os.path.join(directory, name), "css/css-a/" + name, wpt.REFTEST) for name in tests]
             output = io.StringIO()
             with patch.object(wpt, "select", return_value=(found, {})), \
                  patch.dict(wpt.ERRATA, {}, clear=True), patch.object(wpt, "FUZZY_FILE", fuzzy), \
-                 patch("sys.argv", ["wpt.py", "--match", "css-a"]), redirect_stdout(output):
+                 patch("sys.argv", ["wpt.py", "--match", "css/css-a"]), redirect_stdout(output):
                 self.assertEqual(wpt.main(), 0)
             return output.getvalue()
 
@@ -598,60 +570,12 @@ class ReftestTests(unittest.TestCase):
         output = self.run_reftests({
             "ref.html": self.SQUARE % "green",
             "lacking.html": '<link rel="match" href="ref.html">' + self.SQUARE % "green"
-                            + "<script>document.createRange().getBoundingClientRect();</script>",
+                            + "<script>document.anEntryPointThatNoEngineDefines();</script>",
         }, ["lacking.html"])
         self.assertRegex(output, r"css-a\s+1/1\s+1/1")
 
 
 class DiscoveryTests(unittest.TestCase):
-    def test_finds_what_the_wpt_manifest_finds(self):
-        harness = '<script src="/resources/testharness.js"></script>'
-        pages = {
-            "a.html": harness,
-            "b-ref.html": "<p>reference",
-            "b.html": '<link rel="match" href="b-ref.html"><p>reftest',
-            "support/c.html": harness,
-            "crashtests/d.html": "<p>crash",
-            "charset/e.html": harness.encode("utf-16-le"),
-            "notes.txt": harness,
-            "f.any.js": "test(() => {});",
-            "g.window.js": "test(() => {});",
-            "h.worker.js": "test(() => {});",
-        }
-        with tempfile.TemporaryDirectory() as root:
-            for name, text in pages.items():
-                path = os.path.join(root, name)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                data = b"\xff\xfe" + text if isinstance(text, bytes) else text.encode("utf-8")
-                with open(path, "wb") as page:
-                    page.write(data)
-            found = [(name, kind) for _, name, kind in wpt.discover(root, [""])]
-        self.assertEqual(found, [("a.html", wpt.TESTHARNESS),
-                                 ("b.html", wpt.REFTEST),
-                                 ("f.any.js", wpt.TESTHARNESS),
-                                 ("g.window.js", wpt.TESTHARNESS),
-                                 ("charset/e.html", wpt.TESTHARNESS),
-                                 ("crashtests/d.html", wpt.CRASHTEST)])
-
-    def test_a_test_runs_once_for_each_variant_it_names(self):
-        harness = '<script src="/resources/testharness.js"></script>'
-        pages = {
-            "a.html": harness
-            + '<meta name="variant" content="?x=1"><meta content="#y" name=variant>',
-            "b.any.js": "// META: variant=?one\n// META: variant=?two\ntest(() => {});",
-            "c.html": harness,
-        }
-        with tempfile.TemporaryDirectory() as root:
-            for name, text in pages.items():
-                with open(os.path.join(root, name), "w", encoding="utf-8", newline="\n") as page:
-                    page.write(text)
-            found = [name for _, name, _ in wpt.discover(root, [""])]
-        self.assertEqual(found,
-                         ["a.html?x=1", "a.html#y", "b.any.js?one", "b.any.js?two", "c.html"])
-        self.assertEqual(wpt.page_of("a.html?x=1"), "a.html")
-        self.assertEqual(wpt.module_of("css/css-a/a.html?x=a/b"),
-                         "css/css-a")
-
     def test_a_script_runs_in_the_page_that_the_server_makes_with_the_scripts_its_meta_names(self):
         with tempfile.TemporaryDirectory(dir=wpt.scratch_directory()) as directory:
             with open(os.path.join(directory, "helper.js"), "w", encoding="utf-8", newline="\n") as f:
@@ -840,34 +764,6 @@ class ServerTests(unittest.TestCase):
         wpt.LANES.lapses = lapses
         self.assertEqual([(status, name) for status, name, _ in result.results], [("PASS", "after")])
 
-
-class RulingsTests(unittest.TestCase):
-    def test_the_rulings_rule_once_on_each_feature_that_the_suites_test(self):
-        features = web_features.data()
-        self.assertIsNotNone(features, "no web-features data; ./dev.sh fetch webfeatures fetches it")
-        problems = web_features.check(features, wpt.tested_features(wpt.WPT, features))
-        self.assertEqual([], ["%s:%d: %s" % (web_features.RULINGS_FILE, max(line, 1), problem)
-                              for line, problem in problems])
-
-
-class MatchTests(unittest.TestCase):
-    def test_a_glob_without_an_index_names_files_or_directories(self):
-        self.assertTrue(corpus.selected("css-syntax/a.html:3", ["css-syntax"]))
-        self.assertTrue(corpus.selected("css-syntax/charset/b.html:0", ["css-syntax"]))
-        self.assertTrue(corpus.selected("css-syntax/a.html:3", ["css-syntax/a.html"]))
-        self.assertFalse(corpus.selected("css-syntax-x/a.html:3", ["css-syntax"]))
-        self.assertTrue(corpus.holds("css-syntax/charset/b.html", ["css-syntax/charset"]))
-        self.assertTrue(corpus.selected("template:43", ["template:4*"]))
-        self.assertFalse(corpus.selected("template:53", ["template:4*"]))
-
-    def test_several_globs_select_what_any_of_them_names(self):
-        match = ["css-syntax/a.html", "template:4*"]
-        self.assertTrue(corpus.selected("css-syntax/a.html:3", match))
-        self.assertTrue(corpus.selected("template:43", match))
-        self.assertFalse(corpus.selected("template:53", match))
-        self.assertTrue(corpus.holds("template", match))
-        self.assertFalse(corpus.holds("css-syntax/b.html", match))
-        self.assertTrue(corpus.selected("anything:1", None))
 
 
 if __name__ == "__main__":

@@ -1,9 +1,6 @@
 # avif scoreboard
 
-The cases that a plain run passes, by part of the suite, and the rate. The run writes this table, and
-the diff of a change to it is what the change did.
-
-| Part      |   Cases | Passing |
+| Part      |   Tests | Passing |
 |-----------|--------:|--------:|
 | av1-avif  | 104/104 |  100.0% |
 | libavif   |   64/64 |  100.0% |

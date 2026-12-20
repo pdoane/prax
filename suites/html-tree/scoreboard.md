@@ -1,9 +1,6 @@
 # html-tree scoreboard
 
-The cases that a plain run passes, by part of the suite, and the rate. The run writes this table, and
-the diff of a change to it is what the change did.
-
-| Part                                   |     Cases | Passing |
+| Part                                   |     Tests | Passing |
 |----------------------------------------|----------:|--------:|
 | adoption01                             |     36/36 |  100.0% |
 | adoption02                             |       8/8 |  100.0% |
