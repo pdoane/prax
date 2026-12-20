@@ -357,6 +357,8 @@ WEBREF_COMMIT = "5216c7c2066f47b7f80c9620e56827f20d4c8283"
 WPT_COMMIT = "269bca0dd35c303639f3c9cf1d8bcb3d911bdb60"
 CSSPARSER_COMMIT = "d128a90e1203fc4afb959420d6dc5e24f77a3191"
 HTML5LIB_COMMIT = "224991ec10db04f056a89eed8b0bd8695fd2950e"
+GO_COMMIT = "78b766c92fc97802f8e2d62adf213c8a0baa6092"
+RE2_COMMIT = "2da0056814cf180480a19f5cf811e7e1c054bf6d"
 RESVG_COMMIT = "5bdbae64eefadc4bf0caa56dcf91702037929086"
 GOOGLE_FONTS_COMMIT = "23e54b51ddffbc7713c583748e3bd86f62b1fa4a"
 COLOR_FONTS_COMMIT = "0046ea4c3b69e9fbbe464c2594816894e3aa5e4b"
@@ -792,6 +794,10 @@ CHECKOUTS = {
     # servo/rust-cssparser, for css-parsing-tests.
     "cssparser": lambda: [Git("cssparser", "https://github.com/servo/rust-cssparser.git", CSSPARSER_COMMIT,
                               "src/css-parsing-tests")],
+    # Go's regexp testdata, which RE2's tester generated: the expected matches of RE2's syntax, for the re2 suite.
+    "go_regexp": lambda: [Git("go", "https://github.com/golang/go.git", GO_COMMIT, "src/regexp/testdata")],
+    # RE2's syntax (doc/syntax.txt), the spec that lib/regex's RE2 grammar cites as re2/#....
+    "re2": lambda: [Git("re2", "https://github.com/google/re2.git", RE2_COMMIT, "doc")],
     # html5lib/html5lib-tests
     "html5lib": lambda: [Git("html5lib", "https://github.com/html5lib/html5lib-tests.git", HTML5LIB_COMMIT,
                              "tokenizer", "encoding")],

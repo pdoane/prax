@@ -2019,13 +2019,21 @@ class SpecReferences(unittest.TestCase):
 
     def test_a_shortname_webref_does_not_extract(self):
         self.assertEqual(self.problems('// cssom/#update-style-attribute-for\n'),
-                         ['cssom is not a spec webref extracts'])
+                         ['cssom is not a spec that lint knows'])
 
     def test_the_passage_of_a_legend(self):
         self.assertEqual(self.problems('// cssom-1 - https://drafts.csswg.org/cssom-1/#update-style-attribute-for\n'
                                        '// cssom-1 - https://drafts.csswg.org/cssom-1/#the-style-attribute\n'
                                        '// cssom-1 - https://drafts.csswg.org/cssom-1/\n'),
                          ['cssom-1 has no passage #the-style-attribute'])
+
+    def test_the_passages_of_a_text_spec(self):
+        syntax = ('RE2 regular expression syntax reference\n\nEmpty strings:\n^\tat beginning of text or line\n'
+                  'Perl character classes (all ASCII-only):\n\\d\tdigits\nNot a section: it has more\n')
+        self.assertEqual([lint.passage_id(name) for name in lint.re2_passages(syntax)],
+                         ['empty-strings', 'perl-character-classes-all-ascii-only'])
+        self.assertEqual([lint.passage_id(name) for name in lint.markdown_passages('## Tabs\n[link label](@)\n')],
+                         ['link-label', 'tabs'])
 
     def test_a_legacy_id(self):
         ids = lint.without_legacy_ids({'sec-ordinaryobjectcreate', 'sec-objectcreate', 'prod-Script'},

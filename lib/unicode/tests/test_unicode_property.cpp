@@ -103,3 +103,20 @@ TEST_CASE("Script_Extensions holds a code point in each script that uses it, and
     latinExtensions.reset();
     unknown.reset();
 }
+
+TEST_CASE("a script found by its long name is the set that Script names, and its short name finds none") {
+    PrUnicodePropertySet longName = 0;
+    PrUnicodePropertySet script = 0;
+    CHECK(prUnicodeScriptFind("Greek", &longName));
+    CHECK(prUnicodePropertyFind("Script", "Grek", &script));
+    CHECK(longName == script);
+    CHECK_FALSE(prUnicodeScriptFind("Grek", &longName));
+    CHECK_FALSE(prUnicodeScriptFind("greek", &longName));
+    // A script whose short name is its long name is found by it.
+    CHECK(prUnicodeScriptFind("Thai", &longName));
+    CHECK(prUnicodePropertyFind("Script", "Thai", &script));
+    CHECK(longName == script);
+    // A value that Scripts.txt does not list, as the Unknown of unassigned code points, names no script.
+    CHECK_FALSE(prUnicodeScriptFind("Unknown", &longName));
+    CHECK_FALSE(prUnicodeScriptFind("Katakana_Or_Hiragana", &longName));
+}

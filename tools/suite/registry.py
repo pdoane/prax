@@ -45,6 +45,8 @@ SUITES = [
           ("tools.suite.html_tree",), ("html_tree",)),
     Suite("url-parsing", "lib/url's parser against WPT's URL data", ("wpt",), ("wpt/.git",),
           ("tools.suite.url_parsing",), ("url_parsing",)),
+    Suite("re2", "lib/regex's RE2 syntax against the searches that RE2's tester recorded, as Go's regexp testdata keeps "
+          "them", ("go_regexp",), ("go/src/regexp/testdata/re2-search.txt",), ("tools.suite.re2",), ("regex_re2",)),
     Suite("unicode", "lib/unicode against the Unicode Character Database's and UTS #46's conformance files",
           ("unicode",), ("unicode/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
     # A run names the areas that it takes, every one unless it names some, as `./dev.sh suite wpt css`.

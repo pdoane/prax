@@ -1184,15 +1184,20 @@ def emit_properties(path, ucd):
     for first, last, value in ranges(os.path.join(ucd, "ScriptExtensions.txt")):
         members = tuple(sorted(short[name] for name in value.split()))
         extensions[first:last + 1] = [members] * (last - first + 1)
+    listed = {short[value] for _, _, value in ranges(os.path.join(ucd, "Scripts.txt"))}
     script_runs = runs_by_value(scripts)
     extension_runs = runs_by_value(extensions)
     script_names = []
+    script_long_names = []
     script_sets = []
     extension_sets = []
     for index, names in enumerate(script_values):
         script_sets.append(add(script_runs.get(names[0], [])))
         extension_sets.append(add(extension_runs.get(names[0], [])))
         script_names += [(name, index) for name in names]
+        # The long name follows the short one, which a script whose names are the same lists once.
+        if names[0] in listed:
+            script_long_names.append((names[1] if len(names) > 1 else names[0], index))
 
     # The properties of strings: each one's single code points as a set, and its longer strings in kStrings, where each
     # is its count of code points and then the code points, and RGI_Emoji's are all of them.
@@ -1229,6 +1234,8 @@ def emit_properties(path, ucd):
             name_table("constexpr PropertyName kCategoryNames[]", category_names),
             "\n// The names of the Script values, each with the value's index in kScriptSets and kExtensionSets.\n",
             name_table("constexpr PropertyName kScriptNames[]", script_names),
+            "\n// The long name of each Script value that Scripts.txt lists, with its index in kScriptSets.\n",
+            name_table("constexpr PropertyName kScriptLongNames[]", script_long_names),
             "\n// The set of each Script value, and of the Script_Extensions that hold it.\n",
             table("constexpr uint16_t kScriptSets[]", [str(i) for i in script_sets], 16),
             table("constexpr uint16_t kExtensionSets[]", [str(i) for i in extension_sets], 16),
@@ -1276,6 +1283,12 @@ def emit_properties(path, ucd):
             "    if ((!extensions && name != \"Script\" && name != \"sc\") || !findName(Span(kScriptNames), value, &script))\n"
             "        return false;\n"
             "    *out = extensions ? kExtensionSets[script] : kScriptSets[script];\n"
+            "    return true;\n}\n",
+            "\nbool prUnicodeScriptFind(PrStringView name, PrUnicodePropertySet* out) {\n"
+            "    uint16_t script = 0;\n"
+            "    if (!findName(Span(kScriptLongNames), name, &script))\n"
+            "        return false;\n"
+            "    *out = kScriptSets[script];\n"
             "    return true;\n}\n",
             "\nuint32_t prUnicodePropertyRanges(PrUnicodePropertySet set, PrUnicodeRange* PR_NULLABLE out, uint32_t "
             "capacity) {\n"
