@@ -193,8 +193,12 @@ class Base:
             dev.run(command, stdout=sys.stderr)
             return
         with open(log, "w") as out:
-            build.configure(sources, directory, out=out, **settings)
-            status = dev.run(command, check=False, stdout=out, stderr=out)
+            # A configure that fails exits, which the log reports as a build's failure does.
+            try:
+                build.configure(sources, directory, out=out, **settings)
+                status = dev.run(command, check=False, stdout=out, stderr=out)
+            except SystemExit as stopped:
+                status = stopped.code if isinstance(stopped.code, int) and stopped.code != 0 else 1
         if status != 0:
             with open(log) as f:
                 sys.stderr.write("".join(f.readlines()[-20:]))
