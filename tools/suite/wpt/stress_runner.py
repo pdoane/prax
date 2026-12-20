@@ -215,6 +215,14 @@ class RunnerTests(unittest.TestCase):
              redirect_stdout(io.StringIO()):
             wpt.main()
 
+    def test_a_crashtest_passes_a_document_that_is_not_well_formed_and_fails_any_other_failure(self):
+        def outcome(stderr):
+            process = subprocess.CompletedProcess([], 1, "", stderr)
+            with patch.object(wpt.LANES, "run", return_value=process):
+                return wpt.crash("shell", wpt.Test("page.xhtml")).harness
+        self.assertIsNone(outcome("page.xhtml: XML Parsing Error: an element is not closed\n"))
+        self.assertEqual(outcome("page.xhtml: HTML load failed: Io\n"), "CRASH: page.xhtml: HTML load failed: Io")
+
     def test_a_case_that_reaches_for_what_the_engine_lacks_fails(self):
         result = run_page('''
             test(() => {}, "inside");

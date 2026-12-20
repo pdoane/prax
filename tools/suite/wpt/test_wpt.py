@@ -1,15 +1,13 @@
-"""Tests of the WPT runner that need neither WPT's checkout nor a shell: how it finds a checkout's tests, and how it
-reads a crashtest's end. The tests that drive pr_shell against the checkout and its server are a
-stress test (tools/suite/wpt/stress_runner.py).
+"""Tests of the WPT runner that need neither WPT's checkout nor a shell: how it finds the tests of a directory. The
+tests that drive pr_shell against the checkout and its server are a stress test (tools/suite/wpt/stress_runner.py).
 """
 
 import os
-import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from tools.suite.wpt import wpt
+
 
 class DiscoveryTests(unittest.TestCase):
     def test_finds_what_the_wpt_manifest_finds(self):
@@ -59,17 +57,6 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(wpt.page_of("a.html?x=1"), "a.html")
         self.assertEqual(wpt.module_of("css/css-a/a.html?x=a/b"),
                          "css/css-a")
-
-
-class CrashtestTests(unittest.TestCase):
-    def test_a_crashtest_passes_a_document_that_is_not_well_formed_and_fails_any_other_failure(self):
-        def outcome(stderr):
-            process = subprocess.CompletedProcess([], 1, "", stderr)
-            # The shell's run is stood in for, with the script that it would wait on, which is WPT's checkout's.
-            with patch.object(wpt.LANES, "run", return_value=process), patch.object(wpt, "capture_wait"):
-                return wpt.crash("shell", wpt.Test("page.xhtml")).harness
-        self.assertIsNone(outcome("page.xhtml: XML Parsing Error: an element is not closed\n"))
-        self.assertEqual(outcome("page.xhtml: HTML load failed: Io\n"), "CRASH: page.xhtml: HTML load failed: Io")
 
 
 if __name__ == "__main__":
