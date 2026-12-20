@@ -15,15 +15,22 @@
 // paper has the size that the document's `@page` rule gives, read from its style sheets, or US Letter if no rule gives
 // one, with no margins of the paper's own.
 //
+// With --keys, it instead runs the steps of a probe page (tools/browsers/probe.py) once the page has loaded and its
+// fonts are ready: it calls the page's probeKey() for each step, presses the key or turns the wheel that the step names
+// as a user's input (prWebViewSendInput), or waits for its pause, and once probeKey() returns null, prints the page's
+// window.probeReport as JSON on one line, and exits. A key is named as KeyboardEvent.key names it, and is pressed at
+// the key that types it on a US layout.
+//
 // --appearance dark shows the page for a user who prefers a dark color scheme, and --appearance light for one who
 // prefers a light one, which is the default.
 //
-// Usage: webkit_host [--screenshot <png> | --pdf <pdf>] [--size WxH] [--pixel-ratio <pixels per px>]
+// Usage: webkit_host [--screenshot <png> | --pdf <pdf> | --keys] [--size WxH] [--pixel-ratio <pixels per px>]
 //                    [--appearance light|dark] <url>
 
 #include "pr/app.h"
 #include "pr/app_select.h"
 #include "pr/assert.h"
+#include "pr/json.h"
 #include "pr/string_ops.h"
 #include "pr/webview.h"
 #include "pr/webview_select.h"
@@ -61,8 +68,13 @@ struct Host {
     PrApp* app = nullptr;
     PrWebView* browser = nullptr;
     std::string url;
+
+    // What the host does with the page: writes it to a PNG, prints it to a PDF, or runs its probe steps. With none of
+    // them, it runs until stopped.
     std::string screenshot;         // where to write the page, or empty
-    std::string pdf;                // where to print the page, or empty. With neither, the host runs until stopped
+    std::string pdf;                // where to print the page, or empty
+    bool keys = false;
+
     PrUVec2 size{1024, 768};
     float pixelRatio = 0;
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
@@ -114,6 +126,137 @@ void printed(void* context, PrStatus status) {
     stop(h, status == PrStatus_Ok ? 0 : 1);
 }
 
+// Returns the key of UI Events name `name`: a named key, or else the printable key of its single ASCII character, or
+// PrAppKey_Unknown.
+PrAppKey keyNamed(PrStringView name) {
+    for (uint32_t key = PrAppKey_Left; key <= PrAppKey_F20; ++key) {
+        if (prAppKeyName(PrAppKey(key)) == name)
+            return PrAppKey(key);
+    }
+    if (name.size == 1 && uint8_t(name.data[0]) < 128)
+        return PrAppKey(prAsciiUpper(name.data[0]));
+    return PrAppKey_Unknown;
+}
+
+// Returns the code of the key that types `key` on a US layout, or PrAppKeyCode_Unidentified.
+PrAppKeyCode codeOf(PrAppKey key) {
+    if (key >= 'A' && key <= 'Z')
+        return PrAppKeyCode(PrAppKeyCode_KeyA + (key - 'A'));
+    if (key >= '0' && key <= '9')
+        return PrAppKeyCode(PrAppKeyCode_Digit0 + (key - '0'));
+    struct Printable {
+        char character;
+        PrAppKeyCode code;
+    };
+    constexpr Printable kPrintable[] = {
+        {' ', PrAppKeyCode_Space}, {'-', PrAppKeyCode_Minus}, {'=', PrAppKeyCode_Equal},
+        {'[', PrAppKeyCode_BracketLeft}, {']', PrAppKeyCode_BracketRight}, {'\\', PrAppKeyCode_Backslash},
+        {';', PrAppKeyCode_Semicolon}, {'\'', PrAppKeyCode_Quote}, {',', PrAppKeyCode_Comma},
+        {'.', PrAppKeyCode_Period}, {'/', PrAppKeyCode_Slash}, {'`', PrAppKeyCode_Backquote},
+    };
+    for (const Printable& printable : kPrintable) {
+        if (key == PrAppKey(printable.character))
+            return printable.code;
+    }
+    // A named key's code has its name, as the arrows, the editing keys and the function keys do.
+    PrStringView name = prAppKeyName(key);
+    for (uint32_t code = 0; code < PrAppKeyCode_Count; ++code) {
+        if (name.size != 0 && prAppKeyCodeName(PrAppKeyCode(code)) == name)
+            return PrAppKeyCode(code);
+    }
+    return PrAppKeyCode_Unidentified;
+}
+
+void nextStep(Host& h);
+
+void stepDone(void* context, PrStatus status, PrStringView json) {
+    Host& h = *static_cast<Host*>(context);
+    if (status != PrStatus_Ok) {
+        std::fprintf(stderr, "webkit_host: a step of %s failed: %.*s\n", h.url.c_str(), int(json.size), json.data);
+        stop(h, 1);
+        return;
+    }
+    nextStep(h);
+}
+
+void inputDone(void* context, PrStatus) {
+    nextStep(*static_cast<Host*>(context));
+}
+
+void reported(void* context, PrStatus status, PrStringView json) {
+    Host& h = *static_cast<Host*>(context);
+    if (status != PrStatus_Ok || json.size == 0) {
+        std::fprintf(stderr, "webkit_host: %s reported nothing\n", h.url.c_str());
+        stop(h, 1);
+        return;
+    }
+    std::printf("%.*s\n", int(json.size), json.data);
+    std::fflush(stdout);
+    stop(h, 0);
+}
+
+// Carries out the step that the page's probeKey() returned, as JSON: a pause, a turn of the wheel, a key, or null for
+// the end, which prints the page's report.
+void step(void* context, PrStatus status, PrStringView text) {
+    Host& h = *static_cast<Host*>(context);
+    PrJson* json = prJsonCreate();
+    if (status != PrStatus_Ok || !prJsonParse(json, text, nullptr)) {
+        std::fprintf(stderr, "webkit_host: %s gave no step: %.*s\n", h.url.c_str(), int(text.size), text.data);
+        prJsonDestroy(json);
+        stop(h, 1);
+        return;
+    }
+    auto number = [&](PrJsonValueIndex object, const char* name) {
+        return prJsonNumber(json, prJsonMember(json, object, name), 0);
+    };
+    PrJsonValueIndex pause = prJsonMember(json, 0, "pause");
+    PrJsonValueIndex wheel = prJsonMember(json, 0, "wheel");
+    PrJsonValueIndex key = prJsonMember(json, 0, "key");
+    PrStatus sent = PrStatus_Ok;
+    if (prJsonKind(json, 0) == PrJsonKind_Null) {
+        prWebViewEvaluate(h.browser, "window.probeReport", reported, &h);
+    } else if (pause != kPrJsonMissing) {
+        std::string wait = "new Promise(r => setTimeout(r, " + std::to_string(prJsonNumber(json, pause, 0)) + "))";
+        prWebViewEvaluate(h.browser, wait, stepDone, &h);
+    } else if (wheel != kPrJsonMissing) {
+        PrAppEvent event{.kind = PrAppEventKind_Scroll};
+        event.scroll = {
+            .position = {float(number(wheel, "x")), float(number(wheel, "y"))},
+            .delta = {float(number(wheel, "deltaX")), float(number(wheel, "deltaY"))},
+            .unit = PrAppScrollUnit_Pixel,
+        };
+        sent = prWebViewSendInput(h.browser, &event, 1, inputDone, &h);
+    } else {
+        PrAppModifierFlags modifiers = 0;
+        PrJsonValueIndex names = prJsonMember(json, 0, "modifiers");
+        for (uint32_t i = 0; i < prJsonCount(json, names); ++i) {
+            PrStringView name = prJsonString(json, prJsonElement(json, names, i));
+            modifiers |= name == "Shift" ? PrAppModifierFlag_Shift : 0;
+            modifiers |= name == "Control" ? PrAppModifierFlag_Control : 0;
+            modifiers |= name == "Alt" ? PrAppModifierFlag_Alt : 0;
+            modifiers |= name == "Meta" ? PrAppModifierFlag_Super : 0;
+        }
+        PrAppKey pressed = keyNamed(prJsonString(json, key));
+        PrAppEvent events[2] = {};
+        for (uint32_t i = 0; i < 2; ++i) {
+            events[i].kind = i == 0 ? PrAppEventKind_KeyDown : PrAppEventKind_KeyUp;
+            events[i].modifiers = modifiers;
+            events[i].keyboard = {.key = pressed, .code = codeOf(pressed)};
+        }
+        sent = prWebViewSendInput(h.browser, events, 2, inputDone, &h);
+    }
+    std::string named(text.data != nullptr ? text.data : "", text.size);
+    prJsonDestroy(json);
+    if (sent != PrStatus_Ok) {
+        std::fprintf(stderr, "webkit_host: the step %s is not input that WebKit takes\n", named.c_str());
+        stop(h, 1);
+    }
+}
+
+void nextStep(Host& h) {
+    prWebViewEvaluate(h.browser, "window.probeKey()", step, &h);
+}
+
 void ready(void* context, PrStatus status, PrStringView json) {
     Host& h = *static_cast<Host*>(context);
     std::string text(json.data != nullptr ? json.data : "", json.size);
@@ -124,6 +267,10 @@ void ready(void* context, PrStatus status, PrStringView json) {
             !(ratio > 0)) {
         std::fprintf(stderr, "webkit_host: %s did not become ready: %s\n", h.url.c_str(), text.c_str());
         stop(h, 1);
+        return;
+    }
+    if (h.keys) {
+        nextStep(h);
         return;
     }
     if (!h.pdf.empty()) {
@@ -142,7 +289,7 @@ void loaded(void* context, PrStatus status) {
     Host& h = *static_cast<Host*>(context);
     nameProcesses(h);
     h.polling = false;
-    if (h.screenshot.empty() && h.pdf.empty())
+    if (h.screenshot.empty() && h.pdf.empty() && !h.keys)
         return;
     if (status != PrStatus_Ok) {
         std::fprintf(stderr, "webkit_host: %s did not load\n", h.url.c_str());
@@ -153,7 +300,7 @@ void loaded(void* context, PrStatus status) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: webkit_host [--screenshot <png> | --pdf <pdf>] [--size WxH] "
+    std::fprintf(stderr, "usage: webkit_host [--screenshot <png> | --pdf <pdf> | --keys] [--size WxH] "
         "[--pixel-ratio <pixels per px>] [--appearance light|dark] <url>\n");
     return 2;
 }
@@ -163,27 +310,35 @@ int usage() {
 int main(int argc, char** argv) {
     prCrashHandler();
     Host h;
+    // Every option but --keys takes a value, and the URL comes last.
     int i = 1;
-    for (; i + 1 < argc; i += 2) {
+    while (i < argc - 1) {
+        const char* option = argv[i];
+        if (std::strcmp(option, "--keys") == 0) {
+            h.keys = true;
+            ++i;
+            continue;
+        }
         const char* value = argv[i + 1];
-        if (std::strcmp(argv[i], "--screenshot") == 0) {
+        i += 2;
+        if (std::strcmp(option, "--screenshot") == 0) {
             h.screenshot = value;
-        } else if (std::strcmp(argv[i], "--pdf") == 0) {
+        } else if (std::strcmp(option, "--pdf") == 0) {
             h.pdf = value;
-        } else if (std::strcmp(argv[i], "--pixel-ratio") == 0) {
+        } else if (std::strcmp(option, "--pixel-ratio") == 0) {
             if (std::sscanf(value, "%f", &h.pixelRatio) != 1 || !(h.pixelRatio > 0))
                 return usage();
-        } else if (std::strcmp(argv[i], "--appearance") == 0) {
+        } else if (std::strcmp(option, "--appearance") == 0) {
             if (std::strcmp(value, "dark") != 0 && std::strcmp(value, "light") != 0)
                 return usage();
             h.preferences.colorScheme =
                 std::strcmp(value, "dark") == 0 ? PrAppColorScheme_Dark : PrAppColorScheme_Light;
-        } else if (std::strcmp(argv[i], "--size") != 0 ||
+        } else if (std::strcmp(option, "--size") != 0 ||
                 std::sscanf(value, "%ux%u", &h.size.x, &h.size.y) != 2 || h.size.x == 0 || h.size.y == 0) {
             return usage();
         }
     }
-    if (i != argc - 1 || (!h.screenshot.empty() && !h.pdf.empty()))
+    if (i != argc - 1 || int(!h.screenshot.empty()) + int(!h.pdf.empty()) + int(h.keys) > 1)
         return usage();
     h.url = argv[argc - 1];
     PrAppOptions options{.headless = true};

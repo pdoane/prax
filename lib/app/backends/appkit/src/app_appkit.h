@@ -6,6 +6,7 @@
 #include "pr/alloc.h"
 #include "pr/app_appkit.h"
 #include "pr/app_backend.h"
+#include "pr/app_mac_keys.h"
 #include "pr/apple_string.h"
 #include "pr/atomic.h"
 #include "pr/count_of.h"
@@ -368,14 +369,6 @@ struct AppKitWindow : PrAppWindow {
     PrAppWindow* PR_NULLABLE textInputWindow;
     PrAppTextInputKind textInputKind;
     PrRect textInput;
-};
-
-// A key of a Mac's keyboard: its virtual key code (kVK_ in HIToolbox's Events.h), its position, and for a key that
-// types no character, its name. A key that types a character takes its value from the character.
-struct AppKitMacKey {
-    uint16_t virtualKey;
-    PrAppKeyCode code;
-    PrAppKey key = PrAppKey_Unknown;
 };
 
 // Returns the host of the application, and the object of a window.

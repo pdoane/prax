@@ -38,10 +38,9 @@ window.probeReport to its results. A key is named as KeyboardEvent.key names it,
 Shift. A step may instead be {wheel: {x, y, deltaX, deltaY}}, a turn of the wheel by that many CSS px at a point in CSS
 px of the viewport, for what a user's scroll does, or {pause: ms}, a wait before the next step, such as for a scroll
 that a browser animates to its end. Chrome runs through the DevTools protocol, with the editing commands that macOS's
-key bindings give it, Firefox through Marionette, Safari through safaridriver with --safari, and the engine through the
-shell's sendInput. The build's
-WebKit host takes no input, so its column is left out. --no-key-commands leaves macOS's commands out, which shows what
-Chrome's own key map does, as on other systems.
+key bindings give it, Firefox through Marionette, WebKit in the build's host, which runs the steps itself (webkit_host
+--keys), or Safari through safaridriver with --safari, and the engine through the shell's sendInput. --no-key-commands
+leaves macOS's commands out, which shows what Chrome's own key map does, as on other systems.
 
 A page may be a URL of the web, which every column loads from its server, the engine over sockets. It has no cases, so
 it shows only in screenshots.
@@ -595,6 +594,25 @@ class SafariKeys:
         self.driver.close()
 
 
+def webkit_keys(url, timeout, directory, viewport, extra):
+    """Returns what WebKit in the build's host reported after pressing the keys that the page at `url` asked for, or
+    None. The host runs the page's steps itself and prints the report."""
+    browser = browsers.BROWSERS["webkit"]
+    command = [browser.path(directory), "--keys", "--size", viewport] + list(extra) + [url]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
+                              env=dict(os.environ, **browser.environment))
+    except subprocess.TimeoutExpired:
+        print("  webkit did not report within %ds" % timeout, file=sys.stderr)
+        return None
+    for line in reversed(done.stdout.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and '"cases"' in line:
+            return json.loads(line)
+    print("  webkit reported nothing:\n%s" % done.stderr.strip()[-2000:], file=sys.stderr)
+    return None
+
+
 def run_keys(name, url, timeout, directory, commands):
     """Returns what browser `name` reported after pressing the keys that the page at `url` asked for, or None."""
     profile = tempfile.mkdtemp(prefix="probe-%s-" % name)
@@ -855,8 +873,8 @@ def main():
             print(path)
         return 0
     if options.keys:
-        # One Chrome column is enough for input, and the build's WebKit host takes none.
-        columns = [c for c in columns if c[0] != "C1" and c[1] != "webkit"]
+        # One Chrome column is enough for input.
+        columns = [c for c in columns if c[0] != "C1"]
     # A page that asks for keys reports through its driver, so it needs no server, and may stand outside the root. Any
     # other posts its report to the server.
     if not options.keys and not inside:
@@ -869,7 +887,9 @@ def main():
             print("  %s is not installed" % name, file=sys.stderr)
             continue
         print("  %s" % column, file=sys.stderr, flush=True)
-        if options.keys:
+        if options.keys and name == "webkit":
+            report = webkit_keys(url, options.timeout, options.build, options.viewport, extra)
+        elif options.keys:
             report = run_keys(name, url, options.timeout, options.build, not options.no_key_commands)
         else:
             report = run_browser(server, name, extra, url, options.timeout, options.build, options.pixel_ratio)

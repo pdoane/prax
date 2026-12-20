@@ -4,7 +4,7 @@ pr_library(webview INCLUDE include
 )
 target_link_libraries(pr_webview PUBLIC prax::core prax::app prax::geom prax::surface PRIVATE prax::core_cpp)
 
-pr_backend(webview webkit INCLUDE backends/webkit/include SOURCES backends/webkit/src/webview_webkit.mm)
+pr_backend(webview webkit INCLUDE backends/webkit/include SOURCES backends/webkit/src/webview_webkit.mm LINK prax::app)
 if (TARGET pr_webview_webkit)
     set_source_files_properties(backends/webkit/src/webview_webkit.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     target_link_libraries(pr_webview_webkit PUBLIC "-framework AppKit" "-framework QuartzCore" "-framework WebKit")

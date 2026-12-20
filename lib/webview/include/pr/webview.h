@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "pr/app_event.h"
 #include "pr/app_user_preferences.h"
 #include "pr/base.h"
 #include "pr/geom.h"
@@ -93,6 +94,16 @@ void prWebViewHide(PrWebView* view);
 // `paper` is zero, as the page's print styles lay it out with backgrounds drawn, and calls `done` once the file is
 // written or the print failed. Returns NotSupported, and calls nothing, if the engine does not print.
 PrStatus prWebViewPrint(PrWebView* view, PrStringView path, PrVec2 paper, PrWebViewDoneFn done, void* PR_NULLABLE context);
+
+// Delivers `events` to the page in order, as the system delivers a user's input, so that the page receives them as
+// trusted and they do what they do by default. KeyDown and KeyUp go to the page's focus, as their key and code say,
+// with their modifiers. A printable key types its character, lowercase unless Shift is held. A Scroll in pixels turns a
+// wheel at its position, in the viewport's CSS pixels, as a mouse's wheel does, with no gesture. Returns NotSupported,
+// and delivers nothing, if the engine takes no input from the program, or for an event of another kind, a Scroll of
+// another unit or with a phase, or a key that the platform's keyboard lacks. Otherwise calls `done` once the page has
+// handled the events and rendered what they did, so that a script evaluated after it sees their effects.
+PrStatus prWebViewSendInput(PrWebView* view, const PrAppEvent* events, uint32_t count, PrWebViewDoneFn done,
+    void* PR_NULLABLE context);
 
 // Writes up to `capacity` of the processes that the engine runs the page in, other than the program's own, to `out`,
 // and returns how many it runs. Processes appear as the engine starts them, once a page begins to load, and an engine

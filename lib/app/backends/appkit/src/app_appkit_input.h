@@ -20,7 +20,7 @@ void appKitDescribePen(NSEvent* source, bool eraser, PrAppEvent* event);
 PrAppModifierFlags appKitModifiersOf(NSEventModifierFlags flags);
 
 // Returns the key of a key event, or a key whose code is Unknown for a key that the table does not name.
-AppKitMacKey appKitMacKeyOf(NSEvent* event);
+PrAppMacKey appKitMacKeyOf(NSEvent* event);
 
 // Returns the character that a key types with Shift and Option applied, and Control and Command not, or nil for a key
 // that types none. A dead key types none until the key that it combines with.
