@@ -94,7 +94,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-grid                     |   1354/1354 |   11986/12793 |   93.6% |
 | css/css-highlight-api            |     134/134 |       175/290 |   60.3% |
 | css/css-image-animation          |       23/23 |         13/27 |   48.1% |
-| css/css-images                   |     507/508 |     2686/4061 |   66.1% |
+| css/css-images                   |     507/508 |     2688/4061 |   66.1% |
 | css/css-inline                   |     251/251 |      726/1047 |   69.3% |
 | css/css-lists                    |     224/224 |     1056/1159 |   91.1% |
 | css/css-logical                  |       91/92 |     1194/1371 |   87.0% |
@@ -117,7 +117,7 @@ their rows; the diff of a change to it is what the change did.
 | css/css-shadow                   |     203/203 |       335/480 |   69.7% |
 | css/css-shapes                   |     382/382 |     7273/7752 |   93.8% |
 | css/css-size-adjust              |         5/5 |       207/215 |   96.2% |
-| css/css-sizing                   |     786/787 |     5836/6574 |   88.7% |
+| css/css-sizing                   |     786/787 |     5838/6574 |   88.8% |
 | css/css-style-attr               |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
 | css/css-tables                   |     340/340 |      946/1113 |   84.9% |
@@ -152,7 +152,7 @@ their rows; the diff of a change to it is what the change did.
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32348/32504 | 178417/215453 |   82.8% |
+| **total**                        | 32348/32504 | 178421/215453 |   82.8% |
 
 ## dom
 
@@ -237,14 +237,14 @@ their rows; the diff of a change to it is what the change did.
 | focus                                               |     40/43 |         25/56 |   44.6% |
 | gif                                                 |       1/1 |           0/1 |    0.0% |
 | html-ruby-extensions                                |     84/84 |          4/84 |    4.7% |
-| html/browsers                                       |   638/770 |     1554/2659 |   58.4% |
+| html/browsers                                       |   639/770 |     1562/2665 |   58.6% |
 | html/canvas                                         | 2652/2876 |     1776/5247 |   33.8% |
 | html/cross-origin-embedder-policy                   |     64/74 |       207/472 |   43.8% |
 | html/cross-origin-opener-policy                     |   158/160 |       475/642 |   73.9% |
-| html/dom                                            |   350/353 |   62518/66771 |   93.6% |
+| html/dom                                            |   350/353 |   62563/66771 |   93.6% |
 | html/editing                                        |   122/254 |       525/845 |   62.1% |
 | html/embedded-content                               |       1/1 |           0/2 |    0.0% |
-| html/infrastructure                                 |   130/148 |      862/1146 |   75.2% |
+| html/infrastructure                                 |   135/148 |      872/1156 |   75.4% |
 | html/interaction                                    |   199/201 |       419/765 |   54.7% |
 | html/links                                          |       7/7 |           6/7 |   85.7% |
 | html/meta                                           |       0/1 |           0/1 |    0.0% |
@@ -252,7 +252,7 @@ their rows; the diff of a change to it is what the change did.
 | html/rendering                                      |   487/490 |   10943/11508 |   95.0% |
 | html/scripting                                      |       3/3 |           1/4 |   25.0% |
 | html/select                                         |       1/1 |           1/1 |  100.0% |
-| html/semantics                                      | 2600/2913 |   11810/20599 |   57.3% |
+| html/semantics                                      | 2607/2913 |   11835/20613 |   57.4% |
 | html/syntax                                         |   311/311 |     8768/8847 |   99.1% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     20/21 |         32/46 |   69.5% |
@@ -286,7 +286,7 @@ their rows; the diff of a change to it is what the change did.
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8868/9841 | 134591/161156 |   83.5% |
+| **total**                                           | 8881/9841 | 134679/161186 |   83.5% |
 
 ## infrastructure
 
@@ -362,7 +362,7 @@ their rows; the diff of a change to it is what the change did.
 | fetch/h1-parsing                   |     20/20 |     159/234 |   67.9% |
 | fetch/http-cache                   |     14/15 |     107/143 |   74.8% |
 | fetch/images                       |       1/1 |         1/1 |  100.0% |
-| fetch/metadata                     |     57/87 |    540/1636 |   33.0% |
+| fetch/metadata                     |     60/87 |    597/1745 |   34.2% |
 | fetch/nosniff                      |       6/6 |       55/65 |   84.6% |
 | fetch/orb                          |     10/14 |      82/147 |   55.7% |
 | fetch/origin                       |       1/1 |       43/43 |  100.0% |
@@ -374,7 +374,7 @@ their rows; the diff of a change to it is what the change did.
 | referrer-policy/4K                 |   108/108 |     344/416 |   82.6% |
 | referrer-policy/4K+1               |   108/108 |     344/416 |   82.6% |
 | referrer-policy/4K-1               |   108/108 |     344/416 |   82.6% |
-| referrer-policy/css-integration    |     25/25 |       32/72 |   44.4% |
+| referrer-policy/css-integration    |     25/25 |       31/72 |   43.0% |
 | referrer-policy/gen                | 1001/1001 |   5858/7042 |   83.1% |
 | referrer-policy/generic            |     36/42 |       26/57 |   45.6% |
 | streams                            |       2/3 |       4/231 |    1.7% |
@@ -396,7 +396,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2353/2578 | 11466/18651 |   61.4% |
+| **total**                          | 2356/2578 | 11522/18760 |   61.4% |
 
 ## performance
 
@@ -405,12 +405,12 @@ their rows; the diff of a change to it is what the change did.
 | hr-time                        |   13/13 |     47/52 |   90.3% |
 | navigation-timing              |   55/58 |   415/454 |   91.4% |
 | performance-timeline           |   33/38 |   104/117 |   88.8% |
-| resource-timing                |  84/101 |   720/924 |   77.9% |
-| resource-timing/initiator-type |   14/16 |     31/44 |   70.4% |
+| resource-timing                |  84/101 |   734/929 |   79.0% |
+| resource-timing/initiator-type |   14/16 |     32/44 |   72.7% |
 | resource-timing/tentative      |   19/31 |      0/62 |    0.0% |
 | server-timing                  |     8/9 |   422/443 |   95.2% |
 | user-timing                    |   36/36 |   629/629 |  100.0% |
-| **total**                      | 262/302 | 2368/2725 |   86.8% |
+| **total**                      | 262/302 | 2383/2730 |   87.2% |
 
 ## svg
 
@@ -426,7 +426,7 @@ their rows; the diff of a change to it is what the change did.
 | svg/fonts              |       4/4 |       3/4 |   75.0% |
 | svg/geometry           |     86/86 |   632/634 |   99.6% |
 | svg/interact           |     33/34 |   262/264 |   99.2% |
-| svg/layout             |     12/12 |     11/12 |   91.6% |
+| svg/layout             |     12/12 |     12/12 |  100.0% |
 | svg/linking            |     75/75 |   105/119 |   88.2% |
 | svg/painting           |   159/159 |   745/760 |   98.0% |
 | svg/path               |     66/66 |   498/505 |   98.6% |
@@ -441,7 +441,7 @@ their rows; the diff of a change to it is what the change did.
 | svg/text               |   126/126 |   246/272 |   90.4% |
 | svg/top-level-document |       1/1 |       1/1 |  100.0% |
 | svg/types              |     98/98 | 1111/1118 |   99.3% |
-| **total**              | 1343/1346 | 6626/6737 |   98.3% |
+| **total**              | 1343/1346 | 6627/6737 |   98.3% |
 
 ## url
 

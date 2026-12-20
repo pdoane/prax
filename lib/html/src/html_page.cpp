@@ -39,6 +39,7 @@
 #include "css/src/css_presentation_hooks.h"
 #include "css/src/css_root.h"
 #include "css/src/css_serialize.h"
+#include "css/src/css_view.h"
 #include "dom/src/dom_attribute.h"
 #include "dom/src/dom_custom.h"
 #include "dom/src/dom_element_state.h"
@@ -55,6 +56,7 @@
 #include "html/src/html_markdown.h"
 #include "html/src/html_media.h"
 #include "html/src/html_parser.h"
+#include "html/src/html_pdf.h"
 #include "html/src/html_render_blocking.h"
 #include "html/src/html_svg_image.h"
 #include "html/src/html_window.h"
@@ -112,13 +114,15 @@ enum {
     HtmlLoadKind_Markdown, // an HTML document built from the Markdown (isMarkdownDocument)
     HtmlLoadKind_Text,     // html/#read-text
     HtmlLoadKind_Media,    // html/#read-media
+    HtmlLoadKind_Pdf,      // the PDF viewer's document (html/#navigate-ua-inline, html_pdf.h)
     HtmlLoadKind_HandOff,  // not shown: handed off to external software (html/#hand-off-to-external-software)
 };
 typedef uint8_t HtmlLoadKind;
 
-// Returns how a browsing context shows a response of the MIME type `type`. A type that the engine does not render, such
-// as a PDF's, since it has no PDF viewer, is handed off, and the context keeps its document. No type, or one that
-// mimesniff counts as unknown (mimesniff/#mime-type-sniffing-algorithm), is HTML.
+// Returns how a browsing context shows a response of the MIME type `type` (html/#loading-a-document). A PDF shows in
+// the engine's PDF viewer, as its PDF viewer supported is true (html/#pdf-viewer-supported). A type that the engine
+// does not render is handed off, and the context keeps its document. No type, or one that mimesniff counts as unknown
+// (mimesniff/#mime-type-sniffing-algorithm), is HTML.
 HtmlLoadKind loadKindOf(PrStringView type) {
     PrStringView essence = prMimeTypeEssenceFromString(type);
     if (essence.size == 0 || prAsciiEqualsFold(essence, "text/html") || prAsciiEqualsFold(essence, "unknown/unknown") ||
@@ -133,6 +137,8 @@ HtmlLoadKind loadKindOf(PrStringView type) {
         return HtmlLoadKind_Text;
     if (mediaHostOf(essence) != PrDomTag_Unknown)
         return HtmlLoadKind_Media;
+    if (htmlIsPdfMimeType(essence))
+        return HtmlLoadKind_Pdf;
     return HtmlLoadKind_HandOff;
 }
 
@@ -1679,6 +1685,9 @@ void dropElementEvents(PrHtmlPage* page) {
     for (uint32_t i = 0; i < page->elementEvents.count; ++i)
         domNodeUnhold(page->elementEvents.data[i].element);
     page->elementEvents.clear();
+    for (PrDomElement* embed : page->unrenderedEmbeds)
+        domNodeUnhold(embed);
+    page->unrenderedEmbeds.clear();
 }
 
 void fireElementEventsTask(void* context) {
@@ -2710,66 +2719,274 @@ void updateSvgImage(PrHtmlPage* page, PrDomElement* element) {
     updateImage(page, element, source);
 }
 
-// Receives the result of fetching an object's data. The type attribute, or else the resource's own type, decides how
-// the result is shown. HTML and an XML MIME type, which includes an SVG image's, are shown as a document in the nested
-// browsing context. Another image type is shown as an image. Any other type shows the element's fallback content, which
-// a plugin would otherwise replace. A resource that fails to fetch fires error.
-void objectFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
-    EmbedFetch* fetch = static_cast<EmbedFetch*>(data);
-    PrDomElement* element = fetch->element;
-    if (isCurrent(fetch) && inWindow(fetch->page, element)) {
-        DomElementState* state = element->state;
-        PrStringView type = domAttributeValue(element, "type");
-        PrStringView essence = prMimeTypeEssenceFromString(type.size != 0 ? type : result->contentType);
-        if (!domFetchIsOk(result)) {
-            queueElementEvent(fetch->page, element, true);
-        } else if (prAsciiStartsWithFold(essence, "image/") && !prMimeTypeIsXml(essence)) {
-            bool decoded = true;
-            state->image = PrDomImageState_CompletelyAvailable;
-            if (!showImage(fetch->page, element, domFetchText(result))) {
-                decoded = false;
-                breakImage(element);
-            }
-            queueImageEvent(fetch->page, element, !decoded);
-        } else if (prAsciiEqualsFold(essence, "text/html") || prMimeTypeIsXml(essence)) {
-            PrRawString url = embedResponseUrl(fetch, result);
-            attachFrame(fetch->page, element, domFetchText(result), prRawStringView(&url),
-                PrHtmlResponseHeaders{essence, result->contentLanguage, PrStringView{nullptr, 0}});
-            prRawStringReset(&url);
-        }
-    }
-    dropEmbedFetch(fetch);
+// Gives the object or embed element that `fetch` is for a content navigable, navigated to the response that `result`
+// holds as a resource of the MIME type `type` (html/#navigate).
+void navigateEmbedded(EmbedFetch* fetch, const DomFetchResult* result, PrStringView type) {
+    PrRawString url = embedResponseUrl(fetch, result);
+    attachFrame(fetch->page, fetch->element, domFetchText(result), prRawStringView(&url), PrHtmlResponseHeaders{
+        .contentType = type,
+        .contentLanguage = result->contentLanguage,
+        .referrerPolicy = referrerPolicyOfFetch(fetch->page),
+        .crossOriginEmbedderPolicy = embedderPolicyOfFetch(fetch->page),
+    });
+    prRawStringReset(&url);
 }
 
-// Handles a change to an object element's content (html/#the-object-element) by fetching the resource that its data
-// attribute names.
-void objectChanged(PrHtmlPage* page, PrDomElement* element) {
+// Returns the type of the resource that an object or embed fetched, as html/#the-object-element determines it, or the
+// null view for an unknown type. The Content-Type of the response is its type, unless it is application/octet-stream,
+// which an image type of the type attribute overrides. A response without one takes the type attribute, or else its
+// computed type (mimesniff/#computed-mime-type), unless that is application/octet-stream. The engine's one plugin, the
+// PDF viewer, claims no pattern of URLs.
+PrStringView embeddedResourceType(const PrDomElement* element, const DomFetchResult* result) {
+    constexpr PrStringView kUnknown{nullptr, 0};
+    const PrDomAttr* attribute = domAttribute(element, PrDomNamespace_None, "type");
+    PrStringView declared = attribute != nullptr ? prRawStringView(&attribute->value) : kUnknown;
+    auto binary = [](PrStringView type) {
+        return prAsciiEqualsFold(prMimeTypeEssenceFromString(type), "application/octet-stream");
+    };
+    if (result->contentType.size != 0) {
+        if (!binary(result->contentType))
+            return result->contentType;
+        if (attribute == nullptr || binary(declared))
+            return kUnknown;
+        PrStringView essence = prMimeTypeEssenceFromString(declared);
+        return prAsciiStartsWithFold(essence, "image/") && !prMimeTypeIsXml(essence) ? declared : kUnknown;
+    }
+    PrStringView tentative = declared;
+    if (attribute == nullptr) {
+        PrMimeSniffResource resource{.supplied = result->contentType, .flags = result->sniffFlags};
+        tentative = prMimeSniffComputedType(&resource, prStringBytes(domFetchText(result)));
+    }
+    return binary(tentative) ? kUnknown : tentative;
+}
+
+// Returns true if an object or embed shows a resource of the type `type` as an image: an image type that is not an XML
+// MIME type, as an SVG image's is.
+bool embeddedImageType(PrStringView type) {
+    PrStringView essence = prMimeTypeEssenceFromString(type);
+    return prAsciiStartsWithFold(essence, "image/") && !prMimeTypeIsXml(essence);
+}
+
+// Returns true if an object or embed shows a resource of the type `type`: as an image, or as a document of a type that
+// a navigable displays (loadKindOf).
+bool embeddedTypeShown(PrStringView type) {
+    PrStringView essence = prMimeTypeEssenceFromString(type);
+    return essence.size != 0 && (embeddedImageType(essence) || loadKindOf(essence) != HtmlLoadKind_HandOff);
+}
+
+// Returns true if the window's document shows no PDF in an object or embed element, or in a navigable, as a sandboxed
+// document does (HtmlSandboxFlag_Plugins).
+bool pdfSandboxed(const PrHtmlWindow* window) {
+    return (window->sandbox & HtmlSandboxFlag_Plugins) != 0;
+}
+
+// Unloads what an object or embed element shows: its image, and its content navigable.
+void clearEmbedded(PrHtmlPage* page, PrDomElement* element) {
     DomElementState* state = domElementState(element);
-    ++state->generation;
     state->imageFetching = false;
     state->image = PrDomImageState_Broken;
     state->naturalWidth = 0;
     state->naturalHeight = 0;
     showImage(page, element, PrStringView{});
     dropFrame(page, element);
+}
+
+// Shows the resource that an object or embed fetched, as its resource type (embeddedResourceType) says, and returns
+// false if it shows nothing. An image type that is not an XML MIME type is shown as an image, which fires load, or
+// error if it does not decode. Any other type that a navigable displays, such as HTML, text, an XML MIME type, which
+// includes an SVG image's, or a PDF, is shown as a document in the element's content navigable, which navigates to the
+// response, and whose load fires load at the element. Any other type, or an unknown one, shows nothing, as a PDF does
+// in a sandboxed document.
+bool showEmbedded(EmbedFetch* fetch, const DomFetchResult* result) {
+    PrDomElement* element = fetch->element;
+    DomElementState* state = element->state;
+    PrStringView resourceType = embeddedResourceType(element, result);
+    if (!embeddedTypeShown(resourceType))
+        return false;
+    if (embeddedImageType(resourceType)) {
+        bool decoded = true;
+        state->image = PrDomImageState_CompletelyAvailable;
+        if (!showImage(fetch->page, element, domFetchText(result))) {
+            decoded = false;
+            breakImage(element);
+        }
+        queueImageEvent(fetch->page, element, !decoded);
+        return true;
+    }
+    // The navigation computes the response's type from its own Content-Type and bytes.
+    PrMimeSniffResource resource{.supplied = result->contentType, .flags = result->sniffFlags};
+    PrStringView type = prMimeSniffComputedType(&resource, prStringBytes(domFetchText(result)));
+    if (htmlIsPdfMimeType(type) && pdfSandboxed(fetch->page->window))
+        return false;
+    navigateEmbedded(fetch, result, type);
+    return true;
+}
+
+void embedElementChanged(PrHtmlPage* page, PrDomElement* element);
+
+// Updates the embed elements inside an object whose content changed, which are potentially active only while it shows
+// its fallback content (embedActive).
+void objectFallbackChanged(PrHtmlPage* page, PrDomElement* object) {
+    PrDomNode* root = prDomElementAsNode(object);
+    for (PrDomNode* node = domNodeNext(root, root); node != nullptr; node = domNodeNext(root, node)) {
+        PrDomElement* element = domElementFromNode(node);
+        if (element != nullptr && domIsHtml(element, PrDomTag_Embed))
+            embedElementChanged(page, element);
+    }
+}
+
+// Receives the result of fetching an object's data, which shows as showEmbedded decides, or else shows the element's
+// fallback content. A resource that fails to fetch, or whose status is not ok, fires error.
+void objectFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
+    EmbedFetch* fetch = static_cast<EmbedFetch*>(data);
+    PrDomElement* element = fetch->element;
+    if (isCurrent(fetch) && inWindow(fetch->page, element)) {
+        element->state->imageFetching = false;
+        bool shown = false;
+        if (!domFetchIsOk(result))
+            queueElementEvent(fetch->page, element, true);
+        else
+            shown = showEmbedded(fetch, result);
+        if (!shown)
+            objectFallbackChanged(fetch->page, element);
+    }
+    dropEmbedFetch(fetch);
+}
+
+// Handles a change to an object element's content (html/#the-object-element) by fetching the resource that its data
+// attribute names. The object shows no fallback content while the fetch is under way (imageFetching).
+void objectChanged(PrHtmlPage* page, PrDomElement* element) {
+    ++domElementState(element)->generation;
+    clearEmbedded(page, element);
     PrStringView data = domAttributeValue(element, "data");
-    if (!inWindow(page, element) || data.size == 0)
+    if (!inWindow(page, element) || data.size == 0) {
+        objectFallbackChanged(page, element);
         return;
+    }
     PrUrl* url = nullptr;
     if (domDocumentParseUrl(element->document, data, &url) == PrStatus_Ok && !loadsItself(page, url)) {
+        element->state->imageFetching = true;
+        objectFallbackChanged(page, element);
         EmbedFetch* fetch = newEmbedFetch(page, element, prUrlSerialize(url, PrUrlSerialization_Whole));
         PrRawString request = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
-        bool embed = element->tag == PrDomTag_Embed;
-        DomFetchDestination destination = embed ? DomFetchDestination_Embed : DomFetchDestination_Object;
-        startFetch(page, prRawStringView(&request), destination,
-            embed ? PrFetchInitiator_Embed : PrFetchInitiator_Object,
-            domAttributeValue(element, "referrerpolicy"), fetchSettingsOf(destination, DomCorsSettings_NoCors),
-            objectFetched, fetch, dropEmbedFetch);
+        startFetch(page, prRawStringView(&request), DomFetchDestination_Object, PrFetchInitiator_Object,
+            domAttributeValue(element, "referrerpolicy"),
+            fetchSettingsOf(DomFetchDestination_Object, DomCorsSettings_NoCors), objectFetched, fetch, dropEmbedFetch);
         prRawStringReset(&request);
     } else {
         queueElementEvent(page, element, true);
     }
     prUrlDestroy(url);
+}
+
+// Returns true if an embed element is potentially active (html/#concept-embed-active), but for being rendered, which
+// its setup steps check: it is connected in the window's document, has a src or a type attribute, a src that is not
+// empty, and no ancestor that is a media element or an object that is not showing its fallback content, as an object
+// whose fetch is under way does not yet.
+bool embedActive(const PrHtmlPage* page, PrDomElement* element) {
+    const PrDomAttr* src = domAttribute(element, PrDomNamespace_None, "src");
+    if (!inWindow(page, element) || (src == nullptr && !domHasAttribute(element, "type")))
+        return false;
+    if (src != nullptr && prRawStringView(&src->value).size == 0)
+        return false;
+    for (PrDomElement* ancestor = domElementFromNode(element->parent); ancestor != nullptr;
+            ancestor = domElementFromNode(ancestor->parent)) {
+        if (domIsHtml(ancestor, PrDomTag_Audio) || domIsHtml(ancestor, PrDomTag_Video))
+            return false;
+        const DomElementState* state = ancestor->state;
+        bool content = state != nullptr && (state->embed != 0 || state->image == PrDomImageState_CompletelyAvailable ||
+            state->imageFetching);
+        if (domIsHtml(ancestor, PrDomTag_Object) && content)
+            return false;
+    }
+    return true;
+}
+
+// Receives the response to an embed's src. A network error fires load. Other content shows as an object's does
+// (showEmbedded), or else displays no plugin (html/#display-no-plugin) and fires nothing. A response that is not ok
+// still shows, as it would to a plugin, which may use what an error response holds.
+void embedFetched(void* PR_NULLABLE data, const DomFetchResult* result) {
+    EmbedFetch* fetch = static_cast<EmbedFetch*>(data);
+    PrDomElement* element = fetch->element;
+    if (isCurrent(fetch) && inWindow(fetch->page, element)) {
+        if (result->status != PrStatus_Ok) {
+            queueElementEvent(fetch->page, element, false);
+        } else {
+            clearEmbedded(fetch->page, element);
+            showEmbedded(fetch, result);
+        }
+    }
+    dropEmbedFetch(fetch);
+}
+
+// An embed element's setup steps waiting in a task (html/#the-embed-element-setup-steps), for the element's content
+// that `generation` counts.
+struct EmbedSetup {
+    PrHtmlPage* page;
+    PrDomElement* element;
+    uint32_t generation;
+};
+
+void dropEmbedSetup(void* data) {
+    EmbedSetup* setup = static_cast<EmbedSetup*>(data);
+    domNodeUnhold(setup->element);
+    prMemoryFree(setup);
+}
+
+// Runs an embed element's setup steps, unless another task has since been queued to run them. An embed with a src
+// fetches it, as a navigation request whose response delays the document's load event, and shows what it fetched as an
+// object shows it (embedFetched). html/#the-embed-element-setup-steps show only content that a plugin supports, which
+// for the engine is a PDF, and display no plugin for HTML, text and images. The engine shows them, and fires load for
+// them, since content relies on an embed of an HTML page, and whatwg/html#513 means to make embed process content as
+// object does. So an embed displays no plugin, and fetches nothing, if its type attribute names a type that it would
+// not show, or if it has only a type. It does too if its src is not of a fetch scheme, such as a javascript: URL, which
+// names nothing that an embed shows: it is neither fetched nor run, and fires no load, as the network error of a fetch
+// would.
+void embedSetupTask(void* data) {
+    EmbedSetup* setup = static_cast<EmbedSetup*>(data);
+    PrHtmlPage* page = setup->page;
+    PrDomElement* element = setup->element;
+    if (element->state->generation == setup->generation && embedActive(page, element) && !cssViewIsRendered(element)) {
+        // An embed that is not being rendered is not potentially active, and waits to be (htmlPageRenderEmbeds).
+        if (page->unrenderedEmbeds.find(element) == kArrayMissing) {
+            domNodeHold(element);
+            page->unrenderedEmbeds.push(element);
+        }
+    } else if (element->state->generation == setup->generation && embedActive(page, element)) {
+        PrUrl* url = nullptr;
+        const PrDomAttr* type = domAttribute(element, PrDomNamespace_None, "type");
+        bool parsed = domHasAttribute(element, "src") &&
+            domDocumentParseUrl(element->document, domAttributeValue(element, "src"), &url) == PrStatus_Ok;
+        if (!parsed || !prFetchSchemeIsFetch(prUrlScheme(url)) ||
+                (type != nullptr && !embeddedTypeShown(prRawStringView(&type->value)))) {
+            clearEmbedded(page, element);
+        } else if (!loadsItself(page, url)) {
+            EmbedFetch* fetch = newEmbedFetch(page, element, prUrlSerialize(url, PrUrlSerialization_Whole));
+            PrRawString request = prUrlSerialize(url, PrUrlSerialization_ExcludeFragment);
+            startFetch(page, prRawStringView(&request), DomFetchDestination_Embed, PrFetchInitiator_Embed,
+                domAttributeValue(element, "referrerpolicy"),
+                fetchSettingsOf(DomFetchDestination_Embed, DomCorsSettings_NoCors), embedFetched, fetch,
+                dropEmbedFetch);
+            prRawStringReset(&request);
+        }
+        prUrlDestroy(url);
+    }
+    dropEmbedSetup(setup);
+}
+
+// Handles a change to an embed element (html/#the-embed-element). An embed that is potentially active queues its setup
+// steps when it becomes so, and when its src or type changes. One that is not shows nothing, and unloads its content.
+void embedElementChanged(PrHtmlPage* page, PrDomElement* element) {
+    DomElementState* state = domElementState(element);
+    ++state->generation;
+    if (!embedActive(page, element)) {
+        clearEmbedded(page, element);
+        return;
+    }
+    EmbedSetup* setup = allocZeroed<EmbedSetup>();
+    domNodeHold(element);
+    *setup = EmbedSetup{page, element, state->generation};
+    htmlWindowQueueTask(page->window, embedSetupTask, setup, dropEmbedSetup, true);
 }
 
 // Returns true if the element has activation behavior that follows its hyperlink: an a or area element
@@ -2841,6 +3058,10 @@ void embedChanged(void* PR_NULLABLE context, PrDomElement* element, PrStringView
         case PrDomTag_Object:
             if (connection || attribute == "data" || attribute == "type")
                 objectChanged(page, element);
+            return;
+        case PrDomTag_Embed:
+            if (connection || attribute == "src" || attribute == "type")
+                embedElementChanged(page, element);
             return;
         case PrDomTag_Audio:
         case PrDomTag_Video:
@@ -3264,6 +3485,7 @@ void closeWindow(PrHtmlPage* page) {
     htmlWindowClearTasks(window);
     htmlMediaReset(window);
     htmlCanvasReset(window);
+    htmlPdfReset(window);
     htmlRenderBlockingReset(window);
     domListenersDestroy(window->listeners);
     window->listeners = nullptr;
@@ -3391,10 +3613,12 @@ void switchBrowsingContext(PrHtmlPage* page, HtmlOpenerPolicy policy) {
 // of the page's initial about:blank. That requires the same origin (html/#initialise-the-document-object), and the same
 // secureness (isSecureDocument), which the window's realm was created with. A document at about:srcdoc, or at
 // about:blank with no creator, inherits the origin of the initial about:blank. Any other document has its URL's origin,
-// which never matches the opaque origin of a host-created top-level about:blank.
-bool keepsInitialWindow(const PrHtmlPage* page, const PrUrl* url, const PrHtmlWindow* PR_NULLABLE creator, bool secure) {
+// which never matches the opaque origin of a host-created top-level about:blank. A document for inline content has an
+// opaque origin of its own (html/#navigate-ua-inline), which matches none.
+bool keepsInitialWindow(const PrHtmlPage* page, const PrUrl* url, const PrHtmlWindow* PR_NULLABLE creator, bool secure,
+        bool inlineContent) {
     const PrHtmlWindow* window = page->window;
-    if (page->loaded || page->navigationFailure != PrStatus_Ok || secure != window->secureContext)
+    if (page->loaded || inlineContent || secure != window->secureContext)
         return false;
     if (isSrcdoc(url))
         return true;
@@ -3422,6 +3646,12 @@ PrFetchEmbedderPolicy documentEmbedderPolicy(const PrHtmlPage* page, const PrUrl
 PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers) {
     PrHtmlResponseHeaders given = headers != nullptr ? *headers : PrHtmlResponseHeaders{};
     PrStringView contentType = given.contentType.data != nullptr ? given.contentType : "text/html";
+    // The error page of a failed navigation and the PDF viewer's document display inline content that doesn't have a
+    // DOM (html/#navigate-ua-inline), in an HTML document of an opaque origin of its own.
+    bool error = page->navigationFailure != PrStatus_Ok;
+    bool inlineContent = error || loadKindOf(contentType) == HtmlLoadKind_Pdf;
+    if (inlineContent)
+        contentType = "text/html";
     PrUrl* documentUrl = nullptr;
     PrStatus status = prUrlCreate(url, nullptr, PrCharset_Utf8, &documentUrl);
     if (status != PrStatus_Ok)
@@ -3502,7 +3732,7 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     }
     if (reset)
         prRawStringReset(&page->targetName);
-    bool replacing = switches || !keepsInitialWindow(page, documentUrl, creator, secure);
+    bool replacing = switches || !keepsInitialWindow(page, documentUrl, creator, secure, inlineContent);
     if (replacing) {
         closeWindow(page);
         htmlDocumentSetReplaced(page->window->document);
@@ -3521,7 +3751,8 @@ PrStatus beginDocument(PrHtmlPage* page, PrStringView url, const PrHtmlResponseH
     document->aboutBaseUrl = aboutBaseUrl;
     page->window->openerPolicy = openerPolicy;
     page->window->embedderPolicy = embedderPolicy;
-    page->window->errorDocument = page->navigationFailure != PrStatus_Ok;
+    page->window->errorDocument = error;
+    page->window->inlineContent = inlineContent;
     // The host is told about a new window only after its document has its URL, because the URL decides what the
     // window's realm exposes.
     if (replacing && page->host.windowOpened != nullptr)
@@ -3609,6 +3840,16 @@ PrStatus loadMediaDocument(PrHtmlPage* page, PrDomTag tag) {
     domSetAttribute(host, PrDomNamespace_None, "src", prRawStringView(&source));
     prRawStringReset(&source);
     domInsert(body, host, nullptr);
+    PrStatus status = finishParse(page, PrStatus_Ok, true);
+    page->loading = false;
+    return status;
+}
+
+// Loads the window's new document as the PDF viewer's document of the PDF `bytes` (html_pdf.h), which acts as if its
+// parse stopped (html/#navigate-ua-inline). Returns the status of the end of the load (finishParse).
+PrStatus loadPdfDocument(PrHtmlPage* page, PrStringView bytes) {
+    page->loading = true;
+    htmlPdfLoad(page, bytes);
     PrStatus status = finishParse(page, PrStatus_Ok, true);
     page->loading = false;
     return status;
@@ -3826,6 +4067,18 @@ void parseStream(void* data) {
     if (!page->window->streaming || parsePaused(page))
         return;
     PrStringView input = prTextBufferView(&page->streamInput);
+    if (page->streamPdf) {
+        if (!page->streamEnded)
+            return;
+        page->window->streaming = false;
+        page->streamPdf = false;
+        PrTextBuffer bytes = page->streamInput;
+        page->streamInput = PrTextBuffer{};
+        page->streamRead = 0;
+        loadPdfDocument(page, prTextBufferView(&bytes));
+        prTextBufferReset(&bytes);
+        return;
+    }
     if (page->window->document->kind == DomDocumentKind_Xml) {
         parseXmlStream(page, input);
         return;
@@ -4744,6 +4997,7 @@ void abortDocument(PrHtmlPage* page) {
         return;
     htmlParserReset(&page->parser);
     page->window->streaming = false;
+    page->streamPdf = false;
     prTextBufferReset(&page->streamInput);
     page->streamRead = 0;
     releaseWaiting(page);
@@ -5072,6 +5326,21 @@ void htmlPageFrames(PrHtmlPage* page, RawArray<PrHtmlPage*>* out) {
     }
 }
 
+void htmlPageRenderEmbeds(PrHtmlPage* page) {
+    for (uint32_t i = 0; i < page->unrenderedEmbeds.count;) {
+        PrDomElement* element = page->unrenderedEmbeds.data[i];
+        bool active = embedActive(page, element);
+        if (active && !cssViewIsRendered(element)) {
+            ++i;
+            continue;
+        }
+        page->unrenderedEmbeds.erase(i);
+        if (active)
+            embedElementChanged(page, element);
+        domNodeUnhold(element);
+    }
+}
+
 PrHtmlPage* PR_NULLABLE htmlDocumentPage(const PrDomDocument* document) {
     const DomDocumentHost* host = document->host;
     if (host == nullptr || host->fetch != fetchHost)
@@ -5347,7 +5616,8 @@ bool htmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent,
 PrStatus htmlPageBeginStreamedLoad(PrHtmlPage* page, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers) {
     if (page->loading || page->runningScript || page->window->streaming)
         return PrStatus_InvalidState;
-    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_HandOff)
+    HtmlLoadKind kind = headers != nullptr ? loadKindOf(headers->contentType) : HtmlLoadKind_Html;
+    if (kind == HtmlLoadKind_HandOff)
         return PrStatus_NotSupported;
     PrStatus status = beginDocument(page, url, headers);
     if (status != PrStatus_Ok)
@@ -5362,6 +5632,10 @@ PrStatus htmlPageBeginStreamedLoad(PrHtmlPage* page, PrStringView url, const PrH
     page->streamQueued = false;
     page->streamSniffed = false;
     page->streamFlushed = false;
+    // A PDF reads once its bytes have all arrived.
+    page->streamPdf = kind == HtmlLoadKind_Pdf;
+    if (page->streamPdf)
+        return PrStatus_Ok;
     page->transportCharset = transportCharsetOf(headers);
     page->reparse = PrCharset_None;
     if (isMarkdownDocument(page->window->document)) {
@@ -5588,6 +5862,7 @@ void prHtmlPageDestroy(PrHtmlPage* PR_NULLABLE page) {
     page->inOrder.reset();
     dropElementEvents(page);
     page->elementEvents.reset();
+    page->unrenderedEmbeds.reset();
     htmlPointersReset(page);
     htmlImagesDrop(page->window);
     closeWindow(page);
@@ -5640,6 +5915,8 @@ PrStatus prHtmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url,
     PrDomTag media = mediaHostOf(prRawStringView(&document->contentType));
     if (media != PrDomTag_Unknown)
         return loadMediaDocument(page, media);
+    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_Pdf)
+        return loadPdfDocument(page, source);
     page->loading = true;
     page->transportCharset = transportCharsetOf(headers);
     page->reparse = PrCharset_None;

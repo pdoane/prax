@@ -40,6 +40,7 @@
 #include "html/src/html_forms.h"
 #include "html/src/html_interface.h"
 #include "html/src/html_page.h"
+#include "html/src/html_pdf.h"
 #include "html/src/html_window.h"
 
 namespace pr_impl {
@@ -1296,9 +1297,9 @@ void fireBoundaries(HtmlView* v, PrDomElement* PR_NULLABLE from, PrDomElement* P
 }
 
 void pressText(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event);
+void pressPdf(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event);
 void pressDocument(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event);
 void collapseBefore(HtmlView* v, PrDomElement* element);
-bool selectionKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event);
 
 // Presses a button of the host's pointer of `event` (pointerevents4/#dfn-pointerdown). The first button that goes down
 // fires a pointerdown, and a further one a pointermove (pointerevents4/#chorded-button-interactions). A pointerdown
@@ -1366,7 +1367,9 @@ PrHtmlViewEventResult pressPointer(HtmlView* view, const PrAppEvent* event) {
             collapseBefore(view, element);
             pressText(view, element, hit.point, event);
         } else if (button == 0) {
-            pressDocument(view, element, hit.point, event);
+            pressPdf(view, element, hit.point, event);
+            if (!htmlPdfIsPage(element))
+                pressDocument(view, element, hit.point, event);
         }
     }
     if (button == 0) {
@@ -1910,13 +1913,30 @@ void pasted(HtmlView* v, const PrAppEvent* event) {
 
 // Runs the default actions of a keydown that no listener canceled, and returns what the document did with the key. Tab
 // and Shift+Tab move the focus. Enter fires its keypress, then follows a link or activates a button. Space presses a
-// button, which its release activates. The keys that scroll do.
+// button, which its release activates. The keys that scroll do. Runs a copy or a select-all of a PDF viewer's document,
+// whose selection is its viewer's (html_pdf.h), and returns true if the key is one of them.
+bool pdfKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event) {
+    PrHtmlWindow* window = prHtmlDocumentDefaultView(target->document);
+    bool extend = false;
+    PrTextEditCommand command = prTextEditCommandFromKey(event, &extend);
+    if (command == PrTextEditCommand_SelectAll)
+        return htmlPdfSelectAll(window);
+    PrRawString selected = prRawStringNull();
+    if (command != PrTextEditCommand_Copy || !htmlPdfSelectedText(window, &selected))
+        return false;
+    copyText(v, target, event->time, false, prRawStringView(&selected));
+    prRawStringReset(&selected);
+    return true;
+}
+
+bool selectionKey(HtmlView* v, PrDomElement* target, const PrAppEvent* event);
+
 PrHtmlViewEventResult keyDefault(HtmlView* v, PrDomElement* target, const PrAppEvent* event) {
     PrDomModifiers modifiers = modifiersOf(event->modifiers);
     bool focused = target == target->document->focused;
     if (focused && htmlTextControlIsEditable(target) && editKey(v, target, event))
         return PrHtmlViewEventResult_Handled;
-    if (selectionKey(v, target, event))
+    if (pdfKey(v, target, event) || selectionKey(v, target, event))
         return PrHtmlViewEventResult_Handled;
     if (event->keyboard.key == PrAppKey_Tab &&
             (event->modifiers & (PrAppModifierFlag_Control | PrAppModifierFlag_Alt | PrAppModifierFlag_Super)) == 0) {
@@ -2305,6 +2325,53 @@ void dragText(HtmlView* v, PrDomElement* element, PrVec2 point, PrClockTime time
     }
     htmlTextControlSetSelection(element, next);
     caretMoved(v, time);
+}
+
+// Writes the point `point` of the viewport of the replaced element `element`'s document to `out`, in CSS pixels from
+// the top left of its content box, through whatever transforms it is under, and the size of that box to `size`. Returns
+// false if the element has no box in its document's last layout.
+bool replacedPoint(HtmlView* v, PrDomElement* element, PrVec2 point, PrVec2* out, PrVec2* size) {
+    PrCssPresentation* shown = presentationOfDocument(v, element->document);
+    PrLayoutTree* tree = shown != nullptr ? prCssPresentationTree(shown) : nullptr;
+    if (tree == nullptr)
+        return false;
+    PrLayoutNode box = prCssPresentationLayoutNode(shown, prDomElementAsNode(element));
+    PrLayoutVec local{};
+    if (box == kPrLayoutNodeNone || !prLayoutNodeLocalPoint(tree, box, prLayoutVecFromPx(point), &local))
+        return false;
+    PrRect content = prLayoutRectToPx(prLayoutNodeReplacedContent(tree, box));
+    PrVec2 at = prLayoutVecToPx(local);
+    *out = PrVec2{at.x - content.left, at.y - content.top};
+    *size = PrVec2{content.right - content.left, content.bottom - content.top};
+    return true;
+}
+
+// Runs a press of the primary button at `point` of the viewport of `element`'s document, in a PDF viewer's document: on
+// a page, it selects the page's text, and elsewhere it empties the selection (html_pdf.h). Shift extends the selection.
+void pressPdf(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event) {
+    PrVec2 local{};
+    PrVec2 size{};
+    if (htmlPdfIsPage(element) && replacedPoint(v, element, point, &local, &size)) {
+        bool extend = (event->modifiers & PrAppModifierFlag_Shift) != 0;
+        htmlPdfPress(element, local, size, v->presses, extend);
+    } else if (PrHtmlWindow* window = prHtmlDocumentDefaultView(element->document)) {
+        htmlPdfDeselect(window);
+    }
+}
+
+void dragDocument(HtmlView* v, PrVec2 position);
+
+// Extends the selection of the PDF whose page `pressed` a press began on to `position`, a point of the view's viewport:
+// to the page under it, or where none is, to the point as the pressed page lies.
+void dragPdf(HtmlView* v, PrDomElement* pressed, PrVec2 position) {
+    ViewHit hit = hitAt(v, position);
+    if (hit.element == nullptr || hit.element->document != pressed->document)
+        return;
+    PrDomElement* page = htmlPdfIsPage(hit.element) ? hit.element : pressed;
+    PrVec2 local{};
+    PrVec2 size{};
+    if (replacedPoint(v, page, hit.point, &local, &size))
+        htmlPdfDrag(page, local, size);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2820,7 +2887,7 @@ void prepare(HtmlView* view) {
 
 // Extends the selection that a press of the primary button began to where the pointer moved since, once for all of its
 // moves since the last drag, as their pointermove is fired once (hover). A drag from a press in an editable text
-// control, or in a document's text extends its selection.
+// control, on a page of a PDF, or in a document's text extends its selection.
 void drag(HtmlView* view) {
     if (!view->dragDue)
         return;
@@ -2831,6 +2898,8 @@ void drag(HtmlView* view) {
     PrVec2 position = view->lastMove.pointer.position;
     if (htmlTextControlIsEditable(pressed))
         dragText(view, pressed, position, view->lastMove.time);
+    else if (htmlPdfIsPage(pressed))
+        dragPdf(view, pressed, position);
     else
         dragDocument(view, position);
 }

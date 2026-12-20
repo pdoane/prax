@@ -33,6 +33,7 @@
 #include "html/src/html_media.h"
 #include "html/src/html_media_source.h"
 #include "html/src/html_page.h"
+#include "html/src/html_pdf.h"
 #include "html/src/html_render_blocking.h"
 #include "html/src/html_svg_image.h"
 
@@ -233,9 +234,10 @@ void updateScreenOrientation(PrHtmlWindow* window) {
 // animations are updated and fire their events. Then html/#run-the-animation-frame-callbacks runs the callbacks that
 // were requested before the update started, each with the frame's time. A callback canceled before its turn does not
 // run. Last, the document's styles are computed, its resize observers are called with the boxes whose sizes changed, a
-// focused element that is no longer focusable loses the focus, its intersection observations are computed, and its host
-// lays it out afterward. The entries of the intersection observations wait for a task. A document with observations is
-// laid out to compute them, and a document whose text may request fonts is laid out so that the fonts start loading.
+// focused element that is no longer focusable loses the focus, its intersection observations are computed, a PDF viewer
+// finds the page most in view, and its host lays it out afterward. The entries of the intersection observations wait
+// for a task. A document with observations is laid out to compute them, and a document whose text may request fonts is
+// laid out so that the fonts start loading.
 void runFrame(PrHtmlWindow* window, PrClockTime now) {
     window->lastFrame = now;
     reveal(window);
@@ -275,6 +277,9 @@ void runFrame(PrHtmlWindow* window, PrClockTime now) {
     htmlCanvasShow(window);
     htmlMediaShow(window);
     htmlImagesShow(window);
+    htmlPdfFrame(window);
+    if (page != nullptr)
+        htmlPageRenderEmbeds(page);
     // Styles are computed for the frame, in the same way as when the host lays out, which starts the transitions that
     // style changes make. Computing styles does not wait for a presentation thread that is still laying out the last
     // frame.
@@ -285,6 +290,7 @@ void runFrame(PrHtmlWindow* window, PrClockTime now) {
         htmlFocusFixup(window->document);
         if (prCssDocumentUpdateIntersectionObservations(window->document, time))
             htmlWindowQueueTask(window, notifyIntersectionObservers, window);
+        htmlPdfFrameLaidOut(window);
         // The text requests the fonts that it uses as it is laid out (css-fonts-4/#font-matching-algorithm).
         if (cssPresentationAwaitsFontRequests(presentation))
             cssPresentationFlush(presentation);
@@ -742,7 +748,7 @@ PrRawString htmlWindowOrigin(const PrHtmlWindow* window) {
 }
 
 bool htmlWindowHasOwnOpaqueOrigin(const PrHtmlWindow* window) {
-    return (window->sandbox & HtmlSandboxFlag_Origin) != 0 || window->errorDocument;
+    return (window->sandbox & HtmlSandboxFlag_Origin) != 0 || window->inlineContent;
 }
 
 HtmlSandboxFlags htmlSandboxParse(PrStringView value) {
@@ -1146,7 +1152,12 @@ void htmlWindowScrollToFragment(PrHtmlWindow* window) {
         return;
     }
     // The indicated part (html/#select-the-indicated-part) is an element that the fragment names, as written or
-    // decoded, or the top of the document for an empty fragment or "top".
+    // decoded, or the top of the document for an empty fragment or "top". A PDF viewer's document scrolls to the page
+    // that the fragment names (RFC 8118).
+    if (htmlPdfScrollToFragment(window, written)) {
+        setTarget(document, nullptr);
+        return;
+    }
     bool top = false;
     PrDomElement* indicated = htmlIndicatedElement(document, written, &top);
     setTarget(document, indicated);

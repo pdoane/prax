@@ -61,13 +61,16 @@ struct HtmlFrameRequest {
 constexpr double kHtmlFrameRate = 60;
 constexpr double kHtmlFrameInterval = 1000.0 / kHtmlFrameRate;
 
-// Declared below, and in html_media.h.
+// Declared below, and in html_media.h and html_pdf.cpp.
 struct HtmlWindow;
 struct HtmlMedia;
+struct HtmlPdfViewer;
 struct HtmlBrowsingContext;
 struct HtmlPostResource;
 
-// The flags of a sandboxing flag set (html/#sandboxing-flag-set). A set flag takes the capability away.
+// The flags of a sandboxing flag set (html/#sandboxing-flag-set). A set flag takes the capability away. Plugins, which
+// no keyword lifts, keeps a sandboxed document from showing a PDF, in a navigable or in an object or embed element,
+// since the PDF viewer does not honor the sandbox's other flags (whatwg/html#3958).
 enum {
     HtmlSandboxFlag_Navigation = 1u << 0,
     HtmlSandboxFlag_AuxiliaryNavigation = 1u << 1,
@@ -265,6 +268,13 @@ struct HtmlWindow : DomCountedTarget {
     uint64_t historyDocument;                       // its document's number in the history, or 0 before it has one
     PrFetchEmbedderPolicy embedderPolicy;           // its document's embedder policy
     bool errorDocument;                             // true if its document is the error page of a failed navigation
+
+    // True if its document displays inline content that doesn't have a DOM (html/#navigate-ua-inline): the error page
+    // of a failed navigation, or the PDF viewer's document. Such a document has an opaque origin of its own.
+    bool inlineContent;
+
+    // The viewer of its document if that is a PDF viewer's document (html_pdf.h), which it owns, or null.
+    HtmlPdfViewer* PR_NULLABLE pdfViewer;
     uint32_t historyGeneration;                     // changed each time its history state is set (prHtmlHistoryState)
     PrHtmlStorage storage[PrHtmlStorageKind_Count]; // by kind, whose providers are its host's
 
@@ -373,11 +383,11 @@ void htmlWindowQueueTask(PrHtmlWindow* window, void (*run)(void* data), void* da
 // Returns the origin of the window's document (html/#concept-origin), serialized
 // (html/#ascii-serialisation-of-an-origin). This is the origin of the document's URL, or the origin of the parent
 // window for a document at about:blank or about:srcdoc, or an opaque origin of its own for a document that is sandboxed
-// into one (HtmlSandboxFlag_Origin) or is an error page (PrHtmlWindow::errorDocument).
+// into one (HtmlSandboxFlag_Origin) or displays inline content (PrHtmlWindow::inlineContent).
 PrRawString htmlWindowOrigin(const PrHtmlWindow* window);
 
 // Returns true if the window's document has an opaque origin of its own rather than an inherited one, because it is
-// sandboxed or is the error page of a failed navigation (html/#navigate-ua-inline).
+// sandboxed or displays inline content that doesn't have a DOM (html/#navigate-ua-inline).
 bool htmlWindowHasOwnOpaqueOrigin(const PrHtmlWindow* window);
 
 // Returns the flags that a sandbox attribute's value sets (html/#parse-a-sandboxing-directive): every flag, except

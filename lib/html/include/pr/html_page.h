@@ -340,8 +340,10 @@ const PrClock* prHtmlPageClock(const PrHtmlPage* page);
 // element's lang are the Markdown's title and language (prMarkdownAppendTitle, prMarkdownLanguage). The document runs
 // no script. A JavaScript or JSON type, text/css, text/plain or text/vtt makes a text document (html/#read-text), whose
 // body holds `source` as the text of a pre element. The HTML parser parses text/html, or a response without a
-// Content-Type. The engine does not render any other type, such as application/pdf. For those, the call returns
-// NotSupported and leaves the current Document in place, as a navigation to such a resource does
+// Content-Type. A PDF (application/pdf or text/pdf) makes the PDF viewer's document (html/#navigate-ua-inline): an HTML
+// document of an opaque origin whose pages show the PDF that `source` holds, which it reads with the host's codecs and
+// fonts, or which says that the PDF does not read. The engine does not render any other type. For those, the call
+// returns NotSupported and leaves the current Document in place, as a navigation to such a resource does
 // (html/#navigate-non-Document). The first language of the Content-Language header is the document's default language
 // if no pragma sets one (html/#pragma-set-default-language). If an XML document is not well-formed, its content is
 // replaced with a parsererror element that describes the error, in the same way as for DOMParser.
@@ -356,7 +358,8 @@ PrStatus prHtmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url,
 // (html/#navigate-html). prHtmlPageAppendLoad delivers each piece, and prHtmlPageEndLoad marks the end of the source.
 // Tasks of the event loop parse what has arrived, one slice at a time. Rendering opportunities come between those
 // tasks, so the document renders as it arrives. The parse stops (html/#the-end) in the task that parses the end of the
-// source. A media document is made at once, and ignores the pieces. Returns the same statuses as prHtmlPageLoad.
+// source. A media document is made at once, and ignores the pieces. A PDF viewer's document is made once the last piece
+// has arrived. Returns the same statuses as prHtmlPageLoad.
 PrStatus prHtmlPageBeginLoad(PrHtmlPage* page, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers);
 void prHtmlPageAppendLoad(PrHtmlPage* page, PrStringView bytes);
 void prHtmlPageEndLoad(PrHtmlPage* page);

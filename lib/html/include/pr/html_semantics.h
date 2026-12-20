@@ -30,7 +30,9 @@ typedef uint32_t PrHtmlSemanticsFlags;
 // rendered, or that aria-hidden hides, is left out. A text node's key is the node, and so is a replaced element's, as
 // the marks of a paint carry them, and an element's node has the element as its key. An element's node has the states
 // that its element and its ARIA attributes give it (focus, disablement, checkedness, expansion, selectedness, a form
-// control's value and a ranged value), and the actions that its role answers (prHtmlSemanticsAct). The page's
+// control's value and a ranged value), and the actions that its role answers (prHtmlSemanticsAct). A PDF viewer's
+// document appends its PDF's tree (pr/pdf_semantics.h) instead, below a document whose key is its body, which is the
+// scope of the PDF's keys, with each page placed where it shows and the pages in the viewport read. The page's
 // presentation must be up to date, as after a flush (prHtmlViewFlush).
 void prHtmlSemanticsAppend(PrHtmlPage* page, PrSemanticTree* tree, PrSemanticNode parent, PrHtmlSemanticsFlags flags);
 

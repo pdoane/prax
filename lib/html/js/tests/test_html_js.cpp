@@ -1437,6 +1437,32 @@ TEST_CASE("a frame that navigates asks its document whether to unload, then hide
         "log:visibilitychange hidden log:unload Event hidden true child log:set");
 }
 
+TEST_CASE("the navigator reports its PDF viewer, as the plugins and MIME types that HTML fixes for one") {
+    CHECK(run(R"(<script>
+        const say = (...values) => log(values.map(String).join(' '));
+        say(navigator.pdfViewerEnabled, navigator.javaEnabled(), navigator.plugins === navigator.plugins,
+            navigator.mimeTypes === navigator.mimeTypes, navigator.plugins instanceof PluginArray);
+        const plugins = navigator.plugins;
+        say(plugins.length, Array.from(plugins, (plugin) => plugin.name).join());
+        const pdf = plugins[0];
+        say(pdf === plugins.item(0), pdf === plugins['PDF Viewer'], pdf === plugins.namedItem('PDF Viewer'),
+            plugins.item(5), plugins.namedItem('Flash'), plugins[5]);
+        say(pdf instanceof Plugin, pdf.description, pdf.filename, pdf.length, pdf[1].type, pdf['text/pdf'] === pdf[1]);
+        // The named properties are not enumerable.
+        say(Object.keys(plugins).join(), Object.getOwnPropertyNames(plugins).length, 'WebKit built-in PDF' in plugins);
+        const types = navigator.mimeTypes;
+        say(types.length, types[0].type, types[1].type, types[0] instanceof MimeType, types[0] === pdf[0],
+            types['application/pdf'] === types[0], types.namedItem('image/png'));
+        say(types[0].description, types[0].suffixes, types[1].enabledPlugin === pdf);
+        say(plugins.refresh(), Object.keys(types).join());
+        try { plugins.item(); } catch (e) { say(e.name); }
+        </script>)") ==
+        "true false true true true 5 PDF Viewer,Chrome PDF Viewer,Chromium PDF Viewer,Microsoft Edge PDF Viewer,"
+        "WebKit built-in PDF true true true null null undefined true Portable Document Format "
+        "internal-pdf-viewer 2 text/pdf true 0,1,2,3,4 10 true 2 application/pdf text/pdf true true true null "
+        "Portable Document Format pdf true undefined 0,1 TypeError");
+}
+
 TEST_CASE("a storage's items are its named properties, which script reads, writes, deletes and lists") {
     CHECK(run(R"(<script>
         const say = (...values) => log(values.map(String).join(' '));

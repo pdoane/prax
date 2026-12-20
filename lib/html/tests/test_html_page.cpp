@@ -2175,12 +2175,12 @@ TEST_CASE("a text type loads as a text document, whose pre holds the text withou
 TEST_CASE("a type that the engine does not render leaves the document in place, for a load and for an iframe") {
     TestFetcher fetcher{manualClock()};
     fetcher.answer = [&](PrFetchInterceptRequest* request) {
-        fetcher.respondTo(request, "%PDF-1.4", 200, "application/pdf");
+        fetcher.respondTo(request, "PK\x03\x04", 200, "application/zip");
     };
     PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.fetcher = fetcher.fetcher;
     PrHtmlPage* page = prHtmlPageCreate(&host);
-    REQUIRE(prHtmlPageLoad(page, "<iframe src=doc.pdf></iframe>", "https://example.test/", nullptr) == PrStatus_Ok);
+    REQUIRE(prHtmlPageLoad(page, "<iframe src=doc.zip></iframe>", "https://example.test/", nullptr) == PrStatus_Ok);
     fetcher.settle(prHtmlPageAgent(page));
     PrHtmlWindow* frame = prHtmlWindowFrame(prHtmlPageWindow(page), 0);
     REQUIRE(frame != nullptr);
@@ -2188,8 +2188,8 @@ TEST_CASE("a type that the engine does not render leaves the document in place, 
     CHECK(prRawStringView(&url) == "about:blank");
     prRawStringReset(&url);
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
-    PrHtmlResponseHeaders headers{.contentType = "application/pdf"};
-    CHECK(prHtmlPageLoad(page, "%PDF-1.4", "https://example.test/doc.pdf", &headers) == PrStatus_NotSupported);
+    PrHtmlResponseHeaders headers{.contentType = "application/zip"};
+    CHECK(prHtmlPageLoad(page, "PK\x03\x04", "https://example.test/doc.zip", &headers) == PrStatus_NotSupported);
     CHECK(prHtmlWindowDocument(prHtmlPageWindow(page)) == document);
     prHtmlPageDestroy(page);
 }

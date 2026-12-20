@@ -49,6 +49,9 @@ constexpr uint32_t kHtmlJsWindowBars = 17;                // its six BarProp vie
 // accessor runs for another receiver.
 constexpr uint32_t kHtmlJsWindowIdlAccessors = 23;
 
+// Its PDF viewer plugin objects, then its PDF viewer mime type objects (html/#pdf-viewer-plugin-objects), from here on.
+constexpr uint32_t kHtmlJsWindowPdfViewer = 24;
+
 struct HtmlJsContext;
 struct HtmlJsEngine;
 struct HtmlJsModules;

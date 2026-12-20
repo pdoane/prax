@@ -1639,6 +1639,11 @@ def check_compiler_attributes(report, path, text):
                    "a compiler's attribute is spelled through a macro of pr/base.h, such as PR_NOINLINE")
 
 
+# The values that the web platform defines whose text names other implementations: the PDF viewer plugin names
+# (html/#pdf-viewer-plugin-names). A literal that holds one names an implementation as the platform fixes, and cites
+# nothing.
+PLATFORM_VALUES = re.compile(r"Chrome PDF Viewer|Chromium PDF Viewer|Microsoft Edge PDF Viewer|WebKit built-in PDF")
+
 # Other implementations. A CSS vendor prefix, such as -webkit-, is syntax and not a reference.
 IMPLEMENTATION = re.compile(r"(?<![-\w.])(Chrome|Chromium|Blink|Safari|WebKit|Firefox|Gecko|Servo|Ladybird|LayoutNG"
                             r"|Yoga|Taffy"
@@ -1665,10 +1670,13 @@ def check_implementation_names(report, path, text):
     """The library's comments and literals cite specifications, not other implementations. The library's behavior is
     its own decision, and what another implementation does belongs to the plan that weighed it. A backend names what it
     wraps. A string literal that is the name alone is a value that the web platform defines, as navigator.product is
-    "Gecko", and cites nothing."""
+    "Gecko", and cites nothing, as does a name in a string literal that is part of such a value (PLATFORM_VALUES)."""
     for start, end, comment in c_literals(text):
+        values = [] if comment else [m.span() for m in PLATFORM_VALUES.finditer(text, start, end)]
         for match in IMPLEMENTATION.finditer(text, start, end):
             if not comment and text[start:end] == '"%s"' % match.group(1):
+                continue
+            if any(value[0] <= match.start() and match.end() <= value[1] for value in values):
                 continue
             report.add(path, line_of(text, match.start()), "implementation",
                        "%s is another implementation; state the engine's behavior and its reason" % match.group(1))
