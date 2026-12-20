@@ -374,7 +374,7 @@ their rows; the diff of a change to it is what the change did.
 | referrer-policy/4K                 |   108/108 |     344/416 |   82.6% |
 | referrer-policy/4K+1               |   108/108 |     344/416 |   82.6% |
 | referrer-policy/4K-1               |   108/108 |     344/416 |   82.6% |
-| referrer-policy/css-integration    |     25/25 |       31/72 |   43.0% |
+| referrer-policy/css-integration    |     25/25 |       32/72 |   44.4% |
 | referrer-policy/gen                | 1001/1001 |   5858/7042 |   83.1% |
 | referrer-policy/generic            |     36/42 |       26/57 |   45.6% |
 | streams                            |       2/3 |       4/231 |    1.7% |
@@ -396,7 +396,7 @@ their rows; the diff of a change to it is what the change did.
 | websockets/security                |       4/4 |         2/4 |   50.0% |
 | websockets/stream                  |     21/21 |       0/159 |    0.0% |
 | websockets/unload-a-document       |     11/11 |        0/11 |    0.0% |
-| **total**                          | 2356/2578 | 11522/18760 |   61.4% |
+| **total**                          | 2356/2578 | 11523/18760 |   61.4% |
 
 ## performance
 
