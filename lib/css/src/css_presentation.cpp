@@ -4241,20 +4241,14 @@ void queueScrolled(PrCssPresentation* r, PrLayoutNode node) {
 
 // Scrolls the tree in the same way as cssPresentationScrollTo. The host's compositor takes the offset with the next
 // frame's scene.
-void scrollTree(PrCssPresentation* r, PrLayoutNode node, PrLayoutVec offset) {
+void scrollTree(PrCssPresentation* r, PrLayoutNode node, PrLayoutScrollVec offset) {
     // A scroll that a compositor made of a box that has since been erased refers to nothing.
     if (node != kPrLayoutNodeNone && !prLayoutNodeIsValid(r->tree, node))
         return;
     PrLayoutScrollInfo info{};
     if (!prLayoutNodeScrollInfo(r->tree, node, &info) || !info.scrollContainer)
         return;
-    auto clamp = [](PrLayoutUnit unit, PrLayoutUnit least, PrLayoutUnit greatest) {
-        return unit < least ? least : unit > greatest ? greatest : unit;
-    };
-    PrLayoutVec to{
-        clamp(offset.x, info.range.left, info.range.right),
-        clamp(offset.y, info.range.top, info.range.bottom),
-    };
+    PrLayoutScrollVec to = prLayoutScrollClamp(offset, info.range);
     prLayoutNodeSetScroll(r->tree, node, to);
     if (to == info.offset)
         return;
@@ -9240,7 +9234,7 @@ bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutSc
 }
 
 // Moves a scroll container of the presentation's tree for its scroller, as the document's own scroll.
-void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollVec offset) {
     PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
     if (linkLives(r->tree, link.node))
         scrollTree(r, link.node, offset);
@@ -9390,11 +9384,12 @@ bool timelineGeometry(PrCssPresentation* r, const PrCssTimeline* timeline, CssTi
     TimelineAxis axis = timelineAxis(styled != nullptr ? cssPresentationStyle(r, styled) : nullptr, source.axis);
     if (place != nullptr)
         *place = TimelinePlace{.container = container, .axis = axis};
-    auto along = [&](PrLayoutVec vec) { return prLayoutUnitToPxDouble(axis.vertical ? vec.y : vec.x); };
-    double low = prLayoutUnitToPxDouble(axis.vertical ? info.range.top : info.range.left);
-    double high = prLayoutUnitToPxDouble(axis.vertical ? info.range.bottom : info.range.right);
+    auto along = [&](PrDVec2 px) { return axis.vertical ? px.y : px.x; };
+    double low = along(prLayoutScrollVecToPx(PrLayoutScrollVec{info.range.left, info.range.top}));
+    double high = along(prLayoutScrollVecToPx(PrLayoutScrollVec{info.range.right, info.range.bottom}));
+    double position = along(prLayoutScrollVecToPx(info.offset));
     *out = CssTimelineGeometry{};
-    out->position = axis.flipped ? -along(info.offset) : along(info.offset);
+    out->position = axis.flipped ? -position : position;
     out->range = axis.flipped ? -low : high;
     if (timeline->kind != PrCssTimelineKind_View)
         return true;
@@ -9403,8 +9398,9 @@ bool timelineGeometry(PrCssPresentation* r, const PrCssTimeline* timeline, CssTi
     PrLayoutRect port{};
     if (container != kPrLayoutNodeNone)
         port = prLayoutNodeBounds(r->tree, container, PrLayoutCoordinates_Layout);
-    double portStart = prLayoutUnitToPxDouble(axis.vertical ? port.top : port.left) + along(info.portOffset);
-    double portSize = along(info.portExtent);
+    auto alongUnits = [&](PrLayoutVec vec) { return prLayoutUnitToPxDouble(axis.vertical ? vec.y : vec.x); };
+    double portStart = prLayoutUnitToPxDouble(axis.vertical ? port.top : port.left) + alongUnits(info.portOffset);
+    double portSize = alongUnits(info.portExtent);
     PrLayoutRect subject = prLayoutNodeBounds(r->tree, box, PrLayoutCoordinates_Layout);
     double subjectLow = prLayoutUnitToPxDouble(axis.vertical ? subject.top : subject.left) - portStart;
     double subjectHigh = prLayoutUnitToPxDouble(axis.vertical ? subject.bottom : subject.right) - portStart;
@@ -10243,7 +10239,7 @@ bool cssPresentationMapFromContent(PrCssPresentation* presentation, const PrDomE
     return prLayoutNodeMapFromBox(tree, box, points, count);
 }
 
-void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset, bool smooth) {
+void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec offset, bool smooth) {
     PrCssPresentation* r = presentation;
     const CssMediaEnvironment* media = r->document->media;
     bool reduced = smooth && media != nullptr &&
@@ -10251,13 +10247,7 @@ void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node,
     PrLayoutScrollInfo info{};
     if (smooth && !reduced && prLayoutNodeScrollInfo(r->tree, node, &info) && info.scrollContainer) {
         // The smooth scroll ends within the range as the last layout left it, as an instant scroll does.
-        auto clamp = [](PrLayoutUnit unit, PrLayoutUnit least, PrLayoutUnit greatest) {
-            return unit < least ? least : unit > greatest ? greatest : unit;
-        };
-        PrLayoutVec to{
-            clamp(offset.x, info.range.left, info.range.right),
-            clamp(offset.y, info.range.top, info.range.bottom),
-        };
+        PrLayoutScrollVec to = prLayoutScrollClamp(offset, info.range);
         if (to == info.offset) {
             prLayoutScrollerCancel(r->scroller, PrLayoutScrollLink{.node = node});
             return;
@@ -10282,17 +10272,11 @@ bool cssPresentationScrollsSmoothly(PrCssPresentation* presentation, PrLayoutNod
     return style != nullptr && cssComputedFirstKeyword(style, PrCssProperty_ScrollBehavior) == PrCssKeyword_Smooth;
 }
 
-PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset) {
+PrLayoutScrollVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec offset) {
     PrLayoutScrollInfo info{};
     if (!prLayoutNodeScrollInfo(presentation->tree, node, &info) || !info.scrollContainer)
         return offset;
-    auto clamp = [](PrLayoutUnit unit, PrLayoutUnit least, PrLayoutUnit greatest) {
-        return unit < least ? least : unit > greatest ? greatest : unit;
-    };
-    PrLayoutVec to{
-        clamp(offset.x, info.range.left, info.range.right),
-        clamp(offset.y, info.range.top, info.range.bottom),
-    };
+    PrLayoutScrollVec to = prLayoutScrollClamp(offset, info.range);
     prLayoutNodeSetScroll(presentation->tree, node, to);
     return to;
 }
@@ -10311,7 +10295,7 @@ void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, PrClockTi
 
 void cssPresentationRunScrollSteps(PrCssPresentation* presentation) {
     for (uint32_t i = 0; i < presentation->anchorMoves.count; ++i) {
-        if (presentation->anchorMoves.data[i].delta != PrLayoutVec{})
+        if (presentation->anchorMoves.data[i].delta != PrLayoutScrollVec{})
             queueScrolled(presentation, presentation->anchorMoves.data[i].node);
     }
     presentation->anchorMoves.clear();
@@ -10919,22 +10903,22 @@ PrColor16 prCssPresentationCaretColor(PrCssPresentation* presentation, const PrD
     return prColor16FromColor(color);
 }
 
-void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset) {
+void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec offset) {
     prLayoutScrollerCancel(presentation->scroller, PrLayoutScrollLink{.node = node});
     scrollTree(presentation, node, offset);
 }
 
-void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec* out) {
+void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec* out) {
     if (prLayoutScrollerScrolls(presentation->scroller, PrLayoutScrollLink{.node = node})) {
         prLayoutScrollerTarget(presentation->scroller, PrLayoutScrollLink{.node = node}, out);
         return;
     }
     PrLayoutScrollInfo info{};
-    *out = prLayoutNodeScrollInfo(presentation->tree, node, &info) ? info.offset : PrLayoutVec{};
+    *out = prLayoutNodeScrollInfo(presentation->tree, node, &info) ? info.offset : PrLayoutScrollVec{};
 }
 
 void prCssPresentationReveal(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutRect rect) {
-    PrLayoutVec offset{};
+    PrLayoutScrollVec offset{};
     while ((node = prLayoutNodeRevealStep(presentation->tree, node, &rect, &offset)) != kPrLayoutNodeNone)
         scrollTree(presentation, node, offset);
 }

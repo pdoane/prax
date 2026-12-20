@@ -321,7 +321,7 @@ void applyScroll(void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         prCssPresentationSetScroll(presentation, scroll->node, prLayoutNodeScroll(tree, scroll->node) + scroll->delta);
         return;
     }
-    PrLayoutVec heading = prLayoutNodeScroll(tree, scroll->node);
+    PrLayoutScrollVec heading = prLayoutNodeScroll(tree, scroll->node);
     prCssPresentationScrollTarget(presentation, scroll->node, &heading);
     cssPresentationScrollTo(presentation, scroll->node, heading + scroll->delta, true);
 }
@@ -615,19 +615,19 @@ bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutSc
 }
 
 // Moves a scroll container of one of the view's documents at once, as the user's scroll, which stops its smooth scroll.
-void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollVec offset) {
     if (PrCssPresentation* presentation = presentationOfLink(static_cast<HtmlView*>(context), link))
         cssPresentationScrollTo(presentation, link.node, offset, false);
 }
 
 // Has a document's presentation scroll a container of it smoothly, as it fires the scroll's events.
-void glideLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+void glideLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollVec offset) {
     if (PrCssPresentation* presentation = presentationOfLink(static_cast<HtmlView*>(context), link))
         cssPresentationScrollTo(presentation, link.node, offset, true);
 }
 
 // Writes where a container of one of the view's documents is heading, as its presentation scrolls it.
-void headingOfLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec* out) {
+void headingOfLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollVec* out) {
     if (PrCssPresentation* presentation = presentationOfLink(static_cast<HtmlView*>(context), link))
         prCssPresentationScrollTarget(presentation, link.node, out);
 }

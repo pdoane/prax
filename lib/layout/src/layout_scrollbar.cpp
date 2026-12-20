@@ -46,7 +46,6 @@ LayoutScrollbarParts layoutScrollbarParts(const LayoutScrollbarShape& shape) {
     float classic = prF32Max(1, prF32Round(s.room * 8 / 15));
     float atLeast = overlay ? kLayoutOverlayWide : classic;
     const float ports[2] = {s.port.x, s.port.y};
-    const float contents[2] = {s.content.x, s.content.y};
     const float offsets[2] = {s.offset.x, s.offset.y};
     const float least[2] = {s.range.left, s.range.top};
     const float most[2] = {s.range.right, s.range.bottom};
@@ -60,9 +59,10 @@ LayoutScrollbarParts layoutScrollbarParts(const LayoutScrollbarShape& shape) {
         float start = axis == 0 ? t.left : t.top;
         float end = axis == 0 ? t.right : t.bottom;
         float length = end - start - 2 * kInset;
-        if (!(most[axis] > least[axis]) || !(contents[axis] > 0) || length <= 0)
+        if (!(most[axis] > least[axis]) || length <= 0)
             continue;
-        float thumb = prF32Max(prF32Min(length, length * ports[axis] / contents[axis]), prF32Min(length, 2 * atLeast));
+        float content = most[axis] - least[axis] + ports[axis];
+        float thumb = prF32Max(prF32Min(length, length * ports[axis] / content), prF32Min(length, 2 * atLeast));
         parts.travel[axis] = length - thumb;
         float along = start + kInset + (offsets[axis] - least[axis]) / (most[axis] - least[axis]) * (length - thumb);
         // Across the track: centered, or for a thin overlay at its outer side, as far in as a wide one reaches.

@@ -97,7 +97,7 @@ TEST_CASE("a sticky box stays at its inset in the scrollport as its scroll conta
     CHECK(f.bounds(stuck).top == 50.0f);
     CHECK(pixel(render(f.tree, 200, 200), 200, 5, 55) == "255 0 0 255");
     // Past it, it stays 10px below the scrollport's top. A scroll records nothing.
-    prLayoutNodeSetScroll(f.tree, container, px(0, 100));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 100));
     CHECK(f.bounds(stuck).top == 10.0f);
     Array<uint8_t> scrolled = render(f.tree, 200, 200);
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
@@ -105,7 +105,7 @@ TEST_CASE("a sticky box stays at its inset in the scrollport as its scroll conta
     CHECK(pixel(scrolled, 200, 5, 5) == "0 0 0 0");
     CHECK(f.hit(PrVec2{5, 15}) == stuck);
     // Its containing block holds it: the holder ends at 250, so the box goes no lower than 230.
-    prLayoutNodeSetScroll(f.tree, container, px(0, 300));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 300));
     CHECK(f.bounds(stuck).top == -70.0f);
     // Layout coordinates leave it where it was laid out, and positioned coordinates move it.
     CHECK(topOf(f, stuck, PrLayoutCoordinates_Layout) == 50.0f);
@@ -121,7 +121,7 @@ TEST_CASE("a bottom inset holds a sticky box up from the viewport's end until it
     f.element(root, block(1000));
     f.layout(px(200, 100));
     CHECK(f.bounds(stuck).top == 80.0f);
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 250));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 250));
     CHECK(f.bounds(stuck).top == 50.0f);
     CHECK(verified(f.tree));
 }
@@ -136,7 +136,7 @@ TEST_CASE("a sticky view rectangle smaller than the box grows past its end side,
     f.layout(px(200, 200));
     // Laid out below the scrollport, it is held up only as far as the top inset allows.
     CHECK(f.bounds(stuck).top == 10.0f);
-    prLayoutNodeSetScroll(f.tree, container, px(0, 300));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 300));
     CHECK(f.bounds(stuck).top == 10.0f);
     CHECK(verified(f.tree));
 }
@@ -150,7 +150,7 @@ TEST_CASE("a sticky box in another moves with it, and stays in it") {
     PrLayoutNode inner = f.element(outer, sticky(block(20), 20, kAuto, kAuto, kAuto));
     f.element(container, block(500));
     f.layout(px(200, 200));
-    prLayoutNodeSetScroll(f.tree, container, px(0, 150));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 150));
     CHECK(f.bounds(outer).top == 0.0f);
     CHECK(f.bounds(inner).top == 20.0f);
     // The inner box stays in the outer box's content box, whose end is 60px below its top.
@@ -179,7 +179,7 @@ TEST_CASE("a sticky box moves the boxes out of flow that it holds, and not the f
     PrLayoutNode escaped = f.element(stuck, fixed, &red);
     f.element(root, block(1000));
     f.layout(px(200, 100));
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 300));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 300));
     CHECK(f.bounds(stuck).top == 0.0f);
     CHECK(f.bounds(held).top == 5.0f);
     CHECK(f.bounds(escaped).top == 50.0f);
@@ -200,7 +200,7 @@ TEST_CASE("a sticky box with a layer of its own sticks with its effects, and rec
     f.element(container, block(500));
     f.layout(px(200, 200));
     CHECK(pixel(render(f.tree, 200, 200), 200, 5, 55) == "128 0 0 128");
-    prLayoutNodeSetScroll(f.tree, container, px(0, 200));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 200));
     Array<uint8_t> scrolled = render(f.tree, 200, 200);
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
     CHECK(pixel(scrolled, 200, 5, 5) == "128 0 0 128");
@@ -217,7 +217,7 @@ TEST_CASE("a scene moves a sticky box by the offsets a player gives, not the tre
     f.element(container, block(500));
     f.layout(px(200, 200));
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
-    PrLayoutSceneScroll scroll{container, px(0, 200)};
+    PrLayoutSceneScroll scroll{container, scrollPx(0, 200)};
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = &scroll;
     options.scrollCount = 1;
@@ -238,7 +238,7 @@ TEST_CASE("a sticky box with no insets stays where it was laid out") {
     PrLayoutNode unset = f.element(container, sticky(block(20), kAuto, kAuto, kAuto, kAuto));
     f.element(container, block(500));
     f.layout(px(200, 200));
-    prLayoutNodeSetScroll(f.tree, container, px(0, 60));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 60));
     CHECK(f.bounds(unset).top == -10.0f);
     CHECK(verified(f.tree));
 }
@@ -264,7 +264,7 @@ TEST_CASE("a sticky inline box moves its parts, its text and the blocks in it, w
     float textTop = f.bounds(text).top;
     float heldTop = f.bounds(held).top;
     // Scrolled 100px, the box stays 10px below the scrollport's top, and what is in it moves as far.
-    prLayoutNodeSetScroll(f.tree, container, px(0, 100));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 100));
     float moved = f.bounds(span).top - (spanTop - 100);
     CHECK(f.bounds(span).top == 10.0f);
     CHECK(f.bounds(text).top == textTop - 100 + moved);
@@ -293,12 +293,12 @@ TEST_CASE("a sticky row group paints the backgrounds of its tracks behind its ce
     f.layout(px(200, 200));
     CHECK(pixel(render(f.tree, 200, 200), 200, 5, 55) == "0 255 0 255");
     // Scrolled past it, the head stays at the top over the body's cells, until the table's end holds it.
-    prLayoutNodeSetScroll(f.tree, container, px(0, 80));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 80));
     CHECK(f.bounds(thead).top == 0.0f);
     Array<uint8_t> scrolled = render(f.tree, 200, 200);
     CHECK(pixel(scrolled, 200, 5, 5) == "0 255 0 255");
     CHECK(pixel(scrolled, 200, 5, 25) == "255 0 0 255");
-    prLayoutNodeSetScroll(f.tree, container, px(0, 200));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 200));
     CHECK(f.bounds(thead).top == -50.0f);
     CHECK(verified(f.tree));
 }
@@ -320,7 +320,7 @@ TEST_CASE("a sticky cell paints its row's background behind it, and paints it ag
         row(f, table, &red);
     f.element(container, block(500));
     f.layout(px(200, 200));
-    prLayoutNodeSetScroll(f.tree, container, px(0, 80));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 80));
     CHECK(f.bounds(cell).top == 0.0f);
     CHECK(pixel(render(f.tree, 200, 200), 200, 5, 5) == "0 255 0 255");
     PrLayoutDecorationStyle blue = background(PrColor{0, 0, 1, 1});

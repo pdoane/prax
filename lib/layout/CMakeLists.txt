@@ -48,6 +48,7 @@ pr_library(layout INCLUDE include
     src/layout_tree.cpp
     src/layout_unit.cpp
     src/layout_value.cpp
+    src/layout_virtual_list.cpp
     src/layout_walk.cpp
     src/layout_wheel.cpp
     src/layout_wrap.cpp
@@ -93,6 +94,7 @@ if (PR_DEVELOP)
         tests/test_layout_text_position.cpp
         tests/test_layout_scroller.cpp
         tests/test_layout_tree.cpp
+        tests/test_layout_virtual_list.cpp
         tests/test_layout_wrap.cpp
         tests/test_layout_writing_mode.cpp
     )

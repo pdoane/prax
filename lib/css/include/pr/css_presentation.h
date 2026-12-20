@@ -186,11 +186,11 @@ PrColor16 prCssPresentationCaretColor(PrCssPresentation* presentation, const PrD
 // range, in the same way as a user scroll. The scroll and scrollend events fire at the next rendering update. A host
 // uses this to apply offsets that its compositor scrolled to (prLayoutCompositorTakeScrolls). Does nothing if `node` is
 // not a scroll container.
-void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset);
+void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec offset);
 
 // Writes the offset that the scroll container `node`, or the viewport for kPrLayoutNodeNone, is heading to: the target
 // of its smooth scroll if one runs, and its offset otherwise.
-void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec* out);
+void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec* out);
 
 // Scrolls the containers around `node`, as the document's own scrolls do, to bring `rect`, in viewport coordinates as
 // painted, into view (prLayoutNodeRevealStep).

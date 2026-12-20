@@ -48,16 +48,16 @@ bool shows(const CompositorContent& content) {
 struct CompositorScroll {
     uint64_t embed;
     PrLayoutNode node;
-    PrLayoutVec offset;
-    PrLayoutVec pending;            // the compositor's own movement that the client has yet to take
-    PrLayoutVec taken;              // movement that the client took, which no commit has yet applied
+    PrLayoutScrollVec offset;
+    PrLayoutScrollVec pending;      // the compositor's own movement that the client has yet to take
+    PrLayoutScrollVec taken;        // movement that the client took, which no commit has yet applied
     uint32_t takenAt;               // the take that last took movement (prLayoutCompositorTakeScrolls)
     bool smooth;                    // the pending movement was handed over from a smooth scroll (PrLayoutScroll)
 };
 
 // Returns true if the offset that frames show for the container includes the compositor's own movement.
 bool movedByCompositor(const CompositorScroll& own) {
-    return own.pending != kLayoutVecZero || own.taken != kLayoutVecZero;
+    return own.pending != PrLayoutScrollVec{} || own.taken != PrLayoutScrollVec{};
 }
 
 // What a frame plays of one content: its scene, to which the frame holds a reference, its transform, and its runs of
@@ -167,19 +167,19 @@ bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLA
             changed = true;
         }
         if (own->takenAt <= applied)
-            own->taken = kLayoutVecZero;
+            own->taken = PrLayoutScrollVec{};
         // The client clamps the movement that it took as it applies it, so the pending movement goes on from there, and
         // keeps only what the range lets it move, which a later scroll back moves from.
-        PrLayoutVec base = scrolls[i].offset + own->taken;
-        PrLayoutVec offset = base + own->pending;
+        PrLayoutScrollVec base = scrolls[i].offset + own->taken;
+        PrLayoutScrollVec offset = base + own->pending;
         uint32_t container = scene != nullptr ? containerOfNode(scene, scrolls[i].node) : kPaintScrollNone;
         if (container != kPaintScrollNone) {
-            const PrLayoutRect& range = scene->scrolls.data[container].range;
-            base = layoutScrollClamp(base, range);
-            offset = layoutScrollClamp(base + own->pending, range);
+            const PrLayoutScrollRange& range = scene->scrolls.data[container].range;
+            base = prLayoutScrollClamp(base, range);
+            offset = prLayoutScrollClamp(base + own->pending, range);
             own->pending = offset - base;
             if (layoutSceneScrollDepends(scene, container))
-                offset = layoutScrollClamp(scrolls[i].offset, range);
+                offset = prLayoutScrollClamp(scrolls[i].offset, range);
             else
                 own->smooth = false;   // frames show the movement now, so the client applies it at once
         }
@@ -219,7 +219,7 @@ bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutSc
         .kind = PrLayoutScrollLinkKind_Container,
         .userAxes = s.userAxes,
         .chainAxes = s.chainAxes,
-        .offset = own != nullptr ? layoutScrollClamp(own->offset, s.range) : kLayoutVecZero,
+        .offset = own != nullptr ? prLayoutScrollClamp(own->offset, s.range) : PrLayoutScrollVec{},
         .range = s.range,
         .port = s.portExtent,
     };
@@ -227,7 +227,7 @@ bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutSc
 }
 
 // Moves a scroll container of a content as the compositor's own scroll, which its client takes. The mutex is held.
-void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollVec offset) {
     LayoutCompositor* c = static_cast<LayoutCompositor*>(context);
     CompositorScroll* own = scrollOf(c, link.owner, link.node);
     if (own == nullptr) {
@@ -248,12 +248,12 @@ PrLayoutVec takeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayou
     CompositorScroll* own = scrollOf(c, link.owner, link.node);
     if (scroll == kPaintScrollNone || own == nullptr)
         return kLayoutVecZero;
-    const PrLayoutRect& range = content->scene->scrolls.data[scroll].range;
+    const PrLayoutScrollRange& range = content->scene->scrolls.data[scroll].range;
     // Each commit keeps the pending movement within the range from the client's offset (setScrolls), and so does each
-    // take.
-    PrLayoutVec at = layoutScrollClamp(own->offset + own->taken, range) + own->pending;
-    PrLayoutVec handed = layoutScrollClamp(at + delta, range) - at;
-    own->pending = own->pending + handed;
+    // take. What it hands is at most `delta`, which is a vector of units.
+    PrLayoutScrollVec at = prLayoutScrollClamp(own->offset + own->taken, range) + own->pending;
+    PrLayoutVec handed = prLayoutScrollVecToVec(prLayoutScrollClamp(at + prLayoutScrollVecFromVec(delta), range) - at);
+    own->pending = own->pending + prLayoutScrollVecFromVec(handed);
     own->smooth = own->smooth || (c->smoothly && handed != kLayoutVecZero);
     c->handed = c->handed || handed != kLayoutVecZero;
     return handed;
@@ -710,10 +710,11 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
         handed = true;
     } else if (described) {
         PrClockTime now = prClockNow(compositor->desc.clock);
-        prLayoutScrollerScrollTo(compositor->scroller, link, info.offset + delta, false, now);
+        prLayoutScrollerScrollTo(compositor->scroller, link, info.offset + prLayoutScrollVecFromVec(delta), false, now);
         PrLayoutScrollLinkInfo after{};
         describeLink(compositor, link, &after);
-        moved = after.offset - info.offset;
+        // It moved no further than `delta`, which is a vector of units.
+        moved = prLayoutScrollVecToVec(after.offset - info.offset);
     }
     // Movement that the compositor hands to the client shows in no frame until the client commits it. Movement handed
     // to the client asks the host for a frame, whose rendering update takes it.
@@ -770,7 +771,7 @@ bool prLayoutCompositorHasScrolls(const PrLayoutCompositor* compositor, const ui
     bool has = false;
     for (uint32_t i = 0; i < compositor->scrolls.count && !has; ++i) {
         const CompositorScroll& own = compositor->scrolls.data[i];
-        if (own.pending == kLayoutVecZero)
+        if (own.pending == PrLayoutScrollVec{})
             continue;
         for (uint32_t k = 0; k < count && !has; ++k)
             has = embeds[k] == own.embed;
@@ -786,7 +787,7 @@ uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uin
     uint32_t take = compositor->takes + 1;
     for (uint32_t i = 0; i < compositor->scrolls.count; ++i) {
         CompositorScroll& own = compositor->scrolls.data[i];
-        if (own.pending == kLayoutVecZero)
+        if (own.pending == PrLayoutScrollVec{})
             continue;
         bool owned = false;
         for (uint32_t k = 0; k < count && !owned; ++k)
@@ -795,7 +796,7 @@ uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uin
             continue;
         taking.push(PrLayoutScroll{.embed = own.embed, .node = own.node, .delta = own.pending, .smooth = own.smooth});
         own.taken = own.taken + own.pending;
-        own.pending = kLayoutVecZero;
+        own.pending = PrLayoutScrollVec{};
         own.smooth = false;
         own.takenAt = take;
     }

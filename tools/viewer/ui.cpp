@@ -261,7 +261,7 @@ void documentTree(const Round& r, PrLayoutNode parent, const Collection& collect
     // the row in the middle of the view. The next round's window holds it.
     if (reveal) {
         float offset = std::max(float(lead) * kTreeRow - treeHeight / 2, 0.0f);
-        prLayoutNodeSetScroll(ui.layout, view, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+        prLayoutNodeSetScroll(ui.layout, view, prLayoutScrollVecFromPx(PrDVec2{0, double(offset)}));
     }
 
     PrKitSelectionEdit edit{};
@@ -467,7 +467,7 @@ void semanticsControls(const Round& r, PrLayoutNode parent, uint32_t index) {
     // the row in the middle of the view.
     if (reveal && selectedRow >= 0) {
         float offset = std::max(float(selectedRow) * kTreeRow - height / 2, 0.0f);
-        prLayoutNodeSetScroll(ui.layout, view, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(offset)});
+        prLayoutNodeSetScroll(ui.layout, view, prLayoutScrollVecFromPx(PrDVec2{0, double(offset)}));
     }
     PrKitSelectionEdit edit{};
     if (prKitSelectionEdited(kit, view, &edit) && edit.first < rows.size())

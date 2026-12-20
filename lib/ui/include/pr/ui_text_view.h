@@ -20,8 +20,8 @@ extern "C" {
 typedef struct PrUiTextViewDesc {
     PrTextView* view;
 
-    // The element that shows the rows and takes the input: a scroll container that is focusable and pressable, and
-    // takes the wheel (PrUiFlag_Wheel). Its size is `extent` in px.
+    // The element that shows the rows and takes the input: a scroll container that is focusable, pressable and
+    // scrollable (PrUiFlag_Scrollable), as PrTextViewFrameDesc's parent is. Its size is `extent` in px.
     PrLayoutNode control;
     PrVec2 extent;
 
@@ -51,7 +51,7 @@ typedef struct PrUiTextViewDesc {
 
 // Applies the input that the current round routed to the control, and declares the view's rows. A press with Alt adds a
 // caret. Requests frames while a caret blinks. Call once in each round. After the frame's layout, the caller calls
-// prTextViewLaidOut and prTextViewRefine, and requests another frame if either returns true.
+// prTextViewLaidOut, and requests another frame if it returns true.
 void prUiTextView(PrUi* ui, const PrUiTextViewDesc* desc);
 
 #if defined(__cplusplus)

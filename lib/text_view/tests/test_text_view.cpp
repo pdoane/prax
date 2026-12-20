@@ -12,7 +12,6 @@
 #include "pr/text_builtin.h"
 #include "pr/text_view.h"
 
-#include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -61,6 +60,7 @@ struct Shown {
     Array<uint32_t> gutterLines;
 
     bool colorLines = false;        // even lines are filled with green
+    bool scrollbars = false;        // the port shows the scrollbars of its axes, when its content overflows
 
     explicit Shown(PrStringView text, PrStringView family = "Arimo") {
         String path = format("{}/{}-Regular.ttf", PR_FONTS_DIR, family);
@@ -77,7 +77,7 @@ struct Shown {
         PrLayoutTreeDesc desc{.font = font, .shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
         buffer = prTextEditBufferCreate(text);
-        view = prTextViewCreate(buffer, manualClock());
+        view = prTextViewCreate(buffer);
     }
 
     ~Shown() {
@@ -95,8 +95,8 @@ struct Shown {
         if (!row) {
             box.width = prLayoutLengthPx(width);
             box.height = prLayoutLengthPx(height);
-            box.overflowX = PrLayoutOverflow_Hidden;
-            box.overflowY = PrLayoutOverflow_Hidden;
+            box.overflowX = scrollbars ? PrLayoutOverflow_Auto : PrLayoutOverflow_Hidden;
+            box.overflowY = scrollbars ? PrLayoutOverflow_Auto : PrLayoutOverflow_Hidden;
         }
         PrLayoutFontStyle fontStyle = prLayoutFontStyleDefault();
         fontStyle.font = font;
@@ -360,6 +360,14 @@ TEST_CASE("an edit that spans many lines keeps the index whole") {
     prTextEditViewApply(prTextViewEdit(s.view), &grown, 1, PrTextEditOrigin_Local, PrTextEditMerge_None);
     s.settle();
     CHECK(prTextViewInfo(s.view).lineCount == 7);
+    // Lines that an edit adds and a later one removes, before the view follows either, are past the text as it stands.
+    PrTextEditChange added{.start = 0, .end = 0, .text = "1\n2\n3\n4\n5\n6\n7\n8\n9\n"};
+    prTextEditViewApply(prTextViewEdit(s.view), &added, 1, PrTextEditOrigin_Local, PrTextEditMerge_None);
+    PrTextEditChange removed{.start = 0, .end = prTextEditBufferSize(s.buffer), .text = "z"};
+    prTextEditViewApply(prTextViewEdit(s.view), &removed, 1, PrTextEditOrigin_Local, PrTextEditMerge_None);
+    s.settle();
+    CHECK(prTextViewInfo(s.view).lineCount == 1);
+    CHECK(prTextViewInfo(s.view).documentSize == doctest::Approx(20.0).epsilon(0.01));
 }
 
 TEST_CASE("a press lands on the line under it, and a selection shows as a highlight in each row") {
@@ -488,42 +496,6 @@ TEST_CASE("deletions at carets side by side remove one range") {
     CHECK(s.text() == "adef");
 }
 
-TEST_CASE("refinement reads the lines outside the window, and the scroll position holds its text") {
-    // Two thousand lines of a narrow letter, which take fewer lines of the port than their lengths suggest.
-    String line = String().append(1000, 'x');
-    String narrow = String().append(1000, 'i');
-    String text;
-    for (uint32_t i = 0; i < 2000; ++i)
-        formatTo(text, "{}\n", narrow);
-    text.append(line);
-    Shown s(text);
-    s.width = 2000;
-    s.settle();
-    prTextViewScrollTo(s.view, 20000);
-    s.settle();
-    PrTextViewInfo before = prTextViewInfo(s.view);
-    uint32_t atPoint = 0;
-    PrTextAffinity side = 0;
-    REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{1, 5}, &atPoint, &side));
-    uint32_t shownBefore = prTextEditBufferPointFromOffset(s.buffer, atPoint).line;
-
-    uint32_t passes = 0;
-    while (prTextViewRefine(s.view, 1) && passes < 100000)
-        ++passes;
-    s.settle();
-    PrTextViewInfo after = prTextViewInfo(s.view);
-    // 1000 i at about 3.5 px each take two lines of 2000 px, and 1000 x at 8 px each take four.
-    CHECK(after.documentSize == doctest::Approx(2000 * 40.0 + 4 * 20.0).epsilon(0.01));
-    CHECK(after.documentSize != doctest::Approx(before.documentSize).epsilon(0.01));
-    REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{1, 5}, &atPoint, &side));
-    CHECK(prTextEditBufferPointFromOffset(s.buffer, atPoint).line == shownBefore);
-    // There is nothing left to read until the width changes.
-    CHECK_FALSE(prTextViewRefine(s.view, 1));
-    s.width = 1000;
-    s.settle();
-    CHECK(prTextViewRefine(s.view, 0));
-}
-
 TEST_CASE("a right-to-left view without wrap scrolls toward its line's start and keeps the caret in the port") {
     // A Hebrew line, whose first byte is at the right.
     String text;
@@ -541,13 +513,13 @@ TEST_CASE("a right-to-left view without wrap scrolls toward its line's start and
     REQUIRE(prTextViewCaretRect(s.view, &caret));
     CHECK(caret.left >= 0);
     CHECK(caret.left <= 800);
-    CHECK(prLayoutVecToPx(prLayoutNodeScroll(s.tree, s.port)).x < 0);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(s.tree, s.port)).x < 0);
     prTextViewRun(s.view, PrTextEditCommand_LineStart, PrTextSelectionMove_Collapse);
     s.settle();
     REQUIRE(prTextViewCaretRect(s.view, &caret));
     CHECK(caret.left >= 0);
     CHECK(caret.left <= 800);
-    CHECK(double(prLayoutVecToPx(prLayoutNodeScroll(s.tree, s.port)).x) == doctest::Approx(0));
+    CHECK(double(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(s.tree, s.port)).x) == doctest::Approx(0));
 }
 
 TEST_CASE("bidi text keeps its offsets through the view") {
@@ -582,7 +554,7 @@ TEST_CASE("a vertical view stacks its rows along the block axis, and the arrows 
         prTextViewScrollTo(s.view, 40000);
         s.settle();
         CHECK(prTextViewInfo(s.view).offset == doctest::Approx(40000.0).epsilon(0.001));
-        float scrolled = prLayoutVecToPx(prLayoutNodeScroll(s.tree, s.port)).x;
+        float scrolled = prLayoutScrollVecToPxFloat(prLayoutNodeScroll(s.tree, s.port)).x;
         CHECK((reversed ? scrolled < 0 : scrolled > 0));
         uint32_t offset = 0;
         PrTextAffinity side = 0;
@@ -614,6 +586,63 @@ TEST_CASE("a vertical view stacks its rows along the block axis, and the arrows 
         info = prTextViewInfo(s.view);
         CHECK(info.offset == doctest::Approx(info.documentSize - 800).epsilon(0.001));
     }
+}
+
+TEST_CASE("the container scrolls over the whole document, and the view takes up an offset that a scroller gives it") {
+    const PrLayoutWritingMode modes[] = {PrLayoutWritingMode_HorizontalTb, PrLayoutWritingMode_VerticalRl};
+    for (PrLayoutWritingMode mode : modes) {
+        bool reversed = mode == PrLayoutWritingMode_VerticalRl;
+        Shown s(document(10000));
+        s.writingMode = mode;
+        s.settle();
+        PrTextViewInfo view = prTextViewInfo(s.view);
+        PrLayoutScrollInfo info{};
+        REQUIRE(prLayoutNodeScrollInfo(s.tree, s.port, &info));
+        PrRect range = prLayoutScrollRangeToPx(info.range);
+        double past = view.documentSize - double(view.portSize);
+        // Rows that stack toward the left scroll toward negative offsets.
+        if (reversed) {
+            CHECK(double(range.left) == doctest::Approx(-past).epsilon(0.001));
+            CHECK(range.right == 0);
+        } else {
+            CHECK(range.top == 0);
+            CHECK(double(range.bottom) == doctest::Approx(past).epsilon(0.001));
+        }
+
+        // A scroller moves the container far past the rows that it lays out, and the view shows the lines there.
+        PrDVec2 far = reversed ? PrDVec2{-30000, 0} : PrDVec2{0, 30000};
+        prLayoutNodeSetScroll(s.tree, s.port, prLayoutScrollVecFromPx(far));
+        s.settle();
+        CHECK(prTextViewInfo(s.view).offset == doctest::Approx(30000.0).epsilon(0.001));
+        uint32_t offset = 0;
+        PrTextAffinity side = 0;
+        REQUIRE(prTextViewOffsetFromPoint(s.view, PrVec2{reversed ? 795.0f : 5.0f, 5}, &offset, &side));
+        CHECK(prTextEditBufferPointFromOffset(s.buffer, offset).line == 1500);
+    }
+}
+
+TEST_CASE("scrollbars that take room leave the view a smaller port, whose end still reaches the document's") {
+    // Lines too long for the port, which do not wrap, show a scrollbar along each axis. The short ones give the line
+    // height.
+    String text;
+    for (uint32_t i = 0; i < 1000; ++i)
+        formatTo(text, "{}{}\n", i, String().append(i % 4 == 0 ? 200 : 1, 'x'));
+    Shown s(text);
+    s.wrap = false;
+    s.scrollbars = true;
+    prLayoutTreeSetScrollbarKind(s.tree, PrLayoutScrollbarKind_Room);
+    s.settle();
+    PrLayoutScrollInfo info{};
+    REQUIRE(prLayoutNodeScrollInfo(s.tree, s.port, &info));
+    float room = prLayoutUnitToPx(info.extent.y - info.portExtent.y);
+    REQUIRE(room > 0);
+    CHECK(double(prTextViewInfo(s.view).portSize) == doctest::Approx(400 - room));
+    prTextViewScrollTo(s.view, 1e12);
+    s.settle();
+    PrTextViewInfo view = prTextViewInfo(s.view);
+    CHECK(view.offset == doctest::Approx(view.documentSize - double(400 - room)).epsilon(0.0001));
+    REQUIRE(prLayoutNodeScrollInfo(s.tree, s.port, &info));
+    CHECK(prLayoutScrollVecToPx(info.offset).y == doctest::Approx(view.offset));
 }
 
 TEST_CASE("a vertical view wraps at the port's height") {
@@ -771,9 +800,9 @@ TEST_CASE("a gutter stays at the port's edge while lines that do not wrap scroll
     s.settle();
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(s.tree, s.port, &info));
-    float end = prLayoutRectToPx(info.range).right;
+    float end = prLayoutScrollRangeToPx(info.range).right;
     CHECK(end > 0);
-    CHECK(prLayoutVecToPx(info.offset).x == doctest::Approx(end));
+    CHECK(prLayoutScrollVecToPxFloat(info.offset).x == doctest::Approx(end));
     sheet = prLayoutNodeFirstChild(s.tree, s.port);
     row = prLayoutNodeFirstChild(s.tree, sheet);
     cell = prLayoutNodeFirstChild(s.tree, row);
@@ -791,7 +820,7 @@ TEST_CASE("a gutter stays at the port's edge while lines that do not wrap scroll
     prTextViewScrollBy(s.view, PrVec2{-end, 0});
     s.settle();
     REQUIRE(prLayoutNodeScrollInfo(s.tree, s.port, &info));
-    CHECK(prLayoutVecToPx(info.offset).x == doctest::Approx(0.0));
+    CHECK(prLayoutScrollVecToPxFloat(info.offset).x == doctest::Approx(0.0));
 }
 
 TEST_CASE("a line's color fills its row") {

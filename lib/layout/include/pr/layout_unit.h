@@ -136,6 +136,105 @@ static inline PrLayoutVec prLayoutRectExtent(PrLayoutRect rect) {
     return extent;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Scrolling
+
+// Axes of a scroll container, as those along which a user can scroll it, or along which a scroll that it cannot take
+// chains to the containers around it.
+enum {
+    PrLayoutScrollFlag_X = 1 << 0,
+    PrLayoutScrollFlag_Y = 1 << 1,
+};
+typedef uint8_t PrLayoutScrollFlags;
+
+// A scroll offset in units, or the distance between two. Its components are raw units, as wide as the scroll range of a
+// container whose content stands for something far longer than a box can be. A move that the offset takes in one step,
+// as a wheel's or anchoring's, is a vector of units.
+typedef struct PrLayoutScrollVec {
+    int64_t x;
+    int64_t y;
+} PrLayoutScrollVec;
+
+// The scroll offsets that a container may take, in raw units: the smallest as left and top, the greatest as right and
+// bottom.
+typedef struct PrLayoutScrollRange {
+    int64_t left;
+    int64_t top;
+    int64_t right;
+    int64_t bottom;
+} PrLayoutScrollRange;
+
+// Returns raw units as a unit, saturating at the ends of its range.
+static inline PrLayoutUnit prLayoutUnitFromRaw64(int64_t raw) {
+    PrLayoutUnit unit;
+    unit.raw = raw > 2147483647 ? 2147483647 : raw < -2147483647 - 1 ? -2147483647 - 1 : PR_VALUE_CAST(int32_t, raw);
+    return unit;
+}
+
+// Returns a vector of units as a scroll vector, or a scroll vector as a vector of units, saturating at the ends of a
+// unit's range.
+static inline PrLayoutScrollVec prLayoutScrollVecFromVec(PrLayoutVec vec) {
+    PrLayoutScrollVec out;
+    out.x = vec.x.raw;
+    out.y = vec.y.raw;
+    return out;
+}
+static inline PrLayoutVec prLayoutScrollVecToVec(PrLayoutScrollVec vec) {
+    PrLayoutVec out;
+    out.x = prLayoutUnitFromRaw64(vec.x);
+    out.y = prLayoutUnitFromRaw64(vec.y);
+    return out;
+}
+
+// Returns a scroll vector in pixels, in double precision or in single precision for what shows it on the screen, as a
+// scrollbar's thumb does, or pixels as a scroll vector, rounded to the nearest unit.
+static inline PrDVec2 prLayoutScrollVecToPx(PrLayoutScrollVec vec) {
+    PrDVec2 px;
+    px.x = PR_VALUE_CAST(double, vec.x) / PR_VALUE_CAST(double, kPrLayoutUnitsPerPx);
+    px.y = PR_VALUE_CAST(double, vec.y) / PR_VALUE_CAST(double, kPrLayoutUnitsPerPx);
+    return px;
+}
+static inline PrVec2 prLayoutScrollVecToPxFloat(PrLayoutScrollVec vec) {
+    PrDVec2 px = prLayoutScrollVecToPx(vec);
+    PrVec2 out;
+    out.x = PR_VALUE_CAST(float, px.x);
+    out.y = PR_VALUE_CAST(float, px.y);
+    return out;
+}
+static inline PrLayoutScrollVec prLayoutScrollVecFromPx(PrDVec2 px) {
+    PrLayoutScrollVec out;
+    out.x = PR_VALUE_CAST(int64_t, prF64Round(px.x * PR_VALUE_CAST(double, kPrLayoutUnitsPerPx)));
+    out.y = PR_VALUE_CAST(int64_t, prF64Round(px.y * PR_VALUE_CAST(double, kPrLayoutUnitsPerPx)));
+    return out;
+}
+
+// Returns a rectangle of units as a scroll range, or a scroll range in pixels.
+static inline PrLayoutScrollRange prLayoutScrollRangeFromRect(PrLayoutRect rect) {
+    PrLayoutScrollRange range;
+    range.left = rect.left.raw;
+    range.top = rect.top.raw;
+    range.right = rect.right.raw;
+    range.bottom = rect.bottom.raw;
+    return range;
+}
+static inline PrRect prLayoutScrollRangeToPx(PrLayoutScrollRange range) {
+    double scale = PR_VALUE_CAST(double, kPrLayoutUnitsPerPx);
+    PrRect px;
+    px.left = PR_VALUE_CAST(float, PR_VALUE_CAST(double, range.left) / scale);
+    px.top = PR_VALUE_CAST(float, PR_VALUE_CAST(double, range.top) / scale);
+    px.right = PR_VALUE_CAST(float, PR_VALUE_CAST(double, range.right) / scale);
+    px.bottom = PR_VALUE_CAST(float, PR_VALUE_CAST(double, range.bottom) / scale);
+    return px;
+}
+
+// Returns `offset` within `range`.
+static inline PrLayoutScrollVec prLayoutScrollClamp(PrLayoutScrollVec offset, PrLayoutScrollRange range) {
+    PrLayoutScrollVec out;
+    out.x = offset.x < range.left ? range.left : offset.x > range.right ? range.right : offset.x;
+    out.y = offset.y < range.top ? range.top : offset.y > range.bottom ? range.bottom : offset.y;
+    return out;
+}
+
 #if defined(__cplusplus)
 }
 #endif
@@ -237,6 +336,35 @@ inline bool operator==(PrLayoutRect a, PrLayoutRect b) {
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
 inline bool operator!=(PrLayoutRect a, PrLayoutRect b) {
+    return !(a == b);
+}
+
+// The operators of scroll vectors and ranges, which are exact.
+inline PrLayoutScrollVec operator+(PrLayoutScrollVec a, PrLayoutScrollVec b) {
+    return PrLayoutScrollVec{a.x + b.x, a.y + b.y};
+}
+inline PrLayoutScrollVec operator-(PrLayoutScrollVec a, PrLayoutScrollVec b) {
+    return PrLayoutScrollVec{a.x - b.x, a.y - b.y};
+}
+inline PrLayoutScrollVec operator-(PrLayoutScrollVec a) {
+    return PrLayoutScrollVec{-a.x, -a.y};
+}
+inline PrLayoutScrollVec& operator+=(PrLayoutScrollVec& a, PrLayoutScrollVec b) {
+    return a = a + b;
+}
+inline PrLayoutScrollVec& operator-=(PrLayoutScrollVec& a, PrLayoutScrollVec b) {
+    return a = a - b;
+}
+inline bool operator==(PrLayoutScrollVec a, PrLayoutScrollVec b) {
+    return a.x == b.x && a.y == b.y;
+}
+inline bool operator!=(PrLayoutScrollVec a, PrLayoutScrollVec b) {
+    return !(a == b);
+}
+inline bool operator==(PrLayoutScrollRange a, PrLayoutScrollRange b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+inline bool operator!=(PrLayoutScrollRange a, PrLayoutScrollRange b) {
     return !(a == b);
 }
 

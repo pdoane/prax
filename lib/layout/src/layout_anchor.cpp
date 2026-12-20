@@ -86,6 +86,9 @@ bool measure(LayoutTree* tree, PrLayoutNode container, Container* out) {
     // fragment. That of any other box measures the fragments of its children, whose nodes may have been erased since.
     if (index != kPrLayoutNodeNone && !layoutNodeIsScrollContainer(tree, index))
         return false;
+    // The client of a window of a longer content knows what it shows, and keeps it there as the window moves.
+    if (layoutScrollWindow(tree, index) != nullptr)
+        return false;
     PrLayoutScrollInfo info{};
     if (!prLayoutNodeScrollInfo(static_cast<PrLayoutTree*>(tree), container, &info) || !info.scrollContainer)
         return false;
@@ -101,8 +104,9 @@ bool measure(LayoutTree* tree, PrLayoutNode container, Container* out) {
     }
     out->node = index;
     out->start = blockStartOf(tree, index);
-    out->offset = info.offset;
-    PrLayoutVec at = port + info.offset;
+    // An ordinary container's offset is within a range of units, and anchoring passes over a virtual one.
+    out->offset = prLayoutScrollVecToVec(info.offset);
+    PrLayoutVec at = port + out->offset;
     // The optimal viewing region is the scrollport inset by the container's scroll padding
     // (css-scroll-snap-1/#optimal-viewing-region).
     PrLayoutUnit padding[PrRectSide_Count] = {};
@@ -356,11 +360,11 @@ bool suppressed(const LayoutTree* tree, LayoutNodeIndex anchor, LayoutNodeIndex 
 void addMove(RawArray<PrLayoutScrollAdjustment>& moves, PrLayoutNode container, PrLayoutVec delta) {
     for (uint32_t i = 0; i < moves.count; ++i) {
         if (moves.data[i].node == container) {
-            moves.data[i].delta = moves.data[i].delta + delta;
+            moves.data[i].delta = moves.data[i].delta + prLayoutScrollVecFromVec(delta);
             return;
         }
     }
-    moves.push(PrLayoutScrollAdjustment{container, delta});
+    moves.push(PrLayoutScrollAdjustment{container, prLayoutScrollVecFromVec(delta)});
 }
 
 void clearMarks(LayoutTree* tree) {
@@ -527,7 +531,7 @@ void layoutAnchoringAdjust(LayoutTree* tree, bool resized) {
         PrLayoutScrollInfo info{};
         prLayoutNodeScrollInfo(static_cast<PrLayoutTree*>(tree), anchor.container, &info);
         if (moved == kLayoutUnitZero) {
-            anchor.offset = info.offset;
+            anchor.offset = prLayoutScrollVecToVec(info.offset);
             continue;
         }
         PrLayoutVec base = anchor.offset;
@@ -536,7 +540,7 @@ void layoutAnchoringAdjust(LayoutTree* tree, bool resized) {
             wanted.y = wanted.y + moved;
         else
             wanted.x = wanted.x + moved;
-        PrLayoutVec to = layoutScrollClamp(wanted, info.range);
+        PrLayoutVec to = prLayoutScrollVecToVec(prLayoutScrollClamp(prLayoutScrollVecFromVec(wanted), info.range));
         anchor.offset = to;
         if (container.node == kPrLayoutNodeNone)
             tree->viewportScroll = to;

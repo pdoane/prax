@@ -413,7 +413,7 @@ ListWindow listWindow(UiBuilder& ui, UiElement root, uint32_t count, float rowHe
     if (!prUiExtent(ui.ui(), root, PrUiAxisFlag_Y, &port))
         port.y = rowHeight * float(kUnmeasuredRows);
     float total = rowHeight * float(count);
-    float offset = prLayoutUnitToPx(prLayoutNodeScroll(ui.tree(), root).y);
+    float offset = prLayoutScrollVecToPxFloat(prLayoutNodeScroll(ui.tree(), root)).y;
     float most = total > port.y ? total - port.y : 0;
     offset = offset < 0 ? 0 : offset > most ? most : offset;
     uint32_t top = uint32_t(offset / rowHeight);

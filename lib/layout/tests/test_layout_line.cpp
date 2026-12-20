@@ -1285,13 +1285,13 @@ TEST_CASE("text-overflow: ellipsis ends a line that overflows its clipping box w
 
     // While the box is scrolled along its line, or is edited, its line shows all of its text, clipped.
     PrLayoutNode box = prLayoutNodeParent(s.f.tree, text);
-    prLayoutNodeSetScroll(s.f.tree, box, prLayoutVecFromPx(PrVec2{10, 0}));
+    prLayoutNodeSetScroll(s.f.tree, box, scrollPx(10, 0));
     s.layout();
     Array<Painted> scrolled = paint(s);
     CHECK(scrolled.count() == 21);
     CHECK(scrolled.last().id != ellipsis);
     CHECK_FALSE(prLayoutNodeEndsInEllipsis(s.f.tree, box));
-    prLayoutNodeSetScroll(s.f.tree, box, prLayoutVecFromPx(PrVec2{0, 0}));
+    prLayoutNodeSetScroll(s.f.tree, box, scrollPx(0, 0));
     s.layout();
     CHECK(paint(s).last().id == ellipsis);
     prLayoutTreeSetEdited(s.f.tree, box);

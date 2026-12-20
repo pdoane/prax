@@ -64,7 +64,7 @@ typedef struct PrLayoutSceneEffect {
 // A scroll container's offset: an element's, or the viewport's for kPrLayoutNodeNone.
 typedef struct PrLayoutSceneScroll {
     PrLayoutNode node;
-    PrLayoutVec offset;
+    PrLayoutScrollVec offset;
 } PrLayoutSceneScroll;
 
 // Draws the content for embed slot `embed` into `list` while a scene plays, for a content box of `extent`, in

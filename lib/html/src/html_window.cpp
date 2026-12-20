@@ -1325,7 +1325,7 @@ void htmlWindowScrollToFragment(PrHtmlWindow* window) {
         prCssElementScrollIntoView(indicated, &options);
         htmlFocusFragment(indicated);
     } else if (top) {
-        cssViewScrollViewport(document, PrLayoutVec{}, PrCssScrollBehavior_Auto);
+        cssViewScrollViewport(document, PrLayoutScrollVec{}, PrCssScrollBehavior_Auto);
     }
 }
 

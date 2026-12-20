@@ -104,6 +104,26 @@ void dropFirstLine(LayoutTree* tree, LayoutNodeIndex node) {
     tree->nodes.data[node].listed = false;
 }
 
+// Returns the hash by which LayoutTree::scrollWindowIndex finds `node`.
+uint32_t scrollWindowHash(LayoutNodeIndex node) {
+    return KeyIndex::hashOf(node);
+}
+
+// Removes the entry of the scroll container `node`, whose content is a window of a longer content.
+void dropScrollWindow(LayoutTree* tree, LayoutNodeIndex node) {
+    uint32_t hash = scrollWindowHash(node);
+    uint32_t at = tree->scrollWindowIndex.find(hash, [&](uint32_t i) { return tree->scrollWindows.data[i].node == node; });
+    PR_ASSERT(at != kHashMissing);
+    tree->scrollWindowIndex.erase(hash, at);
+    uint32_t last = tree->scrollWindows.count - 1;
+    if (at != last) {
+        tree->scrollWindowIndex.relocate(scrollWindowHash(tree->scrollWindows.data[last].node), last, at);
+        tree->scrollWindows.data[at] = tree->scrollWindows.data[last];
+    }
+    tree->scrollWindows.pop();
+    tree->nodes.data[node].windowed = false;
+}
+
 // Removes the highlights of the text `node`, which has some. Orders the ranges by their starts, and records how far the
 // ranges up to each place reach.
 void indexHighlights(LayoutHighlights& h) {
@@ -229,6 +249,8 @@ void freeSubtree(LayoutTree* tree, LayoutNodeIndex node) {
     }
     layoutPaintForget(tree, node);
     layoutStackingForget(tree, node);
+    if (n.windowed)
+        dropScrollWindow(tree, node);
     if (node < tree->shapings.count) {
         layoutShapingDestroy(tree->shapings.data[node]);
         tree->shapings.data[node] = nullptr;
@@ -1641,6 +1663,38 @@ bool layoutRootScrolls(const LayoutTree* tree, LayoutNodeIndex root) {
     return n.topLayer && layoutBoxStyle(tree->styles, n.style).position != PrLayoutPosition_Fixed;
 }
 
+const LayoutScrollWindow* PR_NULLABLE layoutScrollWindow(const LayoutTree* tree, LayoutNodeIndex node) {
+    if (node == kPrLayoutNodeNone || !layoutTreeNode(tree, node).windowed)
+        return nullptr;
+    uint32_t at = tree->scrollWindowIndex.find(scrollWindowHash(node),
+        [&](uint32_t i) { return tree->scrollWindows.data[i].node == node; });
+    PR_ASSERT(at != kHashMissing);
+    return &tree->scrollWindows.data[at];
+}
+
+PrLayoutScrollVec layoutNodeScrollOffset(const LayoutTree* tree, LayoutNodeIndex node) {
+    const LayoutScrollWindow* window = layoutScrollWindow(tree, node);
+    return window != nullptr ? window->offset : prLayoutScrollVecFromVec(layoutNodeScroll(tree, node));
+}
+
+PrLayoutScrollRange layoutNodeScrollRange(const LayoutTree* tree, LayoutNodeIndex node, const PrLayoutBoxStyle& box,
+        PrLayoutVec portExtent, PrLayoutRect shown) {
+    PrLayoutScrollRange range = prLayoutScrollRangeFromRect(shown);
+    const LayoutScrollWindow* window = layoutScrollWindow(tree, node);
+    if (window == nullptr)
+        return range;
+    // As layoutBoxScrollRange finds the range over what is laid out, over the longer content.
+    if ((window->axes & PrLayoutScrollFlag_X) != 0 && box.overflowX != PrLayoutOverflow_Clip) {
+        range.left = window->start.x < 0 ? window->start.x : 0;
+        range.right = window->end.x - portExtent.x.raw > 0 ? window->end.x - portExtent.x.raw : 0;
+    }
+    if ((window->axes & PrLayoutScrollFlag_Y) != 0 && box.overflowY != PrLayoutOverflow_Clip) {
+        range.top = window->start.y < 0 ? window->start.y : 0;
+        range.bottom = window->end.y - portExtent.y.raw > 0 ? window->end.y - portExtent.y.raw : 0;
+    }
+    return range;
+}
+
 const LayoutHighlights* PR_NULLABLE layoutTextHighlights(const LayoutTree* tree, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
     if (!n.listed || n.kind != PrLayoutNodeKind_Text)
@@ -1804,6 +1858,8 @@ void prLayoutTreeDestroy(PrLayoutTree* PR_NULLABLE tree) {
     prMemoryFree(t->textures);
     t->firstLines.reset();
     t->firstLineIndex.reset();
+    t->scrollWindows.reset();
+    t->scrollWindowIndex.reset();
     for (uint32_t i = 0; i < t->highlights.count; ++i) {
         t->highlights.data[i].ranges.reset();
         t->highlights.data[i].byStart.reset();
@@ -2463,23 +2519,33 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
     return true;
 }
 
-void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVec offset) {
+void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutScrollVec offset) {
     LayoutTree* t = tree;
     uint32_t index = layoutNodeIndex(t, element);
+    // A window of a longer content keeps its offset in that content, and what it lays out scrolls by the offset less
+    // its base. Any other container's range is within the reach of a unit, so an offset past it saturates to an offset
+    // that layout clamps to the same end of the range.
+    PrLayoutScrollVec local = offset;
+    if (const LayoutScrollWindow* found = layoutScrollWindow(t, index)) {
+        LayoutScrollWindow* window = const_cast<LayoutScrollWindow*>(found);
+        window->offset = offset;
+        local = offset - window->base;
+    }
+    PrLayoutVec stored = prLayoutScrollVecToVec(local);
     if (index == kPrLayoutNodeNone) {
-        t->viewportScroll = offset;
+        t->viewportScroll = stored;
     } else {
         PR_ASSERT(layoutKindIsElement(nodeAt(t, index).kind));
         LayoutTreeNode& n = nodeAt(t, index);
         // The ellipsis at the end of a block container's lines shows only while the container is not scrolled along its
         // lines (layoutEllipsisShows).
-        if ((n.scroll.x == kLayoutUnitZero) != (offset.x == kLayoutUnitZero) &&
+        if ((n.scroll.x == kLayoutUnitZero) != (stored.x == kLayoutUnitZero) &&
                 layoutStyleTraits(t->styles, n.style).ellipsis)
             markPainted(t, index, false);
         // The text coverage that a text-clipped background reads holds the text of the scroll containers in the box's
         // flow at their scroll offsets, so a scroll of one of them repaints the box. The box's own scroll moves its
         // coverage when the scene plays, and needs no repaint.
-        if (n.scroll != offset && t->styles->textClips != 0) {
+        if (n.scroll != stored && t->styles->textClips != 0) {
             for (LayoutNodeIndex at = n.parent; at != kPrLayoutNodeNone; at = nodeAt(t, at).parent) {
                 if (layoutStyleTraits(t->styles, nodeAt(t, at).style).textClip) {
                     markPainted(t, at, false);
@@ -2487,13 +2553,49 @@ void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVec
                 }
             }
         }
-        n.scroll = offset;
+        n.scroll = stored;
     }
-    layoutAnchoringScrolled(t, index, offset);
+    layoutAnchoringScrolled(t, index, stored);
 }
 
-PrLayoutVec prLayoutNodeScroll(const PrLayoutTree* tree, PrLayoutNode element) {
-    return layoutNodeScroll(tree, layoutNodeIndex(tree, element));
+PrLayoutScrollVec prLayoutNodeScroll(const PrLayoutTree* tree, PrLayoutNode element) {
+    return layoutNodeScrollOffset(tree, layoutNodeIndex(tree, element));
+}
+
+void prLayoutNodeSetVirtualScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVirtualScroll desc) {
+    LayoutTree* t = tree;
+    LayoutNodeIndex index = layoutNodeIndex(t, element);
+    PR_ASSERT(index != kPrLayoutNodeNone && layoutKindIsElement(nodeAt(t, index).kind));
+    PrLayoutScrollVec offset = layoutNodeScrollOffset(t, index);
+    bool x = (desc.axes & PrLayoutScrollFlag_X) != 0;
+    bool y = (desc.axes & PrLayoutScrollFlag_Y) != 0;
+    auto along = [&](PrLayoutScrollVec v) { return PrLayoutScrollVec{x ? v.x : 0, y ? v.y : 0}; };
+    LayoutScrollWindow entry{
+        .node = index,
+        .axes = PrLayoutScrollFlags(desc.axes & (PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y)),
+        .start = along(desc.start),
+        .end = along(desc.end),
+        .base = along(desc.base),
+        .offset = offset,
+    };
+    const LayoutScrollWindow* found = layoutScrollWindow(t, index);
+    if (entry.axes == 0) {
+        if (found == nullptr)
+            return;
+        dropScrollWindow(t, index);
+    } else if (found != nullptr) {
+        if (found->axes == entry.axes && found->start == entry.start && found->end == entry.end &&
+                found->base == entry.base)
+            return;
+        *const_cast<LayoutScrollWindow*>(found) = entry;
+    } else {
+        t->scrollWindowIndex.insert(scrollWindowHash(index), t->scrollWindows.count);
+        t->scrollWindows.push(entry);
+        nodeAt(t, index).windowed = true;
+    }
+    t->pendingPaint |= LayoutInputFlag_Scrolls;
+    // What the container lays out moves under its offset.
+    prLayoutNodeSetScroll(tree, element, offset);
 }
 
 void prLayoutTreeSetDependentScrolls(PrLayoutTree* tree, const PrLayoutNode* PR_NULLABLE nodes, uint32_t count) {

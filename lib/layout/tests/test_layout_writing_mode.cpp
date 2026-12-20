@@ -109,7 +109,7 @@ struct Scroll {
 Scroll scrollOf(Page& p, PrLayoutNode node) {
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(p.f.tree, node, &info));
-    return Scroll{prLayoutRectToPx(info.range), prLayoutRectToPx(info.content)};
+    return Scroll{prLayoutScrollRangeToPx(info.range), prLayoutRectToPx(info.content)};
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -652,7 +652,7 @@ TEST_CASE("a scroll container scrolls from its writing mode's start corner, with
         CHECK(s.range.right == c.range.right);
         CHECK(s.range.bottom == c.range.bottom);
         // Scrolled as far as it goes, the child's far edge is at the scrollport's far edge.
-        prLayoutNodeSetScroll(p.f.tree, box, px(c.range.left + c.range.right, c.range.top + c.range.bottom));
+        prLayoutNodeSetScroll(p.f.tree, box, scrollPx(c.range.left + c.range.right, c.range.top + c.range.bottom));
         p.layout();
         PrRect port = p.f.bounds(box);
         PrRect seen = prLayoutRectToPx(prLayoutNodeBounds(p.f.tree, child, PrLayoutCoordinates_Viewport));

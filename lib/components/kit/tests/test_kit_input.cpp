@@ -435,14 +435,14 @@ TEST_CASE("the wheel scrolls what lies under a layer, except where what the laye
     f.move(open);
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = open, .delta = PrVec2{0, 60}}});
     f.frame();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, page)).y == 60);
     PrRect badgeBox = f.bounds(badge);
     PrVec2 on{(badgeBox.left + badgeBox.right) / 2, (badgeBox.top + badgeBox.bottom) / 2};
     f.move(on);
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = on, .delta = PrVec2{0, 30}}});
     f.frame();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, badge).y) == 30);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, badge)).y == 30);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, page)).y == 60);
 }
 
 TEST_CASE("a focused slider moves by its step with Left and Right, and to its ends with Home and End") {

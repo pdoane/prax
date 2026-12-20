@@ -34,17 +34,12 @@ namespace pr_impl {
 
 namespace {
 
-// The width of the scrollbar, and the smallest length of its thumb, in px.
-constexpr float kScrollbarWidth = 12;
-constexpr float kThumbMinLength = 24;
-
 // The height of a row of text, in px.
 constexpr float kLineHeight = 19;
 
-// The time that a frame gives to better estimates of the heights of lines outside the window, to the syntax of a text
-// that changed, and to loading text, in milliseconds. A parse that runs out of time resumes in the next frame. A piece
-// of loading text parses whole, so that no text shows before its syntax does.
-constexpr double kRefineMilliseconds = 2;
+// The time that a frame gives to the syntax of a text that changed, and to loading text, in milliseconds. A parse that
+// runs out of time resumes in the next frame. A piece of loading text parses whole, so that no text shows before its
+// syntax does.
 constexpr double kParseMilliseconds = 4;
 constexpr double kLoadMilliseconds = 8;
 
@@ -1930,58 +1925,6 @@ float gutterSize(TextEditor* editor, const TextEditorDocument* document) {
     return float(digits) * prTextEstimatorAdvance(editor->estimator, '0') + kGutterPadding;
 }
 
-// Declares the scrollbar along the block axis of the text: at the right of horizontal lines, and below vertical ones,
-// where the start of the document is at the side that the lines stack from. A press or a drag puts the thumb's middle
-// under the pointer. The document's size is an estimate outside the window, so the thumb can jump as estimates settle,
-// while the reader's place holds.
-void buildScrollbar(TextEditor* editor, TextEditorDocument* document, PrLayoutNode parent, PrVec2 extent) {
-    PrLayoutTree* tree = prUiTree(editor->ui);
-    const PrUiPalette& palette = editor->palette;
-    PrTextViewInfo info = prTextViewInfo(document->view);
-    bool vertical = editor->options.writingMode != PrLayoutWritingMode_HorizontalTb;
-    bool reversed = editor->options.writingMode == PrLayoutWritingMode_VerticalRl;
-    float size = vertical ? extent.x : extent.y;
-    PrLayoutBoxStyle trackBox = prLayoutBoxStyleDefault();
-    trackBox.display = PrLayoutDisplay_Block;
-    trackBox.position = PrLayoutPosition_Absolute;
-    trackBox.inset[PrRectSide_Right] = prLayoutLengthPx(0);
-    trackBox.inset[vertical ? PrRectSide_Bottom : PrRectSide_Top] = prLayoutLengthPx(0);
-    trackBox.width = prLayoutLengthPx(vertical ? size : kScrollbarWidth);
-    trackBox.height = prLayoutLengthPx(vertical ? kScrollbarWidth : size);
-    PrLayoutNode track = prUiElement(editor->ui, parent, 0, record(tree, trackBox), PrUiFlag_Pressable);
-    if (info.documentSize <= double(size))
-        return;
-    float length = float(double(size) * double(size) / info.documentSize);
-    length = length > kThumbMinLength ? length : kThumbMinLength;
-    length = length < size ? length : size;
-    double range = info.documentSize - double(size);
-    float room = size - length;
-    float start = float(info.offset / range) * room;
-    start = reversed ? room - start : start;
-    // The drag reports viewport px, so its position is converted to the track's coordinates.
-    PrUiDrag drag{};
-    PrVec2 local{};
-    if (prUiDrag(editor->ui, track, 0, 0, &drag) && drag.active && room > 0 &&
-            prUiLocalPoint(editor->ui, track, drag.position, &local)) {
-        double at = double(vertical ? local.x : local.y) - double(length) / 2;
-        at = reversed ? double(room) - at : at;
-        at = at < 0 ? 0 : (at > double(room) ? double(room) : at);
-        prTextViewScrollTo(document->view, at / double(room) * range);
-    }
-    PrLayoutBoxStyle thumbBox = prLayoutBoxStyleDefault();
-    thumbBox.display = PrLayoutDisplay_Block;
-    thumbBox.position = PrLayoutPosition_Absolute;
-    thumbBox.inset[PrRectSide_Left] = prLayoutLengthPx(vertical ? start : 2);
-    thumbBox.inset[PrRectSide_Top] = prLayoutLengthPx(vertical ? 2 : start);
-    thumbBox.width = prLayoutLengthPx(vertical ? length : kScrollbarWidth - 4);
-    thumbBox.height = prLayoutLengthPx(vertical ? kScrollbarWidth - 4 : length);
-    PrLayoutDecorationStyle thumbLook = prLayoutDecorationStyleDefault();
-    PrColor thumbColor = palette.textMuted;
-    thumbColor.a *= 0.5f;
-    thumbLook.background = prColor16FromColor(thumbColor);
-    prLayoutTreeFrameElement(tree, track, 0, record(tree, thumbBox, &thumbLook));
-}
-
 // Declares the hover's popover at `caret`, in viewport px, while the caret stays where the hover was asked for.
 void buildHover(TextEditor* editor, TextEditorDocument* document, PrLayoutNode holder, PrRect caret) {
     if (editor->hoverDocument != document)
@@ -2080,8 +2023,10 @@ PrLayoutNode buildDocument(TextEditor* editor, TextEditorDocument* document, PrL
     portBox.display = PrLayoutDisplay_Block;
     portBox.width = prLayoutLengthPx(extent.x);
     portBox.height = prLayoutLengthPx(extent.y);
-    portBox.overflowX = PrLayoutOverflow_Hidden;
-    portBox.overflowY = PrLayoutOverflow_Hidden;
+    // The port scrolls along the block axis, and along the inline axis while lines do not wrap.
+    PrLayoutOverflow along = wrap ? PrLayoutOverflow_Hidden : PrLayoutOverflow_Auto;
+    portBox.overflowX = vertical ? PrLayoutOverflow_Auto : along;
+    portBox.overflowY = vertical ? along : PrLayoutOverflow_Auto;
     if (side != nullptr) {
         portBox.position = PrLayoutPosition_Absolute;
         portBox.inset[PrRectSide_Left] = prLayoutLengthPx(at.x);
@@ -2091,7 +2036,7 @@ PrLayoutNode buildDocument(TextEditor* editor, TextEditorDocument* document, PrL
     portStyle.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &portBox);
     portStyle.groups[PrLayoutGroup_Font] = fontGroup;
     PrLayoutNode port = prUiElement(editor->ui, holder, 0, prLayoutStyleIntern(tree, &portStyle),
-        PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_Wheel);
+        PrUiFlag_Pressable | PrUiFlag_Focusable | PrUiFlag_Scrollable);
     prUiSetCursor(editor->ui, port, PrAppCursor_Text);
     bool shown = document == editor->shown;
     if (shown && editor->focusAsked) {
@@ -2399,21 +2344,16 @@ void prTextEditorFrame(PrTextEditor* editor, PrLayoutNode parent, PrVec2 extent,
         }
     }
 
-    bool vertical = editor->options.writingMode != PrLayoutWritingMode_HorizontalTb;
-    float width = area.x - (vertical ? 0 : kScrollbarWidth);
-    width = width > 0 ? width : 0;
-    float height = area.y - (vertical ? kScrollbarWidth : 0);
-    height = height > 0 ? height : 0;
     // The caret's place is of the last layout, which the view's rows of this frame replace.
     PrRect caret{};
     bool placed = prTextViewCaretRect(document->view, &caret);
     if (diff == nullptr) {
-        editor->port = buildDocument(editor, document, holder, PrVec2{}, PrVec2{width, height}, nullptr);
+        editor->port = buildDocument(editor, document, holder, PrVec2{}, area, nullptr);
     } else {
         // A comparison sets its panes horizontally, without wrap, so that each line of a pane lies beside its own. The
         // panes keep their order, so that each element keeps its document's focus and scroll.
         float dividers = kDiffDivider * float(paneCount - 1);
-        float each = (area.x - kScrollbarWidth - dividers) / float(paneCount);
+        float each = (area.x - dividers) / float(paneCount);
         each = each > 0 ? each : 0;
         for (uint32_t slot = 0; slot < kTextEditorDiffMaxBuffers; ++slot)
             diff->ports[slot] = kPrLayoutNodeNone;
@@ -2427,7 +2367,6 @@ void prTextEditorFrame(PrTextEditor* editor, PrLayoutNode parent, PrVec2 extent,
                 editor->port = port;
         }
     }
-    buildScrollbar(editor, document, holder, area);
     if (placed)
         buildHover(editor, document, holder, caret);
     if (panel > 0)
@@ -2446,7 +2385,7 @@ bool prTextEditorLaidOut(PrTextEditor* editor) {
     bool again = prTextViewLaidOut(document->view);
     TextEditorDiff* diff = editor->diff;
     if (diff == nullptr)
-        return prTextViewRefine(document->view, kRefineMilliseconds) || again || document->loading;
+        return again || document->loading;
     TextEditorDiffSlot panes[kTextEditorDiffMaxBuffers];
     uint32_t paneCount = panesOf(diff, panes);
     for (uint32_t i = 0; i < paneCount; ++i) {
@@ -2562,7 +2501,7 @@ PrStatus prTextEditorDocumentCreate(PrTextEditor* editor, const PrTextEditorDocu
         prTextEditBufferSetPropose(document->buffer, refuseEdits, nullptr);
     document->history = prUndoHistoryCreate();
     prTextEditBufferSetHistory(document->buffer, document->history);
-    document->view = prTextViewCreate(document->buffer, editor->clock);
+    document->view = prTextViewCreate(document->buffer);
     document->savedVersion = prTextEditBufferVersion(document->buffer);
     document->spansVersion = UINT64_MAX;
     PrStringView type = desc->mediaType;

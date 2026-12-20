@@ -95,7 +95,7 @@ struct ListScene {
     }
 
     float scrollY() const {
-        return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, rows.view).y);
+        return prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, rows.view)).y;
     }
 
     void clickRow(uint32_t index, PrAppModifierFlags modifiers = 0) {
@@ -983,7 +983,7 @@ TEST_CASE("select all selects every row and leaves the cursor and the view where
     PrLayoutNode view = scene.scroller();
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = f.center(view), .delta = PrVec2{0, 600}}});
     f.frame();
-    float before = prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y);
+    float before = prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, view)).y;
     REQUIRE(before > 0.0f);
     f.key('A', PrAppModifierFlag_Super);
     f.frame();
@@ -992,7 +992,7 @@ TEST_CASE("select all selects every row and leaves the cursor and the view where
         selected += held ? 1 : 0;
     CHECK(selected == TableScene::kRows);
     CHECK(scene.selection.lead == 2);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y) == doctest::Approx(before));
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, view)).y == doctest::Approx(before));
     CHECK(kitVerified(f.tree));
 }
 
@@ -1005,11 +1005,11 @@ TEST_CASE("a key that leaves the cursor where it was still scrolls its row back 
     PrLayoutNode view = scene.scroller();
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = f.center(view), .delta = PrVec2{0, 600}}});
     f.frame();
-    REQUIRE(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y) > 0.0f);
+    REQUIRE(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, view)).y > 0.0f);
     f.key(PrAppKey_Home);
     f.frame();
     CHECK(scene.selection.lead == 0);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).y) == doctest::Approx(0));
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, view)).y == doctest::Approx(0));
     CHECK(kitVerified(f.tree));
 }
 
@@ -1129,7 +1129,7 @@ TEST_CASE("columns wider than a table scroll it sideways, and the header scrolls
     f.move(f.center(view));
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = f.center(view), .delta = PrVec2{40, 0}}});
     f.frame();
-    float scrolled = prLayoutUnitToPx(prLayoutNodeScroll(f.tree, view).x);
+    float scrolled = prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, view)).x;
     CHECK(scrolled > 0.0f);
     CHECK(f.bounds(scene.cells[0][0]).left == doctest::Approx(before - scrolled));
     uint32_t moved = f.paintedCommands();

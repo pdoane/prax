@@ -77,10 +77,14 @@ struct LayoutTreeNode {
     LayoutNodeIndex next;           // for a freed node, the next freed node
     PrLayoutStyleIndex style;       // the record, held by reference; for Text, kPrLayoutStyleNone means its parent's
     uint64_t key;
+
+    // Text: its entry in the tree's texts. Element: the offset its content is scrolled by, as set or as anchoring moved
+    // it, which for a window of a longer content is the offset less the window's base (LayoutScrollWindow), as far as a
+    // unit reaches. Replaced: its entry in the tree's replaced elements.
     union {
-        uint32_t text;              // Text: its entry in the tree's texts
-        PrLayoutVec scroll;         // Element: the offset its content is scrolled by, as set or as anchoring moved it
-        uint32_t replaced;          // Replaced: its entry in the tree's replaced elements
+        uint32_t text;
+        PrLayoutVec scroll;
+        uint32_t replaced;
     };
 
     // The paint count (LayoutPaintCache::paints) when what recordings read of the node last changed. Recordings read
@@ -90,9 +94,9 @@ struct LayoutTreeNode {
     uint32_t paintChanged;
     uint32_t paintSubtree;
 
-    // Raised when the node is freed, so that its old names name nothing (PrLayoutNode). It wraps at 2^30, which a slot
+    // Raised when the node is freed, so that its old names name nothing (PrLayoutNode). It wraps at 2^29, which a slot
     // would reach only after that many frees.
-    uint32_t generation : 30;
+    uint32_t generation : 29;
 
     // True if it or a box in its subtree has an outline (LayoutStyleTraits::outlined). The outlines phase follows these
     // flags (LayoutPhase_Outlines). A change sets the flag along the ancestors. Nothing clears it, so it may lead to
@@ -102,6 +106,9 @@ struct LayoutTreeNode {
     // True if it is a box of the viewport's top layer in the last layout (PrLayoutViewport::topLayer), which is no
     // document's root (layoutIsDocumentRoot).
     uint32_t topLayer : 1;
+
+    // Element: true if its content is a window of a longer content, which LayoutTree::scrollWindows lists.
+    uint32_t windowed : 1;
 
     PrLayoutNodeKind kind : 4;
     PrLayoutRenderedFlags rendered : 4;
@@ -166,6 +173,17 @@ struct LayoutFirstLine {
     PrLayoutStyleIndex style;
 };
 
+// A scroll container whose content is a window of a longer content (prLayoutNodeSetVirtualScroll), and its offset, in
+// the longer content's offsets. Along the other axes, `start`, `end` and `base` are zero.
+struct LayoutScrollWindow {
+    LayoutNodeIndex node;
+    PrLayoutScrollFlags axes;
+    PrLayoutScrollVec start;
+    PrLayoutScrollVec end;
+    PrLayoutScrollVec base;
+    PrLayoutScrollVec offset;       // as set, unclamped
+};
+
 // The highlights of a text node (prLayoutNodeSetHighlights), in paint order, and the frame that set them, or 0 if no
 // frame did (LayoutFrame::frame).
 struct LayoutHighlights {
@@ -226,12 +244,13 @@ struct LayoutReplaced {
 
 // The kinds of input that a change to a tree reaches. Each stage's work is bounded by the inputs it reads: layout reads
 // Layout inputs, and painting reads Layout and Paint inputs. Effects inputs apply around recordings, so neither stage
-// needs them. Scroll offsets are not an input of either stage, nor of a scene. prLayoutTreeVerify checks the work
-// counters against these rules.
+// needs them, nor Scrolls inputs, which only a scene reads. Scroll offsets are not an input of either stage, nor of a
+// scene. prLayoutTreeVerify checks the work counters against these rules.
 enum {
     LayoutInputFlag_Layout = 1 << 0,    // layout groups, text, children, natural sizes, the viewport's extent
     LayoutInputFlag_Paint = 1 << 1,     // paint groups, replaced content, whether a box has a layer, scene inputs
     LayoutInputFlag_Effects = 1 << 2,   // a layer's opacity or transform, and whether the caret is hidden
+    LayoutInputFlag_Scrolls = 1 << 3,   // the longer content that a scroll container's content is a window of
 };
 typedef uint8_t LayoutInputFlags;
 
@@ -377,6 +396,10 @@ struct LayoutTree {
     // by node. Few elements have one.
     RawArray<LayoutFirstLine> firstLines;
     HashIndex firstLineIndex;
+
+    // The scroll containers whose content is a window of a longer content, indexed by node. Few containers are.
+    RawArray<LayoutScrollWindow> scrollWindows;
+    HashIndex scrollWindowIndex;
 
     // The highlights of the text nodes that have them, indexed by node, and the caret. Few nodes have highlights.
     RawArray<LayoutHighlights> highlights;
@@ -593,6 +616,18 @@ inline uint32_t layoutFirstLineHash(LayoutNodeIndex node) {
 inline uint32_t layoutHighlightHash(LayoutNodeIndex node) {
     return KeyIndex::hashOf(node);
 }
+
+// Returns the entry of the scroll container `node` if its content is a window of a longer content, or null.
+const LayoutScrollWindow* PR_NULLABLE layoutScrollWindow(const LayoutTree* tree, LayoutNodeIndex node);
+
+// Returns a node's scroll offset as set, as prLayoutNodeScroll does: for a window of a longer content, its offset in
+// that content.
+PrLayoutScrollVec layoutNodeScrollOffset(const LayoutTree* tree, LayoutNodeIndex node);
+
+// Returns the scroll range of the container `node`, whose record is `box`, scrollport `portExtent`, and range over what
+// it lays out `shown`: along the axes of a window of a longer content, the range of that content.
+PrLayoutScrollRange layoutNodeScrollRange(const LayoutTree* tree, LayoutNodeIndex node, const PrLayoutBoxStyle& box,
+    PrLayoutVec portExtent, PrLayoutRect shown);
 
 // Returns the highlights of the text `node`, or null if it has none.
 const LayoutHighlights* PR_NULLABLE layoutTextHighlights(const LayoutTree* tree, LayoutNodeIndex node);

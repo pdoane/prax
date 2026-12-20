@@ -566,7 +566,7 @@ TEST_CASE("a box out of order is clipped by the clips around it as in flow") {
         s.layout();
         CHECK(s.hit(20, 30) == tall);
         CHECK(s.hit(20, 50) == high);
-        prLayoutNodeSetScroll(s.f.tree, container, px(0, 20));
+        prLayoutNodeSetScroll(s.f.tree, container, scrollPx(0, 20));
         CHECK(s.hit(20, 25) == high);
         CHECK(s.hit(20, 55) == tall);
         // Out of the scrollport, clipped.

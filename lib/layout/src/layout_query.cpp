@@ -2561,7 +2561,7 @@ int32_t prLayoutNodeOrder(const PrLayoutTree* tree, PrLayoutNode a, PrLayoutNode
     }
 }
 
-PrLayoutNode prLayoutNodeRevealStep(PrLayoutTree* tree, PrLayoutNode from, PrLayoutRect* rect, PrLayoutVec* offset) {
+PrLayoutNode prLayoutNodeRevealStep(PrLayoutTree* tree, PrLayoutNode from, PrLayoutRect* rect, PrLayoutScrollVec* offset) {
     if (!prLayoutNodeIsValid(tree, from))
         return kPrLayoutNodeNone;
     for (PrLayoutNode at = prLayoutNodeParent(tree, from); at != kPrLayoutNodeNone; at = prLayoutNodeParent(tree, at)) {
@@ -2569,12 +2569,17 @@ PrLayoutNode prLayoutNodeRevealStep(PrLayoutTree* tree, PrLayoutNode from, PrLay
         PrLayoutScrollInfo info{};
         if (!layoutNodeIsScrollContainer(tree, layoutNodeIndex(tree, at)) || !prLayoutNodeScrollInfo(tree, at, &info))
             continue;
-        // The scrollport in viewport coordinates: the container's border box less its borders.
-        PrLayoutRect port = prLayoutNodeBounds(tree, at, PrLayoutCoordinates_Viewport);
-        port.left.raw += prLayoutNodeBorderWidth(tree, at, PrRectSide_Left).raw;
-        port.top.raw += prLayoutNodeBorderWidth(tree, at, PrRectSide_Top).raw;
-        port.right.raw = port.left.raw + info.portExtent.x.raw;
-        port.bottom.raw = port.top.raw + info.portExtent.y.raw;
+        // The scrollport in viewport coordinates, past the room that a scrollbar takes at the left or the top, inset by
+        // the container's scroll padding to where a scroll places what it brings into view.
+        PrLayoutRect border = prLayoutNodeBounds(tree, at, PrLayoutCoordinates_Viewport);
+        PrLayoutUnit padding[PrRectSide_Count] = {};
+        prLayoutNodeScrollPadding(tree, at, padding);
+        PrLayoutRect port{
+            .left = {border.left.raw + info.portOffset.x.raw + padding[PrRectSide_Left].raw},
+            .top = {border.top.raw + info.portOffset.y.raw + padding[PrRectSide_Top].raw},
+            .right = {border.left.raw + info.portOffset.x.raw + info.portExtent.x.raw - padding[PrRectSide_Right].raw},
+            .bottom = {border.top.raw + info.portOffset.y.raw + info.portExtent.y.raw - padding[PrRectSide_Bottom].raw},
+        };
         auto shift = [](int32_t lo, int32_t hi, int32_t portLo, int32_t portHi) -> int32_t {
             if (lo < portLo)
                 return lo - portLo;
@@ -2586,14 +2591,11 @@ PrLayoutNode prLayoutNodeRevealStep(PrLayoutTree* tree, PrLayoutNode from, PrLay
         int32_t dy = shift(rect->top.raw, rect->bottom.raw, port.top.raw, port.bottom.raw);
         if (dx == 0 && dy == 0)
             continue;
-        auto clamp = [](int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; };
-        *offset = PrLayoutVec{
-            PrLayoutUnit{clamp(info.offset.x.raw + dx, info.range.left.raw, info.range.right.raw)},
-            PrLayoutUnit{clamp(info.offset.y.raw + dy, info.range.top.raw, info.range.bottom.raw)},
-        };
-        // The rectangle moves with the content that the container scrolled, for the containers around it.
-        int32_t movedX = offset->x.raw - info.offset.x.raw;
-        int32_t movedY = offset->y.raw - info.offset.y.raw;
+        *offset = prLayoutScrollClamp(info.offset + PrLayoutScrollVec{dx, dy}, info.range);
+        // The rectangle moves with the content that the container scrolled, for the containers around it, which is no
+        // further than the distance that brought it into view.
+        int32_t movedX = int32_t(offset->x - info.offset.x);
+        int32_t movedY = int32_t(offset->y - info.offset.y);
         rect->left.raw -= movedX;
         rect->right.raw -= movedX;
         rect->top.raw -= movedY;
@@ -2665,8 +2667,9 @@ bool prLayoutNodeScrollInfo(PrLayoutTree* tree, PrLayoutNode element, PrLayoutSc
         }
         info.portOffset = PrLayoutVec{port.left, port.top};
         info.portExtent = PrLayoutVec{layoutRectWidth(port), layoutRectHeight(port)};
-        info.range = layoutScrollRange(info.portExtent, info.content);
-        info.offset = layoutScrollClamp(t->viewportScroll, info.range);
+        PrLayoutRect range = layoutScrollRange(info.portExtent, info.content);
+        info.range = prLayoutScrollRangeFromRect(range);
+        info.offset = prLayoutScrollVecFromVec(layoutScrollClamp(t->viewportScroll, range));
         PrLayoutBoxStyle overflow;
         if (t->root != kPrLayoutNodeNone)
             overflow = layoutBoxStyle(t->styles, layoutTreeNode(t, t->root).style);
@@ -2697,8 +2700,9 @@ bool prLayoutNodeScrollInfo(PrLayoutTree* tree, PrLayoutNode element, PrLayoutSc
     info.scrollContainer = layoutNodeIsScrollContainer(t, index);
     if (info.scrollContainer) {
         info.content = layoutScrollContent(t, fragment, box);
-        info.range = layoutBoxScrollRange(box, info.portExtent, info.content);
-        info.offset = layoutScrollClamp(n.scroll, info.range);
+        PrLayoutRect shown = layoutBoxScrollRange(box, info.portExtent, info.content);
+        info.range = layoutNodeScrollRange(t, index, box, info.portExtent, shown);
+        info.offset = prLayoutScrollClamp(layoutNodeScrollOffset(t, index), info.range);
         info.userAxes = layoutUserAxes(box);
         info.chainAxes = layoutChainAxes(box);
         if (fragment->kind == LayoutFragmentKind_Box)

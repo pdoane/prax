@@ -236,16 +236,16 @@ TEST_CASE("a vertical wheel over a timeline scrolls the container around it") {
     scene.above = 1000;
     f.frame();
     f.frame();
-    prLayoutNodeSetScroll(f.tree, scene.scroller, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(750)});
+    prLayoutNodeSetScroll(f.tree, scene.scroller, prLayoutScrollVecFromPx(PrDVec2{0, 750}));
     f.frame();
     f.frame();
-    int32_t scrolled = prLayoutNodeScroll(f.tree, scene.scroller).y.raw;
+    int64_t scrolled = prLayoutNodeScroll(f.tree, scene.scroller).y;
     PrVec2 over = scene.at(4, 0);
     f.move(over);
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = over, .delta = PrVec2{0, -50}}});
     f.frame();
     CHECK(scene.view.start == doctest::Approx(0.0));
-    CHECK(prLayoutNodeScroll(f.tree, scene.scroller).y.raw == scrolled - prLayoutUnitFromPx(50).raw);
+    CHECK(prLayoutNodeScroll(f.tree, scene.scroller).y == scrolled - prLayoutUnitFromPx(50).raw);
 }
 
 TEST_CASE("a timeline scrolled into view in its container takes drags where it is drawn") {
@@ -254,7 +254,7 @@ TEST_CASE("a timeline scrolled into view in its container takes drags where it i
     scene.above = 1000;
     f.frame();
     f.frame();
-    prLayoutNodeSetScroll(f.tree, scene.scroller, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(950)});
+    prLayoutNodeSetScroll(f.tree, scene.scroller, prLayoutScrollVecFromPx(PrDVec2{0, 950}));
     f.frame();
     f.frame();
     scene.drag(scene.at(2, 0), scene.at(3, 0));

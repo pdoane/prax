@@ -127,9 +127,9 @@ TEST_CASE("a box that scrolls in its block axis scrolls under the wheel") {
     f.move(f.center(view));
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = f.center(view), .delta = PrVec2{0, 60}}});
     f.frame();
-    PrLayoutVec offset = prLayoutNodeScroll(f.tree, view);
-    CHECK(offset.y.raw != 0);
-    CHECK(offset.x.raw == 0);
+    PrLayoutScrollVec offset = prLayoutNodeScroll(f.tree, view);
+    CHECK(offset.y != 0);
+    CHECK(offset.x == 0);
     CHECK(kitVerified(f.tree));
 }
 

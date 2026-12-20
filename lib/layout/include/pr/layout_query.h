@@ -274,10 +274,10 @@ PrLayoutNode prLayoutNodeTextPrevious(const PrLayoutTree* tree, PrLayoutNode roo
 int32_t prLayoutNodeOrder(const PrLayoutTree* tree, PrLayoutNode a, PrLayoutNode b);
 
 // Finds the nearest scroll container around `from` that must move to bring `rect`, in viewport coordinates as painted,
-// into view, by as little as it can. Writes the offset to scroll it to, and moves `rect` with it, and returns it, or
-// returns kPrLayoutNodeNone if no container must move. A caller scrolls the container and repeats from it. Uses the
-// geometry of the last layout.
-PrLayoutNode prLayoutNodeRevealStep(PrLayoutTree* tree, PrLayoutNode from, PrLayoutRect* rect, PrLayoutVec* offset);
+// into view, by as little as it can: into its scrollport, inset by its scroll padding (PrLayoutScrollStyle). Writes the
+// offset to scroll it to, and moves `rect` with it, and returns it, or returns kPrLayoutNodeNone if no container must
+// move. A caller scrolls the container and repeats from it. Uses the geometry of the last layout.
+PrLayoutNode prLayoutNodeRevealStep(PrLayoutTree* tree, PrLayoutNode from, PrLayoutRect* rect, PrLayoutScrollVec* offset);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Containing blocks
@@ -310,14 +310,6 @@ uint32_t prLayoutNodeHitTest(PrLayoutTree* tree, PrLayoutNode root, PrLayoutVec 
 // ---------------------------------------------------------------------------------------------------------------------
 // Scroll state
 
-// Axes of a scroll container: those along which a user can scroll it, or along which a scroll that it cannot take
-// chains to the containers around it.
-enum {
-    PrLayoutScrollFlag_X = 1 << 0,
-    PrLayoutScrollFlag_Y = 1 << 1,
-};
-typedef uint8_t PrLayoutScrollFlags;
-
 // The scroll state of a block box or the viewport, as of the last layout (css-overflow-3/#scroll-container). An offset
 // is the scrollport's displacement from its unscrolled position, the scroll origin, which is the corner of the padding
 // box that is block-start and inline-start in the box's writing mode. The offset is negative toward an origin at the
@@ -326,8 +318,8 @@ typedef uint8_t PrLayoutScrollFlags;
 // The scrollport is the padding box, or the viewport, less the room that the scrollbars take beside it
 // (prLayoutTreeSetScrollbarKind). It lies at `portOffset` in `extent`, the border box or the viewport's extent.
 typedef struct PrLayoutScrollInfo {
-    PrLayoutVec offset;             // the scroll offset, within the range
-    PrLayoutRect range;             // smallest scroll offsets as left and top, greatest as right and bottom
+    PrLayoutScrollVec offset;       // the scroll offset, within the range
+    PrLayoutScrollRange range;
     PrLayoutVec extent;             // the border box, or the viewport's extent
     PrLayoutVec portOffset;         // the scrollport's top left, from the top left of `extent`
     PrLayoutVec portExtent;         // the scrollport

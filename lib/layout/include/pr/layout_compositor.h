@@ -167,7 +167,7 @@ void prLayoutCompositorReleaseWheel(PrLayoutCompositor* compositor);
 typedef struct PrLayoutScroll {
     uint64_t embed;
     PrLayoutNode node;
-    PrLayoutVec delta;
+    PrLayoutScrollVec delta;
     bool smooth;
 } PrLayoutScroll;
 

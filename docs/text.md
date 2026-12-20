@@ -400,10 +400,10 @@ gallery's controls section has one to try.
 ### The windowed view (`pr/text_view.h`)
 
 A document of any size shows through a window of rows near the viewport, each a block for one logical line, so that the
-cost of a frame follows the window. The height index is a sum tree of two levels over the lines. Rows in the window are
-exact. Every other line starts as an estimate from its length, and `prTextViewRefine` improves it in slices of time from
-its text, through an estimator of advances (`pr/text_estimate.h`) that never shapes. A row's measurement outlives
-refinement until the line's text or the width changes. The scroll position is an anchor in the text with a distance into
+cost of a frame follows the window. The heights of the lines are a virtual list (`pr/layout_virtual_list.h`). Rows in
+the window are exact. Every other line keeps the height that its row last measured, or else an estimate from its length
+and the font's average advance (`pr/text_estimate.h`), and a change of the width estimates every line again. The scroll
+position is an anchor in the text with a distance into
 its line, so a correction of an estimate does not move what the reader sees.
 
 Rows stack along the block axis of their writing mode, so a vertical view is the same index and window, with a scroll

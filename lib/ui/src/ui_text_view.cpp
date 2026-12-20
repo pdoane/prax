@@ -124,9 +124,6 @@ void prUiTextView(PrUi* ui, const PrUiTextViewDesc* desc) {
     TextViewState& state = stateOf(ui, desc->control);
     PrClockTime time = prUiCurrentRound(ui)->time;
     bool focused = prUiIsFocused(ui, desc->control);
-    PrVec2 wheel{};
-    if (prUiWheel(ui, desc->control, &wheel))
-        prTextViewScrollBy(view, wheel);
     PrUiEvents events = prUiEvents(ui, desc->control);
     for (uint32_t i = 0; i < events.count; ++i) {
         const PrAppEvent& e = events.events[i];

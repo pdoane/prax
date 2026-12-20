@@ -1157,7 +1157,7 @@ bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutSc
 }
 
 // Moves a scroll container of the ui's scrolls, and asks for the frame that shows it.
-void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
+void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollVec offset) {
     Ui* ui = static_cast<Ui*>(context);
     if (!prLayoutNodeIsValid(ui->tree, link.node))
         return;
@@ -1287,7 +1287,7 @@ const UiClaim* PR_NULLABLE claimOf(const Ui* ui, PrLayoutNode at, const PrAppEve
 
 // Routes a key press. It goes to the outermost capture on the focused node or its ancestors, then to the nearest claim
 // on them, then to focus traversal, then to activation. Scrolls `node` to `offset` as `behavior` says (prUiScrollTo).
-void scrollTo(Ui* ui, PrLayoutNode node, PrLayoutVec offset, PrUiScrollBehavior behavior) {
+void scrollTo(Ui* ui, PrLayoutNode node, PrLayoutScrollVec offset, PrUiScrollBehavior behavior) {
     bool smooth = behavior == PrUiScrollBehavior_Smooth && !ui->preferences.reducedMotion;
     prLayoutScrollerScrollTo(ui->scroller, PrLayoutScrollLink{.node = node}, offset, smooth, ui->time);
     ui->frameRequested = ui->frameRequested || smooth;
@@ -1295,14 +1295,14 @@ void scrollTo(Ui* ui, PrLayoutNode node, PrLayoutVec offset, PrUiScrollBehavior 
 
 // Scrolls each container around `node` to bring `rect`, in the node's viewport coordinates, into view.
 void revealRect(Ui* ui, PrLayoutNode node, PrLayoutRect rect, PrUiScrollBehavior behavior) {
-    PrLayoutVec offset{};
+    PrLayoutScrollVec offset{};
     while ((node = prLayoutNodeRevealStep(ui->tree, node, &rect, &offset)) != kPrLayoutNodeNone)
         scrollTo(ui, node, offset, behavior);
 }
 
 // Returns where `node` is scrolling to (prUiScrollTarget).
-PrLayoutVec scrollTargetOf(const Ui* ui, PrLayoutNode node) {
-    PrLayoutVec target = prLayoutNodeScroll(ui->tree, node);
+PrLayoutScrollVec scrollTargetOf(const Ui* ui, PrLayoutNode node) {
+    PrLayoutScrollVec target = prLayoutNodeScroll(ui->tree, node);
     prLayoutScrollerTarget(ui->scroller, PrLayoutScrollLink{.node = node}, &target);
     return target;
 }
@@ -4455,11 +4455,11 @@ PrLayoutNode prUiMemo(PrUi* ui, PrLayoutNode parent, const PrUiMemoDesc* desc) {
     return node;
 }
 
-void prUiScrollTo(PrUi* ui, PrLayoutNode node, PrLayoutVec offset, PrUiScrollBehavior behavior) {
+void prUiScrollTo(PrUi* ui, PrLayoutNode node, PrLayoutScrollVec offset, PrUiScrollBehavior behavior) {
     scrollTo(ui, node, offset, behavior);
 }
 
-void prUiScrollTarget(const PrUi* ui, PrLayoutNode node, PrLayoutVec* out) {
+void prUiScrollTarget(const PrUi* ui, PrLayoutNode node, PrLayoutScrollVec* out) {
     *out = scrollTargetOf(ui, node);
 }
 
@@ -4476,13 +4476,13 @@ void prUiFollowEnd(PrUi* ui, PrLayoutNode node) {
     PR_ASSERT(ui->building);
     PrLayoutScrollInfo info{};
     bool laidOut = prLayoutNodeScrollInfo(ui->tree, node, &info) && info.scrollContainer;
-    if (laidOut && info.offset.y.raw < info.range.bottom.raw)
+    if (laidOut && info.offset.y < info.range.bottom)
         return;
     // The content of this round is not measured yet, so the offset overshoots, and layout clamps it to the bottom of
     // the range that the content then makes. An offset that already overshoots is left as it is.
-    PrLayoutVec far{info.offset.x, PrLayoutUnit{INT32_MAX}};
-    PrLayoutVec offset = prLayoutNodeScroll(ui->tree, node);
-    if (offset.x.raw != far.x.raw || offset.y.raw != far.y.raw)
+    PrLayoutScrollVec far{info.offset.x, INT32_MAX};
+    PrLayoutScrollVec offset = prLayoutNodeScroll(ui->tree, node);
+    if (offset.x != far.x || offset.y != far.y)
         prLayoutNodeSetScroll(ui->tree, node, far);
 }
 

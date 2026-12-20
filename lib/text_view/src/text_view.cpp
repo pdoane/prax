@@ -10,6 +10,7 @@
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
 #include "pr/layout_text_geometry.h"
+#include "pr/layout_virtual_list.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/search.h"
@@ -20,153 +21,6 @@
 namespace pr_impl {
 
 namespace {
-
-// The most lines in a chunk of the height index. A lookup walks chunks, and an edit moves the heights of one chunk.
-constexpr uint32_t kChunkLines = 512;
-
-// A change of more lines than this estimates every line again, which costs less than editing the chunks line by line.
-constexpr uint32_t kSpliceLines = 4096;
-
-// The heights of a run of lines, and their sum.
-struct HeightChunk {
-    RawArray<float> heights;           // of each line in turn, from the chunk's first line
-    RawArray<uint8_t> exact;           // like `heights`: a row has measured the line since its text or width changed
-    double sum;
-};
-
-// A sum tree of two levels over the heights of the lines. Reading nearby lines in turn costs little, because a cursor
-// stays at the last chunk that was read.
-struct HeightIndex {
-    RawArray<HeightChunk> chunks;
-    double total;
-    uint32_t lines;
-    uint32_t cursor;                // the chunk last read
-    uint32_t cursorLine;            // its first line
-    double cursorTop;               // its top
-
-    void reset() {
-        for (uint32_t i = 0; i < chunks.count; ++i) {
-            chunks.data[i].heights.reset();
-            chunks.data[i].exact.reset();
-        }
-        chunks.reset();
-    }
-
-    // Moves the cursor to the chunk that holds `line`, and returns the line's index in it.
-    uint32_t seek(uint32_t line) {
-        while (line < cursorLine) {
-            --cursor;
-            cursorLine -= chunks.data[cursor].heights.count;
-            cursorTop -= chunks.data[cursor].sum;
-        }
-        while (cursor + 1 < chunks.count && line >= cursorLine + chunks.data[cursor].heights.count) {
-            cursorLine += chunks.data[cursor].heights.count;
-            cursorTop += chunks.data[cursor].sum;
-            ++cursor;
-        }
-        return line - cursorLine;
-    }
-
-    float heightOf(uint32_t line) {
-        uint32_t at = seek(line);
-        return chunks.data[cursor].heights.data[at];
-    }
-
-    double topOf(uint32_t line) {
-        uint32_t at = seek(line);
-        double top = cursorTop;
-        const float* heights = chunks.data[cursor].heights.data;
-        for (uint32_t i = 0; i < at; ++i)
-            top += double(heights[i]);
-        return top;
-    }
-
-    bool isExact(uint32_t line) {
-        uint32_t at = seek(line);
-        return chunks.data[cursor].exact.data[at] != 0;
-    }
-
-    void set(uint32_t line, float height, bool exact) {
-        uint32_t at = seek(line);
-        HeightChunk& chunk = chunks.data[cursor];
-        double change = double(height) - double(chunk.heights.data[at]);
-        chunk.heights.data[at] = height;
-        chunk.exact.data[at] = exact ? 1 : 0;
-        chunk.sum += change;
-        total += change;
-    }
-
-    // Returns the line at the vertical offset `y`, clamped to the document.
-    uint32_t lineAt(double y) {
-        while (cursor > 0 && y < cursorTop) {
-            --cursor;
-            cursorLine -= chunks.data[cursor].heights.count;
-            cursorTop -= chunks.data[cursor].sum;
-        }
-        while (cursor + 1 < chunks.count && y >= cursorTop + chunks.data[cursor].sum) {
-            cursorLine += chunks.data[cursor].heights.count;
-            cursorTop += chunks.data[cursor].sum;
-            ++cursor;
-        }
-        const HeightChunk& chunk = chunks.data[cursor];
-        double top = cursorTop;
-        uint32_t i = 0;
-        while (i + 1 < chunk.heights.count && top + double(chunk.heights.data[i]) <= y)
-            top += double(chunk.heights.data[i++]);
-        return cursorLine + i;
-    }
-
-    void rewind() {
-        cursor = 0;
-        cursorLine = 0;
-        cursorTop = 0;
-    }
-
-    // Removes `removed` lines at `line`, and inserts `added` of height `height`.
-    void splice(uint32_t line, uint32_t removed, uint32_t added, float height) {
-        for (uint32_t i = 0; i < removed; ++i) {
-            uint32_t at = seek(line);
-            HeightChunk& chunk = chunks.data[cursor];
-            // The last line of the document keeps a chunk, so a lookup has somewhere to stop.
-            total -= double(chunk.heights.data[at]);
-            chunk.sum -= double(chunk.heights.data[at]);
-            chunk.heights.erase(at);
-            chunk.exact.erase(at);
-            --lines;
-            if (chunk.heights.count == 0 && chunks.count > 1) {
-                chunk.heights.reset();
-                chunk.exact.reset();
-                chunks.erase(cursor);
-                rewind();
-            }
-        }
-        for (uint32_t i = 0; i < added; ++i) {
-            uint32_t at = seek(line + i < lines ? line + i : lines);
-            if (at > chunks.data[cursor].heights.count)
-                at = chunks.data[cursor].heights.count;
-            HeightChunk* chunk = &chunks.data[cursor];
-            chunk->heights.insert(at, height);
-            chunk->exact.insert(at, 0);
-            chunk->sum += double(height);
-            total += double(height);
-            ++lines;
-            if (chunk->heights.count > kChunkLines) {
-                // The upper half moves to a chunk of its own.
-                HeightChunk upper{};
-                uint32_t half = chunk->heights.count / 2;
-                upper.heights.append(chunk->heights.data + half, chunk->heights.count - half);
-                upper.exact.append(chunk->exact.data + half, chunk->exact.count - half);
-                for (uint32_t k = 0; k < upper.heights.count; ++k)
-                    upper.sum += double(upper.heights.data[k]);
-                chunk->heights.count = half;
-                chunk->exact.count = half;
-                chunk->sum -= upper.sum;
-                chunks.insert(cursor + 1, upper);
-                rewind();
-            }
-        }
-    }
-};
 
 // A row of the window: its line, its block, and the range of the view's pieces that show its text.
 struct Row {
@@ -186,28 +40,27 @@ struct RowPiece {
 // How much of a row's height a line must change by to count as a correction, in px.
 constexpr float kHeightTolerance = 0.01f;
 
-// How many lines refinement reads between looks at the clock.
-constexpr uint32_t kRefineBatch = 128;
-
 // A guess at a line's height and at the advance of a byte until a row has been measured, in px.
 constexpr float kFirstLineHeight = 18;
 constexpr float kFirstAdvance = 8;
 
-// A view: its text, the height index, the window of rows and the scroll position.
+// A view: its text, the heights of its lines and the scroll position among them, and the window of rows.
 struct TextViewState {
     PrTextEditBuffer* buffer;
-    const PrClock* clock;           // times the work that runs for a budget (prTextViewRefine)
     PrTextEditView* edit;
     PrTextEditStream* stream;
-    HeightIndex heights;
-
-    // The scroll position: the top of the line that an anchor holds, and how far into that line the viewport starts.
-    PrTextEditAnchor anchor;
-    float into;
+    PrLayoutVirtualList* lines;     // the heights of the lines, and the scroll position
 
     // The scroll offset along the inline axis, as the tree holds it, which is negative toward an origin at the right or
     // the bottom.
     double scrollInline;
+
+    // The offset that the view last gave its container, and the container. A scroller moves the container's offset for
+    // the user between frames, which the view takes up as its own.
+    PrLayoutScrollVec placed;
+    PrLayoutTree* PR_NULLABLE placedTree;
+    PrLayoutNode placedParent;
+    PrVec2 scrollbarRoom;           // what the scrollbars took from the extent in the last layout, in physical px
 
     float lineHeight;
     float advance;
@@ -222,8 +75,6 @@ struct TextViewState {
 
     PrTextFont* PR_NULLABLE font;           // the font of a row's record
     PrTextEstimator* PR_NULLABLE estimator; // of `font`, along the inline axis
-    uint32_t refineLine;                    // the next line that refinement reads
-    bool refining;                          // some line has not been read since the last estimate of every line
 
     PrTextViewFrameDesc frame;
     bool framed;
@@ -313,13 +164,16 @@ float inlineSizeOf(const TextViewState* v, PrRect box) {
     return v->vertical ? box.bottom - box.top : box.right - box.left;
 }
 
-// Returns the port's size along the block axis or the inline axis.
+// Returns the scrollport's size along the block axis or the inline axis: the extent less what the scrollbars took in
+// the last layout.
 float portBlock(const TextViewState* v) {
-    return v->vertical ? v->frame.extent.x : v->frame.extent.y;
+    float port = v->vertical ? v->frame.extent.x - v->scrollbarRoom.x : v->frame.extent.y - v->scrollbarRoom.y;
+    return port > 0 ? port : 0;
 }
 
 float portInline(const TextViewState* v) {
-    return v->vertical ? v->frame.extent.y : v->frame.extent.x;
+    float port = v->vertical ? v->frame.extent.y - v->scrollbarRoom.y : v->frame.extent.x - v->scrollbarRoom.x;
+    return port > 0 ? port : 0;
 }
 
 // Returns the room along the inline axis that the gutter leaves the text.
@@ -398,52 +252,22 @@ PrLayoutStyleIndex gapStyle(TextViewState* v, float size) {
     return rowPartStyle(v, box, v->frame.gapColor);
 }
 
-// Estimates the height of every line from its length. Its cost is proportional to the number of lines. Refinement then
-// reads the text of each.
+// Returns the height that the view expects of `line` from its length, with the gaps it holds. A splice that a later
+// edit undoes can name a line past the text as it stands, which takes the height of a line.
+float estimatedHeight(void* PR_NULLABLE context, uint32_t line) {
+    const TextViewState* v = static_cast<const TextViewState*>(context);
+    if (line >= prTextEditBufferLineCount(v->buffer))
+        return v->lineHeight;
+    float height = estimateHeight(v, lineBytes(v->buffer, line));
+    return v->gaps.count != 0 ? height + gapOf(v, line) : height;
+}
+
+// Estimates the height of every line from its length. Its cost is proportional to the number of lines.
 void estimateAll(TextViewState* v) {
-    HeightIndex& index = v->heights;
-    index.reset();
-    index.total = 0;
-    index.lines = prTextEditBufferLineCount(v->buffer);
-    index.rewind();
-    for (uint32_t line = 0; line < index.lines;) {
-        HeightChunk chunk{};
-        uint32_t count = index.lines - line < kChunkLines / 2 ? index.lines - line : kChunkLines / 2;
-        chunk.heights.resize(count);
-        chunk.exact.resize(count);
-        for (uint32_t i = 0; i < count; ++i) {
-            float height = estimateHeight(v, lineBytes(v->buffer, line + i));
-            if (v->gaps.count != 0)
-                height += gapOf(v, line + i);
-            chunk.heights.data[i] = height;
-            chunk.exact.data[i] = 0;
-            chunk.sum += double(height);
-        }
-        index.total += chunk.sum;
-        index.chunks.push(chunk);
-        line += count;
-    }
-    v->refineLine = 0;
-    v->refining = v->wrap && v->estimator != nullptr;
+    prLayoutVirtualListReset(v->lines, prTextEditBufferLineCount(v->buffer));
 }
 
-// Returns the height that the estimator gives a line from its text.
-float refinedHeight(TextViewState* v, uint32_t line) {
-    uint32_t start = prTextEditBufferLineStart(v->buffer, line);
-    uint32_t end = prTextEditBufferLineEnd(v->buffer, line);
-    PrStringView text = prTextEditBufferChunk(v->buffer, start);
-    if (text.size < end - start) {
-        // The line lies across the gap.
-        v->bytes.resize(end - start);
-        prTextEditBufferCopy(v->buffer, start, end, v->bytes.data);
-        text = PrStringView{v->bytes.data, v->bytes.count};
-    }
-    text.size = end - start;
-    float gap = v->gaps.count != 0 ? gapOf(v, line) : 0;
-    return v->lineHeight * float(prTextEstimatorLineCount(v->estimator, text, v->estimatedWidth)) + gap;
-}
-
-// Brings the height index up to the changes that the buffer has made.
+// Brings the heights of the lines up to the changes that the buffer has made.
 void followEdits(TextViewState* v) {
     PrTextEditRecord records[64];
     for (;;) {
@@ -454,66 +278,80 @@ void followEdits(TextViewState* v) {
             const PrTextEditRecord& r = records[i];
             uint32_t removed = r.oldEndPoint.line - r.startPoint.line + 1;
             uint32_t added = r.newEndPoint.line - r.startPoint.line + 1;
-            if (removed > kSpliceLines || added > kSpliceLines) {
-                estimateAll(v);
-                // The stream's later records are in what this estimate has already read.
-                while (prTextEditStreamTake(v->stream, records, 64) != 0) {
-                }
-                return;
-            }
             // An edit within a line keeps its height until a row measures it again, so typing moves nothing.
             if (removed == 1 && added == 1)
                 continue;
-            // The lengths are of the text as it stands, which is close enough for one more record to correct.
-            v->heights.splice(r.startPoint.line, removed, added, v->lineHeight);
-            if (v->refineLine > r.startPoint.line) {
-                uint32_t past = v->refineLine > r.oldEndPoint.line ? v->refineLine - r.oldEndPoint.line - 1 : 0;
-                v->refineLine = r.startPoint.line + added + past;
-            }
-            if (v->wrap && v->estimator != nullptr) {
-                uint32_t lines = prTextEditBufferLineCount(v->buffer);
-                for (uint32_t k = 0; k < added && r.startPoint.line + k < lines; ++k) {
-                    uint32_t line = r.startPoint.line + k;
-                    v->heights.set(line, refinedHeight(v, line), false);
-                }
-            }
+            // The lines are estimated from the text as it stands, which is close enough for a later record to correct.
+            prLayoutVirtualListSplice(v->lines, r.startPoint.line, removed, added);
         }
     }
 }
 
 double scrollTop(TextViewState* v) {
-    uint32_t offset = prTextEditAnchorOffset(v->buffer, v->anchor);
-    uint32_t line = prTextEditBufferPointFromOffset(v->buffer, offset).line;
-    return v->heights.topOf(line) + double(v->into);
-}
-
-// Returns the greatest scroll offset.
-double scrollLimit(TextViewState* v) {
-    double limit = v->heights.total - double(portBlock(v));
-    return limit > 0 ? limit : 0;
+    return prLayoutVirtualListOffset(v->lines);
 }
 
 void setScroll(TextViewState* v, double y) {
-    double limit = scrollLimit(v);
-    y = y > limit ? limit : y;
-    y = y < 0 ? 0 : y;
-    uint32_t line = v->heights.lineAt(y);
-    double top = v->heights.topOf(line);
-    prTextEditAnchorRemove(v->buffer, v->anchor);
-    v->anchor = prTextEditAnchorCreate(v->buffer, prTextEditBufferLineStart(v->buffer, line), PrTextEditBias_Left);
-    v->into = float(y - top);
+    prLayoutVirtualListSetPort(v->lines, PrLayoutVirtualListPort{.size = double(portBlock(v))});
+    prLayoutVirtualListScrollTo(v->lines, y);
 }
 
-// Places the tree's scroll offset for the rows that it holds.
+// Makes the container a window of the whole document along the block axis, from the top of the first row, and places
+// its offset there and along the inline axis. Rows that stack toward the left start at the scrollport's right edge, and
+// the document reaches left from there.
 void placeScroll(TextViewState* v) {
-    if (!v->framed || v->rows.count == 0)
+    if (!v->framed)
         return;
-    double y = scrollTop(v) - v->heights.topOf(v->rows.data[0].line);
-    float block = float(y > 0 ? y : 0);
-    block = v->blockReversed ? -block : block;
-    float along = float(v->wrap ? 0 : v->scrollInline);
-    PrVec2 offset = v->vertical ? PrVec2{block, along} : PrVec2{along, block};
-    prLayoutNodeSetScroll(v->frame.tree, v->frame.parent, prLayoutVecFromPx(offset));
+    double total = prLayoutVirtualListLength(v->lines);
+    double port = double(portBlock(v));
+    double top = prLayoutVirtualListStart(v->lines, v->rows.count != 0 ? v->rows.data[0].line : 0);
+    double block = scrollTop(v);
+    double start = 0;
+    double end = total;
+    if (v->blockReversed) {
+        start = port - total;
+        end = port;
+        top = -top;
+        block = -block;
+    }
+    double along = v->wrap ? 0 : v->scrollInline;
+    auto physical = [&](double blockAxis, double inlineAxis) {
+        return prLayoutScrollVecFromPx(v->vertical ? PrDVec2{blockAxis, inlineAxis} : PrDVec2{inlineAxis, blockAxis});
+    };
+    PrLayoutVirtualScroll window{
+        .axes = PrLayoutScrollFlags(v->vertical ? PrLayoutScrollFlag_X : PrLayoutScrollFlag_Y),
+        .start = physical(start, 0),
+        .end = physical(end, 0),
+        .base = physical(top, 0),
+    };
+    v->placed = physical(block, along);
+    v->placedTree = v->frame.tree;
+    v->placedParent = v->frame.parent;
+    prLayoutNodeSetVirtualScroll(v->frame.tree, v->frame.parent, window);
+    prLayoutNodeSetScroll(v->frame.tree, v->frame.parent, v->placed);
+}
+
+// Takes up an offset that a scroller gave the container since the view last placed one, as the user's wheel, keys and
+// scrollbars do.
+void adoptScroll(TextViewState* v) {
+    if (!v->framed || v->placedTree != v->frame.tree || v->placedParent != v->frame.parent)
+        return;
+    PrLayoutScrollVec offset = prLayoutNodeScroll(v->frame.tree, v->frame.parent);
+    if (offset == v->placed)
+        return;
+    v->placed = offset;
+    PrDVec2 px = prLayoutScrollVecToPx(offset);
+    double block = v->vertical ? px.x : px.y;
+    setScroll(v, v->blockReversed ? -block : block);
+    if (!v->wrap)
+        v->scrollInline = v->vertical ? px.y : px.x;
+    v->changedView = true;
+}
+
+// Brings the view up to the buffer's edits and the container's scroll.
+void catchUp(TextViewState* v) {
+    followEdits(v);
+    adoptScroll(v);
 }
 
 PrTextPosition positionOf(const TextViewState* v, uint32_t offset, PrTextAffinity affinity) {
@@ -531,7 +369,7 @@ void clampInline(TextViewState* v) {
     PrLayoutScrollInfo info{};
     if (v->wrap || !prLayoutNodeScrollInfo(v->frame.tree, v->frame.parent, &info))
         return;
-    PrRect range = prLayoutRectToPx(info.range);
+    PrRect range = prLayoutScrollRangeToPx(info.range);
     double low = double(v->vertical ? range.top : range.left);
     double high = double(v->vertical ? range.bottom : range.right);
     v->scrollInline = v->scrollInline < low ? low : (v->scrollInline > high ? high : v->scrollInline);
@@ -852,13 +690,12 @@ using namespace pr_impl;
 // C opaque types
 struct PrTextView : TextViewState {};
 
-PrTextView* prTextViewCreate(PrTextEditBuffer* buffer, const PrClock* clock) {
+PrTextView* prTextViewCreate(PrTextEditBuffer* buffer) {
     PrTextView* v = allocZeroed<PrTextView>();
     v->buffer = buffer;
-    v->clock = clock;
     v->edit = prTextEditViewCreate(buffer);
     v->stream = prTextEditStreamCreate(buffer);
-    v->anchor = prTextEditAnchorCreate(buffer, 0, PrTextEditBias_Left);
+    v->lines = prLayoutVirtualListCreate(estimatedHeight, v);
     v->lineHeight = kFirstLineHeight;
     v->advance = kFirstAdvance;
     estimateAll(v);
@@ -869,10 +706,9 @@ void prTextViewDestroy(PrTextView* PR_NULLABLE view) {
     if (view == nullptr)
         return;
     prTextEstimatorDestroy(view->estimator);
-    prTextEditAnchorRemove(view->buffer, view->anchor);
+    prLayoutVirtualListDestroy(view->lines);
     prTextEditStreamDestroy(view->stream);
     prTextEditViewDestroy(view->edit);
-    view->heights.reset();
     view->rows.reset();
     view->pieces.reset();
     view->lineText.reset();
@@ -897,7 +733,7 @@ void prTextViewFrame(PrTextView* view, const PrTextViewFrameDesc* desc) {
     v->frame = *desc;
     v->framed = true;
     v->hasLineText = false;
-    followEdits(v);
+    catchUp(v);
     PrLayoutStyle record = prLayoutStyleRecord(desc->tree, desc->rowStyle);
     PrLayoutFontStyle fontStyle = prLayoutFontStyleRecord(desc->tree, record.groups[PrLayoutGroup_Font]);
     PrLayoutWritingMode mode = fontStyle.writingMode;
@@ -923,25 +759,19 @@ void prTextViewFrame(PrTextView* view, const PrTextViewFrameDesc* desc) {
         v->estimatedWidth = inlineSize;
         estimateAll(v);
     }
-    HeightIndex& index = v->heights;
     float port = portBlock(v);
+    prLayoutVirtualListSetPort(v->lines, PrLayoutVirtualListPort{.size = double(port)});
     if (v->reveal) {
-        // Near enough to show the caret's row. prTextViewLaidOut settles it, by the row's own place.
+        // Near enough to show the caret's row. prTextViewLaidOut settles it, by the row's own place. A line taller than
+        // the viewport shows from its top, and prTextViewLaidOut then finds the caret in it.
         uint32_t caretLine = prTextEditBufferPointFromOffset(v->buffer, prTextEditViewPrimary(v->edit).caret).line;
-        double top = index.topOf(caretLine);
-        double height = double(index.heightOf(caretLine));
-        double y = scrollTop(v);
-        // A line taller than the viewport shows from its top, and prTextViewLaidOut then finds the caret in it.
-        if (top < y || (top + height > y + double(port) && height > double(port) && top > y))
-            setScroll(v, top);
-        else if (top + height > y + double(port) && height <= double(port))
-            setScroll(v, top + height - double(port));
+        double top = prLayoutVirtualListStart(v->lines, caretLine);
+        prLayoutVirtualListReveal(v->lines, top, top + double(prLayoutVirtualListItemSize(v->lines, caretLine)));
     }
-    double y = scrollTop(v);
     uint32_t lines = prTextEditBufferLineCount(v->buffer);
     // The window holds a page of overscan each way.
-    uint32_t first = index.lineAt(y - double(port));
-    double bottom = y + 2 * double(port);
+    PrLayoutVirtualListWindow window = prLayoutVirtualListWindow(v->lines, double(port));
+    uint32_t first = window.first;
     v->rows.clear();
     v->pieces.clear();
     v->carets.clear();
@@ -957,9 +787,7 @@ void prTextViewFrame(PrTextView* view, const PrTextViewFrameDesc* desc) {
         run = after - 1;
     }
     // The window's lines, and the spans of their text, which the caller gives once for the whole window.
-    uint32_t last = first;
-    for (double probe = index.topOf(first); last < lines && probe < bottom; ++last)
-        probe += double(index.heightOf(last));
+    uint32_t last = window.end;
     v->spans.clear();
     v->layerCount = desc->spanLayerCount < kPrTextViewMaxSpanLayers ? desc->spanLayerCount : kPrTextViewMaxSpanLayers;
     // Where each layer's spans start, and the first of them that the line being declared may reach.
@@ -1137,10 +965,8 @@ bool prTextViewLaidOut(PrTextView* view) {
                 wrappedLineHeight = height / float(boxes);
             }
         }
-        float was = v->heights.heightOf(row.line);
-        if (prF32Abs(was - (height + gap)) > kHeightTolerance)
+        if (prLayoutVirtualListSetSize(v->lines, row.line, height + gap))
             corrected = true;
-        v->heights.set(row.line, height + gap, true);
     }
     // A window in which every row wraps still says how tall a line is, so that the estimates do not stay at the first
     // guess.
@@ -1149,9 +975,17 @@ bool prTextViewLaidOut(PrTextView* view) {
         estimateAll(v);
         corrected = true;
     }
-    double limit = scrollLimit(v);
-    if (scrollTop(v) > limit)
-        setScroll(v, limit);
+    PrLayoutScrollInfo scroll{};
+    if (prLayoutNodeScrollInfo(v->frame.tree, v->frame.parent, &scroll)) {
+        PrVec2 room = prLayoutVecToPx(scroll.extent) - prLayoutVecToPx(scroll.portExtent);
+        if (room != v->scrollbarRoom) {
+            // A scrollbar came or went, which changes the room that the rows wrap in.
+            v->scrollbarRoom = room;
+            corrected = true;
+        }
+    }
+    // The lines may have shrunk below the scroll position.
+    setScroll(v, scrollTop(v));
     clampInline(v);
     placeScroll(v);
     if (v->reveal) {
@@ -1196,42 +1030,13 @@ bool prTextViewLaidOut(PrTextView* view) {
     return again;
 }
 
-bool prTextViewRefine(PrTextView* view, double milliseconds) {
-    PrTextView* v = view;
-    if (!v->refining)
-        return false;
-    followEdits(v);
-    if (!v->refining)
-        return false;
-    PrClockTime end = prClockNow(v->clock) + milliseconds;
-    uint32_t lines = prTextEditBufferLineCount(v->buffer);
-    bool changed = false;
-    uint32_t line = v->refineLine;
-    while (line < lines) {
-        uint32_t batchEnd = lines - line < kRefineBatch ? lines : line + kRefineBatch;
-        for (; line < batchEnd; ++line) {
-            if (v->heights.isExact(line))
-                continue;
-            float height = refinedHeight(v, line);
-            if (prF32Abs(v->heights.heightOf(line) - height) > kHeightTolerance) {
-                v->heights.set(line, height, false);
-                changed = true;
-            }
-        }
-        if (prClockNow(v->clock) >= end)
-            break;
-    }
-    v->refineLine = line;
-    v->refining = line < lines;
-    return v->refining || changed;
-}
-
 PrTextViewInfo prTextViewInfo(const PrTextView* view) {
     PrTextView* v = const_cast<PrTextView*>(view);
+    adoptScroll(v);
     return PrTextViewInfo{
         .offset = scrollTop(v),
         .inlineOffset = v->wrap ? 0 : v->scrollInline,
-        .documentSize = v->heights.total,
+        .documentSize = prLayoutVirtualListLength(v->lines),
         .portSize = portBlock(v),
         .lineCount = prTextEditBufferLineCount(v->buffer),
         .rowCount = v->rows.count,
@@ -1240,20 +1045,16 @@ PrTextViewInfo prTextViewInfo(const PrTextView* view) {
 }
 
 void prTextViewScrollTo(PrTextView* view, double offset) {
-    followEdits(view);
+    catchUp(view);
     setScroll(view, offset);
     view->changedView = true;
 }
 
 void prTextViewScrollBy(PrTextView* view, PrVec2 delta) {
     PrTextView* v = view;
-    followEdits(v);
+    catchUp(v);
     float block = v->vertical ? delta.x : delta.y;
     block = v->blockReversed ? -block : block;
-    // Lines that wrap have nowhere to scroll along, so a wheel that turns only one way still moves through the
-    // document.
-    if (v->vertical && v->wrap)
-        block += delta.y;
     setScroll(v, scrollTop(v) + double(block));
     if (!v->wrap)
         scrollInlineBy(v, double(v->vertical ? delta.y : delta.x));
@@ -1261,7 +1062,7 @@ void prTextViewScrollBy(PrTextView* view, PrVec2 delta) {
 }
 
 void prTextViewScrollInlineTo(PrTextView* view, double offset) {
-    followEdits(view);
+    catchUp(view);
     if (view->wrap)
         return;
     view->scrollInline = 0;
@@ -1277,7 +1078,7 @@ void prTextViewReveal(PrTextView* view) {
 bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextSelectionMove kind) {
     PrTextView* v = view;
     v->hasLineText = false;
-    followEdits(v);
+    catchUp(v);
     switch (command) {
         case PrTextEditCommand_DeleteBackward:
         case PrTextEditCommand_DeleteForward:
@@ -1307,7 +1108,7 @@ bool prTextViewRun(PrTextView* view, PrTextEditCommand command, PrTextSelectionM
 void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextSelectionMove kind) {
     PrTextView* v = view;
     v->hasLineText = false;
-    followEdits(v);
+    catchUp(v);
     double distance = double(portBlock(v)) - double(v->lineHeight);
     distance = page == PrTextViewPage_Up ? -distance : distance;
     uint32_t count = prTextEditViewSelectionCount(v->edit);
@@ -1315,7 +1116,7 @@ void prTextViewRunPage(PrTextView* view, PrTextViewPage page, PrTextSelectionMov
     for (uint32_t i = 0; i < count; ++i) {
         PrTextEditSelection s = prTextEditViewSelections(v->edit)[i];
         PrTextEditPoint point = prTextEditBufferPointFromOffset(v->buffer, s.caret);
-        uint32_t line = v->heights.lineAt(v->heights.topOf(point.line) + distance);
+        uint32_t line = prLayoutVirtualListItemAt(v->lines, prLayoutVirtualListStart(v->lines, point.line) + distance);
         if (line == point.line && distance > 0 && line + 1 < prTextEditBufferLineCount(v->buffer))
             line += 1;
         if (line == point.line && distance < 0 && line > 0)
@@ -1382,7 +1183,7 @@ void prTextViewAddCaretOnLine(PrTextView* view, PrTextStep step) {
     if (step == PrTextStep_Same)
         return;
     v->hasLineText = false;
-    followEdits(v);
+    catchUp(v);
     PrTextEditSelection primary = prTextEditViewPrimary(v->edit);
     PrTextMotion motion = step == PrTextStep_Next ? PrTextMotion_LineNext : PrTextMotion_LinePrevious;
     PrTextEditSelection caret{
@@ -1488,14 +1289,15 @@ bool prTextViewCaretRect(PrTextView* view, PrRect* out) {
 
 void prTextViewSetGaps(PrTextView* view, const PrTextViewGap* PR_NULLABLE gaps, uint32_t count) {
     PrTextView* v = view;
-    followEdits(v);
+    catchUp(v);
     uint32_t lines = prTextEditBufferLineCount(v->buffer);
-    // A gap's line holds its space in the height index, and the last line holds the gap after it.
+    // A gap's line holds its space in its height, and the last line holds the gap after it.
     auto adjust = [&](const PrTextViewGap& gap, float sign) {
         if (gap.line > lines)
             return;
         uint32_t line = gap.line < lines ? gap.line : lines - 1;
-        v->heights.set(line, v->heights.heightOf(line) + sign * gap.size, v->heights.isExact(line));
+        float height = prLayoutVirtualListItemSize(v->lines, line) + sign * gap.size;
+        prLayoutVirtualListSetSize(v->lines, line, height);
     };
     for (uint32_t i = 0; i < v->gaps.count; ++i)
         adjust(v->gaps.data[i], -1);
