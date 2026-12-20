@@ -331,9 +331,10 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   backend, and a backend never creates or links another backend: it receives objects from its caller and uses them
   through their interfaces, as a PDF writer rasterizes with the
   renderer that its caller provides. Only a backend's own files, its module's selector, tests and programs include a
-  backend's header (`lint.py`, `backend-header`). Core is the exception: it binds its platform's backends at compile
-  time (`lib/core/src/config.h`, `PR_USER_CONFIG`), because an indirect call would cost too much for an operation as
-  small as locking a mutex.
+  backend's header, and only programs and tests include a selector's or a font bundle's, since the fonts that a
+  program ships are its choice too (`lint.py`, `program-header`). Core is the exception: it binds its platform's
+  backends at compile time (`lib/core/src/config.h`, `PR_USER_CONFIG`), because an indirect call would cost too much
+  for an operation as small as locking a mutex.
   An object that wraps an object from its caller, as an intercepting fetcher wraps a fetcher and a traced stream wraps a
   stream, is not a backend. It does not choose an implementation, so it belongs in its module's library, and any
   library may create one.

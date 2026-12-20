@@ -2154,55 +2154,47 @@ def check_backend_includes(report, path, text):
                        "a backend includes %s, which is not public API" % header)
 
 
+# The modules that only programs use, beside the backends and selectors: a font bundle is the fonts that a program
+# ships, so a library that shows text takes its fonts from its caller's set.
+PROGRAM_MODULES = ("font_bundle",)
+
+
 @functools.cache
-def backend_headers():
-    """Returns the directory of the backend that declares each backend's public header, by the header's name:
-    pr/<name>.h maps to lib/<interface>/backends/<backend>/. What an interface's backends share is not a backend."""
+def program_headers():
+    """Returns the headers that only programs and tests include, by name, each with the directories whose files include
+    it too: a backend's pr/<name>.h its backend's and its module's selector's, a selector's its own, and a header of a
+    module of PROGRAM_MODULES its module's. What an interface's backends share is not a backend."""
     found = {}
     for header in glob.glob(os.path.join(ROOT, "lib/*/backends/*/include/pr/*.h")):
         parts = os.path.relpath(header, ROOT).replace(os.sep, "/").split("/")
         if parts[3] != "shared":
-            found[parts[-1]] = "lib/%s/backends/%s/" % (parts[1], parts[3])
-    return found
-
-
-@functools.cache
-def selector_headers():
-    """Returns the module directory of each selector's public header, by the header's name: pr/<name>.h maps to
-    lib/<module>/."""
-    found = {}
+            found[parts[-1]] = ("lib/%s/backends/%s/" % (parts[1], parts[3]), "lib/%s/select/" % parts[1])
     for header in glob.glob(os.path.join(ROOT, "lib/*/select/include/pr/*.h")):
         parts = os.path.relpath(header, ROOT).replace(os.sep, "/").split("/")
-        found[parts[-1]] = "lib/%s/" % parts[1]
+        found[parts[-1]] = ("lib/%s/select/" % parts[1],)
+    for module in PROGRAM_MODULES:
+        for header in glob.glob(os.path.join(ROOT, "lib", module, "include/pr/*.h")):
+            found[os.path.basename(header)] = ("lib/%s/" % module,)
     return found
 
 
-def check_backend_headers(report, path, text, headers, selectors=None):
-    """A library never creates a backend, so that a program chooses each backend or brings its own (README.md): it takes
-    its objects from its caller, and reaches them through their interfaces. Only a backend's own files and its module's
-    selector include a backend's header. A test is a host, so it is not checked. Core binds its platform's backends at
+def check_program_headers(report, path, text, headers):
+    """A library never chooses what a program is made of, so that a program chooses each backend, or brings its own,
+    and the fonts that it ships (README.md). A library takes its objects from its caller and reaches them through their
+    interfaces. So only programs, tests and the directories that program_headers names include a backend's header, a
+    selector's or a program module's. A test is a host, so it is not checked. Core binds its platform's backends at
     compile time instead (lib/core/src/config.h, PR_USER_CONFIG), as a call through a table of functions would cost too
     much for an operation as small as locking a mutex, so its own files are not checked either."""
     relative = os.path.relpath(path, ROOT).replace(os.sep, "/")
     if relative.startswith("lib/core/"):
         return
     for match in re.finditer(r'^#include "pr/([^"]+)"', text, re.M):
-        # A selector creates backends, so only programs and tests may include one; a library receives its
-        # objects from its caller. A selector's own files include its header.
-        module = (selectors or {}).get(match.group(1))
-        if module is not None and not relative.startswith(module + "select/"):
-            report.add(path, line_of(text, match.start()), "backend-header",
-                       "pr/%s is %sselect's; a library takes the object from its caller" % (match.group(1), module))
+        owners = headers.get(match.group(1))
+        if owners is None or relative.startswith(owners):
             continue
-        backend = headers.get(match.group(1))
-        if backend is None or relative.startswith(backend):
-            continue
-        module = backend[:backend.index("/backends/") + 1]
-        if relative.startswith(module + "select/"):
-            continue
-        report.add(path, line_of(text, match.start()), "backend-header",
-                   "pr/%s belongs to the backend %s; a library takes the object from its caller" %
-                   (match.group(1), backend[:-1]))
+        report.add(path, line_of(text, match.start()), "program-header",
+                   "pr/%s is %s's, which only programs include; a library takes the object from its caller" %
+                   (match.group(1), owners[0][:-1]))
 
 
 @functools.cache
@@ -2977,7 +2969,7 @@ def check_any_source(path):
     if os.path.relpath(path, ROOT).replace(os.sep, "/").startswith("lib/"):
         check_example_includes(report, path, text)
         if not is_test(path):
-            check_backend_headers(report, path, text, backend_headers(), selector_headers())
+            check_program_headers(report, path, text, program_headers())
         backend = backend_of(path)
         if backend is None or backend.split("/")[-1] in OWN_BACKENDS:
             check_implementation_names(report, path, text)
