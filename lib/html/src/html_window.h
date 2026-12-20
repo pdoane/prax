@@ -303,7 +303,6 @@ struct HtmlWindow : DomCountedTarget {
     int32_t runningTimer;
     uint32_t runningNesting;
     bool runningTimerCleared;
-    bool performingMicrotasks;      // a microtask runs, not the timer's task (prHtmlWindowSetPerformingMicrotasks)
 
     // True if the loaded document has not been revealed yet, and is to be revealed at the next rendering update
     // (html/#has-been-revealed).

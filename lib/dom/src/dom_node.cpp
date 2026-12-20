@@ -1760,8 +1760,15 @@ PrDomDocument* domDocumentTemplateDocument(PrDomDocument* document) {
     return document->templateDocument;
 }
 
-const DomDocumentHost* PR_NULLABLE domDocumentMicrotaskHost(const PrDomDocument* document) {
-    return document->templateOwner != nullptr ? document->templateOwner->host : document->host;
+PrDomAgent* PR_NULLABLE domDocumentAgent(const PrDomDocument* document) {
+    // A template's document and a creator's origin are documents that neither follows further.
+    if (document->templateOwner != nullptr)
+        document = document->templateOwner;
+    if (document->host == nullptr && document->originDocument != nullptr)
+        document = document->originDocument;
+    if (document->templateOwner != nullptr)
+        document = document->templateOwner;
+    return document->host != nullptr ? document->host->agent : nullptr;
 }
 
 PrClockTime domDocumentNow(const PrDomDocument* document) {

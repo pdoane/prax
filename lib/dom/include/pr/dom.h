@@ -1644,7 +1644,9 @@ void prDomTokenListDestroy(PrDomTokenList* PR_NULLABLE list);
 // MutationObserver (dom)
 //
 // An observer is reference counted. Its caller and each node that it observes hold a reference. The observer's records
-// are delivered in a microtask, which the host of the changed node's document queues.
+// are delivered in a microtask of the agent of the changed node's document, or for a document that a DOMImplementation
+// or a DOMParser made, of its creator's. A document with neither has no agent, and its observers keep their records
+// until taken (prDomMutationObserverTakeRecord).
 
 // The kind of change that a record describes (dom/#dom-mutationrecord-type).
 enum {
@@ -1655,7 +1657,7 @@ enum {
 typedef uint8_t PrDomMutationType;
 
 // The members of MutationObserverInit (dom/#dictdef-mutationobserverinit). The `has` flags say whether each member was
-// given.
+// given. An old value that is true is given whatever its flag says.
 typedef struct PrDomMutationObserverInit {
     bool childList;
     bool attributes;
@@ -2042,11 +2044,6 @@ typedef struct PrDomCustomElementRegistry {
     // Invokes a callback reaction of the element, and reports any exception it throws.
     void (*PR_NONNULL invoke)(void* PR_NULLABLE context, PrDomElement* element, void* definition,
         const PrDomCustomReaction* reaction);
-
-    // Runs `run` with `data` in a microtask (html/#queue-a-microtask), or `drop` with `data` if the microtask never
-    // runs. The DOM runs the reactions queued outside any [CEReactions] member in such a microtask.
-    void (*PR_NONNULL queueMicrotask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data),
-        void (*PR_NONNULL drop)(void* data), void* data);
 } PrDomCustomElementRegistry;
 
 // Returns true if `name` is a valid custom element name (html/#valid-custom-element-name). A name with a lone surrogate
@@ -2122,7 +2119,7 @@ PrDomAgent* prDomAgentCreate(const PrClock* clock, const PrDomAgentOptions* PR_N
 // Returns the clock that the agent's event loop runs on (prDomAgentCreate).
 const PrClock* prDomAgentClock(const PrDomAgent* agent);
 
-// Frees the agent, and drops the reactions queued for a microtask. No [CEReactions] member may be running.
+// Frees the agent, and drops its queued microtasks. No [CEReactions] member may be running.
 void prDomAgentDestroy(PrDomAgent* PR_NULLABLE agent);
 
 // Returns the number of milliseconds until a task of the agent's event loop (html/#event-loop) can run. Returns zero if
@@ -2141,9 +2138,10 @@ double prDomAgentNextTaskDelay(PrDomAgent* agent);
 bool prDomAgentIsIdle(PrDomAgent* agent);
 
 // Runs at most one task of the agent's event loop: a posted task, or else a task of a window whose task can run now.
-// The windows take turns. In a window, the task queued first runs, or else the earliest due timer or animation frame.
-// Returns true if a task ran, and does not wait. Returns false during a task, and for a window whose document is
-// loading, except when called from its settle hook.
+// The windows take turns. In a window, the task queued first runs, or else the earliest due timer or animation frame. A
+// microtask checkpoint comes before the task, for what was queued outside one, and after it. Returns true if a task
+// ran, and does not wait. Returns false during a task, and for a window whose document is loading, except when called
+// from its settle hook.
 bool prDomAgentRunTask(PrDomAgent* agent);
 
 // Runs at most one task as prDomAgentRunTask does, during a task too, which waits for it as a task does that spins the
@@ -2176,24 +2174,59 @@ typedef void (*PrDomAgentLayoutDoneFn)(void* PR_NULLABLE context);
 // which is the initial state of an agent.
 void prDomAgentSetLayoutDone(PrDomAgent* agent, PrDomAgentLayoutDoneFn PR_NULLABLE done, void* PR_NULLABLE context);
 
-// Called on the agent's thread with the context that it was added with (prDomAgentAddCheckpoint, prDomAgentAddUpdate).
+// Called on the agent's thread with the context that it was added with (prDomAgentAddUpdate).
 typedef void (*PrDomAgentHookFn)(void* PR_NULLABLE context);
 
-// Adds or removes a microtask checkpoint (html/#perform-a-microtask-checkpoint), which prDomAgentRun performs after
-// each task, in the order the checkpoints were added. A script engine adds one for each agent that its realms run on.
-// Call on the agent's thread.
-void prDomAgentAddCheckpoint(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context);
-void prDomAgentRemoveCheckpoint(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context);
+// Called on the agent's thread with the data that a microtask was queued with.
+typedef void (*PrDomMicrotaskFn)(void* PR_NULLABLE data);
+
+// Queues a microtask (html/#queue-a-microtask) on the agent's microtask queue, which every window of the agent, its DOM
+// and the script engine of its realms share: `run` is called with `data` at the agent's next microtask checkpoint,
+// after the microtasks queued before it. If the agent is destroyed first, `drop`, unless it is null, is called with
+// `data` in its place. Call on the agent's thread.
+void prDomAgentQueueMicrotask(PrDomAgent* agent, PrDomMicrotaskFn run, PrDomMicrotaskFn PR_NULLABLE drop,
+    void* PR_NULLABLE data);
+
+// Performs a microtask checkpoint (html/#perform-a-microtask-checkpoint): runs the queued microtasks, and those that
+// they queue, until the queue is empty, then calls each script engine's step (PrDomAgentScript), and does both again
+// while the steps leave the queue with microtasks. A checkpoint that one performs while it runs does nothing. The agent
+// performs one after each task. A host that calls the DOM outside a task performs one once it is done, unless the
+// agent's script runs (prDomAgentScriptRunning), so that what the calls queued, such as a mutation observer's
+// notification, runs then (html/#clean-up-after-running-script). Call on the agent's thread.
+void prDomAgentPerformMicrotaskCheckpoint(PrDomAgent* agent);
+
+// A script engine whose realms run on the agent: its execution contexts are on the agent's JavaScript execution context
+// stack while its script runs, and its step ends each of the agent's microtask checkpoints, in which HTML notifies
+// about rejected promises and clears kept objects (html/#perform-a-microtask-checkpoint).
+typedef struct PrDomAgentScript {
+    // Returns true while the engine's script runs.
+    bool (*running)(void* PR_NULLABLE context);
+
+    // Called once a checkpoint's queue is empty, with the agent whose checkpoint it is. It may queue microtasks, which
+    // the checkpoint runs before it ends.
+    void (*checkpointed)(void* PR_NULLABLE context, PrDomAgent* agent);
+    void* PR_NULLABLE context;
+} PrDomAgentScript;
+
+// Adds a script engine to the agent, or removes the one that `context` names. Checkpoints call the steps of the agent's
+// script engines in the order they were added. Call on the agent's thread.
+void prDomAgentAddScript(PrDomAgent* agent, const PrDomAgentScript* script);
+void prDomAgentRemoveScript(PrDomAgent* agent, const void* PR_NULLABLE context);
+
+// Returns true while the script of one of the agent's script engines runs: the agent's JavaScript execution context
+// stack is not empty, and the checkpoints that HTML performs only once it is empty wait.
+bool prDomAgentScriptRunning(const PrDomAgent* agent);
 
 // Adds or removes an update, which prDomAgentRun calls once the tasks that it ran are done, in the order the updates
 // were added. A view adds one to bring its document's rendering to its host's screen. Call on the agent's thread.
 void prDomAgentAddUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context);
 void prDomAgentRemoveUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context);
 
-// Runs the tasks of the agent's event loop that can run, each followed by the checkpoints, until none can run or
-// `milliseconds` have passed on the agent's clock, then calls the updates. A long load runs in turns of a few
-// milliseconds each, so that what it does reaches the screen as it goes, and a budget of zero runs one task. Returns
-// true if a task ran. Call on the agent's thread, outside any task.
+// Performs a microtask checkpoint, for what the host queued outside a task, then runs the tasks of the agent's event
+// loop that can run, each followed by a checkpoint, until none can run or `milliseconds` have passed on the agent's
+// clock, then calls the updates. A long load runs in turns of a few milliseconds each, so that what it does reaches the
+// screen as it goes, and a budget of zero runs one task. Returns true if a task ran. Call on the agent's thread,
+// outside any task.
 bool prDomAgentRun(PrDomAgent* agent, double milliseconds);
 
 // Waits on the agent's thread until a task can run, a task is posted, the agent's layout thread finishes its jobs,

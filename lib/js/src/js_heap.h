@@ -1248,16 +1248,21 @@ struct JsWeak : JsCell {
     bool cleanupQueued;
 };
 
-// A job of the queue that runs after the script that queued it, a microtask: a native function, or a host's.
+// A job of the queue that runs after the script that queued it, a microtask: a native function, or a host's. The heap
+// links each queued job, oldest first, to mark what it reads, and the job's queue holds it (PrJsJob).
 struct JsJob;
 typedef bool (*JsJobFn)(JsRealm* realm, const JsJob* job);
 struct JsJob {
+    JsHeap* PR_NULLABLE heap;           // null once the heap is destroyed
+    JsJob* PR_NULLABLE previous;
+    JsJob* PR_NULLABLE next;
     JsRealm* realm;
     JsJobFn PR_NULLABLE fn;
     PrJsJobFn PR_NULLABLE hostFn;
     PrJsJobFn PR_NULLABLE hostDrop;     // what a host's job that never runs calls in its place
     void* PR_NULLABLE data;
-    PrJsValue values[3];                // what the job reads, which the queue keeps alive
+    PrJsValue values[3];                // what the job reads, which the heap keeps alive
+    PrJsJobKind kind;
 };
 
 // Where a size class's allocation takes cells: its current page's free cells, and then, for a page that was new or
@@ -1470,8 +1475,13 @@ struct JsHeap {
     uint32_t wrappersOld;
     RawArray<JsCell*> kept;                 // the targets that weak references keep alive until the job ends
     bool hostClearsKept;                    // the host clears the kept objects, and the heap's jobs and calls do not
-    RawArray<JsJob> jobs;                   // the queued jobs, oldest first, from jobsHead
-    uint32_t jobsHead;                      // the jobs at the front of `jobs` that have run
+
+    // The queued jobs, oldest first, which the host's queue holds if the heap has one, and the heap otherwise.
+    JsJob* PR_NULLABLE jobsFirst;
+    JsJob* PR_NULLABLE jobsLast;
+    PrJsEnqueueJobFn PR_NULLABLE enqueueJobFn;
+    void* PR_NULLABLE enqueueJobContext;
+    bool destroying;                        // the heap is being destroyed, and drops a job that is queued at once
     JsJobFn PR_NULLABLE registryCleanup;    // the job that gives a registry's callback its held values
     JsShape* PR_NULLABLE emptyShape;
 
@@ -1658,6 +1668,9 @@ JsObject* PR_NULLABLE jsHostPrototype(const JsRealm* realm, const PrJsHostClass*
 
 // Queues a job, a microtask, which runs after the script that queued it.
 void jsEnqueueJob(JsHeap* heap, const JsJob& job);
+
+// Unlinks a queued job from its heap's jobs, after which the heap no longer keeps what it reads.
+void jsUnlinkJob(JsJob* job);
 
 // AddToKeptObjects (ecma262/#sec-addtokeptobjects) and ClearKeptObjects: a weak reference's target lives until the job
 // that read it ends.

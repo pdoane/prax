@@ -81,16 +81,16 @@ void prHtmlJsEngineSetTimeZone(PrHtmlJsEngine* engine, PrTimeZone zone);
 PrJsRealm* prHtmlJsEngineRealm(PrHtmlJsEngine* engine);
 
 // Returns `host` with the engine running its browsing context's scripts, in a realm for each window. The result's
-// execute, parseModule, compile, evaluate, microtask, windowOpened, closed, frame and settle are the engine's: settle
-// waits for the evaluations of the window's module scripts before the load event, and windowOpened, closed, frame and
-// settle then call `host`'s own, if it has one. The frame calls `host`'s frame before the engine wraps the iframe's
-// host, so every iframe has realms of its own, and `host`'s frame must not give the iframe's host to the engine itself.
-// Its other members pass on to `host`'s. If `scripting` is false, the result runs no scripts.
+// execute, parseModule, compile, evaluate, windowOpened, closed, frame and settle are the engine's: settle waits for
+// the evaluations of the window's module scripts before the load event, and windowOpened, closed, frame and settle then
+// call `host`'s own, if it has one. The frame calls `host`'s frame before the engine wraps the iframe's host, so every
+// iframe has realms of its own, and `host`'s frame must not give the iframe's host to the engine itself. Its other
+// members pass on to `host`'s. If `scripting` is false, the result runs no scripts.
 PrHtmlHost prHtmlJsEngineHost(PrHtmlJsEngine* engine, const PrHtmlHost* host, bool scripting);
 
-// Performs a microtask checkpoint (html/#perform-a-microtask-checkpoint), as the agents of the engine's windows do
-// after each task: runs the queued jobs, and reports what each throws. Returns false if one stopped script, as an
-// interrupt does.
+// Performs a microtask checkpoint (html/#perform-a-microtask-checkpoint) of each agent that the engine's windows run
+// on, and runs the jobs of the realms on none, as the engine's own: reports what each job throws. Returns false if a
+// job stopped script, as an interrupt does, since the last call, wherever the job ran.
 bool prHtmlJsEngineCheckpoint(PrHtmlJsEngine* engine);
 
 // Runs `source` in `realm`, one of the engine's, as a classic script from `url`, and reports an exception it throws.

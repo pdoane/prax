@@ -176,6 +176,10 @@ struct DomActivationSaved {
 struct DomDocumentHost {
     void* PR_NULLABLE context;
 
+    // The agent whose event loop runs the document's tasks and microtasks (html/#relevant-agent), or null for a host
+    // with no event loop, whose documents queue no microtasks.
+    PrDomAgent* PR_NULLABLE agent;
+
     // Fetches what `request` asks for, and calls `done` with `data` and the result. The call to `done` happens during
     // this call if the result is already available, and otherwise in a task once it arrives. The document's load event
     // waits for the fetch, except for a font or media. If the browsing context drops the fetch first, it calls `drop`
@@ -222,12 +226,6 @@ struct DomDocumentHost {
     // (html/#delay-the-load-event).
     void (*PR_NONNULL queueDelayingTask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data), void* data,
         void (*PR_NULLABLE drop)(void* data));
-
-    // Runs `run` with `data` in a microtask (html/#queue-a-microtask), or `drop` with `data` if the microtask never
-    // runs, as its script engine goes first. Returns false, and leaves `data` with the caller, if the host runs no
-    // microtasks.
-    bool (*PR_NONNULL queueMicrotask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data),
-        void (*PR_NONNULL drop)(void* data), void* data);
 
     // Compiles `body` into the callback of the event handler `handler` of `target`
     // (html/#getting-the-current-value-of-the-event-handler). `body` is the text of the event handler content attribute

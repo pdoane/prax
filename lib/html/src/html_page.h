@@ -594,6 +594,10 @@ void htmlPresentationPrepareJob(PrCssPresentation* presentation, PrLayoutVec ext
 // layout in a viewport of `viewport`, which differ for a printed document (htmlPageContainingExtent).
 bool htmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent, PrLayoutVec viewport);
 
+// Loads a document from `source`, as prHtmlPageLoad does, without the microtask checkpoint that ends it, for a load
+// that the page's own work makes, as an iframe's.
+PrStatus htmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers);
+
 // Starts a load whose input arrives in pieces, as prHtmlPageBeginLoad does, without dropping the page's document load
 // (prHtmlPageNavigate), which calls it as its response arrives.
 PrStatus htmlPageBeginStreamedLoad(PrHtmlPage* page, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers);

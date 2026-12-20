@@ -40,10 +40,6 @@ typedef struct PrHtmlCustomElementHost {
     // TypeError for "TypeError", with `message`.
     void (*PR_NONNULL report)(void* PR_NULLABLE context, PrStringView name, PrStringView message);
 
-    // Runs `run` with `data` in a microtask (html/#queue-a-microtask), or `drop` with `data` if it never runs.
-    void (*PR_NONNULL queueMicrotask)(void* PR_NULLABLE context, void (*PR_NONNULL run)(void* data),
-        void (*PR_NONNULL drop)(void* data), void* data);
-
     // Called once the definition is added, after its candidates are queued to upgrade, for the promises that
     // whenDefined() made for its name to resolve.
     void (*PR_NONNULL defined)(void* PR_NULLABLE context, const PrHtmlCustomElementDefinition* definition);

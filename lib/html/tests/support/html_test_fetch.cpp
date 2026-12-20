@@ -48,6 +48,8 @@ uint32_t TestFetcher::waiting() {
 
 void TestFetcher::settle(PrDomAgent* agent) {
     for (;;) {
+        // What the test did outside a task, such as a fetch that a microtask starts, runs first.
+        prDomAgentPerformMicrotaskCheckpoint(agent);
         bool ran = prNetNullRun(net);
         while (prDomAgentRunTask(agent))
             ran = true;

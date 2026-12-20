@@ -17,6 +17,7 @@ struct PrJsHeap : pr_impl::JsHeap {};
 struct PrJsRoot : pr_impl::JsRoot {};
 struct PrJsTracer : pr_impl::JsTracer {};
 struct PrJsRealm : pr_impl::JsRealm {};
+struct PrJsJob : pr_impl::JsJob {};
 struct PrJsCall : pr_impl::JsCallInfo {};
 struct PrJsSerialWriter : pr_impl::JsSerialWriter {};
 struct PrJsSerialReader : pr_impl::JsSerialReader {};

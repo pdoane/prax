@@ -310,7 +310,7 @@ PrHtmlPage* imagePage(PrHtmlPage* owner, PrStringView bytes, PrStringView url, b
     preferences.colorScheme = dark ? PrAppColorScheme_Dark : PrAppColorScheme_Light;
     prHtmlPageSetUserPreferences(page, &preferences);
     PrHtmlResponseHeaders headers{"image/svg+xml", {}, {}};
-    prHtmlPageLoad(page, bytes, url, &headers);
+    htmlPageLoad(page, bytes, url, &headers);
     // An image's canvas stays transparent (css-color-adjust-1/#color-scheme-effect).
     if (page->presentation != nullptr)
         page->presentation->embedding = PrCssPresentationEmbedding_Frame;

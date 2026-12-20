@@ -13,6 +13,7 @@
 
 #include "css/src/css_media.h"
 #include "css/src/css_presentation_hooks.h"
+#include "dom/src/dom_agent.h"
 #include "dom/src/dom_element_state.h"
 #include "html/src/html_image.h"
 #include "html/src/html_media_source.h"
@@ -766,10 +767,7 @@ void resourceSelection(HtmlMedia* media) {
     if (media->window == nullptr)
         return;
     media->networkState = PrHtmlMediaNetworkState_NoSource;
-    MediaTask* task = newTask(media);
-    const DomDocumentHost* host = media->element->document->host;
-    if (!host->queueMicrotask(host->context, selectResourceTask, dropTask, task))
-        dropTask(task);
+    domAgentQueueMicrotask(media->window->agent, selectResourceTask, dropTask, newTask(media));
 }
 
 // Queues the end of the latest seek: the media data is at the new position once this task runs, unless a later seek has
@@ -1028,10 +1026,7 @@ void htmlMediaChanged(PrDomElement* element, PrStringView attribute) {
         if (media->networkState == PrHtmlMediaNetworkState_Empty)
             resourceSelection(media);
     } else {
-        MediaTask* task = newTask(media);
-        const DomDocumentHost* host = element->document->host;
-        if (!host->queueMicrotask(host->context, removedTask, dropTask, task))
-            dropTask(task);
+        domAgentQueueMicrotask(media->window->agent, removedTask, dropTask, newTask(media));
     }
 }
 

@@ -946,12 +946,53 @@ void prJsRealmEnqueueJob(PrJsRealm* realm, PrJsJobFn fn, PrJsJobFn PR_NULLABLE d
 // until the job runs.
 void prJsRealmEnqueueCall(PrJsRealm* realm, PrJsValue function);
 
-// Runs the oldest queued job and returns true, or returns false if none is queued. Writes the realm that the job runs
-// in to `realm` unless it is null. A job that throws leaves its exception pending, for the host to take and report for
-// that realm. The queue holds what its jobs need: the host runs it until it is empty, at a point where no script runs.
+// A queued job, with what it needs to run, which the heap keeps alive for it. The queue that holds the job runs it or
+// drops it, which frees it, and a queue may outlive the heap: a job whose heap was destroyed only frees. A job queued
+// while the heap is destroyed is dropped at once.
+typedef struct PrJsJob PrJsJob;
+
+// The host operation that queues a job, which says how the host queues it.
+enum {
+    // HostEnqueuePromiseJob (ecma262/#sec-hostenqueuepromisejob): a promise's reaction, and a job or a call that the
+    // host queues itself (prJsRealmEnqueueJob, prJsRealmEnqueueCall).
+    PrJsJobKind_Promise,
+
+    // HostEnqueueGenericJob (ecma262/#sec-hostenqueuegenericjob), as Atomics.waitAsync settles its promise.
+    PrJsJobKind_Generic,
+
+    // HostEnqueueFinalizationRegistryCleanupJob (ecma262/#sec-host-cleanup-finalization-registry), which gives a
+    // registry's callback the held values of its targets that died.
+    PrJsJobKind_FinalizationRegistryCleanup,
+};
+typedef uint8_t PrJsJobKind;
+
+// The host's queue of jobs: called as the heap queues `job`, which the host then holds, so that it runs the jobs in an
+// order of its own, as its kind says. It must not call the heap, which may be collecting.
+typedef void (*PrJsEnqueueJobFn)(void* PR_NULLABLE context, PrJsJob* job);
+
+// Sets the heap's queue of jobs, or clears it with null, while no job is queued. Without one, the heap holds its jobs
+// itself, in the order prJsHeapRunJob runs them.
+void prJsHeapSetEnqueueJobFn(PrJsHeap* heap, PrJsEnqueueJobFn PR_NULLABLE fn, void* PR_NULLABLE context);
+
+// Returns the realm that the job runs in, or null once the job's heap is destroyed.
+PrJsRealm* PR_NULLABLE prJsJobRealm(const PrJsJob* job);
+
+// Returns the host operation that queued the job.
+PrJsJobKind prJsJobKind(const PrJsJob* job);
+
+// Runs the job in the current scope, unless its heap is destroyed, and frees it. A job that throws leaves its exception
+// pending, for the host to take and report for the job's realm. Call at a point where no script runs.
+void prJsJobRun(PrJsJob* job);
+
+// Frees the job without running it: a host's job calls its drop function in its place.
+void prJsJobDrop(PrJsJob* job);
+
+// Runs the oldest queued job of a heap that holds its own, and returns true, or returns false if none is queued. Writes
+// the realm that the job runs in to `realm` unless it is null. A job that throws leaves its exception pending, for the
+// host to take and report for that realm. The host runs the queue until it is empty, at a point where no script runs.
 bool prJsHeapRunJob(PrJsHeap* heap, PrJsRealm* PR_NONNULL* PR_NULLABLE realm);
 
-// Returns true if a job is queued, which prJsHeapRunJob would run.
+// Returns true if a job of the heap is queued, in the heap's own queue or in the host's.
 bool prJsHeapJobsQueued(const PrJsHeap* heap);
 
 // The host's scheduling of a timeout (HostEnqueueTimeoutJob, ecma262/#sec-hostenqueuetimeoutjob), as Atomics.waitAsync

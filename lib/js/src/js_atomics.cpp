@@ -316,6 +316,7 @@ void settleWaiter(JsHeap* heap, uint32_t index, PrStringView outcome) {
         .realm = waiter.realm,
         .fn = settleJob,
         .values = {jsCellValue(waiter.promise), jsCellValue(jsStringFromText(heap, outcome))},
+        .kind = PrJsJobKind_Generic,
     });
 }
 

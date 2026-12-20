@@ -66,9 +66,11 @@ void domDocumentShareOrigin(PrDomDocument* created, PrDomDocument* creator);
 // upgrades.
 PrDomDocument* domDocumentTemplateDocument(PrDomDocument* document);
 
-// Returns the host that queues microtasks for `document`, or null if it has none. An inert document has no browsing
-// context, but observers and slots of the contents of a template run on the event loop of the template's document.
-const DomDocumentHost* PR_NULLABLE domDocumentMicrotaskHost(const PrDomDocument* document);
+// Returns the agent that runs the microtasks of `document` (html/#surrounding-agent), or null if it has none. A
+// document without a browsing context runs on the event loop of the document whose script reaches it: an inert
+// document, of its template's document, and a document that a DOMImplementation or a DOMParser made, of its creator's,
+// while that document has a browsing context.
+PrDomAgent* PR_NULLABLE domDocumentAgent(const PrDomDocument* document);
 
 // Returns the time now on the clock of the document's relevant global (DomDocument::clock), at which the engine creates
 // an event for the document: its own, that of the document whose templates it holds, or that of the document whose

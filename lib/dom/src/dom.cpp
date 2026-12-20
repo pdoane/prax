@@ -2950,12 +2950,30 @@ void prDomAgentSetLayoutDone(PrDomAgent* agent, PrDomAgentLayoutDoneFn PR_NULLAB
     agent->layoutDoneContext = context;
 }
 
-void prDomAgentAddCheckpoint(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context) {
-    domAgentAddHook(&agent->checkpoints, fn, context);
+void prDomAgentQueueMicrotask(PrDomAgent* agent, PrDomMicrotaskFn run, PrDomMicrotaskFn PR_NULLABLE drop,
+        void* PR_NULLABLE data) {
+    domAgentQueueMicrotask(agent, run, drop, data);
 }
 
-void prDomAgentRemoveCheckpoint(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context) {
-    domAgentRemoveHook(&agent->checkpoints, fn, context);
+void prDomAgentPerformMicrotaskCheckpoint(PrDomAgent* agent) {
+    domAgentCheckpoint(agent);
+}
+
+void prDomAgentAddScript(PrDomAgent* agent, const PrDomAgentScript* script) {
+    agent->scripts.push(*script);
+}
+
+void prDomAgentRemoveScript(PrDomAgent* agent, const void* PR_NULLABLE context) {
+    for (uint32_t i = 0; i < agent->scripts.count; ++i) {
+        if (agent->scripts.data[i].context == context) {
+            agent->scripts.erase(i);
+            return;
+        }
+    }
+}
+
+bool prDomAgentScriptRunning(const PrDomAgent* agent) {
+    return domAgentScriptRunning(agent);
 }
 
 void prDomAgentAddUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context) {

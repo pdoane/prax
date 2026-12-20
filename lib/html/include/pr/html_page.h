@@ -160,12 +160,6 @@ typedef struct PrHtmlHost {
     // javascript: URLs.
     bool (*PR_NULLABLE evaluate)(void* PR_NULLABLE context, PrHtmlPage* page, PrStringView source, PrRawString* out);
 
-    // Queues `run`, called with `data`, as a microtask (html/#queue-a-microtask). The host runs it along with its
-    // script engine's jobs, or calls `drop` with `data` in its place if the engine goes first. Returns false, leaving
-    // `data` with the caller, if the host cannot queue it. If null, no microtasks run.
-    bool (*PR_NULLABLE microtask)(void* PR_NULLABLE context, PrHtmlPage* page, void (*PR_NONNULL run)(void* data),
-        void (*PR_NONNULL drop)(void* data), void* data);
-
     // Sets `child` to the host of a page that is about to be created for an iframe of `parent`. `child` starts as the
     // default host. Null gives each such page the default host, which runs no scripts.
     void (*PR_NULLABLE frame)(void* PR_NULLABLE context, PrHtmlPage* parent, struct PrHtmlHost* child);
@@ -349,8 +343,10 @@ const PrClock* prHtmlPageClock(const PrHtmlPage* page);
 // replaced with a parsererror element that describes the error, in the same way as for DOMParser.
 //
 // The parse waits in tasks for each script that blocks it and is fetched, and the end of the load waits for whatever
-// delays it, as for a streamed load. A document that fetches nothing loads within this call. If the URL parser rejects
-// `url`, returns its status and leaves the current Document in place. Returns InvalidState during another load.
+// delays it, as for a streamed load. A document that fetches nothing loads within this call. Outside a task and outside
+// the agent's script (prDomAgentScriptRunning), the call ends in a microtask checkpoint of the page's agent, as the
+// task that would parse the response does. If the URL parser rejects `url`, returns its status and leaves the current
+// Document in place. Returns InvalidState during another load.
 PrStatus prHtmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url,
     const PrHtmlResponseHeaders* PR_NULLABLE headers);
 

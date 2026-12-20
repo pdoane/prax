@@ -1488,11 +1488,6 @@ void prHtmlWindowScrollBy(PrHtmlWindow* window, const PrCssScrollToOptions* opti
 // the timer with that id and releases its handler, and does nothing if there is none. An interval that its handler
 // cancels does not run again.
 int32_t prHtmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* handler, int32_t timeout, bool repeats);
-
-// Marks the window's event loop as performing a microtask checkpoint, or no longer, as the host runs microtasks within
-// a task: a microtask is then the currently running task, so a timer that it sets is nested in no timer
-// (html/#timer-initialisation-steps).
-void prHtmlWindowSetPerformingMicrotasks(PrHtmlWindow* window, bool performing);
 void prHtmlWindowClearTimeout(PrHtmlWindow* window, int32_t id);
 
 // Runs `handler` after `milliseconds`, and retains a copy of it until then (html/#run-steps-after-a-timeout). No id

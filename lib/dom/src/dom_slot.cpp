@@ -4,6 +4,7 @@
 #include "pr/hash.h"
 #include "pr/string_ops.h"
 
+#include "dom/src/dom_agent.h"
 #include "dom/src/dom_event.h"
 #include "dom/src/dom_hooks.h"
 #include "dom/src/dom_mutation.h"
@@ -102,13 +103,13 @@ void fireSlotChange(void* data) {
 }
 
 // Schedules the microtask that fires the document's slot signals, unless one is already scheduled. Returns false if the
-// document's host runs no microtasks, in which case the document fires no slotchange.
+// document has no agent to run microtasks, in which case the document fires no slotchange.
 bool scheduleSlots(PrDomDocument* document) {
     DomSlots* slots = document->slots;
     if (slots->token != nullptr)
         return true;
-    const DomDocumentHost* host = domDocumentMicrotaskHost(document);
-    if (host == nullptr)
+    PrDomAgent* agent = domDocumentAgent(document);
+    if (agent == nullptr)
         return false;
     DomSlotsToken* token = allocZeroed<DomSlotsToken>();
     token->document = document;
@@ -119,10 +120,7 @@ bool scheduleSlots(PrDomDocument* document) {
             token->document->slots->token = nullptr;
         prMemoryFree(token);
     };
-    if (!host->queueMicrotask(host->context, fireSlotChange, dropped, token)) {
-        prMemoryFree(token);
-        return false;
-    }
+    domAgentQueueMicrotask(agent, fireSlotChange, dropped, token);
     slots->token = token;
     return true;
 }

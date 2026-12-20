@@ -40,6 +40,7 @@
 #include "css/src/css_root.h"
 #include "css/src/css_serialize.h"
 #include "css/src/css_view.h"
+#include "dom/src/dom_agent.h"
 #include "dom/src/dom_attribute.h"
 #include "dom/src/dom_custom.h"
 #include "dom/src/dom_element_state.h"
@@ -1415,10 +1416,11 @@ PrStatus stopIfDiscarded(const PrHtmlPage* page, PrStatus status) {
 // The HTML parser's scripting hook. The script text starts at the parser's script start.
 PrStatus prepareScript(void* context, PrDomElement* element) {
     PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
-    // The parser performs a microtask checkpoint before a script that it meets, unless a script runs
-    // (html/#scriptEndTag).
-    if (!page->runningScript)
-        domAgentCheckpoint(page->window->agent);
+    // The parser performs a microtask checkpoint before a script that it meets if the JavaScript execution context
+    // stack is empty (html/#scriptEndTag), and not when script writes the markup.
+    PrDomAgent* agent = page->window->agent;
+    if (!domAgentScriptRunning(agent))
+        domAgentCheckpoint(agent);
     htmlInputPosition(htmlInputText(&page->parser.tokenizer), &page->locationAt, page->parser.scriptStart, &page->line,
         &page->column);
     return stopIfDiscarded(page, prepareScriptAt(page, element, page->line, page->column));
@@ -1444,11 +1446,6 @@ void queueTask(void* PR_NULLABLE context, void (*run)(void* data), void* data, v
 
 void queueDelayingTask(void* PR_NULLABLE context, void (*run)(void* data), void* data, void (*PR_NULLABLE drop)(void* data)) {
     htmlWindowQueueTask(static_cast<PrHtmlPage*>(context)->window, run, data, drop, true);
-}
-
-bool queueMicrotask(void* PR_NULLABLE context, void (*run)(void* data), void (*drop)(void* data), void* data) {
-    PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
-    return page->host.microtask != nullptr && page->host.microtask(page->host.context, page, run, drop, data);
 }
 
 bool compileHandler(void* PR_NULLABLE context, PrDomEventTarget* target, PrDomElement* element,
@@ -1928,7 +1925,7 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
         cssPresentationElementContentChanged(element);
     if (kind == FrameDocument_Error)
         child->navigationFailure = PrStatus_Io;
-    prHtmlPageLoad(child, source, url, &headers);
+    htmlPageLoad(child, source, url, &headers);
     child->navigationFailure = PrStatus_Ok;
 }
 
@@ -2009,7 +2006,7 @@ void frameSrcdocTask(void* data) {
         if (child != nullptr && child->initialBlank) {
             child->awaitingSource = false;
             PrHtmlResponseHeaders headers{};
-            prHtmlPageLoad(child, prRawStringView(&fetch->url), "about:srcdoc", &headers);
+            htmlPageLoad(child, prRawStringView(&fetch->url), "about:srcdoc", &headers);
         } else {
             commitFrame(fetch, prRawStringView(&fetch->url), "about:srcdoc", PrHtmlResponseHeaders{});
         }
@@ -2609,9 +2606,7 @@ void requestImage(PrHtmlPage* page, PrDomElement* element, PrStringView request)
     };
     page->imageRequests.push(queued);
     ++page->delayingFetches;
-    // A page without script has no microtasks, nor lazy loading, and fetches at once.
-    if (!queueMicrotask(page, imageRequestRun, imageRequestDropped, queued))
-        imageRequestRun(queued);
+    domAgentQueueMicrotask(page->window->agent, imageRequestRun, imageRequestDropped, queued);
 }
 
 // Lets the image requests that wait for their microtasks go with the page's document: they fetch nothing, and delay
@@ -4518,7 +4513,7 @@ void runJavascriptUrl(PrHtmlPage* page, const Navigation* navigation) {
         // nothing.
         page->openerPolicyResult = HtmlOpenerPolicyResult{.policy = page->window->openerPolicy};
         page->hasOpenerPolicyResult = true;
-        prHtmlPageLoad(page, prRawStringView(&result), prRawStringView(&documentUrl), &headers);
+        htmlPageLoad(page, prRawStringView(&result), prRawStringView(&documentUrl), &headers);
         prRawStringReset(&documentUrl);
     } else if (insertion && page->initialBlank) {
         // A script that leaves the initial about:blank of an inserted iframe in place ends with the iframe's load event
@@ -4642,7 +4637,7 @@ void loadFailure(PrHtmlPage* page, PrStringView url, PrNetError error) {
     prTextBufferAppend(&html, "</p>");
     PrHtmlResponseHeaders headers{.contentType = "text/html;charset=utf-8"};
     page->navigationFailure = PrStatus_Io;
-    prHtmlPageLoad(page, prTextBufferView(&html), url, &headers);
+    htmlPageLoad(page, prTextBufferView(&html), url, &headers);
     page->navigationFailure = PrStatus_Ok;
     prTextBufferReset(&html);
 }
@@ -5613,6 +5608,75 @@ bool htmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent,
     return cssPresentationUpdateLayout(presentation, viewport);
 }
 
+PrStatus htmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers) {
+    if (page->loading || page->runningScript || page->window->streaming)
+        return PrStatus_InvalidState;
+    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_HandOff)
+        return PrStatus_NotSupported;
+    dropDocumentLoad(page);
+    PrStatus status = beginDocument(page, url, headers);
+    if (status != PrStatus_Ok)
+        return status;
+    PrDomDocument* document = page->window->document;
+    PrDomTag media = mediaHostOf(prRawStringView(&document->contentType));
+    if (media != PrDomTag_Unknown)
+        return loadMediaDocument(page, media);
+    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_Pdf)
+        return loadPdfDocument(page, source);
+    page->loading = true;
+    page->transportCharset = transportCharsetOf(headers);
+    page->reparse = PrCharset_None;
+    if (document->kind == DomDocumentKind_Xml) {
+        startXmlParser(page);
+        PrRawString decoded = {};
+        prXmlParserAppend(page->xml.parser, domXmlDecode(source, page->transportCharset, &decoded, &document->charset));
+        prXmlParserEnd(page->xml.parser);
+        prRawStringReset(&decoded);
+        status = runXmlParser(page);
+        if (!prXmlParserIsEnded(page->xml.parser)) {
+            // The parse waits for a script, and continues in tasks once the script runs.
+            continueInTasks(page, source);
+            return PrStatus_Ok;
+        }
+        domXmlBuilderReset(&page->xml);
+    } else if (isMarkdownDocument(document)) {
+        startDecoder(page, markdownCharsetOf(page, source), HtmlConfidence_Certain);
+        PrRawString decoded = {};
+        HtmlMarkdownBuilder builder;
+        htmlMarkdownBuilderInitDocument(&builder, document, HtmlParseFlag_DeclarativeShadowRoots,
+            &page->markdownOptions);
+        page->parsing = true;
+        htmlMarkdownBuilderAppend(&builder,
+            prCharsetDecodeView(&page->decoder, source, PrCharsetInput_Final, &decoded));
+        htmlMarkdownBuilderEnd(&builder);
+        page->parsing = false;
+        htmlMarkdownBuilderReset(&builder);
+        prRawStringReset(&decoded);
+    } else {
+        sniffCharset(page, source, true);
+        parseHtmlSource(page, source);
+        while (page->reparse != PrCharset_None) {
+            status = restartDocument(page);
+            if (status != PrStatus_Ok) {
+                page->loading = false;
+                return status;
+            }
+            parseHtmlSource(page, source);
+        }
+        status = page->parser.status;
+        if (status == PrStatus_Ok && page->parser.paused) {
+            // The parse waits for a script, and continues in tasks once the script runs. The load keeps its bytes,
+            // which a change of encoding parses again.
+            continueInTasks(page, source);
+            return PrStatus_Ok;
+        }
+        htmlParserReset(&page->parser);
+    }
+    status = finishParse(page, status, true);
+    page->loading = false;
+    return status;
+}
+
 PrStatus htmlPageBeginStreamedLoad(PrHtmlPage* page, PrStringView url, const PrHtmlResponseHeaders* PR_NULLABLE headers) {
     if (page->loading || page->runningScript || page->window->streaming)
         return PrStatus_InvalidState;
@@ -5775,6 +5839,7 @@ PrHtmlPage* htmlPageCreate(const PrHtmlHost* host, const HtmlPageOptions* PR_NUL
     prHtmlPageSetViewport(page, PrVec2{800, 600});
     page->documentHost = DomDocumentHost{
         .context = page,
+        .agent = page->window->agent,
         .fetch = fetchHost,
         .compress = page->host.compress,
         .decodeImage = decodeImage,
@@ -5784,7 +5849,6 @@ PrHtmlPage* htmlPageCreate(const PrHtmlHost* host, const HtmlPageOptions* PR_NUL
         .sheetsChanged = sheetsChanged,
         .queueTask = queueTask,
         .queueDelayingTask = queueDelayingTask,
-        .queueMicrotask = queueMicrotask,
         .compile = compileHandler,
         .embedChanged = embedChanged,
         .embedRemoved = embedRemoved,
@@ -5903,71 +5967,12 @@ const PrClock* prHtmlPageClock(const PrHtmlPage* page) {
 
 PrStatus prHtmlPageLoad(PrHtmlPage* page, PrStringView source, PrStringView url,
         const PrHtmlResponseHeaders* PR_NULLABLE headers) {
-    if (page->loading || page->runningScript || page->window->streaming)
-        return PrStatus_InvalidState;
-    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_HandOff)
-        return PrStatus_NotSupported;
-    dropDocumentLoad(page);
-    PrStatus status = beginDocument(page, url, headers);
-    if (status != PrStatus_Ok)
-        return status;
-    PrDomDocument* document = page->window->document;
-    PrDomTag media = mediaHostOf(prRawStringView(&document->contentType));
-    if (media != PrDomTag_Unknown)
-        return loadMediaDocument(page, media);
-    if (headers != nullptr && loadKindOf(headers->contentType) == HtmlLoadKind_Pdf)
-        return loadPdfDocument(page, source);
-    page->loading = true;
-    page->transportCharset = transportCharsetOf(headers);
-    page->reparse = PrCharset_None;
-    if (document->kind == DomDocumentKind_Xml) {
-        startXmlParser(page);
-        PrRawString decoded = {};
-        prXmlParserAppend(page->xml.parser, domXmlDecode(source, page->transportCharset, &decoded, &document->charset));
-        prXmlParserEnd(page->xml.parser);
-        prRawStringReset(&decoded);
-        status = runXmlParser(page);
-        if (!prXmlParserIsEnded(page->xml.parser)) {
-            // The parse waits for a script, and continues in tasks once the script runs.
-            continueInTasks(page, source);
-            return PrStatus_Ok;
-        }
-        domXmlBuilderReset(&page->xml);
-    } else if (isMarkdownDocument(document)) {
-        startDecoder(page, markdownCharsetOf(page, source), HtmlConfidence_Certain);
-        PrRawString decoded = {};
-        HtmlMarkdownBuilder builder;
-        htmlMarkdownBuilderInitDocument(&builder, document, HtmlParseFlag_DeclarativeShadowRoots,
-            &page->markdownOptions);
-        page->parsing = true;
-        htmlMarkdownBuilderAppend(&builder,
-            prCharsetDecodeView(&page->decoder, source, PrCharsetInput_Final, &decoded));
-        htmlMarkdownBuilderEnd(&builder);
-        page->parsing = false;
-        htmlMarkdownBuilderReset(&builder);
-        prRawStringReset(&decoded);
-    } else {
-        sniffCharset(page, source, true);
-        parseHtmlSource(page, source);
-        while (page->reparse != PrCharset_None) {
-            status = restartDocument(page);
-            if (status != PrStatus_Ok) {
-                page->loading = false;
-                return status;
-            }
-            parseHtmlSource(page, source);
-        }
-        status = page->parser.status;
-        if (status == PrStatus_Ok && page->parser.paused) {
-            // The parse waits for a script, and continues in tasks once the script runs. The load keeps its bytes,
-            // which a change of encoding parses again.
-            continueInTasks(page, source);
-            return PrStatus_Ok;
-        }
-        htmlParserReset(&page->parser);
-    }
-    status = finishParse(page, status, true);
-    page->loading = false;
+    PrStatus status = htmlPageLoad(page, source, url, headers);
+    // The load stands for the task that a navigation's response parses in, which ends in a microtask checkpoint
+    // (html/#event-loop-processing-model). Within a task, or within script, the checkpoint comes as that ends.
+    PrDomAgent* agent = page->window->agent;
+    if (!agent->runningTask && !domAgentScriptRunning(agent))
+        domAgentCheckpoint(agent);
     return status;
 }
 

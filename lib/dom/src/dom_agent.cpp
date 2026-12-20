@@ -86,6 +86,12 @@ bool runNextTask(PrDomAgent* agent) {
     return false;
 }
 
+// Performs a checkpoint for the microtasks that work outside a task queued, if any wait.
+void checkpointQueued(PrDomAgent* agent) {
+    if (agent->microtasksHead != agent->microtasks.count)
+        domAgentCheckpoint(agent);
+}
+
 // Ends the agent's wait. Called with `postMutex` held.
 void signal(PrDomAgent* agent) {
     agent->signaled = true;
@@ -150,11 +156,17 @@ bool domAgentIsIdle(const PrDomAgent* agent) {
 }
 
 bool domAgentRunTask(PrDomAgent* agent) {
-    return !agent->runningTask && runNextTask(agent);
+    return !agent->runningTask && domAgentSpinTask(agent);
 }
 
 bool domAgentSpinTask(PrDomAgent* agent) {
-    return runNextTask(agent);
+    // What was queued outside a task runs first, and each task ends in a checkpoint
+    // (html/#event-loop-processing-model).
+    checkpointQueued(agent);
+    if (!runNextTask(agent))
+        return false;
+    domAgentCheckpoint(agent);
+    return true;
 }
 
 void domAgentPost(PrDomAgent* agent, PrDomAgentTaskFn fn, void* PR_NULLABLE context) {
@@ -189,15 +201,50 @@ void domAgentRemoveHook(RawArray<DomAgentTask>* hooks, PrDomAgentHookFn fn, void
     }
 }
 
+void domAgentQueueMicrotask(PrDomAgent* agent, PrDomMicrotaskFn run, PrDomMicrotaskFn PR_NULLABLE drop,
+        void* PR_NULLABLE data) {
+    agent->microtasks.push(DomMicrotask{.run = run, .drop = drop, .data = data});
+}
+
 void domAgentCheckpoint(PrDomAgent* agent) {
-    // A checkpoint may remove itself or another, so each is called by its position as the array stands.
-    for (uint32_t i = 0; i < agent->checkpoints.count; ++i)
-        agent->checkpoints.data[i].fn(agent->checkpoints.data[i].context);
+    if (agent->performingCheckpoint)
+        return;
+    agent->performingCheckpoint = true;
+    // A step may queue microtasks, as a script engine's jobs that run outside the queue do, which the checkpoint runs
+    // before it ends, and its steps after them.
+    do {
+        while (agent->microtasksHead != agent->microtasks.count) {
+            DomMicrotask microtask = agent->microtasks.data[agent->microtasksHead++];
+            // The microtasks that ran leave the queue once they are half of it, so that microtasks that keep queueing
+            // others never leave the queue empty and yet hold no more than twice what waits.
+            if (agent->microtasksHead == agent->microtasks.count) {
+                agent->microtasks.clear();
+                agent->microtasksHead = 0;
+            } else if (agent->microtasksHead >= 1024 && agent->microtasksHead * 2 >= agent->microtasks.count) {
+                agent->microtasks.erase(0, agent->microtasksHead);
+                agent->microtasksHead = 0;
+            }
+            microtask.run(microtask.data);
+        }
+        // A step may remove its engine or another, so each is called by its position as the array stands.
+        for (uint32_t i = 0; i < agent->scripts.count; ++i)
+            agent->scripts.data[i].checkpointed(agent->scripts.data[i].context, agent);
+    } while (agent->microtasksHead != agent->microtasks.count);
+    agent->performingCheckpoint = false;
+}
+
+bool domAgentScriptRunning(const PrDomAgent* agent) {
+    for (uint32_t i = 0; i < agent->scripts.count; ++i) {
+        if (agent->scripts.data[i].running(agent->scripts.data[i].context))
+            return true;
+    }
+    return false;
 }
 
 bool domAgentRun(PrDomAgent* agent, double milliseconds) {
     PR_ASSERT(!agent->runningTask);
     PrClockTime deadline = prClockNow(agent->clock) + milliseconds;
+    checkpointQueued(agent);
     bool ran = false;
     while (domAgentNextTaskDelay(agent) == 0 && runNextTask(agent)) {
         ran = true;
@@ -267,7 +314,12 @@ void domAgentDestroy(PrDomAgent* PR_NULLABLE agent) {
         return;
     while (runPosted(agent)) {
     }
-    // Reactions that no microtask ran are dropped.
+    // The microtasks that never ran are dropped, which may queue others, and then the reactions that none ran.
+    while (agent->microtasksHead != agent->microtasks.count) {
+        DomMicrotask microtask = agent->microtasks.data[agent->microtasksHead++];
+        if (microtask.drop != nullptr)
+            microtask.drop(microtask.data);
+    }
     PR_ASSERT(agent->reactionDepth == 0 && agent->queues.count == 0);
     for (uint32_t i = 0; i < agent->backup.count; ++i)
         domNodeUnhold(agent->backup.data[i]);
@@ -279,16 +331,13 @@ void domAgentDestroy(PrDomAgent* PR_NULLABLE agent) {
     agent->constructed.reset();
     agent->posted.reset();
     agent->taken.reset();
-    agent->checkpoints.reset();
+    agent->microtasks.reset();
+    agent->scripts.reset();
     agent->updates.reset();
     prConditionReset(&agent->woken);
     prMutexReset(&agent->postMutex);
     prLayoutWorkerDestroy(agent->worker);
-    // A microtask that waits to process the backup element queue frees the agent as it runs or is dropped.
-    if (agent->processingBackup)
-        agent->destroyed = true;
-    else
-        prMemoryFree(agent);
+    prMemoryFree(agent);
 }
 
 } // namespace pr_impl

@@ -28,6 +28,7 @@
 #include "css/src/css_root.h"
 #include "css/src/css_rule.h"
 #include "css/src/css_value.h"
+#include "dom/src/dom_agent.h"
 #include "dom/src/dom_event.h"
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_range.h"
@@ -1973,9 +1974,10 @@ void requestScan(SvgAnimations* a) {
             a->scanQueued = false;
         domNodeRelease(document);
     };
-    if (host->queueMicrotask(host->context, scanTask, dropped, a->document))
-        return;
-    host->queueTask(host->context, scanTask, a->document, dropped);
+    if (host->agent != nullptr)
+        domAgentQueueMicrotask(host->agent, scanTask, dropped, a->document);
+    else
+        host->queueTask(host->context, scanTask, a->document, dropped);
 }
 
 // Returns the value that the animations give the attribute of `element`, or of its original if it is an instance in a

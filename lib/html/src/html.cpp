@@ -2218,10 +2218,6 @@ int32_t prHtmlWindowSetTimeout(PrHtmlWindow* window, const PrHtmlTimerHandler* h
     return htmlWindowSetTimeout(window, handler, timeout, repeats, false);
 }
 
-void prHtmlWindowSetPerformingMicrotasks(PrHtmlWindow* window, bool performing) {
-    window->performingMicrotasks = performing;
-}
-
 void prHtmlWindowClearTimeout(PrHtmlWindow* window, int32_t id) {
     htmlWindowClearTimeout(window, id);
 }
