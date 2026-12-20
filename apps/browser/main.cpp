@@ -30,6 +30,7 @@
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_list.h"
+#include "pr/draw_select.h"
 #include "pr/fetch_intercept.h"
 #include "pr/fetch_select.h"
 #include "pr/file.h"
@@ -48,6 +49,7 @@
 #include "pr/storage_memory.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
+#include "pr/svg_glyph.h"
 #include "pr/task_select.h"
 #include "pr/text_buffer.h"
 #include "pr/text_select.h"
@@ -115,8 +117,28 @@ void answerBrowserPage(void* PR_NULLABLE, PrFetchInterceptRequest* request) {
     prFetchInterceptRequestRespond(request, &response);
 }
 
-// Opens text, images, media, storage, the network, the agent and the script engine, and reads the favorites and the
-// history.
+// Opens what the prints present with: the CPU renderer on a memory device, which is ready once it is created, and the
+// cache of its images, whose arrivals wake the agent that runs the prints. Without them, nothing prints.
+void openPrinting(Browser& b) {
+    b.printDevice = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
+    if (b.printDevice == nullptr || !prGpuDeviceIsReady(b.printDevice) || prGpuDeviceIsLost(b.printDevice)) {
+        printError("browser: no memory device to print with\n");
+        return;
+    }
+    PrTextureCacheDesc textures = prTextureCacheDescDefault(b.printDevice);
+    textures.tasks = b.workers;
+    textures.arrived = [](void* PR_NULLABLE context) { prDomAgentWake(static_cast<PrDomAgent*>(context)); };
+    textures.arrivedContext = b.agent;
+    b.printTextures = prTextureCacheCreate(&textures);
+    b.printGlyphs = prSvgGlyphDecoderCreate(b.images, b.compress, b.printTextures);
+    PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+    options.glyphDecoder = b.printGlyphs;
+    if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, b.printDevice, &options, &b.printRenderer) != PrStatus_Ok)
+        printError("browser: no CPU renderer to print with\n");
+}
+
+// Opens text, images, media, storage, the network, the agent and the script engine, what the prints present with, and
+// reads the favorites and the history.
 void openShared(Browser& b) {
     b.fonts = prFontSetCreate(nullptr);
     b.system = prFontSystemCreate(PrFontSystemBackend_Default, b.files);
@@ -186,12 +208,28 @@ void openShared(Browser& b) {
     b.agent = prDomAgentCreate(b.clock, &agentOptions);
     PrHtmlJsEngineDesc engine{.clock = b.clock, .console = printConsole};
     b.engine = prHtmlJsEngineCreate(&engine);
+    openPrinting(b);
+}
+
+// Frees what the prints present with, once the prints are gone, and before the agent that the cache's arrivals wake.
+// The renderer uses the glyph decoder, and the decoder uses the cache, so they are destroyed in that order, and the
+// device last.
+void closePrinting(Browser& b) {
+    prDrawRendererDestroy(b.printRenderer);
+    prDrawGlyphDecoderDestroy(b.printGlyphs);
+    prTextureCacheDestroy(b.printTextures);
+    prGpuDeviceDestroy(b.printDevice);
+    b.printRenderer = nullptr;
+    b.printGlyphs = nullptr;
+    b.printTextures = nullptr;
+    b.printDevice = nullptr;
 }
 
 // Frees what every page shares, once the pages and the engine are gone. The fetchers and HTTP run on the network's
 // loop, and are freed there, after the cancels of the pages' fetches. The fetcher of the browser's pages goes before
 // the fetcher that it passes requests to.
 void closeShared(Browser& b) {
+    closePrinting(b);
     prDomAgentDestroy(b.agent);
     auto destroyOnLoop = [&] {
         prFetchNetworkDestroy(b.fetcher);

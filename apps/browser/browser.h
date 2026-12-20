@@ -33,6 +33,7 @@
 #include "pr/gpu.h"
 #include "pr/html_js.h"
 #include "pr/html_page.h"
+#include "pr/html_print.h"
 #include "pr/html_storage.h"
 #include "pr/html_view.h"
 #include "pr/http.h"
@@ -122,11 +123,11 @@ struct Tab {
     bool closing = false;
 
     // A print that the page's thread made for the window's thread to save, under the mutex: the document's bytes, the
-    // file that a Save dialog answered for it, and whether it was written. `printed` is true from the print until the
-    // window's thread takes it.
+    // file that a Save dialog answered for it, and how its print ended: Ok, Io if the document did not load, or another
+    // status if it could not be written. `printed` is true from the print until the window's thread takes it.
     Array<uint8_t> printBytes;
     PrAppDataSource printFile = kPrAppDataSourceNone;
-    bool printOk = false;
+    PrStatus printStatus = PrStatus_Ok;
     bool printed = false;
 
     // The page's thread's state. `pending` is the URL of the navigation that the window asked for, which the chrome
@@ -136,6 +137,13 @@ struct Tab {
     PrHtmlPage* PR_NULLABLE page = nullptr;
     String pending;
     PrClockTime loadStarted{};
+
+    // The page's thread's print of the tab's document, which loads it afresh until it is ready to write, the file that
+    // the document goes to, and whether it is written for archiving. A print that is not ready yet gives way to the
+    // tab's next print, and to its closing.
+    PrHtmlPrintJob* PR_NULLABLE printJob = nullptr;
+    PrAppDataSource printing = kPrAppDataSourceNone;
+    bool printArchival = false;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -221,6 +229,15 @@ struct Browser {
     PrFetchNetwork* PR_NULLABLE fetcher = nullptr;  // answers the browser's own pages, and passes the rest to `network`
     PrDomAgent* PR_NULLABLE agent = nullptr;
     PrHtmlJsEngine* PR_NULLABLE engine = nullptr;
+
+    // What the tabs' prints present their documents with (pr/html_print.h): lib/draw's CPU renderer on a memory device
+    // of their own, whose cache realizes their images on `workers` and wakes the agent as each arrives. The writer
+    // reads the images in place there, as it cannot on the window's device. A print presents with them even where the
+    // window renders in memory too, so that what a print writes never depends on what the window renders with.
+    PrGpuDevice* PR_NULLABLE printDevice = nullptr;
+    PrTextureCache* PR_NULLABLE printTextures = nullptr;
+    PrDrawGlyphDecoder* PR_NULLABLE printGlyphs = nullptr;
+    PrDrawRenderer* PR_NULLABLE printRenderer = nullptr;
 
     // The local time zone as it was at the start or at the latest TimeZoneChanged event, which the window's thread
     // reads (tabsSetTimeZone).

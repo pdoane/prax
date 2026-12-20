@@ -338,6 +338,7 @@ void buildMenu(Browser& b, PrLayoutNode toolbar) {
     prKitMenuSeparator(b.kit, menu, {});
     commandItem(b, menu, kCommandReload);
     commandItem(b, menu, kCommandPrint);
+    commandItem(b, menu, kCommandPrintArchival);
     commandItem(b, menu, kCommandToggleFavorite);
     commandItem(b, menu, "favorites.toggleBar");
     prKitMenuSeparator(b.kit, menu, {});

@@ -23,6 +23,7 @@ constexpr const char* kCommandBack = "page.back";
 constexpr const char* kCommandForward = "page.forward";
 constexpr const char* kCommandReload = "page.reload";
 constexpr const char* kCommandPrint = "page.print";
+constexpr const char* kCommandPrintArchival = "page.printArchival";
 constexpr const char* kCommandToggleFavorite = "favorites.toggle";
 constexpr const char* kCommandShowHistory = "history.show";
 constexpr const char* kCommandDeleteBrowsingData = "history.deleteBrowsingData";
