@@ -241,7 +241,10 @@ typedef struct PrLayoutTrackScroll {
 // An animation of one effect of the box of `node`. Its keyframes are in order of offset. A progress before the second
 // keyframe's offset interpolates the first two, and one from the last keyframe's offset on takes the last's value. The
 // timeline of a `scrolled` track is its `scroll`'s, whose times, and the track's playback and timing, are percentages.
-// Any other track's is the clock's.
+// Any other track's is the clock's. `frameRate` is how many times a second the effect of a track on the clock changes,
+// as for an animation in the background, such as a spinner, that need not follow the display, or 0 to change at every
+// time that it is sampled at. A track with a rate changes at its ticks, the multiples of its period on the timeline, so
+// that tracks of one rate change together.
 typedef struct PrLayoutTrack {
     PrLayoutNode node;
     PrLayoutEffect effect;
@@ -251,17 +254,27 @@ typedef struct PrLayoutTrack {
     PrLayoutEffectTiming timing;
     const PrLayoutKeyframe* keyframes;
     uint32_t keyframeCount;
+    float frameRate;
 } PrLayoutTrack;
 
 // Returns the time of the timeline of `scroll` when its container is scrolled to `offset`, in layout units, or NaN if
 // the timeline is inactive. Sets `*atLimit` if the position is at zero or at the limit.
 double prLayoutTrackScrollTime(const PrLayoutTrackScroll* scroll, PrLayoutVec offset, bool* atLimit);
 
-// Sets the value that a track gives its effect when its timeline's time is `time`: an opacity, or a transform's matrix
-// relative to its origin, depending on the track's effect. `atLimit` says that a scrolled track's scroll is at zero or
-// its limit (prLayoutTrackScrollTime), where the effect is at its timeline's boundary unless its playback holds it
-// elsewhere (web-animations-2/#at-timeline-boundary). `extent` is the extent of the box's reference box in pixels,
-// which resolves the transform's percentages. Returns false if the track has no effect at that time.
+// Returns the time at which a track is sampled when its timeline's time is `time`: the last tick of its frame rate at
+// or before `time`, or `time` for a track with no rate.
+double prLayoutTrackTime(const PrLayoutTrack* track, double time);
+
+// Returns the time of the track's tick after `time` at which its effect changes, or NaN for none: if the track has no
+// rate, or has reached the end that its playback moves toward.
+double prLayoutTrackNextTick(const PrLayoutTrack* track, double time);
+
+// Sets the value that a track gives its effect when its timeline's time is `time`, sampled at its tick
+// (prLayoutTrackTime): an opacity, or a transform's matrix relative to its origin, depending on the track's effect.
+// `atLimit` says that a scrolled track's scroll is at zero or its limit (prLayoutTrackScrollTime), where the effect is
+// at its timeline's boundary unless its playback holds it elsewhere (web-animations-2/#at-timeline-boundary). `extent`
+// is the extent of the box's reference box in pixels, which resolves the transform's percentages. Returns false if the
+// track has no effect at that time.
 bool prLayoutTrackSample(const PrLayoutTrack* track, double time, bool atLimit, PrVec2 extent, float* opacity,
     PrMatrix4* transform);
 

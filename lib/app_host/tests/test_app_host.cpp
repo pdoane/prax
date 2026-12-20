@@ -232,7 +232,10 @@ void windowEvent(void* PR_NULLABLE context, PrAppWindow*, const PrAppEvent* even
 
 PrAppOutput windowFrame(void* PR_NULLABLE context, PrAppWindow*, const PrAppFrame* frame) {
     Seen& seen = static_cast<Test*>(context)->seen;
-    seen.events.push(String(frame->drain ? "Frame drain" : "Frame"));
+    String line(frame->drain ? "Frame drain" : "Frame");
+    if (frame->capture)
+        line.append(" capture");
+    seen.events.push(line);
     // A capture held from the frame before arrives now, once that frame is over.
     if (PrAppCapturedFn held = seen.heldCaptured) {
         seen.heldCaptured = nullptr;
@@ -555,6 +558,10 @@ TEST_CASE("app host: an agent lists the commands as tools, calls them, injects i
     CHECK(after("Frame drain", keyUp) < pointerDown);
     CHECK(after("Frame drain", pointerUp) < after("Count", pointerUp));
     CHECK(after("Count", pointerUp) < events.count());
+    // The first screenshot's frame rendered for its capture, and the frames before it were not captured.
+    uint32_t captured = after("Frame capture", 0);
+    CHECK(captured > after("Count", pointerUp));
+    CHECK(captured < events.count());
     CHECK(has(r[5], R"("structuredContent":{"count":2})"));
     CHECK(has(r[6], R"({"type":"image","data":"iVBORw0KGgo)"));
     CHECK(has(r[6], R"("mimeType":"image/png")"));

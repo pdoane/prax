@@ -216,6 +216,10 @@ typedef struct PrAppFrame {
     // its input to take effect needs: a library that spreads the handling of input over frames, to stay responsive
     // under a burst of it, handles all of it in this frame. The application's host sets it.
     bool drain;
+
+    // Whether the frame is captured (prAppWindowRequestCapture): what presents into the window renders it, even if it
+    // would show what the window already shows, so that the capture takes it. The application's host sets it.
+    bool capture;
 } PrAppFrame;
 
 // Returns the frame's extent in target pixels: its extent at its display's pixel ratio, each axis rounded to the
@@ -353,7 +357,7 @@ void prAppWindowRequestUnpacedFrame(PrAppWindow* window);
 
 // Sets or returns the window's title. The setter copies the title, and the returned view is valid until the title
 // changes. The system shows the title in its window lists and to screen readers, even if a custom title bar draws it. A
-// change requests a frame.
+// change requests no frame: a program that draws the title in its content draws it as it draws the rest.
 void prAppWindowSetTitle(PrAppWindow* window, PrStringView title);
 PrStringView prAppWindowTitle(const PrAppWindow* window);
 

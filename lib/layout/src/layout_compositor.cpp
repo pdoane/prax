@@ -99,6 +99,7 @@ struct LayoutCompositor {
     PrLayoutCompositorStats stats;
     bool unshown;                   // something was committed, removed or scrolled since the last frame
     PrClockTime fadeAt;             // when a scrollbar's state next changes without a note, on the clock, or absent
+    PrClockTime tickAt;             // when a track with a frame rate next changes, on the clock, or absent
 
     // The current wheel sequence, on the clock of the description, whether its wheels wait for the client, and whether
     // they wait whatever the client releases, as over a covered point (LayoutScrollHit::covered).
@@ -113,7 +114,7 @@ struct LayoutCompositor {
     bool smoothly;                  // the scroller runs a smooth scroll now, so a dependent container's client glides
     bool handed;                    // a dependent container took movement for the client since the flag was cleared
 
-    bool moving;                    // a track of the last frame's scenes changes as the clock advances
+    bool moving;                    // a track of the last frame's scenes, of no rate, changes as the clock advances
     bool ending;
 };
 
@@ -407,15 +408,25 @@ PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t star
     }
     c->moving = false;
     c->fadeAt = prClockTimeNone();
+    c->tickAt = prClockTimeNone();
     for (uint32_t k = 0; k < c->contents.count; ++k) {
         const CompositorContent& content = c->contents.data[k];
         double timelineTime = content.tracks.count != 0 ? time - content.timelineOrigin : 0;
         // A track moves while its playback moves and its effect has not reached the end it plays toward. One whose
         // delay has not passed moves once it starts. A scrolled track moves only as its container scrolls, for which a
-        // frame is made anyway. A track of a content that no frame shows moves nothing shown.
-        for (uint32_t i = 0; i < content.tracks.count && !c->moving && shows(content); ++i) {
+        // frame is made anyway. A track with a frame rate changes only at its next tick. A track of a content that no
+        // frame shows moves nothing shown.
+        for (uint32_t i = 0; i < content.tracks.count && shows(content); ++i) {
             const PrLayoutTrack& track = content.tracks.data[i];
-            if (track.scrolled || !prLayoutPlaybackMoves(&track.playback))
+            if (track.scrolled)
+                continue;
+            if (track.frameRate > 0) {
+                double tick = prLayoutTrackNextTick(&track, timelineTime);
+                if (!prF64IsNan(tick))
+                    c->tickAt = prClockTimeEarliest(c->tickAt, content.timelineOrigin + tick);
+                continue;
+            }
+            if (c->moving || !prLayoutPlaybackMoves(&track.playback))
                 continue;
             double local = prLayoutPlaybackCurrentTime(&track.playback, timelineTime);
             PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&track.timing, local, track.playback.rate, false);
@@ -512,6 +523,10 @@ bool wantsFrame(const LayoutCompositor* c) {
     if (contentOf(c, 0) == nullptr)
         return false;
     if (c->unshown || c->moving || prLayoutScrollerRunning(c->scroller))
+        return true;
+    // A scrollbar's fade and a track's tick change what a frame shows once their time comes.
+    PrClockTime at = prClockTimeEarliest(c->fadeAt, c->tickAt);
+    if (!prClockTimeIsNone(at) && prClockNow(c->desc.clock) >= at)
         return true;
     for (uint32_t i = 0; i < c->contents.count; ++i) {
         if (c->contents.data[i].unshown && shows(c->contents.data[i]))
@@ -830,7 +845,7 @@ bool prLayoutCompositorWantsFrame(const PrLayoutCompositor* compositor) {
 
 PrClockTime prLayoutCompositorFrameTime(const PrLayoutCompositor* compositor) {
     prMutexLock(&compositor->mutex);
-    PrClockTime at = compositor->fadeAt;
+    PrClockTime at = prClockTimeEarliest(compositor->fadeAt, compositor->tickAt);
     prMutexUnlock(&compositor->mutex);
     return at;
 }
@@ -840,9 +855,9 @@ void prLayoutCompositorNoteScrollbarPointer(PrLayoutCompositor* compositor, uint
     PrClockTime now = prClockNow(compositor->desc.clock);
     prMutexLock(&compositor->mutex);
     CompositorContent* content = contentOf(compositor, embed);
-    if (content != nullptr)
+    bool changed = content != nullptr &&
         prLayoutScrollbarActivityNotePointer(content->activity, node, hovered, thumbHovered, pressed, now);
-    bool wanted = markContentUnshown(compositor, embed, content != nullptr);
+    bool wanted = markContentUnshown(compositor, embed, changed);
     prMutexUnlock(&compositor->mutex);
     notifyWanted(compositor, wanted);
 }

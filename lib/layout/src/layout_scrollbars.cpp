@@ -114,8 +114,10 @@ void prLayoutScrollbarActivityNoteScrolls(PrLayoutScrollbarActivity* activity, c
     activity->entries.count = kept;
 }
 
-void prLayoutScrollbarActivityNotePointer(PrLayoutScrollbarActivity* activity, PrLayoutNode node,
+bool prLayoutScrollbarActivityNotePointer(PrLayoutScrollbarActivity* activity, PrLayoutNode node,
         PrLayoutScrollFlags hovered, PrLayoutScrollFlags thumbHovered, PrLayoutScrollFlags pressed, PrClockTime time) {
+    bool changed = node != activity->pointer || hovered != activity->hovered ||
+        thumbHovered != activity->thumbHovered || pressed != activity->pressed;
     // Scrollbars that the pointer leaves linger as after a scroll, and so do those that it is over.
     if (held(activity, activity->pointer)) {
         if (ScrollbarEntry* e = entryOf(activity, activity->pointer))
@@ -129,6 +131,7 @@ void prLayoutScrollbarActivityNotePointer(PrLayoutScrollbarActivity* activity, P
         if (ScrollbarEntry* e = entryOf(activity, node))
             e->active = time;
     }
+    return changed;
 }
 
 bool prLayoutScrollbarActivityShows(const PrLayoutScrollbarActivity* activity, PrLayoutNode node, PrClockTime time) {

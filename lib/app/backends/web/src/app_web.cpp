@@ -833,7 +833,6 @@ void setTitle(PrAppWindow* base, PrStringView title) {
     prAppWebWindowSetTitle(window->id, title.data, title.size);
     if (window->app->active == window || window->app->windows.count == 1)
         prAppWebSetTitle(title.data, title.size);
-    requestFrame(window);
 }
 
 PrStringView title(const PrAppWindow* base) {

@@ -804,15 +804,34 @@ double prLayoutTrackScrollTime(const PrLayoutTrackScroll* scroll, PrLayoutVec of
     return (position - scroll->start) / (scroll->end - scroll->start) * 100;
 }
 
+double prLayoutTrackTime(const PrLayoutTrack* track, double time) {
+    if (track->scrolled || track->frameRate <= 0)
+        return time;
+    double period = 1000 / double(track->frameRate);
+    return prF64Floor(time / period) * period;
+}
+
+double prLayoutTrackNextTick(const PrLayoutTrack* track, double time) {
+    if (track->scrolled || track->frameRate <= 0 || !prLayoutPlaybackMoves(&track->playback))
+        return kPrF64Nan;
+    // The effect changes at the next tick unless it reached the end that the playback moves toward at this one.
+    double at = prLayoutTrackTime(track, time);
+    double local = prLayoutPlaybackCurrentTime(&track->playback, at);
+    PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&track->timing, local, track->playback.rate, false);
+    bool moves = track->playback.rate > 0 ? local < computed.endTime : local > 0;
+    return moves ? at + 1000 / double(track->frameRate) : kPrF64Nan;
+}
+
 bool prLayoutTrackSample(const PrLayoutTrack* track, double time, bool atLimit, PrVec2 extent, float* opacity,
         PrMatrix4* transform) {
-    double local = prLayoutPlaybackCurrentTime(&track->playback, time);
+    double sampled = prLayoutTrackTime(track, time);
+    double local = prLayoutPlaybackCurrentTime(&track->playback, sampled);
     // The effect is at the boundary where its timeline is, as long as its time follows the timeline's there.
     bool boundary = false;
     if (track->scrolled && atLimit) {
         PrLayoutPlayback unheld = track->playback;
         unheld.holdTime = kPrF64Nan;
-        boundary = prLayoutPlaybackCurrentTime(&unheld, time) == local;
+        boundary = prLayoutPlaybackCurrentTime(&unheld, sampled) == local;
     }
     PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&track->timing, local, track->playback.rate, boundary);
     double progress = computed.progress;

@@ -3368,6 +3368,242 @@ TEST_CASE("a kept subtree keeps its flags and its claims, and input that reaches
     CHECK(keys == 1);
 }
 
+TEST_CASE("a kept subtree that asked whether a node is hovered builds again as hover comes and goes, not as it moves") {
+    UiFixture f;
+    PrLayoutNode button = kPrLayoutNodeNone;
+    uint32_t builds = 0;
+    bool hovered = false;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 200, 200);
+        if (prUiKeep(f.ui, panel))
+            return;
+        ++builds;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        button = f.box(panel, 10, 10, 100, 40, PrUiFlag_Pressable);
+        hovered = prUiIsHovered(f.ui, button) && !prUiClicked(f.ui, panel, 0);
+        prUiTrackEnd(f.ui, panel);
+    };
+    f.frame();
+    f.frame();
+    CHECK(builds == 1);
+    f.move(20, 20);
+    f.frame();
+    CHECK(hovered);
+    uint32_t entered = builds;
+    // The pointer moves within the button, and over the panel around it, and nothing that the build asked changes.
+    for (float x = 21; x < 30; ++x) {
+        f.move(x, 20);
+        f.frame();
+    }
+    f.move(150, 150);
+    f.frame();
+    CHECK(!hovered);
+    uint32_t left = builds;
+    CHECK(left == entered + 1);
+    f.move(160, 150);
+    f.frame();
+    CHECK(builds == left);
+}
+
+TEST_CASE("a kept subtree that waits for the pointer to rest on a node of it builds again when the rest is reached") {
+    UiFixture f;
+    uint32_t builds = 0;
+    bool rested = false;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 200, 200);
+        if (prUiKeep(f.ui, panel))
+            return;
+        ++builds;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        PrLayoutNode anchor = f.box(panel, 10, 10, 100, 40);
+        rested = prUiIsHoveredFor(f.ui, anchor, 500);
+        prUiTrackEnd(f.ui, panel);
+    };
+    f.frame();
+    f.frame();
+    f.move(20, 20);
+    f.frame();
+    uint32_t entered = builds;
+    // The frames of the wait keep the subtree, and the one at its end builds it.
+    f.frame(100);
+    f.frame(100);
+    CHECK(builds == entered);
+    CHECK(!rested);
+    f.frame(400);
+    CHECK(rested);
+    CHECK(builds == entered + 1);
+    f.frame(100);
+    CHECK(builds == entered + 1);
+}
+
+TEST_CASE("a kept subtree that reads a node's events builds again as the pointer moves over the node") {
+    UiFixture f;
+    uint32_t builds = 0;
+    uint32_t moves = 0;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 200, 200);
+        if (prUiKeep(f.ui, panel))
+            return;
+        ++builds;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        PrLayoutNode canvas = f.box(panel, 10, 10, 100, 100);
+        PrUiEvents events = prUiEvents(f.ui, canvas);
+        for (uint32_t i = 0; i < events.count; ++i)
+            moves += events.events[i].kind == PrAppEventKind_PointerMove ? 1 : 0;
+        prUiTrackEnd(f.ui, panel);
+    };
+    f.frame();
+    f.move(20, 20);
+    f.frame();
+    f.move(30, 20);
+    f.frame();
+    f.move(40, 20);
+    f.frame();
+    CHECK(moves == 3);
+}
+
+TEST_CASE("a kept subtree that asked about a scroll container of it is kept as the wheel scrolls the container") {
+    UiFixture f;
+    uint32_t builds = 0;
+    PrLayoutNode scroller = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 300, 300);
+        if (prUiKeep(f.ui, panel))
+            return;
+        ++builds;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        scroller = f.scroller(panel, 0, 0, 200, 200, 200, 1000);
+        (void)prUiIsHovered(f.ui, scroller);
+        prUiTrackEnd(f.ui, panel);
+    };
+    f.frame();
+    f.move(50, 50);
+    f.frame();
+    uint32_t built = builds;
+    f.wheel(50, 50, 0, 60);
+    f.frame();
+    f.time += 1000;
+    f.wheel(50, 50, 0, 60);
+    f.frame();
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y == prLayoutUnitFromPx(120).raw);
+    CHECK(builds == built);
+}
+
+TEST_CASE("a kept subtree keeps the portal that a node of it owns, and builds again as the portal's content changes") {
+    UiFixture f;
+    uint32_t builds = 0;
+    PrLayoutNode item = kPrLayoutNodeNone;
+    bool hovered = false;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 400, 400);
+        if (prUiKeep(f.ui, panel))
+            return;
+        ++builds;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        PrLayoutNode trigger = f.box(panel, 0, 0, 100, 30);
+        PrUiPortalDesc desc{
+            .kind = PrUiPortalKind_Popup,
+            .placement = {.side = PrAppPopupSide_Below, .align = PrAppPopupAlign_Start},
+            .anchor = trigger,
+            .owner = trigger,
+        };
+        item = f.block(prUiPortal(f.ui, prHashString("menu", 0), &desc, 0), 200, 100);
+        hovered = prUiIsHovered(f.ui, item);
+        prUiTrackEnd(f.ui, panel);
+    };
+    f.frame();
+    f.frame();
+    uint32_t built = builds;
+    f.frame();
+    f.frame();
+    CHECK(builds == built);
+    PrRect r = prLayoutRectToPx(prLayoutNodeBounds(f.tree, item, PrLayoutCoordinates_Viewport));
+    CHECK(r.left == 0.0f);
+    CHECK(r.top == 30.0f);
+
+    // The pointer reaches the portal's content, whose hover the build asked about.
+    f.move(50, 80);
+    f.frame();
+    CHECK(hovered);
+    CHECK(builds == built + 1);
+}
+
+TEST_CASE("a tracked build that creates a portal that no node of it owns is built again in each round") {
+    UiFixture f;
+    uint32_t builds = 0;
+    bool owned = false;
+    f.build = [&] {
+        PrLayoutNode outside = f.box(f.root, 300, 0, 50, 30);
+        PrLayoutNode panel = f.box(f.root, 0, 0, 200, 200);
+        if (prUiKeep(f.ui, panel))
+            return;
+        ++builds;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        PrUiPortalDesc desc{
+            .kind = PrUiPortalKind_Popup,
+            .anchor = outside,
+            .owner = owned ? outside : kPrLayoutNodeNone,
+        };
+        f.block(prUiPortal(f.ui, prHashString("tip", 0), &desc, 0), 50, 20);
+        prUiTrackEnd(f.ui, panel);
+    };
+    f.frame();
+    f.frame();
+    CHECK(builds == 2);
+    owned = true;
+    f.frame();
+    f.frame();
+    CHECK(builds == 4);
+}
+
+TEST_CASE("a popup against a node follows the node in the frame that moves it") {
+    UiFixture f;
+    float x = 20;
+    PrLayoutNode shown = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrLayoutNode trigger = f.box(f.root, x, 40, 80, 30);
+        PrUiPortalDesc desc{
+            .kind = PrUiPortalKind_Popup,
+            .placement = {.side = PrAppPopupSide_Below, .align = PrAppPopupAlign_Start, .gap = 4},
+            .anchor = trigger,
+            .owner = trigger,
+        };
+        shown = f.block(prUiPortal(f.ui, prHashString("popup", 0), &desc, 0), 120, 60);
+    };
+    f.frame();
+    PrRect r = prLayoutRectToPx(prLayoutNodeBounds(f.tree, shown, PrLayoutCoordinates_Viewport));
+    CHECK(r.left == 20.0f);
+    CHECK(r.top == 74.0f);
+    x = 200;
+    f.frame();
+    r = prLayoutRectToPx(prLayoutNodeBounds(f.tree, shown, PrLayoutCoordinates_Viewport));
+    CHECK(r.left == 200.0f);
+    CHECK(r.top == 74.0f);
+}
+
+TEST_CASE("a kept subtree that reads the wheel that a node of it takes builds again as the wheel turns") {
+    UiFixture f;
+    float taken = 0;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 300, 300);
+        if (prUiKeep(f.ui, panel))
+            return;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        PrLayoutNode dial = f.box(panel, 0, 0, 100, 100, PrUiFlag_WheelY);
+        PrVec2 wheel{};
+        if (prUiWheel(f.ui, dial, &wheel))
+            taken += wheel.y;
+        prUiTrackEnd(f.ui, panel);
+    };
+    f.frame();
+    f.wheel(50, 50, 0, 20);
+    f.frame();
+    f.time += 1000;
+    f.wheel(50, 50, 0, 30);
+    f.frame();
+    CHECK(taken == 50);
+}
+
 TEST_CASE("a kept subtree builds again once a context that it read from above it changes") {
     static const char kOwner = 0;
     UiFixture f;
@@ -3414,17 +3650,17 @@ TEST_CASE("a subtree whose build created under the overlay is not kept") {
     CHECK(builds == 2);
 }
 
-TEST_CASE("a subtree whose build read how long the pointer has rested on a node outside it is not kept") {
+TEST_CASE("a subtree whose build read how long the pointer has rested on a node of it is not kept while it rests") {
     UiFixture f;
     uint32_t builds = 0;
     f.build = [&] {
-        PrLayoutNode anchor = f.box(f.root, 0, 0, 50, 50);
-        PrLayoutNode tip = f.box(f.root, 100, 0, 50, 50);
+        PrLayoutNode tip = f.box(f.root, 0, 0, 100, 50);
         if (prUiKeep(f.ui, tip))
             return;
         ++builds;
         prUiTrackBegin(f.ui, tip, nullptr, nullptr);
-        f.box(tip, 0, 0, 10, prUiHoverMilliseconds(f.ui, anchor) > 500 ? 20 : 10);
+        PrLayoutNode anchor = f.box(tip, 0, 0, 50, 50);
+        f.box(tip, 60, 0, 10, prUiHoverMilliseconds(f.ui, anchor) > 500 ? 20 : 10);
         prUiTrackEnd(f.ui, tip);
     };
     f.frame();
@@ -3445,39 +3681,58 @@ TEST_CASE("a subtree whose build read how long the pointer has rested on a node 
     CHECK(builds == settled);
 }
 
-TEST_CASE("a subtree whose build signaled its own node, or read the pointer, is built again in each round") {
-    static const char kOwner = 0;
+TEST_CASE("a subtree whose build read the state of a node outside it, the pointer or the focus is kept as they change") {
     UiFixture f;
-    uint32_t builds[2] = {};
-    bool signaled = false;
+    uint32_t builds = 0;
+    PrLayoutNode anchor = kPrLayoutNodeNone;
     f.build = [&] {
-        for (uint32_t i = 0; i < 2; ++i) {
-            PrLayoutNode panel = f.box(f.root, 0, float(i) * 100, 200, 50);
-            if (!prUiKeep(f.ui, panel)) {
-                ++builds[i];
-                prUiTrackBegin(f.ui, panel, nullptr, nullptr);
-                f.box(panel, 0, 0, 10, 10);
-                if (i == 0) {
-                    prUiSignal(f.ui, panel, &kOwner, 1);
-                } else {
-                    PrVec2 pointer;
-                    prUiPointer(f.ui, nullptr, &pointer);
-                }
-                prUiTrackEnd(f.ui, panel);
-            }
-            if (i == 0)
-                signaled = prUiSignaled(f.ui, panel, &kOwner, 1);
-        }
+        anchor = f.box(f.root, 0, 0, 50, 50, PrUiFlag_Focusable);
+        PrLayoutNode panel = f.box(f.root, 100, 0, 50, 50);
+        if (prUiKeep(f.ui, panel))
+            return;
+        ++builds;
+        prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+        PrVec2 pointer;
+        prUiPointer(f.ui, nullptr, &pointer);
+        bool shown = prUiIsHovered(f.ui, anchor) || prUiHoverMilliseconds(f.ui, anchor) > 0 || prUiFocus(f.ui) == anchor;
+        f.box(panel, 0, 0, 10, shown ? 20 : 10);
+        prUiTrackEnd(f.ui, panel);
     };
     f.frame();
     f.frame();
-    CHECK(builds[0] == 2);
-    CHECK(signaled);
-    // The pointer's read keeps what it built while the pointer holds, and builds it again once the pointer moves.
-    CHECK(builds[1] == 1);
+    CHECK(builds == 1);
+    // What the build read from outside its subtree is its inputs' to hold, so nothing that changes it builds it again.
+    f.move(10, 10);
+    f.frame(250);
+    f.frame(250);
+    f.press(10, 10);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == anchor);
     f.move(400, 400);
     f.frame();
-    CHECK(builds[1] == 2);
+    CHECK(builds == 1);
+}
+
+TEST_CASE("a subtree whose build signaled its own node is built again in each round") {
+    static const char kOwner = 0;
+    UiFixture f;
+    uint32_t builds = 0;
+    bool signaled = false;
+    f.build = [&] {
+        PrLayoutNode panel = f.box(f.root, 0, 0, 200, 50);
+        if (!prUiKeep(f.ui, panel)) {
+            ++builds;
+            prUiTrackBegin(f.ui, panel, nullptr, nullptr);
+            f.box(panel, 0, 0, 10, 10);
+            prUiSignal(f.ui, panel, &kOwner, 1);
+            prUiTrackEnd(f.ui, panel);
+        }
+        signaled = prUiSignaled(f.ui, panel, &kOwner, 1);
+    };
+    f.frame();
+    f.frame();
+    CHECK(builds == 2);
+    CHECK(signaled);
 }
 
 TEST_CASE("a kept subtree builds again only the tracked builds inside it that changed, each in its place") {

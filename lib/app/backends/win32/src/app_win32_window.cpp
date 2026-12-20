@@ -409,7 +409,6 @@ void setTitle(PrAppWindow* base, PrStringView title) {
     prRawStringReset(&window->titleText);
     window->titleText = prRawStringCopy(title);
     SetWindowTextW(window->window, window->title);
-    win32RequestFrame(window);
 }
 
 PrStringView title(const PrAppWindow* base) {
