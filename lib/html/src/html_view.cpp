@@ -6,8 +6,7 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/atomic.h"
-#include "pr/css_view.h"
-#include "pr/draw_list.h"
+#include "pr/draw_writer.h"
 #include "pr/html.h"
 #include "pr/html_forms.h"
 #include "pr/html_semantics.h"
@@ -574,13 +573,13 @@ PrLayoutWheelPhase wheelPhaseOf(PrAppScrollPhase phase) {
     }
 }
 
-// Returns the presentation of the view's document whose address is `owner`, the owner of a link of the view's scrolls:
-// the view's document, or the current document of one of its frames. Returns null for any other, as a document that is
-// gone is.
+// Returns the presentation of the view's document whose serial (DomDocument::serial) is `owner`, the owner of a link of
+// the view's scrolls: the view's document, or the current document of one of its frames. Returns null for any other, as
+// a document that is gone is.
 PrCssPresentation* PR_NULLABLE presentationOfOwner(HtmlView* v, uint64_t owner) {
     for (PrHtmlPage* page : v->pages) {
         PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
-        if (document != nullptr && uint64_t(uintptr_t(document)) == owner)
+        if (document != nullptr && document->serial == owner)
             return presentationOfDocument(v, document);
     }
     return nullptr;
@@ -641,7 +640,7 @@ void chainFrom(HtmlView* v, PrDomElement* PR_NULLABLE element) {
         if (presentation == nullptr)
             return;
         PrLayoutTree* tree = prCssPresentationTree(presentation);
-        uint64_t owner = uint64_t(uintptr_t(at->document));
+        uint64_t owner = at->document->serial;
         PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(at));
         PrLayoutScrollInfo info{};
         if (node != kPrLayoutNodeNone && !(prLayoutNodeScrollInfo(tree, node, &info) && info.scrollContainer))
@@ -800,7 +799,7 @@ bool pressScrollbar(HtmlView* v, PrVec2 point, PrClockTime time) {
     hoverScrollbar(v, point);
     if (!v->scrollbarOver)
         return false;
-    PrLayoutScrollLink link{.owner = uint64_t(uintptr_t(v->scrollbarDocument)), .node = v->scrollbarNode};
+    PrLayoutScrollLink link{.owner = v->scrollbarDocument->serial, .node = v->scrollbarNode};
     if (prLayoutScrollerPressScrollbar(v->scroller, link, &v->scrollbarHit, point, time)) {
         v->scrollbarHit.part = PrLayoutScrollbarPart_Thumb;
         v->thumbDragging = true;
@@ -3043,6 +3042,8 @@ struct PrHtmlView : HtmlView {};
 
 PrHtmlView* prHtmlViewCreate(const PrHtmlViewDesc* desc) {
     PR_ASSERT(prHtmlPageWindow(desc->page)->parent == nullptr);
+    // The pages' own ids have the top bit set (htmlPageEmbed), so that a host's id is never a frame's.
+    PR_ASSERT((desc->embed >> 63) == 0);
     PrHtmlView* v = allocZeroed<PrHtmlView>();
     v->page = desc->page;
     v->compositor = desc->compositor;
@@ -3251,12 +3252,12 @@ PrLayoutPage prHtmlViewPage(PrHtmlView* view, uint32_t index) {
     return prLayoutTreePage(prCssPresentationTree(presentation), index);
 }
 
-void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list) {
+PrDrawPlay prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrLayoutPlayer* player) {
     PrCssPresentation* presentation = presentationOf(view);
     PR_ASSERT(presentation != nullptr);
     PrLayoutTree* tree = prCssPresentationTree(presentation);
     prLayoutTreeSetMarking(tree, view->marking);
-    prLayoutTreePaintPage(tree, index, list);
+    return prLayoutTreePaintPage(tree, index, player);
 }
 
 bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWriterWriteFn write, void* PR_NULLABLE context) {
@@ -3266,34 +3267,19 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
     PR_PERF_BEGIN(paint, "html.view.paint");
     PrLayoutMarking marking = view->marking;
     prHtmlViewSetMarking(view, PrLayoutMarking_Content);
-    RawArray<PrDrawPage> pages;
-    if (view->paged) {
-        uint32_t count = prHtmlViewPageCount(view);
-        for (uint32_t i = 0; i < count; ++i) {
-            PrDrawList* list = prDrawListCreate();
-            prHtmlViewPaintPage(view, i, list);
-            PrLayoutPage printed = prHtmlViewPage(view, i);
-            PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&printed.box);
-            pages.push(PrDrawPage{
-                .list = list,
-                .extent = prLayoutVecToPx(sheet.extent),
-                .bleed = prLayoutRectToPx(sheet.bleed),
-                .trim = prLayoutRectToPx(sheet.trim),
-            });
-        }
-    } else {
-        PrDrawList* list = prDrawListCreate();
+    // The pages are laid out before the document's structure is read from the boxes, and each is painted as the writer
+    // takes it, so that the player keeps one page's play at a time.
+    uint32_t count = 1;
+    if (view->paged)
+        count = prHtmlViewPageCount(view);
+    else
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(view->compositor, view->embed, prAffine2Identity(), list);
-        pages.push(PrDrawPage{.list = list, .extent = view->extent});
-    }
     PR_PERF_END(paint);
     PR_PERF_BEGIN(semantics, "html.view.semantics");
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
     prHtmlSemanticsAppend(view->page, structure, kPrSemanticRoot, 0);
-    prHtmlViewSetMarking(view, marking);
     PrRawString title = prDomDocumentTitle(documentOf(view));
-    PrDrawDocumentDesc desc{
+    PrDrawWriterDocumentDesc desc{
         .write = write,
         .context = context,
         .semantics = structure,
@@ -3301,12 +3287,33 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
         .language = prSemanticTreeNodeDesc(structure, kPrSemanticRoot).language,
     };
     PR_PERF_END(semantics);
-    PR_PERF_BEGIN(written, "html.view.write");
-    prDrawWriterWrite(writer, &desc, pages.data, pages.count);
-    PR_PERF_END(written);
-    for (uint32_t i = 0; i < pages.count; ++i)
-        prDrawListRelease(const_cast<PrDrawList*>(pages.data[i].list));
-    pages.reset();
+    PR_PERF_BEGIN(begun, "html.view.write");
+    prDrawWriterBegin(writer, &desc);
+    PR_PERF_END(begun);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    for (uint32_t i = 0; i < count; ++i) {
+        PR_PERF_BEGIN(painted, "html.view.paint");
+        PrDrawWriterPage page{.extent = view->extent};
+        if (view->paged) {
+            page.play = prHtmlViewPaintPage(view, i, player);
+            PrLayoutPage printed = prHtmlViewPage(view, i);
+            PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&printed.box);
+            page.extent = prLayoutVecToPx(sheet.extent);
+            page.bleed = prLayoutRectToPx(sheet.bleed);
+            page.trim = prLayoutRectToPx(sheet.trim);
+        } else {
+            prLayoutCompositorPlay(view->compositor, view->embed, prAffine2Identity(), player, &page.play);
+        }
+        PR_PERF_END(painted);
+        PR_PERF_BEGIN(added, "html.view.write");
+        prDrawWriterAddPage(writer, &page);
+        PR_PERF_END(added);
+    }
+    PR_PERF_BEGIN(ended, "html.view.write");
+    prDrawWriterEnd(writer);
+    PR_PERF_END(ended);
+    prLayoutPlayerDestroy(player);
+    prHtmlViewSetMarking(view, marking);
     prRawStringReset(&title);
     prSemanticTreeDestroy(structure);
     return true;

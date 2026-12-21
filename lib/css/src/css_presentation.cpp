@@ -11,9 +11,9 @@
 
 #include "pr/alloc.h"
 #include "pr/ascii.h"
+#include "pr/atomic.h"
 #include "pr/color_space.h"
 #include "pr/count_of.h"
-#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/font_math.h"
 #include "pr/hash.h"
@@ -1062,8 +1062,8 @@ PrLayoutClear clearOf(CssValueRun run) {
 
 // Returns the drawn style of a border-style value. Groove, ridge, inset and outset give the illusion of depth with
 // colors derived from the border's color, which the specifications leave to the implementation
-// (css-backgrounds-3/#border-style, CSS2/#border-style-properties). The drawn styles derive them for every color
-// (prDrawBorderTone), so that their bands differ visibly even for black and white.
+// (css-backgrounds-3/#border-style, CSS2/#border-style-properties). The drawn styles derive them for every color when
+// they are drawn, so that their bands differ visibly even for black and white.
 PrDrawBorderStyle borderStyleOf(CssValueRun run) {
     switch (cssValueRunFirstKeyword(run)) {
         case PrCssKeyword_Solid: return PrDrawBorderStyle_Solid;
@@ -1358,9 +1358,11 @@ void appendKey(RawArray<char>& key, const void* bytes, size_t size) {
     key.append(static_cast<const char*>(bytes), uint32_t(size));
 }
 
-// Returns the text font of `fonts`, in the font set `set`, that a computed style sets its text in, at `size` px.
-// `fonts` makes one text font for each family list, style, size and locale.
-PrTextFont* textFontIn(PrFontSet* set, CssPresentationTextFonts& fonts, const CssComputedStyle* style, double size) {
+// Returns the text font of `fonts`, in the font set `set`, that a computed style sets its text in, at `size` px, with
+// the palette that its font-palette chooses among `palettes`, or each font's first palette if they are null. `fonts`
+// makes one text font for each family list, style, size, locale and palette.
+PrTextFont* textFontIn(PrFontSet* set, CssPresentationTextFonts& fonts, const CssComputedStyle* style, double size,
+        const CssFontPalettes* PR_NULLABLE palettes) {
     cssFontFamilies(cssComputedValue(style, PrCssProperty_FontFamily), &fonts.families, &fonts.familyViews);
     PrFontStyle font = prFontStyleDefault();
     font.weight = float(cssStyleFontWeight(style));
@@ -1387,6 +1389,23 @@ PrTextFont* textFontIn(PrFontSet* set, CssPresentationTextFonts& fonts, const Cs
     fonts.variations.clear();
     cssFontVariations(style, &fonts.variations);
     appendKey(key, fonts.variations.data, fonts.variations.count * sizeof(PrFontVariation));
+    const PrTextPaletteDesc* palette = nullptr;
+    if (palettes != nullptr)
+        palette = cssPaletteChoose(*palettes, cssComputedValue(style, PrCssProperty_FontPalette), &fonts.palette);
+    if (palette != nullptr) {
+        appendKey(key, palette->nodes, sizeof(PrTextPaletteNode) * palette->nodeCount);
+        for (uint32_t i = 0; i < palette->valueCount; ++i) {
+            const PrTextPaletteValues& v = palette->values[i];
+            uint32_t length = uint32_t(v.family.size);
+            appendKey(key, &length, sizeof(length));
+            appendKey(key, v.family.data, v.family.size);
+            appendKey(key, &v.base, sizeof(v.base));
+            appendKey(key, &v.index, sizeof(v.index));
+            appendKey(key, &v.colorCount, sizeof(v.colorCount));
+            if (v.colorCount != 0)
+                appendKey(key, v.colors, sizeof(PrFontPaletteColor) * v.colorCount);
+        }
+    }
     uint32_t hash = uint32_t(prHashBytes(key.data, key.count, 0x7e3a91c5b2d4f608ull));
     uint32_t found = fonts.index.find(hash, [&](uint32_t at) {
         const CssPresentationTextFont& entry = fonts.fonts.data[at];
@@ -1402,6 +1421,7 @@ PrTextFont* textFontIn(PrFontSet* set, CssPresentationTextFonts& fonts, const Cs
         .locale = style->locale,
         .variations = fonts.variations.data,
         .variationCount = fonts.variations.count,
+        .palette = palette,
     };
     CssPresentationTextFont entry{fonts.keys.count, key.count, prTextFontCreate(&desc)};
     fonts.keys.append(key.span());
@@ -1421,6 +1441,7 @@ void textFontsReset(CssPresentationTextFonts& fonts) {
     prTextBufferReset(&fonts.families);
     fonts.familyViews.reset();
     fonts.variations.reset();
+    cssPaletteChoiceReset(&fonts.palette);
 }
 
 bool measureFont(void* PR_NULLABLE data, const CssComputedStyle* style, CssFontMetric metric, bool upright, double* ems);
@@ -1465,7 +1486,7 @@ double usedFontSize(PrCssPresentation* r, const CssComputedStyle* style) {
 // Returns the text font, in the document's fonts, that a computed style sets its text in at its used font size, so that
 // equal fonts are one text font and project to one font group.
 PrTextFont* textFontOf(PrCssPresentation* r, const CssComputedStyle* style) {
-    return textFontIn(r->fonts, r->textFonts, style, usedFontSize(r, style));
+    return textFontIn(r->fonts, r->textFonts, style, usedFontSize(r, style), &r->rules.palettes);
 }
 
 // Measures a metric of the font that `style` sets, for the cascade (CssFontMeasure), in the presentation's measuring
@@ -1477,7 +1498,7 @@ bool measureFont(void* PR_NULLABLE data, const CssComputedStyle* style, CssFontM
     PrCssPresentation* r = static_cast<PrCssPresentation*>(data);
     prMutexLock(&r->measuring);
     r->readsMetrics = true;
-    PrTextFont* font = textFontIn(r->fonts, r->measured, style, cssStyleFontSize(style));
+    PrTextFont* font = textFontIn(r->fonts, r->measured, style, cssStyleFontSize(style), nullptr);
     prTextFontUpdate(font);
     bool found = false;
     if (metric == CssFontMetric_ScriptPercentScaleDown || metric == CssFontMetric_ScriptScriptPercentScaleDown) {
@@ -1652,6 +1673,14 @@ ContainIntrinsic containIntrinsicOf(PrCssPresentation* r, CssValueRun run) {
 // Returns true if `element` is a one-line text control, which has a part that holds its text (::field-content).
 bool isTextField(const PrDomElement* element) {
     return cssBoxTraits(element).kind == CssBoxKind_TextField;
+}
+
+// Returns true if `child` of an element with `traits` generates its boxes, where the element's children generate boxes
+// at all. A text control's children are its default value, which its ::field-content shows, and a closed details
+// element shows only its summary.
+bool showsChildBoxes(const CssBoxTraits& traits, const PrDomNode* child) {
+    return traits.kind != CssBoxKind_TextField &&
+        ((traits.flags & CssBoxTraitFlag_ShowsOneChild) == 0 || child == traits.shownChild);
 }
 
 // Returns true if `node` is an element whose box layout sizes as a semi-replaced element (html/#button-layout): an
@@ -3643,7 +3672,8 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     // A column rule of style none has no width (css-multicol-1/#crw).
     if (style->groups[CssStyleGroup_Fragmentation] != r->styles.initial[CssStyleGroup_Fragmentation]) {
         decoration.columnRuleStyle = borderStyleOf(cssComputedValue(style, PrCssProperty_ColumnRuleStyle));
-        if (prDrawBorderStylePaints(decoration.columnRuleStyle)) {
+        if (decoration.columnRuleStyle != PrDrawBorderStyle_None &&
+                decoration.columnRuleStyle != PrDrawBorderStyle_Hidden) {
             PrColor rule = currentColor;
             cssResolveColor(cssComputedValue(style, PrCssProperty_ColumnRuleColor), 0, colors, &rule);
             decoration.columnRuleColor = prColor16FromColor(capped(rule));
@@ -4120,6 +4150,7 @@ uint32_t entryFor(PrCssPresentation* r, const PrDomNode* node) {
     }
     r->entries.data[at] = CssPresentationEntry{.node = node, .layoutNode = kPrLayoutNodeNone};
     node->presentationEntry = at + 1;
+    r->entrySerials.insert(node->serial, at);
     return at;
 }
 
@@ -4131,21 +4162,27 @@ PrDomNode* PR_NULLABLE seen(PrDomNode* PR_NULLABLE node) {
     return node;
 }
 
-// Records `node` as the node that the layout node presents, by making it the layout node's key.
+// Records `node`, which has an entry, as the node that the layout node presents, by making its serial the layout node's
+// key, which the marks of the box carry and the document's semantics name the node by.
 void present(PrCssPresentation* r, PrLayoutNode layoutNode, PrDomNode* PR_NULLABLE node) {
-    prLayoutNodeSetKey(r->tree, layoutNode, uint64_t(uintptr_t(node)));
+    prLayoutNodeSetKey(r->tree, layoutNode, node != nullptr ? node->serial : 0);
 }
 
-// Returns the node of the document that a layout node presents, or null. The presentation must own the tree. A key
-// whose lowest bit is set names a box that the presentation copied, such as a link's content in a copy of a running
-// element (CssPageMarginLink), and presents no node: no node's address has that bit.
+// Returns the node of the document that a layout node presents, or null: the node of the entry whose serial is the
+// layout node's key. A node that has left the presentation has no entry, and no later node takes its serial. The
+// presentation must own the tree. A key whose lowest bit is set names a box that the presentation copied, such as a
+// link's content in a copy of a running element (CssPageMarginLink), and presents no node: no serial has that bit.
 PrDomNode* PR_NULLABLE presented(const PrCssPresentation* r, PrLayoutNode layoutNode) {
     if (!prLayoutNodeIsValid(r->tree, layoutNode))
         return nullptr;
     uint64_t key = prLayoutNodeKey(r->tree, layoutNode);
-    if ((key & 1) != 0)
+    if (key == 0 || (key & 1) != 0)
         return nullptr;
-    return reinterpret_cast<PrDomNode*>(uintptr_t(key));
+    uint32_t at = r->entrySerials.find(key, [&](uint32_t i) {
+        const PrDomNode* node = r->entries.data[i].node;
+        return node != nullptr ? node->serial : 0;
+    });
+    return at != kHashMissing ? const_cast<PrDomNode*>(r->entries.data[at].node) : nullptr;
 }
 
 // Returns the node of the document that the nearest of a layout node and its ancestors presents, or null. The boxes of
@@ -4437,6 +4474,7 @@ void dropEntry(PrCssPresentation* r, uint32_t at) {
         r->boxQueueDropped.push(entry.node);
     }
     entry.node->presentationEntry = 0;
+    r->entrySerials.index.erase(KeyIndex::hashOf(entry.node->serial), at);
     // A held pseudo-element that an interim restyle stopped generating keeps its animations (visitPseudo).
     if (entry.animated || entry.deferredAnimation != 0)
         cssAnimateForget(r, entry.node);
@@ -4501,16 +4539,14 @@ void mark(PrDomNode* node, DomStyleFlags flags) {
     }
 }
 
-// Returns the first of the element's pending invalidations, or kHashMissing. `hash` is the hash of the element's
-// pointer.
-uint32_t firstInvalidation(const PrCssPresentation* r, const PrDomElement* element, uint32_t hash) {
-    return r->invalidationIndex.find(hash, [&](uint32_t i) { return r->invalidations.data[i].element == element; });
+// Returns the first of the element's pending invalidations, or kHashMissing.
+uint32_t firstInvalidation(const PrCssPresentation* r, const PrDomElement* element) {
+    return r->invalidationIndex.find(element->serial, [&](uint32_t i) { return r->invalidations.data[i].element; });
 }
 
 // Adds `features` to the features by which the descendants of `element` are restyled at the next update.
 void addFeatures(PrCssPresentation* r, PrDomElement* element, const RawArray<uint32_t>& features) {
-    uint32_t hash = prHashPointer(element, 0);
-    uint32_t head = firstInvalidation(r, element, hash);
+    uint32_t head = firstInvalidation(r, element);
     for (uint32_t f = 0; f < features.count; ++f) {
         uint32_t feature = features.data[f];
         bool known = false;
@@ -4520,11 +4556,12 @@ void addFeatures(PrCssPresentation* r, PrDomElement* element, const RawArray<uin
             continue;
         uint32_t at = r->invalidations.count;
         if (head == kHashMissing) {
-            r->invalidations.push(CssPresentationInvalidation{element, feature, kHashMissing});
-            r->invalidationIndex.insert(hash, at);
+            r->invalidations.push(CssPresentationInvalidation{element->serial, feature, kHashMissing});
+            r->invalidationIndex.insert(element->serial, at);
             head = at;
         } else {
-            r->invalidations.push(CssPresentationInvalidation{element, feature, r->invalidations.data[head].next});
+            uint32_t next = r->invalidations.data[head].next;
+            r->invalidations.push(CssPresentationInvalidation{element->serial, feature, next});
             r->invalidations.data[head].next = at;
         }
     }
@@ -4818,8 +4855,7 @@ void markStructureReaders(PrCssPresentation* r, PrDomNode* node) {
 
 // Adds the features by which the descendants of `element` are restyled to the update's features.
 void pushFeatures(PrCssPresentation* r, const PrDomElement* element) {
-    uint32_t hash = prHashPointer(element, 0);
-    uint32_t head = firstInvalidation(r, element, hash);
+    uint32_t head = firstInvalidation(r, element);
     for (uint32_t i = head; i != kHashMissing; i = r->invalidations.data[i].next)
         r->features.push(r->invalidations.data[i].feature);
 }
@@ -5557,8 +5593,10 @@ void dropPrefetch(PrCssPresentation* r) {
 
 // Returns the style that a prefetch computed for `element` under `parentStyle`, or null if there is none. The walk
 // takes prefetched styles in tree order. A style computed under a different parent style is dropped, and the walk
-// computes the element's style itself. This happens if the parent presents an animation, which the cascade does not.
-// The walk takes an element's style only after its parent's, so the parent style that a prefetch read is still held. A
+// computes the element's style itself. This happens if the parent presents an animation, which the cascade does not,
+// and then to the parent's descendants, which were computed under the dropped style. The walk takes an element's style
+// only after its parent's, so the parent style that a prefetch read is still held if the walk took it, and then its
+// address tells whether the walk's parent style is the same. A dropped style may be freed and its address reused. A
 // prefetch computes no element's place in the top layer, whose ancestors' styles decide whether it renders there
 // (layerHolds), and so the style of an element that the top layer holds is dropped too.
 const CssComputedStyle* PR_NULLABLE takePrefetched(PrCssPresentation* r, const PrDomElement* element,
@@ -5572,12 +5610,15 @@ const CssComputedStyle* PR_NULLABLE takePrefetched(PrCssPresentation* r, const P
     ++r->prefetchNext;
     const CssComputedStyle* style = next.style;
     *generating = next.generating;
-    if (next.parentStyle != parentStyle || (element->document->topLayer.count != 0 && domTopLayerContains(element))) {
+    bool parentTaken = next.parent == kHashMissing || r->prefetched.data[next.parent].taken;
+    if (!parentTaken || next.parentStyle != parentStyle ||
+            (element->document->topLayer.count != 0 && domTopLayerContains(element))) {
         cssComputedStyleRelease(style);
         style = nullptr;
     } else {
         ++r->accrued.elementsStyledAhead;
     }
+    next.taken = style != nullptr;
     if (r->prefetchNext == r->prefetched.count) {
         r->prefetched.clear();
         r->prefetchNext = 0;
@@ -5773,8 +5814,18 @@ void prefetch(PrCssPresentation* r, PrDomElement* element, const CssComputedStyl
             (r->features.count != 0 && carries(e, r->features.data, r->features.count));
         const RawArray<uint32_t>* matched = !own && entry != kHashMissing ? cachedMatches(r, entry) : nullptr;
         bool below = above || (e->pending & (DomStyleFlag_Subtree | DomStyleFlag_Features)) != 0;
-        r->prefetched.push(
-            CssPresentationPrefetch{e, parent, 0, nullptr, nullptr, entry, matched, below, kGeneratingUnknown});
+        r->prefetched.push(CssPresentationPrefetch{
+            .element = e,
+            .parent = parent,
+            .end = 0,
+            .style = nullptr,
+            .parentStyle = nullptr,
+            .entry = entry,
+            .matched = matched,
+            .rematch = below,
+            .taken = false,
+            .generating = kGeneratingUnknown,
+        });
         open.push(r->prefetched.count - 1);
         if (defers && entry != kHashMissing && r->entries.data[entry].style != nullptr)
             skip = defersContents(e, r->entries.data[entry].style);
@@ -6456,6 +6507,7 @@ void applyGenerated(PrCssPresentation* r, CssPresentationEntry& entry) {
 // marker it is.
 CssPresentationPseudo* createPseudo(PrDomNode* parent, CssPseudo which) {
     CssPresentationPseudo* pseudo = allocZeroed<CssPresentationPseudo>();
+    pseudo->serial = domNewSerial();
     pseudo->type = DomTargetType_PseudoElement;
     pseudo->flags = DomNodeFlag_OwnedOutside;
     pseudo->document = parent->document;
@@ -7073,8 +7125,6 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     bool replaced = traits.kind == CssBoxKind_Replaced;
     bool semiReplaced = traits.kind == CssBoxKind_Button || traits.kind == CssBoxKind_TextField;
     bool childBox = (box && !replaced && traits.kind != CssBoxKind_LineBreak) || contents;
-    // A text control's children are its default value, which its ::field-content shows, and they have no boxes.
-    bool nodeBoxes = childBox && traits.kind != CssBoxKind_TextField;
     bool boxChanged = false;
     bool made = false;
     // The parent reconciles whether its box holds this element's children's boxes in the element's place.
@@ -7164,7 +7214,7 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     // marked children have anything to do.
     bool every = children || checking || change != ParentChange_None || w.all || subtree;
     auto showsBox = [&](const PrDomNode* child) {
-        return nodeBoxes && ((traits.flags & CssBoxTraitFlag_ShowsOneChild) == 0 || child == traits.shownChild);
+        return childBox && showsChildBoxes(traits, child);
     };
     w.contained = inner;
     domFlatEach(element, [&](PrDomNode* child) PR_FORCE_INLINE_LAMBDA {
@@ -7173,7 +7223,7 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         if (PrDomElement* e = domElementFromNode(child)) {
             bool marked = e->pending != 0;
             uint32_t entry = cssPresentationNodeEntry(r, e);
-            bool unseen = entry == kHashMissing || (nodeBoxes && !r->entries.data[entry].boxed && made);
+            bool unseen = entry == kHashMissing || (showsBox(child) && !r->entries.data[entry].boxed && made);
             if (marked || unseen || checking || change != ParentChange_None || w.all || made || subtree)
                 children |= visitElement(w, e, style, change, subtree, childRematch, showsBox(child));
         } else if (domIsText(child)) {
@@ -8268,7 +8318,7 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
                     (content.kind == PrLayoutContentKind_Image &&
                         (content.image != picture || content.upright != drawing.oriented ||
                             !prTextureTimelineEqual(&content.timeline, &element->state->timeline))) ||
-                    content.kind == PrLayoutContentKind_DrawList || (content.kind == PrLayoutContentKind_Painter) != painted ||
+                    content.kind == PrLayoutContentKind_Picture || (content.kind == PrLayoutContentKind_Painter) != painted ||
                     (content.kind == PrLayoutContentKind_Painter && !domIsOuterSvg(element) &&
                         (content.painter.context != vector.context ||
                             content.revision != element->state->vectorRevision)))
@@ -8307,17 +8357,17 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
     };
     if (!pseudoSame(kMarkerPseudo) || !pseudoSame(kBeforePseudo) || !pseudoSame(kFieldContentPseudo))
         return false;
-    // A text control's children are its default value, which its ::field-content shows, and they have no boxes.
-    bool childBoxes = box && !isTextField(element);
+    CssBoxTraits traits = cssBoxTraits(element);
     DomFlatChildren children = domFlatChildren(element);
     while (PrDomNode* child = domFlatNext(children)) {
         PrDomElement* e = domElementFromNode(child);
+        bool shown = box && showsChildBoxes(traits, child);
         if (e != nullptr) {
-            if (!verifyElement(r, e, cached, childBoxes, rootFont, out, expected))
+            if (!verifyElement(r, e, cached, shown, rootFont, out, expected))
                 return false;
         } else if (!domIsText(child)) {
             continue;
-        } else if (childBoxes && prRawStringView(&static_cast<PrDomCharacterData*>(child)->data).size != 0 &&
+        } else if (shown && prRawStringView(&static_cast<PrDomCharacterData*>(child)->data).size != 0 &&
                 layoutNodeOf(r, child) == kPrLayoutNodeNone) {
             return differs(out, child, "the text node should generate a box and has none");
         }
@@ -8411,6 +8461,11 @@ bool verifySvgs(PrCssPresentation* r, Difference* out) {
     return true;
 }
 
+// Returns a version that no presentation has had (CssPresentation::version).
+uint64_t newVersion() {
+    static Atomic<uint64_t> versions;
+    return versions.fetchAddRelaxed(1) + 1;
+}
 // Starts loading the faces that text requested, and brings the presentation's font set up to date with the document's
 // fonts (css-fonts-4/#font-face-rule, css-font-loading-3/#font-face-load). The document's fonts are the CSS-connected
 // faces of its sheets and the faces added to its FontFaceSet. The set holds each face as pending until it loads. Then
@@ -8598,6 +8653,15 @@ void setCounterTexts(void* PR_NULLABLE context, CssPresentationPseudo* pseudo, c
         queueBox(r, at, CssPresentationBoxOp_Content);
 }
 
+// Returns a hash of what the counter styles of the document's tree and of each shadow tree hold, which differs if a
+// rule changed in place or was replaced, at any address. The shadow trees are named by their serials.
+uint64_t counterStylesHash(const CssRuleSet& rules) {
+    uint64_t hash = rules.counterStyles.hash;
+    for (const CssTreeCounterStyles& tree : rules.treeCounterStyles)
+        hash = prHashMixKeys(prHashMixKeys(hash, tree.tree->serial), tree.styles->hash);
+    return hash;
+}
+
 // Notes that the document's counter styles changed, which changes the text of every counter and marker. The next pass
 // starts at the root, and makes every marker string again.
 void counterStylesChanged(PrCssPresentation* r) {
@@ -8757,8 +8821,10 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent) {
     if (r->restyleAll || r->rulesStale) {
         RawArray<CssTreeSheets> trees;
         treeSheets(r->document, trees);
-        RawArray<CssFiledCounterStyle> counterStyles;
-        counterStyles.append(r->rules.counterStyleRules.span());
+        // The counter styles are compared by what they hold: a rule that a script changed keeps its address, and a rule
+        // that replaced a freed one may take its address.
+        uint64_t counterStyles = counterStylesHash(r->rules);
+        uint64_t palettes = r->rules.palettes.hash;
         RawArray<CssTreeFamily> families;
         for (const CssTreeFamily& family : r->rules.treeFamilies)
             families.push(CssTreeFamily{family.tree, prRawStringClone(&family.family)});
@@ -8769,11 +8835,15 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent) {
         for (CssTreeFamily& family : families)
             prRawStringReset(&family.family);
         families.reset();
-        const RawArray<CssFiledCounterStyle>& now = r->rules.counterStyleRules;
-        if (now.count != counterStyles.count ||
-                !prMemEquals(now.data, counterStyles.data, now.count * sizeof(CssFiledCounterStyle)))
+        if (counterStylesHash(r->rules) != counterStyles)
             counterStylesChanged(r);
-        counterStyles.reset();
+        // The text fonts of every box take their palettes again.
+        for (uint32_t i = 0; r->rules.palettes.hash != palettes && i < r->entries.count; ++i) {
+            if (r->entries.data[i].node != nullptr) {
+                r->entries.data[i].reprojectPending = true;
+                mark(const_cast<PrDomNode*>(r->entries.data[i].node), DomStyleFlag_Self);
+            }
+        }
     }
     r->extent = extent;
     r->changed = false;
@@ -8811,7 +8881,7 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent) {
     r->document->pending = 0;
     takeWalkReads(r);
     r->layoutStale = true;
-    ++r->version;
+    r->version = newVersion();
     // The CSS animations that name a timeline find it among the elements that are styled, as content that a restyle has
     // yet to take in is not yet rendered, and the targets of those that took another timeline are styled again on it.
     if (cssAnimateResolveTimelines(r))
@@ -10434,11 +10504,10 @@ void cssPresentationUpdateStyle(PrCssPresentation* presentation) {
 }
 
 void cssPresentationComputedBlock(PrCssPresentation* presentation, const PrDomElement* element, CssPseudo pseudo,
-        CssDeclarationBlock* out, const void* PR_NULLABLE* PR_NONNULL filler, uint64_t* version) {
+        CssDeclarationBlock* out, uint64_t* version) {
     cssPresentationFlush(presentation);
-    if (*filler == presentation && *version == presentation->version)
+    if (*version == presentation->version)
         return;
-    *filler = presentation;
     *version = presentation->version;
     uint32_t at = cssPresentationNodeEntry(presentation, element);
     PrTextBuffer text{};
@@ -10579,6 +10648,7 @@ using namespace pr_impl;
 
 PrCssPresentation* prCssPresentationCreate(const PrCssPresentationDesc* desc) {
     PrCssPresentation* r = allocZeroed<PrCssPresentation>();
+    r->version = newVersion();
     r->embedding = desc->embedding;
     r->document = desc->document;
     domDocumentRetain(r->document);
@@ -10672,6 +10742,7 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     r->svgNotes.reset();
     r->entries.reset();
     r->free.reset();
+    r->entrySerials.reset();
     cssPresentationDetach(r, r->document);
     // The text fonts read the document's set. The tree, whose font groups refer to the text fonts, is destroyed first.
     // Its compositing groups refer to the references' sources too.

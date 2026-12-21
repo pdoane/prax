@@ -3,7 +3,6 @@
 #include "pr/array.h"
 #include "pr/css.h"
 #include "pr/dom_xml.h"
-#include "pr/draw_commands.h"
 #include "pr/float.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -15,6 +14,7 @@
 #include "dom/src/dom_node.h"
 #include "svg/src/svg_document.h"
 #include "svg/src/svg_font.h"
+#include "svg/tests/svg_fixture.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -33,10 +33,6 @@ PrDomDocument* parse(PrStringView source) {
     return document;
 }
 
-PrSvgElement* rootOf(PrDomDocument* document) {
-    return prSvgElementQuery(prDomElementAsEventTarget(prDomDocumentElement(document)));
-}
-
 // A font with 1000 units per em whose glyphs are 100-unit squares: `a`, then the ligature `ab` that its order hides,
 // `b`, a French `c` before an English one, and kerning between `a` and `b`.
 constexpr const char* kFont = "<font horiz-adv-x='500'><font-face font-family='Squares' units-per-em='1000'/>"
@@ -53,21 +49,14 @@ String svgOf(PrStringView text) {
 
 // Renders the document and returns the bounds of the paths it draws, and their count.
 PrRect renderedPath(PrStringView source, uint32_t* paths) {
-    PrDomDocument* document = parse(source);
-    PrDrawList* list = prDrawListCreate();
-    prSvgElementDraw(rootOf(document), PrVec2{100, 100}, nullptr, list);
+    Drawing drawing(source);
     PrRect bounds{};
     *paths = 0;
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (commands[i].kind != PrDrawCommandKind_Path)
-            continue;
-        PrRect path = prPathTightBounds(commands[i].path);
+    for (const Drawn* drawn : drawing.of(DrawnKind_Path)) {
+        PrRect path = prPathTightBounds(drawn->path);
         bounds = *paths == 0 ? path : prRectUnion(bounds, path);
         ++*paths;
     }
-    prDrawListRelease(list);
-    prDomDocumentRelease(document);
     return bounds;
 }
 
@@ -78,11 +67,6 @@ PrSvgElement* byId(PrDomDocument* document, const char* id) {
     REQUIRE(prCssNodeQuerySelector(prDomDocumentAsNode(document), selector, &element) == PrStatus_Ok);
     REQUIRE(element != nullptr);
     return prSvgElementQuery(prDomElementAsEventTarget(element));
-}
-
-bool near(PrRect a, PrRect b) {
-    auto close = [](float x, float y) { return x - y < 1e-3f && y - x < 1e-3f; };
-    return close(a.left, b.left) && close(a.top, b.top) && close(a.right, b.right) && close(a.bottom, b.bottom);
 }
 
 // The text with the ID `t` of a document of `body`, set in Squares at a font size of ten.
@@ -130,19 +114,12 @@ struct PaintedPath {
 
 // Renders the document of `source` and returns the paths that it paints, in order.
 Array<PaintedPath> paintedPaths(PrStringView source) {
-    PrDomDocument* document = parse(source);
-    PrDrawList* list = prDrawListCreate();
-    prSvgElementDraw(rootOf(document), PrVec2{200, 100}, nullptr, list);
+    Drawing drawing(source, PrVec2{200, 100});
     Array<PaintedPath> paths;
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (commands[i].kind != PrDrawCommandKind_Path)
-            continue;
-        bool red = prFloat16ToFloat(commands[i].color.r) > 0.5f && prFloat16ToFloat(commands[i].color.g) < 0.5f;
-        paths.push(PaintedPath{prPathTightBounds(commands[i].path), red});
+    for (const Drawn* drawn : drawing.of(DrawnKind_Path)) {
+        bool red = drawn->color.r > 0.5f && drawn->color.g < 0.5f;
+        paths.push(PaintedPath{prPathTightBounds(drawn->path), red});
     }
-    prDrawListRelease(list);
-    prDomDocumentRelease(document);
     return paths;
 }
 
@@ -305,26 +282,11 @@ TEST_CASE("a textArea breaks its text into lines a font size apart that fit its 
 
 TEST_CASE("a glyph's child elements draw it in font units with y up") {
     String source = svgOf("<text font-family='Squares' font-size='10' x='5' y='20'>ad</text>");
-    PrDomDocument* document = parse(source);
-    PrDrawList* list = prDrawListCreate();
-    prSvgElementDraw(rootOf(document), PrVec2{100, 100}, nullptr, list);
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    PrAffine2 transform{};
-    PrRect rect{};
-    uint32_t rects = 0;
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (commands[i].kind == PrDrawCommandKind_PushTransformAffine2)
-            transform = prAffine2FromDAffine2(commands[i].affine);
-        if (commands[i].kind == PrDrawCommandKind_Rect) {
-            rect = prAffine2MapRect(transform, commands[i].rect);
-            ++rects;
-        }
-    }
+    Drawing drawing(source);
+    Array<const Drawn*> rects = drawing.of(DrawnKind_Rect);
     // The `d` is a half-em after `a`. Its rectangle is 100 units across and 200 up from the baseline.
-    CHECK(rects == 1);
-    CHECK(near(rect, PrRect{10, 18, 11, 20}));
-    prDrawListRelease(list);
-    prDomDocumentRelease(document);
+    REQUIRE(rects.count() == 1);
+    CHECK(near(rects[0]->bounds, PrRect{10, 18, 11, 20}));
 }
 
 TEST_CASE("a baseline of the font aligns with the pen, and baseline-shift moves an element's") {
@@ -358,21 +320,14 @@ TEST_CASE("text shapes across the elements that change nothing that shaping read
     auto positions = [&](const char* body, uint32_t* runs) {
         String source = format("<svg xmlns='http://www.w3.org/2000/svg'><text font-family='Noto Sans' "
             "font-size='40' x='10' y='50'>{}</text></svg>", body);
-        PrDomDocument* document = parse(source);
-        PrDrawList* list = prDrawListCreate();
-        prSvgElementDraw(rootOf(document), PrVec2{200, 100}, &options, list);
+        Drawing drawing(source, PrVec2{200, 100}, &options);
         Array<float> xs;
         *runs = 0;
-        const PrDrawCommand* commands = prDrawListCommands(list);
-        for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-            if (commands[i].kind != PrDrawCommandKind_Glyphs)
-                continue;
+        for (const Drawn* drawn : drawing.of(DrawnKind_Glyphs)) {
             ++*runs;
-            for (uint32_t g = 0; g < commands[i].glyphs->glyphCount; ++g)
-                xs.push(commands[i].glyphs->glyphs[g].position.x);
+            for (uint32_t g = 0; g < drawn->glyphs->glyphCount; ++g)
+                xs.push(drawn->glyphs->glyphs[g].position.x);
         }
-        prDrawListRelease(list);
-        prDomDocumentRelease(document);
         return xs;
     };
     uint32_t whole = 0;
@@ -400,23 +355,17 @@ TEST_CASE("text in the host's fonts is shaped, and a generic family is the set's
     PrSvgDrawOptions options{};
     options.fonts = set;
     options.shaper = prTextBuiltinCreate();
-    PrDomDocument* document = parse("<svg xmlns='http://www.w3.org/2000/svg'><text font-family='Missing, sans-serif'"
-        " font-size='20' x='10' y='30'>Hello</text></svg>");
-    PrDrawList* list = prDrawListCreate();
-    prSvgElementDraw(rootOf(document), PrVec2{100, 100}, &options, list);
+    Drawing drawing("<svg xmlns='http://www.w3.org/2000/svg'><text font-family='Missing, sans-serif'"
+        " font-size='20' x='10' y='30'>Hello</text></svg>", PrVec2{100, 100}, &options);
     const PrFontGlyphRun* run = nullptr;
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i)
-        if (commands[i].kind == PrDrawCommandKind_Glyphs)
-            run = commands[i].glyphs;
+    for (const Drawn* drawn : drawing.of(DrawnKind_Glyphs))
+        run = drawn->glyphs;
     REQUIRE(run != nullptr);
     CHECK(run->glyphCount == 5);
     CHECK(run->size == 20.0f);
     CHECK(run->glyphs[0].position.x == 10.0f);
     CHECK(run->glyphs[0].position.y == 30.0f);
     CHECK(run->glyphs[4].position.x > run->glyphs[0].position.x);
-    prDrawListRelease(list);
-    prDomDocumentRelease(document);
     prTextShaperDestroy(options.shaper);
     prFontSetDestroy(set);
 }
@@ -430,23 +379,16 @@ TEST_CASE("characters of different text chunks do not join") {
     prFontRelease(font);
     PrSvgDrawOptions options{};
     options.fonts = set;
-    // Returns the glyphs that `content` draws, in the order of the draw list.
+    // Returns the glyphs that `content` draws, in the order of the picture.
     auto glyphsOf = [&](const char* content) {
         String source = format("<svg xmlns='http://www.w3.org/2000/svg'><text font-family='Noto Sans Arabic'"
             " font-size='20' x='10' y='30'>{}</text></svg>", content);
-        PrDomDocument* document = parse(source);
-        PrDrawList* list = prDrawListCreate();
-        prSvgElementDraw(rootOf(document), PrVec2{100, 100}, &options, list);
+        Drawing drawing(source, PrVec2{100, 100}, &options);
         Array<uint32_t> ids;
-        const PrDrawCommand* commands = prDrawListCommands(list);
-        for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-            if (commands[i].kind != PrDrawCommandKind_Glyphs)
-                continue;
-            for (uint32_t g = 0; g < commands[i].glyphs->glyphCount; ++g)
-                ids.push(commands[i].glyphs->glyphs[g].id);
+        for (const Drawn* drawn : drawing.of(DrawnKind_Glyphs)) {
+            for (uint32_t g = 0; g < drawn->glyphs->glyphCount; ++g)
+                ids.push(drawn->glyphs->glyphs[g].id);
         }
-        prDrawListRelease(list);
-        prDomDocumentRelease(document);
         return ids;
     };
     // Two behs in one chunk join, as an initial and a final form. The x of the second starts a chunk, and each is then
@@ -780,12 +722,12 @@ TEST_CASE("startOffset is in the units of the target's pathLength, and a percent
 
 TEST_CASE("method stretch bends a glyph's outline onto the path") {
     // A square glyph on a quarter circle: its outline's points stay on the circle's normals, so the outline's bounds
-    // are not a turned square's.
+    // are not a turned square's. The circle lies within the viewport, so that the glyph draws in both.
     uint32_t paths = 0;
     PrRect bent = renderedPath(svgOf("<text font-family='Squares' font-size='100'><textPath "
-        "path='M 0 100 A 100 100 0 0 1 100 0' method='stretch'>a</textPath></text>"), &paths);
+        "path='M 20 100 A 80 80 0 0 1 100 20' method='stretch'>a</textPath></text>"), &paths);
     PrRect turned = renderedPath(svgOf("<text font-family='Squares' font-size='100'><textPath "
-        "path='M 0 100 A 100 100 0 0 1 100 0'>a</textPath></text>"), &paths);
+        "path='M 20 100 A 80 80 0 0 1 100 20'>a</textPath></text>"), &paths);
     CHECK(paths == 1);
     CHECK_FALSE(near(bent, turned));
 }

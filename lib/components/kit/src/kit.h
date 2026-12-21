@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "pr/draw_picture.h"
 #include "pr/hash.h"
 #include "pr/hash_index.h"
 #include "pr/kit.h"
@@ -409,6 +410,10 @@ PrVec2 kitExtent(const PrKit& kit, PrLayoutNode node);
 
 // Returns the height in px of a control of `size`.
 float kitControlHeight(PrKitControlSize size);
+
+// Begins a picture with the kit's recorder (PrKit::recorder), which it makes at its first use, and returns the
+// recorder. The caller finishes the picture before it begins another.
+PrDrawRecorder* kitRecorderBegin(PrKit& kit);
 
 } // namespace pr_impl
 

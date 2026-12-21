@@ -47,9 +47,10 @@ namespace {
 // The number of cards in the page by default.
 constexpr uint32_t kDefaultCards = 100;
 
-// The viewport that the page is laid out in, and the narrower viewport that the resize case alternates with it.
-constexpr PrLayoutVec kViewport{{1024 * kPrLayoutUnitsPerPx}, {768 * kPrLayoutUnitsPerPx}};
-constexpr PrLayoutVec kNarrowViewport{{1000 * kPrLayoutUnitsPerPx}, {768 * kPrLayoutUnitsPerPx}};
+// The page's viewport, in CSS pixels, and the narrower viewport that the resize case alternates with it. The page is
+// laid out in its viewport, as a script's query brings it up to date.
+constexpr PrVec2 kViewport{1024, 768};
+constexpr PrVec2 kNarrowViewport{1000, 768};
 
 // The size in bytes of each piece that a chunked load delivers.
 constexpr uint32_t kChunk = 4096;
@@ -98,14 +99,20 @@ struct Work {
     PrDomElement* middleText;
     PrDomElement* scroller;
     PrDomElement* added;
-    PrLayoutVec viewport;
+    PrLayoutVec viewport;           // the page's viewport, which setViewport keeps
     bool flip;
     bool narrowed;                  // true while the viewport is narrow; only the resize case sets it
     PrCssPresentationStats styled;  // the statistics of the last frame's update
     PrLayoutTreeStats laid;
 };
 
-// Runs a frame: brings the presentation up to date in the viewport, and records its scene.
+// Sets the page's viewport, in CSS pixels, which the frames lay it out in.
+void setViewport(Work* w, PrVec2 viewport) {
+    prHtmlPageSetViewport(w->page, viewport);
+    w->viewport = prLayoutVecFromPx(viewport);
+}
+
+// Runs a frame: brings the presentation up to date in the page's viewport, and records its scene.
 void frame(Work* w) {
     bool changed = prHtmlPresentationUpdate(w->presentation, w->viewport);
     PrLayoutTree* tree = prCssPresentationTree(w->presentation);
@@ -214,7 +221,7 @@ constexpr Case kCases[] = {
         "frame resize",
         [](Work* w) {
             w->narrowed = !w->narrowed;
-            w->viewport = w->narrowed ? kNarrowViewport : kViewport;
+            setViewport(w, w->narrowed ? kNarrowViewport : kViewport);
         },
     },
 };
@@ -254,6 +261,7 @@ void load(PrTextFont* font, PrTextShaper* shaper, PrStringView document, Harness
     host.font = font;
     host.shaper = shaper;
     PrHtmlPage* page = prHtmlPageCreate(&host);
+    prHtmlPageSetViewport(page, kViewport);
     HarnessCounters started = harnessCounters();
     bool framed = false;
     prHtmlPageBeginLoad(page, "about:blank", nullptr);
@@ -268,7 +276,7 @@ void load(PrTextFont* font, PrTextShaper* shaper, PrStringView document, Harness
         while (prDomAgentNextTaskDelay(agent) == 0 && prDomAgentRunTask(agent)) {
         }
         if (!prHtmlPageIsRenderBlocked(page)) {
-            prHtmlPresentationUpdate(presentation, kViewport);
+            prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(kViewport));
             const PrLayoutScene* scene = prLayoutTreeScene(prCssPresentationTree(presentation));
             prLayoutSceneRelease(scene);
             if (!framed)
@@ -324,8 +332,8 @@ int main(int argc, char** argv) {
     host.font = font;
     host.shaper = shaper;
     Work work = {};
-    work.viewport = kViewport;
     work.page = prHtmlPageCreate(&host);
+    setViewport(&work, kViewport);
     prHtmlPageLoad(work.page, prTextBufferView(&document), "about:blank", nullptr);
     work.presentation = prHtmlPagePresentation(work.page);
     work.document = prHtmlWindowDocument(prHtmlPageWindow(work.page));

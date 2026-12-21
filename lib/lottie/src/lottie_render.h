@@ -1,10 +1,10 @@
-// Drawing a Lottie animation into a draw list, and the render state that compositions, layers and shape contents share.
+// Recording a Lottie animation into a picture, and the render state that compositions, layers and shape contents share.
 //
 // lottie-spec - https://lottie.github.io/lottie-spec/
 
 #pragma once
 
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/path.h"
 #include "pr/raw_array.h"
 #include "pr/vec.h"
@@ -87,7 +87,13 @@ struct LottieShapeStep {
 // The state of one draw of an animation.
 struct LottieRender {
     const LottieAnimation* a;
-    PrDrawList* list;
+    PrDrawRecorder* recorder;          // the recorder of the picture being recorded
+
+    // The recorders of the pictures recorded inside the render's, such as mattes and masks, by depth: `recorders` holds
+    // the first `depth` of them in use, and idle ones past them.
+    RawArray<PrDrawRecorder*> recorders;
+    uint32_t depth;
+
     RawArray<uint32_t> comps;           // compositions of the precomps being drawn, innermost last
     uint32_t instances;                 // number of layers drawn inside precomps so far
     PrAffine2 toRoot;                   // from the drawing space to the root composition's space
@@ -118,8 +124,8 @@ constexpr uint32_t kLottieMaxInstances = 100000;
 // The control point distance of a quarter circle's cubic, for a radius of one: 4/3 (sqrt(2) - 1).
 constexpr float kLottieQuarterArc = 0.55228475f;
 
-// Begins a render of the animation into `list`. lottieRenderReset frees what the render holds.
-void lottieRenderInit(LottieRender& r, const LottieAnimation& a, PrDrawList* list);
+// Begins a render of the animation into `recorder`. lottieRenderReset frees what the render holds.
+void lottieRenderInit(LottieRender& r, const LottieAnimation& a, PrDrawRecorder* recorder);
 void lottieRenderReset(LottieRender& r);
 
 // Draws composition `comp` at `frame`, in the composition's own time, clipped to its size. `extent` is the size that

@@ -19,7 +19,6 @@
 #include "pr/dom.h"
 #include "pr/draw.h"
 #include "pr/draw_filter.h"
-#include "pr/draw_list.h"
 #include "pr/hash_index.h"
 #include "pr/path.h"
 #include "pr/raw_array.h"
@@ -427,8 +426,8 @@ struct SvgMask {
     bool userSpace;             // maskUnits is userSpaceOnUse
     bool contentBoundingBox;    // maskContentUnits is objectBoundingBox
     SvgLengthPercentage x, y, width, height;
-    PrDrawMaskMode mode;        // mask-type, which a mask-mode of match-source uses
-    PrColorSpace space;         // the space that luminance is computed in, which the mask's color-interpolation gives
+    PrDrawMaskMode mode;       // mask-type, which a mask-mode of match-source uses
+    PrColorSpace space;        // the space that luminance is computed in, which the mask's color-interpolation gives
 
     // A group of the children, which no node holds, or kSvgNodeNone for a mask with no style. The children inherit from
     // the mask, not from what it masks. The group takes the mask element's own clip-path and mask, and not its opacity,

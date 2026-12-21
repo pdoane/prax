@@ -34,7 +34,9 @@
 #include "pr/html_page.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
+#include "pr/task_select.h"
 #include "pr/text_builtin.h"
+#include "pr/thread.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_textures.h"
@@ -55,8 +57,8 @@ using page_host::PageHost;
 
 namespace {
 
-// The viewport that the page is laid out in, which is the size that a window starts with, and the narrower viewport
-// that a resize alternates with.
+// The page's viewport, which is the size that a window starts with, and the narrower viewport that a resize alternates
+// with. The page is laid out in its viewport, as a script's query brings it up to date.
 constexpr PrVec2 kViewport = {800, 600};
 constexpr PrVec2 kNarrowViewport = {640, 600};
 
@@ -134,7 +136,7 @@ void frame(PrHtmlPage* page, bool verify, const char* step, Totals* totals, PrVe
     PrCssPresentation* presentation = prHtmlPagePresentation(page);
     prHtmlPageSetViewport(page, viewport);
     HarnessCounters started = harnessCounters();
-    bool changed = prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(viewport));
+    bool changed = prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(prHtmlPageLayoutExtent(page)));
     HarnessCounters updated = harnessCounters();
     PrLayoutTree* tree = prCssPresentationTree(presentation);
     const PrLayoutScene* scene = prLayoutTreeScene(tree);
@@ -239,11 +241,17 @@ int main(int argc, char** argv) {
         return 2;
     }
     std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> shaper(prTextBuiltinCreate(), prTextShaperDestroy);
+    // The threads that restyles share with the loop's thread, which outlive the host.
+    uint32_t cores = prThreadHardwareCount();
+    std::unique_ptr<PrTaskPool, decltype(&prTaskPoolDestroy)> workers(
+        cores > 1 ? prTaskPoolCreate(PrTaskPoolBackend_Default, cores - 1) : nullptr, prTaskPoolDestroy);
     PageHost host(shaper.get(), nullptr);
+    host.setWorkers(workers.get());
     // The pages' images draw. They are realized in memory when they are first drawn.
     host.setTextures(harnessMemoryTextures());
     if (restyleThreads >= 0)
         host.setRestyleThreads(uint32_t(restyleThreads));
+    host.setViewport(kViewport);
     host.disableScripts();
     host.useVirtualTime();
     std::string url;

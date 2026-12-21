@@ -12,6 +12,7 @@
 #include "pr/image_select.h"
 #include "pr/string_ops.h"
 
+#include "html/src/html_page.h"
 #include "html/tests/support/html_test_fetch.h"
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/html_host.h"
@@ -164,6 +165,18 @@ String iconUrl(PrImageCodecSet* PR_NULLABLE images, PrStringView source, PrStrin
 } // namespace pr_impl
 
 using namespace pr_impl;
+
+TEST_CASE("no page takes the embed id of an earlier one, even at its address, and every id has its top bit set") {
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    PrHtmlPage* first = prHtmlPageCreate(&host);
+    uint64_t id = htmlPageEmbed(first);
+    CHECK((id >> 63) == 1);
+    prHtmlPageDestroy(first);
+    PrHtmlPage* second = prHtmlPageCreate(&host);
+    CHECK(htmlPageEmbed(second) != id);
+    CHECK((htmlPageEmbed(second) >> 63) == 1);
+    prHtmlPageDestroy(second);
+}
 
 TEST_CASE("the host loads resolved URLs and executes source with its location") {
     struct State {

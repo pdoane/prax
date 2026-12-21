@@ -1,6 +1,7 @@
 // Document semantics: what a document's content means, as a semantic tree (pr/semantic.h) whose keys are the document's
 // nodes, which the marks of its painted content carry (prHtmlViewSetMarking), and the actions that its nodes do as a
-// user's input would.
+// user's input would. A node's key is a number that no other node of the process has had, so a key read before its node
+// went names no node later.
 
 #pragma once
 
@@ -41,8 +42,8 @@ void prHtmlSemanticsAppend(PrHtmlPage* page, PrSemanticTree* tree, PrSemanticNod
 // of the element; a focus focuses it; a new value focuses it, selects all of its text and types `value` over it; an
 // increment or a decrement presses the up or the down arrow in it; and a scroll into view scrolls it into the viewport.
 // The input is dispatched during the call, as events of `time`, on the clock that the application's events carry
-// (prAppClock). Returns false if no element of the document has the key, or the element is disabled, or an action at
-// its middle finds the middle outside the viewport.
+// (prAppClock). Returns false if no element of the document has the key, as none has once the element that had it is
+// gone, or the element is disabled, or an action at its middle finds the middle outside the viewport.
 bool prHtmlSemanticsAct(PrHtmlPage* page, PrHtmlView* view, uint64_t key, PrSemanticActionFlags action, PrStringView value,
     PrClockTime time);
 

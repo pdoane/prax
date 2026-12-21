@@ -1639,7 +1639,7 @@ PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex n
                 // otherwise than by its content decides the block-axis scrollbar. The content's layout may have grown
                 // the nodes (layoutStyleContents), so the node is found again.
                 LayoutTreeNode& n = tree->nodes.data[node];
-                bool again = n.scrollbarsLayout == tree->layoutParity;
+                bool again = n.scrollbarsLaidOut;
                 if (!again) {
                     PrLayoutScrollFlags start = layoutStartScrollbars(tree, node, *box);
                     tree->resettled.push(LayoutScrollbarStart{layoutNodeName(tree, node), start});
@@ -1651,7 +1651,7 @@ PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex n
                     inlineBars = PrLayoutScrollFlags(inlineBars | (hint & inlineAxis));
                 PrLayoutScrollFlags blockBar = PrLayoutScrollFlags((contentSized ? hint : overflowed) & blockAxis);
                 n.scrollbars = PrLayoutScrollFlags(inlineBars | blockBar) & 3u;
-                n.scrollbarsLayout = tree->layoutParity;
+                n.scrollbarsLaidOut = true;
             }
             return result;
         }

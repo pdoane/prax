@@ -1,13 +1,12 @@
 // Tests of the semantic trees that a pane's panel lists (semantics.h), of the documents that the viewer loads
 // (documents.h).
 
-#include "pr/draw_list.h"
-
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/wait.h"
-#include "tools/viewer/documents.h"
 #include "tools/viewer/semantics.h"
+#include "tools/viewer/tests/viewer_fixture.h"
 
 #include "tools/harness/test.h"
 
@@ -32,18 +31,6 @@ std::filesystem::path pageFile(const char* name, const char* html) {
     return path;
 }
 
-// Runs the page and draws it in a 600 by 800 viewport, as the viewer's frames do, until it has loaded.
-void drawLoaded(Loaded& page) {
-    PrDrawList* list = prDrawListCreate();
-    waitUntil([&] {
-        update(page, 0);
-        prDrawListClear(list);
-        draw(page, list, 600, 800, prAppDisplayDefault(), prAppUserPreferencesDefault());
-        return loaded(page);
-    });
-    prDrawListRelease(list);
-}
-
 // Returns the first node of the tree in `role`.
 PrSemanticNode find(const PrSemanticTree* tree, PrSemanticRole role) {
     PrSemanticQuery query{.role = role, .name = PrStringView{}};
@@ -58,8 +45,8 @@ const char* kPage = "<title>Semantics</title><style>body { margin: 0 } h1 { marg
 } // namespace
 
 TEST_CASE("a page offers its document's tree, with bounds in the viewport, and a point finds the node there") {
-    std::shared_ptr<Loaded> page =
-        load(fileSource(pageFile("viewer-semantics.html", kPage)), TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> page = load(fileSource(pageFile("viewer-semantics.html", kPage)), TextBackends{},
+        Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawLoaded(*page);
     SourceSemantics shown = semantics(*page);
     REQUIRE(shown);
@@ -109,7 +96,7 @@ TEST_CASE("a page's tree follows its scroll, and an action on a node acts on the
     std::shared_ptr<Loaded> page = load(fileSource(pageFile("viewer-semantics-scroll.html",
         "<style>body { margin: 0 } div { height: 2000px }</style><h1>Top</h1><div></div>"
             "<button onclick=\"document.title = 'pressed'\">Go</button>")),
-        TextBackends{}, Media_Screen, nullptr, nullptr);
+        TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawLoaded(*page);
     SourceSemantics before = semantics(*page);
     REQUIRE(before);
@@ -132,8 +119,8 @@ TEST_CASE("a PDF offers its own tree, where its pages show, and an animation non
     Source html = fileSource(pageFile("viewer-semantics-pdf.html", kPage));
     ConversionSettings settings{.media = Media_Print, .viewport = PrVec2{600, 800}};
     REQUIRE(convert(html, PrDrawWriterBackend_Pdf, settings, inMemory(), printed) == PrStatus_Ok);
-    std::shared_ptr<Loaded> pdf =
-        load(writtenSource(printed, PrDrawWriterBackend_Pdf, true), TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> pdf = load(writtenSource(printed, PrDrawWriterBackend_Pdf, true), TextBackends{},
+        Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawLoaded(*pdf);
     // The printed page is tagged, so its tree is its structure, below its document, which the page's title names. The
     // tree is the source's own, shared and placed where the pages show, not copied.
@@ -176,7 +163,7 @@ TEST_CASE("a PDF offers its own tree, where its pages show, and an animation non
     CHECK(placed.top == doctest::Approx(20 + title.top * 2));
     std::shared_ptr<Loaded> lottie = load(fileSource(pageFile("viewer-semantics.json",
         "{\"v\":\"5.7.0\",\"fr\":30,\"ip\":0,\"op\":30,\"w\":100,\"h\":100,\"layers\":[]}")),
-        TextBackends{}, Media_Screen, nullptr, nullptr);
+        TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     CHECK_FALSE(semantics(*lottie));
     SemanticOutline outline;
     outline.show(semantics(*lottie));

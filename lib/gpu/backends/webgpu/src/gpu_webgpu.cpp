@@ -42,6 +42,8 @@ extern "C" void prGpuWebgpuTextureWrite(uint32_t device, uint32_t id, uint32_t l
 extern "C" bool prGpuWebgpuSamplerCreate(uint32_t device, uint32_t id, const uint32_t* words);
 extern "C" bool prGpuWebgpuPipelineCreate(uint32_t device, uint32_t id, const uint32_t* words, uint32_t wordCount);
 extern "C" void prGpuWebgpuPipelineRelease(uint32_t device, uint32_t id);
+extern "C" uint32_t prGpuWebgpuPipelineState(uint32_t device, uint32_t id);
+extern "C" void prGpuWebgpuPipelineWait(uint32_t device, uint32_t id);
 extern "C" void prGpuWebgpuSubmit(uint32_t device, const uint32_t* words, uint32_t wordCount, const uint32_t* streams,
     uint32_t streamCount, uint64_t fence);
 extern "C" uint32_t prGpuWebgpuCanvasAttach(uint32_t device, const char* id, size_t idSize, bool transparent, uint32_t* format);
@@ -294,9 +296,12 @@ struct WebgpuResource {
     uint8_t* PR_NULLABLE shadow;
 };
 
-// A resource or a pipeline that was destroyed, kept until the device reaches `fence` with no command buffer open.
+// A resource or a pipeline that was destroyed, kept until every command buffer begun before `serial` has ended and the
+// device reaches `fence`, the last fence of the work that may use it: the work submitted before its destruction, and
+// the submissions of those command buffers.
 struct WebgpuRetired {
     uint32_t id;
+    uint64_t serial;                    // the serial of the first command buffer begun after the destruction
     PrGpuFence fence;
     bool pipeline;
 };
@@ -336,12 +341,14 @@ struct WebgpuDevice : GpuSharedDevice {
     RawArray<WebgpuBlock> spentBlocks;  // the blocks of submitted work, by the fences in `spentFences`
     RawArray<PrGpuFence> spentFences;
     RawArray<WebgpuDone> dones;         // in the order of their fences
-    uint32_t open;                      // the number of command buffers that are recording
+    RawArray<uint64_t> open;            // the serials of the command buffers that are recording
+    uint64_t serial;                    // the serial of the next command buffer
     PrGpuFence submitted;
     PrGpuFence reached;
 };
 
 struct WebgpuCommands : GpuSharedCommands {
+    uint64_t serial;                    // the order in which command buffers began
     RawArray<uint32_t> words;
     RawArray<WebgpuBlock> blocks;
     RawArray<WebgpuDone> dones;         // with a fence of zero until the submission gives it
@@ -407,36 +414,40 @@ uint32_t addResource(WebgpuDevice* d, const WebgpuResource& resource) {
     return id;
 }
 
-// Frees the retired resources that no work may use any more, and the ids that they held.
+// Frees a resource that no work uses any more, and its id.
+void freeResource(WebgpuDevice* d, uint32_t id) {
+    WebgpuResource& resource = d->resources[id];
+    prMemoryFree(resource.shadow);
+    resource = WebgpuResource{};
+    if (d->page != 0)
+        prGpuWebgpuResourceRelease(d->page, id);
+    d->resources.free(id);
+}
+
+// Frees the retired resources and pipelines that no work may use any more, and the ids that they held.
 void collect(WebgpuDevice* d) {
-    if (d->open != 0)
-        return;
+    uint64_t oldest = d->serial;
+    for (uint64_t serial : d->open)
+        oldest = serial < oldest ? serial : oldest;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < d->retired.count; ++i) {
         const WebgpuRetired& r = d->retired.data[i];
-        if (r.fence > d->reached) {
+        if (r.serial > oldest || r.fence > d->reached) {
             d->retired.data[kept++] = r;
-            continue;
-        }
-        if (r.pipeline) {
+        } else if (r.pipeline) {
             d->pipelines[r.id] = WebgpuPipeline{};
             if (d->page != 0)
                 prGpuWebgpuPipelineRelease(d->page, r.id);
             d->pipelines.free(r.id);
-            continue;
+        } else {
+            freeResource(d, r.id);
         }
-        WebgpuResource& resource = d->resources[r.id];
-        prMemoryFree(resource.shadow);
-        resource = WebgpuResource{};
-        if (d->page != 0)
-            prGpuWebgpuResourceRelease(d->page, r.id);
-        d->resources.free(r.id);
     }
     d->retired.count = kept;
 }
 
 void retire(WebgpuDevice* d, uint32_t id, bool pipeline = false) {
-    d->retired.push(WebgpuRetired{id, d->submitted + 1, pipeline});
+    d->retired.push(WebgpuRetired{id, d->serial, d->submitted, pipeline});
     collect(d);
 }
 
@@ -466,6 +477,7 @@ void destroyDevice(GpuSharedDevice* device) {
     d->samplers.reset();
     d->pipelines.reset();
     d->retired.reset();
+    d->open.reset();
     d->freeBlocks.reset();
     d->spentBlocks.reset();
     d->spentFences.reset();
@@ -797,12 +809,22 @@ PrStatus pipelineCreate(WebgpuDevice* d, const RawArray<uint32_t>& words, const 
     return PrStatus_Ok;
 }
 
+// The kinds of pipeline that gpu_webgpu.js's pipelineCreate makes, by the first of its words: a deferred one compiles
+// in the page's GPU process after its creation returns (createRenderPipelineAsync).
+enum : uint32_t {
+    PipelineKind_Graphics,
+    PipelineKind_Compute,
+    PipelineKind_Deferred,
+};
+typedef uint32_t PipelineKind;
+
 PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
         const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out) {
     RawArray<uint32_t> words;
-    words.push(0);
+    words.push(desc->deferred ? PipelineKind_Deferred : PipelineKind_Graphics);
     pushEntry(words, vertex);
     pushEntry(words, fragment);
+    words.append(desc->specialization.words, kPrGpuMaxSpecializationWords);
     words.push(desc->topology);
     words.push(desc->cull);
     words.push(desc->frontClockwise);
@@ -855,14 +877,24 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
 }
 
 PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary*, const PrGpuShaderEntry* compute,
-        PrStringView, PrGpuPipeline* out) {
+        const PrGpuSpecialization* specialization, PrStringView, PrGpuPipeline* out) {
     RawArray<uint32_t> words;
-    words.push(1);
+    words.push(PipelineKind_Compute);
     pushEntry(words, compute);
+    words.append(specialization->words, kPrGpuMaxSpecializationWords);
     PrStatus status = pipelineCreate(webgpuOf(device), words,
         WebgpuPipeline{.used = true, .compute = true, .groupSize = compute->groupSize}, out);
     words.reset();
     return status;
+}
+
+PrGpuPipelineState pipelineState(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    return PrGpuPipelineState(prGpuWebgpuPipelineState(webgpuOf(device)->page, pipeline.id));
+}
+
+// A program that suspends waits for the page to compile the pipeline, as it waits for fences.
+void pipelineWait(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    prGpuWebgpuPipelineWait(webgpuOf(device)->page, pipeline.id);
 }
 
 // Work recorded before the release may still use the pipeline, so its id is retired as a resource's is.
@@ -892,7 +924,9 @@ bool commandsBegin(PrGpuDevice* device, const PrGpuCommandsOptions* options, PrG
     WebgpuCommands* c = allocZeroed<WebgpuCommands>();
     static_cast<PrGpuCommands&>(*c) = kCommandsFunctions;
     c->device = device;
-    ++webgpuOf(device)->open;
+    WebgpuDevice* d = webgpuOf(device);
+    c->serial = d->serial++;
+    d->open.push(c->serial);
     *out = c;
     return true;
 }
@@ -912,7 +946,7 @@ void reach(WebgpuDevice* d, PrGpuFence fence, double seconds) {
         } else if (d->resources[spent].buffer.size == kBlockSize) {
             d->freeBlocks.push(spent);
         } else {
-            retire(d, spent);
+            freeResource(d, spent);
         }
     }
     d->spentBlocks.count = kept;
@@ -951,7 +985,12 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
         done.fence = fence;
         d->dones.push(done);
     }
-    --d->open;
+    // What was destroyed while the command buffer was recording waits for its work too.
+    for (uint32_t i = 0; i < d->retired.count; ++i) {
+        if (d->retired.data[i].serial > c->serial)
+            d->retired.data[i].fence = fence;
+    }
+    d->open.removeFirst(c->serial);
     c->words.reset();
     c->blocks.reset();
     c->dones.reset();
@@ -976,9 +1015,9 @@ void commandsCancel(PrGpuCommands* commands) {
         if (d->resources[block].buffer.size == kBlockSize)
             d->freeBlocks.push(block);
         else
-            retire(d, block);
+            freeResource(d, block);
     }
-    --d->open;
+    d->open.removeFirst(c->serial);
     for (uint32_t i = 0; i < c->dones.count; ++i)
         c->dones.data[i].done(c->dones.data[i].context, PrGpuOutcome_Cancelled, 0);
     c->words.reset();
@@ -1517,6 +1556,7 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     d->computePipelineCreateFn = computePipelineCreate;
     d->pipelineRetainFn = pipelineRetain;
     d->pipelineReleaseFn = pipelineRelease;
+    d->pipelineStateFn = pipelineState;
     d->pipelineGroupSizeFn = pipelineGroupSize;
     d->commandsBeginFn = commandsBegin;
     d->swapChainCreateFn = swapChainCreate;
@@ -1539,6 +1579,7 @@ PrGpuDevice* prGpuWebgpuCreate(const PrGpuDeviceOptions* PR_NULLABLE options) {
     // Elsewhere, the page's event loop finishes the creation, and a page without WebGPU fails it at once.
     d->waits = prGpuWebgpuWaits();
     if (d->waits) {
+        d->pipelineWaitFn = pipelineWait;
         d->initialize = initialize;
         gpuSharedDeviceStart(d, o.pool, o.ready, o.readyContext);
     } else {

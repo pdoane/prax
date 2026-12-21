@@ -1,7 +1,6 @@
 // Positions in text: the caret before an offset of a text node's text, the boxes that a range of the text covers, and
 // the position nearest a point.
 
-#include "pr/draw_commands.h"
 #include "pr/layout_frame.h"
 #include "pr/layout_query.h"
 #include "pr/mem.h"
@@ -65,8 +64,8 @@ struct Block {
     }
 };
 
-// What a list paints, through the lists it embeds, ignoring transforms: its rectangles, the colors of its glyph runs,
-// and the clips pushed around them.
+// What a picture paints, through the pictures it plays, ignoring transforms: its rectangles, the colors of its glyph
+// runs, and the clips pushed around them.
 struct Painted {
     struct Fill {
         PrRect rect;
@@ -76,27 +75,29 @@ struct Painted {
     Array<PrColor16> glyphColors;
     uint32_t clips = 0;
 
-    void read(const PrDrawList* list) {
-        const PrDrawCommand* commands = prDrawListCommands(list);
-        for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-            const PrDrawCommand& command = commands[i];
-            switch (command.kind) {
-                case PrDrawCommandKind_Embed: read(command.embed.list); break;
-                case PrDrawCommandKind_Rect: rects.push(Fill{command.rect, command.color}); break;
-                case PrDrawCommandKind_Glyphs: glyphColors.push(command.color); break;
-                case PrDrawCommandKind_PushClipRect: ++clips; break;
+    void read(const PrDrawPicture* picture) {
+        harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+            switch (prDrawItemKind(item)) {
+                case PrDrawItemKind_Shape: {
+                    PrDrawGeometry geometry = prDrawItemGeometry(item);
+                    if (geometry.kind == PrDrawGeometryKind_Rect)
+                        rects.push(Fill{geometry.rect, prDrawItemColor(item)});
+                    break;
+                }
+                case PrDrawItemKind_Glyphs: glyphColors.push(prDrawItemColor(item)); break;
+                case PrDrawItemKind_Clip:
+                    clips += prDrawItemClip(item).geometry.kind == PrDrawGeometryKind_Rect ? 1 : 0;
+                    break;
                 default: break;
             }
-        }
+        });
     }
 };
 
 Painted paintOf(PrLayoutTree* tree) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
+    Painting painting = paintTree(tree);
     Painted painted;
-    painted.read(list);
-    prDrawListRelease(list);
+    painted.read(painting.picture);
     return painted;
 }
 

@@ -159,7 +159,7 @@ TEST_CASE("metal4 records into the application's command buffer, around the appl
     // application's native command buffer.
     PrGpuBuffer output = f.buffer(16, PrGpuBufferUsageFlag_Storage);
     PrGpuPipeline pipeline{};
-    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_Ok);
+    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", nullptr, "fill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
     PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Metal4, .metal = (__bridge void*)app.buffer};
     options.native = &appCommands;
@@ -190,9 +190,9 @@ TEST_CASE("metal4's device of slots only refuses an entry point that reaches a r
     CHECK((info.features & PrGpuFeatureFlag_Bindless) == 0);
     CHECK(info.maxRwBufferSlots >= 4);
     PrGpuPipeline pipeline{};
-    CHECK(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_NotSupported);
+    CHECK(prGpuPipelineCreateCompute(f.device, f.library, "fill", nullptr, "fill", &pipeline) == PrStatus_NotSupported);
     CHECK(pipeline.id == 0);
-    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", "slotFill", &pipeline) == PrStatus_Ok);
+    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", nullptr, "slotFill", &pipeline) == PrStatus_Ok);
     PrGpuBuffer output = f.buffer(16, PrGpuBufferUsageFlag_Storage);
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));

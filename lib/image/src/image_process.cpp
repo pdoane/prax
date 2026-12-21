@@ -69,13 +69,19 @@ void blurLine(float* values, uint32_t count, size_t stride, float sigma, PrImage
         return;
     }
     for (uint32_t pass = 0; pass < 3; ++pass) {
-        // A box of width d. If d is even, the second box is shifted so that the three boxes are centered together.
-        int32_t before = int32_t(d / 2);
-        int32_t after = int32_t(d) - before - 1;
+        // Three boxes of width d, centered on the output pixel if d is odd. If d is even, as SVG's feGaussianBlur
+        // specifies, the first is centered half a pixel before the output pixel, the second half a pixel after it, and
+        // the third is of width d + 1, centered on it, so that the three boxes together are centered.
+        int32_t width = int32_t(d);
+        int32_t before = width / 2;
+        int32_t after = width - before - 1;
         if (d % 2 == 0 && pass == 1) {
             int32_t swap = before;
             before = after;
             after = swap;
+        } else if (d % 2 == 0 && pass == 2) {
+            width = int32_t(d) + 1;
+            after = before;
         }
         float sum = 0;
         for (int32_t k = -before; k <= after; ++k) {
@@ -83,7 +89,7 @@ void blurLine(float* values, uint32_t count, size_t stride, float sigma, PrImage
                 sum += in[k];
         }
         for (uint32_t i = 0; i < padded; ++i) {
-            out[i] = sum / float(d);
+            out[i] = sum / float(width);
             int32_t leaving = int32_t(i) - before;
             int32_t entering = int32_t(i) + after + 1;
             if (leaving >= 0 && leaving < int32_t(padded))

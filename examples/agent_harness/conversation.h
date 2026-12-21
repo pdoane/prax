@@ -74,12 +74,13 @@ struct Conversation {
     // Frees the page, the agent and the network, which the next start makes again.
     void stop();
 
-    // Makes the page, with `font` and `shaper` for its text and `renderer` for its visuals' canvases. If `compositor`
-    // is not null, it is the window's compositor, and the page commits to it in the slot that place makes. If it is
-    // null, the page presents through a compositor of its own, whose frames paint draws. Each must outlive the page,
-    // which lasts until closePage, the next openPage, or the conversation's destruction.
+    // Makes the page, with `font` and `shaper` for its text and `renderer` for its visuals' canvases, which read their
+    // pixels back drawn by `rasterizer` in memory (PrHtmlHost::rasterizer). If `compositor` is not null, it is the
+    // window's compositor, and the page commits to it in the slot that place makes. If it is null, the page presents
+    // through a compositor of its own, whose frames paint draws. Each must outlive the page, which lasts until
+    // closePage, the next openPage, or the conversation's destruction.
     void openPage(PrTextFont* font, PrTextShaper* shaper, PrDrawRenderer* PR_NULLABLE renderer,
-        PrLayoutCompositor* PR_NULLABLE compositor);
+        PrDrawRenderer* PR_NULLABLE rasterizer, PrLayoutCompositor* PR_NULLABLE compositor);
 
     // Frees the page, and with it what the page holds of the font, the shaper, the renderer and the compositor, such as
     // the textures of its visuals' canvases on the renderer's device. The conversation shows nothing until the next
@@ -122,8 +123,9 @@ struct Conversation {
     // Lays the page out at `width` px wide and returns how tall its content is, for a host that measures it.
     float measure(float width);
 
-    // Records the page into `list` as a viewport of `extent` px shows it, for a host that renders it offscreen.
-    void paint(PrVec2 extent, PrDrawList* list);
+    // Returns the play of the page, made by `player`, as a viewport of `extent` px shows it, for a host that renders it
+    // offscreen. What it names stays alive as long as the player's plays do (prLayoutScenePlay).
+    PrDrawPlay paint(PrVec2 extent, PrLayoutPlayer* player);
 
     // Scrolls the page to `top` px, or to its end if `top` is negative.
     void scrollTo(double top);
@@ -192,6 +194,7 @@ private:
     PrTextFont* PR_NULLABLE font = nullptr;
     PrTextShaper* PR_NULLABLE shaper = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawRenderer* PR_NULLABLE rasterizer = nullptr;
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrAppDisplay display;
     PrAppUserPreferences preferences;
@@ -203,6 +206,8 @@ private:
     PrHtmlView* PR_NULLABLE view = nullptr;
     PrLayoutCompositor* PR_NULLABLE compositor = nullptr; // presents the view's scenes, the window's or `own`
     PrLayoutCompositor* PR_NULLABLE own = nullptr;        // the compositor of a page that no window shows
+    uint64_t embed = 0;                                   // the page's embed in a window's compositor, which no other
+                                                          // conversation has had
     PrDomElement* PR_NULLABLE column = nullptr;           // the element that holds the conversation's parts
     PrDomElement* PR_NULLABLE themeStyle = nullptr;       // the style element of the theme
     PrCssStyleSheet* PR_NULLABLE markdownSheet = nullptr; // the sheet that every response's shadow root adopts

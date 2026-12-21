@@ -1,27 +1,35 @@
-// Painting: the recordings of the boxes that have layers of their own, and the caches that hold them.
+// Painting: the recordings of the boxes that have layers of their own, as pictures of lib/draw, and the caches that
+// hold them.
 //
 // CSS2 - https://drafts.csswg.org/css2/
 // css-backgrounds-3 - https://drafts.csswg.org/css-backgrounds-3/
 //
-// A paint records each box that has a layer of its own separately, in its own space and without its effects, in the
-// walk's painting order (layout_walk.h). The content of a scroll container is recorded unscrolled in segments of its
-// own, so that a recording does not depend on scroll offsets. A recording names the boxes in it that have layers of
-// their own at the points where they paint, and a scene plays them at those points (layout_scene.h).
+// A paint records each box that has a layer of its own into a picture, its content, in its own space and without its
+// effects, in the walk's painting order (layout_walk.h). What it records in a container is inside the container's clip
+// and a scroll scope of the container's key (prDrawPushScroll), so that a recording does not depend on scroll offsets.
+// Beside what draws, a recording holds the regions that hit testing reads (prDrawRegion), the slots that a play fills,
+// and the bodies of the layers in it, each where it paints. A layer's body is its plane and its effects around its
+// content.
 //
-// Recordings are cached at three granularities, each keyed so that a change re-records only what it reaches. A layer's
-// recording is keyed by its node, and is reused while its fragment is the same and nothing it read has changed. A block
-// subtree's recording for a phase is keyed by its fragment. A run of a wide box's children for a phase, or a run of a
-// stacking context's list, is keyed by a node. Each is a LayoutPaintRecording, which may span containers and name
-// layers. A recording embeds a cached recording by appending it.
+// Recordings are cached at three granularities, each keyed so that a change records again only what it reaches. A
+// layer's recording is keyed by its node, and is reused while its fragment is the same, nothing it read has changed and
+// the layers in it keep their bodies. A block subtree's recording for a phase is keyed by its fragment. A run of a wide
+// box's children for a phase, or a run of a stacking context's list, is keyed by a node. Each part is a picture in its
+// own space, of the content of the container that it begins in, which the recording around it embeds where the part
+// lies. Every part is immutable: a recording made again embeds the parts that it reuses as they are.
+//
+// A recording names, beside its picture, what a scene and the recordings around it read of it (LayoutPaintNames).
 
 #pragma once
 
 #include "pr/draw.h"
+#include "pr/draw_picture.h"
 #include "pr/hash_index.h"
 #include "pr/layout_query.h"
 #include "pr/raw_array.h"
 
 #include "layout/src/layout_background.h"
+#include "layout/src/layout_effects.h"
 #include "layout/src/layout_fragment.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -32,41 +40,79 @@ struct LayoutStyles;
 struct LayoutTree;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Recordings
+// Nodes
 
-// The index that names no scroll container of a recording or a scene.
+// The index that names no container or layer of a scene.
 constexpr uint32_t kPaintScrollNone = 0xffffffffu;
 
-// How a recording names the container that holds something it records (LayoutPaintContainerRef). A box of a list paints
-// in its own containers, which may enclose the recording that paints it.
+// What a region of a scene's picture stands for, which its key holds (prDrawRegion) with a container
+// (layoutNodeContainer) and a flag, so that a user's scroll finds what is under a point by the scene's picture
+// (layoutSceneScrollAt).
 enum {
-    PaintRefKind_Own,               // a container of the recording, by index, or kPaintScrollNone for its layer's space
-    PaintRefKind_Container,         // a container around the recording, by its box's node
-    PaintRefKind_Space,             // the own space of a layer around it, by its box's node, in no container of its own
-    PaintRefKind_Outside,           // no container: the scene's space, past the viewport
+    LayoutTag_None,
+    LayoutTag_Drawn,    // what a run of pictures draws, which takes the pointer
+    LayoutTag_Box,      // the border box of a scroll container that takes the pointer, where it opens
+    LayoutTag_Hit,      // the border box of a layer's box that takes the pointer, beneath what it holds
+    LayoutTag_Raised,   // the positioned boxes of the next pictures, which may take a scroll (LayoutScrollHit)
+    LayoutTag_Taken,    // the boxes of the pictures before that take the pointer in a container that does not
+    LayoutTag_Region,   // a part of the wheel region
 };
-typedef uint8_t PaintRefKind;
+typedef uint8_t LayoutTag;
 
-// A reference to the container that holds something a recording records, in one of the forms of PaintRefKind. A
-// container by node is the piece `piece` of its box (LayoutContainerAt).
-struct LayoutPaintContainerRef {
-    uint32_t value;
-    uint32_t kind : 8;              // a PaintRefKind
-    uint32_t piece : 24;            // for PaintRefKind_Container, the piece of the box (LayoutContainerAt)
+// Returns a tag of `kind`, with its container and its flag, and the parts of a tag.
+inline uint64_t layoutTag(LayoutTag kind, LayoutNodeIndex container = 0, bool flag = false) {
+    return uint64_t(kind) << 56 | uint64_t(flag) << 55 | container;
+}
+inline LayoutTag layoutTagKind(uint64_t tag) {
+    return LayoutTag(tag >> 56);
+}
+inline LayoutNodeIndex layoutTagContainer(uint64_t tag) {
+    return LayoutNodeIndex(tag);
+}
+inline bool layoutTagFlag(uint64_t tag) {
+    return (tag >> 55 & 1) != 0;
+}
+
+// What a key of a scene's picture names (layoutKey): a container's turns, whose offset a play gives as their scroll; a
+// pinned picture, which a play moves against the containers around it; a layer's plane or the group of its effects that
+// holds its opacity, which a compositor animates; the carets, which a play hides; the canvas's fill; or the sheets of a
+// paginated scene.
+enum {
+    LayoutKeyKind_Container = 1,
+    LayoutKeyKind_Pin,
+    LayoutKeyKind_Plane,
+    LayoutKeyKind_Opacity,
+    LayoutKeyKind_Caret,
+    LayoutKeyKind_Fill,             // the canvas's fill, which a play of a filled canvas leaves out
+    LayoutKeyKind_Sheets,           // a paginated scene's sheets, which scroll by the viewport's offset
 };
+typedef uint8_t LayoutKeyKind;
 
-// Returns true if two references name the same container.
-inline bool operator==(LayoutPaintContainerRef a, LayoutPaintContainerRef b) {
-    return a.kind == b.kind && a.value == b.value && a.piece == b.piece;
+// Returns the key of `kind` of `of`, which no other key of a scene's picture is.
+inline uint64_t layoutKey(LayoutKeyKind kind, uint64_t of) {
+    return uint64_t(kind) << 56 | (of & 0x00ffffffffffffffull);
 }
-inline bool operator!=(LayoutPaintContainerRef a, LayoutPaintContainerRef b) {
-    return !(a == b);
+inline LayoutKeyKind layoutKeyKind(uint64_t key) {
+    return LayoutKeyKind(key >> 56);
 }
 
-// Returns a reference to the recording's own container `index`, or its own space for kPaintScrollNone.
-inline LayoutPaintContainerRef layoutPaintOwn(uint32_t index) {
-    return LayoutPaintContainerRef{index, PaintRefKind_Own};
+// What a slot holds, which a scene draws as it plays: embedded content, or a scroll container's scrollbars, whose
+// thumbs follow its scroll offset.
+enum {
+    LayoutSlotKind_Embed,
+    LayoutSlotKind_Scrollbars,
+};
+typedef uint8_t LayoutSlotKind;
+
+// Returns the slot that a play fills with embedded content `of`, or with the scrollbars of the box `of`.
+inline uint64_t layoutSlotKey(LayoutSlotKind kind, uint64_t of) {
+    uint64_t hash = (of ^ (uint64_t(kind) + 0x5107)) * 0x9e3779b97f4a7c15ull;
+    hash ^= hash >> 29;
+    return hash != 0 ? hash : 1;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Recordings
 
 // A box of a list that a recording placed through a box outside the recording (LayoutPlacement). It holds the box's
 // fragment, or for an inline box the fragment of its block container, and the recording holds a reference to that
@@ -86,56 +132,6 @@ struct LayoutPaintListed {
     uint32_t version;
 };
 
-// A box with a layer of its own that a recording names at the point where its stacking context paints it. It holds the
-// box's fragment, its offset in the recording's space, the container that holds it, the number of the recording's
-// segments that play before it, and its order among the layers and slots that the recording names. For an inline box,
-// the fragment is its container's fragment, and its opening part is on the line `opening`.
-struct LayoutPaintLayer {
-    const LayoutFragment* fragment;
-    PrLayoutVec offset;
-    LayoutPaintContainerRef scroll;
-    uint32_t segment;
-    uint32_t order;
-    LayoutNodeIndex node;
-    LayoutPieceAt opening;
-};
-
-// What a slot of a recording holds, which a scene draws as it plays.
-enum {
-    LayoutSlotKind_Embed,           // embedded content, which the player's embed function draws
-    LayoutSlotKind_Caret,           // a caret's bar
-    LayoutSlotKind_Scrollbars,      // a scroll container's scrollbars, whose thumbs follow its scroll offset
-};
-typedef uint8_t LayoutSlotKind;
-
-// A slot of embedded content that a recording names at the point where its replaced box paints it. A slot is named in
-// the same way as a layer, and also holds its embed id, its node, and its content box in the recording's space. The
-// tree's caret is a slot too, named after its text fragment, so that the scene can show or hide it without recording. A
-// caret's box is its bar, and it has no embed id. So are a scroll container's scrollbars, named after its borders, so
-// that a scroll moves their thumbs without recording. Their box is the box's inner border edge, which holds the room
-// that they take, and their node is the box's.
-struct LayoutPaintSlot {
-    uint64_t embed;
-    LayoutNodeIndex node;
-    PrLayoutRect box;
-    LayoutPaintContainerRef scroll;
-    uint32_t segment;
-    uint32_t order;
-    LayoutSlotKind kind;
-    PrColor16 color;                // the bar of a caret
-    bool clipped;                   // scrollbars: the box has a clip rectangle (clip), `clip`
-    bool hit;                       // embedded content: its element takes the pointer (layoutHitFinds)
-    PrLayoutRect clip;
-};
-
-// A part of a recording's wheel region: the border box of a box whose wheel waits for its document
-// (PrLayoutWheelEvents_Blocking), with the area that the box's descendants reach, in the recording's space, and the
-// container that holds the box. A wheel over a region scrolls only once the document has had the wheel event.
-struct LayoutPaintRegion {
-    PrLayoutRect rect;
-    LayoutPaintContainerRef scroll;
-};
-
 // What a container of a recording or a scene does to its content.
 enum {
     LayoutContainerKind_Scroll,     // a scroll container, which clips its content and moves it by its scroll offset
@@ -145,186 +141,197 @@ enum {
 };
 typedef uint8_t LayoutContainerKind;
 
-// A container in a recording: a scroll container, a box that only clips, or a sticky box. Its clip is in the
-// recording's space, and the content of every container is also in that space, unscrolled. A box that only clips has no
-// range, extents or user axes. A sticky box clips nothing, and a scene finds what moves it from the tree.
-struct LayoutPaintScroll {
-    LayoutNodeIndex node;           // as layoutNodeContainer names it
-    uint32_t piece;                 // the piece of its box (LayoutContainerAt)
-    LayoutPaintContainerRef parent; // the container it is in
-    uint32_t segment;               // the recording's segments before the first that may hold its content
-    uint32_t order;                 // its order among the layers and slots that the recording names, as a slot's
-
-    // A scroll container whose box is visible and takes the pointer (layoutHitFinds) is where a user's scroll over its
-    // border box starts, which holds its scrollbars and its scrollport, and over what it paints, as if its content
-    // filled the scrollport. `box` is the entry of its border box in the recording's boxes, or kPaintScrollNone for a
-    // box that is its clip, with square corners.
+// A scroll container or a sticky box in a recording's layer whose content the recording records, as plays, scrolls and
+// queries read it: its container, and the scroll container or sticky box around it, or kLayoutContainerOutside for
+// none. A scroll container whose box is visible and takes the pointer (layoutHitFinds) is where a user's scroll over
+// its border box starts. A sticky box has no range, extents or axes.
+struct LayoutPaintContainer {
+    LayoutNodeIndex id;
+    LayoutNodeIndex parent;
+    LayoutContainerKind kind;
     bool hit;
-    PrLayoutRect clip;
-    PrLayoutRect range;
-    PrLayoutVec portExtent;
     PrLayoutScrollFlags userAxes;
     PrLayoutScrollFlags chainAxes;
-    LayoutContainerKind kind;
-
-    // If `curved`, the corners of the clip, by PrRectCorner, whose curves it clips to (layoutClipCorners). Otherwise
-    // its corners are square.
-    bool curved;
-    uint32_t box;
-    PrCorner corners[PrRectCorner_Count];
+    PrLayoutRect range;
+    PrLayoutVec portExtent;
 };
 
-// The border box of a scroll container, in the space of its clip, and if `curved`, its corners, whose curves bound
-// where it is hit (layoutBorderCorners). Only a container whose box is not its clip has one, so that every other
-// container is no larger for it.
-struct LayoutPaintBox {
-    PrLayoutRect rect;
-    bool curved;
-    PrCorner corners[PrRectCorner_Count];
-};
-
-// A run of a recording's commands in one container. A segment holds at least one command. Its list is in its own space,
-// at `offset` in the recording's space, so that a recording can take a cached part's list as a segment of its own if
-// the part starts a segment.
-struct LayoutPaintSegment {
-    PrDrawList* list;               // frozen once recorded
-    LayoutPaintContainerRef scroll;
+// A box with a layer of its own whose body a recording embeds. It holds the box's fragment, or for an inline box its
+// container's fragment with its opening part on the line `opening`, its border box's offset in the recording's space,
+// the container whose content the recording embeds the body in, the layer's attach (LayoutPaintChunk::attach), and the
+// body's id, or 0 for none. The recording is current only while the layer keeps that attach and that body.
+struct LayoutPaintLayer {
+    const LayoutFragment* fragment;
+    LayoutNodeIndex node;
+    LayoutPieceAt opening;
     PrLayoutVec offset;
+    LayoutNodeIndex attach;
+    uint64_t body;
 };
 
-// The bounds of some of the boxes recorded into a recording's segment, which a user's scroll needs and the segment's
-// commands do not give, in the segment's list's space. `segment` is the segment's index in
-// LayoutPaintRecording::segments. A recording lists them apart from its segments, one for each segment that holds such
-// boxes, as it does LayoutPaintPinned, so that a recording without them is no larger and a part without them is
-// appended as before. LayoutPaintRecording says which boxes each list bounds.
-struct LayoutPaintBounds {
-    uint32_t segment;
-    PrLayoutRect rect;
+// A slot that a recording holds, of the box `node`, with the extent of the box that it draws in: the content box of
+// embedded content, whose id `embed` is, or the inner border edge of a scroll container, whose scrollbars it draws.
+struct LayoutPaintSlot {
+    uint64_t embed;
+    LayoutNodeIndex node;
+    PrLayoutVec extent;
+    LayoutSlotKind kind;
+    bool hit;                       // embedded content: its element takes the pointer
 };
 
-// What a segment's list stays fixed to while the containers around the segment scroll (LayoutPaintPinning).
+// A container whose scopes a recording holds without holding its box, such as one around its layer, with its clip in
+// the recording's space. The recording is current only while the clip is where it was.
+struct LayoutPaintAround {
+    LayoutNodeIndex id;
+    uint32_t piece;                 // the piece of its box (LayoutContainerAt)
+    PrLayoutRect clip;
+};
+
+// The scrollbars of an overlay that a recording leaves to its layer, which play over all that the layer holds: the
+// inner border edge of the box `node` in the recording's space, and if `clipped`, the box's clip rectangle there, which
+// clips them too.
+struct LayoutPaintOverlay {
+    LayoutNodeIndex node;
+    PrLayoutRect inner;
+    bool clipped;
+    PrLayoutRect clip;
+};
+
+// What a pinned picture stays fixed to while the containers around it scroll.
 enum {
-    LayoutPaintPin_None,         // nothing: the list moves with the segment, which is not pinned
-    LayoutPaintPin_Viewport,     // the viewport: the list is in the viewport's space, and no scroll moves it
-    LayoutPaintPin_Scrollport,   // the scroll container whose content holds the segment, which its scroll leaves
+    LayoutPaintPin_None,         // nothing: the picture moves with what is around it, and is not pinned
+    LayoutPaintPin_Viewport,     // the viewport: the picture is in the viewport's space, and no scroll moves it
+    LayoutPaintPin_Scrollport,   // the scroll container whose content holds it, which its scroll leaves
 };
 typedef uint8_t LayoutPaintPin;
 
-// How the list of a pinned segment paints. The list stays in place while a scroll moves the segment. It holds a
-// background layer fixed to the viewport (PrLayoutBackgroundAttachment_Fixed), or the parts of a scroll container's
-// background that the text in its content clips (PrLayoutBackgroundClip_Text), which stay with the box while the text
-// scrolls. `pin` says what the list stays fixed to, and is never LayoutPaintPin_None. The list paints within `clip`,
-// and within the coverage that `mask` draws if `mask` is not null, in a group that blends and composites with
-// `blendMode` and `composite`. The clip and the mask are in the segment's space, so they move with the segment.
-// Whatever holds a pinning holds a reference to its mask.
-struct LayoutPaintPinning {
-    PrLayoutRect clip;
-    PrDrawList* PR_NULLABLE mask;
-    LayoutPaintPin pin;
-    PrDrawBlendMode blendMode;
-    PrDrawComposite composite;
-};
-
-// A pinned segment of a recording, whose index in LayoutPaintRecording::segments is `segment`. No other commands are
-// recorded into the segment.
-//
-// A recording lists these separately instead of marking each LayoutPaintSegment. Few recordings have one, and a mark on
-// every segment would make all of them larger.
+// A picture pinned to the viewport or to its scrollport that a recording holds, in a scroll scope of `key`, which a
+// play gives the scroll that the picture ignores: the scroll container or sticky box that it moves against, and the top
+// left of the recording's space where the picture is, `base`, in the recording's space.
 struct LayoutPaintPinned {
-    uint32_t segment;
-    LayoutPaintPinning pinning;
+    uint64_t key;
+    PrLayoutVec base;
+    LayoutNodeIndex container;
+    LayoutPaintPin pin;
 };
 
-// A recording holds, in painting order and in its own space, its segments, the containers whose content it records, the
-// layers and slots it names, its wheel region, and the stacking contexts' lists it painted from. Each container comes
-// after the container that holds it. The recording is current only while those lists are unchanged. A layer's recording
-// is a chunk. A cached part of a recording, such as a subtree or a run, is in its own space from its top-left corner,
-// and names the containers around it by node. Appending the part to another recording at its place there therefore
-// gives the same result as recording it in place.
-struct LayoutPaintRecording {
-    RawArray<LayoutPaintSegment> segments;
-    RawArray<LayoutPaintScroll> scrolls;
-    RawArray<LayoutPaintLayer> layers;       // in painting order
-    RawArray<LayoutPaintSlot> slots;         // in painting order
-    RawArray<LayoutPaintRegion> regions;
+// What a recording names beside its picture, in its own space, in painting order: the containers whose content it
+// records, the layers whose bodies it embeds, its slots, the stacking contexts' lists it painted from, which it is
+// current only while they are, the containers whose scopes it holds without their boxes, the scrollbars of overlays
+// that it leaves to its layer, and its pinned pictures. A part that a recording embeds adds what it names.
+struct LayoutPaintNames {
+    RawArray<LayoutPaintContainer> containers;
+    RawArray<LayoutPaintLayer> layers;
+    RawArray<LayoutPaintSlot> slots;
     RawArray<LayoutPaintListed> lists;
-    RawArray<LayoutPaintPinned> pinned;      // in the order of their segments
+    RawArray<LayoutPaintAround> around;
+    RawArray<LayoutPaintOverlay> overlays;
+    RawArray<LayoutPaintPinned> pins;
 
-    // The indices of the segments that hold only outlines, in increasing order. An outline does not take the pointer,
-    // so a user's scroll over it starts in what lies beneath it.
-    RawArray<uint32_t> outlines;
-
-    RawArray<LayoutPaintBox> boxes;         // its containers' boxes that are not their clips (LayoutPaintScroll)
-
-    // The boxes that take the pointer (layoutHitFinds) while the scroll container that holds them does not, where a
-    // user's scroll starts in that container though nothing else it holds takes the pointer.
-    RawArray<LayoutPaintBounds> taken;
-
-    // The positioned boxes that take the pointer and paint no background color. Painting raises a positioned box over
-    // what painted before it, and over a scroll container of another container it may take a user's scroll whether or
-    // not it paints there. Where the bounds lie over such a container, only a hit test of the boxes knows which takes
-    // it (LayoutScrollHit::covered). A box that paints a background color is found where it paints.
-    RawArray<LayoutPaintBounds> raised;
+    // Calls `fn` with each of its lists.
+    template <typename Fn>
+    void each(Fn fn) {
+        fn(containers), fn(layers), fn(slots), fn(lists), fn(around), fn(overlays), fn(pins);
+    }
 };
 
-// The recording of a box with a layer of its own (the root, or a stacking context with effects). It holds the box's
-// decoration and content in painting order, in its own space from the top-left corner of its border box. It omits the
-// box's effects and the boxes in it that have layers of their own, which it names instead. The recording of an inline
-// box holds its pieces, in its container's space from the container's border box. The content of a scroll container in
-// the chunk is in segments of its own, unscrolled. A chunk is reused while the fragment is the same, the lists it
-// painted from are the same, the boxes it placed through boxes outside it are where they were, and nothing it read from
-// its nodes has changed.
-struct LayoutPaintChunk : LayoutPaintRecording {
+// The recording of a box with a layer of its own (the root, or a stacking context with effects): a chunk. Its content
+// holds the box's decoration and content in painting order, in its own space from the top-left corner of its border
+// box, and the bodies of the boxes in it that have layers of their own. The content of an inline box holds its pieces,
+// in its container's space from the container's border box. A chunk is reused while the fragment is the same, the lists
+// it painted from are the same, the boxes it placed through boxes outside it are where they were, the containers whose
+// scopes it holds without their boxes clip where they did, the layers in it keep their bodies and attaches, and nothing
+// it read from its nodes has changed.
+//
+// Its body is the picture that the recording around it embeds: its plane and its effects, outermost first, around its
+// content. Its content holds the content of its anchor: the nearest container around it that holds every container that
+// its pieces are in and the attach of every layer in it, so that the scopes of a container between its anchor and its
+// box clip its own pieces and leave those that escape that container. A chunk whose effects or transform place it in a
+// frame of its own (`framed`) has its own place's container as its anchor, and holds its pieces that escape it in its
+// content. Its attach, the container whose content the recording around it embeds its body in, is its own place's
+// container if it is framed, and its anchor otherwise.
+struct LayoutPaintChunk {
     LayoutNodeIndex node;
+    LayoutPaintChunk* PR_NULLABLE next;  // the next chunk of the same node, for a box with a layer for each fragment
+    LayoutNodeIndex layout;              // the root of the layout that it is in
+
+    // Its content and its body, which it holds references to, and a hash of what made its body: its content, its
+    // effects and its plane.
+    const PrDrawPicture* PR_NULLABLE content;
+    const PrDrawPicture* PR_NULLABLE body;
+    uint64_t bodyInputs;
+
+    LayoutPaintNames names;
+    LayoutNodeIndex anchor;            // as its content holds it, kLayoutContainerOutside for none
+    LayoutNodeIndex reach;             // the anchor that its pieces need, as its last recording found it
+    LayoutNodeIndex attach;
+    bool framed;                       // as its content was recorded
+    bool takes;                        // the container of its box takes the pointer, which decides what in it takes it
 
     // The fragment of the box, or of an inline box's container, which the chunk holds a reference to.
-    const LayoutFragment* fragment;
-
+    const LayoutFragment* PR_NULLABLE fragment;
     LayoutPieceAt opening;             // the line of an inline box's opening part
     RawArray<LayoutPaintPlaced> outer; // boxes placed through boxes outside it; each holds a fragment reference
-    uint32_t recorded;                 // the paint that recorded it, as LayoutPaintCache::paints counts it
-    uint32_t painted;                  // the paint that last used it
+    uint32_t recorded;                 // the paint that recorded it
+    uint32_t painted;                  // the paint that last took it
+    bool current;                      // the paint that last took it made it current, with its body
     bool root;                         // true for the root's chunk, whose background the canvas takes
+
+    // The box's effects as resolved for the fragment `effectsFragment`, which it holds a reference to, and the groups
+    // of its style that they read, `effectsStyle`, all but its effects group, or null for none, and the number of times
+    // they were resolved, which tells their bodies apart.
+    LayoutResolvedEffects* PR_NULLABLE effects;
+    const LayoutFragment* PR_NULLABLE effectsFragment;
+    PrLayoutStyle effectsStyle;
+    uint32_t effectsResolved;
+
+    // What the paint that last took it found: the box's transform, if one may apply to it (`planed`), and whether it is
+    // other than the identity; whether its effects blend with what lies beneath it, which isolates the layer around it,
+    // and whether a layer in it blends; and whether its body holds its opacity in a group of its own, apart from any
+    // plane, recorded opaque, which a play gives the opacity of its key (layoutKey of LayoutKeyKind_Opacity).
+    LayoutResolvedTransform transform;
+    bool planed;
+    bool transformed;
+    bool blends;
+    bool isolates;
+    bool opacityScope;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Caches
 
-// The chunk index that names no chunk.
-constexpr uint32_t kPaintChunkNone = 0xffffffffu;
-
-// The recording of a block subtree of a box with a layer of its own, for one phase of its painting. The chunk that
-// holds the box embeds it. It is cached while the tree holds the subtree's fragment, and is valid while what it read is
-// unchanged, under the same rule as a chunk, so that recording a chunk again records only the subtrees that changed. It
-// is in the subtree's own space, from its top-left corner, wherever the subtree lies. It is appended where it began: in
-// the same chunk and the same container.
-struct LayoutPaintSub {
-    const LayoutFragment* fragment; // which the recording holds a reference to
-    uint8_t phase;
-    LayoutNodeIndex chunk;          // the node of the chunk it was recorded in
-    LayoutPaintContainerRef entry;  // the container it began in, by node
-    LayoutPaintRecording recording;
+// What a cached part of a recording holds: its picture, if it drew anything, and what it names. It is in its own space,
+// from its top-left corner, wherever it lies, and holds the content of the container `anchor`, kLayoutContainerOutside
+// for none. It is reused where it began: in the same chunk and in the same container.
+struct LayoutPaintPart {
+    const PrDrawPicture* PR_NULLABLE picture;  // which it holds a reference to
+    LayoutPaintNames names;
+    LayoutNodeIndex chunk;          // the node of its chunk
+    LayoutNodeIndex entry;          // the container it began in
+    bool entryTakes;                // whether that container takes the pointer, which decides what in it takes it
+    LayoutNodeIndex anchor;
     uint32_t commands;              // number of commands it records, including embedded ones
     uint32_t recorded;              // the paint that recorded it
 };
 
+// The recording of a block subtree of a box with a layer of its own, for one phase of its painting. The chunk that
+// holds the box reuses it. It is cached while the tree holds the subtree's fragment, and is valid while what it read is
+// unchanged, under the same rule as a chunk, so that recording a chunk again records only the subtrees that changed.
+struct LayoutPaintSub : LayoutPaintPart {
+    const LayoutFragment* fragment; // which the recording holds a reference to
+    uint8_t phase;
+};
+
 // The recording of a run of a box's children for one phase of its painting, or of a run of the boxes of a stacking
 // context's list (layoutPhaseIsList). A box with many children, or a context with many boxes in its list, records them
-// in runs, so that a change re-records only the run that holds it. The box's recording embeds one recording for each
-// run, so its cost grows with the number of runs, not the number of children. A run is keyed by the box's node rather
-// than its fragment, so a layout that replaces the box's fragment reuses the runs whose children it reused. A run of a
-// list is keyed by its first box, so inserting or removing a box changes only the runs around it. A run is in the space
-// whose origin is the top-left corner of its first child or box, wherever the run lies. It is appended where it began,
-// in the same way as a subtree.
-struct LayoutPaintRun {
+// in runs, so that a change records again only the run that holds it. A run is keyed by the box's node rather than its
+// fragment, so a layout that replaces the box's fragment reuses the runs whose children it reused. A run of a list is
+// keyed by its first box, so inserting or removing a box changes only the runs around it. A run is in the space whose
+// origin is the top-left corner of its first child or box, wherever the run lies.
+struct LayoutPaintRun : LayoutPaintPart {
     LayoutNodeIndex node;           // the box, or the first box of a run of a list
     uint8_t phase;
     uint32_t index;                 // which run of the box's children, or 0
-    LayoutNodeIndex chunk;          // the node of the chunk it was recorded in
-    LayoutPaintContainerRef entry;  // the container it began in, by node
-    LayoutPaintRecording recording;
-    uint32_t commands;              // number of commands it records, including embedded ones
-    uint32_t recorded;              // the paint that recorded it
 
     // The children it recorded, each holding a reference to its fragment, and each offset from the first child. The run
     // is current while the box holds the same fragments at the same offsets from one another, and nothing they read has
@@ -340,27 +347,27 @@ struct LayoutPaintRun {
     uint32_t placed;                // LayoutCache::placed when it recorded them
 };
 
-// The storage that recording works in (LayoutPaintCache::scratch).
+// The storage that a recording works in (LayoutPaintCache::scratch).
 struct LayoutPaintScratch;
 
 // The recordings that paints reuse.
 struct LayoutPaintCache {
-    RawArray<LayoutPaintChunk> chunks;
-    RawArray<uint32_t> byNode;         // the chunk of each node, or kPaintChunkNone
+    // The chunks, each allocated on its own, so that a chunk stays where it is while the recording of a chunk around it
+    // makes others. `byNode` holds the first chunk of each node, or null.
+    RawArray<LayoutPaintChunk*> chunks;
+    RawArray<LayoutPaintChunk*> byNode;
     RawArray<LayoutPaintSub> subs;
     HashIndex subIndex;             // `subs` by fragment
     RawArray<LayoutPaintRun> runs;
     HashIndex runIndex;             // `runs` by node, phase and index
 
-    // Emptied recordings that keep their storage: of parts that were not cached, and of cached parts recorded again or
-    // dropped. A part being recorded takes its storage from them, so that recording the same parts again allocates
-    // nothing.
-    RawArray<LayoutPaintRecording> spare;
-
-    // The storage that recording works in, emptied, so that recording the same chunks again allocates nothing. Null
-    // until the first recording, and while a recording holds it. The cache owns it.
-    LayoutPaintScratch* PR_NULLABLE scratch;
+    // The storage that recordings work in, emptied, so that recording the same chunks again allocates nothing: one for
+    // each recording in progress, the recording of a chunk inside another's taking one of its own. The cache owns it.
+    RawArray<LayoutPaintScratch*> scratch;
     uint32_t paints;               // number of paints made, including the one in progress
+
+    // A cache that records every part and keeps none, as a recording from nothing does (layoutPaintVerify).
+    bool fresh;
 };
 
 // Forgets every recording of the tree's paints and the asks that they wait for, so that the next paint draws every
@@ -374,9 +381,9 @@ void layoutTreeRepaint(LayoutTree* tree);
 void layoutPaintCacheReset(LayoutPaintCache& cache);
 
 // Returns the border, padding and content boxes of `fragment`, styled by `box`, whose border box is `border` in the
-// space that it paints in.
-LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const LayoutFragment* fragment, LayoutSideFlags sliced,
-    const PrLayoutBoxStyle& box, PrRect border);
+// space that it paints in. A side in `sliced`, which a break slices (layoutFragmentSliced), has no border or padding.
+LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const LayoutFragment* fragment,
+    LayoutSideFlags sliced, const PrLayoutBoxStyle& box, PrRect border);
 
 // Starts a paint: counts it, and resets the paint's work counts.
 void layoutPaintBegin(LayoutTree* tree);
@@ -384,14 +391,51 @@ void layoutPaintBegin(LayoutTree* tree);
 // Counts a paint that returned the previous paint's scene of `layers` layers, and so records nothing.
 void layoutPaintReused(LayoutTree* tree, uint32_t layers);
 
-// Returns the index of the chunk of the box `node`, which has a layer of its own and whose fragment is `fragment`. For
-// an inline box, the chunk is its container's chunk, with the box's opening part on the line `opening`. The chunk is
-// recorded again if it is not current. Marks the chunk as used by the running paint.
-uint32_t layoutPaintChunk(LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment, LayoutPieceAt opening,
-    bool root);
+// Returns the chunk of the box `node`, which has a layer of its own and whose fragment is `fragment`, in the layout of
+// the root `layout`, made current by the running paint: recorded again unless it is current, with the chunks of the
+// layers in it made current first, and with its body. For an inline box, the chunk is its container's, with the box's
+// opening part on the line `opening`. `root` is true for the root's chunk. A box with a layer for each of its fragments
+// has a chunk for each. A chunk that the running paint made current is returned as it is.
+LayoutPaintChunk* layoutPaintLayer(LayoutTree* tree, LayoutPaintCache& cache, LayoutNodeIndex layout, LayoutNodeIndex node,
+    const LayoutFragment* fragment, LayoutPieceAt opening, bool root);
 
-// Frees the chunks that the running paint did not use.
-void layoutPaintSweep(LayoutTree* tree);
+// Returns the chunk of the box `node` with the fragment `fragment` and `opening`, as layoutPaintLayer takes them, that
+// the cache's last paint made current, or null.
+LayoutPaintChunk* PR_NULLABLE layoutPaintFind(const LayoutPaintCache& cache, LayoutNodeIndex node,
+    const LayoutFragment* fragment, LayoutPieceAt opening);
+
+// The values of a layer's plane: its opacity, whether a transform applies, and if one does, whether the plane shows the
+// back that it hides, and whether its map is not affine, and the map and its affine form if it is.
+struct LayoutPlaneValues {
+    float opacity;
+    bool transformed;
+    bool hidden;
+    bool projected;
+    PrDAffine2 affine;
+    PrDMatrix4 map;
+};
+
+// Returns the values of the plane of a layer whose transform is `resolved`, with `matrix` in place of its own matrix,
+// or no transform if `matrix` is null, with its parent scrolled by `scroll` and with the opacity `opacity`.
+LayoutPlaneValues layoutPlaneValues(const LayoutResolvedTransform& resolved, const PrMatrix4* PR_NULLABLE matrix,
+    float opacity, PrLayoutVec scroll);
+
+// The values of the keyed layer of a plane: a transform, or a projection, and the opacity of its layer, which is the
+// layer's own if the plane holds it (`holds`), as it does for a layer with no effects, or if the plane is `projected`,
+// since a projected layer's opacity applies where its plane lands.
+struct LayoutPlaneNode {
+    bool transformed;
+    bool projected;
+    PrDrawTransform transform;
+    PrMatrix4 projection;
+    float opacity;
+};
+
+// Returns the values of the keyed layer of a plane of the values `v`.
+LayoutPlaneNode layoutPlaneNode(const LayoutPlaneValues& v, bool projected, bool holds);
+
+// Frees the chunks that the running paint did not use, once it has used everything that it paints.
+void layoutPaintSweep(LayoutPaintCache& cache);
 
 // Drops the cache entries of the fragments that left the final tree in the tree's most recent layout
 // (LayoutCache::retired).
@@ -400,9 +444,12 @@ void layoutPaintRetire(LayoutTree* tree);
 // Drops the recordings of runs of the children of `node`, which is being freed.
 void layoutPaintForget(LayoutTree* tree, LayoutNodeIndex node);
 
-// Checks that each recording the cache would reuse matches a fresh recording. Returns the node of the first layer whose
-// recording differs, or kPrLayoutNodeNone.
+// Checks that each recording the cache would reuse holds what a recording from nothing holds. Returns the node of the
+// first layer whose recording differs, or kPrLayoutNodeNone.
 uint32_t layoutPaintVerify(LayoutTree* tree);
+
+// Returns true if two pictures, either of which may be null, record the same drawing (prDrawPictureDump).
+bool layoutPaintSamePicture(const PrDrawPicture* PR_NULLABLE a, const PrDrawPicture* PR_NULLABLE b);
 
 // Returns the transform from the natural space of a replaced box's content, in pixels, to the space of its content box
 // `box`, and sets `drawn` to the size that the natural space is drawn at, rounded to units. The transform fits the

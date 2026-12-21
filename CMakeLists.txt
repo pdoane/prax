@@ -151,7 +151,7 @@ set(CMAKE_POLICY_DEFAULT_CMP0069 NEW)
 # A profile build is optimized as the release build is, with the line tables that a profiler maps its samples to source
 # lines with and frame pointers to walk stacks by. Link-time optimization makes the objects that hold the line tables
 # as it links, which Apple's linker deletes unless told where to keep them: each target's in a directory of its own,
-# where dsymutil finds them.
+# where dsymutil finds them. Every target gets these, the third-party ones included (pr_build_options).
 option(PR_PROFILE "Keep line tables and frame pointers in an optimized build, for a profiler" OFF)
 if (PR_PROFILE)
     if (MSVC)
@@ -338,12 +338,13 @@ pr_backend_option(PR_COMPRESS_APPLE "lib/compress's codec of Apple's Compression
 pr_backend_option(PR_CREDENTIAL_KEYCHAIN "lib/credential's store in the Keychain" "${APPLE}" "${APPLE}")
 pr_backend_option(PR_CREDENTIAL_WINDOWS "lib/credential's store in the Credential Manager of Windows" "${WIN32}" "${WIN32}")
 pr_backend_option(PR_CREDENTIAL_MEMORY "lib/credential's store in memory" ON ON)
-pr_backend_option(PR_DRAW_CPU "lib/draw's CPU renderer" ON ON)
-pr_backend_option(PR_DRAW_CANVAS "lib/draw's Canvas 2D renderer" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
-pr_backend_option(PR_DRAW_TRIANGLES "lib/draw's triangles renderer" ON ON)
-pr_backend_option(PR_DRAW_FRAGMENT "lib/draw's fragment renderer" ON ON)
-pr_backend_option(PR_DRAW_SVG "lib/draw's SVG writer" ON ON)
-pr_backend_option(PR_DRAW_PDF "lib/draw's PDF writer" ON ON)
+pr_backend_option(PR_DRAW_CPU "lib/draw's CPU executor" ON ON)
+pr_backend_option(PR_DRAW_GPU "lib/draw's GPU executor" ON ON)
+pr_backend_option(PR_DRAW_CANVAS "lib/draw's Canvas 2D executor" "${EMSCRIPTEN}" "${EMSCRIPTEN}")
+pr_backend_option(PR_DRAW_GLYPH_BITMAP "lib/draw's glyph decoder of bitmap strikes" ON ON)
+pr_backend_option(PR_DRAW_GLYPH_SVG "lib/draw's glyph decoder of SVG documents, through lib/svg" ON ON)
+pr_backend_option(PR_DRAW_WRITER_PDF "lib/draw_writer's PDF writer" ON ON)
+pr_backend_option(PR_DRAW_WRITER_SVG "lib/draw_writer's SVG writer" ON ON)
 pr_backend_option(PR_FETCH_BUILTIN "lib/fetch's built-in backend" ON ON)
 pr_backend_option(PR_FONT_CORETEXT "lib/font's CoreText backend of the system's fonts" "${APPLE}" "${APPLE}")
 pr_backend_option(PR_FONT_DIRECTWRITE "lib/font's DirectWrite backend of the system's fonts" "${WIN32}" "${WIN32}")

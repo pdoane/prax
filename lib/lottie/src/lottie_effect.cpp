@@ -141,7 +141,8 @@ const PrDrawFilter* PR_NULLABLE lottieLayerFilter(const LottieRender& r, const L
             }
             case LottieEffectType_DropShadow: {
                 // Drop shadow blurs the alpha by a quarter of the softness and moves it by the distance in the
-                // direction, which is measured clockwise from up. The shadow is drawn in the color, under the source.
+                // direction, which is measured clockwise from up. The shadow is drawn in the color, under the source,
+                // or alone where "shadow only" is set.
                 float color[4];
                 valueOf(a, effect, 0, frame, color);
                 float opacity = scalarOf(a, effect, 1, frame) / 255;
@@ -149,7 +150,7 @@ const PrDrawFilter* PR_NULLABLE lottieLayerFilter(const LottieRender& r, const L
                 float distance = scalarOf(a, effect, 3, frame);
                 float sigma = scalarOf(a, effect, 4, frame) / 4;
                 PrDrawFilterNode shadow{};
-                shadow.kind = PrDrawFilterKind_DropShadow;
+                shadow.kind = PrDrawFilterKind_Shadow;
                 shadow.space = PrColorSpace_Srgb;
                 shadow.inputs[0] = source;
                 shadow.inputs[1] = source;
@@ -159,6 +160,7 @@ const PrDrawFilter* PR_NULLABLE lottieLayerFilter(const LottieRender& r, const L
                     prF32Round(color[0] * 255) / 255, prF32Round(color[1] * 255) / 255,
                     prF32Round(color[2] * 255) / 255, prF32Clamp(opacity, 0, 1),
                 };
+                shadow.shadow.alone = scalarOf(a, effect, 5, frame) != 0;
                 result = prDrawFilterBuilderAdd(builder, &shadow);
                 break;
             }
@@ -173,7 +175,7 @@ const PrDrawFilter* PR_NULLABLE lottieLayerFilter(const LottieRender& r, const L
                 blur.inputs[0] = source;
                 blur.inputs[1] = source;
                 blur.blur.sigma = PrVec2{dimensions == 3 ? 0 : sigma, dimensions == 2 ? 0 : sigma};
-                blur.blur.edge = wrap ? PrImageEdgeMode_Wrap : PrImageEdgeMode_Duplicate;
+                blur.blur.edge = wrap ? PrImageEdgeMode_Duplicate : PrImageEdgeMode_None;
                 result = prDrawFilterBuilderAdd(builder, &blur);
                 break;
             }

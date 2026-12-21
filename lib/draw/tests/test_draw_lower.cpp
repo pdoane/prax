@@ -1,12 +1,15 @@
 #include "pr/array.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_list.h"
 #include "pr/draw_lower.h"
-#include "pr/draw_transform.h"
 #include "pr/float.h"
+#include "pr/image_process.h"
+#include "pr/mem.h"
 #include "pr/min_max.h"
 #include "pr/path_rasterizer.h"
 #include "pr/vec.h"
+
+#include "draw/src/draw_border.h"
+#include "draw/src/draw_layers.h"
+#include "draw/src/draw_lower.h"
 
 #include "tools/harness/test.h"
 
@@ -46,7 +49,8 @@ double areaOf(const PrPathPolyline& polyline, PrPathFillRule rule = PrPathFillRu
     return area;
 }
 
-PrDrawBrush brushOf(PrDrawBrushKind kind, const PrDrawColorStop* stops, uint32_t count) {
+// Returns the default brush of `kind` over `stops`.
+PrDrawBrush brushOf(PrDrawBrushKind kind, const PrDrawColorStop* PR_NULLABLE stops, uint32_t count) {
     PrDrawBrush brush = prDrawBrushDefault(kind);
     brush.stops = stops;
     brush.stopCount = count;
@@ -61,17 +65,32 @@ bool nearRect(PrRect a, PrRect b) {
     return near(a.left, b.left) && near(a.top, b.top) && near(a.right, b.right) && near(a.bottom, b.bottom);
 }
 
-// Collects a border's pieces: the area that each shape covers before any cut, and its side and color.
+bool sameRect(PrRect a, PrRect b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
+// Collects a border's pieces: the area that each shape covers, and its side and color.
 struct Pieces {
     Array<double> areas;
-    Array<PrDrawBorderPiece> pieces;
+    Array<DrawBorderPiece> pieces;
 };
 
-void collect(void* context, const PrDrawBorderPiece* piece, const PrPathPolyline* shape, const PrPathPolyline* cut) {
+void collect(void* context, const DrawBorderPiece* piece, const PrPathPolyline* shape) {
     Pieces& p = *static_cast<Pieces*>(context);
     p.pieces.push(*piece);
     p.areas.push(areaOf(*shape, piece->rule));
-    (void)cut;
+}
+
+// Returns the border analysed.
+DrawBorderShape analyzed(const PrDrawBorder& border) {
+    DrawBorderShape shape{};
+    drawBorderAnalyze(&border, &shape);
+    return shape;
+}
+
+// Lowers the border into pieces, as drawBorderLower does.
+void lower(const PrDrawBorder& border, float tolerance, DrawBorderEmitFn emit, void* context) {
+    drawBorderLower(analyzed(border), tolerance, emit, context);
 }
 
 // Writes the ramp's colors in sRGB at each of `count` points of its parameter, in [-1, 2].
@@ -80,7 +99,7 @@ void rampAt(const PrDrawBrush* brush, PrColor color, const float* at, uint32_t c
     Array<PrColor> colors(prDrawGradientRampMaxColors(brush->stopCount, 1024));
     pieces.resize(uint32_t(prDrawGradientRamp(brush, color, PrColorSpace_Srgb, 1024, pieces.data(), colors.data())));
     for (uint32_t i = 0; i < count; ++i)
-        out[i] = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces.data(), at[i], 0)], colors.data(), at[i]);
+        out[i] = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces.data(), pieces.count(), at[i], 0)], colors.data(), at[i]);
 }
 
 // Writes the ramp's colors in sRGB at `count` even steps of its parameter from 0 to 1.
@@ -91,30 +110,15 @@ void evenRamp(const PrDrawBrush* brush, PrColor color, uint32_t count, PrColor* 
     rampAt(brush, color, at.data(), count, out);
 }
 
-// A rectangle whose edges lie between target pixels at a pixel ratio of 1.5.
-constexpr PrRect kSnapRect{0.3f, 0.3f, 10.3f, 10.3f};
+// Returns true if a wedge's quarter keeps the whole of itself, or none of it.
+bool keepsWhole(const PrDrawPlanWedge& wedge, uint32_t corner) {
+    const float* l = wedge.lines[corner];
+    return l[0] == 0 && l[1] == 0 && l[2] > 0;
+}
 
-// Plays the list's commands under a pixel ratio of 1.5 and returns the rectangle of its last Rect command as it plays,
-// snapped.
-PrRect playedRect(const PrDrawList* list) {
-    PrDrawTransform stack[8];
-    uint32_t depth = 0;
-    stack[0] = prDrawTransformFromAffine2(prAffine2Scale(PrVec2{1.5f, 1.5f}));
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    PrRect played{};
-    PrDrawSnapped storage{};
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand* c = &commands[i];
-        if (c->kind == PrDrawCommandKind_PushTransformAffine2) {
-            stack[depth + 1] = prDrawTransformPush(&stack[depth], c);
-            ++depth;
-        } else if (c->kind == PrDrawCommandKind_PopTransform) {
-            --depth;
-        } else if (c->kind == PrDrawCommandKind_Rect) {
-            played = prDrawTransformSnap(&stack[depth], c, &storage)->rect;
-        }
-    }
-    return played;
+bool keepsNone(const PrDrawPlanWedge& wedge, uint32_t corner) {
+    const float* l = wedge.lines[corner];
+    return l[0] == 0 && l[1] == 0 && l[2] < 0;
 }
 
 } // namespace
@@ -122,6 +126,57 @@ PrRect playedRect(const PrDrawList* list) {
 } // namespace pr_impl
 
 using namespace pr_impl;
+
+TEST_CASE("a geometry's path follows its kind, and a rect of no area keeps its sides") {
+    PrPath* path = prPathCreate();
+    PrDrawGeometry rect{.kind = PrDrawGeometryKind_Rect, .rect = PrRect{10, 10, 30, 10}};
+    prDrawGeometryToPath(&rect, path);
+    CHECK(prPathVerbCount(path) == 5);
+    CHECK(sameRect(prPathBounds(path), PrRect{10, 10, 30, 10}));
+    prPathClear(path);
+    rect.rect = PrRect{10, 20, 50, 60};
+    prDrawGeometryToPath(&rect, path);
+    CHECK(areaOf(path) == doctest::Approx(40 * 40).epsilon(0.002));
+    // A line is its segment.
+    PrDrawGeometry line = prDrawGeometryLine(PrVec2{0, 0}, PrVec2{10, 0});
+    prPathClear(path);
+    prDrawGeometryToPath(&line, path);
+    CHECK(prPathVerbCount(path) == 2);
+    // A polyline keeps its contours, closed and open.
+    PrPathPolyline polyline{};
+    prPathPolylineMoveTo(&polyline, PrVec2{0, 0});
+    prPathPolylineLineTo(&polyline, PrVec2{20, 0});
+    prPathPolylineLineTo(&polyline, PrVec2{20, 20});
+    prPathPolylineClose(&polyline);
+    PrDrawGeometry lines{.kind = PrDrawGeometryKind_Polyline, .polyline = &polyline};
+    prPathClear(path);
+    prDrawGeometryToPath(&lines, path);
+    CHECK(areaOf(path) == doctest::Approx(200).epsilon(0.01));
+    prPathPolylineReset(&polyline);
+    prPathDestroy(path);
+}
+
+TEST_CASE("a brush maps from target pixels through the space it names") {
+    PrDrawBrush brush = brushOf(PrDrawBrushKind_Linear, nullptr, 0);
+    const PrAffine2 doubled = prAffine2Scale(PrVec2{2, 2});
+    const PrAffine2 identity = prAffine2Identity();
+    PrAffine2 back{};
+    REQUIRE(drawBrushFromTarget(&brush, doubled, identity, PrRect{}, &back));
+    CHECK(near(prAffine2MapPoint(back, PrVec2{20, 40}).x, 10));
+    // An ObjectBounds brush's unit square spans the bounds, and bounds of no area map nothing.
+    brush.space = PrDrawBrushSpace_ObjectBounds;
+    REQUIRE(drawBrushFromTarget(&brush, doubled, identity, PrRect{10, 10, 20, 30}, &back));
+    PrVec2 unit = prAffine2MapPoint(back, PrVec2{40, 60});
+    CHECK(near(unit.x, 1));
+    CHECK(near(unit.y, 1));
+    CHECK(!drawBrushFromTarget(&brush, doubled, identity, PrRect{10, 10, 10, 30}, &back));
+    // A Target brush ignores the transform, and maps through the target's space.
+    brush.space = PrDrawBrushSpace_Target;
+    REQUIRE(drawBrushFromTarget(&brush, doubled, identity, PrRect{}, &back));
+    CHECK(near(prAffine2MapPoint(back, PrVec2{20, 40}).x, 20));
+    REQUIRE(drawBrushFromTarget(&brush, doubled, prAffine2Translate(PrVec2{-5, 0}), PrRect{}, &back));
+    CHECK(near(prAffine2MapPoint(back, PrVec2{20, 40}).x, 25));
+}
 
 TEST_CASE("gradient parameters follow each kind's geometry") {
     PrDrawColorStop stops[] = {
@@ -181,6 +236,29 @@ TEST_CASE("extending maps the parameter back into the unit interval, except for 
     CHECK(!prDrawGradientExtend(PrDrawExtend_None, &t));
 }
 
+TEST_CASE("a ramp finds the piece that holds a point among any number of pieces") {
+    // A thousand hard stops within a hundredth of the parameter.
+    Array<PrDrawColorStop> stops(1000);
+    for (uint32_t i = 0; i < 1000; ++i) {
+        PrColor color = (i / 2) % 2 == 0 ? PrColor{1, 0, 0, 1} : PrColor{0, 0, 1, 1};
+        stops[i] = PrDrawColorStop{.offset = 0.5f + 0.01f * float(i / 2) / 500, .color = prColor16FromColor(color)};
+    }
+    PrDrawBrush brush = brushOf(PrDrawBrushKind_Linear, stops.data(), 1000);
+    Array<PrDrawRampPiece> pieces(prDrawGradientRampMaxPieces(1000));
+    Array<PrColor> colors(prDrawGradientRampMaxColors(1000, 256));
+    PrColor white{1, 1, 1, 1};
+    uint32_t count = prDrawGradientRamp(&brush, white, PrColorSpace_Srgb, 256, pieces.data(), colors.data());
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i <= 30000; ++i) {
+        float t = -1 + 3 * float(i) / 30000;
+        uint32_t k = 0;
+        while (t > pieces[k].end || (t == pieces[k].end && t < 1))
+            ++k;
+        wrong += prDrawRampPieceAt(pieces.data(), count, t, 0) != k || prDrawRampPieceAt(pieces.data(), count, t, k) != k;
+    }
+    CHECK(wrong == 0);
+}
+
 TEST_CASE("a ramp's pieces meet at its stops, and a piece that mixes linearly is its two ends") {
     PrDrawColorStop stops[] = {
         {.offset = 0.25f, .color = PrColor{1, 0, 0, 1}},
@@ -204,18 +282,18 @@ TEST_CASE("a ramp's pieces meet at its stops, and a piece that mixes linearly is
     CHECK(pieces[3].count == 2);
     CHECK(pieces[4].end == 1.0f);
     CHECK(pieces[5].end == 2.0f);
-    CHECK(prDrawRampColorCount(pieces, 6) == 7);
+    CHECK(pieces[5].first + pieces[5].count == 7);
 
     // The hard stop is exact on both sides: the later color at its offset, and only the earlier just before it, at the
     // float just below 0.5.
     float before = 0x1.fffffep-2f;
-    PrColor red = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces, before, 0)], colors.data(), before);
-    PrColor blue = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces, 0.5f, 0)], colors.data(), 0.5f);
+    PrColor red = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces, 6, before, 0)], colors.data(), before);
+    PrColor blue = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces, 6, 0.5f, 0)], colors.data(), 0.5f);
     CHECK(red.r == 1.0f);
     CHECK(red.b == 0.0f);
     CHECK(blue.b == 1.0f);
     CHECK(blue.r == 0.0f);
-    PrColor middle = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces, 0.625f, 4)], colors.data(), 0.625f);
+    PrColor middle = prDrawRampColor(&pieces[prDrawRampPieceAt(pieces, 6, 0.625f, 4)], colors.data(), 0.625f);
     CHECK(near(middle.b, 0.5f));
     CHECK(near(middle.g, 0.5f));
 }
@@ -324,7 +402,7 @@ TEST_CASE("a ramp that mixes straight mixes color and alpha apart, toward the co
     // The way stops mix decides the ramp, so it keys a cached ramp.
     PrDrawBrush premultiplied = brush;
     premultiplied.interpolationAlpha = PrDrawAlpha_Premultiplied;
-    CHECK(!prDrawGradientRampEquals(&brush, PrColor{1, 1, 1, 1}, &premultiplied, PrColor{1, 1, 1, 1}));
+    CHECK(!drawGradientRampEquals(&brush, PrColor{1, 1, 1, 1}, &premultiplied, PrColor{1, 1, 1, 1}));
 }
 
 TEST_CASE("hues interpolate the way asked, and a gray takes the hue of each stop it mixes with") {
@@ -388,45 +466,65 @@ TEST_CASE("gradients share a ramp when their stops, interpolation and color agre
     radial.radial.endRadius = 5;
     radial.extend = PrDrawExtend_Repeat;
     const PrColor white{1, 1, 1, 1};
-    CHECK(prDrawGradientRampHash(&linear, white) == prDrawGradientRampHash(&radial, white));
-    CHECK(prDrawGradientRampEquals(&linear, white, &radial, white));
-    CHECK(!prDrawGradientRampEquals(&linear, white, &radial, PrColor{1, 1, 1, 0.5f}));
+    CHECK(drawGradientRampHash(&linear, white) == drawGradientRampHash(&radial, white));
+    CHECK(drawGradientRampEquals(&linear, white, &radial, white));
+    CHECK(!drawGradientRampEquals(&linear, white, &radial, PrColor{1, 1, 1, 0.5f}));
     radial.interpolationSpace = PrColorSpace_Oklab;
-    CHECK(!prDrawGradientRampEquals(&linear, white, &radial, white));
+    CHECK(!drawGradientRampEquals(&linear, white, &radial, white));
     radial.interpolationSpace = linear.interpolationSpace;
     copy[1].offset = 0.5f;
-    CHECK(!prDrawGradientRampEquals(&linear, white, &radial, white));
+    CHECK(!drawGradientRampEquals(&linear, white, &radial, white));
 }
 
-TEST_CASE("an aligned stroke is twice the width cut to the shape's inside or outside") {
+TEST_CASE("an aligned stroke is twice the width cut to the shape's inside or outside, and an open contour centered") {
     PrPath* square = prPathCreate();
     prPathAddRect(square, PrRect{20, 20, 60, 60});
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = 4;
     stroke.align = PrDrawStrokeAlign_Inside;
-    PrPathPolyline fill{};
-    PrPathPolyline aligned{};
-    PrPathPolyline region{};
+    PrPathPolyline outline{};
     const PrAffine2 identity = prAffine2Identity();
     const PrAffine2 doubled = prAffine2Scale(PrVec2{2, 2});
-    prPathPolylineClear(&fill);
-    prPathPolylineClear(&aligned);
-    prPathPolylineClear(&region);
-    prDrawLowerStroke(square, &stroke, identity, 0.01f, &fill, &aligned, &region);
-    CHECK(fill.pointCount == 0);
-    CHECK(areaOf(aligned) == doctest::Approx(48 * 48 - 32 * 32).epsilon(0.002));
-    CHECK(areaOf(region) == doctest::Approx(40 * 40).epsilon(0.002));
+    drawStrokeLower(square, &stroke, identity, 0.01f, &outline);
+    CHECK(areaOf(outline) == doctest::Approx(40 * 40 - 32 * 32).epsilon(0.002));
+    prPathPolylineClear(&outline);
+    stroke.align = PrDrawStrokeAlign_Outside;
+    drawStrokeLower(square, &stroke, identity, 0.01f, &outline);
+    CHECK(areaOf(outline) == doctest::Approx(48 * 48 - 40 * 40).epsilon(0.002));
+    // An open contour beside the closed one strokes centered.
+    prPathMoveTo(square, PrVec2{80, 20});
+    prPathLineTo(square, PrVec2{80, 60});
+    prPathPolylineClear(&outline);
+    drawStrokeLower(square, &stroke, identity, 0.01f, &outline);
+    CHECK(areaOf(outline) == doctest::Approx(48 * 48 - 40 * 40 + 4 * 40).epsilon(0.002));
     // Under a similarity, a centered stroke's width scales with the shape.
+    prPathClear(square);
+    prPathAddRect(square, PrRect{20, 20, 60, 60});
     stroke.align = PrDrawStrokeAlign_Center;
-    prPathPolylineClear(&fill);
-    prPathPolylineClear(&aligned);
-    prPathPolylineClear(&region);
-    prDrawLowerStroke(square, &stroke, doubled, 0.01f, &fill, &aligned, &region);
-    CHECK(areaOf(fill) == doctest::Approx(88 * 88 - 72 * 72).epsilon(0.002));
+    prPathPolylineClear(&outline);
+    drawStrokeLower(square, &stroke, doubled, 0.01f, &outline);
+    CHECK(areaOf(outline) == doctest::Approx(88 * 88 - 72 * 72).epsilon(0.002));
     prPathDestroy(square);
-    prPathPolylineReset(&fill);
-    prPathPolylineReset(&aligned);
-    prPathPolylineReset(&region);
+    prPathPolylineReset(&outline);
+}
+
+TEST_CASE("a stroke narrower than a pixel draws a pixel wide, faded, unless it is aliased") {
+    PrDrawStroke stroke = prDrawStrokeDefault();
+    stroke.shape.width = 0.25f;
+    PrDrawStroke drawn{};
+    float fade = 0;
+    REQUIRE(drawStrokeAsDrawn(&stroke, prAffine2Scale(PrVec2{2, 2}), false, &drawn, &fade));
+    CHECK(near(drawn.shape.width, 0.5f));
+    CHECK(near(fade, 0.5f));
+    REQUIRE(drawStrokeAsDrawn(&stroke, prAffine2Scale(PrVec2{2, 2}), true, &drawn, &fade));
+    CHECK(near(drawn.shape.width, 0.25f));
+    CHECK(fade == 1);
+    stroke.shape.width = 3;
+    REQUIRE(drawStrokeAsDrawn(&stroke, prAffine2Identity(), false, &drawn, &fade));
+    CHECK(drawn.shape.width == 3);
+    CHECK(fade == 1);
+    stroke.shape.width = 0;
+    CHECK(!drawStrokeAsDrawn(&stroke, prAffine2Identity(), false, &drawn, &fade));
 }
 
 TEST_CASE("the caps of a contour of no length turn with the transform") {
@@ -438,48 +536,19 @@ TEST_CASE("the caps of a contour of no length turn with the transform") {
     stroke.shape.startCap = PrPathCap_Square;
     stroke.shape.endCap = PrPathCap_Square;
     PrPathPolyline fill{};
-    PrPathPolyline aligned{};
-    PrPathPolyline region{};
     // A rotation is a similarity, which strokes in target space: the square is turned 45° there and spans its diagonal.
     PrAffine2 turned = prAffine2Concat(prAffine2Rotate(0.78539816f), prAffine2Translate(PrVec2{20, -20}));
-    prDrawLowerStroke(dot, &stroke, turned, 0.01f, &fill, &aligned, &region);
+    drawStrokeLower(dot, &stroke, turned, 0.01f, &fill);
     CHECK(prRectWidth(prPathPolylineBounds(&fill)) == doctest::Approx(20 * 1.41421356).epsilon(0.001));
     CHECK(areaOf(fill) == doctest::Approx(400).epsilon(0.002));
     // A skew strokes in the path's space and maps the outline.
     prPathPolylineClear(&fill);
     PrAffine2 skew = prAffine2Identity();
     skew.c = 1;
-    prDrawLowerStroke(dot, &stroke, skew, 0.01f, &fill, &aligned, &region);
+    drawStrokeLower(dot, &stroke, skew, 0.01f, &fill);
     CHECK(prRectWidth(prPathPolylineBounds(&fill)) == doctest::Approx(40).epsilon(0.001));
     prPathDestroy(dot);
     prPathPolylineReset(&fill);
-    prPathPolylineReset(&aligned);
-    prPathPolylineReset(&region);
-}
-
-TEST_CASE("a stroke's reach is a multiple of its width, twice as far when aligned") {
-    PrDrawStroke stroke = prDrawStrokeDefault();
-    stroke.shape.width = 4;
-    stroke.shape.miterLimit = 3;
-    stroke.shape.join = PrPathJoin_Round;
-    CHECK(prDrawStrokeReach(&stroke) == doctest::Approx(0.5));
-    stroke.shape.join = PrPathJoin_Miter;
-    CHECK(prDrawStrokeReach(&stroke) == doctest::Approx(1.5));
-    stroke.align = PrDrawStrokeAlign_Outside;
-    CHECK(prDrawStrokeReach(&stroke) == doctest::Approx(3));
-}
-
-TEST_CASE("fill bounds exclude the stroke and hold a turned ellipse") {
-    PrDrawCommand command{};
-    command.kind = PrDrawCommandKind_Ellipse;
-    command.ellipse.center = PrVec2{50, 50};
-    command.ellipse.radii = PrVec2{20, 10};
-    command.ellipse.rotation = float(kPi / 2);
-    PrRect bounds = prDrawFillBounds(&command);
-    CHECK(near(bounds.left, 40));
-    CHECK(near(bounds.top, 30));
-    CHECK(near(bounds.right, 60));
-    CHECK(near(bounds.bottom, 70));
 }
 
 TEST_CASE("a shadow grows by its spread, and a small radius grows by less") {
@@ -490,7 +559,9 @@ TEST_CASE("a shadow grows by its spread, and a small radius grows by less") {
     shadow.spread = 8;
     shadow.shape.corners[0] = PrCorner{{16, 16}, 1};
     shadow.shape.corners[1] = PrCorner{{4, 4}, 1};
-    PrDrawShadowGeometry g = prDrawShadowGeometry(&shadow, PrDrawShadowKind_Drop);
+    const PrAffine2 identity = prAffine2Identity();
+    DrawShadowPlace g{};
+    REQUIRE(drawShadowPlace(&shadow, identity, &g));
     CHECK(near(g.shape.rect.left, 5));
     CHECK(near(g.shape.rect.top, 6));
     CHECK(near(g.shape.rect.right, 61));
@@ -498,10 +569,26 @@ TEST_CASE("a shadow grows by its spread, and a small radius grows by less") {
     CHECK(near(g.shape.corners[0].radii.x, 24));
     CHECK(near(g.shape.corners[1].radii.x, 4 + 8 * (1 + prF32Pow(0.5f - 1, 3.0f))));
     CHECK(near(g.shape.corners[2].radii.x, 0));
-    g = prDrawShadowGeometry(&shadow, PrDrawShadowKind_Inner);
+    CHECK(near(g.caster.rect.left, 10));
+    shadow.kind = PrDrawShadowKind_Inner;
+    REQUIRE(drawShadowPlace(&shadow, identity, &g));
     CHECK(near(g.shape.rect.left, 21));
     CHECK(near(g.shape.corners[0].radii.x, 8));
     CHECK(near(g.shape.corners[1].radii.x, 0));
+}
+
+TEST_CASE("a non-scaling shadow is placed by its offset in target pixels, and blurs in them") {
+    PrDrawShadow shadow{.nonScaling = true, .shape = {.rect = {10, 10, 50, 50}}, .offset = {4, 6}, .sigma = 6};
+    DrawShadowPlace g{};
+    REQUIRE(drawShadowPlace(&shadow, prAffine2Scale(PrVec2{2, 2}), &g));
+    // The shape lies where the caster does, in a space that the offset moves in target pixels.
+    CHECK(near(g.shape.rect.left, 10));
+    CHECK(near(g.caster.rect.left, 8));
+    CHECK(near(g.caster.rect.top, 7));
+    CHECK(near(g.sigma, 3));
+    CHECK(near(g.toTarget.e, 4));
+    CHECK(near(g.toTarget.f, 6));
+    CHECK(!drawShadowPlace(&shadow, prAffine2Scale(PrVec2{0, 0}), &g));
 }
 
 TEST_CASE("decorations lower to their bands, dots and dashes") {
@@ -512,20 +599,20 @@ TEST_CASE("decorations lower to their bands, dots and dashes") {
     PrPathPolyline outline{};
     d.style = PrDrawDecorationStyle_Solid;
     prPathPolylineClear(&outline);
-    prDrawDecorationOutline(&d, 0.01f, &outline);
+    drawDecorationOutline(&d, 0.01f, &outline);
     CHECK(areaOf(outline) == doctest::Approx(400).epsilon(0.002));
     d.style = PrDrawDecorationStyle_Double;
     prPathPolylineClear(&outline);
-    prDrawDecorationOutline(&d, 0.01f, &outline);
+    drawDecorationOutline(&d, 0.01f, &outline);
     CHECK(areaOf(outline) == doctest::Approx(800).epsilon(0.002));
     d.style = PrDrawDecorationStyle_Dashed;
     prPathPolylineClear(&outline);
-    prDrawDecorationOutline(&d, 0.01f, &outline);
+    drawDecorationOutline(&d, 0.01f, &outline);
     // Five periods of 20, each with a dash of 12.
     CHECK(areaOf(outline) == doctest::Approx(5 * 12 * 4).epsilon(0.002));
     d.style = PrDrawDecorationStyle_Dotted;
     prPathPolylineClear(&outline);
-    prDrawDecorationOutline(&d, 0.01f, &outline);
+    drawDecorationOutline(&d, 0.01f, &outline);
     CHECK(areaOf(outline) == doctest::Approx(13 * kPi * 4).epsilon(0.01));
     prPathPolylineReset(&outline);
 }
@@ -535,13 +622,13 @@ TEST_CASE("a solid or double decoration is the rectangles that its outline fills
     d.origin = PrVec2{10, 50};
     d.length = 100;
     d.thickness = 4;
-    PrRect rects[kPrDrawDecorationMaxRects];
+    PrRect rects[kDrawDecorationMaxRects];
     // A solid decoration is its thickness about the center line through the origin.
-    REQUIRE(prDrawDecorationRects(&d, rects) == 1);
+    REQUIRE(drawDecorationRects(&d, rects) == 1);
     CHECK(nearRect(rects[0], PrRect{10, 48, 110, 52}));
     // A double decoration's lines are a thickness above and below the center line.
     d.style = PrDrawDecorationStyle_Double;
-    REQUIRE(prDrawDecorationRects(&d, rects) == 2);
+    REQUIRE(drawDecorationRects(&d, rects) == 2);
     CHECK(nearRect(rects[0], PrRect{10, 44, 110, 48}));
     CHECK(nearRect(rects[1], PrRect{10, 52, 110, 56}));
     const PrDrawDecorationStyle others[] = {
@@ -549,14 +636,14 @@ TEST_CASE("a solid or double decoration is the rectangles that its outline fills
     };
     for (PrDrawDecorationStyle style : others) {
         d.style = style;
-        CHECK(prDrawDecorationRects(&d, rects) == 0);
+        CHECK(drawDecorationRects(&d, rects) == 0);
     }
     d.style = PrDrawDecorationStyle_Solid;
     d.thickness = 0;
-    CHECK(prDrawDecorationRects(&d, rects) == 0);
+    CHECK(drawDecorationRects(&d, rects) == 0);
     d.thickness = 4;
     d.length = kPrF32Infinity;
-    CHECK(prDrawDecorationRects(&d, rects) == 0);
+    CHECK(drawDecorationRects(&d, rects) == 0);
 }
 
 TEST_CASE("a wavy decoration is its thickness along the sine, in points that follow the tolerance") {
@@ -575,11 +662,11 @@ TEST_CASE("a wavy decoration is its thickness along the sine, in points that fol
         arc += prF64Sqrt(1 + slope * slope) / 1000;
     }
     PrPathPolyline outline{};
-    prDrawDecorationOutline(&d, 0.01f, &outline);
+    drawDecorationOutline(&d, 0.01f, &outline);
     CHECK(areaOf(outline) == doctest::Approx(4 * arc).epsilon(0.01));
     uint32_t fine = outline.pointCount;
     prPathPolylineClear(&outline);
-    prDrawDecorationOutline(&d, 0.25f, &outline);
+    drawDecorationOutline(&d, 0.25f, &outline);
     CHECK(areaOf(outline) == doctest::Approx(4 * arc).epsilon(0.02));
     // A coarser tolerance uses fewer points: five periods at a quarter pixel need fewer than forty points per period.
     CHECK(outline.pointCount < fine);
@@ -602,7 +689,7 @@ TEST_CASE("a decoration too long for its pattern draws a bounded number of dots 
         for (PrDrawDecorationStyle style : styles) {
             d.style = style;
             prPathPolylineClear(&outline);
-            prDrawDecorationOutline(&d, 0.25f, &outline);
+            drawDecorationOutline(&d, 0.25f, &outline);
             // The outline has at most 4096 dots or dashes, or a wave of at most 65536 lines stroked on both sides.
             CHECK(outline.pointCount <= (style == PrDrawDecorationStyle_Wavy ? 4 * 65537 : 4096 * 16));
         }
@@ -611,161 +698,219 @@ TEST_CASE("a decoration too long for its pattern draws a bounded number of dots 
 }
 
 TEST_CASE("a nine-slice maps corners whole and tiles its edges by their modes") {
+    constexpr PrRect kEverywhere{-kPrF32Max, -kPrF32Max, kPrF32Max, kPrF32Max};
     PrDrawNineSlice n{};
     for (uint32_t i = 0; i < 4; ++i) {
         n.slices[i] = 10;
         n.widths[i] = 10;
     }
     n.center = true;
+    DrawNineSliceMap map{};
     PrDrawImageRect rects[64];
-    uint32_t count = prDrawNineSliceRects(&n, PrVec2{30, 30}, PrRect{0, 0, 100, 50}, rects, 64);
-    CHECK(count == 9);
+    auto pieces = [&](PrRect destination) {
+        REQUIRE(drawNineSliceMap(&n, PrRect{0, 0, 30, 30}, destination, &map));
+        return drawNineSlicePieces(map, kEverywhere, rects, 64);
+    };
+    CHECK(pieces(PrRect{0, 0, 100, 50}) == 9);
     CHECK(near(rects[0].destination.right, 10));
     CHECK(near(rects[0].source.right, 10));
-    // Round fits whole copies: the top edge, 80 long, fits eight copies of 10.
+    // Round fits whole copies: the top edge, 80 long, fits eight copies of 10, as do the center and the bottom edge.
     n.horizontal = PrDrawSliceMode_Round;
     n.vertical = PrDrawSliceMode_Stretch;
-    n.center = false;
-    count = prDrawNineSliceRects(&n, PrVec2{30, 30}, PrRect{0, 0, 100, 50}, rects, 64);
-    CHECK(count == 4 + 8 + 8 + 2);
-    // Space leaves even gaps: 85 fits eight copies, with 5 / 9 between them.
+    CHECK(pieces(PrRect{0, 0, 100, 50}) == 4 + 8 + 8 + 2 + 8);
+    // Space leaves even gaps: 85 fits eight copies, with 5 / 9 between them, where the nine-slice paints nothing.
     n.horizontal = PrDrawSliceMode_Space;
-    count = prDrawNineSliceRects(&n, PrVec2{30, 30}, PrRect{0, 0, 105, 50}, rects, 64);
-    CHECK(count == 4 + 8 + 8 + 2);
-    CHECK(near(rects[4].destination.left, 10 + 5.0f / 9));
+    CHECK(pieces(PrRect{0, 0, 105, 50}) == 4 + 8 + 8 + 2 + 8);
+    CHECK(near(rects[1].destination.left, 10 + 5.0f / 9));
+    // The piece that holds a point, or none between copies.
+    PrDrawImageRect piece{};
+    auto pieceAt = [&](PrVec2 point) {
+        return drawNineSlicePieces(map, PrRect{point.x, point.y, point.x + 1e-3f, point.y + 1e-3f}, &piece, 1);
+    };
+    CHECK(pieceAt(PrVec2{10 + 2.0f / 9, 5}) == 0);
+    CHECK(pieceAt(PrVec2{11, 5}) == 1);
+    CHECK(near(piece.source.left, 10));
+    // Repeat centers a copy, and cuts those at the ends: 85 holds the middle copy from 37.5 to 47.5.
+    n.horizontal = PrDrawSliceMode_Repeat;
+    pieces(PrRect{0, 0, 105, 50});
+    CHECK(pieceAt(PrVec2{40, 5}) == 1);
+    CHECK(near(piece.destination.left, 37.5f));
+    CHECK(pieceAt(PrVec2{12, 5}) == 1);
+    CHECK(near(piece.destination.left, 10));
+    CHECK(near(piece.source.left, 12.5f));
     // Widths that exceed the destination scale down together.
     for (uint32_t i = 0; i < 4; ++i)
         n.widths[i] = 40;
     n.horizontal = PrDrawSliceMode_Stretch;
-    count = prDrawNineSliceRects(&n, PrVec2{30, 30}, PrRect{0, 0, 60, 60}, rects, 64);
+    uint32_t count = pieces(PrRect{0, 0, 60, 60});
     CHECK(near(rects[0].destination.right, 30));
-    CHECK(prDrawNineSliceRects(&n, PrVec2{30, 30}, PrRect{0, 0, 60, 60}, nullptr, 0) == count);
+    CHECK(drawNineSlicePieces(map, kEverywhere, nullptr, 0) == count);
+    // Pieces past the area are left out, and copies as many as a page asks for are counted as fast as a few: a
+    // hundred-thousandth of a unit wide, the center's copies along x over 10^6 units number 10^11.
+    for (uint32_t i = 0; i < 4; ++i)
+        n.widths[i] = 10;
+    n.horizontal = PrDrawSliceMode_Repeat;
+    n.vertical = PrDrawSliceMode_Stretch;
+    REQUIRE(drawNineSliceMap(&n, PrRect{0, 0, 30, 30}, PrRect{0, 0, 100, 50}, &map));
+    CHECK(drawNineSlicePieces(map, PrRect{0, 0, 9, 9}, rects, 64) == 1);
+    CHECK(drawNineSlicePieces(map, PrRect{12, 12, 13, 13}, rects, 64) == 1);
+    CHECK(near(rects[0].destination.left, 10));
+    n.widths[PrRectSide_Top] = n.widths[PrRectSide_Bottom] = 1e-5f;
+    REQUIRE(drawNineSliceMap(&n, PrRect{0, 0, 30, 30}, PrRect{0, 0, 1e6f, 50}, &map));
+    CHECK(drawNineSlicePieces(map, kEverywhere, rects, 64) == 0xffffffffu);
+    CHECK(drawNineSlicePieces(map, PrRect{100, 0, 100.0001f, 1}, rects, 64) < 100);
 }
 
-TEST_CASE("a side whose inner edge lies on the split of its ring colors the pixels across the split") {
+TEST_CASE("a side whose inner edge lies on the split of its ring keeps the pixels across the split") {
     // A right side as wide as its box is the whole ring, and the split lies on its left edge. The pixels left of the
-    // edge, which antialias it, lie in the left quarters.
+    // edge, which antialias it, lie in the left quarters, where neither side paints.
     PrDrawBorder border{};
     border.shape.rect = PrRect{0, 0, 1, 12};
     border.sides[PrRectSide_Right] = PrDrawBorderSide{.width = 1, .style = PrDrawBorderStyle_Solid, .color = PrColor{0, 0, 1, 1}};
-    PrDrawBorderSides sides[kPrDrawBorderMaxBands]{};
-    REQUIRE(prDrawBorderSides(&border, sides) == 1);
-    CHECK(near(sides[0].split.x, 0));
+    DrawBorderRun runs[PrRectSide_Count];
+    REQUIRE(drawBorderRuns(analyzed(border), true, runs) == 1);
+    CHECK(runs[0].side == PrRectSide_Right);
+    CHECK(near(runs[0].wedge.split.x, 0));
     for (uint32_t corner = 0; corner < PrRectCorner_Count; ++corner) {
         CAPTURE(corner);
-        CHECK(sides[0].colors[corner][0].a == 1);
-        CHECK(sides[0].colors[corner][1].b == 1);
+        CHECK(keepsWhole(runs[0].wedge, corner));
     }
-    // In a wider box, the ring does not reach the left quarters.
+    // In a wider box, the ring does not reach the left quarters, and the right ones are the side's whole, since no side
+    // beside it paints.
     border.shape.rect = PrRect{0, 0, 10, 12};
-    REQUIRE(prDrawBorderSides(&border, sides) == 1);
-    CHECK(sides[0].colors[PrRectCorner_TopLeft][0].a == 0);
+    REQUIRE(drawBorderRuns(analyzed(border), true, runs) == 1);
+    CHECK(keepsNone(runs[0].wedge, PrRectCorner_TopLeft));
+    CHECK(keepsNone(runs[0].wedge, PrRectCorner_BottomLeft));
+    CHECK(keepsWhole(runs[0].wedge, PrRectCorner_TopRight));
+    CHECK(keepsWhole(runs[0].wedge, PrRectCorner_BottomRight));
 }
 
-TEST_CASE("sides that paint the same bands color each band, and sides whose bands differ are lowered") {
+TEST_CASE("adjoining sides that paint alike are one run, which a corner's line divides from the next") {
     // A groove in one color sinks its outer band on the top and left sides and raises it on the others, and the reverse
-    // for its inner band. Each side's color is after the corner that starts it, clockwise.
+    // for its inner band: the right and bottom sides are one run, and the left and top another.
     const PrColor gray{0.6f, 0.6f, 0.6f, 1};
     PrDrawBorder border{};
     border.shape.rect = PrRect{0, 0, 40, 30};
     for (PrDrawBorderSide& side : border.sides)
         side = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Groove, .color = gray};
-    PrDrawBorderSides bands[kPrDrawBorderMaxBands]{};
-    REQUIRE(prDrawBorderSides(&border, bands) == 2);
-    CHECK(bands[0].from == 0);
-    CHECK(bands[0].to == 0.5f);
-    CHECK(bands[1].from == 0.5f);
-    CHECK(bands[1].to == 1);
-    const PrColor dark = prDrawBorderTone(gray, PrDrawBorderTone_Dark);
-    const PrColor light = prDrawBorderTone(gray, PrDrawBorderTone_Light);
-    CHECK(near(bands[0].colors[PrRectCorner_TopLeft][1].r, dark.r));
-    CHECK(near(bands[0].colors[PrRectCorner_BottomRight][1].r, light.r));
-    CHECK(near(bands[1].colors[PrRectCorner_TopLeft][1].r, light.r));
-    CHECK(near(bands[1].colors[PrRectCorner_BottomRight][1].r, dark.r));
-    // Both bands divide the sides along the same lines.
-    for (uint32_t corner = 0; corner < PrRectCorner_Count; ++corner) {
+    DrawBorderShape shape = analyzed(border);
+    DrawBorderRun runs[PrRectSide_Count];
+    REQUIRE(drawBorderRuns(shape, true, runs) == 2);
+    CHECK(runs[0].side == PrRectSide_Right);
+    CHECK(runs[1].side == PrRectSide_Left);
+    CHECK(shape.bandCounts[PrRectSide_Right] == 2);
+    const PrDrawPlanWedge& a = runs[0].wedge;
+    const PrDrawPlanWedge& b = runs[1].wedge;
+    CHECK(keepsWhole(a, PrRectCorner_BottomRight));
+    CHECK(keepsNone(a, PrRectCorner_TopLeft));
+    CHECK(keepsWhole(b, PrRectCorner_TopLeft));
+    CHECK(keepsNone(b, PrRectCorner_BottomRight));
+    // At the corners where they meet, each keeps the other side of the same line, and the run drawn first reaches
+    // across it under the other.
+    const uint32_t meeting[] = {PrRectCorner_TopRight, PrRectCorner_BottomLeft};
+    for (uint32_t corner : meeting) {
         for (uint32_t k = 0; k < 3; ++k)
-            CHECK(bands[0].lines[corner][k] == bands[1].lines[corner][k]);
+            CHECK(a.lines[corner][k] == -b.lines[corner][k]);
+        CHECK((a.lines[corner][0] != 0 || a.lines[corner][1] != 0));
     }
-    // A double border whose sides differ in color is two bands, each in the sides' colors.
+    CHECK(a.reaching == ((1u << PrRectCorner_TopRight) | (1u << PrRectCorner_BottomLeft)));
+    CHECK(b.reaching == 0);
+    // The top right corner's line runs from the outer corner (40, 0) through the inner one (36, 4), positive toward the
+    // right side.
+    const float* line = a.lines[PrRectCorner_TopRight];
+    CHECK(line[0] * 40 + line[1] * 0 + line[2] == 0);
+    CHECK(line[0] * 36 + line[1] * 4 + line[2] == 0);
+    CHECK(line[0] * 39 + line[1] * 15 + line[2] > 0);
+    // A run that is not opaque draws first, and reaches under an opaque one, but only where the runs draw over.
+    PrDrawBorder clear{};
+    clear.shape.rect = PrRect{0, 0, 40, 30};
+    clear.sides[PrRectSide_Top] = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Solid, .color = gray};
+    clear.sides[PrRectSide_Left] =
+        PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Solid, .color = PrColor{0, 0, 0, 0.5f}};
+    REQUIRE(drawBorderRuns(analyzed(clear), true, runs) == 2);
+    CHECK(runs[0].side == PrRectSide_Left);
+    CHECK(runs[1].side == PrRectSide_Top);
+    CHECK(runs[0].wedge.reaching == 1u << PrRectCorner_TopLeft);
+    CHECK(runs[1].wedge.reaching == 0);
+    REQUIRE(drawBorderRuns(analyzed(clear), false, runs) == 2);
+    CHECK(runs[0].wedge.reaching == 0);
+    // Sides of four colors are four runs, whichever their bands, and a dashed side lowers the border.
     for (uint32_t side = 0; side < 4; ++side)
         border.sides[side] = PrDrawBorderSide{
             .width = 6,
-            .style = PrDrawBorderStyle_Double,
+            .style = PrDrawBorderStyle(side == 0 ? PrDrawBorderStyle_Solid : PrDrawBorderStyle_Double),
             .color = PrColor{float(side) / 4, 0, 1, 1},
         };
-    REQUIRE(prDrawBorderSides(&border, bands) == 2);
-    CHECK(near(bands[0].to, 1.0f / 3));
-    CHECK(near(bands[1].from, 2.0f / 3));
-    CHECK(near(bands[1].colors[PrRectCorner_BottomRight][1].r, 0.5f));
-    // A double side beside solid ones paints other bands, which the lowering draws.
-    border.sides[PrRectSide_Left].style = PrDrawBorderStyle_Solid;
-    CHECK(prDrawBorderSides(&border, bands) == 0);
+    CHECK(drawBorderRuns(analyzed(border), true, runs) == 4);
+    border.sides[PrRectSide_Left].style = PrDrawBorderStyle_Dashed;
+    CHECK(drawBorderRuns(analyzed(border), true, runs) == 0);
 }
 
-TEST_CASE("a side's dashes are cut to its band's quadrilaterals, and cover what dashes that cut the band would") {
-    // The pieces of a border's dashes: their area, with each cut applied, and how many come with a cut and without.
-    struct Dashes {
-        double area = 0;
-        uint32_t cut = 0;
-        uint32_t uncut = 0;
-        PrPathPolyline combined{};
-    };
-    auto dashesOf = [](const PrDrawBorder& border) {
-        Dashes d;
-        prDrawBorderLower(&border, 0.01f, [](void* context, const PrDrawBorderPiece* piece, const PrPathPolyline* shape,
-            const PrPathPolyline* cut) {
-                Dashes& d = *static_cast<Dashes*>(context);
-                if (cut == nullptr) {
-                    ++d.uncut;
-                    d.area += areaOf(*shape, piece->rule);
-                    return;
-                }
-                ++d.cut;
-                prPathPolylineClear(&d.combined);
-                prPathPolylineCombine(shape, piece->rule, cut, PrPathFillRule_NonZero, PrPathPolylineOp_Intersect,
-                    &d.combined);
-                d.area += areaOf(d.combined, PrPathFillRule_NonZero);
-            }, &d);
-        prPathPolylineReset(&d.combined);
-        return d;
-    };
+TEST_CASE("a side's dashes fit its length, a dash centered on each corner, and lie within its band") {
     // A dashed bottom side of a box with square corners alone: its dashes cover three quarters of its length, half a
-    // dash at each end, in one piece without a cut.
+    // dash at each end, in one piece.
     PrDrawBorder border{.shape = {.rect = PrRect{10, 10, 120, 70}}};
     border.sides[PrRectSide_Bottom] =
         PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Dashed, .color = PrColor{0, 0, 1, 1}};
-    Dashes square = dashesOf(border);
-    CHECK(square.cut == 0);
-    CHECK(square.uncut == 1);
-    CHECK(square.area == doctest::Approx(0.75 * 110 * 4).epsilon(0.001));
-    // With round corners too, and each dash covers what it covers as a cut of the band's polygon.
+    Pieces square;
+    lower(border, 0.01f, collect, &square);
+    REQUIRE(square.pieces.count() == 1);
+    CHECK(square.areas[0] == doctest::Approx(0.75 * 110 * 4).epsilon(0.002));
+    // With round corners too: the dashes lie within the border's ring, so cutting them by its outer contour leaves
+    // their area, and the corners' curves take some of it.
     border.shape = prCornerRectRound(border.shape.rect, 12);
-    Dashes round = dashesOf(border);
-    CHECK(round.cut == 0);
-    CHECK(round.uncut == 1);
+    Pieces round;
+    lower(border, 0.01f, collect, &round);
+    REQUIRE(round.pieces.count() == 1);
     PrPathPolyline band{};
     PrPathPolyline dashes{};
     PrPathPolyline combined{};
-    prDrawBorderLower(&border, 0.01f, [](void* context, const PrDrawBorderPiece*, const PrPathPolyline* shape,
-        const PrPathPolyline*) {
-            prPathPolylineAddPolyline(static_cast<PrPathPolyline*>(context), shape, prAffine2Identity());
-        }, &dashes);
-    // The band of the bottom side, between its corners' dividing lines, which run straight down from the outer corners
-    // since no other side has width.
+    lower(border, 0.01f, [](void* context, const DrawBorderPiece*, const PrPathPolyline* shape) {
+        prPathPolylineAddPolyline(static_cast<PrPathPolyline*>(context), shape, prAffine2Identity());
+    }, &dashes);
     PrPath* path = prPathCreate();
-    prPathAddCornerRect(path, prDrawBorderContour(&border, 0));
+    prPathAddCornerRect(path, drawBorderContour(analyzed(border), 0));
     prPathFlatten(path, prAffine2Identity(), 0.01f, PrPathFlattening_Balanced, &band);
     prPathPolylineCombine(&band, PrPathFillRule_NonZero, &dashes, PrPathFillRule_NonZero, PrPathPolylineOp_Intersect,
         &combined);
-    // The dashes lie within the outer contour, so cutting them by it leaves their area.
-    CHECK(areaOf(combined) == doctest::Approx(round.area).epsilon(0.002));
-    CHECK(round.area > 0.6 * 110 * 4);
-    CHECK(round.area < 0.75 * 110 * 4);
+    CHECK(areaOf(combined) == doctest::Approx(round.areas[0]).epsilon(0.002));
+    CHECK(round.areas[0] > 0.6 * 110 * 4);
+    CHECK(round.areas[0] < 0.75 * 110 * 4);
+    // Every side dashed, each meets its neighbors' half dashes along the corners' diagonals, so the sides' dashes cover
+    // three quarters of the ring between them.
+    border.shape = PrCornerRect{.rect = PrRect{10, 10, 110, 70}};
+    for (PrDrawBorderSide& side : border.sides)
+        side = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Dashed, .color = PrColor{0, 0, 1, 1}};
+    Pieces all;
+    lower(border, 0.01f, collect, &all);
+    REQUIRE(all.pieces.count() == 4);
+    double total = 0;
+    for (double area : all.areas)
+        total += area;
+    CHECK(total == doctest::Approx(0.75 * (100 * 60 - 92 * 52)).epsilon(0.01));
     prPathDestroy(path);
     prPathPolylineReset(&band);
     prPathPolylineReset(&dashes);
     prPathPolylineReset(&combined);
+}
+
+TEST_CASE("a side's dots are discs as wide as it, and sides with the same dots share each corner's dot whole") {
+    // Dots of a 4-wide side along 96 of its centerline, between its corners' diagonals: 12 periods, and 13 dots.
+    PrDrawBorder border{.shape = {.rect = PrRect{10, 10, 110, 70}}};
+    for (PrDrawBorderSide& side : border.sides)
+        side = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Dotted, .color = PrColor{1, 0, 0, 1}};
+    Pieces p;
+    lower(border, 0.01f, collect, &p);
+    REQUIRE(p.pieces.count() == 4);
+    // The top side draws its own dots and the one at its end whole, and leaves the one at its start to the left side.
+    double disc = kPi * 2 * 2;
+    CHECK(p.areas[PrRectSide_Top] == doctest::Approx(12 * disc).epsilon(0.01));
+    // A side beside one of other dots splits the corner's dot along the corner's diagonal.
+    border.sides[PrRectSide_Left].width = 2;
+    p = Pieces{};
+    lower(border, 0.01f, collect, &p);
+    REQUIRE(p.pieces.count() == 4);
+    CHECK(p.areas[PrRectSide_Top] == doctest::Approx(12.5 * disc).epsilon(0.01));
 }
 
 TEST_CASE("a uniform border is one area, and sides that differ are pieces of their own") {
@@ -774,7 +919,7 @@ TEST_CASE("a uniform border is one area, and sides that differ are pieces of the
         side = PrDrawBorderSide{10, PrDrawBorderStyle_Solid, PrColor{0, 0, 1, 1}, nullptr, 0};
     Pieces p;
     border.shape.rect = PrRect{10, 10, 110, 70};
-    prDrawBorderLower(&border, 0.01f, collect, &p);
+    lower(border, 0.01f, collect, &p);
     REQUIRE(p.pieces.count() == 1);
     CHECK(p.areas[0] == doctest::Approx(100 * 60 - 80 * 40).epsilon(0.002));
 
@@ -782,7 +927,7 @@ TEST_CASE("a uniform border is one area, and sides that differ are pieces of the
     border.sides[3].width = 20;
     p = Pieces{};
     border.shape.rect = PrRect{10, 10, 110, 70};
-    prDrawBorderLower(&border, 0.01f, collect, &p);
+    lower(border, 0.01f, collect, &p);
     REQUIRE(p.pieces.count() == 4);
     double total = 0;
     for (double area : p.areas)
@@ -795,9 +940,9 @@ TEST_CASE("a uniform border is one area, and sides that differ are pieces of the
         side = PrDrawBorderSide{10, PrDrawBorderStyle_Inset, PrColor{1, 1, 1, 1}, nullptr, 0};
     p = Pieces{};
     border.shape.rect = PrRect{10, 10, 110, 70};
-    prDrawBorderLower(&border, 0.01f, collect, &p);
+    lower(border, 0.01f, collect, &p);
     REQUIRE(p.pieces.count() == 4);
-    CHECK(near(p.pieces[0].color.r, kPrDrawBorderShade));
+    CHECK(near(p.pieces[0].color.r, kDrawBorderShade));
     CHECK(near(p.pieces[2].color.r, 1));
 }
 
@@ -806,8 +951,13 @@ TEST_CASE("the tones of a shaded band differ for every color, and mid and light 
         CAPTURE(color.r);
         CAPTURE(color.g);
         CAPTURE(color.b);
-        PrColor l = prDrawBorderTone(color, PrDrawBorderTone_Light);
-        PrColor d = prDrawBorderTone(color, PrDrawBorderTone_Dark);
+        // An outset side's band is lit on the top and in shadow on the bottom.
+        PrDrawBorder outset{};
+        for (PrDrawBorderSide& side : outset.sides)
+            side = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Outset, .color = color};
+        DrawBorderShape shape = analyzed(outset);
+        PrColor l = shape.bands[PrRectSide_Top][0].color;
+        PrColor d = shape.bands[PrRectSide_Bottom][0].color;
         CHECK(near(l.r, light.r));
         CHECK(near(l.g, light.g));
         CHECK(near(l.b, light.b));
@@ -831,18 +981,19 @@ TEST_CASE("the tones of a shaded band differ for every color, and mid and light 
     PrDrawBorder border{};
     for (PrDrawBorderSide& side : border.sides)
         side = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Groove, .color = PrColor{0, 0, 0, 1}};
-    PrDrawBorderBand bands[kPrDrawBorderMaxBands];
-    REQUIRE(prDrawBorderBands(&border, PrRectSide_Top, bands) == 2);
-    CHECK(near(bands[0].color.r, 0));
-    CHECK(near(bands[1].color.r, 0.5f));
-    REQUIRE(prDrawBorderBands(&border, PrRectSide_Bottom, bands) == 2);
-    CHECK(near(bands[0].color.r, 0.5f));
-    CHECK(near(bands[1].color.r, 0));
+    DrawBorderShape shape = analyzed(border);
+    REQUIRE(shape.bandCounts[PrRectSide_Top] == 2);
+    CHECK(near(shape.bands[PrRectSide_Top][0].color.r, 0));
+    CHECK(near(shape.bands[PrRectSide_Top][1].color.r, 0.5f));
+    REQUIRE(shape.bandCounts[PrRectSide_Bottom] == 2);
+    CHECK(near(shape.bands[PrRectSide_Bottom][0].color.r, 0.5f));
+    CHECK(near(shape.bands[PrRectSide_Bottom][1].color.r, 0));
     // Solid and double bands paint the color itself.
     border.sides[PrRectSide_Top].style = PrDrawBorderStyle_Double;
-    REQUIRE(prDrawBorderBands(&border, PrRectSide_Top, bands) == 2);
-    CHECK(near(bands[0].color.r, 0));
-    CHECK(near(bands[1].color.r, 0));
+    shape = analyzed(border);
+    REQUIRE(shape.bandCounts[PrRectSide_Top] == 2);
+    CHECK(near(shape.bands[PrRectSide_Top][0].color.r, 0));
+    CHECK(near(shape.bands[PrRectSide_Top][1].color.r, 0));
 }
 
 TEST_CASE("sides whose brushes are the same record, with stops of the same values, are uniform") {
@@ -859,228 +1010,118 @@ TEST_CASE("sides whose brushes are the same record, with stops of the same value
     PrDrawBorder border{};
     for (uint32_t i = 0; i < 4; ++i)
         border.sides[i] = PrDrawBorderSide{10, PrDrawBorderStyle_Solid, PrColor{1, 1, 1, 1}, &brushes[i % 2], 0};
-    CHECK(prDrawBorderUniformSide(&border) != nullptr);
+    CHECK(analyzed(border).uniform != nullptr);
     stops[1][1].color.g = prFloat16FromFloat(1);
-    CHECK(prDrawBorderUniformSide(&border) == nullptr);
+    CHECK(analyzed(border).uniform == nullptr);
     stops[1][1].color.g = prFloat16FromFloat(0);
     brushes[1].linear.end.x = 20;
-    CHECK(prDrawBorderUniformSide(&border) == nullptr);
+    CHECK(analyzed(border).uniform == nullptr);
 }
 
 TEST_CASE("a border with a side that paints nothing is not one area, whether the side has no width or no style") {
     PrDrawBorder border{};
     for (PrDrawBorderSide& side : border.sides)
         side = PrDrawBorderSide{1, PrDrawBorderStyle_Solid, PrColor{0, 1, 0, 1}, nullptr, 0};
-    CHECK(prDrawBorderUniformSide(&border) == &border.sides[0]);
+    CHECK(analyzed(border).uniform == &border.sides[0]);
     // A solid side of no width draws as a side of no style does.
     border.sides[PrRectSide_Top].width = 0;
-    CHECK(prDrawBorderUniformSide(&border) == nullptr);
+    CHECK(analyzed(border).uniform == nullptr);
     border.sides[PrRectSide_Top] = PrDrawBorderSide{1, PrDrawBorderStyle_None, PrColor{0, 1, 0, 1}, nullptr, 0};
-    CHECK(prDrawBorderUniformSide(&border) == nullptr);
-}
-
-TEST_CASE("a border of square corners is rectangles, if the sides that meet at each corner have the same bands") {
-    const PrColor blue{0, 0, 1, 1};
-    const PrColor red{1, 0, 0, 1};
-    PrDrawBorder border{};
-    border.shape.rect = PrRect{10, 10, 110, 70};
-    PrDrawBorderRect rects[kPrDrawBorderMaxRects];
-    uint32_t count = 0;
-    // One side is one rectangle along its edge.
-    border.sides[PrRectSide_Bottom] = PrDrawBorderSide{.width = 2, .style = PrDrawBorderStyle_Solid, .color = blue};
-    REQUIRE(prDrawBorderRects(&border, rects, &count));
-    REQUIRE(count == 1);
-    CHECK(nearRect(rects[0].rect, PrRect{10, 68, 110, 70}));
-    CHECK(rects[0].color.b == 1);
-    // Sides that do not meet may differ.
-    border.sides[PrRectSide_Top] = PrDrawBorderSide{.width = 4, .style = PrDrawBorderStyle_Solid, .color = red};
-    REQUIRE(prDrawBorderRects(&border, rects, &count));
-    REQUIRE(count == 2);
-    CHECK(nearRect(rects[0].rect, PrRect{10, 10, 110, 14}));
-    CHECK(rects[0].color.r == 1);
-    // Where sides of one color meet, the top and bottom take the corners, and the left and right lie between them. The
-    // rectangles cover the ring that the border lowers to.
-    border.sides[PrRectSide_Top].color = blue;
-    border.sides[PrRectSide_Right] = PrDrawBorderSide{.width = 3, .style = PrDrawBorderStyle_Solid, .color = blue};
-    border.sides[PrRectSide_Left] = PrDrawBorderSide{.width = 1, .style = PrDrawBorderStyle_Solid, .color = blue};
-    REQUIRE(prDrawBorderRects(&border, rects, &count));
-    REQUIRE(count == 4);
-    CHECK(nearRect(rects[1].rect, PrRect{107, 14, 110, 68}));
-    CHECK(nearRect(rects[3].rect, PrRect{10, 14, 11, 68}));
-    double area = 0;
-    for (uint32_t i = 0; i < count; ++i)
-        area += double(prRectWidth(rects[i].rect)) * double(prRectHeight(rects[i].rect));
-    Pieces p;
-    prDrawBorderLower(&border, 0.01f, collect, &p);
-    double lowered = 0;
-    for (double a : p.areas)
-        lowered += a;
-    CHECK(area == doctest::Approx(100 * 60 - 96 * 54));
-    CHECK(lowered == doctest::Approx(area).epsilon(0.002));
-    // Two colors that meet at a corner divide along its diagonal, which no rectangle draws.
-    border.sides[PrRectSide_Right].color = red;
-    CHECK(!prDrawBorderRects(&border, rects, &count));
-    // A double side is two rectangles, one at each third of its width.
-    border = PrDrawBorder{};
-    border.shape.rect = PrRect{10, 10, 110, 70};
-    border.sides[PrRectSide_Bottom] = PrDrawBorderSide{.width = 6, .style = PrDrawBorderStyle_Double, .color = blue};
-    REQUIRE(prDrawBorderRects(&border, rects, &count));
-    REQUIRE(count == 2);
-    CHECK(nearRect(rects[0].rect, PrRect{10, 68, 110, 70}));
-    CHECK(nearRect(rects[1].rect, PrRect{10, 64, 110, 66}));
-    // A shaded style takes its shaded color.
-    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Outset;
-    REQUIRE(prDrawBorderRects(&border, rects, &count));
-    REQUIRE(count == 1);
-    CHECK(near(rects[0].color.b, kPrDrawBorderShade));
-    // Round corners, dashes, brushes and opposite sides that overlap are not rectangles.
-    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Solid;
-    border.shape = prCornerRectRound(PrRect{10, 10, 110, 70}, 4);
-    CHECK(!prDrawBorderRects(&border, rects, &count));
-    border.shape = PrCornerRect{.rect = PrRect{10, 10, 110, 70}};
-    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Dashed;
-    CHECK(!prDrawBorderRects(&border, rects, &count));
-    border.sides[PrRectSide_Bottom].style = PrDrawBorderStyle_Solid;
-    PrDrawColorStop stops[2] = {{.offset = 0, .color = red}, {.offset = 1, .color = blue}};
-    PrDrawBrush brush = brushOf(PrDrawBrushKind_Linear, stops, 2);
-    border.sides[PrRectSide_Bottom].brush = &brush;
-    CHECK(!prDrawBorderRects(&border, rects, &count));
-    border.sides[PrRectSide_Bottom].brush = nullptr;
-    border.sides[PrRectSide_Top] = PrDrawBorderSide{.width = 40, .style = PrDrawBorderStyle_Solid, .color = red};
-    border.sides[PrRectSide_Bottom].width = 30;
-    CHECK(!prDrawBorderRects(&border, rects, &count));
-}
-
-TEST_CASE("a transform is degenerate as the pushes compose, and stays so inside") {
-    PrDrawTransform root = prDrawTransformFromAffine2(prAffine2Identity());
-    CHECK(!root.degenerate);
-    PrDrawCommand push{};
-    push.kind = PrDrawCommandKind_PushTransformAffine2;
-    push.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{1e-30f, 1e-30f}));
-    PrDrawTransform tiny = prDrawTransformPush(&root, &push);
-    CHECK(!tiny.degenerate);
-    // Each push is invertible, and their composition underflows to nothing.
-    PrDrawTransform under = prDrawTransformPush(&tiny, &push);
-    CHECK(under.degenerate);
-    push.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{1e30f, 1e30f}));
-    CHECK(prDrawTransformPush(&under, &push).degenerate);
-    push.affine = PrDAffine2{1, 2, 2, 4, 0, 0};
-    CHECK(prDrawTransformPush(&root, &push).degenerate);
-
+    CHECK(analyzed(border).uniform == nullptr);
 }
 
 TEST_CASE("a list's texture is its area at its scale in target pixels, fitted within the limit with its aspect") {
-    PrUVec2 layer = prDrawLayerExtent(PrVec2{10, 5}, PrVec2{2, 2}, 8192);
+    PrUVec2 layer = drawLayerExtent(PrVec2{10, 5}, PrVec2{2, 2}, 8192);
     CHECK(layer.x == 20);
     CHECK(layer.y == 10);
-    layer = prDrawLayerExtent(PrVec2{100, 50}, PrVec2{200, 200}, 8192);
+    layer = drawLayerExtent(PrVec2{100, 50}, PrVec2{200, 200}, 8192);
     CHECK(layer.x == 8192);
     CHECK(layer.y == 4096);
-    layer = prDrawLayerExtent(PrVec2{0, 5}, PrVec2{2, 2}, 8192);
+    layer = drawLayerExtent(PrVec2{0, 5}, PrVec2{2, 2}, 8192);
     CHECK(layer.x == 0);
     CHECK(layer.y == 0);
 }
 
-TEST_CASE("a wide shadow blurs at a lower resolution, close to the full blur, whatever its sigma") {
-    PrPathRasterizer* rasterizer = prPathRasterizerCreate();
-    PrPath* shape = prPathCreate();
-    prPathAddRect(shape, PrRect{100, 100, 200, 160});
-    PrPathPolyline outline{};
-    prPathFlatten(shape, prAffine2Identity(), 0.05f, PrPathFlattening_Balanced, &outline);
-    PrPathPolyline caster{};
-    const PrIRect box{0, 0, 300, 260};
-    Array<uint8_t> reduced(300 * 260);
-    prDrawShadowCoverage(rasterizer, &outline, &caster, PrDrawShadowKind_Drop, 40, PrPathCoverage_Area,
-        PrIVec2{box.left, box.top}, PrPixels{reduced.data(), 300, {300, 260}});
-    // The same blur at full resolution, over enough room that nothing is cut off.
-    const uint32_t margin = 200;
-    const uint32_t width = 300 + 2 * margin;
-    const uint32_t height = 260 + 2 * margin;
-    Array<uint8_t> coverage(size_t(width) * height);
-    PrPixels mask{coverage.data(), width, {width, height}};
-    prPathRasterizerFill(rasterizer, &outline, PrPathFillRule_NonZero, PrPathCoverage_Area,
-        PrIVec2{-int32_t(margin), -int32_t(margin)}, mask);
-    Array<float> values;
-    values.reserve(coverage.count());
-    for (uint8_t c : coverage)
-        values.push(float(c));
-    PrPixels blurred{reinterpret_cast<uint8_t*>(values.data()), width * sizeof(float), {width, height}};
-    prImageBlur(blurred, PrPixelFormat_RF32, PrVec2{40, 40}, PrImageEdgeMode_None);
-    int worst = 0;
-    for (uint32_t y = 0; y < 260; ++y) {
-        for (uint32_t x = 0; x < 300; ++x) {
-            int exact = int(values[(y + margin) * width + x + margin] + 0.5f);
-            int difference = int(reduced[y * 300 + x]) - exact;
-            int d = max(difference, -difference);
-            worst = d > worst ? d : worst;
-        }
-    }
-    CHECK(worst <= 4);
-    // A sigma far wider than the box blurs to a faint wash over it. The blur is computed over an area no larger than
-    // the box.
-    Array<uint8_t> wash(64 * 64);
-    prPathClear(shape);
-    prPathAddRect(shape, PrRect{0, 0, 64, 64});
-    prPathPolylineClear(&outline);
-    prPathFlatten(shape, prAffine2Identity(), 0.05f, PrPathFlattening_Balanced, &outline);
-    prDrawShadowCoverage(rasterizer, &outline, &caster, PrDrawShadowKind_Drop, 1e6f, PrPathCoverage_Area,
-        PrIVec2{0, 0}, PrPixels{wash.data(), 64, {64, 64}});
-    CHECK(wash[0] <= 1);
-    CHECK(wash[64 * 32 + 32] <= 1);
-    prPathDestroy(shape);
-    prPathPolylineReset(&outline);
-    prPathPolylineReset(&caster);
-    prPathRasterizerDestroy(rasterizer);
+TEST_CASE("a mask of a picture keeps only the part of its area that can show, and any other mask stays as it is") {
+    // The function reads only the source's kind, so any address stands for the picture.
+    const uint64_t standIn = 0;
+    const PrDrawPicture* picture = reinterpret_cast<const PrDrawPicture*>(&standIn);
+    auto maskOf = [&](PrRect area, PrDrawMaskMode mode, PrColorSpace space) {
+        PrDrawBrush brush = brushOf(PrDrawBrushKind_Image, nullptr, 0);
+        brush.image.source = PrDrawSource{.kind = PrDrawSourceKind_Picture, .rect = area, .picture = picture};
+        brush.image.tiles.tile = area;
+        brush.image.tiles.x = PrDrawExtend_None;
+        brush.image.tiles.y = PrDrawExtend_None;
+        return PrDrawMask{.brush = brush, .mode = mode, .space = space};
+    };
+    auto sameMask = [](const PrDrawMask& a, const PrDrawMask& b) {
+        return prMemEquals(&a.brush, &b.brush, sizeof a.brush) && a.mode == b.mode && a.space == b.space && a.invert == b.invert;
+    };
+    const PrAffine2 identity = prAffine2Identity();
+    // An area of 10000 by 10000, of which the pixels from (-20, 10) to (100, 60) show, read with a pixel around them.
+    PrDrawMask huge = maskOf(PrRect{0, 0, 10000, 10000}, PrDrawMaskMode_Luminance, PrColorSpace_SrgbLinear);
+    huge.invert = true;
+    PrDrawMask kept = drawMaskWithin(&huge, identity, PrIRect{-20, 10, 100, 60});
+    CHECK(sameRect(kept.brush.image.tiles.tile, PrRect{0, 9, 101, 61}));
+    CHECK(sameRect(kept.brush.image.source.rect, PrRect{0, 9, 101, 61}));
+    CHECK(kept.brush.image.source.picture == picture);
+    CHECK(kept.mode == PrDrawMaskMode_Luminance);
+    CHECK(kept.space == PrColorSpace_SrgbLinear);
+    CHECK(kept.invert);
+    // The kept part's edges lie whole pixels from the area's corner, which lies a fraction of a pixel off the grid.
+    PrDrawMask moved = drawMaskWithin(&huge, prAffine2Translate(PrVec2{0.5f, 0.25f}), PrIRect{10, 10, 20, 20});
+    CHECK(sameRect(moved.brush.image.tiles.tile, PrRect{8, 8, 21, 21}));
+    // An area that lies within what is read keeps its tile and rect.
+    PrDrawMask small = maskOf(PrRect{0, 0, 50, 50}, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+    PrDrawMask whole = drawMaskWithin(&small, identity, PrIRect{0, 0, 50, 50});
+    CHECK(sameMask(whole, small));
+    // An area outside what shows keeps none of it, so the mask is zero.
+    PrDrawMask none = drawMaskWithin(&huge, identity, PrIRect{-200, -200, -100, -100});
+    CHECK(prRectIsEmpty(none.brush.image.tiles.tile));
+    CHECK(prRectIsEmpty(none.brush.image.source.rect));
+    // The brush's transform maps the tile into the layer's space, and a source rect that differs from the tile is cut
+    // at the same fractions.
+    PrDrawMask scaled = huge;
+    scaled.brush.transform = prAffine2Scale(PrVec2{2, 2});
+    scaled.brush.image.source.rect = PrRect{0, 0, 5000, 5000};
+    PrDrawMask cut = drawMaskWithin(&scaled, identity, PrIRect{20, 40, 220, 140});
+    CHECK(sameRect(cut.brush.image.tiles.tile, PrRect{9.5f, 19.5f, 110.5f, 70.5f}));
+    CHECK(sameRect(cut.brush.image.source.rect, PrRect{4.75f, 9.75f, 55.25f, 35.25f}));
+    // Along an axis that extends by Pad, the tile is cut only if what is read lies within it.
+    PrDrawMask padded = huge;
+    padded.brush.image.tiles.x = PrDrawExtend_Pad;
+    PrDrawMask edge = drawMaskWithin(&padded, identity, PrIRect{-5, 0, 10, 10});
+    CHECK(sameRect(edge.brush.image.tiles.tile, PrRect{0, 0, 10000, 11}));
+    CHECK(edge.brush.image.tiles.x == PrDrawExtend_Pad);
+    PrDrawMask inside = drawMaskWithin(&padded, identity, PrIRect{20, 20, 30, 30});
+    CHECK(sameRect(inside.brush.image.tiles.tile, PrRect{19, 19, 31, 31}));
+    // Along an axis whose tiles repeat, the part of the copy that holds what is read draws once, unless the copy is
+    // mirrored or what is read crosses copies.
+    PrDrawMask repeated = huge;
+    repeated.brush.image.tiles.tile = PrRect{0, 0, 100, 100};
+    repeated.brush.image.source.rect = PrRect{0, 0, 100, 100};
+    repeated.brush.image.tiles.x = PrDrawExtend_Repeat;
+    repeated.brush.image.tiles.y = PrDrawExtend_Reflect;
+    PrDrawMask copy = drawMaskWithin(&repeated, identity, PrIRect{310, 220, 320, 230});
+    CHECK(sameRect(copy.brush.image.tiles.tile, PrRect{309, 219, 321, 231}));
+    CHECK(sameRect(copy.brush.image.source.rect, PrRect{9, 19, 21, 31}));
+    CHECK(copy.brush.image.tiles.x == PrDrawExtend_None);
+    CHECK(copy.brush.image.tiles.y == PrDrawExtend_None);
+    PrDrawMask mirrored = drawMaskWithin(&repeated, identity, PrIRect{310, 120, 320, 130});
+    CHECK(mirrored.brush.image.tiles.x == PrDrawExtend_None);
+    CHECK(mirrored.brush.image.tiles.y == PrDrawExtend_Reflect);
+    PrDrawMask across = drawMaskWithin(&repeated, identity, PrIRect{390, 220, 410, 230});
+    CHECK(across.brush.image.tiles.x == PrDrawExtend_Repeat);
+    // A mask that is not of a picture stays as it is.
+    PrDrawColorStop stops[] = {{.offset = 0, .color = PrColor{1, 1, 1, 1}}, {.offset = 1, .color = PrColor{1, 1, 1, 0}}};
+    PrDrawBrush gradient = brushOf(PrDrawBrushKind_Linear, stops, 2);
+    gradient.linear.end = PrVec2{10000, 0};
+    PrDrawMask ramp{.brush = gradient};
+    CHECK(sameMask(drawMaskWithin(&ramp, identity, PrIRect{0, 0, 10, 10}), ramp));
 }
 
-TEST_CASE("the outer edges of a snapped border round to target pixels, and each side is whole target pixels wide") {
-    // At 1.5 target pixels per unit, an outer edge at 11 lands at 16.5 and rounds to 17. A side of 0.66666 units is
-    // just under one target pixel wide, like a 1px border after layout. Its inner edge would land at 17.4999 and round
-    // to 17 too, so the side keeps a width of one target pixel instead. A side of 2 units is 3 target pixels, and a
-    // side of 0.1 units is one target pixel.
-    PrDrawBorder border{};
-    border.shape.rect = PrRect{11, 11, 31, 25};
-    const float widths[PrRectSide_Count] = {0.66666f, 2, 0.1f, 0};
-    for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
-        border.sides[side].width = widths[side];
-        border.sides[side].style = PrDrawBorderStyle_Solid;
-        border.sides[side].color = prColor16FromColor(PrColor{1, 1, 1, 1});
-    }
-    PrDrawList* list = prDrawListCreate();
-    prDrawListBorder(list, &border, {.edges = PrDrawEdges_Snapped});
-    PrDrawTransform transform = prDrawTransformFromAffine2(prAffine2Scale(PrVec2{1.5f, 1.5f}));
-    PrDrawSnapped storage{};
-    const PrDrawCommand* recorded = nullptr;
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (prDrawListCommands(list)[i].kind == PrDrawCommandKind_Border)
-            recorded = &prDrawListCommands(list)[i];
-    }
-    REQUIRE(recorded != nullptr);
-    const PrDrawBorder& played = *prDrawTransformSnap(&transform, recorded, &storage)->border;
-    CHECK(near(played.shape.rect.top * 1.5f, 17));
-    CHECK(near(played.shape.rect.left * 1.5f, 17));
-    CHECK(near(played.sides[PrRectSide_Top].width * 1.5f, 1));
-    CHECK(near(played.sides[PrRectSide_Right].width * 1.5f, 3));
-    CHECK(near(played.sides[PrRectSide_Bottom].width * 1.5f, 1));
-    CHECK(played.sides[PrRectSide_Left].width == 0);
-    prDrawListRelease(list);
-}
-
-TEST_CASE("snapped edges round to target pixels where they land, apart from a transform pushed apart") {
-    // At 1.5 target pixels per unit, 0.3 lands at 0.45 and rounds to 0, and 10.3 lands at 15.45 and rounds to 15.
-    PrDrawList* list = prDrawListCreate();
-    prDrawListRect(list, kSnapRect, {.color = PrColor{1, 1, 1, 1}, .edges = PrDrawEdges_Snapped});
-    PrRect r = playedRect(list);
-    CHECK(near(r.left, 0));
-    CHECK(near(r.right, 10));
-    prDrawListRelease(list);
-    // Inside a translation by 0.2 pushed apart, the edges round where they would lie without it, and then move with it.
-    list = prDrawListCreate();
-    prDrawListPushTransformSnapped(list, prDAffine2Translate(0.2, 0), PrDrawSnapFlag_Apart);
-    prDrawListRect(list, kSnapRect, {.color = PrColor{1, 1, 1, 1}, .edges = PrDrawEdges_Snapped});
-    prDrawListPopTransform(list);
-    r = playedRect(list);
-    CHECK(near(r.left, 0));
-    CHECK(near(r.right, 10));
-    prDrawListRelease(list);
+TEST_CASE("a layer's resolution falls once its filters reach past the limit") {
+    CHECK(drawLayerResolution(10) == 1.0f);
+    CHECK(drawLayerResolution(float(kDrawFilterMaxReach)) == 1.0f);
+    CHECK(drawLayerResolution(4.0f * float(kDrawFilterMaxReach)) == 0.25f);
 }

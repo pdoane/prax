@@ -146,6 +146,11 @@ struct D3d11Pipeline {
     // buffers, not with the pipeline.
     uint8_t vertexBufferCount;
     UINT vertexStrides[kPrGpuMaxVertexBuffers]; // by vertex buffer
+
+    // Its specialization's words, which its shaders read as a constant buffer at b2.
+    ID3D11Buffer* PR_NULLABLE specialization;           // held
+
+    PrGpuPipelineState compile;     // Compiling while a job of the device's task pool compiles it (deferred)
 };
 
 // An object that waits to be freed until every command buffer that began before `serial` is done.
@@ -277,6 +282,11 @@ struct D3d11Device : GpuSharedDevice {
     PrCondition pendingSignal;                          // signaled when a submission is added
     RawArray<D3d11Submission> pending;                  // in the order of their fences
     bool stopping;
+
+    // The deferred pipelines that jobs of the options' task pool compile, which the device and its libraries outlive,
+    // and the condition that each signals as it ends, under `mutex`.
+    Atomic<uint32_t> compiling;
+    PrCondition compiled;
 
     // The mutex guards everything below, except the tables' references. The tables never move, so that recording reads
     // them without it.
@@ -461,7 +471,23 @@ void freeResource(D3d11Device* d, uint32_t id) {
     }
 }
 
+// Returns a constant buffer of a specialization's words, which pipelines of it read at b2 (pr/gpu.slang), or null if
+// the device has no memory for it.
+ID3D11Buffer* PR_NULLABLE specializationBuffer(D3d11Device* d, const PrGpuSpecialization& specialization) {
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = sizeof(specialization.words);
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA initial{};
+    initial.pSysMem = specialization.words;
+    ID3D11Buffer* buffer = nullptr;
+    if (FAILED(d->device->CreateBuffer(&desc, &initial, &buffer)))
+        return nullptr;
+    return buffer;
+}
+
 void releasePipeline(D3d11Pipeline& p) {
+    release(p.specialization);
     release(p.vertex);
     release(p.fragment);
     release(p.kernel);
@@ -684,9 +710,20 @@ bool supportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureU
     return true;
 }
 
+// Waits until no job of the device's task pool compiles a deferred pipeline.
+void waitCompiles(D3d11Device* d) {
+    if (d->compiling.load() == 0)
+        return;
+    prMutexLock(&d->mutex);
+    while (d->compiling.load() != 0)
+        prConditionWait(&d->compiled, &d->mutex);
+    prMutexUnlock(&d->mutex);
+}
+
 // Frees the device. A device whose initialization failed has no completion thread and no work.
 void destroyDevice(GpuSharedDevice* device) {
     D3d11Device* d = static_cast<D3d11Device*>(device);
+    waitCompiles(d);
     gpuSharedDeviceReset(d);
     if (gpuSharedDeviceIsReady(d)) {
         prMutexLock(&d->doneMutex);
@@ -726,6 +763,7 @@ void destroyDevice(GpuSharedDevice* device) {
     release(d->context);
     release(d->factory);
     release(d->device);
+    prConditionReset(&d->compiled);
     prMutexReset(&d->mutex);
     prMutexReset(&d->contextMutex);
     prConditionReset(&d->pendingSignal);
@@ -1358,6 +1396,8 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
 
 void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     D3d11Library* l = static_cast<D3d11Library*>(library);
+    // A job may still read the library's entries.
+    waitCompiles(d3d11Of(l->device));
     prMemoryFree(l->entries);
     prMemoryFree(l);
 }
@@ -1385,13 +1425,10 @@ PrStatus refused(const PrGpuShaderEntry* entry, const char* what, HRESULT result
     return PrStatus_NotSupported;
 }
 
-PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
-        const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out) {
-    D3d11Device* d = d3d11Of(device);
-    // An entry point that reaches a resource by handle has no code.
-    if (vertex->codeSize == 0 || (fragment != nullptr && fragment->codeSize == 0))
-        return PrStatus_NotSupported;
-    D3d11Pipeline p{};
+// Makes a graphics pipeline's shaders, states and input layout into `p`, which holds none, and releases what it made if
+// it fails.
+PrStatus graphicsPipelineBuild(D3d11Device* d, const PrGpuGraphicsPipelineDesc* desc, const PrGpuShaderEntry* vertex,
+        const PrGpuShaderEntry* PR_NULLABLE fragment, D3d11Pipeline& p) {
     HRESULT made = d->device->CreateVertexShader(vertex->code, SIZE_T(vertex->codeSize), nullptr, &p.vertex);
     if (FAILED(made))
         return refused(vertex, "vertex shader", made);
@@ -1478,22 +1515,113 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
             return refused(vertex, "input layout", made);
         }
     }
+    nameObject(p.vertex, desc->name);
+    return PrStatus_Ok;
+}
+
+// The most bytes of a deferred pipeline's name that its job keeps.
+constexpr uint32_t kCompileNameBytes = 64;
+
+// A deferred pipeline's compilation, in a job of the device's task pool: what it compiles, and the pipeline's id.
+struct D3d11Compile {
+    D3d11Device* device;
+    uint32_t id;
+    PrGpuGraphicsPipelineDesc desc;
+    const PrGpuShaderEntry* vertex;
+    const PrGpuShaderEntry* PR_NULLABLE fragment;
+    char name[kCompileNameBytes];
+};
+
+void pipelineRelease(PrGpuDevice* device, PrGpuPipeline pipeline);
+
+void compileJob(void* PR_NULLABLE context) {
+    D3d11Compile* c = static_cast<D3d11Compile*>(context);
+    D3d11Device* d = c->device;
+    D3d11Pipeline made{};
+    const bool built = graphicsPipelineBuild(d, &c->desc, c->vertex, c->fragment, made) == PrStatus_Ok;
+    prMutexLock(&d->mutex);
+    D3d11Pipeline& p = d->pipelines[c->id];
+    p.vertex = made.vertex;
+    p.fragment = made.fragment;
+    p.layout = made.layout;
+    p.blend = made.blend;
+    p.raster = made.raster;
+    p.depth = made.depth;
+    p.compile = built ? PrGpuPipelineState_Ready : PrGpuPipelineState_Failed;
+    d->compiling.fetchSub(1);
+    prConditionBroadcast(&d->compiled);
+    prMutexUnlock(&d->mutex);
+    pipelineRelease(d, PrGpuPipeline{c->id});
+    prMemoryFree(c);
+}
+
+// A deferred pipeline whose device has a task pool compiles in a job of the pool: its id is taken at once, Compiling
+// until the job ends. The job holds a reference to it, and the device and the libraries outlive the jobs.
+PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
+        const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out) {
+    D3d11Device* d = d3d11Of(device);
+    // An entry point that reaches a resource by handle has no code.
+    if (vertex->codeSize == 0 || (fragment != nullptr && fragment->codeSize == 0))
+        return PrStatus_NotSupported;
+    const bool deferred = desc->deferred && d->options.pool != nullptr;
+    D3d11Pipeline p{};
+    if (!deferred) {
+        PrStatus built = graphicsPipelineBuild(d, desc, vertex, fragment, p);
+        if (built != PrStatus_Ok)
+            return built;
+    }
+    p.compile = deferred ? PrGpuPipelineState_Compiling : PrGpuPipelineState_Ready;
+    const PrGpuVertexLayout& layout = desc->vertexLayout;
     p.topology = topologyOf(desc->topology);
     p.vertexBufferCount = layout.bufferCount;
     for (uint32_t i = 0; i < layout.bufferCount; ++i)
         p.vertexStrides[i] = layout.buffers[i].stride;
-    nameObject(p.vertex, desc->name);
+    p.specialization = specializationBuffer(d, desc->specialization);
+    if (p.specialization == nullptr) {
+        releasePipeline(p);
+        return PrStatus_Limit;
+    }
+    if (deferred)
+        d->compiling.fetchAdd(1);
     uint32_t id = addPipeline(d, p);
     if (id == 0) {
+        if (deferred)
+            d->compiling.fetchSub(1);
         releasePipeline(p);
         return PrStatus_Limit;
     }
     out->id = id;
+    if (deferred) {
+        D3d11Compile* c = allocZeroed<D3d11Compile>();
+        *c = D3d11Compile{.device = d, .id = id, .desc = *desc, .vertex = vertex, .fragment = fragment};
+        const size_t length = desc->name.size < kCompileNameBytes - 1 ? desc->name.size : kCompileNameBytes - 1;
+        if (length != 0)
+            prMemCopy(c->name, desc->name.data, length);
+        c->desc.name = PrStringView{c->name, length};
+        d->pipelines.retain(id);
+        prTaskPoolPost(d->options.pool, compileJob, c);
+    }
     return PrStatus_Ok;
 }
 
+PrGpuPipelineState pipelineState(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    D3d11Device* d = d3d11Of(device);
+    prMutexLock(&d->mutex);
+    PrGpuPipelineState state = d->pipelines[pipeline.id].compile;
+    prMutexUnlock(&d->mutex);
+    return state;
+}
+
+void pipelineWait(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    D3d11Device* d = d3d11Of(device);
+    prMutexLock(&d->mutex);
+    while (d->pipelines[pipeline.id].compile == PrGpuPipelineState_Compiling)
+        prConditionWait(&d->compiled, &d->mutex);
+    prMutexUnlock(&d->mutex);
+}
+
 PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary*, const PrGpuShaderEntry* compute,
-        PrStringView name, PrGpuPipeline* out) {
+        const PrGpuSpecialization* specialization, PrStringView name, PrGpuPipeline* out) {
     D3d11Device* d = d3d11Of(device);
     if (compute->codeSize == 0)
         return PrStatus_NotSupported;
@@ -1504,6 +1632,11 @@ PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary*, c
     if (FAILED(made))
         return refused(compute, "compute shader", made);
     nameObject(p.kernel, name);
+    p.specialization = specializationBuffer(d, *specialization);
+    if (p.specialization == nullptr) {
+        releasePipeline(p);
+        return PrStatus_Limit;
+    }
     uint32_t id = addPipeline(d, p);
     if (id == 0) {
         releasePipeline(p);
@@ -2068,6 +2201,8 @@ void prepareDraw(D3d11Replay& r) {
         context->IASetPrimitiveTopology(p.topology);
         context->VSSetShader(p.vertex, nullptr, 0);
         context->PSSetShader(p.fragment, nullptr, 0);
+        context->VSSetConstantBuffers(2, 1, &p.specialization);
+        context->PSSetConstantBuffers(2, 1, &p.specialization);
         context->OMSetBlendState(p.blend, r.blendConstant, 0xffffffff);
         context->RSSetState(p.raster);
         context->OMSetDepthStencilState(p.depth, r.stencilReference);
@@ -2117,6 +2252,7 @@ void prepareDispatch(D3d11Replay& r) {
     const D3d11Pipeline& p = d->pipelines[r.pipeline];
     PR_ASSERT(p.compute);
     context->CSSetShader(p.kernel, nullptr, 0);
+    context->CSSetConstantBuffers(2, 1, &p.specialization);
     if (!r.computeDirty)
         return;
     ID3D11Buffer* roots[2] = {r.push.buffer, r.uniforms.buffer};
@@ -2918,6 +3054,7 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     gpuSharedDeviceInit(d);
     d->options = options != nullptr ? *options : prGpuD3d11OptionsDefault();
     prMutexInit(&d->mutex);
+    prConditionInit(&d->compiled);
     prMutexInit(&d->contextMutex);
     prMutexInit(&d->doneMutex);
     prConditionInit(&d->doneSignal);
@@ -2960,6 +3097,8 @@ PrGpuDevice* prGpuD3d11Create(const PrGpuD3d11Options* PR_NULLABLE options) {
     d->samplerCreate = samplerCreate;
     d->shaderLibraryCreateFn = shaderLibraryCreate;
     d->graphicsPipelineCreateFn = graphicsPipelineCreate;
+    d->pipelineStateFn = pipelineState;
+    d->pipelineWaitFn = pipelineWait;
     d->computePipelineCreateFn = computePipelineCreate;
     d->pipelineRetainFn = pipelineRetain;
     d->pipelineReleaseFn = pipelineRelease;

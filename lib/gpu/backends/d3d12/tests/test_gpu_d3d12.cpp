@@ -164,7 +164,7 @@ TEST_CASE("d3d12 records into the application's command list, around the applica
     // application's native command list.
     PrGpuBuffer output = f.buffer(16, PrGpuBufferUsageFlag_Storage);
     PrGpuPipeline pipeline{};
-    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_Ok);
+    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", nullptr, "fill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
     PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_D3d12, .d3d12 = app.list};
     options.native = &appCommands;

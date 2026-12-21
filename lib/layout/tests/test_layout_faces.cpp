@@ -84,37 +84,48 @@ struct Paint {
     uint32_t turns = 0;
 };
 
-// Appends what `list` draws under `transform`, including through the lists it embeds.
-void appendPainted(const PrDrawList* list, PrDAffine2 transform, Paint& out) {
-    Array<PrDAffine2> stack;
-    stack.push(transform);
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& command = commands[i];
-        const PrDAffine2 t = stack.last();
-        switch (command.kind) {
-            case PrDrawCommandKind_Embed: appendPainted(command.embed.list, t, out); break;
-            case PrDrawCommandKind_PushTransformAffine2:
-                stack.push(prDAffine2Concat(command.affine, t));
-                out.turns += command.affine.a == 0 ? 1 : 0;
+// Appends what `items` draw under `t`, including through the pictures they play. Transforms compose as they are, with
+// no snapping, so that the glyphs' origins are where layout placed them.
+void appendPainted(PrDrawItems items, PrDAffine2 t, Paint& out) {
+    for (PrDrawItem item : items) {
+        switch (prDrawItemKind(item)) {
+            case PrDrawItemKind_Embed: {
+                const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
+                PrDAffine2 moved = prDAffine2Concat(prDAffine2Translate(embed.offset.x, embed.offset.y), t);
+                appendPainted(prDrawPictureItems(embed.picture), moved, out);
                 break;
-            case PrDrawCommandKind_PopTransform: stack.pop(); break;
-            case PrDrawCommandKind_Glyphs:
+            }
+            case PrDrawItemKind_Transform: {
+                const PrDAffine2& affine = prDrawItemTransform(item)->affine;
+                out.turns += affine.a == 0 ? 1 : 0;
+                appendPainted(prDrawItemChildren(item), prDAffine2Concat(affine, t), out);
+                break;
+            }
+            case PrDrawItemKind_Glyphs: {
+                const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;
                 ++out.commands;
-                for (uint32_t g = 0; g < command.glyphs->glyphCount; ++g) {
-                    PrVec2 p = command.glyphs->glyphs[g].position;
+                for (uint32_t g = 0; g < run.glyphCount; ++g) {
+                    PrVec2 p = run.glyphs[g].position;
                     double x = double(p.x);
                     double y = double(p.y);
                     out.glyphs.push(Painted{
-                        command.glyphs->glyphs[g].id, command.glyphs->font,
-                        familyOf(command.glyphs->font), t.a * x + t.c * y + t.e,
+                        run.glyphs[g].id, run.font, familyOf(run.font), t.a * x + t.c * y + t.e,
                         t.b * x + t.d * y + t.f,
                     });
                 }
                 break;
-            default: break;
+            }
+            default:
+                if (prDrawItemIsScope(item))
+                    appendPainted(prDrawItemChildren(item), t, out);
+                break;
         }
     }
+}
+
+// Appends what `picture` draws, including through the pictures it plays.
+void appendPainted(const PrDrawPicture* picture, Paint& out) {
+    appendPainted(prDrawPictureItems(picture), PrDAffine2{1, 0, 0, 1, 0, 0}, out);
 }
 
 // A stage `width` px wide, in the mixed faces as `style` changes them, holding a text node for each of `pieces`. It is
@@ -151,11 +162,9 @@ struct Laid {
 
     // Returns what painting the tree records.
     Paint paint() {
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaint(f.tree, list);
+        Painting painting = paintTree(f.tree);
         Paint out;
-        appendPainted(list, PrDAffine2{1, 0, 0, 1, 0, 0}, out);
-        prDrawListRelease(list);
+        appendPainted(painting.picture, out);
         return out;
     }
 };
@@ -251,40 +260,38 @@ PrVec2 enclosedPoint(PrRect a, PrRect b) {
     return PrVec2{(shorter.left + shorter.right) / 2, y};
 }
 
-// A list that records glyphs directly, as a batch of a recording does: the kinds of its commands, and the font families
-// of its glyph commands.
+// A picture that records glyphs itself, as a batch of a recording does: the kinds of its items at its top, and the font
+// families of its glyph runs.
 struct Batch {
-    Array<PrDrawCommandKind> kinds;
+    Array<PrDrawItemKind> kinds;
     Array<String> families;
 };
 
-// Appends the lists of `list`, and those it embeds, that record glyphs, in the order they play.
-void appendBatches(const PrDrawList* list, Array<Batch>& out) {
+// Appends the families of the glyph runs of `items` and the scopes among them, and the batches of the pictures that
+// they play to `out`.
+void appendFamilies(PrDrawItems items, Batch& batch, Array<Batch>& out);
+
+// Appends the pictures of `picture`, and those it plays, that record glyphs, in the order they play.
+void appendBatches(const PrDrawPicture* picture, Array<Batch>& out) {
     Batch batch;
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& command = commands[i];
-        if (command.kind == PrDrawCommandKind_Embed) {
-            appendBatches(command.embed.list, out);
-            continue;
-        }
-        batch.kinds.push(command.kind);
-        if (command.kind == PrDrawCommandKind_Glyphs)
-            batch.families.push(familyOf(command.glyphs->font));
-    }
+    for (PrDrawItem item : prDrawPictureItems(picture))
+        batch.kinds.push(prDrawItemKind(item));
+    uint32_t at = out.count();
+    appendFamilies(prDrawPictureItems(picture), batch, out);
     if (!batch.families.isEmpty())
-        out.push(move(batch));
+        out.insert(at, move(batch));
 }
 
-// Returns true if the pushes and pops of `batch` balance, none popping what it did not push.
-bool balanced(const Batch& batch) {
-    int depth = 0;
-    for (PrDrawCommandKind kind : batch.kinds) {
-        depth += kind == PrDrawCommandKind_PushTransformAffine2 ? 1 : kind == PrDrawCommandKind_PopTransform ? -1 : 0;
-        if (depth < 0)
-            return false;
+void appendFamilies(PrDrawItems items, Batch& batch, Array<Batch>& out) {
+    for (PrDrawItem item : items) {
+        PrDrawItemKind kind = prDrawItemKind(item);
+        if (kind == PrDrawItemKind_Embed)
+            appendBatches(prDrawItemEmbed(item)->picture, out);
+        else if (kind == PrDrawItemKind_Glyphs)
+            batch.families.push(familyOf(prDrawItemGlyphs(item)->run.font));
+        else if (prDrawItemIsScope(item))
+            appendFamilies(prDrawItemChildren(item), batch, out);
     }
-    return depth == 0;
 }
 
 // Returns the batches that painting sideways text of `pieces`, one text node per piece, on a vertical line records,
@@ -295,11 +302,9 @@ Array<Batch> sidewaysBatches(Span<const char* const> pieces, PrLayoutTreeStats* 
         font.textOrientation = PrLayoutTextOrientation_Sideways;
     };
     Laid laid(sideways, pieces, 4000);
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(laid.f.tree, list);
+    Painting painting = paintTree(laid.f.tree);
     Array<Batch> batches;
-    appendBatches(list, batches);
-    prDrawListRelease(list);
+    appendBatches(painting.picture, batches);
     *stats = laid.stats();
     return batches;
 }
@@ -493,11 +498,9 @@ TEST_CASE("white space that ends a line takes the paragraph's level, and is plac
         f.text(stage, c.text);
         f.layout(px(600, 600));
         CHECK(verified(f.tree));
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaint(f.tree, list);
+        Painting painting = paintTree(f.tree);
         Paint paint;
-        appendPainted(list, PrDAffine2{1, 0, 0, 1, 0, 0}, paint);
-        prDrawListRelease(list);
+        appendPainted(painting.picture, paint);
         // The first line's glyphs: three letters and the two spaces.
         Array<Painted> line;
         for (const Painted& p : visual(paint.glyphs)) {
@@ -665,9 +668,7 @@ TEST_CASE("a fragment is whole in its batch, which ends after the fragment that 
     REQUIRE(batches.count() == 2);
     CHECK(batches[0].families.count() == 69);
     CHECK(batches[1].families.count() == 1);
-    for (const Batch& batch : batches)
-        CHECK(balanced(batch));
-    CHECK(batches[0].kinds.last() == PrDrawCommandKind_PopTransform);
+    CHECK(batches[0].kinds.last() == PrDrawItemKind_Transform);
     CHECK(stats.glyphCommandsRecorded == 70);
     CHECK(stats.textFragmentsRecorded == 65);
 }
@@ -691,11 +692,9 @@ TEST_CASE("a fragment whose own ranges fill a batch ends it among them, closing 
     REQUIRE(batches.count() == 2);
     REQUIRE(batches[0].families.count() == 74);
     REQUIRE(batches[1].families.count() == 7);
-    for (const Batch& batch : batches)
-        CHECK(balanced(batch));
     CHECK(batches[0].families.last() == "Literata");
-    CHECK(batches[0].kinds.last() == PrDrawCommandKind_PopTransform);
-    CHECK(batches[1].kinds[0] == PrDrawCommandKind_PushTransformAffine2);
+    CHECK(batches[0].kinds.last() == PrDrawItemKind_Transform);
+    CHECK(batches[1].kinds[0] == PrDrawItemKind_Transform);
     for (uint32_t i = 0; i < 6; ++i)
         CHECK(batches[1].families[i] == (i % 2 == 0 ? "Arimo" : "Literata"));
     CHECK(stats.glyphCommandsRecorded == 81);

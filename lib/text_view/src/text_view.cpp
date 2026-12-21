@@ -4,6 +4,7 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/layout_frame.h"
@@ -46,6 +47,7 @@ constexpr float kFirstAdvance = 8;
 
 // A view: its text, the heights of its lines and the scroll position among them, and the window of rows.
 struct TextViewState {
+    uint64_t id;                    // no other view of the process has had it; the identity of the view's rows
     PrTextEditBuffer* buffer;
     PrTextEditView* edit;
     PrTextEditStream* stream;
@@ -120,15 +122,15 @@ enum {
 typedef uint8_t RowPart;
 
 // Returns the key of `part` of `line`, which keeps the line's nodes across frames so that layout reuses what it shaped.
-// A key is a node's identity in the tree, and the view's own address is unique, so it is the identity of the view's
-// rows, as a DOM node's address is its own.
+// A key is a node's identity in the tree, so it comes from the view's id, which a view made at the address of one that
+// is gone does not share.
 uint64_t rowKey(const TextViewState* v, RowPart part, uint32_t line) {
-    return prHashMixKeys(uint64_t(reinterpret_cast<uintptr_t>(v)), uint64_t(line) << 1 | part);
+    return prHashMixKeys(v->id, uint64_t(line) << 1 | part);
 }
 
 // Returns the key of the sheet that holds the rows of lines that do not wrap, past every key of a line's part.
 uint64_t sheetKey(const TextViewState* v) {
-    return prHashMixKeys(uint64_t(reinterpret_cast<uintptr_t>(v)), uint64_t(1) << 40);
+    return prHashMixKeys(v->id, uint64_t(1) << 40);
 }
 
 // Returns the size of the gap before `line`, or zero.
@@ -692,6 +694,8 @@ struct PrTextView : TextViewState {};
 
 PrTextView* prTextViewCreate(PrTextEditBuffer* buffer) {
     PrTextView* v = allocZeroed<PrTextView>();
+    static Atomic<uint64_t> ids;
+    v->id = ids.fetchAddRelaxed(1) + 1;
     v->buffer = buffer;
     v->edit = prTextEditViewCreate(buffer);
     v->stream = prTextEditStreamCreate(buffer);

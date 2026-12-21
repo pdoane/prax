@@ -103,9 +103,6 @@ inline PrLayoutRect layoutClipMoved(PrLayoutRect clip, PrLayoutVec offset) {
     return moved;
 }
 
-// Returns the smallest rectangle of units that holds a rectangle of pixels.
-PrLayoutRect layoutRectEnclosing(PrRect px);
-
 // Returns the translation by `offset`, or `offset` itself, in pixels.
 PrDAffine2 layoutTranslation(PrLayoutVec offset);
 PrDVec2 layoutOffset(PrLayoutVec offset);

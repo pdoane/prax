@@ -306,20 +306,22 @@ def pdf_doc(args):
 
 def draw_options(parser):
     parser.add_argument("--renderer", action="append", default=[], metavar="NAME",
-                        help="a renderer configuration to measure; the viewer's default, fragment-tiles, by default")
+                        help="a renderer configuration to measure; the viewer's default, gpu, by default")
     parser.add_argument("--collection", action="append", default=[], metavar="WORD",
                         help="a collection to measure, by a word of its name; the features by default")
     parser.add_argument("--pixel-ratio", type=float, default=None,
                         help="target pixels per unit of the drawings; 2 by default")
     parser.add_argument("--images", default=None, metavar="DIR",
                         help="a directory to write what each row rendered into, as a PNG named for the row")
+    parser.add_argument("--plans", default=None, metavar="DIR",
+                        help="a directory to write the plan that each row on a device drew into, as text")
     parser.add_argument("--slots", action="store_true",
-                        help="render on the fragment renderer's slots tier, as a device without bindless tables does")
+                        help="render on a device of the slots tier, as a device without bindless tables does")
     parser.add_argument("drawings", nargs="*", help="drawings by number or by a word of the name; all by default")
 
 
 def draw(args):
-    """Each row is a drawing on one renderer configuration. It holds the cost of recording the draw list, the CPU cost
+    """Each row is a drawing on one renderer configuration. It holds the cost of recording the picture, the CPU cost
     of rendering it, the time that a device spent executing it, and what the render produced. A drawing that changes
     what it draws keeps its row's name but measures something else, so the sources of the drawings are the run's
     inputs."""
@@ -333,11 +335,100 @@ def draw(args):
     if args.images is not None:
         os.makedirs(args.images, exist_ok=True)
         command += ["--images", os.path.abspath(args.images)]
+    if args.plans is not None:
+        os.makedirs(args.plans, exist_ok=True)
+        command += ["--plans", os.path.abspath(args.plans)]
     if args.slots:
         command += ["--slots"]
     rows = common.run_json(command + args.drawings, "draw_bench")
     drawings = os.path.join(common.ROOT, "examples", "draw_features")
     return {"prax": rows}, sorted(glob.glob(os.path.join(drawings, "*.cpp")) + glob.glob(os.path.join(drawings, "*.h")))
+
+
+def draw_plan_options(parser):
+    parser.add_argument("--images", default=None, metavar="DIR",
+                        help="a directory to write each drawing into, rendered by lib/draw's CPU renderer, as a PNG")
+    parser.add_argument("--plans", default=None, metavar="DIR",
+                        help="a directory to write the plan that the GPU executor ran for each drawing into, as text")
+    parser.add_argument("drawings", nargs="*", help="drawings by a word of the row's name; all by default")
+
+
+def draw_plan(args):
+    """Each row is a drawing of draw_features, recorded into a picture, planned anew and planned steady, and rendered in
+    steady frames by lib/draw's GPU executor where the build has it. The drawings' sources, the planner's and the GPU
+    executor's are the run's inputs."""
+    command = [common.binary(args.bin, "draw_plan_bench")]
+    if args.images is not None:
+        os.makedirs(args.images, exist_ok=True)
+        command += ["--images", os.path.abspath(args.images)]
+    if args.plans is not None:
+        os.makedirs(args.plans, exist_ok=True)
+        command += ["--plans", os.path.abspath(args.plans)]
+    rows = common.run_json(command + args.drawings, "draw_plan_bench")
+    drawings = os.path.join(common.ROOT, "examples", "draw_features")
+    planner = os.path.join(common.ROOT, "lib", "draw", "src")
+    executor = os.path.join(common.ROOT, "lib", "draw", "backends", "gpu", "src")
+    sources = []
+    for directory in (drawings, planner, executor):
+        sources += glob.glob(os.path.join(directory, "*.cpp")) + glob.glob(os.path.join(directory, "*.h"))
+    sources += glob.glob(os.path.join(executor, "*.slang"))
+    return {"prax": rows}, sorted(sources)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# draw-pages
+
+# The renderers that the pages render with by default: lib/draw's GPU renderer, which the viewer opens on, and its CPU
+# renderer.
+PAGE_RENDERERS = ["gpu", "cpu"]
+
+
+def draw_pages_options(parser):
+    parser.add_argument("--pages", default=common.PAGES, help="a directory of captured pages; third_party/pages")
+    parser.add_argument("--renderer", action="append", default=[], metavar="NAME",
+                        help="a renderer configuration to measure; %s by default" % " and ".join(PAGE_RENDERERS))
+    parser.add_argument("--pixel-ratio", type=float, default=None,
+                        help="target pixels per CSS pixel; 2 by default")
+    parser.add_argument("--images", default=None, metavar="DIR",
+                        help="a directory to write what each row rendered into, as a PNG named for the row")
+    parser.add_argument("--plans", default=None, metavar="DIR",
+                        help="a directory to write the plan that each row on a device drew into, as text")
+    parser.add_argument("names", nargs="*", help="pages by a word of the name; every page by default")
+
+
+def draw_pages(args):
+    """Each row is a captured page on one renderer configuration, as the draw benchmark's rows are (draw_bench's Pages
+    collection): the cost of playing the page's scene, and of rendering the play. The rows named "all pages" sum each
+    measure over the pages, by renderer, and the recordings in a row of their own."""
+    directory = args.pages
+    if not os.path.exists(os.path.join(directory, "pages.json")):
+        sys.exit("no pages under %s; run ./dev.sh fetch pages" % directory)
+    pages = common.pages(directory)[:-1]
+    command = [common.binary(args.bin, "draw_bench"), "--collection", "pages"]
+    for renderer in args.renderer or PAGE_RENDERERS:
+        command += ["--renderer", renderer]
+    if args.pixel_ratio is not None:
+        command += ["--pixel-ratio", str(args.pixel_ratio)]
+    if args.images is not None:
+        os.makedirs(args.images, exist_ok=True)
+        command += ["--images", os.path.abspath(args.images)]
+    if args.plans is not None:
+        os.makedirs(args.plans, exist_ok=True)
+        command += ["--plans", os.path.abspath(args.plans)]
+    for page in pages:
+        command += ["--page", page]
+    rows = common.run_json(command + args.names, "draw_bench")
+    totals = {}
+    recorded = {}
+    for row in rows:
+        counts = dict(row["counts"])
+        if "record" in counts:
+            add(recorded, {"record": counts.pop("record")})
+        add(totals.setdefault(row["name"].split(" / ", 1)[1], {}), counts)
+    rows += [{"name": "all pages / " + renderer, "counts": counts} for renderer, counts in totals.items()]
+    if recorded:
+        rows.append({"name": "all pages", "counts": recorded})
+    return {"prax": rows}, common.pages(directory) + common.captures(directory)
 
 
 # ----------------------------------------------------------------------------------------------------------------------

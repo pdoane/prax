@@ -542,6 +542,7 @@ void checkFloats() {
         [](float x, float y) { return x / (prF32Abs(y) + 1.0f); });
     checkUnary<Isa, float>([](F a) { return abs(a); }, [](float x) { return prF32Abs(x); });
     checkUnary<Isa, float>([](F a) { return sqrt(abs(a)); }, [](float x) { return prF32Sqrt(prF32Abs(x)); });
+    checkUnary<Isa, float>([](F a) { return floor(a); }, [](float x) { return prF32Floor(x); });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -988,6 +989,7 @@ void checkWideLanes() {
         checkWide<Isa, Lane, 2>([](auto a, auto b) { return a / b; });
         checkWide<Isa, Lane, 1>([](auto a) { return abs(a); });
         checkWide<Isa, Lane, 1>([](auto a) { return sqrt(abs(a)); });
+        checkWide<Isa, Lane, 1>([](auto a) { return floor(a); });
         checkWide<Isa, Lane, 1>([](auto a) { return laneSum(a); });
     } else {
         checkWide<Isa, Lane, 1>([](auto a) { return any(a); });

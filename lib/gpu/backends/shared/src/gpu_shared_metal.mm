@@ -88,6 +88,8 @@ void freeResource(GpuMetalDevice* d, uint32_t slot) {
 
 void freePipeline(GpuMetalDevice* d, uint32_t id) {
     GpuMetalPipeline& p = d->pipelines[id];
+    if (p.pending != nullptr)
+        gpuMetalPendingDrop(p.pending);
     [p.state release];
     [p.depthStencil release];
     p = GpuMetalPipeline{};
@@ -596,6 +598,9 @@ PrStatus textureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGp
         v.kind = kind;
         v.format = viewDesc->format;
         v.levels = levels;
+        // A swizzled view is only sampled.
+        if (prGpuFormatSwizzle(v.format) != PrGpuSwizzle_None)
+            v.usage = PrGpuTextureUsageFlag_Sampled;
         uint32_t width = desc.extent.width >> subresources.firstLevel;
         uint32_t height = desc.extent.height >> subresources.firstLevel;
         v.extent.width = width != 0 ? width : 1;
@@ -704,6 +709,29 @@ void pipelineRelease(PrGpuDevice* device, PrGpuPipeline pipeline) {
     if (!gpuMetalDeviceFrom(device)->pipelines.release(pipeline.id))
         return;
     gpuMetalRetire(gpuMetalDeviceFrom(device), GpuMetalRetiredKind_Pipeline, pipeline.id);
+}
+
+// A deferred pipeline adopts its state on the thread that asks for it, once its completion handler has run.
+PrGpuPipelineState pipelineState(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    GpuMetalPipeline& p = gpuMetalDeviceFrom(device)->pipelines[pipeline.id];
+    if (p.pending != nullptr) {
+        uint32_t outcome = p.pending->outcome.load();
+        if (outcome == GpuMetalCompile_Running)
+            return PrGpuPipelineState_Compiling;
+        p.failed = outcome == GpuMetalCompile_Failed;
+        p.state = p.pending->state;
+        p.pending->state = nil;
+        gpuMetalPendingDrop(p.pending);
+        p.pending = nullptr;
+    }
+    return p.failed ? PrGpuPipelineState_Failed : PrGpuPipelineState_Ready;
+}
+
+// Metal's compiler calls the handler on a thread of its own, which the caller's thread polls for.
+void pipelineWait(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    GpuMetalPipeline& p = gpuMetalDeviceFrom(device)->pipelines[pipeline.id];
+    while (p.pending != nullptr && p.pending->outcome.load() == GpuMetalCompile_Running)
+        prThreadSleep(0.05);
 }
 
 PrGpuExtent pipelineGroupSize(const PrGpuDevice* device, PrGpuPipeline pipeline) {
@@ -1334,6 +1362,13 @@ uint32_t gpuMetalPipelineAdd(GpuMetalDevice* d, const GpuMetalPipeline& pipeline
     return id;
 }
 
+void gpuMetalPendingDrop(GpuMetalPending* pending) {
+    if (pending->references.fetchSub(1) != 1)
+        return;
+    [pending->state release];
+    prMemoryFree(pending);
+}
+
 MTLPrimitiveAccelerationStructureDescriptor* gpuMetalBottomLevelDescriptor(const GpuMetalDevice* d,
         const PrGpuTriangles* geometries, uint32_t count) {
     NSMutableArray* array = [NSMutableArray arrayWithCapacity:count];
@@ -1588,6 +1623,7 @@ void gpuMetalCommandsSetPipeline(PrGpuCommands* commands, PrGpuPipeline pipeline
     GpuMetalCommands* c = gpuMetalCommandsFrom(commands);
     c->pipeline = pipeline.id;
     const GpuMetalPipeline& p = gpuMetalDeviceFrom(c->device)->pipelines[pipeline.id];
+    PR_ASSERT(p.pending == nullptr && !p.failed && "the pipeline is ready");
     if (GpuMetalPass* pass = c->pass) {
         PR_ASSERT(!p.compute);
         gpuMetalRenderPipelineSet(p, pass->encoder);
@@ -1710,10 +1746,14 @@ void gpuMetalPassChanged(GpuMetalPass* pass, PrGpuNativeStateFlags flags) {
         gpuMetalCommandsFrom(pass->commands)->changed |= flags;
 }
 
-MTLFunctionConstantValues* gpuMetalFunctionConstants(const GpuMetalDevice* d) {
+MTLFunctionConstantValues* gpuMetalFunctionConstants(const GpuMetalDevice* d, const PrGpuSpecialization* specialization) {
     MTLFunctionConstantValues* values = [[MTLFunctionConstantValues new] autorelease];
     bool layered = d->layered;
     [values setConstantValue:&layered type:MTLDataTypeBool atIndex:kGpuMetalLayeredConstant];
+    // Every word, the zeros past the given ones too, which a shader that declares the word would otherwise leave
+    // undefined.
+    [values setConstantValues:specialization->words type:MTLDataTypeUInt
+        withRange:NSMakeRange(0, kPrGpuMaxSpecializationWords)];
     return values;
 }
 
@@ -1763,6 +1803,8 @@ void gpuMetalDeviceInstall(GpuMetalDevice* d, PrGpuDeviceLimits limits) {
     d->textureUploadFn = textureUpload;
     d->samplerCreate = samplerCreate;
     d->shaderLibraryCreateFn = shaderLibraryCreate;
+    d->pipelineStateFn = pipelineState;
+    d->pipelineWaitFn = pipelineWait;
     d->pipelineRetainFn = pipelineRetain;
     d->pipelineReleaseFn = pipelineRelease;
     d->pipelineGroupSizeFn = pipelineGroupSize;
@@ -1854,6 +1896,8 @@ void gpuMetalDeviceReset(GpuMetalDevice* d) {
     for (uint32_t i = 1; i < d->samplers.nextId; ++i)
         [d->samplers[i] release];
     for (uint32_t i = 1; i < d->pipelines.nextId; ++i) {
+        if (d->pipelines[i].pending != nullptr)
+            gpuMetalPendingDrop(d->pipelines[i].pending);
         [d->pipelines[i].state release];
         [d->pipelines[i].depthStencil release];
     }

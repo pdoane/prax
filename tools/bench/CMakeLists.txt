@@ -40,8 +40,8 @@ target_compile_definitions(shape_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DI
 
 # What a windowed view costs at each size of document, which ./dev.sh bench text-view runs.
 pr_harness(text_view_bench prax::text_view text_view_bench.cpp)
-target_link_libraries(text_view_bench PRIVATE prax::draw_select prax::gpu_select prax::draw prax::font prax::gpu
-                                              prax::layout prax::mime prax::syntax)
+target_link_libraries(text_view_bench PRIVATE prax::draw prax::draw_select prax::gpu_select
+                                              prax::font prax::gpu prax::layout prax::mime prax::syntax)
 target_link_libraries(text_view_bench PRIVATE prax::syntax_select)
 target_link_libraries(text_view_bench PRIVATE prax::text_builtin)
 target_link_libraries(text_view_bench PRIVATE prax::file harness_clock harness_files)
@@ -87,40 +87,56 @@ target_link_libraries(editor_bench PRIVATE prax::gpu_select prax::components_kit
                                            prax::ui_cpp prax::font prax::color prax::core_cpp
                                            pr_warnings)
 target_link_libraries(editor_bench PRIVATE prax::text_builtin)
-target_link_libraries(editor_bench PRIVATE prax::draw_fragment)
+target_link_libraries(editor_bench PRIVATE prax::draw prax::draw_gpu)
 target_link_libraries(editor_bench PRIVATE harness_files harness_resources)
 pr_font_bundle_resources(editor_bench Complete)
 
 # What a long document costs to load, scroll, hover, navigate and resize. ./dev.sh bench long-doc runs it.
 add_executable(doc_bench doc_bench.cpp)
 target_link_libraries(doc_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::html prax::app
-                                        prax::draw prax::gpu harness prax::font_bundle prax::font prax::css
+                                        prax::gpu harness prax::font_bundle prax::font prax::css
                                         prax::layout prax::fetch prax::fetch_select prax::task pr_warnings)
 target_link_libraries(doc_bench PRIVATE prax::font_select)
 target_link_libraries(doc_bench PRIVATE prax::text_builtin)
 target_link_libraries(doc_bench PRIVATE prax::net_null)
 target_link_libraries(doc_bench PRIVATE prax::task_select prax::semantic)
-target_link_libraries(doc_bench PRIVATE prax::draw_fragment)
+target_link_libraries(doc_bench PRIVATE prax::draw prax::draw_gpu)
 target_link_libraries(doc_bench PRIVATE harness_clock harness_files harness_resources)
 pr_font_bundle_resources(doc_bench Complete)
 
-# What each drawing of draw_features costs to record and render with each backend, which needs the examples' drawings.
-# ./dev.sh bench draw runs it.
+# What each drawing of draw_features and draw_gallery, and each captured page, costs to record and render with each
+# backend, which needs the examples' drawings. ./dev.sh bench draw and draw-pages run it.
 if ((APPLE OR WIN32) AND PR_EXAMPLES)
     add_executable(draw_bench draw_bench.cpp)
     target_link_libraries(draw_bench PRIVATE prax::compress_select prax::image_select prax::gpu_select
                                              draw_features_drawings draw_gallery_scenes draw_renderers harness
-                                             prax::app
-
-                                             prax::draw prax::gpu pr_warnings)
-    target_link_libraries(draw_bench PRIVATE prax::text_select)
+                                             page_host prax::app prax::css prax::html prax::layout
+                                             prax::gpu pr_warnings)
+    target_link_libraries(draw_bench PRIVATE prax::draw prax::text_select prax::draw_writer_pdf prax::draw_writer_svg)
     target_link_libraries(draw_bench PRIVATE harness_files harness_resources)
+target_link_libraries(draw_bench PRIVATE prax::task_select)
+
+    # What lib/draw's planner costs to plan draw_features' drawings. ./dev.sh bench draw-plan runs it.
+    add_executable(draw_plan_bench draw_plan_bench.cpp)
+    target_link_libraries(draw_plan_bench PRIVATE draw_features_drawings harness harness_files harness_resources
+                                                  harness_png prax::app prax::draw
+                                                  prax::draw_cpu prax::gpu prax::gpu_memory
+                                                  prax::text_select pr_warnings)
+    # Its gpu frames rows render with lib/draw's GPU executor, on the platform's device.
+    if (TARGET pr_draw_gpu)
+        target_link_libraries(draw_plan_bench PRIVATE prax::draw_gpu prax::gpu_select)
+        target_compile_definitions(draw_plan_bench PRIVATE PR_DRAW_PLAN_BENCH_GPU)
+    endif()
 endif()
+
+# The minimal draw clients whose linked sizes ./dev.sh size draw reports.
+add_subdirectory(draw_size)
 
 # The documents whose content multiplies or runs long (tools/bench/gen_limits.py), drawn and printed, which ./dev.sh
 # bench limits runs.
 pr_harness(limits_bench prax::html limits_bench.cpp)
-target_link_libraries(limits_bench PRIVATE prax::dom prax::draw prax::font prax::layout prax::lottie prax::svg prax::text)
+target_link_libraries(limits_bench PRIVATE prax::dom prax::draw prax::font prax::layout prax::lottie prax::svg
+                                           prax::text)
 target_link_libraries(limits_bench PRIVATE prax::text_builtin)
 target_link_libraries(limits_bench PRIVATE prax::file harness_clock harness_files)
 target_compile_definitions(limits_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")

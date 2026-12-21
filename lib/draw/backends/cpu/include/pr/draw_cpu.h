@@ -1,12 +1,14 @@
-// The CPU draw backend: renders on a memory device (PrGpuNativeTargetKind_Pixels) by drawing directly into the texels
-// of each frame's passes with native draws (prGpuPassNativeDraw).
+// The CPU backend of lib/draw: an executor that runs plans (pr/draw_plan.h) on the CPU, on a memory device
+// (PrGpuNativeTargetKind_Pixels), drawing straight into the texels of the frame's pass with a native draw
+// (prGpuPassNativeDraw).
 
 #pragma once
 
 #include "pr/base.h"
-#include "pr/draw_glyph.h"
-#include "pr/draw_renderer.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/gpu.h"
+#include "pr/status.h"
+#include "pr/task.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -14,24 +16,18 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// How the backend draws.
+// How the CPU executor computes pixels.
 typedef struct PrDrawCpuOptions {
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;   // draws SVG and bitmap glyphs; without it, they draw nothing
-
-    // Draws each glyph at the phase of a target pixel that an atlas holds it at (prDrawGlyphPlace), as a backend that
-    // draws glyphs from an atlas does, instead of exactly where its run places it. A glyph then covers the same pixels
-    // wherever its run puts it within the phase, so runs that a document splits differently draw alike.
-    bool glyphPhases;
+    // The threads that draw a pass's bands of rows and a step's rows, which outlive the renderer. Without a pool, the
+    // thread that renders draws alone.
+    PrTaskPool* PR_NULLABLE pool;
 } PrDrawCpuOptions;
 
-// Returns the default options: no glyph decoder, and glyphs drawn at the positions that their runs give.
-PrDrawCpuOptions prDrawCpuOptionsDefault(void);
-
-// Creates a renderer on `device`, which must keep its texels in memory (PrGpuNativeTargetKind_Pixels), as a memory
-// device does. The renderer draws into Rgba8, Bgra8 and Rgba16F attachments, and blends sRGB-encoded values. A group
-// layer (PrDrawGroupLayer) is a texture on the device, in Rgba8 or Rgba16F. The device must outlive the renderer. Null
-// options mean the defaults. Returns null if the device does not keep its texels in memory.
-PrDrawRenderer* PR_NULLABLE prDrawCpuCreate(PrGpuDevice* device, const PrDrawCpuOptions* PR_NULLABLE options);
+// Creates the CPU executor on `device`, which keeps its texels in memory, as a memory device does. A host passes it to
+// prDrawRendererCreate, which owns it from then on; a test that compares executors on one plan drives it itself.
+// Returns NotSupported for a device that does not keep its texels in memory. Null options mean the defaults.
+PrStatus prDrawCpuCreate(PrGpuDevice* device, const PrDrawCpuOptions* PR_NULLABLE options,
+    PrDrawExecutor* PR_NULLABLE* PR_NONNULL out);
 
 #if defined(__cplusplus)
 }

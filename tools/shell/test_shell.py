@@ -300,6 +300,24 @@ class HtmlHostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 124, result.stderr)
             self.assertTrue(screenshot.exists())
 
+    def test_frames_scrolled_past_what_showed_first_render_what_fresh_plans_render(self):
+        # Rows whose bars fade in animations of their own, which the compositor plays at each frame, down a page that
+        # scrolls by half the viewport a frame, past the rows that showed in the first frame.
+        rows = "".join("<div class=row>row %d<i></i></div>" % i for i in range(60))
+        source = ("<!doctype html><style>body { margin: 0 } .row { height: 40px; border-bottom: 1px solid gray }"
+                  "i { display: inline-block; width: 200px; height: 12px; background: teal;"
+                  " animation: fade 2s infinite } @keyframes fade { to { opacity: 0.5 } }</style>" + rows)
+        with tempfile.TemporaryDirectory() as directory:
+            screenshot = Path(directory) / "page.png"
+            result = self.run_page(Path(directory), source, "--virtual-time", "--viewport", "400x300",
+                                   "--scroll-frames", "6", "--screenshot", str(screenshot))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("differs", result.stderr)
+            # A run whose step reaches past the end of the page stops there, and its frames still match.
+            result = self.run_page(Path(directory), source, "--virtual-time", "--viewport", "400x300",
+                                   "--scroll-frames", "3", "--scroll-by", "0,2000", "--screenshot", str(screenshot))
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_snapshot_is_written_as_a_tagged_pdf_and_as_svg(self):
         with tempfile.TemporaryDirectory() as directory:
             pdf = Path(directory) / "page.pdf"
@@ -622,6 +640,17 @@ class HtmlHostTests(unittest.TestCase):
                                    "port1.onmessage = () => port2.postMessage(1);\n"
                                    "port2.postMessage(1);\n"
                                    "print('running');</script>", "--timeout", "300")
+            self.assertEqual(result.stdout.splitlines(), ["running"])
+
+    def test_a_page_that_times_out_with_element_promises_waiting_is_torn_down(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_page(Path(directory),
+                                   "<!doctype html><video></video><img><script>\n"
+                                   "document.querySelector('video').play().then(() => print('played'));\n"
+                                   "document.querySelector('img').decode().catch(() => {});\n"
+                                   "print('running');\n"
+                                   "for (;;) {}</script>", "--timeout", "300")
+            self.assertEqual(result.returncode, 124, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ["running"])
 
     def test_the_timeout_interrupts_a_script_that_never_returns(self):

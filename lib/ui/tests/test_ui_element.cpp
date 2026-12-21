@@ -1,6 +1,7 @@
 // lib/ui's elements: their style, its inheritance and memo, their states, transitions and grids, and deferred calls.
 
-#include "pr/draw_list.h"
+#include "pr/draw.h"
+#include "pr/draw_picture.h"
 #include "pr/layout_query.h"
 #include "pr/text_font.h"
 #include "pr/ui_element.h"
@@ -1365,14 +1366,14 @@ TEST_CASE("a drawing element draws what it records over the box that its style g
     ElementFixture f;
     PrLayoutNode canvas = kPrLayoutNodeNone;
     f.build = [&] {
-        canvas = f.builder.drawing(f.root, 0, [](PrDrawList* list) {
-            prDrawListRect(list, PrRect{0, 0, 10, 10}, {.color = PrColor{1, 0, 0, 1}});
+        canvas = f.builder.drawing(f.root, 0, [](PrDrawRecorder* recorder) {
+            prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 10, 10}), {.color = PrColor{1, 0, 0, 1}});
         }).w(120).h(40);
     };
     f.frame();
     PrLayoutContent content = prLayoutNodeContent(f.tree, canvas);
-    REQUIRE(content.kind == PrLayoutContentKind_DrawList);
-    PrRect covered = prDrawListBounds(content.list);
+    REQUIRE(content.kind == PrLayoutContentKind_Picture);
+    PrRect covered = prDrawPictureFacts(content.picture).bounds;
     CHECK(covered.left <= 0);
     CHECK(covered.right >= 10);
     PrRect bounds = f.bounds(canvas);
@@ -1380,26 +1381,26 @@ TEST_CASE("a drawing element draws what it records over the box that its style g
     CHECK(bounds.bottom - bounds.top == 40);
 }
 
-TEST_CASE("a drawing records only at a new revision, and keeps the list that it holds at the same one") {
+TEST_CASE("a drawing records only at a new revision, and keeps the picture that it holds at the same one") {
     ElementFixture f;
     uint64_t revision = 1;
     uint32_t records = 0;
     PrLayoutNode canvas = kPrLayoutNodeNone;
     f.build = [&] {
-        canvas = f.builder.drawing(f.root, revision, [&](PrDrawList* list) {
+        canvas = f.builder.drawing(f.root, revision, [&](PrDrawRecorder* recorder) {
             ++records;
-            prDrawListRect(list, PrRect{0, 0, 10, 10}, {.color = PrColor{1, 0, 0, 1}});
+            prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 10, 10}), {.color = PrColor{1, 0, 0, 1}});
         }).w(120).h(40);
     };
     f.frame();
-    PrDrawList* first = prLayoutNodeContent(f.tree, canvas).list;
+    const PrDrawPicture* first = prLayoutNodeContent(f.tree, canvas).picture;
     f.frame();
     CHECK(records == 1);
-    CHECK(prLayoutNodeContent(f.tree, canvas).list == first);
+    CHECK(prLayoutNodeContent(f.tree, canvas).picture == first);
     revision = 2;
     f.frame();
     CHECK(records == 2);
-    CHECK(prLayoutNodeContent(f.tree, canvas).list != first);
+    CHECK(prLayoutNodeContent(f.tree, canvas).picture != first);
     CHECK(prLayoutNodeContent(f.tree, canvas).revision == 2);
     // A drawing at revision 0 records in every round.
     revision = 0;

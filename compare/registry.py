@@ -8,7 +8,7 @@ case by case (agreement.py), and the run fails on a case that differs unless the
 
 import sys
 
-from compare import (av1, browser, compress, exr, flex, font, intl, lottie, markdown, pdf, pdfjs, standalone,
+from compare import (av1, browser, compress, draw, exr, flex, font, intl, lottie, markdown, pdf, pdfjs, standalone,
                      storage, terminals, vterm)
 from tools import dev
 from tools.bench import perf
@@ -19,9 +19,10 @@ class Domain:
     (tools/fetch/checkouts.py), and `run(args, measure)` its runner, given the arguments after its name and the measure
     that engines compare on (speed.py), which returns false if the comparison failed. `prax` are the programs of Prax's
     release build that it runs whole, such as an app. A domain that is `named` runs only when it is named, as one that
-    opens the windows of other applications does."""
+    opens the windows of other applications does. `check()`, if the domain has one, runs its programs briefly on inputs
+    of the tree's own, which need no checkout, and returns false if they failed."""
 
-    def __init__(self, name, summary, targets, fetch, run, prax=(), named=False):
+    def __init__(self, name, summary, targets, fetch, run, prax=(), named=False, check=None):
         self.name = name
         self.summary = summary
         self.targets = targets
@@ -29,6 +30,7 @@ class Domain:
         self.run = run
         self.prax = list(prax)
         self.named = named
+        self.check = check
 
 
 DOMAINS = [
@@ -58,6 +60,8 @@ DOMAINS = [
     Domain("pdfjs", "pdf.js's images of the pages of its reftests, captured as the pdfjs suite's references",
            [], ["pdf_corpora"], pdfjs.run, named=True),
     Domain("font", "lib/font's readers beside FreeType's, over the test fonts", ["font_compare"], ["fonts"], font.run),
+    Domain("draw", "lib/draw's renderers beside Blend2D and CoreGraphics, on the draw benchmarks' drawings and pages",
+           ["draw_compare"], ["fonts", "pages"], draw.run, check=draw.check),
     Domain("markdown", "lib/markdown's HTML beside cmark-gfm's",
            ["markdown_spec", "cmark_gfm_reference"], ["cmark_gfm"], markdown.run),
     Domain("storage", "lib/storage's database beside SQLite's, alone and beside a writer in another process",

@@ -497,7 +497,7 @@ PrCommandRegistry* PR_NULLABLE prAppWindowCommands(const PrAppWindow* window);
 typedef void (*PrAppCapturedFn)(void* PR_NULLABLE context, PrPixelView rgba);
 
 // Captures the next frame of a window, and calls `captured` once with its pixels, from any thread. What presents into
-// the window captures it, as a draw presenter does (prDrawPresenterRequestCapture).
+// the window captures it, as a draw presenter does (prDrawDisplayPresenterRequestCapture).
 typedef void (*PrAppWindowCaptureFn)(void* PR_NULLABLE context, PrAppCapturedFn captured,
     void* PR_NULLABLE capturedContext);
 

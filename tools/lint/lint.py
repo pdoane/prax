@@ -1728,7 +1728,7 @@ IMPLEMENTATIONS = re.compile(r"\b(?:(?:as|like) (?:the |all three |other |major 
 
 # The backends that are the library's own implementations rather than wrappers of another. Their comments cite
 # specifications, as the rest of the library's do.
-OWN_BACKENDS = ("builtin", "cpu", "fragment", "pdf", "svg", "triangles")
+OWN_BACKENDS = ("builtin", "cpu", "gpu", "pdf", "svg")
 
 
 def check_implementation_names(report, path, text):
@@ -1752,7 +1752,7 @@ def check_implementation_names(report, path, text):
 
 # The module words that begin the names of internal functions, as `layoutBlock` and `cssParse` begin with theirs.
 MODULE_WORDS = ("layout|css|dom|html|js|kit|ui|draw|text|font|path|svg|lottie|url|image|cpu|sfnt|woff|gpu|app"
-                "|fragment|triangles|jpeg|png|gif|brotli|inflate|deflate")
+                "|jpeg|png|gif|brotli|inflate|deflate")
 
 # Matches a name that a comment or a document refers to: a public name (`Pr`, `pr`, `kPr`) wherever it is, and a
 # constant (`k`) or an internal function that begins with its module's word where it is cited as a name -- in
@@ -2061,7 +2061,7 @@ SHARED_IMPLEMENTATION = ("lib/css/", "lib/dom/", "lib/html/", "lib/mathml/", "li
 
 # The directories of applications. An application's files include each other by their paths from the root, such as
 # apps/<name>/<header>.
-APPLICATIONS = ("examples/", "apps/")
+APPLICATIONS = ("examples/", "apps/", "tools/")
 
 
 def check_private_includes(report, path, text):
@@ -2083,8 +2083,8 @@ def check_private_includes(report, path, text):
                    "%s reaches into %s's implementation; include its public headers" % (relative, module[:-1]))
     # A module's tests are as private as its implementation, with no library that shares them, except that a codec's
     # tests read the fixtures of the format library that it adapts: lib/<interface>/backends/<format>/tests reads
-    # lib/<format>/tests. An application's tests are private in the same way. An application includes them by their
-    # paths from the root.
+    # lib/<format>/tests. An application's or a tool's tests are private in the same way. An application or a tool
+    # includes them by their paths from the root.
     codec = re.match(r"lib/\w+/backends/(\w+)/tests/", relative)
     for match in re.finditer(r'^#include "((?:[\w]+/)+?)tests/[^"]+"', text, re.M):
         owner = match.group(1)
@@ -2133,7 +2133,7 @@ def backend_file_prefix(backend):
 
 def interfaces_of(backend):
     """Returns the modules that a backend may implement, as absolute paths: its interface, and a backend of that
-    interface whose name its name extends, as fragment_metal extends fragment."""
+    interface whose name its name extends, as gpu_metal extends gpu."""
     parts = backend.split("/")
     words = parts[3].split("_")
     found = [os.path.join(ROOT, "lib", parts[1])]

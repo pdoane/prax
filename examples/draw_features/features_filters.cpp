@@ -34,100 +34,103 @@ PrDrawFilterNode nodeOf(PrDrawFilterKind kind, int32_t input = PrDrawFilterInput
 }
 
 // Pushes a group filtered by `filter`, bounded to the cell, and releases the caller's reference.
-void pushFiltered(PrDrawList* list, PrRect cell, const PrDrawFilter* filter) {
-    PrDrawGroup group = prDrawGroupDefault();
+void pushFiltered(PrDrawRecorder* recorder, PrRect cell, const PrDrawFilter* filter) {
+    PrDrawLayer group = prDrawLayerDefault();
     group.bounds = cell;
     group.filter = filter;
-    prDrawListPushGroup(list, &group);
+    prDrawPushLayer(recorder, &group);
     prDrawFilterRelease(filter);
 }
 
 // Draws a small scene for filters to act on: shapes in several colors, on transparency.
-void subject(PrDrawList* list, PrRect c) {
+void subject(PrDrawRecorder* recorder, PrRect c) {
     PrVec2 center = prRectCenter(c);
     float r = extentOf(c) * 0.28f;
-    prDrawListEllipse(list, PrVec2{center.x - r * 0.5f, center.y - r * 0.3f}, PrVec2{r, r}, 0, {.color = kRed});
-    prDrawListRect(list, PrRect{
-        center.x, center.y - r * 0.2f, center.x + r * 1.1f,
-        center.y + r * 0.9f,
-    }, {.color = kBlue});
+    prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{center.x - r * 0.5f, center.y - r * 0.3f}, PrVec2{r, r}), {.color = kRed});
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{ center.x, center.y - r * 0.2f, center.x + r * 1.1f, center.y + r * 0.9f, }),
+        {.color = kBlue});
     PrPath* path = star(PrVec2{center.x - r * 0.3f, center.y + r * 0.6f}, r * 0.6f, 5, 2);
-    prDrawListPath(list, path, PrPathFillRule_NonZero, {.color = kGold});
+    prDrawShape(recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.color = kGold});
     prPathDestroy(path);
 }
 
-void blursAndShadows(PrDrawList* list, float width, float height, double) {
+void blursAndShadows(PrDrawRecorder* recorder, float width, float height, double) {
     Grid grid{width, height, 4, 2};
     PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
     blur.blur.sigma = PrVec2{6, 6};
     PrRect c = grid.at(0);
-    pushFiltered(list, c, filterOf({blur}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({blur}));
+    subject(recorder, c);
+    prDrawPop(recorder);
 
     blur.blur.sigma = PrVec2{16, 1};
     c = grid.at(1);
-    pushFiltered(list, c, filterOf({blur}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({blur}));
+    subject(recorder, c);
+    prDrawPop(recorder);
 
-    PrDrawFilterNode drop = nodeOf(PrDrawFilterKind_DropShadow);
+    PrDrawFilterNode drop = nodeOf(PrDrawFilterKind_Shadow);
     drop.shadow.offset = PrVec2{8, 10};
     drop.shadow.sigma = PrVec2{5, 5};
     drop.shadow.color = withAlpha(kInk, 0.6f);
     c = grid.at(2);
-    pushFiltered(list, c, filterOf({drop}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({drop}));
+    subject(recorder, c);
+    prDrawPop(recorder);
 
-    PrDrawFilterNode innerShadow = nodeOf(PrDrawFilterKind_InnerShadow);
+    PrDrawFilterNode innerShadow = nodeOf(PrDrawFilterKind_Shadow);
+    innerShadow.shadow.inside = true;
     innerShadow.shadow.offset = PrVec2{5, 6};
     innerShadow.shadow.sigma = PrVec2{4, 4};
     innerShadow.shadow.color = withAlpha(kInk, 0.8f);
     c = grid.at(3);
-    pushFiltered(list, c, filterOf({innerShadow}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({innerShadow}));
+    subject(recorder, c);
+    prDrawPop(recorder);
 
-    PrDrawFilterNode outer = nodeOf(PrDrawFilterKind_OuterGlow);
-    outer.glow.sigma = 8;
-    outer.glow.spread = 3;
-    outer.glow.color = kGold;
+    // Glows: shadows that do not move, grown by a spread.
+    PrDrawFilterNode outer = nodeOf(PrDrawFilterKind_Shadow);
+    outer.shadow.sigma = PrVec2{8, 8};
+    outer.shadow.spread = 3;
+    outer.shadow.color = kGold;
     c = grid.at(4);
-    prDrawListRect(list, c, {.color = kInk});
-    pushFiltered(list, c, filterOf({outer}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    prDrawShape(recorder, prDrawGeometryRect(c), {.color = kInk});
+    pushFiltered(recorder, c, filterOf({outer}));
+    subject(recorder, c);
+    prDrawPop(recorder);
 
-    PrDrawFilterNode innerGlow = nodeOf(PrDrawFilterKind_InnerGlow);
-    innerGlow.glow.sigma = 6;
-    innerGlow.glow.spread = 1;
-    innerGlow.glow.color = kWhite;
+    PrDrawFilterNode innerGlow = nodeOf(PrDrawFilterKind_Shadow);
+    innerGlow.shadow.inside = true;
+    innerGlow.shadow.sigma = PrVec2{6, 6};
+    innerGlow.shadow.spread = 1;
+    innerGlow.shadow.color = kWhite;
     c = grid.at(5);
-    pushFiltered(list, c, filterOf({innerGlow}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({innerGlow}));
+    subject(recorder, c);
+    prDrawPop(recorder);
 
     PrDrawFilterNode feather = nodeOf(PrDrawFilterKind_Feather);
     feather.feather = 24;
     c = grid.at(6);
-    pushFiltered(list, c, filterOf({feather}));
-    drawImage(list, testCard(), PrRect{0, 0, 64, 64}, inset(c, 20), PrDrawSampling_Linear, 1);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({feather}));
+    drawImage(recorder, testCard(), PrRect{0, 0, 64, 64}, inset(c, 20), PrDrawSampling_Linear, 1);
+    prDrawPop(recorder);
 
     // A blur with a different sigma on each axis, in a rotated space. It blurs along the space's axes.
     c = grid.at(7);
     PrVec2 center = prRectCenter(c);
-    prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Rotate(0.5f), prAffine2Translate(center)));
+    prDrawPushTransform(recorder, PrDrawTransform{
+        .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(0.5f), prAffine2Translate(center))),
+    });
     blur.blur.sigma = PrVec2{12, 0};
-    PrDrawGroup group = prDrawGroupDefault();
+    PrDrawLayer group = prDrawLayerDefault();
     group.bounds = PrRect{-120, -120, 120, 120};
     group.filter = filterOf({blur});
-    prDrawListPushGroup(list, &group);
+    prDrawPushLayer(recorder, &group);
     prDrawFilterRelease(group.filter);
-    prDrawListRect(list, PrRect{-50, -50, 50, 50}, {.color = kPurple});
-    prDrawListPopGroup(list);
-    prDrawListPopTransform(list);
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{-50, -50, 50, 50}), {.color = kPurple});
+    prDrawPop(recorder);
+    prDrawPop(recorder);
     const char* captions[] = {
         "blur 6",         "blur 16 by 1",  "drop shadow",
         "inner shadow",   "outer glow",    "inner glow",
@@ -137,7 +140,7 @@ void blursAndShadows(PrDrawList* list, float width, float height, double) {
         grid.captionAt(i, captions[i]);
 }
 
-void colorFilters(PrDrawList* list, float width, float height, double) {
+void colorFilters(PrDrawRecorder* recorder, float width, float height, double) {
     Grid grid{width, height, 4, 2};
     PrRect whole{0, 0, 64, 64};
     // Grayscale, sepia and a channel swap by color matrices.
@@ -156,9 +159,9 @@ void colorFilters(PrDrawList* list, float width, float height, double) {
         for (uint32_t k = 0; k < 20; ++k)
             node.matrix.m[k / 5][k % 5] = matrices[i][k];
         PrRect c = grid.at(i, 20);
-        pushFiltered(list, c, filterOf({node}));
-        drawImage(list, testCard(), whole, c, PrDrawSampling_Linear, 1);
-        prDrawListPopGroup(list);
+        pushFiltered(recorder, c, filterOf({node}));
+        drawImage(recorder, testCard(), whole, c, PrDrawSampling_Linear, 1);
+        prDrawPop(recorder);
     }
     // Posterized by discrete steps, inverted by a table, and brightened by a gamma.
     const float steps[] = {0, 0.33f, 0.66f, 1};
@@ -167,38 +170,38 @@ void colorFilters(PrDrawList* list, float width, float height, double) {
     for (uint32_t k = 0; k < 3; ++k)
         node.transfer[k] = PrDrawTransfer{PrDrawTransferKind_Discrete, steps, 4, 0, 0, 0, 0, 0};
     PrRect c = grid.at(3, 20);
-    pushFiltered(list, c, filterOf({node}));
-    drawImage(list, testCard(), whole, c, PrDrawSampling_Linear, 1);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({node}));
+    drawImage(recorder, testCard(), whole, c, PrDrawSampling_Linear, 1);
+    prDrawPop(recorder);
     for (uint32_t k = 0; k < 3; ++k)
         node.transfer[k] = PrDrawTransfer{PrDrawTransferKind_Table, invert, 2, 0, 0, 0, 0, 0};
     c = grid.at(4, 20);
-    pushFiltered(list, c, filterOf({node}));
-    drawImage(list, testCard(), whole, c, PrDrawSampling_Linear, 1);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({node}));
+    drawImage(recorder, testCard(), whole, c, PrDrawSampling_Linear, 1);
+    prDrawPop(recorder);
     for (uint32_t k = 0; k < 3; ++k)
         node.transfer[k] = PrDrawTransfer{PrDrawTransferKind_Gamma, nullptr, 0, 0, 0, 1, 0.5f, 0};
     c = grid.at(5, 20);
-    pushFiltered(list, c, filterOf({node}));
-    drawImage(list, testCard(), whole, c, PrDrawSampling_Linear, 1);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({node}));
+    drawImage(recorder, testCard(), whole, c, PrDrawSampling_Linear, 1);
+    prDrawPop(recorder);
     // A flood composited in by the source's alpha, and the source blended with a flood.
     c = grid.at(6, 20);
     PrDrawFilterNode flood = nodeOf(PrDrawFilterKind_Flood);
     flood.flood = kTeal;
     PrDrawFilterNode in = nodeOf(PrDrawFilterKind_Composite, 0, PrDrawFilterInput_Source);
     in.composite = PrDrawComposite_SourceIn;
-    pushFiltered(list, c, filterOf({flood, in}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({flood, in}));
+    subject(recorder, c);
+    prDrawPop(recorder);
     c = grid.at(7, 20);
     PrDrawFilterNode stripes = nodeOf(PrDrawFilterKind_Flood);
     stripes.flood = kGold;
     PrDrawFilterNode blend = nodeOf(PrDrawFilterKind_Blend, PrDrawFilterInput_Source, 0);
     blend.blend = PrDrawBlendMode_Multiply;
-    pushFiltered(list, c, filterOf({stripes, blend}));
-    drawImage(list, testCard(), whole, c, PrDrawSampling_Linear, 1);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({stripes, blend}));
+    drawImage(recorder, testCard(), whole, c, PrDrawSampling_Linear, 1);
+    prDrawPop(recorder);
     const char* captions[] = {
         "grayscale matrix",
         "sepia matrix",
@@ -213,7 +216,7 @@ void colorFilters(PrDrawList* list, float width, float height, double) {
         grid.captionAt(i, captions[i], 20);
 }
 
-void generatedFilters(PrDrawList* list, float width, float height, double) {
+void generatedFilters(PrDrawRecorder* recorder, float width, float height, double) {
     Grid grid{width, height, 4, 2};
     // Turbulence and fractal noise.
     for (uint32_t i = 0; i < 2; ++i) {
@@ -223,9 +226,9 @@ void generatedFilters(PrDrawList* list, float width, float height, double) {
         noise.turbulence.octaves = 4;
         noise.turbulence.seed = 7;
         noise.turbulence.kind = i == 1 ? PrDrawTurbulenceKind_FractalNoise : PrDrawTurbulenceKind_Turbulence;
-        pushFiltered(list, c, filterOf({noise}));
-        prDrawListRect(list, c, {.color = kWhite});
-        prDrawListPopGroup(list);
+        pushFiltered(recorder, c, filterOf({noise}));
+        prDrawShape(recorder, prDrawGeometryRect(c), {.color = kWhite});
+        prDrawPop(recorder);
     }
     // The test card displaced by noise.
     PrRect c = grid.at(2, 20);
@@ -237,9 +240,9 @@ void generatedFilters(PrDrawList* list, float width, float height, double) {
     displace.displacement.scale = 30;
     displace.displacement.x = PrDrawChannel_R;
     displace.displacement.y = PrDrawChannel_G;
-    pushFiltered(list, c, filterOf({noise, displace}));
-    drawImage(list, testCard(), PrRect{0, 0, 64, 64}, inset(c, 10), PrDrawSampling_Linear, 1);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({noise, displace}));
+    drawImage(recorder, testCard(), PrRect{0, 0, 64, 64}, inset(c, 10), PrDrawSampling_Linear, 1);
+    prDrawPop(recorder);
     // Erode and dilate.
     c = grid.at(3, 20);
     PrDrawFilterNode erode = nodeOf(PrDrawFilterKind_Morphology);
@@ -255,9 +258,9 @@ void generatedFilters(PrDrawList* list, float width, float height, double) {
         tinted.matrix.m[k / 5][k % 5] = half[k];
     const int32_t order[] = {2, 0};
     merge.merge.inputs = order;
-    pushFiltered(list, c, filterOf({erode, dilate, tinted, merge}));
-    subject(list, c);
-    prDrawListPopGroup(list);
+    pushFiltered(recorder, c, filterOf({erode, dilate, tinted, merge}));
+    subject(recorder, c);
+    prDrawPop(recorder);
     // Edge detection and emboss by convolution.
     const float edges[9] = {-1, -1, -1, -1, 8, -1, -1, -1, -1};
     const float emboss[9] = {-2, -1, 0, -1, 1, 1, 0, 1, 2};
@@ -273,9 +276,9 @@ void generatedFilters(PrDrawList* list, float width, float height, double) {
         convolve.convolution.target.y = 1;
         convolve.convolution.edge = PrImageEdgeMode_Duplicate;
         convolve.convolution.preserveAlpha = true;
-        pushFiltered(list, c, filterOf({convolve}));
-        drawImage(list, testCard(), PrRect{0, 0, 64, 64}, c, PrDrawSampling_Linear, 1);
-        prDrawListPopGroup(list);
+        pushFiltered(recorder, c, filterOf({convolve}));
+        drawImage(recorder, testCard(), PrRect{0, 0, 64, 64}, c, PrDrawSampling_Linear, 1);
+        prDrawPop(recorder);
     }
     // Diffuse and specular light on the subject's alpha.
     for (uint32_t i = 0; i < 2; ++i) {
@@ -301,11 +304,11 @@ void generatedFilters(PrDrawList* list, float width, float height, double) {
         PrDrawFilterNode cut = nodeOf(PrDrawFilterKind_Composite, 2, PrDrawFilterInput_Source);
         cut.composite = PrDrawComposite_SourceIn;
         if (i == 0)
-            pushFiltered(list, c, filterOf({soften, lit, product}));
+            pushFiltered(recorder, c, filterOf({soften, lit, product}));
         else
-            pushFiltered(list, c, filterOf({soften, lit, sum, cut}));
-        subject(list, c);
-        prDrawListPopGroup(list);
+            pushFiltered(recorder, c, filterOf({soften, lit, sum, cut}));
+        subject(recorder, c);
+        prDrawPop(recorder);
     }
     const char* captions[] = {
         "turbulence",
@@ -321,13 +324,13 @@ void generatedFilters(PrDrawList* list, float width, float height, double) {
         grid.captionAt(i, captions[i], 20);
 }
 
-void backdrops(PrDrawList* list, float width, float height, double) {
+void backdrops(PrDrawRecorder* recorder, float width, float height, double) {
     // A busy background, and panels over it that blur what lies beneath.
     for (uint32_t i = 0; i < 40; ++i) {
         float x = float((i * 97) % 1000) + 30;
         float y = float((i * 53) % 700) + 40;
         PrColor colors[] = {kRed, kBlue, kGreen, kGold, kPurple, kTeal};
-        prDrawListEllipse(list, PrVec2{x, y}, PrVec2{30 + float(i % 5) * 8, 30 + float(i % 3) * 10}, 0,
+        prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{x, y}, PrVec2{30 + float(i % 5) * 8, 30 + float(i % 3) * 10}),
             {.color = colors[i % 6]});
     }
     PrDrawFilterNode blur = nodeOf(PrDrawFilterKind_Blur);
@@ -335,14 +338,14 @@ void backdrops(PrDrawList* list, float width, float height, double) {
     blur.blur.edge = PrImageEdgeMode_Duplicate;
     PrRect panel{80, 80, width / 2 - 40, height / 2 - 20};
     const PrDrawFilter* frosted = filterOf({blur});
-    PrDrawGroup group = prDrawGroupDefault();
+    PrDrawLayer group = prDrawLayerDefault();
     group.bounds = panel;
     group.backdrop = frosted;
-    prDrawListPushClipCornerRect(list, prCornerRectRound(panel, 24), PrDrawEdges_Antialiased);
-    prDrawListPushGroup(list, &group);
-    prDrawListRect(list, panel, {.color = withAlpha(kWhite, 0.35f)});
-    prDrawListPopGroup(list);
-    prDrawListPopClip(list);
+    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryCornerRect(prCornerRectRound(panel, 24))});
+    prDrawPushLayer(recorder, &group);
+    prDrawShape(recorder, prDrawGeometryRect(panel), {.color = withAlpha(kWhite, 0.35f)});
+    prDrawPop(recorder);
+    prDrawPop(recorder);
     prDrawFilterRelease(frosted);
     // A backdrop darkened and desaturated by a color matrix.
     PrRect second{width / 2 + 20, 80, width - 80, height / 2 - 20};
@@ -355,9 +358,9 @@ void backdrops(PrDrawList* list, float width, float height, double) {
         dim.matrix.m[k / 5][k % 5] = matrix[k];
     group.bounds = second;
     group.backdrop = filterOf({dim});
-    prDrawListPushGroup(list, &group);
-    prDrawListRect(list, inset(second, 40), {.color = kGold});
-    prDrawListPopGroup(list);
+    prDrawPushLayer(recorder, &group);
+    prDrawShape(recorder, prDrawGeometryRect(inset(second, 40)), {.color = kGold});
+    prDrawPop(recorder);
     prDrawFilterRelease(group.backdrop);
     // A progressive blur: sharp at the top of the region, blurred at its bottom.
     PrRect third{80, height / 2 + 20, width - 80, height - 60};
@@ -367,12 +370,13 @@ void backdrops(PrDrawList* list, float width, float height, double) {
     progressive.progressive.brush = prDrawBrushLinear(PrVec2{0, third.top}, PrVec2{0, third.bottom}, ramp, 2);
     group.bounds = third;
     group.backdrop = filterOf({progressive});
-    prDrawListPushGroup(list, &group);
-    prDrawListPopGroup(list);
+    prDrawPushLayer(recorder, &group);
+    prDrawPop(recorder);
     prDrawFilterRelease(group.backdrop);
     caption(PrRect{panel.left, panel.bottom - 22, panel.right, panel.bottom - 4}, "frosted: blurred under a translucent panel");
     caption(PrRect{second.left, second.bottom - 22, second.right, second.bottom - 4}, "dimmed to gray under a gold square");
-    caption(PrRect{third.left, third.bottom + 4, third.right, third.bottom + 22}, "a progressive blur, growing toward the bottom");
+    caption(PrRect{third.left, third.bottom + 4, third.right, third.bottom + 22},
+        "a progressive blur, growing toward the bottom");
 }
 
 } // namespace

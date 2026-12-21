@@ -337,7 +337,7 @@ TEST_CASE("a tab dragged onto the middle of another leaf joins its tabs, keeping
 TEST_CASE("a tab in flight previews its drop in the overlay, and the preview goes with it") {
     DockFixture f;
     f.frame();
-    uint32_t idle = f.paintedCommands();
+    uint32_t idle = f.paintedItems();
     PrRect consoleBox = f.bounds(f.content(kConsole));
     PrVec2 from{consoleBox.left + 10, consoleBox.top - 11};
     PrRect inspector = f.bounds(f.content(kInspector));
@@ -348,12 +348,12 @@ TEST_CASE("a tab in flight previews its drop in the overlay, and the preview goe
     f.move(to);
     f.frame();
     f.frame();
-    CHECK(f.paintedCommands() > idle);
+    CHECK(f.paintedItems() > idle);
     f.key(PrAppKey_Escape);
     f.frame();
     f.frame();
     CHECK(prUiDragging(f.ui) == nullptr);
-    CHECK(f.paintedCommands() == idle);
+    CHECK(f.paintedItems() == idle);
     CHECK(prKitDockPanelLeaf(f.dock, kConsole) != prKitDockPanelLeaf(f.dock, kInspector));
     CHECK(kitVerified(f.tree));
 }

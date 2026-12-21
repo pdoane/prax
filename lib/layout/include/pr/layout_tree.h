@@ -1,4 +1,4 @@
-// Layout trees: nodes styled by records, laid out into fragments and painted into draw lists.
+// Layout trees: nodes styled by records, laid out into fragments and painted into scenes of lib/draw.
 //
 // A tree is plain data. A node is an element, a text node, a replaced element or a line break. An element generates
 // boxes according to its record's display value. A text node is styled by its parent's record. A replaced element
@@ -16,7 +16,7 @@
 #pragma once
 
 #include "pr/base.h"
-#include "pr/draw.h"
+#include "pr/draw_picture.h"
 #include "pr/geom.h"
 #include "pr/layout_style.h"
 #include "pr/raw_string.h"
@@ -109,23 +109,23 @@ float prLayoutTreeTargetPixelRatio(const PrLayoutTree* tree);
 // the renderer that draws the paints. It must stay valid until the tree is destroyed or another call replaces it.
 // Without a cache, images draw nothing.
 //
-// A paint leaves out an image whose texture has not arrived (prLayoutTreePaintsPending). The tree keeps that paint
-// until the cache reports an arrival (prTextureCacheArrivals), and the next paint then records the image. Each paint in
-// between asks for the texture again, so a trim of the cache does not cancel its realization.
+// A paint draws an image's texture whether or not it has arrived, and the texture draws what the cache gives it as it
+// arrives (prLayoutTreePaintsPending), with no paint recorded again. Each paint until then asks for the texture again,
+// so a trim of the cache does not cancel its realization, and so does each paint for the textures that a painter's
+// drawing or a picture's content awaits (prDrawPictureAwaited).
 void prLayoutTreeSetTextures(PrLayoutTree* tree, PrTextureCache* PR_NULLABLE textures);
 
 // Returns the texture cache that the tree's paints draw images from, or null for none. A view in the tree that draws
 // images of its own draws them from the same cache, so that the view and the tree share one texture for an image.
 PrTextureCache* PR_NULLABLE prLayoutTreeTextures(const PrLayoutTree* tree);
 
-// Returns true if the tree's next paint records again because of its textures: the cache moved to another device, or
-// reported an arrival while a recording waits for one. An arrival is a texture that was on its way, or the next picture
-// of an image that plays. A host that paints only when something changed paints when this returns true.
+// Returns true if the tree's next paint records again because of its textures: the cache moved to another device. A
+// host that paints only when something changed paints when this returns true.
 bool prLayoutTreeTexturesStale(const PrLayoutTree* tree);
 
-// Returns true if the last paint left out an image, or drew a preview of one, because its texture had not arrived. The
-// host paints again when the texture arrives (PrTextureCacheDesc::arrived). An image whose texture failed is not
-// pending.
+// Returns true if an image that the last paint drew has not arrived, or shows a preview, so that the paint asks for it
+// again. The host draws a frame again when the texture arrives (PrTextureCacheDesc::arrived). An image whose texture
+// failed is not pending.
 bool prLayoutTreePaintsPending(const PrLayoutTree* tree);
 
 // Sets or returns the color of the canvas beneath the viewport's root, straight alpha, which is transparent until it is
@@ -135,7 +135,7 @@ bool prLayoutTreePaintsPending(const PrLayoutTree* tree);
 void prLayoutTreeSetCanvasColor(PrLayoutTree* tree, PrColor16 color);
 PrColor16 prLayoutTreeCanvasColor(const PrLayoutTree* tree);
 
-// What a paint labels with marks (prDrawListPushMark), whose keys are the nodes' keys (prLayoutNodeSetKey).
+// What a paint labels with marks (prDrawPushMark), whose keys are the nodes' keys (prLayoutNodeSetKey).
 enum {
     PrLayoutMarking_None,
     PrLayoutMarking_Content,    // each text fragment's glyphs and each replaced box's content, by its node's key
@@ -390,7 +390,7 @@ PrLayoutNode prLayoutNodeFromKey(const PrLayoutTree* tree, uint64_t key);
 // The type of a replaced element's content.
 enum {
     PrLayoutContentKind_None,       // nothing is drawn
-    PrLayoutContentKind_DrawList,   // a draw list
+    PrLayoutContentKind_Picture,    // a picture
     PrLayoutContentKind_Painter,    // a painter, drawn at the size that fitting the natural size gives it
     PrLayoutContentKind_Embed,      // a slot that the scene's player fills (PrLayoutScenePlayOptions)
     PrLayoutContentKind_Image,      // an image, stretched over the natural size
@@ -422,19 +422,19 @@ typedef struct PrLayoutPath {
     PrPathCap cap;
 } PrLayoutPath;
 
-// A replaced element's content. A draw list is in the content's natural coordinate space, with its origin at the top
-// left and its size the natural size; an axis with no natural size uses the content box's size. An image and a path's
-// view box cover that space. Painting maps the space onto the content box according to object-fit and object-position,
-// and clips to the content box. A painter draws at the size that the mapping gives the space, rather than being scaled
-// to it, and the tree caches its drawing until that size changes or the client calls prLayoutNodeInvalidateContent.
+// A replaced element's content. A picture is in the content's natural coordinate space, with its origin at the top left
+// and its size the natural size; an axis with no natural size uses the content box's size. An image and a path's view
+// box cover that space. Painting maps the space onto the content box according to object-fit and object-position, and
+// clips to the content box. A painter draws at the size that the mapping gives the space, rather than being scaled to
+// it, and the tree caches its drawing until that size changes or the client calls prLayoutNodeInvalidateContent.
 typedef struct PrLayoutContent {
     PrLayoutContentKind kind;
     union {
-        PrDrawList* list;             // DrawList: the tree freezes it and retains a reference
-        PrLayoutPainter painter;      // Painter: the tree retains a reference if the painter shares its context
-        uint64_t embed;               // Embed: a nonzero id the player uses to look up what fills the slot
-        const PrTextureSource* image; // Image: the tree retains a reference
-        PrLayoutPath path;            // Path: the tree keeps a clone of the path
+        const PrDrawPicture* picture;  // Picture: the tree retains a reference
+        PrLayoutPainter painter;       // Painter: the tree retains a reference if the painter shares its context
+        uint64_t embed;                // Embed: a nonzero id the player uses to look up what fills the slot
+        const PrTextureSource* image;  // Image: the tree retains a reference
+        PrLayoutPath path;             // Path: the tree keeps a clone of the path
     };
 
     // Image: the brightest color that the image paints, as a multiple of SDR white, or zero for no limit

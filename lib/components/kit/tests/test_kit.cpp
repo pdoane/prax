@@ -253,10 +253,10 @@ TEST_CASE("an icon draws its path, and a label its text") {
             prKitLabel(f.kit, root, {.text = "Inspector"}, {});
     };
     f.frame();
-    uint32_t withIcon = f.paintedCommands();
+    uint32_t withIcon = f.paintedItems();
     icon = false;
     f.frame();
-    uint32_t withLabel = f.paintedCommands();
+    uint32_t withLabel = f.paintedItems();
     CHECK(withIcon > 1);
     CHECK(withLabel > 1);
     CHECK(prIconName(PrIconKind_Settings).size != 0);

@@ -283,6 +283,7 @@ struct HtmlOpenerPolicyResult {
 
 // A navigable (html/#navigable), which shows the windows of a browsing context, one at a time.
 struct HtmlPage {
+    uint64_t embed;               // the id of its scenes as embedded content (htmlPageEmbed)
     PrHtmlWindow* window;         // the window of its active document (html/#nav-window)
     HtmlBrowsingContext* context; // the browsing context that it shows, held (html/#nav-bc)
     HtmlParser parser;            // the parse that an HTML load runs
@@ -525,7 +526,8 @@ void htmlPageSetViewportScrollbars(PrHtmlPage* page, bool shows);
 void htmlFrameAttributeChanged(PrDomElement* element, PrStringView name);
 
 // Returns the id by which the context's scenes fill its iframe's slot in the scenes of the enclosing context
-// (PrLayoutContentKind_Embed). The id is never zero.
+// (PrLayoutContentKind_Embed). No other page has had the id, so what a compositor or a view keeps for it is never taken
+// for another page's. Its top bit is set, which the ids that a host gives (PrHtmlViewDesc::embed) leave clear.
 uint64_t htmlPageEmbed(const PrHtmlPage* page);
 
 // Returns true if the window's document has completely finished loading (html/#completely-loaded), as one whose page is

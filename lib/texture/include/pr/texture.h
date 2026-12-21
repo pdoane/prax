@@ -663,6 +663,12 @@ typedef struct PrTextureView {
     uint32_t levelCount;        // the mip levels of the texture. A consumer minifies from them if there are several.
     PrRect rect;                // in texels of the texture
     PrUVec2 source;             // the extent of the source that the picture is of, or zero if `rect` is in its texels
+
+    // What the texture (PrTexture) held when the view was read from it: a count of the views that its owner set, unique
+    // among the counts of every texture, so that a consumer keys what it derives from the texels by the GPU texture,
+    // `rect` and this count, and makes it again once the count differs. The texels of a texture that animates
+    // (PrTextureFlag_Animates) change within one count. Zero for a view that no texture gave.
+    uint64_t changes;
 } PrTextureView;
 
 // Returns a view of the whole of `texture`, of its own format and levels, with `alpha`: a texture that a host made,
@@ -679,7 +685,7 @@ PrTextureView prTextureViewWhole(const PrGpuDevice* device, PrGpuTexture texture
 PrRect prTextureViewRect(const PrTextureView* view, PrRect rect, PrTextureOrientationFlags orientation);
 
 // A texture that a consumer samples, which its owner keeps current: what it holds may change, as a picture that plays
-// does, and a consumer that keeps it, as a draw list does, samples what it holds when it draws. Its owner is a texture
+// does, and a consumer that keeps it, as a picture does, samples what it holds when it draws. Its owner is a texture
 // cache, for the textures that it realizes (pr/texture_cache.h), or the host, for a texture that it renders itself.
 // Reference counted, and any thread may read it.
 //
@@ -692,7 +698,7 @@ typedef struct PrTexture PrTexture;
 enum {
     // What the texture holds changes without an ask of the consumer's, as a picture that plays or a texture that a host
     // renders into in each frame does. A texture without the flag changes only as a consumer that holds it learns
-    // otherwise, as when an ask of its realization is answered (prDrawListAwait).
+    // otherwise, as when an ask of its realization is answered (prDrawAwait).
     PrTextureFlag_Animates = 1u << 0,
 };
 typedef uint32_t PrTextureFlags;
@@ -719,6 +725,11 @@ void prTextureView(const PrTexture* texture, PrTextureView* out);
 
 // Returns the flags that the texture's owner last gave it.
 PrTextureFlags prTextureFlags(const PrTexture* texture);
+
+// Writes what the texture holds now to `*out`, as prTextureView does, and adds a reference to its GPU texture for the
+// caller, which keeps it valid for work recorded after the texture moves on (prTextureSet). Returns the device to
+// release the reference on (prGpuTextureRelease), or null if it took none, as for a texture that holds nothing.
+PrGpuDevice* PR_NULLABLE prTextureHold(const PrTexture* texture, PrTextureView* out);
 
 // Options of an upload.
 enum {

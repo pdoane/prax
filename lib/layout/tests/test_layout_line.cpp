@@ -1,5 +1,3 @@
-#include "pr/draw_commands.h"
-#include "pr/draw_list.h"
 #include "pr/font.h"
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
@@ -1210,33 +1208,20 @@ TEST_CASE("text-overflow: ellipsis ends a line that overflows its clipping box w
         uint16_t id;
         float x;
     };
-    // Collects the glyphs of `list` and of the lists that it embeds, in order. A scroll container paints into an
-    // embedded list.
-    struct Collect {
-        static void into(const PrDrawList* list, float dx, Array<Painted>& out) {
-            const PrDrawCommand* commands = prDrawListCommands(list);
-            float moved = dx;
-            for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-                const PrDrawCommand& c = commands[i];
-                if (c.kind == PrDrawCommandKind_PushTransformAffine2)
-                    moved += float(c.affine.e);
-                else if (c.kind == PrDrawCommandKind_PopTransform)
-                    moved = dx;
-                else if (c.kind == PrDrawCommandKind_Embed)
-                    into(c.embed.list, moved, out);
-                if (c.kind != PrDrawCommandKind_Glyphs)
-                    continue;
-                for (uint32_t g = 0; g < c.glyphs->glyphCount; ++g)
-                    out.push(Painted{c.glyphs->font, c.glyphs->glyphs[g].id, moved + c.glyphs->glyphs[g].position.x});
-            }
-        }
-    };
+    // Collects the glyphs that the tree paints, in order, through the pictures that it plays. A scroll container paints
+    // into a picture of its own.
     auto paint = [](Stage& s) {
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaint(s.f.tree, list);
+        Painting painting = paintTree(s.f.tree);
         Array<Painted> out;
-        Collect::into(list, 0, out);
-        prDrawListRelease(list);
+        harnessWalkPicture(painting.picture, [&](PrDrawItem item, const PrDrawPlace& space) {
+            if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
+                return;
+            const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;
+            for (uint32_t g = 0; g < run.glyphCount; ++g) {
+                float x = float(space.transform.e) + run.glyphs[g].position.x;
+                out.push(Painted{run.font, run.glyphs[g].id, x});
+            }
+        });
         return out;
     };
     // Lays out `text` on one line, in a box that is as wide as the stage and clips its overflow. The box's

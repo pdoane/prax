@@ -42,7 +42,8 @@ pr_library(html INCLUDE include
 )
 target_link_libraries(pr_html PUBLIC prax::file prax::texture prax::text_edit prax::unicode prax::audio
                                       prax::app prax::color prax::canvas prax::gpu prax::charset prax::css prax::dom
-                                      prax::fetch prax::svg prax::url prax::image prax::media prax::draw prax::layout
+                                      prax::fetch prax::svg prax::url prax::image prax::media prax::draw
+                                      prax::draw_writer prax::layout
                                      prax::markdown prax::mime prax::net prax::pdf prax::semantic prax::storage
                                      prax::task
                               PRIVATE prax::core_cpp prax::mathml prax::html_entity prax::text prax::locale
@@ -113,13 +114,14 @@ if (PR_DEVELOP)
     endif()
     # Rendering shapes text with the built-in shaper, using the fonts in the checkout.
     target_link_libraries(html_tests PRIVATE prax::texture prax::compress_select prax::image_select prax::app
-                                     prax::css prax::image prax::compress prax::draw prax::dom prax::font
+                                     prax::css prax::image prax::compress prax::dom prax::font
                                      prax::layout prax::markdown html_test_fetch prax::task prax::locale prax::fetch
                                      prax::mime prax::svg prax::url)
     target_link_libraries(html_tests PRIVATE prax::text_builtin)
     target_link_libraries(html_tests PRIVATE prax::task_builtin prax::task_select)
-    target_link_libraries(html_tests PRIVATE harness_textures)
-    target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::draw_select prax::fetch prax::pdf)
+    target_link_libraries(html_tests PRIVATE harness_textures harness_draw prax::draw)
+    target_link_libraries(html_tests PRIVATE prax::draw_select prax::draw_writer prax::draw_writer_select prax::fetch
+                                     prax::pdf)
     target_link_libraries(html_tests PRIVATE harness_files test_files)
     target_link_libraries(html_tests PRIVATE prax::semantic)
     target_link_libraries(html_tests PRIVATE prax::file)
@@ -166,10 +168,9 @@ if (PR_DEVELOP)
 
     # Printing a long generated document and writing it as PDF and SVG, which ./dev.sh bench print runs.
     pr_harness(print_bench prax::html tests/print_bench.cpp)
-    target_link_libraries(print_bench PRIVATE prax::compress_select prax::draw prax::draw_select
-                                              prax::compress prax::layout)
+    target_link_libraries(print_bench PRIVATE prax::compress_select prax::draw_writer_select prax::compress prax::layout)
     target_link_libraries(print_bench PRIVATE prax::text_builtin)
-    target_link_libraries(print_bench PRIVATE prax::semantic)
+    target_link_libraries(print_bench PRIVATE prax::semantic prax::task prax::task_select)
     target_link_libraries(print_bench PRIVATE prax::file harness_files)
     target_compile_definitions(print_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 

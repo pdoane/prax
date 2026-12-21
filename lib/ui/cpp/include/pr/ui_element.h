@@ -1994,9 +1994,9 @@ public:
     // it does any element: `.size(96).objectCover()` fills a square of 96 px.
     UiElement image(PrLayoutNode parent, const UiImage& image, PrUiKey key = 0);
 
-    // Creates a replaced element under `parent` that draws what `record(PrDrawList*)` records, in px from the top left
-    // of its content box, whose identity is `revision` (prUiBuilderDrawing). `record` runs only if the element does not
-    // hold the drawing at that revision.
+    // Creates a replaced element under `parent` that draws what `record(PrDrawRecorder*)` records, in px from the top
+    // left of its content box, whose identity is `revision` (prUiBuilderDrawing). `record` runs only if the element
+    // does not hold the drawing at that revision.
     template <typename Record>
     UiElement drawing(PrLayoutNode parent, uint64_t revision, Record&& record, PrUiKey key = 0) {
         PrUiDrawing drawing{.revision = revision, .record = scopedCallback(record), .context = &record};

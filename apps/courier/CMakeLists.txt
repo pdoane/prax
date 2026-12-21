@@ -13,12 +13,15 @@ target_link_libraries(courier_mail PUBLIC prax::app prax::compress prax::credent
 target_link_libraries(courier_mail PUBLIC prax::clock)
 
 pr_app(courier main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)
-target_link_libraries(courier PRIVATE courier_mail prax::app prax::dns prax::draw prax::fetch prax::file prax::gpu
+target_link_libraries(courier PRIVATE courier_mail prax::app prax::dns prax::fetch prax::file prax::gpu
                                       prax::file_select prax::http prax::image prax::image_svg prax::layout prax::mail prax::net
-                                      prax::oauth prax::storage prax::components_kit prax::svg prax::task prax::text
+                                      prax::oauth prax::storage prax::components_kit
+                                      prax::draw_glyph_bitmap prax::draw_glyph_svg prax::task prax::text
                                       prax::texture prax::tls prax::ui prax::credential prax::font_bundle
                                       prax::app_select prax::compress_select prax::credential_select prax::dns_select
-                                      prax::draw_select prax::fetch_select prax::font_select prax::gpu_select
+                                      prax::draw prax::draw_cpu prax::draw_display
+                                      prax::draw_select
+                                      prax::fetch_select prax::font_select prax::gpu_select
                                       prax::http_select prax::image_select prax::net_select prax::task_select
                                       prax::text_select prax::tls_select)
 target_link_libraries(courier PRIVATE prax::resource_select)
@@ -26,7 +29,7 @@ target_link_libraries(courier PRIVATE prax::app_host)
 
 if (PR_DEVELOP AND PR_NET_NULL)
     pr_module_tests(courier_mail tests/test_courier.cpp tests/test_profile.cpp)
-    target_link_libraries(courier_mail_tests PRIVATE prax::app_host kit_fixture harness_files harness_textures simulated_disk
+    target_link_libraries(courier_mail_tests PRIVATE prax::app_host kit_fixture harness_files harness_draw simulated_disk
                                              prax::app prax::credential prax::css prax::file prax::dom prax::fetch
                                              prax::html
                                              prax::image prax::image_svg prax::imap

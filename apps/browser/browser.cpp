@@ -8,9 +8,13 @@
 #include "apps/browser/browser.h"
 
 #include "pr/alloc.h"
-#include "pr/draw_list.h"
+#include "pr/draw_cpu.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/draw_select.h"
 #include "pr/float.h"
+#include "pr/gpu_select.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_query.h"
 #include "pr/layout_tree.h"
@@ -19,7 +23,6 @@
 #include "pr/print.h"
 #include "pr/status.h"
 #include "pr/string.h"
-#include "pr/svg_glyph.h"
 #include "pr/time.h"
 
 #include "apps/browser/chrome.h"
@@ -69,9 +72,11 @@ void figureStats(Browser& b, PrClockTime now) {
         .averages = {
             .framesPerSecond = double(b.statsRendered) * 1000 / elapsed,
             .cpu = b.statsCpu / frames,
+            .events = b.statsEvents / frames,
             .wait = b.statsWait / frames,
             .gpu = gpu / frames,
         },
+        .longestEvent = b.statsLongestEvent,
         .skipped = b.statsSkipped,
         .draw = b.statsLast,
         .pixels = b.statsPixels,
@@ -89,6 +94,8 @@ void figureStats(Browser& b, PrClockTime now) {
     b.statsOwn = 0;
     b.statsCpu = 0;
     b.statsWait = 0;
+    b.statsEvents = 0;
+    b.statsLongestEvent = 0;
 }
 
 // Counts the frame under the causes that asked for it, and as skipped if it rendered nothing because it would show what
@@ -107,28 +114,27 @@ void gpuDone(void* PR_NULLABLE context, PrGpuOutcome, double seconds) {
     static_cast<Browser*>(context)->statsGpu.fetchAdd(uint64_t(seconds * 1e6));
 }
 
-// Renders a frame of the window and presents it: the compositor's list over the whole window, if there is one, cleared
-// to the canvas color of the chrome's scene. The pass clears to `canvas`, in straight alpha, so the list records no
+// Renders a frame of the window and presents it: the compositor's play over the whole window, if there is one, cleared
+// to the canvas color of the chrome's scene. The pass clears to `canvas`, in straight alpha, so the play draws no
 // canvas fill. Adds the frame's time on the GPU to the statistics while the window collects them.
-void render(Browser& b, const PrDrawList* PR_NULLABLE list, PrColor16 canvas) {
-    PrClockTime began = prClockNow(b.clock);
-    PrDrawPresentDesc present{.list = list, .extent = b.extent, .clear = canvas, .display = b.shownOn.color};
+void render(Browser& b, const PrDrawPlay* PR_NULLABLE play, PrColor16 canvas) {
+    PrDrawDisplayPresentDesc present{.play = play, .extent = b.extent, .clear = canvas, .display = b.shownOn.color};
     if (browserCollectsStats(b)) {
         present.done = gpuDone;
         present.doneContext = &b;
     }
-    if (prDrawPresenterPresent(b.presenter, &present) != PrStatus_Ok)
+    PrStatus presented = prDrawDisplayPresenterPresent(b.presenter, &present);
+    b.framePending = presented == PrStatus_Pending;
+    if (presented != PrStatus_Ok)
         return;
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(b.textures);
-    PrClockTime now = prClockNow(b.clock);
     b.frameRendered = true;
     ++b.framesRendered;
     ++b.statsRendered;
-    b.statsCpu += now - began;
     b.statsWait += b.frameWait;
-    b.statsLast = prDrawPresenterStats(b.presenter);
+    b.statsLast = prDrawDisplayPresenterStats(b.presenter);
     b.statsPixels = uint64_t(b.extent.x) * b.extent.y;
 }
 
@@ -202,22 +208,37 @@ bool openDevice(Browser& b) {
     textures.arrivedContext = &b;
     b.textures = prTextureCacheCreate(&textures);
     prKitSetTextures(b.kit, b.textures);
-    // The pages' fonts may have SVG and bitmap glyphs, such as emoji, which the glyph decoder draws.
-    b.glyphs = prSvgGlyphDecoderCreate(b.images, b.compress, b.textures);
+    // The pages' fonts may have SVG and bitmap glyphs, such as emoji, which the glyph decoder and the image codecs
+    // draw.
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(b.compress, b.textures),
+        prDrawGlyphBitmapCreate(b.images, b.textures),
+    };
+    b.glyphs = prDrawGlyphDecoderSetCreate(decoders, 2);
     PrDrawRendererOptions rendererOptions = prDrawRendererOptionsDefault();
-    rendererOptions.glyphDecoder = b.glyphs;
-    bool created =
-        prDrawRendererCreate(PrDrawRendererBackend_Default, b.device, &rendererOptions, &b.renderer) == PrStatus_Ok;
+    rendererOptions.glyphDecoders = b.glyphs;
+    bool created = prDrawRendererCreateForDevice(b.device, &rendererOptions, &b.renderer) == PrStatus_Ok;
+    created = created && prDrawRendererCreateForDevice(b.device, nullptr, &b.content) == PrStatus_Ok;
+    b.memory = created ? prGpuDeviceCreate(PrGpuBackend_Memory, nullptr) : nullptr;
+    if (b.memory != nullptr) {
+        PrTextureCacheDesc memoryTextures = prTextureCacheDescDefault(b.memory);
+        b.rasterizerTextures = prTextureCacheCreate(&memoryTextures);
+        // The rasterizer draws its bands on the threads that share the pages' work, which outlive it.
+        PrDrawExecutor* cpu = nullptr;
+        PrDrawCpuOptions threads{.pool = b.workers};
+        if (prDrawCpuCreate(b.memory, &threads, &cpu) == PrStatus_Ok)
+            prDrawRendererCreate(cpu, nullptr, &b.rasterizer);
+    }
     if (created) {
         b.display = prDrawDisplayCreate(b.device);
         // A swap chain that holds more than 8-bit sRGB renders through the display shader.
-        PrDrawPresenterDesc desc{
+        PrDrawDisplayPresenterDesc desc{
             .renderer = b.renderer,
             .display = b.display,
             .surface = prAppWindowSurface(b.window),
             .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
         };
-        created = prDrawPresenterCreate(&desc, &b.presenter) == PrStatus_Ok;
+        created = prDrawDisplayPresenterCreate(&desc, &b.presenter) == PrStatus_Ok;
     }
     if (!created) {
         printError("browser: the device cannot render to the window\n");
@@ -282,14 +303,14 @@ FrameCauses frameCausesOf(Browser& b, const PrAppFrame& f) {
 // the window's compositor, which renders the chrome with the page in its box. A frame that would show what the window
 // shows (frameShowsSame) renders nothing, and does not run the compositor either, whose frame presents. A commit that
 // arrives meanwhile therefore stays unshown, and the compositor asks for a frame that shows it.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frameRun(void* context, PrAppWindow* window, const PrAppFrame* f) {
     Browser& b = *static_cast<Browser*>(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openDevice(b))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     PrClockTime waiting = prClockNow(b.clock);
-    prDrawPresenterWait(b.presenter);
+    prDrawDisplayPresenterWait(b.presenter);
     b.frameWait = prClockNow(b.clock) - waiting;
     // The images that change over time, such as animated ones, play on the clock of the frames.
     prTextureCacheSetTime(b.textures, f->time);
@@ -345,6 +366,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     b.frameSkipped = frameShowsSame(b.framedShows ? &b.framedState : nullptr, state, changes);
     b.presented = false;
     b.frameRendered = false;
+    b.framePending = false;
     if (shows) {
         // The page sees the window at its zoom: a smaller viewport of larger CSS pixels.
         PrAppFrame shown = *f;
@@ -378,8 +400,9 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         output = prAppOutputMerge(output, placed, pagePointer);
     }
     b.compositorWanted = prLayoutCompositorWantsFrame(b.compositor);
-    if (b.compositorWanted)
+    if (b.compositorWanted || b.framePending)
         output.wantsFrame = true;
+    output.settling = output.settling || b.framePending;
     // The statistics panel shows new figures once a second while frames run, whether they render or skip. The count of
     // frames handled changes with every frame, so new figures always change the chrome, and the refresh renders. Frames
     // that only its refresh asked for do not ask for another, so that a page at rest renders nothing for the panel's
@@ -405,7 +428,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
 // pointer out of it, and every press, so that a press in the page closes its menus. A key bound to one of the browser's
 // commands runs it wherever focus is: through the chrome's scope while the chrome has the keyboard, and ahead of the
 // page while the page has it.
-void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
+void eventRun(void* context, PrAppWindow* window, const PrAppEvent* e) {
     Browser& b = *static_cast<Browser*>(context);
     Tab* tab = browserActiveTab(b);
     PrHtmlView* view = tab != nullptr ? tab->view.load() : nullptr;
@@ -473,6 +496,24 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
     prAppWindowRequestFrame(window);
 }
 
+// The window's frames and input, each timed toward the window's thread's time in the statistics.
+PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+    Browser& b = *static_cast<Browser*>(context);
+    PrClockTime began = prClockNow(b.clock);
+    PrAppOutput output = frameRun(context, window, f);
+    b.statsCpu += prClockNow(b.clock) - began;
+    return output;
+}
+
+void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
+    Browser& b = *static_cast<Browser*>(context);
+    PrClockTime began = prClockNow(b.clock);
+    eventRun(context, window, e);
+    double took = prClockNow(b.clock) - began;
+    b.statsEvents += took;
+    b.statsLongestEvent = took > b.statsLongestEvent ? took : b.statsLongestEvent;
+}
+
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Browser& b = *static_cast<Browser*>(context);
@@ -480,7 +521,7 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
         return;
     }
-    prDrawPresenterRequestCapture(b.presenter, captured, capturedContext);
+    prDrawDisplayPresenterRequestCapture(b.presenter, captured, capturedContext);
 }
 
 } // namespace
@@ -504,12 +545,12 @@ PrStatus browserCacheStatus(const Browser& b) {
 }
 
 Tab* PR_NULLABLE browserActiveTab(const Browser& b) {
-    return tabFromId(prKitTabsSelected(b.tabStrip));
+    return tabFromId(b, prKitTabsSelected(b.tabStrip));
 }
 
-void browserPresent(Browser& b, const PrDrawList* list, PrColor16 canvas) {
+void browserPresent(Browser& b, const PrDrawPlay* play, PrColor16 canvas) {
     b.presented = true;
-    render(b, list, canvas);
+    render(b, play, canvas);
 }
 
 PrAffine2 browserTarget(const Browser& b) {
@@ -563,11 +604,15 @@ void browserClose(Browser& b) {
     // The portals' windows close first, with their presenters.
     prUiSetWindow(b.ui, nullptr);
     prUiSetRenderer(b.ui, nullptr, nullptr);
-    prDrawPresenterDestroy(b.presenter);
+    prDrawDisplayPresenterDestroy(b.presenter);
     prDrawDisplayDestroy(b.display);
     // The renderer uses the glyph decoder, and the decoder uses the cache, so they are destroyed in that order.
+    prDrawRendererDestroy(b.rasterizer);
+    prTextureCacheDestroy(b.rasterizerTextures);
+    prGpuDeviceDestroy(b.memory);
+    prDrawRendererDestroy(b.content);
     prDrawRendererDestroy(b.renderer);
-    prDrawGlyphDecoderDestroy(b.glyphs);
+    prDrawGlyphDecoderSetDestroy(b.glyphs);
     prKitSetTextures(b.kit, nullptr);
     prTextureCacheDestroy(b.textures);
 }

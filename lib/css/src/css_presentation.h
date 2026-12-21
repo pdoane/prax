@@ -25,6 +25,7 @@
 
 #include "css/src/css_animate.h"
 #include "css/src/css_cascade.h"
+#include "css/src/css_palette.h"
 #include "css/src/css_presentation_svg.h"
 #include "dom/src/dom_agent.h"
 
@@ -373,9 +374,10 @@ struct CssPresentationEntry {
 };
 
 // A feature by which the descendants of an element that carry it are restyled at the next update. The features of one
-// element form a chain.
+// element form a chain. The element is named by its serial (DomNode::serial), which an element that takes its address
+// once it is gone does not have.
 struct CssPresentationInvalidation {
-    const PrDomNode* element;
+    uint64_t element;
     uint32_t feature;               // a cssFeatureHash
     uint32_t next;                  // next feature of the element, or kHashMissing
 };
@@ -428,12 +430,14 @@ struct CssPresentationPrefetch {
     const CssComputedStyle* PR_NULLABLE style; // computed style, referenced by the prefetch until the walk takes it
 
     // The parent style that `style` was computed under. This is the style of the subtree root, or the prefetched style
-    // of the parent. It is the style that the cascade gives, not what a running animation presents.
+    // of the parent. It is the style that the cascade gives, not what a running animation presents. A parent's style
+    // that the walk dropped may be freed, and its address taken by another style.
     const CssComputedStyle* PR_NULLABLE parentStyle;
 
     uint32_t entry;                                // the element's entry, or kHashMissing for an element that is new
     const RawArray<uint32_t>* PR_NULLABLE matched; // what the element matched last, if that still holds
     bool rematch;                                  // true if what the descendants match may have changed
+    bool taken;                                    // true once the walk took `style`
 
     // The element's pseudo-elements that may generate a box (cssCascadeGenerating), found with its style.
     uint32_t generating;
@@ -456,6 +460,7 @@ struct CssPresentationTextFonts {
     PrTextBuffer families = {};     // scratch: names of a font's families
     RawArray<PrFontFamily> familyViews;
     RawArray<PrFontVariation> variations;   // scratch: a font's font-variation-settings
+    CssPaletteChoice palette;               // scratch: a font's palette
 };
 
 // A face of the document's fonts that the presentation's font set holds, with a key that the presentation issues and
@@ -525,6 +530,7 @@ struct CssPresentation {
     RawArray<uint32_t> tasks;                     // scratch: roots of the subtrees that the pool computes
     RawArray<CssPresentationEntry> entries;
     RawArray<uint32_t> free;           // free entries
+    KeyIndex entrySerials;             // `entries` by their nodes' serials (DomNode::serial), as their boxes' keys
     RawArray<PrLayoutCalcNode> calc;   // scratch: a length's calculation
 
     // Scratch: a track list's tracks, the names of its lines and of the lines of its automatic repetition, and a grid
@@ -566,7 +572,11 @@ struct CssPresentation {
     PrLayoutNode canvasRoot;              // boxes of the root and the body when the canvas was last projected
     PrLayoutNode canvasBody;
     CssFontBases rootFont;                   // font bases of the root at the last restyle, for root-relative lengths
-    uint64_t version;                        // incremented by each update that changes something
+
+    // A number that no other presentation has had, nor this one at another time: each update that changes something
+    // takes a new one. What was made from the presentation at a version is current while it holds that version.
+    uint64_t version;
+
     bool changed;                            // a node is marked, or the document changed, since the last update
     bool restyleAll;                         // the rule set is out of date, or what every style is relative to changed
     bool rulesStale;                         // the rule set is out of date, except for the rules a change restyles by
@@ -695,7 +705,7 @@ struct CssPresentation {
     uint32_t foreignBoxes;          // the boxes of foreignObject elements, each a root of the layout tree
 
     RawArray<CssPresentationInvalidation> invalidations; // invalidations of the elements marked DomStyleFlag_Features
-    HashIndex invalidationIndex;                         // first of each element's `invalidations`
+    KeyIndex invalidationIndex;                          // first of each element's `invalidations`, by its serial
     RawArray<uint32_t> features;                         // scratch: features by which an update restyles the
                                                          // descendants of an element
     RawArray<uint32_t> directionQueue;                   // entries whose directionality a change to the text under them
@@ -1071,10 +1081,10 @@ void cssPresentationUpdateStyle(PrCssPresentation* presentation);
 
 // Fills `out` with the computed style of the element, or of its pseudo-element `pseudo`, as declarations of the
 // resolved value of each property that the engine renders (cssom-1/#resolved-values), in the order of their names,
-// followed by its custom properties, after updating the presentation. Leaves `out` unchanged if `*filler` and
-// `*version` say that this presentation filled it at its current version. Otherwise records them.
+// followed by its custom properties, after updating the presentation. Leaves `out` unchanged if `*version` is the
+// presentation's current version (CssPresentation::version), with which it was filled. Otherwise records it.
 void cssPresentationComputedBlock(PrCssPresentation* presentation, const PrDomElement* element, CssPseudo pseudo,
-    CssDeclarationBlock* out, const void* PR_NULLABLE* PR_NONNULL filler, uint64_t* version);
+    CssDeclarationBlock* out, uint64_t* version);
 
 // Serializes the resolved value of the longhand `property` of the computed style of the element, or of its
 // pseudo-element `pseudo`, to `out`, after updating the presentation's styles, and also its layout if the value is a

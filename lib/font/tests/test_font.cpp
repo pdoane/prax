@@ -553,6 +553,42 @@ TEST_CASE("a font whose units per em are outside 16 to 16384 does not load") {
     CHECK_FALSE(loads(16385));
 }
 
+TEST_CASE("a font's character map inverted lists each code point that it maps, in order") {
+    // Noto Sans maps by format 4 and 12, and New Computer Modern Math past the Basic Multilingual Plane.
+    const PrFont* fonts[2] = {load("NotoSans[wdth,wght].ttf"), fromBytes(newCmMathBytes())};
+    for (const PrFont* font : fonts) {
+        struct Seen {
+            const PrFont* font;
+            uint32_t count;
+            uint32_t last;
+            bool ordered;
+            bool agrees;
+        } seen{font, 0, 0, true, true};
+        prFontEachCodePoint(font, [](void* PR_NULLABLE context, uint32_t c, uint16_t glyph) {
+            Seen& s = *static_cast<Seen*>(context);
+            s.ordered = s.ordered && (s.count == 0 || c > s.last);
+            s.agrees = s.agrees && glyph != 0 && prFontCodePointGlyph(s.font, c) == glyph;
+            s.last = c;
+            ++s.count;
+            return true;
+        }, &seen);
+        CHECK(seen.ordered);
+        CHECK(seen.agrees);
+        // Every code point that maps, below the last, is listed.
+        uint32_t mapped = 0;
+        for (uint32_t c = 0; c <= seen.last; ++c)
+            mapped += prFontCodePointGlyph(font, c) != 0 ? 1 : 0;
+        CHECK(mapped == seen.count);
+        // A visit that returns false stops.
+        uint32_t visits = 0;
+        prFontEachCodePoint(font, [](void* PR_NULLABLE context, uint32_t, uint16_t) {
+            return ++*static_cast<uint32_t*>(context) < 3;
+        }, &visits);
+        CHECK(visits == 3);
+        prFontRelease(font);
+    }
+}
+
 TEST_CASE("a variation is a font of its own, sharing the bytes") {
     const PrFont* font = load("NotoSans[wdth,wght].ttf");
     REQUIRE(prFontAxisCount(font) == 2);
@@ -658,6 +694,41 @@ TEST_CASE("color glyphs paint as balanced pushes and pops") {
     CHECK((kinds[0] && kinds[1] && kinds[2] && kinds[3]));
     painter.context = nullptr;
     CHECK_FALSE(prFontGlyphPaint(font, 0, nullptr, PrColor{0, 0, 0, 1}, &painter));
+    prFontRelease(font);
+}
+
+TEST_CASE("a color glyph takes the text color only where its layers ask for it") {
+    const PrFont* font = load("ColrTestGlyphs.ttf");
+    // A painter that collects the colors that the fills paint, solid or in stops.
+    PrFontPainter painter = tracer();
+    painter.fill = [](void* c, const PrFontPaint* paint) {
+        Trace& t = *static_cast<Trace*>(c);
+        if (paint->kind == PrFontPaintKind_Solid)
+            t.colors.push(paint->color);
+        for (uint32_t i = 0; i < paint->stopCount; ++i)
+            t.colors.push(paint->stops[i].color);
+    };
+    uint32_t taking = 0;
+    uint32_t other = 0;
+    for (uint16_t g = 0; g < prFontGlyphCount(font); ++g) {
+        if (!prFontGlyphHasColor(font, g)) {
+            CHECK_FALSE(prFontGlyphUsesForeground(font, g));
+            continue;
+        }
+        Trace red;
+        Trace blue;
+        painter.context = &red;
+        prFontGlyphPaint(font, g, nullptr, PrColor{1, 0, 0, 1}, &painter);
+        painter.context = &blue;
+        prFontGlyphPaint(font, g, nullptr, PrColor{0, 0, 1, 1}, &painter);
+        bool differs = red.colors.count() != blue.colors.count() ||
+            !prMemEquals(red.colors.data(), blue.colors.data(), sizeof(PrColor) * red.colors.count());
+        CAPTURE(g);
+        CHECK(prFontGlyphUsesForeground(font, g) == differs);
+        ++(differs ? taking : other);
+    }
+    CHECK(taking > 0);
+    CHECK(other > 0);
     prFontRelease(font);
 }
 

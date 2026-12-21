@@ -22,7 +22,6 @@
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
-#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/environment.h"
@@ -79,7 +78,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
 };
 
 // Alchemy in a window: its state, its interface, the services the state uses, and everything main composes for the
@@ -110,7 +109,7 @@ struct Alchemy {
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrTextureCache* textures = nullptr;
@@ -149,7 +148,7 @@ void closeGpu(Alchemy& a) {
     prTextureCacheSetDevice(a.textures, nullptr);
     if (a.ui != nullptr)
         prUiSetRenderer(a.ui, nullptr, nullptr);
-    prDrawPresenterDestroy(a.gpu.presenter);
+    prDrawDisplayPresenterDestroy(a.gpu.presenter);
     prDrawDisplayDestroy(a.gpu.display);
     prDrawRendererDestroy(a.gpu.renderer);
     prGpuDeviceDestroy(a.gpu.device);
@@ -186,7 +185,8 @@ bool openGpu(Alchemy& a) {
     if (gpu.presenter != nullptr)
         return true;
     if (gpu.renderer == nullptr) {
-        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, nullptr, &gpu.renderer) != PrStatus_Ok) {
+        PrStatus created = prDrawRendererCreateForDevice(gpu.device, nullptr, &gpu.renderer);
+        if (created != PrStatus_Ok) {
             fail(a, "the GPU device has no renderer");
             return false;
         }
@@ -194,13 +194,13 @@ bool openGpu(Alchemy& a) {
         prTextureCacheSetDevice(a.textures, gpu.device);
         prUiSetRenderer(a.ui, gpu.renderer, gpu.display);
     }
-    PrDrawPresenterDesc desc{
+    PrDrawDisplayPresenterDesc desc{
         .renderer = gpu.renderer,
         .display = gpu.display,
         .surface = prAppWindowSurface(a.window),
         .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
     };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrStatus status = prDrawDisplayPresenterCreate(&desc, &gpu.presenter);
     if (status == PrStatus_NotSupported)
         fail(a, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -283,7 +283,7 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     if (!openGpu(a))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(a.gpu.presenter);
+    prDrawDisplayPresenterWait(a.gpu.presenter);
     prTextureCacheSetTime(a.textures, f->time);
     double dt = !prClockTimeIsNone(a.lastTime) ? f->time - a.lastTime : 0;
     a.lastTime = f->time;
@@ -296,20 +296,25 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(a.ui, &desc, build, &a);
     float ratio = f->display.pixelRatio;
-    prDrawListClear(a.list);
-    PrColor16 canvas = prLayoutCompositorPlay(a.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), a.list);
-    PrDrawPresentDesc present{
-        .list = a.list,
+    PrDrawPlay play{};
+    PrColor16 canvas = prLayoutCompositorPlay(a.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), a.player, &play);
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(a.gpu.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(a.gpu.presenter, &present);
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(a.textures);
     PrAppOutput output = prUiOutput(a.ui);
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(a.textures));
+    // A frame whose pipelines compile shows the frame before, and the window asks for another.
+    if (presented == PrStatus_Pending) {
+        output.wantsFrame = true;
+        output.settling = true;
+    }
     return output;
 }
 
@@ -333,7 +338,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Alchemy& a = alchemyOf(context);
     if (a.gpu.presenter != nullptr)
-        prDrawPresenterRequestCapture(a.gpu.presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(a.gpu.presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -397,7 +402,7 @@ bool start(void* context, PrApp* app) {
     // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
     PrLayoutCompositorDesc compositorDesc{.clock = a.clock, .canvasFilled = true};
     a.compositor = prLayoutCompositorCreate(&compositorDesc);
-    a.list = prDrawListCreate();
+    a.player = prLayoutPlayerCreate();
     PrUiDesc uiDesc{.tree = a.tree, .compositor = a.compositor};
     a.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, a.fonts);
@@ -472,7 +477,7 @@ void shutdown(void* context, PrApp*) {
     a.profileHeld = nullptr;
     prKitDestroy(a.kit);
     prUiDestroy(a.ui);
-    prDrawListRelease(a.list);
+    prLayoutPlayerDestroy(a.player);
     prLayoutCompositorDestroy(a.compositor);
     prLayoutTreeDestroy(a.tree);
     prTextShaperDestroy(a.shaper);

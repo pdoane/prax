@@ -192,15 +192,16 @@ void destroyDevice(GpuSharedDevice* device) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Pipelines
 
-// Returns the descriptor of an entry point's function, specialized with the device's function constants.
+// Returns the descriptor of an entry point's function, specialized with the device's function constants and the
+// pipeline's specialization.
 MTL4FunctionDescriptor* functionDescriptor(const GpuMetalDevice* d, const PrGpuShaderLibrary* library,
-        const PrGpuShaderEntry* entry) {
+        const PrGpuShaderEntry* entry, const PrGpuSpecialization* specialization) {
     MTL4LibraryFunctionDescriptor* f = [[MTL4LibraryFunctionDescriptor new] autorelease];
     f.name = prAppleNSString(entry->name);
     f.library = static_cast<const GpuMetalLibrary*>(library)->library;
     MTL4SpecializedFunctionDescriptor* specialized = [[MTL4SpecializedFunctionDescriptor new] autorelease];
     specialized.functionDescriptor = f;
-    specialized.constantValues = gpuMetalFunctionConstants(d);
+    specialized.constantValues = gpuMetalFunctionConstants(d, specialization);
     return specialized;
 }
 
@@ -218,9 +219,9 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
     Device* d = deviceFrom(device);
     @autoreleasepool {
         MTL4RenderPipelineDescriptor* pd = [[MTL4RenderPipelineDescriptor new] autorelease];
-        pd.vertexFunctionDescriptor = functionDescriptor(d, desc->library, vertex);
+        pd.vertexFunctionDescriptor = functionDescriptor(d, desc->library, vertex, &desc->specialization);
         if (fragment != nullptr)
-            pd.fragmentFunctionDescriptor = functionDescriptor(d, desc->library, fragment);
+            pd.fragmentFunctionDescriptor = functionDescriptor(d, desc->library, fragment, &desc->specialization);
         pd.vertexDescriptor = gpuMetalVertexDescriptor(desc->vertexLayout);
         pd.rasterSampleCount = desc->formats.samples;
         pd.inputPrimitiveTopology = gpuMetalTopologyClass(desc->topology);
@@ -234,6 +235,36 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
             gpuMetalColorAttachmentFill(a, desc->formats.color[i], blend);
         }
         pd.options = pipelineOptions(d);
+        if (desc->deferred) {
+            // The compiler compiles it on a thread of its own and calls the handler, which keeps what it made for the
+            // pipeline to adopt (pipelineState in gpu_shared_metal.mm).
+            GpuMetalPending* pending = allocZeroed<GpuMetalPending>();
+            pending->references.storeRelaxed(2);
+            GpuMetalPipeline p = gpuMetalPipelineFromDesc(d, desc);
+            p.pending = pending;
+            uint32_t slot = gpuMetalPipelineAdd(d, p);
+            if (slot == 0) {
+                [p.depthStencil release];
+                prMemoryFree(pending);
+                return PrStatus_Limit;
+            }
+            bool bindless = d->bindless;
+            id<MTL4CompilerTask> task = [d->compiler newRenderPipelineStateWithDescriptor:pd compilerTaskOptions:nil
+                completionHandler:^(id<MTLRenderPipelineState> made, NSError* failure) {
+                    MTLRenderPipelineReflection* reflected = made.reflection;
+                    bool readsHeaps = made != nil && (gpuMetalBindingsReadHeaps(reflected.vertexBindings) ||
+                        gpuMetalBindingsReadHeaps(reflected.fragmentBindings));
+                    bool usable = made != nil && (bindless || !readsHeaps);
+                    if (made == nil)
+                        NSLog(@"lib/gpu: Metal made no pipeline: %@", failure);
+                    pending->state = usable ? [made retain] : nil;
+                    pending->outcome.store(usable ? GpuMetalCompile_Done : GpuMetalCompile_Failed);
+                    gpuMetalPendingDrop(pending);
+                }];
+            [task release];
+            out->id = slot;
+            return PrStatus_Ok;
+        }
         NSError* error = nil;
         id<MTLRenderPipelineState> state =
             [d->compiler newRenderPipelineStateWithDescriptor:pd compilerTaskOptions:nil error:&error];
@@ -262,11 +293,11 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
 }
 
 PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* library, const PrGpuShaderEntry* compute,
-        PrStringView name, PrGpuPipeline* out) {
+        const PrGpuSpecialization* specialization, PrStringView name, PrGpuPipeline* out) {
     Device* d = deviceFrom(device);
     @autoreleasepool {
         MTL4ComputePipelineDescriptor* pd = [[MTL4ComputePipelineDescriptor new] autorelease];
-        pd.computeFunctionDescriptor = functionDescriptor(d, library, compute);
+        pd.computeFunctionDescriptor = functionDescriptor(d, library, compute, specialization);
         if (name.size != 0)
             pd.label = prAppleNSString(name);
         pd.options = pipelineOptions(d);
@@ -603,8 +634,9 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     }
 }
 
-// Drops the recorded work without committing it. The cancel takes the fence that a submission would have, and reaches
-// it at once, so that what the recording holds is freed once the command buffers before it are done.
+// Drops the recorded work without committing it. The cancel commits the open batch of uploads, as a submission would,
+// so that no batch waiting for a later submission holds what was released. It takes the fence that a submission would
+// have, and reaches it at once, so that what the recording holds is freed once the command buffers before it are done.
 void commandsCancel(PrGpuCommands* commands) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     Device* d = deviceFrom(device);
@@ -618,6 +650,7 @@ void commandsCancel(PrGpuCommands* commands) {
         uint32_t doneCount = c->dones.count;
         GpuMetalDone* dones = gpuMetalDonesCopy(c);
         prMutexLock(&d->mutex);
+        uploadsSubmit(d);
         PrGpuFence fence = ++d->submitted;
         gpuMetalSubmissionRecord(d, c, fence);
         if (c->allocator != nil)

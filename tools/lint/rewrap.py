@@ -20,7 +20,8 @@ def sources():
     """Returns every hand-written C, C++, Objective-C and Slang file that lint reads."""
     patterns = ["lib/**/*.[ch]", "lib/**/*.cpp", "lib/**/*.mm", "lib/**/*.slang", "examples/**/*.[ch]",
                 "examples/**/*.cpp", "examples/**/*.mm", "examples/**/*.slang", "apps/**/*.[ch]", "apps/**/*.cpp",
-                "apps/**/*.mm", "tools/**/*.[ch]", "tools/**/*.cpp", "tools/**/*.mm"]
+                "apps/**/*.mm", "tools/**/*.[ch]", "tools/**/*.cpp", "tools/**/*.mm", "compare/**/*.[ch]",
+                "compare/**/*.cpp", "compare/**/*.mm"]
     return sorted({p for pattern in patterns for p in glob.glob(os.path.join(tools.ROOT, pattern), recursive=True)})
 
 

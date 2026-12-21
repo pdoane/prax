@@ -91,8 +91,8 @@ struct Choices {
 
 // The figures of one render of a document.
 struct Rendered {
-    uint32_t commands = 0;
-    double recordMs = 0;        // recording the document into the list
+    uint64_t bytes = 0;         // of the picture that the document recorded
+    double recordMs = 0;        // recording the document into the picture
     uint32_t width = 0;         // target pixels
     uint32_t height = 0;
 

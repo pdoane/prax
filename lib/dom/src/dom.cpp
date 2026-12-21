@@ -1100,6 +1100,10 @@ PrDomNodeType prDomNodeType(const PrDomNode* node) {
     return node->type;
 }
 
+uint64_t prDomNodeSerial(const PrDomNode* node) {
+    return node->serial;
+}
+
 PrRawString prDomNodeBaseUri(const PrDomNode* node) {
     PrUrl* base = domDocumentBaseUrl(node->document);
     PrRawString result = prUrlSerialize(base, PrUrlSerialization_Whole);

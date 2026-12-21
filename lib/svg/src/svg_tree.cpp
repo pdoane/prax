@@ -1918,7 +1918,7 @@ bool sameEffects(const SvgTree* tree, uint32_t a, const SvgTree* expectedTree, u
 
 bool samePaint(const SvgTree* tree, const SvgPaint& a, const SvgTree* expectedTree, const SvgPaint& b) {
     return a.kind == b.kind && a.fallback == b.fallback && prMemEquals(&a.color, &b.color, sizeof(PrColor)) &&
-        sameResource(tree, a.server, expectedTree, b.server);
+        (a.kind != SvgPaintKind_Url || sameResource(tree, a.server, expectedTree, b.server));
 }
 
 // Returns true if two nodes' vertex markers are the same, each with the resources of its own tree.
@@ -1987,8 +1987,9 @@ bool sameValues(const NodeValues& values, const NodeValues& expectedValues, PrTe
             node.lines != expected.lines || !sameFloat(node.opacity, expected.opacity) ||
             node.context != expected.context || node.linear != expected.linear ||
             node.pointerEvents != expected.pointerEvents || node.vectorEffects != expected.vectorEffects) {
-        prTextBufferAppend(difference, "visibility, fill or clip rule, decorations, opacity, context, color-interpolation, "
-            "pointer-events or vector effects differ");
+        prTextBufferAppend(difference,
+            "visibility, fill or clip rule, decorations, opacity, context, color-interpolation, "
+                "pointer-events or vector effects differ");
         return false;
     }
     if (!sameEffects(tree, node.effects, expectedTree, expected.effects)) {
@@ -2262,8 +2263,8 @@ void svgTreeDetach(SvgTree* tree) {
 }
 
 SvgNodeIndex svgTreeNodeFromElement(const SvgTree* tree, const PrDomElement* element) {
-    uint32_t at =
-        tree->elements.find(hashOf(element), [&](uint32_t index) { return tree->nodes.data[index].element == element; });
+    uint32_t at = tree->elements.find(hashOf(element),
+        [&](uint32_t index) { return tree->nodes.data[index].element == element; });
     return at != kHashMissing ? at : kSvgNodeNone;
 }
 

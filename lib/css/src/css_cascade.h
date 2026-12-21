@@ -21,6 +21,7 @@
 #include "css/src/css_counter.h"
 #include "css/src/css_keyframes.h"
 #include "css/src/css_media.h"
+#include "css/src/css_palette.h"
 #include "css/src/css_registry.h"
 #include "css/src/css_rule.h"
 #include "css/src/css_selector_match.h"
@@ -373,6 +374,10 @@ struct CssRuleSet {
     // so the rules of every tree's sheets register alike (css-properties-values-api-1/#shadow-dom).
     RawArray<const CssRuleData* PR_NONNULL> propertyRules;
     CssRegistry registry;
+
+    // The @font-palette-values rules, in cascade order, and the palettes that they define.
+    RawArray<const CssRuleData* PR_NONNULL> paletteRules;
+    CssFontPalettes palettes;
     RawArray<CssInvalidation> invalidations;
     HashIndex invalidationIndex;    // `invalidations` by feature
     CssHasAnchors anchors;          // every :has() anchor, which a child added or removed below it can change

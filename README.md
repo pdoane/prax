@@ -139,12 +139,13 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | dns | `PR_DNS_WINDOWS` | the DNS Client service | Windows | on |
 | dns | `PR_DNS_POSIX` | the C library's resolver | POSIX platforms whose C library has one, which Android's does not | on, except on Apple platforms |
 | dns | `PR_DNS_HTTPS` | a DNS-over-HTTPS server (RFC 8484), through `lib/http` | every platform | on |
-| draw renderer | `PR_DRAW_CPU` | CPU renderer | every platform | on |
+| draw renderer | `PR_DRAW_CPU` | CPU executor | every platform | on |
+| draw renderer | `PR_DRAW_GPU` | GPU executor: analytic coverage and paint evaluated per pixel | every platform | on |
 | draw renderer | `PR_DRAW_CANVAS` | the browser's Canvas 2D | the web | on |
-| draw renderer | `PR_DRAW_TRIANGLES` | GPU renderer: colored and textured triangles | every platform | on |
-| draw renderer | `PR_DRAW_FRAGMENT` | GPU renderer: per-pixel coverage and paint evaluation | every platform | on |
-| draw writer | `PR_DRAW_SVG` | SVG documents, which need `PR_DRAW_CPU` | every platform | on |
-| draw writer | `PR_DRAW_PDF` | tagged PDF documents, which need `PR_DRAW_CPU` | every platform | on |
+| draw glyph decoder | `PR_DRAW_GLYPH_BITMAP` | the images of bitmap strikes (sbix, CBDT), with the program's image codecs | every platform | on |
+| draw glyph decoder | `PR_DRAW_GLYPH_SVG` | SVG documents (OpenType SVG), through `lib/svg` | every platform | on |
+| draw writer | `PR_DRAW_WRITER_SVG` | SVG documents, which rasterize with `PR_DRAW_CPU` | every platform | on |
+| draw writer | `PR_DRAW_WRITER_PDF` | tagged PDF documents, which rasterize with `PR_DRAW_CPU` | every platform | on |
 | fetch | `PR_FETCH_BUILTIN` | the Fetch Standard over `lib/http` | every platform | on |
 | files | `PR_FILE_POSIX` | POSIX | POSIX platforms | on |
 | files | `PR_FILE_WINDOWS` | Win32 | Windows | on |

@@ -717,11 +717,11 @@ TEST_CASE("a visibility toggle shows while its row is hovered or hidden, and a c
     TreeScene scene(f);
     f.frame();
     f.frame();
-    uint32_t bare = f.paintedCommands();
+    uint32_t bare = f.paintedItems();
     f.move(f.center(scene.nodes[0]));
     f.frame();
     f.frame();
-    CHECK(f.paintedCommands() > bare);
+    CHECK(f.paintedItems() > bare);
     f.click(f.center(scene.toggles[0]));
     f.frame();
     CHECK(scene.toggled == 1);
@@ -730,7 +730,7 @@ TEST_CASE("a visibility toggle shows while its row is hovered or hidden, and a c
     f.move(PrVec2{790, 590});
     f.frame();
     f.frame();
-    CHECK(f.paintedCommands() > bare);
+    CHECK(f.paintedItems() > bare);
     CHECK(kitVerified(f.tree));
 }
 
@@ -744,7 +744,7 @@ TEST_CASE("an empty state shows its icon over its title and hint") {
     f.frame();
     PrRect box = f.bounds(column);
     CHECK(box.bottom - box.top == doctest::Approx(600.0));
-    CHECK(f.paintedCommands() > 3);
+    CHECK(f.paintedItems() > 3);
     CHECK(kitVerified(f.tree));
 }
 
@@ -796,11 +796,11 @@ TEST_CASE("a row's label that is cut ends in an ellipsis, and shows its whole te
     f.move(f.center(labels[1]));
     f.frame();
     f.frame(1000);
-    uint32_t whole = f.paintedCommands();
+    uint32_t whole = f.paintedItems();
     f.move(f.center(labels[0]));
     f.frame();
     f.frame(1000);
-    CHECK(f.paintedCommands() > whole);
+    CHECK(f.paintedItems() > whole);
     CHECK(kitVerified(f.tree));
 }
 
@@ -1132,7 +1132,7 @@ TEST_CASE("columns wider than a table scroll it sideways, and the header scrolls
     float scrolled = prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, view)).x;
     CHECK(scrolled > 0.0f);
     CHECK(f.bounds(scene.cells[0][0]).left == doctest::Approx(before - scrolled));
-    uint32_t moved = f.paintedCommands();
+    uint32_t moved = f.paintedItems();
     (void)moved;
     for (uint32_t c = 0; c < 3; ++c) {
         CHECK(f.bounds(scene.cells[scene.rows.first][c]).left == doctest::Approx(f.bounds(scene.heading(c)).left));

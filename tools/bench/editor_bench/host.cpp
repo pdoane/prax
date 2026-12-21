@@ -67,13 +67,13 @@ bool hostOpen(Host& host) {
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, host.fonts);
     theme.paths = host.paths;
     createTree(host, theme);
-    host.list = prDrawListCreate();
+    host.player = prLayoutPlayerCreate();
     return true;
 }
 
 void hostClose(Host& host) {
     destroyTree(host);
-    prDrawListRelease(host.list);
+    prLayoutPlayerDestroy(host.player);
     prTextShaperDestroy(host.shaper);
     prPathCacheDestroy(host.paths);
     prFontSetDestroy(host.fonts);
@@ -111,9 +111,8 @@ void hostFrame(Host& host, double delta, PrVec2 extent, const PrAppDisplay& disp
     host.attached = true;
     host.rounds = prUiFrame(host.ui, &desc, buildRound, &host);
     // Records the scene that the frame committed to the compositor, at the display's pixel ratio.
-    prDrawListClear(host.list);
     PrAffine2 target = prAffine2Scale(PrVec2{display.pixelRatio, display.pixelRatio});
-    host.canvas = prLayoutCompositorPlay(host.compositor, 0, target, host.list);
+    host.canvas = prLayoutCompositorPlay(host.compositor, 0, target, host.player, &host.play);
 }
 
 PrColor hostClearColor(const Host& host) {

@@ -7,6 +7,16 @@
 //     PR_GPU_PUSH(Push, push);                // at most kPrGpuMaxPushBytes, set by prGpuCommandsSetPush
 //     PR_GPU_UNIFORMS(Uniforms, uniforms);    // at most kPrGpuMaxUniformBytes, set by prGpuCommandsSetUniforms
 //
+// A shader that a pipeline specializes declares each word of its specialization (PrGpuSpecialization), at an index
+// below kPrGpuMaxSpecializationWords, and reads it as a function's value:
+//
+//     PR_GPU_SPECIALIZED(cover, 0)            // cover() is word 0 of the pipeline's specialization
+//
+// Where the API specializes a pipeline's shaders, the word is a specialization constant that the driver folds, so that
+// code its value does not reach costs nothing: Metal's function constants, Vulkan's specialization constants and
+// WebGPU's pipeline-overridable constants, each with the word's index as its id. Direct3D reads the words from a
+// constant buffer at b2 that the pipeline binds.
+//
 // A field that names a resource is a u32 handle: a buffer's or a texture's id, a sampler's id, or a storage handle
 // (prGpuBufferStorageHandle, prGpuTextureStorageHandle). A shader reads handles from any data that it can read,
 // including another resource, and turns one into its resource with prGpuGet<T>(handle).
@@ -16,6 +26,14 @@
 // of its alignment (16 bytes for a 4-vector, 8 for a 2-vector, 4 for a scalar) with no 3-vectors, and its size is a
 // multiple of its largest alignment. `offset` is a multiple of T's alignment. The loads of the fields that a shader
 // uses are then as wide as the hardware allows.
+//
+// A structure that shaders load from buffers and C writes is a record, which the source declares at its top level:
+//
+//     PR_GPU_RECORD(Instance)                 // checked by the build, and its size given to C++
+//
+// cmake/shader_library.cmake checks in a reflection of the source that each record lays out under the rules above, with
+// no padding at its end, and gives its size in C to C++ through <library>RecordBytes("<name>") in the library's header,
+// which the structure that C++ writes asserts.
 
 #pragma once
 
@@ -24,21 +42,66 @@
 #error "pr/gpu.slang is compiled for one backend, which PR_GPU_<BACKEND> names"
 #endif
 
+// A header that shaders share with C, such as one of records, reads core's annotations (pr/base.h) as nothing, and its
+// constants as Slang's.
+#define PR_CONSTANT static const
+#define PR_NO_PADDING_BEGIN
+#define PR_NO_PADDING_END
+#define PR_ASSUME_NONNULL_BEGIN
+#define PR_ASSUME_NONNULL_END
+
 // The root data. Push data is push constants on Vulkan, root constants on Direct3D 12, and a buffer of the command
 // buffer's stream on Metal and WebGPU, which WebGPU binds at group 0. Uniforms are a uniform buffer in the stream
 // everywhere, which the hardware reads through its constant path.
 //
 // Root data lays out as C lays it out under the rules of buffers above, and also under the constant buffer packing of
-// Direct3D 12 and Vulkan's std140: an array's elements, and a structure, start at multiples of 16 bytes, and a field
-// does not straddle one. So an array is of 4-vectors, or of structures whose size is a multiple of 16 bytes, and a
-// structure inside root data starts at a multiple of 16 bytes. cmake/shader_library.cmake checks each library's root
-// data against that rule.
-#if defined(PR_GPU_WEBGPU)
-#define PR_GPU_PUSH(Type, name) [[vk::binding(0, 0)]] ConstantBuffer<Type> name : register(b0)
+// Direct3D 12, Vulkan's std140 and WGSL's uniforms: an array's elements, and a structure, start at multiples of 16
+// bytes, and a field does not straddle one. So an array is of 4-vectors, or of structures whose size is a multiple of
+// 16 bytes, and a structure inside root data starts at a multiple of 16 bytes. Root data has no 3-vectors, which some
+// targets align to 16 bytes, and no target reads past its size in C rounded up to 16 bytes. cmake/shader_library.cmake
+// checks the root data in the reflection of every target, and gives its size in C to C++, as <library>PushBytes and
+// <library>UniformBytes in the library's header, which the structure that C++ writes asserts.
+//
+// The attribute marks root data, 0 for push data and 1 for uniforms, for the reflection.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct PrGpuRootAttribute {
+    int kind;
+};
+
+// The attribute marks a record (PR_GPU_RECORD) for the reflection. A record is declared only where the build reflects
+// the records, with PR_GPU_RECORDS defined, and the code that the source compiles to declares nothing for it.
+[__AttributeUsage(_AttributeTargets.Var)]
+struct PrGpuRecordAttribute {};
+
+#if defined(PR_GPU_RECORDS)
+#define PR_GPU_RECORD(Type) [PrGpuRecord] StructuredBuffer<Type> prGpuRecord_##Type;
 #else
-#define PR_GPU_PUSH(Type, name) [[vk::push_constant]] ConstantBuffer<Type> name : register(b0)
+#define PR_GPU_RECORD(Type)
 #endif
-#define PR_GPU_UNIFORMS(Type, name) [[vk::binding(0, 1)]] ConstantBuffer<Type> name : register(b1)
+
+#if defined(PR_GPU_WEBGPU)
+#define PR_GPU_PUSH(Type, name) [PrGpuRoot(0)] [[vk::binding(0, 0)]] ConstantBuffer<Type> name : register(b0)
+#else
+#define PR_GPU_PUSH(Type, name) [PrGpuRoot(0)] [[vk::push_constant]] ConstantBuffer<Type> name : register(b0)
+#endif
+#define PR_GPU_UNIFORMS(Type, name) [PrGpuRoot(1)] [[vk::binding(0, 1)]] ConstantBuffer<Type> name : register(b1)
+
+#if defined(PR_GPU_D3D12) || defined(PR_GPU_D3D11)
+struct PrGpuSpecializationWords {
+    uint4 words[4];                         // kPrGpuMaxSpecializationWords
+};
+ConstantBuffer<PrGpuSpecializationWords> prGpuSpecialization : register(b2);
+#define PR_GPU_SPECIALIZED(name, index)                                                                                \
+    uint name() {                                                                                                      \
+        return prGpuSpecialization.words[(index) / 4][(index) % 4];                                                   \
+    }
+#else
+#define PR_GPU_SPECIALIZED(name, index)                                                                                \
+    [vk::constant_id(index)] const uint name##Word = 0;                                                                \
+    uint name() {                                                                                                      \
+        return name##Word;                                                                                             \
+    }
+#endif
 
 // A vertex attribute: a field of the structure that a vertex shader takes, at the location `at`, which the pipeline's
 // vertex layout fills from vertex buffers (PrGpuVertexLayout). `at` is a literal number below

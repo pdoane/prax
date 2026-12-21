@@ -7,8 +7,9 @@ target_link_libraries(merge_model PUBLIC prax::file prax::core_cpp PRIVATE prax:
 
 pr_app(merge main.cpp FONT_BUNDLES NotoMono)
 target_link_libraries(merge PRIVATE prax::compress_select prax::image_select merge_model prax::layout
-                                    prax::app prax::app_select prax::draw prax::draw_select prax::gpu prax::gpu_select
-                                    prax::command prax::components_kit prax::svg prax::texture
+                                    prax::app prax::app_select prax::gpu prax::gpu_select
+                                    prax::draw prax::draw_display prax::draw_select
+                                    prax::command prax::components_kit prax::draw_glyph_bitmap prax::draw_glyph_svg prax::texture
                                     prax::text_editor prax::font_bundle prax::syntax prax::text
                                     prax::ui prax::task)
 target_link_libraries(merge PRIVATE prax::font_select)

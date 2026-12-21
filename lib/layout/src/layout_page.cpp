@@ -5,13 +5,14 @@
 #include "layout/src/layout_page.h"
 
 #include "pr/assert.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/search.h"
 
 #include "layout/src/layout_block.h"
 #include "layout/src/layout_box.h"
 #include "layout/src/layout_intrinsic.h"
 #include "layout/src/layout_query.h"
+#include "layout/src/layout_record.h"
 #include "layout/src/layout_scene.h"
 #include "layout/src/layout_sizing.h"
 #include "layout/src/layout_tree.h"
@@ -323,8 +324,8 @@ PrLayoutUnit marksStart(PrLayoutUnit bleed) {
     return layoutUnitMax(bleed, kMarkMinStart);
 }
 
-// Records the marks of `box`, whose page box is `trim` in the list's pixels.
-void paintMarks(const PrLayoutPageBox& box, PrRect trim, PrDrawList* list) {
+// Records the marks of `box`, whose page box is `trim` in the recording's pixels.
+void paintMarks(const PrLayoutPageBox& box, PrRect trim, PrDrawRecorder* list) {
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = kMarkWidth;
     PrDrawPaint paint{.color = prColor16FromColor(PrColor{0, 0, 0, 1}), .stroke = &stroke};
@@ -338,8 +339,8 @@ void paintMarks(const PrLayoutPageBox& box, PrRect trim, PrDrawList* list) {
             float out = i == 0 ? -1.0f : 1.0f;
             for (uint32_t k = 0; k < 2; ++k) {
                 float down = k == 0 ? -1.0f : 1.0f;
-                prDrawListLine(list, PrVec2{xs[i] + out * start, ys[k]}, PrVec2{xs[i] + out * end, ys[k]}, paint);
-                prDrawListLine(list, PrVec2{xs[i], ys[k] + down * start}, PrVec2{xs[i], ys[k] + down * end}, paint);
+                layoutDrawLine(list, PrVec2{xs[i] + out * start, ys[k]}, PrVec2{xs[i] + out * end, ys[k]}, paint);
+                layoutDrawLine(list, PrVec2{xs[i], ys[k] + down * start}, PrVec2{xs[i], ys[k] + down * end}, paint);
             }
         }
     }
@@ -351,9 +352,9 @@ void paintMarks(const PrLayoutPageBox& box, PrRect trim, PrDrawList* list) {
             {cx, trim.top - middle}, {trim.right + middle, cy}, {cx, trim.bottom + middle}, {trim.left - middle, cy},
         };
         for (PrVec2 c : centers) {
-            prDrawListEllipse(list, c, PrVec2{kCrossRadius, kCrossRadius}, 0, paint);
-            prDrawListLine(list, PrVec2{c.x - kCrossArm, c.y}, PrVec2{c.x + kCrossArm, c.y}, paint);
-            prDrawListLine(list, PrVec2{c.x, c.y - kCrossArm}, PrVec2{c.x, c.y + kCrossArm}, paint);
+            layoutDrawEllipse(list, c, PrVec2{kCrossRadius, kCrossRadius}, paint);
+            layoutDrawLine(list, PrVec2{c.x - kCrossArm, c.y}, PrVec2{c.x + kCrossArm, c.y}, paint);
+            layoutDrawLine(list, PrVec2{c.x, c.y - kCrossArm}, PrVec2{c.x, c.y + kCrossArm}, paint);
         }
     }
 }
@@ -488,14 +489,14 @@ PrLayoutPageSheet prLayoutPageBoxSheet(const PrLayoutPageBox* box) {
     };
 }
 
-void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 origin, PrDrawList* list) {
+void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 origin, PrDrawRecorder* recorder) {
     PrLayoutPageBox fit = layoutPageBoxFit(*box);
     PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&fit);
     PrRect bleed = prRectOffset(prLayoutRectToPx(sheet.bleed), origin);
     PrRect trim = prRectOffset(prLayoutRectToPx(sheet.trim), origin);
     // The page's background paints over the bleed area (css-page-3/#painting), and the canvas's over the page area.
     if (prFloat16ToFloat(fit.background.a) > 0)
-        prDrawListRect(list, bleed, {.color = fit.background, .edges = PrDrawEdges_Snapped});
+        layoutDrawRect(recorder, bleed, {.color = fit.background, .edges = PrDrawEdges_Snapped});
     if (prFloat16ToFloat(canvas.a) > 0) {
         PrRect area{
             trim.left + prLayoutUnitToPx(fit.margin[PrRectSide_Left]),
@@ -503,10 +504,10 @@ void prLayoutPageBoxPaint(const PrLayoutPageBox* box, PrColor16 canvas, PrVec2 o
             trim.right - prLayoutUnitToPx(fit.margin[PrRectSide_Right]),
             trim.bottom - prLayoutUnitToPx(fit.margin[PrRectSide_Bottom]),
         };
-        prDrawListRect(list, area, {.color = canvas, .edges = PrDrawEdges_Snapped});
+        layoutDrawRect(recorder, area, {.color = canvas, .edges = PrDrawEdges_Snapped});
     }
     if (fit.marks != PrLayoutPageMarkFlag_None)
-        paintMarks(fit, trim, list);
+        paintMarks(fit, trim, recorder);
 }
 
 void prLayoutTreeSetPagination(PrLayoutTree* tree, const PrLayoutPagination* PR_NULLABLE pagination) {
@@ -574,35 +575,39 @@ void prLayoutTreePageMargins(const PrLayoutTree* tree, uint32_t index, PrLayoutN
     }
 }
 
-void prLayoutTreePaintPage(PrLayoutTree* tree, uint32_t index, PrDrawList* list) {
+PrDrawPlay prLayoutTreePaintPage(PrLayoutTree* tree, uint32_t index, PrLayoutPlayer* player) {
     PR_ASSERT(index < tree->pages.count);
     PrLayoutPage page = tree->pages.data[index];
     PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&page.box);
     const PrLayoutScene* scene = layoutScene(tree);
-    prLayoutPageBoxPaint(&page.box, prLayoutSceneCanvasColor(scene), PrVec2{0, 0}, list);
-    prDrawListPushClipRect(list, prLayoutRectToPx(sheet.bleed), PrDrawEdges_Snapped);
     // Every scroll container but the viewport plays at its offset.
     RawArray<PrLayoutSceneScroll> scrolls;
     scrolls.resize(prLayoutSceneScrolls(tree, scene, nullptr, 0));
     prLayoutSceneScrolls(tree, scene, scrolls.data, scrolls.count);
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < scrolls.count; ++i) {
-        if (scrolls.data[i].node != kPrLayoutNodeNone)
-            scrolls.data[kept++] = scrolls.data[i];
-    }
-    scrolls.count = kept;
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = scrolls.data;
     options.scrollCount = scrolls.count;
     options.canvasFilled = true;
+    if (player->recorder == nullptr)
+        player->recorder = prDrawRecorderCreate();
+    PrDrawRecorder* recorder = player->recorder;
+    prDrawRecorderBegin(recorder);
+    prLayoutPageBoxPaint(&page.box, prLayoutSceneCanvasColor(scene), PrVec2{0, 0}, recorder);
+    layoutPushClipRect(recorder, prLayoutRectToPx(sheet.bleed), PrDrawEdges_Snapped);
     // The page box's top left is at its offset in the viewport's content, and at the trim's top left on the sheet.
-    prDrawListPushTransformDAffine2(list, PrDAffine2{
+    layoutPushTransform(recorder, PrDAffine2{
         1, 0, 0, 1, prLayoutUnitToPxDouble(sheet.trim.left - page.offset.x),
         prLayoutUnitToPxDouble(sheet.trim.top - page.offset.y),
     });
-    layoutScenePlay(scene, list, options, true);
-    prDrawListPopTransform(list);
-    prDrawListPopClip(list);
+    layoutSceneRecord(scene, recorder, options, true);
+    prDrawPop(recorder);
+    prDrawPop(recorder);
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
     scrolls.reset();
     prLayoutSceneRelease(scene);
+    layoutPlayerBegin(player);
+    layoutPlayerKeep(player, picture);
+    layoutPlayerFinish(player);
+    prDrawPictureRelease(picture);
+    return PrDrawPlay{.picture = picture};
 }

@@ -1293,12 +1293,8 @@ const PrDomNode* PR_NULLABLE filedShadowTree(const Filing& f) {
 }
 
 // Builds the counter styles of each tree whose @counter-style rules the set filed, those of a host's tree before those
-// of the shadow trees in it, which find its styles. A calculation in a descriptor computes against the initial font, of
-// size `em`.
-void buildCounterStyles(CssRuleSet* set, double em) {
-    CssStyleContext context{};
-    context.font = cssFontBases(em, em * kCssNormalLineHeight);
-    context.root = context.font;
+// of the shadow trees in it, which find its styles. A calculation in a descriptor computes in `context`.
+void buildCounterStyles(CssRuleSet* set, const CssStyleContext& context) {
     RawArray<const CssRuleData* PR_NONNULL> rules;
     auto build = [&](CssCounterStyles* out, const PrDomNode* PR_NULLABLE tree) {
         rules.clear();
@@ -1592,6 +1588,9 @@ void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView
             break;
         case CssAtRule_Property:
             f.set->propertyRules.push(rule);
+            break;
+        case CssAtRule_FontPaletteValues:
+            f.set->paletteRules.push(rule);
             break;
         case CssAtRule_Layer: {
             PrTextBuffer prelude{};
@@ -5886,8 +5885,8 @@ void copyIndex(CssRuleIndex& to, const CssRuleIndex& from) {
 void copyRuleSet(CssRuleSet* to, const CssRuleSet* from) {
     PR_ASSERT(from->layers.count == 0 && from->keyframes.count == 0 && from->anchors.anchors.count == 0 &&
         from->counterStyleRules.count == 0 && from->treeFamilies.count == 0 && from->propertyRules.count == 0 &&
-        from->scopes.count == 0 && from->scopeRoot == nullptr && from->containers.count == 0 &&
-        from->slotted.count == 0 && from->parts.count == 0);
+        from->paletteRules.count == 0 && from->scopes.count == 0 && from->scopeRoot == nullptr &&
+        from->containers.count == 0 && from->slotted.count == 0 && from->parts.count == 0);
     to->document = from->document;
     to->entries.append(from->entries.span());
     for (uint32_t p = 0; p < CssPseudo_Count; ++p)
@@ -6269,7 +6268,13 @@ void cssRuleSetBuild(CssRuleSet* set, const CssRuleSet* base, const CssTreeSheet
         }
     }
     fileAttrReads(set, base->entries.count);
-    buildCounterStyles(set, media != nullptr ? media->fontSize : 16);
+    // A rule has no element, so a calculation in a descriptor computes against the initial font.
+    double em = media != nullptr ? media->fontSize : 16;
+    CssStyleContext descriptors{};
+    descriptors.font = cssFontBases(em, em * kCssNormalLineHeight);
+    descriptors.root = descriptors.font;
+    buildCounterStyles(set, descriptors);
+    cssFontPalettesBuild(&set->palettes, set->paletteRules.data, set->paletteRules.count, descriptors);
     // A later rule of a name replaces an earlier one, and a registration by script replaces both.
     const CssRoot* root = base->document != nullptr ? base->document->style : nullptr;
     if (set->propertyRules.count != 0) {
@@ -6342,6 +6347,8 @@ void cssRuleSetReset(CssRuleSet* set) {
         prRawStringReset(&set->treeFamilies.data[i].family);
     set->treeFamilies.reset();
     set->treeFamilyIndex.reset();
+    set->paletteRules.reset();
+    cssFontPalettesReset(&set->palettes);
     for (uint32_t i = 0; i < set->invalidations.count; ++i) {
         set->invalidations.data[i].descendants.reset();
         cssHasAnchorsReset(&set->invalidations.data[i].anchors);

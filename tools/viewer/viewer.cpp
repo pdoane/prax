@@ -95,9 +95,6 @@
 #include "pr/compress_select.h"
 #include "pr/draw.h"
 #include "pr/draw_display.h"
-#include "pr/draw_fragment.h"
-#include "pr/draw_list.h"
-#include "pr/draw_select.h"
 #include "pr/gpu_select.h"
 #include "pr/image_select.h"
 #include "pr/layout_page.h"
@@ -884,7 +881,8 @@ Shown paneShows(Viewer& v, uint32_t index, const Resolved& pipeline) {
         PaneLoad& load = v.loads[index];
         if (load.loaded == nullptr || load.key != key) {
             const RendererConfig& config = v.configs[shown.config];
-            load = PaneLoad{key, viewer::load(stage, text, media, config.renderer, config.textures)};
+            PageRenderers pages{config.content, config.rasterizer, config.rasterizerTextures};
+            load = PaneLoad{key, viewer::load(stage, text, media, config.renderer, pages, config.textures)};
             // A load opens at the top of the document, and the other pane follows it there.
             v.choices.scroll = PrVec2{0, 0};
         }
@@ -1661,7 +1659,7 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     v.capturedContext = capturedContext;
     prGpuSwapChainRequestCapture(v.swapChain, [](void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
         Viewer& v = *static_cast<Viewer*>(context);
-        prDrawCaptureConvert(texels, info, v.captured, v.capturedContext);
+        prDrawDisplayCaptureConvert(texels, info, v.captured, v.capturedContext);
     }, &v);
 }
 

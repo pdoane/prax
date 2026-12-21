@@ -2,13 +2,21 @@
 //
 // html - https://html.spec.whatwg.org/
 //
-// A context draws into a bitmap, which is a texture on a device. The context records its drawing into draw lists. The
-// renderer that presents the context draws each recording into the bitmap once, as a group with the bitmap as its layer
-// (PrDrawGroupLayer). The calls that read or write the context's pixels (prCanvasGetImageData, prCanvasPutImageData,
-// prCanvasSnapshot, and the calls that draw the bitmap) first draw what the bitmap does not hold yet, with a renderer
-// of the context's own, and then see everything that the context drew. That renderer is made the first time that the
-// pixels are read or written. Only the renderer that draws a recording first draws it. A context and the objects that
-// it draws are used by one thread at a time.
+// A context draws into a bitmap: a texture (PrTexture, pr/texture.h) that the context owns and keeps current, which a
+// page draws as it draws any texture. The context records its drawing into pictures of lib/draw (pr/draw_picture.h),
+// and draws each picture into the bitmap once, when the bitmap is presented (prCanvasPresent) or its pixels are read
+// (prCanvasGetImageData, prCanvasSnapshot).
+//
+// Pixels are never read back from a GPU device. A context whose bitmap is drawn on a GPU device keeps the pictures that
+// recreate its pixels, from the last one that covers the bitmap whole, and a read replays them into pixels in memory on
+// a CPU renderer (PrCanvasDesc::rasterizer). A context that keeps more pictures than a replay should cost, or that is
+// to be read frequently (PrCanvasSettings::willReadFrequently), draws on the CPU instead and uploads the pixels that it
+// presents, as a context on a memory device does from the start.
+//
+// An image is drawn as the texture cache realizes it. The bitmap on a GPU device draws the pictures in order, each once
+// the images that it draws have arrived or failed; pixels in memory are drawn with the images decoded on the CPU, in
+// the call that draws them. A context and the objects that it draws are used by one thread at a time, which is also the
+// thread that uses the renderer that presents it.
 //
 // A context resolves CSS values as its canvas element's style resolves them: currentcolor is the element's color, and
 // relative font sizes are relative to its font. A context without an element resolves them against the initial values.
@@ -18,19 +26,16 @@
 #include "pr/base.h"
 #include "pr/color.h"
 #include "pr/dom.h"
-#include "pr/draw.h"
-#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/font_set.h"
 #include "pr/geom.h"
-#include "pr/gpu.h"
-#include "pr/layout_style.h"
 #include "pr/locale.h"
 #include "pr/path.h"
 #include "pr/raw_string.h"
 #include "pr/status.h"
 #include "pr/string_view.h"
 #include "pr/text.h"
+#include "pr/texture.h"
 #include "pr/texture_cache.h"
 #include "pr/vec.h"
 
@@ -213,18 +218,22 @@ typedef struct PrCanvasDesc {
     PrUVec2 extent;
     PrCanvasSettings settings;
 
-    // The renderer that presents the context. The bitmap is a texture on the renderer's device, and the context draws
-    // into it with this renderer when its pixels are read or written. Without a renderer, the context has no bitmap. It
-    // records commands, but draws and reads nothing. The renderer must outlive the context.
+    // The renderer that presents the context, on the device of the bitmap, which the context draws its bitmap with on
+    // the thread that uses it. Without a renderer, the context has no bitmap. It records commands, but draws and reads
+    // nothing. The renderer must outlive the context.
     PrDrawRenderer* PR_NULLABLE renderer;
 
-    // The texture cache that the context draws images from. It must be on the renderer's device, and it must outlive
-    // the context. Without a cache, images draw nothing. The context waits for an image's texture when it draws the
-    // image, because the bitmap keeps what was drawn.
-    //
-    // The cache must stay on that device while the context lives. The context records each draw once, so it cannot
-    // record an image again after the cache moves to another device (prTextureCacheSetDevice).
+    // The texture cache that the context draws images from, on the renderer's device, which must outlive the context.
+    // Without a cache, images draw nothing. The cache must stay on that device while the context lives
+    // (prTextureCacheSetDevice).
     PrTextureCache* PR_NULLABLE textures;
+
+    // The renderer that draws the bitmap's pixels in memory, on a device that keeps its texels in memory, such as the
+    // CPU renderer on a memory device (pr/draw_cpu.h), and the cache on its device that the context decodes its images
+    // into there. A renderer that draws in memory is its own rasterizer, with its own cache. Without a rasterizer, a
+    // bitmap on a GPU device reads as transparent black. Each outlives the context, and is used on its thread.
+    PrDrawRenderer* PR_NULLABLE rasterizer;
+    PrTextureCache* PR_NULLABLE rasterizerTextures;
 
     // The canvas element that CSS values in the style resolve against, or null. It must outlive the context.
     const PrDomElement* PR_NULLABLE element;
@@ -267,17 +276,18 @@ uint64_t prCanvasVersion(const PrCanvas* canvas);
 // which is what a source of floats holds. The alpha is premultiplied, or None if the context has no alpha.
 const PrTextureSource* PR_NULLABLE prCanvasSnapshot(PrCanvas* canvas);
 
-// What a context shows as of a presentation: a painter that draws the bitmap as it is then, scaled over the extent that
-// it is shown at and sampled as the presentation says, and the revision of what it draws. The painter holds what it
-// draws, and may be called on any thread. A later presentation of a bitmap that changed has a later revision.
+// What a context shows: the texture of its bitmap, and the revision of what it holds. The texture holds what the
+// context drew up to the presentation, and what later presentations draw into it, each of which the texture's view
+// counts as a change (PrTextureView::changes). A later presentation of a bitmap that changed has a later revision.
 typedef struct PrCanvasPresentation {
-    PrLayoutPainter painter;        // null for a bitmap without pixels
+    const PrTexture* PR_NULLABLE texture;   // with a reference for the caller; null for a bitmap without pixels
     uint64_t revision;
 } PrCanvasPresentation;
 
-// Presents what the bitmap shows now. The painter's drawing draws what the context recorded into the bitmap, each
-// recording once, however many renderers or frames draw it, and draws the bitmap.
-PrCanvasPresentation prCanvasPresent(PrCanvas* canvas, PrDrawSampling sampling);
+// Draws what the context recorded into its bitmap, as far as the images that it draws have arrived, and presents the
+// bitmap. A context whose images have not all arrived tells its owner that it changed (PrCanvasChangedFn), so that it
+// is presented again.
+PrCanvasPresentation prCanvasPresent(PrCanvas* canvas);
 
 // Returns false once the bitmap has drawn a source that is not origin-clean (html/#concept-canvas-origin-clean).
 bool prCanvasIsOriginClean(const PrCanvas* canvas);

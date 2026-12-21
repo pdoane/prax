@@ -1,6 +1,6 @@
-// Projected groups: where a group's layer lands on the target.
+// Projected layers: where a layer lands on the target.
 
-#include "pr/draw_projection.h"
+#include "draw/src/draw_projection.h"
 
 #include "pr/float.h"
 
@@ -74,12 +74,8 @@ void cutBy(Corners& p, float a, float b, float c, float d) {
 
 } // namespace
 
-} // namespace pr_impl
-
-using namespace pr_impl;
-
-bool prDrawProjectionPlace(const PrMatrix4* projection, PrAffine2 toTarget, PrRect bounds, PrRect visible,
-        float maxLayerSide, PrDrawProjection* out) {
+bool drawProjectionPlace(const PrMatrix4* projection, PrAffine2 toTarget, PrRect bounds, PrRect visible,
+        float maxLayerSide, DrawProjection* out) {
     if (!isFiniteMatrix(*projection) || prRectIsEmpty(bounds) || prRectIsEmpty(visible) || !(maxLayerSide >= 1))
         return false;
     const PrMatrix3 plane = prMatrix3FromMatrix4(projection);
@@ -156,7 +152,7 @@ bool prDrawProjectionPlace(const PrMatrix4* projection, PrAffine2 toTarget, PrRe
     if (!(squares > 0) || determinant <= kCollapse * squares)
         return false;
 
-    // An affine plane is drawn at its exact scale, as any group is. Any other plane is drawn at its largest scale over
+    // An affine plane is drawn at its exact scale, as any layer is. Any other plane is drawn at its largest scale over
     // the visible part, but no finer than the enclosing transform's own scale, and its layer is bounded by the target
     // area that it covers.
     float scale = 0;
@@ -175,7 +171,7 @@ bool prDrawProjectionPlace(const PrMatrix4* projection, PrAffine2 toTarget, PrRe
 
     const PrMatrix3 unscale{{{1 / scale, 0, 0}, {0, 1 / scale, 0}, {0, 0, 1}}};
     const PrMatrix3 rescale{{{scale, 0, 0}, {0, scale, 0}, {0, 0, 1}}};
-    *out = PrDrawProjection{
+    *out = DrawProjection{
         .layerToTarget = prMatrix3Concat(&unscale, &h),
         .targetToLayer = prMatrix3Concat(&back, &rescale),
         .area = area,
@@ -185,7 +181,7 @@ bool prDrawProjectionPlace(const PrMatrix4* projection, PrAffine2 toTarget, PrRe
     return true;
 }
 
-void prDrawProjectionQuad(const PrDrawProjection* projection, PrRect rect, PrPathPolyline* out) {
+void drawProjectionQuad(const DrawProjection* projection, PrRect rect, PrPathPolyline* out) {
     PrPathPolyline quad{};
     prPathPolylineMoveTo(&quad, PrVec2{rect.left, rect.top});
     prPathPolylineLineTo(&quad, PrVec2{rect.right, rect.top});
@@ -197,15 +193,7 @@ void prDrawProjectionQuad(const PrDrawProjection* projection, PrRect rect, PrPat
     prPathPolylineReset(&quad);
 }
 
-PrAffine2 prDrawProjectionTangent(const PrDrawProjection* projection) {
-    const float scale = projection->scale;
-    const PrMatrix3 rescale{{{scale, 0, 0}, {0, scale, 0}, {0, 0, 1}}};
-    const PrMatrix3 planeToTarget = prMatrix3Concat(&rescale, &projection->layerToTarget);
-    const PrRect& area = projection->area;
-    return prMatrix3AffineNear(&planeToTarget, PrVec2{(area.left + area.right) / 2, (area.top + area.bottom) / 2});
-}
-
-PrRect prDrawProjectionBounds(const PrMatrix4* projection, PrRect bounds) {
+PrRect drawProjectionBounds(const PrMatrix4* projection, PrRect bounds) {
     if (!isFiniteMatrix(*projection) || prRectIsEmpty(bounds))
         return PrRect{0, 0, 0, 0};
     PrPathPolyline quad{};
@@ -221,3 +209,5 @@ PrRect prDrawProjectionBounds(const PrMatrix4* projection, PrRect bounds) {
     prPathPolylineReset(&landed);
     return result;
 }
+
+} // namespace pr_impl

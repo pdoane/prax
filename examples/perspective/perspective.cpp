@@ -7,10 +7,10 @@
 // background beneath it, as read through the panel's projection.
 //
 // A frame of the window is one command buffer. The application draws its background with its own pipeline, and lib/draw
-// renders the UI over it in the same pass. The UI is prepared before that pass begins, so its backdrops cannot read the
-// pass's target. A toggle chooses what the application provides instead: the background rendered first into a texture
-// of its own, which it then copies into the pass, or a function that draws the background again into a texture that the
-// renderer owns (PrDrawBeneath).
+// renders the UI's play over it in the same pass. The UI is prepared before that pass begins, so its backdrops cannot
+// read the pass's target. A toggle chooses what the application provides instead: the background rendered first into a
+// texture of its own, which it then copies into the pass, or a function that draws the background again into a texture
+// that the renderer owns (PrDrawBeneath).
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -20,6 +20,7 @@
 #include "pr/command.h"
 #include "pr/compress.h"
 #include "pr/compress_select.h"
+#include "pr/draw_display.h"
 #include "pr/draw_filter.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
@@ -145,14 +146,11 @@ struct Panels {
     const PrTextureSource* picture = nullptr;
     PrTextureCache* PR_NULLABLE textures = nullptr; // the cache on the window's device that realizes the picture
 
-    // The tree keeps the picture's drawing, which embeds a region of the cache. `pictureEpoch` advances whenever the
-    // drawing must be made again for a reason that the cache's generation does not show: the window set another cache,
-    // or a paint could not draw the picture (`pictureMissed`).
+    // The tree keeps the picture's drawing, which draws a texture of the cache. `pictureEpoch` advances whenever the
+    // drawing must be made again for a reason that the cache's generation does not show: the window set another cache.
     uint64_t pictureEpoch = 0;
-    bool pictureMissed = false;
 
-    const PrDrawFilter* frosted = nullptr;          // the blur that a panel's background applies to what lies beneath
-                                                    // it
+    const PrDrawFilter* frosted = nullptr; // the blur that a panel's background applies to what lies beneath it
     PrColor glass{};
     PrColor rim{};
     float sliders[kPanels] = {0.35f, 0.5f, 0.65f, 0.8f};
@@ -162,22 +160,22 @@ struct Panels {
 };
 
 // Draws a panel's background: a rounded pane that blurs what lies beneath it under a translucent tint, and its rim.
-void paintGlass(void* context, PrVec2 size, PrDrawList* list) {
+void paintGlass(void* context, PrVec2 size, PrDrawRecorder* recorder) {
     const Panels& p = *static_cast<const Panels*>(context);
     PrRect pane{0, 0, size.x, size.y};
     PrCornerRect shape = prCornerRectRound(pane, 12);
-    PrDrawGroup group = prDrawGroupDefault();
+    PrDrawLayer group = prDrawLayerDefault();
     group.bounds = pane;
     group.backdrop = p.frosted;
-    prDrawListPushClipCornerRect(list, shape, PrDrawEdges_Antialiased);
-    prDrawListPushGroup(list, &group);
-    prDrawListRect(list, pane, {.color = p.glass});
-    prDrawListPopGroup(list);
-    prDrawListPopClip(list);
+    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryCornerRect(shape)});
+    prDrawPushLayer(recorder, &group);
+    prDrawShape(recorder, prDrawGeometryRect(pane), {.color = p.glass});
+    prDrawPop(recorder);
+    prDrawPop(recorder);
     PrDrawStroke rim = prDrawStrokeDefault();
     rim.shape.width = 1;
     rim.align = PrDrawStrokeAlign_Inside;
-    prDrawListCornerRect(list, shape, {.color = p.rim, .stroke = &rim});
+    prDrawShape(recorder, prDrawGeometryCornerRect(shape), {.color = p.rim, .stroke = &rim});
 }
 
 // Sets the cache that the picture realizes in, or none. The picture's drawing is made again in the next round.
@@ -186,41 +184,36 @@ void setTextures(Panels& p, PrTextureCache* PR_NULLABLE textures) {
     ++p.pictureEpoch;
 }
 
-// Returns the revision of the picture's drawing (PrLayoutContent::revision). It changes when the regions of the cache
-// become invalid, and after a paint that could not draw the picture, so that the tree paints the picture again.
+// Returns the revision of the picture's drawing (PrLayoutContent::revision). It changes when the textures of the cache
+// become invalid, so that the tree paints the picture again.
 uint64_t pictureRevision(Panels& p) {
-    if (p.pictureMissed) {
-        p.pictureMissed = false;
-        ++p.pictureEpoch;
-    }
     uint64_t generation = p.textures != nullptr ? prTextureCacheGeneration(p.textures) : 0;
     return prHashMixKeys(generation, p.pictureEpoch);
 }
 
 // Draws the picture so that it covers the box, centered, with rounded corners.
-void paintPicture(void* context, PrVec2 size, PrDrawList* list) {
+void paintPicture(void* context, PrVec2 size, PrDrawRecorder* recorder) {
     Panels& p = *static_cast<Panels*>(context);
     if (p.picture == nullptr)
         return;
-    // The painter's drawing is kept, so a drawing without the picture's texture must not be kept: the next round
-    // requests another drawing.
-    const PrTexture* texture = nullptr;
-    PrTextureCacheState state = PrTextureCacheState_Pending;
-    if (p.textures != nullptr)
-        state = prTextureCacheRealize(p.textures, p.picture, prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &texture);
-    // The cache holds the texture until the list does.
-    prTextureRelease(texture);
-    if (state != PrTextureCacheState_Ready) {
-        p.pictureMissed = true;
+    // The painter's drawing is kept, and draws the picture's texture as it arrives. The drawing awaits it, so that the
+    // tree asks for it until it does.
+    if (p.textures == nullptr)
         return;
-    }
+    const PrTexture* texture = nullptr;
+    PrTextureCacheState state = prDrawRealize(recorder, p.textures, p.picture,
+        prTextureCacheAskEncoded(PrTextureCacheFlag_Levels), &texture);
+    // The cache holds the texture until the picture does.
+    prTextureRelease(texture);
+    if (state == PrTextureCacheState_Failed || texture == nullptr)
+        return;
     PrUVec2 natural = prTextureSourceDesc(p.picture)->extent;
     float fit = prF32Max(size.x / float(natural.x), size.y / float(natural.y));
     PrVec2 drawn{float(natural.x) * fit, float(natural.y) * fit};
     PrRect at{(size.x - drawn.x) / 2, (size.y - drawn.y) / 2, (size.x + drawn.x) / 2, (size.y + drawn.y) / 2};
     PrDrawSource source = prDrawSourceTexture(texture, PrRect{0, 0, float(natural.x), float(natural.y)}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, at, PrDrawSampling_Mipmap);
-    prDrawListCornerRect(list, prCornerRectRound(PrRect{0, 0, size.x, size.y}, 6), {.brush = &brush});
+    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(PrRect{0, 0, size.x, size.y}, 6)), {.brush = &brush});
 }
 
 // Returns a panel's transform about its center: scaled, turned about x and then y, and moved along z.
@@ -409,10 +402,11 @@ struct Window {
     PrFontSet* fonts = nullptr;
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* tree = nullptr;
-    PrLayoutCompositor* compositor = nullptr;   // presents the tree, whose frames record into `list`
+    PrLayoutCompositor* compositor = nullptr;   // presents the tree, whose frames `player` plays into `play`
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
+    PrDrawPlay play{};
 
     PrApp* app = nullptr;
     PrCommandRegistry* commands = nullptr;
@@ -537,14 +531,16 @@ bool openDevice(Window& w) {
     w.textures = prTextureCacheCreate(&textures);
     setTextures(w.panels, w.textures);
     if (prGpuSwapChainCreate(w.device, surface, &desc, &w.swapChain) != PrStatus_Ok ||
-            prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) != PrStatus_Ok ||
+            prDrawRendererCreateForDevice(w.device, nullptr, &w.renderer) != PrStatus_Ok ||
             (w.pipelines = pipelinesCreate(w.device)) == nullptr) {
         printError("perspective: the device cannot render to the window\n");
         closeDevice(w);
         prAppExit(w.app, 1);
         return false;
     }
+    // The window goes on with its events while pipelines compile, and shows the frame before meanwhile.
     w.frame = prDrawFrameCreate(w.renderer);
+    prDrawFrameSetWaits(w.frame, false);
     return true;
 }
 
@@ -561,13 +557,13 @@ PrGpuTexture textureFor(PrGpuDevice* device, PrGpuTexture* texture, PrGpuFormat 
     return *texture;
 }
 
-// Renders the background and the list over it into the swap chain's texture at `extent` target pixels, and presents.
-void render(Window& w, PrUVec2 extent) {
-    PrGpuSwapChainFrame frame{};
+// Renders the background and the play over it into the swap chain's texture at `extent` target pixels, and presents.
+// Returns Pending, and presents nothing, while the device compiles what the play draws with: the swap chain shows the
+// frame before.
+PrStatus render(Window& w, PrUVec2 extent) {
     PrGpuCommands* commands = nullptr;
-    if (prGpuSwapChainAcquire(w.swapChain, extent, &frame) != PrStatus_Ok ||
-            !prGpuCommandsBegin(w.device, nullptr, &commands))
-        return;
+    if (!prGpuCommandsBegin(w.device, nullptr, &commands))
+        return PrStatus_InvalidState;
     PrGpuFormat format = prGpuSwapChainInfo(w.swapChain).format;
     PrGpuSubresources all{};
     PrDrawBeneath beneath{};
@@ -593,8 +589,14 @@ void render(Window& w, PrUVec2 extent) {
     PrPixelFormat pixels = PrPixelFormat_Bgra8;
     prGpuFormatToPixelFormat(format, &pixels);
     PrDrawTarget into{.extent = extent, .format = pixels, .commands = commands, .beneath = &beneath};
-    prDrawFramePrepare(w.frame, w.list, &into);
+    PrStatus status = prDrawFramePrepare(w.frame, &w.play, &into);
     prTextureCacheTrim(w.textures);
+    PrGpuSwapChainFrame frame{};
+    if (status == PrStatus_Pending || prGpuSwapChainAcquire(w.swapChain, extent, &frame) != PrStatus_Ok) {
+        prGpuCommandsSubmit(commands);
+        return status;
+    }
+    bool prepared = status == PrStatus_Ok;
     prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_Discard, PrGpuAccessFlag_ColorAttachment);
     PrGpuPassDesc main = prGpuPassDescColor(frame.color, PrGpuLoad_Clear, PrColor{0, 0, 0, 1});
     PrGpuPass* pass = prGpuPassBegin(commands, &main);
@@ -602,11 +604,13 @@ void render(Window& w, PrUVec2 extent) {
         pipelinesCopy(w.pipelines, pass, w.background);
     else
         drawBackground(w, pass, PrIVec2{0, 0});
-    prDrawFrameRender(w.frame, pass, PrIVec2{0, 0});
+    if (prepared)
+        prDrawFrameRender(w.frame, pass, PrIVec2{0, 0});
     prGpuPassEnd(pass);
     prGpuCommandsTextureBarrier(commands, frame.color, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_Present);
     prGpuSwapChainPresent(w.swapChain, commands);
     prGpuCommandsSubmit(commands);
+    return status;
 }
 
 bool open(void*, PrAppWindow*, const PrAppFrame*) {
@@ -628,17 +632,16 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
 
-    // The frame committed the tree's scene to the compositor, whose frame records it into the list at the pixel ratio.
-    // The background lies beneath the list in its pass, so the list fills its own canvas.
-    prDrawListClear(w.list);
-    prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{w.pixelRatio, w.pixelRatio}), w.list);
+    // The frame committed the tree's scene to the compositor, whose frame plays it at the pixel ratio. The background
+    // lies beneath the play in its pass, so the play fills its own canvas.
+    prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{w.pixelRatio, w.pixelRatio}), w.player, &w.play);
 
     PrUVec2 extent{uint32_t(prF32Round(f->extent.x * w.pixelRatio)), uint32_t(prF32Round(f->extent.y * w.pixelRatio))};
-    if (extent.x != 0 && extent.y != 0)
-        render(w, extent);
-    // The background moves in every frame.
+    PrStatus rendered = extent.x != 0 && extent.y != 0 ? render(w, extent) : PrStatus_Ok;
+    // The background moves in every frame. A frame whose pipelines compile shows the frame before.
     PrAppOutput output = prUiOutput(w.ui);
     output.wantsFrame = true;
+    output.settling = output.settling || rendered == PrStatus_Pending;
     return output;
 }
 
@@ -668,7 +671,7 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     w.capturedContext = capturedContext;
     prGpuSwapChainRequestCapture(w.swapChain, [](void* PR_NULLABLE context, PrPixelView texels, PrGpuSwapChainInfo info) {
         Window& w = *static_cast<Window*>(context);
-        prDrawCaptureConvert(texels, info, w.captured, w.capturedContext);
+        prDrawDisplayCaptureConvert(texels, info, w.captured, w.capturedContext);
     }, &w);
 }
 
@@ -720,7 +723,7 @@ bool start(void* context, PrApp* app) {
     w.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, w.fonts);
     w.kit = prKitCreate(w.ui, &theme);
-    w.list = prDrawListCreate();
+    w.player = prLayoutPlayerCreate();
     PrAppWindowDesc desc{
         .title = "Prax Perspective",
         .extent = {1180, 820},
@@ -744,7 +747,7 @@ void shutdown(void* context, PrApp*) {
     Window& w = *static_cast<Window*>(context);
     closeDevice(w);
     prAppWindowDestroy(w.window);
-    prDrawListRelease(w.list);
+    prLayoutPlayerDestroy(w.player);
     prKitDestroy(w.kit);
     prUiDestroy(w.ui);
     prLayoutCompositorDestroy(w.compositor);

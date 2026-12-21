@@ -3,11 +3,8 @@
 #pragma once
 
 #include "pr/array.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_cpu.h"
-#include "pr/draw_list.h"
-#include "pr/draw_renderer.h"
-#include "pr/draw_transform.h"
+#include "pr/draw_items.h"
+#include "pr/draw_picture.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_style.h"
@@ -20,6 +17,7 @@
 #include "pr/text_builtin.h"
 
 #include "layout/src/layout_tree.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 
@@ -271,13 +269,15 @@ inline PrLayoutNode replaced(Fixture& f, PrLayoutNode parent, const PrLayoutBoxS
     return node;
 }
 
-// Returns content of `color` filling a natural space of `width` by `height` pixels.
+// Returns content of `color` filling a natural space of `width` by `height` pixels, with a reference for the caller.
 inline PrLayoutContent solid(PrColor color, float width, float height) {
-    PrDrawList* list = prDrawListCreate();
-    prDrawListRect(list, PrRect{0, 0, width, height}, {.color = color});
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, width, height}), {.color = color});
     PrLayoutContent content{};
-    content.kind = PrLayoutContentKind_DrawList;
-    content.list = list;
+    content.kind = PrLayoutContentKind_Picture;
+    content.picture = prDrawRecorderFinish(recorder);
+    prDrawRecorderDestroy(recorder);
     return content;
 }
 
@@ -289,7 +289,25 @@ inline void checkRect(PrRect actual, double left, double top, double right, doub
     CHECK(double(actual.bottom) == doctest::Approx(bottom));
 }
 
-// A glyph that a list draws: its id, its origin in the list's space, and the em size of its run.
+// A picture that a test paints, which it releases when it goes.
+struct Painting {
+    const PrDrawPicture* picture;
+
+    explicit Painting(const PrDrawPicture* painted) : picture(painted) {}
+    ~Painting() { prDrawPictureRelease(picture); }
+    Painting(const Painting&) = delete;
+    Painting& operator=(const Painting&) = delete;
+
+    // Returns what the picture draws as text (prDrawPictureDump).
+    String dump() const { return harnessPictureDump(picture); }
+};
+
+// Returns what the tree paints (prLayoutTreePaint).
+inline Painting paintTree(PrLayoutTree* tree) {
+    return Painting(prLayoutTreePaint(tree));
+}
+
+// A glyph that a picture draws: its id, its origin in the root's space, and the em size of its run.
 struct DrawnGlyph {
     uint16_t id;
     double x;
@@ -298,46 +316,29 @@ struct DrawnGlyph {
     const PrFont* font;
 };
 
-// Appends the glyphs that `list` draws under `transform`, in the order it draws them, including through the lists it
-// embeds. Transforms compose as a backend's walk composes them, snapping included (prDrawTransformPush).
-inline void appendGlyphs(const PrDrawList* list, PrDrawTransform transform, Array<DrawnGlyph>& out) {
-    Array<PrDrawTransform> stack;
-    stack.push(transform);
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& command = commands[i];
-        const PrDAffine2& t = stack.last().daffine;
-        switch (command.kind) {
-            case PrDrawCommandKind_Embed:
-                appendGlyphs(command.embed.list, prDrawTransformMoved(&stack.last(), command.embed.offset), out);
-                break;
-            case PrDrawCommandKind_PushTransformAffine2:
-                stack.push(prDrawTransformPush(&stack.last(), &command));
-                break;
-            case PrDrawCommandKind_PopTransform: stack.pop(); break;
-            case PrDrawCommandKind_Glyphs:
-                for (uint32_t g = 0; g < command.glyphs->glyphCount; ++g) {
-                    PrVec2 p = command.glyphs->glyphs[g].position;
-                    double x = double(p.x);
-                    double y = double(p.y);
-                    out.push(DrawnGlyph{
-                        command.glyphs->glyphs[g].id, t.a * x + t.c * y + t.e,
-                        t.b * x + t.d * y + t.f, command.glyphs->size, command.glyphs->font,
-                    });
-                }
-                break;
-            default: break;
+// Appends the glyphs that `picture` draws, in the order it draws them, including through the pictures it plays.
+// Transforms compose as a renderer composes them, snapping included (prDrawPlacePush).
+inline void appendGlyphs(const PrDrawPicture* picture, Array<DrawnGlyph>& out) {
+    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace& space) {
+        if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
+            return;
+        const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;
+        const PrDAffine2& t = space.transform;
+        for (uint32_t g = 0; g < run.glyphCount; ++g) {
+            double x = double(run.glyphs[g].position.x);
+            double y = double(run.glyphs[g].position.y);
+            double drawnX = t.a * x + t.c * y + t.e;
+            double drawnY = t.b * x + t.d * y + t.f;
+            out.push(DrawnGlyph{run.glyphs[g].id, drawnX, drawnY, run.size, run.font});
         }
-    }
+    });
 }
 
 // Returns the glyphs that the tree paints, in the order it paints them.
 inline Array<DrawnGlyph> drawnGlyphs(PrLayoutTree* tree) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
+    Painting painted = paintTree(tree);
     Array<DrawnGlyph> drawn;
-    appendGlyphs(list, prDrawTransformFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), drawn);
-    prDrawListRelease(list);
+    appendGlyphs(painted.picture, drawn);
     return drawn;
 }
 
@@ -404,15 +405,10 @@ inline Array<PrLayoutSceneScroll> treeScrolls(const PrLayoutTree* tree, const Pr
 // tests' texture cache on that device (harnessMemoryTextures).
 inline Array<uint8_t> render(PrLayoutTree* tree, uint32_t width, uint32_t height) {
     prLayoutTreeSetTextures(tree, harnessMemoryTextures());
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
+    Painting painted = paintTree(tree);
     Array<uint8_t> bytes(size_t(width) * height * 4);
-    PrDrawCpuOptions options = prDrawCpuOptionsDefault();
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), &options);
     PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
-    prDrawListRelease(list);
+    REQUIRE(harnessRenderPicture(painted.picture, into) == PrStatus_Ok);
     return bytes;
 }
 

@@ -1143,6 +1143,22 @@ uint16_t prFontCidGlyph(const PrFont* font, uint32_t cid) {
     return cid < data->cidGlyphs.count ? data->cidGlyphs.data[cid] : 0;
 }
 
+void prFontEachCodePoint(const PrFont* font, bool (*fn)(void* PR_NULLABLE context, uint32_t codePoint, uint16_t glyph),
+        void* PR_NULLABLE context) {
+    const Font* data = font;
+    if (data->cmap.subtable.data == nullptr)
+        return;
+    struct Visit {
+        bool (*fn)(void* PR_NULLABLE context, uint32_t codePoint, uint16_t glyph);
+        void* PR_NULLABLE context;
+        uint32_t glyphCount;
+    } visit{fn, context, data->glyphCount};
+    sfntCmapEach(data->cmap, [](void* PR_NULLABLE context, uint32_t codePoint, uint32_t glyph) {
+        const Visit& v = *static_cast<const Visit*>(context);
+        return glyph >= v.glyphCount || v.fn(v.context, codePoint, uint16_t(glyph));
+    }, &visit);
+}
+
 uint16_t prFontFeatureGlyph(const PrFont* font, uint32_t feature, uint16_t glyph) {
     const Font* data = font;
     if (data->substitutionsBuilt.load() == 0) {
@@ -1358,6 +1374,18 @@ bool prFontGlyphPaint(const PrFont* font, uint16_t glyph, const PrFontPalette* P
     w.steps.reset();
     w.stops.reset();
     return painted;
+}
+
+bool prFontGlyphUsesForeground(const PrFont* font, uint16_t glyph) {
+    const Font* data = font;
+    if (glyph >= data->glyphCount)
+        return false;
+    ColrWalk w{};
+    w.unitsPerEm = float(data->unitsPerEm) / data->sizeAdjust;
+    bool painted = colrWalk(data->colr, coordsOf(data), glyph, &w);
+    w.steps.reset();
+    w.stops.reset();
+    return painted && w.usesForeground;
 }
 
 bool prFontGlyphImage(const PrFont* font, uint16_t glyph, float pixelsPerEm, PrFontGlyphImage* out) {

@@ -420,6 +420,8 @@ void placeBox(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent, 
     ++cache.published;
     LayoutPlacement& placement = placementOf(cache, node);
     if (placement.parent != parent || placement.offset != offset || placement.piece != piece) {
+        if (placement.parent != parent || placement.piece != piece)
+            ++cache.parented;
         placement.parent = parent;
         placement.offset = offset;
         placement.piece = piece;
@@ -440,8 +442,8 @@ void placeBox(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent, 
 
 // Records that the inline box or text `node` starts on the line at `at` in the fragment of its parent. Its position is
 // the position of its parent, so no memo reads `at`. A node that was placed before as a box with a fragment of its own
-// gives up that fragment.
-void placeStart(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent, LayoutPieceAt at) {
+// gives up that fragment. A text is in no box's chain of placements, so its parent decides no container.
+void placeStart(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent, LayoutPieceAt at, bool text) {
     ++cache.published;
     LayoutPlacement& placement = placementOf(cache, node);
     if (placement.fragment != nullptr) {
@@ -450,22 +452,26 @@ void placeStart(LayoutCache& cache, LayoutNodeIndex node, LayoutNodeIndex parent
         placement.fragment = nullptr;
         clearPieces(cache, node);
         ++cache.placed;
+        ++cache.parented;
     }
-    if (placement.parent != parent || placement.piece != 0)
+    if (placement.parent != parent || placement.piece != 0) {
         ++cache.placed;
+        cache.parented += text ? 0 : 1;
+    }
     placement.parent = parent;
     placement.at = at;
     placement.piece = 0;
 }
 
-// Records that no layout placed the inline box or text `node`. A node that was placed before as a box with a fragment
-// of its own gives up that fragment.
-void placeNone(LayoutCache& cache, LayoutNodeIndex node) {
+// Records that no layout placed the inline box or text `node`, as placeStart does. A node that was placed before as a
+// box with a fragment of its own gives up that fragment.
+void placeNone(LayoutCache& cache, LayoutNodeIndex node, bool text) {
     LayoutPlacement& placement = placementOf(cache, node);
     if (placement.fragment == nullptr && placement.parent == kPrLayoutNodeNone)
         return;
     ++cache.published;
     ++cache.placed;
+    cache.parented += text && placement.fragment == nullptr ? 0 : 1;
     if (placement.fragment != nullptr) {
         layoutCacheRetire(cache, placement.fragment);
         layoutFragmentRelease(placement.fragment);
@@ -510,15 +516,15 @@ void placeLine(LayoutCache& cache, LayoutNodeIndex parent, const LayoutFragment*
                 if ((c->flags & LayoutFragmentFlag_Ellipsing) != 0)
                     break;
                 if (nested)
-                    placeNone(cache, c->node);
+                    placeNone(cache, c->node, true);
                 else
-                    placeStart(cache, c->node, parent, at);
+                    placeStart(cache, c->node, parent, at, true);
                 break;
             case LayoutFragmentKind_Inline:
                 if (nested)
-                    placeNone(cache, c->node);
+                    placeNone(cache, c->node, false);
                 else if (c->part.opens)
-                    placeStart(cache, c->node, parent, at);
+                    placeStart(cache, c->node, parent, at, false);
                 break;
             case LayoutFragmentKind_Box:
             case LayoutFragmentKind_Replaced:
@@ -771,6 +777,7 @@ void dropMeasures(LayoutCache& cache, LayoutNodeIndex node) {
 void layoutCacheInit(LayoutCache& cache) {
     cache = LayoutCache{};
     cache.placed = 1;
+    cache.parented = 1;
     cache.contexts.emplace() = LayoutCacheContext{};
     cache.absolutes.emplace() = LayoutAbsoluteEntry{};
 }

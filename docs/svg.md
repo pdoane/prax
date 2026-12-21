@@ -248,18 +248,18 @@ node that establishes a viewport applies its effects in its content's user space
   to the box alone, or to a clipPath. A URL that names no clipPath clips nothing (css-masking-1/#the-clip-path).
 - **A clipPath** is the union of its children's silhouettes (css-masking-1/#ClipPathElement): shapes, text, and use
   elements of one of them directly, each filled by its clip-rule, which inherits from the clipPath's ancestors. A child
-  that is hidden or displays none adds nothing, and an empty clipPath clips everything away. A use child that
-  references anything else adds nothing. css-masking-1 would ignore the whole clipPath instead, and an issue in the
-  specification questions that rule. A child's own clip-path clips its silhouette, and the clipPath's clips the union.
-  Fill, stroke, opacity and masks do not apply. The content is in user space or in the bounding box's units, which the
-  clipPath's transform then maps into user space. A clipPath of one shape is a clip of the draw list. Any other draws
-  its silhouettes into a list whose coverage masks a group. Its nodes keep their geometry, for a hit test to read.
-- **A mask** draws its content, clipped to its region, into a list whose luminance or alpha masks the group
-  (css-masking-1/#MaskElement). The region defaults to -10% and 120% of the bounding box in each axis whether or not
-  any of x, y, width and height is given, as SVG 1.1 has it, though css-masking-1 establishes a region only if one is
-  given. A width or height of zero hides the element. Its opacity and display do not apply, and luminance is in
-  sRGB-linear if its color-interpolation is linearRGB. A mask is a container element, so its own clip-path and mask
-  apply to its content.
+  that is hidden or displays none adds nothing, and an empty clipPath clips everything away. A use child that references
+  anything else adds nothing. css-masking-1 would ignore the whole clipPath instead, and an issue in the specification
+  questions that rule. A child's own clip-path clips its silhouette, and the clipPath's clips the union. Fill, stroke,
+  opacity and masks do not apply. The content is in user space or in the bounding box's units, which the clipPath's
+  transform then maps into user space. A clipPath of one shape is a clip of the picture. Any other draws its silhouettes
+  into a picture whose coverage masks a layer. Its nodes keep their geometry, for a hit test to read.
+- **A mask** draws its content, clipped to its region, into a picture whose luminance or alpha masks the layer
+  (css-masking-1/#MaskElement). The region defaults to -10% and 120% of the bounding box in each axis whether or not any
+  of x, y, width and height is given, as SVG 1.1 has it, though css-masking-1 establishes a region only if one is given.
+  A width or height of zero hides the element. Its opacity and display do not apply, and luminance is in sRGB-linear if
+  its color-interpolation is linearRGB. A mask is a container element, so its own clip-path and mask apply to its
+  content.
 - **Mask layers** are each a mask element, or an image or a gradient placed by mask-size, mask-position and
   mask-repeat in the box of mask-origin and painted within the box of mask-clip. mask-mode picks luminance or alpha,
   and the layers composite from the bottom up by mask-composite (css-masking-1/#layering). none is a transparent layer.

@@ -9,14 +9,16 @@ target_link_libraries(browser_model PUBLIC prax::app prax::date_time prax::draw 
                                     PRIVATE prax::url pr_warnings)
 
 pr_app(browser main.cpp browser.cpp chrome.cpp commands.cpp icons.cpp semantics.cpp tab.cpp)
-target_link_libraries(browser PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::draw_select
+target_link_libraries(browser PRIVATE prax::compress_select prax::image_select prax::gpu_select
                                       prax::app_select prax::texture prax::date_time browser_model
+                                      prax::draw prax::draw_cpu prax::draw_display prax::draw_select
+                                      prax::draw_writer_select
                                       prax::locale
                                       prax::app
-                                      prax::html_js prax::svg
+                                      prax::html_js prax::draw_glyph_bitmap prax::draw_glyph_svg
                                       prax::components_kit prax::command prax::ui
                                       prax::text prax::font
-                                      prax::audio prax::draw prax::gpu prax::image prax::media
+                                      prax::audio prax::gpu prax::image prax::media
                                       prax::compress prax::fetch prax::fetch_select prax::html prax::css prax::dom prax::layout
                                       prax::net prax::http prax::tls prax::storage prax::cache prax::pdf
                                       prax::semantic prax::task prax::core_cpp)

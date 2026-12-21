@@ -7,9 +7,9 @@ pr_library(ui INCLUDE include
     src/ui_text_view.cpp
     src/ui_virtual_list.cpp
 )
-target_link_libraries(pr_ui PUBLIC prax::app prax::color prax::command prax::draw prax::font prax::geom prax::layout
-                             prax::locale prax::path prax::semantic prax::text prax::text_edit prax::text_view
-                             prax::texture
+target_link_libraries(pr_ui PUBLIC prax::app prax::color prax::command prax::draw prax::draw_display prax::font
+                             prax::geom prax::layout prax::locale prax::path prax::semantic prax::text prax::text_edit
+                             prax::text_view prax::texture
     PRIVATE prax::core_cpp)
 
 # lib/ui's C++ layer: group recipes as types, for the component libraries written in C++, and elements styled by

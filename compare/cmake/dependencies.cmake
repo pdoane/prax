@@ -127,3 +127,11 @@ pr_dependency(nasm_windows
     URL_HASH SHA256=161d0bfaff53c2f9e9f3e69fd0672323ebabafd1268976a5cec11be92a19aee7
     SOURCE_SUBDIR none
 )
+
+# Blend2D v0.21.3, a 2D vector renderer, built without its JIT (compare/draw).
+pr_dependency(blend2d
+    URL https://github.com/blend2d/blend2d/archive/58ca9460b4138af6e793184682e9324e0a8053b2.tar.gz
+    URL_HASH SHA256=b7887f581dc1340ce4c7198a4ccc96c79fd832fe099367db065c3b9ff5dfffd8
+    EXCLUDE_FROM_ALL
+    SYSTEM
+)

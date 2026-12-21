@@ -3,8 +3,8 @@
 //
 // A text layout itemizes its text and shapes each run once. It breaks the text into lines, no wider than the width that
 // it is given, at the places at which text may break. It orders the runs of each line for display, and places them. It
-// returns glyph runs that a draw list records (prDrawListGlyphs), the lines that they are on, and caret positions. One
-// thread uses a layout at a time.
+// returns glyph runs that a picture records (prDrawGlyphs), the lines that they are on, and caret positions. One thread
+// uses a layout at a time.
 
 #pragma once
 

@@ -32,7 +32,7 @@
 | masking/clipPath                  |     54/54 |  100.0% |
 | masking/mask                      |     42/42 |  100.0% |
 | paint-servers/linearGradient      |     42/42 |  100.0% |
-| paint-servers/pattern             |     37/37 |  100.0% |
+| paint-servers/pattern             |     35/37 |   94.5% |
 | paint-servers/radialGradient      |     41/41 |  100.0% |
 | paint-servers/stop                |     32/32 |  100.0% |
 | paint-servers/stop-color          |       1/1 |  100.0% |
@@ -111,4 +111,4 @@
 | text/unicode-bidi                 |       1/1 |  100.0% |
 | text/word-spacing                 |       6/6 |  100.0% |
 | text/writing-mode                 |     22/22 |  100.0% |
-| **total**                         | 1725/1725 |  100.0% |
+| **total**                         | 1723/1725 |   99.8% |

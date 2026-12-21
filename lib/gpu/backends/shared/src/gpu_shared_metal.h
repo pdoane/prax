@@ -145,9 +145,27 @@ struct GpuMetalResource {
     uint32_t planeIds[3];               // the slots of the textures of its planes, which go with it
 };
 
+// How a deferred pipeline's compilation ended, or that it has not.
+enum : uint32_t {
+    GpuMetalCompile_Running,
+    GpuMetalCompile_Done,
+    GpuMetalCompile_Failed,
+};
+typedef uint32_t GpuMetalCompile;
+
+// A render pipeline that Metal compiles after its creation returns. Its completion handler and its pipeline each hold a
+// reference, and the last to drop one (gpuMetalPendingDrop) frees it, and the state that the pipeline did not adopt.
+struct GpuMetalPending {
+    Atomic<uint32_t> references;
+    Atomic<uint32_t> outcome;                          // GpuMetalCompile
+    id PR_NULLABLE state;                              // id<MTLRenderPipelineState>, retained, once Done
+};
+
 // A pipeline of either kind, with the state that a render encoder sets for it.
 struct GpuMetalPipeline {
     bool compute;
+    bool failed;                                       // its deferred compilation failed
+    GpuMetalPending* PR_NULLABLE pending;              // its deferred compilation, until it is ready
     id PR_NULLABLE state;                              // id<MTLRenderPipelineState> or id<MTLComputePipelineState>,
                                                        // retained
     id<MTLDepthStencilState> PR_NULLABLE depthStencil; // retained
@@ -412,6 +430,9 @@ void gpuMetalWaitIdle(PrGpuDevice* device);
 // Puts a pipeline into a new id, or returns zero if none is left.
 uint32_t gpuMetalPipelineAdd(GpuMetalDevice* d, const GpuMetalPipeline& pipeline);
 
+// Drops one of the references to a deferred pipeline's compilation.
+void gpuMetalPendingDrop(GpuMetalPending* pending);
+
 // The descriptors of a bottom level of `count` geometries and of a top level of `count` instances, and the instances'
 // descriptors, written to `out`. Each descriptor is autoreleased.
 MTLPrimitiveAccelerationStructureDescriptor* gpuMetalBottomLevelDescriptor(const GpuMetalDevice* d,
@@ -487,8 +508,9 @@ void gpuMetalEncodeTextureCopy(id encoder, const GpuMetalTextureCopy& copy);
 // them.
 void gpuMetalPassChanged(GpuMetalPass* pass, PrGpuNativeStateFlags flags);
 
-// Returns the function constants that every pipeline of the device is compiled with.
-MTLFunctionConstantValues* gpuMetalFunctionConstants(const GpuMetalDevice* d);
+// Returns the function constants that a pipeline of the device is compiled with: the device's, and its specialization.
+MTLFunctionConstantValues* gpuMetalFunctionConstants(const GpuMetalDevice* d,
+    const PrGpuSpecialization* specialization);
 
 // Fills a device's shared state and the functions that the backends share. The backend's constructor calls
 // gpuMetalDeviceInstall. The backend's initialization calls gpuMetalDeviceOpen, which takes `device`, then creates the

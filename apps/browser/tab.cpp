@@ -10,7 +10,7 @@
 #include "pr/assert.h"
 #include "pr/css_presentation.h"
 #include "pr/dom.h"
-#include "pr/draw_select.h"
+#include "pr/draw_writer_select.h"
 #include "pr/html.h"
 #include "pr/html_pdf.h"
 #include "pr/html_print.h"
@@ -79,8 +79,10 @@ PrHtmlHost pageHost(Tab& tab) {
     host.images = b.images;
     host.media = b.media;
     host.mixer = b.mixer;
-    host.renderer = b.renderer;
+    host.renderer = b.content;
     host.textures = b.textures;
+    host.rasterizer = b.rasterizer;
+    host.rasterizerTextures = b.rasterizerTextures;
     host.compress = b.compress;
     host.localStorage = b.localStorage;
     host.sessionStorage = b.sessionStorage;
@@ -126,6 +128,7 @@ void navigate(Tab& tab, const String& url) {
 Tab* newTab(Browser& b, PrStringView url) {
     Tab* tab = new Tab;
     tab->browser = &b;
+    tab->id = b.tabIds.fetchAddRelaxed(1) + 1;
     tab->view.store(nullptr);
     tab->shown.store(false);
     prMutexInit(&tab->mutex);
@@ -292,7 +295,7 @@ void printReady(void* PR_NULLABLE context, PrHtmlPrintJob* job, PrStatus status)
         options.tasks = b.workers;
         options.archival = tab.printArchival;
         PrDrawWriter* writer = nullptr;
-        status = prDrawWriterCreate(PrDrawWriterBackend_Pdf, &options, &writer);
+        status = prDrawWriterCreateBackend(PrDrawWriterBackend_Pdf, &options, &writer);
         if (status == PrStatus_Ok && !prHtmlPrintJobWrite(job, writer, appendBytes, &bytes))
             status = PrStatus_InvalidState;
         prDrawWriterDestroy(writer);
@@ -547,15 +550,19 @@ Tab* tabOpen(Browser& b, PrStringView url, uint32_t index) {
 }
 
 uint64_t tabId(const Tab& tab) {
-    return uint64_t(uintptr_t(&tab));
+    return tab.id;
 }
 
-Tab* PR_NULLABLE tabFromId(uint64_t id) {
-    return reinterpret_cast<Tab*>(uintptr_t(id));
+Tab* PR_NULLABLE tabFromId(const Browser& b, uint64_t id) {
+    for (Tab* tab : b.tabs) {
+        if (id != 0 && tab->id == id)
+            return tab;
+    }
+    return nullptr;
 }
 
 Tab* PR_NULLABLE tabAt(const Browser& b, uint32_t index) {
-    return tabFromId(prKitTabsAt(b.tabStrip, index));
+    return tabFromId(b, prKitTabsAt(b.tabStrip, index));
 }
 
 void tabOpenNext(Browser& b, PrStringView url) {
@@ -720,6 +727,9 @@ void tabsRun(Browser& b) {
     while (prDomAgentWait(b.agent, -1)) {
         prDomAgentRun(b.agent, kTaskBudget);
         publish(b);
+        // Ends the frame of the cache that the pages decode the images that they read back into.
+        if (b.rasterizerTextures != nullptr)
+            prTextureCacheTrim(b.rasterizerTextures);
     }
 }
 

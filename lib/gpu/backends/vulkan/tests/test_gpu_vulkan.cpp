@@ -203,7 +203,7 @@ TEST_CASE("vulkan records into the application's command buffer, around the appl
     // application's native command buffer.
     PrGpuBuffer output = f.buffer(16, PrGpuBufferUsageFlag_Storage);
     PrGpuPipeline pipeline{};
-    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_Ok);
+    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "fill", nullptr, "fill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
     PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Vulkan, .vulkan = native};
     options.native = &appCommands;
@@ -371,9 +371,9 @@ TEST_CASE("vulkan's device of slots only refuses an entry point that reaches a r
     CHECK((info.features & PrGpuFeatureFlag_Bindless) == 0);
     CHECK(info.maxRwBufferSlots >= 4);
     PrGpuPipeline pipeline{};
-    CHECK(prGpuPipelineCreateCompute(f.device, f.library, "fill", "fill", &pipeline) == PrStatus_NotSupported);
+    CHECK(prGpuPipelineCreateCompute(f.device, f.library, "fill", nullptr, "fill", &pipeline) == PrStatus_NotSupported);
     CHECK(pipeline.id == 0);
-    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", "slotFill", &pipeline) == PrStatus_Ok);
+    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", nullptr, "slotFill", &pipeline) == PrStatus_Ok);
     PrGpuBuffer output = f.buffer(16, PrGpuBufferUsageFlag_Storage);
     PrGpuCommands* commands = nullptr;
     REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
@@ -420,7 +420,7 @@ TEST_CASE("vulkan refuses an entry point that needs a feature that the device la
     PrGpuShaderLibrary* library = nullptr;
     REQUIRE(prGpuShaderLibraryCreate(f.device, kTestGpuShaders, sizeof(kTestGpuShaders), &library) == PrStatus_Ok);
     PrGpuPipeline traced{};
-    PrStatus status = prGpuPipelineCreateCompute(f.device, library, "traced", "traced", &traced);
+    PrStatus status = prGpuPipelineCreateCompute(f.device, library, "traced", nullptr, "traced", &traced);
     if ((prGpuDeviceInfo(f.device).features & PrGpuFeatureFlag_RayQuery) != 0) {
         CHECK(status == PrStatus_Ok);
         prGpuPipelineRelease(f.device, traced);
@@ -429,7 +429,7 @@ TEST_CASE("vulkan refuses an entry point that needs a feature that the device la
         CHECK(traced.id == 0);
     }
     PrGpuPipeline doubled{};
-    CHECK(prGpuPipelineCreateCompute(f.device, library, "doubled", "doubled", &doubled) == PrStatus_Ok);
+    CHECK(prGpuPipelineCreateCompute(f.device, library, "doubled", nullptr, "doubled", &doubled) == PrStatus_Ok);
     prGpuPipelineRelease(f.device, doubled);
     prGpuShaderLibraryDestroy(library);
 }

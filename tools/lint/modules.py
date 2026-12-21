@@ -178,10 +178,10 @@ def targets(root):
             else:
                 create(name, "library", path, line, sources, directory, True)
         elif command in ("pr_select", "pr_backend", "pr_backend_shared"):
-            # Each is a separate library. A selector links its module, lib/backend unless it is a SET selector,
+            # Each is a separate library. A selector links its module, lib/backend unless it is a FIXED selector,
             # and every backend of its module that is not UNSELECTED. A backend links its module and its shared
             # units. A unit links what its LINK lists.
-            keywords = ("INCLUDE", "SOURCES", "LINK", "SHARED", "WHEN", "UNSELECTED", "SET")
+            keywords = ("INCLUDE", "SOURCES", "LINK", "SHARED", "WHEN", "UNSELECTED", "FIXED")
             parts = {}
             current = None
             for value, value_line in (rest if command == "pr_select" else rest[1:]):
@@ -193,7 +193,7 @@ def targets(root):
             if command == "pr_select":
                 created = create(name + "_select", "library", path, line, parts.get("SOURCES", []), directory, True)
                 linked = [("prax::" + name, line), ("prax::core_cpp", line)]
-                if "SET" not in parts:
+                if "FIXED" not in parts:
                     linked.append(("prax::backend", line))
                 linked += [("prax::" + backend, line) for backend in backends.get(name, [])]
                 link("prax::" + name + "_select", linked + parts.get("LINK", []), path, "PUBLIC")

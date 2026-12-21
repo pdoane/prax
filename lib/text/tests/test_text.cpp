@@ -338,6 +338,57 @@ void checkVariationSequences(PrTextShaperBackend backend) {
 
 using namespace pr_impl;
 
+TEST_CASE("a text font chooses each font's palette by the family that it was matched from") {
+    // ColrTestGlyphs.ttf has three palettes: the first, one for dark backgrounds and one for light.
+    const SetFace faces[] = {{"ColrTestGlyphs.ttf", "Colors"}, {"ColrTestGlyphs.ttf", "Other"}};
+    PrFontSet* set = setOf(faces);
+    const PrFontPaletteColor red[] = {{0, PrColor{1, 0, 0, 1}}, {100000, PrColor{0, 1, 0, 1}}};
+    const PrTextPaletteValues values[] = {
+        {.family = "colors", .base = PrTextPaletteKind_Index, .index = 2, .colors = red, .colorCount = 2},
+    };
+    auto chosen = [&](const PrTextPaletteNode* nodes, uint32_t count, const char* family) {
+        PrTextPaletteDesc palette{.nodes = nodes, .nodeCount = count, .values = values, .valueCount = 1};
+        PrFontFamily families[] = {prFontFamilyFromName(family)};
+        PrTextFontDesc desc{.set = set, .families = families, .familyCount = 1, .style = prFontStyleDefault()};
+        desc.palette = &palette;
+        PrTextFont* font = prTextFontCreate(&desc);
+        uint32_t match = prTextFontMatch(font, "a", PrScript_Latn);
+        REQUIRE(match != kPrTextMatchNone);
+        const PrFontPalette* found = prTextFontMatchedPalette(font, match);
+        PrFontPalette out = found != nullptr ? *found : PrFontPalette{.index = 0xffffffffu};
+        String colors;
+        for (uint32_t i = 0; found != nullptr && i < found->colorCount; ++i)
+            colors.append(format("{} ", found->colors[i].index));
+        prTextFontRelease(font);
+        return format("{} {}", out.index, colors);
+    };
+    // Normal is the first palette, which needs no palette; dark and light are the palettes that the font marks.
+    const PrTextPaletteNode normal{.kind = PrTextPaletteKind_Normal};
+    const PrTextPaletteNode dark{.kind = PrTextPaletteKind_Dark};
+    const PrTextPaletteNode light{.kind = PrTextPaletteKind_Light};
+    CHECK(chosen(&normal, 1, "Colors") == "4294967295 ");
+    CHECK(chosen(&dark, 1, "Colors") == "1 ");
+    CHECK(chosen(&light, 1, "Colors") == "2 ");
+    // A rule applies to the family that it names, whatever its case, and keeps the colors of entries that the font has.
+    const PrTextPaletteNode named{.kind = PrTextPaletteKind_Values, .first = 0, .count = 1};
+    CHECK(chosen(&named, 1, "Colors") == "2 0 ");
+    CHECK(chosen(&named, 1, "Other") == "4294967295 ");
+    // A mix replaces every entry of the font's palettes with the mix of the two palettes' colors.
+    const PrTextPaletteNode mixed[] = {
+        {.kind = PrTextPaletteKind_Mix, .space = PrColorSpace_Srgb, .first = 1, .count = 2, .amount = 0.5f},
+        {.kind = PrTextPaletteKind_Normal},
+        {.kind = PrTextPaletteKind_Dark},
+    };
+    const PrFont* colr = load("ColrTestGlyphs.ttf");
+    uint32_t entries = prFontPaletteEntryCount(colr);
+    String expected = "0 ";
+    for (uint32_t i = 0; i < entries; ++i)
+        expected.append(format("{} ", i));
+    CHECK(chosen(mixed, 3, "Colors") == expected);
+    prFontRelease(colr);
+    prFontSetDestroy(set);
+}
+
 TEST_CASE("the public headers compile as C") {
     CHECK(prTestTextCApi() == 0);
 }

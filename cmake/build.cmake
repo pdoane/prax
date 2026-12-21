@@ -162,17 +162,23 @@ endfunction()
 # the shader's directory under lib, or under the root outside lib: "<module>/.../<VARIABLE>.h". A shader includes
 # pr/gpu.slang, and INCLUDE names other directories that it includes from, and DEPENDS the files that it includes that
 # the build generates. DEFINES names macros that the source is compiled with, each defined to 1, so that one source
-# compiles into several libraries, each with a VARIABLE of its own.
+# compiles into several libraries, each with a VARIABLE of its own. TARGETS names the targets that it compiles for, of
+# PR_SHADER_TARGETS, which a library that some backends cannot run leaves out; by default, every one.
 #
-#   pr_slang(<target> <source> VARIABLE <name> [INCLUDE <directory>...] [DEPENDS <file>...] [DEFINES <macro>...])
+#   pr_slang(<target> <source> VARIABLE <name> [INCLUDE <directory>...] [DEPENDS <file>...] [DEFINES <macro>...]
+#            [TARGETS <target>...])
 function(pr_slang target source)
-    cmake_parse_arguments(PARSE_ARGV 2 SLANG "" "VARIABLE" "INCLUDE;DEPENDS;DEFINES")
+    cmake_parse_arguments(PARSE_ARGV 2 SLANG "" "VARIABLE" "INCLUDE;DEPENDS;DEFINES;TARGETS")
     cmake_path(ABSOLUTE_PATH source NORMALIZE)
     cmake_path(RELATIVE_PATH source BASE_DIRECTORY ${PROJECT_SOURCE_DIR} OUTPUT_VARIABLE relative)
     cmake_path(GET relative PARENT_PATH directory)
     string(REGEX REPLACE "^lib/" "" directory "${directory}")
     set(header ${PROJECT_BINARY_DIR}/slang/${directory}/${SLANG_VARIABLE}.h)
-    list(JOIN PR_SHADER_TARGETS "|" targets)
+    set(targets ${PR_SHADER_TARGETS})
+    if (DEFINED SLANG_TARGETS)
+        set(targets ${SLANG_TARGETS})
+    endif()
+    list(JOIN targets "|" targets)
     set(includes ${PROJECT_SOURCE_DIR}/lib/gpu/include ${SLANG_INCLUDE})
     list(JOIN includes "|" includes)
     list(JOIN SLANG_DEFINES "|" defines)

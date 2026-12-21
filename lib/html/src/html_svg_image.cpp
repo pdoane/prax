@@ -240,22 +240,25 @@ void release(HtmlSvgImage* PR_NULLABLE image) {
     prMemoryFree(image);
 }
 
-void painterDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+void painterDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
     const HtmlSvgImage* image = static_cast<const HtmlSvgImage*>(context);
     const PrLayoutScene* PR_NULLABLE scene = image->scene;
     if (scene == nullptr) {
-        prSvgImageDraw(image->still, extent, list);
+        prSvgImageDraw(image->still, extent, recorder);
         return;
     }
     // The image's viewport clips its content, whatever the root's overflow, as nothing outside the image draws.
-    prDrawListPushClipRect(list, PrRect{0, 0, extent.x, extent.y}, PrDrawEdges_Antialiased);
-    prDrawListPushTransformAffine2(list, svgImageFitTransform(image->fit, extent));
+    PrDrawClip clip{.geometry = prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y})};
+    prDrawPushClip(recorder, clip);
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.effects = image->effects.data;
     options.effectCount = image->effects.count;
-    prLayoutScenePlay(scene, list, &options);
-    prDrawListPopTransform(list);
-    prDrawListPopClip(list);
+    options.transform = svgImageFitTransform(image->fit, extent);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
+    prDrawPlayRecord(recorder, &play);
+    prLayoutPlayerDestroy(player);
+    prDrawPop(recorder);
 }
 
 void painterRetain(void* PR_NULLABLE context) {
@@ -284,6 +287,8 @@ PrHtmlPage* imagePage(PrHtmlPage* owner, PrStringView bytes, PrStringView url, b
     host.images = owner->host.images;
     host.compress = owner->host.compress;
     host.renderer = owner->host.renderer;
+    host.rasterizer = owner->host.rasterizer;
+    host.rasterizerTextures = owner->host.rasterizerTextures;
     PrHtmlPage* page = prHtmlPageCreate(&host);
     page->window->sandbox = HtmlSandboxFlag_All;
     page->window->driven = true;
@@ -427,9 +432,9 @@ void sizedPlace(void* PR_NULLABLE context, PrVec2 extent) {
 }
 
 // Draws the build at `extent`, building it first if no layout placed the image at that extent.
-void sizedDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+void sizedDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
     const PrSvgImage* still = sizedBuild(static_cast<HtmlSvgImageSized*>(context), extent);
-    prSvgImageDraw(still, extent, list);
+    prSvgImageDraw(still, extent, recorder);
     prSvgImageRelease(still);
 }
 

@@ -1,5 +1,5 @@
 // Measures what the editor's frames cost after each kind of input: through the rounds that declare and lay out its
-// tree, the scene, playing the scene into a draw list, and preparing and rendering that list on the platform's device.
+// tree, the scene, and preparing and rendering its play on the platform's device.
 //
 // ./dev.sh bench ui runs this beside ui_bench. The editor is a fixture of the benchmark's own, in two forms over one
 // model: in Studio Kit's widgets (editor_view.h), an editor as examples/editor once was, which stays as it is so that
@@ -10,7 +10,13 @@
 // frames that settle the editor, and writes a row of JSON: one frame's whole cost, and each stage's cost in
 // instructions. The GPU's execution after each frame is waited for and not counted.
 //
-// Usage: editor_bench [case | --screenshot DIR], where the case is named with its form, as "elements hover"
+// Usage: editor_bench [--whole] [--frames DIR] [case | --screenshot DIR], where the case is named with its form, as
+// "elements hover"
+//
+// --whole plans every frame from nothing (PrDrawPlanReferenceFlag_Replan), which measures what drawing a frame whole
+// costs, apart from what lib/draw keeps between frames. --frames writes each case's last frame to DIR as "<form>
+// <case>.png", so that two ways of drawing compare pixel for pixel over the frames that the cases reach. It runs each
+// case's frames and measures none.
 //
 // If a case is named, only that case runs, repeatedly, for five minutes (harnessRepeat). This is for attaching a
 // profiler. --screenshot writes each form's first state, settled, to DIR as editor.png and elements.png, so that a
@@ -18,8 +24,9 @@
 
 #include "pr/assert.h"
 #include "pr/count_of.h"
-#include "pr/draw_fragment.h"
+#include "pr/draw_gpu.h"
 #include "pr/draw_renderer.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
 #include "pr/layout_query.h"
@@ -76,8 +83,8 @@ struct BenchCase {
 };
 
 // The stages of a frame, whose instructions each case sums over its runs. The host's frame is its rounds (routing,
-// building, committing and laying out), its scene, and its play into a draw list. Then the list is prepared for the
-// device, rendered and submitted.
+// building, committing and laying out), its scene, and its play. Then the play is prepared for the device, rendered and
+// submitted.
 enum {
     Stage_Frame,
     Stage_Prepare,
@@ -219,13 +226,14 @@ void runFrame(Run& r) {
         .format = PrPixelFormat_Bgra8,
         .commands = commands,
     };
-    prDrawFramePrepare(r.drawFrame, r.host.list, &target);
+    bool prepared = prDrawFramePrepare(r.drawFrame, &r.host.play, &target) == PrStatus_Ok;
     lap(Stage_Prepare);
     prGpuCommandsTextureBarrier(commands, r.target, PrGpuSubresources{}, PrGpuAccessFlag_ShaderRead,
         PrGpuAccessFlag_ColorAttachment);
     PrGpuPassDesc pass = prGpuPassDescColor(r.target, PrGpuLoad_Clear, hostClearColor(r.host));
     PrGpuPass* encoder = prGpuPassBegin(commands, &pass);
-    prDrawFrameRender(r.drawFrame, encoder, PrIVec2{0, 0});
+    if (prepared)
+        prDrawFrameRender(r.drawFrame, encoder, PrIVec2{0, 0});
     prGpuPassEnd(encoder);
     prGpuCommandsTextureBarrier(commands, r.target, PrGpuSubresources{},
         PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_ShaderRead);
@@ -234,11 +242,21 @@ void runFrame(Run& r) {
     ++r.runs;
 }
 
+// The frames that a case runs before its last is written (--frames).
+constexpr uint32_t kFramesWritten = 48;
+
+// The renderer's reference flags (--whole).
+PrDrawPlanReferenceFlags gReference = 0;
+
 bool open(Run& r, float pixelRatio, Form form) {
     r.display.pixelRatio = pixelRatio;
+    PrDrawExecutor* executor = nullptr;
     if (!hostOpen(r.host) || gpuDeviceCreate(PrGpuBackend_Default, nullptr, &r.device) != PrStatus_Ok ||
-            prDrawFragmentCreate(r.device, nullptr, &r.renderer) != PrStatus_Ok)
+            prDrawGpuCreate(r.device, nullptr, &executor) != PrStatus_Ok ||
+            prDrawRendererCreate(executor, nullptr, &r.renderer) != PrStatus_Ok)
         return false;
+    if (gReference != 0)
+        prDrawRendererSetReference(r.renderer, gReference);
     r.drawFrame = prDrawFrameCreate(r.renderer);
     PrUVec2 extent{uint32_t(kExtent.x * pixelRatio), uint32_t(kExtent.y * pixelRatio)};
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Bgra8, extent,
@@ -298,9 +316,23 @@ bool screenshot(Run& r, const char* path) {
 
 int main(int argc, char** argv) {
     prCrashHandler();
+    const char* frames = nullptr;
+    for (;;) {
+        if (argc > 1 && PrStringView(argv[1]) == "--whole") {
+            gReference |= PrDrawPlanReferenceFlag_Replan;
+        } else if (argc > 2 && PrStringView(argv[1]) == "--frames") {
+            frames = argv[2];
+            --argc;
+            ++argv;
+        } else {
+            break;
+        }
+        --argc;
+        ++argv;
+    }
     bool shots = argc == 3 && PrStringView(argv[1]) == "--screenshot";
     if (argc > 2 && !shots) {
-        fprintf(stderr, "usage: editor_bench [form case | --screenshot DIR]\n");
+        fprintf(stderr, "usage: editor_bench [--whole] [--frames DIR] [form case | --screenshot DIR]\n");
         return 2;
     }
     PrStringView only = argc == 2 ? argv[1] : PrStringView{};
@@ -360,6 +392,19 @@ int main(int argc, char** argv) {
         for (double& stage : r.stages)
             stage = 0;
         r.runs = 0;
+        // A case whose frames are written runs as many as each time, so that its last frame is the same frame.
+        if (frames != nullptr) {
+            for (uint32_t i = 0; i < kFramesWritten; ++i)
+                run();
+            char path[512];
+            snprintf(path, sizeof path, "%s/%s.png", frames, name);
+            if (!screenshot(r, path)) {
+                fprintf(stderr, "editor_bench: could not write %s\n", path);
+                return 1;
+            }
+            first = false;
+            continue;
+        }
         HarnessCounters cost = harnessMeasure(run);
         PrLayoutTreeStats stats = prLayoutTreeStats(r.host.tree);
         PrTextBuffer row{};
@@ -369,6 +414,10 @@ int main(int argc, char** argv) {
             stats.commandsRecorded, stats.frameNodesMade);
         for (uint32_t s = 0; s < Stage_Count; ++s)
             harnessAppendFormat(&row, ", \"%s\": %.0f", kStageNames[s], r.stages[s] / double(r.runs));
+        // What the last frame's executor did.
+        const PrDrawStats drawn = prDrawFrameStats(r.drawFrame);
+        harnessAppendFormat(&row, ", \"passes\": %u, \"draws\": %u, \"primitives\": %u, \"upload\": %llu",
+            drawn.devicePasses, drawn.deviceDraws, drawn.primitives, (unsigned long long)drawn.uploadBytes);
         HarnessCounts counts{};
         harnessCountsAdd(&counts, "time", cost);
         harnessCountsWrite(&counts, &row);

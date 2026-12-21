@@ -21,6 +21,7 @@ constexpr PrStringView kStatusName[] = {
     "Io",            // PrStatus_Io
     "Lost",          // PrStatus_Lost
     "Cancelled",     // PrStatus_Cancelled
+    "Pending",       // PrStatus_Pending
 };
 
 static_assert(sizeof(kStatusName) == PrStatus_Count * sizeof(PrStringView));

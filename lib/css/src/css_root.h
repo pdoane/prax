@@ -39,8 +39,7 @@ struct CssInlineStyle;
 struct CssComputedDeclarations {
     CssDeclarationBlock block;
     PrCssStyleDeclaration declaration;
-    const void* PR_NULLABLE filler;   // the presentation that filled the block, at `version`
-    uint64_t version;
+    uint64_t version;                 // the version of the presentation that filled the block, or 0 for none
     CssPseudo pseudo;                 // what the style is of; CssPseudo_Count for nothing, which stays empty
 };
 

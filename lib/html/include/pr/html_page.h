@@ -234,9 +234,17 @@ typedef struct PrHtmlHost {
     PrAudioMixer* PR_NULLABLE mixer;
 
     // The renderer that presents the documents. Content that the page draws into, such as canvas bitmaps, lives on the
-    // renderer's device, and the page draws into it with this renderer. If the renderer is null, an iframe's page uses
-    // its parent's renderer, and any other page has no such content. The renderer must outlive the page.
+    // renderer's device, and the page draws into it with this renderer, on the thread that runs the page. If the
+    // renderer is null, an iframe's page uses its parent's renderer, and any other page has no such content. The
+    // renderer must outlive the page.
     PrDrawRenderer* PR_NULLABLE renderer;
+
+    // The renderer that the pages draw content in memory with, such as the pixels of a canvas that a script reads, on a
+    // device that keeps its texels in memory (pr/canvas.h), and the cache on that device that it decodes images into. A
+    // renderer that presents the documents in memory is its own rasterizer. Without one, a page presented on a GPU
+    // reads such content as transparent black. If null, an iframe's page uses its parent's. They must outlive the page.
+    PrDrawRenderer* PR_NULLABLE rasterizer;
+    PrTextureCache* PR_NULLABLE rasterizerTextures;
 
     // The texture cache that the documents' images are drawn from. It must be on the device of the renderer that
     // presents the documents, which is a memory device for a renderer that draws in memory. It must outlive the page.
@@ -494,6 +502,8 @@ PrCssPresentation* PR_NULLABLE prHtmlPagePresentation(PrHtmlPage* page);
 
 // Brings a presentation up to date, as prCssPresentationUpdate does, together with what the browsing context draws in
 // its boxes: the content of the outermost svg elements of a page's presentation. Returns true if anything was laid out.
+// A page's presentation is laid out in the page's layout extent (prHtmlPageLayoutExtent) by a script's query, so a host
+// that passes another extent has the page laid out again at each query and again at its next update.
 bool prHtmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent);
 
 // Returns the time on the host's clock at which the Window's timeline starts (hr-time-3/#sec-time-origin). The

@@ -237,9 +237,9 @@ size_t svgViewEnd(PrStringView text) {
     return 0;
 }
 
-void imageDraw(const SvgImage* image, PrVec2 extent, PrDrawList* list) {
+void imageDraw(const SvgImage* image, PrVec2 extent, PrDrawRecorder* recorder) {
     if (image->background.a > 0)
-        prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, {.color = image->background});
+        svgRect(recorder, PrRect{0, 0, extent.x, extent.y}, {.color = image->background});
     // A root with a width and a height but no viewBox takes them as its viewBox (w3c/svgwg#249), which stretches them
     // to the extent. The root's transform then applies in the extent's space, as it does with a viewBox of its own.
     SvgRootView view = image->view;
@@ -249,12 +249,12 @@ void imageDraw(const SvgImage* image, PrVec2 extent, PrDrawList* list) {
         view.aspect = PrSvgPreserveAspectRatio{PrSvgAlign_None, PrSvgMeetOrSlice_Meet};
     }
     SvgDrawHost host{.view = &view};
-    svgTreeDraw(&image->tree, extent, &host, list);
+    svgTreeDraw(&image->tree, extent, &host, recorder);
 }
 
 // The functions of an image's painter, whose context is the image.
-void painterDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
-    imageDraw(static_cast<const SvgImage*>(context), extent, list);
+void painterDraw(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+    imageDraw(static_cast<const SvgImage*>(context), extent, recorder);
 }
 
 void painterRetain(void* PR_NULLABLE context) {
@@ -362,11 +362,11 @@ PrAffine2 svgImageFitTransform(const SvgImageFit& fit, PrVec2 extent) {
     return svgViewBoxTransform(PrRect{0, 0, fit.layout.x, fit.layout.y}, fit.aspect, extent.x, extent.y);
 }
 
-void svgImageDraw(const SvgImage* image, PrVec2 extent, PrDrawList* list) {
-    imageDraw(image, extent, list);
+void svgImageDraw(const SvgImage* image, PrVec2 extent, PrDrawRecorder* recorder) {
+    imageDraw(image, extent, recorder);
 }
 
-void svgImageDrawRendering(const SvgImage* image, PrRect area, PrDrawList* list) {
+void svgImageDrawRendering(const SvgImage* image, PrRect area, PrDrawRecorder* recorder) {
     SvgRootView view = image->view;
     view.aspect = PrSvgPreserveAspectRatio{PrSvgAlign_None, PrSvgMeetOrSlice_Meet};
     view.clips = !image->overflows;
@@ -375,12 +375,12 @@ void svgImageDrawRendering(const SvgImage* image, PrRect area, PrDrawList* list)
         view.hasViewBox = true;
     }
     PrVec2 extent{prRectWidth(area), prRectHeight(area)};
-    prDrawListPushTransformAffine2(list, prAffine2Translate(PrVec2{area.left, area.top}));
+    svgPushTransform(recorder, prAffine2Translate(PrVec2{area.left, area.top}));
     if (image->background.a > 0)
-        prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, {.color = image->background});
+        svgRect(recorder, PrRect{0, 0, extent.x, extent.y}, {.color = image->background});
     SvgDrawHost host{.view = &view};
-    svgTreeDraw(&image->tree, extent, &host, list);
-    prDrawListPopTransform(list);
+    svgTreeDraw(&image->tree, extent, &host, recorder);
+    prDrawPop(recorder);
 }
 
 void svgImageRetain(const SvgImage* image) {

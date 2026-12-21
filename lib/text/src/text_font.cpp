@@ -16,7 +16,9 @@
 #include "pr/text_font.h"
 
 #include "pr/alloc.h"
+#include "pr/ascii.h"
 #include "pr/atomic.h"
+#include "pr/color_space.h"
 #include "pr/hash.h"
 #include "pr/hash_index.h"
 #include "pr/locale.h"
@@ -44,7 +46,11 @@ constexpr uint32_t kMaxRecordedBytes = 65536;
 struct OrderFace {
     PrFontFace face;                    // holds a reference that the order owns; its ranges are null
     uint32_t rangeStart;
+    uint32_t family;                    // its family's index in Order::families, or kFallback plus a fallback family's
 };
+
+// The bit of OrderFace::family that marks the index of a fallback family.
+constexpr uint32_t kFallback = 0x80000000u;
 
 // A face of a fallback family, matched at the style of the text font. It records the OpenType scripts that its font
 // declares, how well its family suits the text font, and its place among the faces of the order once a cluster has
@@ -97,6 +103,25 @@ struct ClusterChoice {
     uint32_t answer;
 };
 
+// A text font's palette (PrTextPaletteDesc), copied: the rules' families are views of `names`, and their colors views
+// of `colors`.
+struct Palette {
+    RawArray<PrTextPaletteNode> nodes;
+    RawArray<PrTextPaletteValues> values;
+    RawArray<PrRawString> names;
+    RawArray<PrFontPaletteColor> colors;
+};
+
+// The palette of an answer: the family that its font was matched from, and the palette that the text font's palette
+// chooses for it, found the first time it is asked for.
+struct AnswerPalette {
+    PrRawString family;
+    bool found;
+    bool first;                         // the font's first palette, with no color replaced
+    PrFontPalette palette;
+    RawArray<PrFontPaletteColor> colors;
+};
+
 struct TextFont {
     Atomic<uint32_t> references;
     PrFontSet* set;
@@ -114,6 +139,8 @@ struct TextFont {
     uint64_t revision;
 
     RawArray<PrFontVariation> variations;  // which each font answered with takes, after the values of its face
+    Palette palette;
+    RawArray<AnswerPalette> palettes;      // by answer
 
     // The questions answered since the table was last emptied.
     KeyIndex choices;
@@ -180,11 +207,12 @@ PrFontFace faceAt(const Order& o, const OrderFace& face) {
     return out;
 }
 
-// Returns the face, with a reference to its font and a copy of its ranges in the order.
-OrderFace keep(Order& o, const PrFontFace& face) {
+// Returns the face of the family `family` (OrderFace::family), with a reference to its font and a copy of its ranges in
+// the order.
+OrderFace keep(Order& o, const PrFontFace& face, uint32_t family) {
     if (face.font != nullptr)
         prFontRetain(face.font);
-    OrderFace kept{face, o.ranges.count};
+    OrderFace kept{face, o.ranges.count, family};
     kept.face.ranges = nullptr;
     if (face.rangeCount != 0)
         o.ranges.append(face.ranges, face.rangeCount);
@@ -198,7 +226,7 @@ bool matchNextFamily(TextFont& t, Order& o) {
     prFontMatchClear(t.match);
     prFontSetMatch(t.set, o.families.data[o.familiesMatched++], &t.style, t.match);
     for (uint32_t k = 0; k < prFontMatchFaceCount(t.match); ++k)
-        o.faces.push(keep(o, prFontMatchFace(t.match, k)));
+        o.faces.push(keep(o, prFontMatchFace(t.match, k), o.familiesMatched - 1));
     o.requested = o.faces.count;
     if (o.familiesMatched <= t.listed.count)
         o.listed = o.faces.count;
@@ -230,7 +258,7 @@ void matchFallback(TextFont& t, Order& o) {
             if (matched.font == nullptr)
                 continue;
             FallbackFace face{
-                .face = keep(o, matched),
+                .face = keep(o, matched, kFallback | i),
                 .scriptStart = o.fallbackScripts.count,
                 .rank = rank,
                 .index = kPrTextMatchNone,
@@ -509,6 +537,16 @@ uint32_t answerOf(TextFont& t, uint32_t at) {
     }
     prFontRetain(font);
     t.bases.push(font);
+    // The family that the font was matched from, by its name, which a generic family takes from the set.
+    uint32_t family = t.order.faces.data[at].family;
+    PrStringView name{};
+    if ((family & kFallback) != 0) {
+        name = prFontSetFallbackFamily(t.set, family & ~kFallback).family;
+    } else {
+        const PrFontFamily& listed = t.order.families.data[family];
+        name = listed.generic != PrFontGeneric_None ? prFontSetGenericFamily(t.set, listed.generic) : listed.name;
+    }
+    t.palettes.push(AnswerPalette{.family = prRawStringCopy(name)});
     if (t.variations.count != 0) {
         PrFontDerivation derivation = prFontDerivationDefault();
         derivation.variations = t.variations.data;
@@ -555,9 +593,12 @@ void forgetAnswers(TextFont& t) {
     for (uint32_t i = 0; i < t.table.count; ++i) {
         prFontRelease(t.table.data[i]);
         prFontRelease(t.bases.data[i]);
+        prRawStringReset(&t.palettes.data[i].family);
+        t.palettes.data[i].colors.reset();
     }
     t.table.clear();
     t.bases.clear();
+    t.palettes.clear();
     t.choices.clear();
     t.chosen.clear();
     t.clusterIndex.clear();
@@ -599,6 +640,101 @@ bool replays(TextFont& t, Order& fresh) {
     return !t.firstAsked || fontAt(fresh, firstFace(t, fresh)) == tableFont(t, t.firstAnswer);
 }
 
+// The deepest that mixes of palettes nest.
+constexpr uint32_t kMaxPaletteDepth = 8;
+
+// Returns `color`, straight sRGB, mixed with `other` by `amount` in `space`, the hue the way `hue` takes, with its
+// components premultiplied but for the hue.
+PrColor mixColors(PrColor color, PrColor other, float amount, PrColorSpace space, PrColorHueMethod hue) {
+    const double from[2][3] = {
+        {double(color.r), double(color.g), double(color.b)}, {double(other.r), double(other.g), double(other.b)},
+    };
+    double in[2][3];
+    for (uint32_t k = 0; k < 2; ++k)
+        prColorConvert(PrColorSpace_Srgb, space, from[k], in[k]);
+    double t = double(amount);
+    double alphas[2] = {double(color.a), double(other.a)};
+    double alpha = alphas[0] + (alphas[1] - alphas[0]) * t;
+    uint32_t hued = prColorSpaceHueChannel(space);
+    double out[3];
+    for (uint32_t c = 0; c < 3; ++c) {
+        if (c == hued) {
+            double d = in[1][c] - in[0][c];
+            if (hue == PrColorHueMethod_Shorter)
+                d = d > 180 ? d - 360 : d < -180 ? d + 360 : d;
+            else if (hue == PrColorHueMethod_Longer)
+                d = d > 0 && d < 180 ? d - 360 : d > -180 && d <= 0 ? d + 360 : d;
+            else if (hue == PrColorHueMethod_Increasing)
+                d = d < 0 ? d + 360 : d;
+            else
+                d = d > 0 ? d - 360 : d;
+            out[c] = prColorHue(in[0][c] + d * t);
+            continue;
+        }
+        double a = in[0][c] * alphas[0];
+        double b = in[1][c] * alphas[1];
+        out[c] = alpha > 0 ? (a + (b - a) * t) / alpha : in[0][c] + (in[1][c] - in[0][c]) * t;
+    }
+    double srgb[3];
+    prColorConvert(space, PrColorSpace_Srgb, out, srgb);
+    return PrColor{float(srgb[0]), float(srgb[1]), float(srgb[2]), float(alpha)};
+}
+
+// Finds the palette that node `node` of the text font's palette chooses for `font`, matched from `family`: writes its
+// index to `index`, and the colors that replace its entries to `colors`, each for an entry that the font has.
+void choosePalette(const TextFont& t, uint32_t node, const PrFont* font, PrStringView family, uint32_t depth,
+        uint32_t* index, RawArray<PrFontPaletteColor>& colors) {
+    *index = 0;
+    const Palette& p = t.palette;
+    if (node >= p.nodes.count || depth > kMaxPaletteDepth)
+        return;
+    const PrTextPaletteNode& n = p.nodes.data[node];
+    uint32_t entries = prFontPaletteEntryCount(font);
+    auto base = [&](PrTextPaletteKind kind, uint32_t palette) {
+        if (kind == PrTextPaletteKind_Light)
+            return prFontPaletteSelect(font, PrFontPaletteFlag_Light);
+        if (kind == PrTextPaletteKind_Dark)
+            return prFontPaletteSelect(font, PrFontPaletteFlag_Dark);
+        return kind == PrTextPaletteKind_Index ? palette : 0u;
+    };
+    switch (n.kind) {
+        case PrTextPaletteKind_Values:
+            for (uint32_t i = n.first; i < n.first + n.count && i < p.values.count; ++i) {
+                const PrTextPaletteValues& v = p.values.data[i];
+                if (!prAsciiEqualsFold(v.family, family))
+                    continue;
+                *index = base(v.base, v.index);
+                for (uint32_t k = 0; k < v.colorCount; ++k) {
+                    if (v.colors[k].index < entries)
+                        colors.push(v.colors[k]);
+                }
+                return;
+            }
+            return;
+        case PrTextPaletteKind_Mix: {
+            uint32_t indices[2] = {};
+            RawArray<PrFontPaletteColor> sides[2];
+            choosePalette(t, n.first, font, family, depth + 1, &indices[0], sides[0]);
+            choosePalette(t, n.count, font, family, depth + 1, &indices[1], sides[1]);
+            PrFontPalette palettes[2];
+            for (uint32_t k = 0; k < 2; ++k)
+                palettes[k] = PrFontPalette{indices[k], sides[k].data, sides[k].count};
+            // Each entry of the font's palettes, mixed.
+            for (uint32_t e = 0; e < entries; ++e) {
+                PrColor a = prFontPaletteEntry(font, &palettes[0], e);
+                PrColor b = prFontPaletteEntry(font, &palettes[1], e);
+                colors.push(PrFontPaletteColor{e, mixColors(a, b, n.amount, n.space, n.hue)});
+            }
+            sides[0].reset();
+            sides[1].reset();
+            return;
+        }
+        default:
+            *index = base(n.kind, n.first);
+            return;
+    }
+}
+
 } // namespace
 } // namespace pr_impl
 
@@ -617,6 +753,25 @@ PrTextFont* prTextFontCreate(const PrTextFontDesc* desc) {
     t->match = prFontMatchCreate();
     if (desc->variationCount != 0)
         t->variations.append(desc->variations, desc->variationCount);
+    if (desc->palette != nullptr && desc->palette->nodeCount != 0) {
+        const PrTextPaletteDesc& d = *desc->palette;
+        Palette& p = t->palette;
+        p.nodes.append(d.nodes, d.nodeCount);
+        // The rules' families and colors are copied first, and viewed once their arrays no longer grow.
+        for (uint32_t i = 0; i < d.valueCount; ++i) {
+            p.names.push(prRawStringCopy(d.values[i].family));
+            if (d.values[i].colorCount != 0)
+                p.colors.append(d.values[i].colors, d.values[i].colorCount);
+        }
+        uint32_t color = 0;
+        for (uint32_t i = 0; i < d.valueCount; ++i) {
+            PrTextPaletteValues v = d.values[i];
+            v.family = prRawStringView(&p.names.data[i]);
+            v.colors = v.colorCount != 0 ? p.colors.data + color : nullptr;
+            color += v.colorCount;
+            p.values.push(v);
+        }
+    }
     for (uint32_t i = 0; i < desc->familyCount; ++i)
         t->listedNames.push(prRawStringCopy(desc->families[i].name));
     for (uint32_t i = 0; i < desc->familyCount; ++i)
@@ -640,7 +795,12 @@ void prTextFontRelease(PrTextFont* PR_NULLABLE font) {
     font->listed.reset();
     font->table.reset();
     font->bases.reset();
+    font->palettes.reset();
     font->variations.reset();
+    font->palette.nodes.reset();
+    font->palette.values.reset();
+    stringsReset(&font->palette.names);
+    font->palette.colors.reset();
     font->choices.reset();
     font->chosen.reset();
     font->clusterIndex.reset();
@@ -696,6 +856,22 @@ uint32_t prTextFontMatchCount(const PrTextFont* font) {
 const PrFont* prTextFontMatchedFont(const PrTextFont* font, uint32_t index) {
     PR_ASSERT(index < font->table.count);
     return font->table.data[index];
+}
+
+const PrFontPalette* PR_NULLABLE prTextFontMatchedPalette(PrTextFont* font, uint32_t index) {
+    PR_ASSERT(index < font->table.count);
+    AnswerPalette& answer = font->palettes.data[index];
+    if (!answer.found) {
+        answer.found = true;
+        uint32_t palette = 0;
+        if (font->palette.nodes.count != 0) {
+            choosePalette(*font, 0, font->table.data[index], prRawStringView(&answer.family), 0, &palette,
+                answer.colors);
+        }
+        answer.first = palette == 0 && answer.colors.count == 0;
+        answer.palette = PrFontPalette{palette, answer.colors.data, answer.colors.count};
+    }
+    return answer.first ? nullptr : &answer.palette;
 }
 
 uint32_t prTextFontFirst(PrTextFont* font) {

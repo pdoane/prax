@@ -23,13 +23,12 @@
 // window's size.
 //
 // The page runs on the window's thread. Before each frame, the stream delivers the pieces that its rate allows, the
-// page runs its due tasks, and the view's compositor records the page into a draw list (prLayoutCompositorPlay) for the
-// pane that the last frame laid out. The pane is a replaced element whose painter embeds that list.
+// page runs its due tasks, and the view's compositor plays the page (prLayoutCompositorPlay) for the pane that the last
+// frame laid out. The pane is a replaced element whose painter embeds that play.
 //
 // main() runs the platform's application. Its callbacks create the window and what it renders with: the GPU device, the
-// texture cache that the page's and the controls' images realize in, the decoder of SVG and bitmap glyphs such as
-// emoji, the layout tree and compositor, the UI context and the kit of the controls, and the fonts that the example
-// carries.
+// texture cache that the page's and the controls' images realize in, the decoders of glyphs such as emoji, the layout
+// tree and compositor, the UI context and the kit of the controls, and the fonts that the example carries.
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -46,7 +45,8 @@
 #include "pr/css_view.h"
 #include "pr/dom.h"
 #include "pr/draw_display.h"
-#include "pr/draw_list.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
@@ -87,7 +87,6 @@
 #include "pr/print.h"
 #include "pr/resource_select.h"
 #include "pr/string.h"
-#include "pr/svg_glyph.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
 #include "pr/text_font.h"
@@ -543,7 +542,7 @@ struct Stream {
     bool follow = true;
     double scrollBy = 0;
 
-    PrDrawList* recorded = nullptr; // the page as the last frame recorded it, frozen
+    const PrDrawPicture* recorded = nullptr; // the page as the last frame played it
     PrAppDisplay display = prAppDisplayDefault();
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
 };
@@ -724,7 +723,7 @@ void closeStream(Stream& s) {
     s.page = nullptr;
     prMarkdownDestroy(s.mirror);
     s.mirror = nullptr;
-    prDrawListRelease(s.recorded);
+    prDrawPictureRelease(s.recorded);
     s.recorded = nullptr;
 }
 
@@ -1022,30 +1021,34 @@ void advance(Stream& s, double delta) {
         PrCssScrollToOptions end{.hasTop = true, .top = 1e9};
         prHtmlWindowScroll(window, &end);
     }
-    PrDrawList* recorded = prDrawListCreate();
     prHtmlViewFlush(s.view);
-    prLayoutCompositorPlay(s.compositor, 0, prAffine2Identity(), recorded);
-    prDrawListFreeze(recorded);
-    prDrawListRelease(s.recorded);
-    s.recorded = recorded;
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
+    prLayoutCompositorPlay(s.compositor, 0, prAffine2Identity(), player, &play);
+    prDrawPictureRelease(s.recorded);
+    s.recorded = play.picture;
+    if (s.recorded != nullptr)
+        prDrawPictureRetain(s.recorded);
+    prLayoutPlayerDestroy(player);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The controls
 
-// Draws the page that the context, a frozen draw list, holds, clipped to the pane.
-void paintPage(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
-    prDrawListPushClipRect(list, PrRect{0, 0, extent.x, extent.y}, PrDrawEdges_Aliased);
-    prDrawListEmbed(list, static_cast<PrDrawList*>(context), PrDVec2{0, 0});
-    prDrawListPopClip(list);
+// Draws the page that the context, a picture, holds, clipped to the pane.
+void paintPage(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+    PrDrawClip clip{.geometry = prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}), .edges = PrDrawEdges_Aliased};
+    prDrawPushClip(recorder, clip);
+    prDrawEmbed(recorder, static_cast<const PrDrawPicture*>(context), PrDVec2{0, 0});
+    prDrawPop(recorder);
 }
 
 void retainPage(void* PR_NULLABLE context) {
-    prDrawListRetain(static_cast<PrDrawList*>(context));
+    prDrawPictureRetain(static_cast<const PrDrawPicture*>(context));
 }
 
 void releasePage(void* PR_NULLABLE context) {
-    prDrawListRelease(static_cast<PrDrawList*>(context));
+    prDrawPictureRelease(static_cast<const PrDrawPicture*>(context));
 }
 
 // Returns the status line: what has been delivered, and what the last piece changed.
@@ -1172,7 +1175,7 @@ void buildApp(void* context, PrKit* kit, PrLayoutNode root) {
         if (s.recorded != nullptr && !isImage(s.sample)) {
             content.kind = PrLayoutContentKind_Painter;
             content.painter = PrLayoutPainter{
-                .context = s.recorded,
+                .context = const_cast<PrDrawPicture*>(s.recorded),
                 .paint = paintPage,
                 .retain = retainPage,
                 .release = releasePage,
@@ -1204,7 +1207,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
 };
 
 // The example's stream, and everything that start composes for its window. `pool` creates the GPU device, so that the
@@ -1233,11 +1236,11 @@ struct Example {
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrTextureCache* textures = nullptr;
-    PrDrawGlyphDecoder* glyphs = nullptr;
+    PrDrawGlyphDecoderSet* glyphs = nullptr;
     Gpu gpu;
 };
 
@@ -1256,7 +1259,7 @@ void fail(Example& e, PrStringView message) {
 void closeGpu(Example& e) {
     if (e.textures != nullptr)
         prTextureCacheSetDevice(e.textures, nullptr);
-    prDrawPresenterDestroy(e.gpu.presenter);
+    prDrawDisplayPresenterDestroy(e.gpu.presenter);
     prDrawDisplayDestroy(e.gpu.display);
     prDrawRendererDestroy(e.gpu.renderer);
     prGpuDeviceDestroy(e.gpu.device);
@@ -1293,21 +1296,22 @@ bool openGpu(Example& e) {
         return true;
     if (gpu.renderer == nullptr) {
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-        options.glyphDecoder = e.glyphs;
-        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+        options.glyphDecoders = e.glyphs;
+        PrStatus created = prDrawRendererCreateForDevice(gpu.device, &options, &gpu.renderer);
+        if (created != PrStatus_Ok) {
             fail(e, "the GPU device has no renderer");
             return false;
         }
         gpu.display = prDrawDisplayCreate(gpu.device);
         prTextureCacheSetDevice(e.textures, gpu.device);
     }
-    PrDrawPresenterDesc desc{
+    PrDrawDisplayPresenterDesc desc{
         .renderer = gpu.renderer,
         .display = gpu.display,
         .surface = prAppWindowSurface(e.window),
         .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
     };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrStatus status = prDrawDisplayPresenterCreate(&desc, &gpu.presenter);
     if (status == PrStatus_NotSupported)
         fail(e, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -1342,7 +1346,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (!openGpu(e))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(e.gpu.presenter);
+    prDrawDisplayPresenterWait(e.gpu.presenter);
     prTextureCacheSetTime(e.textures, f->time);
     beginFrame(e, f);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
@@ -1350,20 +1354,25 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (needsFrame(e))
         prUiRequestFrame(e.ui);
     float ratio = f->display.pixelRatio;
-    prDrawListClear(e.list);
-    PrColor16 canvas = prLayoutCompositorPlay(e.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), e.list);
-    PrDrawPresentDesc present{
-        .list = e.list,
+    PrDrawPlay play{};
+    PrColor16 canvas = prLayoutCompositorPlay(e.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), e.player, &play);
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(e.gpu.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(e.gpu.presenter, &present);
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(e.textures);
     PrAppOutput output = prUiOutput(e.ui);
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(e.textures));
+    // A frame whose pipelines compile shows the frame before, and the window asks for another.
+    if (presented == PrStatus_Pending) {
+        output.wantsFrame = true;
+        output.settling = true;
+    }
     return output;
 }
 
@@ -1396,9 +1405,9 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* ev) {
 
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
-    PrDrawPresenter* presenter = static_cast<Example*>(context)->gpu.presenter;
+    PrDrawDisplayPresenter* presenter = static_cast<Example*>(context)->gpu.presenter;
     if (presenter != nullptr)
-        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -1473,7 +1482,11 @@ bool start(void* context, PrApp* app) {
         e.mixer = e.audioOutput != nullptr ? prAudioMixerCreate(e.audioOutput) : nullptr;
         e.stream.mixer = e.mixer;
     }
-    e.glyphs = prSvgGlyphDecoderCreate(e.images, e.compress, e.textures);
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(e.compress, e.textures),
+        prDrawGlyphBitmapCreate(e.images, e.textures),
+    };
+    e.glyphs = prDrawGlyphDecoderSetCreate(decoders, 2);
     e.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_Complete};
     if (prFontBundleInstall(e.fonts, e.resources, bundles, uint32_t(countOf(bundles))) == 0) {
@@ -1487,7 +1500,7 @@ bool start(void* context, PrApp* app) {
     // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
     PrLayoutCompositorDesc compositorDesc{.clock = e.clock, .canvasFilled = true};
     e.compositor = prLayoutCompositorCreate(&compositorDesc);
-    e.list = prDrawListCreate();
+    e.player = prLayoutPlayerCreate();
     PrUiDesc uiDesc{.tree = e.tree, .compositor = e.compositor};
     e.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, e.fonts);
@@ -1534,12 +1547,12 @@ void shutdown(void* context, PrApp*) {
     prTextFontRelease(e.stream.font);
     prKitDestroy(e.kit);
     prUiDestroy(e.ui);
-    prDrawListRelease(e.list);
+    prLayoutPlayerDestroy(e.player);
     prLayoutCompositorDestroy(e.compositor);
     prLayoutTreeDestroy(e.tree);
     prTextShaperDestroy(e.shaper);
     prFontSetDestroy(e.fonts);
-    prDrawGlyphDecoderDestroy(e.glyphs);
+    prDrawGlyphDecoderSetDestroy(e.glyphs);
     prTextureCacheDestroy(e.textures);
     e.textures = nullptr;
     closeGpu(e);

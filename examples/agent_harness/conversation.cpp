@@ -2,6 +2,7 @@
 
 #include "pr/app_shell.h"
 #include "pr/ascii.h"
+#include "pr/atomic.h"
 #include "pr/callback.h"
 #include "pr/count_of.h"
 #include "pr/css.h"
@@ -102,8 +103,7 @@ uint64_t textSignature(PartKind part, BlockKind block, PrStringView text) {
 // What a show is given. A show whose inputs hash the same as the last one's changes nothing.
 PR_NO_PADDING_BEGIN
 struct ShowInputs {
-    uint64_t transcript;        // the address of the transcript
-    uint64_t revision;          // its revision
+    uint64_t revision;          // the transcript's revision, which names the transcript too
     uint64_t theme;             // the theme generation
     uint64_t lastUnsent;        // the hash of the newest reply that the composer sent, or 0 for none
     uint32_t unsent;            // the number of replies that the composer sent
@@ -340,7 +340,10 @@ PrDomElement* decorated(PrDomElement* element, PrStringView className, PrStringV
 // The page
 
 Conversation::Conversation() : display(prAppDisplayDefault()), preferences(prAppUserPreferencesDefault()),
-        json(prJsonCreate()) {}
+        json(prJsonCreate()) {
+    static Atomic<uint64_t> embeds;
+    embed = embeds.fetchAddRelaxed(1) + 1;
+}
 
 Conversation::~Conversation() {
     stop();
@@ -396,14 +399,16 @@ void Conversation::closePage() {
     font = nullptr;
     shaper = nullptr;
     renderer = nullptr;
+    rasterizer = nullptr;
 }
 
 void Conversation::openPage(PrTextFont* textFont, PrTextShaper* textShaper, PrDrawRenderer* PR_NULLABLE drawRenderer,
-        PrLayoutCompositor* PR_NULLABLE windowCompositor) {
+        PrDrawRenderer* PR_NULLABLE memoryRenderer, PrLayoutCompositor* PR_NULLABLE windowCompositor) {
     destroyPage();
     font = textFont;
     shaper = textShaper;
     renderer = drawRenderer;
+    rasterizer = memoryRenderer;
     compositor = windowCompositor;
     makePage();
 }
@@ -431,6 +436,7 @@ void Conversation::makePage() {
     host.font = font;
     host.shaper = shaper;
     host.renderer = renderer;
+    host.rasterizer = rasterizer;
     host.fetcher = network;
     // The page runs no script. Its iframes, the visuals, run theirs in the engine, as far as their sandbox allows.
     host.frame = frameHost;
@@ -481,8 +487,7 @@ void Conversation::makePage() {
         own = prLayoutCompositorCreate(&compositorDesc);
         compositor = own;
     }
-    uint64_t embed = compositor != own ? uint64_t(uintptr_t(this)) : 0;
-    PrHtmlViewDesc desc{.page = page, .compositor = compositor, .embed = embed};
+    PrHtmlViewDesc desc{.page = page, .compositor = compositor, .embed = compositor != own ? embed : 0};
     view = prHtmlViewCreate(&desc);
     prHtmlViewSetDisplay(view, &display);
     prHtmlViewSetUserPreferences(view, &preferences);
@@ -577,7 +582,7 @@ PrLayoutNode Conversation::place(PrKit* kit, PrLayoutNode parent, PrUiKey key) {
     prKitPlace(kit, node, fill);
     // The slot shows what the view commits for the conversation's embed. The page's viewport is the slot's box as the
     // last layout placed it, and the page commits what it shows now.
-    PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = uint64_t(uintptr_t(this))};
+    PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = embed};
     prLayoutTreeFrameSetContent(kit->tree, node, &content);
     if (view != nullptr) {
         PrRect box = prLayoutRectToPx(prLayoutNodeBounds(kit->tree, node, PrLayoutCoordinates_Viewport));
@@ -625,10 +630,12 @@ float Conversation::measure(float width) {
     return root != nullptr ? float(prCssElementScrollHeight(root)) : 0.0f;
 }
 
-void Conversation::paint(PrVec2 extent, PrDrawList* list) {
+PrDrawPlay Conversation::paint(PrVec2 extent, PrLayoutPlayer* player) {
     prHtmlViewSetViewport(view, extent);
     prHtmlViewFlush(view);
-    prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
+    PrDrawPlay play{};
+    prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
+    return play;
 }
 
 void Conversation::scrollTo(double top) {
@@ -1072,7 +1079,6 @@ void Conversation::show(const ConversationModel& next) {
     const Transcript& t = *next.transcript;
     // The plan as the newest of its calls has left it, and the newest entry that the user typed.
     ShowInputs inputs{
-        .transcript = uint64_t(uintptr_t(&t)),
         .revision = t.revision,
         .theme = themeGeneration,
         .lastUnsent = next.unsent.isEmpty() ? 0 : prHashString(next.unsent.last(), 0),

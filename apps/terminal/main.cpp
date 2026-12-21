@@ -4,7 +4,7 @@
 // - the host, which serves the app's commands to automation, and through which the windows open (pr/app_host.h);
 // - the model (apps/terminal/terminal_app.h), whose windows they open and close (TerminalHost);
 // - the GPU device, renderer and display shader that every window shares;
-// - a texture cache for the programs' images and for SVG and bitmap glyphs such as emoji;
+// - a texture cache for the programs' images and for color glyphs such as emoji;
 // - the fonts, whose monospace face the terminals use.
 //
 // Each window has its own layout tree, compositor, UI context and kit, and shows its menus and popups in separate
@@ -27,7 +27,8 @@
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
 #include "pr/draw_glyph.h"
-#include "pr/draw_list.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file_select.h"
@@ -47,7 +48,6 @@
 #include "pr/print.h"
 #include "pr/resource_select.h"
 #include "pr/string_ops.h"
-#include "pr/svg_glyph.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -87,10 +87,10 @@ struct Window {
     PrAppWindow* PR_NULLABLE window = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
     PrVec2 extent{};                // the viewport extent of the last frame, in px
     bool framed = false;
     bool closing = false;
@@ -115,7 +115,7 @@ struct Terminal {
     PrFontSystem* PR_NULLABLE system = nullptr;
     PrTextShaper* shaper = nullptr;
     PrTextureCache* textures = nullptr;
-    PrDrawGlyphDecoder* glyphs = nullptr;
+    PrDrawGlyphDecoderSet* glyphs = nullptr;
     Array<Window*> windows;
     Gpu gpu;
     bool stopping = false;
@@ -141,7 +141,7 @@ void closeGpu(Terminal& t) {
     prTextureCacheSetDevice(t.textures, nullptr);
     for (Window* w : t.windows) {
         prUiSetRenderer(w->ui, nullptr, nullptr);
-        prDrawPresenterDestroy(w->presenter);
+        prDrawDisplayPresenterDestroy(w->presenter);
         w->presenter = nullptr;
     }
     prDrawDisplayDestroy(t.gpu.display);
@@ -178,8 +178,9 @@ bool openGpu(Terminal& t) {
         return false;
     if (gpu.renderer == nullptr) {
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-        options.glyphDecoder = t.glyphs;
-        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+        options.glyphDecoders = t.glyphs;
+        PrStatus created = prDrawRendererCreateForDevice(gpu.device, &options, &gpu.renderer);
+        if (created != PrStatus_Ok) {
             fail(t, "the GPU device has no renderer");
             return false;
         }
@@ -195,13 +196,13 @@ bool openPresenter(Terminal& t, Window& w) {
     if (!openGpu(t))
         return false;
     if (w.presenter == nullptr) {
-        PrDrawPresenterDesc desc{
+        PrDrawDisplayPresenterDesc desc{
             .renderer = t.gpu.renderer,
             .display = t.gpu.display,
             .surface = prAppWindowSurface(w.window),
             .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
         };
-        PrStatus status = prDrawPresenterCreate(&desc, &w.presenter);
+        PrStatus status = prDrawDisplayPresenterCreate(&desc, &w.presenter);
         if (status == PrStatus_NotSupported)
             fail(t, "the GPU device cannot render to the window");
         if (status != PrStatus_Ok)
@@ -223,9 +224,9 @@ void reapWindows(Terminal& t) {
         closeWindow(w->model);
         prKitDestroy(w->kit);
         prUiDestroy(w->ui);
-        prDrawPresenterDestroy(w->presenter);
+        prDrawDisplayPresenterDestroy(w->presenter);
         prAppWindowDestroy(w->window);
-        prDrawListRelease(w->list);
+        prLayoutPlayerDestroy(w->player);
         prLayoutCompositorDestroy(w->compositor);
         prLayoutTreeDestroy(w->tree);
         destroy(w);
@@ -265,26 +266,31 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (w.closing || !openPresenter(t, w))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(w.presenter);
+    prDrawDisplayPresenterWait(w.presenter);
     beginWindowFrame(t, w, f->time);
     prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
     w.extent = f->extent;
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
     float ratio = f->display.pixelRatio;
-    prDrawListClear(w.list);
-    PrColor16 canvas = prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), w.list);
-    PrDrawPresentDesc present{
-        .list = w.list,
+    PrDrawPlay play{};
+    PrColor16 canvas = prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), w.player, &play);
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(w.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(w.presenter, &present);
     PrAppOutput output = prUiOutput(w.ui);
     // An animated image changes at a known time, so the window requests a frame for then.
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(t.textures));
     reapWindows(t);
+    // A frame whose pipelines compile shows the frame before, and the window asks for another.
+    if (presented == PrStatus_Pending) {
+        output.wantsFrame = true;
+        output.settling = true;
+    }
     return output;
 }
 
@@ -292,7 +298,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Window& w = windowOf(context);
     if (w.presenter != nullptr)
-        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(w.presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -326,7 +332,7 @@ TerminalWindow* PR_NULLABLE openTerminalWindow(void* PR_NULLABLE context,
     // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
     PrLayoutCompositorDesc compositorDesc{.clock = t.clock, .canvasFilled = true};
     w->compositor = prLayoutCompositorCreate(&compositorDesc);
-    w->list = prDrawListCreate();
+    w->player = prLayoutPlayerCreate();
     PrUiDesc uiDesc{.tree = w->tree, .compositor = w->compositor};
     w->ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, t.fonts);
@@ -345,7 +351,7 @@ TerminalWindow* PR_NULLABLE openTerminalWindow(void* PR_NULLABLE context,
     if (prAppWindowCreate(t.app, &desc, &w->window) != PrStatus_Ok) {
         prKitDestroy(w->kit);
         prUiDestroy(w->ui);
-        prDrawListRelease(w->list);
+        prLayoutPlayerDestroy(w->player);
         prLayoutCompositorDestroy(w->compositor);
         prLayoutTreeDestroy(w->tree);
         destroy(w);
@@ -373,9 +379,9 @@ void closeTerminalWindow(void* PR_NULLABLE context, TerminalWindow& model) {
     }
 }
 
-// Creates the file system and the resources, the pool, the texture cache, the codecs and the decoder of SVG and bitmap
-// glyphs, the host, the fonts, the shaper and the model, and opens the first window with one tab. The window's first
-// frame creates the GPU device.
+// Creates the file system and the resources, the pool, the texture cache, the codecs and the glyph decoders, the host,
+// the fonts, the shaper and the model, and opens the first window with one tab. The window's first frame creates the
+// GPU device.
 bool start(void* context, PrApp* app) {
     Terminal& t = terminalOf(context);
     t.app = app;
@@ -405,7 +411,11 @@ bool start(void* context, PrApp* app) {
     t.compress = prCompressCodecSetCreate(&deflate, 1);
     PrImageCodec* png = prImagePngCreate(t.compress);
     t.images = prImageCodecSetCreate(&png, 1);
-    t.glyphs = prSvgGlyphDecoderCreate(t.images, t.compress, t.textures);
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(t.compress, t.textures),
+        prDrawGlyphBitmapCreate(t.images, t.textures),
+    };
+    t.glyphs = prDrawGlyphDecoderSetCreate(decoders, 2);
     t.commands = prCommandRegistryCreate();
     t.net = prAppHostAutomationRequested() ? prNetCreate(PrNetBackend_Default, t.clock) : nullptr;
     PrAppHostDesc hostDesc{
@@ -482,7 +492,7 @@ void shutdown(void* context, PrApp*) {
     prAppHostDestroy(t.host);
     prNetDestroy(t.net);
     prCommandRegistryDestroy(t.commands);
-    prDrawGlyphDecoderDestroy(t.glyphs);
+    prDrawGlyphDecoderSetDestroy(t.glyphs);
     prTextureCacheDestroy(t.textures);
     prImageCodecSetDestroy(t.images);
     prCompressCodecSetDestroy(t.compress);

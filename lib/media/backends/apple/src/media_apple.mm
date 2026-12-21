@@ -310,13 +310,36 @@ void surfaceRead(void* PR_NULLABLE context, PrTextureRead* read) {
     PrGpuTextureDesc desc = prGpuTextureDesc2d(picture.format, picture.extent, PrGpuTextureUsageFlag_Sampled);
     PrGpuTexture texture{};
     PrStatus status = PrStatus_NotSupported;
-    if (prGpuDeviceAdoptsTexture(device, PrGpuNativeTextureKind_IoSurface))
+    if (prGpuDeviceAdoptsTexture(device, PrGpuNativeTextureKind_IoSurface)) {
         status = prGpuTextureAdopt(device, &native, &desc, releaseBuffer, buffer, &texture);
+        if (status == PrStatus_Ok)
+            CVPixelBufferRetain(buffer);
+    } else if (prGpuDeviceSupportsFormat(device, picture.format, PrGpuTextureUsageFlag_Sampled)) {
+        // A device that holds the format but adopts no IOSurface, as a memory device does, takes the planes' samples.
+        status = prGpuTextureCreate(device, &desc, &texture);
+        bool locked = status == PrStatus_Ok &&
+            CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess;
+        if (locked) {
+            for (uint8_t plane = 0; plane < 2; ++plane) {
+                PrUVec2 extent{
+                    uint32_t(CVPixelBufferGetWidthOfPlane(buffer, plane)),
+                    uint32_t(CVPixelBufferGetHeightOfPlane(buffer, plane)),
+                };
+                PrGpuTextureRegion region = prGpuTextureRegion2d(PrUVec2{0, 0}, extent);
+                region.plane = plane;
+                uint32_t row = uint32_t(CVPixelBufferGetBytesPerRowOfPlane(buffer, plane));
+                prGpuTextureUpload(device, texture, &region, CVPixelBufferGetBaseAddressOfPlane(buffer, plane), row, 0);
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+        } else if (status == PrStatus_Ok) {
+            prGpuTextureRelease(device, texture);
+            status = PrStatus_NotSupported;
+        }
+    }
     if (status != PrStatus_Ok) {
         prTextureReadComplete(read, status);
         return;
     }
-    CVPixelBufferRetain(buffer);
     prTextureReadCompleteTexture(read, texture);
 }
 

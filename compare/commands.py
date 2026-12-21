@@ -14,8 +14,8 @@ USAGE = {
     and installs Prax as a consumer takes it, builds the domain's programs against the installed package, and runs them.
     With no domain, every domain runs that need not be named. Engines compare on cycles, which suit a machine that
     runs nothing else, or with --instructions on instructions, which suit a busy one (compare/speed.py). `list` names
-    the domains. --build builds every domain's programs and runs
-    nothing, as the scheduled check of CI does""",
+    the domains. --build builds every domain's programs and runs only the checks of the domains that have one, which
+    read nothing but the tree, as the scheduled check of CI does""",
 }
 
 
@@ -33,12 +33,22 @@ def compare(argv):
     if argv[:1] == ["--build"]:
         build.build([target for domain in registry.DOMAINS for target in domain.targets],
                     [target for domain in registry.DOMAINS for target in domain.prax])
+        ok = True
+        for domain in registry.DOMAINS:
+            if domain.check is not None:
+                print("=== %s check" % domain.name)
+                ok = domain.check() and ok
+        if not ok:
+            sys.exit(1)
         return
     if argv and argv[0] not in registry.BY_NAME:
         dev.fail("no domain named %s; one of: %s" % (argv[0], " ".join(registry.BY_NAME)))
     domains = [registry.BY_NAME[argv[0]]] if argv else [domain for domain in registry.DOMAINS if not domain.named]
     from tools.fetch import checkouts
-    checkouts.fetch(*sorted({name for domain in domains for name in domain.fetch}))
+    # The captured pages roll forward only when asked (./dev.sh pages roll), so a comparison takes them only if there
+    # are none, as a benchmark does.
+    for name in sorted({name for domain in domains for name in domain.fetch}):
+        checkouts.fetch(name, pages_args=("--if-empty",))
     build.build([target for domain in domains for target in domain.targets],
                 [target for domain in domains for target in domain.prax])
     ok = True

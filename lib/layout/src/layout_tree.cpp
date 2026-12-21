@@ -5,7 +5,6 @@
 
 #include "pr/alloc.h"
 #include "pr/bitset.h"
-#include "pr/draw_list.h"
 #include "pr/mem.h"
 #include "pr/memory.h"
 #include "pr/raw_string.h"
@@ -18,6 +17,7 @@
 #include "layout/src/layout_box.h"
 #include "layout/src/layout_fragmentation.h"
 #include "layout/src/layout_intrinsic.h"
+#include "layout/src/layout_scene.h"
 #include "layout/src/layout_shaping.h"
 
 namespace pr_impl {
@@ -175,7 +175,7 @@ void releaseKind(LayoutTree* tree, LayoutTreeNode& n) {
     }
     if (n.kind == PrLayoutNodeKind_Replaced) {
         LayoutReplaced& replaced = tree->replaced.data[n.replaced];
-        prDrawListRelease(replaced.content);
+        prDrawPictureRelease(replaced.content);
         prTextureSourceRelease(replaced.image);
         prLayoutPainterRelease(replaced.painter);
         freePathParts(replaced.path);
@@ -275,7 +275,7 @@ void freeSubtree(LayoutTree* tree, LayoutNodeIndex node) {
             continue;
         layoutCacheRetire(tree->cache, tree->roots.data[i].fragment);
         layoutFragmentRelease(tree->roots.data[i].fragment);
-        prDrawListRelease(tree->roots.data[i].drawing);
+        prDrawPictureRelease(tree->roots.data[i].drawing);
         prLayoutSceneRelease(tree->roots.data[i].scene);
         tree->roots.erase(i);
         break;
@@ -559,6 +559,10 @@ void markViewportReaders(LayoutTree* tree) {
 
 void markPainted(LayoutTree* tree, LayoutNodeIndex node, bool beyondLayer);
 
+// Marks the nearest box around `node` whose background is clipped to text, which records the text in `node`'s subtree
+// as it lies, through the transforms in it (LayoutStyleTraits::textClip), as markPainted marks it.
+void markTextClipAround(LayoutTree* tree, LayoutNodeIndex node);
+
 // Takes the viewport that a layout is given: its root and its top layer. A box that the last layout did not lay out
 // there is marked to be laid out, and joins the stacking contexts as a context of its own. A box of the last top layer
 // that the layout no longer lays out there gives up its fragment. Returns true if they differ from the last layout's.
@@ -663,7 +667,7 @@ bool takeRoots(LayoutTree* tree, const PrLayoutRoot* PR_NULLABLE roots, uint32_t
             continue;
         layoutCacheRetire(tree->cache, old.fragment);
         layoutFragmentRelease(old.fragment);
-        prDrawListRelease(old.drawing);
+        prDrawPictureRelease(old.drawing);
         prLayoutSceneRelease(old.scene);
         changed = true;
     }
@@ -703,13 +707,58 @@ void markPainted(LayoutTree* tree, LayoutNodeIndex node, bool beyondLayer) {
         }
         at = n.parent;
     }
-    if (layer == kPrLayoutNodeNone || tree->styles->textClips == 0)
+    if (layer != kPrLayoutNodeNone)
+        markTextClipAround(tree, layer);
+}
+
+void markTextClipAround(LayoutTree* tree, LayoutNodeIndex node) {
+    if (tree->styles->textClips == 0)
         return;
-    for (LayoutNodeIndex at = nodeAt(tree, layer).parent; at != kPrLayoutNodeNone; at = nodeAt(tree, at).parent) {
+    for (LayoutNodeIndex at = nodeAt(tree, node).parent; at != kPrLayoutNodeNone; at = nodeAt(tree, at).parent) {
         if (layoutStyleTraits(tree->styles, nodeAt(tree, at).style).textClip) {
             markPainted(tree, at, false);
             return;
         }
+    }
+}
+
+// Returns true if the records `a` and `b` decorate the text in a box's flow with other lines (PrLayoutDecorationStyle).
+// Neither decorates it if neither has a line.
+bool decorationLinesDiffer(const LayoutStyles* styles, PrLayoutStyleIndex a, PrLayoutStyleIndex b) {
+    const PrLayoutDecorationStyle& x = layoutDecorationStyle(styles, a);
+    const PrLayoutDecorationStyle& y = layoutDecorationStyle(styles, b);
+    if (x.textDecorationLine == 0 && y.textDecorationLine == 0)
+        return false;
+    return x.textDecorationLine != y.textDecorationLine || x.textDecorationStyle != y.textDecorationStyle ||
+        x.textUnderline != y.textUnderline || x.textDecorationThickness != y.textDecorationThickness ||
+        x.textUnderlineOffset != y.textUnderlineOffset ||
+        !prMemEquals(&x.textDecorationColor, &y.textDecorationColor, sizeof(PrColor16)) ||
+        !prMemEquals(x.textDecorationInset, y.textDecorationInset, sizeof(x.textDecorationInset));
+}
+
+// Records that what recordings read of the content of `node` changed where that content takes the lines that the box
+// decorates the text in its flow with: its subtree, but for the content of the atomic inlines, floats and boxes out of
+// flow in it (css-text-decor-3/#line-decoration). Each text there draws the lines. The marks of `node` and of its
+// ancestors are markPainted's.
+void markDecorated(LayoutTree* tree, LayoutNodeIndex node) {
+    uint32_t paints = tree->paint.paints;
+    LayoutNodeIndex at = nodeAt(tree, node).first;
+    while (at != kPrLayoutNodeNone) {
+        LayoutTreeNode& n = nodeAt(tree, at);
+        bool takes = n.kind == PrLayoutNodeKind_Text || (layoutKindIsElement(n.kind) &&
+            !layoutIsAtomicInline(tree, at) && !layoutIsOutOfFlow(tree, at) && !layoutIsFloat(tree, at));
+        if (takes) {
+            n.paintSubtree = paints;
+            if (n.kind == PrLayoutNodeKind_Text)
+                n.paintChanged = paints;
+            if (n.first != kPrLayoutNodeNone) {
+                at = n.first;
+                continue;
+            }
+        }
+        while (at != node && nodeAt(tree, at).next == kPrLayoutNodeNone)
+            at = nodeAt(tree, at).parent;
+        at = at != node ? nodeAt(tree, at).next : kPrLayoutNodeNone;
     }
 }
 
@@ -1375,8 +1424,10 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
         LayoutClips clipsBefore = layoutClips(boxBefore);
         LayoutClips clipsAfter = layoutClips(boxAfter);
         if (boxBefore.position != boxAfter.position || clipsBefore.x != clipsAfter.x || clipsBefore.y != clipsAfter.y ||
-                boxBefore.clipped != boxAfter.clipped)
+                boxBefore.clipped != boxAfter.clipped) {
             ++tree->cache.placed;
+            ++tree->cache.parented;
+        }
         // What the placeholder of a box out of flow reads, and what decides which box holds the boxes out of flow, are
         // inputs of its parent as well as its own, and may move a box to another holder.
         bool holds = boxBefore.transformed != boxAfter.transformed || boxBefore.filtered != boxAfter.filtered ||
@@ -1460,11 +1511,27 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
     } else if (layerChanged || stacking) {
         markPainted(tree, index, true);
     }
+    if ((changed & kDecoration) != 0 && decorationLinesDiffer(tree->styles, was, style))
+        markDecorated(tree, index);
     // Effects move boxes without a layout: a transform moves where they are, and a layer of its own moves the order in
-    // which they paint. Every other change that moves a box lays the tree out again.
+    // which they paint. Every other change that moves a box lays the tree out again. A play gives a layer its opacity
+    // and its transform, so a change of them records nothing, but for the text that a box around clips its background
+    // to, which it records as the transforms in it place it. Whether a layer has a plane, whether it is translucent,
+    // and the compositing group's effects, make the body that the recording around the layer embeds, which a change of
+    // them records again.
     if ((changed & kEffect) != 0) {
         tree->pendingPaint |= LayoutInputFlag_Effects;
         ++tree->effects;
+        if ((changed & (1u << PrLayoutGroup_Effect)) != 0) {
+            markTextClipAround(tree, index);
+            const PrLayoutEffectStyle& a = layoutEffectStyle(tree->styles, was);
+            const PrLayoutEffectStyle& b = layoutEffectStyle(tree->styles, style);
+            if ((a.layer || layoutHasTransform(a)) != (b.layer || layoutHasTransform(b)) ||
+                    (a.opacity < 1) != (b.opacity < 1))
+                tree->pendingPaint |= LayoutInputFlag_Paint;
+        }
+        if ((changed & (1u << PrLayoutGroup_Compositing)) != 0)
+            tree->pendingPaint |= LayoutInputFlag_Paint;
     }
     // The lists drop the boxes that the change moves under the style before it, and take them again under the style
     // after it. The children are moved separately if the node's own move does not reach them: if it is a stacking
@@ -1586,7 +1653,7 @@ void layoutTreeSetKey(LayoutTree* tree, LayoutNodeIndex index, uint64_t key) {
 
 void layoutTreeRepaintContent(LayoutTree* tree, LayoutNodeIndex replaced, uint32_t paints) {
     LayoutReplaced& r = layoutReplaced(tree, replaced);
-    prDrawListRelease(r.content);
+    prDrawPictureRelease(r.content);
     r.content = nullptr;
     nodeAt(tree, replaced).paintChanged = paints;
     for (uint32_t at = replaced; at != kPrLayoutNodeNone;) {
@@ -1880,7 +1947,7 @@ void prLayoutTreeDestroy(PrLayoutTree* PR_NULLABLE tree) {
     layoutFragmentRelease(t->fragment);
     for (uint32_t i = 0; i < t->roots.count; ++i) {
         layoutFragmentRelease(t->roots.data[i].fragment);
-        prDrawListRelease(t->roots.data[i].drawing);
+        prDrawPictureRelease(t->roots.data[i].drawing);
         prLayoutSceneRelease(t->roots.data[i].scene);
     }
     t->roots.reset();
@@ -1937,8 +2004,7 @@ bool prLayoutTreeTexturesStale(const PrLayoutTree* tree) {
     const LayoutTextures& textures = *tree->textures;
     if (textures.cache == nullptr)
         return false;
-    return prTextureCacheGeneration(textures.cache) != textures.generation ||
-        (textures.waiting.count != 0 && prTextureCacheArrivals(textures.cache) != textures.arrivals);
+    return prTextureCacheGeneration(textures.cache) != textures.generation;
 }
 
 bool prLayoutTreePaintsPending(const PrLayoutTree* tree) {
@@ -2358,12 +2424,10 @@ void prLayoutNodeSetContent(PrLayoutTree* tree, PrLayoutNode replaced, const PrL
     LayoutTree* t = tree;
     uint32_t index = layoutNodeIndex(t, replaced);
     LayoutReplaced& r = layoutReplaced(t, index);
-    PrDrawList* list = content->kind == PrLayoutContentKind_DrawList ? content->list : nullptr;
-    PR_ASSERT(content->kind != PrLayoutContentKind_DrawList || list != nullptr);
-    if (list != nullptr) {
-        prDrawListFreeze(list);
-        prDrawListRetain(list);
-    }
+    const PrDrawPicture* picture = content->kind == PrLayoutContentKind_Picture ? content->picture : nullptr;
+    PR_ASSERT(content->kind != PrLayoutContentKind_Picture || picture != nullptr);
+    if (picture != nullptr)
+        prDrawPictureRetain(picture);
     const PrTextureSource* image = content->kind == PrLayoutContentKind_Image ? content->image : nullptr;
     PR_ASSERT(content->kind != PrLayoutContentKind_Image || image != nullptr);
     if (image != nullptr)
@@ -2403,9 +2467,9 @@ void prLayoutNodeSetContent(PrLayoutTree* tree, PrLayoutNode replaced, const PrL
     r.still = image != nullptr && content->still;
     r.timeline = image != nullptr ? content->timeline : PrTextureTimeline{};
     r.upright = image != nullptr && content->upright;
-    prDrawListRelease(r.content);
+    prDrawPictureRelease(r.content);
     r.contentKind = content->kind;
-    r.content = list;
+    r.content = picture;
     r.embed = content->kind == PrLayoutContentKind_Embed ? content->embed : 0;
     r.revision = content->revision;
     r.text = content->text;
@@ -2426,8 +2490,8 @@ PrLayoutContent prLayoutNodeContent(const PrLayoutTree* tree, PrLayoutNode repla
     content.revision = n.revision;
     content.text = n.text;
     content.textContext = n.textContext;
-    if (n.contentKind == PrLayoutContentKind_DrawList) {
-        content.list = n.content;
+    if (n.contentKind == PrLayoutContentKind_Picture) {
+        content.picture = n.content;
     } else if (n.contentKind == PrLayoutContentKind_Painter) {
         content.painter = n.painter;
     } else if (n.contentKind == PrLayoutContentKind_Embed) {
@@ -2452,7 +2516,7 @@ void prLayoutNodeInvalidateContent(PrLayoutTree* tree, PrLayoutNode replaced) {
     LayoutReplaced& r = layoutReplaced(t, index);
     if (r.contentKind != PrLayoutContentKind_Painter)
         return;
-    prDrawListRelease(r.content);
+    prDrawPictureRelease(r.content);
     r.content = nullptr;
     nodeAt(t, index).paintChanged = t->paint.paints;
     markPainted(t, index, false);
@@ -2519,7 +2583,7 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree) {
         if (n.kind == PrLayoutNodeKind_Replaced) {
             LayoutReplaced& r = t->replaced.data[n.replaced];
             if (r.contentKind == PrLayoutContentKind_Painter && contains(r.painter.context)) {
-                prDrawListRelease(r.content);
+                prDrawPictureRelease(r.content);
                 r.content = nullptr;
                 n.paintChanged = t->paint.paints;
                 markPainted(t, i, false);
@@ -2657,8 +2721,6 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutViewport* viewport, co
     LayoutTree* t = tree;
     t->stats = PrLayoutTreeStats{};
     t->stacking.listsFound = 0;
-    if (!t->relaying)
-        t->layoutParity = !t->layoutParity;
     if (t->frame.open)
         layoutFrameCommit(t);
     PrLayoutVec extent = viewport->extent;
@@ -2801,34 +2863,38 @@ void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutViewport* viewport, co
     // take other room at its inline sides than it started with is laid out again, with the boxes whose sizes read its
     // own, once it has them (css-overflow-3/#scrollbar-sizing). Its next layout starts from those scrollbars, so one
     // more layout settles it. A box laid out more than once shows the scrollbars of every one of them, so that a flex
-    // item measured without the scrollbar that it is placed with settles too.
-    if (!t->relaying) {
-        bool again = false;
-        for (const LayoutScrollbarStart& s : t->resettled) {
-            if (!layoutNodeIsValid(t, s.node))
-                continue;
-            LayoutNodeIndex node = layoutNodeIndex(t, s.node);
-            const LayoutTreeNode& n = nodeAt(t, node);
-            if (n.scrollbars == s.start)
-                continue;
-            const PrLayoutBoxStyle& box = layoutBoxStyle(t->styles, n.style);
-            LayoutMode mode = layoutOwnMode(t, node);
-            LayoutSideFlags inlineSides = LayoutSideFlag_Top | LayoutSideFlag_Bottom;
-            if (layoutIsHorizontal(mode))
-                inlineSides = LayoutSideFlag_Left | LayoutSideFlag_Right;
-            PrLayoutScrollFlags shown = layoutScrollbarsShown(box, PrLayoutScrollFlags(n.scrollbars));
-            if ((layoutGutterSides(t, box, mode, s.start) & inlineSides) !=
-                    (layoutGutterSides(t, box, mode, shown) & inlineSides)) {
-                markDirty(t, node);
-                again = true;
-            }
+    // item measured without the scrollbar that it is placed with settles too. The boxes that either layout laid out are
+    // then no longer laid out in the layout under way. A box that the styler erased during the layout is passed over.
+    if (t->relaying)
+        return;
+    bool again = false;
+    for (const LayoutScrollbarStart& s : t->resettled) {
+        if (!layoutNodeIsValid(t, s.node))
+            continue;
+        LayoutNodeIndex node = layoutNodeIndex(t, s.node);
+        const LayoutTreeNode& n = nodeAt(t, node);
+        if (n.scrollbars == s.start)
+            continue;
+        const PrLayoutBoxStyle& box = layoutBoxStyle(t->styles, n.style);
+        LayoutMode mode = layoutOwnMode(t, node);
+        LayoutSideFlags inlineSides = LayoutSideFlag_Top | LayoutSideFlag_Bottom;
+        if (layoutIsHorizontal(mode))
+            inlineSides = LayoutSideFlag_Left | LayoutSideFlag_Right;
+        PrLayoutScrollFlags shown = layoutScrollbarsShown(box, PrLayoutScrollFlags(n.scrollbars));
+        if ((layoutGutterSides(t, box, mode, s.start) & inlineSides) !=
+                (layoutGutterSides(t, box, mode, shown) & inlineSides)) {
+            markDirty(t, node);
+            again = true;
         }
-        t->resettled.clear();
-        if (again) {
-            t->relaying = true;
-            prLayoutTreeLayout(tree, viewport, roots, count);
-            t->relaying = false;
-        }
+    }
+    if (again) {
+        t->relaying = true;
+        prLayoutTreeLayout(tree, viewport, roots, count);
+        t->relaying = false;
+    }
+    for (const LayoutScrollbarStart& s : t->resettled) {
+        if (layoutNodeIsValid(t, s.node))
+            nodeAt(t, layoutNodeIndex(t, s.node)).scrollbarsLaidOut = false;
     }
     t->resettled.clear();
 }
@@ -2919,6 +2985,10 @@ bool prLayoutTreeVerify(PrLayoutTree* tree, PrLayoutTreeDifference* PR_NULLABLE 
                 mismatch(&found, node, "the cached recording of the layer differs from a fresh recording");
                 same = false;
             }
+        }
+        if (same && !layoutSceneVerify(t)) {
+            mismatch(&found, kPrLayoutNodeNone, "the last scene's snapshot differs from one built from nothing");
+            same = false;
         }
         if (same && !layoutStylesVerify(t->styles)) {
             mismatch(&found, kPrLayoutNodeNone, "an entry the styles hold no reference to is not listed to be collected");

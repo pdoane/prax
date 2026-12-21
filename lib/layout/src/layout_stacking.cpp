@@ -111,6 +111,7 @@ void dropList(LayoutStacking& s, uint32_t at) {
     s.byContext.erase(KeyIndex::hashOf(list.context), at);
     list.context = kPrLayoutNodeNone;
     list.boxes.clear();
+    list.containers.clear();
     s.freeLists.push(at);
 }
 
@@ -271,6 +272,12 @@ void findRepeats(const LayoutTree* tree) {
     stacking.repeatsFound = true;
 }
 
+// Returns the container that the box `node` of a stacking list paints in, with the piece of it that holds the box.
+LayoutContainerAt containerOf(const LayoutTree* tree, LayoutNodeIndex node) {
+    LayoutPositioned p = layoutIsInlineBox(tree, node) ? layoutNodePositioned(tree, node) : layoutBoxPositioned(tree, node);
+    return LayoutContainerAt{p.container, p.containerPiece};
+}
+
 } // namespace
 
 int32_t layoutStackingItemOrder(const LayoutStyles* styles, PrLayoutStyleIndex style) {
@@ -332,6 +339,40 @@ LayoutStackedBoxes layoutStackingList(const LayoutTree* tree, LayoutNodeIndex co
         ++s.listsFound;
     }
     return LayoutStackedBoxes{list.boxes.data, list.boxes.count, list.zero, list.version};
+}
+
+const LayoutContainerAt* PR_NULLABLE layoutStackingContainers(const LayoutTree* tree, LayoutNodeIndex context) {
+    layoutStackingList(tree, context);
+    LayoutStackingList& list = tree->stacking.lists.data[listAt(tree->stacking, context)];
+    if (list.containersVersion != list.version || list.containersParented != tree->cache.parented ||
+            list.containers.count != list.boxes.count) {
+        list.containers.resize(list.boxes.count);
+        // A box that sticks, or is in a tree with a sticky box, or an inline box, finds its container from its own
+        // placement. Any other box paints in the piece of its parent that holds it if the parent clips, and otherwise
+        // in the container of that piece, which the boxes placed in one piece of a parent, as a list's boxes often are,
+        // find once.
+        bool sticks = tree->styles->stickyGroups != 0;
+        LayoutPlacement seen{.parent = kPrLayoutNodeNone};
+        LayoutContainerAt containerSeen{kLayoutContainerViewport, 0};
+        for (uint32_t i = 0; i < list.boxes.count; ++i) {
+            LayoutNodeIndex node = list.boxes.data[i].node;
+            LayoutPlacement placement = layoutCachePlacement(tree->cache, node);
+            if (sticks || placement.parent == kPrLayoutNodeNone || layoutIsInlineBox(tree, node)) {
+                list.containers.data[i] = containerOf(tree, node);
+                continue;
+            }
+            if (placement.parent != seen.parent || placement.piece != seen.piece) {
+                seen = placement;
+                containerSeen = LayoutContainerAt{placement.parent, placement.piece};
+                if (!layoutNodeClips(tree, placement.parent))
+                    containerSeen = layoutBoxContainerAt(tree, placement.parent, placement.piece);
+            }
+            list.containers.data[i] = containerSeen;
+        }
+        list.containersVersion = list.version;
+        list.containersParented = tree->cache.parented;
+    }
+    return list.containers.data;
 }
 
 bool layoutStackingListIs(const LayoutTree* tree, LayoutNodeIndex context, uint32_t version) {
@@ -412,8 +453,10 @@ void layoutStackingForget(LayoutTree* tree, LayoutNodeIndex node) {
 }
 
 void layoutStackingReset(LayoutStacking& stacking) {
-    for (uint32_t i = 0; i < stacking.lists.count; ++i)
+    for (uint32_t i = 0; i < stacking.lists.count; ++i) {
         stacking.lists.data[i].boxes.reset();
+        stacking.lists.data[i].containers.reset();
+    }
     stacking.lists.reset();
     stacking.freeLists.reset();
     stacking.byContext.reset();
@@ -484,8 +527,16 @@ LayoutStackingFailure layoutStackingVerify(const LayoutTree* tree) {
         uint32_t zero = 0;
         findList(tree, list.context, true, boxes, &zero, ordered);
         if (boxes.count != list.boxes.count || zero != list.zero ||
-                !prMemEquals(boxes.data, list.boxes.data, sizeof(LayoutStackedBox) * boxes.count))
+                !prMemEquals(boxes.data, list.boxes.data, sizeof(LayoutStackedBox) * boxes.count)) {
             failure = {list.context, "the cached stacking list differs from finding it again"};
+            continue;
+        }
+        if (list.containersVersion != list.version || list.containersParented != tree->cache.parented)
+            continue;
+        for (uint32_t k = 0; k < list.boxes.count && failure.context == kPrLayoutNodeNone; ++k) {
+            if (containerOf(tree, list.boxes.data[k].node) != list.containers.data[k])
+                failure = {list.context, "a cached container of a box of the stacking list differs from its placements"};
+        }
     }
     boxes.reset();
     ordered.reset();

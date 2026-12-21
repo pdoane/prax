@@ -7,8 +7,8 @@
 //     PR_BACKEND_COMPRESS_DEFLATE=apple
 //
 // An unset or empty variable chooses nothing, and Default then takes the build's own default. Choosing a backend that
-// the build does not include is an error, and the message lists the backends that the build includes. The default is
-// never a fallback.
+// the build does not include is an error, and the message lists the backends that the build includes. Each selector's
+// header says what its Default creates.
 
 #pragma once
 

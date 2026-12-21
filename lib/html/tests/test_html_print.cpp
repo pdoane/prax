@@ -3,6 +3,7 @@
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/draw_writer.h"
+#include "pr/draw_writer_select.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
 #include "pr/html_print.h"
@@ -15,6 +16,7 @@
 
 #include "html/tests/support/html_test_fetch.h"
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 #include "tools/harness/wait.h"
@@ -105,7 +107,7 @@ void writePrint(void* PR_NULLABLE context, PrHtmlPrintJob* job, PrStatus status)
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.rasterizer = printed.rasterizer;
     PrDrawWriter* writer = nullptr;
-    REQUIRE(prDrawWriterCreate(PrDrawWriterBackend_Pdf, &options, &writer) == PrStatus_Ok);
+    REQUIRE(prDrawWriterCreateBackend(PrDrawWriterBackend_Pdf, &options, &writer) == PrStatus_Ok);
     printed.written = prHtmlPrintJobWrite(job, writer, [](void* PR_NULLABLE out, uint32_t, PrByteView data) {
         static_cast<String*>(out)->append(PrStringView{reinterpret_cast<const char*>(data.data), data.size});
     }, &printed.pdf);
@@ -147,7 +149,7 @@ TEST_CASE("a print job loads its document afresh, and writes it with its images 
     texturesDesc.arrived = [](void* PR_NULLABLE agent) { prDomAgentWake(static_cast<PrDomAgent*>(agent)); };
     texturesDesc.arrivedContext = printing.agent;
     PrTextureCache* textures = prTextureCacheCreate(&texturesDesc);
-    PrDrawRenderer* renderer = harnessMemoryRenderer();
+    PrDrawRenderer* renderer = harnessCpuRenderer();
     REQUIRE(prDrawRendererRendersInMemory(renderer));
     PrHtmlHost printHost = printing.host(renderer, textures);
     Printed printed{.rasterizer = renderer};

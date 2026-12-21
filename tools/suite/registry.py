@@ -78,6 +78,11 @@ SUITES = [
     reftest("pdfium", "lib/pdf's pages against PDFium's pixel tests", ("pdfium",), ("pdfium/testing/resources/pixel",)),
     reftest("pdfjs", "lib/pdf's pages against pdf.js's images of its reftests, which compare pdfjs captures",
             ("pdf_corpora",), ("pdfjs-references", "pdf.js/test/test_manifest.json")),
+    Suite("pages-invalidation", "changes to the real pages that ./dev.sh pages roll captures, each checked against a "
+          "full recomputation", ("fonts",), ("pages/pages.json",), ("tools.pages.invalidation",), ("invalidation",)),
+    Suite("pages-frames", "the frames of the real pages that ./dev.sh pages roll captures, on each renderer: the second "
+          "against the first, and those scrolled against fresh plans", ("fonts",), ("pages/pages.json",),
+          ("tools.pages.frames",), ("pr_shell",)),
     Suite("commonmark", "lib/markdown against the CommonMark spec's examples", ("commonmark",),
           ("commonmark-spec/spec.txt",), ("tools.suite.markdown.markdown_spec", "commonmark"), ("markdown_spec",)),
     Suite("gfm", "lib/markdown against GitHub Flavored Markdown's examples", ("cmark_gfm",),

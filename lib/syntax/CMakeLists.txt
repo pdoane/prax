@@ -211,7 +211,7 @@ endif()
 
 # The selector, which creates a registry of every language that the build includes. Each language has one
 # implementation, so the selector has no backend to choose.
-pr_select(syntax SET INCLUDE select/include SOURCES select/src/syntax_select.cpp)
+pr_select(syntax FIXED INCLUDE select/include SOURCES select/src/syntax_select.cpp)
 get_property(languages GLOBAL PROPERTY PR_SYNTAX_BUILT_LANGUAGES)
 foreach (language IN LISTS languages)
     target_compile_definitions(pr_syntax_select PRIVATE PR_SYNTAX_HAS_${language})

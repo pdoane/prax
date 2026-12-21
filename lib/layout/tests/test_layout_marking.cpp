@@ -16,36 +16,36 @@ struct MarkedRun {
     Array<uint32_t> clusters;
 };
 
-void appendRuns(const PrDrawList* list, Array<uint64_t>& keys, Array<MarkedRun>& out, uint32_t& marks) {
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& c = commands[i];
-        if (c.kind == PrDrawCommandKind_Embed) {
-            appendRuns(c.embed.list, keys, out, marks);
-        } else if (c.kind == PrDrawCommandKind_PushMark) {
-            keys.push(c.key);
+void appendRuns(PrDrawItems items, Array<uint64_t>& keys, Array<MarkedRun>& out, uint32_t& marks) {
+    for (PrDrawItem item : items) {
+        PrDrawItemKind kind = prDrawItemKind(item);
+        if (kind == PrDrawItemKind_Embed) {
+            appendRuns(prDrawPictureItems(prDrawItemEmbed(item)->picture), keys, out, marks);
+        } else if (kind == PrDrawItemKind_Mark) {
+            keys.push(prDrawItemMark(item));
             ++marks;
-        } else if (c.kind == PrDrawCommandKind_PopMark) {
+            appendRuns(prDrawItemChildren(item), keys, out, marks);
             keys.pop();
-        } else if (c.kind == PrDrawCommandKind_Glyphs) {
+        } else if (prDrawItemIsScope(item)) {
+            appendRuns(prDrawItemChildren(item), keys, out, marks);
+        } else if (kind == PrDrawItemKind_Glyphs) {
+            const PrFontGlyphRun& glyphs = prDrawItemGlyphs(item)->run;
             MarkedRun run{keys.isEmpty() ? 0 : keys.last(), {}, {}};
-            if (c.glyphs->text.data != nullptr)
-                run.text.assign(c.glyphs->text);
-            if (c.glyphs->clusters != nullptr)
-                run.clusters.append(c.glyphs->clusters, c.glyphs->glyphCount);
+            if (glyphs.text.data != nullptr)
+                run.text.assign(glyphs.text);
+            if (glyphs.clusters != nullptr)
+                run.clusters.append(glyphs.clusters, glyphs.glyphCount);
             out.push(move(run));
         }
     }
 }
 
 Array<MarkedRun> paintedRuns(Fixture& f, uint32_t* marks) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(f.tree, list);
+    Painting painted = paintTree(f.tree);
     Array<uint64_t> keys;
     Array<MarkedRun> runs;
     *marks = 0;
-    appendRuns(list, keys, runs, *marks);
-    prDrawListRelease(list);
+    appendRuns(prDrawPictureItems(painted.picture), keys, runs, *marks);
     return runs;
 }
 

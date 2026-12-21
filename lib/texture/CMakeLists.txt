@@ -1,18 +1,21 @@
 # Textures: texture sources, which produce a texture's bits on demand, and the textures that sources realize on a GPU
 # device. The library has the sources that convert the pixels of another source and make its mip levels, the format sets
 # that open encoded bytes as sources, the catalog that names sources by path, the upload of a source to a GPU device,
-# and the cache of the textures that sources realize on one device. The library depends on no file format. Each format
-# has a library of its own.
+# the cache of the textures that sources realize on one device, and the flat textures of pictures that a consumer
+# samples through one 2D texture (pr/texture_flat.h). The library depends on no file format. Each format has a library
+# of its own.
 pr_library(texture INCLUDE include
     src/texture.cpp
     src/texture_cache.cpp
     src/texture_catalog.cpp
+    src/texture_flat.cpp
     src/texture_source.cpp
     src/texture_ycbcr.cpp
 )
 target_link_libraries(pr_texture PUBLIC prax::core prax::color prax::file prax::gpu prax::task PRIVATE prax::core_cpp prax::geom
     prax::mime)
 pr_slang(pr_texture src/texture_ycbcr.slang VARIABLE kTextureYcbcrShaders)
+pr_slang(pr_texture src/texture_flat.slang VARIABLE kTextureFlatShaders)
 
 # The selector. It creates a set of every texture format. Each format has one implementation, in its own library, so the
 # selector has no backend to choose.
@@ -29,6 +32,7 @@ if (PR_DEVELOP)
         tests/test_texture_cache_plays.cpp
         tests/test_texture_catalog.cpp
         tests/test_texture_compute.cpp
+        tests/test_texture_flat.cpp
         tests/test_texture_cache_asks.cpp
         tests/test_texture_ycbcr.cpp
         tests/test_texture_c.c

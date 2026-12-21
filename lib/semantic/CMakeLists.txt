@@ -1,5 +1,5 @@
 # Semantics: what drawn content means, as a tree of roles, names, values, states and actions whose leaves are the keys
-# of draw lists' marks, which accessibility, automation and tagged formats read alike.
+# of pictures' marks, which accessibility, automation and tagged formats read alike.
 pr_library(semantic INCLUDE include
     src/semantic.cpp
 )

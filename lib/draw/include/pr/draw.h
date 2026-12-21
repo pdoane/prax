@@ -1,16 +1,20 @@
-// Drawing: the vocabulary that a draw list records and a backend renders.
+// Drawing: the vocabulary that pictures record and scenes hold, and that renderers and writers consume.
 //
 // A color is extended sRGB: sRGB's primaries, white and transfer function, mirrored below zero and extended past one. A
 // color outside sRGB's gamut, or brighter than its white, has channels outside [0, 1]. A color carries no alpha
 // convention, so each field that holds one says whether its alpha is straight or premultiplied.
+//
+// Values in this header are plain data that a caller fills and passes by pointer. A picture or a scene copies what a
+// call passes, so the caller's storage need not outlive the call.
 
 #pragma once
 
 #include "pr/base.h"
 #include "pr/color.h"
-#include "pr/color_ycbcr.h"
 #include "pr/font.h"
 #include "pr/geom.h"
+#include "pr/path.h"
+#include "pr/path_polyline.h"
 #include "pr/path_stroke.h"
 #include "pr/texture.h"
 #include "pr/vec.h"
@@ -21,23 +25,23 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// A list of draw commands, recorded once and rendered by any renderer (draw_list.h).
-typedef struct PrDrawList PrDrawList;
+// An immutable recording of drawing (pr/draw_picture.h).
+typedef struct PrDrawPicture PrDrawPicture;
 
-// A command of a list, as a backend reads it (draw_commands.h).
-typedef struct PrDrawCommand PrDrawCommand;
-
-// The transform that commands play under (draw_transform.h).
-typedef struct PrDrawTransform PrDrawTransform;
-
-// An immutable graph of filter steps (draw_filter.h).
+// An immutable graph of image operations, applied to a layer's contents or backdrop (pr/draw_filter.h).
 typedef struct PrDrawFilter PrDrawFilter;
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Compositing
+
 // How a draw's result, once blended (PrDrawBlendMode), combines with what lies beneath: the Porter-Duff operators, and
-// plus-lighter and plus-darker. Lighter, Porter-Duff's plus, adds color and alpha alike, with no limit of its own: the
-// target's format bounds the sum, so an 8-bit target clips it at one and an extended-range one keeps it, alpha
-// included. An alpha above one is no color that a later draw can composite with, so a draw that adds into an
-// extended-range target keeps its alpha within one itself. Plus-lighter clips the sum at one in any target.
+// plus-lighter and plus-darker (compositing-2). Every operator is bounded to what the draw covers: the composited
+// result is mixed with what lies beneath by the coverage, except that Lighter and PlusLighter add the source times its
+// coverage, which is the same where nothing clamps. Canvas-style unbounded compositing is a layer with the operator.
+//
+// No operator clamps unless its definition does. Lighter, Porter-Duff's plus, adds color and alpha alike with no limit
+// of its own, so the surface drawn into bounds the sums: an 8-bit surface clips them at one, and a half-float surface
+// keeps them, alpha included. PlusLighter clips the sums at one in any surface, and PlusDarker its alpha.
 enum {
     PrDrawComposite_SourceOver,
     PrDrawComposite_Clear,
@@ -57,9 +61,14 @@ enum {
 };
 typedef uint8_t PrDrawComposite;
 
-// Returns true if `composite` changes the destination in areas where the source is transparent. A group with such an
-// operator changes everything within its bounds, not only what it drew.
+// Returns true if `composite` changes the destination where the source is transparent. A layer with such an operator
+// changes everything within its bounds, not only what it drew.
 bool prDrawCompositeIsUnbounded(PrDrawComposite composite);
+
+// Returns true if `composite` adds the source to the destination: Lighter and PlusLighter. A draw that adds composites
+// its source times its coverage, and its result depends on what lies beneath it as any operator's but source-over's
+// does, though with normal blending it may read nothing (prDrawCompositeReadsDestination).
+bool prDrawCompositeAdds(PrDrawComposite composite);
 
 // How a draw's color mixes with the color it is drawn over, before compositing.
 enum {
@@ -75,7 +84,7 @@ enum {
     PrDrawBlendMode_SoftLight,
     PrDrawBlendMode_Difference,
     PrDrawBlendMode_Exclusion,
-    PrDrawBlendMode_HardMix,        // per channel: full if the two channels sum to one or more, otherwise zero
+    PrDrawBlendMode_HardMix,       // per channel: full if the two channels sum to one or more, otherwise zero
     PrDrawBlendMode_Hue,
     PrDrawBlendMode_Saturation,
     PrDrawBlendMode_Color,
@@ -84,15 +93,96 @@ enum {
 };
 typedef uint8_t PrDrawBlendMode;
 
-// Returns true if a draw that composites with `composite` after blending with `blend` reads what lies beneath it, in a
-// destination that clamps each channel to [0, 1] if `clamped`, as one of 8 bits does. A renderer's blending computes
-// source-over and lighter of the normal blend mode from the source alone, by fixed factors, and plus-lighter likewise
-// as lighter into a clamped destination, whose clamping is plus-lighter's. Every other operator or blend mode reads the
-// destination.
-bool prDrawCompositeReadsDestination(PrDrawComposite composite, PrDrawBlendMode blend, bool clamped);
+// Returns true if a draw that blends by `blend` and composites by `composite` reads the pixels that it draws over. Only
+// source-over and Lighter with normal blending read nothing: source-over blends with fixed factors, and Lighter adds.
+// PlusLighter with normal blending reads nothing either where `clips`: the surface drawn into is 8-bit, whose clip of
+// what it stores at one is PlusLighter's own limit, so it adds as Lighter does. Pass false where the surface is
+// unknown.
+bool prDrawCompositeReadsDestination(PrDrawComposite composite, PrDrawBlendMode blend, bool clips);
+
+// How a draw or a clip covers the pixels along its edges.
+enum {
+    PrDrawEdges_Antialiased,   // by the area of each pixel that it covers
+    PrDrawEdges_Aliased,       // all of a pixel whose center it covers, and none of any other
+
+    // By area, once each edge is rounded to the nearest target pixel, half up, where the snap space puts it
+    // (PrDrawSnapFlags). A rect, a corner rect's rect, a border's outer and inner edges and a clip rect round. So does
+    // an image brush's tile: its start, and its far edge along an axis that does not repeat. Edges round only where the
+    // snap space maps each axis onto an axis of the target.
+    PrDrawEdges_Snapped,
+};
+typedef uint8_t PrDrawEdges;
+
+// How a transform takes part in snapping (PrDrawEdges_Snapped). The snap space is the composition of the transforms
+// from the root, except those that snap apart.
+enum {
+    PrDrawSnapFlag_X = 1 << 0,     // the transform's origin rounds to the nearest target pixel along x, half up
+    PrDrawSnapFlag_Y = 1 << 1,     // and along y, both in the space that it is applied in
+    PrDrawSnapFlag_Apart = 1 << 2, // the snap space inside is the one around it: snapped edges round where they would
+                                   // lie without the transform, which then moves them
+
+    // The transform maps a rectangle from the origin of the space inside it, whose four edges round to target pixels:
+    // its translation and its scale change so that the rectangle fills the rounded edges. The transform must not rotate
+    // or skew.
+    PrDrawSnapFlag_Rect = 1 << 3,
+};
+typedef uint8_t PrDrawSnapFlags;
+
+// A transform applied before the one around it, held in doubles, and how it snaps.
+typedef struct PrDrawTransform {
+    PrDAffine2 affine;
+    PrDrawSnapFlags snap;
+    PrVec2 snapExtent;          // the rectangle that PrDrawSnapFlag_Rect fits, from the origin
+} PrDrawTransform;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Paint
+// Sources
+
+// What a source draws from.
+enum {
+    PrDrawSourceKind_None,
+    PrDrawSourceKind_Picture,
+    PrDrawSourceKind_Texture,
+};
+typedef uint8_t PrDrawSourceKind;
+
+// What an image brush, an Image leaf, a mask or a filter's image draws from. The kind decides which member is used.
+//
+// - Picture: `rect`, an area of the picture in its own space, which a renderer renders once at the target scale and
+//   samples as an image.
+// - Texture: `rect` of the picture that a texture holds (PrTexture, pr/texture.h), in the texels of the picture's
+//   source (PrTextureView::source, or the view's own texels where that is zero), as `orientation` displays them. The
+//   texture's owner keeps it current, and a renderer draws what it holds when it plans (prTextureViewRect maps the
+//   rect), so a picture draws a texture whose contents change, as a video's or a canvas's do, without being recorded
+//   again. A texture that holds nothing draws nothing. The texture is on the renderer's device, its values sRGB
+//   encoded as a sampler reads them; a texture of a planar format is a picture of Y'CbCr (PrTextureView::ycbcr),
+//   opaque, whose R'G'B' is read as sRGB encoded.
+//
+// A picture that records a source holds a reference to its picture or its texture.
+PR_NO_PADDING_BEGIN
+typedef struct PrDrawSource {
+    PrDrawSourceKind kind;
+    PrTextureOrientationFlags orientation;      // Texture
+    uint8_t _pad[6];
+    PrRect rect;
+    union {
+        const PrDrawPicture* picture;           // Picture
+        const PrTexture* texture;               // Texture
+        uint64_t _size;                         // keeps the union of 8 bytes where a pointer has 4
+    };
+} PrDrawSource;
+PR_NO_PADDING_END
+
+// Returns a source of each kind. For a Texture source, pass zero for a rect in stored texels, and the source's
+// orientation for a brush that prDrawBrushImageUpright then turns upright.
+PrDrawSource prDrawSourcePicture(const PrDrawPicture* picture, PrRect rect);
+PrDrawSource prDrawSourceTexture(const PrTexture* texture, PrRect rect, PrTextureOrientationFlags orientation);
+
+// Returns true if the source names an object of its kind and its rect has nonzero area.
+bool prDrawSourceIsValid(PrDrawSource source);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Brushes
 
 // The kinds of brush: a gradient, or an image source.
 enum {
@@ -100,48 +190,55 @@ enum {
     PrDrawBrushKind_Radial,
     PrDrawBrushKind_Conic,
     PrDrawBrushKind_Diamond,
-    PrDrawBrushKind_Image,          // an image source, tiled
+    PrDrawBrushKind_Image,         // an image source, tiled
 };
 typedef uint8_t PrDrawBrushKind;
 
 // The space that a brush's transform maps brush space into.
 enum {
-    PrDrawBrushSpace_User,          // the command's coordinates
-    PrDrawBrushSpace_ObjectBounds,  // the unit square mapped onto the bounds of the fill geometry
-    PrDrawBrushSpace_Target,        // the target's pixels, regardless of the current transforms
+    PrDrawBrushSpace_User,         // the draw's coordinates
+    PrDrawBrushSpace_ObjectBounds, // the unit square mapped onto the bounds of the fill geometry
+    PrDrawBrushSpace_Target,       // the target's pixels, regardless of the transforms
 };
 typedef uint8_t PrDrawBrushSpace;
 
 // How a brush extends past its range: a gradient past parameters 0 and 1, and an image brush past its tile along an
 // axis.
 enum {
-    PrDrawExtend_Pad,           // extends the end colors, or the edge texels
+    PrDrawExtend_Pad,          // extends the end colors, or the edge texels
     PrDrawExtend_Repeat,
-    PrDrawExtend_Reflect,       // every other copy is reflected
-    PrDrawExtend_None,          // nothing past the range
+    PrDrawExtend_Reflect,      // every other copy is reflected
+    PrDrawExtend_None,         // nothing past the range
 };
 typedef uint8_t PrDrawExtend;
 
-// How an image is sampled between its texels, and the flags beside it.
-//
-// Every source is sampled the same way, whatever its kind: an image, a host texture, or a list or a projected group's
-// layer rendered into a texture. Mipmap sampling reads the source's own mip levels. A backend gives an image and a list
-// rendered for Mipmap sampling every level down to one texel, and reads a host texture's levels as the host made them,
-// so a host texture with one level is minified from that level alone.
+// How an image is sampled between its texels, and the flags beside it. Every source is sampled the same way, whatever
+// its kind. Mipmap sampling reads the source's own mip levels; a renderer gives an image and a picture rendered for
+// Mipmap sampling every level down to one texel, and reads a host texture's levels as the host made them. Cubic
+// sampling is a hint of quality, as Canvas's high smoothing quality is: where it minifies, a renderer may sample as
+// Mipmap does, and where it magnifies, by a cubic upscale of the texels, which it then samples as Linear does.
 enum {
     PrDrawSampling_Nearest,
     PrDrawSampling_Linear,
-    PrDrawSampling_Cubic,       // Catmull-Rom over the sixteen nearest texels
-    PrDrawSampling_Mipmap,      // Linear, from the two levels that the footprint's minor axis falls between
+    PrDrawSampling_Cubic,      // Catmull-Rom over the sixteen nearest texels, as a hint (see below)
+    PrDrawSampling_Mipmap,     // Linear, from the two levels that the footprint's minor axis falls between
 
-    PrDrawSamplingFlag_Kind = 0x0f,     // the sampling, one of the values above
+    PrDrawSamplingFlag_Kind = 0x0f,    // the sampling, one of the values above
 
-    // The caller allows hardware sampling of a source whose rect is part of its texels: the backend samples the whole
-    // texture, and filtering reads the texels around the rect. Without this flag, a backend keeps every tap within the
-    // rect.
+    // The caller allows hardware sampling of a source whose rect is part of its texels: filtering reads the texels
+    // around the rect. Without this flag, every tap stays within the rect.
     PrDrawSamplingFlag_Gutter = 0x10,
 };
 typedef uint8_t PrDrawSampling;
+
+// Mipmap sampling is anisotropic. A pixel's footprint has a major and a minor axis, the longer and the shorter of the
+// steps in texels to its neighbors across and down. The sampling spreads taps along the major axis, the fewest that
+// each cover at most the minor axis grown by its 1 / kPrDrawAnisotropySlack, and at most kPrDrawMaxAnisotropy:
+// ceil(major / (minor * (1 + 1 / kPrDrawAnisotropySlack))). Each tap reads the levels of the larger of its share of the
+// major axis and the minor axis. The slack makes a footprint whose axes differ by rounding alone, as a uniform scale's
+// can, one tap, which blurs along the minor axis by no more than the slack.
+enum { kPrDrawMaxAnisotropy = 16 };
+enum { kPrDrawAnisotropySlack = 256 };
 
 // A gradient's color at `offset`.
 PR_NO_PADDING_BEGIN
@@ -166,71 +263,15 @@ PR_NO_PADDING_END
 // How a gradient's stops mix their alpha with their color.
 enum {
     PrDrawAlpha_Premultiplied,
-    PrDrawAlpha_Straight,
+    PrDrawAlpha_Straight,      // color and alpha interpolate separately, as SVG mixes them
 };
 typedef uint8_t PrDrawAlpha;
-
-// What a source draws from.
-enum {
-    PrDrawSourceKind_List,
-    PrDrawSourceKind_Texture,
-};
-typedef uint8_t PrDrawSourceKind;
-
-// What an image brush, a nine-slice or a filter's image draws from. The kind decides which member of the union is used.
-//
-// - List: an area of what a list draws, in the list's own space. A backend renders the area once into a layer at the
-//   target scale, and samples the layer as an image.
-// - Texture: `rect` of the picture that a texture holds (PrTexture), in the texels of the picture's source
-//   (PrTextureView::source, or the view's own texels where that is zero), as `orientation` displays them. A backend
-//   samples what the texture holds when it draws (prDrawSourceSampled), so a list that a host keeps draws a picture
-//   that changes, as a video's does, without being recorded again. The texture is on the device of the backend that
-//   renders the list, in a format that the backend samples. The values are sRGB encoded, as a sampler reads them. A
-//   texture of a planar format is a picture of Y'CbCr (PrTextureView::ycbcr): it is opaque, and its R'G'B' is read as
-//   sRGB encoded. Only a device that holds planar textures has one (pr/texture_ycbcr.h), so the backends that draw on
-//   memory or canvas devices never see one. A texture that holds nothing draws nothing.
-PR_NO_PADDING_BEGIN
-typedef struct PrDrawSource {
-    PrDrawSourceKind kind;
-    PrTextureOrientationFlags orientation;      // Texture
-    uint8_t _pad[6];
-    PrRect rect;                                // Texture: in the picture's texels; List: an area of what it draws
-    union {
-        const PrDrawList* list;                 // List: frozen
-        const PrTexture* texture;               // Texture
-        uint64_t _size;                         // keeps the union of 8 bytes where a pointer has 4
-    };
-} PrDrawSource;
-PR_NO_PADDING_END
-
-// Returns a source of each kind. A list source freezes the list. A list that records a source holds a reference to its
-// list or its texture. For a Texture source, pass zero for a rect in stored texels, and the source's orientation for a
-// brush that prDrawBrushImageUpright then turns upright.
-PrDrawSource prDrawSourceList(PrDrawList* list, PrRect rect);
-PrDrawSource prDrawSourceTexture(const PrTexture* texture, PrRect rect, PrTextureOrientationFlags orientation);
-
-// What a Texture source samples when a backend draws it: what its texture holds, and the source's rect in the texels of
-// the view's texture (prTextureViewRect).
-typedef struct PrDrawSampled {
-    PrTextureView view;
-    PrRect rect;
-} PrDrawSampled;
-
-// For a backend. Writes what a Texture source samples now to `*out`, and returns false if its texture holds nothing.
-bool prDrawSourceSampled(PrDrawSource source, PrDrawSampled* out);
-
-// Returns true if the source names an object of its kind and its rect has nonzero area.
-bool prDrawSourceIsValid(PrDrawSource source);
-
-// Returns the texels that a source's rect spans, rounded to whole texels.
-PrUVec2 prDrawSourceTexels(PrDrawSource source);
 
 // How the copies of a repeated source are filtered.
 enum {
     // Each copy is filtered on its own, as one tile that extends by Pad. A tap past a copy's edge reads the copy's edge
-    // texels, and nothing paints between copies. A point belongs to the copy whose tile holds it. Without this flag,
-    // the copies along a Repeat or Reflect axis form one periodic image. Its filter reads across a copy's edge into the
-    // neighboring copy, and spaced copies fade into the gaps between them.
+    // texels, and nothing paints between copies. Without this flag, the copies along a Repeat or Reflect axis form one
+    // periodic image whose filter reads across a copy's edge into its neighbor.
     PrDrawTileFlag_Clamped = 0x01,
 };
 typedef uint8_t PrDrawTileFlags;
@@ -248,43 +289,35 @@ typedef struct PrDrawTiles {
 PR_NO_PADDING_END
 
 // A linear gradient: the parameter is 0 at `start` and 1 at `end`, along the line between them.
-PR_NO_PADDING_BEGIN
 typedef struct PrDrawLinearGradient {
     PrVec2 start;
     PrVec2 end;
 } PrDrawLinearGradient;
-PR_NO_PADDING_END
 
 // A two-point conical gradient between two circles.
-PR_NO_PADDING_BEGIN
 typedef struct PrDrawRadialGradient {
     PrVec2 start;               // the circle where the parameter is 0
     float startRadius;
     PrVec2 end;                 // the circle where the parameter is 1
     float endRadius;
 } PrDrawRadialGradient;
-PR_NO_PADDING_END
 
 // A conic gradient: the parameter sweeps once around `center`.
-PR_NO_PADDING_BEGIN
 typedef struct PrDrawConicGradient {
     PrVec2 center;
     float angle;                // radians from +x, where the parameter is 0
 } PrDrawConicGradient;
-PR_NO_PADDING_END
 
 // A diamond gradient: the parameter is 0 at `center` and 1 on the diamond whose half-diagonals are `radii`.
-PR_NO_PADDING_BEGIN
 typedef struct PrDrawDiamondGradient {
     PrVec2 center;
     PrVec2 radii;
 } PrDrawDiamondGradient;
-PR_NO_PADDING_END
 
 // An image brush's source and how it repeats.
 PR_NO_PADDING_BEGIN
 typedef struct PrDrawImageFill {
-    PrDrawSource source;        // what spans one tile
+    PrDrawSource source;       // what spans one tile
     PrDrawTiles tiles;
 
     // The brightest color that the image paints, as a multiple of SDR white, or zero for no limit. A texel past it is
@@ -302,13 +335,10 @@ PR_NO_PADDING_BEGIN
 typedef struct PrDrawBrush {
     PrDrawBrushKind kind;
     PrDrawBrushSpace space;
-    PrDrawExtend extend;                    // gradients
-    PrColorSpace interpolationSpace;        // gradients: the space that stops mix in
-    PrColorHueMethod hueMethod;             // gradients interpolating in a polar space
-
-    // Gradients: whether stops mix premultiplied, or with color and alpha interpolated separately (Straight), as SVG's
-    // gradients mix them. In Straight, a stop next to transparent black mixes toward black.
-    PrDrawAlpha interpolationAlpha;
+    PrDrawExtend extend;                   // gradients
+    PrColorSpace interpolationSpace;       // gradients: the space that stops mix in
+    PrColorHueMethod hueMethod;            // gradients interpolating in a polar space
+    PrDrawAlpha interpolationAlpha;        // gradients
     uint8_t _pad0[2];
     PrAffine2 transform;                    // brush space to the space that `space` names
     uint32_t stopCount;
@@ -316,11 +346,11 @@ typedef struct PrDrawBrush {
     const PrDrawColorStop* PR_NULLABLE stops; // gradients: offsets nondecreasing
     PR_PAD(0, 4)
     union {
-        PrDrawLinearGradient linear;        // Linear
-        PrDrawRadialGradient radial;        // Radial
-        PrDrawConicGradient conic;          // Conic
-        PrDrawDiamondGradient diamond;      // Diamond
-        PrDrawImageFill image;              // Image
+        PrDrawLinearGradient linear;       // Linear
+        PrDrawRadialGradient radial;       // Radial
+        PrDrawConicGradient conic;         // Conic
+        PrDrawDiamondGradient diamond;     // Diamond
+        PrDrawImageFill image;             // Image
     };
 } PrDrawBrush;
 PR_NO_PADDING_END
@@ -330,110 +360,111 @@ PR_NO_PADDING_END
 // image brush pads its tile, with linear sampling.
 PrDrawBrush prDrawBrushDefault(PrDrawBrushKind kind);
 
-// Returns an image brush that places `source` on `destination`, in the command's space, and extends its edge texels
-// beyond it. Its opacity is one.
+// Returns an image brush that places `source` on `destination`, in the draw's space, and extends its edge texels beyond
+// it.
 PrDrawBrush prDrawBrushImage(PrDrawSource source, PrRect destination, PrDrawSampling sampling);
 
 // Makes an image brush show its source upright. `orientation` says how the stored texels are displayed
-// (PrTextureOrientationFlags). `region` is the rect of the picture's stored texels, which the source's rect lies
-// within: for a Texture source, the extent of the picture's source from the origin.
-//
-// Before the call, the source's rect is in displayed texels, within the region. After the call, it is in stored texels,
-// and a Texture source maps it to the texture's texels without the orientation. The call also changes the brush's
-// transform and tiles, so that the displayed texels span the tile.
-//
-// A brush of another kind is left unchanged, and so is any brush if `orientation` is zero.
+// (PrTextureOrientationFlags), and `region` is the rect of stored texels that hold the picture: for a Texture source,
+// the extent of the picture's source from the origin. Before the call, the source's rect is in displayed texels; after
+// it, in stored texels, with no orientation, and the transform and tiles changed so that the displayed texels span the
+// tile. Any other brush, or a zero `orientation`, is left unchanged.
 void prDrawBrushImageUpright(PrDrawBrush* brush, PrTextureOrientationFlags orientation, PrRect region);
 
-// Returns a gradient brush over `stops`, in user space with the identity transform. The brush pads past its ends and
-// interpolates in sRGB, with hues taking the shorter way. Its opacity is one.
+// Returns a gradient brush over `stops`, in user space with the identity transform, at an opacity of one.
 PrDrawBrush prDrawBrushLinear(PrVec2 start, PrVec2 end, const PrDrawColorStop* stops, uint32_t stopCount);
 PrDrawBrush prDrawBrushRadial(PrVec2 start, float startRadius, PrVec2 end, float endRadius,
     const PrDrawColorStop* stops, uint32_t stopCount);
 PrDrawBrush prDrawBrushConic(PrVec2 center, float angle, const PrDrawColorStop* stops, uint32_t stopCount);
 PrDrawBrush prDrawBrushDiamond(PrVec2 center, PrVec2 radii, const PrDrawColorStop* stops, uint32_t stopCount);
 
-// How a draw or a clip covers the pixels along its edges.
-enum {
-    PrDrawEdges_Antialiased,    // by the area of each pixel that it covers
-    PrDrawEdges_Aliased,        // all of a pixel whose center it covers, and none of any other
-
-    // By area, once each edge is rounded to the nearest target pixel, half up, where the snap space puts it
-    // (prDrawListPushTransformSnapped). A rect, a corner rect's rect, a border's outer and inner edges and a clip rect
-    // round. So does an image brush's tile: its start, and its far edge along an axis that does not repeat. Edges round
-    // only where the snap space maps each axis onto an axis of the target.
-    PrDrawEdges_Snapped,
-};
-typedef uint8_t PrDrawEdges;
-
-// How a transform push takes part in snapping (PrDrawEdges_Snapped). The snap space is the composition of the transform
-// pushes and embeddings from the root, except those pushed apart.
-enum {
-    PrDrawSnapFlag_X = 1 << 0,      // the transform's origin rounds to the nearest target pixel along x, half up
-    PrDrawSnapFlag_Y = 1 << 1,      // and along y, both in the space that it is pushed in
-    PrDrawSnapFlag_Apart = 1 << 2,  // the snap space inside is the one around it: snapped edges round where they would
-                                    // lie without the transform, which then moves them
-
-    // The transform maps a rectangle from the origin of the space inside it, whose four edges round to target pixels:
-    // its translation and its scale change so that the rectangle fills the rounded edges. The transform must not rotate
-    // or skew.
-    PrDrawSnapFlag_Rect = 1 << 3,
-};
-typedef uint8_t PrDrawSnapFlags;
-
 // ---------------------------------------------------------------------------------------------------------------------
-// Strokes
+// Strokes and paint
 
 // The position of a closed contour's stroke relative to the contour.
 enum {
     PrDrawStrokeAlign_Center,
-    PrDrawStrokeAlign_Inside,   // twice the width, cut to the shape's interior
-    PrDrawStrokeAlign_Outside,  // twice the width, cut to the shape's exterior
+    PrDrawStrokeAlign_Inside,  // twice the width, cut to the shape's interior
+    PrDrawStrokeAlign_Outside, // twice the width, cut to the shape's exterior
 };
 typedef uint8_t PrDrawStrokeAlign;
 
-// How a brush is placed on a stroke.
-enum {
-    PrDrawStrokeMapping_Plain,  // in its own space
-
-    // On a unit square. x runs along the contour, from 0 at its start to 1 at its end. y runs across the stroke, from 0
-    // on the left to 1 on the right.
-    PrDrawStrokeMapping_Along,
-
-    PrDrawStrokeMapping_Across, // as Along, with x and y swapped
-};
-typedef uint8_t PrDrawStrokeMapping;
-
-// A stroke: its shape, and how it is placed and painted. The stroke is measured in the space of the command that it
-// strokes, so the command's transforms scale it. A width of zero or less strokes nothing.
+// A stroke: its shape, and how it is placed and painted. It is measured in the space of the draw that it strokes, so
+// the transforms scale it. A width of zero or less strokes nothing.
 typedef struct PrDrawStroke {
     PrPathStroke shape;
-    PrDrawStrokeAlign align;    // ignored for open contours, which stroke centered
-    PrDrawStrokeMapping mapping;
+    PrDrawStrokeAlign align;   // ignored for open contours, which stroke centered
 } PrDrawStroke;
 
-// Returns a centered stroke with Plain mapping and the shape that prPathStrokeDefault returns.
+// Returns a centered stroke with the shape that prPathStrokeDefault returns.
 PrDrawStroke prDrawStrokeDefault(void);
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Paints
-
-// How a draw paints: a solid color or a brush, over its fill or along its stroke, composited onto the target. A paint
-// names its color or its brush. The other fields are zero for an antialiased fill that composites source-over with
-// normal blending. Each recording function of draw_list.h says which fields its command reads.
+// How a draw paints: a color or a brush, over its fill or along its stroke, composited onto the target. A zero paint
+// other than its color fills antialiased, source-over with normal blending. Each recording function says which fields
+// it reads.
 typedef struct PrDrawPaint {
     PrColor16 color;                            // straight alpha; unused with a brush
     const PrDrawBrush* PR_NULLABLE brush;
-    const PrDrawStroke* PR_NULLABLE stroke;     // null to fill
+    const PrDrawStroke* PR_NULLABLE stroke;    // null to fill
     PrDrawComposite composite;
     PrDrawBlendMode blendMode;
     PrDrawEdges edges;
 } PrDrawPaint;
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Boxes
+// Geometry
 
-// The styles of a side of a border. Hidden and none both paint nothing. They differ only for a client that resolves
+// The kinds of geometry that a Shape fills or strokes and that a clip cuts to.
+enum {
+    PrDrawGeometryKind_Rect,
+    PrDrawGeometryKind_CornerRect,
+    PrDrawGeometryKind_Ellipse,
+    PrDrawGeometryKind_Line,       // stroked only
+    PrDrawGeometryKind_Polyline,
+    PrDrawGeometryKind_Path,
+};
+typedef uint8_t PrDrawGeometryKind;
+
+// A geometry. Its kind decides which member it uses. A picture copies a polyline's points and clones a path.
+typedef struct PrDrawGeometry {
+    PrDrawGeometryKind kind;
+    PrPathFillRule rule;                // Polyline and Path
+    union {
+        PrRect rect;                    // Rect
+        PrCornerRect cornerRect;        // CornerRect
+        struct {
+            PrVec2 center;
+            PrVec2 radii;
+        } ellipse;                      // Ellipse, upright: a transform turns it
+        struct {
+            PrVec2 start;
+            PrVec2 end;
+        } line;                         // Line
+        const PrPathPolyline* polyline; // Polyline
+        const PrPath* path;             // Path
+    };
+} PrDrawGeometry;
+
+// Returns a geometry of each kind.
+PrDrawGeometry prDrawGeometryRect(PrRect rect);
+PrDrawGeometry prDrawGeometryCornerRect(PrCornerRect shape);
+PrDrawGeometry prDrawGeometryEllipse(PrVec2 center, PrVec2 radii);
+PrDrawGeometry prDrawGeometryLine(PrVec2 start, PrVec2 end);
+PrDrawGeometry prDrawGeometryPolyline(const PrPathPolyline* polyline, PrPathFillRule rule);
+PrDrawGeometry prDrawGeometryPath(const PrPath* path, PrPathFillRule rule);
+
+// A clip: everything outside the geometry is cut away. `target` places the geometry in target pixels regardless of the
+// transforms; it is valid only for a Rect.
+typedef struct PrDrawClip {
+    PrDrawGeometry geometry;
+    PrDrawEdges edges;
+    bool target;
+} PrDrawClip;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Boxes and text decoration
+
+// The styles of a side of a border. Hidden and none both paint nothing; they differ only for a client that resolves
 // conflicts between borders, such as a table that collapses its borders.
 enum {
     PrDrawBorderStyle_None,
@@ -448,11 +479,6 @@ enum {
     PrDrawBorderStyle_Hidden,
 };
 typedef uint8_t PrDrawBorderStyle;
-
-// Returns true if a border side of `style` paints, which every style but none and hidden does.
-static inline bool prDrawBorderStylePaints(PrDrawBorderStyle style) {
-    return style != PrDrawBorderStyle_None && style != PrDrawBorderStyle_Hidden;
-}
 
 // The most times a pattern repeats along its length: a border side's dashes or dots, or a wavy decoration's wave.
 enum { kPrDrawPatternMaxPeriods = 4096 };
@@ -475,14 +501,28 @@ typedef struct PrDrawBorder {
     PrDrawBorderSide sides[PrRectSide_Count];
 } PrDrawBorder;
 
+// Which side of its box a shadow falls on.
+enum {
+    PrDrawShadowKind_Drop,     // outside the box, beneath it
+    PrDrawShadowKind_Inner,    // inside the box's opening
+};
+typedef uint8_t PrDrawShadowKind;
+
 // A blurred shadow of a box.
 typedef struct PrDrawShadow {
+    PrDrawShadowKind kind;
+    bool nonScaling;                    // `sigma` and `offset` are in target pixels
     PrCornerRect shape;                 // the caster, or the opening of an inner shadow
     PrVec2 offset;
     float sigma;                        // the blur's standard deviation
     float spread;
-    bool nonScaling;                    // `sigma` and `offset` are in target pixels
 } PrDrawShadow;
+
+// Returns how far a Gaussian blur of standard deviation `sigma` reaches past what it blurs, in the units of `sigma`:
+// four sigmas, or zero for a sigma that is not above zero. Every bound of a blur, a shadow and a filter derives from
+// it, so a producer that bounds what a blur draws, as one that invalidates or hit tests it does, agrees with the
+// renderers.
+float prDrawBlurReach(float sigma);
 
 // The styles of a text decoration, as CSS text-decoration-style names them.
 enum {
@@ -496,7 +536,7 @@ typedef uint8_t PrDrawDecorationStyle;
 
 // A line under, over or through text, running right from `origin`.
 typedef struct PrDrawDecoration {
-    PrVec2 origin;                     // the start of the center line
+    PrVec2 origin;                      // the start of the center line
     float length;
     float thickness;
     PrDrawDecorationStyle style;
@@ -510,10 +550,10 @@ typedef struct PrDrawDecoration {
 
 // How a nine-slice fills an edge or its center.
 enum {
-    PrDrawSliceMode_Stretch,    // one copy scaled
-    PrDrawSliceMode_Repeat,     // copies at their scaled size, centered, cut at both ends
-    PrDrawSliceMode_Round,      // scaled so a whole number of copies fit
-    PrDrawSliceMode_Space,      // a whole number of copies, with the remainder spread between them
+    PrDrawSliceMode_Stretch,   // one copy scaled
+    PrDrawSliceMode_Repeat,    // copies at their scaled size, centered, cut at both ends
+    PrDrawSliceMode_Round,     // scaled so a whole number of copies fit
+    PrDrawSliceMode_Space,     // a whole number of copies, with the remainder spread between them
 };
 typedef uint8_t PrDrawSliceMode;
 
@@ -526,146 +566,93 @@ typedef struct PrDrawNineSlice {
     bool center;                        // whether the center paints
 } PrDrawNineSlice;
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Groups
+// An image placed on a destination rectangle: its source's rect stretched over it, or nine-sliced if `slices` is set.
+typedef struct PrDrawImageDraw {
+    PrDrawSource source;
+    PrRect destination;
+    PrDrawSampling sampling;
+    const PrDrawNineSlice* PR_NULLABLE slices;
+} PrDrawImageDraw;
 
-// Which value of a mask's pixels masks the group (PrDrawMask).
+// ---------------------------------------------------------------------------------------------------------------------
+// Layers
+
+// Which value of a mask's pixels masks a layer.
 enum {
     PrDrawMaskMode_Alpha,
     PrDrawMaskMode_Luminance,
 };
 typedef uint8_t PrDrawMaskMode;
 
-// A mask over a group, in the group's space. The mask's value is its brush. Alpha mode uses the alpha. Luminance mode
-// uses the luminance in `space` (kPrColorLuminanceRed and the others), times the alpha. `invert` uses one minus the
-// value.
+// A mask over a layer, in the layer's space. Its value is its brush's: Alpha mode reads the alpha, Luminance mode the
+// luminance in `space` (sRGB or sRGB-linear) times the alpha, and `invert` takes one minus the value.
 typedef struct PrDrawMask {
-    PrDrawBrush brush;          // an image brush over a list, for drawn content
+    PrDrawBrush brush;         // an image brush over a picture, for drawn content
     PrDrawMaskMode mode;
-    PrColorSpace space;         // Luminance: sRGB or sRGB-linear
+    PrColorSpace space;
     bool invert;
 } PrDrawMask;
 
-// Returns a mask of `brush` with alpha mode, sRGB, and no inversion.
-PrDrawMask prDrawMaskDefault(const PrDrawBrush* brush);
-
-// Returns a mask of what `list` draws over `area`, read in `mode` and `space`, which is zero outside `area`. What the
-// list draws outside `area` is not read.
-PrDrawMask prDrawMaskFromList(PrDrawList* list, PrRect area, PrDrawMaskMode mode, PrColorSpace space);
-
-// Returns the image fill, read only over `visible`, the target pixels where it can show, which `toPixels` maps its
-// brush space onto. A fill of a list keeps, along each axis, only the part of its tile over those pixels and the pixels
-// that its filter reads around them, if one copy of its tile holds them all there: the tile itself for tiles that do
-// not repeat, of which the part outside the tile is transparent, or that extend by Pad, and any copy for tiles that
-// repeat, but a mirrored one. The kept part draws once, so a renderer renders no more of the list than can show,
-// however large the tile is. Its edges lie whole texels from its copy's corner, at the largest scale from brush space
-// to the pixels, at which a renderer renders a list, so that the list renders onto the texels that the whole tile would
-// if the tile is a whole number of them, and onto texels a fraction of one apart otherwise. The mip levels of a kept
-// part hold less of the list near its edges than the whole tile's. Any other fill, of another source or whose tile
-// shows whole, is returned as it is. Over `visible`, the result paints what the fill paints, filtered from those
-// texels.
-PrDrawImageFill prDrawImageFillWithin(const PrDrawImageFill* image, PrAffine2 toPixels, PrIRect visible);
-
-// Returns the mask, read only over `visible`, the pixels of the group's layer where its result can show, which
-// `toPixels` maps the group's space onto, as prDrawImageFillWithin keeps a mask of an image in user space, such as a
-// mask of a list (prDrawMaskFromList). Any other mask is returned as it is.
-PrDrawMask prDrawMaskWithin(const PrDrawMask* mask, PrAffine2 toPixels, PrIRect visible);
-
-// A texture of the host's that a group draws into in place of a layer that starts transparent (PrDrawGroup::layer). It
-// keeps what the group drew into it before, from one frame to the next and from one renderer to another. The group's
-// `bounds` map onto its texels: they are where its contents draw, the area that the texture holds.
+// A layer: its contents, then each effect that is set, in this order.
 //
-// `*drawn` is the revision of the contents that the texture holds, which the host keeps, and `revision` is the newest
-// revision of the groups inside the layer's group (PrDrawGroup::revision). Preparing a frame claims the groups past
-// `*drawn`: it raises `*drawn` to `revision` atomically, and draws only the groups whose revisions are past the value
-// that it raised. So contents that a host records once, in groups of rising revisions, draw into the texture once,
-// however many frames and renderers draw them, and renderers on several threads may prepare lists that draw the same
-// texture. On a device, each renderer's commands draw what it claimed, so work submitted after them sees it. A renderer
-// whose commands are cancelled (prGpuCommandsCancel) lowers `*drawn` back to the value that it raised, unless a later
-// claim has raised it since, so that the next frame draws those groups. `drawn` therefore stays valid until the
-// commands of every frame that claimed through it are submitted or cancelled. In memory, the host draws a texture from
-// one thread at a time.
-typedef struct PrDrawGroupLayer {
-    PrGpuTexture texture;           // drawn into and sampled, in a format that the renderer draws layers in
-    PrUVec2 extent;                 // in texels
-    uint64_t* drawn;                // read and raised atomically
-    uint64_t revision;
-    PrDrawSampling sampling;        // how the texture is sampled where the group composites it
-} PrDrawGroupLayer;
-
-// A group draws its contents into a layer that starts transparent, or into the host's texture (`layer`). It then
-// composites the result, times its opacity and mask, onto the target with its operator and blend mode. A group with no
-// effect draws its contents straight onto the target. Such a group has full opacity, source-over and normal, no filter,
-// backdrop, mask, projection or layer, and is neither isolated, knockout nor a backdrop root.
+// 1. `projection` draws the contents flat in their plane and places the plane through a matrix that maps (x, y, 0, 1)
+//    to homogeneous coordinates of the space around the layer. `bounds` must then be set: it is the part of the plane
+//    that draws. The plane is cut where w falls below a small fraction of its largest w over `bounds`.
+// 2. `filter` runs over the contents.
+// 3. `backdrop` runs over what lies beneath. An isolated layer's result composites over the backdrop's. The contents
+//    of a layer that is not isolated draw over the backdrop's result, which the filter then runs over with them, so
+//    that their blend modes reach it, as a PDF group that is not isolated starts with its backdrop.
+// 4. `clip` cuts the result.
+// 5. `mask` masks it.
+// 6. `opacity` scales it.
+// 7. The result blends by `blendMode` and composites by `composite` onto what lies beneath, in `space`.
 //
-// `bounds` is where the group's contents may draw, in the current space, or empty if that is unknown. It is the area of
-// the contents, not of the group's result: a filter's result reaches past it by the filter's spread, within the
-// filter's own region (prDrawFilterBuilderSetRegion), and a backdrop draws over its own filter's region. A renderer may
-// leave out what the contents draw outside the bounds. A list gives a group without bounds the bounds of its contents
-// when it closes (prDrawListPushGroup), so a producer sets them only to cut the contents, as a projected plane or the
-// host's texture does. prDrawGroupResultArea derives the area of the result.
-typedef struct PrDrawGroup {
+// `isolated` and `knockout` change how the contents meet each other: an isolated layer's blend modes do not reach what
+// lies beneath, and each child of a knockout layer composites against the layer's initial state. A layer with any
+// effect from step 2 on, or knockout, or `backdropRoot`, is a backdrop root: a backdrop inside reads only what the
+// layer drew before it. Otherwise a backdrop inside reads what lies beneath the layer.
+//
+// `bounds` is where the contents may draw, in the layer's space, or empty if unknown; a recording computes it for a
+// layer that does not set it. A layer with no effect, not isolated, not knockout and with no key, is no layer and is
+// not recorded.
+//
+// A layer with a `key` takes values from the play that draws it (PrDrawValue): its opacity, its projection, and a
+// transform that applies around it, in place of those it was recorded with, so that a compositor animates them without
+// recording again. It plays as recorded where the play gives it none. Whether it is a backdrop root is decided by what
+// it was recorded with. One that plays with no effect and is not isolated is no group: what blends inside it blends
+// with what lies beneath it. It may leave `bounds` empty, with a projection too, to take those of what it holds. A
+// layer's bounds hold what it holds as recorded, which a keyed layer inside that a play moves may draw past.
+typedef struct PrDrawLayer {
     PrRect bounds;
+    uint64_t key;                       // zero for none
+    const PrMatrix4* PR_NULLABLE projection;
+    const PrDrawFilter* PR_NULLABLE filter;
+    const PrDrawFilter* PR_NULLABLE backdrop;
+    const PrDrawClip* PR_NULLABLE clip;
+    const PrDrawMask* PR_NULLABLE mask;
     float opacity;
     PrDrawComposite composite;
     PrDrawBlendMode blendMode;
-
-    // Draws into a layer even with no other effect, so that blend modes inside the group do not reach what lies
-    // beneath. Isolation alone does not make a backdrop root (prDrawGroupIsBackdropRoot): a backdrop inside reads what
-    // lies beneath the group, under what the group drew before it.
+    PrColorSpace space;                 // sRGB or sRGB-linear (SVG's color-interpolation)
     bool isolated;
-
-    // Makes the group a backdrop root even with no other effect, so that a backdrop inside reads only what the group
-    // drew before it.
+    bool knockout;
     bool backdropRoot;
+} PrDrawLayer;
 
-    bool knockout;                              // each child composites against the group's initial state
-    const PrDrawFilter* PR_NULLABLE filter;     // applied to the contents
-    const PrDrawFilter* PR_NULLABLE backdrop;   // applied to what lies beneath, drawn under the contents
-    const PrDrawMask* PR_NULLABLE mask;
+// Returns a layer with no effect: full opacity, source-over, normal blending, in sRGB.
+PrDrawLayer prDrawLayerDefault(void);
 
-    // Draws the group's contents through a projection of their plane, or flat if null. The matrix maps a point (x, y,
-    // 0, 1) of the plane to homogeneous coordinates of the space that is current at the push, which are divided by w.
-    // The group is drawn by its x, y and w. z is kept for later use, and nothing reads it. Copied when the group is
-    // pushed.
-    //
-    // The contents, `bounds`, `filter` and `mask` are in the plane. `bounds` must not be empty: it is the part of the
-    // plane that draws. The contents play as a list source plays (PrDrawSourceKind_List): clips pushed inside are in
-    // the plane, and commands in target pixels are in the pixels of the group's layer. `opacity`, `composite` and
-    // `blendMode` apply where the projected plane lands, and clips open at the push cut the result.
-    //
-    // The plane is cut where w falls below a small fraction of the largest w over `bounds`. A group whose plane is
-    // edge-on, lies behind the eye, or whose matrix is not finite draws nothing.
-    //
-    // A projection alone does not make a group a backdrop root (prDrawGroupIsBackdropRoot). The group's own backdrop
-    // reads what lies beneath the plane on the target, mapped back through the projection into the plane, and filters
-    // there. A backdrop inside a group that is not a root reads the same, under what the group drew before it.
-    const PrMatrix4* PR_NULLABLE projection;
+// Returns true if the layer has an effect, is isolated or knockout, or has a key, so that it is recorded.
+bool prDrawLayerIsLayer(const PrDrawLayer* layer);
 
-    // The space in which the group's result blends and composites onto what lies beneath: sRGB, or sRGB-linear for
-    // SVG's color-interpolation. A group in sRGB-linear reads what lies beneath and has no backdrop, and its blend mode
-    // applies only if it composites source-over. A projected group composites in sRGB.
-    PrColorSpace space;
+// Returns true if a backdrop inside the layer reads only what the layer drew before it.
+bool prDrawLayerIsBackdropRoot(const PrDrawLayer* layer);
 
-    // The host's texture that the group draws into and composites, or null. `bounds` must not be empty. Copied when the
-    // group is pushed.
-    const PrDrawGroupLayer* PR_NULLABLE layer;
-
-    // The revision of the group's contents within the nearest group with a layer that holds it, or zero for contents
-    // that always draw. A group with only a revision has no effect.
-    uint64_t revision;
-} PrDrawGroup;
-
-// Returns a group with no effect.
-PrDrawGroup prDrawGroupDefault(void);
-
-// Returns true if the group draws into a layer instead of drawing its contents straight onto the target (PrDrawGroup).
-bool prDrawGroupHasEffect(const PrDrawGroup* group);
-
-// Returns true if a backdrop inside the group reads only what the group drew before it. Every group with an effect is a
-// backdrop root, except one whose only effects are a projection and isolation, through which a backdrop inside reads
-// what lies beneath the group.
-bool prDrawGroupIsBackdropRoot(const PrDrawGroup* group);
+// Writes to `area` where the layer's result may draw, in the layer's space, before its clip, and returns true, if that
+// is known: its bounds, spread by its filter as far as the filter moves what it reads and cut to the filter's region,
+// with its backdrop's region. Returns false if the result may draw anywhere: its bounds are not known, or its operator
+// is unbounded.
+bool prDrawLayerResultArea(const PrDrawLayer* layer, PrRect* area);
 
 #if defined(__cplusplus)
 }

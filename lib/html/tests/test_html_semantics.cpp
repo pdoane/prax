@@ -1,6 +1,4 @@
 #include "pr/dom.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_list.h"
 #include "pr/html_page.h"
 #include "pr/html_semantics.h"
 #include "pr/html_view.h"
@@ -10,6 +8,7 @@
 #include "pr/text_builtin.h"
 
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/test_files.h"
 
 #include "tools/harness/test.h"
@@ -29,7 +28,8 @@ struct Structured {
     PrHtmlView* view = nullptr;
     TestClock stillClock;          // the clock that the compositor reads, which stands still
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     PrSemanticTree* structure = prSemanticTreeCreate(nullptr);
 
     explicit Structured(const char* html, const PrHtmlResponseHeaders* PR_NULLABLE headers = nullptr) {
@@ -53,13 +53,13 @@ struct Structured {
         prHtmlViewSetViewport(view, PrVec2{400, 400});
         prHtmlViewSetMarking(view, PrLayoutMarking_Content);
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
         prHtmlSemanticsAppend(page, structure, kPrSemanticRoot, 0);
     }
 
     ~Structured() {
         prSemanticTreeDestroy(structure);
-        prDrawListRelease(list);
+        prLayoutPlayerDestroy(player);
         prHtmlViewDestroy(view);
         prLayoutCompositorDestroy(compositor);
         prHtmlPageDestroy(page);
@@ -98,24 +98,33 @@ struct Structured {
         return out;
     }
 
+    // Returns the node of the subtree of `root` whose serial is `key`, or null.
+    static PrDomNode* PR_NULLABLE nodeOf(PrDomNode* root, uint64_t key) {
+        if (prDomNodeSerial(root) == key)
+            return root;
+        for (PrDomNode* child = prDomNodeFirstChild(root); child != nullptr; child = prDomNodeNextSibling(child)) {
+            if (PrDomNode* found = nodeOf(child, key))
+                return found;
+        }
+        return nullptr;
+    }
+
     // Returns the text of the node that `key` is, quoted, or the element's name in angle brackets.
-    static String textOf(uint64_t key) {
-        PrDomNode* node = reinterpret_cast<PrDomNode*>(uintptr_t(key));
+    String textOf(uint64_t key) const {
+        PrDomNode* node = nodeOf(prDomDocumentAsNode(prHtmlWindowDocument(prHtmlPageWindow(page))), key);
+        REQUIRE(node != nullptr);
         if (prDomNodeType(node) != PrDomNodeType_Text)
             return format("<{}>", prDomElementLocalName(prDomElementQuery(prDomNodeAsEventTarget(node))));
         String text = String::adopt(prDomNodeTextContent(node));
         return format("\"{}\"", text);
     }
 
-    // Returns the keys of the marks that the paint recorded, through the lists that it embeds.
-    static void markKeys(const PrDrawList* list, Set<uint64_t>& out) {
-        const PrDrawCommand* commands = prDrawListCommands(list);
-        for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-            if (commands[i].kind == PrDrawCommandKind_Embed)
-                markKeys(commands[i].embed.list, out);
-            else if (commands[i].kind == PrDrawCommandKind_PushMark)
-                out.add(commands[i].key);
-        }
+    // Returns the keys of the marks that the paint recorded, through the pictures that it plays.
+    static void markKeys(const PrDrawPicture* picture, Set<uint64_t>& out) {
+        harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+            if (prDrawItemKind(item) == PrDrawItemKind_Mark)
+                out.add(prDrawItemMark(item));
+        });
     }
 
     // Returns the keys that the structure names.
@@ -171,7 +180,9 @@ TEST_CASE("a document's structure follows its roles in reading order, and leaves
         "      \"HTML\"\n");
     // Every key that the structure names was painted with a mark.
     Set<uint64_t> painted;
-    Structured::markKeys(s.list, painted);
+    const PrDrawPicture* picture = prDrawPlayPicture(&s.play);
+    Structured::markKeys(picture, painted);
+    prDrawPictureRelease(picture);
     Set<uint64_t> named;
     s.structureKeys(kPrSemanticRoot, named);
     for (uint64_t key : named)

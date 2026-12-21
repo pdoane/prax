@@ -67,9 +67,9 @@ target_link_libraries(draw_gallery_scenes PUBLIC prax::draw prax::resource prax:
 
 # The draw gallery: the scenes animated in a window, rendered on the GPU and mapped to the display.
 pr_example(draw_gallery draw_gallery/main.cpp)
-target_link_libraries(draw_gallery PRIVATE draw_gallery_scenes prax::gpu_select prax::texture prax::app prax::draw
-                                           prax::draw_select prax::app_select prax::gpu prax::task prax::text
-                                           prax::core_cpp)
+target_link_libraries(draw_gallery PRIVATE draw_gallery_scenes prax::gpu_select prax::texture prax::app
+                                           prax::draw prax::draw_display prax::draw_select
+                                           prax::app_select prax::gpu prax::task prax::text prax::core_cpp)
 target_link_libraries(draw_gallery PRIVATE prax::text_select)
 target_link_libraries(draw_gallery PRIVATE prax::task_select)
 target_link_libraries(draw_gallery PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
@@ -94,7 +94,8 @@ pr_resources(video
     ${PROJECT_SOURCE_DIR}/third_party/videos/formats/cosmos-hevc.mp4@video/cosmos-hevc.mp4
     ${PROJECT_SOURCE_DIR}/third_party/videos/formats/cosmos-av1.mp4@video/cosmos-av1.mp4
     ${PROJECT_SOURCE_DIR}/third_party/videos/formats/cosmos-vp9.mp4@video/cosmos-vp9.mp4)
-target_link_libraries(video PRIVATE prax::gpu_select prax::texture prax::app prax::draw prax::draw_select
+target_link_libraries(video PRIVATE prax::gpu_select prax::texture prax::app prax::draw
+                                    prax::draw_display prax::draw_select
                                     prax::app_select prax::gpu
                                     prax::media prax::components_kit prax::layout prax::ui prax::font_bundle
                                     prax::font prax::text prax::task prax::core_cpp)
@@ -125,20 +126,21 @@ pr_resources(draw_features_drawings ${PROJECT_SOURCE_DIR}/third_party/fonts@font
 target_link_libraries(draw_features_drawings PUBLIC prax::compress_select prax::image_select prax::texture prax::app prax::file
                                                     prax::draw prax::font prax::text
                                                     prax::core_cpp
-                                             PRIVATE prax::color prax::image prax::path prax::svg
+                                             PRIVATE prax::color prax::draw_glyph_svg prax::image prax::path
                                                      pr_warnings)
 target_link_libraries(draw_features_drawings PRIVATE prax::font_select)
 target_link_libraries(draw_features_drawings PRIVATE prax::compress_builtin)
 target_link_libraries(draw_features_drawings PRIVATE prax::resource)
 
-# The feature drawings in a window, rendered on the GPU and mapped to the display, with SVG and bitmap glyphs decoded by
-# lib/svg's decoder.
+# The feature drawings in a window, rendered on the GPU and mapped to the display, with bitmap and SVG glyphs drawn by
+# lib/draw's glyph decoders.
 pr_example(draw_features draw_features/main.cpp)
 target_link_libraries(draw_features PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::texture
                                             draw_features_drawings prax::app
-                                            prax::draw
-                                            prax::draw_select prax::app_select prax::gpu
-                                            prax::svg prax::task prax::text prax::core_cpp)
+                                            prax::app_select prax::gpu
+                                            prax::draw prax::draw_display prax::draw_select
+                                            prax::draw_glyph_bitmap prax::draw_glyph_svg prax::task prax::text
+                                            prax::core_cpp)
 target_link_libraries(draw_features PRIVATE prax::text_select)
 target_link_libraries(draw_features PRIVATE prax::task_select)
 target_link_libraries(draw_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
@@ -171,7 +173,8 @@ pr_example(page_editor
     FONT_BUNDLES Complete
 )
 target_link_libraries(page_editor PRIVATE page_editor_view page_editor_model prax::html prax::dom)
-target_link_libraries(page_editor PRIVATE prax::app prax::app_select prax::draw prax::draw_select
+target_link_libraries(page_editor PRIVATE prax::app prax::app_select
+                                          prax::draw prax::draw_display prax::draw_select
                                           prax::gpu prax::gpu_select prax::font_bundle prax::components_kit
                                           prax::layout prax::ui prax::semantic prax::text prax::font
                                           prax::core_cpp prax::task)
@@ -196,8 +199,10 @@ pr_example(app_features
     MULTIPLE_SCENES
 )
 target_link_libraries(app_features PRIVATE prax::compress_select prax::image_select prax::font_bundle prax::font
-                                           prax::app_select prax::draw prax::draw_select prax::gpu prax::gpu_select
-                                           prax::components_kit prax::layout prax::svg prax::text prax::texture
+                                           prax::app_select prax::gpu prax::gpu_select
+                                           prax::draw prax::draw_display prax::draw_select
+                                           prax::components_kit prax::layout
+                                           prax::draw_glyph_bitmap prax::draw_glyph_svg prax::text prax::texture
                                            prax::ui prax::app prax::color prax::core_cpp)
 target_link_libraries(app_features PRIVATE prax::font_select)
 target_link_libraries(app_features PRIVATE prax::text_select)
@@ -221,7 +226,8 @@ pr_example(intl_features
     FONT_BUNDLES Complete
 )
 target_link_libraries(intl_features PRIVATE prax::app prax::app_select prax::date_time
-                                            prax::draw prax::draw_select prax::gpu
+                                            prax::gpu
+                                            prax::draw prax::draw_display prax::draw_select
                                             prax::gpu_select prax::font prax::font_bundle prax::layout
                                             prax::components_kit prax::text prax::ui prax::ui_cpp prax::intl prax::locale
                                             prax::date_time prax::core_cpp prax::task)
@@ -247,8 +253,8 @@ pr_example(ui_features
     ui_features/pages_typography.cpp
     FONT_BUNDLES Plex
 )
-target_link_libraries(ui_features PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu
-                                          prax::gpu_select prax::font prax::font_bundle prax::layout
+target_link_libraries(ui_features PRIVATE prax::app prax::app_select prax::draw prax::draw_display prax::draw_select
+                                          prax::gpu prax::gpu_select prax::font prax::font_bundle prax::layout
                                           prax::components_kit prax::locale prax::text prax::texture prax::ui
                                           prax::ui_cpp prax::core_cpp prax::task prax::clock)
 target_link_libraries(ui_features PRIVATE prax::text_select)
@@ -262,8 +268,8 @@ pr_example(forma_features
     forma_features/pages.cpp
     FONT_BUNDLES Plex
 )
-target_link_libraries(forma_features PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu
-                                             prax::gpu_select prax::font prax::font_bundle prax::layout
+target_link_libraries(forma_features PRIVATE prax::app prax::app_select prax::draw prax::draw_display prax::draw_select
+                                             prax::gpu prax::gpu_select prax::font prax::font_bundle prax::layout
                                              prax::forma prax::semantic prax::text prax::ui
                                              prax::ui_cpp prax::core_cpp prax::task prax::date_time prax::clock
                                              prax::texture)
@@ -285,7 +291,8 @@ pr_example(studio_gallery
     studio_gallery/section_data.cpp
     FONT_BUNDLES Complete
 )
-target_link_libraries(studio_gallery PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu
+target_link_libraries(studio_gallery PRIVATE prax::app prax::app_select prax::gpu
+                                             prax::draw prax::draw_display prax::draw_select
                                              prax::gpu_select prax::font prax::font_bundle prax::text prax::text_edit
                                              prax::components_kit prax::texture
                                              prax::layout prax::ui prax::color prax::core_cpp prax::task)
@@ -304,8 +311,8 @@ pr_example(perspective
 )
 pr_slang(perspective perspective/perspective_gpu.slang VARIABLE kPerspectiveShaders)
 target_link_libraries(perspective PRIVATE prax::compress_select prax::image_select prax::gpu_select prax::texture
-                                          prax::app prax::components_kit prax::draw
-                                          prax::draw_select
+                                          prax::app prax::components_kit
+                                          prax::draw prax::draw_display prax::draw_select
                                           prax::app_select
                                           prax::gpu prax::layout prax::task prax::text prax::font_bundle
                                           prax::image prax::compress prax::core_cpp)
@@ -331,8 +338,9 @@ pr_example(agent_harness
     agent_harness/agent_harness.cpp
     FONT_BUNDLES Complete
 )
-target_link_libraries(agent_harness PRIVATE agent_harness_conversation prax::app prax::app_select prax::draw
-                                      prax::draw_select prax::gpu prax::gpu_select prax::layout prax::components_kit
+target_link_libraries(agent_harness PRIVATE agent_harness_conversation prax::app prax::app_select
+                                      prax::gpu prax::gpu_select prax::layout prax::components_kit
+                                      prax::draw prax::draw_cpu prax::draw_display prax::draw_select
                                       prax::text prax::ui prax::font_bundle prax::image_select
                                       prax::compress_select prax::image prax::compress prax::task)
 target_link_libraries(agent_harness PRIVATE prax::date_time prax::text_select)
@@ -351,9 +359,10 @@ pr_example(incremental
     FONT_BUNDLES Complete
 )
 target_link_libraries(incremental PRIVATE prax::compress_select prax::image_select prax::font_bundle
-                                          prax::app prax::app_select prax::gpu prax::gpu_select prax::draw_select
-                                          prax::svg prax::ui
-                                          prax::components_kit prax::draw prax::layout
+                                          prax::app prax::app_select prax::gpu prax::gpu_select
+                                          prax::draw prax::draw_display prax::draw_select
+                                          prax::draw_glyph_bitmap prax::draw_glyph_svg prax::ui
+                                          prax::components_kit prax::layout
                                           prax::text prax::html prax::dom prax::css prax::markdown prax::core_cpp
                                           prax::image prax::png prax::texture prax::media prax::audio)
 target_link_libraries(incremental PRIVATE prax::media_select prax::audio_select)
@@ -384,7 +393,8 @@ pr_example(word_guess
     word_guess/word_guess_view.cpp
     FONT_FILES "NotoSans[wdth,wght].ttf"
 )
-target_link_libraries(word_guess PRIVATE word_guess_game prax::app prax::app_select prax::draw prax::draw_select
+target_link_libraries(word_guess PRIVATE word_guess_game prax::app prax::app_select
+                                         prax::draw prax::draw_display prax::draw_select
                                          prax::gpu prax::gpu_select prax::layout prax::components_kit prax::text prax::ui
                                          prax::font prax::ui_cpp prax::core_cpp prax::task)
 target_link_libraries(word_guess PRIVATE prax::font_select)
@@ -407,7 +417,8 @@ pr_example(crossword
     crossword/crossword_view.cpp
     FONT_FILES "NotoSans[wdth,wght].ttf"
 )
-target_link_libraries(crossword PRIVATE crossword_game prax::app prax::app_select prax::draw prax::draw_select prax::gpu
+target_link_libraries(crossword PRIVATE crossword_game prax::app prax::app_select prax::gpu
+                                        prax::draw prax::draw_display prax::draw_select
                                         prax::gpu_select prax::layout prax::components_kit prax::icons prax::text
                                         prax::ui prax::font prax::ui_cpp prax::core_cpp prax::task)
 target_link_libraries(crossword PRIVATE prax::font_select)

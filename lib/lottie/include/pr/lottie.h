@@ -1,4 +1,4 @@
-// Lottie animations, drawn into draw lists.
+// Lottie animations, drawn into pictures.
 //
 // lottie-spec - https://lottie.github.io/lottie-spec/
 //
@@ -9,7 +9,7 @@
 
 #include "pr/base.h"
 #include "pr/byte_view.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/font_set.h"
 #include "pr/image.h"
 #include "pr/status.h"
@@ -50,11 +50,10 @@ typedef struct PrLottieOptions {
     // The texture cache that image assets are drawn from. It must be on the device of the renderer that draws the
     // frames, and it must outlive the animation. Without a cache, images draw nothing.
     //
-    // The animation asks the cache for each asset when it loads. A frame leaves out an image whose texture has not
-    // arrived, or draws a smaller version of it, and the list that receives the frame awaits it (prDrawListAwaited), so
-    // that a caller that keeps the list draws the frame again when the cache reports an arrival. The list holds the
-    // images that it draws. A caller that keeps the list also draws the frame again after the cache moves to another
-    // device (prTextureCacheGeneration).
+    // The animation asks the cache for each asset when it loads. A frame draws an image's texture whether or not it has
+    // arrived, and the picture that receives the frame awaits a texture that has not (prDrawPictureAwaited), so that a
+    // caller that keeps the picture asks for it until it arrives. The picture holds the images that it draws. A caller
+    // that keeps the picture draws the frame again after the cache moves to another device (prTextureCacheGeneration).
     PrTextureCache* PR_NULLABLE textures;
     PrLottieLoadFn PR_NULLABLE load;        // loads the files that assets name; without it, nothing loads
     void* PR_NULLABLE loadContext;
@@ -88,10 +87,10 @@ PrLottieInfo prLottieAnimationInfo(const PrLottieAnimation* animation);
 // the animation has no length.
 double prLottieAnimationFrameAt(const PrLottieAnimation* animation, double seconds);
 
-// Draws the animation at `frame`, which may be fractional, into the list. It draws the root composition with its top
-// left at the origin of the list's current transform, clipped to its size. The list's state is unchanged when the call
-// returns.
-void prLottieAnimationDraw(const PrLottieAnimation* animation, double frame, PrDrawList* list);
+// Records the animation at `frame`, which may be fractional, into `recorder`, which has begun a picture. It draws the
+// root composition with its top left at the origin of the recorder's current space, clipped to its size. The recorder's
+// open scopes are unchanged when the call returns.
+void prLottieAnimationDraw(const PrLottieAnimation* animation, double frame, PrDrawRecorder* recorder);
 
 #if defined(__cplusplus)
 }

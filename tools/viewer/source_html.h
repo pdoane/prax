@@ -9,9 +9,9 @@
 #include "pr/app.h"
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
-#include "pr/draw_list.h"
-#include "pr/draw_select.h"
-#include "pr/draw_writer.h"
+#include "pr/draw_picture.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_writer_select.h"
 #include "pr/font.h"
 #include "pr/semantic.h"
 #include "pr/text.h"
@@ -58,6 +58,15 @@ bool thirdPartyServed();
 // where one serves the page, and otherwise its file: URL.
 std::string htmlBrowserUrl(const std::filesystem::path& path, const std::string& query);
 
+// The renderers that a page draws its own content with, such as its canvases: `content`, on the device of the renderer
+// that presents the page, and `rasterizer`, in memory, with its images realized in `rasterizerTextures`, for what the
+// page reads back (PrHtmlHost::renderer, PrHtmlHost::rasterizer).
+struct PageRenderers {
+    PrDrawRenderer* PR_NULLABLE content = nullptr;
+    PrDrawRenderer* PR_NULLABLE rasterizer = nullptr;
+    PrTextureCache* PR_NULLABLE rasterizerTextures = nullptr;
+};
+
 // What a page loads with: the file, loaded with `query`; its text shaped by `shaper`, which outlives the page, in the
 // viewer's fonts (installViewerFonts) and those of the suite's render settings `settings` if it names a file, hinted as
 // `hinting` says by `hinter`. A `capture` that is not empty answers what the page loads from other origins
@@ -65,7 +74,8 @@ std::string htmlBrowserUrl(const std::filesystem::path& path, const std::string&
 // checkout loads from WPT's server where one serves it (serveWptFrom), another page of third_party from the third-party
 // server where one serves it (serveThirdPartyFrom), and any other page at its file: URL. What the page loads from the
 // web, it loads from the network. The page is presented by `renderer`, or by a renderer in memory if `renderer` is
-// null, and its images realize in `textures`, a cache on that renderer's device. Both outlive the page.
+// null, draws its own content with `pages`, and its images realize in `textures`, a cache on that renderer's device.
+// All outlive the page.
 struct HtmlLoad {
     std::filesystem::path path;
     std::string query;
@@ -76,6 +86,7 @@ struct HtmlLoad {
     PrFontHinting hinting = PrFontHinting_None;
     PrFontHinter* PR_NULLABLE hinter = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PageRenderers pages;
     PrTextureCache* PR_NULLABLE textures = nullptr;
 };
 
@@ -100,8 +111,8 @@ PrStatus printHtml(const HtmlLoad& load, PrDrawWriter* writer, PrDrawWriterWrite
 // Runs the page's event loop for a frame: the tasks that are due, within a frame's budget.
 void htmlRun(HtmlSource& html);
 
-// Records the page into `list` as its compositor's frame shows it now.
-void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, const PrAppDisplay& display,
+// Records the page into `recorder` as its compositor's frame shows it now.
+void drawHtml(HtmlSource& html, PrDrawRecorder* recorder, float width, float height, const PrAppDisplay& display,
     const PrAppUserPreferences& preferences);
 
 // Sends the page a user's input through its view. A position is in the page's viewport, in CSS pixels.

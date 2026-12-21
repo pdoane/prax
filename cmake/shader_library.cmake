@@ -1,5 +1,8 @@
 # Compiles a Slang source into a shader library for lib/gpu, and writes it as a C header that holds the library's bytes
-# as `const unsigned char <variable>[]`. pr_slang (build.cmake) runs it in CMake's script mode.
+# as `const unsigned char <variable>[]`, the sizes of its root data as <variable>PushBytes and <variable>UniformBytes,
+# and the size of each record that it declares as <variable>RecordBytes("<name>"). pr_slang (build.cmake) runs it in
+# CMake's script mode. Each target's reflection must lay the root data out as C does, and the reflection of the records
+# must lay each out under the rules of buffers (pr/gpu.slang), and the build fails where one does not.
 #
 # A library holds every entry point of the source, each named by its function, with its stage and, for a compute shader,
 # its group size, and every slot that the source declares (pr/gpu.slang's PR_GPU_BUFFER and the others), named by its
@@ -150,6 +153,24 @@ function(entry_records reflected)
     set(RECORDS ${records} PARENT_SCOPE)
 endfunction()
 
+# Sets ATTRIBUTE to the first argument of the attribute `name` that a reflected parameter carries (pr/gpu.slang's
+# PrGpuMetalTexture and PrGpuRoot), or to an empty string if it carries none.
+function(attribute_of parameter name)
+    set(found "")
+    string(JSON count ERROR_VARIABLE none LENGTH "${parameter}" userAttribs)
+    if (NOT none AND count GREATER 0)
+        math(EXPR last "${count} - 1")
+        foreach (index RANGE ${last})
+            string(JSON attribute_name GET "${parameter}" userAttribs ${index} name)
+            if ("${attribute_name}" STREQUAL "${name}")
+                string(JSON found GET "${parameter}" userAttribs ${index} arguments 0)
+                break()
+            endif()
+        endforeach()
+    endif()
+    set(ATTRIBUTE "${found}" PARENT_SCOPE)
+endfunction()
+
 # pr/gpu.h's PrGpuSlotKind.
 set(SLOT_buffer 0)
 set(SLOT_rw_buffer 1)
@@ -189,9 +210,9 @@ function(slot_records target reflected)
             set(slot "")
             if (target STREQUAL "metal")
                 # An RwTexture slot names its index in an attribute, which Slang's own numbering does not follow.
-                string(JSON declared ERROR_VARIABLE plain GET "${parameter}" userAttribs 0 arguments 0)
-                if (NOT plain)
-                    math(EXPR slot "${declared} - 16")
+                attribute_of("${parameter}" PrGpuMetalTexture)
+                if (NOT ATTRIBUTE STREQUAL "")
+                    math(EXPR slot "${ATTRIBUTE} - 16")
                     set(slot_kind ${SLOT_rw_texture})
                 elseif (kind STREQUAL "constantBuffer" AND space EQUAL 1 AND at GREATER_EQUAL 4 AND at LESS 12)
                     math(EXPR slot "${at} - 4")
@@ -297,15 +318,12 @@ function(metal_compile target directory)
     if (NOT missing AND count GREATER 0)
         math(EXPR last "${count} - 1")
         foreach (index RANGE ${last})
-            string(JSON attribute ERROR_VARIABLE none GET "${REFLECTED}" parameters ${index} userAttribs 0)
-            if (none)
+            string(JSON parameter GET "${REFLECTED}" parameters ${index})
+            attribute_of("${parameter}" PrGpuMetalTexture)
+            if (ATTRIBUTE STREQUAL "")
                 continue()
             endif()
-            string(JSON attribute_name GET "${attribute}" name)
-            if (NOT attribute_name STREQUAL "PrGpuMetalTexture")
-                continue()
-            endif()
-            string(JSON declared GET "${attribute}" arguments 0)
+            set(declared ${ATTRIBUTE})
             string(JSON name GET "${REFLECTED}" parameters ${index} name)
             string(JSON given GET "${REFLECTED}" parameters ${index} bindings 0 index)
             string(REGEX REPLACE "(${name}_[0-9]+) \\[\\[texture\\(${given}\\)\\]\\]" "\\1 [[texture(${declared})]]"
@@ -341,8 +359,10 @@ function(metal_compile target directory)
         -o "${directory}/library.air")
     run(xcrun -sdk ${METAL_SDK} metallib "${directory}/library.air" -o "${directory}/library.metallib")
     entry_records("${REFLECTED}")
+    root_records(${target} "${REFLECTED}")
     slot_records(metal "${REFLECTED}")
     set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(ROOT_DATA ${ROOT_DATA} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(CODES "${directory}/library.metallib" PARENT_SCOPE)
 endfunction()
@@ -369,6 +389,7 @@ endfunction()
 function(spirv_compile target directory)
     reflection("${directory}" spirv)
     entry_records("${REFLECTED}")
+    root_records(${target} "${REFLECTED}")
     slot_records(${target} "${REFLECTED}")
     if (NOT (target STREQUAL "spirv" AND "spirv_local_read" IN_LIST TARGETS))
         foreach (record IN LISTS RECORDS)
@@ -378,6 +399,7 @@ function(spirv_compile target directory)
         endforeach()
     endif()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(ROOT_DATA ${ROOT_DATA} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
 endfunction()
 
@@ -405,10 +427,23 @@ function(spirv_finish target directory)
 endfunction()
 
 # Appends to PROBLEMS each field of a reflected structure, and each array, whose offset or stride in a constant buffer
-# differs from C's.
+# differs from C's, and each 3-vector and matrix, which C lays out apart from the constant buffers of some target.
 function(root_layout_problems type path)
     set(problems ${PROBLEMS})
     string(JSON kind GET "${type}" kind)
+    if (kind STREQUAL "vector")
+        string(JSON count GET "${type}" elementCount)
+        if (count EQUAL 3)
+            list(APPEND problems "${path} is a 3-vector, which C and the shaders lay out differently. Make it a 4-vector")
+        endif()
+        set(PROBLEMS ${problems} PARENT_SCOPE)
+        return()
+    endif()
+    if (kind STREQUAL "matrix")
+        list(APPEND problems "${path} is a matrix. Give its rows as 4-vectors")
+        set(PROBLEMS ${problems} PARENT_SCOPE)
+        return()
+    endif()
     if (kind STREQUAL "array")
         string(JSON element GET "${type}" elementType)
         c_layout("${element}")
@@ -460,30 +495,53 @@ and ${SIZE} in C. Make it an array of 4-vectors, or of structures whose size is 
     set(PROBLEMS ${problems} PARENT_SCOPE)
 endfunction()
 
-# Fails if the root data that the source declares lays out differently in Direct3D 12's constant buffers than in C,
-# which pr/gpu.slang requires them to agree on.
-function(check_root_layout reflected)
+# Fails if the root data that a reflection of `target` declares, as pr/gpu.slang's PrGpuRoot marks it, lays out
+# differently in the target's constant buffers than in C, or if the target reads past C's size rounded up to 16 bytes.
+# Sets ROOT_DATA to the size in C of the push data and of the uniforms, each zero if the source declares none,
+# "<push>|<uniforms>".
+function(root_records target reflected)
     set(PROBLEMS "")
+    set(sizes 0 0)
     string(JSON count ERROR_VARIABLE missing LENGTH "${reflected}" parameters)
-    if (missing OR count EQUAL 0)
-        return()
-    endif()
-    math(EXPR last "${count} - 1")
-    foreach (index RANGE ${last})
-        string(JSON parameter GET "${reflected}" parameters ${index})
-        string(JSON binding_kind ERROR_VARIABLE none GET "${parameter}" binding kind)
-        string(JSON type_kind ERROR_VARIABLE none2 GET "${parameter}" type kind)
-        if (NOT none AND NOT none2 AND binding_kind STREQUAL "constantBuffer" AND type_kind STREQUAL "constantBuffer")
+    if (NOT missing AND count GREATER 0)
+        math(EXPR last "${count} - 1")
+        foreach (index RANGE ${last})
+            string(JSON parameter GET "${reflected}" parameters ${index})
+            attribute_of("${parameter}" PrGpuRoot)
+            if (ATTRIBUTE STREQUAL "")
+                continue()
+            endif()
+            set(root_kind ${ATTRIBUTE})
             string(JSON element GET "${parameter}" type elementType)
             string(JSON name GET "${parameter}" name)
             root_layout_problems("${element}" "${name}")
-        endif()
-    endforeach()
+            c_layout("${element}")
+            set(reflected_size 0)
+            string(JSON size_count LENGTH "${element}" sizes)
+            math(EXPR size_last "${size_count} - 1")
+            foreach (size_index RANGE ${size_last})
+                string(JSON size_kind GET "${element}" sizes ${size_index} kind)
+                if (size_kind STREQUAL "uniform")
+                    string(JSON reflected_size GET "${element}" sizes ${size_index} value)
+                endif()
+            endforeach()
+            math(EXPR c_rounded "(${SIZE} + 15) / 16 * 16")
+            math(EXPR reflected_rounded "(${reflected_size} + 15) / 16 * 16")
+            if (NOT c_rounded EQUAL reflected_rounded)
+                list(APPEND PROBLEMS "${name} is ${reflected_size} bytes in a constant buffer, and ${SIZE} in C. \
+End it with 4-vectors, or with fields that fill its last 16 bytes")
+            endif()
+            list(REMOVE_AT sizes ${root_kind})
+            list(INSERT sizes ${root_kind} ${SIZE})
+        endforeach()
+    endif()
     if (PROBLEMS)
-        list(TRANSFORM PROBLEMS PREPEND "${SOURCE}: ")
+        list(TRANSFORM PROBLEMS PREPEND "${SOURCE} (${target}): ")
         list(JOIN PROBLEMS "\n" text)
         message(FATAL_ERROR "${text}")
     endif()
+    list(JOIN sizes "|" root)
+    set(ROOT_DATA "${root}" PARENT_SCOPE)
 endfunction()
 
 # The Direct3D 12 target: the DXIL of each entry point, compiled on its own. The whole module is reflected as HLSL
@@ -494,8 +552,8 @@ endfunction()
 
 function(dxil_compile target directory)
     reflection("${directory}" dxil)
-    check_root_layout("${REFLECTED}")
     entry_records("${REFLECTED}")
+    root_records(${target} "${REFLECTED}")
     slot_records(dxil "${REFLECTED}")
     set(codes "")
     foreach (record IN LISTS RECORDS)
@@ -506,6 +564,7 @@ function(dxil_compile target directory)
         list(APPEND codes "${code}")
     endforeach()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(ROOT_DATA ${ROOT_DATA} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
     set(CODES ${codes} PARENT_SCOPE)
 endfunction()
@@ -523,8 +582,8 @@ endfunction()
 
 function(dxbc_compile target directory)
     reflection("${directory}" dxbc)
-    check_root_layout("${REFLECTED}")
     entry_records("${REFLECTED}")
+    root_records(${target} "${REFLECTED}")
     slot_records(dxbc "${REFLECTED}")
     foreach (record IN LISTS RECORDS)
         entry_of("${record}")
@@ -534,6 +593,7 @@ function(dxbc_compile target directory)
               -entry "${ENTRY_NAME}" -stage ${ENTRY_STAGE} FAILURE "${directory}/${ENTRY_NAME}.failure")
     endforeach()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(ROOT_DATA ${ROOT_DATA} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
 endfunction()
 
@@ -565,6 +625,7 @@ endfunction()
 function(wgsl_compile target directory)
     reflection("${directory}" wgsl)
     entry_records("${REFLECTED}")
+    root_records(${target} "${REFLECTED}")
     slot_records(wgsl "${REFLECTED}")
     foreach (record IN LISTS RECORDS)
         entry_of("${record}")
@@ -572,6 +633,7 @@ function(wgsl_compile target directory)
               -stage ${ENTRY_STAGE} -bindless-space-index 2)
     endforeach()
     set(RECORDS ${RECORDS} PARENT_SCOPE)
+    set(ROOT_DATA ${ROOT_DATA} PARENT_SCOPE)
     set(SLOTS ${SLOTS} PARENT_SCOPE)
 endfunction()
 
@@ -614,6 +676,52 @@ function(align variable)
     set(${variable} "${${variable}}${zeros}" PARENT_SCOPE)
 endfunction()
 
+# Queues the reflection of the records (pr/gpu.slang's PR_GPU_RECORD): the source compiled with PR_GPU_RECORDS for
+# `target`, without code. Each record lays out alike on every target under the rules of buffers, so that one
+# reflection checks it.
+function(records_reflect target directory)
+    set(options_metal -target metal)
+    set(options_spirv ${SPIRV_OPTIONS})
+    set(options_dxil -target hlsl)
+    set(options_dxbc -target hlsl)
+    set(options_wgsl -target wgsl)
+    slang(${target} "${directory}" "" records ${options_${FAMILY_${target}}} -D PR_GPU_RECORDS=1 -no-codegen)
+endfunction()
+
+# Fails if a record that the reflection of records declares lays out otherwise in a buffer than in C, or has padding at
+# its end. Sets RECORD_SIZES to each record's name and size in C, each "<name>|<size>".
+function(record_sizes directory)
+    reflection("${directory}" records)
+    set(PROBLEMS "")
+    set(sizes "")
+    string(JSON count ERROR_VARIABLE missing LENGTH "${REFLECTED}" parameters)
+    if (NOT missing AND count GREATER 0)
+        math(EXPR last "${count} - 1")
+        foreach (index RANGE ${last})
+            string(JSON parameter GET "${REFLECTED}" parameters ${index})
+            string(JSON attributes ERROR_VARIABLE none GET "${parameter}" userAttribs)
+            if (none OR NOT attributes MATCHES "\"PrGpuRecord\"")
+                continue()
+            endif()
+            string(JSON record GET "${parameter}" type resultType)
+            string(JSON name GET "${record}" name)
+            buffer_layout_problems("${record}" "${name}")
+            c_layout("${record}")
+            if (NOT PACKED EQUAL SIZE)
+                list(APPEND PROBLEMS "${name} is ${PACKED} bytes as a shader loads it, and ${SIZE} in C. Fill its end \
+with fields, or with padding")
+            endif()
+            list(APPEND sizes "${name}|${SIZE}")
+        endforeach()
+    endif()
+    if (PROBLEMS)
+        list(TRANSFORM PROBLEMS PREPEND "${SOURCE}: ")
+        list(JOIN PROBLEMS "\n" text)
+        message(FATAL_ERROR "${text}")
+    endif()
+    set(RECORD_SIZES ${sizes} PARENT_SCOPE)
+endfunction()
+
 # If both Vulkan targets are named, the local-read target comes first in the library, as its modules show which entry
 # points the baseline shares.
 if ("spirv" IN_LIST TARGETS AND "spirv_local_read" IN_LIST TARGETS)
@@ -623,7 +731,7 @@ endif()
 
 # Every target compiles in three waves, and each wave's runs of slangc run at once (run_jobs): reflect queues what
 # shows the entry points, compile reads them and queues the code of each, and finish queues what depends on that code.
-# Each sets CODES once the code it names is queued, and compile sets RECORDS and SLOTS.
+# Each sets CODES once the code it names is queued, and compile sets RECORDS, SLOTS and ROOT_DATA.
 set(JOBS_DIRECTORY "${SCRATCH}/jobs")
 foreach (target IN LISTS TARGETS)
     if (NOT DEFINED TARGET_${target})
@@ -633,22 +741,35 @@ foreach (target IN LISTS TARGETS)
     file(REMOVE_RECURSE "${SCRATCH}/${target}")
     file(MAKE_DIRECTORY "${SCRATCH}/${target}")
 endforeach()
+# The records reflect on the first target, or on WebGPU's in a library of no target.
+set(RECORDS_TARGET wgsl)
+set(FAMILY_wgsl wgsl)
+if (TARGETS)
+    list(GET TARGETS 0 RECORDS_TARGET)
+endif()
+file(REMOVE_RECURSE "${SCRATCH}/records")
+file(MAKE_DIRECTORY "${SCRATCH}/records")
+records_reflect(${RECORDS_TARGET} "${SCRATCH}/records")
 foreach (wave reflect compile finish)
     foreach (target IN LISTS TARGETS)
         set(RECORDS ${RECORDS_${target}})
         set(SLOTS ${SLOTS_${target}})
         set(CODES ${CODES_${target}})
+        set(ROOT_DATA ${ROOT_DATA_${target}})
         cmake_language(CALL ${FAMILY_${target}}_${wave} ${target} "${SCRATCH}/${target}")
         set(RECORDS_${target} ${RECORDS})
         set(SLOTS_${target} ${SLOTS})
         set(CODES_${target} ${CODES})
+        set(ROOT_DATA_${target} ${ROOT_DATA})
     endforeach()
     run_jobs()
 endforeach()
 
+record_sizes("${SCRATCH}/records")
+
 # The inputs are every file that a run of slangc read.
 set(INPUTS "${SOURCE}")
-foreach (target IN LISTS TARGETS)
+foreach (target IN LISTS TARGETS records)
     file(GLOB depfiles "${SCRATCH}/${target}/*.d")
     foreach (depfile IN LISTS depfiles)
         read_depfile("${depfile}")
@@ -657,17 +778,25 @@ endforeach()
 
 set(ENTRIES "")
 set(ENTRIES_SET FALSE)
+set(ROOT_DATA "0|0")
 foreach (target IN LISTS TARGETS)
     if (NOT ENTRIES_SET)
         set(ENTRIES ${RECORDS_${target}})
         set(SLOT_RECORDS ${SLOTS_${target}})
+        set(ROOT_DATA ${ROOT_DATA_${target}})
         set(ENTRIES_SET TRUE)
     elseif (NOT "${RECORDS_${target}}" STREQUAL "${ENTRIES}")
         message(FATAL_ERROR "${SOURCE}: the entry points differ between targets")
     elseif (NOT "${SLOTS_${target}}" STREQUAL "${SLOT_RECORDS}")
         message(FATAL_ERROR "${SOURCE}: the slots differ between targets: ${SLOTS_${target}} against ${SLOT_RECORDS}")
+    elseif (NOT "${ROOT_DATA_${target}}" STREQUAL "${ROOT_DATA}")
+        message(FATAL_ERROR
+                "${SOURCE}: the root data differs between targets: ${ROOT_DATA_${target}} against ${ROOT_DATA}")
     endif()
 endforeach()
+string(REPLACE "|" ";" ROOT_DATA "${ROOT_DATA}")
+list(GET ROOT_DATA 0 PUSH_BYTES)
+list(GET ROOT_DATA 1 UNIFORM_BYTES)
 list(LENGTH ENTRIES entry_count)
 list(LENGTH TARGETS target_count)
 list(LENGTH SLOT_RECORDS slot_count)
@@ -767,10 +896,44 @@ if (rest)
     string(SUBSTRING "${bytes}" 0 ${end} bytes)
     string(APPEND bytes "    ${rest}\n")
 endif()
+# Each record's size, as a case of a function of its name.
+set(RECORD_CASES "")
+foreach (record IN LISTS RECORD_SIZES)
+    string(REPLACE "|" ";" fields "${record}")
+    list(GET fields 0 name)
+    list(GET fields 1 size)
+    string(APPEND RECORD_CASES "    if (prGpuRecordNamed(name, \"${name}\"))\n        return ${size};\n")
+endforeach()
+
 cmake_path(RELATIVE_PATH SOURCE BASE_DIRECTORY "${ROOT}" OUTPUT_VARIABLE relative)
 file(CONFIGURE OUTPUT "${HEADER}" @ONLY CONTENT "// Generated by cmake/shader_library.cmake from @relative@. Do not edit.
 
 #pragma once
+
+#include <stdint.h>
+
+// The bytes of the root data that the shaders declare, as C lays it out, which every target reads within: push data and
+// uniforms, each zero if the shaders declare none or the library is of no target (pr/gpu.slang).
+constexpr uint32_t @VARIABLE@PushBytes = @PUSH_BYTES@;
+constexpr uint32_t @VARIABLE@UniformBytes = @UNIFORM_BYTES@;
+
+#if !defined(PR_GPU_RECORD_NAMED)
+#define PR_GPU_RECORD_NAMED
+// Returns true if the strings are equal.
+constexpr bool prGpuRecordNamed(const char* a, const char* b) {
+    while (*a != 0 && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+#endif
+
+// The size of the record `name` that the shaders declare (pr/gpu.slang's PR_GPU_RECORD), as C lays it out, which every
+// target loads it at, or zero for a name that they do not declare.
+constexpr uint32_t @VARIABLE@RecordBytes([[maybe_unused]] const char* name) {
+@RECORD_CASES@    return 0;
+}
 
 alignas(16) const unsigned char @VARIABLE@[] = {
 @bytes@};

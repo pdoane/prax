@@ -23,8 +23,8 @@
 #include "pr/clock.h"
 #include "pr/command.h"
 #include "pr/compress.h"
-#include "pr/draw.h"
 #include "pr/draw_display.h"
+#include "pr/draw_glyph.h"
 #include "pr/draw_renderer.h"
 #include "pr/fetch.h"
 #include "pr/file.h"
@@ -94,6 +94,7 @@ struct CommandContext {
 // owns the page, and it frees the tab once the page closes.
 struct Tab {
     Browser* browser = nullptr;
+    uint64_t id = 0;                // the tab's id (tabId)
 
     // The view of the tab's page, which is null until the page's thread opens the page. The window's thread posts input
     // and frames to it.
@@ -283,7 +284,7 @@ struct Browser {
     // window renders in memory too, so that what a print writes never depends on what the window renders with.
     PrGpuDevice* PR_NULLABLE printDevice = nullptr;
     PrTextureCache* PR_NULLABLE printTextures = nullptr;
-    PrDrawGlyphDecoder* PR_NULLABLE printGlyphs = nullptr;
+    PrDrawGlyphDecoderSet* PR_NULLABLE printGlyphs = nullptr;
     PrDrawRenderer* PR_NULLABLE printRenderer = nullptr;
 
     // The local time zone as it was at the start or at the latest TimeZoneChanged event, which the window's thread
@@ -312,6 +313,7 @@ struct Browser {
     // active tab, which the strip selects. `closed` holds the URLs of closed tabs, the most recent last, which reopen
     // in turn.
     Array<Tab*> tabs;
+    Atomic<uint64_t> tabIds;        // the number of tabs made on either thread, which numbers the next one
     PrKitTabs* PR_NULLABLE tabStrip = nullptr;
     Array<String> closed;
 
@@ -362,14 +364,22 @@ struct Browser {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
 
     // The cache on `device` that realizes the images of the pages and the chrome. It realizes images on `pool` and
     // requests a frame when an image arrives.
     PrTextureCache* PR_NULLABLE textures = nullptr;
 
-    // Decodes SVG and bitmap glyphs, such as emoji, into textures of `textures`.
-    PrDrawGlyphDecoder* PR_NULLABLE glyphs = nullptr;
+    // Decodes bitmap and SVG glyphs, such as emoji, with their images in textures of `textures`.
+    PrDrawGlyphDecoderSet* PR_NULLABLE glyphs = nullptr;
+
+    // The renderers that the page's thread draws the pages' own content with, such as their canvases: one of the
+    // renderer's kind on `device`, and one on a memory device with the cache there, which draws what the pages read
+    // back (PrHtmlHost::rasterizer). The page's thread trims the cache.
+    PrDrawRenderer* PR_NULLABLE content = nullptr;
+    PrGpuDevice* PR_NULLABLE memory = nullptr;
+    PrDrawRenderer* PR_NULLABLE rasterizer = nullptr;
+    PrTextureCache* PR_NULLABLE rasterizerTextures = nullptr;
 
     PrUVec2 extent{};                               // the extent of the window's last frame, in target pixels
     PrAppDisplay shownOn = prAppDisplayDefault();
@@ -383,11 +393,13 @@ struct Browser {
     PrAppFrame pageWindow{};
 
     // The page's rectangle in the frame being made, in target pixels, whether the window's compositor presented the
-    // frame, and whether the frame's rendering reached the window.
+    // frame, whether the frame's rendering reached the window, and whether it waits for the device's pipelines to
+    // compile (PrStatus_Pending), so that the window shows the frame before and asks for another.
     PrIVec2 pageOrigin{};
     PrUVec2 pageExtent{};
     bool presented = false;
     bool frameRendered = false;
+    bool framePending = false;
 
     // The frames' statistics. The window counts each frame under each cause that asked for it, and counts the frames
     // that it rendered and those that it skipped. The sums run for a second of frame time from `statsSince`, and then
@@ -400,7 +412,9 @@ struct Browser {
     uint32_t statsFrames = 0;          // every frame, whether it rendered or not
     uint32_t statsRendered = 0;
     uint32_t statsSkipped = 0;
-    double statsCpu = 0;                         // milliseconds on the window's thread, in present
+    double statsCpu = 0;                         // milliseconds on the window's thread in its frames
+    double statsEvents = 0;                      // milliseconds on the window's thread handling its input
+    double statsLongestEvent = 0;
     double statsWait = 0;                        // milliseconds that frames waited for the swap chain
     double frameWait = 0;                        // milliseconds that this frame waited for the swap chain
     Atomic<uint64_t> statsGpu;                   // microseconds on the GPU, from zero as the browser is static
@@ -455,7 +469,7 @@ Tab* PR_NULLABLE browserActiveTab(const Browser& b);
 
 // Presents the frame of the active tab's page, which its compositor made, with the chrome over it. `canvas` is the
 // color of the page's canvas. Called on the window's thread (PrLayoutPresentFn).
-void browserPresent(Browser& b, const PrDrawList* list, PrColor16 canvas);
+void browserPresent(Browser& b, const PrDrawPlay* play, PrColor16 canvas);
 
 // Returns the transform from the chrome's px to the window's target pixels: the pixel ratio of the display that the
 // window's frame shows on (PrLayoutTargetFn).

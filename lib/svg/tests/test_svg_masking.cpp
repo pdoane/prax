@@ -15,13 +15,9 @@ String clipped(PrStringView defs, PrStringView attributes) {
     return svgDocument(format("{}<rect width='100' height='100' fill='#0000ff' {}/>", defs, attributes));
 }
 
-// Returns the number of commands of `kind` in a drawing's list.
-uint32_t countOf(const Drawing& drawing, PrDrawCommandKind kind) {
-    uint32_t count = 0;
-    const PrDrawCommand* all = prDrawListCommands(drawing.list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(drawing.list); ++i)
-        count += all[i].kind == kind ? 1 : 0;
-    return count;
+// Returns the number of layers in a drawing's picture.
+uint32_t layersOf(const Drawing& drawing) {
+    return drawing.scopes(PrDrawItemKind_Layer).count();
 }
 
 } // namespace
@@ -58,8 +54,8 @@ TEST_CASE("a mask on an element of a mask's content applies, and the cycle it le
 TEST_CASE("a clipPath of one shape is a clip of the list, in the user space of the element it clips") {
     Drawing drawing(svgDocument("<clipPath id='c'><path d='M 10 20 h 30 v 40 l -30 1 Z'/></clipPath>"
         "<g transform='translate(5 5)'><rect width='100' height='100' fill='#0000ff' clip-path='url(#c)'/></g>"));
-    CHECK(countOf(drawing, PrDrawCommandKind_PushClipPath) == 1);
-    CHECK(countOf(drawing, PrDrawCommandKind_PushGroup) == 0);
+    CHECK(drawing.clipsOf(PrDrawGeometryKind_Path) == 1);
+    CHECK(layersOf(drawing) == 0);
     CHECK(drawing.pixel(20, 30) == kBlue);
     CHECK(drawing.pixel(12, 22) == kWhite);
     CHECK(drawing.pixel(44, 64) == kBlue);
@@ -69,19 +65,19 @@ TEST_CASE("a clipPath of one shape is a clip of the list, in the user space of t
 TEST_CASE("a clip path that is a rectangle with round or square corners is a clip to that rectangle") {
     Drawing rounded(clipped("<clipPath id='c'><rect x='10' y='20' width='30' height='40' rx='5'/></clipPath>",
         "clip-path='url(#c)'"));
-    CHECK(countOf(rounded, PrDrawCommandKind_PushClipCornerRect) == 1);
-    CHECK(countOf(rounded, PrDrawCommandKind_PushClipPath) == 0);
+    CHECK(rounded.clipsOf(PrDrawGeometryKind_CornerRect) == 1);
+    CHECK(rounded.clipsOf(PrDrawGeometryKind_Path) == 0);
     CHECK(rounded.pixel(25, 40) == kBlue);
     CHECK(rounded.pixel(10, 20) == kWhite);
     Drawing circle(clipped("<clipPath id='c'><circle cx='50' cy='50' r='20'/></clipPath>", "clip-path='url(#c)'"));
-    CHECK(countOf(circle, PrDrawCommandKind_PushClipCornerRect) == 1);
+    CHECK(circle.clipsOf(PrDrawGeometryKind_CornerRect) == 1);
     CHECK(circle.pixel(50, 50) == kBlue);
     CHECK(circle.pixel(33, 33) == kWhite);
     Drawing shape(clipped("", "clip-path='inset(10px round 5px)'"));
-    CHECK(countOf(shape, PrDrawCommandKind_PushClipCornerRect) == 1);
-    CHECK(countOf(shape, PrDrawCommandKind_PushClipPath) == 0);
+    CHECK(shape.clipsOf(PrDrawGeometryKind_CornerRect) == 1);
+    CHECK(shape.clipsOf(PrDrawGeometryKind_Path) == 0);
     Drawing triangle(clipped("", "clip-path='polygon(0 0, 100% 0, 0 100%)'"));
-    CHECK(countOf(triangle, PrDrawCommandKind_PushClipPath) == 1);
+    CHECK(triangle.clipsOf(PrDrawGeometryKind_Path) == 1);
 }
 
 TEST_CASE("a clipPath's children are OR'd, and each takes its own clip-rule") {
@@ -89,7 +85,7 @@ TEST_CASE("a clipPath's children are OR'd, and each takes its own clip-rule") {
         "<path clip-rule='evenodd' d='M 40 0 h 40 v 40 h -40 Z M 50 10 h 20 v 20 h -20 Z'/>"
         "</clipPath>", "clip-path='url(#c)'"));
     // Several children are the coverage of their silhouettes, which masks a group.
-    CHECK(countOf(drawing, PrDrawCommandKind_PushGroup) == 1);
+    CHECK(layersOf(drawing) == 1);
     CHECK(drawing.pixel(10, 10) == kBlue);
     CHECK(drawing.pixel(45, 5) == kBlue);
     CHECK(drawing.pixel(60, 20) == kWhite);
@@ -196,7 +192,7 @@ TEST_CASE("text in a clipPath clips by its glyphs") {
         "<glyph unicode='a' d='M0 0h500v500z'/></font>";
     Drawing drawing(clipped(format("<defs>{}</defs><clipPath id='c'><text x='10' y='50' font-family='Squares' "
         "font-size='40' fill='none'>aa</text></clipPath>", font), "clip-path='url(#c)'"));
-    CHECK(countOf(drawing, PrDrawCommandKind_PushGroup) == 1);
+    CHECK(layersOf(drawing) == 1);
     CHECK(drawing.pixel(20, 40) == kBlue);
     CHECK(drawing.pixel(40, 40) == kWhite);
     CHECK(drawing.pixel(60, 40) == kBlue);

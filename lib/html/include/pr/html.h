@@ -550,7 +550,7 @@ bool prHtmlOrSvgImageElementImageSource(PrDomElement* element, PrCanvasImageSour
 // HTMLCanvasElement : HTMLElement (html)
 //
 // A canvas element shows the bitmap of its rendering context (pr/canvas.h), as the context has drawn it at each
-// rendering update. Its context renders with its window's canvas renderer (PrHtmlHost::canvas), and draws nothing in a
+// rendering update. Its context renders with its window's renderer (PrHtmlHost::renderer), and draws nothing in a
 // document without a window.
 
 // An HTMLCanvasElement as each interface it inherits from.

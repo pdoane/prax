@@ -2,10 +2,9 @@
 
 #include "pr/draw.h"
 
-#include "pr/float.h"
-#include "pr/vec.h"
+#include "pr/draw_filter.h"
 
-#include "draw/src/draw_list.h"
+#include "draw/src/draw_bounds.h"
 
 namespace pr_impl {
 
@@ -38,19 +37,22 @@ bool prDrawCompositeIsUnbounded(PrDrawComposite composite) {
     }
 }
 
-bool prDrawCompositeReadsDestination(PrDrawComposite composite, PrDrawBlendMode blend, bool clamped) {
+bool prDrawCompositeAdds(PrDrawComposite composite) {
+    return composite == PrDrawComposite_Lighter || composite == PrDrawComposite_PlusLighter;
+}
+
+bool prDrawCompositeReadsDestination(PrDrawComposite composite, PrDrawBlendMode blend, bool clips) {
     if (blend != PrDrawBlendMode_Normal)
         return true;
     return composite != PrDrawComposite_SourceOver && composite != PrDrawComposite_Lighter &&
-        !(clamped && composite == PrDrawComposite_PlusLighter);
+        !(composite == PrDrawComposite_PlusLighter && clips);
 }
 
-PrDrawSource prDrawSourceList(PrDrawList* list, PrRect rect) {
+PrDrawSource prDrawSourcePicture(const PrDrawPicture* picture, PrRect rect) {
     PrDrawSource source{};
-    drawListFreeze(list);
-    source.kind = PrDrawSourceKind_List;
+    source.kind = PrDrawSourceKind_Picture;
     source.rect = rect;
-    source.list = list;
+    source.picture = picture;
     return source;
 }
 
@@ -63,29 +65,14 @@ PrDrawSource prDrawSourceTexture(const PrTexture* texture, PrRect rect, PrTextur
     return source;
 }
 
-bool prDrawSourceSampled(PrDrawSource source, PrDrawSampled* out) {
-    PR_ASSERT(source.kind == PrDrawSourceKind_Texture);
-    prTextureView(source.texture, &out->view);
-    // A source names one layer of its texture, the first.
-    PR_ASSERT(out->view.layer == 0);
-    out->rect = prTextureViewRect(&out->view, source.rect, source.orientation);
-    return out->view.texture.id != 0;
-}
-
 bool prDrawSourceIsValid(PrDrawSource source) {
     if (prRectIsEmpty(source.rect))
         return false;
     switch (source.kind) {
-        case PrDrawSourceKind_List: return source.list != nullptr;
+        case PrDrawSourceKind_Picture: return source.picture != nullptr;
         case PrDrawSourceKind_Texture: return source.texture != nullptr;
+        default: return false;
     }
-    return false;
-}
-
-PrUVec2 prDrawSourceTexels(PrDrawSource source) {
-    float width = prF32Round(source.rect.right - source.rect.left);
-    float height = prF32Round(source.rect.bottom - source.rect.top);
-    return PrUVec2{width > 0 ? uint32_t(width) : 0, height > 0 ? uint32_t(height) : 0};
 }
 
 PrDrawBrush prDrawBrushDefault(PrDrawBrushKind kind) {
@@ -195,131 +182,91 @@ PrDrawStroke prDrawStrokeDefault(void) {
     return stroke;
 }
 
-PrDrawMask prDrawMaskDefault(const PrDrawBrush* brush) {
-    PrDrawMask mask{};
-    mask.brush = *brush;
-    return mask;
+PrDrawGeometry prDrawGeometryRect(PrRect rect) {
+    PrDrawGeometry geometry{};
+    geometry.kind = PrDrawGeometryKind_Rect;
+    geometry.rect = rect;
+    return geometry;
 }
 
-PrDrawMask prDrawMaskFromList(PrDrawList* list, PrRect area, PrDrawMaskMode mode, PrColorSpace space) {
-    PrDrawBrush brush = prDrawBrushImage(prDrawSourceList(list, area), area, PrDrawSampling_Linear);
-    brush.image.tiles.x = PrDrawExtend_None;
-    brush.image.tiles.y = PrDrawExtend_None;
-    PrDrawMask mask = prDrawMaskDefault(&brush);
-    mask.mode = mode;
-    mask.space = space;
-    return mask;
+PrDrawGeometry prDrawGeometryCornerRect(PrCornerRect shape) {
+    PrDrawGeometry geometry{};
+    geometry.kind = PrDrawGeometryKind_CornerRect;
+    geometry.cornerRect = shape;
+    return geometry;
 }
 
-PrDrawImageFill prDrawImageFillWithin(const PrDrawImageFill* image, PrAffine2 toPixels, PrIRect visible) {
-    PrDrawImageFill out = *image;
-    PrDrawSampling kind = PrDrawSampling(image->sampling & PrDrawSamplingFlag_Kind);
-    const PrRect& tile = image->tiles.tile;
-    PrAffine2 inverse{};
-    if (image->source.kind != PrDrawSourceKind_List || prRectIsEmpty(tile) || !prAffine2Invert(toPixels, &inverse))
-        return out;
-    // A renderer renders a list at the largest scale from brush space to its pixels, in texels of that size.
-    float scale = prAffine2MaxScale(toPixels);
-    if (!(scale > 0) || !prF32IsFinite(scale))
-        return out;
-    // What the pixels read: their centers, and around them as far as the filter's taps reach, in texels. The kept part
-    // reaches a pixel past the pixels, out to whole texels from its copy's corner.
-    float reach = (kind == PrDrawSampling_Cubic ? 1.5f : 0.5f) / scale;
-    PrRect centers{
-        float(visible.left) + 0.5f, float(visible.top) + 0.5f, float(visible.right) - 0.5f,
-        float(visible.bottom) - 0.5f,
-    };
-    PrRect reads = prAffine2MapRect(inverse, centers);
-    reads = PrRect{reads.left - reach, reads.top - reach, reads.right + reach, reads.bottom + reach};
-    PrRect within = prAffine2MapRect(inverse, prRectFromIRect(prIRectOutset(visible, kind == PrDrawSampling_Cubic ? 2 : 1)));
-    // Keeps, along one axis, the part from `lo` to `hi` of the copy of the tile that holds what is read, from `readLo`
-    // to `readHi`, and writes the copy's start to `copy`. Returns false if the axis stays whole. A kept part of no
-    // length paints nothing. A read that strays into the next copy by rounding alone, by a millionth of a period,
-    // counts as within the copy.
-    auto keep = [&](float readLo, float readHi, float lo, float hi, float start, float size, float spacing,
-            PrDrawExtend mode, float* keptLo, float* keptHi, float* copy) {
-        bool repeats = mode == PrDrawExtend_Repeat || mode == PrDrawExtend_Reflect;
-        float slack = (size + spacing) * 1e-6f;
-        *copy = start;
-        if (repeats) {
-            float at = prF32Floor((readLo + slack - start) / (size + spacing));
-            if (!prF32IsFinite(at) || (mode == PrDrawExtend_Reflect && prF32Floor(at / 2) * 2 != at))
-                return false;
-            *copy = start + at * (size + spacing);
-        }
-        if (mode != PrDrawExtend_None && (readLo + slack < *copy || readHi - slack > *copy + size))
-            return false;
-        lo = *copy + prF32Floor((lo - *copy) * scale) / scale;
-        hi = *copy + prF32Ceil((hi - *copy) * scale) / scale;
-        *keptLo = prF32Max(lo, *copy);
-        *keptHi = prF32Min(hi, *copy + size);
-        return *keptLo > *copy || *keptHi < *copy + size;
-    };
-    const PrDrawTiles& tiles = image->tiles;
-    const PrRect& rect = image->source.rect;
-    float x0 = 0;
-    float x1 = 0;
-    float y0 = 0;
-    float y1 = 0;
-    float copyX = 0;
-    float copyY = 0;
-    bool keepsX = keep(reads.left, reads.right, within.left, within.right, tile.left, prRectWidth(tile),
-        tiles.spacing.x, tiles.x, &x0, &x1, &copyX);
-    bool keepsY = keep(reads.top, reads.bottom, within.top, within.bottom, tile.top, prRectHeight(tile),
-        tiles.spacing.y, tiles.y, &y0, &y1, &copyY);
-    if ((keepsX && !(x1 > x0)) || (keepsY && !(y1 > y0))) {
-        // Nothing of the fill can show, and a fill over no tile paints nothing.
-        out.tiles.tile = PrRect{};
-        out.source.rect = PrRect{};
-        return out;
+PrDrawGeometry prDrawGeometryEllipse(PrVec2 center, PrVec2 radii) {
+    PrDrawGeometry geometry{};
+    geometry.kind = PrDrawGeometryKind_Ellipse;
+    geometry.ellipse.center = center;
+    geometry.ellipse.radii = radii;
+    return geometry;
+}
+
+PrDrawGeometry prDrawGeometryLine(PrVec2 start, PrVec2 end) {
+    PrDrawGeometry geometry{};
+    geometry.kind = PrDrawGeometryKind_Line;
+    geometry.line.start = start;
+    geometry.line.end = end;
+    return geometry;
+}
+
+PrDrawGeometry prDrawGeometryPolyline(const PrPathPolyline* polyline, PrPathFillRule rule) {
+    PrDrawGeometry geometry{};
+    geometry.kind = PrDrawGeometryKind_Polyline;
+    geometry.rule = rule;
+    geometry.polyline = polyline;
+    return geometry;
+}
+
+PrDrawGeometry prDrawGeometryPath(const PrPath* path, PrPathFillRule rule) {
+    PrDrawGeometry geometry{};
+    geometry.kind = PrDrawGeometryKind_Path;
+    geometry.rule = rule;
+    geometry.path = path;
+    return geometry;
+}
+
+float prDrawBlurReach(float sigma) {
+    return sigma > 0 ? 4 * sigma : 0;
+}
+
+PrDrawLayer prDrawLayerDefault(void) {
+    PrDrawLayer layer{};
+    layer.opacity = 1;
+    layer.space = PrColorSpace_Srgb;
+    return layer;
+}
+
+bool prDrawLayerIsLayer(const PrDrawLayer* layer) {
+    return layer->projection != nullptr || layer->key != 0 || layer->isolated || prDrawLayerIsBackdropRoot(layer);
+}
+
+bool prDrawLayerIsBackdropRoot(const PrDrawLayer* layer) {
+    return layer->filter != nullptr || layer->backdrop != nullptr || layer->clip != nullptr || layer->mask != nullptr ||
+        !(layer->opacity >= 1) || layer->composite != PrDrawComposite_SourceOver ||
+        layer->blendMode != PrDrawBlendMode_Normal || layer->space != PrColorSpace_Srgb || layer->knockout ||
+        layer->backdropRoot;
+}
+
+bool prDrawLayerResultArea(const PrDrawLayer* layer, PrRect* area) {
+    const PrDrawLayer& l = *layer;
+    *area = PrRect{0, 0, 0, 0};
+    if (prDrawCompositeIsUnbounded(l.composite))
+        return false;
+    PrRect result = l.bounds;
+    bool known = l.filter != nullptr ? prDrawFilterResultArea(l.filter, l.bounds, &result) : !prRectIsEmpty(l.bounds);
+    if (l.backdrop != nullptr) {
+        // The backdrop's result lies within its region, the layer's bounds without one.
+        PrRect region = prDrawFilterRegion(l.backdrop);
+        if (prRectIsEmpty(region))
+            region = l.bounds;
+        known = known && !prRectIsEmpty(region);
+        result = prRectUnion(result, region);
     }
-    // The tile shows the source's rect, so the kept part of a copy shows the same part of the rect.
-    float sx = prRectWidth(rect) / prRectWidth(tile);
-    float sy = prRectHeight(rect) / prRectHeight(tile);
-    if (keepsX) {
-        out.tiles.tile.left = x0;
-        out.tiles.tile.right = x1;
-        out.source.rect.left = rect.left + (x0 - copyX) * sx;
-        out.source.rect.right = rect.left + (x1 - copyX) * sx;
-        out.tiles.x = PrDrawExtend_None;
-    }
-    if (keepsY) {
-        out.tiles.tile.top = y0;
-        out.tiles.tile.bottom = y1;
-        out.source.rect.top = rect.top + (y0 - copyY) * sy;
-        out.source.rect.bottom = rect.top + (y1 - copyY) * sy;
-        out.tiles.y = PrDrawExtend_None;
-    }
-    return out;
-}
-
-PrDrawMask prDrawMaskWithin(const PrDrawMask* mask, PrAffine2 toPixels, PrIRect visible) {
-    PrDrawMask out = *mask;
-    const PrDrawBrush& brush = mask->brush;
-    if (brush.kind != PrDrawBrushKind_Image || brush.space != PrDrawBrushSpace_User)
-        return out;
-    // The brush's transform maps brush space, where the tile lies, to the group's space, and `toPixels` maps that to
-    // the layer's pixels.
-    out.brush.image = prDrawImageFillWithin(&brush.image, prAffine2Concat(brush.transform, toPixels), visible);
-    return out;
-}
-
-PrDrawGroup prDrawGroupDefault(void) {
-    PrDrawGroup group{};
-    group.opacity = 1;
-    return group;
-}
-
-bool prDrawGroupHasEffect(const PrDrawGroup* group) {
-    return !(group->opacity >= 1) || group->composite != PrDrawComposite_SourceOver ||
-        group->blendMode != PrDrawBlendMode_Normal || group->filter != nullptr ||
-        group->backdrop != nullptr || group->mask != nullptr || group->isolated || group->backdropRoot ||
-        group->knockout || group->projection != nullptr || group->space != PrColorSpace_Srgb || group->layer != nullptr;
-}
-
-bool prDrawGroupIsBackdropRoot(const PrDrawGroup* group) {
-    PrDrawGroup through = *group;
-    through.projection = nullptr;
-    through.isolated = false;
-    return prDrawGroupHasEffect(&through);
+    if (!known)
+        return false;
+    *area = result;
+    return true;
 }

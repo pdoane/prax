@@ -166,7 +166,7 @@ TEST_CASE("metal records into the application's command buffer, around the appli
     // application's native command buffer.
     PrGpuBuffer output = f.buffer(16, PrGpuBufferUsageFlag_Storage);
     PrGpuPipeline pipeline{};
-    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", "slotFill", &pipeline) == PrStatus_Ok);
+    REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFill", nullptr, "slotFill", &pipeline) == PrStatus_Ok);
     PrGpuCommandsOptions options = prGpuCommandsOptionsDefault();
     PrGpuNativeCommands appCommands{.kind = PrGpuNativeCommandsKind_Metal, .metal = (__bridge void*)app.buffer};
     options.native = &appCommands;

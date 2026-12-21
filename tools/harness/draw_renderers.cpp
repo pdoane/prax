@@ -4,12 +4,14 @@
 
 #include "pr/compress_select.h"
 #include "pr/draw_cpu.h"
-#include "pr/draw_fragment.h"
-#include "pr/draw_fragment_reference.h"
-#include "pr/draw_triangles.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
+#include "pr/draw_gpu.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/gpu_memory.h"
 #include "pr/image_select.h"
-#include "pr/svg_glyph.h"
+#include "pr/task_select.h"
+#include "pr/thread.h"
 
 #include <cstring>
 #include <vector>
@@ -26,14 +28,26 @@ PrGpuDevice* memoryDevice;
 PrTextureCache* memoryTextures;
 PrTextureCache* deviceTextures;
 
-// One decoder for each renderer, because a decoder is used by one thread at a time and panes render renderers
-// independently.
-std::vector<PrDrawGlyphDecoder*> glyphDecoders;
+// The threads that the CPU executor of `cpu-threads` draws a pass's bands on, with the thread that renders.
+PrTaskPool* cpuThreads;
 
-// Returns a decoder of SVG and bitmap glyphs for one renderer. The images of the glyphs realize in `textures`.
-PrDrawGlyphDecoder* glyphDecoder(PrTextureCache* textures) {
-    glyphDecoders.push_back(prSvgGlyphDecoderCreate(imageCodec, compressCodec, textures));
-    return glyphDecoders.back();
+// The glyph decoders of the renderers on each texture cache, since a decoder draws images from one cache.
+std::vector<PrDrawGlyphDecoderSet*> glyphDecoders;
+
+// The renderers that pages draw their own content with on each device.
+PrDrawRenderer* memoryContent;
+PrDrawRenderer* deviceContent;
+
+// Returns options of a renderer with decoders of bitmap and SVG glyphs, whose images realize in `textures`.
+PrDrawRendererOptions optionsFor(PrTextureCache* textures) {
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(compressCodec, textures),
+        prDrawGlyphBitmapCreate(imageCodec, textures),
+    };
+    glyphDecoders.push_back(prDrawGlyphDecoderSetCreate(decoders, 2));
+    PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+    options.glyphDecoders = glyphDecoders.back();
+    return options;
 }
 
 // Returns a cache on `device` that packs as `pack` says. The cache has no task pool, so it realizes a source inside the
@@ -44,6 +58,28 @@ PrTextureCache* cacheOn(PrGpuDevice* device, PrTextureCachePack pack) {
     return prTextureCacheCreate(&desc);
 }
 
+// Adds the configuration of a renderer that runs `executor`, unless either fails to be created.
+void add(std::vector<RendererConfig>& configs, const char* name, PrStatus created,
+        PrDrawExecutor* PR_NULLABLE executor, const char* familyName, uint32_t family, PrTextureCache* textures,
+        PrDrawRenderer* content) {
+    if (created != PrStatus_Ok)
+        return;
+    PrDrawRendererOptions options = optionsFor(textures);
+    PrDrawRenderer* renderer = nullptr;
+    if (prDrawRendererCreate(executor, &options, &renderer) != PrStatus_Ok)
+        return;
+    configs.push_back(RendererConfig{
+        .name = name,
+        .renderer = renderer,
+        .familyName = familyName,
+        .family = family,
+        .textures = textures,
+        .content = content,
+        .rasterizer = memoryContent,
+        .rasterizerTextures = memoryTextures,
+    });
+}
+
 } // namespace
 
 std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTextureCachePack pack) {
@@ -52,67 +88,33 @@ std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device, PrTex
     memoryDevice = prGpuMemoryCreate(nullptr);
     memoryTextures = cacheOn(memoryDevice, pack);
     deviceTextures = device != nullptr ? cacheOn(device, pack) : nullptr;
-    PrDrawCpuOptions cpu = prDrawCpuOptionsDefault();
-    cpu.glyphDecoder = glyphDecoder(memoryTextures);
+    PrDrawExecutor* executor = nullptr;
+    if (prDrawCpuCreate(memoryDevice, nullptr, &executor) == PrStatus_Ok)
+        prDrawRendererCreate(executor, nullptr, &memoryContent);
+    if (device != nullptr && prDrawGpuCreate(device, nullptr, &executor) == PrStatus_Ok)
+        prDrawRendererCreate(executor, nullptr, &deviceContent);
     // Families in the order that the viewer's number keys choose them.
-    std::vector<RendererConfig> configs{
-        RendererConfig{"cpu", prDrawCpuCreate(memoryDevice, &cpu), "cpu", 0, memoryTextures},
-    };
-    uint32_t family = 1;
-    if (device != nullptr) {
-        PrDrawTrianglesOptions triangles = prDrawTrianglesOptionsDefault();
-        triangles.glyphDecoder = glyphDecoder(deviceTextures);
-        PrDrawRenderer* trianglesRenderer = nullptr;
-        if (prDrawTrianglesCreate(device, &triangles, &trianglesRenderer) == PrStatus_Ok)
-            configs.push_back(RendererConfig{"triangles", trianglesRenderer, "triangles", family++, deviceTextures});
-        // Fragment with each way of preparing paths, the default first.
-        struct FragmentVariant {
-            const char* name;
-            PrDrawFragmentPaths paths;
-        };
-        const FragmentVariant fragments[] = {
-            {"fragment-tiles", PrDrawFragmentPaths_Tiles},
-            {"fragment-strips", PrDrawFragmentPaths_Strips},
-            {"fragment", PrDrawFragmentPaths_Tessellate},
-        };
-        PrDrawFragmentPaths standard = prDrawFragmentOptionsDefault().paths;
-        bool anyFragment = false;
-        for (bool first : {true, false}) {
-            for (const FragmentVariant& variant : fragments) {
-                if ((variant.paths == standard) != first)
-                    continue;
-                PrDrawFragmentOptions fragment = prDrawFragmentOptionsDefault();
-                fragment.glyphDecoder = glyphDecoder(deviceTextures);
-                fragment.paths = variant.paths;
-                PrDrawRenderer* fragmentRenderer = nullptr;
-                if (prDrawFragmentCreate(device, &fragment, &fragmentRenderer) == PrStatus_Ok) {
-                    configs.push_back(RendererConfig{
-                        variant.name, fragmentRenderer, "fragment", family,
-                        deviceTextures,
-                    });
-                    anyFragment = true;
-                }
-            }
+    std::vector<RendererConfig> configs;
+    if (memoryContent != nullptr) {
+        add(configs, "cpu", prDrawCpuCreate(memoryDevice, nullptr, &executor), executor, "cpu", 0,
+            memoryTextures, memoryContent);
+        // The same executor on a thread for each core, which measures what its bands and steps share.
+        uint32_t cores = prThreadHardwareCount();
+        cpuThreads = cores > 1 ? prTaskPoolCreate(PrTaskPoolBackend_Default, cores - 1) : nullptr;
+        if (cpuThreads != nullptr) {
+            PrDrawCpuOptions threads{.pool = cpuThreads};
+            add(configs, "cpu-threads", prDrawCpuCreate(memoryDevice, &threads, &executor), executor, "cpu", 0,
+                memoryTextures, memoryContent);
         }
-        // Fragment with every layer in a pass of its own, which measures what sharing layers saves.
-        PrDrawFragmentOptions own = prDrawFragmentOptionsDefault();
-        own.glyphDecoder = glyphDecoder(deviceTextures);
-        PrDrawRenderer* ownRenderer = nullptr;
-        if (prDrawFragmentCreate(device, &own, &ownRenderer) == PrStatus_Ok) {
-            prDrawFragmentSetReference(ownRenderer, PrDrawFragmentReferenceFlag_OwnLayers);
-            configs.push_back(RendererConfig{"fragment-own", ownRenderer, "fragment", family, deviceTextures});
-            anyFragment = true;
-        }
-        // Fragment that resolves pictures in planes of Y'CbCr into textures, which measures what sampling the planes in
-        // the paint saves.
-        PrDrawRenderer* resolveRenderer = nullptr;
-        if (prDrawFragmentCreate(device, &own, &resolveRenderer) == PrStatus_Ok) {
-            prDrawFragmentSetReference(resolveRenderer, PrDrawFragmentReferenceFlag_ResolvePictures);
-            configs.push_back(RendererConfig{"fragment-resolve", resolveRenderer, "fragment", family, deviceTextures});
-            anyFragment = true;
-        }
-        if (anyFragment)
-            ++family;
+    }
+    if (deviceContent != nullptr) {
+        // The GPU executor's default, then with every surface in a texture and a pass of its own, which measures what
+        // packing surfaces saves.
+        add(configs, "gpu", prDrawGpuCreate(device, nullptr, &executor), executor, "gpu", 1, deviceTextures,
+            deviceContent);
+        PrDrawGpuOptions own{.reference = PrDrawGpuReferenceFlag_OwnTextures};
+        add(configs, "gpu-own", prDrawGpuCreate(device, &own, &executor), executor, "gpu", 1, deviceTextures,
+            deviceContent);
     }
     return configs;
 }
@@ -128,9 +130,15 @@ void destroyConfigs(std::vector<RendererConfig>& configs) {
     for (RendererConfig& config : configs)
         prDrawRendererDestroy(config.renderer);
     configs.clear();
-    for (PrDrawGlyphDecoder* decoder : glyphDecoders)
-        prDrawGlyphDecoderDestroy(decoder);
+    prTaskPoolDestroy(cpuThreads);
+    cpuThreads = nullptr;
+    for (PrDrawGlyphDecoderSet* decoders : glyphDecoders)
+        prDrawGlyphDecoderSetDestroy(decoders);
     glyphDecoders.clear();
+    prDrawRendererDestroy(memoryContent);
+    prDrawRendererDestroy(deviceContent);
+    memoryContent = nullptr;
+    deviceContent = nullptr;
     prTextureCacheDestroy(memoryTextures);
     prTextureCacheDestroy(deviceTextures);
     prGpuDeviceDestroy(memoryDevice);
@@ -145,7 +153,7 @@ void destroyConfigs(std::vector<RendererConfig>& configs) {
 
 uint32_t defaultConfig(const std::vector<RendererConfig>& configs) {
     for (uint32_t b = 0; b < uint32_t(configs.size()); ++b)
-        if (std::strcmp(configs[b].familyName, "fragment") == 0)
+        if (std::strcmp(configs[b].familyName, "gpu") == 0)
             return b;
     return 0;
 }

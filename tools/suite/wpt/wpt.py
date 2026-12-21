@@ -60,9 +60,9 @@ results, which the checks do not change, so a plain run with --verify writes the
 test and references snap alike. Pixel snapping shows at a ratio such as 1.5 or 2 more than at 1, where most fractional
 positions fall on halves and quarters of a pixel. A run at another ratio leaves the scoreboard alone.
 
---renderer <name> renders every page with that renderer of lib/draw, on the platform's device for a renderer that
-renders on one, instead of the cpu renderer, where a reftest's test and references are drawn by the same renderer. A run
-on it leaves the scoreboard alone.
+--renderer gpu renders every page with the renderer that lib/draw's selector creates for the platform's GPU device,
+instead of the cpu renderer, where a reftest's test and references are drawn by the same renderer. A run on it leaves
+the scoreboard alone.
 
 A plain run of the default build's shell writes suites/wpt/scoreboard.md (corpus.Results): a table for each area, with
 its total, and in it a row for each module, of its files that finished or that the errata excuse, its tests that count
@@ -73,7 +73,7 @@ the counted tests changed it.
 
 Usage: python3 -m tools.suite.wpt.wpt [AREA...] [--binary PATH] [--tests DIR] [--match GLOB] [--verbose]
                       [--list] [--failures] [--first-errors] [--raw] [--json FILE] [--jobs N]
-                      [--verify] [--pixel-ratio PIXELS] [--renderer NAME] [--module GLOB | --all | --left-out]
+                      [--verify] [--pixel-ratio PIXELS] [--renderer cpu|gpu] [--module GLOB | --all | --left-out]
 """
 
 import argparse
@@ -1431,9 +1431,9 @@ def main():
     ap.add_argument("--gc-stress", action="store_true",
                     help="have lib/js collect at every safepoint, which checks each collection's marks in a build "
                          "with assertions; it leaves the scoreboard alone")
-    ap.add_argument("--renderer", default="cpu", metavar="NAME",
-                    help="the renderer of lib/draw that renders pages, cpu unless given; a run on another renderer "
-                         "leaves the scoreboard alone")
+    ap.add_argument("--renderer", default="cpu", choices=("cpu", "gpu"),
+                    help="the renderer of lib/draw that renders pages: cpu, in memory, unless given, or gpu, the "
+                         "selector's on the platform's GPU device; a run on gpu leaves the scoreboard alone")
     selection = ap.add_mutually_exclusive_group()
     selection.add_argument("--module", action="append", default=[], metavar="GLOB",
                            help="run a whole module, as css/css-syntax, repeatable; css/CSS2/* "

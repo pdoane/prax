@@ -781,12 +781,12 @@ void lottieDrawText(LottieRender& r, const LottieLayer& layer, double frame) {
 
         if (!(opacity > 0) || (letter.glyphCount == 0 && letter.shape == kLottieNone))
             continue;
-        prDrawListPushTransformAffine2(r.list, m);
+        prDrawPushTransform(r.recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(m)});
         bool grouped = opacity < 1;
         if (grouped) {
-            PrDrawGroup group = prDrawGroupDefault();
+            PrDrawLayer group = prDrawLayerDefault();
             group.opacity = opacity;
-            prDrawListPushGroup(r.list, &group);
+            prDrawPushLayer(r.recorder, &group);
         }
         PrDrawStroke outline = prDrawStrokeDefault();
         outline.shape.width = prF32Max(strokeWidth, 0);
@@ -800,9 +800,10 @@ void lottieDrawText(LottieRender& r, const LottieLayer& layer, double frame) {
             float scale = d.size / 100;
             lottieItemPaths(r, shape.first, shape.count, frame, prAffine2Scale(PrVec2{scale, scale}), path);
             if (d.hasFill)
-                prDrawListPath(r.list, path, PrPathFillRule_NonZero, {.color = fillTint});
+                prDrawShape(r.recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.color = fillTint});
             if (stroked)
-                prDrawListPath(r.list, path, PrPathFillRule_NonZero, {.color = strokeTint, .stroke = &outline});
+                prDrawShape(r.recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero),
+                    {.color = strokeTint, .stroke = &outline});
         } else {
             PrFontGlyphRun run{};
             run.font = a.fonts.data[letter.font];
@@ -811,13 +812,13 @@ void lottieDrawText(LottieRender& r, const LottieLayer& layer, double frame) {
             run.glyphCount = letter.glyphCount;
             run.transforms = letter.transforms != kLottieNone ? a.textTransforms.data + letter.transforms : nullptr;
             if (d.hasFill)
-                prDrawListGlyphs(r.list, &run, PrVec2{}, {.color = fillTint});
+                prDrawGlyphs(r.recorder, &run, PrVec2{}, {.color = fillTint});
             if (stroked)
-                prDrawListGlyphs(r.list, &run, PrVec2{}, {.color = strokeTint, .stroke = &outline});
+                prDrawGlyphs(r.recorder, &run, PrVec2{}, {.color = strokeTint, .stroke = &outline});
         }
         if (grouped)
-            prDrawListPopGroup(r.list);
-        prDrawListPopTransform(r.list);
+            prDrawPop(r.recorder);
+        prDrawPop(r.recorder);
     }
     prPathDestroy(path);
     animated.reset();

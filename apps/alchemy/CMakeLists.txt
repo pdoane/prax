@@ -26,9 +26,10 @@ pr_app(alchemy
     view.cpp
 )
 target_link_libraries(alchemy PRIVATE prax::compress_select prax::image_select alchemy_studio prax::app
-                                      prax::app_select prax::draw_select prax::gpu prax::gpu_select prax::layout
+                                      prax::app_select prax::gpu prax::gpu_select prax::layout
+                                      prax::draw prax::draw_display prax::draw_select
                                       prax::image prax::command prax::text prax::texture
-                                      prax::components_kit prax::draw prax::ui prax::net prax::http prax::tls prax::websocket
+                                      prax::components_kit prax::ui prax::net prax::http prax::tls prax::websocket
                                       prax::core_cpp)
 target_link_libraries(alchemy PRIVATE prax::font_select)
 target_link_libraries(alchemy PRIVATE prax::text_select)

@@ -6,8 +6,7 @@
 #include "pr/css_presentation.h"
 #include "pr/css_resize_observer.h"
 #include "pr/css_view.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/float.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
@@ -71,6 +70,15 @@ struct HostPool : PrTaskPool {
             pool->widest = wide > pool->widest ? wide : pool->widest;
             for (uint32_t i = 0; i < count; ++i)
                 fn(context, i, i % wide);
+        };
+        startFn = [](PrTaskPool* base, uint32_t count, uint32_t wide, PrTaskFn fn, void* PR_NULLABLE context,
+                PrTaskJobFn done, void* PR_NULLABLE doneContext) {
+            HostPool* pool = static_cast<HostPool*>(base);
+            ++pool->loops;
+            pool->widest = wide > pool->widest ? wide : pool->widest;
+            for (uint32_t i = 0; i < count; ++i)
+                fn(context, i, i % wide);
+            done(doneContext);
         };
         postFn = [](PrTaskPool*, PrTaskJobFn fn, void* PR_NULLABLE context) { fn(context); };
     }
@@ -267,9 +275,7 @@ String custom(Page& page, const char* id, const char* text) {
 PrLayoutTreeStats frame(Page& page, double time) {
     prCssPresentationSetTime(page.presentation, time);
     update(page);
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(prCssPresentationTree(page.presentation), list);
-    prDrawListRelease(list);
+    prDrawPictureRelease(prLayoutTreePaint(prCssPresentationTree(page.presentation)));
     CHECK(verified(page.presentation));
     return prLayoutTreeStats(prCssPresentationTree(page.presentation));
 }
@@ -488,14 +494,16 @@ Painted paintedAtTwoTimes(const char* html) {
         PrHtmlViewDesc desc{.page = page, .compositor = compositor};
         PrHtmlView* view = prHtmlViewCreate(&desc);
         prHtmlViewSetViewport(view, PrVec2{800, 600});
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
         prHtmlViewDestroy(view);
         prLayoutCompositorDestroy(compositor);
-        PrRawString dump = prDrawListDump(list);
-        String text = String::adopt(dump);
-        prDrawListRelease(list);
+        const PrDrawPicture* picture = prDrawPlayPicture(&play);
+        String text = String::adopt(prDrawPictureDump(picture));
+        prDrawPictureRelease(picture);
+        prLayoutPlayerDestroy(player);
         return text;
     };
     String start = paintedAt(100);
@@ -1178,6 +1186,32 @@ TEST_CASE("a first letter taken from a ::before's content is a box before the re
     CHECK(verified(page.presentation));
 }
 
+TEST_CASE("a closed details element shows only its first summary, and opening it shows the rest") {
+    Page page("<!doctype html><details id=d>text <span id=s>span</span><summary id=a>first</summary>"
+        "<summary id=b>second</summary></details>");
+    CHECK(verified(page.presentation));
+    CHECK(page.node("a") != kPrLayoutNodeNone);
+    CHECK(page.node("b") == kPrLayoutNodeNone);
+    CHECK(page.node("s") == kPrLayoutNodeNone);
+    PrDomElement* details = byId(page, "d");
+    prDomElementSetAttribute(details, "open", "");
+    update(page);
+    CHECK(verified(page.presentation));
+    CHECK(page.node("b") != kPrLayoutNodeNone);
+    CHECK(page.node("s") != kPrLayoutNodeNone);
+    prDomElementRemoveAttribute(details, "open");
+    update(page);
+    CHECK(verified(page.presentation));
+    CHECK(page.node("s") == kPrLayoutNodeNone);
+    // A summary moved before the first becomes the one that shows.
+    prDomNodeInsertBefore(prDomElementAsNode(details), prDomElementAsNode(byId(page, "b")),
+        prDomElementAsNode(byId(page, "a")));
+    update(page);
+    CHECK(verified(page.presentation));
+    CHECK(page.node("a") == kPrLayoutNodeNone);
+    CHECK(page.node("b") != kPrLayoutNodeNone);
+}
+
 TEST_CASE("::first-line and ::first-letter ignore the properties that do not apply to them") {
     Page page("<style>#a::first-line, #a::first-letter { margin-top: 5px; position: absolute; order: 2; opacity: 0.5 }"
         "</style><p id=a>text</p>");
@@ -1463,6 +1497,17 @@ TEST_CASE("a document's @counter-style rules define counter styles, resolved by 
     update(page);
     CHECK(childBoxes(page, "s1") == "[#. ] a");
     CHECK(childBoxes(page, "fb") == "[#. ] c");
+    // A rule that a script changes numbers the markers again, whether its change copied it or kept its address.
+    PrCssRuleList* rules = prCssStyleSheetCssRules(prCssElementSheet(style));
+    PrCssCounterStyleRule* stars = prCssCounterStyleRuleQuery(prCssRuleListRuleAt(rules, 0));
+    prCssCounterStyleRuleSetSymbols(stars, "'%'");
+    update(page);
+    CHECK(childBoxes(page, "s1") == "[%. ] a");
+    CHECK(childBoxes(page, "fb") == "[%. ] c");
+    prCssCounterStyleRuleSetSymbols(stars, "'&'");
+    update(page);
+    CHECK(childBoxes(page, "s1") == "[&. ] a");
+    CHECK(childBoxes(page, "fb") == "[&. ] c");
 }
 
 TEST_CASE("a counter style's name finds the @counter-style rules of its declaration's tree, then of its host's tree") {
@@ -4876,6 +4921,33 @@ TEST_CASE("a change to the siblings that make an element a scope's root restyles
     CHECK(px(page.box("p").width) != 10.0f);
 }
 
+TEST_CASE("a computed style that one presentation filled is filled again by a later presentation of its document") {
+    Page page("<div></div>");
+    PrDomDocument* other = prHtmlDomParserParseFromString(nullptr, "<div id=a style='--a: 1'></div>",
+        PrHtmlDomParserSupportedType_TextHtml);
+    PrDomElement* a = prDomNodeGetElementById(prDomDocumentAsNode(other), "a");
+    uint32_t sheetCount = 0;
+    const PrCssUserAgentSheet* sheets = prHtmlUserAgentSheets(&sheetCount);
+    PrCssPresentationDesc desc{
+        .document = other,
+        .font = page.defaultFont,
+        .shaper = page.shaper,
+        .agent = page.agent,
+        .userAgentSheets = sheets,
+        .userAgentSheetCount = sheetCount,
+    };
+    const PrCssStyleDeclaration* computed = prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(a, ""));
+    PrCssPresentation* first = prCssPresentationCreate(&desc);
+    uint32_t before = prCssStyleDeclarationLength(computed);
+    prCssPresentationDestroy(first);
+    // The next presentation may take the address of the first, and has made as many updates when the style is read.
+    prDomElementSetAttribute(a, "style", "--a: 1; --b: 2");
+    PrCssPresentation* second = prCssPresentationCreate(&desc);
+    CHECK(prCssStyleDeclarationLength(computed) == before + 1);
+    prCssPresentationDestroy(second);
+    prDomDocumentRelease(other);
+}
+
 TEST_CASE("a hit passes through a replaced element that takes no pointer to the box beneath it") {
     // The topmost box is the image's, which takes no pointer, so the hit is the link that holds it, as apple.com's
     // navigation draws its labels.
@@ -5101,6 +5173,31 @@ TEST_CASE("a parallel restyle under an element with a running transition inherit
         " .dark * { padding-left: 1px }</style><div id=top><div id=a class=x>";
     for (uint32_t i = 0; i < 600; ++i)
         html.append("<span>x</span>");
+    html.append("</div></div>");
+    HostPool pool(4);
+    Page page(html, PrVec2{800, 600}, withPool(pool));
+    prCssPresentationSetTime(page.presentation, 0);
+    update(page);
+    prDomElementSetAttribute(byId(page, "a"), "class", "x on");
+    update(page);
+    prCssPresentationSetTime(page.presentation, 500);
+    update(page);
+    prDomElementSetAttribute(byId(page, "top"), "class", "dark");
+    uint32_t loops = pool.loops;
+    PrCssPresentationStats stats = update(page);
+    CHECK(pool.loops > loops);
+    CHECK(stats.elementsStyledAhead > 0);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a parallel restyle under an element with a running transition restyles its grandchildren under it too") {
+    // Each child's style computed ahead is dropped, since its parent presents the transition. A child with a style
+    // attribute keeps no other reference to the style, and the walk computes the child's style again, perhaps at the
+    // address that the dropped one had. The grandchildren computed ahead under the dropped style are dropped too.
+    String html = "<style>.x { font-size: 10px; transition: font-size 1s linear } .x.on { font-size: 20px }"
+        " .dark * { padding-left: 1px }</style><div id=top><div id=a class=x>";
+    for (uint32_t i = 0; i < 300; ++i)
+        html.append("<span style='margin-left: 1px'><b>x</b></span>");
     html.append("</div></div>");
     HostPool pool(4);
     Page page(html, PrVec2{800, 600}, withPool(pool));
@@ -7217,9 +7314,7 @@ TEST_CASE("box-shadow projects onto the decoration group as a list of shadows fr
 
 TEST_CASE("anonymous boxes, replaced tables, fixed row backgrounds, stretch bases and br roots lay out and paint") {
     auto paint = [](Page& page) {
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaint(prCssPresentationTree(page.presentation), list);
-        prDrawListRelease(list);
+        prDrawPictureRelease(prLayoutTreePaint(prCssPresentationTree(page.presentation)));
     };
     // An anonymous table inside a line, with a box out of flow in an anonymous row, paints its anonymous boxes as
     // visible.
@@ -7899,11 +7994,14 @@ TEST_CASE("svg content that layout's restyle of a container's content changes is
     PrHtmlView* view = prHtmlViewCreate(&desc);
     prHtmlViewSetViewport(view, PrVec2{800, 600});
     auto painted = [&] {
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
-        String text = String::adopt(prDrawListDump(list));
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
+        const PrDrawPicture* picture = prDrawPlayPicture(&play);
+        String text = String::adopt(prDrawPictureDump(picture));
+        prDrawPictureRelease(picture);
+        prLayoutPlayerDestroy(player);
         return text;
     };
     painted();
@@ -8123,9 +8221,7 @@ TEST_CASE("a layout's restyle of a container applies the first letters in it, an
     // One update, painted, and nothing after it.
     auto paint = [&] {
         prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaint(tree, list);
-        prDrawListRelease(list);
+        prDrawPictureRelease(prLayoutTreePaint(tree));
     };
     paint();
     // Each container's letter is its own, and the layout of one keeps the other's.

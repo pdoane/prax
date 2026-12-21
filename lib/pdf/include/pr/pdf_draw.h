@@ -1,4 +1,4 @@
-// PDF pages drawn into draw lists (ISO 32000-2, 8 and 11): the interpreter of a page's content stream, which records
+// PDF pages recorded as pictures (ISO 32000-2, 8 and 11): the interpreter of a page's content stream, which records
 // what the content paints in the page's space (pr/pdf_document.h).
 //
 // The interpreter runs every operator of Table A.1 and keeps the whole graphics state (8.4) and text state (9.3). It
@@ -17,7 +17,7 @@
 #pragma once
 
 #include "pr/base.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/image.h"
 #include "pr/pdf.h"
 #include "pr/pdf_annotation.h"
@@ -36,8 +36,8 @@ typedef struct PrPdfDrawOptions {
     // such images draw nothing.
     const PrImageCodecSet* PR_NULLABLE codec;
 
-    // The cache that images are drawn from, on the device of the renderer that draws the list. Without it, images draw
-    // nothing. The list holds the images that it draws, and awaits those that have not arrived (prDrawListRealize).
+    // The cache that images are drawn from, on the device of the renderer that draws the picture. Without it, images
+    // draw nothing. The picture holds the images that it draws, and awaits those that have not arrived (prDrawRealize).
     PrTextureCache* PR_NULLABLE textures;
 
     // The list that the draw adds its diagnostics to, or null for none.
@@ -48,7 +48,7 @@ typedef struct PrPdfDrawOptions {
 
     // The magnification that the page shows at, the page's space to the target's in points: what an annotation that
     // does not zoom (NoZoom) keeps its size against, and the zoom of optional content's usage. It is not the scale of
-    // the draw, which the list's transform gives.
+    // the draw, which the recording's transform gives.
     float zoom;
 
     // Whether the page's annotations draw over its content, as a page shows: false to draw its content alone, over
@@ -59,22 +59,22 @@ typedef struct PrPdfDrawOptions {
 // No codecs, no cache and no diagnostics; drawn for a display at a zoom of one, with its annotations.
 PrPdfDrawOptions prPdfDrawOptionsDefault(void);
 
-// Draws the page at `index` into the list, in the page's space at the origin of the list's current transform, clipped
-// to the page's crop box. The page is drawn as its page group (ISO 32000-2, 11.4.7): isolated, and composited over what
-// lies beneath it, which for a viewer is white paper. A null `options` means the defaults. The list's state is
-// unchanged when the call returns.
+// Records the page at `index`, in the page's space at the origin of the recording's current transform, clipped to the
+// page's crop box. The page is drawn as its page group (ISO 32000-2, 11.4.7): isolated, and composited over what lies
+// beneath it, which for a viewer is white paper. A null `options` means the defaults. The recorder's scopes are as they
+// were when the call returns.
 //
-// A marked-content sequence with an MCID (ISO 32000-2, 14.7.5.2) is a mark of the list (prDrawListPushMark), keyed by
+// A marked-content sequence with an MCID (ISO 32000-2, 14.7.5.2) is a mark of the picture (prDrawPushMark), keyed by
 // prPdfMarkKey: the object that a marked-content reference names it by, which is the page for its own content and the
 // stream for a form XObject's (Table 357), and the MCID.
 void prPdfPageDraw(const PrPdfDocument* document, uint32_t index, const PrPdfDrawOptions* PR_NULLABLE options,
-    PrDrawList* list);
+    PrDrawRecorder* recorder);
 
-// Draws the annotation at `annotation` of the page at `index` (prPdfPageAnnotations) into the list as prPdfPageDraw
-// draws it over the page's content: in the page's space at the origin of the list's current transform, clipped to the
-// page's crop box, if it shows for the options' intent and zoom (prPdfAnnotationShows), and nothing otherwise.
+// Records the annotation at `annotation` of the page at `index` (prPdfPageAnnotations) as prPdfPageDraw draws it over
+// the page's content: in the page's space at the origin of the recording's current transform, clipped to the page's
+// crop box, if it shows for the options' intent and zoom (prPdfAnnotationShows), and nothing otherwise.
 void prPdfAnnotationDraw(const PrPdfDocument* document, uint32_t index, uint32_t annotation,
-    const PrPdfDrawOptions* PR_NULLABLE options, PrDrawList* list);
+    const PrPdfDrawOptions* PR_NULLABLE options, PrDrawRecorder* recorder);
 
 // Returns the key of the marks of the marked-content sequence with `mcid` in the content of the object `object`.
 static inline uint64_t prPdfMarkKey(uint32_t object, uint32_t mcid) {

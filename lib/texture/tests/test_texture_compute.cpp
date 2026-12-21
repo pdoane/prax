@@ -52,7 +52,7 @@ struct Checker {
         if (status != PrStatus_Ok)
             return status;
         PrGpuPipeline pipeline{};
-        status = prGpuPipelineCreateCompute(device, library, "checker", "checker", &pipeline);
+        status = prGpuPipelineCreateCompute(device, library, "checker", nullptr, "checker", &pipeline);
         PrGpuCommands* commands = nullptr;
         if (status == PrStatus_Ok && !prGpuCommandsBegin(device, nullptr, &commands))
             status = PrStatus_Lost;

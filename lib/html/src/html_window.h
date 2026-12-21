@@ -139,9 +139,9 @@ struct HtmlFrame {
     PrDomElement* container;
     PrHtmlWindow* window;
 
-    // The content document whose natural dimensions the container last took, and the version of its presentation then
-    // (PrCssPresentation::version). Dimensions read from the same document at the same version are the same.
-    const PrDomDocument* PR_NULLABLE sized;
+    // The version of the content document's presentation (CssPresentation::version) when the container last took the
+    // document's natural dimensions, or 0 for none. No other presentation has that version, and dimensions read at the
+    // same version are the same.
     uint64_t sizedVersion;
 };
 
@@ -207,8 +207,11 @@ struct HtmlWindow : DomCountedTarget {
     RawArray<HtmlMedia*> mediaElements;       // the media elements of its document, which it runs
 
     // The host's services for the document's canvases. The renderer presents the document, and its device holds the
-    // canvas bitmaps. Without a renderer, canvases have no bitmaps. The image codec encodes the bitmaps.
+    // canvas bitmaps. Without a renderer, canvases have no bitmaps. The rasterizer draws their pixels in memory, with
+    // images decoded into its cache. The image codec encodes the bitmaps.
     PrDrawRenderer* PR_NULLABLE renderer;
+    PrDrawRenderer* PR_NULLABLE rasterizer;
+    PrTextureCache* PR_NULLABLE rasterizerTextures;
     const PrImageCodecSet* PR_NULLABLE images;
 
     PrMediaCodec* PR_NULLABLE mediaCodec;     // reads the resources of its document's media elements, or null

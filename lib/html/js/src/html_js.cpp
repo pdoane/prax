@@ -2513,26 +2513,18 @@ PrHtmlHost engineHost(HtmlJsEngine* engine, const PrHtmlHost* host, bool scripti
 
 } // namespace
 
-// The context of a PrHtmlPromise: the promise, which a root holds until the element settles or releases it, and its
-// realm, which the context holds as long (prJsRealmRetain).
-struct ElementPromise {
-    HtmlJsLiveness* liveness;
-    HtmlJsRealm* realm;     // valid while the liveness is alive
-    PrJsRoot* promise;
-};
-
 PrHtmlPromise htmlJsPromise(HtmlJsRealm* realm, PrJsObject* promise) {
-    ElementPromise* context = allocZeroed<ElementPromise>();
+    HtmlJsElementPromise* context = allocZeroed<HtmlJsElementPromise>();
     *context = {
-        .liveness = realm->engine->liveness,
+        .engine = realm->engine,
         .realm = realm,
         .promise = prJsRootCreate(realm->engine->heap, prJsObjectValue(promise)),
     };
     prJsRealmRetain(realm->realm);
-    ++context->liveness->references;
+    realm->engine->promises.push(context);
     auto settle = [](void* PR_NULLABLE data, PrStringView rejection) {
-        ElementPromise* element = static_cast<ElementPromise*>(data);
-        if (!element->liveness->alive)
+        HtmlJsElementPromise* element = static_cast<HtmlJsElementPromise*>(data);
+        if (element->engine == nullptr)
             return;
         PrJsRealm* jsRealm = element->realm->realm;
         PrJsHeap* heap = prJsRealmHeap(jsRealm);
@@ -2545,12 +2537,12 @@ PrHtmlPromise htmlJsPromise(HtmlJsRealm* realm, PrJsObject* promise) {
         prJsScopeEnd(heap, scope);
     };
     auto release = [](void* PR_NULLABLE data) {
-        ElementPromise* element = static_cast<ElementPromise*>(data);
-        if (element->liveness->alive) {
+        HtmlJsElementPromise* element = static_cast<HtmlJsElementPromise*>(data);
+        if (element->engine != nullptr) {
+            element->engine->promises.removeFirst(element);
             prJsRootDestroy(element->promise);
             prJsRealmRelease(element->realm->realm);
         }
-        livenessRelease(element->liveness);
         prMemoryFree(element);
     };
     return {.context = context, .settle = settle, .release = release};
@@ -2772,6 +2764,15 @@ void prHtmlJsEngineDestroy(PrHtmlJsEngine* PR_NULLABLE engine) {
         fetch->abort = 0;
     }
     engine->fetches.reset();
+    // An element's promise that it has not released lets its promise go with the heap, and is freed once the element
+    // releases it.
+    for (uint32_t i = 0; i < engine->promises.count; ++i) {
+        HtmlJsElementPromise* element = engine->promises.data[i];
+        prJsRootDestroy(element->promise);
+        element->promise = nullptr;
+        element->engine = nullptr;
+    }
+    engine->promises.reset();
     // A window that outlives the heap keeps its registry, without the host whose values the heap held.
     for (uint32_t i = 0; i < engine->contexts.count; ++i) {
         HtmlJsContext* browsing = engine->contexts.data[i];

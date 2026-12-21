@@ -117,12 +117,12 @@ struct TerminalLink {
     uint32_t column;
 };
 
-// The cached drawing of a row of the view. The backgrounds and the glyphs with decorations are separate lists, so that
-// images can draw between them. The cache is valid while the line's revision and its selected columns are unchanged,
-// and, if the row has blinking text, while the blink phase is unchanged.
+// The cached drawing of a row of the view. The backgrounds and the glyphs with decorations are separate pictures, so
+// that images can draw between them. The cache is valid while the line's revision and its selected columns are
+// unchanged, and, if the row has blinking text, while the blink phase is unchanged.
 struct TerminalRow {
-    PrDrawList* PR_NULLABLE backgrounds;
-    PrDrawList* PR_NULLABLE list;
+    const PrDrawPicture* PR_NULLABLE backgrounds;
+    const PrDrawPicture* PR_NULLABLE glyphs;
     uint64_t revision;
     uint32_t selectionStart;
     uint32_t selectionEnd;
@@ -333,8 +333,10 @@ struct Terminal {
     uint32_t compositionRevision;
     uint32_t compositionColumn;
 
-    RawArray<TerminalRow> rows;         // by row of the view
-    uint64_t rowsColorRevision;         // the screen's color revision when the rows were drawn
+    RawArray<TerminalRow> rows;              // by row of the view
+    PrDrawRecorder* PR_NULLABLE recorder;    // records the view's drawing, made at its first use
+    PrDrawRecorder* PR_NULLABLE rowRecorder; // records the rows' drawings, made at their first use
+    uint64_t rowsColorRevision;              // the screen's color revision when the rows were drawn
     TerminalShown shown;
     bool hasShown;
 
@@ -496,8 +498,8 @@ bool setsName(const PrStringView* PR_NULLABLE entries, uint32_t count, PrStringV
 
 void rowsReset(Terminal* terminal) {
     for (TerminalRow& row : terminal->rows) {
-        prDrawListRelease(row.backgrounds);
-        prDrawListRelease(row.list);
+        prDrawPictureRelease(row.backgrounds);
+        prDrawPictureRelease(row.glyphs);
     }
     terminal->rows.clear();
 }
@@ -506,7 +508,10 @@ void rowsReset(Terminal* terminal) {
 PrUVec2 cellPixels(const Terminal* terminal) {
     PrVec2 cell = terminal->drawer.metrics.cell;
     float ratio = terminal->drawer.pixelRatio;
-    return PrUVec2{uint32_t(prF32Max(1, prF32Round(cell.x * ratio))), uint32_t(prF32Max(1, prF32Round(cell.y * ratio)))};
+    return PrUVec2{
+        uint32_t(prF32Max(1, prF32Round(cell.x * ratio))),
+        uint32_t(prF32Max(1, prF32Round(cell.y * ratio))),
+    };
 }
 
 // Resizes the program's pseudoterminal to `extent` columns and rows, and to the target pixels they fill, if either
@@ -1740,7 +1745,7 @@ void handleEvents(Terminal* terminal) {
 
 // Records an underline in the accent color for the link under the pointer. It underlines every cell of the view that
 // holds the link's hyperlink, or else the link's span.
-void drawLink(const Terminal* terminal, PrDrawList* list) {
+void drawLink(const Terminal* terminal, PrDrawRecorder* recorder) {
     const TerminalLink& link = terminal->link;
     const TerminalSnapshot& snapshot = terminal->snapshot;
     const PrTextGridMetrics& m = terminal->drawer.metrics;
@@ -1764,7 +1769,7 @@ void drawLink(const Terminal* terminal, PrDrawList* list) {
             while (end < line.cellCount && linked(end))
                 ++end;
             PrRect rect{float(column) * m.cell.x, y, float(end) * m.cell.x, y + m.underlineThickness};
-            prDrawListRect(list, rect, accent);
+            prDrawShape(recorder, prDrawGeometryRect(rect), accent);
             column = end;
         }
     }
@@ -1778,7 +1783,7 @@ float cursorThickness(const Terminal* terminal) {
 }
 
 // Records the cursor over the screen. It blinks off if `on` is false, and is a hollow block without focus.
-void drawCursor(Terminal* terminal, PrDrawList* list, bool on) {
+void drawCursor(Terminal* terminal, PrDrawRecorder* recorder, bool on) {
     const TerminalSnapshot& snapshot = terminal->snapshot;
     PrVtermCursor cursor = snapshot.cursor;
     if (!cursor.visible || terminal->scrolledBack || cursor.position.y >= snapshot.lines.count)
@@ -1798,26 +1803,28 @@ void drawCursor(Terminal* terminal, PrDrawList* list, bool on) {
     paint.color = prColor16FromColor(color);
     if (!terminal->focused) {
         // A hollow block shows where the cursor is without suggesting that the view takes input.
-        prDrawListRect(list, PrRect{rect.left, rect.top, rect.right, rect.top + thickness}, paint);
-        prDrawListRect(list, PrRect{rect.left, rect.bottom - thickness, rect.right, rect.bottom}, paint);
-        prDrawListRect(list, PrRect{rect.left, rect.top, rect.left + thickness, rect.bottom}, paint);
-        prDrawListRect(list, PrRect{rect.right - thickness, rect.top, rect.right, rect.bottom}, paint);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{rect.left, rect.top, rect.right, rect.top + thickness}), paint);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{rect.left, rect.bottom - thickness, rect.right, rect.bottom}), paint);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{rect.left, rect.top, rect.left + thickness, rect.bottom}), paint);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{rect.right - thickness, rect.top, rect.right, rect.bottom}), paint);
         return;
     }
     if (!on)
         return;
     switch (cursor.shape) {
         case PrVtermCursorShape_Underline:
-            prDrawListRect(list, PrRect{rect.left, rect.bottom - 2 * thickness, rect.right, rect.bottom}, paint);
+            prDrawShape(recorder,
+                prDrawGeometryRect(PrRect{rect.left, rect.bottom - 2 * thickness, rect.right, rect.bottom}), paint);
             return;
         case PrVtermCursorShape_Bar:
-            prDrawListRect(list, PrRect{rect.left, rect.top, rect.left + 2 * thickness, rect.bottom}, paint);
+            prDrawShape(recorder,
+                prDrawGeometryRect(PrRect{rect.left, rect.top, rect.left + 2 * thickness, rect.bottom}), paint);
             return;
         default: {
-            prDrawListRect(list, rect, paint);
+            prDrawShape(recorder, prDrawGeometryRect(rect), paint);
             TerminalCellColors colors{};
             colors.foreground = terminalBackground(snapshot.colors);
-            terminalDrawCell(&terminal->drawer, list, line, column, PrVec2{rect.left, rect.top}, colors);
+            terminalDrawCell(&terminal->drawer, recorder, line, column, PrVec2{rect.left, rect.top}, colors);
             return;
         }
     }
@@ -1828,7 +1835,7 @@ void drawCursor(Terminal* terminal, PrDrawList* list, bool on) {
 // nothing. The composition's cells cover the cells under them. A scratch screen of one row lays it out as the screen
 // lays out text, in clusters of one or two cells. If the composition would pass the end of the row, it moves left until
 // it fits, or to the first column.
-void drawComposition(Terminal* terminal, PrDrawList* list) {
+void drawComposition(Terminal* terminal, PrDrawRecorder* recorder) {
     const TerminalSnapshot& snapshot = terminal->snapshot;
     PrVtermCursor cursor = snapshot.cursor;
     if (terminal->scrolledBack || cursor.position.y >= snapshot.lines.count ||
@@ -1865,24 +1872,24 @@ void drawComposition(Terminal* terminal, PrDrawList* list) {
     float top = float(cursor.position.y) * m.cell.y;
     PrDrawPaint background{};
     background.color = prColor16FromColor(terminalBackground(snapshot.colors));
-    prDrawListRect(list, PrRect{left, top, left + float(width) * m.cell.x, top + m.cell.y}, background);
-    PrDrawList* row = prDrawListCreate();
-    terminalDrawRow(&terminal->drawer, row, row, snapshot.colors, prVtermLine(scratch, 0), 0, 0, false);
-    prDrawListEmbed(list, row, PrDVec2{double(left), double(top)});
-    prDrawListRelease(row);
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{left, top, left + float(width) * m.cell.x, top + m.cell.y}),
+        background);
+    prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2Translate(double(left), double(top))});
+    terminalDrawRow(&terminal->drawer, recorder, recorder, snapshot.colors, prVtermLine(scratch, 0), 0, 0, false);
+    prDrawPop(recorder);
     prVtermDestroy(scratch);
     if (start == end) {
         PrDrawPaint paint{};
         paint.color = prColor16FromColor(prColorFromColor8(snapshot.colors.roles[PrVtermColorRole_Cursor]));
         float x = left + float(caret) * m.cell.x;
-        prDrawListRect(list, PrRect{x, top, x + 2 * cursorThickness(terminal), top + m.cell.y}, paint);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{x, top, x + 2 * cursorThickness(terminal), top + m.cell.y}), paint);
     }
 }
 
 // Records the gutter's marks beside the rows of the view. Each finished command's prompt gets a bar in the theme's
 // success or danger color, or a muted color if the shell reported no exit code. The prompt that the view last scrolled
 // to gets a full-width bar in the accent color.
-void drawGutter(const Terminal* terminal, PrDrawList* list) {
+void drawGutter(const Terminal* terminal, PrDrawRecorder* recorder) {
     const PrUiPalette& palette = terminal->palette;
     const TerminalSnapshot& snapshot = terminal->snapshot;
     const PrTextGridMetrics& m = terminal->drawer.metrics;
@@ -1914,7 +1921,7 @@ void drawGutter(const Terminal* terminal, PrDrawList* list) {
         }
         PrDrawPaint paint{};
         paint.color = prColor16FromColor(color);
-        prDrawListRect(list, rect, paint);
+        prDrawShape(recorder, prDrawGeometryRect(rect), paint);
     }
 }
 
@@ -1961,10 +1968,9 @@ void imagesTrim(Terminal* terminal) {
 }
 
 // Records the image placements in the view whose z-index is from `low` to `high`, exclusive. Each is clipped to its
-// cells and to the screen. Returns false if a placement was left out or approximated because there is no texture cache
-// or its texture had not arrived. The caller must not keep such a drawing, and draws again in a later frame.
-bool drawImages(Terminal* terminal, PrDrawList* list, int64_t low, int64_t high) {
-    bool complete = true;
+// cells and to the screen. A placement draws its texture whether or not it has arrived, and the drawing awaits a
+// texture that has not (prDrawRealize), which the layout tree asks for until it arrives.
+void drawImages(Terminal* terminal, PrDrawRecorder* recorder, int64_t low, int64_t high) {
     const TerminalSnapshot& snapshot = terminal->snapshot;
     const PrVec2 cell = terminal->drawer.metrics.cell;
     uint32_t topIndex = snapshot.topIndex;
@@ -1982,19 +1988,14 @@ bool drawImages(Terminal* terminal, PrDrawList* list, int64_t low, int64_t high)
         if (clip.left >= clip.right || clip.top >= clip.bottom)
             continue;
         const PrTextureSource* image = drawImageOf(terminal, placement.image);
-        // The image holds its pixels in memory, so its texture is an upload. A drawing made before the upload arrives
-        // lacks the image and is not kept.
         PrTextureCache* textures = terminal->ui != nullptr ? prLayoutTreeTextures(prUiTree(terminal->ui)) : nullptr;
-        if (image == nullptr)
+        if (image == nullptr || textures == nullptr)
             continue;
         const PrTexture* texture = nullptr;
-        PrTextureCacheState state = PrTextureCacheState_Pending;
-        if (textures != nullptr)
-            state = prDrawListRealize(list, textures, image, prTextureCacheAskEncoded(0), &texture);
-        // The cache holds the texture until the list does.
+        PrTextureCacheState state = prDrawRealize(recorder, textures, image, prTextureCacheAskEncoded(0), &texture);
+        // The cache holds the texture until the picture does.
         prTextureRelease(texture);
-        complete = complete && state == PrTextureCacheState_Ready;
-        if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
+        if (state == PrTextureCacheState_Failed || texture == nullptr)
             continue;
         PrRect destination{
             left + placement.offset.x * cell.x, top + placement.offset.y * cell.y,
@@ -2010,11 +2011,11 @@ bool drawImages(Terminal* terminal, PrDrawList* list, int64_t low, int64_t high)
         // time do, meet without seams where they share a pixel that each would cover in part.
         PrDrawBrush brush =
             prDrawBrushImage(prDrawSourceTexture(texture, source, 0), destination, PrDrawSampling_Linear);
-        prDrawListPushClipRect(list, clip, PrDrawEdges_Snapped);
-        prDrawListRect(list, destination, PrDrawPaint{.brush = &brush, .edges = PrDrawEdges_Snapped});
-        prDrawListPopClip(list);
+        prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(clip), .edges = PrDrawEdges_Snapped});
+        prDrawShape(recorder, prDrawGeometryRect(destination),
+            PrDrawPaint{.brush = &brush, .edges = PrDrawEdges_Snapped});
+        prDrawPop(recorder);
     }
-    return complete;
 }
 
 // Copies what the frame draws from the screen into the snapshot. That is the view's lines whose revisions changed, the
@@ -2163,7 +2164,7 @@ void draw(Terminal* terminal, PrLayoutNode screen, PrVec2 extent, PrClockTime ti
     shown.textures = prLayoutTreeTextures(tree);
     if (shown.textures != nullptr)
         shown.texturesGeneration = prTextureCacheGeneration(shown.textures);
-    bool drawn = prLayoutNodeContent(tree, screen).kind == PrLayoutContentKind_DrawList;
+    bool drawn = prLayoutNodeContent(tree, screen).kind == PrLayoutContentKind_Picture;
     bool same = terminal->hasShown && isSame(shown, terminal->shown) &&
         (!terminal->shown.blinks || terminal->shown.blinkHidden == blinkHidden);
     if (drawn && (same || held)) {
@@ -2176,11 +2177,6 @@ void draw(Terminal* terminal, PrLayoutNode screen, PrVec2 extent, PrClockTime ti
 
     const PrTextGridMetrics& m = terminal->drawer.metrics;
     PrUVec2 size = snapshot.extent;
-    // The view's drawing holds the gutter, and then the screen offset to its first cell. A box beneath the view paints
-    // the screen's background (prTerminalFrame), so the drawing holds only the cell backgrounds that differ from it.
-    PrDrawList* view = prDrawListCreate();
-    drawGutter(terminal, view);
-    PrDrawList* list = prDrawListCreate();
     // The rows' drawings hold resolved colors, so a change of the screen's colors invalidates them.
     uint64_t colorRevision = snapshot.colorRevision;
     if (terminal->rows.count != size.y || terminal->rowsColorRevision != colorRevision) {
@@ -2197,16 +2193,23 @@ void draw(Terminal* terminal, PrLayoutNode screen, PrVec2 extent, PrClockTime ti
         uint32_t selectionEnd = 0;
         selectedColumns(terminal, snapshot.firstLine + index, snapshot.extent.x, &selectionStart, &selectionEnd);
         TerminalRow& cached = terminal->rows.data[row];
-        bool fresh = cached.list != nullptr && cached.revision == line.revision &&
+        bool fresh = cached.glyphs != nullptr && cached.revision == line.revision &&
             cached.selectionStart == selectionStart && cached.selectionEnd == selectionEnd &&
             (!cached.blinks || cached.blinkHidden == blinkHidden);
         if (!fresh) {
-            prDrawListRelease(cached.backgrounds);
-            prDrawListRelease(cached.list);
-            cached.backgrounds = prDrawListCreate();
-            cached.list = prDrawListCreate();
-            cached.blinks = terminalDrawRow(&terminal->drawer, cached.backgrounds, cached.list, snapshot.colors, line,
-                selectionStart, selectionEnd, blinkHidden);
+            prDrawPictureRelease(cached.backgrounds);
+            prDrawPictureRelease(cached.glyphs);
+            // The row records its glyphs into the view's recorder while its own records its backgrounds.
+            if (terminal->rowRecorder == nullptr)
+                terminal->rowRecorder = prDrawRecorderCreate();
+            if (terminal->recorder == nullptr)
+                terminal->recorder = prDrawRecorderCreate();
+            prDrawRecorderBegin(terminal->rowRecorder);
+            prDrawRecorderBegin(terminal->recorder);
+            cached.blinks = terminalDrawRow(&terminal->drawer, terminal->rowRecorder, terminal->recorder,
+                snapshot.colors, line, selectionStart, selectionEnd, blinkHidden);
+            cached.backgrounds = prDrawRecorderFinish(terminal->rowRecorder);
+            cached.glyphs = prDrawRecorderFinish(terminal->recorder);
             cached.revision = line.revision;
             cached.selectionStart = selectionStart;
             cached.selectionEnd = selectionEnd;
@@ -2217,44 +2220,57 @@ void draw(Terminal* terminal, PrLayoutNode screen, PrVec2 extent, PrClockTime ti
     if (!steady && terminal->shown.blinks)
         prUiRequestMotionAt(terminal->ui, terminal->node, terminal->blinkOrigin + (phase + 1) * kBlinkMilliseconds);
 
+    // The view's drawing holds the gutter, and then the screen offset to its first cell. A box beneath the view paints
+    // the screen's background (prTerminalFrame), so the drawing holds only the cell backgrounds that differ from it.
+    if (terminal->recorder == nullptr)
+        terminal->recorder = prDrawRecorderCreate();
+    PrDrawRecorder* recorder = terminal->recorder;
+    prDrawRecorderBegin(recorder);
+    drawGutter(terminal, recorder);
+    prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2Translate(double(kGutterWidth), 0)});
     // Images draw in three layers by z-index: under the cell backgrounds, between the backgrounds and the text, and
-    // over the text. They are recorded in the view's list, not in the rows' drawings, so that a row's cached drawing
+    // over the text. They are recorded in the view's picture, not in the rows' drawings, so that a row's cached drawing
     // stays valid while the images over it change.
     ++terminal->drawings;
-    bool complete = drawImages(terminal, list, INT64_MIN, kPrVtermImageUnderBackgrounds);
+    drawImages(terminal, recorder, INT64_MIN, kPrVtermImageUnderBackgrounds);
     for (uint32_t row = 0; row < shownRows; ++row)
-        prDrawListEmbed(list, terminal->rows.data[row].backgrounds, PrDVec2{0, double(row) * double(m.cell.y)});
-    complete = drawImages(terminal, list, kPrVtermImageUnderBackgrounds, 0) && complete;
+        prDrawEmbed(recorder, terminal->rows.data[row].backgrounds, PrDVec2{0, double(row) * double(m.cell.y)});
+    drawImages(terminal, recorder, kPrVtermImageUnderBackgrounds, 0);
     for (uint32_t row = 0; row < shownRows; ++row)
-        prDrawListEmbed(list, terminal->rows.data[row].list, PrDVec2{0, double(row) * double(m.cell.y)});
-    complete = drawImages(terminal, list, 0, INT64_MAX) && complete;
-    // A drawing that lacks an image is not kept, so the next frame draws again.
-    terminal->hasShown = complete;
+        prDrawEmbed(recorder, terminal->rows.data[row].glyphs, PrDVec2{0, double(row) * double(m.cell.y)});
+    drawImages(terminal, recorder, 0, INT64_MAX);
     imagesTrim(terminal);
-    if (terminal->composing)
-        drawComposition(terminal, list);
-    else
-        drawCursor(terminal, list, cursorOn);
+    if (terminal->composing) {
+        // The composition records a row of its own, which the view's recorder cannot while it records the view.
+        if (terminal->rowRecorder == nullptr)
+            terminal->rowRecorder = prDrawRecorderCreate();
+        prDrawRecorderBegin(terminal->rowRecorder);
+        drawComposition(terminal, terminal->rowRecorder);
+        const PrDrawPicture* composition = prDrawRecorderFinish(terminal->rowRecorder);
+        prDrawEmbed(recorder, composition, PrDVec2{0, 0});
+        prDrawPictureRelease(composition);
+    } else {
+        drawCursor(terminal, recorder, cursorOn);
+    }
 
     if (terminal->hasLink)
-        drawLink(terminal, list);
+        drawLink(terminal, recorder);
 
     if (flash > 0) {
         PrColor color = prColorFromColor8(snapshot.colors.roles[PrVtermColorRole_Foreground]);
         color.a = flash;
         PrDrawPaint paint{};
         paint.color = prColor16FromColor(color);
-        prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, paint);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}), paint);
     }
-    prDrawListEmbed(view, list, PrDVec2{double(kGutterWidth), 0});
-    prDrawListRelease(list);
+    prDrawPop(recorder);
 
     PrLayoutContent content{};
-    content.kind = PrLayoutContentKind_DrawList;
-    content.list = view;
+    content.kind = PrLayoutContentKind_Picture;
+    content.picture = prDrawRecorderFinish(recorder);
     prLayoutTreeFrameSetNaturalSize(tree, screen, prLayoutNaturalSizeNone());
     prLayoutTreeFrameSetContent(tree, screen, &content);
-    prDrawListRelease(view);
+    prDrawPictureRelease(content.picture);
 }
 
 // The style of the view: a box that clips its contents and fills its parent, whether the parent lays it out in a row or
@@ -2429,6 +2445,8 @@ void prTerminalDestroy(PrTerminal* PR_NULLABLE terminal) {
     terminal->title.reset();
     rowsReset(terminal);
     terminal->rows.reset();
+    prDrawRecorderDestroy(terminal->recorder);
+    prDrawRecorderDestroy(terminal->rowRecorder);
     imagesReset(terminal);
     terminal->images.reset();
     terminal->placements.reset();

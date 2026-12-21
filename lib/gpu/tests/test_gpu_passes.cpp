@@ -261,7 +261,7 @@ TEST_CASE("indirect draws read their arguments at their stride, as a dispatch wr
         REQUIRE(prGpuBufferCreate(f.device, &indexDesc, &indexBuffer) == PrStatus_Ok);
         prGpuBufferUpload(f.device, indexBuffer, 0, indices, sizeof(indices));
         PrGpuPipeline writes{};
-        REQUIRE(prGpuPipelineCreateCompute(f.device, p.library, "passArguments", "passArguments", &writes) ==
+        REQUIRE(prGpuPipelineCreateCompute(f.device, p.library, "passArguments", nullptr, "passArguments", &writes) ==
             PrStatus_Ok);
         PrGpuPipeline solid = p.pipeline(p.description("passQuad", "passSolid", PrGpuFormat_Rgba8));
 

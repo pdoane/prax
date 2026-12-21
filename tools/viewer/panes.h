@@ -7,6 +7,7 @@
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
 #include "pr/clock.h"
+#include "pr/draw_picture.h"
 #include "pr/draw_renderer.h"
 #include "pr/gpu.h"
 
@@ -38,11 +39,11 @@ double millisSince(std::chrono::steady_clock::time_point begin);
 struct Slot {
     PrGpuDevice* PR_NULLABLE device = nullptr;     // the device of the texture
     PrGpuTexture texture{};
-    PrDrawFrame* PR_NULLABLE drawn = nullptr;       // kept until the next prepare
-    PrDrawRenderer* PR_NULLABLE drawnBy = nullptr;  // the renderer that made `drawn`
-    PrDrawList* PR_NULLABLE prepared = nullptr;     // the list that `drawn` prepared, unchanged while the frame lives
-    std::string shown;                              // what the texture holds; empty for nothing
-    uint64_t version = 0;                           // the version of the pane's source that it is a render of
+    PrDrawFrame* PR_NULLABLE drawn = nullptr;            // kept until the next prepare
+    PrDrawRenderer* PR_NULLABLE drawnBy = nullptr;       // the renderer that made `drawn`
+    const PrDrawPicture* PR_NULLABLE prepared = nullptr; // the picture that `drawn` prepared, while the frame lives
+    std::string shown;                                   // what the texture holds; empty for nothing
+    uint64_t version = 0;                                // the version of the pane's source that it is a render of
     Rendered rendered;
     PrRect at{};                                    // where the texture goes, in the window's logical pixels
     uint64_t frame = 0;                             // the last of the viewer's frames that draws the slot
@@ -72,12 +73,12 @@ struct PaneOutput {
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
 };
 
-// Records the commands that render the list into the slot with the renderer, over the background. A renderer on the
-// device prepares the list, then encodes it into a pass that clears the slot's texture to the background. A renderer in
-// memory renders into pixels filled with the background, which are then written to the texture. The result's `ms` is
+// Records the commands that render the picture into the slot with the renderer, over the background. A renderer on the
+// device prepares the picture, then encodes it into a pass that clears the slot's texture to the background. A renderer
+// in memory renders into pixels filled with the background, which are then written to the texture. The result's `ms` is
 // how long preparation or rendering took.
-Rendered renderSlot(Slot& slot, const std::vector<RendererConfig>& configs, uint32_t config, const PrDrawList* list,
-    PrColor background, PrGpuCommands* commands, PaneOutput output);
+Rendered renderSlot(Slot& slot, const std::vector<RendererConfig>& configs, uint32_t config,
+    const PrDrawPicture* picture, PrColor background, PrGpuCommands* commands, PaneOutput output);
 
 // The time that documents draw at. Every pane reads the clock when it starts a render, and the panes of one document
 // start together. The clock holds a fixed time, or runs on from when it was set with the times of the window's frames

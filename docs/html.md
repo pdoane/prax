@@ -241,7 +241,7 @@ generator takes them from WHATWG's `entities.json`.
   presentation makes into boxes of the tree once the content is laid out into pages (css.md, Page-margin boxes). So
   counting pages lays the content out, makes the margin boxes from what each page holds, and lays out again, which
   lays out only the margin boxes that changed.
-- Each page is painted into a list of its own (`prHtmlViewPaintPage`): its background, the document's content on the
+- Each page is painted into a picture of its own (`prHtmlViewPaintPage`): its background, the document's content on the
   page, with the canvas's color in its page area, and its margin boxes, all through the tree's scene.
 - A paged view shows its pages down its viewport as a print preview does, each sheet on white paper, the gap apart that
   its host gives (`prHtmlViewSetPaged`). It records the sheets alone, and what lies around and between them is the
@@ -296,10 +296,10 @@ The environment also describes the display and the user's preferences, which the
 frames ([rendering.md](rendering.md#the-display-and-the-users-preferences)). Script cannot read the headroom. The
 `color-gamut` and `dynamic-range` media features follow the display, and a display matches each lesser value of either,
 as a P3 display matches `(color-gamut: srgb)`. Colors resolve for the headroom when an element's style is projected
-onto layout, never in the draw list: `color-hdr()` picks between its colors, and `dynamic-range-limit` lowers the
+onto layout, never in the picture: `color-hdr()` picks between its colors, and `dynamic-range-limit` lowers the
 headroom that an element allows, caps its colors, and caps its replaced image through the image content's limit, which
 the image brush applies without a layer. A new headroom projects again only the boxes whose records read it. Colors
-past the display's gamut stay in the draw list and the presentation as they are, and the application maps them into it
+past the display's gamut stay in the picture and the presentation as they are, and the application maps them into it
 ([draw.md](draw.md#color)).
 
 The reader's preferred color scheme is the `prefers-color-scheme` feature, which the user's preferences set. An

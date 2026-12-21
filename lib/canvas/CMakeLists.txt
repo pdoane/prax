@@ -23,6 +23,10 @@ if (PR_DEVELOP)
         tests/test_canvas_path.cpp
     )
     # What a test reads as pixels is rendered on the CPU, or on the platform's GPU for a bitmap on a device.
-    target_link_libraries(canvas_tests PRIVATE prax::gpu_select prax::draw prax::draw_select prax::gpu)
-    target_link_libraries(canvas_tests PRIVATE prax::draw_cpu)
+    target_link_libraries(canvas_tests PRIVATE prax::gpu_select prax::draw prax::draw_cpu prax::draw_select prax::gpu
+        harness_textures)
+    # The tests on the platform's GPU run where the build has lib/draw's GPU executor.
+    if (TARGET pr_draw_gpu)
+        target_compile_definitions(canvas_tests PRIVATE PR_CANVAS_TESTS_DRAW_GPU)
+    endif()
 endif()

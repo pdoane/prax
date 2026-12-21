@@ -1,12 +1,12 @@
 // draw_features: the drawings of lib/draw's features and workloads, in a window.
 //
 // main() reads the arguments and runs the application. The application's start composes everything that the window
-// uses, and its shutdown frees it, in reverse. Each frame records the drawing into a draw list at the window's size and
-// renders the list with lib/draw's fragment renderer through a presenter whose swap chain asks for HDR
-// (pr/draw_display.h). If the swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the list
-// renders into a texture of half floats, which the display shader then maps to the display. Otherwise it renders into
-// the swap chain itself. Left and Right turn through the drawings, Space pauses the clock, and a caption under the
-// drawing names it. The renderer draws SVG and bitmap glyphs with a decoder of its own.
+// uses, and its shutdown frees it, in reverse. Each frame records the drawing into a picture at the window's size and
+// renders the picture with lib/draw's default renderer for the device and a presenter whose swap chain asks for HDR
+// (pr/draw_display.h). If the swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the
+// picture renders into a texture of half floats, which the display shader then maps to the display. Otherwise it
+// renders into the swap chain itself. Left and Right turn through the drawings, Space pauses the clock, and a caption
+// under the drawing names it. The renderer draws bitmap and SVG glyphs with decoders of their own.
 //
 // `draw_features [word]` opens on the first drawing whose name contains the word.
 
@@ -17,7 +17,9 @@
 #include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/draw_display.h"
-#include "pr/draw_list.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
+#include "pr/draw_picture.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
@@ -31,7 +33,6 @@
 #include "pr/status.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
-#include "pr/svg_glyph.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -61,7 +62,8 @@ struct Window {
     uint32_t drawing = 0;
     double clock = 0;           // the drawing's time, in seconds, which stands while paused
     bool paused = false;
-    PrDrawList* list = nullptr;
+    PrDrawRecorder* recorder = nullptr;
+    const PrDrawPicture* PR_NULLABLE picture = nullptr;  // the picture of the last frame, until it is done
     PrTextShaper* shaper = nullptr;
 
     PrApp* app = nullptr;
@@ -71,14 +73,14 @@ struct Window {
     PrAppWindow* window = nullptr;
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
-    PrDrawPresenter* presenter = nullptr;
+    PrDrawDisplayPresenter* presenter = nullptr;
 
-    // The codecs and the decoder of SVG and bitmap glyphs, which outlive every renderer created on a device.
+    // The codecs and the decoders of bitmap and SVG glyphs, which outlive every renderer created on a device.
     PrCompressCodecSet* compressCodec = nullptr;
     PrImageCodecSet* imageCodec = nullptr;
-    PrDrawGlyphDecoder* glyphDecoder = nullptr;
+    PrDrawGlyphDecoderSet* glyphDecoders = nullptr;
 
-    // The display shader, which the presenter maps the list to the display with where the swap chain holds more than
+    // The display shader, which the presenter maps the picture to the display with where the swap chain holds more than
     // 8-bit sRGB.
     PrDrawDisplay* display = nullptr;
 
@@ -92,11 +94,11 @@ void announce(const Window& w) {
 
 // Destroys the device and every object created on it.
 void closeDevice(Window& w) {
-    prDrawPresenterDestroy(w.presenter);
+    prDrawDisplayPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
-    prDrawGlyphDecoderDestroy(w.glyphDecoder);
-    w.glyphDecoder = nullptr;
+    prDrawGlyphDecoderSetDestroy(w.glyphDecoders);
+    w.glyphDecoders = nullptr;
     prTextureCacheDestroy(w.textures);
     w.textures = nullptr;
     prGpuDeviceDestroy(w.device);
@@ -142,18 +144,22 @@ bool openDevice(Window& w) {
     PrTextureCacheDesc textures = prTextureCacheDescDefault(w.device);
     textures.tasks = w.pool;
     w.textures = prTextureCacheCreate(&textures);
-    w.glyphDecoder = prSvgGlyphDecoderCreate(w.imageCodec, w.compressCodec, w.textures);
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(w.compressCodec, w.textures),
+        prDrawGlyphBitmapCreate(w.imageCodec, w.textures),
+    };
+    w.glyphDecoders = prDrawGlyphDecoderSetCreate(decoders, 2);
     PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-    options.glyphDecoder = w.glyphDecoder;
-    if (prDrawRendererCreate(PrDrawRendererBackend_Fragment, w.device, &options, &w.renderer) == PrStatus_Ok) {
+    options.glyphDecoders = w.glyphDecoders;
+    if (prDrawRendererCreateForDevice(w.device, &options, &w.renderer) == PrStatus_Ok) {
         w.display = prDrawDisplayCreate(w.device);
-        PrDrawPresenterDesc desc{
+        PrDrawDisplayPresenterDesc desc{
             .renderer = w.renderer,
             .display = w.display,
             .surface = prAppWindowSurface(w.window),
             .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
         };
-        if (prDrawPresenterCreate(&desc, &w.presenter) == PrStatus_Ok)
+        if (prDrawDisplayPresenterCreate(&desc, &w.presenter) == PrStatus_Ok)
             return true;
     }
     printError("draw_features: the device cannot render to the window\n");
@@ -162,16 +168,19 @@ bool openDevice(Window& w) {
     return false;
 }
 
-// Renders the list over the drawing's canvas into the window at `extent` target pixels and presents it.
-void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
-    PrDrawPresentDesc present{
-        .list = w.list,
+// Renders the picture over the drawing's canvas into the window at `extent` target pixels and presents it, and returns
+// what presenting returns.
+PrStatus render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
+    PrDrawPlay play{.picture = w.picture};
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = extent,
         .clear = drawingCanvas(w.drawings[w.drawing]),
         .display = display.color,
     };
-    prDrawPresenterPresent(w.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(w.presenter, &present);
     prTextureCacheTrim(w.textures);
+    return presented;
 }
 
 bool open(void*, PrAppWindow*, const PrAppFrame*) {
@@ -183,26 +192,30 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     // Frames continue while the device is being created.
     if (!openDevice(w))
         return PrAppOutput{.wantsFrame = creatingDevice(w)};
-    prDrawPresenterWait(w.presenter);
+    prDrawDisplayPresenterWait(w.presenter);
     if (!w.paused)
         w.clock += f->delta / 1000;
 
-    // The drawing draws in logical pixels above the caption, and the list's transform takes them to the display's
-    // target pixels. The caption is a label, which the drawing draws over what it drew.
-    float ratio = f->display.pixelRatio;
-    prDrawListClear(w.list);
-    prDrawListPushTransformAffine2(w.list, prAffine2Scale(PrVec2{ratio, ratio}));
+    // The drawing draws in logical pixels above the caption, and the picture's transform takes them to the display's
+    // target pixels. The caption is a label, which the drawing draws over what it drew. The last frame is done, so its
+    // picture goes.
+    prDrawPictureRelease(w.picture);
+    double ratio = double(f->display.pixelRatio);
+    prDrawRecorderBegin(w.recorder);
+    prDrawPushTransform(w.recorder, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
     const Drawing& drawing = w.drawings[w.drawing];
     String caption = format("{} of {}: {}{}. Left and Right turn, Space pauses.", w.drawing + 1, w.drawings.count(),
         drawing.name, w.paused ? ", paused" : "");
     label(caption, PrVec2{12, f->extent.y - 10}, 13, kInk);
-    drawDrawing(drawing, w.list, w.shaper, nullptr, f->display, w.textures, f->extent.x, f->extent.y - kCaptionHeight, w.clock);
-    prDrawListPopTransform(w.list);
+    drawDrawing(drawing, w.recorder, w.shaper, nullptr, f->display, w.textures, f->extent.x,
+        f->extent.y - kCaptionHeight, w.clock);
+    prDrawPop(w.recorder);
+    w.picture = prDrawRecorderFinish(w.recorder);
 
     PrUVec2 extent = prAppFrameTargetExtent(f);
-    if (extent.x != 0 && extent.y != 0)
-        render(w, extent, f->display);
-    return PrAppOutput{.wantsFrame = true};
+    PrStatus presented = extent.x != 0 && extent.y != 0 ? render(w, extent, f->display) : PrStatus_Ok;
+    // A frame whose pipelines compile shows the frame before.
+    return PrAppOutput{.wantsFrame = true, .settling = presented == PrStatus_Pending};
 }
 
 void event(void* context, PrAppWindow*, const PrAppEvent* e) {
@@ -228,14 +241,14 @@ void event(void* context, PrAppWindow*, const PrAppEvent* e) {
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Window& w = *static_cast<Window*>(context);
     if (w.presenter != nullptr)
-        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(w.presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
 
 // Composes the window: the files and resources that the drawings read fonts from, the host, the pool, the codecs, the
-// drawings, the shaper and the list. The device is created on the pool while the drawings load and the window opens.
-// The window renders once the device is ready, and its close stops the application.
+// drawings, the shaper and the recorder. The device is created on the pool while the drawings load and the window
+// opens. The window renders once the device is ready, and its close stops the application.
 bool start(void* context, PrApp* app) {
     Window& w = *static_cast<Window*>(context);
     w.app = app;
@@ -274,7 +287,7 @@ bool start(void* context, PrApp* app) {
         }
     }
     w.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
-    w.list = prDrawListCreate();
+    w.recorder = prDrawRecorderCreate();
 
     PrAppWindowDesc desc{
         .title = "Prax Draw Features",
@@ -298,9 +311,10 @@ void appEvent(void* context, PrApp*, const PrAppEvent* e) {
 // Frees what start composed, in reverse, whether or not it finished.
 void shutdown(void* context, PrApp*) {
     Window& w = *static_cast<Window*>(context);
+    prDrawPictureRelease(w.picture);
     closeDevice(w);
     prAppWindowDestroy(w.window);
-    prDrawListRelease(w.list);
+    prDrawRecorderDestroy(w.recorder);
     prTextShaperDestroy(w.shaper);
     releaseDrawings();
     prImageCodecSetDestroy(w.imageCodec);

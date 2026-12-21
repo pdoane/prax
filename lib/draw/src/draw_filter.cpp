@@ -1,18 +1,17 @@
-// Draw filters: immutable graphs of image operations, applied to a group's contents or backdrop.
+// Filters: immutable graphs of image operations, applied to a layer's contents or backdrop.
 
-#include "pr/draw_filter.h"
+#include "draw/src/draw_filter.h"
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
 #include "pr/atomic.h"
-#include "pr/draw_lower.h"
 #include "pr/float.h"
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/vec.h"
 
-#include "draw/src/draw_list.h"
-#include "draw/src/identity.h"
+#include "draw/src/draw_bounds.h"
+#include "draw/src/draw_picture.h"
 
 namespace pr_impl {
 
@@ -34,54 +33,26 @@ PrAffine4 colorMatrix(const float rows[3][3]) {
     return m;
 }
 
-// The nodes and the data that they point to. A builder owns them while it builds, and the filter owns them afterward.
-struct Graph {
-    RawArray<PrDrawFilterNode> nodes;
-    RawArray<float*> floats;                 // tables and kernels, one allocation each
-    RawArray<PrDrawFilterInput*> inputs;     // merge inputs
-    RawArray<PrDrawColorStop*> stops;        // progressive blur brushes' stops
-    RawArray<const PrDrawList*> lists;
-    RawArray<const PrTexture*> textures;    // of the Texture sources that nodes draw, each holding a reference
-    PrRect region;
-    bool unsettled;                          // a node draws what is not settled (prDrawFilterIsSettled)
-};
-
 struct DrawFilterBuilder {
-    Graph graph;
+    DrawFilterGraph graph;
 };
 
-struct DrawFilter {
-    mutable Atomic<uint32_t> references;    // changes behind const, as holders retain and release the immutable filter
-    uint64_t id;
-    Graph graph;
-    PrRect outset;
-    bool keepsTransparency;     // prDrawFilterKeepsTransparency
-};
-
-void releaseGraph(Graph& g) {
-    for (uint32_t i = 0; i < g.floats.count; ++i)
-        prMemoryFree(g.floats.data[i]);
-    for (uint32_t i = 0; i < g.inputs.count; ++i)
-        prMemoryFree(g.inputs.data[i]);
-    for (uint32_t i = 0; i < g.stops.count; ++i)
-        prMemoryFree(g.stops.data[i]);
-    for (uint32_t i = 0; i < g.lists.count; ++i)
-        drawListRelease(g.lists.data[i]);
-    for (uint32_t i = 0; i < g.textures.count; ++i)
-        prTextureRelease(g.textures.data[i]);
-    g.textures.reset();
+void releaseGraph(DrawFilterGraph& g) {
+    drawResourcesRelease(g.resources.data, g.resources.count);
     g.nodes.reset();
-    g.floats.reset();
-    g.inputs.reset();
-    g.stops.reset();
-    g.lists.reset();
-    g.unsettled = false;
+    g.resources.reset();
 }
 
+void freeCopy(void* PR_NULLABLE copy) {
+    prMemoryFree(copy);
+}
+
+// Returns a copy of `items` that the graph owns.
 template <typename T>
-T* copyOf(const T* items, uint32_t count) {
+T* copyOf(DrawFilterGraph& g, const T* items, uint32_t count) {
     T* copy = allocArray<T>(count != 0 ? count : 1);
     prMemCopy(copy, items, sizeof(T) * count);
+    g.resources.push(DrawResource{.release = freeCopy, .context = copy});
     return copy;
 }
 
@@ -103,18 +74,9 @@ uint32_t inputCount(PrDrawFilterKind kind) {
     }
 }
 
-// Takes a reference to the list or the texture of a source, which the graph holds, and notes whether the list is
-// settled or the texture animates.
-void holdSource(Graph& g, const PrDrawSource& source) {
-    if (source.kind == PrDrawSourceKind_List && source.list != nullptr) {
-        drawListRetain(source.list);
-        g.lists.push(source.list);
-        g.unsettled = g.unsettled || !prDrawListIsSettled(source.list);
-    } else if (source.kind == PrDrawSourceKind_Texture && source.texture != nullptr) {
-        prTextureRetain(source.texture);
-        g.textures.push(source.texture);
-        g.unsettled = g.unsettled || (prTextureFlags(source.texture) & PrTextureFlag_Animates) != 0;
-    }
+// Takes a reference to what the source draws.
+void holdSource(DrawFilterGraph& g, const PrDrawSource& source) {
+    drawSourceRetain(source, &g.resources);
 }
 
 bool validInput(PrDrawFilterInput input, uint32_t index) {
@@ -142,7 +104,7 @@ bool clampSize(PrVec2& value) {
     return x && y;
 }
 
-// Returns how far a node may move the content that it reads, in the group's space.
+// Returns how far a node reads beyond each pixel of its result, from the inputs that it reads, in the layer's space.
 PrRect nodeOutset(const PrDrawFilterNode& n) {
     auto blurReach = [](PrVec2 sigma) {
         return PrVec2{prDrawBlurReach(sigma.x), prDrawBlurReach(sigma.y)};
@@ -165,16 +127,12 @@ PrRect nodeOutset(const PrDrawFilterNode& n) {
         case PrDrawFilterKind_Convolution:
             reach = PrVec2{float(n.convolution.extent.x), float(n.convolution.extent.y)};
             break;
-        case PrDrawFilterKind_DropShadow:
-        case PrDrawFilterKind_InnerShadow:
+        case PrDrawFilterKind_Shadow:
+            // A shrunk alpha reads as far as a grown one.
             reach = blurReach(n.shadow.sigma);
+            reach.x += prF32Abs(n.shadow.spread);
+            reach.y += prF32Abs(n.shadow.spread);
             shift = n.shadow.offset;
-            break;
-        case PrDrawFilterKind_OuterGlow:
-        case PrDrawFilterKind_InnerGlow:
-            reach = blurReach(PrVec2{n.glow.sigma, n.glow.sigma});
-            reach.x += prF32Max(n.glow.spread, 0);
-            reach.y += prF32Max(n.glow.spread, 0);
             break;
         case PrDrawFilterKind_Feather: {
             // The alpha shrinks by half the radius and blurs by a sigma of half the radius.
@@ -209,9 +167,9 @@ bool transferKeepsZero(const PrDrawTransfer& t) {
     }
 }
 
-// Returns true if the graph's result keeps transparency (prDrawFilterKeepsTransparency). A node is clear where the
+// Returns true if the graph's result keeps transparency (DrawFilter::keepsTransparency). A node is clear where the
 // inputs that it needs to be transparent are: the contents and their alpha are, the backdrop and generators are not.
-bool graphKeepsTransparency(const Graph& g) {
+bool graphKeepsTransparency(const DrawFilterGraph& g) {
     RawArray<bool> clear;
     auto inputClear = [&](PrDrawFilterInput in) {
         if (in == PrDrawFilterInput_Source || in == PrDrawFilterInput_SourceAlpha)
@@ -227,10 +185,7 @@ bool graphKeepsTransparency(const Graph& g) {
             case PrDrawFilterKind_Offset:
             case PrDrawFilterKind_ProgressiveBlur:
             case PrDrawFilterKind_Morphology:
-            case PrDrawFilterKind_DropShadow:
-            case PrDrawFilterKind_InnerShadow:
-            case PrDrawFilterKind_OuterGlow:
-            case PrDrawFilterKind_InnerGlow:
+            case PrDrawFilterKind_Shadow:
             case PrDrawFilterKind_Feather:
             case PrDrawFilterKind_DisplacementMap:
                 keeps = a;
@@ -300,7 +255,8 @@ bool graphKeepsTransparency(const Graph& g) {
         }
         clear.push(keeps);
     }
-    bool keeps = clear.count != 0 && clear.last();
+    // A graph of no nodes is the contents.
+    bool keeps = clear.count == 0 || clear.last();
     clear.reset();
     return keeps;
 }
@@ -362,98 +318,193 @@ PrAffine4 composed(const PrAffine4& second, const PrAffine4& first) {
     return out;
 }
 
-// Returns true if a node other than `except` reads the node `index`.
-bool readsNode(const Graph& g, uint32_t index, uint32_t except) {
-    for (uint32_t i = 0; i < g.nodes.count; ++i) {
-        const PrDrawFilterNode& n = g.nodes.data[i];
-        if (i == except)
-            continue;
-        for (uint32_t k = 0; k < inputCount(n.kind); ++k) {
-            if (n.inputs[k] == PrDrawFilterInput(index))
-                return true;
-        }
-        for (uint32_t k = 0; n.kind == PrDrawFilterKind_Merge && k < n.merge.inputCount; ++k) {
-            if (n.merge.inputs[k] == PrDrawFilterInput(index))
-                return true;
-        }
-    }
-    return false;
+// Calls `fn(input)` for a reference to each input that the node reads.
+template <typename Fn>
+void eachInput(PrDrawFilterNode& n, Fn fn) {
+    for (uint32_t k = 0; k < inputCount(n.kind); ++k)
+        fn(n.inputs[k]);
+    // The merge's inputs are the graph's own copy.
+    PrDrawFilterInput* merged = const_cast<PrDrawFilterInput*>(n.merge.inputs);
+    for (uint32_t k = 0; n.kind == PrDrawFilterKind_Merge && k < n.merge.inputCount; ++k)
+        fn(merged[k]);
 }
 
-// Composes each affine color transform with the one that it reads into one ColorMatrix, where that changes no pixel.
-// Each node clamps its straight result to [0, 1] and premultiplies it, and the next unpremultiplies it again, which
-// loses the color of a transparent pixel. So the two compose exactly, up to rounding, if the first keeps every color
-// within [0, 1] and the second keeps a transparent color transparent. The two must compute in the same space, over the
-// same region, and nothing else may read the first. The first is then read by nothing, and is removed with the other
-// nodes that the result does not depend on.
-void composeColors(Graph& g) {
-    bool composedAny = false;
-    for (uint32_t i = 0; i < g.nodes.count; ++i) {
-        PrDrawFilterNode& second = g.nodes.data[i];
-        PrAffine4 outer{};
-        if (!affineColor(second, &outer) || second.inputs[0] < 0)
-            continue;
-        uint32_t at = uint32_t(second.inputs[0]);
-        const PrDrawFilterNode& first = g.nodes.data[at];
-        PrAffine4 inner{};
-        if (!affineColor(first, &inner) || first.space != second.space ||
-                !prMemEquals(&first.region, &second.region, sizeof first.region) || !keepsUnitRange(inner) ||
-                !keepsTransparent(outer) || readsNode(g, at, i))
-            continue;
-        PrDrawFilterInput input = first.inputs[0];
-        PrRect region = second.region;
-        PrColorSpace space = second.space;
-        second = PrDrawFilterNode{};
-        second.kind = PrDrawFilterKind_ColorMatrix;
-        second.space = space;
-        second.region = region;
-        second.inputs[0] = input;
-        second.matrix = composed(outer, inner);
-        composedAny = true;
+// Returns true if the node's region is no narrower than its input's: empty, which is the graph's, or holding the region
+// of the node that made the input.
+bool regionHolds(const DrawFilterGraph& g, const PrDrawFilterNode& n, PrDrawFilterInput input) {
+    if (prRectIsEmpty(n.region))
+        return true;
+    if (input < 0)
+        return false;
+    const PrRect& r = g.nodes.data[input].region;
+    return !prRectIsEmpty(r) && r.left >= n.region.left && r.top >= n.region.top && r.right <= n.region.right &&
+        r.bottom <= n.region.bottom;
+}
+
+bool isIdentity(const PrAffine4& m) {
+    for (uint32_t r = 0; r < 4; ++r) {
+        for (uint32_t c = 0; c < 5; ++c) {
+            if (m.m[r][c] != (r == c ? 1.0f : 0.0f))
+                return false;
+        }
     }
-    if (!composedAny)
+    return true;
+}
+
+// Returns the input that the node passes through unchanged, or `index`, the node's own, if it changes what it reads.
+PrDrawFilterInput passedThrough(const DrawFilterGraph& g, const PrDrawFilterNode& n, PrDrawFilterInput index) {
+    bool passes = false;
+    PrDrawFilterInput input = n.inputs[0];
+    switch (n.kind) {
+        case PrDrawFilterKind_Offset:
+            passes = n.offset.x == 0 && n.offset.y == 0;
+            break;
+        case PrDrawFilterKind_Blur:
+            passes = n.blur.sigma.x == 0 && n.blur.sigma.y == 0;
+            break;
+        case PrDrawFilterKind_ProgressiveBlur:
+            passes = n.progressive.sigma == 0;
+            break;
+        case PrDrawFilterKind_Morphology:
+            passes = n.morphology.radius.x < 1 && n.morphology.radius.y < 1;
+            break;
+        case PrDrawFilterKind_ColorMatrix:
+            passes = isIdentity(n.matrix);
+            break;
+        case PrDrawFilterKind_Merge:
+            passes = n.merge.inputCount == 1;
+            input = passes ? n.merge.inputs[0] : input;
+            break;
+        default:
+            break;
+    }
+    return passes && regionHolds(g, n, input) ? input : index;
+}
+
+// Composes the node, a color matrix, with the one that it reads into one ColorMatrix, where that changes no pixel. Each
+// node clamps its straight result to [0, 1] and premultiplies it, and the next unpremultiplies it again, which loses
+// the color of a transparent pixel. So the two compose exactly, up to rounding, if the first keeps every color within
+// [0, 1] and the second keeps a transparent color transparent. The two must compute in the same space, over the same
+// region, and nothing else may read the first, which `readers` counts.
+void composeColor(DrawFilterGraph& g, PrDrawFilterNode& second, const RawArray<uint32_t>& readers) {
+    if (second.kind != PrDrawFilterKind_ColorMatrix || second.inputs[0] < 0)
         return;
+    const PrDrawFilterNode& first = g.nodes.data[second.inputs[0]];
+    if (first.kind != PrDrawFilterKind_ColorMatrix || first.space != second.space ||
+            !prMemEquals(&first.region, &second.region, sizeof first.region) || !keepsUnitRange(first.matrix) ||
+            !keepsTransparent(second.matrix) || readers.data[second.inputs[0]] != 1)
+        return;
+    second.matrix = composed(second.matrix, first.matrix);
+    second.inputs[0] = first.inputs[0];
+}
+
+// Normalizes the graph, as prDrawFilterCreate says: transfers of linear functions become matrices, matrices compose,
+// nodes that change nothing pass their input to their readers, and the nodes that the result does not depend on go.
+void normalize(DrawFilterGraph& g) {
+    const uint32_t n = g.nodes.count;
+    for (PrDrawFilterNode& node : g.nodes) {
+        PrAffine4 matrix{};
+        if (node.kind == PrDrawFilterKind_ComponentTransfer && affineColor(node, &matrix)) {
+            node.kind = PrDrawFilterKind_ColorMatrix;
+            node.matrix = matrix;
+        }
+    }
+    // What each node reads, once the nodes that pass their input through are left out.
+    RawArray<PrDrawFilterInput> through;
+    through.resize(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        PrDrawFilterNode& node = g.nodes.data[i];
+        eachInput(node, [&](PrDrawFilterInput& in) {
+            if (in >= 0)
+                in = through.data[in];
+        });
+        through.data[i] = passedThrough(g, node, PrDrawFilterInput(i));
+    }
+    RawArray<uint32_t> readers;
+    readers.resizeZeroed(n);
+    for (PrDrawFilterNode& node : g.nodes) {
+        eachInput(node, [&](PrDrawFilterInput& in) {
+            if (in >= 0)
+                ++readers.data[in];
+        });
+    }
+    for (PrDrawFilterNode& node : g.nodes) {
+        PrDrawFilterInput first = node.inputs[0];
+        composeColor(g, node, readers);
+        if (node.inputs[0] != first) {
+            --readers.data[first];
+            if (node.inputs[0] >= 0)
+                ++readers.data[node.inputs[0]];
+        }
+    }
+    // The result, which the layer's contents are when every node passes them through. A node that passes through
+    // another input than a node's, such as the contents' alpha, stays.
+    PrDrawFilterInput result = through.data[n - 1];
+    if (result < 0 && result != PrDrawFilterInput_Source)
+        result = PrDrawFilterInput(n - 1);
     // The nodes that the result depends on, from the last back, and their new indices.
     RawArray<uint32_t> index;
-    index.resize(g.nodes.count);
-    for (uint32_t i = 0; i < g.nodes.count; ++i)
+    index.resize(n);
+    for (uint32_t i = 0; i < n; ++i)
         index.data[i] = kArrayMissing;
-    index.data[g.nodes.count - 1] = 0;
-    for (uint32_t i = g.nodes.count; i-- > 0;) {
+    if (result >= 0)
+        index.data[result] = 0;
+    for (uint32_t i = n; i-- > 0;) {
         if (index.data[i] == kArrayMissing)
             continue;
-        const PrDrawFilterNode& n = g.nodes.data[i];
-        for (uint32_t k = 0; k < inputCount(n.kind); ++k) {
-            if (n.inputs[k] >= 0)
-                index.data[uint32_t(n.inputs[k])] = 0;
-        }
-        for (uint32_t k = 0; n.kind == PrDrawFilterKind_Merge && k < n.merge.inputCount; ++k) {
-            if (n.merge.inputs[k] >= 0)
-                index.data[uint32_t(n.merge.inputs[k])] = 0;
-        }
+        eachInput(g.nodes.data[i], [&](PrDrawFilterInput& in) {
+            if (in >= 0)
+                index.data[in] = 0;
+        });
     }
     uint32_t kept = 0;
-    for (uint32_t i = 0; i < g.nodes.count; ++i) {
+    for (uint32_t i = 0; i < n; ++i) {
         if (index.data[i] == kArrayMissing)
             continue;
         index.data[i] = kept;
-        PrDrawFilterNode n = g.nodes.data[i];
-        for (uint32_t k = 0; k < inputCount(n.kind); ++k) {
-            if (n.inputs[k] >= 0)
-                n.inputs[k] = PrDrawFilterInput(index.data[uint32_t(n.inputs[k])]);
-        }
-        if (n.kind == PrDrawFilterKind_Merge) {
-            // The merge's inputs are the graph's own copy.
-            PrDrawFilterInput* inputs = const_cast<PrDrawFilterInput*>(n.merge.inputs);
-            for (uint32_t k = 0; k < n.merge.inputCount; ++k) {
-                if (inputs[k] >= 0)
-                    inputs[k] = PrDrawFilterInput(index.data[uint32_t(inputs[k])]);
-            }
-        }
-        g.nodes.data[kept++] = n;
+        PrDrawFilterNode node = g.nodes.data[i];
+        eachInput(node, [&](PrDrawFilterInput& in) {
+            if (in >= 0)
+                in = PrDrawFilterInput(index.data[in]);
+        });
+        g.nodes.data[kept++] = node;
     }
     g.nodes.resize(kept);
+    through.reset();
+    readers.reset();
     index.reset();
+}
+
+// Returns the graph's outset (DrawFilter::outset): for each node, the reach of its own beyond the union of what its
+// inputs read, along the longest path.
+PrRect graphOutset(DrawFilterGraph& g) {
+    RawArray<PrRect> reads;
+    for (PrDrawFilterNode& node : g.nodes) {
+        PrRect inputs{0, 0, 0, 0};
+        eachInput(node, [&](PrDrawFilterInput& in) {
+            if (in < 0)
+                return;
+            const PrRect& r = reads.data[in];
+            inputs = PrRect{
+                prF32Min(inputs.left, r.left), prF32Min(inputs.top, r.top), prF32Max(inputs.right, r.right),
+                prF32Max(inputs.bottom, r.bottom),
+            };
+        });
+        PrRect own = nodeOutset(node);
+        reads.push(PrRect{
+            inputs.left + own.left, inputs.top + own.top, inputs.right + own.right, inputs.bottom + own.bottom,
+        });
+    }
+    PrRect outset = reads.count != 0 ? reads.last() : PrRect{0, 0, 0, 0};
+    reads.reset();
+    return outset;
+}
+
+bool graphReadsBackdrop(DrawFilterGraph& g) {
+    bool reads = false;
+    for (PrDrawFilterNode& node : g.nodes)
+        eachInput(node, [&](PrDrawFilterInput& in) { reads = reads || in == PrDrawFilterInput_Backdrop; });
+    return reads;
 }
 
 } // namespace
@@ -464,7 +515,6 @@ using namespace pr_impl;
 
 // C opaque types
 struct PrDrawFilterBuilder : DrawFilterBuilder {};
-struct PrDrawFilter : DrawFilter {};
 
 PrDrawFilterBuilder* prDrawFilterBuilderCreate(void) {
     return allocZeroed<PrDrawFilterBuilder>();
@@ -482,7 +532,7 @@ void prDrawFilterBuilderSetRegion(PrDrawFilterBuilder* builder, PrRect region) {
 }
 
 PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrDrawFilterNode* node) {
-    Graph& g = builder->graph;
+    DrawFilterGraph& g = builder->graph;
     uint32_t index = g.nodes.count;
     PR_ASSERT(node->kind < PrDrawFilterKind_Count);
     PR_ASSERT(node->space == PrColorSpace_Srgb || node->space == PrColorSpace_SrgbLinear);
@@ -500,9 +550,7 @@ PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrD
             }
             for (PrDrawTransfer& t : copy.transfer) {
                 if (t.kind == PrDrawTransferKind_Table || t.kind == PrDrawTransferKind_Discrete) {
-                    float* values = copyOf(t.values, t.valueCount);
-                    g.floats.push(values);
-                    t.values = values;
+                    t.values = copyOf(g, t.values, t.valueCount);
                 } else {
                     t.values = nullptr;
                     t.valueCount = 0;
@@ -519,9 +567,7 @@ PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrD
             PR_ASSERT(copy.merge.inputCount == 0 || copy.merge.inputs != nullptr);
             for (uint32_t i = 0; i < copy.merge.inputCount; ++i)
                 PR_ASSERT(validInput(copy.merge.inputs[i], index));
-            PrDrawFilterInput* inputs = copyOf(copy.merge.inputs, copy.merge.inputCount);
-            g.inputs.push(inputs);
-            copy.merge.inputs = inputs;
+            copy.merge.inputs = copyOf(g, copy.merge.inputs, copy.merge.inputCount);
             break;
         }
         case PrDrawFilterKind_Offset:
@@ -538,9 +584,7 @@ PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrD
             if (!produces)
                 break;
             if (brush.stops != nullptr && brush.stopCount != 0) {
-                PrDrawColorStop* stops = copyOf(brush.stops, brush.stopCount);
-                g.stops.push(stops);
-                brush.stops = stops;
+                brush.stops = copyOf(g, brush.stops, brush.stopCount);
             } else {
                 brush.stops = nullptr;
                 brush.stopCount = 0;
@@ -559,8 +603,7 @@ PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrD
             produces = extent.x <= kPrDrawConvolutionMaxExtent && extent.y <= kPrDrawConvolutionMaxExtent;
             if (!produces)
                 break;
-            float* kernel = copyOf(copy.convolution.kernel, extent.x * extent.y);
-            g.floats.push(kernel);
+            float* kernel = copyOf(g, copy.convolution.kernel, extent.x * extent.y);
             copy.convolution.kernel = kernel;
             // The default divisor is the kernel's sum, and 1 for a sum of zero. Kernels written to sum to zero, as an
             // edge detector's do, sum to a rounding error in floats, which counts as zero.
@@ -588,13 +631,8 @@ PrDrawFilterInput prDrawFilterBuilderAdd(PrDrawFilterBuilder* builder, const PrD
             if (produces)
                 holdSource(g, copy.image.source);
             break;
-        case PrDrawFilterKind_DropShadow:
-        case PrDrawFilterKind_InnerShadow:
-            produces = clampSize(copy.shadow.sigma) && finite(copy.shadow.offset);
-            break;
-        case PrDrawFilterKind_OuterGlow:
-        case PrDrawFilterKind_InnerGlow:
-            produces = clampSize(copy.glow.sigma) && finite(copy.glow.spread);
+        case PrDrawFilterKind_Shadow:
+            produces = clampSize(copy.shadow.sigma) && finite(copy.shadow.offset) && finite(copy.shadow.spread);
             break;
         case PrDrawFilterKind_Feather:
             produces = clampSize(copy.feather);
@@ -625,19 +663,12 @@ const PrDrawFilter* prDrawFilterCreate(PrDrawFilterBuilder* builder) {
     PR_ASSERT(b->graph.nodes.count != 0);
     PrDrawFilter* filter = allocZeroed<PrDrawFilter>();
     filter->references.storeRelaxed(1);
-    filter->id = drawNextId();
     filter->graph = b->graph;
-    prMemZero(&b->graph, sizeof(Graph));
-    composeColors(filter->graph);
-    // How far the result may read from its inputs. This is the sum of each node's reach along the longest chain, which
-    // the sum of every node's reach bounds from above.
-    PrRect outset{0, 0, 0, 0};
-    for (uint32_t i = 0; i < filter->graph.nodes.count; ++i) {
-        PrRect o = nodeOutset(filter->graph.nodes.data[i]);
-        outset = PrRect{outset.left + o.left, outset.top + o.top, outset.right + o.right, outset.bottom + o.bottom};
-    }
-    filter->outset = outset;
+    prMemZero(&b->graph, sizeof(DrawFilterGraph));
+    normalize(filter->graph);
+    filter->outset = graphOutset(filter->graph);
     filter->keepsTransparency = graphKeepsTransparency(filter->graph);
+    filter->readsBackdrop = graphReadsBackdrop(filter->graph);
     return filter;
 }
 
@@ -665,40 +696,30 @@ PrRect prDrawFilterRegion(const PrDrawFilter* filter) {
     return filter->graph.region;
 }
 
-bool prDrawFilterNodeColorMatrix(const PrDrawFilterNode* node, PrAffine4* out) {
-    return affineColor(*node, out);
-}
-
-bool prDrawFilterReadsBackdrop(const PrDrawFilter* PR_NULLABLE filter) {
-    if (filter == nullptr)
-        return false;
-    const PrDrawFilterNode* nodes = prDrawFilterNodes(filter);
-    for (uint32_t i = 0; i < prDrawFilterNodeCount(filter); ++i) {
-        const PrDrawFilterNode& n = nodes[i];
-        if (n.inputs[0] == PrDrawFilterInput_Backdrop || n.inputs[1] == PrDrawFilterInput_Backdrop)
-            return true;
-        for (uint32_t k = 0; n.kind == PrDrawFilterKind_Merge && k < n.merge.inputCount; ++k) {
-            if (n.merge.inputs[k] == PrDrawFilterInput_Backdrop)
-                return true;
-        }
+bool prDrawFilterResultArea(const PrDrawFilter* filter, PrRect contents, PrRect* area) {
+    PrRect region = filter->graph.region;
+    *area = PrRect{0, 0, 0, 0};
+    if (!prRectIsEmpty(contents) && filter->keepsTransparency) {
+        // The outset is how far the result reads from its inputs, so the result spreads from the contents the other
+        // way: a shadow moved right reads to its left.
+        PrRect reach = filter->outset;
+        PrRect result{
+            contents.left - reach.right, contents.top - reach.bottom, contents.right - reach.left,
+            contents.bottom - reach.top,
+        };
+        *area = prRectIsEmpty(region) ? result : prRectIntersect(result, region);
+        return true;
     }
-    return false;
+    // A graph that produces color from nothing covers its region, the contents' bounds without one.
+    PrRect result = prRectIsEmpty(region) ? contents : region;
+    if (prRectIsEmpty(result))
+        return false;
+    *area = result;
+    return true;
 }
 
-bool prDrawFilterIsSettled(const PrDrawFilter* filter) {
-    return !filter->graph.unsettled;
-}
-
-PrRect prDrawFilterOutset(const PrDrawFilter* filter) {
-    return filter->outset;
-}
-
-bool prDrawFilterKeepsTransparency(const PrDrawFilter* filter) {
-    return filter->keepsTransparency;
-}
-
-uint64_t prDrawFilterId(const PrDrawFilter* filter) {
-    return filter->id;
+bool prDrawFilterReadsBackdrop(const PrDrawFilter* filter) {
+    return filter->readsBackdrop;
 }
 
 PrAffine4 prDrawColorMatrixSaturate(float amount) {

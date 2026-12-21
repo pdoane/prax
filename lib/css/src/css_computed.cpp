@@ -24,11 +24,10 @@ void refreshComputed(const PrCssStyleDeclaration* declaration) {
     CssComputedDeclarations* computed = computedOf(declaration);
     if (presentation == nullptr || computed->pseudo == CssPseudo_Count) {
         cssDeclarationBlockParse(declaration->block, "", nullptr, CssOrigin_Author);
-        computed->filler = nullptr;
+        computed->version = 0;
         return;
     }
-    cssPresentationComputedBlock(presentation, element, computed->pseudo, declaration->block, &computed->filler,
-        &computed->version);
+    cssPresentationComputedBlock(presentation, element, computed->pseudo, declaration->block, &computed->version);
 }
 
 // Serializes one longhand or custom property of a computed style from the presentation of its element's document.

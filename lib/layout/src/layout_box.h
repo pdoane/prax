@@ -490,10 +490,6 @@ inline bool layoutIsFloat(const LayoutTree* tree, LayoutNodeIndex node) {
         !layoutPositionIsOutOfFlow(box.position) && !layoutInItemContainer(tree, node);
 }
 
-// Returns true if the node takes part in an inline formatting context. It does if it is text or a line break, or if its
-// box is inline-level, does not float, and is not a flex or grid item.
-bool layoutIsInlineLevel(const LayoutTree* tree, LayoutNodeIndex node);
-
 // Returns true if the node, in an inline formatting context, is an atomic inline: a single box that lines break around
 // (CSS2/#inline-formatting, css-writing-modes-4/#block-flow). Atomic inlines are replaced elements, inline-block,
 // inline-flex and inline-grid boxes, and inline boxes whose writing mode differs from their parent's, which are laid

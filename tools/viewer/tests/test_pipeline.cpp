@@ -1,12 +1,12 @@
 // Tests of pipelines (pipeline.h): what each format offers at each stage, reference documents as inputs, the command
 // line's names, and Prax's conversions (conversions.h).
 
-#include "pr/draw_list.h"
-
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/wait.h"
 #include "tools/viewer/conversions.h"
 #include "tools/viewer/pipeline.h"
+#include "tools/viewer/tests/viewer_fixture.h"
 
 #include "tools/harness/test.h"
 
@@ -69,20 +69,6 @@ Converter converterOf(Format format, const char* name) {
 bool finished(const Conversion& conversion) {
     waitUntil([&] { return conversion.done(); });
     return conversion.done();
-}
-
-// Draws the source in a viewport of `width` by `height` until it has loaded. Returns the bounds of its last draw.
-PrRect drawLoaded(Loaded& source, float width, float height) {
-    PrDrawList* list = prDrawListCreate();
-    waitUntil([&] {
-        update(source, 0);
-        prDrawListClear(list);
-        draw(source, list, width, height, prAppDisplayDefault(), prAppUserPreferencesDefault());
-        return loaded(source);
-    });
-    PrRect bounds = prDrawListBounds(list);
-    prDrawListRelease(list);
-    return bounds;
 }
 
 // A Lottie animation of 100 by 100 pixels, a green square filling it.
@@ -168,7 +154,7 @@ TEST_CASE("a document's inputs each offer as their own formats do") {
     REQUIRE(convert(input, PrDrawWriterBackend_Pdf, ConversionSettings{.media = Media_Print}, inMemory(), out) ==
         PrStatus_Ok);
     std::shared_ptr<Loaded> shown = load(writtenSource(out, PrDrawWriterBackend_Pdf, true), TextBackends{},
-        Media_Screen, nullptr, nullptr);
+        Media_Screen, nullptr, PageRenderers{}, nullptr);
     CHECK(drawLoaded(*shown, 600, 800).right >= 816);
 }
 
@@ -237,7 +223,7 @@ TEST_CASE("Prax converts a Lottie animation into an SVG that renders") {
     CHECK(written.format == Format_Svg);
     CHECK(written.path == out);
     // Prax renders the SVG as a document, and the browser shows its file.
-    std::shared_ptr<Loaded> rendered = load(written, TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> rendered = load(written, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     PrRect drawn = drawLoaded(*rendered, 200, 100);
     CHECK(loaded(*rendered));
     CHECK(drawn.right >= 200);

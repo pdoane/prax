@@ -4,8 +4,6 @@
 #include "pr/css_presentation.h"
 #include "pr/css_resize_observer.h"
 #include "pr/css_view.h"
-#include "pr/draw_cpu.h"
-#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/html.h"
 #include "pr/html_forms.h"
@@ -35,6 +33,7 @@
 #include "html/src/html_page.h"
 #include "html/tests/support/html_test_fetch.h"
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 #include "tools/harness/texture_await.h"
@@ -67,13 +66,11 @@ bool verified(PrCssPresentation* presentation) {
     return same;
 }
 
-// Renders `list` onto 40 by 40 RGBA pixels.
-Array<uint8_t> presentation(PrDrawList* list) {
+// Renders `play` onto 40 by 40 RGBA pixels.
+Array<uint8_t> presentation(const PrDrawPlay& play) {
     Array<uint8_t> drawn(size_t(40) * 40 * 4);
-    PrDrawRenderer* cpu = harnessMemoryRenderer();
     PrPixels into{drawn.data(), 40 * 4, {40, 40}};
-    prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8);
-    prDrawRendererDestroy(cpu);
+    harnessRenderPlay(play, into);
     return drawn;
 }
 
@@ -121,7 +118,7 @@ struct Viewed {
     PrFontSet* fonts = prFontSetCreate(nullptr);
     PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* defaultFont = nullptr;
-    PrDrawRenderer* renderer = harnessMemoryRenderer();
+    PrDrawRenderer* renderer = harnessCpuRenderer();
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrHtmlPage* page = nullptr;
     PrLayoutCompositor* compositor = nullptr;
@@ -182,10 +179,10 @@ struct Viewed {
         PrLayoutCompositorDesc compositorDesc{
             .context = this,
             .clock = &clock,
-            .present = [](void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
+            .present = [](void* PR_NULLABLE context, const PrDrawPlay* play, PrColor16) {
                 Viewed* viewed = static_cast<Viewed*>(context);
                 ++viewed->presented;
-                viewed->pixels = presentation(list);
+                viewed->pixels = presentation(*play);
             },
             .target = [](void* PR_NULLABLE) { return prAffine2Identity(); },
             .wantFrame = [](void* PR_NULLABLE context) { ++static_cast<Viewed*>(context)->wanted; },
@@ -255,11 +252,12 @@ struct Viewed {
 
     // Paints the view into 40 by 40 pixels, as the compositor's frame shows it now.
     Array<uint8_t> paint() {
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(view);
-        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> drawn = presentation(play);
+        prLayoutPlayerDestroy(player);
         return drawn;
     }
 
@@ -854,10 +852,11 @@ String timelinePage(const char* keyframes) {
 
 // Returns the 40 by 40 pixels of the compositor's frame now, which no rendering update runs before.
 Array<uint8_t> composited(Viewed& page) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     return drawn;
 }
 
@@ -979,11 +978,12 @@ TEST_CASE("a view embedded in a slot of another scene commits its document for t
     // The document lays out in 10 by 10 CSS pixels at a zoom of 2, which fill the slot.
     prHtmlViewSetViewport(page.view, PrVec2{10, 10});
     prHtmlViewSetZoom(page.view, 2);
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     auto green = [&](uint32_t x, uint32_t y) { return drawn[(y * 40 + x) * 4 + 1]; };
     CHECK(green(15, 15) == 255);
     CHECK(green(25, 25) == 0);
@@ -1439,10 +1439,11 @@ TEST_CASE("a host that paints the document itself shows a selection at once, wit
     }
     REQUIRE(prHtmlTextControlSelectionEnd(e.area) == 5);
     CHECK(prLayoutNodeHighlights(tree, text, nullptr, 0) == 0);
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(e.page.view);
-    prLayoutCompositorPlay(e.page.compositor, 0, prAffine2Identity(), list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(e.page.compositor, 0, prAffine2Identity(), player, &play);
+    prLayoutPlayerDestroy(player);
     CHECK(prLayoutNodeHighlights(tree, text, nullptr, 0) == 1);
     CHECK_FALSE(prHtmlPageRendersNext(e.page.page));
 }
@@ -2541,15 +2542,14 @@ TEST_CASE("an img is a replaced box, sized by its image and drawing it, as the h
         // A width alone keeps the image's ratio.
         CHECK(prCssElementGetBoundingClientRect(page.byId("w")).height == 20.0);
 
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
         Array<uint8_t> drawn(size_t(40) * 40 * 4);
-        PrDrawRenderer* cpu = harnessMemoryRenderer();
         PrPixels into{drawn.data(), 40 * 4, {40, 40}};
-        REQUIRE(prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-        prDrawRendererDestroy(cpu);
-        prDrawListRelease(list);
+        REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
+        prLayoutPlayerDestroy(player);
         auto at = [&](uint32_t x, uint32_t y) { return drawn.data() + (size_t(y) * 40 + x) * 4; };
         CHECK(at(30, 10)[0] == 255);
         CHECK(at(30, 10)[3] == 255);
@@ -3420,32 +3420,32 @@ TEST_CASE("a PDF keeps the recordings of the thumbnails asked for most recently,
     CHECK_FALSE(current);
     // A drawn thumbnail is current, and draws the page: red, the second's lower half blue.
     prHtmlPdfThumbnailDraw(shown, 1);
-    PrDrawList* second = prHtmlPdfThumbnail(shown, 1, &current);
+    const PrDrawPicture* second = prHtmlPdfThumbnail(shown, 1, &current);
     REQUIRE(second != nullptr);
     CHECK(current);
-    CHECK(prDrawListBounds(second).right == doctest::Approx(12));
-    prDrawListRelease(second);
+    CHECK(prDrawPictureFacts(second).bounds.right == doctest::Approx(12));
+    prDrawPictureRelease(second);
 
     // Past the bound, the thumbnail asked for least recently goes first: the first page's, and not the second's, which
     // was asked for again once the PDF kept as many as it bounds them to.
     for (uint32_t i = 0; i < pages; ++i) {
         prHtmlPdfThumbnailDraw(shown, i);
         if (i == kPrHtmlPdfThumbnails - 1) {
-            prDrawListRelease(prHtmlPdfThumbnail(shown, 1, &current));
+            prDrawPictureRelease(prHtmlPdfThumbnail(shown, 1, &current));
             CHECK(current);
         }
     }
     uint32_t kept = 0;
     for (uint32_t i = 0; i < pages; ++i) {
-        PrDrawList* recording = prHtmlPdfThumbnail(shown, i, &current);
+        const PrDrawPicture* recording = prHtmlPdfThumbnail(shown, i, &current);
         kept += recording != nullptr ? 1 : 0;
-        prDrawListRelease(recording);
+        prDrawPictureRelease(recording);
     }
     CHECK(kept == kPrHtmlPdfThumbnails);
     CHECK(prHtmlPdfThumbnail(shown, 0, &current) == nullptr);
     second = prHtmlPdfThumbnail(shown, 1, &current);
     CHECK(second != nullptr);
-    prDrawListRelease(second);
+    prDrawPictureRelease(second);
 
     // The PDF outlives its viewer's document for its host.
     PrHtmlResponseHeaders html{.contentType = "text/html"};
@@ -3454,7 +3454,7 @@ TEST_CASE("a PDF keeps the recordings of the thumbnails asked for most recently,
     CHECK(prHtmlWindowPdfViewer(prHtmlPageWindow(page.page)) == nullptr);
     second = prHtmlPdfThumbnail(shown, 1, &current);
     CHECK(second != nullptr);
-    prDrawListRelease(second);
+    prDrawPictureRelease(second);
     prHtmlPdfRelease(shown);
 }
 
@@ -3519,13 +3519,12 @@ TEST_CASE("a PDF viewer selects its pages' text with the pointer, highlights wha
     runFor(page, 100);
     // The 40 by 40 pixels of the view from the point (40, 0) of the page.
     PrVec2 corner = at(40, 0);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     auto paint = [&] {
-        PrDrawList* list = prDrawListCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Translate(PrVec2{-corner.x, -corner.y}), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
-        return drawn;
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Translate(PrVec2{-corner.x, -corner.y}), player, &play);
+        return presentation(play);
     };
     auto shown = [&](const Array<uint8_t>& pixels, PrVec2 point) {
         return rgbAt(pixels, uint32_t(point.x - corner.x), uint32_t(point.y - corner.y));
@@ -3549,6 +3548,7 @@ TEST_CASE("a PDF viewer selects its pages' text with the pointer, highlights wha
     command('A');
     command('C');
     CHECK(clipboard == "Hello world\nsecond line");
+    prLayoutPlayerDestroy(player);
     prHtmlViewSetWindow(page.view, nullptr);
 }
 
@@ -3621,11 +3621,12 @@ TEST_CASE("an svg element in HTML is a replaced box that draws its content, agai
         // A resized box draws its svg again, which the next update records.
         page.frame();
         CHECK(verified(presentation));
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> pixels = ::presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> pixels = ::presentation(play);
+        prLayoutPlayerDestroy(player);
         return pixels;
     };
     Array<uint8_t> pixels = drawn();
@@ -3803,13 +3804,13 @@ TEST_CASE("the box of a foreignObject goes with the svg element around it") {
     PrDomNode* foreign = page.node("f");
     PrDomNode* content = page.node("d");
     prDomNodeRetain(foreign);
-    REQUIRE(prLayoutNodeFromKey(tree, uint64_t(uintptr_t(foreign))) != kPrLayoutNodeNone);
+    REQUIRE(prLayoutNodeFromKey(tree, prDomNodeSerial(foreign)) != kPrLayoutNodeNone);
     // The foreignObject's box is a root of its own, outside the svg element's box, and no box presents a node that
-    // left, whose address a later node may take.
+    // left.
     prDomNodeRemove(page.node("s"));
     page.update();
-    CHECK(prLayoutNodeFromKey(tree, uint64_t(uintptr_t(foreign))) == kPrLayoutNodeNone);
-    CHECK(prLayoutNodeFromKey(tree, uint64_t(uintptr_t(content))) == kPrLayoutNodeNone);
+    CHECK(prLayoutNodeFromKey(tree, prDomNodeSerial(foreign)) == kPrLayoutNodeNone);
+    CHECK(prLayoutNodeFromKey(tree, prDomNodeSerial(content)) == kPrLayoutNodeNone);
     prDomNodeRelease(foreign);
 }
 
@@ -4170,6 +4171,19 @@ TEST_CASE("an ID that comes to name another element builds again what references
     CHECK(rgbAt(page.paint(), 20, 20) == 0x0000ff);
 }
 
+TEST_CASE("an ID that two svg elements give their patterns names the second's once the first's is removed") {
+    // The rect's fill names the first svg's empty pattern, and once that svg is removed, its own red one. The first
+    // pattern's resource goes with the first svg's content, and the update is checked against a fresh build, whose
+    // resources are numbered from the second.
+    ViewedSvg page("<div id=first><svg width=10 height=10><pattern id=p width=40 height=40 patternUnits=userSpaceOnUse>"
+        "</pattern></svg></div><svg width=40 height=40><pattern id=p width=40 height=40 patternUnits=userSpaceOnUse>"
+        "<rect width=40 height=40 fill=red /></pattern><rect width=40 height=40 fill='url(#p)' /></svg>");
+    CHECK(rgbAt(page.paint(), 20, 30) == 0);
+    prDomNodeRemove(page.node("first"));
+    page.update();
+    CHECK(rgbAt(page.paint(), 20, 20) == 0xff0000);
+}
+
 TEST_CASE("a change to what a use element references reaches its instance, and a change to the use builds it again") {
     ViewedSvg page("<svg width=40 height=40><defs><rect id=t width=10 height=10 fill=red /></defs><use id=u href=#t x=20 /></svg>");
     CHECK(rgbAt(page.paint(), 25, 5) == 0xff0000);
@@ -4301,11 +4315,12 @@ TEST_CASE("an img of an SVG image is sized by its root's width and height and dr
     // A width alone keeps the image's ratio, and its content scales with the box.
     CHECK(prCssElementGetBoundingClientRect(page.byId("s")).width == 40.0);
     CHECK(prCssElementGetBoundingClientRect(page.byId("s")).height == 20.0);
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     CHECK(redAt(drawn, 35, 15) == 255);
     CHECK(drawn[(uint32_t(25) * 40 + 35) * 4 + 3] == 0);
     CHECK(verified(prHtmlPagePresentation(page.page)));
@@ -4690,11 +4705,12 @@ TEST_CASE("an SVG image sets its text in the fonts of the page that shows it") {
         "xmlns='http://www.w3.org/2000/svg' width='40' height='40'><text y='36' font-size='40' "
         "fill='red'>H</text></svg>\">");
     page.fetcher.settle(prHtmlPageAgent(page.page));
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     uint32_t painted = 0;
     for (uint32_t i = 0; i < drawn.count(); i += 4)
         painted += drawn[i + 3] != 0 ? 1 : 0;
@@ -4715,11 +4731,12 @@ TEST_CASE("an SVG image without a width or a height draws at the size it is show
     PrDomAgent* agent = prHtmlPageAgent(page.page);
     page.fetcher.settle(agent);
     page.frame();
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     CHECK(rgbAt(drawn, 2, 5) == 0xff0000);
     CHECK(rgbAt(drawn, 37, 5) == 0xff0000);
     // The square is 10 by 10 in the middle of the 40 by 10 box.
@@ -4737,11 +4754,12 @@ TEST_CASE("an SVG image's root background fills the image, as the background of 
     PrDomAgent* agent = prHtmlPageAgent(page.page);
     page.fetcher.settle(agent);
     page.frame();
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     CHECK(rgbAt(drawn, 5, 5) == 0xff0000);
     CHECK(rgbAt(drawn, 30, 15) == 0x0000ff);
 }
@@ -4764,11 +4782,12 @@ TEST_CASE("an iframe shows its document in its slot, laid out in a viewport of i
     CHECK(redAt(page.pixels, 10, 30) == 0);
 
     // Recorded immediately, the document shows the same.
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> painted = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> painted = presentation(play);
+    prLayoutPlayerDestroy(player);
     CHECK(redAt(painted, 10, 10) == 255);
     CHECK(redAt(painted, 10, 30) == 0);
 }
@@ -4810,11 +4829,12 @@ TEST_CASE("an iframe's document is laid out in its iframe's content box before i
     PrCssScrollToOptions options{.hasTop = true, .top = 30};
     prHtmlWindowScroll(inner, &options);
     CHECK(prHtmlWindowScrollY(inner) == 30);
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> painted = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> painted = presentation(play);
+    prLayoutPlayerDestroy(player);
     CHECK(redAt(painted, 10, 10) == 255);
 }
 
@@ -5005,11 +5025,12 @@ TEST_CASE("a scroll-driven animation draws its timeline's start in the first fra
         "@keyframes grow { from { scale: 0 1 } to { scale: 1 1 } } #c { height: 100px }"
         "#b { height: 10px; transform-origin: left; background: rgb(255, 0, 0); animation: grow linear both;"
         " animation-timeline: scroll() }</style><div id=s><div id=b></div><div id=c></div></div>");
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     // At a scroll offset of zero the timeline is at 0%, which scales the bar to nothing.
     CHECK(redAt(drawn, 20, 5) == 0);
 }
@@ -5021,14 +5042,15 @@ TEST_CASE("an iframe's document prefers the iframe's color scheme, and paints an
         "<iframe style='color-scheme: dark' srcdoc=\"<style>@media (prefers-color-scheme: dark) { html { "
         "background: rgb(0, 0, 255) } }</style>\"></iframe>");
     page.frame();
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     // The page's own canvas is the light Canvas, which the host fills.
     prHtmlViewFlush(page.view);
-    PrColor canvas = prColorFromColor16(prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list));
+    PrColor canvas = prColorFromColor16(prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play));
     CHECK(canvas.r == 1.0f);
     CHECK(canvas.a == 1.0f);
-    Array<uint8_t> painted = presentation(list);
-    prDrawListRelease(list);
+    Array<uint8_t> painted = presentation(play);
+    prLayoutPlayerDestroy(player);
     auto at = [&](uint32_t y, uint32_t channel) { return painted[(uint32_t(y) * 40 + 20) * 4 + channel]; };
     // A light iframe around a dark document: the dark Canvas, opaque.
     CHECK(at(6, 3) == 255);
@@ -5047,11 +5069,12 @@ TEST_CASE("a compositor's frame shows the composited animations at the time of i
     PrCssPresentation* dom = prHtmlPagePresentation(page.page);
     auto paintAt = [&](double time) {
         page.now = time;
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> drawn = presentation(play);
+        prLayoutPlayerDestroy(player);
         return drawn;
     };
     Array<uint8_t> start = paintAt(0);
@@ -5078,11 +5101,12 @@ TEST_CASE("a compositor's frame shows a scroll-driven animation at the offset th
     }
     page.frame();
     auto paint = [&] {
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> drawn = presentation(play);
+        prLayoutPlayerDestroy(player);
         return drawn;
     };
     CHECK(redAt(paint(), 5, 10) == 255);
@@ -5172,11 +5196,12 @@ TEST_CASE("a scroll-driven animation that the document finished plays again on t
         page.frame();
     };
     auto paint = [&] {
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> drawn = presentation(play);
+        prLayoutPlayerDestroy(player);
         return drawn;
     };
     update();
@@ -5215,11 +5240,12 @@ TEST_CASE("a compositor's frame shows a composited animation of a document whose
     auto paintAt = [&](double time) {
         page.now = time;
         page.frame();
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> drawn = presentation(play);
+        prLayoutPlayerDestroy(player);
         return drawn;
     };
     paintAt(5000);
@@ -5237,11 +5263,12 @@ TEST_CASE("an important declaration overrides an animation of its property, comp
     // The animation starts at the first frame, and is halfway at 500.
     page.frame();
     page.now = 500;
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
     prHtmlViewFlush(page.view);
-    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> drawn = presentation(list);
-    prDrawListRelease(list);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> drawn = presentation(play);
+    prLayoutPlayerDestroy(player);
     CHECK(redAt(drawn, 5, 10) == 255);
     CHECK(redAt(drawn, 25, 10) == 0);
 }
@@ -5253,11 +5280,12 @@ TEST_CASE("a view paints a composited 3D transform under its parent's perspectiv
         "#c { animation: turn 1000ms linear }</style><div id=p><div id=c></div></div>");
     auto paintAt = [&](double time) {
         page.now = time;
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(page.view);
-        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> drawn = presentation(play);
+        prLayoutPlayerDestroy(player);
         return drawn;
     };
     Array<uint8_t> flat = paintAt(0);
@@ -5950,11 +5978,12 @@ TEST_CASE("a paged view prints the composited animations that a compositor shows
     v.frame();
     auto half = [](uint8_t red) { return red > 120 && red < 136; };
     auto screen = [&] {
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
         prHtmlViewFlush(v.view);
-        prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), list);
-        Array<uint8_t> drawn = presentation(list);
-        prDrawListRelease(list);
+        prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), player, &play);
+        Array<uint8_t> drawn = presentation(play);
+        prLayoutPlayerDestroy(player);
         return drawn;
     };
     REQUIRE(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 2);
@@ -5966,10 +5995,10 @@ TEST_CASE("a paged view prints the composited animations that a compositor shows
     prHtmlViewSetPaged(v.view, &initial, 0);
     REQUIRE(prHtmlViewPageCount(v.view) == 1);
     CHECK(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 0);
-    PrDrawList* list = prDrawListCreate();
-    prHtmlViewPaintPage(v.view, 0, list);
-    Array<uint8_t> printed = presentation(list);
-    prDrawListRelease(list);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play = prHtmlViewPaintPage(v.view, 0, player);
+    Array<uint8_t> printed = presentation(play);
+    prLayoutPlayerDestroy(player);
     // The page is white beneath them.
     CHECK(half(printed[(10 * 40 + 5) * 4 + 1]));
     CHECK(half(printed[(30 * 40 + 5) * 4 + 1]));
@@ -6020,20 +6049,21 @@ TEST_CASE("a paged view's pages give the timelines that their layout made stale 
     prCssElementSetScrollTop(v.byId("s"), 10);
     v.frame();
     // On the screen the timeline is halfway, which moves #b down by 10px.
-    PrDrawList* screen = prDrawListCreate();
-    prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), screen);
-    Array<uint8_t> shown = presentation(screen);
-    prDrawListRelease(screen);
+    PrLayoutPlayer* screen = prLayoutPlayerCreate();
+    PrDrawPlay screenPlay{};
+    prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), screen, &screenPlay);
+    Array<uint8_t> shown = presentation(screenPlay);
+    prLayoutPlayerDestroy(screen);
     CHECK(rgbAt(shown, 5, 5) != 0xff0000);
     CHECK(rgbAt(shown, 5, 15) == 0xff0000);
     PrLayoutPageBox initial = prLayoutPageBoxDefault();
     initial.extent = prLayoutVecFromPx(PrVec2{40, 40});
     prHtmlViewSetPaged(v.view, &initial, 0);
     REQUIRE(prHtmlViewPageCount(v.view) == 1);
-    PrDrawList* list = prDrawListCreate();
-    prHtmlViewPaintPage(v.view, 0, list);
-    Array<uint8_t> printed = presentation(list);
-    prDrawListRelease(list);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play = prHtmlViewPaintPage(v.view, 0, player);
+    Array<uint8_t> printed = presentation(play);
+    prLayoutPlayerDestroy(player);
     CHECK(rgbAt(printed, 5, 5) == 0xff0000);
     CHECK(rgbAt(printed, 5, 15) != 0xff0000);
 }
@@ -6060,14 +6090,13 @@ TEST_CASE("a paged view lays its document out in the page boxes that its @page r
     CHECK(prLayoutUnitToPx(prHtmlViewPage(v.view, 1).box.margin[PrRectSide_Top]) == 20);
     PrLayoutPage wide = prHtmlViewPage(v.view, 3);
     CHECK(prLayoutUnitToPx(wide.box.extent.x) == 400);
-    PrDrawList* list = prDrawListCreate();
-    prHtmlViewPaintPage(v.view, 0, list);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
+    play = prHtmlViewPaintPage(v.view, 0, player);
     Array<uint8_t> drawn(size_t(200) * 300 * 4);
-    PrDrawRenderer* cpu = harnessMemoryRenderer();
     PrPixels into{drawn.data(), 200 * 4, {200, 300}};
-    prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8);
-    prDrawRendererDestroy(cpu);
-    prDrawListRelease(list);
+    harnessRenderPlay(play, into);
+    prLayoutPlayerDestroy(player);
     // The blocks are red, and nothing fills the margins. The third block's fixed height breaks at the end of the first
     // page's area.
     auto rgba = [&](uint32_t x, uint32_t y) {
@@ -6152,14 +6181,11 @@ TEST_CASE("a paged view prints and previews each page on its sheet, with its mar
     REQUIRE(prLayoutVecToPx(sheet.extent) == PrVec2{196, 156});
     CHECK(prLayoutRectToPx(sheet.trim).left == 48);
     CHECK(prLayoutRectToPx(sheet.bleed).left == 44);
-    // Returns the RGBA pixels of `list` drawn into `width` by `height` px.
-    auto render = [](PrDrawList* list, uint32_t width, uint32_t height) {
+    // Returns the RGBA pixels of `play` drawn into `width` by `height` px.
+    auto render = [](const PrDrawPlay& play, uint32_t width, uint32_t height) {
         Array<uint8_t> drawn(size_t(width) * height * 4);
-        PrDrawRenderer* cpu = harnessMemoryRenderer();
         PrPixels into{drawn.data(), size_t(width) * 4, {width, height}};
-        prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8);
-        prDrawRendererDestroy(cpu);
-        prDrawListRelease(list);
+        harnessRenderPlay(play, into);
         return drawn;
     };
     // Returns the color of the pixel at `x`, `y` as 0xRRGGBBAA.
@@ -6167,9 +6193,10 @@ TEST_CASE("a paged view prints and previews each page on its sheet, with its mar
         const uint8_t* p = &drawn[(uint32_t(y) * width + x) * 4];
         return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
     };
-    PrDrawList* list = prDrawListCreate();
-    prHtmlViewPaintPage(v.view, 0, list);
-    Array<uint8_t> printed = render(list, 196, 156);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play{};
+    play = prHtmlViewPaintPage(v.view, 0, player);
+    Array<uint8_t> printed = render(play, 196, 156);
     // The block overflows the page box into the bleed area and is clipped at its edge, and the page's background fills
     // the rest of the bleed area. A crop mark extends the page box's left edge above it.
     CHECK(rgba(printed, 196, 46, 65) == 0xff0000ffu);
@@ -6178,10 +6205,9 @@ TEST_CASE("a paged view prints and previews each page on its sheet, with its mar
     CHECK((rgba(printed, 196, 47, 20) | rgba(printed, 196, 48, 20)) != 0u);
     CHECK(rgba(printed, 196, 48, 42) == 0u);
     // The preview shows the same sheet on white paper, with the page box at the page's offset, over the backdrop.
-    list = prDrawListCreate();
     prHtmlViewFlush(v.view);
-    prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), list);
-    Array<uint8_t> shown = render(list, 800, 600);
+    prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), player, &play);
+    Array<uint8_t> shown = render(play, 800, 600);
     PrVec2 offset = prLayoutVecToPx(prHtmlViewPage(v.view, 0).offset);
     uint32_t x = uint32_t(offset.x) - 48;
     uint32_t y = uint32_t(offset.y) - 48;
@@ -6353,14 +6379,13 @@ TEST_CASE("a paged view keeps a heading on the page of the content after it") {
     prHtmlViewSetPaged(v.view, &initial, 0);
     REQUIRE(prHtmlViewPageCount(v.view) == 2);
     auto red = [&](uint32_t page, uint32_t y) {
-        PrDrawList* list = prDrawListCreate();
-        prHtmlViewPaintPage(v.view, page, list);
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
+        play = prHtmlViewPaintPage(v.view, page, player);
         Array<uint8_t> drawn(size_t(200) * 300 * 4);
-        PrDrawRenderer* cpu = harnessMemoryRenderer();
         PrPixels into{drawn.data(), 200 * 4, {200, 300}};
-        prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8);
-        prDrawRendererDestroy(cpu);
-        prDrawListRelease(list);
+        harnessRenderPlay(play, into);
+        prLayoutPlayerDestroy(player);
         const uint8_t* p = &drawn[(uint32_t(y) * 200 + 100) * 4];
         return p[0] == 255 && p[1] == 0 && p[2] == 0;
     };
@@ -6386,14 +6411,13 @@ TEST_CASE("a paged view draws the content of its pages' margin boxes, with the p
     // Paints the page at `index`, and returns the number of its blue pixels in the rows from `top` to `bottom`, and the
     // columns that they span.
     auto blueIn = [&](uint32_t index, uint32_t top, uint32_t bottom, uint32_t* left, uint32_t* right) {
-        PrDrawList* list = prDrawListCreate();
-        prHtmlViewPaintPage(v.view, index, list);
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
+        play = prHtmlViewPaintPage(v.view, index, player);
         Array<uint8_t> drawn(size_t(200) * 300 * 4);
-        PrDrawRenderer* cpu = harnessMemoryRenderer();
         PrPixels into{drawn.data(), 200 * 4, {200, 300}};
-        prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8);
-        prDrawRendererDestroy(cpu);
-        prDrawListRelease(list);
+        harnessRenderPlay(play, into);
+        prLayoutPlayerDestroy(player);
         uint32_t count = 0;
         *left = 200;
         *right = 0;
@@ -6655,7 +6679,7 @@ TEST_CASE("a view's semantic tree has its controls' states, values, actions and 
     PrDomElement* name = v.byId("name");
     PrDomElement* box = v.byId("box");
     PrDomElement* go = v.byId("go");
-    auto keyOf = [](PrDomElement* element) { return uint64_t(uintptr_t(prDomElementAsNode(element))); };
+    auto keyOf = [](PrDomElement* element) { return prDomNodeSerial(prDomElementAsNode(element)); };
     auto nodeOf = [](PrSemanticTree* tree, uint64_t key) {
         for (PrSemanticNode node = 0; node < prSemanticTreeNodeCount(tree); ++node) {
             if (prSemanticTreeNodeDesc(tree, node).key == key)
@@ -6694,6 +6718,24 @@ TEST_CASE("a view's semantic tree has its controls' states, values, actions and 
     prRawStringReset(&value);
     CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, keyOf(go), PrSemanticActionFlag_Press, "", v.clock.at(0)));
     CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, 12345, PrSemanticActionFlag_Press, "", v.clock.at(0)));
+
+    // A key read before its element went names no element, though a later element may take the element's address.
+    uint64_t gone = keyOf(box);
+    uintptr_t address = uintptr_t(box);
+    prDomNodeRemove(prDomElementAsNode(box));
+    v.settle();
+    PrDomDocument* document = prDomNodeOwnerDocument(prDomElementAsNode(name));
+    PrDomNode* body = prDomNodeParentNode(prDomElementAsNode(name));
+    for (uint32_t i = 0; i < 64; ++i) {
+        PrDomElement* made = nullptr;
+        REQUIRE(prDomElementCreate(document, "input", nullptr, &made) == PrStatus_Ok);
+        prDomElementSetAttribute(made, "type", "checkbox");
+        prDomNodeAppendChild(body, prDomElementAsNode(made));
+        if (uintptr_t(made) == address)
+            break;
+    }
+    v.settle();
+    CHECK_FALSE(prHtmlSemanticsAct(v.page, v.view, gone, PrSemanticActionFlag_Press, "", v.clock.at(0)));
 }
 
 TEST_CASE("a paged view's semantic tree shows its content where its pages show it, its text and paragraphs too") {
@@ -6717,7 +6759,7 @@ TEST_CASE("a paged view's semantic tree shows its content where its pages show i
 
     PrSemanticTree* tree = prSemanticTreeCreate(nullptr);
     prHtmlSemanticsAppend(v.page, tree, kPrSemanticRoot, PrHtmlSemanticsFlag_Bounds);
-    auto keyOf = [](PrDomNode* node) { return uint64_t(uintptr_t(node)); };
+    auto keyOf = [](PrDomNode* node) { return prDomNodeSerial(node); };
     auto textOf = [&](const char* id) { return keyOf(prDomNodeFirstChild(prDomElementAsNode(v.byId(id)))); };
     // Returns the node that holds the key, as a node of its own or among its items, and the key's bounds.
     auto find = [&](uint64_t key, PrRect* bounds) {

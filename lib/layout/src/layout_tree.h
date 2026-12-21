@@ -155,11 +155,11 @@ struct LayoutTreeNode {
     bool anchorSuppressed : 1;
 
     // Element: the scrollbars that its box showed as a scroll container in the last layout, as PrLayoutScrollFlags,
-    // which its next layout starts from, and whether the layout under way wrote them, as it does when
-    // `scrollbarsLayout` is the tree's layoutParity. A box laid out more than once in one layout, as a flex item is
-    // measured and then placed, shows the scrollbars of every one of them.
+    // which its next layout starts from, and whether the layout under way wrote them, which LayoutTree::resettled
+    // lists. A box laid out more than once in one layout, as a flex item is measured and then placed, shows the
+    // scrollbars of every one of them.
     uint8_t scrollbars : 2;
-    bool scrollbarsLayout : 1;
+    bool scrollbarsLaidOut : 1;
 };
 
 // Every node pays for each byte of the struct, so data that only one kind holds shares a union, or lives in a table of
@@ -216,11 +216,11 @@ inline bool layoutKindIsBox(PrLayoutNodeKind kind) {
 struct LayoutReplaced {
     PrLayoutNaturalSize natural;
 
-    // What it draws: a list, or the drawing of a painter, which it holds a reference to; the painter, whose context it
-    // holds a reference to if the painter shares it; the image, which it holds a reference to; and the extent that a
-    // painter's drawing is for, the size that fitting gives it.
+    // What it draws: the picture that the client set, or the drawing of a painter, which it holds a reference to; the
+    // painter, whose context it holds a reference to if the painter shares it; the image, which it holds a reference
+    // to; and the extent that a painter's drawing is for, the size that fitting gives it.
     PrLayoutContentKind contentKind;
-    mutable PrDrawList* PR_NULLABLE content;
+    mutable const PrDrawPicture* PR_NULLABLE content;
     PrLayoutPainter painter;
     const PrTextureSource* PR_NULLABLE image;
     PrLayoutPath path;                // Path: the tree's own parts and clones of their paths, which the tree frees
@@ -248,9 +248,16 @@ struct LayoutReplaced {
 // scene. prLayoutTreeVerify checks the work counters against these rules.
 enum {
     LayoutInputFlag_Layout = 1 << 0,    // layout groups, text, children, natural sizes, the viewport's extent
-    LayoutInputFlag_Paint = 1 << 1,     // paint groups, replaced content, whether a box has a layer, scene inputs
-    LayoutInputFlag_Effects = 1 << 2,   // a layer's opacity or transform, and whether the caret is hidden
-    LayoutInputFlag_Scrolls = 1 << 3,   // the longer content that a scroll container's content is a window of
+
+    // Paint groups, replaced content, whether a box has a layer, and a layer's compositing group, which makes the body
+    // that the recording around it embeds.
+    LayoutInputFlag_Paint = 1 << 1,
+
+    // What a play gives: a layer's opacity or transform, and whether the caret is hidden.
+    LayoutInputFlag_Effects = 1 << 2,
+
+    // The longer content that a scroll container's content is a window of.
+    LayoutInputFlag_Scrolls = 1 << 3,
 };
 typedef uint8_t LayoutInputFlags;
 
@@ -268,7 +275,7 @@ struct LayoutLaidRoot {
     LayoutNodeIndex node;
     PrLayoutVec extent;
     const LayoutFragment* PR_NULLABLE fragment;
-    PrDrawList* PR_NULLABLE drawing;
+    const PrDrawPicture* PR_NULLABLE drawing;
     uint64_t revision;          // the drawing's number among the tree's root drawings, or 0 before the first
 
     // The scene that the drawing played, which a compositor presents as a content of its own (prLayoutNodeScene).
@@ -331,11 +338,10 @@ struct LayoutTree {
     bool viewportScrollbarsHidden;
 
     // The scroll containers that the layout under way laid out, each with the scrollbars that it started from
-    // (layoutStartScrollbars), which its intrinsic sizes measured the room of; the flag that marks the nodes whose
-    // scrollbars the layout wrote (LayoutTreeNode::scrollbarsLayout), which each layout flips; and true while the tree
-    // lays out again for those whose scrollbars came to take other room at their inline sides.
+    // (layoutStartScrollbars), which its intrinsic sizes measured the room of, and whose nodes are marked
+    // (LayoutTreeNode::scrollbarsLaidOut) until the layout ends; and true while the tree lays out again for those whose
+    // scrollbars came to take other room at their inline sides, which is the same layout.
     RawArray<LayoutScrollbarStart> resettled;
-    bool layoutParity;
     bool relaying;
     LayoutFrame frame;
 

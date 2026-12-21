@@ -9,8 +9,6 @@
 #include "layout/src/layout_effects.h"
 
 #include "pr/alloc.h"
-#include "pr/draw_list.h"
-#include "pr/draw_lower.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/mem.h"
@@ -456,7 +454,7 @@ PrDrawFilterInput appendFunction(const PrLayoutFilter& f, PrDrawFilterInput inpu
                 n.blur = PrDrawFilterBlur{.sigma = PrVec2{a, a}, .edge = edge};
             });
         case PrLayoutFilterKind_DropShadow:
-            return addNode(builder, PrDrawFilterKind_DropShadow, input, [&](PrDrawFilterNode& n) {
+            return addNode(builder, PrDrawFilterKind_Shadow, input, [&](PrDrawFilterNode& n) {
                 n.shadow = PrDrawFilterShadow{.offset = f.offset, .sigma = PrVec2{f.sigma, f.sigma}, .color = f.color};
             });
         case PrLayoutFilterKind_Brightness:
@@ -509,8 +507,8 @@ PrDrawFilterInput appendFunction(const PrLayoutFilter& f, PrDrawFilterInput inpu
 // list is the filter's region. Sets `spaced` if a source is in the list, whose nodes may have regions in the border
 // box's space. Sets `hidden` if a source hides the box. A backdrop's blur reads past its edges by mirroring
 // (filter-effects-2/#backdrop-filter-operation), within `edges`, which are its region.
-const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists, PrLayoutFilterIndex index, PrRect box,
-        PrRect bounds, bool backdrop, PrRect edges, bool* spaced, bool* hidden) {
+const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists,
+        PrLayoutFilterIndex index, PrRect box, PrRect bounds, bool backdrop, PrRect edges, bool* spaced, bool* hidden) {
     *spaced = false;
     PrRect region{};
     if (index == kPrLayoutFilterNone)
@@ -526,17 +524,15 @@ const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists, PrLayou
         region = PrRect{};
         if (f.kind == PrLayoutFilterKind_Source) {
             const PrLayoutSourceFunctions* functions = f.source.functions;
-            PrLayoutSourceFilter result{.result = at};
             if (functions == nullptr || functions->filter == nullptr)
                 continue;
-            if (!functions->filter(f.source.context, box, bounds, at, builder, &result)) {
+            PrDrawFilterInput from = at;
+            if (!layoutSourceFilterAppend(f.source, box, bounds, builder, &at, &region)) {
                 *hidden = true;
                 break;
             }
-            if (result.result != at)
+            if (at != from)
                 ++added;
-            at = result.result;
-            region = result.region;
             *spaced = true;
             continue;
         }
@@ -556,10 +552,10 @@ const PrDrawFilter* PR_NULLABLE filterOf(const LayoutEffectLists* lists, PrLayou
 // ---------------------------------------------------------------------------------------------------------------------
 // Masks
 
-// A mask layer as drawn: the list whose values mask over its area, and how its values are read. A transparent layer has
-// no list.
+// A mask layer as drawn: the picture whose values mask over its area, and how its values are read. A transparent layer
+// has no picture.
 struct DrawnLayer {
-    PrDrawList* PR_NULLABLE list;
+    const PrDrawPicture* PR_NULLABLE picture;
     PrRect area;
     PrDrawMaskMode mode;
     PrColorSpace space;
@@ -592,11 +588,11 @@ PrVec2 pixelsPerPxOf(const PrLayoutBackgroundLayer& image, PrVec2 natural) {
     return PrVec2{float(texels.x) / natural.x, float(texels.y) / natural.y};
 }
 
-// Draws a mask border into a list of its own (css-masking-1/#masking-with-the-mask-border-image): the nine pieces of
+// Draws a mask border into a picture of its own (css-masking-1/#masking-with-the-mask-border-image): the nine pieces of
 // its image placed in the border image area, the border box grown by the outsets, as border-image places them
 // (css-backgrounds-3/#border-image-process). The middle masks nothing unless the slices fill it. `border` is the box's
-// border box and `widths` its border's widths. Returns false, with no list, if the border masks nothing. That happens
-// if its area is empty or its image has nothing to draw, for example while the image's texture has not arrived.
+// border box and `widths` its border's widths. Returns false, with no picture, if the border masks nothing. That
+// happens if its area is empty or its image has nothing to draw, for example while the image's texture has not arrived.
 bool drawBorder(LayoutTextures* textures, const LayoutCompounds* compounds, const PrLayoutMaskBorder& b, PrRect border,
         const float* widths, DrawnLayer* out) {
     out->mode = b.mode;
@@ -646,34 +642,35 @@ bool drawBorder(LayoutTextures* textures, const LayoutCompounds* compounds, cons
     slices.horizontal = b.horizontal;
     slices.vertical = b.vertical;
     slices.center = b.fill;
-    PrDrawList* drawn = nullptr;
-    out->list = prDrawListCreate();
+    const PrDrawPicture* drawn = nullptr;
     // The nine slices scale each piece on its own, so they sample linearly whatever the whole would.
     PrDrawSampling whole = PrDrawSampling_Linear;
     PrDrawSource source = layoutImageSource(textures, compounds, b.image, natural, &drawn, &whole);
     if (!prDrawSourceIsValid(source)) {
         // A border whose image has nothing to draw masks nothing, as a border without an image does.
-        prDrawListRelease(drawn);
-        prDrawListRelease(out->list);
-        out->list = nullptr;
+        prDrawPictureRelease(drawn);
         return false;
     }
-    prDrawListNineSlice(out->list, source, &slices, area, PrDrawSampling_Linear, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+    PrDrawRecorder* recorder = layoutRecorderBegin(textures);
+    PrDrawImageDraw image{.source = source, .destination = area, .sampling = PrDrawSampling_Linear, .slices = &slices};
+    prDrawImage(recorder, &image, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
     if (!b.fill) {
         // The middle is opaque white, which masks nothing.
         PrRect middle{
             area.left + slices.widths[PrRectSide_Left], area.top + slices.widths[PrRectSide_Top],
             area.right - slices.widths[PrRectSide_Right], area.bottom - slices.widths[PrRectSide_Bottom],
         };
+        PrDrawGeometry rect = prDrawGeometryRect(middle);
         if (!prRectIsEmpty(middle))
-            prDrawListRect(out->list, middle, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
+            prDrawShape(recorder, rect, PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1)});
     }
-    prDrawListRelease(drawn);
+    out->picture = layoutRecorderFinish(textures, recorder);
+    prDrawPictureRelease(drawn);
     return true;
 }
 
-// Draws a mask layer of an image into a list of its own, placed as a background layer in `boxes`. A layer that is not
-// clipped paints over `ink`.
+// Draws a mask layer of an image into a picture of its own, placed as a background layer in `boxes`. A layer that is
+// not clipped paints over `ink`.
 void drawImageLayer(LayoutTextures* textures, const LayoutCompounds* compounds, const PrLayoutMaskLayer& layer,
         LayoutBackgroundBoxes boxes, PrRect ink, DrawnLayer* out) {
     out->mode = layer.mode == PrLayoutMaskMode_Luminance ? PrDrawMaskMode_Luminance : PrDrawMaskMode_Alpha;
@@ -684,82 +681,80 @@ void drawImageLayer(LayoutTextures* textures, const LayoutCompounds* compounds, 
         return;
     PrLayoutBackgroundLayer image = layer.image;
     image.attachment = PrLayoutBackgroundAttachment_Scroll;
-    out->list = layoutBackgroundLayerList(textures, compounds, image, boxes);
+    out->picture = layoutBackgroundLayerPicture(textures, compounds, image, boxes);
 }
 
 // Combines the drawn layers, from the top layer down, and a border, into one mask (css-masking-1/#layering): each
 // layer's values become alpha by its mode, the layers composite from the bottom up by their operators as an isolated
-// group, and the border then masks the result. Writes the mask's list and area to `out`. Returns false if the mask
+// group, and the border then masks the result. Writes the mask's picture and area to `out`. Returns false if the mask
 // masks everything away.
-bool combine(RawArray<DrawnLayer>& layers, const RawArray<PrDrawComposite>& operators, DrawnLayer* border, DrawnLayer* out) {
+bool combine(LayoutTextures* textures, RawArray<DrawnLayer>& layers, const RawArray<PrDrawComposite>& operators,
+        DrawnLayer* border, DrawnLayer* out) {
     *out = DrawnLayer{.mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
     if (border == nullptr && layers.count == 1) {
         *out = layers.data[0];
-        layers.data[0].list = nullptr;
-        return out->list != nullptr && !prRectIsEmpty(out->area);
+        layers.data[0].picture = nullptr;
+        return out->picture != nullptr && !prRectIsEmpty(out->area);
     }
     PrRect area{};
     for (uint32_t i = 0; i < layers.count; ++i)
-        area = layers.data[i].list != nullptr ? prRectUnion(area, layers.data[i].area) : area;
+        area = layers.data[i].picture != nullptr ? prRectUnion(area, layers.data[i].area) : area;
     bool onlyBorder = layers.count == 0;
     if (onlyBorder && border != nullptr)
         area = border->area;
     if (prRectIsEmpty(area))
         return false;
-    PrDrawList* combined = prDrawListCreate();
+    PrDrawRecorder* recorder = layoutRecorderBegin(textures);
     PrDrawPaint white{.color = PR_COLOR16(1, 1, 1, 1)};
+    PrDrawGeometry fill = prDrawGeometryRect(area);
+    // Draws `area` white, masked by `masking`, composited by `composite`.
+    auto masked = [&](const DrawnLayer& masking, PrDrawComposite composite) {
+        PrDrawMask mask = layoutMaskOf(masking.picture, masking.area, masking.mode, masking.space);
+        PrDrawLayer layer = prDrawLayerDefault();
+        layer.bounds = area;
+        layer.composite = composite;
+        layer.mask = &mask;
+        prDrawPushLayer(recorder, &layer);
+        prDrawShape(recorder, fill, white);
+        prDrawPop(recorder);
+    };
     for (uint32_t k = layers.count; k-- > 0;) {
         const DrawnLayer& layer = layers.data[k];
         PrDrawComposite composite = k + 1 == layers.count ? PrDrawComposite_SourceOver : operators.data[k];
-        if (layer.list == nullptr) {
+        if (layer.picture == nullptr) {
             // A transparent layer leaves what lies below it, or clears it.
             if (composite == PrDrawComposite_SourceIn || composite == PrDrawComposite_SourceOut)
-                prDrawListRect(combined, area, PrDrawPaint{.color = white.color, .composite = PrDrawComposite_Clear});
+                prDrawShape(recorder, fill, PrDrawPaint{.color = white.color, .composite = PrDrawComposite_Clear});
             continue;
         }
-        PrDrawMask mask = prDrawMaskFromList(layer.list, layer.area, layer.mode, layer.space);
-        PrDrawGroup group = prDrawGroupDefault();
-        group.bounds = area;
-        group.composite = composite;
-        group.mask = &mask;
-        prDrawListPushGroup(combined, &group);
-        prDrawListRect(combined, area, white);
-        prDrawListPopGroup(combined);
+        masked(layer, composite);
     }
-    if (border != nullptr) {
-        // The border masks after the layers, as alpha that the layers' result is multiplied by.
-        PrDrawMask mask = prDrawMaskFromList(border->list, border->area, border->mode, border->space);
-        PrDrawGroup group = prDrawGroupDefault();
-        group.bounds = area;
-        group.composite = onlyBorder ? PrDrawComposite_SourceOver : PrDrawComposite_DestinationIn;
-        group.mask = &mask;
-        prDrawListPushGroup(combined, &group);
-        prDrawListRect(combined, area, white);
-        prDrawListPopGroup(combined);
-    }
-    out->list = combined;
+    // The border masks after the layers, as alpha that the layers' result is multiplied by.
+    if (border != nullptr)
+        masked(*border, onlyBorder ? PrDrawComposite_SourceOver : PrDrawComposite_DestinationIn);
+    out->picture = layoutRecorderFinish(textures, recorder);
     out->area = area;
     return true;
 }
 
 // Returns the area of the box's space where its content can show, once the filter and the backdrop of `effects` apply
 // to content that inks `ink`, as a group's result lies within its contents spread by its filter
-// (prDrawGroupResultArea). The area is unbounded if the result can lie anywhere. A group's operator does not widen it:
+// (prDrawLayerResultArea). The area is unbounded if the result can lie anywhere. A group's operator does not widen it:
 // outside the result, the group's layer is transparent whatever a mask holds there.
 PrRect shownOf(PrRect ink, const LayoutResolvedEffects& effects) {
-    PrDrawGroup group = prDrawGroupDefault();
-    group.bounds = ink;
-    group.filter = effects.filter;
-    group.backdrop = effects.backdrop;
+    PrDrawLayer layer = prDrawLayerDefault();
+    layer.bounds = ink;
+    layer.filter = effects.filter;
+    layer.backdrop = effects.backdrop;
     PrRect area{};
-    if (prDrawGroupResultArea(&group, &area))
+    if (prDrawLayerResultArea(&layer, &area))
         return area;
     return PrRect{-kPrF32Infinity, -kPrF32Infinity, kPrF32Infinity, kPrF32Infinity};
 }
 
 // Returns the area of a mask, which is zero outside it, within `shown`, out to whole px from the area's corner. The
 // box's content shows nowhere outside `shown`, so the bound changes no pixel that shows. Whole px from the corner, a
-// renderer renders the mask's list onto the texels that the whole area would.
+// renderer renders the mask's picture onto the texels that the whole area would.
 PrRect boundArea(PrRect area, PrRect shown) {
     PrRect bound{
         area.left + prF32Floor(shown.left - area.left), area.top + prF32Floor(shown.top - area.top),
@@ -772,8 +767,8 @@ PrRect boundArea(PrRect area, PrRect shown) {
 void boundLayer(DrawnLayer* layer, PrRect shown) {
     layer->area = boundArea(layer->area, shown);
     if (prRectIsEmpty(layer->area)) {
-        prDrawListRelease(layer->list);
-        layer->list = nullptr;
+        prDrawPictureRelease(layer->picture);
+        layer->picture = nullptr;
     }
 }
 
@@ -797,10 +792,10 @@ bool resolveMask(const LayoutTree* tree, PrLayoutMaskIndex index, const LayoutBa
             // A source draws its mask in place, and decides its own mode unless the layer's mode overrides it.
             if (layer.source.functions->draw == nullptr)
                 continue;
-            PrDrawList* list = prDrawListCreate();
+            PrDrawRecorder* recorder = layoutRecorderBegin(tree->textures);
             PrLayoutSourceMask made{.mode = PrDrawMaskMode_Luminance, .space = PrColorSpace_Srgb};
-            draws = layer.source.functions->draw(layer.source.context, border, list, &made);
-            drawn = DrawnLayer{list, made.area, made.mode, made.space};
+            draws = layer.source.functions->draw(layer.source.context, border, recorder, &made);
+            drawn = DrawnLayer{layoutRecorderFinish(tree->textures, recorder), made.area, made.mode, made.space};
             if (layer.mode == PrLayoutMaskMode_Alpha)
                 drawn.mode = PrDrawMaskMode_Alpha;
             else if (layer.mode == PrLayoutMaskMode_Luminance)
@@ -818,21 +813,21 @@ bool resolveMask(const LayoutTree* tree, PrLayoutMaskIndex index, const LayoutBa
     // The border multiplies the result, so a border that covers nothing that shows masks everything away.
     if (bordered) {
         boundLayer(&drawnBorder, shown);
-        draws = drawnBorder.list != nullptr;
+        draws = drawnBorder.picture != nullptr;
     }
     DrawnLayer combined{};
     if (draws && (layers.count != 0 || bordered))
-        draws = combine(layers, operators, bordered ? &drawnBorder : nullptr, &combined);
+        draws = combine(tree->textures, layers, operators, bordered ? &drawnBorder : nullptr, &combined);
     for (uint32_t i = 0; i < layers.count; ++i)
-        prDrawListRelease(layers.data[i].list);
-    prDrawListRelease(drawnBorder.list);
+        prDrawPictureRelease(layers.data[i].picture);
+    prDrawPictureRelease(drawnBorder.picture);
     layers.reset();
     operators.reset();
     if (!draws) {
-        prDrawListRelease(combined.list);
+        prDrawPictureRelease(combined.picture);
         return false;
     }
-    out->mask = combined.list;
+    out->mask = combined.picture;
     out->maskArea = combined.area;
     out->maskMode = combined.mode;
     out->maskSpace = combined.space;
@@ -1236,6 +1231,27 @@ PrDrawFilterInput layoutFilterAppend(const PrLayoutFilter& filter, PrDrawFilterI
     return appendFunction(filter, input, edge, builder);
 }
 
+bool layoutSourceFilterAppend(const PrLayoutSource& source, PrRect box, PrRect bounds, PrDrawFilterBuilder* builder,
+        PrDrawFilterInput* at, PrRect* region) {
+    PrLayoutSourceFilter result{.result = *at};
+    bool draws = source.functions->filter(source.context, box, bounds, *at, builder, &result);
+    if (draws)
+        *at = result.result;
+    *region = result.region;
+    return draws;
+}
+
+PrDrawMask layoutMaskOf(const PrDrawPicture* picture, PrRect area, PrDrawMaskMode mode, PrColorSpace space) {
+    PrDrawMask mask{
+        .brush = prDrawBrushImage(prDrawSourcePicture(picture, area), area, PrDrawSampling_Linear),
+        .mode = mode,
+        .space = space,
+    };
+    mask.brush.image.tiles.x = PrDrawExtend_None;
+    mask.brush.image.tiles.y = PrDrawExtend_None;
+    return mask;
+}
+
 bool layoutShapeCornerRect(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box,
         PrCornerRect* out) {
     switch (shape.kind) {
@@ -1326,15 +1342,14 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
             const PrLayoutSourceFunctions* functions = c.clipSource.functions;
             if (functions == nullptr || functions->draw == nullptr)
                 break;
-            PrDrawList* list = prDrawListCreate();
+            PrDrawRecorder* recorder = layoutRecorderBegin(tree->textures);
             PrLayoutSourceMask made{.mode = PrDrawMaskMode_Alpha, .space = PrColorSpace_Srgb};
-            if (!functions->draw(c.clipSource.context, border, list, &made) || prRectIsEmpty(made.area)) {
-                prDrawListRelease(list);
+            if (!functions->draw(c.clipSource.context, border, recorder, &made) || prRectIsEmpty(made.area)) {
+                layoutRecorderDiscard(tree->textures, recorder);
                 out->hidden = true;
                 return true;
             }
-            prDrawListFreeze(list);
-            out->coverage = list;
+            out->coverage = layoutRecorderFinish(tree->textures, recorder);
             out->coverageArea = made.area;
             break;
         }
@@ -1351,8 +1366,22 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
     bool visible = layoutColorStyle(styles, style).visibility == PrLayoutVisibility_Visible;
     if (!hidden && !root && visible && c.backdrop != kPrLayoutFilterNone && !prRectIsEmpty(border)) {
         bool unused = false;
-        out->backdropShape = layoutBorderShape(styles, layoutDecorationStyle(styles, style), border);
         out->backdrop = filterOf(&styles->effectLists, c.backdrop, border, border, true, border, &unused, &hidden);
+        out->backdropBounds = prRectUnion(border, ink);
+        // The layer starts with the backdrop erased outside the corners. The backdrop's region is the border box, so it
+        // draws nothing outside the box to erase.
+        PrCornerRect shape = layoutBorderShape(styles, layoutDecorationStyle(styles, style), border);
+        if (out->backdrop != nullptr && layoutHasCorners(layoutDecorationStyle(styles, style))) {
+            PrPath* outside = prPathCreate();
+            prPathAddRect(outside, shape.rect);
+            prPathAddCornerRect(outside, shape);
+            PrDrawRecorder* recorder = layoutRecorderBegin(tree->textures);
+            PrDrawGeometry geometry = prDrawGeometryPath(outside, PrPathFillRule_EvenOdd);
+            prDrawShape(recorder, geometry,
+                PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .composite = PrDrawComposite_DestinationOut});
+            out->backdropErase = layoutRecorderFinish(tree->textures, recorder);
+            prPathDestroy(outside);
+        }
     }
     // A clip that a source drew and the mask matter only where the content can show, which bounds their areas.
     PrRect shown = shownOf(ink, *out);
@@ -1371,82 +1400,73 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
 
 void layoutEffectsReset(LayoutResolvedEffects* effects) {
     prPathDestroy(effects->clipPath);
-    prDrawListRelease(effects->coverage);
-    prDrawListRelease(effects->mask);
+    prDrawPictureRelease(effects->coverage);
+    prDrawPictureRelease(effects->mask);
     prDrawFilterRelease(effects->filter);
     prDrawFilterRelease(effects->backdrop);
+    prDrawPictureRelease(effects->backdropErase);
     *effects = LayoutResolvedEffects{};
 }
 
-LayoutEffectsPushed layoutEffectsPush(const LayoutResolvedEffects& effects, float opacity, bool isolate, PrDrawList* list) {
+uint32_t layoutEffectsScopes(const LayoutResolvedEffects& effects, float opacity, bool isolate,
+        LayoutEffectScope out[PR_NONNULL kLayoutEffectsMaxScopes]) {
     const LayoutResolvedEffects& e = effects;
     PR_ASSERT(!e.hidden);
-    LayoutEffectsPushed pushed{};
-    if (e.clipsRect) {
-        prDrawListPushClipRect(list, e.clipRect, PrDrawEdges_Snapped);
-        ++pushed.clips;
-    }
+    uint32_t count = 0;
+    // Takes a scope for a clip, or adds the clip to the scope before it if that holds neither.
+    auto clip = [&](PrDrawClip made) {
+        LayoutEffectScope& scope = out[count++];
+        scope = LayoutEffectScope{.clips = true, .clip = made};
+    };
+    // Takes a scope for a layer, or adds it to the scope before it if that holds only a clip.
+    auto layer = [&]() -> LayoutEffectScope& {
+        if (count == 0 || out[count - 1].layered)
+            out[count++] = LayoutEffectScope{};
+        LayoutEffectScope& scope = out[count - 1];
+        scope.layered = true;
+        scope.layer = prDrawLayerDefault();
+        return scope;
+    };
+    if (e.clipsRect)
+        clip(PrDrawClip{.geometry = prDrawGeometryRect(e.clipRect), .edges = PrDrawEdges_Snapped});
     if (e.clipsShape) {
         bool square = true;
         for (const PrCorner& corner : e.clipShape.corners)
             square = square && prCornerIsSquare(corner);
-        if (square)
-            prDrawListPushClipRect(list, e.clipShape.rect, PrDrawEdges_Antialiased);
-        else
-            prDrawListPushClipCornerRect(list, e.clipShape, PrDrawEdges_Antialiased);
-        ++pushed.clips;
+        PrDrawGeometry shape = square ? prDrawGeometryRect(e.clipShape.rect) : prDrawGeometryCornerRect(e.clipShape);
+        clip(PrDrawClip{.geometry = shape, .edges = PrDrawEdges_Antialiased});
     }
-    if (e.clipPath != nullptr) {
-        prDrawListPushClipPath(list, e.clipPath, e.clipRule, PrDrawEdges_Antialiased);
-        ++pushed.clips;
-    }
-    // A clip path that a source drew is its coverage, which masks a group around the rest.
+    if (e.clipPath != nullptr)
+        clip(PrDrawClip{.geometry = prDrawGeometryPath(e.clipPath, e.clipRule), .edges = PrDrawEdges_Antialiased});
+    // A clip path that a source drew is its coverage, which masks a layer around the rest.
     if (e.coverage != nullptr) {
-        PrDrawMask mask = prDrawMaskFromList(e.coverage, e.coverageArea, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
-        PrDrawGroup group = prDrawGroupDefault();
-        group.mask = &mask;
-        prDrawListPushGroup(list, &group);
-        ++pushed.groups;
+        LayoutEffectScope& scope = layer();
+        scope.mask = layoutMaskOf(e.coverage, e.coverageArea, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+        scope.layer.mask = &scope.mask;
     }
-    bool grouped = opacity < 1 || e.filter != nullptr || e.backdrop != nullptr || e.mask != nullptr ||
-        e.blendMode != PrDrawBlendMode_Normal || e.composite != PrDrawComposite_SourceOver ||
-        e.isolated || e.backdropRoot || isolate;
-    if (!grouped)
-        return pushed;
-    PrDrawGroup group = prDrawGroupDefault();
-    group.opacity = opacity;
-    group.blendMode = e.blendMode;
-    group.composite = e.composite;
-    group.isolated = true;
-    group.backdropRoot = e.backdropRoot;
-    group.filter = e.filter;
-    group.backdrop = e.backdrop;
-    PrDrawMask mask{};
+    bool layered = opacity < 1 || e.filter != nullptr || e.backdrop != nullptr || e.mask != nullptr ||
+        e.blendMode != PrDrawBlendMode_Normal || e.composite != PrDrawComposite_SourceOver || e.isolated ||
+        e.backdropRoot || isolate;
+    if (!layered)
+        return count;
+    LayoutEffectScope& scope = layer();
+    PrDrawLayer& l = scope.layer;
+    l.opacity = opacity;
+    l.blendMode = e.blendMode;
+    l.composite = e.composite;
+    l.isolated = true;
+    l.backdropRoot = e.backdropRoot;
+    l.filter = e.filter;
+    l.backdrop = e.backdrop;
+    if (e.backdrop != nullptr)
+        l.bounds = e.backdropBounds;
     if (e.mask != nullptr) {
-        mask = prDrawMaskFromList(e.mask, e.maskArea, e.maskMode, e.maskSpace);
-        group.mask = &mask;
+        scope.mask = layoutMaskOf(e.mask, e.maskArea, e.maskMode, e.maskSpace);
+        l.mask = &scope.mask;
     }
-    prDrawListPushGroup(list, &group);
-    ++pushed.groups;
-    if (e.backdrop != nullptr) {
-        // The backdrop shows within the border box and its corners (filter-effects-2/#backdrop-filter-operation), so
-        // the group's content starts with the backdrop erased outside the corners. The backdrop's region is the border
-        // box, so it draws nothing outside the box to erase.
-        PrPath* outside = prPathCreate();
-        prPathAddRect(outside, e.backdropShape.rect);
-        prPathAddCornerRect(outside, e.backdropShape);
-        prDrawListPath(list, outside, PrPathFillRule_EvenOdd,
-            PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .composite = PrDrawComposite_DestinationOut});
-        prPathDestroy(outside);
-    }
-    return pushed;
-}
-
-void layoutEffectsPop(LayoutEffectsPushed pushed, PrDrawList* list) {
-    for (uint32_t i = 0; i < pushed.groups; ++i)
-        prDrawListPopGroup(list);
-    for (uint32_t i = 0; i < pushed.clips; ++i)
-        prDrawListPopClip(list);
+    scope.content = e.backdropErase;
+    PR_ASSERT(count <= kLayoutEffectsMaxScopes);
+    return count;
 }
 
 bool layoutEffectsContain(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment,

@@ -4,6 +4,7 @@
 
 #include "pr/alloc.h"
 #include "pr/atomic.h"
+#include "pr/gpu_backend.h"
 
 #if defined(PR_GPU_HAS_METAL)
 #include "pr/gpu_metal.h"
@@ -265,6 +266,15 @@ PrGpuDevice* PR_NULLABLE createDefault(const PrGpuDeviceOptions& o) {
     }
 }
 
+// The device that a backend created, which calls the options' pipelineCreated.
+PrGpuDevice* PR_NULLABLE created(PrGpuDevice* PR_NULLABLE device, const PrGpuDeviceOptions& o) {
+    if (device != nullptr) {
+        device->pipelineCreated = o.pipelineCreated;
+        device->pipelineCreatedContext = o.pipelineCreatedContext;
+    }
+    return device;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -278,11 +288,11 @@ const PrBackendInterface* prGpuSelectInterface(void) {
 PrGpuDevice* PR_NULLABLE prGpuDeviceCreate(PrGpuBackend backend, const PrGpuDeviceOptions* PR_NULLABLE options) {
     PrGpuDeviceOptions o = options != nullptr ? *options : prGpuDeviceOptionsDefault();
     if (backend != PrGpuBackend_Default)
-        return create(backend, o);
+        return created(create(backend, o), o);
     uint32_t chosen = 0;
     if (prBackendFromEnvironment(&kInterface, &chosen, nullptr) != PrStatus_Ok)
         return nullptr;
     if (chosen != PrGpuBackend_Default)
-        return create(PrGpuBackend(chosen), o);
-    return createDefault(o);
+        return created(create(PrGpuBackend(chosen), o), o);
+    return created(createDefault(o), o);
 }

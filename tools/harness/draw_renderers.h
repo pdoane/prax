@@ -19,14 +19,21 @@ struct RendererConfig {
     PrDrawRenderer* PR_NONNULL renderer;
     const char* PR_NONNULL familyName;
     uint32_t family;                     // the family's position among the families, from 0
-    PrTextureCache* PR_NONNULL textures; // the cache on the renderer's device, where its lists realize images
+    PrTextureCache* PR_NONNULL textures; // the cache on the renderer's device, where its pictures realize images
+
+    // A renderer of the renderer's kind on its device, which pages draw their own content with, such as canvas bitmaps
+    // (PrHtmlHost::renderer), on the threads that run them, and the renderer in memory, with the cache on its device,
+    // that they draw what they read back with (PrHtmlHost::rasterizer).
+    PrDrawRenderer* PR_NONNULL content;
+    PrDrawRenderer* PR_NONNULL rasterizer;
+    PrTextureCache* PR_NONNULL rasterizerTextures;
 };
 
-// Creates each renderer in each configuration worth comparing, and the image codec that they read bitmap glyphs with.
+// Creates each renderer in each configuration worth comparing, and the image codec that they decode bitmap glyphs with.
 // Renderers that render on a device render on `device`, a device of prGpuDeviceCreate that outlives them. Without a
 // device, those renderers are left out. The renderers that render in memory share a memory device. Each device has a
-// texture cache. The cache realizes in the call that asks (PrTextureCacheDesc), so that a list recorded for a renderer
-// draws its images at once. The cache packs the images as `pack` says.
+// texture cache. The cache realizes in the call that asks (PrTextureCacheDesc), so that a picture recorded for a
+// renderer draws its images at once. The cache packs the images as `pack` says.
 std::vector<RendererConfig> createConfigs(PrGpuDevice* PR_NULLABLE device,
     PrTextureCachePack pack = PrTextureCachePack_Auto);
 
@@ -39,8 +46,8 @@ void trimConfigs();
 // that createConfigs made.
 void destroyConfigs(std::vector<RendererConfig>& configs);
 
-// Returns the configuration that the viewer opens on: the fragment renderer's default configuration, or the first
-// configuration if there is no fragment renderer.
+// Returns the configuration that the viewer opens on: the GPU renderer's default configuration, or the first
+// configuration if there is no GPU renderer.
 uint32_t defaultConfig(const std::vector<RendererConfig>& configs);
 
 // Returns the number of families among the configurations.

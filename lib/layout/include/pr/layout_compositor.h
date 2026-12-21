@@ -3,7 +3,7 @@
 //
 // A client commits its frames: each a scene with the tracks that animate its layers' opacity and transform, and the
 // scenes of the contents that it embeds, together. At each frame the compositor plays the scenes with each track's
-// value at the frame's time, and hands the list to the host to present. A compositor with a thread of its own presents
+// value at the frame's time, and hands the play to the host to present. A compositor with a thread of its own presents
 // on that thread, so composited animations run while the client's thread is busy.
 //
 // A compositor holds the offsets of the scenes' scroll containers, because a scene holds none. Each is the client's
@@ -27,7 +27,7 @@
 
 #include "pr/base.h"
 #include "pr/clock.h"
-#include "pr/draw.h"
+#include "pr/draw_play.h"
 #include "pr/geom.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_scene.h"
@@ -43,12 +43,12 @@ extern "C" {
 // What presents scenes.
 typedef struct PrLayoutCompositor PrLayoutCompositor;
 
-// Presents `list`, which the compositor made for a frame and changes again at the next one. The list is in target
-// pixels: the compositor maps the presented scene's px to them by the transform that `target` returns
-// (PrLayoutTargetFn). `canvas` is the frame's canvas color: that of the scene committed with no embed
-// (prLayoutSceneCanvasColor). The list fills the canvas with it unless the host does
+// Presents `play`, which the compositor made for a frame. What it names stays alive until the compositor has made two
+// more frames. The play is in target pixels: the compositor maps the presented scene's px to them by the transform that
+// `target` returns (PrLayoutTargetFn). `canvas` is the frame's canvas color: that of the scene committed with no embed
+// (prLayoutSceneCanvasColor). The play fills the canvas with it unless the host does
 // (PrLayoutCompositorDesc::canvasFilled). Called on the thread that makes the frame.
-typedef void (*PrLayoutPresentFn)(void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvas);
+typedef void (*PrLayoutPresentFn)(void* PR_NULLABLE context, const PrDrawPlay* play, PrColor16 canvas);
 
 // Returns the transform from the presented scene's px to the pixels of the target that the host presents frames to,
 // such as a scale by the pixel ratio of the window's display. Called for each frame that the compositor presents, on
@@ -68,8 +68,8 @@ typedef struct PrLayoutCompositorDesc {
     PrLayoutWantFrameFn PR_NULLABLE wantFrame;  // null for a host that makes frames whether they are wanted or not
     double interval;                            // the milliseconds between frames its thread makes, or zero for none
 
-    // True if the host fills what lies beneath each list that it presents with the frame's canvas color, as its render
-    // pass's clear does, so that the list records no fill for the canvas (PrLayoutScenePlayOptions::canvasFilled).
+    // True if the host fills what lies beneath each play that it presents with the frame's canvas color, as its render
+    // pass's clear does, so that the play draws no fill for the canvas (PrLayoutScenePlayOptions::canvasFilled).
     bool canvasFilled;
 } PrLayoutCompositorDesc;
 
@@ -190,14 +190,16 @@ uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uin
 // Does nothing before the first commit.
 void prLayoutCompositorFrame(PrLayoutCompositor* compositor);
 
-// Makes a frame at the clock's time as prLayoutCompositorFrame does, but of the scene committed for `embed`, and
-// records it into `list`, after what the list holds, rather than presenting it: for a host that draws the frame among
-// content of its own, or keeps it, as a screenshot does, and for a window that shows a content of its own, such as a
-// popup's, with zero for the presented scene. `transform` maps the scene's px to the space of the list, after the
-// commit transform of an embedded scene. It is a scale by the display's pixel ratio for a list that a window presents,
-// and the identity for a list drawn among content in px. Returns the frame's canvas color, which the list fills unless
-// the host does (PrLayoutCompositorDesc::canvasFilled), or transparent while nothing is committed for `embed`.
-PrColor16 prLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrAffine2 transform, PrDrawList* list);
+// Makes a frame at the clock's time as prLayoutCompositorFrame does, but of the scene committed for `embed`, and writes
+// its play, made by `player`, to `out` rather than presenting it: for a host that draws the frame among content of its
+// own, or keeps it, as a screenshot does, and for a window that shows a content of its own, such as a popup's, with
+// zero for the presented scene. What the play names stays alive as long as the player's plays do (prLayoutScenePlay).
+// `transform` maps the scene's px to the space of the play, after the commit transform of an embedded scene. It is a
+// scale by the display's pixel ratio for a play that a window presents, and the identity for a play drawn among content
+// in px. Returns the frame's canvas color, which the play fills unless the host does
+// (PrLayoutCompositorDesc::canvasFilled), or transparent, with an empty play, while nothing is committed for `embed`.
+PrColor16 prLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrAffine2 transform,
+    PrLayoutPlayer* player, PrDrawPlay* out);
 
 // Returns true if a frame would show what the last frame did not: a commit, a removal or a scroll since then, a
 // composited animation that changes as the clock advances, or one with a frame rate whose next tick has come, of a

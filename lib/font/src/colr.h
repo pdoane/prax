@@ -53,6 +53,7 @@ struct ColrWalk {
     const PrFontPaletteColor* PR_NULLABLE overrides;
     uint32_t overrideCount;
     PrColor foreground;             // the text color, which the palette index 0xFFFF asks for
+    bool usesForeground;            // set by the walk if it asked for the text color
     float unitsPerEm;               // the font units in an em of the result
     RawArray<ColrStep> steps;
     RawArray<PrFontColorStop> stops;

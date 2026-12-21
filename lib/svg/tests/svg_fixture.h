@@ -1,4 +1,4 @@
-// The fixture of the SVG tests: a standalone document drawn into a list, and its painting commands as a test reads
+// The fixture of the SVG tests: a standalone document recorded into a picture, and its painting items as a test reads
 // them.
 
 #pragma once
@@ -6,9 +6,8 @@
 #include "pr/array.h"
 #include "pr/css.h"
 #include "pr/dom_xml.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_cpu.h"
-#include "pr/draw_renderer.h"
+#include "pr/draw_items.h"
+#include "pr/draw_picture.h"
 #include "pr/float.h"
 #include "pr/geom.h"
 #include "pr/mem.h"
@@ -18,7 +17,7 @@
 #include "pr/svg.h"
 #include "pr/svg_render.h"
 
-#include "tools/harness/harness_textures.h"
+#include "tools/harness/harness_draw.h"
 
 #include "tools/harness/test.h"
 
@@ -34,19 +33,36 @@ inline String svgDocument(PrStringView body) {
     return format("<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'>{}</svg>", body);
 }
 
-// A painting command, with its geometry in the space that the document is drawn in.
+// What a painting item draws: a shape of each kind of geometry, or another leaf.
+enum {
+    DrawnKind_Rect,
+    DrawnKind_CornerRect,
+    DrawnKind_Ellipse,
+    DrawnKind_Line,
+    DrawnKind_Polyline,
+    DrawnKind_Path,
+    DrawnKind_Glyphs,
+    DrawnKind_Border,
+    DrawnKind_Shadow,
+    DrawnKind_Decoration,
+    DrawnKind_Image,
+    DrawnKind_Pixels,
+};
+typedef uint8_t DrawnKind;
+
+// A painting item, with its geometry in the space that the document is drawn in.
 struct Drawn {
-    PrDrawCommandKind kind;
+    DrawnKind kind;
     PrRect bounds;                  // the geometry's bounds before stroking, mapped into the drawing's space
-    PrAffine2 transform;            // the user space of the command to the drawing's space
+    PrAffine2 transform;            // the user space of the item to the drawing's space
     PrColor color;
     bool brushed;                         // painted with a brush, such as a gradient's
     const PrDrawBrush* PR_NULLABLE brush; // the brush, valid while the drawing lives
     bool antialias;
-    float opacity;                  // the product of the opacities of the groups that hold the command
-    uint32_t clips;                 // the number of clips that hold the command
+    float opacity;                  // the product of the opacities of the layers that hold the item
+    uint32_t clips;                 // the number of clips that hold the item
 
-    // The stroke, if the command strokes, with its dashes copied.
+    // The stroke, if the item strokes, with its dashes copied.
     bool stroked;
     PrPathStroke stroke;
     Array<float> dashes;
@@ -54,16 +70,41 @@ struct Drawn {
     PrPathFillRule rule;                      // Path
     PrVec2 radii;                             // Ellipse, and the first corner of a CornerRect
     Array<PrPathVerb> verbs;                  // Path
+    const PrPath* PR_NULLABLE path;           // Path, in the item's user space, valid while the drawing lives
     const PrFontGlyphRun* PR_NULLABLE glyphs; // Glyphs, valid while the drawing lives
 };
 
-// A document drawn into a list, and the painting commands of the list in order.
+// Records what `draw` records into a picture of its own, and returns the picture with a reference for the caller.
+template <typename Draw>
+const PrDrawPicture* recordPicture(Draw draw) {
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    draw(recorder);
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawRecorderDestroy(recorder);
+    return picture;
+}
+
+// Calls `visit` with each item of `items`, and of the scopes and the pictures that Embed items play among them, a scope
+// before what it holds.
+template <typename Visit>
+void visitItems(PrDrawItems items, Visit&& visit) {
+    for (PrDrawItem item : items) {
+        visit(item);
+        if (prDrawItemKind(item) == PrDrawItemKind_Embed)
+            visitItems(prDrawPictureItems(prDrawItemEmbed(item)->picture), visit);
+        else if (prDrawItemIsScope(item))
+            visitItems(prDrawItemChildren(item), visit);
+    }
+}
+
+// A document drawn into a picture, and the painting items of the picture in order.
 struct Drawing {
     PrDomDocument* document = nullptr;
-    PrDrawList* list = nullptr;
+    const PrDrawPicture* picture = nullptr;
     Array<Drawn> commands;
     PrVec2 extent{};
-    mutable Array<uint8_t> rendered;    // the list rendered over white, once a pixel is asked for
+    mutable Array<uint8_t> rendered;    // the picture rendered over white, once a pixel is asked for
 
     // Draws the document `source` in a viewport of `viewport`, with `options`, or the defaults if null.
     explicit Drawing(PrStringView source, PrVec2 viewport = PrVec2{100, 100},
@@ -74,9 +115,8 @@ struct Drawing {
         REQUIRE(document != nullptr);
         PrSvgElement* root = prSvgElementQuery(prDomElementAsEventTarget(prDomDocumentElement(document)));
         REQUIRE(root != nullptr);
-        list = prDrawListCreate();
-        prSvgElementDraw(root, viewport, options, list);
-        commands = commandsOf(list);
+        picture = recordPicture([&](PrDrawRecorder* recorder) { prSvgElementDraw(root, viewport, options, recorder); });
+        commands = commandsOf(picture);
         extent = viewport;
     }
 
@@ -84,17 +124,35 @@ struct Drawing {
     Drawing& operator=(const Drawing&) = delete;
 
     ~Drawing() {
-        prDrawListRelease(list);
+        prDrawPictureRelease(picture);
         prDomDocumentRelease(document);
     }
 
-    // Returns the commands of `kind`.
-    Array<const Drawn*> of(PrDrawCommandKind kind) const {
+    // Returns the items of `kind`.
+    Array<const Drawn*> of(DrawnKind kind) const {
         Array<const Drawn*> found;
         for (const Drawn& command : commands)
             if (command.kind == kind)
                 found.push(&command);
         return found;
+    }
+
+    // Returns the scope items of `kind` that the picture holds, and those of the pictures it plays, in order.
+    Array<PrDrawItem> scopes(PrDrawItemKind kind) const {
+        Array<PrDrawItem> found;
+        visitItems(prDrawPictureItems(picture), [&](PrDrawItem item) {
+            if (prDrawItemKind(item) == kind)
+                found.push(item);
+        });
+        return found;
+    }
+
+    // Returns the number of clips of geometry `kind` that the picture holds.
+    uint32_t clipsOf(PrDrawGeometryKind kind) const {
+        uint32_t count = 0;
+        for (PrDrawItem clip : scopes(PrDrawItemKind_Clip))
+            count += prDrawItemClip(clip).geometry.kind == kind ? 1 : 0;
+        return count;
     }
 
     // Returns the commands that fill, or that stroke.
@@ -109,103 +167,17 @@ struct Drawing {
             uint32_t height = uint32_t(extent.y);
             rendered.resize(width * height * 4);
             prMemFill(rendered.data(), 255, rendered.count());
-            PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
-            prDrawRendererRenderPixels(renderer, list, PrPixels{rendered.data(), size_t(width) * 4, {width, height}},
-                PrPixelFormat_Rgba8);
-            prDrawRendererDestroy(renderer);
+            harnessRenderPicture(picture, PrPixels{rendered.data(), size_t(width) * 4, {width, height}});
         }
         const uint8_t* p = rendered.data() + (size_t(y) * width + x) * 4;
         return format("{} {} {}", p[0], p[1], p[2]);
     }
 
-    // Returns the painting commands of `list` in order, as a drawing reads them.
-    static Array<Drawn> commandsOf(const PrDrawList* list) {
+    // Returns the painting items of `picture` in order, as a drawing reads them, those of the pictures that it plays in
+    // their place.
+    static Array<Drawn> commandsOf(const PrDrawPicture* picture) {
         Array<Drawn> commands;
-        Array<PrAffine2> transforms;
-        transforms.push(prAffine2Identity());
-        Array<float> opacities;
-        opacities.push(1);
-        uint32_t clips = 0;
-        const PrDrawCommand* all = prDrawListCommands(list);
-        for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-            const PrDrawCommand& c = all[i];
-            switch (c.kind) {
-                case PrDrawCommandKind_PushTransformAffine2:
-                    transforms.push(prAffine2Concat(prAffine2FromDAffine2(c.affine), transforms.last()));
-                    continue;
-                case PrDrawCommandKind_PopTransform: transforms.pop(); continue;
-                case PrDrawCommandKind_PushGroup: opacities.push(opacities.last() * c.group->opacity); continue;
-                case PrDrawCommandKind_PopGroup: opacities.pop(); continue;
-                case PrDrawCommandKind_PushClipRect:
-                case PrDrawCommandKind_PushClipTargetRect:
-                case PrDrawCommandKind_PushClipCornerRect:
-                case PrDrawCommandKind_PushClipPath: ++clips; continue;
-                case PrDrawCommandKind_PopClip: --clips; continue;
-                case PrDrawCommandKind_PushMark:
-                case PrDrawCommandKind_PopMark: continue;
-                default: break;
-            }
-            Drawn d{};
-            d.kind = c.kind;
-            d.transform = transforms.last();
-            d.color = prColorFromColor16(c.color);
-            d.brushed = c.brush != nullptr;
-            d.brush = c.brush;
-            d.antialias = c.antialias;
-            d.opacity = opacities.last();
-            d.clips = clips;
-            d.rule = c.rule;
-            PrRect local{};
-            switch (c.kind) {
-                case PrDrawCommandKind_Rect: local = c.rect; break;
-                case PrDrawCommandKind_CornerRect:
-                    local = c.cornerRect->rect;
-                    d.radii = c.cornerRect->corners[0].radii;
-                    break;
-                case PrDrawCommandKind_Ellipse:
-                    local = PrRect{
-                        c.ellipse.center.x - c.ellipse.radii.x, c.ellipse.center.y - c.ellipse.radii.y,
-                        c.ellipse.center.x + c.ellipse.radii.x, c.ellipse.center.y + c.ellipse.radii.y,
-                    };
-                    d.radii = c.ellipse.radii;
-                    break;
-                case PrDrawCommandKind_Line:
-                    local = PrRect{
-                        prF32Min(c.line.start.x, c.line.end.x), prF32Min(c.line.start.y, c.line.end.y),
-                        prF32Max(c.line.start.x, c.line.end.x), prF32Max(c.line.start.y, c.line.end.y),
-                    };
-                    break;
-                case PrDrawCommandKind_Path: {
-                    // The bounds of the points, which a path with no area, such as a line, has too.
-                    const PrVec2* points = prPathPoints(c.path);
-                    for (uint32_t p = 0; p < prPathPointCount(c.path); ++p) {
-                        PrVec2 at = points[p];
-                        if (p == 0)
-                            local = PrRect{at.x, at.y, at.x, at.y};
-                        else
-                            local = PrRect{
-                                prF32Min(local.left, at.x), prF32Min(local.top, at.y),
-                                prF32Max(local.right, at.x), prF32Max(local.bottom, at.y),
-                            };
-                    }
-                    const PrPathVerb* verbs = prPathVerbs(c.path);
-                    for (uint32_t v = 0; v < prPathVerbCount(c.path); ++v)
-                        d.verbs.push(verbs[v]);
-                    break;
-                }
-                case PrDrawCommandKind_Glyphs: d.glyphs = c.glyphs; break;
-                default: break;
-            }
-            d.bounds = mapped(d.transform, local);
-            if (c.stroke != nullptr) {
-                d.stroked = true;
-                d.stroke = c.stroke->shape;
-                for (uint32_t k = 0; k < d.stroke.dashCount; ++k)
-                    d.dashes.push(d.stroke.dashes[k]);
-                d.stroke.dashes = nullptr;
-            }
-            commands.push(move(d));
-        }
+        collect(prDrawPictureItems(picture), prAffine2Identity(), 1, 0, commands);
         return commands;
     }
 
@@ -218,6 +190,115 @@ struct Drawing {
     }
 
 private:
+    static void collect(PrDrawItems items, PrAffine2 transform, float opacity, uint32_t clips, Array<Drawn>& out) {
+        for (PrDrawItem item : items) {
+            switch (prDrawItemKind(item)) {
+                case PrDrawItemKind_Transform: {
+                    PrAffine2 inner = prAffine2Concat(prAffine2FromDAffine2(prDrawItemTransform(item)->affine),
+                        transform);
+                    collect(prDrawItemChildren(item), inner, opacity, clips, out);
+                    continue;
+                }
+                case PrDrawItemKind_Layer:
+                    collect(prDrawItemChildren(item), transform, opacity * prDrawItemLayer(item)->opacity, clips, out);
+                    continue;
+                case PrDrawItemKind_Clip:
+                    collect(prDrawItemChildren(item), transform, opacity, clips + 1, out);
+                    continue;
+                case PrDrawItemKind_Mark:
+                    collect(prDrawItemChildren(item), transform, opacity, clips, out);
+                    continue;
+                case PrDrawItemKind_Embed: {
+                    const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
+                    PrAffine2 moved = prAffine2Concat(
+                        prAffine2Translate(PrVec2{float(embed.offset.x), float(embed.offset.y)}), transform);
+                    collect(prDrawPictureItems(embed.picture), moved, opacity, clips, out);
+                    continue;
+                }
+                default: break;
+            }
+            out.push(drawnOf(item, transform, opacity, clips));
+        }
+    }
+
+    static Drawn drawnOf(PrDrawItem item, PrAffine2 transform, float opacity, uint32_t clips) {
+        Drawn d{};
+        d.transform = transform;
+        d.opacity = opacity;
+        d.clips = clips;
+        d.antialias = prDrawItemEdges(item) != PrDrawEdges_Aliased;
+        PrRect local{};
+        switch (prDrawItemKind(item)) {
+            case PrDrawItemKind_Glyphs: d.kind = DrawnKind_Glyphs; d.glyphs = &prDrawItemGlyphs(item)->run; break;
+            case PrDrawItemKind_Border: d.kind = DrawnKind_Border; break;
+            case PrDrawItemKind_Shadow: d.kind = DrawnKind_Shadow; break;
+            case PrDrawItemKind_Decoration: d.kind = DrawnKind_Decoration; break;
+            case PrDrawItemKind_Image: d.kind = DrawnKind_Image; local = prDrawItemImage(item)->destination; break;
+            case PrDrawItemKind_Pixels: d.kind = DrawnKind_Pixels; break;
+            default: {
+                PrDrawGeometry g = prDrawItemGeometry(item);
+                d.kind = DrawnKind(DrawnKind_Rect + g.kind);
+                d.rule = g.rule;
+                switch (g.kind) {
+                    case PrDrawGeometryKind_Rect: local = g.rect; break;
+                    case PrDrawGeometryKind_CornerRect:
+                        local = g.cornerRect.rect;
+                        d.radii = g.cornerRect.corners[0].radii;
+                        break;
+                    case PrDrawGeometryKind_Ellipse:
+                        local = PrRect{
+                            g.ellipse.center.x - g.ellipse.radii.x, g.ellipse.center.y - g.ellipse.radii.y,
+                            g.ellipse.center.x + g.ellipse.radii.x, g.ellipse.center.y + g.ellipse.radii.y,
+                        };
+                        d.radii = g.ellipse.radii;
+                        break;
+                    case PrDrawGeometryKind_Line:
+                        local = PrRect{
+                            prF32Min(g.line.start.x, g.line.end.x), prF32Min(g.line.start.y, g.line.end.y),
+                            prF32Max(g.line.start.x, g.line.end.x), prF32Max(g.line.start.y, g.line.end.y),
+                        };
+                        break;
+                    case PrDrawGeometryKind_Path: {
+                        // The bounds of the points, which a path with no area, such as a line, has too.
+                        const PrVec2* points = prPathPoints(g.path);
+                        for (uint32_t p = 0; p < prPathPointCount(g.path); ++p) {
+                            PrVec2 at = points[p];
+                            if (p == 0)
+                                local = PrRect{at.x, at.y, at.x, at.y};
+                            else
+                                local = PrRect{
+                                    prF32Min(local.left, at.x), prF32Min(local.top, at.y),
+                                    prF32Max(local.right, at.x), prF32Max(local.bottom, at.y),
+                                };
+                        }
+                        d.path = g.path;
+                        const PrPathVerb* verbs = prPathVerbs(g.path);
+                        for (uint32_t v = 0; v < prPathVerbCount(g.path); ++v)
+                            d.verbs.push(verbs[v]);
+                        break;
+                    }
+                    default: break;
+                }
+                break;
+            }
+        }
+        d.bounds = mapped(transform, local);
+        if (prDrawItemKind(item) != PrDrawItemKind_Image && prDrawItemKind(item) != PrDrawItemKind_Pixels &&
+                prDrawItemKind(item) != PrDrawItemKind_Border) {
+            d.color = prColorFromColor16(prDrawItemColor(item));
+            d.brush = prDrawItemBrush(item);
+            d.brushed = d.brush != nullptr;
+            if (const PrDrawStroke* stroke = prDrawItemStroke(item)) {
+                d.stroked = true;
+                d.stroke = stroke->shape;
+                for (uint32_t k = 0; k < d.stroke.dashCount; ++k)
+                    d.dashes.push(d.stroke.dashes[k]);
+                d.stroke.dashes = nullptr;
+            }
+        }
+        return d;
+    }
+
     // Returns the bounds of the corners of `rect` mapped through `transform`, which keeps a rectangle with no area.
     static PrRect mapped(PrAffine2 transform, PrRect rect) {
         PrVec2 corners[] = {

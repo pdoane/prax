@@ -585,7 +585,7 @@ TEST_CASE("a graph's passes draw what the passes before them drew, through frame
             PrGpuPipeline solid = f.pipeline("quadVertex", "solid");
             PrGpuPipeline sampled = f.pipeline("quadVertex", "slotSampled");
             PrGpuPipeline filled{};
-            REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFilled", "slotFilled", &filled) ==
+            REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFilled", nullptr, "slotFilled", &filled) ==
                 PrStatus_Ok);
             PrGpuSampler nearest{};
             PrGpuSamplerDesc samplerDesc = prGpuSamplerDescDefault(PrGpuFilter_Nearest, PrGpuAddress_Clamp);

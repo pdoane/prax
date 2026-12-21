@@ -44,7 +44,12 @@ inline FrameCauses frameCauseBit(FrameCause cause) {
 // The averages of the frames' figures over a second.
 struct FrameAverages {
     double framesPerSecond = 0;
-    double cpu = 0;                 // milliseconds per frame on the window's thread, in present
+
+    // Milliseconds per rendered frame on the window's thread: in its frames, those that skipped included, and handling
+    // its input between them. Both delay the frames, which the thread runs in turn.
+    double cpu = 0;
+    double events = 0;
+
     double wait = 0;                // milliseconds per frame waiting for the swap chain before the frame
     double gpu = 0;                 // milliseconds per frame on the GPU
 };
@@ -57,6 +62,7 @@ struct FrameFigures {
     uint64_t rendered = 0;
 
     FrameAverages averages;         // over the frames that the window rendered
+    double longestEvent = 0;        // milliseconds that the window's thread took to handle one event, the most
 
     // The frames of the second by each cause that asked for them, whether they rendered or not, and those that the
     // window skipped because nothing that they draw had changed.

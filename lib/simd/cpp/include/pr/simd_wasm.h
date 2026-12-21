@@ -546,6 +546,7 @@ struct SimdWasm {
     static PR_FORCE_INLINE VF32 minF32(VF32 a, VF32 b) { return wasm_f32x4_pmin(b, a); }
     static PR_FORCE_INLINE VF32 maxF32(VF32 a, VF32 b) { return wasm_f32x4_pmax(b, a); }
     static PR_FORCE_INLINE VF32 sqrtF32(VF32 a) { return wasm_f32x4_sqrt(a); }
+    static PR_FORCE_INLINE VF32 floorF32(VF32 a) { return wasm_f32x4_floor(a); }
     static PR_FORCE_INLINE VF32 convertI32ToF32(V32 a) { return wasm_f32x4_convert_i32x4(a); }
     static PR_FORCE_INLINE V32 truncateF32ToI32(VF32 a) { return wasm_i32x4_trunc_sat_f32x4(a); }
     static PR_FORCE_INLINE V32 roundF32ToI32(VF32 a) { return wasm_i32x4_trunc_sat_f32x4(wasm_f32x4_nearest(a)); }

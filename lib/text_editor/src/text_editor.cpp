@@ -5,6 +5,7 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
 #include "pr/count_of.h"
 #include "pr/file.h"
 #include "pr/float.h"
@@ -272,6 +273,7 @@ struct GutterSide {
 
 struct TextEditor {
     PrTextEditor* handle;
+    uint64_t id;                    // no other editor of the process has had it; the identity of its UI's keys
     PrUi* ui;
     PrTextFont* font;
     PrUiPalette palette;            // the colors of the latest frame
@@ -1975,7 +1977,7 @@ void buildHover(TextEditor* editor, TextEditorDocument* document, PrLayoutNode h
         },
         .holdsWheel = true,
     };
-    PrLayoutNode portal = prUiPortal(ui, prHashMixKeys(uint64_t(uintptr_t(editor)), kHoverPortalKey), &desc, 0);
+    PrLayoutNode portal = prUiPortal(ui, prHashMixKeys(editor->id, kHoverPortalKey), &desc, 0);
     editor->hoverPortal = portal;
     PrLayoutTree* tree = prUiTree(ui);
     PrLayoutBoxStyle textBox = prLayoutBoxStyleDefault();
@@ -2165,6 +2167,8 @@ struct PrTextEditorDiff : TextEditorDiff {};
 
 PrTextEditor* prTextEditorCreate(const PrTextEditorDesc* desc) {
     PrTextEditor* editor = allocZeroed<PrTextEditor>();
+    static Atomic<uint64_t> ids;
+    editor->id = ids.fetchAddRelaxed(1) + 1;
     editor->handle = editor;
     editor->ui = desc->ui;
     editor->font = desc->font;

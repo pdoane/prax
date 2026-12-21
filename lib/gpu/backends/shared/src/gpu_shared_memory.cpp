@@ -57,12 +57,14 @@ struct Memory {
 };
 
 // A texture or a view: the memory that it covers from `firstLevel` and `firstLayer`, and the description that it
-// reports.
+// reports. A texture of a planar format holds no texels of its own: each of its planes is a texture of the table, which
+// it owns.
 struct MemoryTexture {
     Memory* PR_NULLABLE memory;     // null for a free slot
     PrGpuTextureDesc desc;
     uint8_t firstLevel;
     uint16_t firstLayer;
+    uint32_t planes[3];             // of a planar format; zero for any other
 };
 
 // The work that a command buffer records, which runs when the command buffer is submitted.
@@ -144,25 +146,29 @@ Device* deviceOf(const PrGpuDevice* device) {
     return const_cast<Device*>(static_cast<const Device*>(device));
 }
 
-// Returns true if the device holds textures of `format`.
+// Returns true if the device holds textures of `format`: exactly the formats that a CPU renderer samples in place,
+// 8-bit color and alpha, half floats, and the planar formats of Y'CbCr, whose planes are textures of R8, Rg8, R16 or
+// Rg16.
 bool formatHeld(PrGpuFormat format) {
     switch (format) {
         case PrGpuFormat_R8:
-        case PrGpuFormat_Rg8:
         case PrGpuFormat_Rgba8:
         case PrGpuFormat_Rgba8Srgb:
         case PrGpuFormat_Bgra8:
         case PrGpuFormat_Bgra8Srgb:
-        case PrGpuFormat_R16F:
-        case PrGpuFormat_Rg16F:
         case PrGpuFormat_Rgba16F:
-        case PrGpuFormat_R32F:
-        case PrGpuFormat_Rg32F:
-        case PrGpuFormat_Rgba32F:
+        case PrGpuFormat_Gbr8Biplanar420:
+        case PrGpuFormat_Gbr10Biplanar420:
+        case PrGpuFormat_Gbr16Biplanar420:
+        case PrGpuFormat_Gbr8Triplanar420:
             return true;
         default:
             return false;
     }
+}
+
+bool isPlanar(PrGpuFormat format) {
+    return prGpuFormatFamily(format) == PrGpuFormatFamily_Planar;
 }
 
 uint32_t texelBytes(PrGpuFormat format) {
@@ -375,8 +381,10 @@ void generateMipmaps(const MemoryTexture& t) {
     }
 }
 
-// Fills one level and layer of the texture with `color`.
+// Fills one level and layer of the texture with `color`. A planar texture is only sampled, never cleared.
 void clearTexture(const MemoryTexture& t, uint8_t level, uint16_t layer, PrColor color) {
+    if (isPlanar(t.desc.format))
+        return;
     uint8_t texel[16];
     encodeTexel(t.desc.format, color, texel);
     uint32_t bytes = texelBytes(t.desc.format);
@@ -483,10 +491,17 @@ void run(Device* d, const Op& op) {
             }
             break;
         }
-        case OpKind_CopyBufferToTexture:
-            copyRegion(writableTexture(d, op.targetTexture), op.targetRegion, bufferAt(d, op.buffer).bytes + op.offset,
-                op.rowBytes, op.layerBytes, true);
+        case OpKind_CopyBufferToTexture: {
+            PrGpuTexture target = op.targetTexture;
+            PrGpuTextureRegion region = op.targetRegion;
+            if (textureAt(d, target).planes[0] != 0) {
+                target = PrGpuTexture{textureAt(d, target).planes[region.plane]};
+                region.plane = 0;
+            }
+            copyRegion(writableTexture(d, target), region, bufferAt(d, op.buffer).bytes + op.offset, op.rowBytes,
+                op.layerBytes, true);
             break;
+        }
         case OpKind_CopyTextureToBuffer:
             copyRegion(readableTexture(d, op.texture), op.region, bufferAt(d, op.target).bytes + op.targetOffset,
                 op.rowBytes, op.layerBytes, false);
@@ -582,6 +597,8 @@ void waitIdle(PrGpuDevice*) {}
 
 bool supportsFormat(const PrGpuDevice*, PrGpuFormat format, PrGpuTextureUsageFlags usage) {
     constexpr PrGpuTextureUsageFlags kHeld = PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget;
+    if (isPlanar(format))
+        return usage == PrGpuTextureUsageFlag_Sampled || usage == 0;
     return formatHeld(format) && (usage & ~kHeld) == 0;
 }
 
@@ -614,12 +631,18 @@ void freeBuffer(Device* d, uint32_t id) {
     d->buffers.free(id);
 }
 
-// Frees a texture's slot, and its memory once no view holds it. The caller holds the mutex.
+// Frees a texture's slot, and its memory once no view holds it, and a planar texture's planes. The caller holds the
+// mutex.
 void freeTexture(Device* d, uint32_t id) {
     MemoryTexture& t = d->textures[id];
     Memory* memory = t.memory;
+    uint32_t planes[3] = {t.planes[0], t.planes[1], t.planes[2]};
     t = MemoryTexture{};
     d->textures.free(id);
+    for (uint32_t plane : planes) {
+        if (plane != 0)
+            freeTexture(d, plane);
+    }
     if (--memory->references != 0)
         return;
     if (memory->mirror != 0)
@@ -713,12 +736,8 @@ uint32_t addTexture(Device* d, const MemoryTexture& texture) {
     return id;
 }
 
-PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
-    Device* d = deviceOf(device);
-    if (!prGpuDeviceSupportsFormat(device, desc->format, desc->usage) || desc->samples != 1)
-        return PrStatus_NotSupported;
-    if (desc->levels > kMaxLevels)
-        return PrStatus_Limit;
+// Creates a texture of `desc`, whose format the device holds or is a plane's.
+PrStatus createTexels(Device* d, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
     Memory* memory = allocZeroed<Memory>();
     memory->references = 1;
     memory->owned = true;
@@ -740,6 +759,65 @@ PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuT
     }
     *out = PrGpuTexture{id};
     return PrStatus_Ok;
+}
+
+// Creates a texture of a planar format: a texture of each plane, which it owns, and an entry of its own that holds no
+// texels.
+PrStatus createPlanar(Device* d, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
+    if (desc->kind != PrGpuTextureKind_2d || desc->levels != 1 || desc->extent.depth != 1 ||
+            desc->usage != PrGpuTextureUsageFlag_Sampled)
+        return PrStatus_NotSupported;
+    MemoryTexture planar{.desc = *desc};
+    planar.desc.name = PrStringView{};
+    uint32_t count = prGpuFormatPlaneCount(desc->format);
+    for (uint32_t k = 0; k < count; ++k) {
+        PrUVec2 shift = prGpuFormatPlaneShift(desc->format, k);
+        PrUVec2 extent{
+            (desc->extent.width + (1u << shift.x) - 1) >> shift.x, (desc->extent.height + (1u << shift.y) - 1) >> shift.y,
+        };
+        PrGpuFormat format = prGpuFormatPlane(desc->format, k);
+        PrGpuTextureDesc plane = prGpuTextureDesc2d(format, extent, PrGpuTextureUsageFlag_Sampled);
+        PrGpuTexture texture{};
+        PrStatus status = createTexels(d, &plane, &texture);
+        if (status != PrStatus_Ok) {
+            prMutexLock(&d->mutex);
+            for (uint32_t i = 0; i < k; ++i)
+                freeTexture(d, planar.planes[i]);
+            prMutexUnlock(&d->mutex);
+            return status;
+        }
+        planar.planes[k] = texture.id;
+    }
+    planar.memory = allocZeroed<Memory>();
+    planar.memory->references = 1;
+    planar.memory->desc = planar.desc;
+    const uint32_t id = addTexture(d, planar);
+    if (id == 0) {
+        prMutexLock(&d->mutex);
+        for (uint32_t i = 0; i < count; ++i)
+            freeTexture(d, planar.planes[i]);
+        prMutexUnlock(&d->mutex);
+        prMemoryFree(planar.memory);
+        return PrStatus_Limit;
+    }
+    *out = PrGpuTexture{id};
+    return PrStatus_Ok;
+}
+
+PrStatus textureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, PrGpuTexture* out) {
+    Device* d = deviceOf(device);
+    if (!prGpuDeviceSupportsFormat(device, desc->format, desc->usage) || desc->samples != 1)
+        return PrStatus_NotSupported;
+    if (desc->levels > kMaxLevels)
+        return PrStatus_Limit;
+    if (isPlanar(desc->format))
+        return createPlanar(d, desc, out);
+    return createTexels(d, desc, out);
+}
+
+// A planar texture's plane is a texture of the table, which the planar texture owns.
+PrGpuTexture texturePlane(const PrGpuDevice* device, PrGpuTexture texture, uint32_t plane) {
+    return PrGpuTexture{textureOf(deviceOf(device), texture).planes[plane]};
 }
 
 // Adopts texels in memory, which the texture reads and writes in place without taking ownership.
@@ -787,6 +865,9 @@ PrStatus textureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGp
     desc.kind = viewDesc->kind;
     desc.format = viewDesc->format;
     desc.levels = levels;
+    // A swizzled view is only sampled.
+    if (prGpuFormatSwizzle(desc.format) != PrGpuSwizzle_None)
+        desc.usage = PrGpuTextureUsageFlag_Sampled;
     desc.extent.width = levelSize(of.desc.extent.width, subresources.firstLevel);
     desc.extent.height = levelSize(of.desc.extent.height, subresources.firstLevel);
     if (of.desc.kind == PrGpuTextureKind_3d)
@@ -839,7 +920,10 @@ bool textureNative(PrGpuDevice* device, PrGpuTexture texture, PrGpuNativeTexture
     Device* d = deviceOf(device);
     prMutexLock(&d->mutex);
     bool held = true;
-    if (kind == PrGpuNativeTextureKind_Pixels) {
+    if (kind == PrGpuNativeTextureKind_Pixels && textureAt(d, texture).planes[0] != 0) {
+        // A planar texture's texels are its planes'.
+        held = false;
+    } else if (kind == PrGpuNativeTextureKind_Pixels) {
         // A texture that only shaders sample is never drawn into, so its texels are only read.
         bool drawn = (textureAt(d, texture).desc.usage & PrGpuTextureUsageFlag_RenderTarget) != 0;
         MemoryTexture t = drawn ? writableTexture(d, texture) : readableTexture(d, texture);
@@ -857,9 +941,14 @@ void textureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTexture
         uint32_t rowBytes, uint32_t layerBytes) {
     Device* d = deviceOf(device);
     prMutexLock(&d->mutex);
+    PrGpuTextureRegion at = *region;
+    if (textureAt(d, texture).planes[0] != 0) {
+        texture = PrGpuTexture{textureAt(d, texture).planes[at.plane]};
+        at.plane = 0;
+    }
     MemoryTexture t = writableTexture(d, texture);
     prMutexUnlock(&d->mutex);
-    copyRegion(t, *region, static_cast<uint8_t*>(const_cast<void*>(data)), rowBytes, layerBytes, true);
+    copyRegion(t, at, static_cast<uint8_t*>(const_cast<void*>(data)), rowBytes, layerBytes, true);
 }
 
 // No shader samples, so a sampler is only its id and its description.
@@ -888,8 +977,8 @@ PrStatus graphicsPipelineCreate(PrGpuDevice*, const PrGpuGraphicsPipelineDesc*, 
     return PrStatus_NotSupported;
 }
 
-PrStatus computePipelineCreate(PrGpuDevice*, const PrGpuShaderLibrary*, const PrGpuShaderEntry*, PrStringView,
-        PrGpuPipeline* out) {
+PrStatus computePipelineCreate(PrGpuDevice*, const PrGpuShaderLibrary*, const PrGpuShaderEntry*,
+        const PrGpuSpecialization*, PrStringView, PrGpuPipeline* out) {
     *out = PrGpuPipeline{};
     return PrStatus_NotSupported;
 }
@@ -1266,6 +1355,7 @@ PrGpuDevice* gpuMemoryCreate(PrStringView backend, const GpuMemoryMirror* PR_NUL
     d->textureUploadFn = textureUpload;
     d->textureAdoptFn = textureAdopt;
     d->textureNativeFn = textureNative;
+    d->texturePlaneFn = texturePlane;
     d->samplerCreate = samplerCreate;
     d->shaderLibraryCreateFn = shaderLibraryCreate;
     d->graphicsPipelineCreateFn = graphicsPipelineCreate;

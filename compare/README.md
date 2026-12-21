@@ -40,4 +40,6 @@ committed with the test.
 ## CI
 
 A scheduled run of CI builds every domain (`./dev.sh compare --build`), so that the comparisons keep building as Prax
-changes. Pull requests do not build them.
+changes, and runs the check of each domain that has one: its programs, briefly, on inputs of the tree's own, such as
+the draw domain's page (draw/check), so that cases that read a checkout keep running without it. Pull requests do not
+build them.

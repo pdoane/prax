@@ -28,17 +28,16 @@ FrameFigures pageFigures() {
     f.skipped = 40;
     f.pixels = 2560 * 1600;
     PrDrawStats& s = f.draw;
-    s.passes = 95;
-    s.layerPasses = 94;
-    s.draws = 120;
+    s.devicePasses = 95;
+    s.plan.passes = 94;
+    s.deviceDraws = 120;
     s.primitives = 1299;
-    s.layers = 31;
-    s.layerPixels = f.pixels / 10;
-    s.layerCauses[PrDrawLayerCause_Opacity] = {.count = 7, .pixels = f.pixels / 20};
-    s.layerCauses[PrDrawLayerCause_ClipMask] = {.count = 23, .pixels = f.pixels / 20 - 100};
-    s.layerCauses[PrDrawLayerCause_ListSource] = {.count = 1, .pixels = 100};
-    s.keptLayers = 8;
-    s.keptLayerPixels = f.pixels / 50;
+    s.plan.surfaces = 31;
+    s.plan.surfacePixels = f.pixels / 10;
+    s.plan.surfaceCauses[PrDrawSurfaceCause_Opacity] = {.count = 7, .pixels = f.pixels / 20};
+    s.plan.surfaceCauses[PrDrawSurfaceCause_ClipMask] = {.count = 23, .pixels = f.pixels / 20 - 100};
+    s.plan.surfaceCauses[PrDrawSurfaceCause_Source] = {.count = 1, .pixels = 100};
+    s.plan.keptSurfaces = 8;
     s.keptTexels = f.pixels / 25;
     s.pipelineCount = 3;
     s.pipelines[0] = {.name = "basic", .primitives = 122, .draws = 9, .pixels = 3 * f.pixels};
@@ -70,11 +69,11 @@ String valuesOf(const StatsPart& part, PrStringView label) {
 
 } // namespace
 
-TEST_CASE("the statistics show the frame, its causes, the layers and the pipelines, without rows of zero") {
+TEST_CASE("the statistics show the frame, its causes, the surfaces and the pipelines, without rows of zero") {
     Array<StatsPart> parts = statsParts(pageFigures());
     REQUIRE(parts.count() == 4);
     CHECK(parts[0].heading == "Frame");
-    // The wait for a drawable and the list splits are zero, so they have no rows.
+    // The wait for a drawable, the splits and the fragments are zero, so they have no rows.
     CHECK(labelsOf(parts[0]) == "handled,rendered,frames/s,thread ms,GPU ms,passes,draws,primitives,overdraw");
     CHECK(valuesOf(parts[0], "handled") == "1300");
     CHECK(valuesOf(parts[0], "rendered") == "1234");
@@ -84,15 +83,15 @@ TEST_CASE("the statistics show the frame, its causes, the layers and the pipelin
     CHECK(parts[1].heading == "Frames by cause");
     CHECK(labelsOf(parts[1]) == "input,commit,statistics,skipped");
     CHECK(valuesOf(parts[1], "skipped") == "40");
-    // A layer's area is a multiple of the viewport, and one too small to show at two places is shown as a bound.
-    CHECK(parts[2].heading == "Layers");
+    // A surface's area is a multiple of the viewport, and one too small to show at two places is shown as a bound.
+    CHECK(parts[2].heading == "Surfaces");
     CHECK(parts[2].columns.count() == 2);
-    CHECK(labelsOf(parts[2]) == "opacity,clip mask,list source,total,kept read,kept held");
+    CHECK(labelsOf(parts[2]) == "opacity,clip mask,source,total,kept read,kept held");
     CHECK(valuesOf(parts[2], "opacity") == "7/0.05×");
-    CHECK(valuesOf(parts[2], "list source") == "1/<0.01×");
+    CHECK(valuesOf(parts[2], "source") == "1/<0.01×");
     CHECK(valuesOf(parts[2], "total") == "31/0.10×");
-    // The layers that the frame read from those that the renderer keeps, and what it keeps.
-    CHECK(valuesOf(parts[2], "kept read") == "8/0.02×");
+    // The surfaces that the frame read from those that it keeps, and what it keeps.
+    CHECK(valuesOf(parts[2], "kept read") == "8");
     CHECK(valuesOf(parts[2], "kept held") == "0.04×");
     // A pipeline that drew nothing has no row.
     CHECK(parts[3].heading == "Pipelines");
@@ -111,6 +110,16 @@ TEST_CASE("the statistics leave out the parts that have no rows") {
     CHECK(labelsOf(parts[0]) == "handled,rendered,frames/s");
 }
 
+TEST_CASE("the statistics show the window thread's time handling input, which delays the frames") {
+    FrameFigures f{};
+    f.averages.events = 21.5;
+    f.longestEvent = 48.25;
+    Array<StatsPart> parts = statsParts(f);
+    REQUIRE(parts.count() == 1);
+    CHECK(valuesOf(parts[0], "events ms") == "21.50");
+    CHECK(valuesOf(parts[0], "longest event ms") == "48.25");
+}
+
 TEST_CASE("the statistics change from one second to the next while frames run that render nothing") {
     FrameFigures before{};
     before.handled = 500;
@@ -127,8 +136,8 @@ TEST_CASE("the statistics' line names each figure by its part and label") {
     auto has = [&](PrStringView text) { return prStringFind(line, text) != line.count(); };
     CHECK(prStringFind(line, "frame.handled=1300 frame.rendered=1234 frame.frames/s=59.9 frame.thread-ms=2.31") == 0);
     CHECK(has("frames.input=52 frames.commit=3"));
-    CHECK(has("layers.clip-mask=23/0.05×"));
-    CHECK(has("layers.kept-held=0.04× "));
+    CHECK(has("surfaces.clip-mask=23/0.05×"));
+    CHECK(has("surfaces.kept-held=0.04× "));
     CHECK(has("pipelines.general=1177/111/25.0%"));
 }
 

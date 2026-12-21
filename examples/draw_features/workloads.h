@@ -9,6 +9,12 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace drawings {
 
+// Returns a filter node of `kind` in sRGB that reads the group's source.
+PrDrawFilterNode filterNode(PrDrawFilterKind kind);
+
+// Draws a page's content for filters to act on, within `area`: rows of cards with headings and text.
+void pageContent(PrDrawRecorder* recorder, PrRect area);
+
 // Returns the workloads, in the order that they are shown.
 const Array<Drawing>& workloadDrawings();
 

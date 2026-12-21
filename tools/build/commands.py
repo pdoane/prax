@@ -36,26 +36,25 @@ USAGE = {
     the unit tests and the tools' tests against that build's harnesses, with lint beside them, or one module's doctest
     binary with args, as in ./dev.sh test dom -ts="*keyword*" --success, from that build, which builds only that binary.
     With doctest's options and no module, as in ./dev.sh test -tc="*flood*", every binary runs the cases that the
-    options choose (tools/build/unit_tests.py). `node_js` runs the web build's unit tests under Node.js, and `web` its
-    page tests (pr_page_tests) in headless Chrome, and neither runs the tools' tests, whose harnesses are the host's. A
-    module's page tests are named <module>_page, as in ./dev.sh test web draw_page. PLATFORM-sim, as ios-sim, runs the
-    unit tests on a
-    simulator device of the platform, the one that PR_SIMULATOR_DEVICE names or else the booted one or the first
-    available, and not the tools' tests""",
+    options choose (tools/build/unit_tests.py). `node_js` runs the web build's unit tests under Node.js, and `web` runs
+    them and then its page tests (pr_page_tests) in headless Chrome, and neither runs the tools' tests, whose harnesses
+    are the host's. A module's page tests are named <module>_page, as in ./dev.sh test web draw_page. PLATFORM-sim, as
+    ios-sim, runs the unit tests on a simulator device of the platform, the one that PR_SIMULATOR_DEVICE names or else
+    the booted one or the first available, and not the tools' tests""",
     "ci": """\
 ./dev.sh ci [--configure | --key] [default|debug|asan]... [macos|windows|linux|node_js|web|PLATFORM|PLATFORM-sim]...
     whether the tree is in a good state on this machine: lint beside each configuration of each platform named, each run
     past the failures of the others, and then a table of their outcomes, as in ./dev.sh ci debug ios. With no
     configuration named, they are the default and debug, and with no platform named, every platform that the machine
-    checks: its own, and on macOS Node.js, the web and the devices of iOS, tvOS and visionOS too, and a simulator only
-    when it is named. Each runs the build's unit tests, with the tools' tests on the host's platform, except the web,
-    which runs the page tests, and the builds for devices, whose tests are built and not run. `asan` is the host's
-    alone. Each build is its lean form, which fetches only what its tests read (./dev.sh build --lean), and builds past
-    a compile error, so that it reports every error (./dev.sh build --keep-going). --configure configures each build and
-    fetches what lint reads, and builds and runs nothing: everything that the run fetches, which CI caches before it
-    runs (.github/workflows/ci.yml). In CI, where third_party then holds what the run fetched and nothing else, it fails
-    past a budget (FETCH_BUDGET). --key prints a hash of what decides what the run fetches, which changes when that
-    does, as CI's cache of third_party is keyed
+    checks: its own, and on macOS the web and the devices of iOS, tvOS and visionOS too, and a simulator only when it is
+    named. Each runs the build's unit tests, with the tools' tests on the host's platform, except the web, which runs
+    its unit tests under Node.js and then its page tests, and the builds for devices, whose tests are built and not run.
+    `asan` is the host's alone. Each build is its lean form, which fetches only what its tests read (./dev.sh build
+    --lean), and builds past a compile error, so that it reports every error (./dev.sh build --keep-going). --configure
+    configures each build and fetches what lint reads, and builds and runs nothing: everything that the run fetches,
+    which CI caches before it runs (.github/workflows/ci.yml). In CI, where third_party then holds what the run fetched
+    and nothing else, it fails past a budget (FETCH_BUDGET). --key prints a hash of what decides what the run fetches,
+    which changes when that does, as CI's cache of third_party is keyed
 ./dev.sh ci --generate | --generated-key
     run each generator, with its default arguments, into the cache of their runs (tools/gen/generate.py), which every
     configuration of every platform copies its tables from alike, so that CI runs them once for all of its jobs; or
@@ -125,18 +124,19 @@ def build(argv):
 
 def unit_tests(mode=None, lean=False, keep_going=False, platform=None, args=()):
     """Builds and runs every unit test of the build that `mode` names, or with `lean` its lean form, then the tools'
-    tests against its harnesses, with doctest's options `args`. On the web (`platform`), the tests are the build's page
-    tests instead. With `keep_going`, the build reports every error (builds.build)."""
+    tests against its harnesses, with doctest's options `args`. On the web (`platform`), the unit tests run under
+    Node.js, and then the build's page tests run, so that the web's run is every test of the build. With `keep_going`,
+    the build reports every error (builds.build)."""
     chosen = builds.build(mode, lean=lean, keep_going=keep_going)
+    # The tools' tests drive the host's harnesses, and run beside the build's own, which their options do not choose.
+    extra = [] if chosen.web or chosen.simulator or args else lint.tools_tests(chosen.environment())
+    passed = unit_runner.run(chosen.directory, os.cpu_count() or 4, TEST_TIMEOUT, list(args), chosen.slowdown,
+                             extra=extra)
     if platform == "web":
         for name in sorted(os.listdir(chosen.directory)):
             if name.endswith("_page_tests.html"):
                 run_page_tests(os.path.join(chosen.directory, name), list(args))
-        return
-    # The tools' tests drive the host's harnesses, and run beside the build's own, which their options do not choose.
-    extra = [] if chosen.web or chosen.simulator or args else lint.tools_tests(chosen.environment())
-    if not unit_runner.run(chosen.directory, os.cpu_count() or 4, TEST_TIMEOUT, list(args), chosen.slowdown,
-                           extra=extra):
+    if not passed:
         sys.exit(1)
 
 
@@ -192,10 +192,10 @@ PLATFORM_NAMES = {
     **{name + "-sim": platform.system + " simulator" for name, platform in builds.UIKIT_PLATFORMS.items()},
 }
 
-# The platforms other than the host's that ./dev.sh ci checks on macOS when none is named: Node.js, the web and the
-# devices of UIKit's platforms. A simulator's tests run on a simulator device, which a run checks only when it names the
-# platform.
-CI_DEFAULT_CROSS_PLATFORMS = (*builds.WEB_PLATFORMS, *builds.UIKIT_PLATFORMS)
+# The platforms other than the host's that ./dev.sh ci checks on macOS when none is named: the web, whose run is every
+# test of its build, under Node.js and in pages, and the devices of UIKit's platforms. A simulator's tests run on a
+# simulator device, which a run checks only when it names the platform.
+CI_DEFAULT_CROSS_PLATFORMS = ("web", *builds.UIKIT_PLATFORMS)
 
 
 def ci(argv):

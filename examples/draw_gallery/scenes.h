@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/resource.h"
 #include "pr/text.h"
 #include "pr/texture_cache.h"
@@ -29,7 +29,7 @@ struct SceneInput {
 struct Scene {
     const char* name;
     const char* description;
-    void (*draw)(PrDrawList* list, float width, float height, double time, const SceneInput& input);
+    void (*draw)(PrDrawRecorder* recorder, float width, float height, double time, const SceneInput& input);
 };
 
 // Gets the scenes ready to draw, with their text shaped by `shaper` in the fonts of the Complete bundle among
@@ -50,7 +50,7 @@ const Scene* allScenes(uint32_t* count);
 
 // Draws the caption in the band along the bottom of a drawing of `width` by `height` logical pixels: the name of
 // `scene` and its place among the scenes, and the keys that turn through them and pause them.
-void drawCaption(PrDrawList* list, float width, float height, uint32_t scene, bool paused);
+void drawCaption(PrDrawRecorder* recorder, float width, float height, uint32_t scene, bool paused);
 
 } // namespace scenes
 

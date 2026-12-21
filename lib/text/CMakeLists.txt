@@ -20,7 +20,7 @@ pr_library(text INCLUDE include
     GENERATED hyphen
     src/text_hyphen_data.cpp
 )
-target_link_libraries(pr_text PUBLIC prax::font prax::geom prax::unicode prax::locale PRIVATE prax::core_cpp)
+target_link_libraries(pr_text PUBLIC prax::color prax::font prax::geom prax::unicode prax::locale PRIVATE prax::core_cpp)
 
 # Code shared by Prax's shapers: the face and font state that a shaper keeps.
 pr_backend_shared(text font_cache SOURCES backends/shared/src/text_shared_font_cache.cpp LINK prax::text)

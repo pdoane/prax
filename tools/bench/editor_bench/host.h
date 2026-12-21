@@ -4,7 +4,7 @@
 #pragma once
 
 #include "pr/app.h"
-#include "pr/draw_list.h"
+#include "pr/draw_play.h"
 #include "pr/font_set.h"
 #include "pr/kit.h"
 #include "pr/kit_panel.h"
@@ -38,9 +38,10 @@ struct Host {
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
 
-    // What presents the tree, and the list that its frames record the last frame into, in target pixels.
+    // What presents the tree, the player of its frames, and the play of the last frame, in target pixels.
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
+    PrDrawPlay play{};
 
     PrAppDisplay display = prAppDisplayDefault(); // the display of the last frame
     PrColor16 canvas{};                           // the canvas color of the last frame's scene, which the pass clears
@@ -75,7 +76,7 @@ PrClockTime hostNow();
 void hostEvent(Host& host, const PrAppEvent& event);
 
 // Runs a frame `delta` milliseconds after the last, of up to `rounds` rounds over a viewport of `extent` logical
-// pixels, for `display` and `preferences`, and paints it into the host's list at the display's pixel ratio.
+// pixels, for `display` and `preferences`, and plays it into the host's play at the display's pixel ratio.
 void hostFrame(Host& host, double delta, PrVec2 extent, const PrAppDisplay& display,
     const PrAppUserPreferences& preferences, uint32_t rounds);
 

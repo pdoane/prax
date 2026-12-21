@@ -845,6 +845,11 @@ PrDomNode* PR_NULLABLE prDomNodeTreeParent(PrDomNode* node);
 // Returns the node's type.
 PrDomNodeType prDomNodeType(const PrDomNode* node);
 
+// Returns a number that no other node of the process has had, nonzero and even, by which what may outlive the node
+// names it: the semantics of the node's document key the node by it, and so do the marks of the node's boxes and the
+// boxes themselves (prLayoutNodeFromKey).
+uint64_t prDomNodeSerial(const PrDomNode* node);
+
 // Returns the base URL of the node's document, serialized (dom/#dom-node-baseuri).
 PrRawString prDomNodeBaseUri(const PrDomNode* node);
 
@@ -2135,7 +2140,8 @@ typedef struct PrDomAgentOptions {
     // agent's thread alone.
     uint32_t restyleThreads;
 
-    // The pool whose threads a restyle shares its work with, such as one over the host's job system, or null. The agent
+    // The pool whose threads a restyle shares its work with, such as one over the host's job system, or null. The
+    // agent's thread joins each restyle's loop (prTaskPoolRun), so agents and other work may share the pool. The agent
     // does not own the pool, which must outlive it.
     PrTaskPool* PR_NULLABLE restylePool;
 } PrDomAgentOptions;

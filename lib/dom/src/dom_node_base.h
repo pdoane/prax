@@ -307,6 +307,11 @@ struct DomNode : PrDomEventTarget {
     uint32_t retained;
 
     uint32_t holdIndex;                  // the node's place in its document's holds while the engine holds it
+
+    // A number that no other node of the process has had (domNewSerial), by which what may outlive the node names it,
+    // where its address could name a later node: the keys of its boxes, of their marks and of its semantics, and the
+    // owners of scroll links.
+    uint64_t serial;
 };
 
 } // namespace pr_impl

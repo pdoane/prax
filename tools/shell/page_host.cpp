@@ -12,7 +12,7 @@
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/css_presentation.h"
-#include "pr/draw_select.h"
+#include "pr/draw_glyph.h"
 #include "pr/fetch.h"
 #include "pr/fetch_intercept.h"
 #include "pr/fetch_select.h"
@@ -149,9 +149,12 @@ struct HostState {
     PrMediaCodec* PR_NULLABLE media = nullptr; // reads the media resources of every page, or null
     PrAudioMixer* PR_NULLABLE mixer = nullptr; // plays the audio of every page, or null
 
-    // `renderer` is the renderer that presents the pages, or null. `textures` is the cache on its device that realizes
-    // the pages' images.
+    // `renderer` is the renderer that presents the pages, or null, which they draw their canvases with, and `textures`
+    // the cache on its device that realizes the pages' images. `rasterizer` draws the pages' content in memory, with
+    // images realized in `rasterizerTextures`, for a renderer that draws on a GPU.
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PrDrawRenderer* PR_NULLABLE rasterizer = nullptr;
+    PrTextureCache* PR_NULLABLE rasterizerTextures = nullptr;
     PrTextureCache* PR_NULLABLE textures = nullptr;
 
     float pageGap = 0;          // the space between the pages of a paint for print media, in CSS pixels
@@ -255,7 +258,7 @@ struct HostState {
     bool scripts = true;                        // run the pages' own scripts
     PrVec2 viewport = {800, 600};               // the viewport that the pages load in, in CSS pixels
     uint32_t restyleThreads = 0;                // as in PrDomAgentOptions::restyleThreads
-    PrTaskPool* workers = nullptr;              // the threads that share the agent's work with the loop's thread
+    PrTaskPool* PR_NULLABLE workers = nullptr;  // the owner's threads, which share the pages' work with the loop's
 
     // The user's preferences that the pages load with.
     PrAppUserPreferences preferences = prAppUserPreferencesDefault();
@@ -989,6 +992,8 @@ PrHtmlHost startPage(HostState& state, const std::string& name, const std::strin
     host.media = state.media;
     host.mixer = state.mixer;
     host.renderer = state.renderer;
+    host.rasterizer = state.rasterizer;
+    host.rasterizerTextures = state.rasterizerTextures;
     host.textures = state.textures;
     host.compress = state.compress;
     host.fetcher = state.fetcher;
@@ -1121,9 +1126,6 @@ void startRun(HostState& s) {
     s.deadline = prClockTimeNone();
     s.virtualDeadline = -1;
     s.sleepBudget = -1;
-    uint32_t threads = s.restyleThreads != 0 ? s.restyleThreads : prThreadHardwareCount();
-    if (threads > 1)
-        s.workers = prTaskPoolCreate(PrTaskPoolBackend_Default, threads - 1);
     PrDomAgentOptions options = prDomAgentOptionsDefault();
     options.restyleThreads = s.restyleThreads;
     options.restylePool = s.workers;
@@ -1168,8 +1170,6 @@ void stopRun(HostState& s) {
     prDomAgentSetWake(s.agent, nullptr, nullptr);
     prDomAgentDestroy(s.agent);
     s.agent = nullptr;
-    prTaskPoolDestroy(s.workers);
-    s.workers = nullptr;
 }
 
 // Returns the view that presents the page, making it the first time.
@@ -1405,8 +1405,11 @@ void PageHost::setHinting(PrFontHinting hinting, PrFontHinter* PR_NULLABLE hinte
     prFontSetSetHinting(state_->fonts, hinting, hinter);
 }
 
-void PageHost::setRenderer(PrDrawRenderer* PR_NULLABLE renderer) {
+void PageHost::setRenderer(PrDrawRenderer* PR_NULLABLE renderer, PrDrawRenderer* PR_NULLABLE rasterizer,
+        PrTextureCache* PR_NULLABLE rasterizerTextures) {
     state_->renderer = renderer;
+    state_->rasterizer = rasterizer;
+    state_->rasterizerTextures = rasterizerTextures;
 }
 
 void PageHost::setTextures(PrTextureCache* PR_NULLABLE textures) {
@@ -1593,6 +1596,13 @@ void PageHost::setViewport(PrVec2 viewport) {
     state_->viewport = viewport;
 }
 
+void PageHost::setWorkers(PrTaskPool* PR_NULLABLE workers) {
+    HostState& s = *state_;
+    s.workers = workers;
+    stopRun(s);
+    startRun(s);
+}
+
 void PageHost::setRestyleThreads(uint32_t threads) {
     HostState& s = *state_;
     s.restyleThreads = threads;
@@ -1610,9 +1620,11 @@ uint32_t PageHost::verify(PrVec2 viewport) {
         if (state_->verify && page->htmlPage != nullptr) {
             if (PrCssPresentation* presentation = prHtmlPagePresentation(page->htmlPage)) {
                 // Painting brings the presentation up to date, as a frame does.
-                PrDrawList* list = prDrawListCreate();
-                paint(page.get(), Media_Screen, viewport, prAppDisplayDefault(), state_->preferences, list);
-                prDrawListRelease(list);
+                PrLayoutPlayer* player = prLayoutPlayerCreate();
+                PrDrawPlay play{};
+                paint(page.get(), Media_Screen, viewport, prAppDisplayDefault(), state_->preferences,
+                    prAffine2Identity(), player, &play);
+                prLayoutPlayerDestroy(player);
                 verifyRender(page.get(), presentation);
             }
         }
@@ -1830,7 +1842,7 @@ PrHtmlView* PR_NULLABLE PageHost::preparePrint(Page* page, const PrLayoutPageBox
 }
 
 bool PageHost::paint(Page* page, Media media, PrVec2 viewport, const PrAppDisplay& display,
-        const PrAppUserPreferences& preferences, PrDrawList* list) {
+        const PrAppUserPreferences& preferences, PrAffine2 transform, PrLayoutPlayer* player, PrDrawPlay* out) {
     // A paint for print media shows the pages on US letter paper down the viewport.
     if (media == Media_Print && page->htmlPage != nullptr) {
         page->viewport = viewport;
@@ -1843,14 +1855,29 @@ bool PageHost::paint(Page* page, Media media, PrVec2 viewport, const PrAppDispla
         view = prepareScreen(page, viewport, display, preferences);
     if (view == nullptr)
         return false;
-    // The list is the caller's, with what the caller has recorded in it, so the document is recorded in it once.
     prHtmlViewFlush(view);
-    prLayoutCompositorPlay(page->compositor, 0, prAffine2Identity(), list);
+    prLayoutCompositorPlay(page->compositor, 0, transform, player, out);
     if (state_->verify && media == Media_Print)
         verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
     else if (state_->verify)
         verifyRender(page, prHtmlPagePresentation(page->htmlPage));
     return true;
+}
+
+bool PageHost::scroll(Page* page, PrVec2 delta, const PrVec2* PR_NULLABLE at, bool continues) {
+    PR_ASSERT(page->compositor != nullptr);
+    PrLayoutVec by = prLayoutVecFromPx(delta);
+    if (at == nullptr) {
+        PrLayoutVec moved = prLayoutCompositorScroll(page->compositor, 0, kPrLayoutNodeNone, by);
+        return moved.x.raw != 0 || moved.y.raw != 0;
+    }
+    return prLayoutCompositorScrollAt(page->compositor, 0, prLayoutVecFromPx(*at), by,
+        continues ? PrLayoutWheelPhase_Continue : PrLayoutWheelPhase_Begin, false, prClockNow(clock()));
+}
+
+void PageHost::play(Page* page, PrAffine2 transform, PrLayoutPlayer* player, PrDrawPlay* out) {
+    PR_ASSERT(page->compositor != nullptr);
+    prLayoutCompositorPlay(page->compositor, 0, transform, player, out);
 }
 
 bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisplay& display,
@@ -1859,18 +1886,20 @@ bool PageHost::print(Page* page, const PrLayoutPageBox& initial, const PrAppDisp
     if (view == nullptr)
         return false;
     uint32_t count = prHtmlViewPageCount(view);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     for (uint32_t i = 0; i < count; ++i) {
-        PrDrawList* list = prDrawListCreate();
-        prHtmlViewPaintPage(view, i, list);
+        PrDrawPlay play = prHtmlViewPaintPage(view, i, player);
+        prDrawPictureRetain(play.picture);
         PrLayoutPage printed = prHtmlViewPage(view, i);
         PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&printed.box);
         pages.push_back(PrintedPage{
-            .list = list,
+            .picture = play.picture,
             .extent = prLayoutVecToPx(sheet.extent),
             .bleed = prLayoutRectToPx(sheet.bleed),
             .trim = prLayoutRectToPx(sheet.trim),
         });
     }
+    prLayoutPlayerDestroy(player);
     if (state_->verify)
         verifyPrint(page, prHtmlPagePresentation(page->htmlPage));
     return true;
@@ -1897,7 +1926,7 @@ bool PageHost::writeDocument(Page* page, Media media, const PrLayoutPageBox& pag
     PrDrawWriter* writer = nullptr;
     std::vector<std::string> outputs;
     uint64_t scopes = prPerfCursor();
-    bool ok = view != nullptr && prDrawWriterCreate(backend, &options, &writer) == PrStatus_Ok;
+    bool ok = view != nullptr && prDrawWriterCreateBackend(backend, &options, &writer) == PrStatus_Ok;
     ok = ok && prHtmlViewWriteDocument(view, writer, [](void* PR_NULLABLE context, uint32_t output, PrByteView data) {
         std::vector<std::string>& written = *static_cast<std::vector<std::string>*>(context);
         if (output >= written.size())

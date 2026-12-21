@@ -84,10 +84,11 @@ target_link_libraries(draw_compare PUBLIC prax::core PRIVATE prax::core_cpp pr_w
 if (PR_TOOLS)
     add_library(draw_renderers STATIC draw_renderers.cpp)
     target_include_directories(draw_renderers PUBLIC ${PROJECT_SOURCE_DIR})
-    target_link_libraries(draw_renderers PUBLIC prax::compress_select prax::image_select prax::texture prax::draw
-                                                prax::gpu
-                                         PRIVATE prax::svg prax::core_cpp pr_warnings)
-    target_link_libraries(draw_renderers PRIVATE prax::draw_cpu prax::draw_fragment prax::draw_triangles prax::gpu_memory)
+    target_link_libraries(draw_renderers PUBLIC prax::compress_select prax::image_select prax::texture
+                                                prax::draw prax::gpu
+                                         PRIVATE prax::draw_glyph_bitmap prax::draw_glyph_svg prax::core_cpp
+                                                 pr_warnings)
+    target_link_libraries(draw_renderers PRIVATE prax::draw_cpu prax::draw_gpu prax::gpu_memory prax::task_select)
 endif()
 
 # A simulated disk, a file system that loses power, damages bytes and fails operations as a test asks
@@ -96,11 +97,16 @@ add_library(simulated_disk STATIC simulated_disk.cpp)
 target_include_directories(simulated_disk PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(simulated_disk PUBLIC prax::file prax::core_cpp PRIVATE pr_warnings)
 
-# The textures that tests draw images with, and the memory device and CPU renderer shared by tests that render in
-# memory (harness_textures.h).
+# The textures that tests draw images with, and the memory device shared by tests that render in memory
+# (harness_textures.h).
 add_library(harness_textures INTERFACE harness_textures.h)
 target_include_directories(harness_textures INTERFACE ${PROJECT_SOURCE_DIR})
-target_link_libraries(harness_textures INTERFACE prax::draw prax::draw_cpu prax::gpu_memory prax::texture)
+target_link_libraries(harness_textures INTERFACE prax::gpu_memory prax::texture)
+
+# lib/draw in tests (harness_draw.h): a CPU renderer on the shared memory device, and a walk of what a picture draws.
+add_library(harness_draw INTERFACE harness_draw.h)
+target_include_directories(harness_draw INTERFACE ${PROJECT_SOURCE_DIR})
+target_link_libraries(harness_draw INTERFACE harness_textures prax::draw prax::draw_cpu)
 
 # The fixture of the tests of Studio Kit and of the libraries over it (kit_fixture.h): a kit that sets text in font
 # bundles, and the frames that drive it. Its resources, which each test that links it stages, are the bundles' files
@@ -111,7 +117,8 @@ target_include_directories(kit_fixture INTERFACE ${PROJECT_SOURCE_DIR})
 pr_font_bundle_resources(kit_fixture FROM ${PR_TEST_FONTS_DIR} Complete NotoMono NerdFontSymbols)
 target_link_libraries(kit_fixture INTERFACE prax::compress_select prax::image_select prax::components_kit prax::font_bundle
                                             prax::font prax::draw prax::draw_cpu
-                                            prax::layout prax::ui prax::compress prax::image prax::svg prax::texture
+                                            prax::layout prax::ui prax::compress prax::image
+                                            prax::draw_glyph_bitmap prax::draw_glyph_svg prax::texture
                                             harness_png doctest::doctest)
 target_link_libraries(kit_fixture INTERFACE prax::text_builtin)
 target_link_libraries(kit_fixture INTERFACE harness_resources harness_textures prax::gpu_memory)

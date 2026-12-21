@@ -1346,7 +1346,7 @@ void freeAll(TextureCache& c, bool players) {
 
 // Settles `entry`, a waiting realization of every level of a version, from `plain`, the same version without levels in
 // a texture of its own, and returns true. The device copies the first level and makes the others from it, as device
-// work (prGpuCommandsBeginDeviceWork). An ask comes from the recording of a draw list, which is submitted later, so the
+// work (prGpuCommandsBeginDeviceWork). An ask comes from the recording of a picture, which is drawn later, so the
 // levels are made before any draw samples them, and nothing waits for the entry. Returns false, leaving the entry
 // waiting, if the device cannot make the levels. Called with the lock held.
 bool levelsFrom(TextureCache& c, CacheEntry* entry, const CacheEntry& plain) {

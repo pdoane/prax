@@ -23,8 +23,7 @@ pr_library(components_kit INCLUDE include
     src/kit_window.cpp
 )
 target_link_libraries(pr_components_kit PUBLIC prax::command prax::icons prax::texture prax::app prax::ui
-                                               prax::layout prax::path
-                                               prax::draw
+                                               prax::layout prax::path prax::draw
                                                prax::text prax::text_edit
                                                prax::geom prax::font prax::color
                                         PRIVATE prax::core_cpp prax::ui_cpp prax::unicode)
@@ -53,9 +52,8 @@ if (PR_DEVELOP)
                                                        prax::path prax::app
                                                        prax::text_edit
                                                        prax::text
-                                                       prax::draw
+                                                       prax::draw prax::draw_cpu
                                                        prax::layout prax::ui prax::ui_cpp prax::color prax::gpu)
-    target_link_libraries(components_kit_tests PRIVATE prax::draw_cpu)
     target_link_libraries(components_kit_tests PRIVATE prax::semantic)
     target_link_libraries(components_kit_tests PRIVATE harness_files)
 endif()

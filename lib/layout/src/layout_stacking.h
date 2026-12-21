@@ -42,6 +42,13 @@ struct LayoutStackingList {
     uint32_t zero;                  // the first box at level 0 or above
     uint32_t version;               // raised when it is found or changes, from the tree's LayoutStacking::versions
     bool stale;                     // true if it must be found again before it is read
+
+    // The container that each box paints in (layoutNodePositioned), with the piece of it that holds the box, in the
+    // order of `boxes`, as found for the version `containersVersion` of the list and the placements
+    // `containersParented` (LayoutCache::parented).
+    RawArray<LayoutContainerAt> containers;
+    uint32_t containersVersion;
+    uint32_t containersParented;
 };
 
 // A copy of a box that paints whole, other than the one that its placement gives (LayoutPlacement): a fixed box that
@@ -125,6 +132,11 @@ struct LayoutStackedBoxes {
 // finding it is proportional to the number of boxes in the context's subtree that lead to a box that paints whole
 // (LayoutTreeNode::leadsWhole).
 LayoutStackedBoxes layoutStackingList(const LayoutTree* tree, LayoutNodeIndex context);
+
+// Returns the container that each box of the list of `context` paints in, with the piece of it that holds the box, in
+// the order of its boxes (layoutStackingList), found again only once the list changes or a box comes to be placed in
+// another parent (LayoutCache::parented).
+const LayoutContainerAt* PR_NULLABLE layoutStackingContainers(const LayoutTree* tree, LayoutNodeIndex context);
 
 // Returns true if the list of `context` that the cache holds is current and is the one found as `version`. A recording
 // that painted from that list depends on this.

@@ -70,6 +70,7 @@ struct HtmlSource {
     PrCompressCodecSet* compress = nullptr;
     PrImageCodecSet* images = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
+    PageRenderers pages;
     PrTextureCache* PR_NULLABLE textures = nullptr;
     PrNet* net = nullptr;
     PrTls* tls = nullptr;
@@ -86,6 +87,7 @@ struct HtmlSource {
     PrHtmlSessionHistory* history = nullptr;
     PrHtmlPage* PR_NULLABLE page = nullptr;
     PrLayoutCompositor* compositor = nullptr;
+    PrLayoutPlayer* player = prLayoutPlayerCreate(); // plays the compositor's frames that draws show
     PrHtmlView* PR_NULLABLE view = nullptr;
 
     // A page printed afresh has a print job, which holds its page, in place of a page and a view.
@@ -182,7 +184,9 @@ PrHtmlHost pageHost(HtmlSource& html) {
     host.font = html.font;
     host.shaper = html.shaper;
     host.images = html.images;
-    host.renderer = html.renderer;
+    host.renderer = html.pages.content;
+    host.rasterizer = html.pages.rasterizer;
+    host.rasterizerTextures = html.pages.rasterizerTextures;
     host.textures = html.textures;
     host.compress = html.compress;
     host.localStorage = html.localStorage;
@@ -223,6 +227,7 @@ std::shared_ptr<HtmlSource> openHtml(const HtmlLoad& load, Media media, std::str
     h.media = media;
     h.shaper = load.shaper;
     h.renderer = load.renderer;
+    h.pages = load.pages;
     h.textures = load.textures;
 
     // The viewer's fonts, with the suite's fonts, and Ahem, which WPT requires a browser to have installed.
@@ -297,6 +302,7 @@ HtmlSource::~HtmlSource() {
     // The engine goes before the page, since its objects' finalizers reach the page's window.
     prHtmlViewDestroy(view);
     prLayoutCompositorDestroy(compositor);
+    prLayoutPlayerDestroy(player);
     prHtmlJsEngineDestroy(engine);
     prHtmlPageDestroy(page);
     prHtmlSessionHistoryDestroy(history);
@@ -449,7 +455,7 @@ void htmlRun(HtmlSource& html) {
     prDomAgentRun(html.agent, kTaskBudget);
 }
 
-void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, const PrAppDisplay& display,
+void drawHtml(HtmlSource& html, PrDrawRecorder* recorder, float width, float height, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences) {
     prHtmlViewSetViewport(html.view, PrVec2{width, height});
     prHtmlViewSetDisplay(html.view, &display);
@@ -459,7 +465,9 @@ void drawHtml(HtmlSource& html, PrDrawList* list, float width, float height, con
     if (html.media == Media_Print)
         prHtmlViewPageCount(html.view);
     prHtmlViewFlush(html.view);
-    prLayoutCompositorPlay(html.compositor, 0, prAffine2Identity(), list);
+    PrDrawPlay play{};
+    prLayoutCompositorPlay(html.compositor, 0, prAffine2Identity(), html.player, &play);
+    prDrawPlayRecord(recorder, &play);
     // A draw of the loaded document counts once nothing of it is left to show.
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(html.page));
     bool complete = !prHtmlPageIsNavigating(html.page) &&

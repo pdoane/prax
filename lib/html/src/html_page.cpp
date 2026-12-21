@@ -8,6 +8,7 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/assert.h"
+#include "pr/atomic.h"
 #include "pr/base64.h"
 #include "pr/charset.h"
 #include "pr/css.h"
@@ -1899,6 +1900,10 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
         childHost.localStorage = page->host.localStorage;
     if (childHost.renderer == nullptr)
         childHost.renderer = page->host.renderer;
+    if (childHost.rasterizer == nullptr) {
+        childHost.rasterizer = page->host.rasterizer;
+        childHost.rasterizerTextures = page->host.rasterizerTextures;
+    }
     if (childHost.sessionStorage == nullptr)
         childHost.sessionStorage = page->host.sessionStorage;
     HtmlPageOptions options{.parent = window, .sandbox = sandbox};
@@ -3458,6 +3463,8 @@ void shareWithWindow(PrHtmlPage* page, PrHtmlWindow* window) {
     window->storage[PrHtmlStorageKind_Local].provider = page->host.localStorage;
     window->storage[PrHtmlStorageKind_Session].provider = page->host.sessionStorage;
     window->renderer = page->host.renderer;
+    window->rasterizer = page->host.rasterizer;
+    window->rasterizerTextures = page->host.rasterizerTextures;
     window->images = page->host.images;
     window->textures = page->host.textures;
     window->mediaCodec = page->host.media;
@@ -5129,9 +5136,8 @@ void sizeEmbeddedSvgs(PrDomDocument* document) {
         PrHtmlPage* page = content != nullptr ? htmlDocumentPage(content) : nullptr;
         const PrCssPresentation* presented = page != nullptr ? page->presentation : nullptr;
         bool known = presented != nullptr && presented->document == content;
-        if (known && !presented->changed && frame.sized == content && frame.sizedVersion == presented->version)
+        if (known && !presented->changed && frame.sizedVersion == presented->version)
             continue;
-        frame.sized = known ? content : nullptr;
         frame.sizedVersion = known ? presented->version : 0;
         PrDomElement* root = content != nullptr ? prDomDocumentElement(content) : nullptr;
         PrSvgElement* svg = nullptr;
@@ -5381,7 +5387,7 @@ void htmlFrameAttributeChanged(PrDomElement* element, PrStringView name) {
 }
 
 uint64_t htmlPageEmbed(const PrHtmlPage* page) {
-    return uint64_t(uintptr_t(page));
+    return page->embed;
 }
 
 bool htmlWindowIsCompletelyLoaded(const PrHtmlWindow* window) {
@@ -5768,6 +5774,8 @@ void htmlImagesDrop(PrHtmlWindow* window) {
 PrHtmlPage* htmlPageCreate(const PrHtmlHost* host, const HtmlPageOptions* PR_NULLABLE options) {
     HtmlPageOptions setup = options != nullptr ? *options : HtmlPageOptions{};
     PrHtmlPage* page = allocZeroed<PrHtmlPage>();
+    static Atomic<uint64_t> embeds;
+    page->embed = uint64_t(1) << 63 | (embeds.fetchAddRelaxed(1) + 1);
     page->window = htmlWindowCreate();
     page->host = *host;
     const PrHtmlWindowOpening* opening = setup.opening;

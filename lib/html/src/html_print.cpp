@@ -4,9 +4,10 @@
 
 #include "pr/alloc.h"
 #include "pr/dom.h"
-#include "pr/draw_list.h"
+#include "pr/draw_play.h"
 #include "pr/draw_renderer.h"
 #include "pr/layout_compositor.h"
+#include "pr/layout_scene.h"
 #include "pr/texture_cache.h"
 
 #include "html/src/html_page.h"
@@ -44,14 +45,15 @@ bool pagesComplete(HtmlPrintJob* job) {
     // The print's own styles may name images that the screen's did not, which the page count starts fetching.
     if (prHtmlPageIsFetching(job->page))
         return false;
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     bool complete = true;
     for (uint32_t i = 0; i < count && complete; ++i) {
-        prDrawListClear(list);
-        prHtmlViewPaintPage(job->view, i, list);
-        complete = prDrawListAwaitedCount(list) == 0;
+        PrDrawPlay play = prHtmlViewPaintPage(job->view, i, player);
+        const PrDrawPicture* picture = prDrawPlayPicture(&play);
+        complete = picture == nullptr || prDrawPictureAwaitedCount(picture) == 0;
+        prDrawPictureRelease(picture);
     }
-    prDrawListRelease(list);
+    prLayoutPlayerDestroy(player);
     return complete;
 }
 

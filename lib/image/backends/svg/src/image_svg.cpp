@@ -9,7 +9,7 @@
 #include "pr/css.h"
 #include "pr/dom.h"
 #include "pr/dom_xml.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/float.h"
 #include "pr/image_backend.h"
 #include "pr/mem.h"
@@ -100,16 +100,24 @@ PrStatus read(PrImageReader* reader, uint32_t, uint32_t, PrPixels output) {
     // The renderer draws over the pixels' existing contents.
     for (uint32_t y = 0; y < output.extent.y; ++y)
         prMemZero(output.data + size_t(y) * output.stride, size_t(output.extent.x) * 4);
-    PrDrawList* list = prDrawListCreate();
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
     // The drawing fills the image, whose extent is the scaled size rounded up.
-    PrVec2 scale{float(output.extent.x) / svg.size.x, float(output.extent.y) / svg.size.y};
-    prDrawListPushTransformAffine2(list, prAffine2Scale(scale));
-    prSvgImageDraw(svg.image, svg.size, list);
-    prDrawListPopTransform(list);
+    PrDrawTransform scale{
+        .affine = PrDAffine2{
+            double(output.extent.x) / double(svg.size.x), 0, 0,
+            double(output.extent.y) / double(svg.size.y), 0, 0,
+        },
+    };
+    prDrawPushTransform(recorder, scale);
+    prSvgImageDraw(svg.image, svg.size, recorder);
+    prDrawPop(recorder);
+    PrDrawPlay play{.picture = prDrawRecorderFinish(recorder)};
+    prDrawRecorderDestroy(recorder);
     prMutexLock(&svg.codec->mutex);
-    PrStatus status = prDrawRendererRenderPixels(svg.codec->desc.rasterizer, list, output, PrPixelFormat_Rgba8);
+    PrStatus status = prDrawRendererRenderPixels(svg.codec->desc.rasterizer, &play, output, PrPixelFormat_Rgba8);
     prMutexUnlock(&svg.codec->mutex);
-    prDrawListRelease(list);
+    prDrawPictureRelease(play.picture);
     return status;
 }
 

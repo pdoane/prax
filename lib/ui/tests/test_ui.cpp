@@ -1,6 +1,5 @@
 #include "pr/alloc.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_list.h"
+#include "pr/draw_play.h"
 #include "pr/hash.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scroller.h"
@@ -3002,10 +3001,12 @@ TEST_CASE("a Desktop context shows each portal in a viewport of its own, which t
     CHECK(viewport != kPrUiViewportMain);
     CHECK(prUiNodeViewport(f.ui, handle) == kPrUiViewportMain);
     // The compositor holds the portal's root as a content of its own, which the portal's window plays.
-    PrDrawList* played = prDrawListCreate();
-    prLayoutCompositorPlay(f.compositor, viewport, prAffine2Identity(), played);
-    CHECK_FALSE(String::adopt(prDrawListDump(played)).isEmpty());
-    prDrawListRelease(played);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay played{};
+    prLayoutCompositorPlay(f.compositor, viewport, prAffine2Identity(), player, &played);
+    // A play of a content that the compositor does not hold is empty.
+    CHECK(played.picture != nullptr);
+    prLayoutPlayerDestroy(player);
 
     // A move that the main viewport reports over the portal's viewport hovers the item, in the portal's px.
     f.move(320, 210);

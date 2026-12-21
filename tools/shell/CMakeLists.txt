@@ -12,9 +12,10 @@ target_include_directories(page_host PUBLIC ${PROJECT_SOURCE_DIR})
 pr_font_bundle_resources(page_host Standard14 Complete)
 target_link_libraries(page_host PUBLIC prax::compress_select prax::date_time prax::image_select prax::texture prax::app
                                        prax::audio
-                                       prax::draw prax::draw_select prax::layout
+                                       prax::draw prax::draw_writer_select prax::layout
                                        prax::media
-                                PRIVATE capture_fetcher prax::app prax::app_select prax::html_js harness prax::font_bundle
+                                PRIVATE capture_fetcher prax::app prax::app_select prax::html_js harness
+                                        prax::font_bundle
                                         prax::css prax::fetch prax::fetch_select prax::font
                                         prax::html prax::tls prax::url prax::json
                                         pr_warnings)
@@ -32,24 +33,23 @@ if(WIN32)
 endif()
 
 add_executable(pr_shell shell.cpp)
-target_link_libraries(pr_shell PRIVATE prax::gpu_select harness_png harness_streams page_host prax::draw_select
-                                       prax::audio
-                                       prax::draw
-                                        prax::layout prax::media prax::text prax::font prax::compress
-                                        prax::compress_select prax::image prax::image_select prax::svg
+target_link_libraries(pr_shell PRIVATE prax::gpu_select harness_png harness_streams page_host
+                                       prax::draw prax::draw_cpu prax::draw_writer_select
+                                       prax::audio prax::layout prax::media prax::text prax::font prax::compress
+                                       prax::compress_select prax::image prax::image_select prax::draw_glyph_bitmap prax::draw_glyph_svg
                                        draw_compare harness pr_warnings)
 target_link_libraries(pr_shell PRIVATE prax::font_select)
 target_link_libraries(pr_shell PRIVATE prax::semantic)
 target_link_libraries(pr_shell PRIVATE prax::media_select)
 target_link_libraries(pr_shell PRIVATE prax::audio_memory prax::audio_select)
 target_link_libraries(pr_shell PRIVATE prax::text_select)
-target_link_libraries(pr_shell PRIVATE prax::draw_cpu)
+target_link_libraries(pr_shell PRIVATE prax::task_select)
 
-# The fragment renderer on the platform's device, which pr_shell renders with when asked.
+# The renderer that lib/draw's selector creates for the platform's device, which pr_shell renders with when asked.
 add_library(device_render STATIC device_render.cpp)
 target_include_directories(device_render PUBLIC ${PROJECT_SOURCE_DIR})
-target_link_libraries(device_render PUBLIC prax::gpu_select prax::draw prax::draw_select prax::texture
-                                            prax::image prax::compress
-                                    PRIVATE prax::gpu prax::svg harness_clock pr_warnings)
+target_link_libraries(device_render PUBLIC prax::gpu_select prax::draw prax::texture prax::image prax::compress
+                                    PRIVATE prax::draw_select prax::gpu prax::draw_glyph_bitmap prax::draw_glyph_svg harness_clock
+                                            pr_warnings)
 target_link_libraries(pr_shell PRIVATE device_render)
 target_link_libraries(pr_shell PRIVATE prax::file harness_files)

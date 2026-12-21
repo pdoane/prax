@@ -254,7 +254,10 @@ PrStatus prGpuDeviceLostStatus(const PrGpuDevice* device) {
 }
 
 PrGpuDeviceInfo prGpuDeviceInfo(const PrGpuDevice* device) {
-    return device->infoFn(device);
+    PrGpuDeviceInfo info = device->infoFn(device);
+    if (device->pipelineStateFn == nullptr || device->pipelineWaitFn != nullptr)
+        info.features |= PrGpuFeatureFlag_PipelineWait;
+    return info;
 }
 
 bool prGpuDeviceIsLost(const PrGpuDevice* device) {
@@ -674,8 +677,13 @@ PrStatus prGpuTextureCreateView(PrGpuDevice* device, PrGpuTexture texture, const
     PR_ASSERT(prGpuFormatFamily(of.format) != PrGpuFormatFamily_Planar);
     if (view.format == PrGpuFormat_None)
         view.format = of.format;
+    PrGpuSwizzle swizzle = prGpuFormatSwizzle(view.format);
     PR_ASSERT(view.format == of.format || ((of.usage & PrGpuTextureUsageFlag_SrgbViews) != 0 &&
-        (view.format == prGpuFormatSrgb(of.format) || view.format == prGpuFormatPlain(of.format))));
+        (view.format == prGpuFormatSrgb(of.format) || view.format == prGpuFormatPlain(of.format))) ||
+        (swizzle != PrGpuSwizzle_None && prGpuFormatSwizzle(of.format) == PrGpuSwizzle_None &&
+            view.format == prGpuFormatSwizzled(of.format, swizzle)));
+    if (swizzle != PrGpuSwizzle_None && !prGpuDeviceSupportsFormat(device, view.format, PrGpuTextureUsageFlag_Sampled))
+        return PrStatus_NotSupported;
     return device->textureCreateViewFn(device, texture, &view, out);
 }
 
@@ -958,6 +966,7 @@ PrStatus prGpuPipelineCreateGraphics(PrGpuDevice* device, const PrGpuGraphicsPip
     *out = PrGpuPipeline{};
     PR_ASSERT(desc->formats.colorCount <= kPrGpuMaxColorAttachments && desc->formats.samples >= 1);
     PR_ASSERT(desc->formats.viewCount >= 1);
+    PR_ASSERT(desc->specialization.count <= kPrGpuMaxSpecializationWords);
     const PrGpuShaderEntry* vertex = entryNamed(desc->library, desc->vertex);
     const PrGpuShaderEntry* fragment = desc->fragment.size != 0 ? entryNamed(desc->library, desc->fragment) : nullptr;
     if (vertex == nullptr || (desc->fragment.size != 0 && fragment == nullptr))
@@ -981,12 +990,17 @@ PrStatus prGpuPipelineCreateGraphics(PrGpuDevice* device, const PrGpuGraphicsPip
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
-    return device->graphicsPipelineCreateFn(device, desc, vertex, fragment, out);
+    PrStatus created = device->graphicsPipelineCreateFn(device, desc, vertex, fragment, out);
+    if (created == PrStatus_Ok && device->pipelineCreated != nullptr)
+        device->pipelineCreated(device->pipelineCreatedContext, desc);
+    return created;
 }
 
 PrStatus prGpuPipelineCreateCompute(PrGpuDevice* device, const PrGpuShaderLibrary* library, PrStringView compute,
-        PrStringView name, PrGpuPipeline* out) {
+        const PrGpuSpecialization* PR_NULLABLE specialization, PrStringView name, PrGpuPipeline* out) {
     *out = PrGpuPipeline{};
+    const PrGpuSpecialization none{};
+    PR_ASSERT(specialization == nullptr || specialization->count <= kPrGpuMaxSpecializationWords);
     const PrGpuShaderEntry* entry = entryNamed(library, compute);
     if (entry == nullptr)
         return PrStatus_NotFound;
@@ -995,7 +1009,20 @@ PrStatus prGpuPipelineCreateCompute(PrGpuDevice* device, const PrGpuShaderLibrar
     PrStatus refused = refusal(device);
     if (refused != PrStatus_Ok)
         return refused;
-    return device->computePipelineCreateFn(device, library, entry, name, out);
+    return device->computePipelineCreateFn(device, library, entry, specialization != nullptr ? specialization : &none,
+        name, out);
+}
+
+PrGpuPipelineState prGpuPipelineState(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    PR_ASSERT(pipeline.id != 0);
+    return device->pipelineStateFn != nullptr ? device->pipelineStateFn(device, pipeline) : PrGpuPipelineState_Ready;
+}
+
+PrGpuPipelineState prGpuPipelineWait(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    PR_ASSERT(pipeline.id != 0);
+    if (device->pipelineWaitFn != nullptr && prGpuPipelineState(device, pipeline) == PrGpuPipelineState_Compiling)
+        device->pipelineWaitFn(device, pipeline);
+    return prGpuPipelineState(device, pipeline);
 }
 
 void prGpuPipelineRetain(PrGpuDevice* device, PrGpuPipeline pipeline) {
@@ -1045,6 +1072,7 @@ PrGpuFence prGpuCommandsSubmit(PrGpuCommands* commands) {
 
 void prGpuCommandsCancel(PrGpuCommands* commands) {
     PR_ASSERT(!isDeviceWork(commands));
+    submitDeviceWork(prGpuCommandsDevice(commands));
     commands->cancelFn(commands);
 }
 

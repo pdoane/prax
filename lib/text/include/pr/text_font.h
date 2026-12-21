@@ -13,6 +13,7 @@
 #pragma once
 
 #include "pr/base.h"
+#include "pr/color.h"
 #include "pr/font.h"
 #include "pr/font_set.h"
 #include "pr/locale.h"
@@ -29,6 +30,47 @@ extern "C" {
 // A family list and a style in a font set, and the faces that set its text.
 typedef struct PrTextFont PrTextFont;
 
+// How a palette of a font is chosen.
+enum {
+    PrTextPaletteKind_Normal,   // the font's first palette
+    PrTextPaletteKind_Light,    // the first palette that the font marks for light backgrounds, or else its first
+    PrTextPaletteKind_Dark,     // the first palette that the font marks for dark backgrounds, or else its first
+    PrTextPaletteKind_Index,    // the palette `index`, or the font's first if it has no such palette
+    PrTextPaletteKind_Values,   // the first of the rules that names the font's family, or Normal if none does
+    PrTextPaletteKind_Mix,      // two palettes mixed, entry by entry
+};
+typedef uint8_t PrTextPaletteKind;
+
+// The palette that a rule gives the fonts of a family, as CSS's @font-palette-values does: a base palette (Normal,
+// Light, Dark or Index) and the colors that replace some of its entries, a later color for an entry over an earlier
+// one. A rule that names several families is a rule for each. A family's name matches ASCII case-insensitively.
+typedef struct PrTextPaletteValues {
+    PrStringView family;
+    PrTextPaletteKind base;
+    uint32_t index;                             // Index: the palette
+    const PrFontPaletteColor* PR_NULLABLE colors;
+    uint32_t colorCount;
+} PrTextPaletteValues;
+
+// A choice of palette, or a mix of two.
+typedef struct PrTextPaletteNode {
+    PrTextPaletteKind kind;
+    PrColorSpace space;         // Mix: the space that the colors mix in
+    PrColorHueMethod hue;       // Mix: the way around a hue that they mix
+    uint32_t first;             // Index: the palette; Values: its first rule; Mix: the node of the first palette
+    uint32_t count;             // Values: the number of its rules; Mix: the node of the second palette
+    float amount;               // Mix: the share of the second palette, from 0 to 1
+} PrTextPaletteNode;
+
+// What colors the color glyphs of a text font's fonts: a choice of palette, with the rules that it names. The first
+// node is the choice; a Mix names nodes after it.
+typedef struct PrTextPaletteDesc {
+    const PrTextPaletteNode* nodes;
+    uint32_t nodeCount;
+    const PrTextPaletteValues* PR_NULLABLE values;
+    uint32_t valueCount;
+} PrTextPaletteDesc;
+
 // The description of a text font.
 typedef struct PrTextFontDesc {
     PrFontSet* set;                             // must outlive the text font
@@ -41,6 +83,9 @@ typedef struct PrTextFontDesc {
     // later value for an axis wins over an earlier one.
     const PrFontVariation* PR_NULLABLE variations;
     uint32_t variationCount;
+
+    // What colors the color glyphs of its fonts, or null for each font's first palette.
+    const PrTextPaletteDesc* PR_NULLABLE palette;
 } PrTextFontDesc;
 
 // The match index that means no font, for a text font that has no face with a font.
@@ -91,6 +136,12 @@ uint32_t prTextFontMatch(PrTextFont* font, PrStringView cluster, PrScript script
 // Returns the number of fonts that the text font has matched so far, and the matched font at `index`.
 uint32_t prTextFontMatchCount(const PrTextFont* font);
 const PrFont* prTextFontMatchedFont(const PrTextFont* font, uint32_t index);
+
+// Returns the palette that colors the color glyphs of the matched font at `index`, as the text font's palette chooses
+// it for the family that the font was matched from, or null for the font's first palette. The palette is found once for
+// each matched font, and stays valid until the text font's revision rises. The number of its colors is at most the
+// number of entries of the font's palettes (prFontPaletteEntryCount).
+const PrFontPalette* PR_NULLABLE prTextFontMatchedPalette(PrTextFont* font, uint32_t index);
 
 // Returns the first available face, as a match index. This is the first face of its families whose font has loaded and
 // whose ranges hold U+0020. The strut of a line and font-relative lengths read its metrics. Returns kPrTextMatchNone if

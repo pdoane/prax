@@ -6,3 +6,4 @@ target_link_libraries(invalidation PRIVATE page_host prax::html harness prax::do
                                            pr_warnings)
 target_link_libraries(invalidation PRIVATE prax::text_builtin)
 target_link_libraries(invalidation PRIVATE harness_textures)
+target_link_libraries(invalidation PRIVATE prax::task_select)

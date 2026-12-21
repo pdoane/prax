@@ -1,8 +1,10 @@
-// The context's state, its drawing and its pixels, rendered on the CPU.
+// The context's state, its drawing and its pixels, rendered on the CPU, and on the platform's GPU where a test runs
+// there.
 
 #include "pr/canvas.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_renderer.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/draw_select.h"
 #include "pr/float.h"
 #include "pr/gpu.h"
@@ -24,29 +26,48 @@ using namespace pr;
 
 namespace {
 
-// A context on a memory device. Its pixels read as straight-alpha sRGB bytes.
-struct MemoryCanvas {
-    PrGpuDevice* device = nullptr;
-    PrDrawRenderer* renderer = nullptr;    // the CPU renderer on `device`, which presents the context
-    PrTextureCache* textures = nullptr;    // the cache on `device` that realizes the images that the context draws
-    PrCanvas* handle;
+// Returns the CPU renderer on `device`, which keeps its texels in memory.
+PrDrawRenderer* cpuRenderer(PrGpuDevice* device) {
+    PrDrawExecutor* executor = nullptr;
+    PrDrawRenderer* renderer = nullptr;
+    REQUIRE(prDrawCpuCreate(device, nullptr, &executor) == PrStatus_Ok);
+    REQUIRE(prDrawRendererCreate(executor, nullptr, &renderer) == PrStatus_Ok);
+    return renderer;
+}
 
-    explicit MemoryCanvas(uint32_t width = 100, uint32_t height = 50,
-            PrCanvasSettings settings = prCanvasSettingsDefault()) {
-        REQUIRE(gpuDeviceCreate(PrGpuBackend_Memory, nullptr, &device) == PrStatus_Ok);
+// A context on a device: a memory device unless the test names another. Its pixels read as straight-alpha sRGB bytes. A
+// context on a GPU device draws its pixels in memory with the CPU renderer on the memory device that tests share.
+struct TestCanvas {
+    PrGpuDevice* device = nullptr;
+    PrDrawRenderer* renderer = nullptr;   // the renderer on `device`, which presents the context
+    PrTextureCache* textures = nullptr;   // the cache on `device` that realizes the images that the context draws
+    PrDrawRenderer* rasterizer = nullptr; // the CPU renderer that draws the pixels of a context on a GPU device
+    PrCanvas* handle = nullptr;
+
+    explicit TestCanvas(uint32_t width = 100, uint32_t height = 50,
+            PrCanvasSettings settings = prCanvasSettingsDefault(), PrGpuBackend backend = PrGpuBackend_Memory) {
+        REQUIRE(gpuDeviceCreate(backend, nullptr, &device) == PrStatus_Ok);
         textures = harnessTextureCacheCreate(device);
-        PrDrawCpuOptions cpu = prDrawCpuOptionsDefault();
-        renderer = prDrawCpuCreate(device, &cpu);
+        bool memory = backend == PrGpuBackend_Memory;
+        if (memory) {
+            renderer = cpuRenderer(device);
+        } else {
+            REQUIRE(prDrawRendererCreateForDevice(device, nullptr, &renderer) == PrStatus_Ok);
+            rasterizer = cpuRenderer(harnessMemoryDevice());
+        }
         PrCanvasDesc desc{
             .extent = PrUVec2{width, height},
             .settings = settings,
             .renderer = renderer,
             .textures = textures,
+            .rasterizer = rasterizer,
+            .rasterizerTextures = memory ? nullptr : harnessMemoryTextures(),
         };
         handle = prCanvasCreate(&desc);
     }
-    ~MemoryCanvas() {
+    ~TestCanvas() {
         prCanvasDestroy(handle);
+        prDrawRendererDestroy(rasterizer);
         prDrawRendererDestroy(renderer);
         prTextureCacheDestroy(textures);
         prGpuDeviceDestroy(device);
@@ -82,14 +103,41 @@ struct MemoryCanvas {
         return true;
     }
 
+    // Presents the context, and returns the pixel at (x, y) of the texture that it presents, premultiplied, as
+    // "r,g,b,a".
+    String shown(int32_t x, int32_t y) {
+        PrCanvasPresentation presentation = prCanvasPresent(handle);
+        REQUIRE(presentation.texture != nullptr);
+        PrTextureView view{};
+        prTextureView(presentation.texture, &view);
+        uint8_t bytes[4] = {};
+        gpuTextureRead(device, view.texture, PrGpuAccessFlag_ShaderRead, PrIVec2{x, y}, PrPixels{bytes, 4, {1, 1}});
+        prTextureRelease(presentation.texture);
+        return format("{},{},{},{}", bytes[0], bytes[1], bytes[2], bytes[3]);
+    }
+
     String fillStyle() { return String(prCanvasStyle(handle, PrCanvasStyleRole_Fill).color); }
 };
 
-// Returns true if the build has a renderer that draws on a device, and the run tests on the platform's GPU
-// (harness::gpuTests).
+// A context on a memory device.
+struct MemoryCanvas : TestCanvas {
+    using TestCanvas::TestCanvas;
+};
+
+// A context on the platform's GPU device.
+struct DeviceCanvas : TestCanvas {
+    explicit DeviceCanvas(uint32_t width = 8, uint32_t height = 8,
+            PrCanvasSettings settings = prCanvasSettingsDefault()) :
+            TestCanvas(width, height, settings, PrGpuBackend_Default) {}
+};
+
+// Returns true if the build has lib/draw's GPU executor, and the run tests on the platform's GPU (harness::gpuTests).
 bool deviceRenderers() {
-    return gpuTests() && (prBackendIsBuilt(prDrawRendererSelectInterface(), PrDrawRendererBackend_Fragment) ||
-        prBackendIsBuilt(prDrawRendererSelectInterface(), PrDrawRendererBackend_Triangles));
+#if defined(PR_CANVAS_TESTS_DRAW_GPU)
+    return gpuTests();
+#else
+    return false;
+#endif
 }
 
 } // namespace
@@ -389,118 +437,88 @@ TEST_CASE("isPointInStroke tests the stroke at the line width") {
     CHECK(!prCanvasIsPointInStroke(canvas.handle, nullptr, 50, 31));
 }
 
-TEST_CASE("a bitmap on a device is drawn by the renderer that presents it there, and reads back what it drew" *
+TEST_CASE("a bitmap on a device is drawn there by the renderer that presents it, and a read replays its drawing" *
         doctest::skip(!deviceRenderers())) {
-    PrGpuDevice* device = nullptr;
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
-    PrDrawRenderer* renderer = nullptr;
-    REQUIRE(prDrawRendererCreate(PrDrawRendererBackend_Default, device, nullptr, &renderer) == PrStatus_Ok);
-    PrCanvasDesc desc{.extent = PrUVec2{8, 8}, .settings = prCanvasSettingsDefault(), .renderer = renderer};
-    PrCanvas* canvas = prCanvasCreate(&desc);
-    prCanvasSetStyleColor(canvas, PrCanvasStyleRole_Fill, "#f00");
-    prCanvasFillRect(canvas, 0, 0, 4, 8);
-
-    // The renderer draws the recording into the bitmap as it prepares the frame that presents it.
-    PrCanvasPresentation presentation = prCanvasPresent(canvas, PrDrawSampling_Nearest);
-    REQUIRE(presentation.painter.paint != nullptr);
-    PrDrawList* list = prDrawListCreate();
-    presentation.painter.paint(presentation.painter.context, PrVec2{8, 8}, list);
-    prDrawListFreeze(list);
-    PrGpuTexture target{};
-    PrGpuTextureDesc targetDesc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_Rgba8), PrUVec2{8, 8},
-        PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
-    REQUIRE(prGpuTextureCreate(device, &targetDesc, &target) == PrStatus_Ok);
-    PrDrawFrame* frame = prDrawFrameCreate(renderer);
-    PrGpuCommands* commands = nullptr;
-    REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
-    PrDrawTarget into{.extent = PrUVec2{8, 8}, .format = PrPixelFormat_Rgba8, .commands = commands};
-    REQUIRE(prDrawFramePrepare(frame, list, &into) == PrStatus_Ok);
-    PrGpuSubresources all{};
-    prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_ColorAttachment);
-    PrGpuPassDesc pass = prGpuPassDescColor(target, PrGpuLoad_Clear, PrColor{0, 0, 0, 0});
-    PrGpuPass* encoder = prGpuPassBegin(commands, &pass);
-    prDrawFrameRender(frame, encoder, PrIVec2{0, 0});
-    prGpuPassEnd(encoder);
-    prGpuCommandsTextureBarrier(commands, target, all, PrGpuAccessFlag_ColorAttachment, PrGpuAccessFlag_ShaderRead);
-    gpuSubmitAndWait(commands);
-    uint8_t shown[8 * 8 * 4] = {};
-    gpuTextureRead(device, target, PrGpuAccessFlag_ShaderRead, PrIVec2{0, 0}, PrPixels{shown, 8 * 4, {8, 8}});
-    CHECK(shown[(1 * 8 + 1) * 4 + 0] == 255);
-    CHECK(shown[(1 * 8 + 1) * 4 + 3] == 255);
-    CHECK(shown[(1 * 8 + 6) * 4 + 3] == 0);
-
-    // A read returns what the presenting renderer drew into the bitmap.
-    uint8_t read[4] = {};
-    PrCanvasImageData data{
-        .extent = PrUVec2{1, 1},
-        .format = PrCanvasPixelFormat_RgbaUnorm8,
-        .colorSpace = PrColorSpace_Srgb,
-    };
-    prCanvasGetImageData(canvas, PrIVec2{1, 1}, &data, read);
-    CHECK(read[0] == 255);
-    CHECK(read[3] == 255);
-
-    prDrawFrameDestroy(frame);
-    prDrawListRelease(list);
-    prLayoutPainterRelease(presentation.painter);
-    prCanvasDestroy(canvas);
-    prGpuTextureRelease(device, target);
-    prDrawRendererDestroy(renderer);
-    prGpuDeviceDestroy(device);
+    DeviceCanvas canvas;
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "#f00");
+    prCanvasFillRect(canvas.handle, 0, 0, 4, 8);
+    CHECK(canvas.shown(1, 1) == "255,0,0,255");
+    CHECK(canvas.shown(6, 1) == "0,0,0,0");
+    CHECK(canvas.pixel(1, 1) == "255,0,0,255");
+    CHECK(canvas.pixel(6, 1) == "0,0,0,0");
 }
 
-TEST_CASE("a bitmap on a device reads back what the context drew before any presentation, which draws it no more" *
+TEST_CASE("an image that a bitmap on a device draws is drawn there and in memory, each from its own device's texture" *
         doctest::skip(!deviceRenderers())) {
-    PrGpuDevice* device = nullptr;
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) == PrStatus_Ok);
-    PrDrawRenderer* renderer = nullptr;
-    REQUIRE(prDrawRendererCreate(PrDrawRendererBackend_Default, device, nullptr, &renderer) == PrStatus_Ok);
-    PrCanvasDesc desc{.extent = PrUVec2{8, 8}, .settings = prCanvasSettingsDefault(), .renderer = renderer};
-    PrCanvas* canvas = prCanvasCreate(&desc);
+    // A 2 by 1 image: green, then blue.
+    uint8_t texels[] = {0, 255, 0, 255, 0, 0, 255, 255};
+    PrTextureDesc desc = prTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{2, 1}, PrTextureAlpha_None);
+    const PrTextureSource* image = prTextureSourceCreatePixels(&desc, PrPixelView{texels, 8, {2, 1}});
+    DeviceCanvas canvas;
+    prCanvasSetImageSmoothingEnabled(canvas.handle, false);
+    PrCanvasImageSource from{.image = image, .extent = PrVec2{2, 1}, .originClean = true};
+    prCanvasDrawImage(canvas.handle, &from, 0, 0, 2, 1, 0, 0, 8, 4);
+    CHECK(canvas.shown(1, 1) == "0,255,0,255");
+    CHECK(canvas.shown(6, 1) == "0,0,255,255");
+    CHECK(canvas.pixel(1, 1) == "0,255,0,255");
+    CHECK(canvas.pixel(6, 1) == "0,0,255,255");
+    // The image draws again on both devices after a read.
+    prCanvasDrawImage(canvas.handle, &from, 0, 0, 2, 1, 0, 4, 8, 4);
+    CHECK(canvas.pixel(1, 5) == "0,255,0,255");
+    CHECK(canvas.shown(6, 5) == "0,0,255,255");
+    prTextureSourceRelease(image);
+}
+
+TEST_CASE("a bitmap on a device draws each recording once, whether a read or a presentation comes first" *
+        doctest::skip(!deviceRenderers())) {
+    DeviceCanvas canvas;
+    auto halfOpaque = [](const String& pixel) { return pixel == "0,0,128,128" || pixel == "0,0,127,127"; };
+    // A half-opaque fill, which would be more opaque if it drew twice.
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "rgba(0, 0, 255, 0.5)");
+    prCanvasFillRect(canvas.handle, 0, 0, 8, 8);
+    CHECK(canvas.near(1, 1, 0, 0, 255, 128));
+    CHECK(halfOpaque(canvas.shown(1, 1)));
+    CHECK(halfOpaque(canvas.shown(1, 1)));
+    CHECK(canvas.near(1, 1, 0, 0, 255, 128));
+
+    // A write follows the drawing before it.
+    prCanvasFillRect(canvas.handle, 0, 0, 8, 8);
     PrCanvasImageData data{
         .extent = PrUVec2{1, 1},
         .format = PrCanvasPixelFormat_RgbaUnorm8,
         .colorSpace = PrColorSpace_Srgb,
     };
-    auto alphaAt = [&](int32_t x, int32_t y) {
-        uint8_t read[4] = {};
-        prCanvasGetImageData(canvas, PrIVec2{x, y}, &data, read);
-        return int(read[3]);
-    };
-    auto halfOpaque = [](int alpha) { return alpha >= 127 && alpha <= 129; };
-    // A half-opaque fill, which would be more opaque if it drew twice.
-    prCanvasSetStyleColor(canvas, PrCanvasStyleRole_Fill, "rgba(0, 0, 255, 0.5)");
-    prCanvasFillRect(canvas, 0, 0, 8, 8);
-    CHECK(halfOpaque(alphaAt(1, 1)));
-
-    // The presenting renderer draws the bitmap that the read drew into, and none of what the read drew again.
-    PrCanvasPresentation presentation = prCanvasPresent(canvas, PrDrawSampling_Nearest);
-    REQUIRE(presentation.painter.paint != nullptr);
-    PrDrawList* list = prDrawListCreate();
-    presentation.painter.paint(presentation.painter.context, PrVec2{8, 8}, list);
-    prDrawListFreeze(list);
-    PrDrawFrame* frame = prDrawFrameCreate(renderer);
-    PrGpuCommands* commands = nullptr;
-    REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
-    PrDrawTarget into{.extent = PrUVec2{8, 8}, .format = PrPixelFormat_Rgba8, .commands = commands};
-    REQUIRE(prDrawFramePrepare(frame, list, &into) == PrStatus_Ok);
-    gpuSubmitAndWait(commands);
-    CHECK(halfOpaque(alphaAt(1, 1)));
-
-    // A write follows the drawing before it, which the write's read draws first.
-    prCanvasFillRect(canvas, 0, 0, 8, 8);
     uint8_t red[4] = {255, 0, 0, 255};
-    prCanvasPutImageData(canvas, &data, red, PrIVec2{2, 2}, 0, 0, 1, 1);
-    uint8_t read[4] = {};
-    prCanvasGetImageData(canvas, PrIVec2{2, 2}, &data, read);
-    CHECK(read[0] == 255);
-    CHECK(read[3] == 255);
-    CHECK(alphaAt(1, 1) > 128 + 32);
+    prCanvasPutImageData(canvas.handle, &data, red, PrIVec2{2, 2}, 0, 0, 1, 1);
+    CHECK(canvas.pixel(2, 2) == "255,0,0,255");
+    CHECK(canvas.near(1, 1, 0, 0, 255, 191));
+    CHECK(canvas.shown(2, 2) == "255,0,0,255");
+}
 
-    prDrawFrameDestroy(frame);
-    prDrawListRelease(list);
-    prLayoutPainterRelease(presentation.painter);
-    prCanvasDestroy(canvas);
-    prDrawRendererDestroy(renderer);
-    prGpuDeviceDestroy(device);
+TEST_CASE("a bitmap on a device that keeps more drawing than a read should replay draws in memory, and shows it" *
+        doctest::skip(!deviceRenderers())) {
+    DeviceCanvas canvas;
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "#00f");
+    // Each presentation makes a segment, and none covers the bitmap, so each is kept for a read until there are too
+    // many, and the context then draws in memory.
+    for (uint32_t i = 0; i < 300; ++i) {
+        prCanvasFillRect(canvas.handle, 0, 0, 1, 1);
+        prTextureRelease(prCanvasPresent(canvas.handle).texture);
+    }
+    prCanvasFillRect(canvas.handle, 4, 4, 2, 2);
+    CHECK(canvas.shown(4, 4) == "0,0,255,255");
+    CHECK(canvas.shown(0, 0) == "0,0,255,255");
+    CHECK(canvas.pixel(4, 4) == "0,0,255,255");
+    CHECK(canvas.pixel(2, 2) == "0,0,0,0");
+}
+
+TEST_CASE("a context to be read frequently draws in memory, and shows what it drew" * doctest::skip(!deviceRenderers())) {
+    PrCanvasSettings settings = prCanvasSettingsDefault();
+    settings.willReadFrequently = true;
+    DeviceCanvas canvas(8, 8, settings);
+    prCanvasSetStyleColor(canvas.handle, PrCanvasStyleRole_Fill, "#0f0");
+    prCanvasFillRect(canvas.handle, 0, 0, 4, 8);
+    CHECK(canvas.pixel(1, 1) == "0,255,0,255");
+    CHECK(canvas.shown(1, 1) == "0,255,0,255");
+    CHECK(canvas.shown(6, 1) == "0,0,0,0");
 }

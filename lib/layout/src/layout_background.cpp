@@ -8,7 +8,6 @@
 
 #include "pr/alloc.h"
 #include "pr/draw_filter.h"
-#include "pr/draw_list.h"
 #include "pr/float.h"
 #include "pr/geom.h"
 #include "pr/hash.h"
@@ -480,10 +479,11 @@ void gradientFill(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutGr
     out->stops = resolved.stops;
 }
 
-// Records `fill` into `list`, with its rect's edges as `edges` says.
-void drawFill(const LayoutBackgroundFill& fill, PrDrawEdges edges, PrDrawList* list) {
+// Records `fill` into `recorder`, with its rect's edges as `edges` says.
+void drawFill(const LayoutBackgroundFill& fill, PrDrawEdges edges, PrDrawRecorder* recorder) {
+    PrDrawGeometry rect = prDrawGeometryRect(fill.rect);
     if (fill.brushed || prFloat16ToFloat(fill.color.a) > 0)
-        prDrawListRect(list, fill.rect, layoutBackgroundFillPaint(fill, edges));
+        prDrawShape(recorder, rect, layoutBackgroundFillPaint(fill, edges));
 }
 
 // What identifies a painter's drawing, as its bytes are hashed.
@@ -517,12 +517,12 @@ void makeRoom(const RawArray<Entry>& entries, uint32_t paint, Erase erase) {
 // Returns what `painter` draws at `extent`, with a reference for the caller: the drawing that the tree keeps, if it
 // keeps one that the painter would draw again, or a new one. A new drawing that awaits textures is waited for, as an
 // image is. Sets `*kept` if the tree keeps the drawing that it returns.
-PrDrawList* paintedDrawing(LayoutTextures* PR_NULLABLE textures, const PrLayoutPainter& painter, PrVec2 extent, bool* kept) {
+const PrDrawPicture* paintedDrawing(LayoutTextures* textures, const PrLayoutPainter& painter, PrVec2 extent, bool* kept) {
     *kept = false;
-    LayoutPainterDrawings* drawings = textures != nullptr ? &textures->drawings : nullptr;
-    bool keeps = drawings != nullptr && !drawings->bypass && painter.retain != nullptr && painter.release != nullptr;
+    LayoutPainterDrawings* drawings = &textures->drawings;
+    bool keeps = !drawings->bypass && painter.retain != nullptr && painter.release != nullptr;
     uint64_t generation = 0;
-    if (textures != nullptr && textures->cache != nullptr)
+    if (textures->cache != nullptr)
         generation = prTextureCacheGeneration(textures->cache);
     uint32_t hash = drawingHash(painter, extent);
     if (keeps) {
@@ -534,31 +534,29 @@ PrDrawList* paintedDrawing(LayoutTextures* PR_NULLABLE textures, const PrLayoutP
         if (at != kHashMissing && drawings->entries.data[at].generation == generation) {
             LayoutPainterDrawing& found = drawings->entries.data[at];
             found.used = drawings->paint;
-            prDrawListRetain(found.list);
+            prDrawPictureRetain(found.picture);
             *kept = true;
-            return found.list;
+            return found.picture;
         }
         // A drawing of another generation draws the textures of another device.
         if (at != kHashMissing)
             layoutPainterDrawingsErase(drawings, at);
     }
-    PrDrawList* drawn = prDrawListCreate();
-    uint64_t arrivals = layoutTexturesArrivals(textures);
-    if (drawings != nullptr)
-        drawings->drewRoot = false;
-    painter.paint(painter.context, extent, drawn);
-    prDrawListFreeze(drawn);
-    bool whole = layoutTexturesAwait(textures, drawn, arrivals);
-    if (!keeps || !whole || drawings->drewRoot)
+    PrDrawRecorder* recorder = layoutRecorderBegin(textures);
+    drawings->drewRoot = false;
+    painter.paint(painter.context, extent, recorder);
+    const PrDrawPicture* drawn = layoutRecorderFinish(textures, recorder);
+    layoutTexturesAwait(textures, drawn);
+    if (!keeps || drawings->drewRoot)
         return drawn;
     makeRoom(drawings->entries, drawings->paint, [&](uint32_t i) { layoutPainterDrawingsErase(drawings, i); });
     prLayoutPainterRetain(painter);
-    prDrawListRetain(drawn);
+    prDrawPictureRetain(drawn);
     drawings->index.insert(hash, drawings->entries.count);
     drawings->entries.push(LayoutPainterDrawing{
         .painter = painter,
         .extent = extent,
-        .list = drawn,
+        .picture = drawn,
         .generation = generation,
         .hash = hash,
         .used = drawings->paint,
@@ -574,16 +572,16 @@ PrDrawSampling samplingOf(const PrLayoutBackgroundLayer& layer) {
     return PrDrawSampling_Nearest;
 }
 
-// Returns a list that draws `fade` over the rectangle from the origin to `size` (css-images-4/#cross-fade-painting):
-// each item's image stretched over it and added in at its weight. The list is a source, which a backend renders into a
-// layer of its own that starts transparent (PrDrawSourceKind_List), so the layer holds the weighted sum of the images'
+// Returns a picture that draws `fade` over the rectangle from the origin to `size` (css-images-4/#cross-fade-painting):
+// each item's image stretched over it and added in at its weight. The picture is a source, which a renderer renders as
+// an image that starts transparent (PrDrawSourceKind_Picture), so the image holds the weighted sum of the images'
 // premultiplied pixels. The weights sum to at most one, so the sum's alpha is at most one. An unfiltered gradient,
 // which a solid color is, draws as a fill of its own, at its weight, so that its colors reach the sum unrounded. An
 // image whose texture has not arrived adds nothing.
-PrDrawList* crossFadeList(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
+const PrDrawPicture* crossFadePicture(LayoutTextures* textures, const LayoutCompounds* PR_NULLABLE compounds,
         const PrLayoutCrossFade& fade, PrVec2 size) {
     PrRect own{0, 0, size.x, size.y};
-    PrDrawList* list = prDrawListCreate();
+    PrDrawRecorder* recorder = layoutRecorderBegin(textures);
     for (uint32_t i = 0; i < fade.itemCount; ++i) {
         const PrLayoutCrossFadeItem& item = fade.items[i];
         if (!(item.weight > 0))
@@ -593,11 +591,11 @@ PrDrawList* crossFadeList(LayoutTextures* PR_NULLABLE textures, const LayoutComp
             gradientFill(compounds, item.image.gradient, own, own, PrDrawBlendMode_Normal, PrDrawComposite_Lighter, &fill);
             fill.brush.opacity *= item.weight;
             fill.color.a = prFloat16FromFloat(prFloat16ToFloat(fill.color.a) * item.weight);
-            drawFill(fill, PrDrawEdges_Antialiased, list);
+            drawFill(fill, PrDrawEdges_Antialiased, recorder);
             layoutBackgroundFillReset(&fill);
             continue;
         }
-        PrDrawList* drawn = nullptr;
+        const PrDrawPicture* drawn = nullptr;
         PrDrawSampling sampling = PrDrawSampling_Linear;
         PrDrawSource source = layoutImageSource(textures, compounds, item.image, size, &drawn, &sampling);
         if (prDrawSourceIsValid(source)) {
@@ -606,32 +604,32 @@ PrDrawList* crossFadeList(LayoutTextures* PR_NULLABLE textures, const LayoutComp
             brush.image.tiles.flags = PrDrawTileFlag_Clamped;
             if (item.image.kind == PrLayoutImageKind_Image && item.image.filterCount == 0)
                 brush.image.limit = item.image.limit;
-            prDrawListRect(list, own, {.brush = &brush, .composite = PrDrawComposite_Lighter});
+            prDrawShape(recorder, prDrawGeometryRect(own), {.brush = &brush, .composite = PrDrawComposite_Lighter});
         }
-        prDrawListRelease(drawn);
+        prDrawPictureRelease(drawn);
     }
-    return list;
+    return layoutRecorderFinish(textures, recorder);
 }
 
 // Returns the source of a layer's image drawn at `size`, before its filter list, and writes the sampling that draws it
-// to `sampling`. A list that the source reads may be written to `drawn`, which the caller releases. The list that
-// records the source holds its texture or list.
+// to `sampling`. A picture that the source reads may be written to `drawn`, which the caller releases. The picture that
+// records the source holds its texture or picture.
 //
 // An image is asked for at the detail that `size` shows in target pixels, as a replaced element's image is, so a large
 // image drawn small realizes a preview of about that size. A smooth image asks for mip levels, which the cache makes
 // where `size` minifies it (PrTextureCacheFlag_Levels), and is sampled from them if it has them, as a replaced
 // element's image is.
-PrDrawSource unfilteredSource(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
-        const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* PR_NULLABLE* PR_NONNULL drawn,
+PrDrawSource unfilteredSource(LayoutTextures* textures, const LayoutCompounds* PR_NULLABLE compounds,
+        const PrLayoutBackgroundLayer& layer, PrVec2 size, const PrDrawPicture* PR_NULLABLE* PR_NONNULL drawn,
         PrDrawSampling* sampling) {
     PrRect own{0, 0, size.x, size.y};
     *sampling = samplingOf(layer);
     switch (layer.kind) {
         case PrLayoutImageKind_Image: {
-            // An image whose texture has not arrived draws nothing.
+            // An image draws its texture, which draws nothing until it arrives.
             const PrTextureDesc& desc = *prTextureSourceDesc(layer.image);
             PrUVec2 texels = desc.extent;
-            float ratio = textures != nullptr && textures->pixelRatio > 0 ? textures->pixelRatio : 1;
+            float ratio = textures->pixelRatio > 0 ? textures->pixelRatio : 1;
             PrVec2 shownPixels{size.x * ratio, size.y * ratio};
             bool smooth = layer.rendering == PrLayoutImageRendering_Auto;
             PrTextureCacheAsk ask = prTextureCacheAskEncoded(smooth ? PrTextureCacheFlag_Levels : 0);
@@ -639,44 +637,48 @@ PrDrawSource unfilteredSource(LayoutTextures* PR_NULLABLE textures, const Layout
             const PrTexture* texture = nullptr;
             if (!layoutTextureOf(textures, layer.image, ask, true, nullptr, &texture))
                 return PrDrawSource{};
-            PrTextureView view{};
-            prTextureView(texture, &view);
-            // The list that records the source holds the texture.
+            // The picture that records the source holds the texture. A smooth image samples the mip levels that the
+            // cache makes where the image is minified.
             prTextureRelease(texture);
-            if (!layer.upright || desc.orientation == 0) {
-                if (smooth && view.levelCount > 1)
-                    *sampling = PrDrawSampling_Mipmap;
+            if (smooth)
+                *sampling = PrDrawSampling_Mipmap;
+            if (!layer.upright || desc.orientation == 0)
                 return prDrawSourceTexture(texture, PrRect{0, 0, float(texels.x), float(texels.y)}, 0);
-            }
-            // If the orientation turns or mirrors the image, the image is drawn upright into a list of its displayed
-            // size, at one texel to the px. Every use of the source reads that list.
+            // If the orientation turns or mirrors the image, the image is drawn upright into a picture of its displayed
+            // size, at one texel to the px. Every use of the source reads that picture.
             PrUVec2 shown = prTextureDescDisplayedExtent(&desc);
             PrRect displayed{0, 0, float(shown.x), float(shown.y)};
             PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, displayed, desc.orientation), displayed,
                 samplingOf(layer));
-            prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
-            *drawn = prDrawListCreate();
-            prDrawListRect(*drawn, displayed, {.brush = &brush});
-            return prDrawSourceList(*drawn, displayed);
+            PrRect extent{0, 0, float(desc.extent.x), float(desc.extent.y)};
+            prDrawBrushImageUpright(&brush, desc.orientation, extent);
+            PrDrawRecorder* recorder = layoutRecorderBegin(textures);
+            PrDrawGeometry rect = prDrawGeometryRect(displayed);
+            prDrawShape(recorder, rect, {.brush = &brush});
+            *drawn = layoutRecorderFinish(textures, recorder);
+            *sampling = samplingOf(layer);
+            return prDrawSourcePicture(*drawn, displayed);
         }
-        case PrLayoutImageKind_List: {
+        case PrLayoutImageKind_Picture: {
             float width = hasWidth(layer.natural) ? prLayoutUnitToPx(layer.natural.width) : size.x;
             float height = hasHeight(layer.natural) ? prLayoutUnitToPx(layer.natural.height) : size.y;
-            return prDrawSourceList(layer.list, PrRect{0, 0, width, height});
+            return prDrawSourcePicture(layer.picture, PrRect{0, 0, width, height});
         }
         case PrLayoutImageKind_Painter: {
             // A painter draws at the size that it is shown at, rather than being scaled to it.
             bool kept = false;
             *drawn = paintedDrawing(textures, layer.painter, size, &kept);
-            return prDrawSourceList(*drawn, own);
+            return prDrawSourcePicture(*drawn, own);
         }
         case PrLayoutImageKind_CrossFade:
-            *drawn = crossFadeList(textures, compounds, layer.crossFade, size);
-            return prDrawSourceList(*drawn, own);
-        default:
-            *drawn = prDrawListCreate();
-            layoutBackgroundDrawGradient(compounds, layer.gradient, own, own, PrDrawEdges_Antialiased, *drawn);
-            return prDrawSourceList(*drawn, own);
+            *drawn = crossFadePicture(textures, compounds, layer.crossFade, size);
+            return prDrawSourcePicture(*drawn, own);
+        default: {
+            PrDrawRecorder* recorder = layoutRecorderBegin(textures);
+            layoutBackgroundDrawGradient(compounds, layer.gradient, own, own, PrDrawEdges_Antialiased, recorder);
+            *drawn = layoutRecorderFinish(textures, recorder);
+            return prDrawSourcePicture(*drawn, own);
+        }
     }
 }
 
@@ -698,11 +700,10 @@ const PrDrawFilter* PR_NULLABLE imageFilterOf(const PrLayoutBackgroundLayer& lay
         const PrLayoutSourceFunctions* functions = f.source.functions;
         if (functions == nullptr || functions->filter == nullptr)
             continue;
-        PrLayoutSourceFilter result{.result = at};
-        hidden = !functions->filter(f.source.context, own, own, at, builder, &result);
-        at = result.result;
-        if (result.region.right > result.region.left && result.region.bottom > result.region.top)
-            region = prRectIntersect(own, result.region);
+        PrRect made{};
+        hidden = !layoutSourceFilterAppend(f.source, own, own, builder, &at, &made);
+        if (made.right > made.left && made.bottom > made.top)
+            region = prRectIntersect(own, made);
     }
     // A list whose items added no node filters as the identity.
     if (at == PrDrawFilterInput_Source) {
@@ -723,9 +724,9 @@ bool isEmpty(PrRect r) {
 }
 
 // Adds `ask` for `image` to the asks that the tree waits for, unless it is already among them. The caller passes an ask
-// whose version has not arrived. `arrivals` is the cache's count of arrivals before the ask was made.
+// whose version has not arrived.
 void waitFor(LayoutTextures& textures, const PrTextureSource* image, PrTextureCacheAsk ask, bool plays,
-        const PrTextureTimeline* PR_NULLABLE timeline, uint64_t arrivals) {
+        const PrTextureTimeline* PR_NULLABLE timeline) {
     RawArray<LayoutTextureAsk>& waiting = textures.waiting;
     PrTextureTimeline on = timeline != nullptr ? *timeline : PrTextureTimeline{};
     for (uint32_t i = 0; i < waiting.count; ++i) {
@@ -737,8 +738,6 @@ void waitFor(LayoutTextures& textures, const PrTextureSource* image, PrTextureCa
                 other.detail == ask.detail)
             return;
     }
-    if (waiting.count == 0)
-        textures.arrivals = arrivals;
     prTextureSourceRetain(image);
     waiting.push(LayoutTextureAsk{image, ask, plays, on});
 }
@@ -801,7 +800,7 @@ bool placeLayer(const LayoutCompounds* compounds, const PrLayoutBackgroundLayer&
 
 // Records a layer's image, drawn from `source` with `sampling`, where `at` places it.
 void drawPlaced(const PrLayoutBackgroundLayer& layer, const LayerPlacement& at, PrDrawSource source,
-        PrDrawSampling sampling, PrDrawList* list) {
+        PrDrawSampling sampling, PrDrawRecorder* recorder) {
     PrDrawBrush brush = prDrawBrushImage(source, at.tile, sampling);
     brush.image.tiles.spacing = at.spacing;
     // An axis that does not repeat pads its edge texels, so that a pixel that the tile's edge covers in part samples
@@ -812,7 +811,8 @@ void drawPlaced(const PrLayoutBackgroundLayer& layer, const LayerPlacement& at, 
     brush.image.tiles.flags = PrDrawTileFlag_Clamped;
     if (layer.kind == PrLayoutImageKind_Image && layer.filterCount == 0)
         brush.image.limit = layer.limit;
-    prDrawListRect(list, at.rect,
+    PrDrawGeometry rect = prDrawGeometryRect(at.rect);
+    prDrawShape(recorder, rect,
         {.brush = &brush, .composite = layer.composite, .blendMode = layer.blendMode, .edges = PrDrawEdges_Snapped});
 }
 
@@ -828,37 +828,37 @@ bool placedFill(const LayoutCompounds* compounds, const PrLayoutBackgroundLayer&
     return true;
 }
 
-// Records one layer. Returns true if it drew. A layer whose image has not arrived draws nothing.
-bool paintLayer(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* compounds,
-        const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes, PrDrawList* list) {
+// Records one layer. Returns true if it drew. A layer whose image has no texture draws nothing.
+bool paintLayer(LayoutTextures* textures, const LayoutCompounds* compounds, const PrLayoutBackgroundLayer& layer,
+        const LayoutBackgroundBoxes& boxes, PrDrawRecorder* recorder) {
     LayerPlacement at{};
     if (!placeLayer(compounds, layer, boxes, &at))
         return false;
     LayoutBackgroundFill fill{};
     if (placedFill(compounds, layer, at, &fill)) {
-        drawFill(fill, PrDrawEdges_Snapped, list);
+        drawFill(fill, PrDrawEdges_Snapped, recorder);
         layoutBackgroundFillReset(&fill);
         return true;
     }
-    PrDrawList* drawn = nullptr;
+    const PrDrawPicture* drawn = nullptr;
     PrDrawSampling sampling = PrDrawSampling_Linear;
     PrDrawSource source = layoutImageSource(textures, compounds, layer, at.size, &drawn, &sampling);
     if (!prDrawSourceIsValid(source)) {
-        prDrawListRelease(drawn);
+        prDrawPictureRelease(drawn);
         return false;
     }
-    drawPlaced(layer, at, source, sampling, list);
-    prDrawListRelease(drawn);
+    drawPlaced(layer, at, source, sampling, recorder);
+    prDrawPictureRelease(drawn);
     return true;
 }
 
-// Returns the list of a layer whose image a painter draws, placed at `at`, with a reference for the caller. The list is
-// the one that the tree keeps for the same drawing placed in the same way, if the painter's drawing is kept, so that
-// its id stays the same from paint to paint. `rounded` clips the layer to the curve of its clip box.
-PrDrawList* placedList(LayoutTextures& textures, const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes,
-        const LayerPlacement& at, bool rounded) {
+// Returns the picture of a layer whose image a painter draws, placed at `at`, with a reference for the caller. The
+// picture is the one that the tree keeps for the same drawing placed in the same way, if the painter's drawing is kept,
+// so that its id stays the same from paint to paint. `rounded` clips the layer to the curve of its clip box.
+const PrDrawPicture* placedPicture(LayoutTextures& textures, const PrLayoutBackgroundLayer& layer,
+        const LayoutBackgroundBoxes& boxes, const LayerPlacement& at, bool rounded) {
     bool kept = false;
-    PrDrawList* drawing = paintedDrawing(&textures, layer.painter, at.size, &kept);
+    const PrDrawPicture* drawing = paintedDrawing(&textures, layer.painter, at.size, &kept);
     PrDrawSampling sampling = samplingOf(layer);
     LayoutPlacedKey key{
         .drawing = drawing,
@@ -886,25 +886,29 @@ PrDrawList* placedList(LayoutTextures& textures, const PrLayoutBackgroundLayer& 
     if (found != kHashMissing) {
         LayoutPlacedDrawing& p = drawings.placed.data[found];
         p.used = drawings.paint;
-        prDrawListRelease(drawing);
-        prDrawListRetain(p.list);
-        return p.list;
+        prDrawPictureRelease(drawing);
+        prDrawPictureRetain(p.picture);
+        return p.picture;
     }
-    PrDrawList* list = prDrawListCreate();
+    PrDrawRecorder* recorder = layoutRecorderBegin(&textures);
+    PrDrawClip clip{
+        .geometry = prDrawGeometryCornerRect(boxes.shapes[prLayoutBackgroundClipBox(layer.clip)]),
+        .edges = PrDrawEdges_Snapped,
+    };
     if (rounded)
-        prDrawListPushClipCornerRect(list, boxes.shapes[prLayoutBackgroundClipBox(layer.clip)], PrDrawEdges_Snapped);
-    drawPlaced(layer, at, prDrawSourceList(drawing, PrRect{0, 0, at.size.x, at.size.y}), sampling, list);
+        prDrawPushClip(recorder, clip);
+    drawPlaced(layer, at, prDrawSourcePicture(drawing, PrRect{0, 0, at.size.x, at.size.y}), sampling, recorder);
     if (rounded)
-        prDrawListPopClip(list);
-    prDrawListRelease(drawing);
-    prDrawListFreeze(list);
+        prDrawPop(recorder);
+    prDrawPictureRelease(drawing);
+    const PrDrawPicture* picture = layoutRecorderFinish(&textures, recorder);
     if (!kept)
-        return list;
+        return picture;
     makeRoom(drawings.placed, drawings.paint, [&](uint32_t i) { layoutPainterDrawingsErasePlaced(&drawings, i); });
-    prDrawListRetain(list);
+    prDrawPictureRetain(picture);
     drawings.placedIndex.insert(hash, drawings.placed.count);
-    drawings.placed.push(LayoutPlacedDrawing{.key = key, .list = list, .hash = hash, .used = drawings.paint});
-    return list;
+    drawings.placed.push(LayoutPlacedDrawing{.key = key, .picture = picture, .hash = hash, .used = drawings.paint});
+    return picture;
 }
 
 } // namespace
@@ -1007,11 +1011,16 @@ void layoutBackgroundCountLayers(LayoutCompounds* compounds, const PrLayoutBackg
 }
 
 void layoutBackgroundDrawGradient(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutGradient& g, PrRect box,
-        PrRect rect, PrDrawEdges edges, PrDrawList* list) {
+        PrRect rect, PrDrawEdges edges, PrDrawRecorder* recorder) {
     LayoutBackgroundFill fill{};
-    gradientFill(compounds, g, box, rect, PrDrawBlendMode_Normal, PrDrawComposite_SourceOver, &fill);
-    drawFill(fill, edges, list);
+    layoutBackgroundGradientFill(compounds, g, box, rect, &fill);
+    drawFill(fill, edges, recorder);
     layoutBackgroundFillReset(&fill);
+}
+
+void layoutBackgroundGradientFill(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutGradient& g, PrRect box,
+        PrRect rect, LayoutBackgroundFill* out) {
+    gradientFill(compounds, g, box, rect, PrDrawBlendMode_Normal, PrDrawComposite_SourceOver, out);
 }
 
 PrDrawPaint layoutBackgroundFillPaint(const LayoutBackgroundFill& fill, PrDrawEdges edges) {
@@ -1077,62 +1086,81 @@ PrVec2 layoutBackgroundTileSize(const LayoutCompounds* compounds, const PrLayout
     return size;
 }
 
-bool layoutBackgroundPaintLayer(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* compounds,
-        const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes, PrDrawList* list) {
+bool layoutBackgroundPaintLayer(LayoutTextures* textures, const LayoutCompounds* compounds,
+        const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes, PrDrawRecorder* recorder) {
     if (!boxes.rounded || !isEmpty(boxes.area))
-        return paintLayer(textures, compounds, layer, boxes, list);
+        return paintLayer(textures, compounds, layer, boxes, recorder);
     // The layer is clipped to the curve of its box as well as to the box. The clip is recorded whether or not the layer
     // paints, so the layer counts as recorded.
-    prDrawListPushClipCornerRect(list, boxes.shapes[prLayoutBackgroundClipBox(layer.clip)], PrDrawEdges_Snapped);
-    paintLayer(textures, compounds, layer, boxes, list);
-    prDrawListPopClip(list);
+    PrDrawClip clip{
+        .geometry = prDrawGeometryCornerRect(boxes.shapes[prLayoutBackgroundClipBox(layer.clip)]),
+        .edges = PrDrawEdges_Snapped,
+    };
+    prDrawPushClip(recorder, clip);
+    paintLayer(textures, compounds, layer, boxes, recorder);
+    prDrawPop(recorder);
     return true;
 }
 
-PrDrawList* layoutBackgroundLayerList(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* compounds,
+const PrDrawPicture* layoutBackgroundLayerPicture(LayoutTextures* textures, const LayoutCompounds* compounds,
         const PrLayoutBackgroundLayer& layer, const LayoutBackgroundBoxes& boxes) {
     LayerPlacement at{};
-    if (textures != nullptr && layer.kind == PrLayoutImageKind_Painter && layer.filterCount == 0 &&
-            placeLayer(compounds, layer, boxes, &at))
-        return placedList(*textures, layer, boxes, at, boxes.rounded && isEmpty(boxes.area));
-    PrDrawList* list = prDrawListCreate();
-    layoutBackgroundPaintLayer(textures, compounds, layer, boxes, list);
-    return list;
+    if (layer.kind == PrLayoutImageKind_Painter && layer.filterCount == 0 && placeLayer(compounds, layer, boxes, &at))
+        return placedPicture(*textures, layer, boxes, at, boxes.rounded && isEmpty(boxes.area));
+    PrDrawRecorder* recorder = layoutRecorderBegin(textures);
+    layoutBackgroundPaintLayer(textures, compounds, layer, boxes, recorder);
+    return layoutRecorderFinish(textures, recorder);
 }
 
-bool layoutTextureOf(LayoutTextures* PR_NULLABLE textures, const PrTextureSource* image, PrTextureCacheAsk ask,
-        bool plays, const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
+bool layoutTextureOf(LayoutTextures* textures, const PrTextureSource* image, PrTextureCacheAsk ask, bool plays,
+        const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    if (textures == nullptr || textures->cache == nullptr)
+    if (textures->cache == nullptr)
         return false;
-    // The count of arrivals is read before the ask. An arrival after the ask then makes the cache's count differ from
-    // `arrivals`.
-    uint64_t arrivals = prTextureCacheArrivals(textures->cache);
     PrTextureCacheState state = PrTextureCacheState_Pending;
     if (plays)
         state = prTextureCachePlay(textures->cache, image, ask, timeline, out);
     else
         state = prTextureCacheRealize(textures->cache, image, ask, out);
     if (state == PrTextureCacheState_Pending || state == PrTextureCacheState_Partial)
-        waitFor(*textures, image, ask, plays, timeline, arrivals);
-    if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial)
+        waitFor(*textures, image, ask, plays, timeline);
+    if (state != PrTextureCacheState_Failed && *out != nullptr)
         return true;
     prTextureRelease(*out);
     *out = nullptr;
     return false;
 }
 
-uint64_t layoutTexturesArrivals(const LayoutTextures* PR_NULLABLE textures) {
-    return textures != nullptr && textures->cache != nullptr ? prTextureCacheArrivals(textures->cache) : 0;
+void layoutTexturesAwait(LayoutTextures* textures, const PrDrawPicture* drawing) {
+    uint32_t count = prDrawPictureAwaitedCount(drawing);
+    for (uint32_t i = 0; textures->cache != nullptr && i < count; ++i) {
+        PrDrawAwaited awaited = prDrawPictureAwaited(drawing, i);
+        waitFor(*textures, awaited.source, awaited.ask, false, nullptr);
+    }
 }
 
-bool layoutTexturesAwait(LayoutTextures* PR_NULLABLE textures, const PrDrawList* drawing, uint64_t arrivals) {
-    uint32_t count = prDrawListAwaitedCount(drawing);
-    for (uint32_t i = 0; textures != nullptr && textures->cache != nullptr && i < count; ++i) {
-        PrDrawAwaited awaited = prDrawListAwaited(drawing, i);
-        waitFor(*textures, awaited.source, awaited.ask, false, nullptr, arrivals);
+PrDrawRecorder* layoutRecorderBegin(LayoutTextures* textures) {
+    PrDrawRecorder* recorder = nullptr;
+    if (textures->recorders.count != 0) {
+        recorder = textures->recorders.last();
+        textures->recorders.pop();
+    } else {
+        recorder = prDrawRecorderCreate();
     }
-    return count == 0;
+    prDrawRecorderBegin(recorder);
+    return recorder;
+}
+
+const PrDrawPicture* layoutRecorderFinish(LayoutTextures* textures, PrDrawRecorder* recorder) {
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    textures->recorders.push(recorder);
+    return picture;
+}
+
+void layoutRecorderDiscard(LayoutTextures* textures, PrDrawRecorder* recorder) {
+    // Beginning a picture discards the one begun, and lets go of what it held.
+    prDrawRecorderBegin(recorder);
+    textures->recorders.push(recorder);
 }
 
 bool layoutTexturesRefresh(LayoutTextures* textures) {
@@ -1143,8 +1171,6 @@ bool layoutTexturesRefresh(LayoutTextures* textures) {
     RawArray<LayoutTextureAsk>& waiting = textures->waiting;
     if (waiting.count == 0)
         return false;
-    if (prTextureCacheArrivals(textures->cache) != textures->arrivals)
-        return true;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < waiting.count; ++i) {
         LayoutTextureAsk entry = waiting.data[i];
@@ -1158,7 +1184,8 @@ bool layoutTexturesRefresh(LayoutTextures* textures) {
             state = prTextureCacheRealize(textures->cache, entry.image, entry.ask, &texture);
         }
         prTextureRelease(texture);
-        if (state == PrTextureCacheState_Failed) {
+        // The texture of an ask that has arrived holds what arrived.
+        if (state == PrTextureCacheState_Failed || state == PrTextureCacheState_Ready) {
             prTextureSourceRelease(entry.image);
             continue;
         }
@@ -1177,6 +1204,9 @@ void layoutTexturesForget(LayoutTextures* textures) {
 void layoutTexturesReset(LayoutTextures* textures) {
     stopWaiting(*textures);
     textures->waiting.reset();
+    for (PrDrawRecorder* recorder : textures->recorders)
+        prDrawRecorderDestroy(recorder);
+    textures->recorders.reset();
     layoutPainterDrawingsClear(&textures->drawings);
     textures->drawings.entries.reset();
     textures->drawings.index.reset();
@@ -1199,7 +1229,7 @@ void layoutPainterDrawingsBegin(LayoutPainterDrawings* drawings, uint32_t paint)
 
 void layoutPainterDrawingsErase(LayoutPainterDrawings* drawings, uint32_t at) {
     LayoutPainterDrawing& drawing = drawings->entries.data[at];
-    prDrawListRelease(drawing.list);
+    prDrawPictureRelease(drawing.picture);
     prLayoutPainterRelease(drawing.painter);
     drawings->index.erase(drawing.hash, at);
     uint32_t last = drawings->entries.count - 1;
@@ -1212,7 +1242,7 @@ void layoutPainterDrawingsErase(LayoutPainterDrawings* drawings, uint32_t at) {
 
 void layoutPainterDrawingsErasePlaced(LayoutPainterDrawings* drawings, uint32_t at) {
     LayoutPlacedDrawing& placed = drawings->placed.data[at];
-    prDrawListRelease(placed.list);
+    prDrawPictureRelease(placed.picture);
     drawings->placedIndex.erase(placed.hash, at);
     uint32_t last = drawings->placed.count - 1;
     if (at != last) {
@@ -1224,13 +1254,13 @@ void layoutPainterDrawingsErasePlaced(LayoutPainterDrawings* drawings, uint32_t 
 
 void layoutPainterDrawingsClear(LayoutPainterDrawings* drawings) {
     for (uint32_t i = 0; i < drawings->entries.count; ++i) {
-        prDrawListRelease(drawings->entries.data[i].list);
+        prDrawPictureRelease(drawings->entries.data[i].picture);
         prLayoutPainterRelease(drawings->entries.data[i].painter);
     }
     drawings->entries.clear();
     drawings->index.clear();
     for (uint32_t i = 0; i < drawings->placed.count; ++i)
-        prDrawListRelease(drawings->placed.data[i].list);
+        prDrawPictureRelease(drawings->placed.data[i].picture);
     drawings->placed.clear();
     drawings->placedIndex.clear();
 }
@@ -1242,7 +1272,7 @@ void layoutImageKey(RawArray<uint8_t>& key, const PrLayoutBackgroundLayer& image
     layoutFilterKey(key, image.filters, image.filterCount);
     switch (image.kind) {
         case PrLayoutImageKind_Image:
-        case PrLayoutImageKind_List:
+        case PrLayoutImageKind_Picture:
         case PrLayoutImageKind_Painter: {
             int32_t natural[] = {image.natural.width.raw, image.natural.height.raw};
             appendKey(key, natural);
@@ -1251,8 +1281,8 @@ void layoutImageKey(RawArray<uint8_t>& key, const PrLayoutBackgroundLayer& image
             const void* address = image.painter.context;
             if (image.kind == PrLayoutImageKind_Image)
                 address = image.image;
-            else if (image.kind == PrLayoutImageKind_List)
-                address = image.list;
+            else if (image.kind == PrLayoutImageKind_Picture)
+                address = image.picture;
             appendKey(key, address);
             if (image.kind == PrLayoutImageKind_Painter)
                 appendKey(key, image.painter.paint);
@@ -1296,13 +1326,11 @@ void layoutImageCount(LayoutCompounds* PR_NULLABLE compounds, const PrLayoutBack
             else
                 prTextureSourceRelease(image.image);
             break;
-        case PrLayoutImageKind_List:
-            if (delta == 1) {
-                prDrawListFreeze(image.list);
-                prDrawListRetain(image.list);
-            } else {
-                prDrawListRelease(image.list);
-            }
+        case PrLayoutImageKind_Picture:
+            if (delta == 1)
+                prDrawPictureRetain(image.picture);
+            else
+                prDrawPictureRelease(image.picture);
             break;
         case PrLayoutImageKind_Painter:
             if (delta == 1)
@@ -1366,44 +1394,44 @@ void layoutImageFree(PrLayoutBackgroundLayer& image) {
     }
 }
 
-PrDrawSource layoutImageSource(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
-        const PrLayoutBackgroundLayer& layer, PrVec2 size, PrDrawList* PR_NULLABLE* PR_NONNULL drawn,
+PrDrawSource layoutImageSource(LayoutTextures* textures, const LayoutCompounds* PR_NULLABLE compounds,
+        const PrLayoutBackgroundLayer& layer, PrVec2 size, const PrDrawPicture* PR_NULLABLE* PR_NONNULL drawn,
         PrDrawSampling* sampling) {
     *drawn = nullptr;
     if (layer.filterCount == 0)
         return unfilteredSource(textures, compounds, layer, size, drawn, sampling);
-    // The filtered list draws the unfiltered source at `size`, and holds its texture or list. The filtered list covers
-    // `size` itself, so it is sampled as the layer's rendering says.
-    PrDrawList* filtered = prDrawListCreate();
+    // The filtered picture draws the unfiltered source at `size`, and holds its texture or picture. The filtered
+    // picture covers `size` itself, so it is sampled as the layer's rendering says.
     PrDrawSampling inner = PrDrawSampling_Linear;
     PrDrawSource source = unfilteredSource(textures, compounds, layer, size, drawn, &inner);
     *sampling = samplingOf(layer);
     if (!prDrawSourceIsValid(source)) {
-        prDrawListRelease(filtered);
-        prDrawListRelease(*drawn);
+        prDrawPictureRelease(*drawn);
         *drawn = nullptr;
         return PrDrawSource{};
     }
     PrRect own{0, 0, size.x, size.y};
+    PrDrawRecorder* recorder = layoutRecorderBegin(textures);
     const PrDrawFilter* filter = imageFilterOf(layer, own);
     if (filter != nullptr) {
-        PrDrawGroup group = prDrawGroupDefault();
-        group.bounds = own;
-        group.filter = filter;
-        prDrawListPushGroup(filtered, &group);
+        PrDrawLayer filtered = prDrawLayerDefault();
+        filtered.bounds = own;
+        filtered.filter = filter;
+        prDrawPushLayer(recorder, &filtered);
         PrDrawBrush brush = prDrawBrushImage(source, own, inner);
         brush.image.tiles.x = PrDrawExtend_Pad;
         brush.image.tiles.y = PrDrawExtend_Pad;
         brush.image.tiles.flags = PrDrawTileFlag_Clamped;
         if (layer.kind == PrLayoutImageKind_Image)
             brush.image.limit = layer.limit;
-        prDrawListRect(filtered, own, {.brush = &brush});
-        prDrawListPopGroup(filtered);
+        PrDrawGeometry rect = prDrawGeometryRect(own);
+        prDrawShape(recorder, rect, {.brush = &brush});
+        prDrawPop(recorder);
         prDrawFilterRelease(filter);
     }
-    prDrawListRelease(*drawn);
-    *drawn = filtered;
-    return prDrawSourceList(filtered, own);
+    prDrawPictureRelease(*drawn);
+    *drawn = layoutRecorderFinish(textures, recorder);
+    return prDrawSourcePicture(*drawn, own);
 }
 
 bool layoutBackgroundBlends(const PrLayoutBackgroundLayer* layers, uint32_t count) {

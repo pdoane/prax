@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/font.h"
 #include "pr/pdf_document.h"
 #include "pr/semantic.h"
@@ -34,7 +34,7 @@ struct PdfSource;
 std::shared_ptr<PdfSource> loadPdf(const std::filesystem::path& path, const std::string& password, PrPdfIntent intent,
     const std::filesystem::path& settings, PrFontHinting hinting, PrFontHinter* PR_NULLABLE hinter,
     PrTextureCache* PR_NULLABLE textures, LoadFailure* failure);
-void drawPdf(PdfSource& pdf, PrDrawList* list, float width, float height);
+void drawPdf(PdfSource& pdf, PrDrawRecorder* recorder, float width, float height);
 
 // The viewport's scroll offset and the width that it scrolls through, which any thread may read and set while another
 // draws.
@@ -54,10 +54,10 @@ const PrSemanticTree* pdfSemantics(PdfSource& pdf, std::vector<PrSemanticPlaceme
 std::vector<std::pair<std::filesystem::path, PrVec2>> pdfPageFiles(const std::filesystem::path& path,
     const std::string& password);
 
-// The PDF's pages one by one, as a writer takes them: the number of pages, and page `index` recorded into a list of its
-// own, which the caller releases, in CSS pixels from its top left over white paper, with its extent.
+// The PDF's pages one by one, as a writer takes them: the number of pages, and page `index` recorded into a picture of
+// its own, which the caller releases, in CSS pixels from its top left over white paper, with its extent.
 uint32_t pdfPageCount(const PdfSource& pdf);
-PrDrawList* pdfRecordPage(PdfSource& pdf, uint32_t index, PrVec2* extent);
+const PrDrawPicture* pdfRecordPage(PdfSource& pdf, uint32_t index, PrVec2* extent);
 
 } // namespace viewer
 

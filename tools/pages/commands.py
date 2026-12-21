@@ -1,11 +1,9 @@
 """`./dev.sh pages`: the real pages under third_party/pages and third_party/pages-corpus, rolled forward, captured
-again or checked, and the invalidation check over them."""
+again or checked."""
 
 import os
 
 from tools import dev
-from tools.build import build as builds
-from tools.fetch import checkouts
 
 USAGE = {
     "pages": """\
@@ -17,25 +15,22 @@ USAGE = {
     the name. A page that no longer captures is removed
 ./dev.sh pages check [word...]
     the URLs that each capture's markup and sheets name and that it lacks
+./dev.sh pages census run [--sites N] [--jobs N] [--timeout S] DIR
+    load each of the most loaded sites live on lib/draw's GPU renderer and write the plan that it drew into DIR; and
+    ./dev.sh pages census tally DIR..., the draws of those plans by the forms that they ask of the renderer, each by
+    the sites that hold it (tools/pages/census.py). Build pr_shell first
 ./dev.sh pages take <url>...
     capture each page at its URL into third_party/pages-corpus, as roll captures, and print the path of its record,
     which pr_shell --html opens
-./dev.sh pages invalidation [debug|asan] [args...]
-    changes to elements of each page of third_party/pages, each checked against a full recomputation, and what the
-    changes cost (tools/pages/invalidation.py), from that build's harness""",
+The pages-invalidation suite checks changes to the pages of third_party/pages (./dev.sh suite pages-invalidation).""",
 }
 
 
 def pages(argv):
-    commands = (["roll"], ["refresh"], ["check"], ["take"], ["invalidation"])
+    commands = (["roll"], ["refresh"], ["check"], ["take"], ["census"])
     dev.usage(argv, USAGE["pages"], None if argv[:1] in commands else 1)
-    if argv[0] != "invalidation":
-        os.makedirs(os.path.join(dev.ROOT, "third_party", "pages"), exist_ok=True)
-        dev.python("tools.pages.pages", *argv)
+    if argv[:1] == ["census"]:
+        dev.python("tools.pages.census", *argv[1:])
         return
-    args = argv[1:]
-    mode = args.pop(0) if args[:1] in (["debug"], ["asan"]) else None
-    chosen = builds.build(mode)
-    checkouts.fetch("pages", pages_args=("--if-empty",))
-    checkouts.fetch("fonts")
-    dev.python("tools.pages.invalidation", *args, env=chosen.environment())
+    os.makedirs(os.path.join(dev.ROOT, "third_party", "pages"), exist_ok=True)
+    dev.python("tools.pages.pages", *argv)

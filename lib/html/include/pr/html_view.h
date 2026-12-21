@@ -22,7 +22,7 @@
 #include "pr/base.h"
 #include "pr/css_presentation.h"
 #include "pr/dom.h"
-#include "pr/draw.h"
+#include "pr/draw_play.h"
 #include "pr/draw_writer.h"
 #include "pr/html_page.h"
 #include "pr/layout_compositor.h"
@@ -66,7 +66,8 @@ typedef struct PrHtmlViewDesc {
     // The embedded content that the view's document fills in the compositor (PrLayoutCommit::embed), or zero for the
     // scene that the compositor presents. A host that shows the document in a slot of its own scene, as a pane of an
     // application's interface does, gives the slot's id. The document's scene is then in CSS pixels of the slot, and
-    // the frames' documents are embedded by their own ids, which the view takes from their pages.
+    // the frames' documents are embedded by their own ids, which the view takes from their pages. Those ids have their
+    // top bit set, and this one leaves it clear.
     uint64_t embed;
 
     // Told of each frame that the view commits, if not null. This is for a host that reports what the frames cost.
@@ -148,9 +149,10 @@ uint32_t prHtmlViewPageCount(PrHtmlView* view);
 // Returns the page at `index` of a paged view's last layout, which must be below the page count.
 PrLayoutPage prHtmlViewPage(PrHtmlView* view, uint32_t index);
 
-// Records the page at `index` of a paged view's last layout into `list`, in CSS pixels from the top left of its sheet
-// (prLayoutTreePaintPage). The index must be below the page count.
-void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list);
+// Returns the play of the page at `index` of a paged view's last layout, made by `player`, in CSS pixels from the top
+// left of its sheet (prLayoutTreePaintPage). The index must be below the page count. What the play names stays alive as
+// long as the player's plays do (prLayoutScenePlay).
+PrDrawPlay prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrLayoutPlayer* player);
 
 // Writes the view's document by `writer` (pr/draw_writer.h), whose outputs go to `write` with `context`: a paged view's
 // pages as its last layout laid them out, each on its sheet, or else one page of the viewport as the compositor's next
@@ -158,7 +160,8 @@ void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list);
 // tag it. A host prints the document as a browser does, in the document it shows: it makes the view paged for the paper
 // (prHtmlViewSetPaged), runs what the print's styles fetch until its page count settles (prHtmlViewPageCount), writes,
 // and makes the view continuous again. Its phases are profiling's scopes (pr/perf.h): "html.view.paint",
-// "html.view.semantics" and "html.view.write". Returns false, writing nothing, while the document is render-blocked.
+// "html.view.semantics" and "html.view.write", each of which may record several, since each page paints as the writer
+// takes it. Returns false, writing nothing, while the document is render-blocked.
 bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWriterWriteFn write, void* PR_NULLABLE context);
 
 // Returns what the view reports to the window, in viewport px, which a host places (prAppOutputPlaced). The cursor is

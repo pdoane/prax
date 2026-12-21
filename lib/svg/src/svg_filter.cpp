@@ -639,20 +639,20 @@ PrDrawFilterNode transparent(PrRect region) {
     return PrDrawFilterNode{.kind = PrDrawFilterKind_Flood, .space = PrColorSpace_Srgb, .region = region};
 }
 
-// Returns the node of a list that `record` draws in user space, shown over `area`.
+// Returns the node of a picture that `record` records in user space, shown over `area`.
 template <typename Record>
-PrDrawFilterInput listNode(Graph& g, PrRect area, Record record) {
-    PrDrawList* list = prDrawListCreate();
-    SvgDrawer inner = svgEffectDrawer(*g.d, g.index, list);
+PrDrawFilterInput pictureNode(Graph& g, PrRect area, Record record) {
+    SvgDrawer inner = svgEffectDrawer(*g.d, g.index, svgRecorderBegin(g.d->pictures));
     record(inner);
+    const PrDrawPicture* picture = svgRecorderFinish(g.d->pictures, inner.recorder);
     PrDrawFilterNode node{.kind = PrDrawFilterKind_Image, .space = PrColorSpace_Srgb, .region = area};
     node.image = PrDrawFilterImage{
-        .source = prDrawSourceList(list, area),
+        .source = prDrawSourcePicture(picture, area),
         .rect = area,
         .sampling = PrDrawSampling_Linear,
     };
     PrDrawFilterInput made = add(g, node);
-    prDrawListRelease(list);
+    prDrawPictureRelease(picture);
     return made;
 }
 
@@ -673,13 +673,13 @@ PrDrawFilterInput sourceOf(Graph& g, SvgFilterInput which) {
         default: {
             bool fill = which == SvgFilterInput_Fill;
             const SvgPaints& paints = g.node->paints;
-            made = listNode(g, g.region, [&](SvgDrawer& inner) {
+            made = pictureNode(g, g.region, [&](SvgDrawer& inner) {
                 PrDrawPaint paint{};
                 PrDrawBrush brush{};
                 const SvgPaint& from = fill ? paints.fill : paints.stroke;
                 float opacity = fill ? paints.fillOpacity : paints.strokeOpacity;
                 if (svgPaintFor(inner, from, opacity, g.box, &paint, &brush))
-                    prDrawListRect(inner.list, g.region, paint);
+                    svgRect(inner.recorder, g.region, paint);
             });
             break;
         }
@@ -842,7 +842,7 @@ PrDrawFilterInput primitiveNode(Graph& g, const SvgPrimitive& p, PrRect subregio
             };
             break;
         case SvgPrimitiveKind_DropShadow:
-            node.kind = PrDrawFilterKind_DropShadow;
+            node.kind = PrDrawFilterKind_Shadow;
             node.shadow = PrDrawFilterShadow{
                 .offset = PrVec2{length(p.shadow.offset.x, SvgAxis_X), length(p.shadow.offset.y, SvgAxis_Y)},
                 .sigma = PrVec2{length(p.shadow.sigma.x, SvgAxis_X), length(p.shadow.sigma.y, SvgAxis_Y)},
@@ -867,14 +867,13 @@ PrDrawFilterInput primitiveNode(Graph& g, const SvgPrimitive& p, PrRect subregio
             // an image element fits its positioning rectangle (filter-effects-1/#feImageElement).
             if (p.image.node == kSvgNodeNone && p.image.picture.raster == nullptr && p.image.picture.svg == nullptr)
                 return add(g, transparent(clip));
-            return listNode(g, clip, [&](SvgDrawer& inner) {
+            return pictureNode(g, clip, [&](SvgDrawer& inner) {
                 if (p.image.node != kSvgNodeNone) {
-                    prDrawListPushTransformAffine2(inner.list,
-                        prAffine2Translate(PrVec2{subregion.left, subregion.top}));
+                    svgPushTransform(inner.recorder, prAffine2Translate(PrVec2{subregion.left, subregion.top}));
                     inner.space =
                         prAffine2Concat(prAffine2Translate(PrVec2{subregion.left, subregion.top}), inner.space);
                     svgDrawNode(inner, p.image.node);
-                    prDrawListPopTransform(inner.list);
+                    prDrawPop(inner.recorder);
                     return;
                 }
                 SvgImageShape shape{};
@@ -1244,22 +1243,21 @@ bool svgAppendFilter(const SvgTree* tree, SvgResourceIndex index, PrRect box, Pr
     // What the filter applies to has no node, and so no fill or stroke for FillPaint and StrokePaint.
     SvgNode owner{};
     owner.paints.strokeStyle = kArrayMissing;
-    PrDrawList* unused = prDrawListCreate();
-    SvgTiles tiles{};
+    // The filter's own drawings record into pictures of their own, so the drawer's recorder records nothing.
+    SvgPictures pictures{};
+    PrDrawRecorder* unused = svgRecorderBegin(&pictures);
     SvgDrawer d{
         .tree = tree,
-        .list = unused,
+        .recorder = unused,
         .viewport = viewport,
         .scratch = prPathCreate(),
         .space = prAffine2Identity(),
-        .tiles = &tiles,
+        .pictures = &pictures,
     };
     bool drawn = appendFilter(d, owner, index, box, input, builder, result, region);
     prPathDestroy(d.scratch);
-    for (uint32_t i = 0; i < tiles.tiles.count; ++i)
-        prDrawListRelease(tiles.tiles.data[i].list);
-    tiles.tiles.reset();
-    prDrawListRelease(unused);
+    prDrawRecorderDestroy(unused);
+    svgPicturesReset(&pictures);
     return drawn;
 }
 

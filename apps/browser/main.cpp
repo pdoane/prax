@@ -8,10 +8,11 @@
 // an HTTP cache on disk, where the platform keeps a user's caches or in the directory that --cache names, as pr_shell's
 // --cache does. Local storage, the favorites and the history are on disk too, where the platform keeps a user's data.
 // --stats prints a line of the frames' statistics once a second while the window renders: the frames rendered, the time
-// that the window's thread and the GPU spent on each, the causes that asked for them, and the work that the renderer
-// prepared for the last, with its layers by cause and its pipelines. The command Show Statistics shows the same figures
-// on a panel over the page. Each navigation that the address bar or an argument starts prints how long it took to
-// settle: until its document is complete and the last frame shows all of it.
+// that the window's thread and the GPU spent on each, its time handling input between frames and the longest event, the
+// causes that asked for them, and the work that the renderer prepared for the last, with its layers by cause and its
+// pipelines. The command Show Statistics shows the same figures on a panel over the page. Each navigation that the
+// address bar or an argument starts prints how long it took to settle: until its document is complete and the last
+// frame shows all of it.
 //
 // main() reads the arguments and runs the application, whose start composes the browser and whose shutdown frees it.
 // Each tab is a page (pr/html_page.h), the navigable that loads each document, with its view (pr/html_view.h) and a
@@ -29,8 +30,10 @@
 #include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
-#include "pr/draw_list.h"
-#include "pr/draw_select.h"
+#include "pr/draw_cpu.h"
+#include "pr/draw_glyph.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
 #include "pr/fetch_intercept.h"
 #include "pr/fetch_select.h"
 #include "pr/file.h"
@@ -49,7 +52,6 @@
 #include "pr/storage_memory.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
-#include "pr/svg_glyph.h"
 #include "pr/task_select.h"
 #include "pr/text_buffer.h"
 #include "pr/text_select.h"
@@ -130,10 +132,17 @@ void openPrinting(Browser& b) {
     textures.arrived = [](void* PR_NULLABLE context) { prDomAgentWake(static_cast<PrDomAgent*>(context)); };
     textures.arrivedContext = b.agent;
     b.printTextures = prTextureCacheCreate(&textures);
-    b.printGlyphs = prSvgGlyphDecoderCreate(b.images, b.compress, b.printTextures);
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(b.compress, b.printTextures),
+        prDrawGlyphBitmapCreate(b.images, b.printTextures),
+    };
+    b.printGlyphs = prDrawGlyphDecoderSetCreate(decoders, 2);
     PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-    options.glyphDecoder = b.printGlyphs;
-    if (prDrawRendererCreate(PrDrawRendererBackend_Cpu, b.printDevice, &options, &b.printRenderer) != PrStatus_Ok)
+    options.glyphDecoders = b.printGlyphs;
+    PrDrawExecutor* cpu = nullptr;
+    PrDrawCpuOptions threads{.pool = b.workers};
+    if (prDrawCpuCreate(b.printDevice, &threads, &cpu) != PrStatus_Ok ||
+            prDrawRendererCreate(cpu, &options, &b.printRenderer) != PrStatus_Ok)
         printError("browser: no CPU renderer to print with\n");
 }
 
@@ -212,11 +221,11 @@ void openShared(Browser& b) {
 }
 
 // Frees what the prints present with, once the prints are gone, and before the agent that the cache's arrivals wake.
-// The renderer uses the glyph decoder, and the decoder uses the cache, so they are destroyed in that order, and the
+// The renderer uses the glyph decoders, and the decoders use the cache, so they are destroyed in that order, and the
 // device last.
 void closePrinting(Browser& b) {
     prDrawRendererDestroy(b.printRenderer);
-    prDrawGlyphDecoderDestroy(b.printGlyphs);
+    prDrawGlyphDecoderSetDestroy(b.printGlyphs);
     prTextureCacheDestroy(b.printTextures);
     prGpuDeviceDestroy(b.printDevice);
     b.printRenderer = nullptr;
@@ -266,8 +275,8 @@ void openChrome(Browser& b) {
     PrLayoutCompositorDesc compositor{
         .context = &b,
         .clock = b.clock,
-        .present = [](void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvas) {
-            browserPresent(*static_cast<Browser*>(context), list, canvas);
+        .present = [](void* PR_NULLABLE context, const PrDrawPlay* play, PrColor16 canvas) {
+            browserPresent(*static_cast<Browser*>(context), play, canvas);
         },
         .target = [](void* PR_NULLABLE context) { return browserTarget(*static_cast<Browser*>(context)); },
         .wantFrame =

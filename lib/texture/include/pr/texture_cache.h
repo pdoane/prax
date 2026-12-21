@@ -13,7 +13,7 @@
 // Keeping current. The cache keeps each texture that it answered with current: as realizations arrive, as a source that
 // plays moves to another picture, and when the host's frame time reaches a picture (prTextureCacheSetTime), it makes
 // the texture hold the new view, and counts an arrival so that the host draws again. A consumer that keeps the texture,
-// as a draw list does, draws what it holds when it draws. A texture whose picture changes at a time or when its source
+// as a picture does, draws what it holds when it draws. A texture whose picture changes at a time or when its source
 // notifies animates (PrTextureFlag_Animates). Changes that a source notifies take effect at the host's next frame time
 // or ask, so that no lock of the cache is taken on the notifying thread.
 //
@@ -218,7 +218,7 @@ uint64_t prTextureCacheTrims(const PrTextureCache* cache);
 // Returns the state of `source` for `ask`, queues its realization if the cache does not have it, and writes to `*out`
 // the texture that answers the ask (pr/texture.h), with a reference for the caller. The same source and ask give the
 // same texture, which the cache keeps current: it holds nothing while the ask is Pending, a smaller version while it is
-// Partial, and the needed version once that arrives. A consumer that keeps it, as a draw list does, draws what it holds
+// Partial, and the needed version once that arrives. A consumer that keeps it, as a picture does, draws what it holds
 // then, and need not ask again for it to change. `*out` is null if the ask Failed.
 //
 // The cache keeps the realization that the texture holds while anything holds the texture, or the source. Otherwise a
@@ -247,10 +247,10 @@ PrTextureCacheState prTextureCachePlay(PrTextureCache* cache, const PrTextureSou
     const PrTextureTimeline* PR_NULLABLE timeline, const PrTexture* PR_NULLABLE* PR_NONNULL out);
 
 // Asks as prTextureCacheRealize does, at High priority, and blocks the calling thread until the version that the ask
-// needs arrives or fails. Returns Ready or Failed. It serves lib/canvas alone, whose drawImage a script reads back in
-// the same turn; a rolling draw list of the canvas's bitmap, replayed by the CPU renderer, is to replace the wait.
-// Every other consumer asks and draws what the texture holds. A source whose picture changes when it notifies is
-// answered at once, as prTextureCacheRealize answers it, since its bytes may never complete.
+// needs arrives or fails. Returns Ready or Failed. It serves lib/canvas alone, which draws the pixels that a script
+// reads back in the same turn on the CPU, with the images that it draws decoded into a cache in memory. Every other
+// consumer asks and draws what the texture holds. A source whose picture changes when it notifies is answered at once,
+// as prTextureCacheRealize answers it, since its bytes may never complete.
 PrTextureCacheState prTextureCacheWait(PrTextureCache* cache, const PrTextureSource* source, PrTextureCacheAsk ask,
     const PrTexture* PR_NULLABLE* PR_NONNULL out);
 

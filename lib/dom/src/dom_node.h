@@ -26,13 +26,13 @@ PrStringView domNamedNamespaceUrl(DomNamespaceId space);
 bool domNamespaceFromUrl(PrDomDocument* document, PrStringView url, DomNamespaceId* out);
 
 // A document holds one of these for each of its nodes.
-PR_SIZE_AUDIT(DomAttr, 168);
-PR_SIZE_AUDIT(DomElement, 136);
-PR_SIZE_AUDIT(DomText, 128);
-PR_SIZE_AUDIT(DomComment, 128);
-PR_SIZE_AUDIT(DomProcessingInstruction, 160);
-PR_SIZE_AUDIT(DomDocumentType, 192);
-PR_SIZE_AUDIT(DomDocument, 704);
+PR_SIZE_AUDIT(DomAttr, 176);
+PR_SIZE_AUDIT(DomElement, 144);
+PR_SIZE_AUDIT(DomText, 136);
+PR_SIZE_AUDIT(DomComment, 136);
+PR_SIZE_AUDIT(DomProcessingInstruction, 168);
+PR_SIZE_AUDIT(DomDocumentType, 200);
+PR_SIZE_AUDIT(DomDocument, 712);
 
 // Returns the fragment that a template element holds (html/#the-template-element), or null for any other element.
 inline PrDomNode* PR_NULLABLE domElementContents(const PrDomElement* element) {
@@ -220,6 +220,10 @@ void domRememberFocus(PrDomElement* subject, PrDomElement* PR_NULLABLE element);
 
 // Returns the element that `subject` remembers as previously focused, or null, and forgets it.
 PrDomElement* PR_NULLABLE domTakeRememberedFocus(PrDomElement* subject);
+
+// Returns a serial for a new node (DomNode::serial): nonzero, even, and new to the process. A key whose lowest bit is
+// set therefore names no node.
+uint64_t domNewSerial();
 
 // Gives the document a tree version that no document has had (PrDomDocument::treeVersion), as a change to its tree, or
 // a node's move into or out of it, makes the caches of its collections stale.

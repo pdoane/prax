@@ -3,12 +3,13 @@
 
 #include "pr/css.h"
 #include "pr/dom_xml.h"
-#include "pr/draw_commands.h"
 #include "pr/float.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/svg.h"
 #include "pr/svg_render.h"
+
+#include "svg/tests/svg_fixture.h"
 
 #include "tools/harness/test.h"
 
@@ -75,16 +76,11 @@ TEST_CASE("a fill resolves for the display's headroom, beyond the sRGB gamut") {
     auto green = [&](float headroom) {
         PrSvgDrawOptions options = prSvgDrawOptionsDefault();
         options.headroom = headroom;
-        PrDrawList* list = prDrawListCreate();
-        prSvgElementDraw(root, PrVec2{10, 10}, &options, list);
-        float g = -1;
-        for (uint32_t i = 0; i < prDrawListCommandCount(list) && g < 0; ++i) {
-            const PrDrawCommand& command = prDrawListCommands(list)[i];
-            if (command.kind == PrDrawCommandKind_Path || command.kind == PrDrawCommandKind_Rect)
-                g = prColorFromColor16(command.color).g;
-        }
-        prDrawListRelease(list);
-        return g;
+        const PrDrawPicture* picture =
+            recordPicture([&](PrDrawRecorder* recorder) { prSvgElementDraw(root, PrVec2{10, 10}, &options, recorder); });
+        Array<Drawn> commands = Drawing::commandsOf(picture);
+        prDrawPictureRelease(picture);
+        return commands.isEmpty() ? -1.0f : commands[0].color.g;
     };
     CHECK(green(0) == doctest::Approx(1.0f).epsilon(0.01));
     CHECK(green(2) == doctest::Approx(1.055f * prF32Pow(4.0f, 1 / 2.4f) - 0.055f).epsilon(0.01));

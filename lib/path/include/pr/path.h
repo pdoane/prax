@@ -105,7 +105,8 @@ uint64_t prPathId(const PrPath* path);
 // rectangle if the path has no points.
 PrRect prPathBounds(const PrPath* path);
 
-// Returns the bounds of the curves themselves, at their extremes instead of at their control points.
+// Returns the bounds of the curves themselves, at their extremes instead of at their control points. They are measured
+// once for the contents, which clones share until one changes. Thread-safe on a path that does not change.
 PrRect prPathTightBounds(const PrPath* path);
 
 // Returns true if `point` is inside the area that the path fills by `rule`, or on its boundary. Curves are flattened to

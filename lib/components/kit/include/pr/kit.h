@@ -41,11 +41,16 @@ typedef struct PrKit {
     PrUi* ui;                                               // the context that the kit creates in
     PrLayoutTree* tree;                                     // the context's tree
     PrTextureCache* PR_NULLABLE textures;                   // the cache for the widgets' images (prKitSetTextures)
+
+    // The number of times that prKitSetTextures changed the cache, which names it in the keys of drawings of its
+    // regions, since a cache that replaced a freed one may take its address.
+    uint64_t texturesChanges;
     PrKitTheme theme;
     PrTextFont* PR_NULLABLE fonts[PrKitTextRole_Count];      // by PrKitTextRole
     PrKitLook looks[PrKitLookId_Count];                      // by PrKitLookId
     const PrPath* PR_NULLABLE icons[PrIconKind_Count];       // by PrIconKind, as the kit has found them
     PrPathCache* PR_NULLABLE paths;                          // the kit's own cache, if the theme has none
+    PrDrawRecorder* PR_NULLABLE recorder;                    // records the widgets' pictures, made at its first use
 
     // The time on the context's clock that the phases of endless animations, such as a spinner's turn, count from: the
     // first round that drew one, or absent before it. Every such widget of the kit moves in step.

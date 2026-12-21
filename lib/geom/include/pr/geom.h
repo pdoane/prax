@@ -128,6 +128,9 @@ PrRect prRectOffset(PrRect rect, PrVec2 offset);
 // Returns true if `rect` has no area.
 bool prRectIsEmpty(PrRect rect);
 
+// Returns true if every edge of `rect` is finite.
+bool prRectIsFinite(PrRect rect);
+
 // Returns true if `rect` holds `point`, including its left and top edges but not its right and bottom edges, so that
 // rectangles that share an edge never both hold a point on it.
 bool prRectContains(PrRect rect, PrVec2 point);
@@ -147,6 +150,9 @@ PrRect prRectUnion(PrRect a, PrRect b);
 
 // Returns the overlap of `a` and `b`, which is empty if they do not overlap.
 PrRect prRectIntersect(PrRect a, PrRect b);
+
+// Returns `rect` with each edge moved outward by `by`.
+PrRect prRectOutset(PrRect rect, float by);
 
 // The distance in pixels that an edge may be from a whole pixel and still lie on it.
 PR_CONSTANT float kPrRectOnPixelTolerance = 1e-3f;
@@ -170,6 +176,9 @@ bool prIRectIsEmpty(PrIRect rect);
 uint32_t prIRectWidth(PrIRect rect);
 uint32_t prIRectHeight(PrIRect rect);
 
+// Returns the number of pixels of `rect`, zero for an empty rectangle.
+uint64_t prIRectArea(PrIRect rect);
+
 // Returns the pixels that `rect` covers. An edge that reaches kPrRectOnPixelTolerance or less into a pixel does not
 // cover it. The result is empty for an empty rectangle.
 PrIRect prIRectRoundOut(PrRect rect);
@@ -186,11 +195,20 @@ PrRect prRectFromIRect(PrIRect rect);
 // Returns the rectangle of `extent` with its top left at `origin`.
 PrIRect prIRectAt(PrIVec2 origin, PrUVec2 extent);
 
+// Returns `rect` moved by `offset`.
+PrIRect prIRectOffset(PrIRect rect, PrIVec2 offset);
+
+// Returns true if `a` and `b` have the same edges.
+bool prIRectEquals(PrIRect a, PrIRect b);
+
 // Returns the smallest rectangle that contains `a` and `b`. An empty rectangle contains nothing.
 PrIRect prIRectUnion(PrIRect a, PrIRect b);
 
 // Returns the overlap of `a` and `b`, which is empty if they do not overlap.
 PrIRect prIRectIntersect(PrIRect a, PrIRect b);
+
+// Returns true if `a` and `b` share a pixel.
+bool prIRectOverlaps(PrIRect a, PrIRect b);
 
 // Returns `rect` with each edge moved outward by `by`.
 PrIRect prIRectOutset(PrIRect rect, int32_t by);

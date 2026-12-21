@@ -24,8 +24,8 @@ if (PR_DEVELOP AND (PR_PROCESS_POSIX OR PR_PROCESS_WINDOWS))
         tests/test_terminal.cpp
         tests/test_terminal_c.c
     )
-    target_link_libraries(terminal_tests PRIVATE kit_fixture prax::app prax::draw prax::layout prax::text prax::ui
-                                                 prax::process prax::url prax::vterm prax::components_kit)
+    target_link_libraries(terminal_tests PRIVATE kit_fixture harness_draw prax::app prax::draw prax::layout
+                                                 prax::text prax::ui prax::process prax::url prax::vterm prax::components_kit)
     target_link_libraries(terminal_tests PRIVATE prax::font_select)
     target_link_libraries(terminal_tests PRIVATE prax::file harness_files test_files)
     target_link_libraries(terminal_tests PRIVATE prax::process_select)

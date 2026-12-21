@@ -9,6 +9,7 @@
 #include "layout/src/layout_box.h"
 #include "layout/src/layout_intrinsic.h"
 #include "layout/src/layout_position.h"
+#include "layout/src/layout_record.h"
 #include "layout/src/layout_sizing.h"
 
 namespace pr_impl {
@@ -2160,7 +2161,7 @@ uint32_t collectSegments(Table& t, LayoutLogicalSize size, LayoutLogicalOffset g
     PrRectSide across = layoutPhysicalSide(t.mode, LayoutSide_BlockStart);
     PrRectSide along = layoutPhysicalSide(t.mode, LayoutSide_InlineStart);
     auto push = [&](const LayoutTableBorder& border, LayoutLogicalOffset offset, LayoutLogicalSize extent, PrRectSide side) {
-        if (border.width <= kLayoutUnitZero || !prDrawBorderStylePaints(border.style))
+        if (border.width <= kLayoutUnitZero || !layoutBorderStylePaints(border.style))
             return;
         PrLayoutVec at = layoutPhysicalOffset(t.mode, grid + offset, extent, size);
         segments.push(LayoutGridBorder{

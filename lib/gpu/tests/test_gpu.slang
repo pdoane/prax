@@ -180,6 +180,16 @@ void slotDoubled(uint3 id : SV_DispatchThreadID) {
     slotOutput.Store(id.x * 4, slotInput.Load(id.x * 4) * 2);
 }
 
+// Each word of a Buffer slot, times the pipeline's specialization word 0 plus its word 3, into an RwBuffer slot.
+PR_GPU_SPECIALIZED(factor, 0)
+PR_GPU_SPECIALIZED(addend, 3)
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void slotSpecialized(uint3 id : SV_DispatchThreadID) {
+    slotOutput.Store(id.x * 4, slotInput.Load(id.x * 4) * factor() + addend());
+}
+
 // The push data's color, over the RwTexture slot, which it only writes.
 [shader("compute")]
 [numthreads(8, 8, 1)]

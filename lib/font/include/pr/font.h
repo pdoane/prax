@@ -336,6 +336,12 @@ uint16_t prFontEncodingGlyph(const PrFont* font, uint32_t code);
 // not keyed by CID, the CID is the glyph.
 uint16_t prFontCidGlyph(const PrFont* font, uint32_t cid);
 
+// Calls `fn` with each code point that the character map of the font assigns a glyph, and that glyph, in increasing
+// order of code point, until `fn` returns false: the character map inverted, as a reader that maps glyphs back to
+// characters reads it. Each is the glyph that prFontCodePointGlyph returns for the code point.
+void prFontEachCodePoint(const PrFont* font, bool (*fn)(void* PR_NULLABLE context, uint32_t codePoint, uint16_t glyph),
+    void* PR_NULLABLE context);
+
 // Returns the glyph that the OpenType feature `feature` (PR_FONT_TAG) substitutes for `glyph` by a single substitution,
 // or by the first alternate of an alternate substitution, or `glyph` itself if the feature substitutes nothing for it.
 // The feature is read under every script and language system of the font's GSUB table, and the lookup does no other
@@ -550,6 +556,10 @@ bool prFontHasColorGlyphs(const PrFont* font);
 // font.
 bool prFontGlyphPaint(const PrFont* font, uint16_t glyph, const PrFontPalette* PR_NULLABLE palette,
     PrColor foreground, const PrFontPainter* painter);
+
+// Returns true if the color layers of the glyph take the text color anywhere (prFontGlyphPaint's `foreground`), so that
+// the glyph paints differently in another text color. Returns false for a glyph with no color layers.
+bool prFontGlyphUsesForeground(const PrFont* font, uint16_t glyph);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Bitmap glyphs

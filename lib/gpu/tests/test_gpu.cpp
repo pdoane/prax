@@ -516,6 +516,123 @@ TEST_CASE("a pass clears its target, and a draw covers what its vertices cover, 
     });
 }
 
+TEST_CASE("a device calls its options' pipelineCreated with each graphics pipeline that it creates") {
+    onEachBuilt([](PrGpuBackend backend) {
+        struct Seen {
+            uint32_t count = 0;
+            char fragment[16] = {};
+        } seen;
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pipelineCreated = [](void* PR_NULLABLE context, const PrGpuGraphicsPipelineDesc* desc) {
+            Seen* s = static_cast<Seen*>(context);
+            ++s->count;
+            prMemCopy(s->fragment, desc->fragment.data, desc->fragment.size < 15 ? desc->fragment.size : 15);
+        };
+        options.pipelineCreatedContext = &seen;
+        PrGpuDevice* device = nullptr;
+        if (gpuDeviceCreate(backend, &options, &device) != PrStatus_Ok)
+            return;
+        PrGpuShaderLibrary* library = nullptr;
+        if (prGpuShaderLibraryCreate(device, kTestGpuShaders, sizeof(kTestGpuShaders), &library) == PrStatus_Ok) {
+            PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(library);
+            desc.vertex = "quadVertex";
+            desc.fragment = "solid";
+            desc.topology = PrGpuTopology_TriangleStrip;
+            desc.formats.colorCount = 1;
+            desc.formats.color[0] = PrGpuFormat_Rgba8;
+            PrGpuPipeline pipeline{};
+            if (prGpuPipelineCreateGraphics(device, &desc, &pipeline) == PrStatus_Ok) {
+                CHECK(seen.count == 1);
+                CHECK(PrStringView(seen.fragment) == "solid");
+                prGpuPipelineRelease(device, pipeline);
+            }
+            prGpuShaderLibraryDestroy(library);
+        }
+        prGpuDeviceDestroy(device);
+    });
+}
+
+TEST_CASE("a deferred pipeline becomes ready, and then draws as one made at once") {
+    onEachBackend([](Fixture& f) {
+        PrGpuGraphicsPipelineDesc desc = f.description("quadVertex", "solid");
+        desc.deferred = true;
+        PrGpuPipeline solid{};
+        REQUIRE(prGpuPipelineCreateGraphics(f.device, &desc, &solid) == PrStatus_Ok);
+        PrGpuPipelineState state = prGpuPipelineState(f.device, solid);
+        // Waiting for the device's work lets a page's GPU process finish compiling it.
+        for (uint32_t tries = 0; state == PrGpuPipelineState_Compiling && tries < 100000; ++tries) {
+            PrGpuCommands* commands = nullptr;
+            REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+            gpuSubmitAndWait(commands);
+            state = prGpuPipelineState(f.device, solid);
+        }
+        REQUIRE(state == PrGpuPipelineState_Ready);
+        CHECK(prGpuPipelineState(f.device, solid) == PrGpuPipelineState_Ready);
+        PrGpuTexture target = f.target(PrUVec2{4, 4});
+        f.draw(target, solid, fill(0, 1, 0, 1), PrGpuLoad_Clear, PrColor{});
+        CHECK(near(texel(f.read(target), 4, 1, 1), 0, 255, 0, 255));
+        prGpuPipelineRelease(f.device, solid);
+        prGpuTextureRelease(f.device, target);
+        // A deferred pipeline released before it is ready frees what its compilation makes.
+        PrGpuPipeline dropped{};
+        REQUIRE(prGpuPipelineCreateGraphics(f.device, &desc, &dropped) == PrStatus_Ok);
+        prGpuPipelineRelease(f.device, dropped);
+    });
+}
+
+TEST_CASE("a deferred pipeline compiles in a job of the device's pool where the API compiles in the call") {
+    // Metal and WebGPU compile a deferred pipeline on threads of their own; any other backend in a job of the pool.
+    onEachBuilt([](PrGpuBackend backend) {
+        HeldPool pool;
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.pool = &pool;
+        PrGpuDevice* device = prGpuDeviceCreate(backend, &options);
+        REQUIRE(device != nullptr);
+        while (!prGpuDeviceIsReady(device) && pool.runJobs() != 0) {
+        }
+        if (!prGpuDeviceIsReady(device) || prGpuDeviceIsLost(device)) {
+            prGpuDeviceDestroy(device);
+            return;
+        }
+        // A device that runs no shaders, as the memory backend's, has no pipelines.
+        PrGpuShaderLibrary* library = nullptr;
+        PrStatus made = prGpuShaderLibraryCreate(device, kTestGpuShaders, sizeof(kTestGpuShaders), &library);
+        if (made != PrStatus_Ok) {
+            CHECK(made == PrStatus_NotSupported);
+            prGpuDeviceDestroy(device);
+            pool.runJobs();
+            return;
+        }
+        PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(library);
+        desc.vertex = "quadVertex";
+        desc.fragment = "solid";
+        desc.topology = PrGpuTopology_TriangleStrip;
+        desc.formats.colorCount = 1;
+        desc.formats.color[0] = PrGpuFormat_Rgba8;
+        desc.deferred = true;
+        PrGpuPipeline pipeline{};
+        REQUIRE(prGpuPipelineCreateGraphics(device, &desc, &pipeline) == PrStatus_Ok);
+        const bool posted = pool.jobs.count() != 0;
+        if (posted) {
+            // It compiles once its job runs, and not before.
+            CHECK(prGpuPipelineState(device, pipeline) == PrGpuPipelineState_Compiling);
+            CHECK(pool.runJobs() == 1);
+            CHECK(prGpuPipelineState(device, pipeline) == PrGpuPipelineState_Ready);
+        }
+        if ((prGpuDeviceInfo(device).features & PrGpuFeatureFlag_PipelineWait) != 0)
+            CHECK(prGpuPipelineWait(device, pipeline) == PrGpuPipelineState_Ready);
+        prGpuPipelineRelease(device, pipeline);
+        // A pipeline released before its job runs is freed by the job, and the library outlives its compilation.
+        PrGpuPipeline dropped{};
+        REQUIRE(prGpuPipelineCreateGraphics(device, &desc, &dropped) == PrStatus_Ok);
+        prGpuPipelineRelease(device, dropped);
+        CHECK(pool.runJobs() == (posted ? 1u : 0u));
+        prGpuShaderLibraryDestroy(library);
+        prGpuDeviceDestroy(device);
+        pool.runJobs();
+    });
+}
+
 TEST_CASE("a pass of other attachments draws with the pipeline set in it, not the one that an earlier pass set") {
     onEachBackend([](Fixture& f) {
         PrGpuTexture layer = f.target(PrUVec2{8, 8}, PrGpuFormat_Rgba16F);
@@ -660,10 +777,57 @@ TEST_CASE("a shader follows a handle that it reads from a buffer, to a buffer in
     });
 }
 
+TEST_CASE("a pipeline's specialization gives its shaders' specialized words") {
+    onEachBackend([](Fixture& f) {
+        // No specialization leaves every word zero; another is another pipeline.
+        const PrGpuSpecialization tripled{.words = {3, 0, 0, 7}, .count = 4};
+        PrGpuPipeline pipelines[2]{};
+        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotSpecialized", nullptr, "plain", &pipelines[0]) ==
+            PrStatus_Ok);
+        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotSpecialized", &tripled, "tripled", &pipelines[1]) ==
+            PrStatus_Ok);
+        const uint32_t count = 64;
+        Array<uint32_t> input(count);
+        for (uint32_t i = 0; i < count; ++i)
+            input[i] = i;
+        PrGpuBufferDesc desc{.size = count * 4, .usage = PrGpuBufferUsageFlag_Storage};
+        PrGpuBuffer in{};
+        PrGpuBuffer outs[2]{};
+        REQUIRE(prGpuBufferCreate(f.device, &desc, &in) == PrStatus_Ok);
+        REQUIRE(prGpuBufferCreate(f.device, &desc, &outs[0]) == PrStatus_Ok);
+        REQUIRE(prGpuBufferCreate(f.device, &desc, &outs[1]) == PrStatus_Ok);
+        prGpuBufferUpload(f.device, in, 0, input.data(), count * 4);
+        PrGpuCommands* commands = nullptr;
+        REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
+        prGpuCommandsSetBuffer(commands, 3, in, 0);
+        for (uint32_t k = 0; k < 2; ++k) {
+            prGpuCommandsSetRwBuffer(commands, 1, outs[k], 0);
+            prGpuCommandsSetPipeline(commands, pipelines[k]);
+            prGpuCommandsDispatch(commands, PrGpuExtent{1, 1, 1});
+            prGpuCommandsBufferBarrier(commands, outs[k], PrGpuAccessFlag_ComputeWrite, PrGpuAccessFlag_ShaderRead);
+        }
+        gpuSubmitAndWait(commands);
+        Array<uint8_t> zeros = f.read(outs[0], count * 4);
+        Array<uint8_t> bytes = f.read(outs[1], count * 4);
+        const uint32_t* plain = reinterpret_cast<const uint32_t*>(zeros.data());
+        const uint32_t* words = reinterpret_cast<const uint32_t*>(bytes.data());
+        CHECK(plain[5] == 0);
+        CHECK(words[0] == 7);
+        CHECK(words[5] == 22);
+        CHECK(words[63] == 196);
+        prGpuBufferRelease(f.device, in);
+        prGpuBufferRelease(f.device, outs[0]);
+        prGpuBufferRelease(f.device, outs[1]);
+        prGpuPipelineRelease(f.device, pipelines[0]);
+        prGpuPipelineRelease(f.device, pipelines[1]);
+    });
+}
+
 TEST_CASE("a dispatch writes a buffer that a copy reads after a barrier") {
     onEachBindless([](Fixture& f) {
         PrGpuPipeline doubled{};
-        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "doubled", "doubled", &doubled) == PrStatus_Ok);
+        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "doubled", nullptr, "doubled", &doubled) ==
+            PrStatus_Ok);
         PrGpuExtent group = prGpuPipelineGroupSize(f.device, doubled);
         CHECK(group.width == 64);
         CHECK(group.height == 1);
@@ -735,7 +899,7 @@ TEST_CASE("a ray query hits the instances of a top level where their transforms 
             {.transform = {1, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 0}, .id = 7, .mask = 0xff, .bottomLevel = bottom},
         };
         PrGpuPipeline traced{};
-        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "traced", "traced", &traced) == PrStatus_Ok);
+        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "traced", nullptr, "traced", &traced) == PrStatus_Ok);
         PrGpuCommands* commands = nullptr;
         REQUIRE(prGpuCommandsBegin(f.device, nullptr, &commands));
         prGpuCommandsBuildBottomLevel(commands, bottom, bottomScratch, &triangles, 1);
@@ -778,7 +942,8 @@ TEST_CASE("a device without bindless refuses pipelines that reach resources by h
         CHECK(prGpuPipelineCreateGraphics(f.device, &sampled, &p) == PrStatus_NotSupported);
         PrGpuGraphicsPipelineDesc pulled = f.description("pulled", "solid");
         CHECK(prGpuPipelineCreateGraphics(f.device, &pulled, &p) == PrStatus_NotSupported);
-        CHECK(prGpuPipelineCreateCompute(f.device, f.library, "doubled", "doubled", &p) == PrStatus_NotSupported);
+        CHECK(prGpuPipelineCreateCompute(f.device, f.library, "doubled", nullptr, "doubled", &p) ==
+            PrStatus_NotSupported);
         CHECK(p.id == 0);
     });
 }
@@ -915,9 +1080,11 @@ TEST_CASE("a shader samples a texture and pulls vertices from a buffer, both bou
 TEST_CASE("a dispatch reads a Buffer slot and writes RwBuffer and RwTexture slots") {
     onEachBackend([](Fixture& f) {
         PrGpuPipeline doubled{};
-        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotDoubled", "slotDoubled", &doubled) == PrStatus_Ok);
+        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotDoubled", nullptr, "slotDoubled", &doubled) ==
+            PrStatus_Ok);
         PrGpuPipeline filled{};
-        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFilled", "slotFilled", &filled) == PrStatus_Ok);
+        REQUIRE(prGpuPipelineCreateCompute(f.device, f.library, "slotFilled", nullptr, "slotFilled", &filled) ==
+            PrStatus_Ok);
         const uint32_t count = 256;
         Array<uint32_t> input(count);
         for (uint32_t i = 0; i < count; ++i)
@@ -1591,6 +1758,62 @@ TEST_CASE("a cancelled command buffer runs none of its work, and its functions l
         prGpuBufferRelease(f.device, buffer);
         prGpuPipelineRelease(f.device, solid);
         prGpuTextureRelease(f.device, target);
+    });
+}
+
+TEST_CASE("a loop that only cancels gets back what it releases while command buffers and device work are open") {
+    // Far more resources than the device holds are created, uploaded to, copied by device work and released within
+    // command buffers that are all cancelled, so each creation needs the ids that the cancels before it freed.
+    constexpr uint32_t kResources = 64;
+    constexpr uint32_t kRounds = 256;
+    onEachBuilt([](PrGpuBackend backend) {
+        PrGpuDeviceOptions options = prGpuDeviceOptionsDefault();
+        options.validation = true;
+        options.limits.resources = kResources;
+        PrGpuDevice* device = nullptr;
+        if (gpuDeviceCreate(backend, &options, &device) != PrStatus_Ok)
+            return;
+        uint8_t bytes[256];
+        prMemFill(bytes, 7, sizeof(bytes));
+        for (uint32_t round = 0; round < kRounds; ++round) {
+            CAPTURE(round);
+            PrGpuCommands* commands = nullptr;
+            REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
+            PrGpuBufferDesc bufferDesc{.size = sizeof(bytes)};
+            PrGpuBuffer buffer{};
+            REQUIRE(prGpuBufferCreate(device, &bufferDesc, &buffer) == PrStatus_Ok);
+            PrGpuBuffer copy{};
+            REQUIRE(prGpuBufferCreate(device, &bufferDesc, &copy) == PrStatus_Ok);
+            PrGpuTextureDesc textureDesc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{8, 8},
+                PrGpuTextureUsageFlag_Sampled);
+            PrGpuTexture texture{};
+            REQUIRE(prGpuTextureCreate(device, &textureDesc, &texture) == PrStatus_Ok);
+            // Uploads that land only ahead of a submission, which never comes, and work that uses what they write.
+            prGpuBufferUpload(device, buffer, 0, bytes, sizeof(bytes));
+            prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{bytes, 32, PrUVec2{8, 8}});
+            // Device work, which holds what is released while it is open.
+            PrGpuCommands* work = prGpuCommandsBeginDeviceWork(device);
+            REQUIRE(work != nullptr);
+            prGpuCommandsBufferBarrier(work, buffer, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyRead);
+            prGpuCommandsBufferBarrier(work, copy, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyWrite);
+            prGpuCommandsCopyBuffer(work, buffer, 0, copy, 0, sizeof(bytes));
+            prGpuCommandsBufferBarrier(work, buffer, PrGpuAccessFlag_CopyRead, PrGpuAccessFlag_ShaderRead);
+            prGpuCommandsBufferBarrier(work, copy, PrGpuAccessFlag_CopyWrite, PrGpuAccessFlag_ShaderRead);
+            prGpuCommandsEndDeviceWork(work);
+            PrGpuBuffer stream{};
+            uint64_t offset = 0;
+            prGpuCommandsStream(commands, 64, PrGpuBufferUsageFlag_Storage, &stream, &offset);
+            prGpuCommandsBufferBarrier(commands, buffer, PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyRead);
+            prGpuCommandsTextureBarrier(commands, texture, PrGpuSubresources{}, PrGpuAccessFlag_ShaderRead,
+                PrGpuAccessFlag_CopyRead);
+            prGpuBufferRelease(device, buffer);
+            prGpuBufferRelease(device, copy);
+            prGpuTextureRelease(device, texture);
+            prGpuCommandsCancel(commands);
+            prGpuDeviceWaitIdle(device);
+        }
+        CHECK(prGpuDeviceValidationErrors(device) == 0);
+        prGpuDeviceDestroy(device);
     });
 }
 

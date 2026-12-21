@@ -1,5 +1,6 @@
 #include "pr/array.h"
-#include "pr/draw_commands.h"
+#include "pr/draw_items.h"
+#include "pr/draw_picture.h"
 #include "pr/font_set.h"
 #include "pr/lottie.h"
 #include "pr/path.h"
@@ -47,22 +48,87 @@ String cameraScene(PrStringView camera, float zoom) {
     return concat(R"({"w": 100, "h": 100, "fr": 30, "ip": 0, "op": 60, "layers": [)", layers, "]}");
 }
 
-// Returns the commands drawn for a frame.
-Array<PrDrawCommand> render(PrLottieAnimation* animation, double frame, PrDrawList* list) {
-    prDrawListClear(list);
-    prLottieAnimationDraw(animation, frame, list);
-    Array<PrDrawCommand> commands;
-    commands.append(prDrawListCommands(list), prDrawListCommandCount(list));
-    return commands;
+// An item that a frame recorded, as a test reads it: its kind, and a shape's geometry and paint, or a layer.
+struct Drawn {
+    PrDrawItemKind kind;
+    PrDrawGeometryKind geometry;                   // Shape
+    const PrPath* PR_NULLABLE path;                // Shape of a path
+    PrColor16 color;                               // Shape
+    const PrDrawStroke* PR_NULLABLE stroke;        // Shape
+    const PrDrawLayer* PR_NULLABLE layer;          // Layer
+};
+
+// A frame recorded into a picture, and its items in order, a scope before what it holds. The items point into the
+// picture, which the frame holds.
+class Frame {
+public:
+    Frame(const PrDrawPicture* picture, Array<Drawn> items) : picture_(picture), items_(move(items)) {}
+    Frame(Frame&& other) : picture_(other.picture_), items_(move(other.items_)) { other.picture_ = nullptr; }
+    Frame(const Frame&) = delete;
+    Frame& operator=(const Frame&) = delete;
+    ~Frame() { prDrawPictureRelease(picture_); }
+
+    uint32_t count() const { return items_.count(); }
+    const Drawn& operator[](uint32_t index) const { return items_[index]; }
+    const Drawn* begin() const { return items_.data(); }
+    const Drawn* end() const { return items_.data() + items_.count(); }
+
+    // Returns a frame of the same picture with only its shapes of paths.
+    Frame paths() const {
+        Array<Drawn> kept;
+        for (const Drawn& d : items_) {
+            if (d.kind == PrDrawItemKind_Shape && d.geometry == PrDrawGeometryKind_Path)
+                kept.push(d);
+        }
+        prDrawPictureRetain(picture_);
+        return Frame(picture_, move(kept));
+    }
+
+private:
+    const PrDrawPicture* PR_NULLABLE picture_;
+    Array<Drawn> items_;
+};
+
+void collect(PrDrawItems items, Array<Drawn>& out) {
+    for (PrDrawItem item : items) {
+        Drawn d{.kind = prDrawItemKind(item)};
+        if (d.kind == PrDrawItemKind_Shape) {
+            PrDrawGeometry geometry = prDrawItemGeometry(item);
+            d.geometry = geometry.kind;
+            d.path = geometry.kind == PrDrawGeometryKind_Path ? geometry.path : nullptr;
+            d.color = prDrawItemColor(item);
+            d.stroke = prDrawItemStroke(item);
+        } else if (d.kind == PrDrawItemKind_Layer) {
+            d.layer = prDrawItemLayer(item);
+        }
+        out.push(d);
+        if (d.kind == PrDrawItemKind_Embed)
+            collect(prDrawPictureItems(prDrawItemEmbed(item)->picture), out);
+        else if (prDrawItemIsScope(item))
+            collect(prDrawItemChildren(item), out);
+    }
 }
 
-Array<PrDrawCommand> painted(const Array<PrDrawCommand>& commands) {
-    Array<PrDrawCommand> out;
-    for (const PrDrawCommand& c : commands) {
-        if (c.kind == PrDrawCommandKind_Path)
-            out.push(c);
-    }
-    return out;
+// Returns the items recorded for a frame.
+Frame render(PrLottieAnimation* animation, double frame) {
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    prLottieAnimationDraw(animation, frame, recorder);
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawRecorderDestroy(recorder);
+    Array<Drawn> items;
+    collect(prDrawPictureItems(picture), items);
+    return Frame(picture, move(items));
+}
+
+// Returns true if the item fills or strokes a rectangle.
+bool isRect(const Drawn& d) {
+    return d.kind == PrDrawItemKind_Shape && d.geometry == PrDrawGeometryKind_Rect;
+}
+
+// Returns the layer of the item if it is a projected layer, or null.
+const PrDrawLayer* PR_NULLABLE projectedOf(const Drawn& d) {
+    return d.kind == PrDrawItemKind_Layer && d.layer->projection != nullptr ? d.layer : nullptr;
 }
 
 // Returns a number property's value at `frame`, read from the property's JSON.
@@ -95,21 +161,19 @@ TEST_CASE("text that is not JSON, or JSON that is not an animation, is refused")
 }
 
 TEST_CASE("under a camera, a 3D layer is a projected group of its plane, and without one it draws flat") {
-    PrDrawList* list = prDrawListCreate();
     PrLottieAnimation* flat = read(cameraScene("", 0));
-    Array<PrDrawCommand> commands = render(flat, 0, list);
-    for (const PrDrawCommand& c : commands)
-        CHECK(!(c.kind == PrDrawCommandKind_PushGroup && c.group->projection != nullptr));
+    for (const Drawn& d : render(flat, 0))
+        CHECK(projectedOf(d) == nullptr);
     // A camera at its default place, 200 in front of the center, leaves the plane where it was.
     PrLottieAnimation* centered = read(cameraScene("[50, 50, -200]", 200));
-    commands = render(centered, 0, list);
-    const PrDrawGroup* projected = nullptr;
-    for (const PrDrawCommand& c : commands) {
-        if (c.kind == PrDrawCommandKind_PushGroup && c.group->projection != nullptr)
-            projected = c.group;
+    Frame centeredFrame = render(centered, 0);
+    const PrDrawLayer* projected = nullptr;
+    for (const Drawn& d : centeredFrame) {
+        if (projectedOf(d) != nullptr)
+            projected = d.layer;
     }
     REQUIRE(projected != nullptr);
-    // The group's bounds hold the square, in the layer's plane.
+    // The layer's bounds hold the square, in the layer's plane.
     CHECK(projected->bounds.left <= 0.0f);
     CHECK(projected->bounds.right >= 40.0f);
     PrVec2 corner{};
@@ -118,10 +182,10 @@ TEST_CASE("under a camera, a 3D layer is a projected group of its plane, and wit
     CHECK(corner.y == doctest::Approx(30).epsilon(1e-4));
     // Moved 100 toward the plane, the camera sees it twice as large about the center.
     PrLottieAnimation* near = read(cameraScene("[50, 50, -100]", 200));
-    commands = render(near, 0, list);
-    for (const PrDrawCommand& c : commands) {
-        if (c.kind == PrDrawCommandKind_PushGroup && c.group->projection != nullptr)
-            projected = c.group;
+    Frame nearFrame = render(near, 0);
+    for (const Drawn& d : nearFrame) {
+        if (projectedOf(d) != nullptr)
+            projected = d.layer;
     }
     REQUIRE(prMatrix4MapPoint(projected->projection, PrVec2{0, 0}, &corner));
     CHECK(corner.x == doctest::Approx(10).epsilon(1e-4));
@@ -129,7 +193,6 @@ TEST_CASE("under a camera, a 3D layer is a projected group of its plane, and wit
     prLottieAnimationDestroy(near);
     prLottieAnimationDestroy(centered);
     prLottieAnimationDestroy(flat);
-    prDrawListRelease(list);
 }
 
 TEST_CASE("keyframes ease between their values and hold outside them") {
@@ -193,8 +256,7 @@ TEST_CASE("a fill paints the shapes before it, and a stroke after it paints firs
         {"ty": "st", "c": {"k": [0, 0, 1, 1]}, "o": {"k": 100}, "w": {"k": 2}},
         {"ty": "el", "p": {"k": [0, 0]}, "s": {"k": [4, 4]}},
         {"ty": "fl", "c": {"k": [1, 0, 0, 1]}, "o": {"k": 50}})"));
-    PrDrawList* list = prDrawListCreate();
-    Array<PrDrawCommand> paths = painted(render(animation, 0, list));
+    Frame paths = render(animation, 0).paths();
     REQUIRE(paths.count() == 2);
     // The fill is last in the list, so it is found first and drawn first, and it applies to both shapes.
     CHECK(paths[0].stroke == nullptr);
@@ -209,7 +271,6 @@ TEST_CASE("a fill paints the shapes before it, and a stroke after it paints firs
     PrRect stroked = prPathBounds(paths[1].path);
     CHECK(stroked.left == doctest::Approx(40));
     CHECK(stroked.top == doctest::Approx(45));
-    prDrawListRelease(list);
     prLottieAnimationDestroy(animation);
 }
 
@@ -219,31 +280,27 @@ TEST_CASE("a group's shapes reach its parent's styles through its transform") {
             {"ty": "rc", "p": {"k": [0, 0]}, "s": {"k": [10, 10]}, "r": {"k": 0}},
             {"ty": "tr", "p": {"k": [30, 0]}, "o": {"k": 100}}]},
         {"ty": "fl", "c": {"k": [0, 1, 0, 1]}, "o": {"k": 100}})"));
-    PrDrawList* list = prDrawListCreate();
-    Array<PrDrawCommand> paths = painted(render(animation, 0, list));
+    Frame paths = render(animation, 0).paths();
     REQUIRE(paths.count() == 1);
     PrRect bounds = prPathBounds(paths[0].path);
     CHECK(bounds.left == doctest::Approx(25));
     CHECK(bounds.right == doctest::Approx(35));
-    prDrawListRelease(list);
     prLottieAnimationDestroy(animation);
 }
 
 TEST_CASE("a layer draws only from its in point up to its out point") {
     PrLottieAnimation* animation = read(R"({"w": 10, "h": 10, "fr": 30, "ip": 0, "op": 60, "layers": [
         {"ty": 1, "ip": 10, "op": 20, "st": 0, "sw": 10, "sh": 10, "sc": "#ff0000", "ks": {}}]})");
-    PrDrawList* list = prDrawListCreate();
     auto rects = [&](double frame) {
         uint32_t count = 0;
-        for (const PrDrawCommand& c : render(animation, frame, list))
-            count += c.kind == PrDrawCommandKind_Rect;
+        for (const Drawn& c : render(animation, frame))
+            count += isRect(c);
         return count;
     };
     CHECK(rects(5) == 0);
     CHECK(rects(10) == 1);
     CHECK(rects(19.5) == 1);
     CHECK(rects(20) == 0);
-    prDrawListRelease(list);
     prLottieAnimationDestroy(animation);
 }
 
@@ -252,18 +309,16 @@ TEST_CASE("a precomp plays its composition at its own time, clipped to its size"
         "assets": [{"id": "inner", "w": 10, "h": 10, "layers": [
             {"ty": 1, "ip": 0, "op": 5, "st": 0, "sw": 10, "sh": 10, "sc": "#00ff00", "ks": {}}]}],
         "layers": [{"ty": 0, "refId": "inner", "w": 10, "h": 10, "ip": 0, "op": 60, "st": 20, "ks": {}}]})");
-    PrDrawList* list = prDrawListCreate();
     auto solids = [&](double frame) {
         uint32_t count = 0;
-        for (const PrDrawCommand& c : render(animation, frame, list))
-            count += c.kind == PrDrawCommandKind_Rect;
+        for (const Drawn& c : render(animation, frame))
+            count += isRect(c);
         return count;
     };
     // The layer starts its composition at frame 20, and the composition's solid lasts five frames.
     CHECK(solids(10) == 0);
     CHECK(solids(22) == 1);
     CHECK(solids(26) == 0);
-    prDrawListRelease(list);
     prLottieAnimationDestroy(animation);
 }
 
@@ -276,8 +331,7 @@ TEST_CASE("a trim that wraps past the end of several contours joins none of them
         {"ty": "mm", "mm": 1},
         {"ty": "tm", "s": {"k": 0}, "e": {"k": 100}, "o": {"k": 36}, "m": 1},
         {"ty": "st", "c": {"k": [0, 0, 0, 1]}, "o": {"k": 100}, "w": {"k": 1}})"));
-    PrDrawList* list = prDrawListCreate();
-    Array<PrDrawCommand> paths = painted(render(animation, 0, list));
+    Frame paths = render(animation, 0).paths();
     REQUIRE(paths.count() == 1);
     // Every segment stays on its own square's side of the gap between them.
     const PrPathVerb* verbs = prPathVerbs(paths[0].path);
@@ -302,7 +356,6 @@ TEST_CASE("a trim that wraps past the end of several contours joins none of them
         }
     }
     CHECK(crossings == 0);
-    prDrawListRelease(list);
     prLottieAnimationDestroy(animation);
 }
 
@@ -356,7 +409,6 @@ TEST_CASE("text is shaped a paragraph at a time, and each letter is its cluster'
 
 TEST_CASE("a gradient's stop count is read as a count of what its values hold, whatever the file says") {
     PrStringView rect = R"({"ty": "rc", "p": {"a": 0, "k": [50, 50]}, "s": {"a": 0, "k": [40, 40]}, "r": {"a": 0, "k": 0}})";
-    PrDrawList* list = prDrawListCreate();
     // A count that the values cannot hold paints nothing. A fraction is truncated.
     struct Case {
         const char* count;
@@ -368,28 +420,25 @@ TEST_CASE("a gradient's stop count is read as a count of what its values hold, w
                                "e": {"a": 0, "k": [100, 0]}, "g": {"p": )"
             , count, R"(, "k": {"a": 0, "k": [0, 1, 0, 0, 1, 0, 0, 1]}}})");
         PrLottieAnimation* animation = read(shapeLayer(concat(rect, ", ", fill)));
-        Array<PrDrawCommand> commands = painted(render(animation, 0, list));
+        Frame commands = render(animation, 0).paths();
         CHECK(commands.count() == paths);
         prLottieAnimationDestroy(animation);
     }
-    prDrawListRelease(list);
 }
 
 TEST_CASE("a zig-zag's ridges are bounded, whatever the file asks for") {
     PrStringView rect = R"({"ty": "rc", "p": {"a": 0, "k": [50, 50]}, "s": {"a": 0, "k": [40, 40]}, "r": {"a": 0, "k": 0}})";
     PrStringView fill = R"({"ty": "fl", "o": {"a": 0, "k": 100}, "c": {"a": 0, "k": [1, 0, 0, 1]}})";
-    PrDrawList* list = prDrawListCreate();
     const char* const ridges[] = {"1e30", "-1e30", "4"};
     for (const char* points : ridges) {
         String zigZag =
             concat(R"({"ty": "zz", "s": {"a": 0, "k": 5}, "r": {"a": 0, "k": )", points, R"(}, "pt": {"a": 0, "k": 1}})");
         PrLottieAnimation* animation = read(shapeLayer(concat(rect, ", ", zigZag, ", ", fill)));
-        Array<PrDrawCommand> commands = painted(render(animation, 0, list));
+        Frame commands = render(animation, 0).paths();
         REQUIRE(commands.count() == 1);
         CHECK(prPathPointCount(commands[0].path) < 1000000);
         prLottieAnimationDestroy(animation);
     }
-    prDrawListRelease(list);
 }
 
 TEST_CASE("a composition that holds precomps of itself draws its other layers once") {
@@ -399,11 +448,9 @@ TEST_CASE("a composition that holds precomps of itself draws its other layers on
             {"ty": 0, "refId": "loop", "w": 10, "h": 10, "ip": 0, "op": 60, "st": 0, "ks": {}},
             {"ty": 1, "ip": 0, "op": 60, "st": 0, "sw": 10, "sh": 10, "sc": "#00ff00", "ks": {}}]}],
         "layers": [{"ty": 0, "refId": "loop", "w": 10, "h": 10, "ip": 0, "op": 60, "st": 0, "ks": {}}]})");
-    PrDrawList* list = prDrawListCreate();
     uint32_t solids = 0;
-    for (const PrDrawCommand& c : render(animation, 0, list))
-        solids += c.kind == PrDrawCommandKind_Rect;
+    for (const Drawn& c : render(animation, 0))
+        solids += isRect(c);
     CHECK(solids == 1);
-    prDrawListRelease(list);
     prLottieAnimationDestroy(animation);
 }

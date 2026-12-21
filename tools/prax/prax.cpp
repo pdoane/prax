@@ -204,11 +204,12 @@ void disconnect(Connection& connection) {
     connection.net = nullptr;
 }
 
-// What a request sends, on the loop.
+// What a request sends, on the loop, and the message on its way until it is done.
 struct Sending {
     Connection* connection;
     String message;
     Pending* pending;
+    PrMcpClientSend* PR_NULLABLE send = nullptr;
 };
 
 void sendOnLoop(void* PR_NULLABLE context) {
@@ -226,13 +227,13 @@ void sendOnLoop(void* PR_NULLABLE context) {
         },
         .context = s.pending,
     };
-    PrMcpClientSend* send = nullptr;
-    PrStatus status = prMcpClientSend(s.connection->client, &desc, &send);
+    PrStatus status = prMcpClientSend(s.connection->client, &desc, &s.send);
     if (status != PrStatus_Ok) {
         prMutexLock(&s.pending->mutex);
         s.pending->done = true;
         s.pending->status = status;
         s.pending->text = "the request could not be sent";
+        prConditionSignal(&s.pending->condition);
         prMutexUnlock(&s.pending->mutex);
     }
 }
@@ -253,6 +254,21 @@ bool request(Connection& connection, PrStringView method, PrStringView params, d
     while (!pending.done && prClockNow(connection.clock) < end)
         prConditionWaitFor(&pending.condition, &pending.mutex, end - prClockNow(connection.clock));
     bool done = pending.done;
+    prMutexUnlock(&pending.mutex);
+    // A request that is not answered in time is abandoned on the loop, which calls its done function, so that nothing
+    // calls it once `pending` is gone.
+    if (!done) {
+        prNetPostBlocking(connection.net, [](void* PR_NULLABLE context) {
+            Sending& s = *static_cast<Sending*>(context);
+            prMutexLock(&s.pending->mutex);
+            bool answered = s.pending->done;
+            prMutexUnlock(&s.pending->mutex);
+            if (!answered && s.send != nullptr)
+                prMcpClientCancel(s.send);
+        }, &sending);
+    }
+    prMutexLock(&pending.mutex);
+    done = pending.done;
     PrStatus status = pending.status;
     *text = move(pending.text);
     prMutexUnlock(&pending.mutex);

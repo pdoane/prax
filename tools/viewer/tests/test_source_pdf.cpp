@@ -1,11 +1,9 @@
 // Tests of PDFs as the viewer shows them (source_pdf.h), through its documents (documents.h), and of the pages that
 // show images of a PDF's pages beside it (pagesPage).
 
-#include "pr/draw_list.h"
-
 #include "tools/harness/wait.h"
-#include "tools/viewer/documents.h"
 #include "tools/viewer/source_pdf.h"
+#include "tools/viewer/tests/viewer_fixture.h"
 
 #include "tools/harness/test.h"
 
@@ -58,28 +56,13 @@ fs::path twoPages() {
     return writeFile("viewer-two-pages.pdf", text);
 }
 
-// Draws the source in a viewport of `width` by `height`, as the viewer's frames do, until it has loaded. Returns the
-// bounds of its last draw.
-PrRect drawLoaded(Loaded& source, float width, float height) {
-    PrDrawList* list = prDrawListCreate();
-    waitUntil([&] {
-        update(source, 0);
-        prDrawListClear(list);
-        draw(source, list, width, height, prAppDisplayDefault(), prAppUserPreferencesDefault());
-        return loaded(source);
-    });
-    PrRect bounds = prDrawListBounds(list);
-    prDrawListRelease(list);
-    return bounds;
-}
-
 } // namespace
 
 TEST_CASE("a PDF shows its pages down the viewport, centered, and draws only the pages that show") {
     fs::path path = twoPages();
     Source source = fileSource(path);
     CHECK(source.format == Format_Pdf);
-    std::shared_ptr<Loaded> pdf = load(source, TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> pdf = load(source, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     // The second page is the widest, 800 px, so the stack is wider than the viewport and starts at its left. The first
     // page is centered across it, and the second is the gap below it. A list's bounds reach two pixels past what it
     // draws.
@@ -109,12 +92,12 @@ TEST_CASE("a PDF shows its pages down the viewport, centered, and draws only the
 
 TEST_CASE("a written PDF shows as a PDF does, and a file that does not open draws nothing, and says why") {
     std::shared_ptr<Loaded> written = load(writtenSource(twoPages(), PrDrawWriterBackend_Pdf, true), TextBackends{},
-        Media_Screen, nullptr, nullptr);
+        Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawLoaded(*written, 600, 800);
     CHECK(contentWidth(*written) == 800);
     CHECK(loadFailure(*written).status == PrStatus_Ok);
     Source broken = fileSource(writeFile("viewer-broken.pdf", "not a PDF"));
-    std::shared_ptr<Loaded> nothing = load(broken, TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> nothing = load(broken, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawLoaded(*nothing, 600, 800);
     CHECK(contentWidth(*nothing) == 600);
     CHECK(loadFailure(*nothing).status == PrStatus_InvalidData);
@@ -124,7 +107,7 @@ TEST_CASE("a written PDF shows as a PDF does, and a file that does not open draw
     std::string text = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n2 0 obj\n<< /Filter /Adobe.PubSec /V 4 >>\n"
         "endobj\ntrailer\n<< /Size 3 /Root 1 0 R /Encrypt 2 0 R >>\n%%EOF\n";
     std::shared_ptr<Loaded> sealed = load(fileSource(writeFile("viewer-sealed.pdf", text)), TextBackends{},
-        Media_Screen, nullptr, nullptr);
+        Media_Screen, nullptr, PageRenderers{}, nullptr);
     CHECK(loadFailure(*sealed).status == PrStatus_NotSupported);
     CHECK(loadFailure(*sealed).reason.find("/Adobe.PubSec") != std::string::npos);
 }
@@ -138,7 +121,7 @@ TEST_CASE("the browser shows a PDF's pages as Prax does, each the PDF of that pa
     CHECK(pdfPageFiles(path, "") == pages);
     // Each file is a PDF of its page alone.
     for (const auto& [file, extent] : pages) {
-        std::shared_ptr<Loaded> page = load(fileSource(file), TextBackends{}, Media_Screen, nullptr, nullptr);
+        std::shared_ptr<Loaded> page = load(fileSource(file), TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
         drawLoaded(*page, 100, 100);
         CHECK(contentWidth(*page) == extent.x);
     }
@@ -152,7 +135,7 @@ TEST_CASE("Prax converts a PDF page by page") {
     fs::path out = fs::temp_directory_path() / "viewer-two-pages.svg";
     REQUIRE(convert(fileSource(path), PrDrawWriterBackend_Svg, ConversionSettings{}, Rasterizer{}, out) == PrStatus_Ok);
     Source written = writtenSource(out, PrDrawWriterBackend_Svg, true);
-    std::shared_ptr<Loaded> pages = load(written, TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> pages = load(written, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawLoaded(*pages, 600, 150);
     CHECK(contentWidth(*pages) == 800);
     scrollTo(*pages, PrVec2{1000, 1000});
@@ -167,8 +150,8 @@ TEST_CASE("images of a PDF's pages show as the PDF shows its pages") {
         "<svg xmlns='http://www.w3.org/2000/svg' width='600' height='75'><rect width='600' height='75' "
             "fill='green'/></svg>");
     Source pages = pagesPage({{first, PrVec2{400, 200}}, {second, PrVec2{800, 100}}});
-    std::shared_ptr<Loaded> page = load(pages, TextBackends{}, Media_Screen, nullptr, nullptr);
-    std::shared_ptr<Loaded> pdf = load(fileSource(twoPages()), TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> page = load(pages, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
+    std::shared_ptr<Loaded> pdf = load(fileSource(twoPages()), TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     // Both scroll through the same extent: as wide as the widest page, and as tall as the pages and the gap.
     for (Loaded* shown : {page.get(), pdf.get()}) {
         PrRect drawn = drawLoaded(*shown, 600, 150);
@@ -184,7 +167,7 @@ TEST_CASE("images of a PDF's pages show as the PDF shows its pages") {
 TEST_CASE("a printed page shows its pages in the boxes that its @page rules give") {
     fs::path path = writeFile("viewer-page-size.html", "<style>@page { size: 400px 200px; margin: 0 } html, body "
         "{ margin: 0 } div { height: 50px; background: green }</style><div></div>");
-    std::shared_ptr<Loaded> page = load(fileSource(path), TextBackends{}, Media_Print, nullptr, nullptr);
+    std::shared_ptr<Loaded> page = load(fileSource(path), TextBackends{}, Media_Print, nullptr, PageRenderers{}, nullptr);
     // The page is centered across the viewport. A list's bounds reach two pixels past what it draws.
     PrRect drawn = drawLoaded(*page, 600, 800);
     CHECK(drawn.left >= 98);

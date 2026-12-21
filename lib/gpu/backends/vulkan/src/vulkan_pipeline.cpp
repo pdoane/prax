@@ -9,6 +9,9 @@
 // refuses a pipeline whose entry point reaches a resource by handle. The module says which do: an entry point of SPIR-V
 // 1.4 or later lists every global variable that it reaches, and the variables of the bindless set are the ones that
 // handles index.
+//
+// A deferred pipeline whose device has a task pool compiles in a job of the pool: its id is taken at once, Compiling
+// until the job ends. The job holds a reference to it, and the device and the libraries outlive the jobs.
 
 #include "gpu/backends/vulkan/src/vulkan_pipeline.h"
 
@@ -291,6 +294,8 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
 void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     PrGpuDevice* device = static_cast<GpuSharedLibrary*>(library)->device;
     VulkanDevice* d = vulkanDevice(device);
+    // A job may still read the library's modules.
+    vulkanWaitCompiles(d);
     VulkanLibrary* l = static_cast<VulkanLibrary*>(library);
     for (uint32_t i = 0; i < l->entryCount; ++i) {
         if (l->modules[i].module != VK_NULL_HANDLE)
@@ -312,10 +317,26 @@ VkShaderModule moduleOf(const VulkanDevice* d, const VulkanLibrary* library, con
     return d->bindless || !module.readsHandles ? module.module : VK_NULL_HANDLE;
 }
 
-PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
-        const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out) {
-    VulkanDevice* d = vulkanDevice(device);
+// A specialization as Vulkan's specialization constants: each word, by its index as the constant's id.
+struct Specialization {
+    VkSpecializationMapEntry entries[kPrGpuMaxSpecializationWords];
+    VkSpecializationInfo info;
+
+    explicit Specialization(const PrGpuSpecialization& s) : entries{}, info{} {
+        for (uint32_t i = 0; i < kPrGpuMaxSpecializationWords; ++i)
+            entries[i] = VkSpecializationMapEntry{.constantID = i, .offset = i * 4, .size = 4};
+        info.mapEntryCount = kPrGpuMaxSpecializationWords;
+        info.pMapEntries = entries;
+        info.dataSize = sizeof(s.words);
+        info.pData = s.words;
+    }
+};
+
+// Compiles a graphics pipeline into `out`.
+PrStatus graphicsPipelineBuild(VulkanDevice* d, const PrGpuGraphicsPipelineDesc* desc, const PrGpuShaderEntry* vertex,
+        const PrGpuShaderEntry* PR_NULLABLE fragment, VkPipeline* out) {
     const VulkanLibrary* library = libraryOf(desc->library);
+    const Specialization specialization(desc->specialization);
     VkPipelineShaderStageCreateInfo stages[2] = {};
     char names[2][kEntryNameMaxBytes];
     const PrGpuShaderEntry* entries[2] = {vertex, fragment};
@@ -332,6 +353,7 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
         stage.stage = stageOf(entry->stage);
         stage.module = module;
         stage.pName = names[stageCount];
+        stage.pSpecializationInfo = &specialization.info;
         ++stageCount;
     }
 
@@ -449,16 +471,92 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
     info.pColorBlendState = &colorBlend;
     info.pDynamicState = &dynamic;
     info.layout = d->layout;
-    VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult result = d->vk.CreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    VkResult result = d->vk.CreateGraphicsPipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, out);
     if (!vulkanCheck(d, result))
         return result == VK_ERROR_DEVICE_LOST ? PrStatus_Lost : PrStatus_NotSupported;
-    vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(pipeline), desc->name);
+    vulkanName(d, VK_OBJECT_TYPE_PIPELINE, uint64_t(*out), desc->name);
+    return PrStatus_Ok;
+}
+
+// The most bytes of a deferred pipeline's name that its job keeps.
+constexpr uint32_t kCompileNameBytes = 64;
+
+// A deferred pipeline's compilation, in a job of the device's task pool: what it compiles, and the pipeline's id.
+struct VulkanCompile {
+    VulkanDevice* device;
+    uint32_t id;
+    PrGpuGraphicsPipelineDesc desc;
+    const PrGpuShaderEntry* vertex;
+    const PrGpuShaderEntry* PR_NULLABLE fragment;
+    char name[kCompileNameBytes];
+};
+
+void pipelineRelease(PrGpuDevice* device, PrGpuPipeline pipeline);
+
+void compileJob(void* PR_NULLABLE context) {
+    VulkanCompile* c = static_cast<VulkanCompile*>(context);
+    VulkanDevice* d = c->device;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    const bool built = graphicsPipelineBuild(d, &c->desc, c->vertex, c->fragment, &pipeline) == PrStatus_Ok;
+    prMutexLock(&d->mutex);
+    VulkanPipeline& p = d->pipelines[c->id];
+    p.pipeline = pipeline;
+    p.state = built ? PrGpuPipelineState_Ready : PrGpuPipelineState_Failed;
+    d->compiling.fetchSub(1);
+    prConditionBroadcast(&d->compiled);
+    prMutexUnlock(&d->mutex);
+    pipelineRelease(d, PrGpuPipeline{c->id});
+    prMemoryFree(c);
+}
+
+PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
+        const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out) {
+    VulkanDevice* d = vulkanDevice(device);
+    if (desc->deferred && d->options.pool != nullptr) {
+        PrStatus added =
+            pipelineAdd(d, VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS, PrGpuExtent{0, 0, 0}, desc->readsTarget, out);
+        if (added != PrStatus_Ok)
+            return added;
+        VulkanCompile* c = allocZeroed<VulkanCompile>();
+        *c = VulkanCompile{.device = d, .id = out->id, .desc = *desc, .vertex = vertex, .fragment = fragment};
+        const size_t length = desc->name.size < kCompileNameBytes - 1 ? desc->name.size : kCompileNameBytes - 1;
+        if (length != 0)
+            prMemCopy(c->name, desc->name.data, length);
+        c->desc.name = PrStringView{c->name, length};
+        d->pipelines.retain(out->id);
+        prMutexLock(&d->mutex);
+        d->pipelines[out->id].state = PrGpuPipelineState_Compiling;
+        d->compiling.fetchAdd(1);
+        prMutexUnlock(&d->mutex);
+        prTaskPoolPost(d->options.pool, compileJob, c);
+        return PrStatus_Ok;
+    }
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    PrStatus built = graphicsPipelineBuild(d, desc, vertex, fragment, &pipeline);
+    if (built != PrStatus_Ok)
+        return built;
     return pipelineAdd(d, pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, PrGpuExtent{0, 0, 0}, desc->readsTarget, out);
 }
 
+PrGpuPipelineState pipelineState(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    VulkanDevice* d = vulkanDevice(device);
+    prMutexLock(&d->mutex);
+    PrGpuPipelineState state = d->pipelines[pipeline.id].state;
+    prMutexUnlock(&d->mutex);
+    return state;
+}
+
+void pipelineWait(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    VulkanDevice* d = vulkanDevice(device);
+    prMutexLock(&d->mutex);
+    while (d->pipelines[pipeline.id].state == PrGpuPipelineState_Compiling)
+        prConditionWait(&d->compiled, &d->mutex);
+    prMutexUnlock(&d->mutex);
+}
+
 PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* library, const PrGpuShaderEntry* compute,
-        PrStringView name, PrGpuPipeline* out) {
+        const PrGpuSpecialization* specialization, PrStringView name, PrGpuPipeline* out) {
+    const Specialization specialized(*specialization);
     VulkanDevice* d = vulkanDevice(device);
     VkShaderModule module = moduleOf(d, libraryOf(library), compute);
     if (module == VK_NULL_HANDLE)
@@ -471,6 +569,7 @@ PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary* li
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     info.stage.module = module;
     info.stage.pName = entry;
+    info.stage.pSpecializationInfo = &specialized.info;
     info.layout = d->layout;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkResult result = d->vk.CreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
@@ -506,9 +605,20 @@ constexpr PrGpuShaderLibrary kLibraryFunctions = {
 
 } // namespace
 
+void vulkanWaitCompiles(VulkanDevice* d) {
+    if (d->compiling.load() == 0)
+        return;
+    prMutexLock(&d->mutex);
+    while (d->compiling.load() != 0)
+        prConditionWait(&d->compiled, &d->mutex);
+    prMutexUnlock(&d->mutex);
+}
+
 void vulkanPipelineFunctions(VulkanDevice* d) {
     d->shaderLibraryCreateFn = shaderLibraryCreate;
     d->graphicsPipelineCreateFn = graphicsPipelineCreate;
+    d->pipelineStateFn = pipelineState;
+    d->pipelineWaitFn = pipelineWait;
     d->computePipelineCreateFn = computePipelineCreate;
     d->pipelineRetainFn = pipelineRetain;
     d->pipelineReleaseFn = pipelineRelease;

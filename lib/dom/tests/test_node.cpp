@@ -75,6 +75,17 @@ struct Counts {
 
 using namespace pr_impl;
 
+TEST_CASE("no document takes the serial or a tree version of an earlier one, even at its address") {
+    PrDomDocument* first = domDocumentCreate(DomDocumentKind_Html);
+    uint64_t serial = first->serial;
+    uint64_t version = first->treeVersion;
+    domNodeRelease(first);
+    PrDomDocument* second = domDocumentCreate(DomDocumentKind_Html);
+    CHECK(second->serial != serial);
+    CHECK(second->treeVersion != version);
+    domNodeRelease(second);
+}
+
 TEST_CASE("a removed node with no references is freed with its tree") {
     PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
     PrDomElement* html = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Html, "");

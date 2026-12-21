@@ -68,6 +68,14 @@ struct HtmlJsFetch {
     uint32_t abort;                     // the id of the fetch's abort algorithm on the signal
 };
 
+// A promise that an element's method returns (PrHtmlPromise), which the engine keeps until the element releases it or
+// the engine goes, as the element may outlive the engine. The promise holds its realm (prJsRealmRetain) as long.
+struct HtmlJsElementPromise {
+    HtmlJsEngine* PR_NULLABLE engine;   // null once the engine is destroyed
+    HtmlJsRealm* realm;
+    PrJsRoot* PR_NULLABLE promise;
+};
+
 // Whether the engine still runs, which the timers that a browsing context releases after it ask.
 struct HtmlJsLiveness {
     uint32_t references;
@@ -225,6 +233,7 @@ struct HtmlJsEngine {
     RawArray<HtmlJsContext*> contexts;
     RawArray<HtmlJsAgent> agents;
     RawArray<HtmlJsFetch*> fetches;
+    RawArray<HtmlJsElementPromise*> promises;
     HtmlJsLiveness* liveness;
     RawArray<PrJsJob*> jobs;        // the jobs of realms on no agent's event loop, oldest first from jobsHead
     uint32_t jobsHead;

@@ -95,6 +95,11 @@ enum {
     // Shaders trace rays inline against acceleration structures (RayQuery in Slang), which command buffers build
     // (prGpuCommandsBuildBottomLevel and prGpuCommandsBuildTopLevel).
     PrGpuFeatureFlag_RayQuery = 1u << 13,
+
+    // A caller can wait for a deferred pipeline's compilation (prGpuPipelineWait), as on a device that compiles every
+    // pipeline in its creation. Without it, as in a page whose program does not suspend, a deferred pipeline compiles
+    // only while the caller is back in its event loop, so a caller that needs it asks for its state again later.
+    PrGpuFeatureFlag_PipelineWait = 1u << 14,
 };
 typedef uint32_t PrGpuFeatureFlags;
 
@@ -312,6 +317,12 @@ typedef struct PrGpuDeviceInfo {
 // no pool. On the web, the page's event loop calls it.
 typedef void (*PrGpuDeviceReadyFn)(void* PR_NULLABLE context, PrGpuDevice* device);
 
+// A graphics pipeline's description (prGpuPipelineCreateGraphics).
+typedef struct PrGpuGraphicsPipelineDesc PrGpuGraphicsPipelineDesc;
+
+// Called with the description of each graphics pipeline that the device creates.
+typedef void (*PrGpuPipelineCreatedFn)(void* PR_NULLABLE context, const PrGpuGraphicsPipelineDesc* desc);
+
 // How a device is created.
 typedef struct PrGpuDeviceOptions {
     bool validation;        // turns on the API's validation where it is installed
@@ -332,6 +343,11 @@ typedef struct PrGpuDeviceOptions {
 
     // The objects that the device holds at once. A limit of zero takes the default's (prGpuDeviceLimitsDefault).
     PrGpuDeviceLimits limits;
+
+    // Called as the device creates each graphics pipeline, or null for no call: a record of the pipelines that a
+    // program creates, such as a tool's that compiles them on another API.
+    PrGpuPipelineCreatedFn PR_NULLABLE pipelineCreated;
+    void* PR_NULLABLE pipelineCreatedContext;
 } PrGpuDeviceOptions;
 
 // Returns the default options: without validation, and with the default limits.
@@ -688,8 +704,9 @@ PrStatus prGpuTextureCreate(PrGpuDevice* device, const PrGpuTextureDesc* desc, P
 // A view of a texture: its shape, the format that shaders read its texels through, and the levels and layers that it
 // covers. A format of None means the texture's own format. A texture created with PrGpuTextureUsageFlag_SrgbViews may
 // also be viewed through the other sRGB form of its format (prGpuFormatSrgb, prGpuFormatPlain), which has the same
-// bits. No other format is valid. A texture of a planar format has no views: shaders read its planes
-// (prGpuTexturePlane).
+// bits. On a device with PrGpuFeatureFlag_TextureSwizzle, a texture of a format that is not swizzled may be viewed
+// through a swizzled form of it (prGpuFormatSwizzled), which shaders only sample. No other format is valid. A texture
+// of a planar format has no views: shaders read its planes (prGpuTexturePlane).
 typedef struct PrGpuTextureViewDesc {
     PrGpuTextureKind kind;
     PrGpuFormat format;
@@ -1157,6 +1174,24 @@ typedef struct PrGpuVertexLayout {
 // Returns the size in bytes of an attribute of `format`.
 uint32_t prGpuVertexFormatSize(PrGpuVertexFormat format);
 
+// The most words of a pipeline's specialization.
+enum { kPrGpuMaxSpecializationWords = 16 };
+
+// A pipeline's specialization: the values of its shaders' specialization words (pr/gpu.slang's PR_GPU_SPECIALIZED), by
+// index, of which the first `count` are given and the rest are zero. A pipeline of the same entry points and another
+// specialization is another pipeline. Where the API specializes shaders when it creates a pipeline (Metal's function
+// constants, Vulkan's specialization constants, WebGPU's pipeline-overridable constants), the driver compiles the
+// shaders as if each word were a literal, so the code that a word's value does not reach costs nothing. Direct3D reads
+// the words from a constant buffer that the pipeline binds, and its drivers specialize in the background, if at all.
+//
+// A program's shaders are compiled at build time, and only some devices compile anything when they run, so the
+// specializations that a renderer creates pipelines of must be a finite set that it can enumerate at build time, such
+// as a table of them, with a pipeline of no specialization standing in for the rest.
+typedef struct PrGpuSpecialization {
+    uint32_t words[kPrGpuMaxSpecializationWords];
+    uint32_t count;
+} PrGpuSpecialization;
+
 // A pipeline for draws. A null `fragment` makes a pipeline that writes only depth and stencil. Its vertex shader reads
 // its vertices through the vertex layout, or pulls them from buffers through handles or slots.
 typedef struct PrGpuGraphicsPipelineDesc {
@@ -1186,10 +1221,17 @@ typedef struct PrGpuGraphicsPipelineDesc {
 
     PrGpuAttachmentFormats formats;
     PrGpuBlend blend[kPrGpuMaxColorAttachments];    // by color attachment
+    PrGpuSpecialization specialization;             // of both entry points
 
     // True if the fragment shader reads the pass's first color attachment at its pixel (pr/gpu.slang's prGpuTarget),
     // which a device with PrGpuFeatureFlag_TargetReads supports. The attachment's blending must be disabled.
     bool readsTarget;
+
+    // True if the device may compile the pipeline after its creation returns: Metal, Metal 4 and WebGPU through their
+    // APIs, and the others in a job of the device's task pool (PrGpuDeviceOptions::pool) where it has one, so that the
+    // pipelines that a caller makes at once compile together, and it draws with other pipelines until
+    // prGpuPipelineState says that this one is ready. A device that cannot compiles it in the call, as without.
+    bool deferred;
 
     PrStringView name;                              // a name for debuggers and captures, or empty
 } PrGpuGraphicsPipelineDesc;
@@ -1204,7 +1246,23 @@ PrGpuGraphicsPipelineDesc prGpuGraphicsPipelineDescDefault(const PrGpuShaderLibr
 // point that reaches resources by handle on a device without PrGpuFeatureFlag_Bindless. On failure, `*out` is zero.
 PrStatus prGpuPipelineCreateGraphics(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc, PrGpuPipeline* out);
 PrStatus prGpuPipelineCreateCompute(PrGpuDevice* device, const PrGpuShaderLibrary* library, PrStringView compute,
-    PrStringView name, PrGpuPipeline* out);
+    const PrGpuSpecialization* PR_NULLABLE specialization, PrStringView name, PrGpuPipeline* out);
+
+// Whether a pipeline can be set (prGpuCommandsSetPipeline). Only a pipeline created deferred compiles after its
+// creation; any other is ready once made.
+enum {
+    PrGpuPipelineState_Ready,
+    PrGpuPipelineState_Compiling,       // compiling still, and not to be set until it is ready
+    PrGpuPipelineState_Failed,          // its compilation failed, and it never becomes ready
+};
+typedef uint8_t PrGpuPipelineState;
+
+// Returns the state of the pipeline's compilation. Once Ready or Failed, it stays so.
+PrGpuPipelineState prGpuPipelineState(PrGpuDevice* device, PrGpuPipeline pipeline);
+
+// Waits for a deferred pipeline's compilation to end, on a device with PrGpuFeatureFlag_PipelineWait, and returns its
+// state then. Without it, it returns at once.
+PrGpuPipelineState prGpuPipelineWait(PrGpuDevice* device, PrGpuPipeline pipeline);
 
 // Take and drop a reference to the pipeline, as buffers' references are taken and dropped (prGpuBufferRetain). The
 // release of the last destroys it, and the work submitted before that release may still use it.
@@ -1286,10 +1344,12 @@ PrGpuFence prGpuCommandsSubmit(PrGpuCommands* commands);
 // The functions registered on it (prGpuCommandsOnDone, prGpuCommandsReadTexture) are called with PrGpuOutcome_Cancelled
 // during the call, on the caller's thread.
 //
-// Uploads (prGpuBufferUpload, prGpuTextureUpload) are the device's work, not the command buffer's: those made before
-// the call still land ahead of the next submission. The command buffer's stream allocations are reclaimed, so the
-// memory that they returned is no longer valid. A resource released while the command buffer was open is freed as it is
-// after a submission, once the command buffers that began before its release have ended.
+// Uploads (prGpuBufferUpload, prGpuTextureUpload) and device work (prGpuCommandsBeginDeviceWork) are the device's work,
+// not the command buffer's, and run as they would for a submission: the call submits the device work recorded before
+// it, and the uploads made before it land ahead of that work. The command buffer's stream allocations are reclaimed, so
+// the memory that they returned is no longer valid. A resource released while the command buffer was open is freed as
+// it is after a submission, once the command buffers that began before its release have ended, though no command buffer
+// is submitted after it.
 //
 // A command buffer that records into the application's native command buffer leaves what it recorded there. The
 // application then discards its native command buffer, or resets it, and does not submit it.
@@ -1319,7 +1379,8 @@ void* prGpuCommandsStreamGather(PrGpuCommands* commands, const PrByteView* parts
 void prGpuCommandsSetPush(PrGpuCommands* commands, const void* data, uint32_t size);
 void prGpuCommandsSetUniforms(PrGpuCommands* commands, const void* data, uint32_t size);
 
-// Sets the pipeline of the dispatches recorded after the call, or, in a pass, of the draws.
+// Sets the pipeline of the dispatches recorded after the call, or, in a pass, of the draws. The pipeline is ready
+// (prGpuPipelineState).
 void prGpuCommandsSetPipeline(PrGpuCommands* commands, PrGpuPipeline pipeline);
 
 // Bind resources to the command buffer's slots for the draws and dispatches recorded after the call, as root data is
@@ -1525,7 +1586,9 @@ void prGpuCommandsPopGroup(PrGpuCommands* commands);
 // Work that code records for a device without a command buffer of its own, such as generating a texture's mipmaps or
 // drawing into a texture that later work samples. Like an upload, it is the device's work: a command buffer submitted
 // (prGpuCommandsSubmit) after a block of device work ends runs after it, and sees what it wrote. Code that produces
-// resources records device work, and only the code that consumes them, such as a presenter, submits.
+// resources records device work, and only the code that consumes them, such as a presenter, submits. A cancel
+// (prGpuCommandsCancel) submits the device work recorded before it too, since the work runs whether or not the consumer
+// presents what it recorded.
 //
 // A block of device work is what one prGpuCommandsBeginDeviceWork records until its prGpuCommandsEndDeviceWork, on one
 // thread. Blocks are ordered as the program orders them: a block whose end happens before another's begin runs first,
@@ -1535,8 +1598,9 @@ void prGpuCommandsPopGroup(PrGpuCommands* commands);
 // waiting for each other. A block begun within another on the same thread, as when drawing realizes a texture whose
 // mipmaps it generates, records in place, ahead of the rest of the outer block.
 //
-// A submission may wait briefly for a block that another thread is recording to end, when the device recorded it after
-// work that the submission runs. So a thread that submits holds no lock that code recording device work may take.
+// A submission or a cancel may wait briefly for a block that another thread is recording to end, when the device
+// recorded it after work that the call submits. So a thread that submits or cancels holds no lock that code recording
+// device work may take.
 //
 // Many pieces of code share the device work, so a block follows these rules:
 //
@@ -1546,21 +1610,21 @@ void prGpuCommandsPopGroup(PrGpuCommands* commands);
 //   (prGpuNativeStateSync). A block sets what it uses.
 // - A block leaves each resource that other code can reach in the accesses that it found it in, as an upload leaves a
 //   texture in those of PrGpuAccessFlag_ShaderRead.
-// - A block's command buffer is never submitted or cancelled, and presents no swap chain. A thread submits no command
-//   buffer while it records a block, and waits for no submission or device work to complete.
+// - A block's command buffer is never submitted or cancelled, and presents no swap chain. A thread submits or cancels
+//   no command buffer while it records a block, and waits for no submission or device work to complete.
 //
 // The submission that runs a block also completes it: its stream allocations stay valid until that submission's work is
 // done, and the functions registered on it (prGpuCommandsOnDone, prGpuCommandsReadTexture) are called then. Nothing
-// says when the next submission is, so code that needs a block's results soon is the code that submits. A device that
-// runs work as soon as it is submitted runs a block as soon as its outermost block ends, which is the same order. A
-// device that is destroyed with device work that no submission ran cancels it.
+// says when the next submission or cancel is, so code that needs a block's results soon is the code that submits. A
+// device that runs work as soon as it is submitted runs a block as soon as its outermost block ends, which is the same
+// order. A device that is destroyed with device work that no submission ran cancels it.
 
 // Begins a block of device work, and returns the command buffer to record it into. Returns null if the device is lost
 // or not ready.
 PrGpuCommands* PR_NULLABLE prGpuCommandsBeginDeviceWork(PrGpuDevice* device);
 
 // Ends a block of device work that prGpuCommandsBeginDeviceWork began on this thread. Its work stays queued for the
-// device's next submission.
+// device's next submission or cancel.
 void prGpuCommandsEndDeviceWork(PrGpuCommands* commands);
 
 // ---------------------------------------------------------------------------------------------------------------------

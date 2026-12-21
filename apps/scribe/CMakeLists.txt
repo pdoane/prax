@@ -16,8 +16,11 @@ endif()
 
 pr_app(scribe main.cpp FONT_BUNDLES NotoMono NerdFontSymbols)
 target_link_libraries(scribe PRIVATE prax::compress_select prax::image_select scribe_editor prax::app prax::app_select
-                                     prax::draw prax::draw_select prax::gpu prax::gpu_select prax::layout prax::task
-                                     prax::components_kit prax::svg prax::texture prax::font_bundle prax::text prax::ui)
+                                     prax::gpu prax::gpu_select prax::layout prax::task
+                                     prax::draw prax::draw_display prax::draw_select
+                                     prax::components_kit
+                                     prax::draw_glyph_bitmap prax::draw_glyph_svg prax::texture prax::font_bundle
+                                     prax::text prax::ui)
 target_link_libraries(scribe PRIVATE prax::font_select)
 target_link_libraries(scribe PRIVATE prax::file_select)
 target_link_libraries(scribe PRIVATE prax::text_select)

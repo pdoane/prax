@@ -11,6 +11,7 @@ pr_library(css INCLUDE include
     src/css_computed.cpp
     src/css_container.cpp
     src/css_counter.cpp
+    src/css_palette.cpp
     src/css_counter_pass.cpp
     src/css_cross_fade.cpp
     src/css_filter.cpp

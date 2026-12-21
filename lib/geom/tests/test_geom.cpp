@@ -42,6 +42,9 @@ TEST_CASE("rectangles are empty unless they have area") {
     CHECK(prRectIsEmpty(PrRect{0, 0, 0, 1}));
     CHECK(prRectIsEmpty(PrRect{2, 0, 1, 1}));
     CHECK(prRectIsEmpty(PrRect{0, 0, kPrF32Nan, 1}));
+    CHECK(prRectIsFinite(PrRect{2, 0, 1, 1}));
+    CHECK(!prRectIsFinite(PrRect{0, 0, kPrF32Infinity, 1}));
+    CHECK(!prRectIsFinite(PrRect{0, kPrF32Nan, 1, 1}));
 }
 
 TEST_CASE("a rectangle holds points on its left and top edges, and not on its right and bottom edges") {
@@ -62,6 +65,7 @@ TEST_CASE("union ignores an empty rectangle and intersection can be empty") {
     CHECK(nearRect(prRectUnion(a, PrRect{30, 30, 30, 40}), a));
     CHECK(nearRect(prRectIntersect(a, b), PrRect{5, 5, 10, 8}));
     CHECK(prRectIsEmpty(prRectIntersect(a, PrRect{11, 0, 12, 1})));
+    CHECK(nearRect(prRectOutset(b, 1.5f), PrRect{3.5f, 3.5f, 21.5f, 9.5f}));
 }
 
 TEST_CASE("a rectangle covers the pixels it reaches past a thousandth, and contains the centers inside it") {
@@ -94,6 +98,12 @@ TEST_CASE("integer rectangles intersect to all zero where they do not overlap, a
     CHECK(!prIRectContains(a, b));
     CHECK(!prIRectContains(a, PrIRect{1, 1, 1, 1}));
     CHECK(prIRectHeight(PrIRect{0, 3, 1, 1}) == 0);
+    CHECK(prIRectArea(b) == 16);
+    CHECK(prIRectArea(PrIRect{0, 3, 1, 1}) == 0);
+    CHECK(prIRectOverlaps(a, b));
+    CHECK(prIRectEquals(prIRectOffset(a, PrIVec2{2, 2}), PrIRect{2, 2, 6, 6}));
+    CHECK(!prIRectEquals(a, b));
+    CHECK(!prIRectOverlaps(a, PrIRect{4, 0, 6, 4}));
 }
 
 TEST_CASE("fitting round corners scales every radius by the tightest side, and squares an axis of zero or less") {

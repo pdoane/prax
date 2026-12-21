@@ -506,6 +506,7 @@ struct SimdAvx2 {
     static PR_FORCE_INLINE VF32 minF32(VF32 a, VF32 b) { return _mm256_min_ps(a, b); }
     static PR_FORCE_INLINE VF32 maxF32(VF32 a, VF32 b) { return _mm256_max_ps(a, b); }
     static PR_FORCE_INLINE VF32 sqrtF32(VF32 a) { return _mm256_sqrt_ps(a); }
+    static PR_FORCE_INLINE VF32 floorF32(VF32 a) { return _mm256_floor_ps(a); }
     static PR_FORCE_INLINE VF32 convertI32ToF32(V32 a) { return _mm256_cvtepi32_ps(a); }
     static PR_FORCE_INLINE V32 truncateF32ToI32(VF32 a) { return _mm256_cvttps_epi32(a); }
     static PR_FORCE_INLINE V32 roundF32ToI32(VF32 a) { return _mm256_cvtps_epi32(a); }

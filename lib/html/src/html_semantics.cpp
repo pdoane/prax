@@ -80,8 +80,10 @@ struct StructurePass {
     RawArray<HeadedCell> headed;
 };
 
+// Returns the key of a node: its serial (DomNode::serial), which its boxes' marks carry (cssPresentation's present). No
+// later node takes it, so an act on a key that a node that is gone had finds no node.
 uint64_t keyOf(const PrDomNode* node) {
-    return uint64_t(uintptr_t(node));
+    return node->serial;
 }
 
 PrDomNode* asNode(const PrDomElement* element) {

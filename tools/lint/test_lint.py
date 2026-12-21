@@ -648,6 +648,9 @@ class PrivateIncludes(unittest.TestCase):
         include = '#include "apps/scribe/tests/address_fixture.h"\n'
         self.assertEqual(self.problems('apps/scribe/tests/test_scribe_address.cpp', include), [])
         self.assertEqual(self.problems('apps/browser/tests/test_history.cpp', include), ['private-include'])
+        include = '#include "tools/viewer/tests/viewer_fixture.h"\n'
+        self.assertEqual(self.problems('tools/viewer/tests/test_source_pdf.cpp', include), [])
+        self.assertEqual(self.problems('tools/shell/tests/test_shell.cpp', include), ['private-include'])
 
     def test_the_web_libraries_share_their_implementations(self):
         self.assertEqual(self.problems('lib/html/src/html.cpp', '#include "dom/src/dom_node.h"\n'), [])
@@ -784,12 +787,12 @@ class ModuleDependencies(unittest.TestCase):
         self.assertIn('geom_fast', links)
         self.assertNotIn('geom_hosted', links)
 
-    def test_a_set_selector_links_its_backends_and_chooses_none(self):
+    def test_a_fixed_selector_links_its_backends_and_chooses_none(self):
         cmake = ('pr_library(core_cpp INCLUDE lib/core/cpp/include)\n'
                  'pr_library(backend INCLUDE lib/backend/include lib/backend/src/backend.cpp)\n'
                  'pr_library(geom INCLUDE lib/geom/include lib/geom/src/geom.cpp)\n'
                  'pr_backend(geom fast INCLUDE lib/geom/backends/fast/include SOURCES lib/geom/backends/fast/src/fast.cpp)\n'
-                 'pr_select(geom SET INCLUDE lib/geom/select/include SOURCES lib/geom/select/src/geom_select.cpp)\n')
+                 'pr_select(geom FIXED INCLUDE lib/geom/select/include SOURCES lib/geom/select/src/geom_select.cpp)\n')
         files = {'lib/geom/backends/fast/src/fast.cpp': '#include "pr/geom.h"\n',
                  'lib/geom/backends/fast/include/pr/geom_fast.h': '#include "pr/geom.h"\n',
                  'lib/geom/select/include/pr/geom_select.h': '#include "pr/geom.h"\n',
@@ -1526,18 +1529,18 @@ class BackendNames(unittest.TestCase):
 
     def test_a_backend_of_a_backend_names_both(self):
         report = lint.Report()
-        paths = {os.path.join(lint.ROOT, 'lib/draw/backends/fragment/include/pr/draw_fragment.h'):
-                 'struct PrDrawFragmentDriver {\n    void (*PR_NULLABLE destroyFn)(PrDrawFragmentDriver* driver);\n};\n',
-                 os.path.join(lint.ROOT, 'lib/draw/backends/fragment_metal/include/pr/draw_fragment_metal.h'):
-                 'PrDrawFragmentDriver* prDrawFragmentMetalCreate(void);\n'
-                 'PrDrawFragmentDriver* prDrawMetalCreate(void);\n'
-                 'bool prDrawMetalDriverCreate(PrDrawFragmentDriver* PR_NULLABLE* PR_NONNULL out);\n'}
+        paths = {os.path.join(lint.ROOT, 'lib/draw/backends/gpu/include/pr/draw_gpu.h'):
+                 'struct PrDrawGpuDriver {\n    void (*PR_NULLABLE destroyFn)(PrDrawGpuDriver* driver);\n};\n',
+                 os.path.join(lint.ROOT, 'lib/draw/backends/gpu_metal/include/pr/draw_gpu_metal.h'):
+                 'PrDrawGpuDriver* prDrawGpuMetalCreate(void);\n'
+                 'PrDrawGpuDriver* prDrawMetalCreate(void);\n'
+                 'bool prDrawMetalDriverCreate(PrDrawGpuDriver* PR_NULLABLE* PR_NONNULL out);\n'}
         lint.check_backend_names(report, list(paths), paths)
         self.assertEqual([message for _, _, _, message in report.problems],
-                         ["prDrawMetalCreate makes a PrDrawFragmentDriver, so it is named like "
-                          "prdrawfragmentmetalcreate",
-                          "prDrawMetalDriverCreate makes a PrDrawFragmentDriver, so it is named like "
-                          "prdrawfragmentmetalcreate"])
+                         ["prDrawMetalCreate makes a PrDrawGpuDriver, so it is named like "
+                          "prdrawgpumetalcreate",
+                          "prDrawMetalDriverCreate makes a PrDrawGpuDriver, so it is named like "
+                          "prdrawgpumetalcreate"])
 
     def test_a_handle_that_is_not_the_record_is_named_for_what_makes_it(self):
         interface = ('struct PrDrawRenderer {\n    void (*PR_NULLABLE destroyFn)(PrDrawRenderer* renderer);\n};\n'
@@ -1636,7 +1639,7 @@ class SharedIncludes(unittest.TestCase):
 
     def test_only_an_interfaces_backends_include_what_they_share(self):
         include = '#include "pr/draw_shared_atlas.h"\n'
-        self.assertEqual(self.problems('lib/draw/backends/fragment/src/draw_fragment.cpp', include), [])
+        self.assertEqual(self.problems('lib/draw/backends/gpu/src/draw_gpu.cpp', include), [])
         self.assertEqual(self.problems('lib/layout/src/layout_paint.cpp', include),
                          ["pr/draw_shared_atlas.h is shared by the backends of lib/draw, and only they include it"])
 

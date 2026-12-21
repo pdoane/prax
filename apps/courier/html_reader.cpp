@@ -4,6 +4,7 @@
 
 #include "pr/app_shell.h"
 #include "pr/array.h"
+#include "pr/atomic.h"
 #include "pr/clock.h"
 #include "pr/dom.h"
 #include "pr/html.h"
@@ -24,6 +25,7 @@ namespace courier {
 // the window's thread, whose clock stands still, since nothing on it waits.
 struct HtmlReader {
     HtmlReaderDesc desc;
+    uint64_t embed = 0;             // the compositor's id of the page, which no other reader has had
     PrDomAgent* agent = nullptr;
     PrClock* PR_NULLABLE netClock = nullptr;
     PrNet* PR_NULLABLE ownNet = nullptr;
@@ -62,6 +64,8 @@ void routeInput(HtmlReader& r, PrUi* ui) {
 
 HtmlReader* htmlReaderCreate(const HtmlReaderDesc& desc) {
     HtmlReader* r = new HtmlReader;
+    static Atomic<uint64_t> embeds;
+    r->embed = embeds.fetchAddRelaxed(1) + 1;
     r->desc = desc;
     r->agent = prDomAgentCreate(desc.clock, nullptr);
     if (desc.app != nullptr) {
@@ -86,8 +90,7 @@ HtmlReader* htmlReaderCreate(const HtmlReaderDesc& desc) {
     host.compress = desc.compress;
     PrHtmlMailDesc mail{.host = host, .net = net, .follow = follow, .followContext = r};
     r->mail = prHtmlMailCreate(&mail);
-    PrHtmlViewDesc view =
-        {.page = prHtmlMailPage(r->mail), .compositor = desc.compositor, .embed = uint64_t(uintptr_t(r))};
+    PrHtmlViewDesc view = {.page = prHtmlMailPage(r->mail), .compositor = desc.compositor, .embed = r->embed};
     r->view = prHtmlViewCreate(&view);
     prHtmlViewSetWindow(r->view, desc.window);
     return r;
@@ -130,7 +133,7 @@ PrLayoutNode htmlReaderPlace(HtmlReader* reader, PrKit* kit, PrLayoutNode parent
     r.node = prLayoutTreeFrameReplaced(kit->tree, parent, prUiLayoutKey(kit->ui, parent, key), 0);
     // The page fills the pane in both directions, so its viewport, which tracks its box, tracks the pane.
     prKitPlace(kit, r.node, {.width = prKitFill(), .flex = PrKitFlex_Fill});
-    PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = uint64_t(uintptr_t(reader))};
+    PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = reader->embed};
     prLayoutTreeFrameSetContent(kit->tree, r.node, &content);
     PrRect box = prLayoutRectToPx(prLayoutNodeBounds(kit->tree, r.node, PrLayoutCoordinates_Viewport));
     if (box.right > box.left && box.bottom > box.top)

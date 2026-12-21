@@ -15,7 +15,12 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 find_package(prax 0.1 REQUIRED COMPONENTS core core_cpp compress compress_select zstd layout font text text_select
                                           vterm wasm exr image image_select image_builtin av1 heif markdown intl
                                           date_time locale unicode storage file file_select path clock
-                                          clock_select)
+                                          clock_select draw draw_cpu gpu gpu_memory gpu_select texture svg app
+                                          resource resource_select color font_select font_bundle css html html_js dom
+                                          dom_js fetch fetch_select http http_select net net_select net_null tls
+                                          tls_select task task_select json url audio audio_memory media semantic
+                                          draw_writer_select
+                             OPTIONAL_COMPONENTS draw_gpu)
 
 # Prax's source tree, for the measuring code that the comparisons share with Prax's own benchmarks (tools/harness).
 get_filename_component(PRAX_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
@@ -75,6 +80,7 @@ add_subdirectory(av1)
 add_subdirectory(lottie)
 add_subdirectory(markdown)
 add_subdirectory(font)
+add_subdirectory(draw)
 # The storage comparison starts writers in other processes with posix_spawn.
 if (NOT WIN32)
     add_subdirectory(storage)
@@ -83,3 +89,6 @@ if (APPLE)
     add_subdirectory(intl)
     add_subdirectory(terminals)
 endif()
+
+# The resources of the programs that read them, such as the fonts of the drawings that compare/draw renders.
+pr_stage_resources()

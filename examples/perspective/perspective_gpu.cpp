@@ -12,6 +12,10 @@ namespace perspective {
 
 using namespace pr;
 
+// The root data written below is what the shaders read: the background's arguments, and the scene's texture.
+static_assert(kPerspectiveShadersUniformBytes == 0 || sizeof(BackgroundArguments) == kPerspectiveShadersUniformBytes);
+static_assert(kPerspectiveShadersPushBytes == 0 || sizeof(PrGpuTexture::id) == kPerspectiveShadersPushBytes);
+
 // A pipeline of one fragment shader for targets of one format.
 struct Pipeline {
     const char* fragment;

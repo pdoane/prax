@@ -493,7 +493,7 @@ void paintStyle(LottieRender& r, const LottieShapeStyle& style, double frame) {
             return;
         paint.brush = &brush;
     }
-    prDrawListPath(r.list, style.path, rule, paint);
+    prDrawShape(r.recorder, prDrawGeometryPath(style.path, rule), paint);
 }
 
 } // namespace
@@ -597,17 +597,17 @@ void lottieDrawShapes(LottieRender& r, const LottieLayer& layer, double frame) {
         const LottieShapeGroup& g = r.groups.data[step.index];
         bool grouped = g.opacity < 1 || g.blend != PrDrawBlendMode_Normal;
         if (step.op == LottieShapeOp_Open) {
-            prDrawListPushTransformAffine2(r.list, g.transform);
+            prDrawPushTransform(r.recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(g.transform)});
             if (grouped) {
-                PrDrawGroup group = prDrawGroupDefault();
+                PrDrawLayer group = prDrawLayerDefault();
                 group.opacity = prF32Clamp(g.opacity, 0, 1);
                 group.blendMode = g.blend;
-                prDrawListPushGroup(r.list, &group);
+                prDrawPushLayer(r.recorder, &group);
             }
         } else {
             if (grouped)
-                prDrawListPopGroup(r.list);
-            prDrawListPopTransform(r.list);
+                prDrawPop(r.recorder);
+            prDrawPop(r.recorder);
         }
     }
 }

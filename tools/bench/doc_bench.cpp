@@ -41,9 +41,9 @@
 #include "pr/compress_select.h"
 #include "pr/css_presentation.h"
 #include "pr/css_view.h"
-#include "pr/draw_fragment.h"
-#include "pr/draw_list.h"
+#include "pr/draw_gpu.h"
 #include "pr/draw_renderer.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/fetch.h"
 #include "pr/fetch_select.h"
 #include "pr/font_bundle.h"
@@ -222,15 +222,15 @@ void framePresented(void* PR_NULLABLE context, const PrHtmlViewFrameStats* frame
 }
 
 // Presents a frame into the target and waits for the device, as a window's present would before the next frame. The
-// pass clears to the frame's canvas color, which fills the canvas in place of the list.
-void present(void* PR_NULLABLE context, PrDrawList* list, PrColor16 canvasColor) {
+// pass clears to the frame's canvas color, which fills the canvas in place of the play.
+void present(void* PR_NULLABLE context, const PrDrawPlay* play, PrColor16 canvasColor) {
     Bench& b = *static_cast<Bench*>(context);
     double started = now();
     PrGpuCommands* commands = nullptr;
     if (!prGpuCommandsBegin(b.device, nullptr, &commands))
         return;
     PrDrawTarget target{.extent = {b.width, b.height}, .format = PrPixelFormat_Bgra8, .commands = commands};
-    if (prDrawFramePrepare(b.frame, list, &target) == PrStatus_Ok) {
+    if (prDrawFramePrepare(b.frame, play, &target) == PrStatus_Ok) {
         PrColor canvas = prColorFromColor16(canvasColor);
         PrColor clear{canvas.r * canvas.a, canvas.g * canvas.a, canvas.b * canvas.a, canvas.a};
         prGpuCommandsTextureBarrier(commands, b.target, PrGpuSubresources{}, PrGpuAccessFlag_ShaderRead,
@@ -258,8 +258,10 @@ bool setUp(Bench& b) {
     PrTextFontDesc defaultFontDesc{.set = b.fonts, .style = prFontStyleDefault()};
     b.font = prTextFontCreate(&defaultFontDesc);
 
+    PrDrawExecutor* executor = nullptr;
     if (gpuDeviceCreate(PrGpuBackend_Default, nullptr, &b.device) != PrStatus_Ok ||
-            prDrawFragmentCreate(b.device, nullptr, &b.renderer) != PrStatus_Ok)
+            prDrawGpuCreate(b.device, nullptr, &executor) != PrStatus_Ok ||
+            prDrawRendererCreate(executor, nullptr, &b.renderer) != PrStatus_Ok)
         return false;
     b.frame = prDrawFrameCreate(b.renderer);
     b.width = uint32_t(kWidth * b.pixelRatio);

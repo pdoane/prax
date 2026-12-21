@@ -33,25 +33,25 @@ TextStyle styleOf(const char* file, float size, PrColor tint = kInk) {
 }
 
 // Draws a hairline across the drawing at `y`, from `left` to `right`.
-void guide(PrDrawList* list, float left, float right, float y, PrColor tint) {
+void guide(PrDrawRecorder* recorder, float left, float right, float y, PrColor tint) {
     PrDrawStroke hairline = hairlineStroke();
-    prDrawListLine(list, PrVec2{left, y}, PrVec2{right, y}, {.color = tint, .stroke = &hairline});
+    prDrawShape(recorder, prDrawGeometryLine(PrVec2{left, y}, PrVec2{right, y}), {.color = tint, .stroke = &hairline});
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Drawings
 
-void textBasics(PrDrawList* list, float width, float, double) {
+void textBasics(PrDrawRecorder* recorder, float width, float, double) {
     const char* pangram = "The quick brown fox jumps over the lazy dog. 0123456789";
     float y = 40;
     const float sizes[] = {9.0f, 12.0f, 16.0f, 24.0f, 36.0f};
     for (float size : sizes) {
         String text = format("{:g}", double(size));
         label(text, PrVec2{20, y});
-        drawText(list, styleOf("NotoSans.ttf", size), pangram, PrVec2{60, y});
+        drawText(recorder, styleOf("NotoSans.ttf", size), pangram, PrVec2{60, y});
         y += size * 1.5f + 8;
     }
-    drawText(list, styleOf("NotoSerif.ttf", 30), "Noto Serif: Handgloves & Quizzical Jabs", PrVec2{60, y + 10});
+    drawText(recorder, styleOf("NotoSerif.ttf", 30), "Noto Serif: Handgloves & Quizzical Jabs", PrVec2{60, y + 10});
 
     // A line's metrics, from the font, around large text.
     const PrFont* font = fontNamed("NotoSans.ttf");
@@ -59,7 +59,7 @@ void textBasics(PrDrawList* list, float width, float, double) {
     float size = 110;
     PrVec2 origin{60, 520};
     float right = width - 40;
-    float advance = drawText(list, styleOf("NotoSans.ttf", size, kInk), "Hxgy \xc3\x80\xc3\xa9", origin);
+    float advance = drawText(recorder, styleOf("NotoSans.ttf", size, kInk), "Hxgy \xc3\x80\xc3\xa9", origin);
     struct Line {
         const char* name;
         float y;
@@ -72,7 +72,7 @@ void textBasics(PrDrawList* list, float width, float, double) {
     };
     for (const Line& line : lines) {
         float at = origin.y + line.y * size;
-        guide(list, origin.x - 10, right, at, withAlpha(line.tint, 0.8f));
+        guide(recorder, origin.x - 10, right, at, withAlpha(line.tint, 0.8f));
         label(line.name, PrVec2{origin.x + advance + 20, at - 3}, 11, line.tint);
     }
     // Underline and strikeout where the font puts them.
@@ -80,27 +80,27 @@ void textBasics(PrDrawList* list, float width, float, double) {
     underline.origin = PrVec2{origin.x, origin.y + m.underlinePosition * size};
     underline.length = advance;
     underline.thickness = m.underlineThickness * size;
-    prDrawListDecoration(list, &underline, {.color = withAlpha(kPurple, 0.7f)});
+    prDrawDecoration(recorder, &underline, {.color = withAlpha(kPurple, 0.7f)});
     PrDrawDecoration strike = underline;
     strike.origin.y = origin.y + m.strikeoutPosition * size;
     strike.thickness = m.strikeoutThickness * size;
-    prDrawListDecoration(list, &strike, {.color = withAlpha(kTeal, 0.7f)});
+    prDrawDecoration(recorder, &strike, {.color = withAlpha(kTeal, 0.7f)});
 
     // Translucent tints overlapping, each glyph compositing on its own.
     PrVec2 at{60, 720};
-    drawText(list, styleOf("NotoSans.ttf", 64, withAlpha(kRed, 0.6f)), "Overlap", at);
-    drawText(list, styleOf("NotoSans.ttf", 64, withAlpha(kBlue, 0.6f)), "Overlap", PrVec2{at.x + 24, at.y + 14});
+    drawText(recorder, styleOf("NotoSans.ttf", 64, withAlpha(kRed, 0.6f)), "Overlap", at);
+    drawText(recorder, styleOf("NotoSans.ttf", 64, withAlpha(kBlue, 0.6f)), "Overlap", PrVec2{at.x + 24, at.y + 14});
     TextStyle tight = styleOf("NotoSans.ttf", 64, withAlpha(kGreen, 0.5f));
     PrTextFeature spacing{PR_FONT_TAG('k', 'e', 'r', 'n'), 1, 0, 0xffffffffu};
     tight.features = &spacing;
     tight.featureCount = 1;
-    drawText(list, tight, "AVAWAY", PrVec2{420, 720});
+    drawText(recorder, tight, "AVAWAY", PrVec2{420, 720});
     label("translucent runs overlapping, each glyph on its own", PrVec2{60, 640});
     label("kerned, half alpha", PrVec2{420, 640});
 }
 
 // Draws runs that exercise the shaper: ligatures, kerning, features, marks and complex scripts.
-void shaping(PrDrawList* list, float, float, double) {
+void shaping(PrDrawRecorder* recorder, float, float, double) {
     struct Row {
         const char* name;
         const char* font;
@@ -163,12 +163,12 @@ void shaping(PrDrawList* list, float, float, double) {
             style.features = &row.feature;
             style.featureCount = 1;
         }
-        drawText(list, style, row.text, PrVec2{150, y});
+        drawText(recorder, style, row.text, PrVec2{150, y});
         y += 70;
     }
 }
 
-void variations(PrDrawList* list, float width, float, double) {
+void variations(PrDrawRecorder* recorder, float width, float, double) {
     // Weight and width over the variable Noto Sans.
     float y = 50;
     float x = 30;
@@ -177,7 +177,7 @@ void variations(PrDrawList* list, float width, float, double) {
         TextStyle style = styleOf("NotoSans.ttf", 30);
         style.font = fontVaried("NotoSans.ttf", &v, 1);
         String text = format("Weight {:g}", double(weight));
-        float w = drawText(list, style, text, PrVec2{x, y});
+        float w = drawText(recorder, style, text, PrVec2{x, y});
         x += w + 24;
         if (x > width - 220) {
             x = 30;
@@ -191,7 +191,7 @@ void variations(PrDrawList* list, float width, float, double) {
         TextStyle style = styleOf("NotoSans.ttf", 34);
         style.font = fontVaried("NotoSans.ttf", v, 2);
         String text = format("Width {:g}: condensed to normal", double(stretch));
-        drawText(list, style, text, PrVec2{30, y});
+        drawText(recorder, style, text, PrVec2{30, y});
         y += 46;
     }
     // Nabla: a color font whose layers vary with its axes, edge depth and highlight.
@@ -206,11 +206,11 @@ void variations(PrDrawList* list, float width, float, double) {
         style.font = fontVaried("Nabla.ttf", v, 2);
         String text = format("EDPT {:g} EHLT {:g}", double(depths[i]), double(highlights[i]));
         label(text, PrVec2{30 + 350 * float(i), y - 10});
-        drawText(list, style, "Nabla", PrVec2{30 + 350 * float(i), y + 90});
+        drawText(recorder, style, "Nabla", PrVec2{30 + 350 * float(i), y + 90});
     }
 }
 
-void syntheticAndTransforms(PrDrawList* list, float width, float height, double) {
+void syntheticAndTransforms(PrDrawRecorder* recorder, float width, float height, double) {
     // Synthetic bold and oblique, against the real weight.
     float y = 60;
     struct Style {
@@ -232,13 +232,13 @@ void syntheticAndTransforms(PrDrawList* list, float width, float height, double)
         float x = 30 + float(i % 3) * 360;
         float at = y + float(i / 3) * 60;
         label(styles[i].name, PrVec2{x, at - 36});
-        drawText(list, style, "Synthetic", PrVec2{x, at});
+        drawText(recorder, style, "Synthetic", PrVec2{x, at});
     }
     PrFontVariation bold{kWght, 700};
     TextStyle real = styleOf("NotoSans.ttf", 32);
     real.font = fontVaried("NotoSans.ttf", &bold, 1);
     label("weight 700", PrVec2{30, y + 120 - 36});
-    drawText(list, real, "Synthetic", PrVec2{30, y + 120});
+    drawText(recorder, real, "Synthetic", PrVec2{30, y + 120});
 
     // Text on a circle: each glyph turned about its origin to the tangent.
     TextStyle circle = styleOf("NotoSerif.ttf", 22, kPurple);
@@ -255,7 +255,7 @@ void syntheticAndTransforms(PrDrawList* list, float width, float height, double)
         g.position = PrVec2{center.x + radius * prF32Cos(angle), center.y + radius * prF32Sin(angle)};
         shaped.transforms[i] = prAffine2Concat(shaped.transforms[i], prAffine2Rotate(angle + kPi / 2));
     }
-    drawGlyphs(list, circle, shaped);
+    drawGlyphs(recorder, circle, shaped);
 
     // A wave: each glyph raised and turned with the slope.
     TextStyle wave = styleOf("NotoSans.ttf", 30, kTeal);
@@ -268,28 +268,32 @@ void syntheticAndTransforms(PrDrawList* list, float width, float height, double)
         shaped.transforms[i] = prAffine2Concat(shaped.transforms[i],
             prAffine2Rotate(prF32Atan(24.0f / 60 * prF32Cos(phase))));
     }
-    drawGlyphs(list, wave, shaped);
+    drawGlyphs(recorder, wave, shaped);
 
     // The run's own transform: rotated, vertical, and scaled from tiny to huge.
-    prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Rotate(-kPi / 12), prAffine2Translate(PrVec2{450, 560})));
-    drawText(list, styleOf("NotoSans.ttf", 28, kRed), "A rotated run", PrVec2{0, 0});
-    prDrawListPopTransform(list);
-    prDrawListPushTransformAffine2(list, prAffine2Concat(prAffine2Rotate(kPi / 2), prAffine2Translate(PrVec2{width - 60, 380})));
-    drawText(list, styleOf("NotoSans.ttf", 24, kBlue), "Turned a quarter", PrVec2{0, 0});
-    prDrawListPopTransform(list);
+    prDrawPushTransform(recorder, PrDrawTransform{
+        .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(-kPi / 12), prAffine2Translate(PrVec2{450, 560}))),
+    });
+    drawText(recorder, styleOf("NotoSans.ttf", 28, kRed), "A rotated run", PrVec2{0, 0});
+    prDrawPop(recorder);
+    prDrawPushTransform(recorder, PrDrawTransform{
+        .affine = prDAffine2FromAffine2(prAffine2Concat(prAffine2Rotate(kPi / 2), prAffine2Translate(PrVec2{width - 60, 380}))),
+    });
+    drawText(recorder, styleOf("NotoSans.ttf", 24, kBlue), "Turned a quarter", PrVec2{0, 0});
+    prDrawPop(recorder);
     float x = 450;
     const float sizes[] = {5.0f, 7.0f, 9.0f, 11.0f};
     for (float size : sizes) {
-        drawText(list, styleOf("NotoSans.ttf", size), "tiny text", PrVec2{x, 640});
+        drawText(recorder, styleOf("NotoSans.ttf", size), "tiny text", PrVec2{x, 640});
         x += size * 6;
     }
-    drawText(list, styleOf("NotoSerif.ttf", 260, withAlpha(kGold, 0.8f)), "g", PrVec2{width - 300, height - 70});
+    drawText(recorder, styleOf("NotoSerif.ttf", 260, withAlpha(kGold, 0.8f)), "g", PrVec2{width - 300, height - 70});
     label("sizes 5, 7, 9 and 11", PrVec2{450, 615});
     label("one glyph at 260, translucent", PrVec2{width - 300, height - 250});
     label("per-glyph transforms", PrVec2{110, 480});
 }
 
-void strokedAndPainted(PrDrawList* list, float width, float, double) {
+void strokedAndPainted(PrDrawRecorder* recorder, float width, float, double) {
     PrRect grid{20, 20, width - 20, 780};
     float columnWidth = prRectWidth(grid) / 2;
     auto cellOrigin = [&](uint32_t i) {
@@ -300,7 +304,7 @@ void strokedAndPainted(PrDrawList* list, float width, float, double) {
     TextStyle style = styleOf("NotoSans.ttf", 96, kBlue);
     style.paint.stroke = &round;
     label("stroked, round joins", PrVec2{cellOrigin(0).x, cellOrigin(0).y - 90});
-    drawText(list, style, "Stroke", cellOrigin(0));
+    drawText(recorder, style, "Stroke", cellOrigin(0));
 
     PrDrawStroke dashed = strokeOf(2.5f, PrPathJoin_Miter, PrPathCap_Butt);
     const float dashes[] = {8, 5};
@@ -309,27 +313,27 @@ void strokedAndPainted(PrDrawList* list, float width, float, double) {
     style.paint.stroke = &dashed;
     style.paint.color = kRed;
     label("dashed", PrVec2{cellOrigin(1).x, cellOrigin(1).y - 90});
-    drawText(list, style, "Dashes", cellOrigin(1));
+    drawText(recorder, style, "Dashes", cellOrigin(1));
 
     PrDrawStroke outline = strokeOf(10, PrPathJoin_Round, PrPathCap_Round);
     TextStyle under = styleOf("NotoSans.ttf", 96, kGold);
     under.paint.stroke = &outline;
     label("a wide stroke under the fill", PrVec2{cellOrigin(2).x, cellOrigin(2).y - 90});
-    drawText(list, under, "Layered", cellOrigin(2));
-    drawText(list, styleOf("NotoSans.ttf", 96, kInk), "Layered", cellOrigin(2));
+    drawText(recorder, under, "Layered", cellOrigin(2));
+    drawText(recorder, styleOf("NotoSans.ttf", 96, kInk), "Layered", cellOrigin(2));
 
     PrDrawStroke outside = strokeOf(6, PrPathJoin_Round, PrPathCap_Round);
     outside.align = PrDrawStrokeAlign_Outside;
     TextStyle aligned = styleOf("NotoSans.ttf", 96, kTeal);
     aligned.paint.stroke = &outside;
     label("aligned outside, and a hairline", PrVec2{cellOrigin(3).x, cellOrigin(3).y - 90});
-    drawText(list, aligned, "Outside", cellOrigin(3));
+    drawText(recorder, aligned, "Outside", cellOrigin(3));
     PrDrawStroke hairline = hairlineStroke();
     TextStyle thin = styleOf("NotoSans.ttf", 96, kInk);
     thin.paint.stroke = &hairline;
-    drawText(list, thin, "Outside", cellOrigin(3));
+    drawText(recorder, thin, "Outside", cellOrigin(3));
 
-    // Brushes over the run: a gradient in its bounds, an image, a stroke's brush along it.
+    // Brushes over the run: a gradient in its bounds, an image.
     const PrDrawColorStop sunset[] = {
         {.offset = 0, .color = kPurple},
         {.offset = 0.5f, .color = kRed},
@@ -343,7 +347,7 @@ void strokedAndPainted(PrDrawList* list, float width, float, double) {
     heavy.font = fontVaried("NotoSans.ttf", &black, 1);
     TextStyle brushed = heavy;
     brushed.paint.brush = &bounds;
-    drawText(list, brushed, "Sunset", cellOrigin(4));
+    drawText(recorder, brushed, "Sunset", cellOrigin(4));
 
     PrDrawBrush tiles = prDrawBrushDefault(PrDrawBrushKind_Image);
     tiles.image.source = imageSource(testCard(), PrRect{0, 0, 64, 64});
@@ -353,51 +357,35 @@ void strokedAndPainted(PrDrawList* list, float width, float, double) {
     tiles.image.sampling = PrDrawSampling_Linear;
     label("an image brush", PrVec2{cellOrigin(5).x, cellOrigin(5).y - 90});
     brushed.paint.brush = &tiles;
-    drawText(list, brushed, "Pattern", cellOrigin(5));
+    drawText(recorder, brushed, "Pattern", cellOrigin(5));
 
-    const PrDrawColorStop rainbow[] = {
-        {.offset = 0, .color = kRed},
-        {.offset = 0.25f, .color = kGold},
-        {.offset = 0.5f, .color = kGreen},
-        {.offset = 0.75f, .color = kBlue},
-        {.offset = 1, .color = kPurple},
-    };
-    PrDrawBrush along = prDrawBrushLinear(PrVec2{0, 0}, PrVec2{1, 0}, rainbow, 5);
-    label("a gradient along each contour", PrVec2{cellOrigin(6).x, cellOrigin(6).y - 90});
-    PrDrawStroke mapped = strokeOf(5, PrPathJoin_Round, PrPathCap_Round);
-    mapped.mapping = PrDrawStrokeMapping_Along;
-    TextStyle traced = styleOf("NotoSerif.ttf", 96, kWhite);
-    traced.paint.brush = &along;
-    traced.paint.stroke = &mapped;
-    drawText(list, traced, "Along", cellOrigin(6));
-
-    label("tinted half alpha over stripes", PrVec2{cellOrigin(7).x, cellOrigin(7).y - 90});
-    PrVec2 o = cellOrigin(7);
+    label("tinted half alpha over stripes", PrVec2{cellOrigin(6).x, cellOrigin(6).y - 90});
+    PrVec2 o = cellOrigin(6);
     for (float x = o.x; x < o.x + 420; x += 24)
-        prDrawListRect(list, PrRect{x, o.y - 80, x + 12, o.y + 20}, {.color = withAlpha(kGreen, 0.5f)});
-    drawText(list, styleOf("NotoSans.ttf", 96, withAlpha(kInk, 0.5f)), "Veiled", o);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{x, o.y - 80, x + 12, o.y + 20}), {.color = withAlpha(kGreen, 0.5f)});
+    drawText(recorder, styleOf("NotoSans.ttf", 96, withAlpha(kInk, 0.5f)), "Veiled", o);
 }
 
-void colorGlyphs(PrDrawList* list, float, float, double) {
+void colorGlyphs(PrDrawRecorder* recorder, float, float, double) {
     // Emoji in Twemoji's COLRv1 layers, including sequences that the shaper joins.
     label("Twemoji (COLRv1): single emoji, a skin tone, ZWJ sequences, flags", PrVec2{30, 30});
     TextStyle emoji = styleOf("Twemoji.ttf", 48);
-    drawText(list, emoji, "\xf0\x9f\x98\x80\xf0\x9f\x98\x82\xf0\x9f\xa5\xb0\xf0\x9f\xa4\x96\xf0\x9f\x91\xbd\xf0"
+    drawText(recorder, emoji, "\xf0\x9f\x98\x80\xf0\x9f\x98\x82\xf0\x9f\xa5\xb0\xf0\x9f\xa4\x96\xf0\x9f\x91\xbd\xf0"
         "\x9f\x8e\x83\xf0\x9f\x8c\x8d\xf0\x9f\x8d\x89\xf0\x9f\x9a\x80\xe2\x9a\xbd\xf0\x9f\x8e" "\xb8\xf0\x9f\x92\x8e",
         PrVec2{30, 95});
-    drawText(list, emoji, "\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd \xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x9a\x80 "
+    drawText(recorder, emoji, "\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd \xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x9a\x80 "
         "\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7 "
         "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5\xf0\x9f\x87\xab\xf0\x9f\x87\xb7\xf0\x9f\x87\xa7\xf0"
         "\x9f\x87\xb7", PrVec2{30, 160});
     // Small and large, translucent, and stroked, which outlines the glyph rather than its layers.
     TextStyle small = styleOf("Twemoji.ttf", 16);
-    drawText(list, small, "\xf0\x9f\x98\x80\xf0\x9f\x9a\x80\xf0\x9f\x8c\x88", PrVec2{760, 80});
+    drawText(recorder, small, "\xf0\x9f\x98\x80\xf0\x9f\x9a\x80\xf0\x9f\x8c\x88", PrVec2{760, 80});
     TextStyle big = styleOf("Twemoji.ttf", 110, withAlpha(kWhite, 0.5f));
-    drawText(list, big, "\xf0\x9f\x8c\x88", PrVec2{860, 170});
+    drawText(recorder, big, "\xf0\x9f\x8c\x88", PrVec2{860, 170});
     PrDrawStroke outline = strokeOf(1.5f);
     TextStyle stroked = styleOf("Twemoji.ttf", 48, kInk);
     stroked.paint.stroke = &outline;
-    drawText(list, stroked, "\xf0\x9f\x98\x80", PrVec2{760, 160});
+    drawText(recorder, stroked, "\xf0\x9f\x98\x80", PrVec2{760, 160});
 
     // Nabla's palettes.
     const PrFont* nabla = fontNamed("Nabla.ttf");
@@ -408,20 +396,20 @@ void colorGlyphs(PrDrawList* list, float, float, double) {
         style.palette = p;
         String text = format("palette {}", p);
         label(text, PrVec2{x, 215});
-        x += drawText(list, style, "Ab", PrVec2{x, 290}) + 20;
+        x += drawText(recorder, style, "Ab", PrVec2{x, 290}) + 20;
     }
 
     // Lettering whose layers fill with gradients, in a palette other than the first.
     label("Bungee Spice and Kalnia Glaze (COLRv1): gradient lettering", PrVec2{30, 330});
-    drawText(list, styleOf("BungeeSpice.ttf", 64), "Color Type", PrVec2{30, 410});
+    drawText(recorder, styleOf("BungeeSpice.ttf", 64), "Color Type", PrVec2{30, 410});
     TextStyle glaze = styleOf("KalniaGlaze.ttf", 72);
     PrFontVariation bold{kWght, 700};
     glaze.font = fontVaried("KalniaGlaze.ttf", &bold, 1);
     glaze.palette = 1;
-    drawText(list, glaze, "Glazed Letters", PrVec2{30, 510});
+    drawText(recorder, glaze, "Glazed Letters", PrVec2{30, 510});
 }
 
-void textEffects(PrDrawList* list, float width, float height, double) {
+void textEffects(PrDrawRecorder* recorder, float width, float height, double) {
     PrFontVariation black{kWght, 850};
     TextStyle heavy = styleOf("NotoSans.ttf", 80);
     heavy.font = fontVaried("NotoSans.ttf", &black, 1);
@@ -429,7 +417,7 @@ void textEffects(PrDrawList* list, float width, float height, double) {
     // A drop shadow from a filter on the group the text draws in.
     PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
     PrDrawFilterNode drop{};
-    drop.kind = PrDrawFilterKind_DropShadow;
+    drop.kind = PrDrawFilterKind_Shadow;
     drop.space = PrColorSpace_Srgb;
     drop.inputs[0] = PrDrawFilterInput_Source;
     drop.inputs[1] = PrDrawFilterInput_Source;
@@ -440,20 +428,20 @@ void textEffects(PrDrawList* list, float width, float height, double) {
     const PrDrawFilter* shadow = nullptr;
     shadow = prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
-    PrDrawGroup group = prDrawGroupDefault();
+    PrDrawLayer group = prDrawLayerDefault();
     group.filter = shadow;
     group.bounds = PrRect{20, 20, 540, 160};
-    prDrawListPushGroup(list, &group);
+    prDrawPushLayer(recorder, &group);
     heavy.paint.color = kGold;
-    drawText(list, heavy, "Shadowed", PrVec2{30, 120});
-    prDrawListPopGroup(list);
+    drawText(recorder, heavy, "Shadowed", PrVec2{30, 120});
+    prDrawPop(recorder);
     prDrawFilterRelease(shadow);
 
     // Blend modes over a gradient.
     PrRect band{580, 30, width - 30, 150};
     const PrDrawColorStop stops[] = {{.offset = 0, .color = kBlue}, {.offset = 1, .color = kGold}};
     PrDrawBrush gradient = prDrawBrushLinear(PrVec2{band.left, 0}, PrVec2{band.right, 0}, stops, 2);
-    prDrawListRect(list, band, {.brush = &gradient});
+    prDrawShape(recorder, prDrawGeometryRect(band), {.brush = &gradient});
     const PrDrawBlendMode modes[] = {PrDrawBlendMode_Multiply, PrDrawBlendMode_Screen, PrDrawBlendMode_Difference};
     const char* names[] = {"Mul", "Scr", "Dif"};
     for (uint32_t i = 0; i < 3; ++i) {
@@ -461,40 +449,40 @@ void textEffects(PrDrawList* list, float width, float height, double) {
         style.size = 64;
         style.paint.color = kRed;
         style.paint.blendMode = modes[i];
-        drawText(list, style, names[i], PrVec2{band.left + 10 + 165 * float(i), band.bottom - 35});
+        drawText(recorder, style, names[i], PrVec2{band.left + 10 + 165 * float(i), band.bottom - 35});
     }
 
     // Knockout: the text erases an isolated group's contents.
     PrRect card{30, 200, 540, 360};
-    PrDrawGroup isolated = prDrawGroupDefault();
+    PrDrawLayer isolated = prDrawLayerDefault();
     isolated.isolated = true;
-    prDrawListPushGroup(list, &isolated);
+    prDrawPushLayer(recorder, &isolated);
     PrCornerRect rounded = prCornerRectRound(card, 16);
-    prDrawListCornerRect(list, rounded, {.color = kPurple});
+    prDrawShape(recorder, prDrawGeometryCornerRect(rounded), {.color = kPurple});
     TextStyle erasing = heavy;
     erasing.paint.color = kInk;
     erasing.paint.composite = PrDrawComposite_DestinationOut;
-    drawText(list, erasing, "Knockout", PrVec2{card.left + 40, card.bottom - 50});
-    prDrawListPopGroup(list);
+    drawText(recorder, erasing, "Knockout", PrVec2{card.left + 40, card.bottom - 50});
+    prDrawPop(recorder);
 
     // Clipped to text: an image shown through a mask the text draws.
     PrRect photo{580, 200, width - 30, 360};
-    PrDrawList* maskList = prDrawListCreate();
+    PrDrawRecorder* maskRecorder = pictureBegin();
     TextStyle maskText = heavy;
     maskText.size = 110;
     maskText.paint.color = kWhite;
-    drawText(maskList, maskText, "IMAGE", PrVec2{photo.left + 10, photo.bottom - 30});
-    PrDrawList* textMask = maskList;
-    PrDrawSource source = prDrawSourceList(textMask, photo);
+    drawText(maskRecorder, maskText, "IMAGE", PrVec2{photo.left + 10, photo.bottom - 30});
+    const PrDrawPicture* textMask = pictureEnd(maskRecorder);
+    PrDrawSource source = prDrawSourcePicture(textMask, photo);
     PrDrawBrush brush = prDrawBrushImage(source, photo, PrDrawSampling_Linear);
-    PrDrawMask mask = prDrawMaskDefault(&brush);
-    PrDrawGroup masked = prDrawGroupDefault();
+    PrDrawMask mask = PrDrawMask{.brush = brush};
+    PrDrawLayer masked = prDrawLayerDefault();
     masked.mask = &mask;
     masked.bounds = photo;
-    prDrawListPushGroup(list, &masked);
-    drawImage(list, testCard(), PrRect{0, 0, 64, 64}, photo, PrDrawSampling_Cubic, 1);
-    prDrawListPopGroup(list);
-    prDrawListRelease(textMask);
+    prDrawPushLayer(recorder, &masked);
+    drawImage(recorder, testCard(), PrRect{0, 0, 64, 64}, photo, PrDrawSampling_Cubic, 1);
+    prDrawPop(recorder);
+    prDrawPictureRelease(textMask);
 
     // Decorations from the font's metrics, of every style.
     const PrFont* font = fontNamed("NotoSans.ttf");
@@ -513,7 +501,7 @@ void textEffects(PrDrawList* list, float width, float height, double) {
     for (uint32_t i = 0; i < 5; ++i) {
         float size = 30;
         PrVec2 at{30 + float(i % 3) * 360, 440 + float(i / 3) * 70};
-        float advance = drawText(list, styleOf("NotoSans.ttf", size), styleNames[i], at);
+        float advance = drawText(recorder, styleOf("NotoSans.ttf", size), styleNames[i], at);
         PrDrawDecoration d{};
         d.origin = PrVec2{at.x, at.y + m.underlinePosition * size * 1.4f};
         d.length = advance;
@@ -521,7 +509,7 @@ void textEffects(PrDrawList* list, float width, float height, double) {
         d.style = styles[i];
         d.wavelength = 12;
         d.amplitude = 2;
-        prDrawListDecoration(list, &d, {.color = kRed});
+        prDrawDecoration(recorder, &d, {.color = kRed});
     }
 
     // Lines of text receding in perspective, tilted back about their last baseline.
@@ -535,15 +523,15 @@ void textEffects(PrDrawList* list, float width, float height, double) {
     float widest = 0;
     for (const char* text : crawl)
         widest = max(widest, textAdvance(line, text));
-    PrDrawGroup plane = prDrawGroupDefault();
+    PrDrawLayer plane = prDrawLayerDefault();
     plane.bounds = PrRect{-widest / 2 - 8, -230, widest / 2 + 8, 30};
     plane.projection = &m2;
-    prDrawListPushGroup(list, &plane);
+    prDrawPushLayer(recorder, &plane);
     for (uint32_t i = 0; i < 3; ++i) {
         float advance = textAdvance(line, crawl[i]);
-        drawText(list, line, crawl[i], PrVec2{-advance / 2, -150 + 75 * float(i)});
+        drawText(recorder, line, crawl[i], PrVec2{-advance / 2, -150 + 75 * float(i)});
     }
-    prDrawListPopGroup(list);
+    prDrawPop(recorder);
     label("a drop shadow filter on the group the text draws in", PrVec2{30, 40});
     label("multiply, screen and difference over a gradient", PrVec2{580, 24});
     label("knockout: destination-out in an isolated group", PrVec2{30, 380});

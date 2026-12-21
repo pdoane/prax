@@ -20,10 +20,11 @@ using namespace pr;
 // start page if `url` is empty. The page opens on the page's thread. Returns the tab.
 Tab* tabOpen(Browser& b, PrStringView url, uint32_t index);
 
-// Returns the tab's id in the tab strip, which is its address, and the tab of an id, or null for 0. A tab keeps its
-// address while the strip holds it.
+// Returns the tab's id in the tab strip and the compositor, which no other tab of the browser has had, and the window's
+// thread's tab of an id, or null for one that is closed, or 0. What outlives a tab, as a dialog does, names it by its
+// id.
 uint64_t tabId(const Tab& tab);
-Tab* PR_NULLABLE tabFromId(uint64_t id);
+Tab* PR_NULLABLE tabFromId(const Browser& b, uint64_t id);
 
 // Returns the tab at `index` in the tab strip, or null past the last tab.
 Tab* PR_NULLABLE tabAt(const Browser& b, uint32_t index);

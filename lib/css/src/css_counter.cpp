@@ -4,6 +4,7 @@
 
 #include "pr/ascii.h"
 #include "pr/float.h"
+#include "pr/hash.h"
 #include "pr/raw_array.h"
 #include "pr/string_ops.h"
 #include "pr/unicode_grapheme.h"
@@ -479,30 +480,6 @@ bool symbolOf(CssValueRun run, const CssValueNode* node, PrStringView* out) {
     return node->kind == PrCssValueKind_Ident || node->kind == PrCssValueKind_Keyword;
 }
 
-// Sets `*out` to the integer that the value at `node` of `run` gives, clamped to the range of a counter's value, and
-// returns true, or returns false if it gives none. The value is an integer, or a calculation, which computes as an
-// <integer> does in `context` (css-values-4/#calc-computed-value), with no element: rounded, clamped to its
-// descriptor's range, NaN censored to 0. A calculation relative to the viewport, which a rule has none of, gives none.
-bool integerOf(CssValueRun run, const CssValueNode* node, const CssStyleContext& context, int32_t* out) {
-    double number = node->number;
-    if (node->kind == PrCssValueKind_Math) {
-        bool viewport = false;
-        CssStyleContext reading = context;
-        reading.readsViewport = &viewport;
-        CssValuePool pool{};
-        cssStyleComputeTyped(&pool, CssValueDef_Integer, cssValueSubtree(run, uint32_t(node - run.values)), reading);
-        bool resolved = !viewport && pool.values.count == 1 && pool.values.data[0].kind == PrCssValueKind_Integer;
-        number = resolved ? pool.values.data[0].number : 0;
-        cssValuePoolReset(&pool);
-        if (!resolved)
-            return false;
-    } else if (node->kind != PrCssValueKind_Integer) {
-        return false;
-    }
-    *out = number < INT32_MIN ? INT32_MIN : number > INT32_MAX ? INT32_MAX : int32_t(number);
-    return true;
-}
-
 // Returns true if no @counter-style rule may define `name`: decimal and the predefined symbolic styles
 // (css-counter-styles-3/#the-counter-style-rule), and none.
 bool nonOverridable(PrStringView name) {
@@ -546,7 +523,7 @@ bool additiveOf(CssValueRun run, const CssStyleContext& context, RawArray<CssAdd
         if (cssValueIsLiteral(node, ',')) {
             if (!close())
                 return false;
-        } else if (integerOf(run, node, context, &tuple.weight)) {
+        } else if (cssDescriptorInteger(run, node, context, &tuple.weight)) {
         } else if (symbolOf(run, node, &tuple.symbol)) {
             symbol = true;
         } else {
@@ -563,7 +540,7 @@ bool systemOf(CssValueRun run, const CssStyleContext& context, CssCounterStyle* 
     style->first = 1;
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
         const CssValueNode* node = &run.values[i];
-        if (integerOf(run, node, context, &style->first))
+        if (cssDescriptorInteger(run, node, context, &style->first))
             continue;
         if (node->kind != PrCssValueKind_Keyword) {
             *extended = nameOf(run, node);
@@ -667,7 +644,7 @@ void applyDescriptors(const CssRuleData* rule, const CssStyleContext& context, C
                 bound = 0;
             } else if (bound < 2) {
                 int32_t value = 0;
-                bool finite = integerOf(run, &run.values[i], context, &value);
+                bool finite = cssDescriptorInteger(run, &run.values[i], context, &value);
                 bounds[bound] = finite ? value : bound == 0 ? INT32_MIN : INT32_MAX;
                 ++bound;
             }
@@ -682,7 +659,7 @@ void applyDescriptors(const CssRuleData* rule, const CssStyleContext& context, C
     int32_t length = -1;
     symbols = true;
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
-        if (!integerOf(run, &run.values[i], context, &length))
+        if (!cssDescriptorInteger(run, &run.values[i], context, &length))
             symbols = symbolOf(run, &run.values[i], &pad) && symbols;
     }
     if (length >= 0 && symbols) {
@@ -770,7 +747,54 @@ void resolveDefined(RawArray<Defined>& defined, uint32_t at, const CssStyleConte
     d.state = 2;
 }
 
+// Returns a hash of every value of the styles that a representation reads (CssCounterStyles::hash), 0 for no style.
+uint64_t stylesHash(const CssCounterStyles& styles) {
+    if (styles.styles.count == 0)
+        return 0;
+    uint64_t hash = prHashMixKeys(0x636f756e74657273ull, styles.styles.count);
+    for (const CssCounterStyle& style : styles.styles) {
+        hash = prHashString(style.name, hash);
+        int64_t numbers[] = {
+            style.system, style.first, style.pointing, style.minimumLength, style.symbolCount,
+            style.additiveCount, style.rangeCount,
+        };
+        hash = prHashBytes(numbers, sizeof numbers, hash);
+        for (uint32_t i = 0; i < style.symbolCount; ++i)
+            hash = prHashString(style.symbols[i], hash);
+        for (uint32_t i = 0; i < style.additiveCount; ++i)
+            hash = prHashString(style.additive[i].symbol, prHashMixKeys(hash, uint32_t(style.additive[i].weight)));
+        hash = prHashBytes(style.ranges, sizeof(CssCounterRange) * style.rangeCount, hash);
+        const PrStringView texts[] = {
+            style.negative[0], style.negative[1], style.prefix, style.suffix,
+            style.padSymbol, style.fallback,
+        };
+        for (PrStringView text : texts)
+            hash = prHashString(text, hash);
+    }
+    return hash;
+}
+
 } // namespace
+
+bool cssDescriptorInteger(CssValueRun run, const CssValueNode* node, const CssStyleContext& context, int32_t* out) {
+    double number = node->number;
+    if (node->kind == PrCssValueKind_Math) {
+        bool viewport = false;
+        CssStyleContext reading = context;
+        reading.readsViewport = &viewport;
+        CssValuePool pool{};
+        cssStyleComputeTyped(&pool, CssValueDef_Integer, cssValueSubtree(run, uint32_t(node - run.values)), reading);
+        bool resolved = !viewport && pool.values.count == 1 && pool.values.data[0].kind == PrCssValueKind_Integer;
+        number = resolved ? pool.values.data[0].number : 0;
+        cssValuePoolReset(&pool);
+        if (!resolved)
+            return false;
+    } else if (node->kind != PrCssValueKind_Integer) {
+        return false;
+    }
+    *out = number < INT32_MIN ? INT32_MIN : number > INT32_MAX ? INT32_MAX : int32_t(number);
+    return true;
+}
 
 void cssCounterStylesBuild(CssCounterStyles* out, const CssRuleData* const PR_NONNULL* PR_NULLABLE rules,
         uint32_t count, const CssStyleContext& context, const CssCounterStyles* PR_NULLABLE outer) {
@@ -800,6 +824,7 @@ void cssCounterStylesBuild(CssCounterStyles* out, const CssRuleData* const PR_NO
         resolveDefined(defined, i, context, out, stack);
     stack.reset();
     defined.reset();
+    out->hash = stylesHash(*out);
 }
 
 bool cssCounterStyleNameDefinable(PrStringView name) {
@@ -845,6 +870,7 @@ void cssCounterStylesReset(CssCounterStyles* styles) {
     styles->storage.reset();
     styles->styles.reset();
     styles->outer = nullptr;
+    styles->hash = 0;
 }
 
 const CssCounterStyle* PR_NULLABLE cssCounterStyleFind(const CssCounterStyles* PR_NULLABLE styles, PrStringView name) {

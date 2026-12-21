@@ -17,14 +17,11 @@ String filtered(PrStringView defs, PrStringView attributes) {
     return svgDocument(format("{}<rect x='20' y='20' width='60' height='60' fill='#0000ff' {}/>", defs, attributes));
 }
 
-// Returns the groups of a drawing's list, in order.
-Array<const PrDrawGroup*> groupsOf(const Drawing& drawing) {
-    Array<const PrDrawGroup*> groups;
-    const PrDrawCommand* all = prDrawListCommands(drawing.list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(drawing.list); ++i) {
-        if (all[i].kind == PrDrawCommandKind_PushGroup)
-            groups.push(all[i].group);
-    }
+// Returns the layers of a drawing's picture, in order.
+Array<const PrDrawLayer*> groupsOf(const Drawing& drawing) {
+    Array<const PrDrawLayer*> groups;
+    for (PrDrawItem layer : drawing.scopes(PrDrawItemKind_Layer))
+        groups.push(prDrawItemLayer(layer));
     return groups;
 }
 
@@ -47,7 +44,7 @@ TEST_CASE("a filter region defaults to 10% of the bounding box past each side, a
     // The filter's region is the filter region, and the group's result covers it.
     CHECK(near(prDrawFilterRegion(groupsOf(drawing)[0]->filter), PrRect{14, 14, 86, 86}));
     PrRect area{};
-    REQUIRE(prDrawGroupResultArea(groupsOf(drawing)[0], &area));
+    REQUIRE(prDrawLayerResultArea(groupsOf(drawing)[0], &area));
     CHECK(near(area, PrRect{14, 14, 86, 86}));
 }
 
@@ -247,7 +244,7 @@ TEST_CASE("the root is an isolated group only when something blends or reads the
     Drawing plain(filtered("", ""));
     CHECK(groupsOf(plain).isEmpty());
     Drawing blended(filtered("", "style='mix-blend-mode: screen'"));
-    Array<const PrDrawGroup*> groups = groupsOf(blended);
+    Array<const PrDrawLayer*> groups = groupsOf(blended);
     REQUIRE(groups.count() == 2);
     CHECK(groups[0]->isolated);
     CHECK(groups[1]->blendMode == PrDrawBlendMode_Screen);

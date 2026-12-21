@@ -83,7 +83,7 @@ void printActive(Browser& b, bool archival) {
     };
     prAppFileDialog(b.app, &dialog, [](void* PR_NULLABLE context, PrStatus status, PrAppDataSource file) {
         Asked* asked = static_cast<Asked*>(context);
-        Tab* printed = tabFromId(asked->tab);
+        Tab* printed = tabFromId(*asked->browser, asked->tab);
         if (status == PrStatus_Ok && file != kPrAppDataSourceNone && printed != nullptr)
             tabPrint(*asked->browser, *printed, file, asked->archival);
         delete asked;

@@ -4,7 +4,7 @@
 // ./dev.sh bench print runs this and prints its rows. The document is generated: sections of prose under headings, with
 // links, emphasis, lists and tables, which the paint marks and the structure tags, so that a writer's text, structure
 // and compression each take part. The PDF is written with a codec and without one, which separates its compression from
-// the rest of its writing.
+// the rest of its writing, and with a codec and a pool of threads, as a host that owns a pool writes it.
 //
 // Usage: print_bench [--sections N] [case]
 //
@@ -17,9 +17,7 @@
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
-#include "pr/draw_list.h"
-#include "pr/draw_select.h"
-#include "pr/draw_writer.h"
+#include "pr/draw_writer_select.h"
 #include "pr/file.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
@@ -30,8 +28,11 @@
 #include "pr/print.h"
 #include "pr/semantic.h"
 #include "pr/string_ops.h"
+#include "pr/task.h"
+#include "pr/task_select.h"
 #include "pr/text_buffer.h"
 #include "pr/text_builtin.h"
+#include "pr/thread.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_clock.h"
@@ -159,20 +160,20 @@ uint32_t parseCount(PrStringView text) {
     return value > UINT32_MAX ? UINT32_MAX : uint32_t(value);
 }
 
-// The printed document: its pages' lists and extents, and its structure.
+// The printed document: its pages' pictures and sheets, and its structure.
 struct Printed {
     PrHtmlPage* page;
     PrHtmlView* view;
     PrSemanticTree* structure;
-    Array<PrDrawList*> lists;
-    Array<PrDrawPage> pages;
+    Array<const PrDrawPicture*> pictures;
+    Array<PrDrawWriterPage> pages;
 };
 
-// Releases the lists of the printed pages.
+// Releases the pictures of the printed pages.
 void release(Printed* printed) {
-    for (PrDrawList* list : printed->lists)
-        prDrawListRelease(list);
-    printed->lists.clear();
+    for (const PrDrawPicture* picture : printed->pictures)
+        prDrawPictureRelease(picture);
+    printed->pictures.clear();
     printed->pages.clear();
 }
 
@@ -183,33 +184,37 @@ void paint(Printed* printed) {
     printed->structure = prSemanticTreeCreate(nullptr);
     uint32_t count = prHtmlViewPageCount(printed->view);
     prHtmlViewSetMarking(printed->view, PrLayoutMarking_Content);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     for (uint32_t i = 0; i < count; ++i) {
-        PrDrawList* list = prDrawListCreate();
-        prHtmlViewPaintPage(printed->view, i, list);
-        printed->lists.push(list);
+        PrDrawPlay play = prHtmlViewPaintPage(printed->view, i, player);
+        prDrawPictureRetain(play.picture);
+        printed->pictures.push(play.picture);
         PrLayoutPage page = prHtmlViewPage(printed->view, i);
         PrLayoutPageSheet sheet = prLayoutPageBoxSheet(&page.box);
-        printed->pages.push(PrDrawPage{
-            .list = list,
+        printed->pages.push(PrDrawWriterPage{
+            .play = play,
             .extent = prLayoutVecToPx(sheet.extent),
             .bleed = prLayoutRectToPx(sheet.bleed),
             .trim = prLayoutRectToPx(sheet.trim),
         });
     }
+    prLayoutPlayerDestroy(player);
     prHtmlViewSetMarking(printed->view, PrLayoutMarking_None);
     prHtmlSemanticsAppend(printed->page, printed->structure, kPrSemanticRoot, 0);
 }
 
-// Writes the printed document with the writer `backend`, compressed by `codec` if it is not null, and returns the
-// number of bytes that it wrote.
-uint64_t write(const Printed* printed, PrDrawWriterBackend backend, PrCompressCodecSet* PR_NULLABLE codec) {
+// Writes the printed document with the writer `backend`, compressed by `codec` if it is not null, on the threads of
+// `tasks` if it is not null, and returns the number of bytes that it wrote.
+uint64_t write(const Printed* printed, PrDrawWriterBackend backend, PrCompressCodecSet* PR_NULLABLE codec,
+        PrTaskPool* PR_NULLABLE tasks = nullptr) {
     PrDrawWriterOptions options = prDrawWriterOptionsDefault();
     options.compress = codec;
+    options.tasks = tasks;
     PrDrawWriter* writer = nullptr;
-    if (prDrawWriterCreate(backend, &options, &writer) != PrStatus_Ok)
+    if (prDrawWriterCreateBackend(backend, &options, &writer) != PrStatus_Ok)
         return 0;
     uint64_t written = 0;
-    PrDrawDocumentDesc desc{
+    PrDrawWriterDocumentDesc desc{
         .write =
             [](void* PR_NULLABLE context, uint32_t, PrByteView data) { *static_cast<uint64_t*>(context) += data.size; },
         .context = &written,
@@ -253,6 +258,10 @@ int main(int argc, char** argv) {
     prHtmlViewSetPaged(printed.view, &initial, 0);
     paint(&printed);
     PrCompressCodecSet* codec = prCompressCodecSetCreateDefault();
+    // A pool of a thread for each core but the one that writes, as a host makes.
+    uint32_t cores = prThreadHardwareCount();
+    static PrTaskPool* tasks = nullptr;
+    tasks = cores > 1 ? prTaskPoolCreate(PrTaskPoolBackend_Default, cores - 1) : nullptr;
 
     struct Case {
         const char* name;
@@ -270,7 +279,11 @@ int main(int argc, char** argv) {
         },
         {"print paint", [](Printed* p, PrCompressCodecSet*) { paint(p); }},
         {"pdf write", [](Printed* p, PrCompressCodecSet* c) { write(p, PrDrawWriterBackend_Pdf, c); }},
-        {"pdf write uncompressed", [](Printed* p, PrCompressCodecSet*) { write(p, PrDrawWriterBackend_Pdf, nullptr); }},
+        {"pdf write pooled", [](Printed* p, PrCompressCodecSet* c) { write(p, PrDrawWriterBackend_Pdf, c, tasks); }},
+        {
+            "pdf write uncompressed",
+            [](Printed* p, PrCompressCodecSet*) { write(p, PrDrawWriterBackend_Pdf, nullptr); },
+        },
         {"svg write", [](Printed* p, PrCompressCodecSet*) { write(p, PrDrawWriterBackend_Svg, nullptr); }},
     };
 
@@ -296,6 +309,7 @@ int main(int argc, char** argv) {
     release(&printed);
     prSemanticTreeDestroy(printed.structure);
     prCompressCodecSetDestroy(codec);
+    prTaskPoolDestroy(tasks);
     prHtmlViewDestroy(printed.view);
     prHtmlPageDestroy(printed.page);
     prTextFontRelease(font);

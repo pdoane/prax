@@ -309,6 +309,25 @@ TEST_CASE("navigator's languages are the page's, a frozen array that stays the s
     prHtmlPageDestroy(page);
 }
 
+TEST_CASE("the engine lets go of the promises of elements' methods that have not settled when it goes first") {
+    // A page stopped mid-flight, as a host's timeout stops it, has elements that outlive the engine, whose play() and
+    // decode() promises wait for media and images that never arrive.
+    Engine engine;
+    PrHtmlHost scripted = prHtmlJsEngineHost(engine.host.engine, &engine.base, true);
+    PrHtmlPage* page = prHtmlPageCreate(&scripted);
+    CHECK(prHtmlPageLoad(page, R"(<video src="https://example.test/v.mp4"></video>
+        <img src="https://example.test/i.png"><script>
+        document.querySelector('video').play().then(() => log('played'), () => log('not played'));
+        document.querySelector('img').decode().then(() => log('decoded'), () => log('not decoded'));
+        log('waiting');
+        </script>)", "https://example.test/", nullptr) == PrStatus_Ok);
+    CHECK(prHtmlJsEngineCheckpoint(engine.host.engine));
+    CHECK(String(prRawStringView(&engine.host.log)) == "waiting");
+    prHtmlJsEngineDestroy(engine.host.engine);
+    engine.host.engine = nullptr;
+    prHtmlPageDestroy(page);
+}
+
 TEST_CASE("a microtask that throws is reported, and the microtasks after it run") {
     Engine engine;
     PrHtmlHost scripted = prHtmlJsEngineHost(engine.host.engine, &engine.base, true);

@@ -349,6 +349,7 @@ struct VulkanPipeline {
     VkPipelineBindPoint bindPoint;
     PrGpuExtent groupSize;
     bool readsTarget;
+    PrGpuPipelineState state;       // Compiling while a job of the device's task pool compiles it (deferred)
 };
 
 // A chunk of the stream: memory that the GPU reads and the CPU writes, with a slot of the bindless array.
@@ -586,6 +587,11 @@ struct VulkanDevice : GpuSharedDevice {
     uint32_t resourceCount;
     uint32_t firstSampler;
     uint32_t samplerCount;
+
+    // The deferred pipelines that jobs of the options' task pool compile, which the device and its libraries outlive,
+    // and the condition that each signals as it ends, under `mutex`.
+    Atomic<uint32_t> compiling;
+    PrCondition compiled;
 
     // Guards everything below.
     PrMutex mutex;

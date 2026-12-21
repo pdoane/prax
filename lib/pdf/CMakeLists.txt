@@ -1,7 +1,7 @@
 # PDF: the file layer, which reads a file's objects, cross-reference data and streams, recovers a damaged file, decrypts
 # an encrypted one, decodes the standard filters, and writes a file and the operations of its content streams through a
 # serializer of the same values; and the document layer, the catalog, the page tree and resources, the interpreter that
-# draws a page's content into a draw list, and the text that the pages show, in reading order, with the geometry of
+# records a page's content as a picture, and the text that the pages show, in reading order, with the geometry of
 # lib/text that selects it. Its Flate streams go through a set of compression codecs, its encryption through lib/digest's
 # hashes and lib/cipher's ciphers, its text strings decode through lib/charset, its metadata parses through lib/xml, its
 # colors convert through lib/color, and its images decode through lib/image and the texture cache.
@@ -64,7 +64,8 @@ if (PR_DEVELOP)
     target_link_libraries(pdf_tests PRIVATE prax::cipher prax::compress prax::compress_builtin prax::digest
                                             prax::task_builtin prax::draw prax::image prax::color prax::font
                                             prax::font_bundle prax::semantic prax::text prax::texture
-                                            harness_codecs harness_files harness_resources harness_textures test_files)
+                                            harness_codecs harness_draw harness_files harness_resources
+                                            harness_textures test_files)
     # The substitutes for the standard 14 fonts, whose widths the tests compare with the fonts' own.
     pr_font_bundle_resources(pdf_tests Standard14)
     target_compile_definitions(pdf_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}" PR_PDFS_DIR="${PR_TEST_PDFS_DIR}")

@@ -1,6 +1,6 @@
 // Semantics: what drawn content means, as a tree in reading order whose leaves are the producer's keys that the marks
-// of draw lists carry (prDrawListPushMark). A node has a role and a name, and the value, states and actions of a
-// control, so that accessibility, automation and a format that tags its content, as PDF does, read one tree alike.
+// of pictures carry (prDrawPushMark). A node has a role and a name, and the value, states and actions of a control, so
+// that accessibility, automation and a format that tags its content, as PDF does, read one tree alike.
 //
 // A tree knows nothing of where its content came from: a document and a user interface each produce one. A producer
 // that lays its content out gives each node its bounds, where the node shows, which accessibility and automation read.

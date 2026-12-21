@@ -94,20 +94,20 @@ TEST_CASE("a rect with no width or height, or a negative one, draws nothing") {
 
 TEST_CASE("a corner radius that is auto takes the other's value, and both auto are square corners") {
     Drawing ry(svgDocument("<rect width='40' height='40' ry='5'/>"));
-    REQUIRE(ry.of(PrDrawCommandKind_CornerRect).count() == 1);
-    CHECK(near(ry.of(PrDrawCommandKind_CornerRect)[0]->radii.x, 5));
-    CHECK(near(ry.of(PrDrawCommandKind_CornerRect)[0]->radii.y, 5));
+    REQUIRE(ry.of(DrawnKind_CornerRect).count() == 1);
+    CHECK(near(ry.of(DrawnKind_CornerRect)[0]->radii.x, 5));
+    CHECK(near(ry.of(DrawnKind_CornerRect)[0]->radii.y, 5));
     Drawing square(svgDocument("<rect width='40' height='40'/>"));
-    CHECK(square.of(PrDrawCommandKind_Rect).count() == 1);
+    CHECK(square.of(DrawnKind_Rect).count() == 1);
 }
 
 TEST_CASE("a corner radius is clamped to half the width or height, and zero in either is square") {
     Drawing clamped(svgDocument("<rect width='40' height='20' rx='30' ry='4'/>"));
-    REQUIRE(clamped.of(PrDrawCommandKind_CornerRect).count() == 1);
-    CHECK(near(clamped.of(PrDrawCommandKind_CornerRect)[0]->radii.x, 20));
-    CHECK(near(clamped.of(PrDrawCommandKind_CornerRect)[0]->radii.y, 4));
+    REQUIRE(clamped.of(DrawnKind_CornerRect).count() == 1);
+    CHECK(near(clamped.of(DrawnKind_CornerRect)[0]->radii.x, 20));
+    CHECK(near(clamped.of(DrawnKind_CornerRect)[0]->radii.y, 4));
     Drawing zero(svgDocument("<rect width='40' height='20' rx='0' ry='4'/>"));
-    CHECK(zero.of(PrDrawCommandKind_Rect).count() == 1);
+    CHECK(zero.of(DrawnKind_Rect).count() == 1);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -116,8 +116,8 @@ TEST_CASE("a corner radius is clamped to half the width or height, and zero in e
 TEST_CASE("a circle's r is a percentage of the viewport's normalized diagonal") {
     // The diagonal of 300 by 100, normalized, is the square root of half the sum of the squares: 100 times root 5.
     Drawing drawing(svgDocument("<circle cx='50' cy='50' r='10%'/>"), PrVec2{300, 100});
-    REQUIRE(drawing.of(PrDrawCommandKind_Ellipse).count() == 1);
-    CHECK(near(drawing.of(PrDrawCommandKind_Ellipse)[0]->radii.x, 10 * prF32Sqrt(5.0f), 1e-2f));
+    REQUIRE(drawing.of(DrawnKind_Ellipse).count() == 1);
+    CHECK(near(drawing.of(DrawnKind_Ellipse)[0]->radii.x, 10 * prF32Sqrt(5.0f), 1e-2f));
 }
 
 TEST_CASE("a circle with r of zero, or a negative r, draws nothing") {
@@ -127,15 +127,15 @@ TEST_CASE("a circle with r of zero, or a negative r, draws nothing") {
 
 TEST_CASE("a negative r in a declaration is ignored, and one from a calculation is clamped to zero") {
     Drawing ignored(svgDocument("<circle r='5' style='r: -10px'/>"));
-    REQUIRE(ignored.of(PrDrawCommandKind_Ellipse).count() == 1);
-    CHECK(near(ignored.of(PrDrawCommandKind_Ellipse)[0]->radii.x, 5));
+    REQUIRE(ignored.of(DrawnKind_Ellipse).count() == 1);
+    CHECK(near(ignored.of(DrawnKind_Ellipse)[0]->radii.x, 5));
     CHECK(Drawing(svgDocument("<circle r='5' style='r: calc(5px - 10px)'/>")).commands.isEmpty());
 }
 
 TEST_CASE("an ellipse radius that is auto takes the other's value, and both auto draw nothing") {
     Drawing auto_(svgDocument("<ellipse cx='50' cy='50' ry='10'/>"));
-    REQUIRE(auto_.of(PrDrawCommandKind_Ellipse).count() == 1);
-    CHECK(near(auto_.of(PrDrawCommandKind_Ellipse)[0]->radii.x, 10));
+    REQUIRE(auto_.of(DrawnKind_Ellipse).count() == 1);
+    CHECK(near(auto_.of(DrawnKind_Ellipse)[0]->radii.x, 10));
     CHECK(Drawing(svgDocument("<ellipse cx='50' cy='50'/>")).commands.isEmpty());
 }
 

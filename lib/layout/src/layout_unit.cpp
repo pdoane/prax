@@ -16,13 +16,6 @@ bool layoutRectContains(PrLayoutRect rect, PrLayoutVec point) {
     return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom;
 }
 
-PrLayoutRect layoutRectEnclosing(PrRect px) {
-    return PrLayoutRect{
-        prLayoutUnitFromPxFloor(px.left), prLayoutUnitFromPxFloor(px.top),
-        prLayoutUnitFromPxCeil(px.right), prLayoutUnitFromPxCeil(px.bottom),
-    };
-}
-
 PrDAffine2 layoutTranslation(PrLayoutVec offset) {
     return prDAffine2Translate(prLayoutUnitToPxDouble(offset.x), prLayoutUnitToPxDouble(offset.y));
 }

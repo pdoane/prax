@@ -2,7 +2,6 @@
 
 #include "tools/viewer/panes.h"
 
-#include "pr/draw_commands.h"
 #include "pr/float16.h"
 #include "pr/vec.h"
 
@@ -23,7 +22,7 @@ void releaseSlot(Slot& slot) {
     prDrawFrameDestroy(slot.drawn);
     slot.drawn = nullptr;
     slot.drawnBy = nullptr;
-    prDrawListRelease(slot.prepared);
+    prDrawPictureRelease(slot.prepared);
     slot.prepared = nullptr;
     if (slot.device != nullptr)
         prGpuTextureRelease(slot.device, slot.texture);
@@ -33,6 +32,11 @@ void releaseSlot(Slot& slot) {
 }
 
 namespace {
+
+// Returns the slot's frame for `renderer`, made anew for another renderer.
+PrDrawFrame* slotFrame(Slot& slot, PrDrawRenderer* renderer) {
+    return frameFor(slot.drawn, slot.drawnBy, renderer);
+}
 
 // Returns true if the texture exists with the extent and format.
 bool fits(PrGpuDevice* device, PrGpuTexture texture, uint32_t width, uint32_t height, PrPixelFormat format) {
@@ -146,24 +150,25 @@ std::vector<uint8_t> narrowed(PrPixelView texels) {
     return bgra;
 }
 
-Rendered renderSlot(Slot& slot, const std::vector<RendererConfig>& configs, uint32_t config, const PrDrawList* list,
-        PrColor background, PrGpuCommands* commands, PaneOutput output) {
+Rendered renderSlot(Slot& slot, const std::vector<RendererConfig>& configs, uint32_t config,
+        const PrDrawPicture* picture, PrColor background, PrGpuCommands* commands, PaneOutput output) {
     Rendered r{};
-    r.commands = prDrawListCommandCount(list);
+    r.bytes = prDrawPictureBytes(picture);
     r.width = prGpuTextureExtent(slot.device, slot.texture).x;
     r.height = prGpuTextureExtent(slot.device, slot.texture).y;
     std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     if (prDrawRendererDevice(configs[config].renderer) != slot.device) {
         std::vector<uint8_t> pixels = pixelsOf(background, size_t(r.width) * r.height, output.format);
         PrPixels into{pixels.data(), size_t(r.width) * prPixelFormatSize(output.format), {r.width, r.height}};
-        r.status = prDrawRendererRenderPixels(configs[config].renderer, list, into, output.format);
+        PrDrawPlay play{.picture = picture};
+        r.status = prDrawRendererRenderPixels(configs[config].renderer, &play, into, output.format);
         prGpuTextureWrite(slot.device, slot.texture, PrIVec2{0, 0}, prPixelsView(into));
         r.ms = millisSince(begin);
         r.rendererMs = r.ms;
         return r;
     }
-    // Backdrops read the background beneath the list, in the same way that they read the pixels that the host fills in
-    // memory.
+    // Backdrops read the background beneath the picture, in the same way that they read the pixels that the host fills
+    // in memory.
     PrDrawBeneath beneath{};
     beneath.color = background;
     PrDrawTarget prepared{
@@ -172,7 +177,9 @@ Rendered renderSlot(Slot& slot, const std::vector<RendererConfig>& configs, uint
         .commands = commands,
         .beneath = &beneath,
     };
-    r.status = prDrawFramePrepare(frameFor(slot.drawn, slot.drawnBy, configs[config].renderer), list, &prepared);
+    PrDrawFrame* frame = slotFrame(slot, configs[config].renderer);
+    PrDrawPlay play{.picture = picture};
+    r.status = prDrawFramePrepare(frame, &play, &prepared);
     // The pass clears to the background and draws the render over it, or clears to white where the render failed, since
     // what the texture held is not a render.
     float a = std::clamp(background.a, 0.0f, 1.0f);
@@ -427,31 +434,36 @@ void Pane::render(const PaneSource& source, double time, Slot& slot) {
     std::string shown = shownAt(source.stem, time);
     const RendererConfig& config = (*c.configs)[source.config];
     std::vector<uint8_t> bgra;
-    PrDrawList* list = nullptr;
+    const PrDrawPicture* picture = nullptr;
     const PaneOutput& output = source.output;
     const uint32_t bytes = prPixelFormatSize(output.format);
     // A renderer in memory renders into `bgra`, which the slot's texture then takes.
     bool inMemory = false;
     if (source.loaded != nullptr) {
         std::chrono::steady_clock::time_point recording = std::chrono::steady_clock::now();
-        list = prDrawListCreate();
-        prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{source.pixelRatio, source.pixelRatio}));
+        PrDrawRecorder* recorder = prDrawRecorderCreate();
+        prDrawRecorderBegin(recorder);
+        double ratio = double(source.pixelRatio);
+        prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
         // The page renders at the pane's own pixel ratio.
         PrAppDisplay display = output.display;
         display.pixelRatio = source.pixelRatio;
-        draw(*source.loaded, list, source.docWidth, source.docHeight, display, output.preferences);
-        prDrawListPopTransform(list);
+        draw(*source.loaded, recorder, source.docWidth, source.docHeight, display, output.preferences);
+        prDrawPop(recorder);
+        picture = prDrawRecorderFinish(recorder);
+        prDrawRecorderDestroy(recorder);
         r.recordMs = millisSince(recording);
-        r.commands = prDrawListCommandCount(list);
+        r.bytes = prDrawPictureBytes(picture);
         if (prDrawRendererDevice(config.renderer) != c.device) {
             bgra = pixelsOf(source.background, size_t(source.width) * source.height, output.format);
             PrPixels into{bgra.data(), size_t(source.width) * bytes, {source.width, source.height}};
             std::lock_guard<std::mutex> lock(*(*c.configLocks)[source.config]);
             std::chrono::steady_clock::time_point rendering = std::chrono::steady_clock::now();
-            r.status = prDrawRendererRenderPixels(config.renderer, list, into, output.format);
+            PrDrawPlay play{.picture = picture};
+            r.status = prDrawRendererRenderPixels(config.renderer, &play, into, output.format);
             r.rendererMs = millisSince(rendering);
-            prDrawListRelease(list);
-            list = nullptr;
+            prDrawPictureRelease(picture);
+            picture = nullptr;
             inMemory = true;
         }
     } else {
@@ -470,14 +482,14 @@ void Pane::render(const PaneSource& source, double time, Slot& slot) {
             if (source.compare != nullptr && r.status == PrStatus_Ok)
                 compareTexels(source.compare, shown, texels, output.format);
         }
-    } else if (list != nullptr) {
+    } else if (picture != nullptr) {
         DeviceWait wait;
         {
             std::lock_guard<std::mutex> own(*(*c.configLocks)[source.config]);
             PrGpuCommands* commands = nullptr;
             if (sizeSlot(c.device, slot, source.width, source.height, output.format) == PrStatus_Ok &&
                     prGpuCommandsBegin(c.device, nullptr, &commands)) {
-                Rendered onDevice = renderSlot(slot, *c.configs, source.config, list, source.background, commands, output);
+                Rendered onDevice = renderSlot(slot, *c.configs, source.config, picture, source.background, commands, output);
                 r.status = onDevice.status;
                 r.rendererMs = onDevice.rendererMs;
                 r.onGpu = onDevice.onGpu;
@@ -493,8 +505,8 @@ void Pane::render(const PaneSource& source, double time, Slot& slot) {
         std::unique_lock<std::mutex> lock(wait.mutex);
         wait.doneChanged.wait(lock, [&] { return wait.done; });
         r.gpuMs = wait.seconds * 1000;
-        prDrawListRelease(slot.prepared);
-        slot.prepared = list;
+        prDrawPictureRelease(slot.prepared);
+        slot.prepared = picture;
     }
     r.ms = millisSince(begin);
     slot.rendered = r;

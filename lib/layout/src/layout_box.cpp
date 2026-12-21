@@ -723,14 +723,6 @@ double layoutNaturalRatio(const LayoutTree* tree, LayoutNodeIndex node) {
     return natural.ratio > 0 ? double(natural.ratio) : 0;
 }
 
-bool layoutIsInlineLevel(const LayoutTree* tree, LayoutNodeIndex node) {
-    const LayoutTreeNode& n = layoutTreeNode(tree, node);
-    if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak)
-        return true;
-    return prLayoutDisplayIsInlineLevel(layoutBoxStyle(tree->styles, n.style).display) && !layoutIsFloat(tree, node) &&
-        !layoutIsOutOfFlow(tree, node) && !layoutInItemContainer(tree, node);
-}
-
 bool layoutIsAtomicInline(const LayoutTree* tree, LayoutNodeIndex node) {
     const LayoutTreeNode& n = layoutTreeNode(tree, node);
     if (n.kind == PrLayoutNodeKind_Text || n.kind == PrLayoutNodeKind_LineBreak || layoutIsFloat(tree, node) ||

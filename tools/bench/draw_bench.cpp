@@ -1,22 +1,35 @@
 // draw_bench: measures what recording and rendering each drawing costs, by renderer.
 //
-// ./dev.sh bench draw runs this and records its rows. A row is a drawing of a collection on one renderer, rendered at
-// the collections' size times the pixel ratio, onto pixels in memory or, for a renderer that renders on a device, onto
-// a texture of that size. A row reports what rendering cost the CPU, and for a device, the time that the device spent
-// executing it. A render on a device waits for the device before the next render, so that what the engine does is the
-// same from run to run. A frame prepared while the device works on another frame can find the resources it reuses busy,
-// and would then make them anew. A row also reports what the render made (PrDrawStats). The drawing's first row also
-// reports what recording it cost. Recording and rendering are measured by harnessMeasure, as the engine's other
-// benchmarks measure theirs, after a render that warms the caches that a steady frame finds warm (fonts, glyph lists,
-// textures).
+// ./dev.sh bench draw and draw-pages run this and record its rows. A row is a drawing of a collection on one renderer
+// of lib/draw, rendered at the collections' size times the pixel ratio, onto pixels in memory or, for a renderer that
+// renders on a device, onto a texture of that size. A row reports what rendering cost the CPU, and for a device, the
+// time that the device spent executing it. A render on a device waits for the device before the next render, so that
+// what the engine does is the same from run to run. A frame prepared while the device works on another frame can find
+// the resources it reuses busy, and would then make them anew. A row also reports what the render made (PrDrawStats). A
+// drawing is recorded into a picture of lib/draw, which each render plays. A page's scene is played into a play of
+// lib/draw. The subject's first row also reports what recording it cost, and each row the bytes of a drawing's picture.
+// Recording and rendering are measured by harnessMeasure, as the engine's other benchmarks measure theirs, after a
+// render that warms the caches that a steady frame finds warm (fonts, glyph lists, textures). A device's draw, frames
+// and scroll measures start once its frame draws with every pipeline that it asked for
+// (PrDrawStats::compilingPipelines).
 //
-// `draw_bench [--renderer NAME]... [--collection WORD]... [--pixel-ratio <pixels>] [--shaper NAME] [--slots] [--pack
-// auto|never|always] [DRAWING]...` measures the named renderers, the collections whose names contain the words, and the
-// drawings named by number or by a word of the name. --shaper names the shaper that shapes the text. --slots measures
-// on a device of the slots tier. --pack says how the texture caches pack images. By default, draw_bench measures every
-// feature drawing on the viewer's default renderer at a pixel ratio of 2, and shapes with the default shaper. The
-// collections are the drawings of draw_features, its features, workloads and limits (examples/draw_features), and the
-// vector artwork of draw_gallery's scenes (examples/draw_gallery).
+// `draw_bench [--renderer NAME]... [--collection WORD]... [--pixel-ratio <pixels>] [--shaper NAME] [--slots] [--repeat]
+// [--pack auto|never|always] [--pipelines] [--page FILE]... [--images DIR] [--plans DIR] [DRAWING]...` measures the
+// named renderers, the collections whose names contain the words, and the drawings named by number or by a word of the
+// name. --shaper names the shaper that shapes the text. --slots measures on a device of the slots tier. --pack says how
+// the texture caches pack images. By default, draw_bench measures every feature drawing on the viewer's default
+// renderer at a pixel ratio of 2, and shapes with the default shaper. The collections are the drawings of
+// draw_features, its features, workloads and limits (examples/draw_features), and the vector artwork of draw_gallery's
+// scenes (examples/draw_gallery).
+//
+// --pipelines adds to each row the graphics pipelines that the device created since the row before, as `created`: what
+// a cold device compiles for the first row of a run, as ./dev.sh bench webgpu-compile measures on WebGPU.
+//
+// --page adds a page that tools/pages/pages.py captured, by its HTML file beside its capture's JSON, to the Pages
+// collection, which `--collection pages` measures. A page loads without its scripts, as the page-changes benchmark
+// loads it, and is laid out in a viewport of kPageViewport at the pixel ratio. Its record measure plays its scene, and
+// it renders at the viewport's size times the pixel ratio, over its canvas's color, as a browser's pass clears to it. A
+// picture draws the textures of one device, so the page loads again for each cache that the renderers draw from.
 //
 // A renderer on a device renders each drawing twice, each in a row of its own: to 8 bits, and to half floats (`kHdr`),
 // whose rows end in "hdr". A renderer in memory renders to 8 bits. A row on a device also has a draw measure and a
@@ -25,20 +38,36 @@
 // layers, which the frame's one preparation draws. The frames measure renders whole frames, each prepared and drawn in
 // a command buffer of its own, one after another without waiting. Its GPU time is that of one frame, passes into layers
 // included, at the clocks of a steady stream of frames. The render measure's GPU time is that of one frame on a device
-// that idles between frames.
+// that idles between frames. A page's row on a device also has a scroll measure: frames as the frames measure renders
+// them, each with every scroll container of the page moved on by kScrollStep, as a user's scroll moves them, so that it
+// measures what planning a scroll costs.
 //
 // `--images DIR` also writes what each row rendered into DIR, as a PNG named for the row. A half-float render is
-// clamped to 8 bits.
+// clamped to 8 bits. `--write pdf|pdf-deflate|svg` measures writing each subject's play as a one-page document through
+// lib/draw_writer in place of rendering it, with the renderer as the writer's rasterizer, which must keep its texels in
+// memory (--renderer cpu), at one target pixel per pixel; pdf-deflate compresses the streams. Its rows report the
+// document's bytes, and --images DIR then writes each document into DIR. `--repeat` renders the first drawing on the
+// first renderer over and over (harnessRepeat), for a profiler to sample, as ./dev.sh profile draw_bench --repeat
+// --renderer NAME DRAWING does. `--plans DIR` writes the plan that each row on a device drew for the subject's own play
+// into DIR (prDrawPlanDump), as a text file named for the row.
 
 #include "pr/app_display.h"
 #include "pr/assert.h"
 #include "pr/compress_select.h"
-#include "pr/draw_commands.h"
+#include "pr/css_presentation.h"
+#include "pr/draw_picture.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_writer_pdf.h"
+#include "pr/draw_writer_svg.h"
 #include "pr/float16.h"
 #include "pr/gpu.h"
 #include "pr/gpu_select.h"
+#include "pr/html_page.h"
 #include "pr/image_select.h"
+#include "pr/layout_scene.h"
+#include "pr/task_select.h"
 #include "pr/text_select.h"
+#include "pr/thread.h"
 #include "pr/vec.h"
 
 #include "examples/draw_features/drawing.h"
@@ -51,12 +80,14 @@
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_gpu.h"
 #include "tools/harness/harness_resources.h"
+#include "tools/shell/page_host.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -79,18 +110,18 @@ constexpr uint32_t kGalleryMaxScenes = 16;
 // Draws the gallery's scene `index` as a drawing draws, with the drawing's shaper and cache, and with the pointer away
 // from the scene, which then moves a pointer of its own.
 template <uint32_t index>
-void drawScene(PrDrawList* list, float width, float height, double time) {
+void drawScene(PrDrawRecorder* recorder, float width, float height, double time) {
     scenes::scenesOpen(drawingShaper(), drawingResources());
     scenes::scenesSetTextures(drawingTextures());
     uint32_t count = 0;
     const scenes::Scene* all = scenes::allScenes(&count);
-    all[index].draw(list, width, height, time, scenes::SceneInput{});
+    all[index].draw(recorder, width, height, time, scenes::SceneInput{});
 }
 
 // Returns the scenes of examples/draw_gallery as drawings, over their own backdrops.
 const Array<Drawing>& galleryDrawings() {
     static const Array<Drawing> drawings = [] {
-        constexpr void (*draws[kGalleryMaxScenes])(PrDrawList*, float, float, double) = {
+        constexpr void (*draws[kGalleryMaxScenes])(PrDrawRecorder*, float, float, double) = {
             drawScene<0>, drawScene<1>, drawScene<2>, drawScene<3>, drawScene<4>, drawScene<5>, drawScene<6>,
             drawScene<7>, drawScene<8>, drawScene<9>, drawScene<10>, drawScene<11>, drawScene<12>, drawScene<13>,
             drawScene<14>, drawScene<15>,
@@ -148,7 +179,7 @@ void makeVideoFrame(PrGpuDevice* PR_NULLABLE device) {
 }
 
 // Draws the video frame as examples/video draws it: fitted to the target, filtered, with rounded corners.
-void drawVideoFrame(PrDrawList* list, float width, float height, double) {
+void drawVideoFrame(PrDrawRecorder* recorder, float width, float height, double) {
     if (gVideoFrame == nullptr)
         return;
     float scale = prF32Min(width / float(kVideoExtent.x), height / float(kVideoExtent.y));
@@ -157,10 +188,10 @@ void drawVideoFrame(PrDrawList* list, float width, float height, double) {
     PrRect placed{(width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2};
     PrDrawSource source = prDrawSourceTexture(gVideoFrame, PrRect{0, 0, float(kVideoExtent.x), float(kVideoExtent.y)}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, placed, PrDrawSampling_Linear);
-    prDrawListCornerRect(list, prCornerRectRound(placed, 12), {.brush = &brush});
+    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(placed, 12)), {.brush = &brush});
 }
 
-// A video frame, which measures what drawing a picture in planes of Y'CbCr costs (fragment against fragment-resolve).
+// A video frame, which measures what drawing a picture in planes of Y'CbCr costs.
 const Array<Drawing>& videoDrawings() {
     static const Array<Drawing> drawings = [] {
         Array<Drawing> out;
@@ -176,6 +207,9 @@ constexpr Collection kCollections[] = {
 };
 constexpr float kWidth = 1100;
 constexpr float kHeight = 800;
+
+// The viewport that a page is laid out in: the page-changes benchmark's, which is the size that a window starts with.
+constexpr PrVec2 kPageViewport = {800, 600};
 
 // Returns the name as a file name: lowercase letters and digits, with dashes between words.
 std::string fileNameOf(const std::string& name) {
@@ -243,9 +277,9 @@ bool matches(const std::vector<const char*>& words, const std::string& name) {
     return false;
 }
 
-// Returns true if `which` names the drawing at `index`, by its number from one or by part of its name, as fileNameOf
-// gives them, or if `which` is empty.
-bool named(const Drawing& drawing, uint32_t index, const std::vector<const char*>& which) {
+// Returns true if `which` names the item at `index` called `name`, by its number from one or by part of its name, as
+// fileNameOf gives them, or if `which` is empty.
+bool named(const char* name, uint32_t index, const std::vector<const char*>& which) {
     if (which.empty())
         return true;
     for (const char* w : which) {
@@ -254,22 +288,171 @@ bool named(const Drawing& drawing, uint32_t index, const std::vector<const char*
         bool numbered = end != w && *end == 0;
         if (numbered && number == long(index) + 1)
             return true;
-        if (!numbered && fileNameOf(drawing.name).find(fileNameOf(w)) != std::string::npos)
+        if (!numbered && fileNameOf(name).find(fileNameOf(w)) != std::string::npos)
             return true;
     }
     return false;
 }
 
-// Records the drawing into the list at the collections' size, at time zero, with its text shaped by `shaper` and its
-// images realized in `textures`.
-void record(PrDrawList* list, const Drawing& drawing, PrTextShaper* shaper, float pixelRatio, PrTextureCache* textures) {
-    prDrawListClear(list);
-    prDrawListPushTransformAffine2(list, PrAffine2{pixelRatio, 0, 0, pixelRatio, 0, 0});
-    PrAppDisplay display = prAppDisplayDefault();
-    display.pixelRatio = pixelRatio;
-    drawDrawing(drawing, list, shaper, nullptr, display, textures, kWidth, kHeight, 0);
-    prDrawListPopTransform(list);
-}
+// What a row records: a drawing, or a captured page.
+class Subject {
+public:
+    virtual ~Subject() = default;
+
+    // Readies the subject to record what draws images realized in `textures`. Returns false, saying why on stderr, if
+    // it cannot.
+    virtual bool ready(PrTextureCache* textures) = 0;
+
+    // Records the subject in target pixels, at the pixel ratio, as `ready` last readied it.
+    virtual void record() = 0;
+
+    // Returns the play of what `record` last recorded, for `config`'s renderer.
+    virtual PrDrawPlay play(const RendererConfig& config) = 0;
+
+    // Returns the bytes of the picture that `record` last recorded, or zero for a play of a scene.
+    virtual uint64_t bytes() const = 0;
+
+    // The color that the target is cleared to before the play renders. A subject has it once it is ready.
+    virtual PrColor canvas() const = 0;
+
+    // Records the subject scrolled on by one more step (kScrollStep), as a user's scroll moves it from frame to frame,
+    // and returns true; or returns false for a subject that does not scroll.
+    virtual bool scroll() { return false; }
+};
+
+// A drawing, recorded at the collections' size, at time zero, with its text shaped by a shaper of its own.
+class DrawingSubject : public Subject {
+public:
+    DrawingSubject(const Drawing& drawing, PrTextShaperBackend shaper, float pixelRatio) :
+            drawing_(drawing), shaper_(prTextShaperCreate(shaper), prTextShaperDestroy), pixelRatio_(pixelRatio),
+            recorder_(prDrawRecorderCreate(), prDrawRecorderDestroy) {}
+
+    ~DrawingSubject() override { prDrawPictureRelease(picture_); }
+
+    bool ready(PrTextureCache* textures) override {
+        textures_ = textures;
+        return true;
+    }
+
+    void record() override {
+        PrDrawRecorder* recorder = recorder_.get();
+        prDrawRecorderBegin(recorder);
+        double ratio = double(pixelRatio_);
+        prDrawPushTransform(recorder, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
+        PrAppDisplay display = prAppDisplayDefault();
+        display.pixelRatio = pixelRatio_;
+        drawDrawing(drawing_, recorder, shaper_.get(), nullptr, display, textures_, kWidth, kHeight, 0);
+        prDrawPop(recorder);
+        prDrawPictureRelease(picture_);
+        picture_ = prDrawRecorderFinish(recorder);
+    }
+
+    PrDrawPlay play(const RendererConfig&) override { return PrDrawPlay{.picture = picture_}; }
+
+    uint64_t bytes() const override { return picture_ != nullptr ? prDrawPictureBytes(picture_) : 0; }
+
+    PrColor canvas() const override { return drawingCanvas(drawing_); }
+
+private:
+    const Drawing& drawing_;
+    std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> shaper_;
+    float pixelRatio_;
+    std::unique_ptr<PrDrawRecorder, decltype(&prDrawRecorderDestroy)> recorder_;
+    const PrDrawPicture* PR_NULLABLE picture_ = nullptr;
+    PrTextureCache* PR_NULLABLE textures_ = nullptr;
+};
+
+// How far a scroll measure moves a page's scroll containers in each frame, in px: whole target pixels at a pixel ratio
+// of 2. After kScrollSteps steps it starts again from the top.
+constexpr float kScrollStep = 4;
+constexpr uint32_t kScrollSteps = 256;
+
+// A captured page, loaded in `host` for each cache that it is readied for, and laid out and painted in kPageViewport.
+// Recording plays the page's scene over its canvas, which the target is cleared to.
+class PageSubject : public Subject {
+public:
+    PageSubject(page_host::PageHost& host, const std::string& page, float pixelRatio) :
+            host_(host), page_(page), pixelRatio_(pixelRatio), player_(prLayoutPlayerCreate(), prLayoutPlayerDestroy) {}
+
+    ~PageSubject() override { prLayoutSceneRelease(scene_); }
+
+    bool ready(PrTextureCache* textures) override {
+        if (scene_ != nullptr && textures == textures_)
+            return true;
+        prLayoutSceneRelease(scene_);
+        scene_ = nullptr;
+        textures_ = textures;
+        // Each load starts from a host with no pages, whose images realize in `textures`.
+        host_.reset();
+        host_.setTextures(textures);
+        std::string capture = std::filesystem::path(page_).replace_extension(".json").string();
+        std::string url;
+        if (!host_.addCapture(capture, &url, page_))
+            return false;
+        page_host::Page* page = host_.load(url, page_host::Capture_Wait);
+        if (page == nullptr || host_.run() == page_host::RunEnd_Failed) {
+            std::fprintf(stderr, "draw_bench: %s did not load\n", page_.c_str());
+            return false;
+        }
+        PrAppDisplay display = prAppDisplayDefault();
+        display.pixelRatio = pixelRatio_;
+        PrDrawPlay painted{};
+        bool rendered = host_.paint(page, page_host::Media_Screen, kPageViewport, display, host_.userPreferences(),
+            prAffine2Identity(), player_.get(), &painted);
+        PrHtmlPage* html = page_host::PageHost::htmlPage(page);
+        PrCssPresentation* presentation = html != nullptr ? prHtmlPagePresentation(html) : nullptr;
+        if (!rendered || presentation == nullptr) {
+            std::fprintf(stderr, "draw_bench: %s has no rendering\n", page_.c_str());
+            return false;
+        }
+        tree_ = prCssPresentationTree(presentation);
+        scene_ = prLayoutTreeScene(tree_);
+        return true;
+    }
+
+    void record() override {
+        PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
+        options.canvasFilled = true;
+        options.transform = PrAffine2{pixelRatio_, 0, 0, pixelRatio_, 0, 0};
+        play_ = prLayoutScenePlay(scene_, player_.get(), &options);
+    }
+
+    // Moves every scroll container of the scene, the viewport's included, on by kScrollStep from where the tree has it,
+    // back to the start after kScrollSteps steps, and plays the scene there. The player clamps each to its range.
+    bool scroll() override {
+        uint32_t count = prLayoutSceneScrolls(tree_, scene_, nullptr, 0);
+        scrolls_.resize(count);
+        prLayoutSceneScrolls(tree_, scene_, scrolls_.data(), count);
+        float by = kScrollStep * float(++scrolled_ % kScrollSteps);
+        for (PrLayoutSceneScroll& s : scrolls_)
+            s.offset.y += prLayoutScrollVecFromPx(PrDVec2{0, double(by)}).y;
+        PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
+        options.canvasFilled = true;
+        options.transform = PrAffine2{pixelRatio_, 0, 0, pixelRatio_, 0, 0};
+        options.scrolls = scrolls_.data();
+        options.scrollCount = count;
+        play_ = prLayoutScenePlay(scene_, player_.get(), &options);
+        return true;
+    }
+
+    PrDrawPlay play(const RendererConfig&) override { return play_; }
+
+    uint64_t bytes() const override { return 0; }
+
+    PrColor canvas() const override { return prColorFromColor16(prLayoutSceneCanvasColor(scene_)); }
+
+private:
+    page_host::PageHost& host_;
+    std::string page_;
+    float pixelRatio_;
+    std::unique_ptr<PrLayoutPlayer, decltype(&prLayoutPlayerDestroy)> player_;
+    PrDrawPlay play_{};
+    PrTextureCache* PR_NULLABLE textures_ = nullptr;
+    PrLayoutTree* PR_NULLABLE tree_ = nullptr;
+    const PrLayoutScene* PR_NULLABLE scene_ = nullptr;
+    std::vector<PrLayoutSceneScroll> scrolls_;
+    uint32_t scrolled_ = 0;
+};
 
 // Where a render goes: pixels in memory, or a texture on the device, which rests in the accesses of shader reads.
 struct BenchTarget {
@@ -282,17 +465,18 @@ struct BenchTarget {
     BenchOutput output;             // on a device: what the texture holds
 };
 
-// Renders the list over the background onto the target, and waits for completion. In memory, the host fills the pixels
-// with the background first. On the device, the pass clears the texture to the background, and the texture lies beneath
-// the list for backdrops. On a device, `frame` holds the render's frame, which it keeps for the next render with the
-// same renderer.
-Times render(PrDrawRenderer* renderer, PrDrawFrame* PR_NULLABLE& frame, BenchTarget& target, PrColor color,
-        const std::vector<uint8_t>& background, const PrDrawList* list, PrStatus* status) {
-    if (prDrawRendererDevice(renderer) != target.device) {
+// Renders the subject over the background onto the target, and waits for completion. In memory, the host fills the
+// pixels with the background first. On the device, the pass clears the texture to the background, and the texture lies
+// beneath the picture for backdrops. On a device, `frame` holds the render's frame, which it keeps for the next render
+// with the same renderer.
+Times render(const RendererConfig& config, PrDrawFrame* PR_NULLABLE& frame, BenchTarget& target, PrColor color,
+        const std::vector<uint8_t>& background, Subject& subject, PrStatus* status) {
+    if (prDrawRendererDevice(config.renderer) != target.device) {
         target.pixels = background;
         PrPixels into{target.pixels.data(), size_t(target.width) * 4, {target.width, target.height}};
         double started = nowMillis();
-        *status = prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Bgra8);
+        PrDrawPlay play = subject.play(config);
+        *status = prDrawRendererRenderPixels(config.renderer, &play, into, PrPixelFormat_Bgra8);
         return Times{nowMillis() - started, 0};
     }
     double started = nowMillis();
@@ -310,8 +494,9 @@ Times render(PrDrawRenderer* renderer, PrDrawFrame* PR_NULLABLE& frame, BenchTar
         .beneath = &beneath,
     };
     if (frame == nullptr)
-        frame = prDrawFrameCreate(renderer);
-    *status = prDrawFramePrepare(frame, list, &prepared);
+        frame = prDrawFrameCreate(config.renderer);
+    PrDrawPlay play = subject.play(config);
+    *status = prDrawFramePrepare(frame, &play, &prepared);
     if (*status == PrStatus_Ok) {
         // The pass clears to the background: the color of its first pixel, which is premultiplied BGRA, reordered as
         // RGBA.
@@ -334,15 +519,19 @@ Times render(PrDrawRenderer* renderer, PrDrawFrame* PR_NULLABLE& frame, BenchTar
     return Times{submitted - started, gpu};
 }
 
+// The most milliseconds that a device's frame renders again before its steady measures, until it draws with every
+// pipeline that it asked for.
+constexpr double kSettleMillis = 5000;
+
 // The number of passes in which a draw measure renders a prepared frame, one after another in one command buffer.
 constexpr uint32_t kDrawPasses = 256;
 
-// Prepares `list` in `frame`, which an earlier render created, and renders it kDrawPasses times in one command buffer.
-// Each pass clears the target first. Waits for completion, and returns the time until submission and the device's time
-// for one pass. The device runs the passes back to back, at the clocks of a steady stream of frames, so the time is
-// steadier than that of one render. The frame's preparation is a small share of it.
-Times drawPasses(PrDrawFrame* frame, BenchTarget& target, PrColor color, const std::vector<uint8_t>& background,
-        const PrDrawList* list, PrStatus* status) {
+// Prepares the subject in `frame`, which an earlier render created, and renders it kDrawPasses times in one command
+// buffer. Each pass clears the target first. Waits for completion, and returns the time until submission and the
+// device's time for one pass. The device runs the passes back to back, at the clocks of a steady stream of frames, so
+// the time is steadier than that of one render. The frame's preparation is a small share of it.
+Times drawPasses(const RendererConfig& config, PrDrawFrame* frame, BenchTarget& target, PrColor color,
+        const std::vector<uint8_t>& background, Subject& subject, PrStatus* status) {
     double started = nowMillis();
     PrGpuCommands* commands = nullptr;
     if (!prGpuCommandsBegin(target.device, nullptr, &commands)) {
@@ -357,7 +546,8 @@ Times drawPasses(PrDrawFrame* frame, BenchTarget& target, PrColor color, const s
         .commands = commands,
         .beneath = &beneath,
     };
-    *status = prDrawFramePrepare(frame, list, &prepared);
+    PrDrawPlay play = subject.play(config);
+    *status = prDrawFramePrepare(frame, &play, &prepared);
     if (*status == PrStatus_Ok) {
         PrGpuSubresources all{};
         prGpuCommandsTextureBarrier(commands, target.texture, all, PrGpuAccessFlag_ShaderRead,
@@ -383,13 +573,13 @@ Times drawPasses(PrDrawFrame* frame, BenchTarget& target, PrColor color, const s
 // The number of frames that a steady measure renders one after another.
 constexpr uint32_t kSteadyFrames = 32;
 
-// Prepares and renders `list` in `frame`, which an earlier render created, kSteadyFrames times, each frame in a command
-// buffer of its own that is submitted without waiting for the one before, and waits for the last. Returns the time
-// until the last submission and the device's mean time for one frame: its passes into layers and its pass into the
+// Prepares and renders the subject in `frame`, which an earlier render created, kSteadyFrames times, each frame in a
+// command buffer of its own that is submitted without waiting for the one before, and waits for the last. Returns the
+// time until the last submission and the device's mean time for one frame: its passes into layers and its pass into the
 // target, at the clocks of a steady stream of frames. A render measure's frame waits for the device before the next,
 // which then starts at the clocks of an idle device.
-Times steadyFrames(PrDrawFrame* frame, BenchTarget& target, PrColor color, const std::vector<uint8_t>& background,
-        const PrDrawList* list, PrStatus* status) {
+Times steadyFrames(const RendererConfig& config, PrDrawFrame* frame, BenchTarget& target, PrColor color,
+        const std::vector<uint8_t>& background, Subject& subject, PrStatus* status, bool scrolls = false) {
     double started = nowMillis();
     double spent = 0;
     PrGpuFence last = 0;
@@ -410,7 +600,10 @@ Times steadyFrames(PrDrawFrame* frame, BenchTarget& target, PrColor color, const
             .commands = commands,
             .beneath = &beneath,
         };
-        *status = prDrawFramePrepare(frame, list, &prepared);
+        if (scrolls)
+            subject.scroll();
+        PrDrawPlay play = subject.play(config);
+        *status = prDrawFramePrepare(frame, &play, &prepared);
         if (*status == PrStatus_Ok) {
             PrGpuSubresources all{};
             prGpuCommandsTextureBarrier(commands, target.texture, all, PrGpuAccessFlag_ShaderRead,
@@ -481,28 +674,365 @@ void writeImage(PrImageCodecSet* codec, const BenchTarget& target, bool onDevice
     std::fclose(file);
 }
 
+// Writes the plan that the frame last drew into the file at `path`, if it has one.
+void writePlan(const PrDrawFrame* PR_NULLABLE frame, const std::string& path) {
+    const PrDrawPlan* plan = frame != nullptr ? prDrawFramePlan(frame) : nullptr;
+    if (plan == nullptr)
+        return;
+    PrRawString dump = prDrawPlanDump(plan);
+    if (FILE* file = std::fopen(path.c_str(), "w")) {
+        PrStringView text = prRawStringView(&dump);
+        std::fwrite(text.data, 1, text.size, file);
+        std::fclose(file);
+    }
+    prRawStringReset(&dump);
+}
+
+// What the rows of a run share: the renderers and the names of those measured, and the codec that writes what each row
+// rendered, with the directory that it writes into. The graphics pipelines that the device created since the last row
+// (--pipelines), each a JSON object: its entry points, its specialization's words, its attachment's format as WebGPU
+// names it, and whether it blends or reads its target.
+std::vector<std::string> createdPipelines;
+
+const char* webFormatOf(PrGpuFormat format) {
+    switch (format) {
+        case PrGpuFormat_R8:
+        case PrGpuFormat_R8Alpha: return "r8unorm";
+        case PrGpuFormat_R16F: return "r16float";
+        case PrGpuFormat_R32F: return "r32float";
+        case PrGpuFormat_Rgba16F: return "rgba16float";
+        case PrGpuFormat_Bgra8: return "bgra8unorm";
+        default: return "rgba8unorm";
+    }
+}
+
+void pipelineCreated(void* PR_NULLABLE, const PrGpuGraphicsPipelineDesc* desc) {
+    std::string words;
+    for (uint32_t i = 0; i < desc->specialization.count; ++i)
+        words += (i != 0 ? ", " : "") + std::to_string(desc->specialization.words[i]);
+    char line[512];
+    std::snprintf(line, sizeof(line),
+        "{\"vertex\": \"%.*s\", \"fragment\": \"%.*s\", \"words\": [%s], \"format\": \"%s\", \"blend\": %s, \"reads\": %s}",
+        int(desc->vertex.size), desc->vertex.data, int(desc->fragment.size), desc->fragment.data, words.c_str(),
+        webFormatOf(desc->formats.color[0]), desc->blend[0].enabled ? "true" : "false", desc->readsTarget ? "true" : "false");
+    createdPipelines.push_back(line);
+}
+
+struct Run {
+    std::vector<RendererConfig> configs;
+    std::vector<const char*> configNames;
+    PrImageCodecSet* PR_NULLABLE imageCodec;
+    const char* PR_NULLABLE images;
+    const char* PR_NULLABLE plans;  // the directory that each row's plan is written into (--plans), or null
+    bool repeat = false;            // the first render measured repeats for a profiler (harnessRepeat)
+    int status = 0;
+
+    // The format that each subject is written in instead of rendered (--write), or null, and the codecs of its writer.
+    const char* PR_NULLABLE write;
+    PrCompressCodecSet* PR_NULLABLE writeCompress;
+    PrImageCodecSet* PR_NULLABLE writeImages;
+};
+
+// Writes the subject's play as a document of one page with `config`'s renderer as the writer's rasterizer, measures it
+// as a row, and writes the document into the run's image directory if it has one.
+void measureWrite(Run& run, const std::string& name, Subject& subject, const RendererConfig& config, uint32_t width,
+        uint32_t height) {
+    bool svg = std::strcmp(run.write, "svg") == 0;
+    PrDrawWriterOptions options = prDrawWriterOptionsDefault();
+    options.compress = std::strcmp(run.write, "pdf-deflate") == 0 ? run.writeCompress : nullptr;
+    options.images = run.writeImages;
+    options.rasterizer = config.renderer;
+    options.rasterScale = 1;
+    PrDrawWriter* writer = svg ? prDrawWriterSvgCreate(&options) : prDrawWriterPdfCreate(&options);
+    std::string document;
+    auto once = [&] {
+        document.clear();
+        double started = nowMillis();
+        PrDrawWriterDocumentDesc desc{
+            .write = [](void* PR_NULLABLE context, uint32_t, PrByteView bytes) {
+                static_cast<std::string*>(context)->append(reinterpret_cast<const char*>(bytes.data), bytes.size);
+            },
+            .context = &document,
+        };
+        PrDrawWriterPage page{.play = subject.play(config), .extent = PrVec2{float(width), float(height)}};
+        prDrawWriterWrite(writer, &desc, &page, 1);
+        return Times{nowMillis() - started, 0};
+    };
+    Times t{};
+    HarnessCounters cost = measure(once, &t);
+    prDrawWriterDestroy(writer);
+    if (run.images != nullptr) {
+        std::string path = std::string(run.images) + "/" + name + (svg ? ".svg" : ".pdf");
+        if (FILE* file = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(document.data(), 1, document.size(), file);
+            std::fclose(file);
+        }
+    }
+    HarnessCounts counts{};
+    harnessCountsAdd(&counts, "write", cost);
+    PrTextBuffer row{};
+    harnessAppendFormat(&row, "{\"name\": \"%s / %s\", \"cpu\": %.4f, \"document bytes\": %llu", name.c_str(),
+        run.write, t.cpu, static_cast<unsigned long long>(document.size()));
+    harnessCountsWrite(&counts, &row);
+    prTextBufferAppend(&row, "}");
+    harnessWriteLine(prTextBufferView(&row));
+    prTextBufferReset(&row);
+    std::fflush(stdout);
+}
+
+// The targets that the rows of one size render into: 8 bits, and half floats on a device.
+struct Targets {
+    BenchTarget targets[2];
+
+    Targets(PrGpuDevice* PR_NULLABLE device, uint32_t width, uint32_t height) :
+            targets{{{}, width, height, device, {}, kSdr}, {{}, width, height, device, {}, kHdr}} {
+        for (BenchTarget& target : targets) {
+            PrGpuTextureDesc textureDesc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(target.output.format),
+                PrUVec2{width, height}, PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
+            if (device != nullptr)
+                prGpuTextureCreate(device, &textureDesc, &target.texture);
+        }
+    }
+
+    ~Targets() {
+        for (BenchTarget& target : targets) {
+            if (target.device != nullptr)
+                prGpuTextureRelease(target.device, target.texture);
+        }
+    }
+
+    Targets(const Targets&) = delete;
+    Targets& operator=(const Targets&) = delete;
+};
+
+// Measures the subject on each renderer that the run names, into `targets`, and writes a row for each renderer and
+// target, named `name`.
+void measureSubject(Run& run, const std::string& name, Subject& subject, Targets& targets) {
+    uint32_t width = targets.targets[0].width;
+    uint32_t height = targets.targets[0].height;
+    auto asked = [&](const RendererConfig& config) {
+        for (const char* n : run.configNames)
+            if (std::strcmp(n, config.name) == 0)
+                return true;
+        return false;
+    };
+    // The subject has its canvas once it is ready for the first renderer's cache.
+    const RendererConfig* firstAsked = nullptr;
+    for (const RendererConfig& config : run.configs) {
+        if (firstAsked == nullptr && asked(config))
+            firstAsked = &config;
+    }
+    if (firstAsked == nullptr)
+        return;
+    if (!subject.ready(firstAsked->textures)) {
+        std::fprintf(stderr, "draw_bench: %s failed to load\n", name.c_str());
+        run.status = 1;
+        return;
+    }
+    PrColor clear = subject.canvas();
+    std::vector<uint8_t> backgroundPixels = pixelsOf(clear, size_t(width) * height);
+    // A picture draws the textures of one device. The subject is therefore recorded once for each cache that a
+    // requested renderer draws from. The first recording is measured. An unmeasured recording precedes it and realizes
+    // the subject's images, so that neither the measured recording nor a render measures their decoding. This matches a
+    // host whose images arrived before the frame.
+    Times recordTimes{};
+    HarnessCounters recorded{};
+    PrTextureCache* recordedFor = nullptr;
+    bool first = true;
+    for (const RendererConfig& config : run.configs) {
+        if (!asked(config))
+            continue;
+        if (recordedFor != config.textures && !subject.ready(config.textures)) {
+            std::fprintf(stderr, "draw_bench: %s failed to load for %s\n", name.c_str(), config.name);
+            run.status = 1;
+            continue;
+        }
+        if (recordedFor == nullptr) {
+            subject.record();
+            // An image's ask returns once its texture is ready, while the device may still be finishing the upload,
+            // which would count in the measure. The device settles first.
+            prGpuDeviceWaitIdle(prTextureCacheDevice(config.textures));
+            recorded = measure([&] {
+                double started = nowMillis();
+                subject.record();
+                return Times{nowMillis() - started, 0};
+            }, &recordTimes);
+            recordedFor = config.textures;
+        } else if (recordedFor != config.textures) {
+            subject.record();
+            recordedFor = config.textures;
+        }
+        if (run.write != nullptr) {
+            measureWrite(run, name, subject, config, width, height);
+            continue;
+        }
+        for (BenchTarget& target : targets.targets) {
+            bool onDevice = prDrawRendererDevice(config.renderer) == target.device;
+            if (!onDevice && target.output.format != PrPixelFormat_Bgra8)
+                continue;
+            PrDrawFrame* frame = nullptr;
+            PrStatus rendered = PrStatus_Ok;
+            Times t{};
+            HarnessCounters rendering{};
+            bool ready = !(onDevice && target.texture.id == 0);
+            if (ready && run.repeat)
+                harnessRepeat([&] { render(config, frame, target, clear, backgroundPixels, subject, &rendered); });
+            if (ready) {
+                rendering = measure([&] {
+                    return render(config, frame, target, clear, backgroundPixels, subject, &rendered);
+                }, &t);
+            }
+            if (!ready || rendered != PrStatus_Ok) {
+                std::fprintf(stderr, "draw_bench: %s failed on %s%s\n", name.c_str(), config.name,
+                    target.output.suffix);
+                prDrawFrameDestroy(frame);
+                run.status = 1;
+                continue;
+            }
+            if (run.imageCodec != nullptr)
+                writeImage(run.imageCodec, target, onDevice,
+                    std::string(run.images) + "/" + name + " - " + config.name + target.output.suffix + ".png");
+            // The row reports what the frame of the subject's own play holds, before a scroll measure moves it.
+            PrDrawStats stats = frame != nullptr ? prDrawFrameStats(frame) : PrDrawStats{};
+            if (run.plans != nullptr && onDevice)
+                writePlan(frame, std::string(run.plans) + "/" + name + " - " + config.name + target.output.suffix + ".txt");
+            double frameMillis = rendering.millis;
+            rendering.gpu = t.gpu;
+            HarnessCounts counts{};
+            harnessCountsAdd(&counts, "render", rendering);
+            if (onDevice) {
+                // The steady measures draw with the pipelines that the generic program stands in for while they
+                // compile, as a frame after them does.
+                double settling = nowMillis();
+                while (prDrawFrameStats(frame).compilingPipelines != 0 && nowMillis() - settling < kSettleMillis)
+                    render(config, frame, target, clear, backgroundPixels, subject, &rendered);
+                Times drawn{};
+                HarnessCounters drawCost = measure([&] {
+                    return drawPasses(config, frame, target, clear, backgroundPixels, subject, &rendered);
+                }, &drawn);
+                drawCost.gpu = drawn.gpu;
+                harnessCountsAdd(&counts, "draw", drawCost);
+                Times steady{};
+                HarnessCounters steadyCost = measure([&] {
+                    return steadyFrames(config, frame, target, clear, backgroundPixels, subject, &rendered);
+                }, &steady);
+                steadyCost = harnessEach(steadyCost, kSteadyFrames);
+                steadyCost.gpu = steady.gpu;
+                harnessCountsAdd(&counts, "frames", steadyCost);
+                stats = prDrawFrameStats(frame);
+                if (subject.scroll()) {
+                    Times scrolled{};
+                    HarnessCounters scrollCost = measure([&] {
+                        return steadyFrames(config, frame, target, clear, backgroundPixels, subject, &rendered, true);
+                    }, &scrolled);
+                    scrollCost = harnessEach(scrollCost, kSteadyFrames);
+                    scrollCost.gpu = scrolled.gpu;
+                    harnessCountsAdd(&counts, "scroll", scrollCost);
+                    subject.record();
+                }
+            }
+            prDrawFrameDestroy(frame);
+            // Recording belongs to the subject, whichever renderer renders it, so it goes on the first row.
+            char recording[48] = "";
+            if (first) {
+                std::snprintf(recording, sizeof(recording), ", \"record\": %.4f", recordTimes.cpu);
+                harnessCountsAdd(&counts, "record", recorded);
+            }
+            first = false;
+            char timing[96];
+            if (onDevice)
+                std::snprintf(timing, sizeof(timing), "\"cpu\": %.4f, \"gpu\": %.4f, \"render\": %.4f",
+                    t.cpu, t.gpu, frameMillis);
+            else
+                std::snprintf(timing, sizeof(timing), "\"cpu\": %.4f, \"render\": %.4f", t.cpu, frameMillis);
+            PrTextBuffer row{};
+            const PrDrawPlanCounts& planned = stats.plan;
+            harnessAppendFormat(&row, "{\"name\": \"%s / %s%s\", \"bytes\": %llu%s, %s, \"passes\": %u, \"plan passes\": %u, "
+                "\"splits\": %u, \"surfaces\": %u, \"surface pixels\": %llu, \"draws\": %u, \"pipelines\": %u, "
+                "\"plan draws\": %u, \"primitives\": %u, \"fragments taken\": %u, \"fragments planned\": %u, "
+                "\"culled\": %u, \"occluded\": %u, \"atlas\": %u, \"upload\": %llu",
+                name.c_str(), config.name, target.output.suffix, static_cast<unsigned long long>(subject.bytes()), recording,
+                timing, stats.devicePasses, planned.passes, planned.splits, planned.surfaces,
+                static_cast<unsigned long long>(planned.surfacePixels), stats.deviceDraws, stats.devicePipelines,
+                planned.draws, stats.primitives, stats.fragmentsTaken, stats.fragmentsPlanned, planned.culled,
+                planned.occluded, stats.atlasRasterized, static_cast<unsigned long long>(stats.uploadBytes));
+            // The surfaces that each cause made and their pixels.
+            for (uint32_t c = 0; c < PrDrawSurfaceCause_Count; ++c) {
+                PrStringView cause = prDrawSurfaceCauseName(PrDrawSurfaceCause(c));
+                const PrDrawSurfaceStats& surfaces = planned.surfaceCauses[c];
+                harnessAppendFormat(&row, ", \"%.*s surfaces\": %u, \"%.*s surface pixels\": %llu",
+                    int(cause.size), cause.data, surfaces.count, int(cause.size), cause.data,
+                    static_cast<unsigned long long>(surfaces.pixels));
+            }
+            // The surfaces that the frame keeps: those that the plan read and those that it drew, and their texels.
+            harnessAppendFormat(&row, ", \"kept surfaces\": %u, \"kept surfaces drawn\": %u, \"kept texels\": %llu",
+                planned.keptSurfaces, planned.keptSurfacesDrawn, static_cast<unsigned long long>(stats.keptTexels));
+            // The bytes of the surface textures that the executor keeps for its frames.
+            harnessAppendFormat(&row, ", \"surface bytes\": %llu", static_cast<unsigned long long>(stats.surfaceBytes));
+            // Each pipeline's primitives, the target pixels that they cover, and its draws.
+            for (uint32_t p = 0; p < stats.pipelineCount; ++p) {
+                const PrDrawPipelineStats& pipeline = stats.pipelines[p];
+                int size = int(pipeline.name.size);
+                const char* pipelineName = pipeline.name.data;
+                harnessAppendFormat(&row, ", \"%.*s\": %u, \"%.*s pixels\": %llu, \"%.*s draws\": %u", size,
+                    pipelineName, pipeline.primitives, size, pipelineName,
+                    static_cast<unsigned long long>(pipeline.pixels), size, pipelineName, pipeline.draws);
+            }
+            harnessCountsWrite(&counts, &row);
+            if (!createdPipelines.empty()) {
+                prTextBufferAppend(&row, ", \"created\": [");
+                for (size_t i = 0; i < createdPipelines.size(); ++i)
+                    harnessAppendFormat(&row, "%s%s", i != 0 ? ", " : "", createdPipelines[i].c_str());
+                prTextBufferAppend(&row, "]");
+                createdPipelines.clear();
+            }
+            prTextBufferAppend(&row, "}");
+            harnessWriteLine(prTextBufferView(&row));
+            prTextBufferReset(&row);
+            std::fflush(stdout);
+        }
+    }
+    // The subject's rows are written, so the caches may evict its images.
+    trimConfigs();
+}
+
+// Returns the name of a row: the collection's, the item's number from one, and the item's.
+std::string rowName(const char* collection, uint32_t index, const char* item) {
+    return fileNameOf(collection) + " " + (index < 9 ? "0" : "") + std::to_string(index + 1) + " " + fileNameOf(item);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     prCrashHandler();
     setDrawingFiles(systemFiles(), programResources());
-    std::vector<const char*> configNames;
     std::vector<const char*> collectionNames;
     std::vector<const char*> drawings;
+    std::vector<std::string> pages;
     float pixelRatio = 2;
-    const char* images = nullptr;
+    Run run{};
     PrTextShaperBackend shaper = PrTextShaperBackend_Default;
     PrGpuDeviceOptions deviceOptions = prGpuDeviceOptionsDefault();
     PrTextureCachePack pack = PrTextureCachePack_Auto;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--renderer") == 0 && i + 1 < argc)
-            configNames.push_back(argv[++i]);
+            run.configNames.push_back(argv[++i]);
         else if (std::strcmp(argv[i], "--collection") == 0 && i + 1 < argc)
             collectionNames.push_back(argv[++i]);
+        else if (std::strcmp(argv[i], "--page") == 0 && i + 1 < argc)
+            pages.push_back(argv[++i]);
         else if (std::strcmp(argv[i], "--images") == 0 && i + 1 < argc)
-            images = argv[++i];
+            run.images = argv[++i];
+        else if (std::strcmp(argv[i], "--plans") == 0 && i + 1 < argc)
+            run.plans = argv[++i];
+        else if (std::strcmp(argv[i], "--write") == 0 && i + 1 < argc)
+            run.write = argv[++i];
+        else if (std::strcmp(argv[i], "--repeat") == 0)
+            run.repeat = true;
         else if (std::strcmp(argv[i], "--slots") == 0)
             deviceOptions.slotsOnly = true;
+        else if (std::strcmp(argv[i], "--pipelines") == 0)
+            deviceOptions.pipelineCreated = pipelineCreated;
         else if (std::strcmp(argv[i], "--pack") == 0 && i + 1 < argc) {
             ++i;
             if (std::strcmp(argv[i], "never") == 0)
@@ -522,183 +1052,53 @@ int main(int argc, char** argv) {
     PrGpuDevice* device = nullptr;
     gpuDeviceCreate(PrGpuBackend_Default, &deviceOptions, &device);
     makeVideoFrame(device);
-    std::vector<RendererConfig> configs = createConfigs(device, pack);
-    if (configNames.empty() && !configs.empty())
-        configNames.push_back(configs[defaultConfig(configs)].name);
-    PrCompressCodecSet* compressCodec = images != nullptr ? prCompressCodecSetCreateDefault() : nullptr;
-    PrImageCodecSet* imageCodec = compressCodec != nullptr ? prImageCodecSetCreateDefault(compressCodec) : nullptr;
-    PrDrawList* list = prDrawListCreate();
-    int status = 0;
+    run.configs = createConfigs(device, pack);
+    if (run.configNames.empty() && !run.configs.empty())
+        run.configNames.push_back(run.configs[defaultConfig(run.configs)].name);
+    PrCompressCodecSet* compressCodec =
+        run.images != nullptr || run.write != nullptr ? prCompressCodecSetCreateDefault() : nullptr;
+    run.imageCodec = compressCodec != nullptr ? prImageCodecSetCreateDefault(compressCodec) : nullptr;
+    run.writeCompress = compressCodec;
+    run.writeImages = run.imageCodec;
     for (const Collection& collection : kCollections) {
         if (!matches(collectionNames, collection.name))
             continue;
-        uint32_t width = uint32_t(kWidth * pixelRatio);
-        uint32_t height = uint32_t(kHeight * pixelRatio);
-        BenchTarget targets[] = {{{}, width, height, device, {}, kSdr}, {{}, width, height, device, {}, kHdr}};
-        for (BenchTarget& target : targets) {
-            PrGpuTextureDesc textureDesc = prGpuTextureDesc2d(
-                prGpuFormatFromPixelFormat(target.output.format), PrUVec2{width, height},
-                PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
-            if (device != nullptr)
-                prGpuTextureCreate(device, &textureDesc, &target.texture);
-        }
+        Targets targets(device, uint32_t(kWidth * pixelRatio), uint32_t(kHeight * pixelRatio));
         for (uint32_t d = 0; d < collection.drawings().count(); ++d) {
             const Drawing& drawing = collection.drawings()[d];
-            if (!named(drawing, d, drawings))
+            if (!named(drawing.name, d, drawings))
                 continue;
-            std::string name = fileNameOf(collection.name) + " " + (d < 9 ? "0" : "") + std::to_string(d + 1) + " " +
-                fileNameOf(drawing.name);
-            // Each drawing sets its text with a shaper of its own.
-            std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> textShaper(prTextShaperCreate(shaper),
-                prTextShaperDestroy);
-            PrColor clear = drawingCanvas(drawing);
-            std::vector<uint8_t> backgroundPixels = pixelsOf(clear, size_t(width) * height);
-            // A list draws the textures of one device. The drawing is therefore recorded once for each cache that a
-            // requested renderer draws from. The first recording is measured. An unmeasured recording precedes it and
-            // realizes the drawing's images, so that neither the measured recording nor a render measures their
-            // decoding. This matches a host whose images arrived before the frame.
-            Times recordTimes{};
-            HarnessCounters recorded{};
-            PrTextureCache* recordedFor = nullptr;
-            bool first = true;
-            for (const RendererConfig& config : configs) {
-                bool asked = false;
-                for (const char* n : configNames)
-                    asked = asked || std::strcmp(n, config.name) == 0;
-                if (!asked)
-                    continue;
-                if (recordedFor == nullptr) {
-                    record(list, drawing, textShaper.get(), pixelRatio, config.textures);
-                    // An image's ask returns once its texture is ready, while the device may still be finishing the
-                    // upload, which would count in the measure. The device settles first.
-                    prGpuDeviceWaitIdle(prTextureCacheDevice(config.textures));
-                    recorded = measure([&] {
-                        double started = nowMillis();
-                        record(list, drawing, textShaper.get(), pixelRatio, config.textures);
-                        return Times{nowMillis() - started, 0};
-                    }, &recordTimes);
-                    recordedFor = config.textures;
-                } else if (recordedFor != config.textures) {
-                    record(list, drawing, textShaper.get(), pixelRatio, config.textures);
-                    recordedFor = config.textures;
-                }
-                for (BenchTarget& target : targets) {
-                    bool onDevice = prDrawRendererDevice(config.renderer) == target.device;
-                    if (!onDevice && target.output.format != PrPixelFormat_Bgra8)
-                        continue;
-                    PrDrawFrame* frame = nullptr;
-                    PrStatus rendered = PrStatus_Ok;
-                    Times t{};
-                    HarnessCounters rendering{};
-                    bool ready = !(onDevice && target.texture.id == 0);
-                    if (ready) {
-                        rendering = measure([&] {
-                            return render(config.renderer, frame, target, clear, backgroundPixels, list, &rendered);
-                        }, &t);
-                    }
-                    if (!ready || rendered != PrStatus_Ok) {
-                        std::fprintf(stderr, "draw_bench: %s failed on %s%s\n", name.c_str(), config.name,
-                            target.output.suffix);
-                        prDrawFrameDestroy(frame);
-                        status = 1;
-                        continue;
-                    }
-                    if (imageCodec != nullptr)
-                        writeImage(imageCodec, target, onDevice,
-                            std::string(images) + "/" + name + " - " + config.name + target.output.suffix + ".png");
-                    double frameMillis = rendering.millis;
-                    rendering.gpu = t.gpu;
-                    HarnessCounts counts{};
-                    harnessCountsAdd(&counts, "render", rendering);
-                    if (onDevice) {
-                        Times drawn{};
-                        HarnessCounters drawCost = measure([&] {
-                            return drawPasses(frame, target, clear, backgroundPixels, list, &rendered);
-                        }, &drawn);
-                        drawCost.gpu = drawn.gpu;
-                        harnessCountsAdd(&counts, "draw", drawCost);
-                        Times steady{};
-                        HarnessCounters steadyCost = measure([&] {
-                            return steadyFrames(frame, target, clear, backgroundPixels, list, &rendered);
-                        }, &steady);
-                        steadyCost = harnessEach(steadyCost, kSteadyFrames);
-                        steadyCost.gpu = steady.gpu;
-                        harnessCountsAdd(&counts, "frames", steadyCost);
-                    }
-                    PrDrawStats stats = frame != nullptr ? prDrawFrameStats(frame) : PrDrawStats{};
-                    prDrawFrameDestroy(frame);
-                    // Recording belongs to the drawing, whichever renderer renders it, so it goes on the first row.
-                    char recording[48] = "";
-                    if (first) {
-                        std::snprintf(recording, sizeof(recording), ", \"record\": %.4f", recordTimes.cpu);
-                        harnessCountsAdd(&counts, "record", recorded);
-                    }
-                    first = false;
-                    char timing[96];
-                    if (onDevice)
-                        std::snprintf(timing, sizeof(timing), "\"cpu\": %.4f, \"gpu\": %.4f, \"render\": %.4f",
-                            t.cpu, t.gpu, frameMillis);
-                    else
-                        std::snprintf(timing, sizeof(timing), "\"cpu\": %.4f, \"render\": %.4f", t.cpu, frameMillis);
-                    PrTextBuffer row{};
-                    harnessAppendFormat(&row,
-                        "{\"name\": \"%s / %s%s\", \"commands\": %u%s, %s, \"passes\": %u, \"layer passes\": %u, "
-                            "\"shared passes\": %u, \"list splits\": %u, \"layers\": %u, \"shared layers\": %u, "
-                            "\"layer pixels\": %llu, \"draws\": %u, \"primitives\": %u, \"records\": %u, "
-                            "\"paths\": %u, \"upload\": %llu",
-                        name.c_str(), config.name, target.output.suffix, prDrawListCommandCount(list), recording,
-                        timing, stats.passes, stats.layerPasses, stats.sharedPasses, stats.listSplits, stats.layers,
-                        stats.sharedLayers,
-                        static_cast<unsigned long long>(stats.layerPixels), stats.draws, stats.primitives,
-                        stats.records, stats.pathFills, static_cast<unsigned long long>(stats.uploadBytes));
-                    // The layers that each cause made and their pixels.
-                    for (uint32_t c = 0; c < PrDrawLayerCause_Count; ++c) {
-                        PrStringView cause = prDrawLayerCauseName(PrDrawLayerCause(c));
-                        const PrDrawLayerStats& layers = stats.layerCauses[c];
-                        harnessAppendFormat(&row, ", \"%.*s layers\": %u, \"%.*s layer pixels\": %llu",
-                            int(cause.size), cause.data, layers.count, int(cause.size), cause.data,
-                            static_cast<unsigned long long>(layers.pixels));
-                    }
-                    // The layers that the renderer keeps: those that the frame read and those that it drew, and the
-                    // texels that the renderer then held.
-                    harnessAppendFormat(&row,
-                        ", \"kept layers\": %u, \"kept layer pixels\": %llu, \"kept layers drawn\": %u, \"kept texels\": %llu",
-                        stats.keptLayers, static_cast<unsigned long long>(stats.keptLayerPixels),
-                        stats.keptLayersDrawn, static_cast<unsigned long long>(stats.keptTexels));
-                    // The bytes of the layer textures that the renderer keeps for its frames.
-                    harnessAppendFormat(&row, ", \"layer bytes\": %llu",
-                        static_cast<unsigned long long>(stats.layerBytes));
-                    // Each pipeline's primitives, the target pixels that they cover, and its draws.
-                    for (uint32_t p = 0; p < stats.pipelineCount; ++p) {
-                        const PrDrawPipelineStats& pipeline = stats.pipelines[p];
-                        int size = int(pipeline.name.size);
-                        const char* pipelineName = pipeline.name.data;
-                        harnessAppendFormat(&row, ", \"%.*s\": %u, \"%.*s pixels\": %llu, \"%.*s draws\": %u", size,
-                            pipelineName, pipeline.primitives, size, pipelineName,
-                            static_cast<unsigned long long>(pipeline.pixels), size, pipelineName, pipeline.draws);
-                    }
-                    harnessCountsWrite(&counts, &row);
-                    prTextBufferAppend(&row, "}");
-                    harnessWriteLine(prTextBufferView(&row));
-                    prTextBufferReset(&row);
-                    std::fflush(stdout);
-                }
-            }
-            // The drawing's rows are written, so the caches may evict its images.
-            trimConfigs();
-        }
-        for (BenchTarget& target : targets) {
-            if (device != nullptr)
-                prGpuTextureRelease(device, target.texture);
+            DrawingSubject subject(drawing, shaper, pixelRatio);
+            measureSubject(run, rowName(collection.name, d, drawing.name), subject, targets);
         }
     }
-    prDrawListRelease(list);
+    if (!pages.empty() && matches(collectionNames, "Pages")) {
+        std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> pageShaper(prTextShaperCreate(shaper),
+            prTextShaperDestroy);
+        // The threads that the pages' restyles share with this one, which outlive the host. Renderers draw on this
+        // thread alone.
+        uint32_t cores = prThreadHardwareCount();
+        std::unique_ptr<PrTaskPool, decltype(&prTaskPoolDestroy)> workers(
+            cores > 1 ? prTaskPoolCreate(PrTaskPoolBackend_Default, cores - 1) : nullptr, prTaskPoolDestroy);
+        page_host::PageHost host(pageShaper.get(), nullptr);
+        host.setWorkers(workers.get());
+        host.disableScripts();
+        host.useVirtualTime();
+        Targets targets(device, uint32_t(kPageViewport.x * pixelRatio), uint32_t(kPageViewport.y * pixelRatio));
+        for (uint32_t p = 0; p < uint32_t(pages.size()); ++p) {
+            std::string stem = std::filesystem::path(pages[p]).stem().string();
+            if (!named(stem.c_str(), p, drawings))
+                continue;
+            PageSubject subject(host, pages[p], pixelRatio);
+            measureSubject(run, rowName("Pages", p, stem.c_str()), subject, targets);
+        }
+    }
     scenes::scenesClose();
-    prImageCodecSetDestroy(imageCodec);
+    prImageCodecSetDestroy(run.imageCodec);
     prCompressCodecSetDestroy(compressCodec);
-    destroyConfigs(configs);
+    destroyConfigs(run.configs);
     prTextureRelease(gVideoFrame);
     prGpuDeviceDestroy(device);
     releaseDrawings();
-    return status;
+    return run.status;
 }

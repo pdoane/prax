@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<!-- The page of ./dev.sh bench webgpu-compile (tools/bench/webgpu_compile.py): creates the pipelines of its job, which
+     jobs.json beside it holds, on the browser's WebGPU device, and logs the milliseconds until each compiled. Its query
+     names the job, whether its pipelines compile together, as a cold frame asks for them (those that the frame cannot
+     draw without first, then those marked `later`, which the executor asks for once the others compiled), or one at a
+     time, and a nonce that each entry point's code begins with, so that a fresh nonce compiles cold and a repeated one
+     finds the browser's cache warm. -->
+<html><body><script>
+(async () => {
+    const q = new Map(new URLSearchParams(location.search).getAll("arg").map(a => a.split(/=(.*)/s).slice(0, 2)));
+    const job = q.get("job");
+    const together = q.get("together") === "1";
+    const nonce = q.get("nonce");
+    const all = await (await fetch("jobs.json")).json();
+    const adapter = await navigator.gpu.requestAdapter();
+    console.log("pr-adapter " + adapter.info.vendor + " " + adapter.info.architecture + " " + adapter.isFallbackAdapter);
+    const device = await adapter.requestDevice();
+    const modules = new Map();
+    const moduleOf = (entry) => {
+        if (!modules.has(entry)) {
+            const code = all.entries[entry].replace(/(@(fragment|vertex)[^{]*\{)/g,
+                "$1\n    var pr_nonce_ : u32 = " + nonce + "u; pr_nonce_ = pr_nonce_ + 1u;");
+            modules.set(entry, device.createShaderModule({code}));
+        }
+        return modules.get(entry);
+    };
+    // The specialization's words that a module declares as overridable constants, by their ids.
+    const constantsOf = (entry, words) => {
+        const out = {};
+        for (const m of all.entries[entry].matchAll(/@id\((\d+)\)/g))
+            out[m[1]] = words[parseInt(m[1])] || 0;
+        return out;
+    };
+    const blend = {color: {srcFactor: "one", dstFactor: "one-minus-src-alpha"},
+        alpha: {srcFactor: "one", dstFactor: "one-minus-src-alpha"}};
+    const one = (p) => {
+        const t0 = performance.now();
+        const desc = {
+            layout: "auto",
+            vertex: {module: moduleOf(p.vertex), entryPoint: p.vertex, constants: constantsOf(p.vertex, p.words)},
+            fragment: {module: moduleOf(p.fragment), entryPoint: p.fragment,
+                constants: constantsOf(p.fragment, p.words),
+                targets: [p.blend ? {format: p.format, blend} : {format: p.format}]},
+            primitive: {topology: "triangle-strip"},
+        };
+        return device.createRenderPipelineAsync(desc).then(() => performance.now() - t0,
+            e => { console.log("pr-error " + p.fragment + " " + e.message); return -1; });
+    };
+    const pipelines = all.jobs[job];
+    const t0 = performance.now();
+    let times = [];
+    if (together) {
+        const at = (p) => one(p).then(ms => performance.now() - t0);
+        const first = pipelines.map((p, i) => [p, i]).filter(([p]) => !p.later);
+        const later = pipelines.map((p, i) => [p, i]).filter(([p]) => p.later);
+        times = new Array(pipelines.length);
+        (await Promise.all(first.map(([p]) => at(p)))).forEach((ms, k) => { times[first[k][1]] = ms; });
+        (await Promise.all(later.map(([p]) => at(p)))).forEach((ms, k) => { times[later[k][1]] = ms; });
+    } else {
+        for (const p of pipelines)
+            times.push(await one(p));
+    }
+    pipelines.forEach((p, i) => console.log("pr-pipe " + i + " " + times[i].toFixed(1)));
+    console.log("pr-total " + (performance.now() - t0).toFixed(1));
+    console.log("pr-done");
+})().catch(e => { console.log("pr-error " + e); console.log("pr-done"); });
+</script></body></html>

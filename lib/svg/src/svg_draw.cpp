@@ -1,4 +1,4 @@
-// The SVG tree: drawing it into a draw list.
+// The SVG tree: recording it into a picture.
 
 #include "svg/src/svg_draw.h"
 
@@ -25,17 +25,17 @@ void drawChildren(SvgDrawer& d, const SvgNode& node) {
         drawNode(d, child);
 }
 
-// Pushes `transform` onto the list, from the user space that it establishes to the current one, and makes it the
-// current user space. Returns the user space that it replaces, which popTransform restores.
+// Opens a scope of `transform`, from the user space that it establishes to the current one, and makes it the current
+// user space. Returns the user space that it replaces, which popTransform restores.
 PrAffine2 pushTransform(SvgDrawer& d, PrAffine2 transform) {
     PrAffine2 saved = d.space;
-    prDrawListPushTransformAffine2(d.list, transform);
+    svgPushTransform(d.recorder, transform);
     d.space = prAffine2Concat(transform, d.space);
     return saved;
 }
 
 void popTransform(SvgDrawer& d, PrAffine2 saved) {
-    prDrawListPopTransform(d.list);
+    prDrawPop(d.recorder);
     d.space = saved;
 }
 
@@ -108,18 +108,19 @@ PrVec2 ellipseRadii(PrVec2 viewport, const SvgEllipseShape& s) {
     return radiiOf(viewport, s.rx, s.ry, s.rxAuto, s.ryAuto);
 }
 
-// Writes a brush that shows the raster upright, placed and repeated as `tiles` specifies. `list` is the list that the
-// brush is drawn on, which holds the raster's texture once it records the brush, and awaits a texture that has not
-// arrived (prDrawListRealize). Returns false if the raster has no texture yet.
+// Writes a brush that shows the raster upright, placed and repeated as `tiles` specifies. `recorder` is the recorder
+// that the brush is recorded into, whose picture holds the raster's texture once it records the brush, and awaits a
+// texture that has not arrived (prDrawRealize). The texture draws what arrives. Returns false if the raster has no
+// texture.
 bool rasterBrush(const SvgDrawer& d, const PrTextureSource* raster, const PrDrawTiles& tiles, PrDrawSampling sampling,
-        PrDrawList* list, PrDrawBrush* out) {
+        PrDrawRecorder* recorder, PrDrawBrush* out) {
     if (d.tree->textures == nullptr)
         return false;
     const PrTexture* texture = nullptr;
-    PrTextureCacheState state = prDrawListRealize(list, d.tree->textures, raster, prTextureCacheAskEncoded(0), &texture);
-    // The cache holds the texture until the list does.
+    PrTextureCacheState state = prDrawRealize(recorder, d.tree->textures, raster, prTextureCacheAskEncoded(0), &texture);
+    // The cache holds the texture until the picture does.
     prTextureRelease(texture);
-    if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
+    if (state == PrTextureCacheState_Failed || texture == nullptr)
         return false;
     const PrTextureDesc& desc = *prTextureSourceDesc(raster);
     PrUVec2 texels = prTextureDescDisplayedExtent(&desc);
@@ -480,7 +481,7 @@ void drawMarker(SvgDrawer& d, SvgResourceIndex index, SvgVertex vertex, float st
     const SvgMarker& m = d.tree->resources.data[index].marker;
     PrAffine2 outer = pushTransform(d, place);
     if (m.clips)
-        prDrawListPushClipRect(d.list, PrRect{0, 0, area.x, area.y}, PrDrawEdges_Antialiased);
+        svgPushClipRect(d.recorder, PrRect{0, 0, area.x, area.y});
     PrAffine2 viewport = pushTransform(d, fit);
     PrVec2 saved = d.viewport;
     d.viewport = extent;
@@ -490,7 +491,7 @@ void drawMarker(SvgDrawer& d, SvgResourceIndex index, SvgVertex vertex, float st
     d.viewport = saved;
     popTransform(d, viewport);
     if (m.clips)
-        prDrawListPopClip(d.list);
+        prDrawPop(d.recorder);
     popTransform(d, outer);
 }
 
@@ -606,10 +607,12 @@ void drawRect(SvgDrawer& d, const SvgNode& node) {
         prPathDestroy(outline);
     }
     svgPaintShape(d, node.paints, true, rect, length, [&](PrDrawPaint paint) {
-        if (rounded)
-            prDrawListCornerRect(d.list, shape, paint);
-        else
-            prDrawListRect(d.list, rect, paint);
+        if (rounded) {
+            PrDrawGeometry geometry = prDrawGeometryCornerRect(shape);
+            prDrawShape(d.recorder, geometry, paint);
+        } else {
+            svgRect(d.recorder, rect, paint);
+        }
     }, [&](PrPath* out) { svgShapePath(d, node, out); }, [&] { drawMarkers(d, node, rect); });
 }
 
@@ -626,9 +629,10 @@ void drawEllipse(SvgDrawer& d, const SvgNode& node) {
         length = lengthOf(outline);
         prPathDestroy(outline);
     }
-    svgPaintShape(d, node.paints, true, box, length,
-        [&](PrDrawPaint paint) { prDrawListEllipse(d.list, center, radii, 0, paint); },
-        [&](PrPath* out) { svgShapePath(d, node, out); }, [&] { drawMarkers(d, node, box); });
+    svgPaintShape(d, node.paints, true, box, length, [&](PrDrawPaint paint) {
+        PrDrawGeometry geometry = prDrawGeometryEllipse(center, radii);
+        prDrawShape(d.recorder, geometry, paint);
+    }, [&](PrPath* out) { svgShapePath(d, node, out); }, [&] { drawMarkers(d, node, box); });
 }
 
 void drawLine(SvgDrawer& d, const SvgNode& node) {
@@ -636,14 +640,16 @@ void drawLine(SvgDrawer& d, const SvgNode& node) {
     PrVec2 to{resolve(d, node.line.x2, SvgAxis_X), resolve(d, node.line.y2, SvgAxis_Y)};
     PrRect box = geometryBounds(d, node);
     float length = prF32Sqrt((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y));
-    svgPaintShape(d, node.paints, false, box, length, [&](PrDrawPaint paint) { prDrawListLine(d.list, from, to, paint); },
-        [&](PrPath* out) { svgShapePath(d, node, out); }, [&] { drawMarkers(d, node, box); });
+    svgPaintShape(d, node.paints, false, box, length, [&](PrDrawPaint paint) {
+        PrDrawGeometry geometry = prDrawGeometryLine(from, to);
+        prDrawShape(d.recorder, geometry, paint);
+    }, [&](PrPath* out) { svgShapePath(d, node, out); }, [&] { drawMarkers(d, node, box); });
 }
 
 void drawPath(SvgDrawer& d, const SvgNode& node) {
     float length = node.paints.pathLength >= 0 ? lengthOf(node.path.path) : -1;
     svgPaintShape(d, node.paints, true, node.path.bounds, length, [&](PrDrawPaint paint) {
-        prDrawListPath(d.list, node.path.path, d.silhouette ? node.clipRule : node.fillRule, paint);
+        svgPath(d.recorder, node.path.path, d.silhouette ? node.clipRule : node.fillRule, paint);
     }, [&](PrPath* out) { prPathAddPath(out, node.path.path, prAffine2Identity()); },
         [&] { drawMarkers(d, node, node.path.bounds); });
 }
@@ -701,17 +707,17 @@ void drawImage(SvgDrawer& d, const SvgImageShape& image) {
     if (!(prRectWidth(area) > 0) || !(prRectHeight(area) > 0))
         return;
     if (image.clips)
-        prDrawListPushClipRect(d.list, box, PrDrawEdges_Antialiased);
+        svgPushClipRect(d.recorder, box);
     if (image.picture.raster != nullptr) {
         PrDrawBrush brush{};
         PrDrawTiles tiles{.tile = area, .x = PrDrawExtend_Pad, .y = PrDrawExtend_Pad};
-        if (rasterBrush(d, image.picture.raster, tiles, image.sampling, d.list, &brush))
-            prDrawListRect(d.list, area, {.brush = &brush});
+        if (rasterBrush(d, image.picture.raster, tiles, image.sampling, d.recorder, &brush))
+            svgRect(d.recorder, area, {.brush = &brush});
     } else {
-        svgImageDrawRendering(image.picture.svg, area, d.list);
+        svgImageDrawRendering(image.picture.svg, area, d.recorder);
     }
     if (image.clips)
-        prDrawListPopClip(d.list);
+        prDrawPop(d.recorder);
 }
 
 // Draws a foreignObject's content, its layout root, which the host lays out in a containing block of the positioning
@@ -725,12 +731,12 @@ void drawForeign(SvgDrawer& d, const SvgNode& node) {
     if (!(prRectWidth(box) > 0) || !(prRectHeight(box) > 0))
         return;
     if (foreign.clips)
-        prDrawListPushClipRect(d.list, box, PrDrawEdges_Antialiased);
+        svgPushClipRect(d.recorder, box);
     PrAffine2 outer = pushTransform(d, prAffine2Translate(PrVec2{box.left, box.top}));
-    d.host.drawRoot(d.host.context, foreign.root, d.list);
+    d.host.drawRoot(d.host.context, foreign.root, d.recorder);
     popTransform(d, outer);
     if (foreign.clips)
-        prDrawListPopClip(d.list);
+        prDrawPop(d.recorder);
 }
 
 // Draws a node that establishes a viewport: its children, with its viewBox mapped into the viewport, clipped to the
@@ -753,7 +759,7 @@ void drawViewport(SvgDrawer& d, SvgNodeIndex index) {
             prAffine2Translate(center)));
     }
     if (v.clips)
-        prDrawListPushClipRect(d.list, area, PrDrawEdges_Antialiased);
+        svgPushClipRect(d.recorder, area);
     PrAffine2 outer = pushTransform(d, place);
     PrVec2 saved = d.viewport;
     d.viewport = contentExtent(v, area);
@@ -761,7 +767,7 @@ void drawViewport(SvgDrawer& d, SvgNodeIndex index) {
     d.viewport = saved;
     popTransform(d, outer);
     if (v.clips)
-        prDrawListPopClip(d.list);
+        prDrawPop(d.recorder);
     if (turned)
         popTransform(d, unturned);
 }
@@ -944,48 +950,68 @@ bool maskReferenceCycles(const SvgDrawer& d, SvgNodeIndex from, SvgResourceIndex
     return effectCycles(d, index) || (holdsOwnEffects(d, from) && leadsBack(d, index, kSvgMaxEffectDepth));
 }
 
-// Returns a drawer that records the content of the clipPath, mask or filter `index` into `list`, in the drawer's user
-// space. The content has no context element (SVG2/painting.html#context-paint).
-SvgDrawer effectDrawer(const SvgDrawer& d, SvgResourceIndex index, PrDrawList* list) {
+// Returns a drawer that records the content of the clipPath, mask or filter `index` into `recorder`, in the drawer's
+// user space. The content has no context element (SVG2/painting.html#context-paint).
+SvgDrawer effectDrawer(const SvgDrawer& d, SvgResourceIndex index, PrDrawRecorder* recorder) {
     SvgDrawer inner = d;
-    inner.list = list;
+    inner.recorder = recorder;
     inner.context = nullptr;
     inner.effects[inner.effectDepth++] = index;
     return inner;
 }
 
-// Returns `rect`, grown to whole units of the space that the tree is drawn in. A list source is rendered into a layer
-// whose texels start at its rect, so a rect on whole units keeps the layer's texels on the target's pixels, and an edge
-// of the content that lies on a pixel's edge stays sharp.
+// Returns `rect`, grown to whole units of the space that the tree is drawn in. A picture source is rendered into a
+// layer whose texels start at its rect, so a rect on whole units keeps the layer's texels on the target's pixels, and
+// an edge of the content that lies on a pixel's edge stays sharp. An edge within rounding error of a whole unit snaps
+// to it, rather than growing the rect by a unit, which would stretch the texels over the pixels between its edges.
 PrRect alignedArea(const SvgDrawer& d, PrRect rect) {
     PrAffine2 fromTree{};
     if (!prAffine2Invert(d.space, &fromTree))
         return rect;
+    constexpr float kSlack = 1.0f / 256;
     PrRect tree = prAffine2MapRect(d.space, rect);
-    tree = PrRect{prF32Floor(tree.left), prF32Floor(tree.top), prF32Ceil(tree.right), prF32Ceil(tree.bottom)};
-    return prRectUnion(rect, prAffine2MapRect(fromTree, tree));
+    tree = PrRect{
+        prF32Floor(tree.left + kSlack), prF32Floor(tree.top + kSlack), prF32Ceil(tree.right - kSlack),
+        prF32Ceil(tree.bottom - kSlack),
+    };
+    return prAffine2MapRect(fromTree, tree);
 }
 
-// Returns a mask of what `list` draws over `rect`, read in `mode`, which is zero outside `rect`
-// (css-masking-1/#MaskValues). What the list draws outside `rect` is not read.
-PrDrawMask maskOfList(const SvgDrawer& d, PrDrawList* list, PrRect rect, PrDrawMaskMode mode, PrColorSpace space) {
-    return prDrawMaskFromList(list, alignedArea(d, rect), mode, space);
+// Returns a mask of what `picture` draws over `rect`, read in `mode`, which is zero outside `rect`
+// (css-masking-1/#MaskValues). What the picture draws outside `rect` is not read.
+PrDrawMask pictureMask(const SvgDrawer& d, const PrDrawPicture* picture, PrRect rect, PrDrawMaskMode mode, PrColorSpace space) {
+    PrRect area = alignedArea(d, rect);
+    PrDrawMask mask{
+        .brush = prDrawBrushImage(prDrawSourcePicture(picture, area), area, PrDrawSampling_Linear),
+        .mode = mode,
+        .space = space,
+    };
+    mask.brush.image.tiles.x = PrDrawExtend_None;
+    mask.brush.image.tiles.y = PrDrawExtend_None;
+    return mask;
 }
 
-// What an element's clip path and mask layers pushed onto the list around its content, which endMasking pops.
+// Opens a layer masked by `mask`.
+void pushMasked(PrDrawRecorder* recorder, const PrDrawMask& mask) {
+    PrDrawLayer layer = prDrawLayerDefault();
+    layer.mask = &mask;
+    prDrawPushLayer(recorder, &layer);
+}
+
+// What an element's clip path and mask layers opened around its content, which endMasking closes.
 struct Masked {
-    uint32_t clips;                 // the number of clips pushed
-    bool coverage;                  // a group masked by the coverage of a clip path was pushed
-    bool masks;                     // `mask` applies to the group of the element's content
-    PrDrawList* PR_NULLABLE values; // the list whose values `mask` reads, which `Masked` holds a reference to
+    uint32_t clips;                           // the number of clips opened
+    bool coverage;                            // a layer masked by the coverage of a clip path was opened
+    bool masks;                               // `mask` applies to the layer of the element's content
+    const PrDrawPicture* PR_NULLABLE values;  // the picture whose values `mask` reads, which `Masked` holds
 
     // The mask, set if `masks` is. It is large, and most nodes draw without one, so it is not initialized otherwise.
     PrDrawMask mask;
 };
 
 // Returns the outline that a clipPath's content gives as one path, if the content is one shape with no clip path of its
-// own inside a group with none either: the case that a clip path of the list draws exactly. `space` maps the content's
-// user space into the drawer's. Returns false if the clip path needs its coverage drawn.
+// own inside a group with none either: the case that a clip path draws exactly. `space` maps the content's user space
+// into the drawer's. Returns false if the clip path needs its coverage drawn.
 bool clipOutline(SvgDrawer& d, SvgNodeIndex content, PrAffine2 space, PrPath* out, PrPathFillRule* rule) {
     const SvgNode& group = d.tree->nodes.data[content];
     if (group.effects != kArrayMissing || group.first == kSvgNodeNone || group.first != group.last)
@@ -1011,8 +1037,8 @@ bool clipOutline(SvgDrawer& d, SvgNodeIndex content, PrAffine2 space, PrPath* ou
 }
 
 // Pushes the clip path of the clipPath `index` around the content of an element whose object bounding box is `box`
-// (css-masking-1/#ClipPathElement). A clip path of one shape is a clip of the list. Any other is the coverage of its
-// children's silhouettes, drawn into a list that masks a group. Returns false if the clip path clips everything away.
+// (css-masking-1/#ClipPathElement). A clip path of one shape is a clip. Any other is the coverage of its children's
+// silhouettes, recorded into a picture that masks a layer. Returns false if the clip path clips everything away.
 bool pushClipPath(SvgDrawer& d, SvgResourceIndex index, PrRect box, Masked* out) {
     const SvgClipPath& clip = d.tree->resources.data[index].clipPath;
     if (clip.content == kSvgNodeNone)
@@ -1028,29 +1054,26 @@ bool pushClipPath(SvgDrawer& d, SvgResourceIndex index, PrRect box, Masked* out)
     if (clipOutline(d, clip.content, space, outline, &rule)) {
         bool any = prPathVerbCount(outline) != 0;
         if (any) {
-            prDrawListPushClipPath(d.list, outline, rule, PrDrawEdges_Antialiased);
+            svgPushClipPath(d.recorder, outline, rule);
             ++out->clips;
         }
         prPathDestroy(outline);
         return any;
     }
     prPathDestroy(outline);
-    PrDrawList* coverage = prDrawListCreate();
-    SvgDrawer inner = effectDrawer(d, index, coverage);
+    SvgDrawer inner = effectDrawer(d, index, svgRecorderBegin(d.pictures));
     inner.silhouette = true;
     PrAffine2 outer = pushTransform(inner, space);
     drawNode(inner, clip.content);
     popTransform(inner, outer);
-    PrRect bounds = prDrawListBounds(coverage);
+    const PrDrawPicture* coverage = svgRecorderFinish(d.pictures, inner.recorder);
+    PrRect bounds = svgPictureArea(coverage);
     bool any = !prRectIsEmpty(bounds);
     if (any) {
-        PrDrawMask mask = maskOfList(d, coverage, bounds, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
-        PrDrawGroup group = prDrawGroupDefault();
-        group.mask = &mask;
-        prDrawListPushGroup(d.list, &group);
+        pushMasked(d.recorder, pictureMask(d, coverage, bounds, PrDrawMaskMode_Alpha, PrColorSpace_Srgb));
         out->coverage = true;
     }
-    prDrawListRelease(coverage);
+    prDrawPictureRelease(coverage);
     return any;
 }
 
@@ -1066,7 +1089,7 @@ bool pushClip(SvgDrawer& d, SvgNodeIndex index, const SvgEffects& masking, Maske
         case SvgClipKind_Box: {
             PrRect box = referenceBoxOf(
                 d, index, boxKeywordOf(maskingValue(masking, PrCssProperty_ClipPath), PrCssKeyword_BorderBox));
-            prDrawListPushClipRect(d.list, box, PrDrawEdges_Antialiased);
+            svgPushClipRect(d.recorder, box);
             ++out->clips;
             return !prRectIsEmpty(box);
         }
@@ -1076,7 +1099,7 @@ bool pushClip(SvgDrawer& d, SvgNodeIndex index, const SvgEffects& masking, Maske
             svgClipShapePath(d, index, masking, path, &rule);
             bool any = prPathVerbCount(path) != 0;
             if (any) {
-                prDrawListPushClipPath(d.list, path, rule, PrDrawEdges_Antialiased);
+                svgPushClipPath(d.recorder, path, rule);
                 ++out->clips;
             }
             prPathDestroy(path);
@@ -1087,10 +1110,10 @@ bool pushClip(SvgDrawer& d, SvgNodeIndex index, const SvgEffects& masking, Maske
     }
 }
 
-// A mask layer as drawn: the list whose values mask, over its area, and how its values are read. A transparent layer
-// has no list.
+// A mask layer as drawn: the picture whose values mask, over its area, and how its values are read. A transparent layer
+// has no picture.
 struct LayerMask {
-    PrDrawList* PR_NULLABLE list;   // the layer holds a reference
+    const PrDrawPicture* PR_NULLABLE picture;  // the layer holds a reference
     PrRect area;
     PrDrawMaskMode mode;
     PrColorSpace space;
@@ -1105,7 +1128,7 @@ enum {
 typedef uint8_t LayerResult;
 
 // Draws the content of the mask element `index`, for the node `from`, or kSvgNodeNone for an element outside SVG
-// content, whose object bounding box is `box`, into a list of its own (css-masking-1/#MaskElement). The content is
+// content, whose object bounding box is `box`, into a picture of its own (css-masking-1/#MaskElement). The content is
 // clipped to the mask's region.
 LayerResult maskElementLayer(SvgDrawer& d, SvgNodeIndex from, SvgResourceIndex index, PrRect box, LayerMask* out) {
     if (maskReferenceCycles(d, from, index))
@@ -1128,16 +1151,16 @@ LayerResult maskElementLayer(SvgDrawer& d, SvgNodeIndex from, SvgResourceIndex i
     out->area = prRectAt(at, extent);
     if (m.content == kSvgNodeNone)
         return LayerResult_Drawn;
-    out->list = prDrawListCreate();
-    SvgDrawer inner = effectDrawer(d, index, out->list);
-    prDrawListPushClipRect(inner.list, out->area, PrDrawEdges_Antialiased);
+    SvgDrawer inner = effectDrawer(d, index, svgRecorderBegin(d.pictures));
+    svgPushClipRect(inner.recorder, out->area);
     PrAffine2 outer = pushTransform(inner, m.contentBoundingBox ? unitOnto(box) : prAffine2Identity());
     drawNode(inner, m.content);
     popTransform(inner, outer);
-    prDrawListPopClip(inner.list);
+    prDrawPop(inner.recorder);
+    out->picture = svgRecorderFinish(d.pictures, inner.recorder);
     // The mask is zero wherever its content draws nothing, so the area need reach no further than the content. A region
     // in objectBoundingBox units can be many times larger than the element.
-    out->area = prRectIntersect(out->area, prDrawListBounds(out->list));
+    out->area = prRectIntersect(out->area, svgPictureArea(out->picture));
     return LayerResult_Drawn;
 }
 
@@ -1214,8 +1237,8 @@ PrRect layerBoxOf(SvgDrawer& d, SvgNodeIndex index, PrCssKeyword box, bool origi
     return referenceBoxOf(d, index, box);
 }
 
-// Draws a mask layer of an image or a gradient into a list of its own, sized by mask-size and placed by mask-position
-// in the box of mask-origin, repeated by mask-repeat, and painted within the box of mask-clip
+// Records a mask layer of an image or a gradient into a picture of its own, sized by mask-size and placed by
+// mask-position in the box of mask-origin, repeated by mask-repeat, and painted within the box of mask-clip
 // (css-masking-1/#positioned-masks). An image that has not loaded is ignored.
 LayerResult imageLayer(SvgDrawer& d, SvgNodeIndex index, const SvgEffects& masking, uint32_t item, LayerMask* out) {
     const SvgMaskLayer& layer = masking.layers.data[item];
@@ -1317,27 +1340,28 @@ LayerResult imageLayer(SvgDrawer& d, SvgNodeIndex index, const SvgEffects& maski
     tiles.x = repeats[0] == PrCssKeyword_NoRepeat ? PrDrawExtend_None : PrDrawExtend_Repeat;
     tiles.y = repeats[1] == PrCssKeyword_NoRepeat ? PrDrawExtend_None : PrDrawExtend_Repeat;
     // A raster image is sampled as it is. A gradient and an SVG image are drawn at the tile's size.
-    PrDrawList* list = prDrawListCreate();
-    PrDrawList* source = nullptr;
+    PrDrawRecorder* recorder = svgRecorderBegin(d.pictures);
+    const PrDrawPicture* source = nullptr;
     PrDrawBrush brush{};
     if (layer.kind == SvgMaskLayerKind_Image && layer.picture.raster != nullptr) {
-        if (!rasterBrush(d, layer.picture.raster, tiles, PrDrawSampling_Linear, list, &brush)) {
-            prDrawListRelease(list);
+        if (!rasterBrush(d, layer.picture.raster, tiles, PrDrawSampling_Linear, recorder, &brush)) {
+            prDrawPictureRelease(svgRecorderFinish(d.pictures, recorder));
             return LayerResult_Ignored;
         }
     } else {
-        source = prDrawListCreate();
+        PrDrawRecorder* sourceRecorder = svgRecorderBegin(d.pictures);
         PrRect own{0, 0, size.x, size.y};
         if (layer.kind == SvgMaskLayerKind_Gradient)
-            prLayoutGradientDraw(&layer.gradient, own, own, source);
+            prLayoutGradientDraw(&layer.gradient, own, own, sourceRecorder);
         else
-            svgImageDrawRendering(layer.picture.svg, own, source);
-        brush = prDrawBrushImage(prDrawSourceList(source, own), tiles.tile, PrDrawSampling_Linear);
+            svgImageDrawRendering(layer.picture.svg, own, sourceRecorder);
+        source = svgRecorderFinish(d.pictures, sourceRecorder);
+        brush = prDrawBrushImage(prDrawSourcePicture(source, own), tiles.tile, PrDrawSampling_Linear);
         brush.image.tiles = tiles;
     }
-    prDrawListRect(list, painted, PrDrawPaint{.brush = &brush});
-    prDrawListRelease(source);
-    out->list = list;
+    svgRect(recorder, painted, PrDrawPaint{.brush = &brush});
+    prDrawPictureRelease(source);
+    out->picture = svgRecorderFinish(d.pictures, recorder);
     return LayerResult_Drawn;
 }
 
@@ -1389,65 +1413,61 @@ bool maskOf(SvgDrawer& d, SvgNodeIndex index, const SvgEffects& masking, Masked*
         out->masks = false;
     } else if (draws && layers.count == 1) {
         LayerMask& only = layers.data[0];
-        draws = only.list != nullptr && !prRectIsEmpty(only.area);
+        draws = only.picture != nullptr && !prRectIsEmpty(only.area);
         if (draws) {
-            out->mask = maskOfList(d, only.list, only.area, only.mode, only.space);
+            out->mask = pictureMask(d, only.picture, only.area, only.mode, only.space);
             out->masks = true;
-            out->values = only.list;
-            prDrawListRetain(only.list);
+            out->values = only.picture;
+            prDrawPictureRetain(only.picture);
         }
     } else if (draws) {
-        // The layers composite in a list of their own, from the bottom layer up. The operator of the bottom layer is
+        // The layers composite in a picture of their own, from the bottom layer up. The operator of the bottom layer is
         // ignored, since nothing lies below it.
         PrRect area{};
         for (uint32_t i = 0; i < layers.count; ++i)
-            area = layers.data[i].list != nullptr ? prRectUnion(area, layers.data[i].area) : area;
+            area = layers.data[i].picture != nullptr ? prRectUnion(area, layers.data[i].area) : area;
         draws = !prRectIsEmpty(area);
-        PrDrawList* combined = draws ? prDrawListCreate() : nullptr;
+        PrDrawRecorder* combined = draws ? svgRecorderBegin(d.pictures) : nullptr;
         PrDrawPaint white{.color = prColor16FromColor(PrColor{1, 1, 1, 1})};
         for (uint32_t k = layers.count; draws && k-- > 0;) {
             const LayerMask& layer = layers.data[k];
             PrDrawComposite composite = k + 1 == layers.count ? PrDrawComposite_SourceOver : operators.data[k];
-            if (layer.list == nullptr) {
+            if (layer.picture == nullptr) {
                 // A transparent layer leaves what lies below it, or clears it.
                 if (composite == PrDrawComposite_SourceIn || composite == PrDrawComposite_SourceOut)
-                    prDrawListRect(combined, area, PrDrawPaint{
-                        .color = white.color,
-                        .composite = PrDrawComposite_Clear,
-                    });
+                    svgRect(combined, area, PrDrawPaint{.color = white.color, .composite = PrDrawComposite_Clear});
                 continue;
             }
-            PrDrawMask mask = maskOfList(d, layer.list, layer.area, layer.mode, layer.space);
-            PrDrawGroup group = prDrawGroupDefault();
+            PrDrawMask mask = pictureMask(d, layer.picture, layer.area, layer.mode, layer.space);
+            PrDrawLayer group = prDrawLayerDefault();
             group.bounds = area;
             group.composite = composite;
             group.mask = &mask;
-            prDrawListPushGroup(combined, &group);
-            prDrawListRect(combined, area, white);
-            prDrawListPopGroup(combined);
+            prDrawPushLayer(combined, &group);
+            svgRect(combined, area, white);
+            prDrawPop(combined);
         }
         if (draws) {
-            out->mask = maskOfList(d, combined, area, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
+            const PrDrawPicture* picture = svgRecorderFinish(d.pictures, combined);
+            out->mask = pictureMask(d, picture, area, PrDrawMaskMode_Alpha, PrColorSpace_Srgb);
             out->masks = true;
-            out->values = combined;
-        } else {
-            prDrawListRelease(combined);
+            out->values = picture;
         }
     }
     for (uint32_t i = 0; i < layers.count; ++i)
-        prDrawListRelease(layers.data[i].list);
+        prDrawPictureRelease(layers.data[i].picture);
     layers.reset();
     operators.reset();
     return draws;
 }
 
-// Pops what beginMasking pushed.
+// Closes what beginMasking opened.
 void endMasking(SvgDrawer& d, const Masked& masked) {
-    prDrawListRelease(masked.values);
+    prDrawPictureRelease(masked.values);
     if (masked.coverage)
-        prDrawListPopGroup(d.list);
+        prDrawPop(d.recorder);
     for (uint32_t i = 0; i < masked.clips; ++i)
-        prDrawListPopClip(d.list);
+        prDrawPop(d.recorder);
 }
 
 // Pushes the clip path of the node `index` around its content, and writes its mask, which the group of its content
@@ -1535,22 +1555,22 @@ void drawWithEffects(SvgDrawer& d, SvgNodeIndex index) {
     bool grouped =
         !d.silhouette && (node.opacity < 1 || linear || masked.masks || graph.filter != nullptr || composites);
     if (grouped) {
-        PrDrawGroup group = prDrawGroupDefault();
-        group.opacity = node.opacity;
-        group.space = linear ? PrColorSpace_SrgbLinear : PrColorSpace_Srgb;
-        group.mask = masked.masks ? &masked.mask : nullptr;
-        group.filter = graph.filter;
+        PrDrawLayer layer = prDrawLayerDefault();
+        layer.opacity = node.opacity;
+        layer.space = linear ? PrColorSpace_SrgbLinear : PrColorSpace_Srgb;
+        layer.mask = masked.masks ? &masked.mask : nullptr;
+        layer.filter = graph.filter;
         if (effects != nullptr) {
-            group.blendMode = effects->blend;
-            group.composite = effects->composite;
-            group.isolated = effects->isolated;
+            layer.blendMode = effects->blend;
+            layer.composite = effects->composite;
+            layer.isolated = effects->isolated;
         }
-        group.isolated = group.isolated || stacks;
-        prDrawListPushGroup(d.list, &group);
+        layer.isolated = layer.isolated || stacks;
+        prDrawPushLayer(d.recorder, &layer);
     }
     drawBody(d, index);
     if (grouped)
-        prDrawListPopGroup(d.list);
+        prDrawPop(d.recorder);
     endMasking(d, masked);
     prDrawFilterRelease(graph.filter);
 }
@@ -1652,37 +1672,37 @@ bool patternCycles(const SvgDrawer& d, SvgResourceIndex index) {
     return false;
 }
 
-// Returns a list of a pattern's tile: its content in a space `content` maps it into, clipped to a tile of `extent` from
-// the origin, which `space` maps into the space that the tree is drawn in. The drawing holds the list. A tile is
-// clipped whatever the pattern's overflow (SVG2/pservers.html#PatternNotes).
-PrDrawList* tileOf(const SvgDrawer& d, SvgResourceIndex index, PrAffine2 content, PrAffine2 space, PrVec2 extent) {
+// Returns a picture of a pattern's tile: its content in a space `content` maps it into, clipped to a tile of `extent`
+// from the origin, which `space` maps into the space that the tree is drawn in. The drawing holds the picture. A tile
+// is clipped whatever the pattern's overflow (SVG2/pservers.html#PatternNotes).
+const PrDrawPicture* tileOf(const SvgDrawer& d, SvgResourceIndex index, PrAffine2 content, PrAffine2 space, PrVec2 extent) {
     SvgTile key{.pattern = index, .content = content, .space = space, .extent = extent, .viewport = d.viewport};
     // A tile inside another's depends on the patterns around it, so only an outermost tile is shared.
     if (d.patternDepth == 0) {
-        for (uint32_t i = 0; i < d.tiles->tiles.count; ++i) {
-            const SvgTile& tile = d.tiles->tiles.data[i];
+        for (uint32_t i = 0; i < d.pictures->tiles.count; ++i) {
+            const SvgTile& tile = d.pictures->tiles.data[i];
             if (tile.pattern == key.pattern && prMemEquals(&tile.content, &key.content, sizeof(PrAffine2)) &&
                     prMemEquals(&tile.space, &key.space, sizeof(PrAffine2)) &&
                     prMemEquals(&tile.extent, &key.extent, sizeof(PrVec2)) &&
                     prMemEquals(&tile.viewport, &key.viewport, sizeof(PrVec2)))
-                return tile.list;
+                return tile.picture;
         }
     }
     const SvgPattern& p = d.tree->resources.data[index].pattern;
     SvgDrawer inner = d;
-    inner.list = prDrawListCreate();
+    inner.recorder = svgRecorderBegin(d.pictures);
     inner.space = space;
     // The content of a tile has no context element around it (SVG2/painting.html#context-paint).
     inner.context = nullptr;
     inner.patterns[inner.patternDepth++] = index;
-    prDrawListPushClipRect(inner.list, PrRect{0, 0, extent.x, extent.y}, PrDrawEdges_Antialiased);
+    svgPushClipRect(inner.recorder, PrRect{0, 0, extent.x, extent.y});
     PrAffine2 outer = pushTransform(inner, content);
     drawNode(inner, p.content);
     popTransform(inner, outer);
-    prDrawListPopClip(inner.list);
-    key.list = inner.list;
-    d.tiles->tiles.push(key);
-    return inner.list;
+    prDrawPop(inner.recorder);
+    key.picture = svgRecorderFinish(d.pictures, inner.recorder);
+    d.pictures->tiles.push(key);
+    return key.picture;
 }
 
 // Sets `base` to paint with the pattern at `opacity`. Returns false if it paints nothing: its tile has no area, or it
@@ -1714,9 +1734,9 @@ bool patternPaint(const SvgDrawer& d, SvgResourceIndex index, float opacity, PrR
     // the bounding box's units, which would shear the tiles of a box that is not square while the content in user units
     // stays square.
     PrAffine2 tile = prAffine2Concat(prAffine2Translate(at), svgOriginTransformMatrix(p.transform, d.viewport));
-    PrDrawList* list = tileOf(d, index, content, prAffine2Concat(tile, d.space), extent);
+    const PrDrawPicture* picture = tileOf(d, index, content, prAffine2Concat(tile, d.space), extent);
     PrRect rect{0, 0, extent.x, extent.y};
-    PrDrawBrush b = prDrawBrushImage(prDrawSourceList(list, rect), rect, PrDrawSampling_Linear);
+    PrDrawBrush b = prDrawBrushImage(prDrawSourcePicture(picture, rect), rect, PrDrawSampling_Linear);
     b.image.tiles.x = PrDrawExtend_Repeat;
     b.image.tiles.y = PrDrawExtend_Repeat;
     b.transform = tile;
@@ -1780,87 +1800,126 @@ bool paintWith(const SvgDrawer& d, const SvgPaint& paint, float opacity, PrRect 
 
 } // namespace
 
-void svgTreeDraw(const SvgTree* tree, PrVec2 viewport, const SvgDrawHost* PR_NULLABLE host, PrDrawList* list) {
+void svgTreeDraw(const SvgTree* tree, PrVec2 viewport, const SvgDrawHost* PR_NULLABLE host, PrDrawRecorder* recorder) {
     if (tree->nodes.count == 0)
         return;
-    SvgTiles tiles{};
+    SvgPictures pictures{};
     SvgDrawer d{
         .tree = tree,
-        .list = list,
+        .recorder = recorder,
         .viewport = viewport,
         .scratch = prPathCreate(),
         .space = prAffine2Identity(),
         .host = host != nullptr ? *host : SvgDrawHost{},
-        .tiles = &tiles,
+        .pictures = &pictures,
     };
     // An svg element is an isolated group (SVG2/render.html#ParentCompositing), which matters only to what blends with
     // what lies beneath it.
     bool isolates = tree->readsBackdrop && tree->nodes.data[0].kind == SvgNodeKind_Viewport;
     if (isolates) {
-        PrDrawGroup group = prDrawGroupDefault();
-        group.isolated = true;
-        prDrawListPushGroup(list, &group);
+        PrDrawLayer layer = prDrawLayerDefault();
+        layer.isolated = true;
+        prDrawPushLayer(recorder, &layer);
     }
     drawNode(d, 0);
     if (isolates)
-        prDrawListPopGroup(list);
+        prDrawPop(recorder);
     prPathDestroy(d.scratch);
-    for (uint32_t i = 0; i < tiles.tiles.count; ++i)
-        prDrawListRelease(tiles.tiles.data[i].list);
-    tiles.tiles.reset();
+    svgPicturesReset(&pictures);
+}
+
+PrDrawRecorder* svgRecorderBegin(SvgPictures* pictures) {
+    PrDrawRecorder* recorder = nullptr;
+    if (pictures->idle.count != 0) {
+        recorder = pictures->idle.last();
+        pictures->idle.pop();
+    } else {
+        recorder = prDrawRecorderCreate();
+    }
+    prDrawRecorderBegin(recorder);
+    return recorder;
+}
+
+const PrDrawPicture* svgRecorderFinish(SvgPictures* pictures, PrDrawRecorder* recorder) {
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    pictures->idle.push(recorder);
+    return picture;
+}
+
+void svgPicturesReset(SvgPictures* pictures) {
+    for (const SvgTile& tile : pictures->tiles)
+        prDrawPictureRelease(tile.picture);
+    pictures->tiles.reset();
+    for (PrDrawRecorder* recorder : pictures->idle)
+        prDrawRecorderDestroy(recorder);
+    pictures->idle.reset();
+}
+
+PrRect svgPictureArea(const PrDrawPicture* picture) {
+    PrDrawPictureFacts facts = prDrawPictureFacts(picture);
+    if (facts.unbounded)
+        return PrRect{-1e7f, -1e7f, 1e7f, 1e7f};
+    if (prRectIsEmpty(facts.bounds) || facts.reach == 0)
+        return facts.bounds;
+    return PrRect{
+        facts.bounds.left - facts.reach, facts.bounds.top - facts.reach, facts.bounds.right + facts.reach,
+        facts.bounds.bottom + facts.reach,
+    };
 }
 
 void svgDrawNode(SvgDrawer& d, SvgNodeIndex index) {
     drawNode(d, index);
 }
 
-bool svgDrawClipCoverage(const SvgTree* tree, SvgResourceIndex index, PrRect box, PrVec2 viewport, PrDrawList* list) {
+bool svgDrawClipCoverage(const SvgTree* tree, SvgResourceIndex index, PrRect box, PrVec2 viewport,
+        PrDrawRecorder* recorder, PrRect* area) {
+    *area = PrRect{};
     const SvgClipPath& clip = tree->resources.data[index].clipPath;
     if (clip.content == kSvgNodeNone || (clip.boundingBox && prRectIsEmpty(box)))
         return false;
-    SvgTiles tiles{};
+    SvgPictures pictures{};
     SvgDrawer d{
         .tree = tree,
-        .list = list,
         .viewport = viewport,
         .scratch = prPathCreate(),
         .space = prAffine2Identity(),
-        .tiles = &tiles,
+        .pictures = &pictures,
     };
-    SvgDrawer inner = effectDrawer(d, index, list);
+    // The coverage is recorded into a picture of its own, whose bounds are its area.
+    SvgDrawer inner = effectDrawer(d, index, svgRecorderBegin(&pictures));
     inner.silhouette = true;
     PrAffine2 outer = pushTransform(inner, prAffine2Concat(clip.boundingBox ? unitOnto(box) : prAffine2Identity(),
         svgOriginTransformMatrix(clip.transform, viewport)));
     drawNode(inner, clip.content);
     popTransform(inner, outer);
+    const PrDrawPicture* coverage = svgRecorderFinish(&pictures, inner.recorder);
+    prDrawEmbed(recorder, coverage, PrDVec2{0, 0});
+    *area = svgPictureArea(coverage);
+    prDrawPictureRelease(coverage);
     prPathDestroy(d.scratch);
-    for (uint32_t i = 0; i < tiles.tiles.count; ++i)
-        prDrawListRelease(tiles.tiles.data[i].list);
-    tiles.tiles.reset();
-    return !prRectIsEmpty(prDrawListBounds(list));
+    svgPicturesReset(&pictures);
+    return !prRectIsEmpty(*area);
 }
 
-bool svgDrawMaskContent(const SvgTree* tree, SvgResourceIndex index, PrRect box, PrVec2 viewport, PrDrawList* list,
-        PrRect* area, PrDrawMaskMode* mode, PrColorSpace* space) {
-    SvgTiles tiles{};
+bool svgDrawMaskContent(const SvgTree* tree, SvgResourceIndex index, PrRect box, PrVec2 viewport,
+        PrDrawRecorder* recorder, PrRect* area, PrDrawMaskMode* mode, PrColorSpace* space) {
+    SvgPictures pictures{};
     SvgDrawer d{
         .tree = tree,
-        .list = list,
+        .recorder = recorder,
         .viewport = viewport,
         .scratch = prPathCreate(),
         .space = prAffine2Identity(),
-        .tiles = &tiles,
+        .pictures = &pictures,
     };
     LayerMask layer{.mode = PrDrawMaskMode_Luminance, .space = PrColorSpace_Srgb};
     LayerResult result = maskElementLayer(d, kSvgNodeNone, index, box, &layer);
-    if (layer.list != nullptr) {
-        prDrawListEmbed(list, layer.list, PrDVec2{0, 0});
-        prDrawListRelease(layer.list);
+    if (layer.picture != nullptr) {
+        prDrawEmbed(recorder, layer.picture, PrDVec2{0, 0});
+        prDrawPictureRelease(layer.picture);
     }
     prPathDestroy(d.scratch);
-    for (uint32_t i = 0; i < tiles.tiles.count; ++i)
-        prDrawListRelease(tiles.tiles.data[i].list);
-    tiles.tiles.reset();
+    svgPicturesReset(&pictures);
     *area = layer.area;
     *mode = layer.mode;
     *space = layer.space;
@@ -1879,8 +1938,8 @@ bool svgEffectCycles(const SvgDrawer& d, SvgResourceIndex index) {
     return effectCycles(d, index);
 }
 
-SvgDrawer svgEffectDrawer(const SvgDrawer& d, SvgResourceIndex index, PrDrawList* list) {
-    return effectDrawer(d, index, list);
+SvgDrawer svgEffectDrawer(const SvgDrawer& d, SvgResourceIndex index, PrDrawRecorder* recorder) {
+    return effectDrawer(d, index, recorder);
 }
 
 void svgShapeCommands(const SvgNode& node, PrVec2 viewport, RawArray<PrPathDataCommand>* out) {
@@ -1973,9 +2032,9 @@ void svgStrokeInHost(const SvgDrawer& d, const PrPath* geometry, PrDrawPaint pai
     prPathAddPath(mapped, geometry, d.space);
     if (paint.brush != nullptr)
         brush->transform = prAffine2Concat(brush->transform, d.space);
-    prDrawListPushTransformAffine2(d.list, fromTree);
-    prDrawListPath(d.list, mapped, PrPathFillRule_NonZero, paint);
-    prDrawListPopTransform(d.list);
+    svgPushTransform(d.recorder, fromTree);
+    svgPath(d.recorder, mapped, PrPathFillRule_NonZero, paint);
+    prDrawPop(d.recorder);
     prPathDestroy(mapped);
 }
 

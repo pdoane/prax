@@ -889,6 +889,12 @@ PR_FORCE_INLINE SimdVector<Isa, float> sqrt(SimdVector<Isa, float> a) {
     return {Isa::sqrtF32(a.v)};
 }
 
+// Each lane rounded down to a whole number: infinities, NaN and lanes already whole are themselves.
+template <typename Isa>
+PR_FORCE_INLINE SimdVector<Isa, float> floor(SimdVector<Isa, float> a) {
+    return {Isa::floorF32(a.v)};
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Lane moves
 

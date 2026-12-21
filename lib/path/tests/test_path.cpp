@@ -149,6 +149,29 @@ TEST_CASE("clones share their path's id until one changes, and every change give
     prPathDestroy(path);
 }
 
+TEST_CASE("a path's tight bounds follow every change, in it and in its clones") {
+    PrPath* path = prPathCreate();
+    prPathMoveTo(path, PrVec2{0, 0});
+    prPathQuadTo(path, PrVec2{5, 10}, PrVec2{10, 0});
+    PrRect bounds = prPathTightBounds(path);
+    CHECK(bounds.bottom == doctest::Approx(5));
+    CHECK(prPathTightBounds(path).bottom == bounds.bottom);
+    PrPath* copy = prPathClone(path);
+    CHECK(prPathTightBounds(copy).bottom == bounds.bottom);
+    prPathLineTo(copy, PrVec2{10, 20});
+    CHECK(prPathTightBounds(copy).bottom == 20);
+    CHECK(prPathTightBounds(path).bottom == doctest::Approx(5));
+    // A path that no clone shares changes in place.
+    prPathLineTo(path, PrVec2{-4, 0});
+    CHECK(prPathTightBounds(path).left == -4);
+    prPathTransform(path, prAffine2Translate(PrVec2{1, 0}));
+    CHECK(prPathTightBounds(path).left == -3);
+    prPathClear(path);
+    CHECK(prRectIsEmpty(prPathTightBounds(path)));
+    prPathDestroy(copy);
+    prPathDestroy(path);
+}
+
 TEST_CASE("a path flattens into contours of its points, closed where it closes") {
     PrPath* path = prPathCreate();
     prPathMoveTo(path, PrVec2{0, 0});

@@ -10,14 +10,15 @@ target_link_libraries(suite_render PRIVATE prax::file harness_files harness_reso
 # The reftest harness, which the runners of every suite that compares renders drive: tools/suite/wpt/wpt.py and
 # tools/suite/reftest.py.
 pr_harness(reftest prax::svg reftest.cpp)
+target_link_libraries(reftest PRIVATE prax::draw_glyph_bitmap prax::draw_glyph_svg)
 target_compile_definitions(reftest PRIVATE PR_ROOT_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(reftest PRIVATE prax::compress_select prax::image_select prax::texture harness_png
-                                      prax::dom prax::draw draw_compare
+                                      prax::dom draw_compare
                                       suite_render prax::image prax::compress prax::lottie
                                       prax::font prax::text prax::url prax::pdf)
 target_link_libraries(reftest PRIVATE prax::font_select)
 target_link_libraries(reftest PRIVATE prax::text_select)
-target_link_libraries(reftest PRIVATE prax::draw_cpu prax::gpu_memory)
+target_link_libraries(reftest PRIVATE prax::draw prax::draw_cpu prax::gpu_memory)
 target_link_libraries(reftest PRIVATE harness_files prax::file)
 # The substitutes for PDF's standard 14 fonts, which the pdfium suite draws the fonts that its files do not embed in, and
 # the CJK families of Noto, which it draws the CIDFonts of the CJK character collections in.

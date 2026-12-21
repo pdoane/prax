@@ -1,5 +1,6 @@
 #include "examples/agent_harness/transcript.h"
 
+#include "pr/atomic.h"
 #include "pr/environment.h"
 #include "pr/file.h"
 #include "pr/file_path.h"
@@ -262,6 +263,12 @@ size_t callAt(PrFileSystem* fs, PrStringView path, PrStringView toolUseId) {
     return at < text.size ? at : kNoCall;
 }
 
+// Returns a revision that no transcript of the process has had (Transcript::revision).
+uint64_t newRevision() {
+    static Atomic<uint64_t> revisions;
+    return revisions.fetchAddRelaxed(1) + 1;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -369,7 +376,7 @@ Array<AgentInfo> listAgents(PrFileSystem* fs, PrStringView path) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Transcripts
 
-Transcript::Transcript() : json(prJsonCreate()) {}
+Transcript::Transcript() : revision(newRevision()), json(prJsonCreate()) {}
 
 Transcript::~Transcript() {
     prJsonDestroy(json);
@@ -388,7 +395,7 @@ void Transcript::clear() {
     byMessage.clear();
     calls.clear();
     results.clear();
-    ++revision;
+    revision = newRevision();
 }
 
 bool Transcript::load(PrFileSystem* files, PrStringView file) {
@@ -451,7 +458,7 @@ void Transcript::read(PrStringView text, size_t offset) {
     });
     title = !customTitle.isEmpty() ? customTitle : aiTitle;
     link();
-    ++revision;
+    revision = newRevision();
 }
 
 void Transcript::readRecord(RecordRange range) {

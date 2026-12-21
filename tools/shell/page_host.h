@@ -22,9 +22,8 @@
 #include "pr/app_display.h"
 #include "pr/app_user_preferences.h"
 #include "pr/audio_mixer.h"
-#include "pr/draw_list.h"
-#include "pr/draw_select.h"
-#include "pr/draw_writer.h"
+#include "pr/draw_renderer.h"
+#include "pr/draw_writer_select.h"
 #include "pr/font.h"
 #include "pr/layout_page.h"
 #include "pr/media.h"
@@ -117,10 +116,14 @@ public:
     // hinter must outlive the host.
     void setHinting(PrFontHinting hinting, PrFontHinter* PR_NULLABLE hinter);
 
-    // Sets the renderer for pages loaded after the call (PrHtmlHost::renderer). Content that the pages draw into, such
-    // as canvas bitmaps, lives on the renderer's device. Until this is called, the renderer is null and pages have no
-    // such content. The renderer must outlive the pages.
-    void setRenderer(PrDrawRenderer* PR_NULLABLE renderer);
+    // Sets the renderer that presents the pages loaded after the call, which rasterizes what a writer's format cannot
+    // express, and which the pages draw into their own content with, such as canvas bitmaps (PrHtmlHost::renderer).
+    // That content lives on the renderer's device. A renderer on a GPU has `rasterizer`, a renderer in memory, which
+    // draws the content that the pages read back, with its images realized in `rasterizerTextures`
+    // (PrHtmlHost::rasterizer). Until this is called, the renderers are null and pages have no such content. The
+    // renderers must outlive the pages.
+    void setRenderer(PrDrawRenderer* PR_NULLABLE renderer, PrDrawRenderer* PR_NULLABLE rasterizer = nullptr,
+        PrTextureCache* PR_NULLABLE rasterizerTextures = nullptr);
 
     // Sets the cache that realizes the images of the pages loaded afterward. `textures` is a cache on the device that
     // presents the pages, and it must outlive the pages (PrHtmlHost::textures). Without a cache, images draw nothing.
@@ -147,8 +150,13 @@ public:
     // paint at that viewport renders. They load in WPT's 800x600 until this is called.
     void setViewport(PrVec2 viewport);
 
+    // Shares the threads of `workers`, which outlives the host, with the work of its pages, such as restyles, and with
+    // the documents that it writes; or none. The host's owner may share them too, as a renderer that draws the pages
+    // does. Call it before any page loads.
+    void setWorkers(PrTaskPool* PR_NULLABLE workers);
+
     // Restyles on `threads` threads, including the event loop's own thread, as PrDomAgentOptions::restyleThreads
-    // describes: 0 means one thread per core. Call it before any page loads.
+    // describes: 0 means as many as the workers have. Call it before any page loads.
     void setRestyleThreads(uint32_t threads);
 
     // Runs the pages on a virtual clock, in milliseconds, which starts at the same time in every run and advances only
@@ -302,16 +310,26 @@ public:
     // margins until the document's @page rules change it. They stack down the viewport as a paged view shows them
     // (prHtmlViewSetPaged), the page gap apart (setPageGap), each on white paper, with nothing painted between them.
     //
-    // Either media scrolls by the window's scroll offset and the user's input. The caller renders the list at the
-    // display's pixel ratio. A paint that starts fetches, as the first style that names an image does, waits for them
-    // and paints again.
+    // Either media scrolls by the window's scroll offset and the user's input. The play, made by `player`, is in the
+    // space that `transform` maps CSS pixels to, and draws what the player's plays name (prLayoutScenePlay). A paint
+    // that starts fetches, as the first style that names an image does, waits for them and paints again.
     bool paint(Page* page, Media media, PrVec2 viewport, const PrAppDisplay& display,
-        const PrAppUserPreferences& preferences, PrDrawList* list);
+        const PrAppUserPreferences& preferences, PrAffine2 transform, PrLayoutPlayer* player, PrDrawPlay* out);
 
-    // A page of a printed document: its paint, and its sheet as a writer takes it (PrDrawPage), in CSS pixels from the
-    // sheet's top left. The caller releases the list.
+    // Scrolls the page as a browser's compositor does, between paints: its viewport by `delta` CSS pixels, or with
+    // `at`, as a user's wheel at that point of the viewport scrolls the containers there (prLayoutCompositorScrollAt),
+    // the wheel going on with the last one's gesture if `continues`. Returns true if anything moved. The page has been
+    // painted for the screen.
+    bool scroll(Page* page, PrVec2 delta, const PrVec2* PR_NULLABLE at, bool continues);
+
+    // Plays the scene that the page's last paint committed, with the offsets that its compositor scrolled since, as
+    // paint plays it: a browser's frame between paints.
+    void play(Page* page, PrAffine2 transform, PrLayoutPlayer* player, PrDrawPlay* out);
+
+    // A page of a printed document: its picture, and its sheet as a writer takes it (PrDrawWriterPage), in CSS pixels
+    // from the sheet's top left. The caller releases the picture.
     struct PrintedPage {
-        PrDrawList* list;
+        const PrDrawPicture* picture;
         PrVec2 extent;
         PrRect bleed;
         PrRect trim;

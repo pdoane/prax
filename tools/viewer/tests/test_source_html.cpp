@@ -1,13 +1,13 @@
 // Tests of pages as the viewer shows them (source_html.h), through its documents (documents.h).
 
-#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/time.h"
 
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/wait.h"
-#include "tools/viewer/documents.h"
+#include "tools/viewer/tests/viewer_fixture.h"
 
 #include "tools/harness/test.h"
 
@@ -32,34 +32,19 @@ std::filesystem::path pageFile(const char* name, const char* html) {
     return path;
 }
 
-// Runs the page and draws it, as the viewer's frames do, until it has loaded or a few seconds pass. Returns the bounds
-// of its last draw.
-PrRect drawLoaded(Loaded& page) {
-    PrDrawList* list = prDrawListCreate();
-    waitUntil([&] {
-        update(page, 0);
-        prDrawListClear(list);
-        draw(page, list, 600, 800, prAppDisplayDefault(), prAppUserPreferencesDefault());
-        return loaded(page);
-    });
-    PrRect bounds = prDrawListBounds(list);
-    prDrawListRelease(list);
-    return bounds;
-}
-
 } // namespace
 
 TEST_CASE("a page loads on its own clock and draws for the screen, and for print as sheets down the viewport") {
     std::filesystem::path path = pageFile("viewer-page.html",
         "<style>body { margin: 0 } div { height: 50px; background: green }</style><div></div>");
     Source source = fileSource(path);
-    std::shared_ptr<Loaded> screen = load(source, TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> screen = load(source, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     PrRect drawn = drawLoaded(*screen);
     CHECK(loaded(*screen));
     CHECK(drawn.right > 0);
-    // A printed page shows on US letter paper, 816 px wide, which reaches past the viewport. A list's bounds reach a
-    // pixel past what it draws.
-    std::shared_ptr<Loaded> print = load(source, TextBackends{}, Media_Print, nullptr, nullptr);
+    // A printed page shows on US letter paper, 816 px wide, which reaches past the viewport. A picture's bounds may
+    // reach a pixel past what it draws.
+    std::shared_ptr<Loaded> print = load(source, TextBackends{}, Media_Print, nullptr, PageRenderers{}, nullptr);
     drawn = drawLoaded(*print);
     CHECK(loaded(*print));
     CHECK(drawn.right - drawn.left >= 816);
@@ -71,14 +56,15 @@ TEST_CASE("a page loads on its own clock and draws for the screen, and for print
     ConversionSettings settings{.media = Media_Print, .viewport = PrVec2{600, 800}};
     REQUIRE(convert(source, PrDrawWriterBackend_Pdf, settings, inMemory(), printed) == PrStatus_Ok);
     std::shared_ptr<Loaded> pdf = load(writtenSource(printed, PrDrawWriterBackend_Pdf, true), TextBackends{},
-        Media_Screen, nullptr, nullptr);
+        Media_Screen, nullptr, PageRenderers{}, nullptr);
     // A list's bounds reach two pixels past what it draws on each side.
     drawn = drawLoaded(*pdf);
     CHECK(drawn.right - drawn.left >= 816);
     CHECK(drawn.right - drawn.left <= 820);
     settings.media = Media_Screen;
     REQUIRE(convert(source, PrDrawWriterBackend_Pdf, settings, inMemory(), printed) == PrStatus_Ok);
-    pdf = load(writtenSource(printed, PrDrawWriterBackend_Pdf, false), TextBackends{}, Media_Screen, nullptr, nullptr);
+    pdf = load(writtenSource(printed, PrDrawWriterBackend_Pdf, false), TextBackends{},
+        Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawn = drawLoaded(*pdf);
     CHECK(drawn.right - drawn.left >= 600);
     CHECK(drawn.right - drawn.left <= 604);
@@ -88,7 +74,7 @@ TEST_CASE("a page loads on its own clock and draws for the screen, and for print
     REQUIRE(convert(source, PrDrawWriterBackend_Svg, settings, inMemory(), svg) == PrStatus_Ok);
     Source pages = writtenSource(svg, PrDrawWriterBackend_Svg, true);
     CHECK(pages.pages);
-    std::shared_ptr<Loaded> shown = load(pages, TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> shown = load(pages, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     drawn = drawLoaded(*shown);
     CHECK(drawn.right - drawn.left >= 816);
     CHECK(drawn.right - drawn.left <= 820);
@@ -123,7 +109,7 @@ TEST_CASE("a page's capture answers what it loads from other origins from the ca
             "\"file\": \"viewer-captured-sheet.css\", \"type\": \"text/css\"}]}");
     Source source = fileSource(path);
     source.capture = capture;
-    std::shared_ptr<Loaded> page = load(source, TextBackends{}, Media_Screen, nullptr, nullptr);
+    std::shared_ptr<Loaded> page = load(source, TextBackends{}, Media_Screen, nullptr, PageRenderers{}, nullptr);
     // The box is wider than the viewport only with the captured sheet.
     CHECK(drawLoaded(*page).right >= 600);
     CHECK(contentWidth(*page) == 700);

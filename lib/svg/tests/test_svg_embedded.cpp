@@ -309,10 +309,7 @@ TEST_CASE("a mask image with a transposing orientation repeats along the axes of
         "style='mask-image: url(turned.png); mask-size: 20px 40px; mask-repeat: repeat-x'/>"),
         PrVec2{100, 100}, &e.options);
     Array<uint8_t> bytes(100 * 100 * 4, 255);
-    PrDrawRenderer* renderer = harnessMemoryRenderer();
-    REQUIRE(prDrawRendererRenderPixels(renderer, drawing.list, PrPixels{bytes.data(), 100 * 4, {100, 100}},
-        PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
+    REQUIRE(harnessRenderPicture(drawing.picture, PrPixels{bytes.data(), 100 * 4, {100, 100}}) == PrStatus_Ok);
     // The rectangle is blue where the mask is opaque. Where the mask is transparent, the white beneath shows.
     auto masked = [&](uint32_t x, uint32_t y) { return bytes[(y * 100 + x) * 4] > 215; };
     auto shown = [&](uint32_t x, uint32_t y) { return bytes[(y * 100 + x) * 4] < 40; };

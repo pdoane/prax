@@ -3,7 +3,6 @@
 #include "tools/bench/editor_bench/editor_view.h"
 
 #include "pr/count_of.h"
-#include "pr/draw_list.h"
 #include "pr/kit_box.h"
 #include "pr/kit_button.h"
 #include "pr/kit_choice.h"
@@ -484,16 +483,17 @@ void buildProjectPanel(PrKit* kit, PrLayoutNode parent, EditorState& editor) {
 // --- Viewport ---
 
 // Draws the viewport's grid over its content box.
-void paintGrid(void* context, PrVec2 size, PrDrawList* list) {
+void paintGrid(void* context, PrVec2 size, PrDrawRecorder* recorder) {
     const EditorState& editor = *static_cast<const EditorState*>(context);
-    prDrawListRect(list, PrRect{0, 0, size.x, size.y}, {.color = PrColor{5 / 255.0f, 6 / 255.0f, 7 / 255.0f, 1}});
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, size.x, size.y}),
+        {.color = PrColor{5 / 255.0f, 6 / 255.0f, 7 / 255.0f, 1}});
     if (!editor.grid)
         return;
     PrColor line{0.16f, 0.18f, 0.22f, 1};
     for (float x = 24; x < size.x; x += 24)
-        prDrawListRect(list, PrRect{x, 0, x + 1, size.y}, {.color = line});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{x, 0, x + 1, size.y}), {.color = line});
     for (float y = 24; y < size.y; y += 24)
-        prDrawListRect(list, PrRect{0, y, size.x, y + 1}, {.color = line});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, y, size.x, y + 1}), {.color = line});
 }
 
 void buildViewport(PrKit* kit, PrLayoutNode parent, EditorState& editor) {

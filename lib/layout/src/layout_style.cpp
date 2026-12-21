@@ -6,6 +6,7 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/bitset.h"
+#include "pr/draw_filter.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/locale.h"
@@ -16,6 +17,7 @@
 
 #include "layout/src/layout_background.h"
 #include "layout/src/layout_box.h"
+#include "layout/src/layout_effects.h"
 #include "layout/src/layout_tree.h"
 
 namespace pr_impl {
@@ -1099,8 +1101,14 @@ PrLayoutGradient prLayoutGradientDefault(void) {
     return gradient;
 }
 
-void prLayoutGradientDraw(const PrLayoutGradient* gradient, PrRect box, PrRect rect, PrDrawList* list) {
-    layoutBackgroundDrawGradient(nullptr, *gradient, box, rect, PrDrawEdges_Antialiased, list);
+void prLayoutGradientDraw(const PrLayoutGradient* gradient, PrRect box, PrRect rect, PrDrawRecorder* recorder) {
+    LayoutBackgroundFill fill{};
+    layoutBackgroundGradientFill(nullptr, *gradient, box, rect, &fill);
+    if (fill.brushed || prFloat16ToFloat(fill.color.a) > 0) {
+        PrDrawGeometry geometry = prDrawGeometryRect(rect);
+        prDrawShape(recorder, geometry, layoutBackgroundFillPaint(fill, PrDrawEdges_Antialiased));
+    }
+    layoutBackgroundFillReset(&fill);
 }
 
 PrLayoutBackgroundLayer prLayoutBackgroundLayerDefault(void) {

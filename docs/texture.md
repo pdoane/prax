@@ -227,12 +227,12 @@ or one of its previews.
 - An ask returns `Pending` if nothing of the source has arrived, and `Failed` if the source does not read.
 
 Every ask answers with a texture (`PrTexture`), the same for the same source and ask, which the cache keeps current: a
-consumer that keeps it, as a draw list does, draws what it holds when it draws, and need not ask again for it to
-change. Its view (`PrTextureView`) holds the whole picture in the texels of the version that the texture holds. A
-consumer that addresses the picture in the source's texels converts with `prTextureViewRect`. lib/draw does this when
-it draws a Texture source ([draw.md](draw.md#images)), so a drawing looks the same whichever version it draws. A
-texture that the cache moves to another picture without an ask, as one that plays does, animates
-(`PrTextureFlag_Animates`), and a consumer keeps nothing made from its texels from one frame to the next.
+consumer that keeps it, as a picture does, draws what it holds when it draws, and need not ask again for it to change.
+Its view (`PrTextureView`) holds the whole picture in the texels of the version that the texture holds. A consumer that
+addresses the picture in the source's texels converts with `prTextureViewRect`. lib/draw does this when it draws a
+Texture source ([draw.md](draw.md#images)), so a drawing looks the same whichever version it draws. A texture that the
+cache moves to another picture without an ask, as one that plays does, animates (`PrTextureFlag_Animates`), and a
+consumer keeps nothing made from its texels from one frame to the next.
 
 ### Order and cancellation
 
@@ -251,7 +251,7 @@ A realization that has started is not cancelled. Its read runs to completion.
 ### Lifetime and placement
 
 - **The cache keeps a region while anything else holds its source.** A drawing that holds the source may keep the
-  region. A producer that records a region into a draw list makes the list hold the source ([draw.md](draw.md)).
+  region. A producer that records a region into a picture makes the picture hold the source ([draw.md](draw.md)).
 - **The cache has a budget for all of its textures.** While it is over budget, a trim evicts textures that no frame
   asked for and whose sources only the cache holds, least recently asked first.
 - **Small sources share pages where textures bind to slots.** A source of 8 bits a channel, at most 256 texels on a
@@ -280,8 +280,8 @@ moves it to each next picture at the host's frame times and after the source not
 
 - **A consumer that plays has no code for animation.** Layout asks this way for an image element and a CSS background,
   and draws the region with its own sampling, fit and tiling, as it draws any image.
-- **A drawing holds the picture that it draws.** The answer names the picture's source. A draw list that draws the
-  region holds it, so the cache keeps the texture for as long as the list draws it.
+- **A drawing holds the picture that it draws.** The answer names the picture's source. A picture that draws the region
+  holds it, so the cache keeps the texture for as long as the picture draws it.
 - **A picture shows until a newer one has arrived.** The cache realizes the picture that is due, on its pool or inside
   the ask, and answers with the last picture meanwhile. A source that moves on before a picture arrives skips it.
 - **The host draws when a picture is due.** The cache reports an arrival when a playing source shows another picture,
@@ -333,6 +333,10 @@ Both kinds of renderer use the same sources, catalog and cache.
   not at all for a source that fills textures.
 - **A CPU renderer** draws on a memory device (`prGpuMemoryCreate`). A texture on that device is pixels in memory, and
   the renderer reads them in place. The one copy of the pixels is the texture itself.
+- **A renderer that samples each picture through one 2D texture** takes the picture's flat texture
+  (`pr/texture_flat.h`): a view of an array texture's layer, or the resolve of a picture of Y'CbCr into RGB
+  (`pr/texture_ycbcr.h`). Its set of flat textures makes each once for a texture and
+  layer, whatever draws sample it, and frees it when the last returns it.
 
 ## Threads
 

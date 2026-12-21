@@ -84,6 +84,7 @@ enum {
     D3d12Root_Textures = D3d12Root_RwBuffers + kRwBufferSlots,
     D3d12Root_Samplers,
     D3d12Root_RwTextures,
+    D3d12Root_Specialization,   // b2: the pipeline's specialization (PrGpuSpecialization)
     D3d12Root_Count,
 };
 typedef uint32_t D3d12Root;
@@ -182,6 +183,11 @@ struct D3d12Pipeline {
     // buffers, not with the pipeline.
     uint8_t vertexBufferCount;
     uint32_t vertexStrides[kPrGpuMaxVertexBuffers]; // by vertex buffer
+
+    // Its specialization's words, which its shaders read as a constant buffer at b2, in an upload heap.
+    ID3D12Resource* PR_NULLABLE specialization;     // held
+
+    PrGpuPipelineState compile;     // Compiling while a job of the device's task pool compiles it (deferred)
 };
 
 // A batch of uploads, and the buffers that it wrote.
@@ -400,6 +406,11 @@ struct D3d12Device : GpuSharedDevice {
     PrCondition pendingSignal;              // signaled when a submission is added
     RawArray<D3d12Submission> pending;      // in the order of their fences
     bool stopping;
+
+    // The deferred pipelines that jobs of the options' task pool compile, which the device and its libraries outlive,
+    // and the condition that each signals as it ends, under `mutex`.
+    Atomic<uint32_t> compiling;
+    PrCondition compiled;
 
     // The mutex guards everything below, except the tables' references. The tables never move, so that recording reads
     // them without it.
@@ -737,6 +748,7 @@ void freeResource(D3d12Device* d, uint32_t slot) {
 void freePipeline(D3d12Device* d, uint32_t id) {
     D3d12Pipeline& p = d->pipelines[id];
     release(p.state);
+    release(p.specialization);
     p = D3d12Pipeline{};
     d->pipelines.free(id);
 }
@@ -834,6 +846,22 @@ ID3D12Resource* PR_NULLABLE createBuffer(D3d12Device* d, uint64_t size, D3D12_HE
     if (FAILED(d->device->CreateCommittedResource3(&properties, D3D12_HEAP_FLAG_NONE, &desc,
             D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0, nullptr, IID_PPV_ARGS(&buffer))))
         return nullptr;
+    return buffer;
+}
+
+// Returns a constant buffer of a specialization's words, which pipelines of it read at b2 (pr/gpu.slang), or null if
+// the device has no memory for it.
+ID3D12Resource* PR_NULLABLE specializationBuffer(D3d12Device* d, const PrGpuSpecialization& specialization) {
+    ID3D12Resource* buffer = createBuffer(d, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_FLAG_NONE);
+    void* mapped = nullptr;
+    const D3D12_RANGE none{0, 0};
+    if (buffer == nullptr || FAILED(buffer->Map(0, &none, &mapped))) {
+        release(buffer);
+        return nullptr;
+    }
+    prMemCopy(mapped, specialization.words, sizeof(specialization.words));
+    buffer->Unmap(0, nullptr);
     return buffer;
 }
 
@@ -1111,9 +1139,20 @@ bool supportsFormat(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureU
     return true;
 }
 
+// Waits until no job of the device's task pool compiles a deferred pipeline.
+void waitCompiles(D3d12Device* d) {
+    if (d->compiling.load() == 0)
+        return;
+    prMutexLock(&d->mutex);
+    while (d->compiling.load() != 0)
+        prConditionWait(&d->compiled, &d->mutex);
+    prMutexUnlock(&d->mutex);
+}
+
 // Frees the device. A device whose initialization failed has no completion thread and no work.
 void destroyDevice(GpuSharedDevice* device) {
     D3d12Device* d = static_cast<D3d12Device*>(device);
+    waitCompiles(d);
     gpuSharedDeviceReset(d);
     if (gpuSharedDeviceIsReady(d)) {
         prMutexLock(&d->doneMutex);
@@ -1192,6 +1231,7 @@ void destroyDevice(GpuSharedDevice* device) {
         d->messages->Release();
     }
     release(d->device);
+    prConditionReset(&d->compiled);
     prMutexReset(&d->mutex);
     prConditionReset(&d->pendingSignal);
     prConditionReset(&d->doneSignal);
@@ -1785,6 +1825,9 @@ PrStatus textureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGp
     v.kind = viewDesc->kind;
     v.format = viewDesc->format;
     v.levels = levels;
+    // A swizzled view is only sampled.
+    if (prGpuFormatSwizzle(v.format) != PrGpuSwizzle_None)
+        v.usage = PrGpuTextureUsageFlag_Sampled;
     uint32_t width = desc.extent.width >> subresources.firstLevel;
     uint32_t height = desc.extent.height >> subresources.firstLevel;
     v.extent.width = width != 0 ? width : 1;
@@ -1885,6 +1928,8 @@ PrStatus shaderLibraryCreate(PrGpuDevice* device, PrGpuShaderEntry* entries, uin
 
 void shaderLibraryDestroy(PrGpuShaderLibrary* library) {
     D3d12Library* l = static_cast<D3d12Library*>(library);
+    // A job may still read the library's entries.
+    waitCompiles(d3d12Of(l->device));
     prMemoryFree(l->entries);
     prMemoryFree(l);
 }
@@ -1909,9 +1954,9 @@ D3D12_DEPTH_STENCILOP_DESC stencilFaceOf(const PrGpuStencilFace& face) {
     };
 }
 
-PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
-        const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out) {
-    D3d12Device* d = d3d12Of(device);
+// Compiles a graphics pipeline's state into `out`.
+PrStatus graphicsPipelineBuild(D3d12Device* d, const PrGpuGraphicsPipelineDesc* desc, const PrGpuShaderEntry* vertex,
+        const PrGpuShaderEntry* PR_NULLABLE fragment, ID3D12PipelineState* PR_NULLABLE* PR_NONNULL out) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
     p.pRootSignature = d->rootSignature;
     p.VS = bytecodeOf(vertex);
@@ -1990,23 +2035,106 @@ PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipeline
         return PrStatus_NotSupported;
     }
     nameObject(state, desc->name);
+    *out = state;
+    return PrStatus_Ok;
+}
+
+// The most bytes of a deferred pipeline's name that its job keeps.
+constexpr uint32_t kCompileNameBytes = 64;
+
+// A deferred pipeline's compilation, in a job of the device's task pool: what it compiles, and the pipeline's id.
+struct D3d12Compile {
+    D3d12Device* device;
+    uint32_t id;
+    PrGpuGraphicsPipelineDesc desc;
+    const PrGpuShaderEntry* vertex;
+    const PrGpuShaderEntry* PR_NULLABLE fragment;
+    char name[kCompileNameBytes];
+};
+
+void pipelineRelease(PrGpuDevice* device, PrGpuPipeline pipeline);
+
+void compileJob(void* PR_NULLABLE context) {
+    D3d12Compile* c = static_cast<D3d12Compile*>(context);
+    D3d12Device* d = c->device;
+    ID3D12PipelineState* state = nullptr;
+    const bool built = graphicsPipelineBuild(d, &c->desc, c->vertex, c->fragment, &state) == PrStatus_Ok;
+    prMutexLock(&d->mutex);
+    D3d12Pipeline& p = d->pipelines[c->id];
+    p.state = state;
+    p.compile = built ? PrGpuPipelineState_Ready : PrGpuPipelineState_Failed;
+    d->compiling.fetchSub(1);
+    prConditionBroadcast(&d->compiled);
+    prMutexUnlock(&d->mutex);
+    pipelineRelease(d, PrGpuPipeline{c->id});
+    prMemoryFree(c);
+}
+
+// A deferred pipeline whose device has a task pool compiles in a job of the pool: its id is taken at once, Compiling
+// until the job ends. The job holds a reference to it, and the device and the libraries outlive the jobs.
+PrStatus graphicsPipelineCreate(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
+        const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out) {
+    D3d12Device* d = d3d12Of(device);
+    const bool deferred = desc->deferred && d->options.pool != nullptr;
     D3d12Pipeline pipeline{};
-    pipeline.state = state;
+    if (!deferred) {
+        PrStatus built = graphicsPipelineBuild(d, desc, vertex, fragment, &pipeline.state);
+        if (built != PrStatus_Ok)
+            return built;
+    }
+    pipeline.compile = deferred ? PrGpuPipelineState_Compiling : PrGpuPipelineState_Ready;
+    pipeline.specialization = specializationBuffer(d, desc->specialization);
+    if (pipeline.specialization == nullptr) {
+        release(pipeline.state);
+        return PrStatus_Limit;
+    }
+    const PrGpuVertexLayout& layout = desc->vertexLayout;
     pipeline.topology = topologyOf(desc->topology);
     pipeline.vertexBufferCount = layout.bufferCount;
     for (uint32_t i = 0; i < layout.bufferCount; ++i)
         pipeline.vertexStrides[i] = layout.buffers[i].stride;
+    if (deferred)
+        d->compiling.fetchAdd(1);
     uint32_t id = addPipeline(d, pipeline);
     if (id == 0) {
-        state->Release();
+        if (deferred)
+            d->compiling.fetchSub(1);
+        release(pipeline.state);
+        pipeline.specialization->Release();
         return PrStatus_Limit;
     }
     out->id = id;
+    if (deferred) {
+        D3d12Compile* c = allocZeroed<D3d12Compile>();
+        *c = D3d12Compile{.device = d, .id = id, .desc = *desc, .vertex = vertex, .fragment = fragment};
+        const size_t length = desc->name.size < kCompileNameBytes - 1 ? desc->name.size : kCompileNameBytes - 1;
+        if (length != 0)
+            prMemCopy(c->name, desc->name.data, length);
+        c->desc.name = PrStringView{c->name, length};
+        d->pipelines.retain(id);
+        prTaskPoolPost(d->options.pool, compileJob, c);
+    }
     return PrStatus_Ok;
 }
 
+PrGpuPipelineState pipelineState(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    D3d12Device* d = d3d12Of(device);
+    prMutexLock(&d->mutex);
+    PrGpuPipelineState state = d->pipelines[pipeline.id].compile;
+    prMutexUnlock(&d->mutex);
+    return state;
+}
+
+void pipelineWait(PrGpuDevice* device, PrGpuPipeline pipeline) {
+    D3d12Device* d = d3d12Of(device);
+    prMutexLock(&d->mutex);
+    while (d->pipelines[pipeline.id].compile == PrGpuPipelineState_Compiling)
+        prConditionWait(&d->compiled, &d->mutex);
+    prMutexUnlock(&d->mutex);
+}
+
 PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary*, const PrGpuShaderEntry* compute,
-        PrStringView name, PrGpuPipeline* out) {
+        const PrGpuSpecialization* specialization, PrStringView name, PrGpuPipeline* out) {
     D3d12Device* d = d3d12Of(device);
     D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
     p.pRootSignature = d->rootSignature;
@@ -2023,9 +2151,15 @@ PrStatus computePipelineCreate(PrGpuDevice* device, const PrGpuShaderLibrary*, c
     pipeline.state = state;
     pipeline.compute = true;
     pipeline.groupSize = compute->groupSize;
+    pipeline.specialization = specializationBuffer(d, *specialization);
+    if (pipeline.specialization == nullptr) {
+        state->Release();
+        return PrStatus_Limit;
+    }
     uint32_t id = addPipeline(d, pipeline);
     if (id == 0) {
         state->Release();
+        pipeline.specialization->Release();
         return PrStatus_Limit;
     }
     out->id = id;
@@ -2539,6 +2673,7 @@ void commandsDispatch(PrGpuCommands* commands, PrGpuExtent groups) {
     c->list.list->SetPipelineState(p.state);
     c->changed |= PrGpuNativeStateFlag_Pipeline;
     flushComputeRoot(d3d12Of(c->device), c);
+    c->list.list->SetComputeRootConstantBufferView(D3d12Root_Specialization, p.specialization->GetGPUVirtualAddress());
     c->list.list->Dispatch(groups.width, groups.height, groups.depth);
 }
 
@@ -2552,6 +2687,7 @@ void commandsDispatchIndirect(PrGpuCommands* commands, PrGpuBuffer buffer, uint6
     c->list.list->SetPipelineState(p.state);
     c->changed |= PrGpuNativeStateFlag_Pipeline;
     flushComputeRoot(d3d12Of(c->device), c);
+    c->list.list->SetComputeRootConstantBufferView(D3d12Root_Specialization, p.specialization->GetGPUVirtualAddress());
     c->list.list->ExecuteIndirect(d->dispatchSignature, 1, resourceOf(d, buffer.id), offset, nullptr, 0);
 }
 
@@ -2838,9 +2974,10 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     return fence;
 }
 
-// Executes no command list in place of the recorded work, only the signal of the fence that a submission would take, so
-// that what the recording holds is freed as after a submission. The uploads wait for the next submission, and the
-// functions that wait for the command buffer are called during the cancel.
+// Executes no command list in place of the recorded work, only the open batch of uploads, as a submission would, and
+// the signal of the fence that a submission would take, so that what the recording holds is freed as after a submission
+// and no batch waiting for a later submission holds what was released. The functions that wait for the command buffer
+// are called during the cancel.
 void commandsCancel(PrGpuCommands* commands) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     D3d12Device* d = d3d12Of(device);
@@ -2855,6 +2992,7 @@ void commandsCancel(PrGpuCommands* commands) {
     for (uint32_t i = 0; i < c->spansCalls.count; ++i)
         c->spansCalls.data[i].spans(c->spansCalls.data[i].context, nullptr, 0);
     prMutexLock(&d->mutex);
+    submitUploads(d);
     PrGpuFence fence = ++d->submitted;
     d->queue->Signal(d->fence, fence);
     addSubmission(d, D3d12Submission{fence, nullptr, 0, kTimestampPairs, PrGpuOutcome_Cancelled});
@@ -3286,6 +3424,7 @@ const D3d12Pipeline& prepareDraw(D3d12Device* d, D3d12Pass* pass) {
     D3d12Commands* c = commandsOf(pass->commands);
     flushGraphicsRoot(d, c);
     const D3d12Pipeline& p = d->pipelines[c->pipeline];
+    c->list.list->SetGraphicsRootConstantBufferView(D3d12Root_Specialization, p.specialization->GetGPUVirtualAddress());
     if (c->vertexBuffersChanged && p.vertexBufferCount != 0) {
         for (uint32_t i = 0; i < p.vertexBufferCount; ++i)
             c->vertexBuffers[i].StrideInBytes = p.vertexStrides[i];
@@ -3468,6 +3607,9 @@ ID3D12RootSignature* PR_NULLABLE createRootSignature(ID3D12Device* device) {
     parameters[D3d12Root_Push].Constants = D3D12_ROOT_CONSTANTS{0, 0, kPrGpuMaxPushBytes / 4};
     parameters[D3d12Root_Uniforms].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     parameters[D3d12Root_Uniforms].Descriptor = D3D12_ROOT_DESCRIPTOR1{1, 0, D3D12_ROOT_DESCRIPTOR_FLAG_NONE};
+    parameters[D3d12Root_Specialization].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    parameters[D3d12Root_Specialization].Descriptor =
+        D3D12_ROOT_DESCRIPTOR1{2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
     // The slots' buffers may be written by the work before them, and an RwBuffer by the shader that reads it.
     for (uint32_t i = 0; i < kBufferSlots; ++i) {
         parameters[D3d12Root_Buffers + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -3789,6 +3931,7 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     gpuSharedDeviceInit(d);
     d->options = options != nullptr ? *options : prGpuD3d12OptionsDefault();
     prMutexInit(&d->mutex);
+    prConditionInit(&d->compiled);
     prMutexInit(&d->doneMutex);
     prConditionInit(&d->doneSignal);
     prConditionInit(&d->pendingSignal);
@@ -3833,6 +3976,8 @@ PrGpuDevice* prGpuD3d12Create(const PrGpuD3d12Options* PR_NULLABLE options) {
     d->samplerCreate = samplerCreate;
     d->shaderLibraryCreateFn = shaderLibraryCreate;
     d->graphicsPipelineCreateFn = graphicsPipelineCreate;
+    d->pipelineStateFn = pipelineState;
+    d->pipelineWaitFn = pipelineWait;
     d->computePipelineCreateFn = computePipelineCreate;
     d->pipelineRetainFn = pipelineRetain;
     d->pipelineReleaseFn = pipelineRelease;

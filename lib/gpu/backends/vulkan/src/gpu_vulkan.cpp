@@ -688,6 +688,7 @@ void simulateLoss(PrGpuDevice* device) {
 // Frees the device after its initialization succeeded or failed. What the initialization did not make is null.
 void destroy(GpuSharedDevice* device) {
     VulkanDevice* d = static_cast<VulkanDevice*>(device);
+    vulkanWaitCompiles(d);
     if (d->running) {
         if (d->ownsDevice)
             d->vk.DeviceWaitIdle(d->device);
@@ -736,6 +737,7 @@ void destroy(GpuSharedDevice* device) {
     prMutexReset(&d->doneMutex);
     prMutexReset(&d->memoryMutex);
     prMutexReset(&d->decodeLock);
+    prConditionReset(&d->compiled);
     prMutexReset(&d->mutex);
     prMemoryFree(d);
 }
@@ -906,6 +908,7 @@ PrGpuDevice* prGpuVulkanCreate(const PrGpuVulkanOptions* PR_NULLABLE options) {
         d->options.features = nullptr;
     }
     prMutexInit(&d->mutex);
+    prConditionInit(&d->compiled);
     prMutexInit(&d->decodeLock);
     prMutexInit(&d->memoryMutex);
     prMutexInit(&d->doneMutex);

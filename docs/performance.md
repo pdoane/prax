@@ -224,9 +224,9 @@ a window that another window covers may skip drawing.
   failure report, make the function that holds the call larger, and a larger function may no longer be inlined into its
   hot callers. So `PR_ASSERT` and `PR_FATAL` pass one pointer to a constant record of the message, file and line. When
   they passed the three as arguments, mutation's node builds ran up to 7% more instructions.
-- `./dev.sh profile --gpu <harness> [args...]` records a harness's work on the GPU with Instruments' Metal System
-  Trace. The trace shows each encoder's time on each stage, and the bytes of registers that the compiler spilled for
-  each pipeline. A spill costs every thread of a pipeline, whichever path the thread takes. A shader that serves many
-  kinds of work, such as the fragment renderer's, should therefore spill nothing.
+- `./dev.sh profile --gpu <harness> [args...]` records a harness's work on the GPU with Instruments' Metal System Trace.
+  The trace shows each encoder's time on each stage, and the bytes of registers that the compiler spilled for each
+  pipeline. A spill costs every thread of a pipeline, whichever path the thread takes. A shader that serves many kinds
+  of work, such as lib/draw's GPU executor's, should therefore spill nothing.
 - To confirm what a suspect costs in instructions, take it out in a scratch build and run the one row. The difference
   is its cost, whatever the profile says. Put it back before doing anything else.

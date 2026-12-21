@@ -1,19 +1,18 @@
 // The draw gallery: animated scenes drawn with lib/draw alone, in a window.
 //
 // main() reads the arguments and runs the application. The application's start composes everything that the gallery
-// uses, and its shutdown frees it, in reverse. Each frame records the scene into a draw list at the window's size, and
-// renders the list into the window's swap chain, which is made for HDR, with lib/draw's default renderer for the
-// device. If the swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the list renders into
-// a texture of half floats, and the display shader then maps that texture to the display (pr/draw_display.h). Otherwise
-// the list renders into the swap chain itself. Left and Right step through the scenes, and Space pauses the clock, as
-// the caption under each scene says. The scenes follow the pointer and respond to a held primary button.
+// uses, and its shutdown frees it, in reverse. Each frame records the scene into a picture at the window's size, and
+// renders the picture into the window's swap chain, which is made for HDR, with lib/draw's default renderer for the
+// device. If the swap chain holds more than 8-bit sRGB, as it does for a display that shows more, the picture renders
+// into a texture of half floats, and the display shader then maps that texture to the display (pr/draw_display.h).
+// Otherwise the picture renders into the swap chain itself. Left and Right step through the scenes, and Space pauses
+// the clock, as the caption under each scene says. The scenes follow the pointer and respond to a held primary button.
 //
 // Every few seconds, the gallery prints the device and the renderer that it draws with, and the time that a frame takes
-// on the CPU, from recording the list to submitting it, and on the GPU where the device measures it.
+// on the CPU, from recording the picture to submitting it, and on the GPU where the device measures it.
 //
 // Usage: draw [--scene NUMBER]. NUMBER is the scene shown first, counted from 1. On the web, the page's query passes
-// the arguments. The environment chooses the backends: PR_BACKEND_GPU for the device and PR_BACKEND_RENDERER for the
-// renderer.
+// the arguments. The environment chooses the device, as PR_BACKEND_GPU names it, and the device its renderer.
 
 #include "pr/app.h"
 #include "pr/app_host.h"
@@ -23,7 +22,7 @@
 #include "pr/command.h"
 #include "pr/compress_select.h"
 #include "pr/draw_display.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
@@ -65,7 +64,8 @@ struct Window {
     bool held = false;          // the primary button is held
     float hold = 0;             // eases toward 1 while the button is held, and toward 0 after
     bool paused = false;
-    PrDrawList* list = nullptr;
+    PrDrawRecorder* recorder = nullptr;
+    const PrDrawPicture* PR_NULLABLE picture = nullptr;  // the picture of the last frame, until it is done
 
     PrApp* app = nullptr;
     PrCommandRegistry* commands = nullptr;
@@ -76,9 +76,9 @@ struct Window {
     PrAppWindow* window = nullptr;
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
-    PrDrawPresenter* presenter = nullptr;
+    PrDrawDisplayPresenter* presenter = nullptr;
 
-    // The display shader, which the presenter maps the list to the display with where the swap chain holds more than
+    // The display shader, which the presenter maps the picture to the display with where the swap chain holds more than
     // 8-bit sRGB.
     PrDrawDisplay* display = nullptr;
 
@@ -103,7 +103,7 @@ void announce(const Window& w) {
 
 // Destroys the device and every object created on it.
 void closeDevice(Window& w) {
-    prDrawPresenterDestroy(w.presenter);
+    prDrawDisplayPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
     // The scenes draw from the cache, which is destroyed with the device.
@@ -153,16 +153,17 @@ bool openDevice(Window& w) {
     textures.tasks = w.pool;
     w.textures = prTextureCacheCreate(&textures);
     scenesSetTextures(w.textures);
-    bool created = prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) == PrStatus_Ok;
+    PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+    bool created = prDrawRendererCreateForDevice(w.device, &options, &w.renderer) == PrStatus_Ok;
     if (created) {
         w.display = prDrawDisplayCreate(w.device);
-        PrDrawPresenterDesc desc{
+        PrDrawDisplayPresenterDesc desc{
             .renderer = w.renderer,
             .display = w.display,
             .surface = prAppWindowSurface(w.window),
             .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
         };
-        created = prDrawPresenterCreate(&desc, &w.presenter) == PrStatus_Ok;
+        created = prDrawDisplayPresenterCreate(&desc, &w.presenter) == PrStatus_Ok;
     }
     if (!created) {
         printError("draw: the device cannot render to the window\n");
@@ -205,25 +206,27 @@ void report(Window& w, PrClockTime time) {
     w.cpuMilliseconds = 0;
 }
 
-// Renders the list into the window at `extent` target pixels and presents it.
-void render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
-    PrDrawPresentDesc present{
-        .list = w.list,
+// Renders the picture into the window at `extent` target pixels and presents it, and returns what presenting returns.
+PrStatus render(Window& w, PrUVec2 extent, const PrAppDisplay& display) {
+    PrDrawPlay play{.picture = w.picture};
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = extent,
         .clear = PR_COLOR16(0, 0, 0, 1),
         .display = display.color,
         .done = frameDone,
         .doneContext = &w,
     };
-    prDrawPresenterPresent(w.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(w.presenter, &present);
     prTextureCacheTrim(w.textures);
+    return presented;
 }
 
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Window& w = *static_cast<Window*>(context);
     if (w.presenter != nullptr)
-        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(w.presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -237,32 +240,35 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     // Frames continue while the device is being created.
     if (!openDevice(w))
         return PrAppOutput{.wantsFrame = creatingDevice(w)};
-    prDrawPresenterWait(w.presenter);
+    prDrawDisplayPresenterWait(w.presenter);
     if (!w.paused)
         w.clock += f->delta / 1000;
     // The hold eases in a tenth of a second or so.
     float ease = 1 - prF32Exp(-float(f->delta) * 0.018f);
     w.hold += ((w.held ? 1.0f : 0.0f) - w.hold) * ease;
 
-    // The scene draws in logical pixels, and the list's transform takes them to the display's target pixels.
+    // The scene draws in logical pixels, and the picture's transform takes them to the display's target pixels. The
+    // last frame is done, so its picture goes.
     PrClockTime began = prClockNow(w.appClock);
-    float ratio = f->display.pixelRatio;
-    prDrawListClear(w.list);
-    prDrawListPushTransformAffine2(w.list, prAffine2Scale(PrVec2{ratio, ratio}));
+    prDrawPictureRelease(w.picture);
+    double ratio = double(f->display.pixelRatio);
+    prDrawRecorderBegin(w.recorder);
+    prDrawPushTransform(w.recorder, PrDrawTransform{.affine = PrDAffine2{ratio, 0, 0, ratio, 0, 0}});
     bool over =
         w.pointed && w.pointer.x >= 0 && w.pointer.y >= 0 && w.pointer.x < f->extent.x && w.pointer.y < f->extent.y;
     SceneInput input{.pointer = w.pointer, .over = over, .hold = w.hold};
-    w.scenes[w.scene].draw(w.list, f->extent.x, f->extent.y, w.clock, input);
-    drawCaption(w.list, f->extent.x, f->extent.y, w.scene, w.paused);
-    prDrawListPopTransform(w.list);
+    w.scenes[w.scene].draw(w.recorder, f->extent.x, f->extent.y, w.clock, input);
+    drawCaption(w.recorder, f->extent.x, f->extent.y, w.scene, w.paused);
+    prDrawPop(w.recorder);
+    w.picture = prDrawRecorderFinish(w.recorder);
 
     PrUVec2 extent = prAppFrameTargetExtent(f);
-    if (extent.x != 0 && extent.y != 0)
-        render(w, extent, f->display);
+    PrStatus presented = extent.x != 0 && extent.y != 0 ? render(w, extent, f->display) : PrStatus_Ok;
     w.cpuMilliseconds += prClockNow(w.appClock) - began;
     ++w.frames;
     report(w, f->time);
-    return PrAppOutput{.wantsFrame = true};
+    // A frame whose pipelines compile shows the frame before.
+    return PrAppOutput{.wantsFrame = true, .settling = presented == PrStatus_Pending};
 }
 
 void event(void* context, PrAppWindow*, const PrAppEvent* e) {
@@ -324,7 +330,7 @@ bool start(void* context, PrApp* app) {
     scenesOpen(w.shaper, w.resources);
     w.scenes = allScenes(&w.sceneCount);
     w.scene = w.first >= 1 && w.first <= w.sceneCount ? w.first - 1 : 0;
-    w.list = prDrawListCreate();
+    w.recorder = prDrawRecorderCreate();
 
     PrAppWindowDesc desc{
         .title = "Prax Draw",
@@ -348,9 +354,10 @@ void appEvent(void* context, PrApp*, const PrAppEvent* e) {
 // Frees what start composed, in reverse, whether or not it finished.
 void shutdown(void* context, PrApp*) {
     Window& w = *static_cast<Window*>(context);
+    prDrawPictureRelease(w.picture);
     closeDevice(w);
     prAppWindowDestroy(w.window);
-    prDrawListRelease(w.list);
+    prDrawRecorderDestroy(w.recorder);
     if (w.shaper != nullptr)
         scenesClose();
     prTextShaperDestroy(w.shaper);

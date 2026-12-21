@@ -56,6 +56,18 @@ class SpeedTest(unittest.TestCase):
             self.assertRegex(output.getvalue(), r"\n\s+other\s+300\s+50\s+%s\s" % multiple.replace(".", "\\."))
             self.assertIn("x: the engine's %s" % measure, output.getvalue())
 
+    def test_engines_on_devices_compare_on_time_and_rasterized_rows_count_their_images(self):
+        row = {"name": "scene", "time": 4, "rasterized": 0, "counts": {"time": dict(counts(400), time=4.0)}}
+        run = results([row])
+        run["engines"]["walked"] = [dict(row, rasterized=3, counts={"time": dict(counts(800), time=2.0)})]
+        run["engines"]["gpu"] = [dict(row, counts={"time": dict(counts(40), time=1.0, gpu=0.5)})]
+        output = io.StringIO()
+        with redirect_stdout(output):
+            speed.print_engines(run)
+        self.assertRegex(output.getvalue(), r"\n\s+walked\s+800\s+200\s+2\.00\s+2ms\s+3\n")
+        self.assertRegex(output.getvalue(), r"\n\s+gpu\s+40\s+10\s+0\.25t\s+1ms")
+        self.assertIn("raster:", output.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

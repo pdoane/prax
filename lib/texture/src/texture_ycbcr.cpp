@@ -35,6 +35,7 @@ struct ResolveArguments {
     uint32_t planes;
     uint32_t _pad[3];
 };
+static_assert(kTextureYcbcrShadersUniformBytes == 0 || sizeof(ResolveArguments) == kTextureYcbcrShadersUniformBytes);
 
 // Returns the pipeline that renders into targets of `format`, made the first time that one is resolved into.
 PrGpuPipeline pipelineFor(TextureYcbcrResolver& r, PrGpuFormat format) {

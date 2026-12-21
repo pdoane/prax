@@ -45,7 +45,17 @@ struct CssCounterStyles {
     RawArray<CssCounterStyle> styles;
     RawArray<CssCounterStyleStorage> storage;      // by index of `styles`
     const CssCounterStyles* PR_NULLABLE outer;     // null for the document's tree
+
+    // A hash of what the styles hold, which sets that represent some counter differently differ in. A change to the
+    // styles shows in it whether their rules changed in place or were replaced, at any address.
+    uint64_t hash;
 };
+
+// Sets `*out` to the integer that the value at `node` of `run`, a descriptor's, gives, clamped to the range of an
+// int32_t, and returns true, or returns false if it gives none. The value is an integer, or a calculation, which
+// computes as an <integer> does in `context` (css-values-4/#calc-computed-value), with no element, as a rule has none:
+// rounded, NaN censored to 0. A calculation relative to the viewport, which a rule has none of, gives none.
+bool cssDescriptorInteger(CssValueRun run, const CssValueNode* node, const CssStyleContext& context, int32_t* out);
 
 // Resolves the counter styles that the `count` @counter-style rules `rules` define, in cascade order, into `out`, in
 // place of what it held. A rule that defines no style, because its symbols are too few for its system, it extends with

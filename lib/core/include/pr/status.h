@@ -29,6 +29,7 @@ enum {
     PrStatus_Io,                // reading or writing outside the process failed
     PrStatus_Lost,              // what the object depends on is gone for good, such as a GPU device that was removed
     PrStatus_Cancelled,         // the caller withdrew the request before it finished
+    PrStatus_Pending,           // work that the call needs, such as a compilation, is under way; call again later
     PrStatus_Count,
 };
 typedef uint8_t PrStatus;

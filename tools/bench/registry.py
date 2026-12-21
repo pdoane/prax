@@ -14,6 +14,7 @@ import os
 
 from tools.bench import common
 from tools.bench import engine
+from tools.bench import webgpu_compile
 
 CSS = os.path.join(common.ROOT, "third_party", "css")
 FONTS = os.path.join(common.ROOT, "third_party", "fonts")
@@ -179,6 +180,14 @@ BENCHES = [
           sources=[os.path.join(common.ROOT, "tools", "bench", "limits_bench.cpp")]),
     Bench("draw", "draw_features' drawings recorded and rendered",
           ["draw_bench"], fetch=["fonts"], run=engine.draw, options=engine.draw_options),
+    Bench("draw-plan", "draw_features' drawings planned by lib/draw's planner and rendered by its GPU executor",
+          ["draw_plan_bench"], fetch=["fonts"], run=engine.draw_plan, options=engine.draw_plan_options,
+          sources=[os.path.join(common.ROOT, "tools", "bench", "draw_plan_bench.cpp")]),
+    Bench("draw-pages", "the real pages' scenes recorded and rendered",
+          ["draw_bench"], fetch=["pages", "fonts"], run=engine.draw_pages, options=engine.draw_pages_options),
+    Bench("webgpu-compile", "lib/draw's GPU programs compiled for a frame on WebGPU, in headless Chrome",
+          ["draw_bench"], fetch=["pages", "fonts"], run=webgpu_compile.run, options=webgpu_compile.options,
+          sources=[webgpu_compile.PAGE]),
     Bench("js", "scripts in lib/js",
           ["js_bench"], run=engine.js, options=engine.js_options,
           sources=[os.path.join(common.ROOT, "tools", "bench", "js_bench.cpp")] + engine.js_scripts()),

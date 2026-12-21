@@ -2,8 +2,8 @@
 //
 // main() runs the platform's application. Its callbacks create the window and what it shows: Studio's text editor
 // (pr/text_editor.h) under a menu bar of its commands, and a status line. They also create what the window renders
-// with: the GPU device, a texture cache for SVG and bitmap glyphs such as emoji, the layout tree and compositor, the UI
-// context and the kit.
+// with: the GPU device, a texture cache for color glyphs such as emoji, the layout tree and compositor, the UI context
+// and the kit.
 //
 // Usage: merge old new
 //        merge base left right result
@@ -35,7 +35,8 @@
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
 #include "pr/draw_glyph.h"
-#include "pr/draw_list.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
@@ -59,7 +60,6 @@
 #include "pr/resource_select.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
-#include "pr/svg_glyph.h"
 #include "pr/syntax.h"
 #include "pr/syntax_select.h"
 #include "pr/task.h"
@@ -94,7 +94,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
 };
 
 // The merge and everything main composes for its window. `pool` creates the GPU device, so that the window shows before
@@ -118,9 +118,9 @@ struct MergeApp {
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
     PrTextureCache* textures = nullptr;
-    PrDrawGlyphDecoder* glyphs = nullptr;
+    PrDrawGlyphDecoderSet* glyphs = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     Gpu gpu;
@@ -333,7 +333,7 @@ void fail(MergeApp& m, PrStringView message) {
 // Detaches the texture cache from the device, then destroys the device and every object created on it.
 void closeGpu(MergeApp& m) {
     prTextureCacheSetDevice(m.textures, nullptr);
-    prDrawPresenterDestroy(m.gpu.presenter);
+    prDrawDisplayPresenterDestroy(m.gpu.presenter);
     prDrawDisplayDestroy(m.gpu.display);
     prDrawRendererDestroy(m.gpu.renderer);
     prGpuDeviceDestroy(m.gpu.device);
@@ -370,21 +370,22 @@ bool openGpu(MergeApp& m) {
         return true;
     if (gpu.renderer == nullptr) {
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-        options.glyphDecoder = m.glyphs;
-        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+        options.glyphDecoders = m.glyphs;
+        PrStatus created = prDrawRendererCreateForDevice(gpu.device, &options, &gpu.renderer);
+        if (created != PrStatus_Ok) {
             fail(m, "the GPU device has no renderer");
             return false;
         }
         gpu.display = prDrawDisplayCreate(gpu.device);
         prTextureCacheSetDevice(m.textures, gpu.device);
     }
-    PrDrawPresenterDesc desc{
+    PrDrawDisplayPresenterDesc desc{
         .renderer = gpu.renderer,
         .display = gpu.display,
         .surface = prAppWindowSurface(m.window),
         .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
     };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrStatus status = prDrawDisplayPresenterCreate(&desc, &gpu.presenter);
     if (status == PrStatus_NotSupported)
         fail(m, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -399,7 +400,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (!openGpu(m))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(m.gpu.presenter);
+    prDrawDisplayPresenterWait(m.gpu.presenter);
     prTextureCacheSetTime(m.textures, f->time);
     prKitSetStudioPalette(m.kit, f->preferences.colorScheme);
     m.extent = f->extent;
@@ -408,20 +409,25 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (afterLayout(m))
         prUiRequestFrame(m.ui);
     float ratio = f->display.pixelRatio;
-    prDrawListClear(m.list);
-    PrColor16 canvas = prLayoutCompositorPlay(m.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), m.list);
-    PrDrawPresentDesc present{
-        .list = m.list,
+    PrDrawPlay play{};
+    PrColor16 canvas = prLayoutCompositorPlay(m.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), m.player, &play);
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(m.gpu.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(m.gpu.presenter, &present);
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(m.textures);
     PrAppOutput output = prUiOutput(m.ui);
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(m.textures));
+    // A frame whose pipelines compile shows the frame before, and the window asks for another.
+    if (presented == PrStatus_Pending) {
+        output.wantsFrame = true;
+        output.settling = true;
+    }
     return output;
 }
 
@@ -443,9 +449,9 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
-    PrDrawPresenter* presenter = static_cast<MergeApp*>(context)->gpu.presenter;
+    PrDrawDisplayPresenter* presenter = static_cast<MergeApp*>(context)->gpu.presenter;
     if (presenter != nullptr)
-        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -491,7 +497,11 @@ bool start(void* context, PrApp* app) {
     m.textures = prTextureCacheCreate(&texturesDesc);
     // The program decodes every format that Prax has.
     m.images = m.compress != nullptr ? prImageCodecSetCreateDefault(m.compress) : nullptr;
-    m.glyphs = prSvgGlyphDecoderCreate(m.images, m.compress, m.textures);
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(m.compress, m.textures),
+        prDrawGlyphBitmapCreate(m.images, m.textures),
+    };
+    m.glyphs = prDrawGlyphDecoderSetCreate(decoders, 2);
     // The text is set in Noto Sans Mono. Everything else uses the system's fonts.
     m.fonts = prFontSetCreate(nullptr);
     const PrFontBundle bundles[] = {PrFontBundle_NotoMono};
@@ -508,7 +518,7 @@ bool start(void* context, PrApp* app) {
     // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
     PrLayoutCompositorDesc compositorDesc{.clock = m.clock, .canvasFilled = true};
     m.compositor = prLayoutCompositorCreate(&compositorDesc);
-    m.list = prDrawListCreate();
+    m.player = prLayoutPlayerCreate();
     PrUiDesc contextDesc{.tree = m.tree, .compositor = m.compositor};
     m.ui = prUiCreate(&contextDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, m.fonts);
@@ -568,13 +578,13 @@ void shutdown(void* context, PrApp*) {
     prUiDestroy(m.ui);
     prAppWindowDestroy(m.window);
     m.window = nullptr;
-    prDrawListRelease(m.list);
+    prLayoutPlayerDestroy(m.player);
     prLayoutCompositorDestroy(m.compositor);
     prLayoutTreeDestroy(m.tree);
     prTextShaperDestroy(m.shaper);
     prFontSetDestroy(m.fonts);
     prFontSystemDestroy(m.system);
-    prDrawGlyphDecoderDestroy(m.glyphs);
+    prDrawGlyphDecoderSetDestroy(m.glyphs);
     prTextureCacheDestroy(m.textures);
     prImageCodecSetDestroy(m.images);
     prTaskPoolDestroy(m.pool);

@@ -2951,11 +2951,11 @@ TEST_CASE("a chart names its categories by their values, and shows one's values 
     }
     // The drawing holds the plot's marks, drawn at the plot's laid out width, and a frame with nothing new keeps it.
     PrLayoutContent drawn = prLayoutNodeContent(f.tree, drawing);
-    REQUIRE(drawn.kind == PrLayoutContentKind_DrawList);
-    PrRect marks = prDrawListBounds(drawn.list);
+    REQUIRE(drawn.kind == PrLayoutContentKind_Picture);
+    PrRect marks = prDrawPictureFacts(drawn.picture).bounds;
     CHECK(marks.right - marks.left > 500);
     f.frame();
-    CHECK(prLayoutNodeContent(f.tree, drawing).list == drawn.list);
+    CHECK(prLayoutNodeContent(f.tree, drawing).picture == drawn.picture);
 
     // The keys move along the categories while the plot has focus, each the active one in turn.
     f.key(PrAppKey_Tab);

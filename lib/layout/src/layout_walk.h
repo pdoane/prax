@@ -76,22 +76,6 @@ constexpr uint32_t kPaintRun = 32;
 // ---------------------------------------------------------------------------------------------------------------------
 // Geometry
 
-// A box's transform, resolved for its reference box (css-transforms-1/#transform-box), with the perspective of its
-// parent (css-transforms-2/#perspective-property).
-struct LayoutResolvedTransform {
-    PrMatrix4 matrix;               // relative to the origin
-    PrLayoutVec origin;             // relative to the top left of the border box
-    float originZ;                  // in pixels
-    PrVec2 reference;               // the extent of the reference box, in pixels
-    float perspective;              // the parent's distance to the eye in pixels, or 0 for none
-    bool backfaceHidden;            // the box is hidden while its plane shows its back (prDMatrix4ShowsBack)
-
-    // The parent's perspective origin, relative to the top left of the box's border box with the parent unscrolled, and
-    // the parent if it is a scroll container whose offset moves the box against that origin, or kPrLayoutNodeNone.
-    PrLayoutVec perspectiveOrigin;
-    LayoutNodeIndex scroller;
-};
-
 // Returns the transform of the box `node`, whose fragment is `fragment`.
 LayoutResolvedTransform layoutNodeTransform(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragment* fragment);
 
@@ -172,6 +156,11 @@ inline bool layoutNodeInlinePaintsWhole(const LayoutTree* tree, LayoutNodeIndex 
 // Returns true if an inline box that paints whole, around `node` and inside its container, holds `node` among its
 // pieces.
 bool layoutInOwningInline(const LayoutTree* tree, LayoutNodeIndex node);
+
+// Returns what the walk clips the content of the container box `fragment` at `offset` to as it enters it: its padding
+// box if it is a scroll container, which `scrolls` says, and otherwise its overflow clip edge, without limit in an axis
+// that it does not clip, cut by its clip rectangle if it has one.
+PrLayoutRect layoutContainerRect(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset, bool* scrolls);
 
 // Appends to `out` the containers that something in the piece `at` of a container (layoutNodeContainer) paints in,
 // outermost first, each with the piece of its box: the viewport's content, as kLayoutContainerViewport, and the boxes
@@ -444,25 +433,12 @@ struct LayoutWalk {
     // clip rectangle if it has one. Returns how far its content moves.
     PrLayoutVec push(const LayoutFragment* fragment, PrLayoutVec offset) {
         PrLayoutVec scroll = kLayoutVecZero;
-        if (layoutFragmentScrolls(tree, fragment)) {
-            PrLayoutRect padding = layoutPaddingBox(tree, fragment, offset);
-            scroll = visitor.pushScroll(fragment, padding, layoutFragmentScroll(tree, fragment));
-        } else {
-            PrLayoutRect padding = layoutOverflowClipEdge(tree, fragment, offset);
-            LayoutClips clips = layoutFragmentClips(tree, fragment);
-            if (!clips.x) {
-                padding.left = layoutUnit(-kLayoutClipUnbounded.raw);
-                padding.right = kLayoutClipUnbounded;
-            }
-            if (!clips.y) {
-                padding.top = layoutUnit(-kLayoutClipUnbounded.raw);
-                padding.bottom = kLayoutClipUnbounded;
-            }
-            if (layoutFragmentClipped(tree, fragment))
-                padding = layoutRectIntersect(
-                    padding, layoutClipRect(tree, fragment->node, layoutRectAt(offset, fragment->extent)));
-            visitor.pushClip(fragment, padding);
-        }
+        bool scrolls = false;
+        PrLayoutRect rect = layoutContainerRect(tree, fragment, offset, &scrolls);
+        if (scrolls)
+            scroll = visitor.pushScroll(fragment, rect, layoutFragmentScroll(tree, fragment));
+        else
+            visitor.pushClip(fragment, rect);
         uint32_t piece = layoutCacheSplitOf(tree->cache, fragment->node, fragment);
         containers.push(LayoutWalkContainer{LayoutContainerAt{fragment->node, piece}, scroll});
         return scroll;
@@ -771,21 +747,26 @@ struct LayoutWalk {
             }
         }
         // A list of more than kPaintRun boxes paints in runs, unless its context is split, where each piece paints only
-        // some of a run's boxes. Each run starts in the containers that the list's painting starts in.
+        // some of a run's boxes. The boxes of a run paint in one piece of one container, whose chain the run starts in,
+        // so that a run holds no container's clip or region but its boxes' own.
         bool runs = list.count > kPaintRun && !split;
+        const LayoutContainerAt* containersOf = runs ? layoutStackingContainers(tree, context) : nullptr;
         LayoutPhase phase = negative ? LayoutPhase_ListBelow : LayoutPhase_List;
         for (uint32_t start = first; start < end;) {
-            uint32_t stop = runs ? runStop(list.boxes, start, end) : end;
+            uint32_t stop = runs ? runStop(list.boxes, containersOf, start, end) : end;
             const LayoutStackedBox* boxes = list.boxes + start;
             uint32_t count = stop - start;
+            PrLayoutVec at = origin;
             if (runs) {
-                enterChain(around, base, origin, reference);
-                if (visitor.replayEntries(context, phase, boxes, count, origin, reference)) {
+                chain.clear();
+                layoutContainerChain(tree, containersOf[start], chain);
+                at = origin + enterChain(chain, base, origin, reference);
+                if (visitor.replayEntries(context, phase, boxes, count, at, reference)) {
                     start = stop;
                     continue;
                 }
             }
-            bool run = runs && visitor.enterEntries(context, phase, boxes, count, origin, reference);
+            bool run = runs && visitor.enterEntries(context, phase, boxes, count, at, reference);
             for (uint32_t i = start; i < stop; ++i)
                 paintEntry(list.boxes[i].node, base, origin, reference, split ? context : kPrLayoutNodeNone, piece);
             if (run)
@@ -797,11 +778,20 @@ struct LayoutWalk {
         base.reset();
     }
 
-    // Returns the end, before `end`, of the run of a list's boxes that starts at `start`. A run ends after at least a
-    // quarter of kPaintRun boxes at a box whose node's hash ends a run (one box in kPaintRun), or at twice kPaintRun
-    // boxes. Inserting or removing a box therefore changes only the runs around it.
-    static uint32_t runStop(const LayoutStackedBox* boxes, uint32_t start, uint32_t end) {
+    // Returns where the box `node` of a list is placed, and the container that it paints in.
+    LayoutPositioned entryPositioned(LayoutNodeIndex node) const {
+        return layoutIsInlineBox(tree, node) ? layoutNodePositioned(tree, node) : layoutBoxPositioned(tree, node);
+    }
+
+    // Returns the end, before `end`, of the run of a list's boxes that starts at `start`, whose containers are
+    // `containersOf` (layoutStackingContainers). A run ends before a box that paints in another container or piece than
+    // its first box, after at least a quarter of kPaintRun boxes at a box whose node's hash ends a run (one box in
+    // kPaintRun), or at twice kPaintRun boxes. Inserting or removing a box therefore changes only the runs around it.
+    static uint32_t runStop(const LayoutStackedBox* boxes, const LayoutContainerAt* containersOf, uint32_t start,
+            uint32_t end) {
         for (uint32_t i = start; i < end; ++i) {
+            if (!(containersOf[i] == containersOf[start]))
+                return i;
             uint32_t length = i + 1 - start;
             bool ends = length >= kPaintRun / 4 && (boxes[i].node * 0x9e3779b9u) % kPaintRun == 0;
             if (ends || length == 2 * kPaintRun)
@@ -852,7 +842,7 @@ struct LayoutWalk {
             if (placement.parent == kPrLayoutNodeNone)
                 return false;
         }
-        LayoutPositioned positioned = inlineBox ? layoutNodePositioned(tree, node) : layoutBoxPositioned(tree, node);
+        LayoutPositioned positioned = entryPositioned(node);
         chain.clear();
         layoutContainerChain(tree, LayoutContainerAt{positioned.container, positioned.containerPiece}, chain);
         PrLayoutVec moved = enterChain(chain, base, origin, reference);

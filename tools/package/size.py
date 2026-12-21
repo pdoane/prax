@@ -1,6 +1,7 @@
 """The bytes that lib/intl, with the lib/locale and lib/unicode that it reads, and lib/charset add to a program, by what
 they hold; and beside them, on macOS, ICU's: the data of the platform's ICU and the code of libicucore, which the
-intl comparison measures lib/intl against (compare/intl.py)."""
+intl comparison measures lib/intl against (compare/intl.py). Also the bytes of the draw size clients
+(tools/bench/draw_size), linked programs that draw with lib/draw."""
 
 import ctypes
 import glob
@@ -184,3 +185,31 @@ def report(build, icu):
               "Standard's encodings, some of which extend others. Its data that the libraries have no counterpart of, "
               "%d KB, is left out: transliteration, rule-based number formats, dictionaries, character names, "
               "StringPrep, confusables, locale matching, and the converters of other charsets." % (theirs[None] // 1024))
+
+
+def stripped_size(path, scratch):
+    """Returns the bytes of the program at `path` without its symbols: of a copy under `scratch` that the platform's
+    strip strips, or of the program itself where there is no strip, as on Windows, whose symbols are in the PDB."""
+    if dev.WINDOWS or not dev.has("strip"):
+        return os.path.getsize(path)
+    copy = os.path.join(scratch, os.path.basename(path))
+    dev.run(["strip", "-o", copy, path])
+    return os.path.getsize(copy)
+
+
+def draw_report(directory):
+    """Prints the bytes of each draw size client that tools/bench/draw_size built in its build directory `directory`
+    and what each adds to the empty program, which is built and linked as they are and has nothing of lib/draw."""
+    clients = {}
+    with open(os.path.join(directory, "draw_size_clients.txt"), encoding="utf-8") as f:
+        for line in f:
+            name, path = line.rstrip("\n").split(" ", 1)
+            clients[name] = path
+    scratch = os.path.join(directory, "stripped")
+    os.makedirs(scratch, exist_ok=True)
+    sizes = {name: (os.path.getsize(path), stripped_size(path, scratch)) for name, path in clients.items()}
+    empty = sizes["empty"]
+    print("%-10s %12s %12s %12s %12s" % ("client", "file", "stripped", "file added", "stripped added"))
+    for name, (file, stripped) in sizes.items():
+        print("%-10s %12s %12s %12s %12s" % (name, "{:,}".format(file), "{:,}".format(stripped),
+                                             "{:,}".format(file - empty[0]), "{:,}".format(stripped - empty[1])))

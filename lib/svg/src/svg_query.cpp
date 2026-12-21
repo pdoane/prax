@@ -17,15 +17,16 @@ namespace {
 // in.
 constexpr float kStrokeTolerance = 0.01f;
 
-// Returns a drawer for a query, which records nothing. It owns a scratch path and a list, which queryDrawerEnd frees.
-SvgDrawer queryDrawer(const SvgTree* tree, PrVec2 viewport, const SvgRootView* PR_NULLABLE view, SvgTiles* tiles) {
+// Returns a drawer for a query, which keeps nothing that it records. It owns a scratch path and a recorder, which
+// queryDrawerEnd frees.
+SvgDrawer queryDrawer(const SvgTree* tree, PrVec2 viewport, const SvgRootView* PR_NULLABLE view, SvgPictures* pictures) {
     SvgDrawer d{
         .tree = tree,
-        .list = prDrawListCreate(),
+        .recorder = svgRecorderBegin(pictures),
         .viewport = viewport,
         .scratch = prPathCreate(),
         .space = prAffine2Identity(),
-        .tiles = tiles,
+        .pictures = pictures,
     };
     d.host.view = view;
     return d;
@@ -33,8 +34,8 @@ SvgDrawer queryDrawer(const SvgTree* tree, PrVec2 viewport, const SvgRootView* P
 
 void queryDrawerEnd(SvgDrawer& d) {
     prPathDestroy(d.scratch);
-    prDrawListRelease(d.list);
-    d.tiles->tiles.reset();
+    prDrawRecorderDestroy(d.recorder);
+    svgPicturesReset(d.pictures);
 }
 
 bool rectHolds(PrRect rect, PrVec2 point) {
@@ -187,7 +188,7 @@ bool clipHolds(SvgDrawer& d, SvgNodeIndex index, PrVec2 point) {
     if (effects.clip == SvgClipKind_Url) {
         if (svgEffectCycles(d, effects.clipPath))
             return true;
-        SvgDrawer inner = svgEffectDrawer(d, effects.clipPath, d.list);
+        SvgDrawer inner = svgEffectDrawer(d, effects.clipPath, d.recorder);
         return svgClipContains(inner.tree, effects.clipPath, svgEffectBounds(d, index, 0), d.viewport, point);
     }
     PrPath* path = prPathCreate();
@@ -528,7 +529,7 @@ bool addClip(SvgDrawer& d, SvgNodeIndex index, PrAffine2 toTree, PrPathPolyline*
     if (effects.clip == SvgClipKind_Url) {
         if (svgEffectCycles(d, effects.clipPath))
             return false;
-        SvgDrawer inner = svgEffectDrawer(d, effects.clipPath, d.list);
+        SvgDrawer inner = svgEffectDrawer(d, effects.clipPath, d.recorder);
         const SvgClipPath& clip = inner.tree->resources.data[effects.clipPath].clipPath;
         PrRect box = svgEffectBounds(d, index, 0);
         // A clip path in objectBoundingBox units on a box with no width or height clips everything away.
@@ -632,8 +633,8 @@ uint32_t svgTreeHitTest(const SvgTree* tree, PrVec2 viewport, const SvgRootView*
         CssPresentationSvgHit* PR_NULLABLE out, uint32_t capacity) {
     if (tree->nodes.count == 0)
         return 0;
-    SvgTiles tiles{};
-    Hitter h{.d = queryDrawer(tree, viewport, view, &tiles), .point = point};
+    SvgPictures pictures{};
+    Hitter h{.d = queryDrawer(tree, viewport, view, &pictures), .point = point};
     hitNode(h, 0);
     queryDrawerEnd(h.d);
     uint32_t count = h.hits.count;
@@ -645,8 +646,8 @@ uint32_t svgTreeHitTest(const SvgTree* tree, PrVec2 viewport, const SvgRootView*
 
 void svgNodeHitArea(const SvgTree* tree, PrVec2 viewport, SvgNodeIndex index, const PrDomElement* element,
         PrPathPolyline* out) {
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, viewport, nullptr, &pictures);
     RawArray<SvgNodeIndex> path;
     pathTo(tree, index, &path);
     bool reached = path.count != 0 && path.data[0] == 0;
@@ -708,8 +709,8 @@ bool svgClipContains(const SvgTree* tree, SvgResourceIndex index, PrRect box, Pr
     // A clip path in objectBoundingBox units on a box with no width or height clips everything away.
     if (clip.content == kSvgNodeNone || (clip.boundingBox && !(prRectWidth(box) > 0 && prRectHeight(box) > 0)))
         return false;
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, viewport, nullptr, &pictures);
     PrAffine2 space;
     if (clip.boundingBox)
         space = prAffine2Concat(prAffine2Scale(PrVec2{prRectWidth(box), prRectHeight(box)}),
@@ -717,7 +718,7 @@ bool svgClipContains(const SvgTree* tree, SvgResourceIndex index, PrRect box, Pr
     else
         space = prAffine2Identity();
     space = prAffine2Concat(svgOriginTransformMatrix(clip.transform, viewport), space);
-    SvgDrawer inner = svgEffectDrawer(d, index, d.list);
+    SvgDrawer inner = svgEffectDrawer(d, index, d.recorder);
     PrVec2 local{};
     bool holds = inside(space, point, &local) && silhouetteHolds(inner, clip.content, local);
     queryDrawerEnd(d);
@@ -725,8 +726,8 @@ bool svgClipContains(const SvgTree* tree, SvgResourceIndex index, PrRect box, Pr
 }
 
 bool svgNodePlace(const SvgTree* tree, PrVec2 viewport, SvgNodeIndex index, SvgPlace* out) {
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, viewport, nullptr, &pictures);
     RawArray<SvgNodeIndex> path;
     pathTo(tree, index, &path);
     bool drawn = path.count != 0 && path.data[0] == 0;
@@ -774,8 +775,8 @@ bool svgNodePlace(const SvgTree* tree, PrVec2 viewport, SvgNodeIndex index, SvgP
 }
 
 PrRect svgNodeBox(const SvgTree* tree, const SvgPlace& place, SvgNodeIndex index, PrSvgBoundingBoxOptions options) {
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &pictures);
     d.space = place.toTree;
     PrRect box{};
     SvgBoundsFlags parts = SvgBoundsFlags((options.stroke ? SvgBoundsFlag_Stroke : 0) |
@@ -789,8 +790,8 @@ PrRect svgNodeBox(const SvgTree* tree, const SvgPlace& place, SvgNodeIndex index
 }
 
 bool svgShapeFillContains(const SvgTree* tree, const SvgPlace& place, SvgNodeIndex index, PrVec2 point) {
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &pictures);
     const SvgNode& node = tree->nodes.data[index];
     bool holds = fillHolds(d, node, point, node.fillRule);
     queryDrawerEnd(d);
@@ -798,8 +799,8 @@ bool svgShapeFillContains(const SvgTree* tree, const SvgPlace& place, SvgNodeInd
 }
 
 bool svgShapeStrokeContains(const SvgTree* tree, const SvgPlace& place, SvgNodeIndex index, PrVec2 point) {
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &pictures);
     d.space = place.toTree;
     bool holds = strokeHolds(d, tree->nodes.data[index], point);
     queryDrawerEnd(d);
@@ -807,16 +808,16 @@ bool svgShapeStrokeContains(const SvgTree* tree, const SvgPlace& place, SvgNodeI
 }
 
 float svgShapeTotalLength(const SvgTree* tree, const SvgPlace& place, SvgNodeIndex index) {
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &pictures);
     float length = svgShapeLength(d, tree->nodes.data[index]);
     queryDrawerEnd(d);
     return length;
 }
 
 bool svgShapePointAtLength(const SvgTree* tree, const SvgPlace& place, SvgNodeIndex index, float distance, PrVec2* out) {
-    SvgTiles tiles{};
-    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &tiles);
+    SvgPictures pictures{};
+    SvgDrawer d = queryDrawer(tree, place.viewport, nullptr, &pictures);
     PrPath* path = prPathCreate();
     svgShapePath(d, tree->nodes.data[index], path);
     PrPathMeasure* measure = prPathMeasureCreate();

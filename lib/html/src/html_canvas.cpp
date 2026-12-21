@@ -7,6 +7,7 @@
 #include "pr/alloc.h"
 #include "pr/ascii.h"
 #include "pr/base64.h"
+#include "pr/draw.h"
 #include "pr/image.h"
 #include "pr/locale.h"
 #include "pr/mem.h"
@@ -69,15 +70,34 @@ bool textSourceOf(void* PR_NULLABLE data, PrCanvasTextSource* out) {
     return true;
 }
 
-// Shows the canvas's bitmap as the content of its element: the context's presentation, which the element's painter
-// draws at its revision, or nothing for a canvas without a context.
+// Draws the bitmap that a canvas's texture holds over the rectangle from the origin to `extent` (PrLayoutPaintFn). The
+// texture is the painter's context, which the painter shares.
+void paintBitmap(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
+    const PrTexture* texture = static_cast<const PrTexture*>(context);
+    PrTextureView view{};
+    prTextureView(texture, &view);
+    PrRect texels{0, 0, float(view.extent.x), float(view.extent.y)};
+    PrRect shown{0, 0, extent.x, extent.y};
+    PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, texels, 0), shown, PrDrawSampling_Linear);
+    prDrawShape(recorder, prDrawGeometryRect(shown), PrDrawPaint{.color = PR_COLOR16(1, 1, 1, 1), .brush = &brush});
+}
+
+// Shows the canvas's bitmap as the content of its element: the texture that the context presents, which the element's
+// painter draws at its revision, or nothing for a canvas without a context.
 void showCanvas(HtmlCanvas* canvas) {
     DomElementState* state = domElementState(canvas->element);
     prLayoutPainterRelease(state->vector);
     state->vector = PrLayoutPainter{};
     if (canvas->context != nullptr) {
-        PrCanvasPresentation presentation = prCanvasPresent(canvas->context, PrDrawSampling_Linear);
-        state->vector = presentation.painter;
+        PrCanvasPresentation presentation = prCanvasPresent(canvas->context);
+        if (presentation.texture != nullptr) {
+            state->vector = PrLayoutPainter{
+                .context = const_cast<PrTexture*>(presentation.texture),
+                .paint = paintBitmap,
+                .retain = [](void* PR_NULLABLE texture) { prTextureRetain(static_cast<const PrTexture*>(texture)); },
+                .release = [](void* PR_NULLABLE texture) { prTextureRelease(static_cast<const PrTexture*>(texture)); },
+            };
+        }
         state->vectorRevision = presentation.revision;
     }
     if (domIsConnected(canvas->element))
@@ -113,6 +133,8 @@ PrCanvas* htmlCanvasCreateContext2D(HtmlCanvas* canvas, const PrCanvasSettings& 
         .settings = settings,
         .renderer = window != nullptr ? window->renderer : nullptr,
         .textures = window != nullptr ? window->textures : nullptr,
+        .rasterizer = window != nullptr ? window->rasterizer : nullptr,
+        .rasterizerTextures = window != nullptr ? window->rasterizerTextures : nullptr,
         .element = canvas->element,
         .changed = queueCanvas,
         .changedContext = canvas,

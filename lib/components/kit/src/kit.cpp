@@ -489,6 +489,13 @@ float kitControlHeight(PrKitControlSize size) {
     }
 }
 
+PrDrawRecorder* kitRecorderBegin(PrKit& kit) {
+    if (kit.recorder == nullptr)
+        kit.recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(kit.recorder);
+    return kit.recorder;
+}
+
 } // namespace pr_impl
 
 using namespace pr_impl;
@@ -508,10 +515,13 @@ void prKitDestroy(PrKit* PR_NULLABLE kit) {
     for (PrTextFont* font : kit->fonts)
         prTextFontRelease(font);
     prPathCacheDestroy(kit->paths);
+    prDrawRecorderDestroy(kit->recorder);
     prMemoryFree(kit);
 }
 
 void prKitSetTextures(PrKit* kit, PrTextureCache* PR_NULLABLE textures) {
+    if (textures != kit->textures)
+        ++kit->texturesChanges;
     kit->textures = textures;
     prLayoutTreeSetTextures(kit->tree, textures);
 }

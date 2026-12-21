@@ -765,6 +765,7 @@ struct SimdScalar {
         return x > y ? x : y; });
     }
     static PR_FORCE_INLINE VF32 sqrtF32(VF32 a) { return map<float>(a, [](float x) { return prF32Sqrt(x); }); }
+    static PR_FORCE_INLINE VF32 floorF32(VF32 a) { return map<float>(a, [](float x) { return prF32Floor(x); }); }
 
     static PR_FORCE_INLINE VF32 convertI32ToF32(V32 a) {
         VF32 out;

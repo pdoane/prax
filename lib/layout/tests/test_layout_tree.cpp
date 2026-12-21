@@ -1,6 +1,5 @@
-#include "pr/draw_cpu.h"
-#include "pr/draw_list.h"
-#include "pr/draw_renderer.h"
+#include "pr/draw_items.h"
+#include "pr/draw_picture.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_compositor.h"
 #include "pr/layout_query.h"
@@ -71,10 +70,8 @@ PrLayoutBoxStyle perspectiveBox() {
 
 // Returns the number of projected groups in the tree's painting.
 uint32_t projectedGroups(PrLayoutTree* tree) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
-    PrRawString dump = prDrawListDump(list);
-    prDrawListRelease(list);
+    Painting painted = paintTree(tree);
+    PrRawString dump = prDrawPictureDump(painted.picture);
     uint32_t count = 0;
     PrStringView rest = prRawStringView(&dump);
     for (size_t at = prStringFind(rest, " projection"); at != rest.size; at = prStringFind(rest, " projection")) {
@@ -103,15 +100,13 @@ PrAffine2 hostTarget(void* PR_NULLABLE) {
     return prAffine2Identity();
 }
 
-void hostPresent(void* PR_NULLABLE context, PrDrawList* list, PrColor16) {
+void hostPresent(void* PR_NULLABLE context, const PrDrawPlay* play, PrColor16) {
     Host* host = static_cast<Host*>(context);
     ++host->presented;
     host->pixels.clear();
     host->pixels.resize(20 * 20 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{host->pixels.data(), size_t(20) * 4, {20, 20}};
-    prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8);
-    prDrawRendererDestroy(renderer);
+    harnessRenderPlay(*play, into);
 }
 
 // Adds a compositor's scroll to the offset of the tree that `context` is (PrLayoutScrollFn).
@@ -223,27 +218,26 @@ PrLayoutBoxStyle placedAt(float left, float top, float width, float height) {
 
 // Renders the tree onto `width` by `height` RGBA pixels, at `ratio` pixels per px.
 Array<uint8_t> renderAt(PrLayoutTree* tree, uint32_t width, uint32_t height, float ratio) {
-    PrDrawList* painted = prDrawListCreate();
-    prLayoutTreePaint(tree, painted);
-    PrDrawList* list = prDrawListCreate();
-    prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{ratio, ratio}));
-    prDrawListEmbed(list, painted, PrDVec2{0, 0});
-    prDrawListPopTransform(list);
+    Painting painted = paintTree(tree);
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    PrDrawTransform scale{.affine = prDAffine2FromAffine2(prAffine2Scale(PrVec2{ratio, ratio}))};
+    prDrawPushTransform(recorder, scale);
+    prDrawEmbed(recorder, painted.picture, PrDVec2{0, 0});
+    prDrawPop(recorder);
+    Painting scaled(prDrawRecorderFinish(recorder));
+    prDrawRecorderDestroy(recorder);
     Array<uint8_t> bytes(width * height * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
-    prDrawListRelease(list);
-    prDrawListRelease(painted);
+    REQUIRE(harnessRenderPicture(scaled.picture, into) == PrStatus_Ok);
     return bytes;
 }
 
 const char* const kBlack = "0 0 0 255";
 const char* const kClear = "0 0 0 0";
 
-// A text decoration that a list draws: the y of its center line in the list's space, and whether the list drew glyphs
-// before it.
+// A text decoration that a picture draws: the y of its center line in the root's space, and whether the picture drew
+// glyphs before it.
 struct DrawnDecoration {
     double y;
     float length;
@@ -251,33 +245,19 @@ struct DrawnDecoration {
     bool afterGlyphs;
 };
 
-// Appends the decorations that `list` draws under `transform`, including through the lists it embeds, and sets `glyphs`
-// once it draws glyphs.
-void appendDecorations(const PrDrawList* list, PrDrawTransform transform, bool& glyphs, Array<DrawnDecoration>& out) {
-    Array<PrDrawTransform> stack;
-    stack.push(transform);
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& command = commands[i];
-        const PrDAffine2& t = stack.last().daffine;
-        switch (command.kind) {
-            case PrDrawCommandKind_Embed:
-                appendDecorations(command.embed.list, prDrawTransformMoved(&stack.last(), command.embed.offset), glyphs, out);
-                break;
-            case PrDrawCommandKind_PushTransformAffine2:
-                stack.push(prDrawTransformPush(&stack.last(), &command));
-                break;
-            case PrDrawCommandKind_PopTransform: stack.pop(); break;
-            case PrDrawCommandKind_Glyphs: glyphs = true; break;
-            case PrDrawCommandKind_Decoration: {
-                PrVec2 o = command.decoration->origin;
-                double y = t.b * double(o.x) + t.d * double(o.y) + t.f;
-                out.push(DrawnDecoration{y, command.decoration->length, command.decoration->thickness, glyphs});
-                break;
-            }
-            default: break;
+// Appends the decorations that `picture` draws, including through the pictures it plays, and sets `glyphs` once it
+// draws glyphs.
+void appendDecorations(const PrDrawPicture* picture, bool& glyphs, Array<DrawnDecoration>& out) {
+    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace& space) {
+        if (prDrawItemKind(item) == PrDrawItemKind_Glyphs) {
+            glyphs = true;
+        } else if (prDrawItemKind(item) == PrDrawItemKind_Decoration) {
+            const PrDrawDecoration& decoration = *prDrawItemDecoration(item);
+            const PrDAffine2& t = space.transform;
+            double y = t.b * double(decoration.origin.x) + t.d * double(decoration.origin.y) + t.f;
+            out.push(DrawnDecoration{y, decoration.length, decoration.thickness, glyphs});
         }
-    }
+    });
 }
 
 // An image of opaque red texels whose reads wait until the test completes them.
@@ -314,45 +294,27 @@ struct LaterImage {
     }
 };
 
-// Renders `list` onto `width` by `height` RGBA pixels, on the memory device of the tests' textures.
-Array<uint8_t> renderList(PrDrawList* list, uint32_t width, uint32_t height) {
-    Array<uint8_t> bytes(size_t(width) * height * 4);
-    PrDrawRenderer* renderer = harnessMemoryRenderer();
-    PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
-    return bytes;
-}
-
 // Paints the tree, from the texture cache that it has, and renders the paint onto `width` by `height` RGBA pixels.
 Array<uint8_t> renderPaint(PrLayoutTree* tree, uint32_t width, uint32_t height) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
-    Array<uint8_t> bytes = renderList(list, width, height);
-    prDrawListRelease(list);
+    Painting painted = paintTree(tree);
+    Array<uint8_t> bytes(size_t(width) * height * 4);
+    PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
+    REQUIRE(harnessRenderPicture(painted.picture, into) == PrStatus_Ok);
     return bytes;
 }
 
-// Appends the ids of the lists that `list` draws as image sources, in order, including through the lists it embeds.
-void appendListSources(const PrDrawList* list, Array<uint64_t>& out) {
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& c = commands[i];
-        if (c.kind == PrDrawCommandKind_Embed)
-            appendListSources(c.embed.list, out);
-        else if (c.brush != nullptr && c.brush->kind == PrDrawBrushKind_Image &&
-                c.brush->image.source.kind == PrDrawSourceKind_List)
-            out.push(prDrawListId(c.brush->image.source.list));
-    }
-}
-
-// Paints the tree and returns the ids of the lists that the paint draws as image sources, in order.
+// Paints the tree and returns the ids of the pictures that the paint draws as image sources, in order.
 Array<uint64_t> paintedSources(PrLayoutTree* tree) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
+    Painting painted = paintTree(tree);
     Array<uint64_t> ids;
-    appendListSources(list, ids);
-    prDrawListRelease(list);
+    harnessWalkPicture(painted.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        if (prDrawItemKind(item) != PrDrawItemKind_Shape)
+            return;
+        const PrDrawBrush* brush = prDrawItemBrush(item);
+        if (brush != nullptr && brush->kind == PrDrawBrushKind_Image &&
+                brush->image.source.kind == PrDrawSourceKind_Picture)
+            ids.push(prDrawPictureId(brush->image.source.picture));
+    });
     return ids;
 }
 
@@ -369,14 +331,14 @@ struct CountedPainter {
     PrLayoutPainter painter(bool shares, bool revised) {
         PrLayoutPainter p{};
         p.context = this;
-        p.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+        p.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
             CountedPainter* c = static_cast<CountedPainter*>(context);
             ++c->calls;
             PrColor color = c->revision % 2 == 0 ? PrColor{0, 1, 0, 1} : PrColor{0, 0, 1, 1};
-            prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, {.color = color});
+            prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}), {.color = color});
             const PrTexture* texture = nullptr;
             if (c->image != nullptr)
-                prDrawListRealize(list, c->cache, c->image, prTextureCacheAskEncoded(0), &texture);
+                prDrawRealize(recorder, c->cache, c->image, prTextureCacheAskEncoded(0), &texture);
             prTextureRelease(texture);
         };
         if (shares) {
@@ -500,11 +462,9 @@ PrLayoutStyleIndex textFilled(Fixture& f, const PrLayoutBoxStyle& box, const PrL
 
 // Returns true if the tree's painting masks a group.
 bool masksGroup(PrLayoutTree* tree) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
-    PrRawString dump = prDrawListDump(list);
-    prDrawListRelease(list);
-    bool masks = prStringContains(prRawStringView(&dump), " mask alpha");
+    Painting painted = paintTree(tree);
+    PrRawString dump = prDrawPictureDump(painted.picture);
+    bool masks = prStringContains(prRawStringView(&dump), " mask");
     prRawStringReset(&dump);
     return masks;
 }
@@ -525,8 +485,9 @@ void checkTextClipped(PrByteView clipped, PrByteView plain, uint32_t width, uint
                 ++uncovered;
             if (c[3] < 128)
                 continue;
-            bool isRed = c[0] > 128 && c[1] < 128 && c[2] < 128;
-            bool isBlue = c[0] < 128 && c[1] < 128 && c[2] > 128;
+            // The pixels are premultiplied, so a channel compares with half the alpha.
+            bool isRed = c[0] * 2 > c[3] && c[1] * 2 < c[3] && c[2] * 2 < c[3];
+            bool isBlue = c[0] * 2 < c[3] && c[1] * 2 < c[3] && c[2] * 2 > c[3];
             red += isRed ? 1 : 0;
             blue += isBlue ? 1 : 0;
             if (!isRed && !isBlue)
@@ -549,6 +510,26 @@ PrLayoutBoxStyle placedSquare(PrLayoutPosition position, float left, float top, 
     box.inset[PrRectSide_Left] = prLayoutLengthPx(left);
     box.inset[PrRectSide_Top] = prLayoutLengthPx(top);
     return box;
+}
+
+// Returns the number of pictures that `items` embed, in any of their scopes, that hold borders alone, as a batch of
+// outlines does.
+uint32_t outlineBatches(PrDrawItems items) {
+    uint32_t count = 0;
+    for (PrDrawItem item : items) {
+        if (prDrawItemIsScope(item)) {
+            count += outlineBatches(prDrawItemChildren(item));
+            continue;
+        }
+        if (prDrawItemKind(item) != PrDrawItemKind_Embed)
+            continue;
+        PrDrawItems inner = prDrawPictureItems(prDrawItemEmbed(item)->picture);
+        bool borders = inner.begin() != inner.end();
+        for (PrDrawItem drawn : inner)
+            borders = borders && prDrawItemKind(drawn) == PrDrawItemKind_Border;
+        count += borders ? 1 : outlineBatches(inner);
+    }
+    return count;
 }
 
 } // namespace
@@ -667,16 +648,14 @@ TEST_CASE("a scene's canvas is the root's background over the tree's canvas colo
     CHECK(canvas.a == 1.0f);
     // The canvas covers the viewport past the root's box. An application that filled it gets no fill from the player.
     auto pixel = [&](bool filled) {
-        PrDrawList* list = prDrawListCreate();
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
         PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
         options.canvasFilled = filled;
-        prLayoutScenePlay(scene, list, &options);
+        PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
         Array<uint8_t> bytes(20 * 20 * 4);
-        PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{bytes.data(), size_t(20) * 4, {20, 20}};
-        REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-        prDrawRendererDestroy(renderer);
-        prDrawListRelease(list);
+        REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
+        prLayoutPlayerDestroy(player);
         const uint8_t* p = &bytes[(15 * 20 + 10) * 4];
         return Array<uint8_t>({p[0], p[1], p[2], p[3]});
     };
@@ -709,17 +688,15 @@ TEST_CASE("a box that covers the canvas paints its own background, which the can
     CHECK(canvas.r == 0.0f);
     CHECK(canvas.b == 1.0f);
     // Play the scene over a canvas that the application has filled. The child's background still paints.
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.canvasFilled = true;
-    prLayoutScenePlay(scene, list, &options);
+    PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
     prLayoutSceneRelease(scene);
     Array<uint8_t> bytes(20 * 20 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{bytes.data(), size_t(20) * 4, {20, 20}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
-    prDrawListRelease(list);
+    REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
+    prLayoutPlayerDestroy(player);
     CHECK(pixel(bytes, 20, 10, 15) == "255 0 0 255");
 }
 
@@ -927,17 +904,15 @@ TEST_CASE("a box that only clips scrolls by no offset, the tree's or a player's,
 
     // A player's offset for it moves nothing.
     PrLayoutSceneScroll offset{box, scrollPx(0, 20)};
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = &offset;
     options.scrollCount = 1;
-    prLayoutScenePlay(scene, list, &options);
+    PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
     Array<uint8_t> played(20 * 40 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{played.data(), size_t(20) * 4, {20, 40}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
-    prDrawListRelease(list);
+    REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
+    prLayoutPlayerDestroy(player);
     prLayoutSceneRelease(scene);
     CHECK(pixel(played, 20, 10, 10) == "0 255 0 255");
     CHECK(pixel(played, 20, 10, 30) == "0 0 0 0");
@@ -1236,7 +1211,8 @@ TEST_CASE("a parent's perspective projects a child's 3D transform, which paints 
     CHECK(pixel(pixels, 40, 2, 1) == "255 0 0 255");
     CHECK(pixel(pixels, 40, 2, 20) == "255 0 0 255");
     CHECK(pixel(pixels, 40, 36, 20) == "0 0 0 0");
-    CHECK(pixel(pixels, 40, 30, 2) == "0 0 0 0");
+    // Above the far side's top edge, which slopes past the pixel, as little as the edge's antialiasing covers.
+    CHECK(pixels[(2 * 40 + 30) * 4 + 3] < 16);
     // Hit testing follows the projection: the far side is not hit where it no longer reaches.
     CHECK(f.hit(PrVec2{30, 20}) == child);
     CHECK(f.hit(PrVec2{36, 20}) == parent);
@@ -1414,13 +1390,19 @@ TEST_CASE("a compositor's 3D transform plays through its layer's projection, wit
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.effects = &effect;
     options.effectCount = 1;
-    PrDrawList* list = prDrawListCreate();
-    prLayoutScenePlay(scene, list, &options);
-    PrRawString dump = prDrawListDump(list);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    prDrawPlayRecord(recorder, &play);
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    PrRawString dump = prDrawPictureDump(picture);
     PrStringView text = prRawStringView(&dump);
     CHECK(prStringContains(text, " projection"));
     prRawStringReset(&dump);
-    prDrawListRelease(list);
+    prDrawPictureRelease(picture);
+    prDrawRecorderDestroy(recorder);
+    prLayoutPlayerDestroy(player);
     prLayoutSceneRelease(scene);
 }
 
@@ -1441,6 +1423,57 @@ TEST_CASE("hit testing follows a transform that changes without a layout") {
     f.layout(px(100, 100));
     CHECK(f.hit(PrVec2{45, 10}) == moved);
     CHECK(f.hit(PrVec2{10, 10}) != moved);
+}
+
+TEST_CASE("a play gives a layer its transform and projection, so a change of them records nothing") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutEffectStyle near = perspective(40);
+    PrLayoutNode parent = f.element(root, perspectiveBox(), nullptr, &near);
+    PrLayoutDecorationStyle red = background(PrColor{1, 0, 0, 1});
+    PrLayoutEffectStyle card = prLayoutEffectStyleDefault();
+    card.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{10, 0}));
+    PrLayoutNode child = f.element(parent, square(), &red, &card);
+    auto paint = [&]() {
+        f.layout(px(40, 40));
+        Array<uint8_t> pixels = render(f.tree, 40, 40);
+        CHECK(verified(f.tree));
+        return pixels;
+    };
+    Array<uint8_t> pixels = paint();
+    CHECK(pixel(pixels, 40, 5, 20) == "0 0 0 0");
+    CHECK(pixel(pixels, 40, 15, 20) == "255 0 0 255");
+
+    // Another translation, a turn that the parent's perspective projects, and a translation again each record nothing.
+    card.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{-20, 0}));
+    prLayoutNodeSetStyle(f.tree, child, f.style(square(), &red, &card));
+    pixels = paint();
+    CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
+    CHECK(pixel(pixels, 40, 15, 20) == "255 0 0 255");
+    CHECK(pixel(pixels, 40, 25, 20) == "0 0 0 0");
+    card.transform = turned(0.5235988f);
+    prLayoutNodeSetStyle(f.tree, child, f.style(square(), &red, &card));
+    pixels = paint();
+    CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
+    CHECK(projectedGroups(f.tree) == 1);
+    CHECK(pixel(pixels, 40, 2, 20) == "255 0 0 255");
+    CHECK(pixel(pixels, 40, 36, 20) == "0 0 0 0");
+    card.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{0, 10}));
+    prLayoutNodeSetStyle(f.tree, child, f.style(square(), &red, &card));
+    pixels = paint();
+    CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
+    CHECK(projectedGroups(f.tree) == 0);
+    CHECK(pixel(pixels, 40, 36, 5) == "0 0 0 0");
+    CHECK(pixel(pixels, 40, 36, 15) == "255 0 0 255");
+
+    // A change of the parent's perspective records nothing either.
+    card.transform = turned(0.5235988f);
+    prLayoutNodeSetStyle(f.tree, child, f.style(square(), &red, &card));
+    paint();
+    PrLayoutEffectStyle far = perspective(400);
+    prLayoutNodeSetStyle(f.tree, parent, f.style(perspectiveBox(), nullptr, &far));
+    paint();
+    CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
 }
 
 TEST_CASE("painting draws the canvas, backgrounds, borders and opacity") {
@@ -1737,7 +1770,7 @@ TEST_CASE("a replaced box's content fits its content box as object-fit says, and
     PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 10, 10);
     prLayoutNodeSetContent(f.tree, filled, &red);
     prLayoutNodeSetContent(f.tree, fitted, &red);
-    prDrawListRelease(red.list);
+    prDrawPictureRelease(red.picture);
     f.layout(px(40, 40));
     Array<uint8_t> pixels = render(f.tree, 40, 40);
     // Fill stretches the content over the box; contain keeps its ratio, centered.
@@ -1750,8 +1783,8 @@ TEST_CASE("a replaced box's content fits its content box as object-fit says, and
     // New content records again and lays out nothing.
     PrLayoutContent blue = solid(PrColor{0, 0, 1, 1}, 10, 10);
     prLayoutNodeSetContent(f.tree, filled, &blue);
-    prDrawListRelease(blue.list);
-    CHECK(prLayoutNodeContent(f.tree, filled).list == blue.list);
+    prDrawPictureRelease(blue.picture);
+    CHECK(prLayoutNodeContent(f.tree, filled).picture == blue.picture);
     f.layout(px(40, 40));
     CHECK(prLayoutTreeStats(f.tree).blocksLaidOut == 0);
     pixels = render(f.tree, 40, 40);
@@ -2100,7 +2133,7 @@ TEST_CASE("text with color glyphs masks a background that text clips, since its 
     CHECK(verified(f.tree));
 }
 
-TEST_CASE("a paint leaves out an image whose texture is pending, and is recorded again only once the texture arrives") {
+TEST_CASE("a paint draws the texture of an image that is pending, which draws the image once it arrives") {
     Fixture f;
     PrTextureCache* cache = harnessTextureCacheCreate(harnessMemoryDevice());
     prLayoutTreeSetTextures(f.tree, cache);
@@ -2140,12 +2173,12 @@ TEST_CASE("a paint leaves out an image whose texture is pending, and is recorded
     CHECK(later.waiting.count() == reads);
     CHECK(verified(f.tree));
 
-    // The recordings that wait are not compared with what the arrived texture draws.
+    // The texture holds what arrives, which the recordings draw without being recorded again.
     later.arrive();
     CHECK(verified(f.tree));
     pixels = renderPaint(f.tree, 8, 8);
     CHECK(!prLayoutTreePaintsPending(f.tree));
-    CHECK(prLayoutTreeStats(f.tree).layersRecorded != 0);
+    CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
     CHECK(pixel(pixels, 8, 1, 1) == "255 0 0 255");
     CHECK(pixel(pixels, 8, 1, 5) == "255 0 0 255");
     CHECK(pixel(pixels, 8, 5, 1) == "0 0 0 0");
@@ -2159,7 +2192,7 @@ TEST_CASE("a paint leaves out an image whose texture is pending, and is recorded
     prTextureCacheDestroy(cache);
 }
 
-TEST_CASE("a painter whose drawing awaits a texture is painted again once the texture arrives") {
+TEST_CASE("a painter whose drawing awaits a texture draws it once it arrives, without being painted again") {
     Fixture f;
     PrTextureCache* cache = harnessTextureCacheCreate(harnessMemoryDevice());
     prLayoutTreeSetTextures(f.tree, cache);
@@ -2178,19 +2211,19 @@ TEST_CASE("a painter whose drawing awaits a texture is painted again once the te
     } painter{cache, image};
     PrLayoutContent content{};
     content.kind = PrLayoutContentKind_Painter;
-    content.painter.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+    content.painter.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
         Painter& p = *static_cast<Painter*>(context);
         ++p.calls;
         const PrTexture* texture = nullptr;
-        PrTextureCacheState state = prDrawListRealize(list, p.cache, p.image, prTextureCacheAskEncoded(0), &texture);
-        // The cache holds the texture until the list does.
+        PrTextureCacheState state = prDrawRealize(recorder, p.cache, p.image, prTextureCacheAskEncoded(0), &texture);
+        // The cache holds the texture until the picture does.
         prTextureRelease(texture);
-        if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
+        if (state == PrTextureCacheState_Failed)
             return;
         PrRect rect{0, 0, extent.x, extent.y};
         PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0), rect,
             PrDrawSampling_Nearest);
-        prDrawListRect(list, rect, {.brush = &brush});
+        prDrawShape(recorder, prDrawGeometryRect(rect), {.brush = &brush});
     };
     content.painter.context = &painter;
     prLayoutNodeSetContent(f.tree, node, &content);
@@ -2205,15 +2238,13 @@ TEST_CASE("a painter whose drawing awaits a texture is painted again once the te
     CHECK(painter.calls == 1);
     CHECK(prLayoutTreePaintsPending(f.tree));
 
+    // The texture draws what arrives, so the recording stays.
     later.arrive();
-    CHECK(prLayoutTreeTexturesStale(f.tree));
+    CHECK(!prLayoutTreeTexturesStale(f.tree));
     pixels = renderPaint(f.tree, 8, 8);
-    CHECK(painter.calls == 2);
+    CHECK(painter.calls == 1);
     CHECK(!prLayoutTreePaintsPending(f.tree));
     CHECK(pixel(pixels, 8, 1, 1) == "255 0 0 255");
-    // The whole drawing is kept.
-    renderPaint(f.tree, 8, 8);
-    CHECK(painter.calls == 2);
     prLayoutTreeSetTextures(f.tree, nullptr);
     prTextureSourceRelease(image);
     prTextureCacheDestroy(cache);
@@ -2277,8 +2308,7 @@ TEST_CASE("a paint holds the source of each image that it draws, and so keeps th
     // The test keeps its reference to the background's image, to count the image's references.
     prTextureSourceRelease(content);
     f.layout(px(8, 8));
-    PrDrawList* kept = prDrawListCreate();
-    prLayoutTreePaint(f.tree, kept);
+    const PrDrawPicture* kept = prLayoutTreePaint(f.tree);
     CHECK(prTextureCacheInfo(cache).textures == 2);
 
     // The tree lets go of the content's image and of the box with the background, and its next paints draw neither.
@@ -2295,14 +2325,16 @@ TEST_CASE("a paint holds the source of each image that it draws, and so keeps th
 
     // The kept paint still holds the content's image, so the trims did not evict its texture, and it draws both images.
     CHECK(prTextureCacheInfo(cache).textures == 2);
-    Array<uint8_t> pixels = renderList(kept, 8, 8);
+    Array<uint8_t> pixels(8 * 8 * 4);
+    PrPixels keptInto{pixels.data(), size_t(8) * 4, {8, 8}};
+    REQUIRE(harnessRenderPicture(kept, keptInto) == PrStatus_Ok);
     CHECK(pixel(pixels, 8, 1, 1) == "255 0 0 255");
     CHECK(pixel(pixels, 8, 1, 5) == "0 0 255 255");
 
     // Freeing the kept paint lets go of both images' textures, which the cache forgets at its next trim. Only the cache
     // then holds the content's image.
     uint32_t held = prTextureSourceReferences(backdrop);
-    prDrawListRelease(kept);
+    prDrawPictureRelease(kept);
     prTextureCacheTrim(cache);
     prTextureCacheTrim(cache);
     CHECK(prTextureSourceReferences(backdrop) < held);
@@ -2405,9 +2437,9 @@ TEST_CASE("only the boxes on the way to an outline lead to it, and a stacking co
     CHECK(leads(second));
     CHECK(!leads(plain));
     CHECK(!leads(inner));
-    // Both outlines, on one line, are in the root's chunk, in one segment of outlines.
-    const LayoutPaintChunk& chunk = t->paint.chunks.data[t->paint.byNode.data[layoutNodeIndex(t, root)]];
-    CHECK(chunk.outlines.count == 1);
+    // Both outlines, on one line, are in the root's chunk, in one batch of outlines.
+    const LayoutPaintChunk& chunk = *t->paint.byNode.data[layoutNodeIndex(t, root)];
+    CHECK(outlineBatches(prDrawPictureItems(chunk.content)) == 1);
     CHECK(verified(f.tree));
 
     // An outline set later leads its ancestors to it.
@@ -2782,7 +2814,7 @@ TEST_CASE("an inline replaced box with effects paints whole, as a layer of its o
     prLayoutNodeSetNaturalSize(f.tree, image, natural(10, 10));
     PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 10, 10);
     prLayoutNodeSetContent(f.tree, image, &red);
-    prDrawListRelease(red.list);
+    prDrawPictureRelease(red.picture);
     f.layout(px(40, 40));
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
     CHECK(prLayoutSceneHasLayer(scene, image));
@@ -2808,11 +2840,11 @@ TEST_CASE("a painter draws a replaced box's content for its content box's size, 
     } painted;
     PrLayoutContent content{};
     content.kind = PrLayoutContentKind_Painter;
-    content.painter.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+    content.painter.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
         Painted* p = static_cast<Painted*>(context);
         ++p->calls;
         p->extent = extent;
-        prDrawListRect(list, PrRect{0, 0, extent.x / 2, extent.y}, {.color = PrColor{0, 1, 0, 1}});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x / 2, extent.y}), {.color = PrColor{0, 1, 0, 1}});
     };
     content.painter.context = &painted;
     prLayoutNodeSetContent(f.tree, node, &content);
@@ -2854,11 +2886,11 @@ TEST_CASE("a painter whose revision changes draws again where the tree draws it,
     } animated;
     PrLayoutPainter painter{};
     painter.context = &animated;
-    painter.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
+    painter.paint = [](void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder) {
         Animated* a = static_cast<Animated*>(context);
         ++a->calls;
         PrColor color = a->revision % 2 == 0 ? PrColor{0, 1, 0, 1} : PrColor{0, 0, 1, 1};
-        prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, {.color = color});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}), {.color = color});
     };
     painter.revision = [](void* PR_NULLABLE context) { return static_cast<Animated*>(context)->revision; };
     PrLayoutBoxStyle box = block();
@@ -3025,7 +3057,7 @@ TEST_CASE("a background's painter draws again from another texture cache, or onc
     prTextureCacheDestroy(cache);
 }
 
-TEST_CASE("a background's painter whose drawing awaits a texture, or that does not share its context, is not kept") {
+TEST_CASE("a background's painter whose drawing awaits a texture is kept, and one that does not share its context is not") {
     // The painters outlive the tree, which releases their contexts as it is destroyed.
     CountedPainter awaiting;
     CountedPainter unshared;
@@ -3044,19 +3076,17 @@ TEST_CASE("a background's painter whose drawing awaits a texture, or that does n
     paintedSources(f.tree);
     CHECK(awaiting.calls == 1);
     CHECK(unshared.calls == 1);
+    CHECK(prLayoutTreePaintsPending(f.tree));
     prLayoutTreeRepaint(f.tree);
     paintedSources(f.tree);
-    CHECK(awaiting.calls == 2);
+    CHECK(awaiting.calls == 1);
     CHECK(unshared.calls == 2);
 
-    // Once the texture has arrived, the whole drawing is kept.
+    // The drawing draws the texture as it arrives, and is not recorded again.
     later.arrive();
     paintedSources(f.tree);
-    CHECK(awaiting.calls == 3);
-    prLayoutTreeRepaint(f.tree);
-    paintedSources(f.tree);
-    CHECK(awaiting.calls == 3);
-    CHECK(unshared.calls == 4);
+    CHECK(awaiting.calls == 1);
+    CHECK(!prLayoutTreePaintsPending(f.tree));
     prLayoutTreeSetTextures(f.tree, nullptr);
     prTextureSourceRelease(awaiting.image);
     prTextureCacheDestroy(cache);
@@ -3097,12 +3127,10 @@ TEST_CASE("text decoration lines cross the text of a box and its inline content,
     atomic.display = PrLayoutDisplay_InlineBlock;
     f.text(f.element(line, atomic), "World");
     f.layout(px(400, 100));
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(f.tree, list);
+    Painting painted = paintTree(f.tree);
     bool glyphs = false;
     Array<DrawnDecoration> drawn;
-    appendDecorations(list, prDrawTransformFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), glyphs, drawn);
-    prDrawListRelease(list);
+    appendDecorations(painted.picture, glyphs, drawn);
     // The inline box's text has an underline before its glyphs, below the baseline, and a line through after them,
     // above it. The inline-block's text has none.
     REQUIRE(drawn.count() == 2);
@@ -3122,7 +3150,7 @@ TEST_CASE("size containment gives a painter that measures its contained block si
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
     PrLayoutContent content{};
     content.kind = PrLayoutContentKind_Painter;
-    content.painter.paint = [](void* PR_NULLABLE, PrVec2, PrDrawList*) {};
+    content.painter.paint = [](void* PR_NULLABLE, PrVec2, PrDrawRecorder*) {};
     content.painter.measure = [](void* PR_NULLABLE, float inlineSize) { return 2000 / inlineSize; };
     PrLayoutNode nodes[2];
     for (int i = 0; i < 2; ++i) {
@@ -3142,6 +3170,43 @@ TEST_CASE("size containment gives a painter that measures its contained block si
     CHECK(prRectHeight(f.bounds(nodes[1])) == 30);
 }
 
+TEST_CASE("a change of a box's text decoration lines records again the text of the blocks in its flow") {
+    // The text is in a block inside the decorated box, whose recording is cached apart from the box's own. An atomic
+    // inline's text takes no lines from the box, and keeps its recording.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode box = f.element(root, block());
+    PrLayoutNode inner = f.element(box, block());
+    f.text(inner, "Hello");
+    PrLayoutBoxStyle atomic = prLayoutBoxStyleDefault();
+    atomic.display = PrLayoutDisplay_InlineBlock;
+    f.text(f.element(inner, atomic), "World");
+    f.layout(px(400, 100));
+    paintTree(f.tree);
+    CHECK(verified(f.tree));
+    PrLayoutDecorationStyle decorated = prLayoutDecorationStyleDefault();
+    decorated.textDecorationLine = PrLayoutTextDecorationLine_Underline;
+    decorated.textDecorationColor = PR_COLOR16(1, 0, 0, 1);
+    prLayoutNodeSetStyle(f.tree, box, f.style(block(), &decorated));
+    f.layout(px(400, 100));
+    Painting underlined = paintTree(f.tree);
+    CHECK(verified(f.tree));
+    bool glyphs = false;
+    Array<DrawnDecoration> drawn;
+    appendDecorations(underlined.picture, glyphs, drawn);
+    CHECK(drawn.count() == 1);
+    // Another color, and then no lines.
+    decorated.textDecorationColor = PR_COLOR16(0, 0, 1, 1);
+    prLayoutNodeSetStyle(f.tree, box, f.style(block(), &decorated));
+    f.layout(px(400, 100));
+    paintTree(f.tree);
+    CHECK(verified(f.tree));
+    prLayoutNodeSetStyle(f.tree, box, f.style(block()));
+    f.layout(px(400, 100));
+    paintTree(f.tree);
+    CHECK(verified(f.tree));
+}
+
 TEST_CASE("a painter that measures fills the inline size and takes the block size that it measures there") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
@@ -3152,8 +3217,8 @@ TEST_CASE("a painter that measures fills the inline size and takes the block siz
     } measured;
     PrLayoutContent content{};
     content.kind = PrLayoutContentKind_Painter;
-    content.painter.paint = [](void* PR_NULLABLE, PrVec2 extent, PrDrawList* list) {
-        prDrawListRect(list, PrRect{0, 0, extent.x, extent.y}, {.color = PrColor{0, 1, 0, 1}});
+    content.painter.paint = [](void* PR_NULLABLE, PrVec2 extent, PrDrawRecorder* recorder) {
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}), {.color = PrColor{0, 1, 0, 1}});
     };
     content.painter.measure = [](void* PR_NULLABLE context, float inlineSize) {
         Measured* m = static_cast<Measured*>(context);
@@ -3513,10 +3578,10 @@ TEST_CASE("a painter draws another root in a replaced box's content, and draws a
     } host{f.tree, hosted, 0};
     PrLayoutContent content{};
     content.kind = PrLayoutContentKind_Painter;
-    content.painter.paint = [](void* PR_NULLABLE context, PrVec2, PrDrawList* list) {
+    content.painter.paint = [](void* PR_NULLABLE context, PrVec2, PrDrawRecorder* recorder) {
         Host* h = static_cast<Host*>(context);
         ++h->calls;
-        prLayoutNodeDraw(h->tree, h->root, list);
+        prLayoutNodeDraw(h->tree, h->root, recorder);
     };
     content.painter.context = &host;
     prLayoutNodeSetContent(f.tree, node, &content);
@@ -3663,17 +3728,15 @@ TEST_CASE("a scene scrolls a container's content as it plays, and a scroll recor
     CHECK(scrolls[1].node == s);
     CHECK(scrolls[1].offset == scrollPx(0, 30));
     PrLayoutSceneScroll offset{s, PrLayoutScrollVec{}};
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = &offset;
     options.scrollCount = 1;
-    prLayoutScenePlay(scene, list, &options);
+    PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
     Array<uint8_t> played(20 * 40 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{played.data(), size_t(20) * 4, {20, 40}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
-    prDrawListRelease(list);
+    REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
+    prLayoutPlayerDestroy(player);
     prLayoutSceneRelease(scene);
     CHECK(pixel(played, 20, 10, 10) == "255 0 0 255");
 }
@@ -3825,6 +3888,61 @@ TEST_CASE("a user's scroll passes a scroll container that takes no pointer, exce
     CHECK(prLayoutSceneScrollerAt(scene, px(5, 5), nullptr, 0) == container);
     CHECK(prLayoutSceneScrollerAt(scene, px(5, 30), nullptr, 0) == kPrLayoutNodeNone);
     prLayoutSceneRelease(scene);
+}
+
+TEST_CASE("a box that takes the pointer is recorded again when the scroll container it is in starts taking it") {
+    // A positioned box, whose recording is cached apart from the container's, or which has a layer of its own, takes
+    // the pointer in a scroll container that does not. A user's scroll over the box starts in the container until the
+    // container takes the pointer itself, which changes nothing of the box.
+    bool layer = false;
+    SUBCASE("in a part") {}
+    SUBCASE("in a layer") {
+        layer = true;
+    }
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutColorStyle none = prLayoutColorStyleDefault();
+    none.pointerEvents = PrLayoutPointerEvents_None;
+    PrLayoutColorStyle takes = prLayoutColorStyleDefault();
+    PrLayoutBoxStyle scroller = block(40);
+    scroller.overflowY = PrLayoutOverflow_Auto;
+    scroller.position = PrLayoutPosition_Relative;
+    auto record = [&](const PrLayoutBoxStyle& box, const PrLayoutColorStyle& color) {
+        PrLayoutStyle style = prLayoutStyleDefault();
+        style.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(f.tree, &box);
+        style.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &color);
+        return prLayoutStyleIntern(f.tree, &style);
+    };
+    PrLayoutNode container = prLayoutNodeCreateElement(f.tree, root, record(scroller, none));
+    PrLayoutBoxStyle placed = block(10);
+    placed.position = PrLayoutPosition_Absolute;
+    placed.width = prLayoutLengthPx(10);
+    PrLayoutStyle box = prLayoutStyleRecord(f.tree, record(placed, takes));
+    PrLayoutEffectStyle layered = prLayoutEffectStyleDefault();
+    layered.layer = layer;
+    box.groups[PrLayoutGroup_Effect] = prLayoutEffectStyleIntern(f.tree, &layered);
+    prLayoutNodeCreateElement(f.tree, container, prLayoutStyleIntern(f.tree, &box));
+    prLayoutNodeCreateElement(f.tree, container, record(block(100), none));
+    f.element(root, block(1000));
+    f.layout(px(100, 100));
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    CHECK(prLayoutSceneScrollerAt(scene, px(5, 5), nullptr, 0) == container);
+    CHECK(prLayoutSceneScrollerAt(scene, px(50, 30), nullptr, 0) == kPrLayoutNodeNone);
+    prLayoutSceneRelease(scene);
+    CHECK(verified(f.tree));
+    prLayoutNodeSetStyle(f.tree, container, record(scroller, takes));
+    f.layout(px(100, 100));
+    scene = prLayoutTreeScene(f.tree);
+    CHECK(prLayoutSceneScrollerAt(scene, px(50, 30), nullptr, 0) == container);
+    prLayoutSceneRelease(scene);
+    CHECK(verified(f.tree));
+    prLayoutNodeSetStyle(f.tree, container, record(scroller, none));
+    f.layout(px(100, 100));
+    scene = prLayoutTreeScene(f.tree);
+    CHECK(prLayoutSceneScrollerAt(scene, px(5, 5), nullptr, 0) == container);
+    CHECK(prLayoutSceneScrollerAt(scene, px(50, 30), nullptr, 0) == kPrLayoutNodeNone);
+    prLayoutSceneRelease(scene);
+    CHECK(verified(f.tree));
 }
 
 TEST_CASE("a box with inline-size containment shrink-wraps to its contained size or characters, not its content") {
@@ -4308,7 +4426,8 @@ TEST_CASE("a paint keeps the recordings of the boxes with layers of their own wh
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 1);
     CHECK(pixel(pixels, 40, 5, 15) == "0 255 0 255");
 
-    // Opacity applies around the recording, and records nothing again.
+    // Opacity applies around the recording, by a value of the layer's key that the play gives, and records nothing
+    // again.
     PrLayoutEffectStyle most = prLayoutEffectStyleDefault();
     most.opacity = 0.75f;
     prLayoutNodeSetStyle(f.tree, faded, f.style(block(10), &red, &most));
@@ -4577,7 +4696,7 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
     PrLayoutCompositorDesc desc{
         .context = &host,
         .clock = &host.clock,
-        .present = [](void* PR_NULLABLE, PrDrawList*, PrColor16) {},
+        .present = [](void* PR_NULLABLE, const PrDrawPlay*, PrColor16) {},
         .target = hostTarget,
         .interval = 1,
     };
@@ -5085,14 +5204,12 @@ TEST_CASE("a window of a longer content scrolls over all of it, and what it lays
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = &offset;
     options.scrollCount = 1;
-    PrDrawList* list = prDrawListCreate();
-    prLayoutScenePlay(scene, list, &options);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    PrDrawPlay play = prLayoutScenePlay(scene, player, &options);
     Array<uint8_t> played(20 * 40 * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{played.data(), size_t(20) * 4, {20, 40}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
-    prDrawListRelease(list);
+    REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
+    prLayoutPlayerDestroy(player);
     prLayoutSceneRelease(scene);
     CHECK(pixel(played, 20, 10, 5) == "255 0 0 255");
     CHECK(pixel(played, 20, 10, 15) == "0 255 0 255");
@@ -5320,6 +5437,38 @@ TEST_CASE("a scroll container's size from its content adds the room of its scrol
     f.layout(px(400, 601));
     CHECK(prLayoutVecToPx(scrollInfo(f, a).extent) == PrVec2{115, 20});
     CHECK(verified(f.tree));
+}
+
+TEST_CASE("a scroll container whose scrollbar goes in a later layout measures its content again without the room") {
+    // A box that shrinks to fit shows a vertical scrollbar while its content overflows it, and its width adds the room.
+    // Layouts that lay out nothing come between, and then the content comes to fit, in a layout that lays the box out
+    // once. That layout gives up the scrollbar, and the box's width gives up its room.
+    Fixture f;
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_Room);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle shrinks = block(20);
+    shrinks.width = prLayoutLengthFitContent();
+    shrinks.overflowY = PrLayoutOverflow_Auto;
+    PrLayoutNode a = f.element(root, shrinks);
+    PrLayoutBoxStyle content = block(30);
+    content.width = prLayoutLengthPx(100);
+    PrLayoutNode inside = f.element(a, content);
+    f.layout(px(400, 600));
+    CHECK(prLayoutVecToPx(scrollInfo(f, a).extent) == PrVec2{115, 20});
+    CHECK(verified(f.tree));
+    for (uint32_t idle = 0; idle < 3; ++idle) {
+        f.layout(px(400, 600));
+        content.height = prLayoutLengthPx(10);
+        prLayoutNodeSetStyle(f.tree, inside, f.style(content));
+        f.layout(px(400, 600));
+        CHECK(prLayoutVecToPx(scrollInfo(f, a).extent) == PrVec2{100, 20});
+        CHECK(verified(f.tree));
+        content.height = prLayoutLengthPx(30);
+        prLayoutNodeSetStyle(f.tree, inside, f.style(content));
+        f.layout(px(400, 600));
+        CHECK(prLayoutVecToPx(scrollInfo(f, a).extent) == PrVec2{115, 20});
+        CHECK(verified(f.tree));
+    }
 }
 
 TEST_CASE("a scroll container whose content comes to fit it exactly gives up the scrollbars it had") {
@@ -6073,7 +6222,7 @@ TEST_CASE("replaced content fills its content box's snapped edges") {
     PrLayoutNode image = replaced(f, root, placedAt(10.25f, 0.5f, 10, 4), natural(10, 4));
     PrLayoutContent content = solid(PrColor{0, 0, 0, 1}, 10, 4);
     prLayoutNodeSetContent(f.tree, image, &content);
-    prDrawListRelease(content.list);
+    prDrawPictureRelease(content.picture);
     f.layout(px(40, 10));
     Array<uint8_t> pixels = render(f.tree, 40, 10);
     CHECK(verified(f.tree));
@@ -6116,28 +6265,20 @@ TEST_CASE("a replaced element draws its clone of a path, scaled from the view bo
     REQUIRE(kept.path.partCount == 1);
     CHECK(prPathId(kept.path.parts[0].path) == id);
     f.layout(px(100, 100));
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(f.tree, list);
+    Painting painted = paintTree(f.tree);
     // The path is drawn once, stroked, under a transform that scales its view box to the box's 48 px.
     uint32_t paths = 0;
     PrAffine2 scale{};
-    auto walk = [&](auto&& walkList, const PrDrawList* at) -> void {
-        const PrDrawCommand* commands = prDrawListCommands(at);
-        for (uint32_t i = 0; i < prDrawListCommandCount(at); ++i) {
-            const PrDrawCommand& c = commands[i];
-            if (c.kind == PrDrawCommandKind_Embed)
-                walkList(walkList, c.embed.list);
-            else if (c.kind == PrDrawCommandKind_PushTransformAffine2)
-                scale = prAffine2FromDAffine2(c.affine);
-            else if (c.kind == PrDrawCommandKind_Path)
-                ++paths;
-        }
-    };
-    walk(walk, list);
+    harnessWalkPicture(painted.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        if (prDrawItemKind(item) == PrDrawItemKind_Transform)
+            scale = prAffine2FromDAffine2(prDrawItemTransform(item)->affine);
+        else if (prDrawItemKind(item) == PrDrawItemKind_Shape &&
+                prDrawItemGeometry(item).kind == PrDrawGeometryKind_Path)
+            ++paths;
+    });
     CHECK(paths == 1);
     CHECK(scale.a == doctest::Approx(2));
     CHECK(scale.d == doctest::Approx(2));
-    prDrawListRelease(list);
     CHECK(verified(f.tree));
 }
 

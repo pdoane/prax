@@ -1,7 +1,7 @@
 #include "pr/forma_chart.h"
 
 #include "pr/bit_cast.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/path.h"
@@ -126,7 +126,7 @@ float middleOf(const Plot& plot, uint32_t category, uint32_t count) {
 
 // Records the bars of each category, `thick` px each, side by side, or one stack, each with a rounded end away from
 // zero, the parts of a stack apart by a gap.
-void drawBars(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, const Plot& plot, float thick,
+void drawBars(PrDrawRecorder* recorder, const PrFormaChart& chart, const Axis& axis, const Plot& plot, float thick,
         const PrFormaColors& c) {
     uint32_t count = chart.categoryCount;
     float band = plot.size.x / float(count);
@@ -161,7 +161,7 @@ void drawBars(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, con
                     shape.corners[up ? PrRectCorner_TopLeft : PrRectCorner_BottomLeft] = round;
                     shape.corners[up ? PrRectCorner_TopRight : PrRectCorner_BottomRight] = round;
                 }
-                prDrawListCornerRect(list, shape, fillOf(seriesColor(c, chart.series[k])));
+                prDrawShape(recorder, prDrawGeometryCornerRect(shape), fillOf(seriesColor(c, chart.series[k])));
             }
         }
     }
@@ -169,7 +169,8 @@ void drawBars(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, con
 
 // Records the line of each series, and its wash for an area, down to zero or to the line of the series before it in a
 // stack.
-void drawLines(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, const Plot& plot, const PrFormaColors& c) {
+void drawLines(PrDrawRecorder* recorder, const PrFormaChart& chart, const Axis& axis, const Plot& plot,
+        const PrFormaColors& c) {
     uint32_t count = chart.categoryCount;
     PrDrawStroke stroke = prDrawStrokeDefault();
     stroke.shape.width = kLine;
@@ -195,19 +196,19 @@ void drawLines(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, co
             }
             prPathClose(wash);
             float shown = chart.stacked ? kWash * 2 : kWash;
-            prDrawListPath(list, wash, PrPathFillRule_NonZero, fillOf(formaFade(color, shown)));
+            prDrawShape(recorder, prDrawGeometryPath(wash, PrPathFillRule_NonZero), fillOf(formaFade(color, shown)));
             prPathDestroy(wash);
         }
         PrDrawPaint paint = fillOf(color);
         paint.stroke = &stroke;
-        prDrawListPath(list, path, PrPathFillRule_NonZero, paint);
+        prDrawShape(recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), paint);
     }
     prPathDestroy(path);
 }
 
 // Records the plot: a line across it at each tick, the one at zero a step stronger, the marks of the values, and at the
 // active category, a wash behind its bars, or a line down the plot with a point on each line.
-void drawPlot(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, const Plot& plot, float thick,
+void drawPlot(PrDrawRecorder* recorder, const PrFormaChart& chart, const Axis& axis, const Plot& plot, float thick,
         const PrFormaColors& c) {
     uint32_t count = chart.categoryCount;
     float band = plot.size.x / float(count);
@@ -216,7 +217,7 @@ void drawPlot(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, con
         PrRect wash = spanOf(plot, float(plot.active) * band, band, 0, plot.size.y);
         PrCorner round{.radii = PrVec2{kBarEnd, kBarEnd}, .shape = 1};
         PrCornerRect shape{.rect = wash, .corners = {round, round, round, round}};
-        prDrawListCornerRect(list, shape, fillOf(c.hover));
+        prDrawShape(recorder, prDrawGeometryCornerRect(shape), fillOf(c.hover));
     }
     uint32_t steps = uint32_t((axis.hi - axis.lo) / axis.step + 0.5);
     for (uint32_t i = 0; i <= steps; ++i) {
@@ -225,22 +226,23 @@ void drawPlot(PrDrawList* list, const PrFormaChart& chart, const Axis& axis, con
         float y = prF32Floor(placeOf(axis, value, plot.size.y));
         y = y < plot.size.y - 1 ? y : plot.size.y - 1;
         PrRect line{.left = 0, .top = y, .right = plot.size.x, .bottom = y + 1};
-        prDrawListRect(list, line, fillOf(zero ? c.borderStrong : c.border));
+        prDrawShape(recorder, prDrawGeometryRect(line), fillOf(zero ? c.borderStrong : c.border));
     }
     if (bars) {
-        drawBars(list, chart, axis, plot, thick, c);
+        drawBars(recorder, chart, axis, plot, thick, c);
         return;
     }
-    drawLines(list, chart, axis, plot, c);
+    drawLines(recorder, chart, axis, plot, c);
     if (plot.active == UINT32_MAX)
         return;
     float x = middleOf(plot, plot.active, count);
     PrRect cross{.left = x - 0.5f, .top = 0, .right = x + 0.5f, .bottom = plot.size.y};
-    prDrawListRect(list, cross, fillOf(c.borderStrong));
+    prDrawShape(recorder, prDrawGeometryRect(cross), fillOf(c.borderStrong));
     for (uint32_t k = 0; k < chart.seriesCount; ++k) {
         PrVec2 point{x, placeOf(axis, reachOf(chart, k, plot.active), plot.size.y)};
-        prDrawListEllipse(list, point, PrVec2{kDot + kRing, kDot + kRing}, 0, fillOf(c.surface));
-        prDrawListEllipse(list, point, PrVec2{kDot, kDot}, 0, fillOf(seriesColor(c, chart.series[k])));
+        prDrawShape(recorder, prDrawGeometryEllipse(point, PrVec2{kDot + kRing, kDot + kRing}), fillOf(c.surface));
+        PrDrawPaint dot = fillOf(seriesColor(c, chart.series[k]));
+        prDrawShape(recorder, prDrawGeometryEllipse(point, PrVec2{kDot, kDot}), dot);
     }
 }
 
@@ -380,9 +382,9 @@ PrLayoutNode prFormaChart(PrUiBuilder* builder, PrLayoutNode parent, PrFormaChar
     float thick = (band * 0.8f - kGap * float(across - 1)) / float(across);
     thick = thick < kBarMax ? thick : kBarMax;
     thick = thick > 1 ? thick : 1;
-    auto record = [&](PrDrawList* list) {
+    auto record = [&](PrDrawRecorder* recorder) {
         if (drawn.size.x > 0)
-            drawPlot(list, chart, axis, drawn, thick, c);
+            drawPlot(recorder, chart, axis, drawn, thick, c);
     };
     ui.drawing(plot, drawnIdentity(chart, axis, drawn, thick, c), record, 2).absolute().top(0).left(0).sizeFull()
         .pointerEventsNone();

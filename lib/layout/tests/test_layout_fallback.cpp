@@ -160,22 +160,14 @@ void layOut(Fixture& f, const char* text, const char* PR_NULLABLE locale = nullp
     CHECK(verified(f.tree));
 }
 
-// Appends the fonts of the glyph runs that the tree paints, in order, including through the lists it embeds.
-void appendFonts(const PrDrawList* list, Array<const PrFont*>& out) {
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (commands[i].kind == PrDrawCommandKind_Embed)
-            appendFonts(commands[i].embed.list, out);
-        if (commands[i].kind == PrDrawCommandKind_Glyphs)
-            out.push(commands[i].glyphs->font);
-    }
-}
+// Returns the fonts of the glyph runs that the tree paints, in order, including through the pictures it plays.
 Array<const PrFont*> paintedFonts(Fixture& f) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(f.tree, list);
+    Painting painted = paintTree(f.tree);
     Array<const PrFont*> fonts;
-    appendFonts(list, fonts);
-    prDrawListRelease(list);
+    harnessWalkPicture(painted.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        if (prDrawItemKind(item) == PrDrawItemKind_Glyphs)
+            fonts.push(prDrawItemGlyphs(item)->run.font);
+    });
     return fonts;
 }
 

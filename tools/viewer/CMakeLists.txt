@@ -27,8 +27,9 @@ if (APPLE OR WIN32)
         PR_TEX_TESTS_DIR="${PROJECT_SOURCE_DIR}/lib/tex/tests"
         PR_THIRD_PARTY_DIR="${PROJECT_SOURCE_DIR}/third_party"
         PR_VIEWER_CACHE_DIR="${PROJECT_BINARY_DIR}/viewer-cache")
-    target_link_libraries(viewer_documents PUBLIC prax::compress_select prax::image_select prax::texture prax::draw
-                                                  prax::draw_select draw_compare draw_renderers
+    target_link_libraries(viewer_documents PUBLIC prax::compress_select prax::image_select prax::texture
+                                                  prax::draw prax::draw_writer prax::draw_writer_select draw_compare
+                                                  draw_renderers
                                                   suite_render prax::text
                                                   prax::app prax::clock prax::lottie prax::pdf prax::font prax::semantic
                                            PRIVATE capture_fetcher prax::core_cpp
@@ -54,15 +55,14 @@ if (APPLE OR WIN32)
     # The viewer: the documents, rendered by each renderer, beside its controls in Studio Kit.
     add_executable(viewer viewer.cpp ui.cpp)
     target_link_libraries(viewer PRIVATE prax::compress_select prax::image_select prax::gpu_select viewer_documents
-                                         prax::app prax::webview prax::draw
-                                         prax::draw_select
+                                         prax::app prax::webview
+                                         prax::draw prax::draw_display prax::draw_select
                                          prax::app_select
                                          prax::font
                                          prax::font_bundle prax::geom prax::gpu prax::layout
                                          prax::components_kit prax::text prax::ui prax::core_cpp pr_warnings)
     target_link_libraries(viewer PRIVATE prax::text_select)
     target_link_libraries(viewer PRIVATE prax::webview_select)
-    target_link_libraries(viewer PRIVATE prax::draw_fragment)
     target_link_libraries(viewer PRIVATE prax::app_host prax::command prax::net_select)
     target_link_libraries(viewer PRIVATE harness_clock harness_files harness_resources)
 
@@ -70,6 +70,6 @@ if (APPLE OR WIN32)
     add_executable(viewer_tests tests/test_panes.cpp tests/test_pipeline.cpp tests/test_semantics.cpp
                                 tests/test_source_html.cpp tests/test_source_pdf.cpp tests/test_zoom.cpp)
     target_link_libraries(viewer_tests PRIVATE test_main viewer_documents prax::draw prax::core prax::core_cpp
-                                               harness_clock harness_textures pr_warnings)
+                                               harness_clock harness_draw harness_textures pr_warnings)
     pr_add_tests(viewer_tests)
 endif()

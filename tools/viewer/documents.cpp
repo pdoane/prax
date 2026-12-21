@@ -4,7 +4,7 @@
 
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
-#include "pr/draw_select.h"
+#include "pr/draw_writer_select.h"
 #include "pr/file.h"
 #include "pr/font_bundle.h"
 #include "pr/font_hinter.h"
@@ -111,7 +111,7 @@ PrStatus writeDocument(PrDrawWriterBackend format, bool archival, const Rasteriz
     options.archival = archival;
     PrDrawWriter* writer = nullptr;
     Outputs outputs;
-    PrStatus status = prDrawWriterCreate(format, &options, &writer);
+    PrStatus status = prDrawWriterCreateBackend(format, &options, &writer);
     if (status == PrStatus_Ok)
         status = write(writer, &outputs);
     prDrawWriterDestroy(writer);
@@ -368,6 +368,7 @@ PrStatus convert(const Source& input, PrDrawWriterBackend format, const Conversi
             .hinting = read.text.hinting,
             .hinter = hinterOf(read.text.hinting),
             .renderer = rasterizer.renderer,
+            .pages = PageRenderers{rasterizer.renderer, rasterizer.renderer, rasterizer.textures},
             .textures = rasterizer.textures,
         };
         PrStatus status = writeDocument(format, read.archival, rasterizer, out, [&](PrDrawWriter* writer, Outputs* outputs) {
@@ -376,7 +377,9 @@ PrStatus convert(const Source& input, PrDrawWriterBackend format, const Conversi
         prTextShaperDestroy(shaper);
         return status;
     }
-    std::shared_ptr<Loaded> source = load(input, read.text, read.media, rasterizer.renderer, rasterizer.textures);
+    PageRenderers pages{rasterizer.renderer, rasterizer.renderer, rasterizer.textures};
+    std::shared_ptr<Loaded> source =
+        load(input, read.text, read.media, rasterizer.renderer, pages, rasterizer.textures);
     if (source->html == nullptr && source->lottie == nullptr && source->pdf == nullptr) {
         std::fprintf(stderr, "%s: does not load, so it does not convert\n", input.path.string().c_str());
         return PrStatus_InvalidData;
@@ -384,38 +387,43 @@ PrStatus convert(const Source& input, PrDrawWriterBackend format, const Conversi
     // Any other input draws in its viewport until it has loaded with every image it draws, as a pane shows it. A PDF
     // lays out its own pages when it is written, so any viewport will do for it, and US letter paper does.
     PrVec2 viewport = paged ? prLayoutVecToPx(prLayoutPageBoxDefault().extent) : read.viewport;
-    PrDrawList* list = prDrawListCreate();
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    const PrDrawPicture* picture = nullptr;
     PrClockTime deadline = prClockNow(systemClock()) + timeout;
     for (;;) {
         update(*source, read.time);
-        prDrawListClear(list);
-        draw(*source, list, viewport.x, viewport.y, prAppDisplayDefault(), prAppUserPreferencesDefault());
-        if ((loaded(*source) && prDrawListAwaitedCount(list) == 0) || prClockNow(systemClock()) >= deadline)
+        prDrawPictureRelease(picture);
+        prDrawRecorderBegin(recorder);
+        draw(*source, recorder, viewport.x, viewport.y, prAppDisplayDefault(), prAppUserPreferencesDefault());
+        picture = prDrawRecorderFinish(recorder);
+        if ((loaded(*source) && prDrawPictureAwaitedCount(picture) == 0) || prClockNow(systemClock()) >= deadline)
             break;
         if (stop != nullptr && stop->load()) {
-            prDrawListRelease(list);
+            prDrawPictureRelease(picture);
+            prDrawRecorderDestroy(recorder);
             return PrStatus_Cancelled;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(4));
     }
+    prDrawRecorderDestroy(recorder);
     PrStatus status = writeDocument(format, read.archival, rasterizer, out, [&](PrDrawWriter* writer, Outputs* outputs) {
         std::unique_lock<std::mutex> held = rasterizing(rasterizer);
         std::lock_guard<std::mutex> lock(source->mutex);
-        PrDrawDocumentDesc desc{.write = collectOutput, .context = outputs};
+        PrDrawWriterDocumentDesc desc{.write = collectOutput, .context = outputs};
         if (source->pdf != nullptr) {
-            std::vector<PrDrawPage> pages(pdfPageCount(*source->pdf));
+            std::vector<PrDrawWriterPage> pages(pdfPageCount(*source->pdf));
             for (uint32_t i = 0; i < uint32_t(pages.size()); ++i)
-                pages[i].list = pdfRecordPage(*source->pdf, i, &pages[i].extent);
+                pages[i].play.picture = pdfRecordPage(*source->pdf, i, &pages[i].extent);
             prDrawWriterWrite(writer, &desc, pages.data(), uint32_t(pages.size()));
-            for (PrDrawPage& page : pages)
-                prDrawListRelease(const_cast<PrDrawList*>(page.list));
+            for (const PrDrawWriterPage& page : pages)
+                prDrawPictureRelease(page.play.picture);
         } else {
-            PrDrawPage page{.list = list, .extent = viewport};
+            PrDrawWriterPage page{.play = PrDrawPlay{.picture = picture}, .extent = viewport};
             prDrawWriterWrite(writer, &desc, &page, 1);
         }
         return PrStatus_Ok;
     });
-    prDrawListRelease(list);
+    prDrawPictureRelease(picture);
     return status;
 }
 
@@ -427,8 +435,8 @@ bool loaded(Loaded& loaded) {
     return htmlLoaded(*loaded.html);
 }
 
-std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media media, PrDrawRenderer* PR_NULLABLE renderer,
-        PrTextureCache* PR_NULLABLE textures) {
+std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media media,
+        PrDrawRenderer* PR_NULLABLE renderer, PageRenderers pages, PrTextureCache* PR_NULLABLE textures) {
     std::shared_ptr<Loaded> loaded = std::make_shared<Loaded>();
     loaded->source = source;
     loaded->shaper.reset(prTextShaperCreate(text.shaper));
@@ -444,6 +452,7 @@ std::shared_ptr<Loaded> load(const Source& source, TextBackends text, Media medi
             .hinting = text.hinting,
             .hinter = hinterOf(text.hinting),
             .renderer = renderer,
+            .pages = pages,
             .textures = textures,
         };
         loaded->html = loadHtml(html, pageMedia, &loaded->failure);
@@ -490,16 +499,16 @@ double update(Loaded& loaded, double time) {
     return loaded.frame;
 }
 
-void draw(Loaded& loaded, PrDrawList* list, float width, float height, const PrAppDisplay& display,
+void draw(Loaded& loaded, PrDrawRecorder* recorder, float width, float height, const PrAppDisplay& display,
         const PrAppUserPreferences& preferences) {
     std::lock_guard<std::mutex> lock(loaded.mutex);
     loaded.viewport = PrVec2{width, height};
     if (loaded.html != nullptr)
-        drawHtml(*loaded.html, list, width, height, display, preferences);
+        drawHtml(*loaded.html, recorder, width, height, display, preferences);
     else if (loaded.lottie != nullptr)
-        drawLottie(*loaded.lottie, list, PrVec2{width, height}, loaded.frame);
+        drawLottie(*loaded.lottie, recorder, PrVec2{width, height}, loaded.frame);
     else if (loaded.pdf != nullptr)
-        drawPdf(*loaded.pdf, list, width, height);
+        drawPdf(*loaded.pdf, recorder, width, height);
 }
 
 // A PDF scrolls under a lock of its own, which a draw that records its pages holds only briefly (pdfScroll), so its

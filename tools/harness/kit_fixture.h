@@ -9,11 +9,13 @@
 #include "pr/compress.h"
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
-#include "pr/draw_commands.h"
 #include "pr/draw_cpu.h"
 #include "pr/draw_glyph.h"
-#include "pr/draw_list.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
+#include "pr/draw_items.h"
 #include "pr/draw_renderer.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/font_bundle.h"
 #include "pr/font_set.h"
 #include "pr/function.h"
@@ -30,7 +32,6 @@
 #include "pr/mem.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
-#include "pr/svg_glyph.h"
 #include "pr/text_builtin.h"
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
@@ -87,13 +88,23 @@ struct KitFixture {
     PrKit* kit;
 
     // The memory device that the fixture renders on, and the cache on that device. The images of the kit and the images
-    // of glyphs realize in the cache, each when it is first asked for. `glyphs` decodes SVG and bitmap glyphs, as an
-    // application's renderer does. `compress` and `images` are the codecs that the decoder uses.
+    // of glyphs realize in the cache, each when it is first asked for. `glyphs` decodes bitmap glyphs with `images` and
+    // SVG glyphs with `compress`, as an application's renderer does.
     PrGpuDevice* memory = prGpuMemoryCreate(nullptr);
     PrTextureCache* textures = cacheOn(memory);
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);
-    PrDrawGlyphDecoder* glyphs = prSvgGlyphDecoderCreate(images, compress, textures);
+    PrDrawGlyphDecoderSet* glyphs = glyphDecoders(images, compress, textures);
+
+    // Returns decoders of bitmap and SVG glyphs.
+    static PrDrawGlyphDecoderSet* glyphDecoders(const PrImageCodecSet* images, const PrCompressCodecSet* compress,
+            PrTextureCache* textures) {
+        PrDrawGlyphDecoder* decoders[] = {
+            prDrawGlyphSvgCreate(compress, textures),
+            prDrawGlyphBitmapCreate(images, textures),
+        };
+        return prDrawGlyphDecoderSetCreate(decoders, 2);
+    }
 
     // Returns a cache on `device` of lib/draw's colors. The cache realizes in the call that asks.
     static PrTextureCache* cacheOn(PrGpuDevice* device) {
@@ -148,7 +159,7 @@ struct KitFixture {
         prLayoutTreeDestroy(tree);
         prTextShaperDestroy(shaper);
         prFontSetDestroy(fonts);
-        prDrawGlyphDecoderDestroy(glyphs);
+        prDrawGlyphDecoderSetDestroy(glyphs);
         prTextureCacheDestroy(textures);
         prGpuDeviceDestroy(memory);
         prImageCodecSetDestroy(images);
@@ -272,13 +283,18 @@ struct KitFixture {
     // it on the CPU, at one target pixel per px. `*rgba` receives kRenderWidth by kRenderHeight pixels of Rgba8, row by
     // row. `canvas` sets the pixels beneath the content. Returns false if rendering fails.
     bool render(Array<uint8_t>* rgba, KitCanvas canvas = KitCanvas_Cleared) {
-        PrDrawCpuOptions rendererOptions = prDrawCpuOptionsDefault();
-        rendererOptions.glyphDecoder = glyphs;
-        PrDrawRenderer* renderer = prDrawCpuCreate(memory, &rendererOptions);
-        if (renderer == nullptr)
+        PrDrawRendererOptions rendererOptions = prDrawRendererOptionsDefault();
+        rendererOptions.glyphDecoders = glyphs;
+        PrDrawExecutor* executor = nullptr;
+        PrDrawRenderer* renderer = nullptr;
+        PrStatus created = prDrawCpuCreate(memory, nullptr, &executor);
+        if (created == PrStatus_Ok)
+            created = prDrawRendererCreate(executor, &rendererOptions, &renderer);
+        if (created != PrStatus_Ok)
             return false;
-        PrDrawList* list = prDrawListCreate();
-        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play{};
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), player, &play);
         rgba->clear();
         rgba->resize(kRenderWidth * kRenderHeight * 4);
         if (canvas == KitCanvas_Cleared) {
@@ -294,8 +310,8 @@ struct KitFixture {
                 prMemCopy(out + filled, out, filled < size - filled ? filled : size - filled);
         }
         PrPixels pixels{rgba->data(), size_t(kRenderWidth) * 4, {kRenderWidth, kRenderHeight}};
-        bool rendered = prDrawRendererRenderPixels(renderer, list, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok;
-        prDrawListRelease(list);
+        bool rendered = prDrawRendererRenderPixels(renderer, &play, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok;
+        prLayoutPlayerDestroy(player);
         prDrawRendererDestroy(renderer);
         return rendered;
     }
@@ -308,12 +324,24 @@ struct KitFixture {
             harnessWritePng(path, PrPixelView{rgba.data(), size_t(kRenderWidth) * 4, {kRenderWidth, kRenderHeight}});
     }
 
-    // Returns the number of commands that painting the tree records, including those in the lists that it embeds.
-    uint32_t paintedCommands() {
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaint(tree, list);
-        uint32_t count = prDrawListCommandCount(list);
-        prDrawListRelease(list);
+    // Returns the number of items that painting the tree records, including those of the pictures that it plays.
+    uint32_t paintedItems() {
+        const PrDrawPicture* picture = prLayoutTreePaint(tree);
+        uint32_t count = itemsOf(prDrawPictureItems(picture));
+        prDrawPictureRelease(picture);
+        return count;
+    }
+
+    // Returns the number of `items`, their children and the items of the pictures that they play.
+    static uint32_t itemsOf(PrDrawItems items) {
+        uint32_t count = 0;
+        for (PrDrawItem item : items) {
+            ++count;
+            if (prDrawItemKind(item) == PrDrawItemKind_Embed)
+                count += itemsOf(prDrawPictureItems(prDrawItemEmbed(item)->picture));
+            else if (prDrawItemIsScope(item))
+                count += itemsOf(prDrawItemChildren(item));
+        }
         return count;
     }
 };

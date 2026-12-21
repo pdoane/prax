@@ -79,13 +79,16 @@ Array<StatsPart> statsParts(const FrameFigures& figures) {
     addRow(frame, "rendered", format("{}", figures.rendered));
     addRow(frame, "frames/s", format("{:.1f}", a.framesPerSecond));
     addMillis(frame, "thread ms", a.cpu);
+    addMillis(frame, "events ms", a.events);
+    addMillis(frame, "longest event ms", figures.longestEvent);
     addMillis(frame, "wait ms", a.wait);
     addMillis(frame, "GPU ms", a.gpu);
-    addCount(frame, "passes", s.passes);
-    addCount(frame, "shared passes", s.sharedPasses);
-    addCount(frame, "list splits", s.listSplits);
-    addCount(frame, "draws", s.draws);
+    addCount(frame, "passes", s.devicePasses);
+    addCount(frame, "splits", s.plan.splits);
+    addCount(frame, "draws", s.deviceDraws);
     addCount(frame, "primitives", s.primitives);
+    addCount(frame, "fragments taken", s.fragmentsTaken);
+    addCount(frame, "fragments planned", s.fragmentsPlanned);
     uint64_t shaded = 0;
     for (uint32_t i = 0; i < s.pipelineCount; ++i)
         shaded += s.pipelines[i].pixels;
@@ -100,48 +103,43 @@ Array<StatsPart> statsParts(const FrameFigures& figures) {
     if (!causes.rows.isEmpty())
         parts.push(move(causes));
 
-    StatsPart layers{.heading = "Layers"};
-    layers.columns.push("count");
-    layers.columns.push("× view");
-    for (uint32_t c = 0; c < PrDrawLayerCause_Count; ++c) {
-        const PrDrawLayerStats& cause = s.layerCauses[c];
+    StatsPart surfaces{.heading = "Surfaces"};
+    surfaces.columns.push("count");
+    surfaces.columns.push("× view");
+    for (uint32_t c = 0; c < PrDrawSurfaceCause_Count; ++c) {
+        const PrDrawSurfaceStats& cause = s.plan.surfaceCauses[c];
         if (cause.count == 0)
             continue;
-        StatsRow row{.label = prDrawLayerCauseName(PrDrawLayerCause(c))};
+        StatsRow row{.label = prDrawSurfaceCauseName(PrDrawSurfaceCause(c))};
         row.values.push(format("{}", cause.count));
         row.values.push(multiple(cause.pixels, figures.pixels));
-        layers.rows.push(move(row));
+        surfaces.rows.push(move(row));
     }
-    if (s.layers != 0) {
+    if (s.plan.surfaces != 0) {
         StatsRow total{.label = "total"};
-        total.values.push(format("{}", s.layers));
-        total.values.push(multiple(s.layerPixels, figures.pixels));
-        layers.rows.push(move(total));
+        total.values.push(format("{}", s.plan.surfaces));
+        total.values.push(multiple(s.plan.surfacePixels, figures.pixels));
+        surfaces.rows.push(move(total));
     }
-    // The layers that the renderer keeps: those that the frame read without drawing them, which no other row counts,
+    // The surfaces that the frame keeps: those that the plan read without drawing them, which no other row counts,
     // those that it drew to be kept, which a cause's row counts, and the texels of all that it keeps.
-    if (s.keptLayers != 0) {
-        StatsRow read{.label = "kept read"};
-        read.values.push(format("{}", s.keptLayers));
-        read.values.push(multiple(s.keptLayerPixels, figures.pixels));
-        layers.rows.push(move(read));
-    }
-    addCount(layers, "kept drawn", s.keptLayersDrawn);
+    addCount(surfaces, "kept read", s.plan.keptSurfaces);
+    addCount(surfaces, "kept drawn", s.plan.keptSurfacesDrawn);
     if (s.keptTexels != 0) {
         StatsRow held{.label = "kept held"};
         held.values.push(String());
         held.values.push(multiple(s.keptTexels, figures.pixels));
-        layers.rows.push(move(held));
+        surfaces.rows.push(move(held));
     }
-    // The memory of the layer textures that the renderer keeps for its frames, in MiB.
-    if (s.layerBytes != 0) {
-        StatsRow pool{.label = "layer MiB"};
-        pool.values.push(format("{:.1f}", double(s.layerBytes) / double(1u << 20)));
+    // The memory of the surface textures that the executor keeps for its frames, in MiB.
+    if (s.surfaceBytes != 0) {
+        StatsRow pool{.label = "surface MiB"};
+        pool.values.push(format("{:.1f}", double(s.surfaceBytes) / double(1u << 20)));
         pool.values.push(String());
-        layers.rows.push(move(pool));
+        surfaces.rows.push(move(pool));
     }
-    if (!layers.rows.isEmpty())
-        parts.push(move(layers));
+    if (!surfaces.rows.isEmpty())
+        parts.push(move(surfaces));
 
     StatsPart pipelines{.heading = "Pipelines"};
     pipelines.columns.push("instances");

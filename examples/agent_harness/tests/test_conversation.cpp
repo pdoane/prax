@@ -49,7 +49,7 @@ TEST_CASE("a conversation that a window shows draws its page in the slot that it
     PrTextFont* font = prTextFontCreate(&fontDesc);
     Conversation conversation;
     conversation.start(systemClock());
-    conversation.openPage(font, fixture.shaper, nullptr, fixture.compositor);
+    conversation.openPage(font, fixture.shaper, nullptr, nullptr, fixture.compositor);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, fixture.fonts);
     conversation.setTheme(theme);
     conversation.show(ConversationModel{.transcript = &transcript});

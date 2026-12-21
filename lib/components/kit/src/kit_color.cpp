@@ -5,7 +5,7 @@
 #include "pr/ascii.h"
 #include "pr/assert.h"
 #include "pr/color_space.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/float.h"
 #include "pr/hash.h"
 #include "pr/kit_choice.h"
@@ -470,9 +470,8 @@ PR_NO_PADDING_END
 // ---------------------------------------------------------------------------------------------------------------------
 // Drawings
 
-// Sets the drawing of a replaced element `extent` px in size, which `draw` makes, unless `*drawn` is `key` and the
-// element holds a drawing already. `draw` returns true if the drawing is complete. A complete drawing is kept, and
-// `key` is written to `*drawn`. An incomplete drawing is made again in the next round.
+// Sets the drawing of a replaced element `extent` px in size, which `draw` records, unless `*drawn` is `key` and the
+// element holds a drawing already, and writes `key` to `*drawn`.
 template <typename Draw>
 void setDrawing(PrKit& kit, PrLayoutNode node, PrVec2 extent, uint64_t key, uint64_t* drawn, Draw draw) {
     PrLayoutNaturalSize natural{
@@ -482,40 +481,40 @@ void setDrawing(PrKit& kit, PrLayoutNode node, PrVec2 extent, uint64_t key, uint
     };
     prLayoutTreeFrameSetNaturalSize(kit.tree, node, natural);
     PrLayoutContent held = prLayoutNodeContent(kit.tree, node);
-    if (*drawn == key && held.kind == PrLayoutContentKind_DrawList)
+    if (*drawn == key && held.kind == PrLayoutContentKind_Picture)
         return;
-    PrDrawList* list = prDrawListCreate();
-    bool complete = draw(list);
+    PrDrawRecorder* recorder = kitRecorderBegin(kit);
+    draw(recorder);
     PrLayoutContent content{};
-    content.kind = PrLayoutContentKind_DrawList;
-    content.list = list;
+    content.kind = PrLayoutContentKind_Picture;
+    content.picture = prDrawRecorderFinish(recorder);
     prLayoutTreeFrameSetContent(kit.tree, node, &content);
-    prDrawListRelease(list);
-    // The complement never equals the key, so the next round draws again.
-    *drawn = complete ? key : ~key;
+    prDrawPictureRelease(content.picture);
+    *drawn = key;
 }
 
 // Returns the key of a drawing that embeds a region of the kit's texture cache, from the key of what the drawing shows.
-// The regions of a cache become invalid when it moves to another device, so the key names the cache and its generation.
+// The regions of a cache become invalid when it moves to another device, so the key names the cache, by the kit's
+// changes of cache, and its generation.
 uint64_t regionKey(const PrKit& kit, uint64_t key) {
     uint64_t generation = kit.textures != nullptr ? prTextureCacheGeneration(kit.textures) : 0;
-    return prHashMixKeys(prHashMixKeys(key, uint64_t(reinterpret_cast<uintptr_t>(kit.textures))), generation);
+    return prHashMixKeys(prHashMixKeys(key, kit.texturesChanges), generation);
 }
 
 // Fills `rect` with a gradient of `stops` along the line from `from` to `to`.
-void fillStops(PrDrawList* list, PrRect rect, PrVec2 from, PrVec2 to, const PrDrawColorStop* stops, uint32_t count) {
+void fillStops(PrDrawRecorder* recorder, PrRect rect, PrVec2 from, PrVec2 to, const PrDrawColorStop* stops, uint32_t count) {
     PrDrawBrush brush = prDrawBrushLinear(from, to, stops, count);
-    prDrawListRect(list, rect, {.brush = &brush});
+    prDrawShape(recorder, prDrawGeometryRect(rect), {.brush = &brush});
 }
 
-void fillGradient(PrDrawList* list, PrRect rect, PrVec2 from, PrVec2 to, PrColor start, PrColor end) {
+void fillGradient(PrDrawRecorder* recorder, PrRect rect, PrVec2 from, PrVec2 to, PrColor start, PrColor end) {
     const PrDrawColorStop stops[] = {{.offset = 0, .color = start}, {.offset = 1, .color = end}};
-    fillStops(list, rect, from, to, stops, 2);
+    fillStops(recorder, rect, from, to, stops, 2);
 }
 
 // Fills `rect` with a checkerboard of two grays, under a color's transparency.
-void fillChecker(PrDrawList* list, PrRect rect) {
-    prDrawListRect(list, rect, {.color = PrColor{0.59f, 0.59f, 0.59f, 1}});
+void fillChecker(PrDrawRecorder* recorder, PrRect rect) {
+    prDrawShape(recorder, prDrawGeometryRect(rect), {.color = PrColor{0.59f, 0.59f, 0.59f, 1}});
     uint32_t columns = uint32_t(prF32Ceil(prRectWidth(rect) / kChecker));
     uint32_t rows = uint32_t(prF32Ceil(prRectHeight(rect) / kChecker));
     for (uint32_t y = 0; y < rows; ++y) {
@@ -525,7 +524,7 @@ void fillChecker(PrDrawList* list, PrRect rect) {
                 prF32Min(rect.left + float(x + 1) * kChecker, rect.right),
                 prF32Min(rect.top + float(y + 1) * kChecker, rect.bottom),
             };
-            prDrawListRect(list, square, {.color = PrColor{0.41f, 0.41f, 0.41f, 1}});
+            prDrawShape(recorder, prDrawGeometryRect(square), {.color = PrColor{0.41f, 0.41f, 0.41f, 1}});
         }
     }
 }
@@ -589,23 +588,22 @@ const PrTextureSource* sampledImage(PrKit& kit, PrLayoutNode node, uint64_t key,
 // than sRGB, a dashed line marks where sRGB ends inside it. The image holds half floats, so that colors past sRGB reach
 // a target that shows them.
 //
-// Returns true if the image was drawn whole. Returns false if the kit has no texture cache or the image's texture has
-// not arrived. The drawing then lacks the image, and the caller does not keep it, so a later round draws again.
-bool drawSampled(PrKit& kit, PrLayoutNode node, uint64_t key, PrDrawList* list, PrVec2 extent, Sampled plane,
+// The image draws its texture whether or not it has arrived, and the drawing awaits a texture that has not
+// (prDrawRealize), which the layout tree asks for until it arrives. Without a texture cache, the image draws nothing.
+void drawSampled(PrKit& kit, PrLayoutNode node, uint64_t key, PrDrawRecorder* recorder, PrVec2 extent, Sampled plane,
         PrColorSpace gamut) {
     const PrTextureSource* image = sampledImage(kit, node, key, plane, gamut);
     PrRect rect{0, 0, extent.x, extent.y};
     const PrTexture* texture = nullptr;
-    PrTextureCacheState state = PrTextureCacheState_Pending;
+    PrTextureCacheState state = PrTextureCacheState_Failed;
     if (kit.textures != nullptr)
-        state = prDrawListRealize(list, kit.textures, image, prTextureCacheAskEncoded(0), &texture);
-    // The cache holds the texture until the list does.
+        state = prDrawRealize(recorder, kit.textures, image, prTextureCacheAskEncoded(0), &texture);
+    // The cache holds the texture until the picture does.
     prTextureRelease(texture);
-    bool drawn = state == PrTextureCacheState_Ready;
-    if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial) {
+    if (state != PrTextureCacheState_Failed && texture != nullptr) {
         PrRect samples{0, 0, float(kSamples), float(kSamples)};
         PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, samples, 0), rect, PrDrawSampling_Linear);
-        prDrawListRect(list, rect, {.brush = &brush});
+        prDrawShape(recorder, prDrawGeometryRect(rect), {.brush = &brush});
     }
     // An edge is where each column, walked up, first leaves a gamut.
     auto edge = [&](PrColorSpace space, const PrDrawStroke& stroke) {
@@ -620,9 +618,21 @@ bool drawSampled(PrKit& kit, PrLayoutNode node, uint64_t key, PrDrawList* list, 
                 break;
             }
         }
-        if (points.count > 1)
-            prDrawListPolylineContour(list, points.data, points.count, PrDrawContour_Open, PrPathFillRule_NonZero,
+        if (points.count > 1) {
+            uint32_t start = 0;
+            uint64_t closed = 0;
+            PrPathPolyline polyline{
+                .points = points.data,
+                .contours = &start,
+                .closed = &closed,
+                .pointCount = points.count,
+                .pointCapacity = points.count,
+                .contourCount = 1,
+                .contourCapacity = 1,
+            };
+            prDrawShape(recorder, prDrawGeometryPolyline(&polyline, PrPathFillRule_NonZero),
                 {.color = kit.theme.palette.text2, .stroke = &stroke});
+        }
         points.reset();
     };
     PrDrawStroke solid = prDrawStrokeDefault();
@@ -635,7 +645,6 @@ bool drawSampled(PrKit& kit, PrLayoutNode node, uint64_t key, PrDrawList* list, 
         dashed.shape.dashCount = 2;
         edge(PrColorSpace_Srgb, dashed);
     }
-    return drawn;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -730,20 +739,21 @@ void planeRow(PrKit& kit, PrLayoutNode node, PickerState& s, PrColor* color, boo
     // The perceptual plane draws a region of the texture cache.
     if (perceptual)
         key = regionKey(kit, key);
-    setDrawing(kit, plane.fill, planeExtent, key, &s.drawn[0], [&](PrDrawList* list) {
-        if (perceptual)
-            return drawSampled(kit, plane.fill, key, list, planeExtent, Sampled{.skyline = false, .hue = hue}, s.gamut);
+    setDrawing(kit, plane.fill, planeExtent, key, &s.drawn[0], [&](PrDrawRecorder* recorder) {
+        if (perceptual) {
+            drawSampled(kit, plane.fill, key, recorder, planeExtent, Sampled{.skyline = false, .hue = hue}, s.gamut);
+            return;
+        }
         PrRect rect{0, 0, planeExtent.x, planeExtent.y};
-        fillGradient(list, rect, PrVec2{0, 0}, PrVec2{planeExtent.x, 0}, PrColor{1, 1, 1, 1}, srgbOfHsv(hue, 100, 100, 1));
-        fillGradient(list, rect, PrVec2{0, 0}, PrVec2{0, planeExtent.y}, PrColor{0, 0, 0, 0}, PrColor{0, 0, 0, 1});
-        return true;
+        fillGradient(recorder, rect, PrVec2{0, 0}, PrVec2{planeExtent.x, 0}, PrColor{1, 1, 1, 1}, srgbOfHsv(hue, 100, 100, 1));
+        fillGradient(recorder, rect, PrVec2{0, 0}, PrVec2{0, planeExtent.y}, PrColor{0, 0, 0, 0}, PrColor{0, 0, 0, 1});
     });
     if (perceptual)
         marker(kit, plane.node, s.oklch.lightness, 1 - s.oklch.chroma / kMaxChroma, false);
     else
         marker(kit, plane.node, s.saturation / 100, 1 - s.value / 100, false);
 
-    setDrawing(kit, hues.fill, stripExtent, (s.tab + 1) | gamutKey, &s.drawn[1], [&](PrDrawList* list) {
+    setDrawing(kit, hues.fill, stripExtent, (s.tab + 1) | gamutKey, &s.drawn[1], [&](PrDrawRecorder* recorder) {
         constexpr uint32_t kStops = 13;
         PrDrawColorStop stops[kStops];
         for (uint32_t i = 0; i < kStops; ++i) {
@@ -755,21 +765,20 @@ void planeRow(PrKit& kit, PrLayoutNode node, PickerState& s, PrColor* color, boo
                 at = srgbOfHsv(place * 360, 100, 100, 1);
             stops[i] = PrDrawColorStop{.offset = place, .color = at};
         }
-        fillStops(list, PrRect{0, 0, stripExtent.x, stripExtent.y}, PrVec2{0, 0}, PrVec2{0, stripExtent.y}, stops, kStops);
-        return true;
+        fillStops(recorder, PrRect{0, 0, stripExtent.x, stripExtent.y}, PrVec2{0, 0}, PrVec2{0, stripExtent.y}, stops, kStops);
     });
     marker(kit, hues.node, 0, hue / 360, true);
 
     if (!opaque) {
         PrColor solid{color->r, color->g, color->b, 1};
-        setDrawing(kit, alpha.fill, stripExtent, prHashBytes(&solid, sizeof solid, 0), &s.drawn[2], [&](PrDrawList* list) {
-            PrRect rect{0, 0, stripExtent.x, stripExtent.y};
-            fillChecker(list, rect);
-            PrColor clear = solid;
-            clear.a = 0;
-            fillGradient(list, rect, PrVec2{0, 0}, PrVec2{0, stripExtent.y}, solid, clear);
-            return true;
-        });
+        setDrawing(kit, alpha.fill, stripExtent, prHashBytes(&solid, sizeof solid, 0), &s.drawn[2],
+            [&](PrDrawRecorder* recorder) {
+                PrRect rect{0, 0, stripExtent.x, stripExtent.y};
+                fillChecker(recorder, rect);
+                PrColor clear = solid;
+                clear.a = 0;
+                fillGradient(recorder, rect, PrVec2{0, 0}, PrVec2{0, stripExtent.y}, solid, clear);
+            });
         marker(kit, alpha.node, 0, 1 - clampUnit(s.alpha), true);
     }
 }
@@ -784,8 +793,8 @@ void rampPlane(PrKit& kit, PrLayoutNode node, PickerState& s) {
     }
     PrVec2 extent{kPickerWidth - 2, kPlaneSize - 2};
     uint64_t key = regionKey(kit, 0x5c71 | uint64_t(s.gamut) << 16);
-    setDrawing(kit, plane.fill, extent, key, &s.drawn[0], [&](PrDrawList* list) {
-        return drawSampled(kit, plane.fill, key, list, extent, Sampled{.skyline = true}, s.gamut);
+    setDrawing(kit, plane.fill, extent, key, &s.drawn[0], [&](PrDrawRecorder* recorder) {
+        drawSampled(kit, plane.fill, key, recorder, extent, Sampled{.skyline = true}, s.gamut);
     });
     marker(kit, plane.node, s.rampHue / 360, 1 - s.rampChroma / kMaxChroma, false);
 }

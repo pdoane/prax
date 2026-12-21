@@ -58,21 +58,22 @@ constexpr PrRect kArea{20, 20, 1080, 780};
 // ---------------------------------------------------------------------------------------------------------------------
 // Workloads
 
-void solidRects(PrDrawList* list, float, float, double) {
+void solidRects(PrDrawRecorder* recorder, float, float, double) {
     cells(kArea, PrVec2{24, 16}, 2, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
-        prDrawListRect(list, r, {.color = paletteColor(i)});
+        prDrawShape(recorder, prDrawGeometryRect(r), {.color = paletteColor(i)});
     });
 }
 
-void fractionalRects(PrDrawList* list, float, float, double) {
+void fractionalRects(PrDrawRecorder* recorder, float, float, double) {
     cells(kArea, PrVec2{24, 16}, 2.3f, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
         float dx = 0.37f;
         float dy = 0.63f;
-        prDrawListRect(list, PrRect{r.left + dx, r.top + dy, r.right + dx, r.bottom + dy}, {.color = paletteColor(i)});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{r.left + dx, r.top + dy, r.right + dx, r.bottom + dy}),
+            {.color = paletteColor(i)});
     });
 }
 
-void roundedRects(PrDrawList* list, float, float, double) {
+void roundedRects(PrDrawRecorder* recorder, float, float, double) {
     const float radii[] = {2, 4, 6, 10, 14};
     cells(kArea, PrVec2{40, 26}, 4, [&](PrRect r, uint32_t i, uint32_t c, uint32_t) {
         PrCornerRect rr = prCornerRectRound(r, radii[c % 5]);
@@ -84,22 +85,23 @@ void roundedRects(PrDrawList* list, float, float, double) {
             for (PrCorner& corner : rr.corners)
                 corner = prCornerRound(PrVec2{12, 5});
         }
-        prDrawListCornerRect(list, rr, {.color = paletteColor(i)});
+        prDrawShape(recorder, prDrawGeometryCornerRect(rr), {.color = paletteColor(i)});
     });
 }
 
-void strokedRects(PrDrawList* list, float, float, double) {
+void strokedRects(PrDrawRecorder* recorder, float, float, double) {
     const float widths[] = {1, 1.5f, 2, 3, 4};
     cells(kArea, PrVec2{40, 26}, 6, [&](PrRect r, uint32_t i, uint32_t c, uint32_t row) {
         PrDrawStroke stroke = strokeOf(widths[c % 5]);
         if (row % 2 == 0)
-            prDrawListRect(list, r, {.color = paletteColor(i), .stroke = &stroke});
+            prDrawShape(recorder, prDrawGeometryRect(r), {.color = paletteColor(i), .stroke = &stroke});
         else
-            prDrawListCornerRect(list, prCornerRectRound(r, 6), {.color = paletteColor(i), .stroke = &stroke});
+            prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(r, 6)),
+                {.color = paletteColor(i), .stroke = &stroke});
     });
 }
 
-void borders(PrDrawList* list, float, float, double) {
+void borders(PrDrawRecorder* recorder, float, float, double) {
     cells(kArea, PrVec2{64, 40}, 8, [&](PrRect r, uint32_t i, uint32_t c, uint32_t) {
         PrDrawBorder border{};
         float radius = c % 3 == 0 ? 0 : c % 3 == 1 ? 4 : 10;
@@ -116,42 +118,43 @@ void borders(PrDrawList* list, float, float, double) {
             };
         }
         border.shape.rect = r;
-        prDrawListBorder(list, &border, {});
+        prDrawBorder(recorder, &border, {});
     });
 }
 
-void hairlineGrid(PrDrawList* list, float, float, double) {
+void hairlineGrid(PrDrawRecorder* recorder, float, float, double) {
     PrDrawStroke hairline = strokeOf(1);
     const float spacing = 4;
     for (float x = kArea.left; x <= kArea.right; x += spacing)
-        prDrawListLine(list, PrVec2{x + .5f, kArea.top}, PrVec2{x + .5f, kArea.bottom},
+        prDrawShape(recorder, prDrawGeometryLine(PrVec2{x + .5f, kArea.top}, PrVec2{x + .5f, kArea.bottom}),
             {.color = withAlpha(kInk, .35f), .stroke = &hairline});
     for (float y = kArea.top; y <= kArea.bottom; y += spacing)
-        prDrawListLine(list, PrVec2{kArea.left, y + .5f}, PrVec2{kArea.right, y + .5f},
+        prDrawShape(recorder, prDrawGeometryLine(PrVec2{kArea.left, y + .5f}, PrVec2{kArea.right, y + .5f}),
             {.color = withAlpha(kInk, .35f), .stroke = &hairline});
 }
 
-void angledLines(PrDrawList* list, float, float, double time) {
+void angledLines(PrDrawRecorder* recorder, float, float, double time) {
     PrDrawStroke stroke = strokeOf(2.5f, PrPathJoin_Round, PrPathCap_Round);
     cells(kArea, PrVec2{26, 24}, 0, [&](PrRect r, uint32_t, uint32_t c, uint32_t row) {
         float a = float(time) * .6f + float(c) * .18f + float(row) * .12f;
         PrVec2 center = prRectCenter(r);
         PrVec2 d{prF32Cos(a) * 10, prF32Sin(a) * 10};
         PrColor color{(180 + float(row * 4 % 70)) / 255, 120.f / 255, (220 - float(c * 6 % 100)) / 255, 1};
-        prDrawListLine(list, center - d, center + d, {.color = color, .stroke = &stroke});
+        prDrawShape(recorder, prDrawGeometryLine(center - d, center + d), {.color = color, .stroke = &stroke});
     });
 }
 
-void capsules(PrDrawList* list, float, float, double time) {
+void capsules(PrDrawRecorder* recorder, float, float, double time) {
     cells(kArea, PrVec2{26, 24}, 0, [&](PrRect r, uint32_t i, uint32_t c, uint32_t row) {
         float a = float(time) * .6f + float(c) * .18f + float(row) * .12f;
         PrVec2 center = prRectCenter(r);
         PrVec2 d{prF32Cos(a) * 8, prF32Sin(a) * 8};
-        prDrawListCapsule(list, center - d, center + d, 1.5f + float(i % 4), {.color = paletteColor(i)});
+        PrDrawStroke stroke = strokeOf(3 + float(i % 4) * 2, PrPathJoin_Round, PrPathCap_Round);
+        prDrawShape(recorder, prDrawGeometryLine(center - d, center + d), {.color = paletteColor(i), .stroke = &stroke});
     });
 }
 
-void polylines(PrDrawList* list, float, float, double time) {
+void polylines(PrDrawRecorder* recorder, float, float, double time) {
     PrDrawStroke stroke = strokeOf(3, PrPathJoin_Round, PrPathCap_Round);
     Array<PrVec2> points;
     for (uint32_t k = 0; k < 24; ++k) {
@@ -161,13 +164,12 @@ void polylines(PrDrawList* list, float, float, double time) {
             float x = kArea.left + float(i) * 8.8f;
             points.push(PrVec2{x, y + 10 * prF32Sin(float(i) * .35f + float(k) + float(time))});
         }
-        prDrawListPolylineContour(list, points.data(), uint32_t(points.count()), PrDrawContour_Open,
-            PrPathFillRule_NonZero, {.color = paletteColor(k), .stroke = &stroke});
+        drawContour(recorder, points.data(), uint32_t(points.count()), false, {.color = paletteColor(k), .stroke = &stroke});
     }
 }
 
 // Draws code in a monospaced font, as an editor shows it.
-void denseText(PrDrawList* list, float, float, double) {
+void denseText(PrDrawRecorder* recorder, float, float, double) {
     static const char* const lines[] = {
         "void layoutBlock(LayoutBox* box, const Constraints& constraints) {",
         "    float y = box->padding.top + box->border.top;",
@@ -188,11 +190,36 @@ void denseText(PrDrawList* list, float, float, double) {
         String number = format("{:4}", i + 1);
         TextStyle gutter = style;
         gutter.paint.color = kGray;
-        drawText(list, gutter, number, PrVec2{kArea.left, y});
+        drawText(recorder, gutter, number, PrVec2{kArea.left, y});
         style.paint.color = colors[i % 5];
-        drawText(list, style, lines[i % 10], PrVec2{kArea.left + 44, y});
-        drawText(list, style, lines[(i + 3) % 10], PrVec2{kArea.left + 560, y});
+        drawText(recorder, style, lines[i % 10], PrVec2{kArea.left + 44, y});
+        drawText(recorder, style, lines[(i + 3) % 10], PrVec2{kArea.left + 560, y});
     }
+}
+
+// Draws a screen of emoji in one color font at 20 units, in lines of 30 drawn from ten emoji, as a chat shows them.
+void emojiScreen(PrDrawRecorder* recorder, const char* file) {
+    static const char* const emoji[] = {
+        "\U0001F600", "\U0001F602", "\U0001F970", "\U0001F916", "\U0001F47D",
+        "\U0001F383", "\U0001F30D", "\U0001F349", "\U0001F680", "\U0001F48E",
+    };
+    TextStyle style = uiText(20);
+    style.font = fontNamed(file);
+    float y = kArea.top + 24;
+    for (uint32_t i = 0; y < kArea.bottom; ++i, y += 28) {
+        String line;
+        for (uint32_t k = 0; k < 30; ++k)
+            line.append(emoji[(i * 7 + k) % 10]);
+        drawText(recorder, style, line, PrVec2{kArea.left, y});
+    }
+}
+
+void emojiBitmaps(PrDrawRecorder* recorder, float, float, double) {
+    emojiScreen(recorder, "NotoColorEmoji.ttf");
+}
+
+void emojiLayers(PrDrawRecorder* recorder, float, float, double) {
+    emojiScreen(recorder, "Twemoji.ttf");
 }
 
 // A run of cells in a terminal's row, in one pair of colors. A run whose background is the screen's draws no
@@ -269,7 +296,7 @@ constexpr PrColor kTerminalScreen{.11f, .11f, .13f, 1};
 // Draws a process monitor's frame on a terminal of 120 by 40 cells, as a terminal emulator draws it. Each row embeds
 // two lists at its position: first the backgrounds that differ from the screen's, then the glyphs, each in runs of one
 // color. Nothing paints the screen's background, because the window's pass clears to it.
-void terminal(PrDrawList* list, float, float, double) {
+void terminal(PrDrawRecorder* recorder, float, float, double) {
     constexpr uint32_t kColumns = 120;
     constexpr uint32_t kRows = 40;
     constexpr float kLine = 17;
@@ -282,8 +309,8 @@ void terminal(PrDrawList* list, float, float, double) {
     PrRect area{kArea.left, kArea.top, kArea.left + cell * kColumns, kArea.top + kLine * kRows};
     auto sameColor = [](PrColor a, PrColor b) { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; };
     for (uint32_t row = 0; row < kRows; ++row) {
-        PrDrawList* backgrounds = prDrawListCreate();
-        PrDrawList* glyphs = prDrawListCreate();
+        PrDrawRecorder* backgrounds = pictureBegin();
+        PrDrawRecorder* glyphs = pictureBegin();
         uint32_t column = 0;
         // The background run in progress, from `start`. The next cells extend it if their background matches.
         uint32_t start = 0;
@@ -293,7 +320,7 @@ void terminal(PrDrawList* list, float, float, double) {
             end = end < kColumns ? end : kColumns;
             if (!sameColor(run.background, background)) {
                 if (!sameColor(background, screen))
-                    prDrawListRect(backgrounds, PrRect{float(start) * cell, 0, float(column) * cell, kLine},
+                    prDrawShape(backgrounds, prDrawGeometryRect(PrRect{float(start) * cell, 0, float(column) * cell, kLine}),
                         {.color = background});
                 start = column;
                 background = run.background;
@@ -304,49 +331,52 @@ void terminal(PrDrawList* list, float, float, double) {
             column = end;
         }
         if (!sameColor(background, screen))
-            prDrawListRect(backgrounds, PrRect{float(start) * cell, 0, float(column) * cell, kLine},
+            prDrawShape(backgrounds, prDrawGeometryRect(PrRect{float(start) * cell, 0, float(column) * cell, kLine}),
                 {.color = background});
         PrDVec2 at{double(area.left), double(area.top) + double(row) * double(kLine)};
-        prDrawListEmbed(list, backgrounds, at);
-        prDrawListEmbed(list, glyphs, at);
-        prDrawListRelease(backgrounds);
-        prDrawListRelease(glyphs);
+        const PrDrawPicture* backgroundPicture = pictureEnd(backgrounds);
+        const PrDrawPicture* glyphPicture = pictureEnd(glyphs);
+        prDrawEmbed(recorder, backgroundPicture, at);
+        prDrawEmbed(recorder, glyphPicture, at);
+        prDrawPictureRelease(backgroundPicture);
+        prDrawPictureRelease(glyphPicture);
     }
 }
 
 // Draws rows of a list in a scroll view: each row clipped, with a label and a value.
-void clippedCells(PrDrawList* list, float, float, double time) {
+void clippedCells(PrDrawRecorder* recorder, float, float, double time) {
     float scroll = prF32Fmod(float(time) * 20, 26.0f);
     for (uint32_t column = 0; column < 4; ++column) {
         PrRect view{kArea.left + float(column) * 266, kArea.top, kArea.left + float(column) * 266 + 256, kArea.bottom};
-        prDrawListRect(list, view, {.color = kWhite});
-        prDrawListPushClipRect(list, view, PrDrawEdges_Antialiased);
+        prDrawShape(recorder, prDrawGeometryRect(view), {.color = kWhite});
+        prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(view)});
         for (uint32_t row = 0; row < 31; ++row) {
             float y = view.top + float(row) * 26 - scroll;
             PrRect cell{view.left, y, view.right, y + 25};
-            prDrawListPushClipRect(list, cell, PrDrawEdges_Antialiased);
-            prDrawListRect(list, cell, {.color = row % 2 ? PrColor{.97f, .97f, .98f, 1} : kWhite});
-            drawText(list, uiText(13), "Setting with a long descriptive name", PrVec2{cell.left + 28, y + 17});
+            prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(cell)});
+            prDrawShape(recorder, prDrawGeometryRect(cell), {.color = row % 2 ? PrColor{.97f, .97f, .98f, 1} : kWhite});
+            drawText(recorder, uiText(13), "Setting with a long descriptive name", PrVec2{cell.left + 28, y + 17});
             PrRect box{cell.left + 8, y + 7, cell.left + 20, y + 19};
-            prDrawListCornerRect(list, prCornerRectRound(box, 3), {.color = paletteColor(row + column)});
-            prDrawListPopClip(list);
+            prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(box, 3)), {.color = paletteColor(row + column)});
+            prDrawPop(recorder);
         }
-        prDrawListPopClip(list);
+        prDrawPop(recorder);
     }
 }
 
 // Draws cards clipped to their rounded corners, with contents that reach past them.
-void roundedClips(PrDrawList* list, float, float, double) {
+void roundedClips(PrDrawRecorder* recorder, float, float, double) {
     cells(kArea, PrVec2{120, 80}, 12, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
-        prDrawListPushClipCornerRect(list, prCornerRectRound(r, 12), PrDrawEdges_Antialiased);
-        prDrawListRect(list, r, {.color = kWhite});
-        prDrawListRect(list, PrRect{r.left, r.top, r.right, r.top + 36}, {.color = paletteColor(i)});
-        drawText(list, uiText(12), "Card title", PrVec2{r.left + 10, r.top + 58});
-        prDrawListPopClip(list);
+        prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryCornerRect(prCornerRectRound(r, 12))});
+        prDrawShape(recorder, prDrawGeometryRect(r), {.color = kWhite});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{r.left, r.top, r.right, r.top + 36}),
+            {.color = paletteColor(i)});
+        drawText(recorder, uiText(12), "Card title", PrVec2{r.left + 10, r.top + 58});
+        prDrawPop(recorder);
     });
 }
 
-void shadows(PrDrawList* list, float, float, double) {
+void shadows(PrDrawRecorder* recorder, float, float, double) {
     cells(PrRect{40, 40, 1060, 760}, PrVec2{96, 64}, 28, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
         PrDrawShadow shadow{};
         shadow.shape.rect = r;
@@ -354,12 +384,13 @@ void shadows(PrDrawList* list, float, float, double) {
             corner = PrCorner{PrVec2{8, 8}, 1};
         shadow.offset = PrVec2{0, 4};
         shadow.sigma = 3 + float(i % 4) * 2;
-        prDrawListDropShadow(list, &shadow, {.color = withAlpha(kInk, .3f)});
-        prDrawListCornerRect(list, prCornerRectRound(r, 8), {.color = kWhite});
+        prDrawShadow(recorder, &shadow, {.color = withAlpha(kInk, .3f)});
+        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(r, 8)), {.color = kWhite});
         if (i % 3 == 0) {
             shadow.offset = PrVec2{0, 1};
             shadow.sigma = 1.5f;
-            prDrawListInnerShadow(list, &shadow, {.color = withAlpha(kInk, .2f)});
+            shadow.kind = PrDrawShadowKind_Inner;
+            prDrawShadow(recorder, &shadow, {.color = withAlpha(kInk, .2f)});
         }
     });
 }
@@ -403,16 +434,17 @@ PrPath* iconPath(uint32_t which) {
 }
 
 // Draws icons: small images and small paths, as a toolbar or a file list shows them.
-void icons(PrDrawList* list, float, float, double) {
+void icons(PrDrawRecorder* recorder, float, float, double) {
     PrPath* paths[3] = {iconPath(0), iconPath(1), iconPath(2)};
     cells(kArea, PrVec2{20, 20}, 6, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
         if (i % 2 == 0) {
-            drawImage(list, testCard(), PrRect{0, 0, 64, 64}, r, PrDrawSampling_Mipmap, 1);
+            drawImage(recorder, testCard(), PrRect{0, 0, 64, 64}, r, PrDrawSampling_Mipmap, 1);
             return;
         }
-        prDrawListPushTransformAffine2(list, PrAffine2{1.25f, 0, 0, 1.25f, r.left, r.top});
-        prDrawListPath(list, paths[i / 2 % 3], PrPathFillRule_NonZero, {.color = paletteColor(i)});
-        prDrawListPopTransform(list);
+        prDrawPushTransform(recorder,
+            PrDrawTransform{.affine = prDAffine2FromAffine2(PrAffine2{1.25f, 0, 0, 1.25f, r.left, r.top})});
+        prDrawShape(recorder, prDrawGeometryPath(paths[i / 2 % 3], PrPathFillRule_NonZero), {.color = paletteColor(i)});
+        prDrawPop(recorder);
     });
     for (PrPath* path : paths)
         prPathDestroy(path);
@@ -448,26 +480,26 @@ const PrTextureSource* thumbnail(uint32_t index) {
 
 // Draws a grid of distinct small images, as a photo gallery or an image-heavy page shows them. The grid has more
 // distinct images than a draw on the slots tier binds.
-void thumbnails(PrDrawList* list, float, float, double) {
+void thumbnails(PrDrawRecorder* recorder, float, float, double) {
     cells(kArea, PrVec2{40, 40}, 4, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
-        drawImage(list, thumbnail(i), PrRect{0, 0, 40, 40}, r, PrDrawSampling_Linear, 1);
+        drawImage(recorder, thumbnail(i), PrRect{0, 0, 40, 40}, r, PrDrawSampling_Linear, 1);
     });
 }
 
 // Draws elements faded by opacity groups, as a transition shows them.
-void opacityGroups(PrDrawList* list, float, float, double time) {
+void opacityGroups(PrDrawRecorder* recorder, float, float, double time) {
     cells(kArea, PrVec2{80, 40}, 8, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.bounds = r;
         group.opacity = .5f + .45f * prF32Sin(float(time) + float(i) * .3f);
-        prDrawListPushGroup(list, &group);
-        prDrawListCornerRect(list, prCornerRectRound(r, 6), {.color = paletteColor(i)});
-        drawText(list, uiText(12, kWhite), "Button", PrVec2{r.left + 20, r.top + 25});
-        prDrawListPopGroup(list);
+        prDrawPushLayer(recorder, &group);
+        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(r, 6)), {.color = paletteColor(i)});
+        drawText(recorder, uiText(12, kWhite), "Button", PrVec2{r.left + 20, r.top + 25});
+        prDrawPop(recorder);
     });
 }
 
-void gradients(PrDrawList* list, float, float, double) {
+void gradients(PrDrawRecorder* recorder, float, float, double) {
     cells(kArea, PrVec2{80, 32}, 8, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
         PrDrawColorStop stops[2] = {
             {.offset = 0, .color = paletteColor(i)},
@@ -477,7 +509,7 @@ void gradients(PrDrawList* list, float, float, double) {
         if (i % 4 == 3) {
             brush = prDrawBrushRadial(prRectCenter(r), 0, prRectCenter(r), 40, stops, 2);
         }
-        prDrawListCornerRect(list, prCornerRectRound(r, 8), {.brush = &brush});
+        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(r, 8)), {.brush = &brush});
     });
 }
 
@@ -490,74 +522,57 @@ const PrDrawFilter* filterOfNode(const PrDrawFilterNode& node) {
     return filter;
 }
 
-// Returns a node of `kind` in sRGB that reads the group's source.
-PrDrawFilterNode filterNode(PrDrawFilterKind kind) {
-    PrDrawFilterNode node{};
-    node.kind = kind;
-    node.space = PrColorSpace_Srgb;
-    node.inputs[0] = PrDrawFilterInput_Source;
-    return node;
-}
-
-// Draws a page's content for filters to act on: rows of cards with headings and text.
-void pageContent(PrDrawList* list, PrRect area) {
-    cells(area, PrVec2{250, 150}, 20, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
-        prDrawListCornerRect(list, prCornerRectRound(r, 12), {.color = kWhite});
-        prDrawListRect(list, PrRect{r.left, r.top + 12, r.right, r.top + 70}, {.color = paletteColor(i)});
-        drawText(list, uiText(15), "Section heading", PrVec2{r.left + 14, r.top + 96});
-        drawText(list, uiText(12, kGray), "A line of detail text", PrVec2{r.left + 14, r.top + 120});
-    });
-}
-
 // Draws a page behind wide decorative blurs: large blurred shapes behind the content, as a landing page's background
 // glows, and a drop shadow filter on a card.
-void blurredBackground(PrDrawList* list, float, float, double) {
-    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.96f, .96f, .98f, 1}});
+void blurredBackground(PrDrawRecorder* recorder, float, float, double) {
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 1100, 800}), {.color = PrColor{.96f, .96f, .98f, 1}});
     PrDrawFilterNode blur = filterNode(PrDrawFilterKind_Blur);
     blur.blur.sigma = PrVec2{60, 60};
-    PrDrawGroup group = prDrawGroupDefault();
+    PrDrawLayer group = prDrawLayerDefault();
     group.filter = filterOfNode(blur);
-    prDrawListPushGroup(list, &group);
-    prDrawListEllipse(list, PrVec2{240, 200}, PrVec2{220, 160}, 0, {.color = withAlpha(kPurple, .7f)});
-    prDrawListEllipse(list, PrVec2{820, 300}, PrVec2{260, 200}, 0, {.color = withAlpha(kTeal, .6f)});
-    prDrawListEllipse(list, PrVec2{520, 640}, PrVec2{300, 140}, 0, {.color = withAlpha(kGold, .6f)});
-    prDrawListPopGroup(list);
+    prDrawPushLayer(recorder, &group);
+    prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{240, 200}, PrVec2{220, 160}), {.color = withAlpha(kPurple, .7f)});
+    prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{820, 300}, PrVec2{260, 200}), {.color = withAlpha(kTeal, .6f)});
+    prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{520, 640}, PrVec2{300, 140}), {.color = withAlpha(kGold, .6f)});
+    prDrawPop(recorder);
     prDrawFilterRelease(group.filter);
-    pageContent(list, PrRect{40, 40, 1060, 760});
-    PrDrawFilterNode drop = filterNode(PrDrawFilterKind_DropShadow);
+    pageContent(recorder, PrRect{40, 40, 1060, 760});
+    PrDrawFilterNode drop = filterNode(PrDrawFilterKind_Shadow);
     drop.shadow.offset = PrVec2{0, 18};
     drop.shadow.sigma = PrVec2{30, 30};
     drop.shadow.color = withAlpha(kInk, .35f);
-    group = prDrawGroupDefault();
+    group = prDrawLayerDefault();
     group.filter = filterOfNode(drop);
-    prDrawListPushGroup(list, &group);
+    prDrawPushLayer(recorder, &group);
     PrRect card{330, 220, 770, 560};
-    prDrawListCornerRect(list, prCornerRectRound(card, 16), {.color = kWhite});
-    drawText(list, uiText(20), "A raised card", PrVec2{card.left + 24, card.top + 48});
-    prDrawListPopGroup(list);
+    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(card, 16)), {.color = kWhite});
+    drawText(recorder, uiText(20), "A raised card", PrVec2{card.left + 24, card.top + 48});
+    prDrawPop(recorder);
     prDrawFilterRelease(group.filter);
 }
 
 // Draws icons of `size` with `gap` between them over `area`, each a rounded tile with a white glyph on it, under a drop
 // shadow filter in a group without bounds, as CSS's drop-shadow() over a toolbar's icons records them: the group's
 // layer and the filter's steps need cover only the icon and its shadow.
-void shadowedIconGrid(PrDrawList* list, PrRect area, float size, float gap) {
-    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.95f, .95f, .96f, 1}});
+void shadowedIconGrid(PrDrawRecorder* recorder, PrRect area, float size, float gap) {
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 1100, 800}), {.color = PrColor{.95f, .95f, .96f, 1}});
     PrPath* paths[3] = {iconPath(0), iconPath(1), iconPath(2)};
-    PrDrawFilterNode shadow = filterNode(PrDrawFilterKind_DropShadow);
+    PrDrawFilterNode shadow = filterNode(PrDrawFilterKind_Shadow);
     shadow.shadow = PrDrawFilterShadow{.offset = {2, 3}, .sigma = {4, 4}, .color = PR_COLOR16(0, 0, 0, .5f)};
     const PrDrawFilter* filter = filterOfNode(shadow);
     // The glyphs are 16 units on a side, inset by a twelfth of the tile.
     float scale = size / 24;
     cells(area, PrVec2{size, size}, gap, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.filter = filter;
-        prDrawListPushGroup(list, &group);
-        prDrawListCornerRect(list, prCornerRectRound(r, size / 4.8f), {.color = paletteColor(i)});
-        prDrawListPushTransformAffine2(list, PrAffine2{scale, 0, 0, scale, r.left + size / 12, r.top + size / 12});
-        prDrawListPath(list, paths[i % 3], PrPathFillRule_NonZero, {.color = kWhite});
-        prDrawListPopTransform(list);
-        prDrawListPopGroup(list);
+        prDrawPushLayer(recorder, &group);
+        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(r, size / 4.8f)), {.color = paletteColor(i)});
+        prDrawPushTransform(recorder, PrDrawTransform{
+            .affine = prDAffine2FromAffine2(PrAffine2{scale, 0, 0, scale, r.left + size / 12, r.top + size / 12}),
+        });
+        prDrawShape(recorder, prDrawGeometryPath(paths[i % 3], PrPathFillRule_NonZero), {.color = kWhite});
+        prDrawPop(recorder);
+        prDrawPop(recorder);
     });
     prDrawFilterRelease(filter);
     for (PrPath* path : paths)
@@ -565,20 +580,20 @@ void shadowedIconGrid(PrDrawList* list, PrRect area, float size, float gap) {
 }
 
 // Draws a toolbar's rows of icons.
-void shadowedIcons(PrDrawList* list, float, float, double) {
-    shadowedIconGrid(list, PrRect{40, 40, 1060, 200}, 48, 24);
+void shadowedIcons(PrDrawRecorder* recorder, float, float, double) {
+    shadowedIconGrid(recorder, PrRect{40, 40, 1060, 200}, 48, 24);
 }
 
 // Draws an application's grid of about 200 small icons.
-void manyShadowedIcons(PrDrawList* list, float, float, double) {
-    shadowedIconGrid(list, PrRect{40, 40, 1060, 640}, 40, 16);
+void manyShadowedIcons(PrDrawRecorder* recorder, float, float, double) {
+    shadowedIconGrid(recorder, PrRect{40, 40, 1060, 640}, 40, 16);
 }
 
 // Draws translucent panels that blur what lies beneath them: a header, a sidebar and a dialog over a page, as frosted
 // glass. A backdrop's blur reads past its edges by mirroring, as CSS's backdrop-filter does.
-void frostedPanels(PrDrawList* list, float, float, double) {
-    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.93f, .94f, .96f, 1}});
-    pageContent(list, PrRect{20, 20, 1080, 780});
+void frostedPanels(PrDrawRecorder* recorder, float, float, double) {
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 1100, 800}), {.color = PrColor{.93f, .94f, .96f, 1}});
+    pageContent(recorder, PrRect{20, 20, 1080, 780});
     struct Panel {
         PrRect area;
         float sigma;
@@ -593,73 +608,76 @@ void frostedPanels(PrDrawList* list, float, float, double) {
         PrDrawFilterNode blur = filterNode(PrDrawFilterKind_Blur);
         blur.blur.sigma = PrVec2{panel.sigma, panel.sigma};
         blur.blur.edge = PrImageEdgeMode_Mirror;
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.bounds = panel.area;
         group.backdrop = filterOfNode(blur);
-        prDrawListPushClipCornerRect(list, prCornerRectRound(panel.area, panel.radius), PrDrawEdges_Antialiased);
-        prDrawListPushGroup(list, &group);
-        prDrawListRect(list, panel.area, {.color = withAlpha(kWhite, .55f)});
-        drawText(list, uiText(15), "Frosted panel", PrVec2{panel.area.left + 20, panel.area.top + 38});
-        prDrawListPopGroup(list);
-        prDrawListPopClip(list);
+        prDrawPushClip(recorder,
+            PrDrawClip{.geometry = prDrawGeometryCornerRect(prCornerRectRound(panel.area, panel.radius))});
+        prDrawPushLayer(recorder, &group);
+        prDrawShape(recorder, prDrawGeometryRect(panel.area), {.color = withAlpha(kWhite, .55f)});
+        drawText(recorder, uiText(15), "Frosted panel", PrVec2{panel.area.left + 20, panel.area.top + 38});
+        prDrawPop(recorder);
+        prDrawPop(recorder);
         prDrawFilterRelease(group.backdrop);
     }
 }
 
 // Draws a page under a header whose backdrop blurs progressively, sharp at its bottom edge and most blurred at the top.
-void progressiveHeader(PrDrawList* list, float, float, double) {
-    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.93f, .94f, .96f, 1}});
-    pageContent(list, PrRect{20, 20, 1080, 780});
+void progressiveHeader(PrDrawRecorder* recorder, float, float, double) {
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 1100, 800}), {.color = PrColor{.93f, .94f, .96f, 1}});
+    pageContent(recorder, PrRect{20, 20, 1080, 780});
     PrRect header{0, 0, 1100, 220};
     PrDrawFilterNode progressive = filterNode(PrDrawFilterKind_ProgressiveBlur);
     progressive.progressive.sigma = 24;
     const PrDrawColorStop ramp[] = {{.offset = 0, .color = kWhite}, {.offset = 1, .color = withAlpha(kWhite, 0)}};
     progressive.progressive.brush = prDrawBrushLinear(PrVec2{0, header.top}, PrVec2{0, header.bottom}, ramp, 2);
-    PrDrawGroup group = prDrawGroupDefault();
+    PrDrawLayer group = prDrawLayerDefault();
     group.bounds = header;
     group.backdrop = filterOfNode(progressive);
-    prDrawListPushGroup(list, &group);
-    drawText(list, uiText(20), "A header over the page", PrVec2{24, 44});
-    prDrawListPopGroup(list);
+    prDrawPushLayer(recorder, &group);
+    drawText(recorder, uiText(20), "A header over the page", PrVec2{24, 44});
+    prDrawPop(recorder);
     prDrawFilterRelease(group.backdrop);
 }
 
 // Draws a settings window: a sidebar, a toolbar, cards with shadows and borders, labels, toggles and icons, in the
 // order that a tree of views paints them.
-void interface(PrDrawList* list, float, float, double time) {
+void interface(PrDrawRecorder* recorder, float, float, double time) {
     PrPath* glyphs[3] = {iconPath(0), iconPath(1), iconPath(2)};
     PrDrawStroke rule = strokeOf(1);
-    prDrawListRect(list, PrRect{0, 0, 1100, 800}, {.color = PrColor{.95f, .95f, .96f, 1}});
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 1100, 800}), {.color = PrColor{.95f, .95f, .96f, 1}});
     // Sidebar.
-    prDrawListRect(list, PrRect{0, 0, 220, 800}, {.color = PrColor{.90f, .91f, .93f, 1}});
-    prDrawListLine(list, PrVec2{220.5f, 0}, PrVec2{220.5f, 800}, {.color = withAlpha(kInk, .15f), .stroke = &rule});
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, 220, 800}), {.color = PrColor{.90f, .91f, .93f, 1}});
+    prDrawShape(recorder, prDrawGeometryLine(PrVec2{220.5f, 0}, PrVec2{220.5f, 800}),
+        {.color = withAlpha(kInk, .15f), .stroke = &rule});
     for (uint32_t i = 0; i < 22; ++i) {
         float y = 60 + float(i) * 30;
         if (i == 4) {
             PrRect highlight{8, y - 20, 212, y + 8};
-            prDrawListCornerRect(list, prCornerRectRound(highlight, 6), {.color = withAlpha(kBlue, .2f)});
+            prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(highlight, 6)), {.color = withAlpha(kBlue, .2f)});
         }
-        prDrawListPushTransformAffine2(list, PrAffine2{1, 0, 0, 1, 18, y - 14});
-        prDrawListPath(list, glyphs[i % 3], PrPathFillRule_NonZero, {.color = paletteColor(i)});
-        prDrawListPopTransform(list);
-        drawText(list, uiText(13), i % 2 ? "Appearance" : "Notifications", PrVec2{44, y});
+        prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(PrAffine2{1, 0, 0, 1, 18, y - 14})});
+        prDrawShape(recorder, prDrawGeometryPath(glyphs[i % 3], PrPathFillRule_NonZero), {.color = paletteColor(i)});
+        prDrawPop(recorder);
+        drawText(recorder, uiText(13), i % 2 ? "Appearance" : "Notifications", PrVec2{44, y});
     }
     // Toolbar.
-    prDrawListRect(list, PrRect{220, 0, 1100, 48}, {.color = kWhite});
-    prDrawListLine(list, PrVec2{220, 48.5f}, PrVec2{1100, 48.5f}, {.color = withAlpha(kInk, .15f), .stroke = &rule});
-    drawText(list, uiText(17), "Settings", PrVec2{244, 31});
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{220, 0, 1100, 48}), {.color = kWhite});
+    prDrawShape(recorder, prDrawGeometryLine(PrVec2{220, 48.5f}, PrVec2{1100, 48.5f}),
+        {.color = withAlpha(kInk, .15f), .stroke = &rule});
+    drawText(recorder, uiText(17), "Settings", PrVec2{244, 31});
     PrDrawBorder field{};
     for (PrCorner& corner : field.shape.corners)
         corner = PrCorner{PrVec2{6, 6}, 1};
     for (PrDrawBorderSide& side : field.sides)
         side = PrDrawBorderSide{1, PrDrawBorderStyle_Solid, withAlpha(kInk, .25f), nullptr, 0};
-    prDrawListCornerRect(list, prCornerRectRound(PrRect{820, 10, 1080, 38}, 6), {.color = kWhite});
+    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(PrRect{820, 10, 1080, 38}, 6)), {.color = kWhite});
     field.shape.rect = PrRect{820, 10, 1080, 38};
-    prDrawListBorder(list, &field, {});
-    drawText(list, uiText(13, kGray), "Search", PrVec2{836, 29});
+    prDrawBorder(recorder, &field, {});
+    drawText(recorder, uiText(13, kGray), "Search", PrVec2{836, 29});
     // Cards in a scrolling pane.
     float scroll = prF32Fmod(float(time) * 30, 120.0f);
-    prDrawListPushClipRect(list, PrRect{220, 49, 1100, 800}, PrDrawEdges_Antialiased);
+    prDrawPushClip(recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{220, 49, 1100, 800})});
     for (uint32_t card = 0; card < 8; ++card) {
         float x = card % 2 == 0 ? 244 : 668;
         float y = 72 + float(card / 2) * 190 - scroll;
@@ -670,29 +688,48 @@ void interface(PrDrawList* list, float, float, double time) {
             corner = PrCorner{PrVec2{10, 10}, 1};
         shadow.offset = PrVec2{0, 2};
         shadow.sigma = 4;
-        prDrawListDropShadow(list, &shadow, {.color = withAlpha(kInk, .18f)});
-        prDrawListCornerRect(list, prCornerRectRound(r, 10), {.color = kWhite});
-        drawText(list, uiText(15), "Section heading", PrVec2{r.left + 16, r.top + 28});
+        prDrawShadow(recorder, &shadow, {.color = withAlpha(kInk, .18f)});
+        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(r, 10)), {.color = kWhite});
+        drawText(recorder, uiText(15), "Section heading", PrVec2{r.left + 16, r.top + 28});
         for (uint32_t row = 0; row < 4; ++row) {
             float ry = r.top + 44 + float(row) * 30;
-            prDrawListLine(list, PrVec2{r.left + 16, ry + .5f}, PrVec2{r.right - 16, ry + .5f},
+            prDrawShape(recorder, prDrawGeometryLine(PrVec2{r.left + 16, ry + .5f}, PrVec2{r.right - 16, ry + .5f}),
                 {.color = withAlpha(kInk, .08f), .stroke = &rule});
-            drawText(list, uiText(13), "Option label", PrVec2{r.left + 16, ry + 20});
-            drawText(list, uiText(12, kGray), "Detail", PrVec2{r.left + 200, ry + 20});
+            drawText(recorder, uiText(13), "Option label", PrVec2{r.left + 16, ry + 20});
+            drawText(recorder, uiText(12, kGray), "Detail", PrVec2{r.left + 200, ry + 20});
             // A toggle.
             bool on = (card + row) % 3 != 0;
             PrRect track{r.right - 56, ry + 6, r.right - 16, ry + 26};
-            prDrawListCornerRect(list, prCornerRectRound(track, 10), {.color = on ? kGreen : PrColor{.8f, .8f, .82f, 1}});
+            prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(track, 10)),
+                {.color = on ? kGreen : PrColor{.8f, .8f, .82f, 1}});
             float knob = on ? track.right - 10 : track.left + 10;
-            prDrawListEllipse(list, PrVec2{knob, ry + 16}, PrVec2{8, 8}, 0, {.color = kWhite});
+            prDrawShape(recorder, prDrawGeometryEllipse(PrVec2{knob, ry + 16}, PrVec2{8, 8}), {.color = kWhite});
         }
     }
-    prDrawListPopClip(list);
+    prDrawPop(recorder);
     for (PrPath* path : glyphs)
         prPathDestroy(path);
 }
 
 } // namespace
+
+PrDrawFilterNode filterNode(PrDrawFilterKind kind) {
+    PrDrawFilterNode node{};
+    node.kind = kind;
+    node.space = PrColorSpace_Srgb;
+    node.inputs[0] = PrDrawFilterInput_Source;
+    return node;
+}
+
+void pageContent(PrDrawRecorder* recorder, PrRect area) {
+    cells(area, PrVec2{250, 150}, 20, [&](PrRect r, uint32_t i, uint32_t, uint32_t) {
+        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(r, 12)), {.color = kWhite});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{r.left, r.top + 12, r.right, r.top + 70}),
+            {.color = paletteColor(i)});
+        drawText(recorder, uiText(15), "Section heading", PrVec2{r.left + 14, r.top + 96});
+        drawText(recorder, uiText(12, kGray), "A line of detail text", PrVec2{r.left + 14, r.top + 120});
+    });
+}
 
 const Array<Drawing>& workloadDrawings() {
     static const Array<Drawing> workloads({
@@ -703,7 +740,7 @@ const Array<Drawing>& workloadDrawings() {
         {"Borders", "Borders of one color, of a color per side, and dashed.", borders},
         {"Hairline grid", "One-pixel lines four pixels apart, as a table's rules.", hairlineGrid},
         {"Angled lines", "Short round-capped lines at every angle.", angledLines},
-        {"Capsules", "Capsules at every angle and a few radii.", capsules},
+        {"Capsules", "Lines with round caps at every angle and a few widths.", capsules},
         {"Polylines", "Long polylines with round joins.", polylines},
         {"Dense text", "Code in a monospaced font, a screen of it.", denseText},
         {"Clipped cells", "Rows of scroll views, each row clipped.", clippedCells},
@@ -726,6 +763,8 @@ const Array<Drawing>& workloadDrawings() {
             "Terminal", "A process monitor's frame on a terminal of 120 by 40 cells, its rows embedded.", terminal,
             kTerminalScreen,
         },
+        {"Emoji bitmaps", "A screen of emoji from a font's bitmap strikes (CBDT).", emojiBitmaps},
+        {"Emoji layers", "A screen of emoji from a font's color layers (COLRv1).", emojiLayers},
     });
     return workloads;
 }

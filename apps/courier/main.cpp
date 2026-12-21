@@ -24,10 +24,13 @@
 #include "pr/credential_select.h"
 #include "pr/dns.h"
 #include "pr/dns_select.h"
+#include "pr/draw_cpu.h"
 #include "pr/draw_display.h"
 #include "pr/draw_glyph.h"
-#include "pr/draw_list.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
 #include "pr/draw_renderer.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/draw_select.h"
 #include "pr/environment.h"
 #include "pr/fetch.h"
@@ -59,7 +62,6 @@
 #include "pr/resource_select.h"
 #include "pr/storage_disk.h"
 #include "pr/string_ops.h"
-#include "pr/svg_glyph.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -92,7 +94,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
 };
 
 // The maximum disk size of the sender image cache.
@@ -145,11 +147,11 @@ struct CourierApp {
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrTextureCache* textures = nullptr;
-    PrDrawGlyphDecoder* glyphs = nullptr;
+    PrDrawGlyphDecoderSet* glyphs = nullptr;
     PrTextFont* PR_NULLABLE pageFont = nullptr;     // the default font for messages' HTML
     PrTextFont* PR_NULLABLE bodyFont = nullptr;     // the font for draft text
     HtmlReader* PR_NULLABLE htmlReader = nullptr;
@@ -193,7 +195,7 @@ PrNetStream* PR_NULLABLE connectTo(CourierApp& r, PrStringView host, uint16_t po
 void closeGpu(CourierApp& r) {
     if (r.textures != nullptr)
         prTextureCacheSetDevice(r.textures, nullptr);
-    prDrawPresenterDestroy(r.gpu.presenter);
+    prDrawDisplayPresenterDestroy(r.gpu.presenter);
     prDrawDisplayDestroy(r.gpu.display);
     prDrawRendererDestroy(r.gpu.renderer);
     prGpuDeviceDestroy(r.gpu.device);
@@ -228,21 +230,22 @@ bool openGpu(CourierApp& r) {
         return true;
     if (gpu.renderer == nullptr) {
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-        options.glyphDecoder = r.glyphs;
-        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+        options.glyphDecoders = r.glyphs;
+        PrStatus created = prDrawRendererCreateForDevice(gpu.device, &options, &gpu.renderer);
+        if (created != PrStatus_Ok) {
             fail(r, "the GPU device has no renderer");
             return false;
         }
         gpu.display = prDrawDisplayCreate(gpu.device);
         prTextureCacheSetDevice(r.textures, gpu.device);
     }
-    PrDrawPresenterDesc desc{
+    PrDrawDisplayPresenterDesc desc{
         .renderer = gpu.renderer,
         .display = gpu.display,
         .surface = prAppWindowSurface(r.window),
         .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
     };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrStatus status = prDrawDisplayPresenterCreate(&desc, &gpu.presenter);
     if (status == PrStatus_NotSupported)
         fail(r, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -257,7 +260,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     CourierApp& r = appOf(context);
     if (!openGpu(r))
         return PrAppOutput{};
-    prDrawPresenterWait(r.gpu.presenter);
+    prDrawDisplayPresenterWait(r.gpu.presenter);
     prTextureCacheSetTime(r.textures, f->time);
     prKitSetStudioPalette(r.kit, f->preferences.colorScheme);
     if (r.htmlReader != nullptr) {
@@ -271,18 +274,23 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (afterLayout(r.courier))
         prUiRequestFrame(r.ui);
     float ratio = f->display.pixelRatio;
-    prDrawListClear(r.list);
-    PrColor16 canvas = prLayoutCompositorPlay(r.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), r.list);
-    PrDrawPresentDesc present{
-        .list = r.list,
+    PrDrawPlay play{};
+    PrColor16 canvas = prLayoutCompositorPlay(r.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), r.player, &play);
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(r.gpu.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(r.gpu.presenter, &present);
     prTextureCacheTrim(r.textures);
     PrAppOutput output = prUiOutput(r.ui);
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(r.textures));
+    // A frame whose pipelines compile shows the frame before, and the window asks for another.
+    if (presented == PrStatus_Pending) {
+        output.wantsFrame = true;
+        output.settling = true;
+    }
     return output;
 }
 
@@ -307,7 +315,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     CourierApp& r = appOf(context);
     if (r.gpu.presenter != nullptr)
-        prDrawPresenterRequestCapture(r.gpu.presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(r.gpu.presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -357,8 +365,11 @@ void createImageCodecs(CourierApp& r) {
     if (prImageCodecCreateDefaults(r.compress, codecs, &count) != PrStatus_Ok)
         return;
     r.rasterDevice = prGpuDeviceCreate(PrGpuBackend_Memory, nullptr);
-    if (r.rasterDevice != nullptr)
-        prDrawRendererCreate(PrDrawRendererBackend_Cpu, r.rasterDevice, nullptr, &r.rasterizer);
+    // The rasterizer draws its bands on the app's pool, which outlives it.
+    PrDrawExecutor* cpu = nullptr;
+    PrDrawCpuOptions threads{.pool = r.pool};
+    if (r.rasterDevice != nullptr && prDrawCpuCreate(r.rasterDevice, &threads, &cpu) == PrStatus_Ok)
+        prDrawRendererCreate(cpu, nullptr, &r.rasterizer);
     if (r.rasterizer != nullptr) {
         PrImageSvgDesc svg{.rasterizer = r.rasterizer};
         codecs[count++] = prImageSvgCreate(&svg);
@@ -500,13 +511,17 @@ bool start(void* context, PrApp* app) {
     }
     r.system = prFontSystemCreate(PrFontSystemBackend_Default, r.files);
     prFontSetSetSystem(r.fonts, r.system);
-    r.glyphs = prSvgGlyphDecoderCreate(r.images, r.compress, r.textures);
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(r.compress, r.textures),
+        prDrawGlyphBitmapCreate(r.images, r.textures),
+    };
+    r.glyphs = prDrawGlyphDecoderSetCreate(decoders, 2);
     r.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = r.shaper};
     r.tree = prLayoutTreeCreate(&treeDesc);
     PrLayoutCompositorDesc compositorDesc{.clock = r.clock, .canvasFilled = true};
     r.compositor = prLayoutCompositorCreate(&compositorDesc);
-    r.list = prDrawListCreate();
+    r.player = prLayoutPlayerCreate();
     PrUiDesc uiDesc{.tree = r.tree, .compositor = r.compositor};
     r.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, r.fonts);
@@ -730,11 +745,11 @@ void shutdown(void* context, PrApp*) {
     prUiDestroy(r.ui);
     prAppWindowDestroy(r.window);
     r.window = nullptr;
-    prDrawListRelease(r.list);
+    prLayoutPlayerDestroy(r.player);
     prLayoutCompositorDestroy(r.compositor);
     prLayoutTreeDestroy(r.tree);
     prTextShaperDestroy(r.shaper);
-    prDrawGlyphDecoderDestroy(r.glyphs);
+    prDrawGlyphDecoderSetDestroy(r.glyphs);
     prFontSetDestroy(r.fonts);
     prFontSystemDestroy(r.system);
     prTextureCacheDestroy(r.textures);

@@ -458,6 +458,12 @@ struct LayoutCache {
     mutable RawArray<LayoutNodeIndex> unpositioned; // the boxes whose memos a read is filling, innermost first
     uint32_t placed;
 
+    // Raised, as `placed` is, when a box or an inline box comes to be placed in another parent or another piece of it,
+    // or as a piece of a line rather than a box, or when a style that decides containers changes: what the containers
+    // of the boxes read, without their positions. A box that only moves leaves it, and so does a forgotten node, which
+    // is placed again before a container is read.
+    uint32_t parented;
+
     uint32_t published;             // the placements recorded since the count was last cleared
 };
 

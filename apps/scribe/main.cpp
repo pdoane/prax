@@ -1,8 +1,8 @@
 // Scribe: Studio's text editor, in a window.
 //
 // main() runs the platform's application. Its callbacks create Scribe's window and what it renders with: the GPU
-// device, a texture cache for the terminals' images and for SVG and bitmap glyphs such as emoji, the layout tree and
-// compositor, the UI context and the kit, and Scribe's interface, whose text is set in the window's monospace font.
+// device, a texture cache for the terminals' images and for color glyphs such as emoji, the layout tree and compositor,
+// the UI context and the kit, and Scribe's interface, whose text is set in the window's monospace font.
 //
 // Usage: scribe [--debug program] [file | --diff old new]
 //
@@ -17,7 +17,8 @@
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
 #include "pr/draw_glyph.h"
-#include "pr/draw_list.h"
+#include "pr/draw_glyph_bitmap.h"
+#include "pr/draw_glyph_svg.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file_select.h"
@@ -35,7 +36,6 @@
 #include "pr/print.h"
 #include "pr/resource_select.h"
 #include "pr/string_view.h"
-#include "pr/svg_glyph.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
 #include "pr/text.h"
@@ -59,7 +59,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
 };
 
 // What the command line asks for, the editor that it opens, and everything main composes for its window. `pool` creates
@@ -87,11 +87,11 @@ struct ScribeApp {
     PrTextShaper* shaper = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
-    PrDrawList* list = nullptr;
+    PrLayoutPlayer* player = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
     PrTextureCache* textures = nullptr;
-    PrDrawGlyphDecoder* glyphs = nullptr;
+    PrDrawGlyphDecoderSet* glyphs = nullptr;
     Gpu gpu;
     PrVec2 extent{};                // the viewport extent of the last frame, in px
 };
@@ -109,7 +109,7 @@ void fail(ScribeApp& r, PrStringView message) {
 // Detaches the texture cache from the device, then destroys the device and every object created on it.
 void closeGpu(ScribeApp& r) {
     prTextureCacheSetDevice(r.textures, nullptr);
-    prDrawPresenterDestroy(r.gpu.presenter);
+    prDrawDisplayPresenterDestroy(r.gpu.presenter);
     prDrawDisplayDestroy(r.gpu.display);
     prDrawRendererDestroy(r.gpu.renderer);
     prGpuDeviceDestroy(r.gpu.device);
@@ -146,21 +146,22 @@ bool openGpu(ScribeApp& r) {
         return true;
     if (gpu.renderer == nullptr) {
         PrDrawRendererOptions options = prDrawRendererOptionsDefault();
-        options.glyphDecoder = r.glyphs;
-        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, &options, &gpu.renderer) != PrStatus_Ok) {
+        options.glyphDecoders = r.glyphs;
+        PrStatus created = prDrawRendererCreateForDevice(gpu.device, &options, &gpu.renderer);
+        if (created != PrStatus_Ok) {
             fail(r, "the GPU device has no renderer");
             return false;
         }
         gpu.display = prDrawDisplayCreate(gpu.device);
         prTextureCacheSetDevice(r.textures, gpu.device);
     }
-    PrDrawPresenterDesc desc{
+    PrDrawDisplayPresenterDesc desc{
         .renderer = gpu.renderer,
         .display = gpu.display,
         .surface = prAppWindowSurface(r.window),
         .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
     };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrStatus status = prDrawDisplayPresenterCreate(&desc, &gpu.presenter);
     if (status == PrStatus_NotSupported)
         fail(r, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -181,7 +182,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (!openGpu(r))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(r.gpu.presenter);
+    prDrawDisplayPresenterWait(r.gpu.presenter);
     prTextureCacheSetTime(r.textures, f->time);
     prKitSetStudioPalette(r.kit, f->preferences.colorScheme);
     r.extent = f->extent;
@@ -190,20 +191,25 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (afterLayout(r.scribe))
         prUiRequestFrame(r.ui);
     float ratio = f->display.pixelRatio;
-    prDrawListClear(r.list);
-    PrColor16 canvas = prLayoutCompositorPlay(r.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), r.list);
-    PrDrawPresentDesc present{
-        .list = r.list,
+    PrDrawPlay play{};
+    PrColor16 canvas = prLayoutCompositorPlay(r.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), r.player, &play);
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(r.gpu.presenter, &present);
+    PrStatus presented = prDrawDisplayPresenterPresent(r.gpu.presenter, &present);
     // Ends the cache's frame. The trim may evict a texture that no frame drew since the previous trim and that nothing
     // else holds.
     prTextureCacheTrim(r.textures);
     PrAppOutput output = prUiOutput(r.ui);
     output.frameTime = prClockTimeEarliest(output.frameTime, prTextureCacheNextFrame(r.textures));
+    // A frame whose pipelines compile shows the frame before, and the window asks for another.
+    if (presented == PrStatus_Pending) {
+        output.wantsFrame = true;
+        output.settling = true;
+    }
     return output;
 }
 
@@ -225,9 +231,9 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
-    PrDrawPresenter* presenter = static_cast<ScribeApp*>(context)->gpu.presenter;
+    PrDrawDisplayPresenter* presenter = static_cast<ScribeApp*>(context)->gpu.presenter;
     if (presenter != nullptr)
-        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -285,14 +291,18 @@ bool start(void* context, PrApp* app) {
     }
     r.system = prFontSystemCreate(PrFontSystemBackend_Default, r.files);
     prFontSetSetSystem(r.fonts, r.system);
-    r.glyphs = prSvgGlyphDecoderCreate(r.images, r.compress, r.textures);
+    PrDrawGlyphDecoder* decoders[] = {
+        prDrawGlyphSvgCreate(r.compress, r.textures),
+        prDrawGlyphBitmapCreate(r.images, r.textures),
+    };
+    r.glyphs = prDrawGlyphDecoderSetCreate(decoders, 2);
     r.shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc treeDesc{.shaper = r.shaper};
     r.tree = prLayoutTreeCreate(&treeDesc);
     // The compositor runs on the application's clock, whose time PrAppFrame::time carries.
     PrLayoutCompositorDesc compositorDesc{.clock = r.clock, .canvasFilled = true};
     r.compositor = prLayoutCompositorCreate(&compositorDesc);
-    r.list = prDrawListCreate();
+    r.player = prLayoutPlayerCreate();
     PrUiDesc uiDesc{.tree = r.tree, .compositor = r.compositor};
     r.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, r.fonts);
@@ -363,11 +373,11 @@ void shutdown(void* context, PrApp*) {
     prUiDestroy(r.ui);
     prAppWindowDestroy(r.window);
     r.window = nullptr;
-    prDrawListRelease(r.list);
+    prLayoutPlayerDestroy(r.player);
     prLayoutCompositorDestroy(r.compositor);
     prLayoutTreeDestroy(r.tree);
     prTextShaperDestroy(r.shaper);
-    prDrawGlyphDecoderDestroy(r.glyphs);
+    prDrawGlyphDecoderSetDestroy(r.glyphs);
     prFontSetDestroy(r.fonts);
     prFontSystemDestroy(r.system);
     prTextureCacheDestroy(r.textures);

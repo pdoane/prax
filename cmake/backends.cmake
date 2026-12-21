@@ -9,7 +9,7 @@
 #   pr_backend_shared(<module> <unit> [SOURCES <source>...] [INCLUDE <directory>] [LINK <target>...])
 #   pr_backend(<module> <backend> [UNSELECTED] [SOURCES <source>...] [INCLUDE <directory>] [SHARED <unit>...]
 #       [WHEN <variable>...] [LINK <target>...])
-#   pr_select(<module> [SET] [SOURCES <source>...] [INCLUDE <directory>] [LINK <target>...])
+#   pr_select(<module> [FIXED] [SOURCES <source>...] [INCLUDE <directory>] [LINK <target>...])
 #
 # A backend's library is pr_<module>_<backend>, linked as prax::<module>_<backend>. A shared unit's library is
 # pr_<module>_<unit>, named so that it cannot be mistaken for a backend. A backend links its module, whose backend
@@ -109,16 +109,16 @@ function(pr_backend module backend)
 endfunction()
 
 # Adds `module`'s selector library, prax::<module>_select. It links the module, lib/backend, and every backend that
-# builds and is not UNSELECTED, and gets the module's PR_<MODULE>_HAS_<BACKEND> definitions. A SET selector only
-# creates a set of what every backend provides, as lib/syntax's registry of every language, and chooses no backend, so
-# it does not link lib/backend. Call it after the module declares its backends.
+# builds and is not UNSELECTED, and gets the module's PR_<MODULE>_HAS_<BACKEND> definitions. A FIXED selector creates
+# what its arguments determine and never what the environment chooses, such as lib/syntax's registry of every language
+# or lib/draw's renderer for a device, so it does not link lib/backend. Call it after the module declares its backends.
 function(pr_select module)
-    cmake_parse_arguments(PARSE_ARGV 1 SELECT "SET" "INCLUDE" "SOURCES;LINK")
+    cmake_parse_arguments(PARSE_ARGV 1 SELECT "FIXED" "INCLUDE" "SOURCES;LINK")
     string(TOUPPER "${module}" MODULE)
     pr_library(${module}_select INCLUDE ${SELECT_INCLUDE} ${SELECT_SOURCES})
     get_property(backends GLOBAL PROPERTY PR_BACKEND_TARGETS_${MODULE})
     set(choice prax::backend)
-    if (SELECT_SET)
+    if (SELECT_FIXED)
         set(choice "")
     endif()
     target_link_libraries(pr_${module}_select PUBLIC prax::${module} ${choice} ${backends} ${SELECT_LINK}

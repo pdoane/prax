@@ -3,8 +3,8 @@
 //
 // ./dev.sh bench limits runs this over every document of the corpus and prints its rows, a row for each document. An
 // SVG document is parsed and drawn, a Lottie animation read and its first frame drawn, and an HTML document loaded,
-// paginated and its pages painted. What each drew, in commands and pages, goes to standard error, where a blow-up of a
-// bound shows beside its time.
+// paginated and its pages painted. What each drew, in the bytes of its pictures and in pages, goes to standard error,
+// where a blow-up of a bound shows beside its time.
 //
 // Usage: limits_bench <path>... [--only <path>]
 //
@@ -14,7 +14,7 @@
 #include "pr/blob_ref.h"
 #include "pr/dom.h"
 #include "pr/dom_xml.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/file.h"
 #include "pr/font.h"
 #include "pr/font_set.h"
@@ -45,9 +45,22 @@ constexpr PrVec2 kViewport{100, 100};
 
 // What drawing a document made.
 struct Drawn {
-    uint32_t commands = 0;
+    size_t bytes = 0;
     uint32_t pages = 0;
 };
+
+// Returns the bytes of the picture that `record` records.
+template <typename Record>
+size_t recordedBytes(Record record) {
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    record(recorder);
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    size_t bytes = prDrawPictureBytes(picture);
+    prDrawPictureRelease(picture);
+    prDrawRecorderDestroy(recorder);
+    return bytes;
+}
 
 // The text that an HTML document is laid out with: the set of the checkout's Tinos, a shaper, and the default font.
 struct Text {
@@ -80,11 +93,10 @@ Drawn drawSvg(PrStringView source) {
     Drawn drawn;
     PrDomDocument* document = prDomParseXml(source, "image/svg+xml", nullptr);
     PrSvgElement* root = prSvgElementQuery(prDomElementAsEventTarget(prDomDocumentElement(document)));
-    PrDrawList* list = prDrawListCreate();
-    if (root != nullptr)
-        prSvgElementDraw(root, kViewport, nullptr, list);
-    drawn.commands = prDrawListCommandCount(list);
-    prDrawListRelease(list);
+    drawn.bytes = recordedBytes([&](PrDrawRecorder* recorder) {
+        if (root != nullptr)
+            prSvgElementDraw(root, kViewport, nullptr, recorder);
+    });
     prDomDocumentRelease(document);
     return drawn;
 }
@@ -94,10 +106,7 @@ Drawn drawLottie(PrStringView source) {
     PrLottieAnimation* animation = nullptr;
     if (prLottieAnimationCreate(source, nullptr, &animation) != PrStatus_Ok)
         return drawn;
-    PrDrawList* list = prDrawListCreate();
-    prLottieAnimationDraw(animation, 0, list);
-    drawn.commands = prDrawListCommandCount(list);
-    prDrawListRelease(list);
+    drawn.bytes = recordedBytes([&](PrDrawRecorder* recorder) { prLottieAnimationDraw(animation, 0, recorder); });
     prLottieAnimationDestroy(animation);
     return drawn;
 }
@@ -114,13 +123,10 @@ Drawn printHtml(PrStringView source, const Text& text) {
     PrLayoutPageBox initial = prLayoutPageBoxDefault();
     prHtmlViewSetPaged(view, &initial, 0);
     drawn.pages = prHtmlViewPageCount(view);
-    PrDrawList* list = prDrawListCreate();
-    for (uint32_t i = 0; i < drawn.pages; ++i) {
-        prDrawListClear(list);
-        prHtmlViewPaintPage(view, i, list);
-        drawn.commands += prDrawListCommandCount(list);
-    }
-    prDrawListRelease(list);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    for (uint32_t i = 0; i < drawn.pages; ++i)
+        drawn.bytes += prDrawPictureBytes(prHtmlViewPaintPage(view, i, player).picture);
+    prLayoutPlayerDestroy(player);
     prHtmlViewDestroy(view);
     prHtmlPageDestroy(page);
     return drawn;
@@ -164,7 +170,7 @@ int main(int argc, char** argv) {
         PrStringView name = harnessFileName(argv[i]);
         harnessWriteCase(first, name.data, cost);
         first = false;
-        printError("limits_bench: {}: {} commands, {} pages\n", name, drawn.commands, drawn.pages);
+        printError("limits_bench: {}: {} bytes, {} pages\n", name, drawn.bytes, drawn.pages);
         prTextBufferReset(&source);
     }
     harnessWriteLine("\n]");

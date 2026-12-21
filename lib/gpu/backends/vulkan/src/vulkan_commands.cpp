@@ -383,9 +383,11 @@ void wait(PrGpuDevice* device, PrGpuFence fence) {
     prMutexUnlock(&d->doneMutex);
 }
 
+// Submits the waiting uploads first, so that they land and free what they hold by the time the wait returns.
 void waitIdle(PrGpuDevice* device) {
     VulkanDevice* d = vulkanDevice(device);
     prMutexLock(&d->mutex);
+    vulkanUploadsSubmit(d);
     uint64_t issued = d->issued;
     prMutexUnlock(&d->mutex);
     wait(device, issued);
@@ -428,6 +430,20 @@ void takeDecodeWait(VulkanDevice* d, RawArray<VkSemaphoreSubmitInfo>& waits) {
     d->decodeWaited = d->decodeAwaited;
 }
 
+// Records the waiting uploads into a command buffer of the device's own that the submission at the command buffer's
+// fence runs first, and adds it to `buffers`. Uploads wait for a later submission if the device has no command buffer
+// for them. Called with the mutex held, once the command buffer has its fence.
+void takeUploads(VulkanDevice* d, VulkanCommands* c, VkCommandBufferSubmitInfo* buffers, uint32_t* count) {
+    if (d->uploads.count == 0 || !slotTake(d, &c->upload))
+        return;
+    beginBuffer(d, c->upload.buffer);
+    vulkanUploadsRecord(d, c, c->upload.buffer);
+    d->vk.EndCommandBuffer(c->upload.buffer);
+    gpuSharedStagingSubmitted(&d->staging, c->fence);
+    buffers[*count].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+    buffers[(*count)++].commandBuffer = c->upload.buffer;
+}
+
 PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
@@ -444,15 +460,10 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     d->vk.EndCommandBuffer(c->buffer);
 
     prMutexLock(&d->mutex);
+    c->fence = ++d->issued;
     VkCommandBufferSubmitInfo buffers[3] = {};
     uint32_t bufferCount = 0;
-    if (d->uploads.count != 0 && slotTake(d, &c->upload)) {
-        beginBuffer(d, c->upload.buffer);
-        vulkanUploadsRecord(d, c, c->upload.buffer);
-        d->vk.EndCommandBuffer(c->upload.buffer);
-        buffers[bufferCount].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-        buffers[bufferCount++].commandBuffer = c->upload.buffer;
-    }
+    takeUploads(d, c, buffers, &bufferCount);
     if (c->native) {
         buffers[bufferCount].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
         buffers[bufferCount++].commandBuffer = native;
@@ -460,9 +471,6 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
     buffers[bufferCount].sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
     buffers[bufferCount++].commandBuffer = c->buffer;
 
-    c->fence = ++d->issued;
-    if (c->upload.pool != VK_NULL_HANDLE)
-        gpuSharedStagingSubmitted(&d->staging, c->fence);
     RawArray<VkSemaphoreSubmitInfo> waits;
     RawArray<VkSemaphoreSubmitInfo> signals;
     takeDecodeWait(d, waits);
@@ -506,9 +514,10 @@ PrGpuFence commandsSubmit(PrGpuCommands* commands) {
 
 void reportSpans(VulkanDevice* d, VulkanCommands* c, bool lost);
 
-// Submits no command buffer in place of the recorded work, only the signal of the timeline at the command buffer's
-// fence, so that what the recording holds is retired as after a submission. The uploads wait for the next submission,
-// and the functions that wait for the command buffer are called during the cancel.
+// Submits no command buffer in place of the recorded work, only the waiting uploads, as a submission would, and the
+// signal of the timeline at the command buffer's fence, so that what the recording holds is retired as after a
+// submission and no upload waiting for a later submission holds what was released. The functions that wait for the
+// command buffer are called during the cancel.
 void commandsCancel(PrGpuCommands* commands) {
     PrGpuDevice* device = static_cast<GpuSharedCommands*>(commands)->device;
     VulkanDevice* d = vulkanDevice(device);
@@ -527,6 +536,9 @@ void commandsCancel(PrGpuCommands* commands) {
     c->spansDone.clear();
     prMutexLock(&d->mutex);
     c->fence = ++d->issued;
+    VkCommandBufferSubmitInfo uploads{};
+    uint32_t uploadCount = 0;
+    takeUploads(d, c, &uploads, &uploadCount);
     VkSemaphoreSubmitInfo timeline{};
     timeline.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
     timeline.semaphore = d->timeline;
@@ -538,6 +550,8 @@ void commandsCancel(PrGpuCommands* commands) {
     submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
     submit.waitSemaphoreInfoCount = waits.count;
     submit.pWaitSemaphoreInfos = waits.data;
+    submit.commandBufferInfoCount = uploadCount;
+    submit.pCommandBufferInfos = &uploads;
     submit.signalSemaphoreInfoCount = 1;
     submit.pSignalSemaphoreInfos = &timeline;
     if (!d->lost.load())

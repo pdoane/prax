@@ -29,10 +29,12 @@ the font, never the shaper.
 - Synthesis and hinting are properties of the font, so the shaper and the backend agree. Results that depend on size
   (hinted outlines, advances) take the size as an argument.
 - Every metric and baseline has a value, which is synthesized if the font lacks it.
-- Color glyphs: COLR is walked into pushes, pops and fills that `lib/draw` lowers. Their paint types are COLR's own,
-  not draw's, because `lib/draw` depends on `lib/font`, so `lib/font` names nothing of `lib/draw`. Bitmap glyphs
-  are drawn by `lib/draw` through `lib/image`, and SVG glyphs by `lib/svg`, each a glyph decoder. `lib/font` decodes
-  no pictures.
+- Color glyphs: COLR is walked into pushes, pops and fills that `lib/draw` records as pictures. Their paint types are
+  COLR's own, not draw's, because `lib/draw` depends on `lib/font`, so `lib/font` names nothing of `lib/draw`. `lib/font`
+  reads the data of bitmap glyphs (`prFontGlyphImage`) and SVG glyphs (`prFontGlyphSvg`) and decodes no pictures:
+  `lib/draw`'s glyph decoders draw them, each a backend that a program creates and adds to the set that its renderer
+  takes (`prDrawGlyphDecoderSetCreate`), the bitmap decoder with the program's image codecs and the SVG decoder through
+  `lib/svg`.
 - A document embeds a subset of a font's file (`pr/font_subset.h`): TrueType outlines as an sfnt, or CFF as a bare
   table, each with the glyph ids of the font kept, so that the ids that a glyph run names select the same glyphs in the
   subset. A font whose file does not hold the outlines that it draws, as an instance of a variable font away from its
@@ -162,6 +164,11 @@ counted, so a producer makes it once and names it wherever its text is set. Layo
   and font-relative lengths.
 - The advance of a character (`prTextFontAdvance`) is the advance of its glyph, along or down the line, in the face
   that the text font sets it in. The ch and ic units read it.
+- A text font may name a palette (`PrTextPaletteDesc`): a choice of each font's first, light or dark palette, an index,
+  rules by family that give a base palette and override colors, or a mix of two. The palette of an answer is chosen
+  once, for the family that its font was matched from (`prTextFontMatchedPalette`), and layout gives it to the glyph
+  runs that it records; CSS's `font-palette` and `@font-palette-values` name it. An answer is a font, so a font that two
+  families of one text font both reach takes the palette of the first.
 - If a family that it depends on has changed, the text font's update (`prTextFontUpdate`) matches its families again
   and asks every question that it has recorded again. If every answer is the same font, the table and its indices
   stay. Otherwise the table is emptied, the revision (`prTextFontRevision`) increases, and each owner that kept answers

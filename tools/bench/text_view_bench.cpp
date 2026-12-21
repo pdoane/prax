@@ -11,7 +11,6 @@
 
 #include "pr/assert.h"
 #include "pr/blob_ref.h"
-#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
@@ -191,12 +190,12 @@ struct Rendering {
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrDrawFrame* frame = nullptr;
-    PrDrawList* list = prDrawListCreate();
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
     PrGpuTexture texture{};
     PrUVec2 extent{};
 
     ~Rendering() {
-        prDrawListRelease(list);
+        prLayoutPlayerDestroy(player);
         prDrawFrameDestroy(frame);
         prDrawRendererDestroy(renderer);
         if (texture.id != 0)
@@ -208,7 +207,7 @@ struct Rendering {
     bool open(PrUVec2 size) {
         extent = size;
         if (gpuDeviceCreate(PrGpuBackend_Default, nullptr, &device) != PrStatus_Ok ||
-                prDrawRendererCreate(PrDrawRendererBackend_Default, device, nullptr, &renderer) != PrStatus_Ok)
+                prDrawRendererCreateForDevice(device, nullptr, &renderer) != PrStatus_Ok)
             return false;
         frame = prDrawFrameCreate(renderer);
         PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Bgra8, extent,
@@ -219,8 +218,8 @@ struct Rendering {
 
 // What one rendered frame costs, in milliseconds.
 struct RenderCost {
-    double scene;   // painting the scene, and playing it into a list
-    double encode;  // preparing the list and recording its commands
+    double scene;   // painting the scene, and playing it
+    double encode;  // preparing the play, and recording its commands
     double gpu;     // the device's time
 };
 
@@ -234,17 +233,15 @@ RenderCost render(Rendering& r, PrLayoutTree* tree) {
     options.scrolls = scrolls.data();
     options.scrollCount = uint32_t(scrolls.size());
     options.canvasFilled = true;
-    prDrawListClear(r.list);
-    prDrawListPushTransformAffine2(r.list, prAffine2Scale(PrVec2{Rendering::kRatio, Rendering::kRatio}));
-    prLayoutScenePlay(scene, r.list, &options);
-    prDrawListPopTransform(r.list);
+    options.transform = prAffine2Scale(PrVec2{Rendering::kRatio, Rendering::kRatio});
+    PrDrawPlay play = prLayoutScenePlay(scene, r.player, &options);
     prLayoutSceneRelease(scene);
     PrClockTime played = prClockNow(systemClock());
     PrGpuCommands* commands = nullptr;
     if (!prGpuCommandsBegin(r.device, nullptr, &commands))
         PR_FATAL("the device is lost");
     PrDrawTarget target{.extent = r.extent, .format = PrPixelFormat_Bgra8, .commands = commands};
-    if (prDrawFramePrepare(r.frame, r.list, &target) != PrStatus_Ok)
+    if (prDrawFramePrepare(r.frame, &play, &target) != PrStatus_Ok)
         PR_FATAL("the frame cannot be prepared");
     PrGpuSubresources all{};
     prGpuCommandsTextureBarrier(commands, r.texture, all, PrGpuAccessFlag_Discard, PrGpuAccessFlag_ColorAttachment);

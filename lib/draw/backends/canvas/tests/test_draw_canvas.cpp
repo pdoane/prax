@@ -1,24 +1,26 @@
-// The tests of the Canvas 2D renderer that run without a page, under Node.js. What it draws is seen in a browser,
-// through the examples.
+// The tests of the Canvas 2D executor that run without a page, under Node.js. What it draws is checked in a browser, by
+// the page tests (test_draw_canvas_page.cpp).
 
 #include "pr/draw_canvas.h"
 #include "pr/draw_select.h"
 #include "pr/gpu.h"
-#include "pr/gpu_select.h"
-
-#include "tools/harness/harness_gpu.h"
+#include "pr/gpu_memory.h"
 
 #include "tools/harness/test.h"
 
-using namespace harness;
+extern "C" int prTestDrawCanvasCApi(void);
 
-TEST_CASE("a Canvas 2D renderer needs a canvas device, and Default passes over it") {
-    PrGpuDevice* device = nullptr;
-    REQUIRE(gpuDeviceCreate(PrGpuBackend_Memory, nullptr, &device) == PrStatus_Ok);
+TEST_CASE("the canvas executor's header compiles as C") {
+    CHECK(prTestDrawCanvasCApi() == 0);
+}
+
+TEST_CASE("a canvas executor needs a canvas device, and no executor stands in for the device's") {
+    PrGpuDevice* device = prGpuMemoryCreate(nullptr);
+    PrDrawExecutor* executor = nullptr;
+    CHECK(prDrawCanvasCreate(device, nullptr, &executor) == PrStatus_NotSupported);
+    CHECK(executor == nullptr);
     PrDrawRenderer* renderer = nullptr;
-    CHECK(prDrawCanvasCreate(device, nullptr, &renderer) == PrStatus_NotSupported);
+    CHECK(prDrawRendererCreateForDevice(device, nullptr, &renderer) == PrStatus_NotSupported);
     CHECK(renderer == nullptr);
-    REQUIRE(prDrawRendererCreate(PrDrawRendererBackend_Default, device, nullptr, &renderer) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
     prGpuDeviceDestroy(device);
 }

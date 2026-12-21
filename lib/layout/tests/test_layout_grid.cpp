@@ -355,6 +355,28 @@ TEST_CASE("items spanning auto tracks may each be a grid whose own spanning item
     CHECK(s.width(inner[1]) == doctest::Approx(30));
 }
 
+TEST_CASE("spanning items that are grids of spanning items size their tracks with their own") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack list[] = {autoTrack(), autoTrack()};
+    style.templateColumns = s.tracks(list);
+    PrLayoutNode g = s.grid(s.root, style, 400);
+    // Each spanning item is a grid of more spanning items than the outer grid has, which its contribution sizes while
+    // the outer grid is still going through its own.
+    PrLayoutGridStyle spanning = style;
+    spanning.columnStart = line(1);
+    spanning.columnEnd = span(2);
+    PrLayoutNode inner[2];
+    for (PrLayoutNode& n : inner) {
+        n = s.grid(g, spanning);
+        for (uint32_t k = 0; k < 64; ++k)
+            s.word(s.item(n, columns(line(1), span(2))), 30);
+    }
+    s.layout();
+    for (PrLayoutNode n : inner)
+        CHECK(s.width(n) == doctest::Approx(400));
+}
+
 TEST_CASE("line placement counts from the end with negative lines and creates implicit tracks") {
     Stage s;
     PrLayoutGridStyle style = prLayoutGridStyleDefault();

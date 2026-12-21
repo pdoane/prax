@@ -222,6 +222,8 @@ struct PrGpuDevice {
     bool (*supportsFormatFn)(const PrGpuDevice* device, PrGpuFormat format, PrGpuTextureUsageFlags usage);
     bool srgbViews;
     bool runsOnSubmit;
+    PrGpuPipelineCreatedFn PR_NULLABLE pipelineCreated;     // the options' call for each pipeline, which lib/gpu makes
+    void* PR_NULLABLE pipelineCreatedContext;
 
     PrStatus (*bufferCreateFn)(PrGpuDevice* device, const PrGpuBufferDesc* desc, PrGpuBuffer* out);
     void (*bufferRetainFn)(PrGpuDevice* device, PrGpuBuffer buffer);
@@ -257,7 +259,14 @@ struct PrGpuDevice {
     PrStatus (*graphicsPipelineCreateFn)(PrGpuDevice* device, const PrGpuGraphicsPipelineDesc* desc,
         const PrGpuShaderEntry* vertex, const PrGpuShaderEntry* PR_NULLABLE fragment, PrGpuPipeline* out);
     PrStatus (*computePipelineCreateFn)(PrGpuDevice* device, const PrGpuShaderLibrary* library,
-        const PrGpuShaderEntry* compute, PrStringView name, PrGpuPipeline* out);
+        const PrGpuShaderEntry* compute, const PrGpuSpecialization* specialization, PrStringView name, PrGpuPipeline* out);
+
+    // The state of a pipeline created deferred, or null for a backend that compiles every pipeline in its creation.
+    PrGpuPipelineState (*PR_NULLABLE pipelineStateFn)(PrGpuDevice* device, PrGpuPipeline pipeline);
+
+    // Waits for a deferred pipeline's compilation to end, or null for a backend that cannot wait for it.
+    void (*PR_NULLABLE pipelineWaitFn)(PrGpuDevice* device, PrGpuPipeline pipeline);
+
     void (*pipelineRetainFn)(PrGpuDevice* device, PrGpuPipeline pipeline);
     void (*pipelineReleaseFn)(PrGpuDevice* device, PrGpuPipeline pipeline);
     PrGpuExtent (*pipelineGroupSizeFn)(const PrGpuDevice* device, PrGpuPipeline pipeline);

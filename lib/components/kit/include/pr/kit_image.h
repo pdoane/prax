@@ -65,10 +65,10 @@ typedef struct PrKitAvatarStyle {
 // Creates an avatar under `parent`.
 PrLayoutNode prKitAvatar(PrKit* kit, PrLayoutNode parent, PrKitAvatar avatar, PrKitAvatarStyle style);
 
-// The content of a texture widget: a texture (PrTexture) on the device that renders the window's list, which the widget
-// holds while it shows it.
+// The content of a texture widget: a texture (PrTexture) on the device that renders the window's picture, which the
+// widget holds while it shows it.
 //
-// The widget draws what the texture holds when the list renders. A texture that the application renders into every
+// The widget draws what the texture holds when the picture renders. A texture that the application renders into every
 // frame therefore shows each frame's texels, if the texture animates (PrTextureFlag_Animates) and the application asks
 // for each frame.
 typedef struct PrKitTexture {
@@ -80,20 +80,20 @@ typedef struct PrKitTexture {
 // clipped to it. It is layered, scrolled and clipped with the rest of the tree, as any image is.
 PrLayoutNode prKitTexture(PrKit* kit, PrLayoutNode parent, PrKitTexture texture, PrKitImageStyle style);
 
-// The content of a drawing widget: a frozen list that draws a picture over `extent`, from the origin, such as a page of
-// a document that a list of thumbnails shows, over `background`, which fills the extent, as a page's paper, unless it
-// is transparent. Without a list, the widget shows the background alone, as for a page not drawn yet.
+// The content of a drawing widget: a picture drawn over `extent`, from the origin, such as a page of a document that a
+// list of thumbnails shows, over `background`, which fills the extent, as a page's paper, unless it is transparent.
+// Without a picture, the widget shows the background alone, as for a page not drawn yet.
 typedef struct PrKitDrawing {
     PrUiKey key;
-    PrDrawList* PR_NULLABLE list;
+    const PrDrawPicture* PR_NULLABLE picture;
     PrVec2 extent;
     PrColor background;
 } PrKitDrawing;
 
-// Creates a drawing widget under `parent`, which holds a reference to the list while it shows it. It is styled as an
-// image widget is, whose image is `extent` px. The widget shows the list as a list source (prDrawSourceList): a
-// renderer renders the list once at the size that the widget shows it, and draws that rendering while the list and the
-// size stay the same, so that a drawing of much detail, shown small, costs a picture's draw in each frame.
+// Creates a drawing widget under `parent`, which holds a reference to the picture while it shows it. It is styled as an
+// image widget is, whose image is `extent` px. The widget shows the picture as a picture source (prDrawSourcePicture):
+// a renderer renders the picture once at the size that the widget shows it, and draws that rendering while the picture
+// and the size stay the same, so that a drawing of much detail, shown small, costs an image's draw in each frame.
 PrLayoutNode prKitDrawing(PrKit* kit, PrLayoutNode parent, PrKitDrawing drawing, PrKitImageStyle style);
 
 #if defined(__cplusplus)

@@ -1,9 +1,11 @@
-// Scenes: a tree's last layout painted into layers for a compositor, and played into draw lists.
+// Scenes: a tree's last layout painted into layers for a compositor, and played as plays of lib/draw (pr/draw_scene.h).
 
 #pragma once
 
 #include "pr/base.h"
 #include "pr/draw.h"
+#include "pr/draw_picture.h"
+#include "pr/draw_play.h"
 #include "pr/geom.h"
 #include "pr/layout_animation.h"
 #include "pr/layout_query.h"
@@ -22,8 +24,8 @@ extern "C" {
 // Scenes
 
 // The output of a paint, as layers for a compositor. Each layer has its effects (opacity, transform), its recording,
-// and the scroll containers between it and its parent layer. Scroll container content is recorded unscrolled in its own
-// segment, and a scene holds no scroll offsets: a player is given them, so a scroll records and assembles nothing. A
+// and the scroll containers between it and its parent layer. Scroll container content is recorded unscrolled in nodes
+// of its own, and a scene holds no scroll offsets: a player is given them, so a scroll records and assembles nothing. A
 // scene is immutable, atomically reference counted and holds no references into its tree, so it can be played on
 // another thread while the tree changes.
 typedef struct PrLayoutScene PrLayoutScene;
@@ -67,9 +69,10 @@ typedef struct PrLayoutSceneScroll {
     PrLayoutScrollVec offset;
 } PrLayoutSceneScroll;
 
-// Draws the content for embed slot `embed` into `list` while a scene plays, for a content box of `extent`, in
-// coordinates relative to the box's top left. The player clips the drawing to the content box.
-typedef void (*PrLayoutEmbedFn)(void* PR_NULLABLE context, uint64_t embed, PrLayoutVec extent, PrDrawList* list);
+// Writes to `out` the play that fills embed slot `embed` while a scene plays, for a content box of `extent`, in
+// coordinates relative to the box's top left, and returns true, or returns false to leave the slot empty. The player
+// clips the play to the content box. What the play names stays alive until the play that the player returns is done.
+typedef bool (*PrLayoutEmbedFn)(void* PR_NULLABLE context, uint64_t embed, PrLayoutVec extent, PrDrawPlay* out);
 
 // Options for prLayoutScenePlay.
 typedef struct PrLayoutScenePlayOptions {
@@ -92,12 +95,16 @@ typedef struct PrLayoutScenePlayOptions {
     float scrollbarOpacity;
 
     // True if the application filled what lies beneath the scene with the scene's canvas color
-    // (prLayoutSceneCanvasColor), as its render pass's clear does, so that the player records no fill for the canvas.
-    // The root's background images play over the canvas either way.
+    // (prLayoutSceneCanvasColor), as its render pass's clear does, so that the play draws no fill for the canvas. The
+    // root's background images play over the canvas either way.
     bool canvasFilled;
+
+    // The transform from the scene's px to the space that the play draws in, such as a scale by the pixel ratio of the
+    // display that a window presents the play on.
+    PrAffine2 transform;
 } PrLayoutScenePlayOptions;
 
-// Returns options with no overrides, no scroll offsets and empty embed slots.
+// Returns options with no overrides, no scroll offsets, empty embed slots and the identity transform.
 PrLayoutScenePlayOptions prLayoutScenePlayOptionsDefault(void);
 
 // Writes to `out`, up to `capacity`, the overrides that `tracks` give the scene's layers at `time`, with the scene's
@@ -110,8 +117,20 @@ uint32_t prLayoutSceneSampleTracks(const PrLayoutScene* scene, const PrLayoutTra
     uint32_t trackCount, double time, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t scrollCount,
     PrLayoutSceneEffect* PR_NULLABLE out, uint32_t capacity);
 
-// Plays the scene into `list`, in pixels. A null `options` means the defaults.
-void prLayoutScenePlay(const PrLayoutScene* scene, PrDrawList* list, const PrLayoutScenePlayOptions* PR_NULLABLE options);
+// Makes the plays of scenes, and keeps what they name: the scenes' snapshots, the pictures of their scrollbars, and the
+// values that they give the snapshots' nodes. A player is used by one thread at a time.
+typedef struct PrLayoutPlayer PrLayoutPlayer;
+
+// Creates a player, or frees one with what it keeps.
+PrLayoutPlayer* prLayoutPlayerCreate(void);
+void prLayoutPlayerDestroy(PrLayoutPlayer* PR_NULLABLE player);
+
+// Returns the play of the scene, in pixels, as `options` say: its snapshot, with the values that the options give its
+// nodes, and its slots filled. A null `options` means the defaults. What the play names stays alive until the player
+// has made two more plays, other than the plays that fill slots while one is made, so that a host may draw a play while
+// it makes the next one.
+PrDrawPlay prLayoutScenePlay(const PrLayoutScene* scene, PrLayoutPlayer* player,
+    const PrLayoutScenePlayOptions* PR_NULLABLE options);
 
 // Returns the color that fills the scene's canvas beneath its content, straight alpha: the root's background color over
 // the tree's canvas color (prLayoutTreeSetCanvasColor), source-over on encoded values as a target blends. Where
@@ -159,17 +178,18 @@ uint32_t prLayoutSceneScrolls(const PrLayoutTree* tree, const PrLayoutScene* sce
 // ---------------------------------------------------------------------------------------------------------------------
 // Painting a tree directly
 
-// Paints the last layout into `list`, in pixels, in CSS painting order (CSS2/#elaborate-stacking-contexts). Equivalent
-// to playing prLayoutTreeScene's scene with the tree's scroll offsets (prLayoutSceneScrolls).
-void prLayoutTreePaint(PrLayoutTree* tree, PrDrawList* list);
+// Paints the last layout into a picture, in pixels, in CSS painting order (CSS2/#elaborate-stacking-contexts), and
+// returns it with a reference for the caller. Equivalent to playing prLayoutTreeScene's scene with the tree's scroll
+// offsets (prLayoutSceneScrolls).
+const PrDrawPicture* prLayoutTreePaint(PrLayoutTree* tree);
 
-// Draws `root`, a root of the last layout other than the viewport's, into `list`, in pixels from the top left of its
-// containing block. A replaced element's painter calls it while the tree paints, to draw the root in its content. The
-// root is drawn whole, in CSS painting order: the layers in it are drawn in place, with their own effects, and its
-// scroll containers at the tree's offsets. Its embed slots are empty. The tree draws the replaced element again when
-// the root's drawing changes. A paint draws each root before the replaced elements that may draw it: a root may draw
-// only roots that come after it in the layout's roots.
-void prLayoutNodeDraw(PrLayoutTree* tree, PrLayoutNode root, PrDrawList* list);
+// Records `root`, a root of the last layout other than the viewport's, into `recorder`, in pixels from the top left of
+// its containing block, as an embed of the root's picture. A replaced element's painter calls it while the tree paints,
+// to draw the root in its content. The root is drawn whole, in CSS painting order: the layers in it are drawn in place,
+// with their own effects, and its scroll containers at the tree's offsets. Its embed slots are empty. The tree draws
+// the replaced element again when the root's drawing changes. A paint draws each root before the replaced elements that
+// may draw it: a root may draw only roots that come after it in the layout's roots.
+void prLayoutNodeDraw(PrLayoutTree* tree, PrLayoutNode root, PrDrawRecorder* recorder);
 
 // Returns the scene that the last paint drew `root` with, a root of the last layout other than the viewport's, for a
 // compositor to present as a content of its own, in pixels from the top left of its containing block. The caller holds

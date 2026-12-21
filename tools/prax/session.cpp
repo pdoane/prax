@@ -202,7 +202,12 @@ SessionState sessionState(PrProcessLauncher* launcher, const Session& session) {
             return SessionState_Starting;
         return processRuns(launcher, session.supervisor, PrTimeSystem{}) ? SessionState_Starting : SessionState_Lost;
     }
-    return processRuns(launcher, session.pid, session.started) ? SessionState_Running : SessionState_Lost;
+    if (processRuns(launcher, session.pid, session.started))
+        return SessionState_Running;
+    // The supervisor records the application's end once it sees it: until it has, or is gone too, the session ends.
+    if (session.supervisor != 0 && processRuns(launcher, session.supervisor, PrTimeSystem{}))
+        return SessionState_Running;
+    return SessionState_Lost;
 }
 
 String sessionLog(const Session& session) {

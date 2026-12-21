@@ -231,6 +231,7 @@ template <typename T>
 T* make(PrDomDocument* document, PrDomNodeType type) {
     T* object = allocZeroed<T>();
     PrDomNode* node = object;
+    node->serial = domNewSerial();
     node->type = type;
     node->document = document;
     addDetached(node);
@@ -1664,6 +1665,7 @@ void destroyDocument(PrDomDocument* document) {
 PrDomAttr* appendNew(PrDomElement* element, DomNamespaceId space, uint8_t prefix, PrStringView name,
         PrStringView value, uint32_t hash) {
     PrDomAttr* attribute = allocZeroed<PrDomAttr>();
+    attribute->serial = domNewSerial();
     attribute->type = PrDomNodeType_Attribute;
     attribute->flags = DomNodeFlag_OwnedOutside;
     attribute->document = element->document;
@@ -1738,6 +1740,7 @@ bool domNamespaceFromUrl(PrDomDocument* document, PrStringView url, DomNamespace
 
 PrDomDocument* domDocumentCreate(DomDocumentKind kind) {
     PrDomDocument* document = allocZeroed<PrDomDocument>();
+    document->serial = domNewSerial();
     domTreeChanged(document);
     document->type = PrDomNodeType_Document;
     document->document = document;
@@ -2147,6 +2150,11 @@ PrDomElement* PR_NULLABLE domTakeRememberedFocus(PrDomElement* subject) {
     subject->state->previouslyFocused = nullptr;
     element->state->rememberedBy.removeFirst(subject);
     return element;
+}
+
+uint64_t domNewSerial() {
+    static Atomic<uint64_t> serials;
+    return (serials.fetchAddRelaxed(1) + 1) << 1;
 }
 
 void domTreeChanged(PrDomDocument* document) {

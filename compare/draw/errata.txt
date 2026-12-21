@@ -1,0 +1,12 @@
+# Cases in which the other engine draws a drawing otherwise than Prax and the other engine is wrong or lacks what the
+# drawing asks for. An entry lists its cases, a key per line, as <engine>/<collection> <number> <drawing>, followed by
+# the indented reason.
+
+blend2d/features 04 sectors-and-capsules
+    Blend2D strokes a line of no length with nothing, where its round caps draw a disc as SVG's stroking of a
+    zero-length subpath does.
+
+blend2d/features 18 conic-and-diamond-gradients
+    Blend2D's conic gradient reads its colors from a table of the gradient, indexed by a polynomial approximation of
+    the angle, so the hard stops of the conic with hard stops land about a degree from where the gradient puts them,
+    which at its radius moves the edge between two colors by several pixels.

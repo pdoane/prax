@@ -1,6 +1,6 @@
 # Layout
 
-`lib/layout` lays out trees of styled boxes and paints them into `lib/draw` lists. It knows nothing of the DOM,
+`lib/layout` lays out trees of styled boxes and paints them into `lib/draw` pictures. It knows nothing of the DOM,
 selectors or the cascade. A client builds a tree of nodes, each styled by a record, and asks for geometry and paint.
 `lib/dom` is one client, and an immediate-mode UI is another.
 
@@ -144,7 +144,7 @@ values.
 
 - **`z-index` is its own `int32_t`**, with `auto` as a bit beside it, because pages use values beyond any narrower
   range, and stacking order needs them exact.
-- **Colors are RGBA half floats**, 8 bytes, encoded as extended sRGB with straight alpha, as draw lists carry them.
+- **Colors are RGBA half floats**, 8 bytes, encoded as extended sRGB with straight alpha, as lib/draw carries them.
   That is scRGB with the sRGB transfer function, as the Khronos Data Format Specification defines it (Vulkan's
   `EXTENDED_SRGB_NONLINEAR`). Every 8-bit sRGB code survives the round trip exactly, so one type serves documents
   bound for either target format. -0 is stored as 0, and there is no NaN, so equal colors have equal bits. Linear
@@ -241,9 +241,9 @@ ranges and carets (`prLayoutNodeSetHighlights`, `prLayoutTreeSetCarets`).
   clipped to each stretch along the line that one color paints. Every other fragment is recorded as before. Setting
   highlights or moving a caret marks the nodes whose recordings change, as a record change does.
 - **Carets.** A tree paints any number of carets, which are an input of painting and never of layout. A recording names
-  each as a slot after its text fragment, so the text records as it would without a caret. Hidden carets
-  (`prLayoutTreeSetCaretsHidden`) keep their slots. The scene plays the slots or skips them, so a blink assembles a scene
-  and records nothing, whatever the size of the text.
+  each as an entry of its own after its text fragment, so the text records as it would without a caret. Hidden carets
+  (`prLayoutTreeSetCaretsHidden`) keep their entries, in a layer of the carets' key, which a play hides, so a blink
+  assembles a scene and records nothing, whatever the size of the text.
 - **Frames.** A frame sets highlights and the carets for itself (`prLayoutTreeFrameSetHighlights`,
   `prLayoutTreeFrameSetCarets`), and the commit removes those that the frame did not set again, as it erases the nodes
   that the frame did not create.
@@ -799,10 +799,13 @@ leaves them to the renderer.
 - A replaced element is a node with no children, whose content the client gives as data: its natural dimensions,
   which size its box if its style leaves a size auto (by CSS2's rules, the default object size, and the limits that
   keep a ratio), and what it draws. An `aspect-ratio` without `auto` replaces the natural ratio, and the natural inline
-  size is kept. A producer gives an SVG image's content as the draw list of its document drawn over its natural size,
+  size is kept. A producer gives an SVG image's content as the picture of its document drawn over its natural size,
   whereas the host decodes other images to a bitmap. Setting the natural size lays the box out again. Setting the
   content records again and lays out nothing.
-- Content is a draw list in the content's natural space, which painting fits to the content box by `object-fit` and
+- Producers of content, painters, sources of masks and backgrounds, record lib/draw pictures. A picture that was
+  recorded without a texture it awaits (`prDrawPictureAwaited`) has the tree ask for the texture again until it
+  arrives, and draws it from then on, without being recorded again.
+- Content is a drawing in the content's natural space, which painting fits to the content box by `object-fit` and
   `object-position`, in the decoration group, and clips to the content box. So content that only scales (an image, a
   canvas, a video frame) never depends on the box's size, and a recording of it stays independent of where the box is.
 - Content that is a path, such as an icon, is the path itself, with its view box, color and stroke. The tree keeps a
@@ -1263,11 +1266,12 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   (`PrLayoutPosition_Running`, css-gcpm-3/#running-elements) is out of flow, and its placeholder places it on a page,
   but no box holds it: its producer lays copies of it out in margin boxes.
 - **Painting a page** plays the tree's scene clipped to the page's bleed area and moved to the page box's place on its
-  sheet. The page's list embeds the scene's recordings whole, without copying them. A recording is a list of embedded
-  batches and cached parts, each with bounds that its list caches when it is frozen, and every consumer of a list skips
-  an embedded list that misses the clip in effect (`prDrawListMisses`). So a page's list holds only what lies on that
-  page as consumers see it, the writers never walk another page's content, and printing a document costs what its pages
-  hold, plus a test of each embedded list that a page passes over.
+  sheet (`prLayoutTreePaintPage`). The page's picture embeds the scene's recordings whole, without copying them. A
+  recording's leaves are pictures of embedded batches and cached parts, each with the bounds that its facts hold, and every
+  consumer of a picture skips an embedded picture that misses the clip in effect (`prDrawPictureMisses`). So a page's
+  picture holds only what lies on that page as consumers see it, the lib/draw writers never walk another page's
+  content, and printing a document costs what its pages hold, plus a test of each embedded picture that a page passes
+  over.
 
 ## Painting (`pr/layout_scene.h`)
 
@@ -1287,7 +1291,7 @@ its inline content, then its outlines. The root's background paints the canvas.
 A box's decoration is its shadows, its background and its border; its outline paints in the outlines phase. Its outer
 shadows paint first, beneath its background, and its inset shadows paint over the background, beneath the border
 (css-backgrounds-3/#box-shadow). The tree interns a box's shadows as a list, as it does its filters, and a layer's
-bounds take in the reach of its box's outer shadows. Outlines record into segments of their own, which do not take the
+bounds take in the reach of its box's outer shadows. Outlines record into batches of their own, which do not take the
 pointer, so a user's scroll over an outline starts in what lies beneath it. A visitor of the walk
 declares only what it does, over defaults that decline, and says which subtrees it enters. Hit testing enters a
 subtree only if the area in which its boxes can be hit, through the transforms of the boxes that paint whole, holds the
@@ -1295,23 +1299,23 @@ point. The tree keeps each fragment's area while it holds the fragment and the e
 ones that the area was found for.
 
 A background is a color under a list of layers (css-backgrounds-3). The color fills the box that the bottom layer's clip
-names. Each layer is an image -- a decoded image, a draw list, a gradient, a painter, or a cross-fade of other images --
+names. Each layer is an image -- a decoded image, a picture, a gradient, a painter, or a cross-fade of other images --
 sized and placed in the box that its origin names and repeated within the box that its clip names. A cross-fade draws
-each of its images stretched over its own size, added in at its weight, into a layer that starts transparent, which
-averages them premultiplied (css-images-4/#cross-fade-painting). An unfiltered gradient, which includes a solid color,
-adds in as a fill rather than through a layer of its own, so its colors are not rounded first. The tree interns a box's
-layers as one entry, as it interns a calculation (`layout_background.h`), so the decoration group that names them
-compares as bits, equal lists are one entry, and a layout frees an entry that no group names. A layer paints as one
-brush over the area that its tiles cover: a gradient that one tile covers paints as a gradient brush, and any other
-image as an image brush whose source repeats it, which for a gradient is a list that draws one tile. A gradient's stops
-resolve against its line or ray for each tile's size, and its brush spans the range of its stops, since a brush pads
-past its range by clamping. A repeating conic gradient repeats its stops around the turn. A client may draw a gradient
-without a tree (`prLayoutGradientDraw`) if its lengths are pixels or percentages, as an SVG mask layer does. The root's
-background paints the canvas: its color, and its layers placed by the root's boxes over the whole canvas. Each fragment
-of an inline box places its layers in its own boxes, as `box-decoration-break: clone` does. A scroll container's layers
-that are attached to its content (`local`) are recorded with the content, so they scroll with it. They are placed and
-painted in the scrollable overflow area. The background color goes with them if the bottom layer is attached to the
-content.
+each of its images stretched over its own size, added in at its weight, into a picture that renders as an image that
+starts transparent, which averages them premultiplied (css-images-4/#cross-fade-painting). An unfiltered gradient,
+which includes a solid color, adds in as a fill rather than through an image of its own, so its colors are not rounded
+first. The tree interns a box's layers as one entry, as it interns a calculation (`layout_background.h`), so the
+decoration group that names them compares as bits, equal lists are one entry, and a layout frees an entry that no group
+names. A layer paints as one brush over the area that its tiles cover: a gradient that one tile covers paints as a
+gradient brush, and any other image as an image brush whose source repeats it, which for a gradient is a picture that
+draws one tile. A gradient's stops resolve against its line or ray for each tile's size, and its brush spans the range
+of its stops, since a brush pads past its range by clamping. A repeating conic gradient repeats its stops around the
+turn. A client may draw a gradient without a tree (`prLayoutGradientDraw`) if its lengths are pixels or percentages, as
+an SVG mask layer does. The root's background paints the canvas: its color, and its layers placed by the root's boxes
+over the whole canvas. Each fragment of an inline box places its layers in its own boxes, as `box-decoration-break:
+clone` does. A scroll container's layers that are attached to its content (`local`) are recorded with the content, so
+they scroll with it. They are placed and painted in the scrollable overflow area. The background color goes with them
+if the bottom layer is attached to the content.
 
 A background color or layer clipped to text (css-backgrounds-4/#valdef-background-clip-text) paints within the coverage
 of the text in its box's flow: the glyphs and text decorations of the box and of its in-flow and floated descendants,
@@ -1322,8 +1326,8 @@ drawn once, paints instead as the text itself in that fill, with no group and no
 color glyphs, which paint their own colors under any fill. Where glyphs overlap they then composite twice, as they do in
 the text's own color. A scroll container's coverage is recorded with its content, so it scrolls with the text. A
 text-clipped part attached to the box, or fixed to the viewport, must stay in place while that text scrolls, so its run
-is a pinned segment: a segment whose list the scene moves back by the scroll that it ignores, within the segment's clip
-and the coverage as a mask, both of which move with the segment.
+is a pinned picture: one in a scroll scope of its own key, which a play moves back by the scroll that it ignores, within
+its clip and the coverage as a mask, both of which move with what is around them.
 
 A layer blends with the layers below it and the background color by its blend mode, or composites onto them by
 plus-lighter (compositing-1/#background-blend-mode). A background whose layers blend is an isolated group of its color
@@ -1349,8 +1353,8 @@ with its pass's clear than a draw can. An application that does tells the player
 records no fill for the canvas, and the root's background layers play over the clear. An application that draws beneath
 the scene in the same pass lets the scene fill its canvas.
 
-A layer fixed to the viewport (`fixed`) is sized and placed in the viewport and recorded in the viewport's space, in a
-pinned segment. The segment keeps its box's clip. The scene plays the layer within that clip and offsets it by the
+A layer fixed to the viewport (`fixed`) is sized and placed in the viewport and recorded in the viewport's space, as a
+pinned picture, which keeps its box's clip. The scene plays the layer within that clip and offsets it by the
 scroll offsets around it, so the layer stays in place on screen while its box scrolls. If a transform applies to the
 box, the layer is placed as a scrolling layer is (css-transforms-1/#transform-rendering). A change of the viewport's
 extent records again the boxes that have a fixed layer.
@@ -1395,20 +1399,20 @@ and a box that a compositor animates. An inline
 box with a layer is recorded in its container's space. This also holds for atomic inlines (replaced elements on a
 line): one that paints whole is taken out of its line's inline content and painted with the boxes that paint whole. A
 positioned box without effects, and a box whose transform moves nothing, paint whole in the recording of the stacking
-context around them. A scroll container's content is recorded unscrolled, in segments of the recording that name the
-container that they are in, so no recording depends on a scroll offset. A recording names the layers in it where they
-paint among its segments, and a scene plays each layer there, with its effects and in its containers.
+context around them. A scroll container's content is recorded unscrolled, in a scroll scope that a play scrolls by the
+container's key, so no recording depends on a scroll offset. A recording embeds the body of each layer in it where the
+layer paints, with the layer's effects and in its containers.
 
 Painting puts edges on target pixels, and geometry stays exact: fragments, placements, queries, hit testing and
 recordings keep exact positions. A recording marks what snaps and how (`PrDrawEdges_Snapped`, [draw.md](draw.md)), and
-lib/draw rounds it where the list is played, under the transform that places it. So a recording does not depend on
+lib/draw rounds it where the picture is played, under the transform that places it. So a recording does not depend on
 where it lands, and moving it records nothing, while every edge rounds from its position on the target.
 
 - **Edges round to the nearest target pixel, half up, from where they land.** A box's border box, its border's inner
   edges, its background's color and layers, its outline, a replaced box's content box and the image fitted to it, and a
   container's clip each snap. So abutting boxes share one edge with no seam, and a box nested at fractions lands where
   its total offset puts it, not where each offset rounded alone would. A border's sides are as wide as the rounded edges
-  leave them. Content that a list or a painter draws for a replaced box is fitted to its rounded rectangle.
+  leave them. Content that a picture or a painter draws for a replaced box is fitted to its rounded rectangle.
 - **Text** snaps in the block axis: the translation that places a run in its line rounds to a target pixel there, and
   the baseline with it, since metrics are whole target pixels. Along the line, glyphs stay where layout placed them.
 - **Transforms are not snapped.** A transformed layer's transform is pushed apart from snapping, so its content rounds
@@ -1424,54 +1428,97 @@ unmarked. Marking is a property of the tree's recordings, so changing it records
 
 Recordings are cached at three granularities, each keyed so that a change records again only what it reaches.
 
-- **Layers.** A layer's recording is reused while its fragment is the same and nothing that it read of its nodes has
-  changed. A change marks the node and its ancestors up to the first one with a layer, so the check costs the same
-  however much the layer holds. A change to a layer's effects records nothing, a change to what it paints records that
-  layer alone, and a layout that only moves it, or a scroll, records nothing.
+- **Layers.** A layer's recording is reused while its fragment is the same, nothing that it read of its nodes has
+  changed, the container that its box is in takes the pointer as it did, and the layers in it keep their bodies. A
+  change marks the node and its ancestors up to the first one with a layer, so the check costs the same however much the
+  layer holds. A change of the text decoration lines of a box also marks the nodes of its flow, whose text draws its
+  lines. A change to what a layer paints records that layer again, and a change to its compositing group's effects, or
+  to whether it has a plane, makes its body again; either records the layers around it again, with the parts of them
+  that embed its body, which reuse every other part. A play gives a layer its opacity, its transform and its parent's
+  perspective, so a change of them records nothing but the text of a box around it whose background is clipped to text,
+  which takes the text as the transforms place it. A layout that only moves a layer, and a scroll, record nothing.
 - **Subtrees.** Within a recording, every block subtree that draws, and every box that paints whole, has its own
   recording for each painting phase, keyed by fragment, which holds the boxes of its list if it is a stacking context.
   A subtree that draws nothing is also cached if walking it again would visit many fragments. Each records in its own
-  space and is placed by a translation, so a cached recording is embedded wherever its subtree has moved.
+  space and is placed by a translation, so a cached recording is reused wherever its subtree has moved.
 - **Runs.** A box with more than `kPaintRun` children also records them in runs of that many, keyed by the box's node,
   the phase and the run's index. A run is reused while it holds the same child fragments at the same offsets from one
   another and nothing that they read has changed, so a layout that replaces the box's fragment keeps the runs that it
-  did not touch. A change under a wide box records one run again and embeds one recording per run, instead of one per
+  did not touch. A change under a wide box records one run again and reuses one recording per run, instead of one per
   child. A stacking context's list of more than `kPaintRun` boxes also paints in runs, whose boundaries are decided by
-  its boxes' nodes and which are keyed by their first box, so a box inserted, removed or moved between levels records
-  only the runs around it again. A run of a list is reused while it holds the same boxes, with the same fragments, at
-  the same offsets from one another and in the same containers.
+  its boxes' nodes and by the containers that they paint in, and which are keyed by their first box, so a box inserted,
+  removed or moved between levels records only the runs around it again. The boxes of a run paint in one container,
+  which the walk enters before the run, so a run holds no clip or region of a container but those of its boxes. A run of
+  a list is reused while it holds the same boxes, with the same fragments, at the same offsets from one another and in
+  the same container.
 
-Every recording (a layer's, a subtree's or a run's) has one structure: its segments, each in a container, the
-containers that it opens, the layers and slots that it names, and the stacking contexts' lists that it painted from,
-which it is current only while they are. A part that a cache keeps names the containers around it by node, and a
-recording embeds it by appending it where it began, in the same chunk and container. The part's containers become the
-recording's containers, or are containers that the recording has already opened, and the segments that it starts
-become the recording's segments, with their lists taken as they are. So a part may span containers and name layers,
-and costs its segments wherever it is appended. A part that places a box of a list through a box outside it, which can
-move the box while the part stays as it is, is not cached. The chunk instead records where that box is, and is current
-only while the box stays there. A recording names the container that a recorded item is in as one of its own, as a
-container around it, or as the own space of a layer around it, by node, or as none, past the viewport. A box that only
-clips has a container for each of its fragments, which clips to that fragment's overflow clip edge
-(css-break-4/#break-decoration, css-overflow-4/#overflow-clip-margin). A recording tells these apart by their clips,
-and a name by node means the fragment that the walk entered last.
+Every recording (a layer's, a subtree's or a run's) is a picture in its own space: what it records in a container is
+inside the container's clip and a scroll scope of the container's key (`prDrawPushScroll`), opened where something is
+first recorded in it, so a container that pieces enter at different times has scopes for each; beside what draws are the
+regions that hit testing reads (`prDrawRegion`): where a scroll container or a layer's box takes the pointer, the bounds
+of positioned boxes, the wheel region, and what each run of batches draws unless it is outlines. Slots, the bodies of
+the layers in it and the parts that it reuses are embedded where they paint. A recording also lists what a scene and the
+recordings around it read beside its picture: the scroll containers and sticky boxes that it enters, the layers whose
+bodies it embeds with the bodies' ids, its slots and pinned pictures, and the stacking contexts' lists that it painted
+from, which it is current only while they are. A part holds the content of the container that it began in, or for a run
+of a list's boxes the container that they paint in, and the recording around it embeds its picture there, where the part
+lies, and takes what it lists. Parts are immutable: a recording made again embeds them as they are, and reuses a part
+only while the container that it began in takes the pointer as it did, which decides the regions of the boxes in it that
+take the pointer, and the layers in it keep the bodies that it embedded. A part that the walk leaves the container of,
+as a box out of flow leaves the containers between its holder and its placeholder, ends there, and is not cached, and so
+does a part around a layer whose body must be placed outside it. A part that places a box of a list through a box
+outside it, which can move the box while the part stays as it is, is not cached. The chunk instead records where that
+box is, and is current only while the box stays there. A box that only clips has a container for each of its fragments,
+which clips to that fragment's overflow clip edge (css-break-4/#break-decoration, css-overflow-4/#overflow-clip-margin).
 
-A layout drops what is cached for the fragments that it replaces. A recording embeds its commands in batches of
-bounded size, so that a player skips the batches outside its clip by their bounds (`prDrawListBounds`), and the cost of
+A layout drops what is cached for the fragments that it replaces. A recording embeds its items in batches of
+bounded size, so that a player skips the batches outside its clip by their bounds (`PrDrawPictureFacts`), and the cost of
 playing a long document depends on what shows.
 
-A paint is a scene (`prLayoutTreeScene`): the layers that it assembled, each with its effects and recording, and the
-scroll containers with their clips and ranges. A scene is immutable and names nothing of the tree. A layer whose plane
-map is affine plays under that map. A layer whose map is not affine plays as a projected group
-(`PrDrawGroup::projection`): its contents are recorded into a list of their own when the scene plays, and the group's
-bounds are that list's bounds, so a compositor's transform of the layer or of a layer inside it is bounded by what it
-draws. A projected layer inside another flattens into the outer plane, and `preserve-3d`'s shared space is not built. A
-scene holds no scroll offsets, so a scroll paints nothing and reuses the scene. Playing a scene records the list, with
-any effects that a player gives in place of the scene's own, and with the offsets that it gives, which are the tree's
-(`prLayoutSceneScrolls`) or a compositor's. A scene's containers form one tree across its layers, resolved by node
-as the scene is assembled. A layer's opacity is one group around everything that it holds. Each segment, layer and slot
-is placed in the layer by its own chain of containers, starting from the scene's space or from the nearest layer whose
-transform places it, which holds every box out of flow in it. Consecutive pieces share the containers that their chains
-share. A scroll finds what is under the point the same way.
+A paint is a scene (`prLayoutTreeScene`): a picture of lib/draw ([draw.md](draw.md)) with what plays and a user's
+scroll read beside it: its layers, the scroll containers and sticky boxes with their ranges, its slots, and the pinned
+pictures whose values a play gives. A scene is immutable and names nothing of the tree.
+
+A paint makes each chunk current from the root's down: the layers that a chunk's recording embeds are made current
+first, and a chunk whose recording is current and whose layers keep their bodies is kept; any other is recorded again,
+and its walk makes each layer that it meets current before it embeds the layer's body. Each chunk has a body, a picture:
+its plane and its effects around its content, or its content itself if nothing wraps it. The scene's picture records
+the canvas's fill and the root's background layers around the root's body. A chunk's content holds the content of its
+anchor: the nearest container around the chunk that holds every container that its pieces are in and the attach of
+every layer in it, within its frame, the nearest layer around it, or the layer itself, whose transform or spaced
+effects place it, which holds every box out of flow in it. The scopes of a container between the anchor and the chunk's
+box clip only the pieces that they hold, and leave those that escape it, with the container's clip in the chunk's
+space; the chunk is current only while that clip is where it was. A layer's attach, the container whose content the
+recording around it embeds its body in, is its anchor, or for a layer with a frame of its own, the container that places
+it. A layer's effects are scopes around everything that it holds, its opacity in the group of its effects, which is
+keyed and recorded opaque where the layer is translucent, so that a play gives its opacity. A layer with a transform,
+or that a compositor may transform, has a plane: a keyed layer (`PrDrawLayer::key`) recorded with no transform and
+opaque, whose transform, or projection where its map is not affine, and the opacity that it holds a play gives, and a
+keyed group for its opacity apart from its plane if it has effects. A plane that a play projects
+(`PrDrawLayer::projection`) is bounded by what it holds as the play places it, so a transform of the layer or of a
+layer inside it is bounded by what it draws. A projected layer inside another flattens into the outer plane, and
+`preserve-3d`'s shared space is not built. A body is made again when what it is made of changes: its content, whether
+it has a plane, or its effects, which are resolved again only when what they read of the box's fragment and style
+changes, and are told apart by the count of their resolutions, never by where they are held.
+
+A paint keeps every picture that it does not record again, and with it its identity, which is what lib/draw keeps its
+work by. A chunk that moves moves with the place that holds it. prLayoutTreeVerify checks each recording that the next
+paint would reuse against one made from nothing, and the picture of a current scene against one painted from nothing.
+
+A scene holds no scroll offsets, so a scroll paints nothing and reuses the scene. Playing a scene (`prLayoutScenePlay`)
+records nothing but scrollbars that it has not drawn as they show: the play is the scene's picture with the values
+(`PrDrawValue`) of its keys that follow from the offsets that it gives, which are the tree's (`prLayoutSceneScrolls`) or
+a compositor's, or from the effects that it gives in place of the scene's own: each scroll scope of a scroll container
+or a sticky box scrolls by its offset, a pinned picture moves back by the offsets that it ignores, a plane takes its
+layer's transform or projection, and a group its opacity. Its slots are filled with the plays of embedded content and
+with pictures of the scrollbars as they show, which the player keeps while they show the same, so that a renderer keeps
+what it made of them. A player (`PrLayoutPlayer`) holds the pictures that its last two plays name, and their values, so
+that a renderer may still draw the one before. A paginated scene plays its sheets, a picture of their own whose bleed
+areas show the scene's content in a slot, and a consumer that needs one picture records a play into it
+(`prDrawPlayRecord`). A user's scroll finds what is under a point by walking the scene's picture as a play with the
+offsets gives it (`layoutSceneScrollAt`), through its clips, transforms, scroll scopes and keyed layers, by its keys:
+the scroll scopes of scroll containers, where the scroll goes, and the regions where a scroll container or a layer takes
+the pointer, what pictures draw, the wheel region and the bounds of positioned boxes.
 
 ### Effects (`layout_effects.h`)
 
@@ -1499,7 +1546,7 @@ from, and the scene plays the layer inside what it resolves to.
   are drawn by their source, and composite from the bottom layer up. A mask border is nine-sliced over the border image
   area, its middle opaque without `fill`, and masks the layers (css-masking-1/#the-mask-border).
 - **Only what can show.** A box's content shows only within the area of its group's result: its ink, spread by its
-  filter, with its backdrop's region (`prDrawGroupResultArea`). The areas of its mask layers and of a clip that a
+  filter, with its backdrop's region (`prDrawLayerResultArea`). The areas of its mask layers and of a clip that a
   source drew are bounded to that area, out to whole px, so a mask whose region is far larger than the box covers no
   more than the content, and changes no pixel that shows.
 - **Filters.** A filter function becomes nodes of lib/draw's filter graph that compute in sRGB, as their
@@ -1537,13 +1584,14 @@ from, and the scene plays the layer inside what it resolves to.
   the kinds match, and the rest of each list as one matrix, decomposed. A compositor samples a track with the size of
   the layer's reference box, which resolves the lists' percentages, and plays the layer with the resulting matrix about
   the layer's origin, under its parent's perspective, as a projected group if the result is not affine
-  (`prLayoutSceneSampleTracks`). A host that records a scene itself samples the same way, so its list shows what the
+  (`prLayoutSceneSampleTracks`). A host that plays a scene itself samples the same way, so its play shows what the
   compositor's frame at that time shows.
 - A client commits a frame (`prLayoutCompositorCommit`): a scene for the top level and for each embedded content that
   changed, each with its tracks and its scroll offsets, and the embedded contents that left. A commit takes effect as
   one, so the compositor never plays scenes of two commits together. Each of the compositor's frames samples the tracks
   at the frame's time and plays the scenes with their values, on the compositor's thread if it has one, so composited
-  animations run without the client's thread.
+  animations run without the client's thread. A frame's play is the committed scenes' pictures with the values of the
+  tracks and of the offsets, and records nothing but scrollbars.
 - A compositor holds a scene for each embedded content, by its id, and plays each scene in the slots that name it. A
   user's scroll over a slot scrolls the embedded scene first.
 - A compositor scrolls the scene's scroll containers as a user scrolls them, from any thread, and chains any scroll

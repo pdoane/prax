@@ -27,6 +27,10 @@ Atomic<uint64_t> gNextSourceId;
 // The last id given to a timeline.
 Atomic<uint64_t> gNextTimelineId;
 
+// The last count of changes of any texture (PrTextureView::changes), which every texture shares, so that no two of
+// their counts are equal.
+Atomic<uint64_t> gTextureChanges;
+
 // A read: its request, its storage, and its completion state.
 struct TextureRead {
     const PrTextureSource* source;
@@ -999,6 +1003,7 @@ struct PrTexture {
     PrGpuDevice* PR_NULLABLE device;
     PrTextureView view;
     Atomic<PrTextureFlags> flags;
+    Atomic<uint64_t> changes;       // the view's count of changes (PrTextureView::changes)
 };
 struct PrTextureFormatSet : TextureFormatSet {};
 
@@ -1641,6 +1646,7 @@ PrTexture* prTextureCreate(PrGpuDevice* PR_NULLABLE device, const PrTextureView*
     prMutexInit(&texture->lock);
     texture->device = device;
     texture->view = *view;
+    texture->changes.storeRelaxed(gTextureChanges.fetchAdd(1) + 1);
     if (device != nullptr && view->texture.id != 0)
         prGpuTextureRetain(device, view->texture);
     return texture;
@@ -1673,6 +1679,7 @@ void prTextureSet(PrTexture* texture, PrGpuDevice* PR_NULLABLE device, const PrT
     texture->device = device;
     texture->view = *view;
     texture->flags.store(flags);
+    texture->changes.storeRelaxed(gTextureChanges.fetchAdd(1) + 1);
     prMutexUnlock(&texture->lock);
     if (oldDevice != nullptr && old.id != 0)
         prGpuTextureRelease(oldDevice, old);
@@ -1682,11 +1689,24 @@ void prTextureView(const PrTexture* texture, PrTextureView* out) {
     PrMutex* lock = const_cast<PrMutex*>(&texture->lock);
     prMutexLock(lock);
     *out = texture->view;
+    out->changes = texture->changes.loadRelaxed();
     prMutexUnlock(lock);
 }
 
 PrTextureFlags prTextureFlags(const PrTexture* texture) {
     return const_cast<PrTexture*>(texture)->flags.load();
+}
+
+PrGpuDevice* PR_NULLABLE prTextureHold(const PrTexture* texture, PrTextureView* out) {
+    PrMutex* lock = const_cast<PrMutex*>(&texture->lock);
+    prMutexLock(lock);
+    *out = texture->view;
+    out->changes = texture->changes.loadRelaxed();
+    PrGpuDevice* device = out->texture.id != 0 ? texture->device : nullptr;
+    if (device != nullptr)
+        prGpuTextureRetain(device, out->texture);
+    prMutexUnlock(lock);
+    return device;
 }
 
 void prTextureUpload(PrGpuDevice* device, const PrTextureSource* source, PrTextureUploadFlags flags, PrStringView name,

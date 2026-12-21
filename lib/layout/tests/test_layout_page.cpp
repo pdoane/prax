@@ -2,8 +2,7 @@
 // 400 px, unless a case says otherwise.
 
 #include "pr/array.h"
-#include "pr/draw_list.h"
-#include "pr/draw_transform.h"
+#include "pr/draw_picture.h"
 #include "pr/layout_page.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
@@ -74,7 +73,7 @@ struct Book {
         prLayoutNodeSetNaturalSize(f.tree, node, natural(100, height));
         PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 100, height);
         prLayoutNodeSetContent(f.tree, node, &red);
-        prDrawListRelease(red.list);
+        prDrawPictureRelease(red.picture);
         return node;
     }
 
@@ -102,69 +101,60 @@ struct Book {
 
     // Returns the RGBA pixels of the page at `index`, painted alone onto a sheet of `width` by `height` px.
     Array<uint8_t> paint(uint32_t index, uint32_t width = 400, uint32_t height = 500) {
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaintPage(f.tree, index, list);
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        PrDrawPlay play = prLayoutTreePaintPage(f.tree, index, player);
         Array<uint8_t> bytes(size_t(width) * height * 4);
-        PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
         PrPixels into{bytes.data(), size_t(width) * 4, {width, height}};
-        REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-        prDrawRendererDestroy(renderer);
-        prDrawListRelease(list);
+        REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
+        prLayoutPlayerDestroy(player);
         return bytes;
     }
 };
 
-// Adds to `count` the commands that a consumer walks of `list` played under `transform`, within `clip`, a rectangle in
-// target pixels. Like every consumer, it skips an embedded list that misses the clip (prDrawListMisses).
-void countDrawn(const PrDrawList* list, PrDrawTransform transform, PrRect clip, uint32_t& count) {
-    Array<PrDrawTransform> transforms;
-    transforms.push(transform);
-    Array<PrRect> clips;
-    clips.push(clip);
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& c = commands[i];
+// Adds to `count` the items that a consumer walks of `items` in `space`, within `clip`, a rectangle in target pixels.
+// Like every consumer, it skips a picture that misses the clip (prDrawPictureMisses).
+void countDrawn(PrDrawItems items, const PrDrawPlace& space, PrRect clip, uint32_t& count) {
+    PrAffine2 affine = prAffine2FromDAffine2(space.transform);
+    for (PrDrawItem item : items) {
         ++count;
-        PrAffine2 affine = transforms.last().affine;
-        switch (c.kind) {
-            case PrDrawCommandKind_PushTransformAffine2:
-                transforms.push(prDrawTransformPush(&transforms.last(), &c));
+        switch (prDrawItemKind(item)) {
+            case PrDrawItemKind_Transform: {
+                PrDrawPlace inside = prDrawPlacePush(&space, prDrawItemTransform(item));
+                countDrawn(prDrawItemChildren(item), inside, clip, count);
                 break;
-            case PrDrawCommandKind_PopTransform:
-                transforms.pop();
+            }
+            case PrDrawItemKind_Clip: {
+                PrDrawClip c = prDrawItemClip(item);
+                PrRect bounds = clip;
+                if (c.geometry.kind == PrDrawGeometryKind_Rect)
+                    bounds = c.target ? c.geometry.rect : prAffine2MapRect(affine, c.geometry.rect);
+                else if (c.geometry.kind == PrDrawGeometryKind_CornerRect)
+                    bounds = prAffine2MapRect(affine, c.geometry.cornerRect.rect);
+                else if (c.geometry.kind == PrDrawGeometryKind_Path)
+                    bounds = prAffine2MapRect(affine, prPathTightBounds(c.geometry.path));
+                countDrawn(prDrawItemChildren(item), space, prRectIntersect(clip, bounds), count);
                 break;
-            case PrDrawCommandKind_PushClipRect:
-                clips.push(prRectIntersect(clips.last(), prAffine2MapRect(affine, c.rect)));
-                break;
-            case PrDrawCommandKind_PushClipCornerRect:
-                clips.push(prRectIntersect(clips.last(), prAffine2MapRect(affine, c.cornerRect->rect)));
-                break;
-            case PrDrawCommandKind_PushClipPath:
-                clips.push(prRectIntersect(clips.last(), prAffine2MapRect(affine, prPathTightBounds(c.path))));
-                break;
-            case PrDrawCommandKind_PushClipTargetRect:
-                clips.push(prRectIntersect(clips.last(), c.rect));
-                break;
-            case PrDrawCommandKind_PopClip:
-                clips.pop();
-                break;
-            case PrDrawCommandKind_Embed: {
-                PrDrawTransform moved = prDrawTransformMoved(&transforms.last(), c.embed.offset);
-                if (!prDrawListMisses(c.embed.list, moved.affine, clips.last()))
-                    countDrawn(c.embed.list, moved, clips.last(), count);
+            }
+            case PrDrawItemKind_Embed: {
+                const PrDrawItemEmbedDraw& embed = *prDrawItemEmbed(item);
+                PrDrawPlace moved = prDrawPlaceMoved(&space, embed.offset);
+                if (!prDrawPictureMisses(embed.picture, prAffine2FromDAffine2(moved.transform), clip))
+                    countDrawn(prDrawPictureItems(embed.picture), moved, clip, count);
                 break;
             }
             default:
+                if (prDrawItemIsScope(item))
+                    countDrawn(prDrawItemChildren(item), space, clip, count);
                 break;
         }
     }
 }
 
-// Returns the number of commands that a consumer walks of a page's `list`, through the lists that it embeds.
-uint32_t commandsDrawn(const PrDrawList* list) {
+// Returns the number of items that a consumer walks of a page's `picture`, through the pictures that it plays.
+uint32_t itemsDrawn(const PrDrawPicture* picture) {
     uint32_t count = 0;
     PrRect everywhere{-1e30f, -1e30f, 1e30f, 1e30f};
-    countDrawn(list, prDrawTransformFromAffine2(prAffine2Identity()), everywhere, count);
+    countDrawn(prDrawPictureItems(picture), prDrawPlaceFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), everywhere, count);
     return count;
 }
 
@@ -389,7 +379,7 @@ TEST_CASE("the viewport stacks the sheets of pages, and a page paints its backgr
     prLayoutNodeSetNaturalSize(b.f.tree, wide, natural(100, 100));
     PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 100, 100);
     prLayoutNodeSetContent(b.f.tree, wide, &red);
-    prDrawListRelease(red.list);
+    prDrawPictureRelease(red.picture);
     b.box(350);
     b.f.layout(px(500, 600));
     REQUIRE(b.pages() == 2);
@@ -510,13 +500,12 @@ TEST_CASE("a long document lays out in work proportional to its content, and eac
     uint32_t first = 0;
     const uint32_t pages[] = {0u, b.pages() / 2, b.pages() - 1};
     for (uint32_t page : pages) {
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaintPage(b.f.tree, page, list);
-        uint32_t drawn = commandsDrawn(list);
-        prDrawListRelease(list);
+        PrLayoutPlayer* player = prLayoutPlayerCreate();
+        uint32_t drawn = itemsDrawn(prLayoutTreePaintPage(b.f.tree, page, player).picture);
+        prLayoutPlayerDestroy(player);
         if (page == 0)
             first = drawn;
-        // A page's list draws its own boxes, and nothing of the rest of the document.
+        // A page's play draws its own boxes, and nothing of the rest of the document.
         CHECK(drawn < 400);
         CHECK(drawn <= first + 20);
     }
@@ -597,7 +586,7 @@ TEST_CASE("a fixed box repeats on every page, at the same place in each page are
     prLayoutNodeSetNaturalSize(b.f.tree, fixed, natural(20, 20));
     PrLayoutContent green = solid(PrColor{0, 1, 0, 1}, 20, 20);
     prLayoutNodeSetContent(b.f.tree, fixed, &green);
-    prDrawListRelease(green.list);
+    prDrawPictureRelease(green.picture);
     for (int i = 0; i < 3; ++i)
         b.box(300);
     b.layout();
@@ -626,7 +615,7 @@ TEST_CASE("a fixed box that a later page holds repeats on the pages before it to
     prLayoutNodeSetNaturalSize(b.f.tree, fixed, natural(20, 20));
     PrLayoutContent green = solid(PrColor{0, 1, 0, 1}, 20, 20);
     prLayoutNodeSetContent(b.f.tree, fixed, &green);
-    prDrawListRelease(green.list);
+    prDrawPictureRelease(green.picture);
     b.layout();
     REQUIRE(b.pages() == 3);
     for (uint32_t index = 0; index < 3; ++index) {
@@ -787,7 +776,7 @@ TEST_CASE("a page paints the floats and the boxes out of flow on it") {
         prLayoutNodeSetNaturalSize(b.f.tree, node, natural(20, 20));
         PrLayoutContent content = solid(color, 20, 20);
         prLayoutNodeSetContent(b.f.tree, node, &content);
-        prDrawListRelease(content.list);
+        prDrawPictureRelease(content.picture);
         return node;
     };
     PrLayoutBoxStyle floating = block(20);
@@ -838,7 +827,7 @@ TEST_CASE("a box that clips and breaks across pages paints its content on each p
         prLayoutNodeSetNaturalSize(b.f.tree, node, natural(200, 100));
         PrLayoutContent red = solid(PrColor{1, 0, 0, 1}, 200, 100);
         prLayoutNodeSetContent(b.f.tree, node, &red);
-        prDrawListRelease(red.list);
+        prDrawPictureRelease(red.picture);
     }
     b.layout();
     REQUIRE(b.pages() == 2);

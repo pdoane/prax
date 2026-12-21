@@ -91,8 +91,10 @@ PrColor colorOf(const Walker& w, uint16_t index, float alpha) {
             return color;
         }
     }
-    if (index == kForegroundIndex)
+    if (index == kForegroundIndex) {
         color = w.walk.foreground;
+        w.walk.usesForeground = true;
+    }
     else
         color = colrPaletteEntry(w.face, w.walk.palette, index);
     color.a *= alpha;

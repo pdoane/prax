@@ -683,11 +683,11 @@ void prLayoutTreeFrameSetNaturalSize(PrLayoutTree* tree, PrLayoutNode replaced, 
 
 void prLayoutTreeFrameSetContent(PrLayoutTree* tree, PrLayoutNode replaced, const PrLayoutContent* content) {
     PR_ASSERT(creationOf(tree, layoutNodeIndex(tree, replaced)).node != kPrLayoutNodeNone);
-    // The same content at the same revision draws the same output. A draw list is frozen, and the drawing of a painter
-    // changes only when it is invalidated or its revision changes.
+    // The same content at the same revision draws the same output. A picture never changes, and the drawing of a
+    // painter changes only when it is invalidated or its revision changes.
     PrLayoutContent was = prLayoutNodeContent(tree, replaced);
     bool same = was.kind == content->kind && was.revision == content->revision &&
-        (content->kind != PrLayoutContentKind_DrawList || was.list == content->list) &&
+        (content->kind != PrLayoutContentKind_Picture || was.picture == content->picture) &&
         (content->kind != PrLayoutContentKind_Painter ||
             (was.painter.paint == content->painter.paint && was.painter.measure == content->painter.measure &&
                 was.painter.context == content->painter.context)) &&

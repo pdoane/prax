@@ -1,5 +1,5 @@
 // Text grids: text set in a grid of cells, as a terminal sets it. A grid serves a producer that draws glyph runs
-// (prDrawListGlyphs) outside the inline formatting of layout.
+// (prDrawGlyphs) outside the inline formatting of layout.
 //
 // A grid's text is a row of cells. Each cell holds one grapheme cluster and spans one or more columns. The cells are
 // shaped in the faces that their text fonts match, in cell order, with no bidirectional reordering, so each cell stays

@@ -9,19 +9,19 @@ namespace pr_impl {
 
 namespace {
 
-// Returns the brush of the only fill of a drawing, whose source is the list of a pattern's tile.
+// Returns the brush of the only fill of a drawing, whose source is the picture of a pattern's tile.
 const PrDrawBrush* tileBrush(const Drawing& drawing) {
     REQUIRE(drawing.fills().count() == 1);
     const PrDrawBrush* brush = drawing.fills()[0]->brush;
     REQUIRE(brush != nullptr);
     REQUIRE(brush->kind == PrDrawBrushKind_Image);
-    REQUIRE(brush->image.source.kind == PrDrawSourceKind_List);
+    REQUIRE(brush->image.source.kind == PrDrawSourceKind_Picture);
     return brush;
 }
 
 // Returns the painting commands of the tile that a drawing's only fill repeats.
 Array<Drawn> tileOf(const Drawing& drawing) {
-    return Drawing::commandsOf(tileBrush(drawing)->image.source.list);
+    return Drawing::commandsOf(tileBrush(drawing)->image.source.picture);
 }
 
 // Returns the red, green and blue of a pixel as numbers.
@@ -190,7 +190,7 @@ TEST_CASE("a pattern takes the attributes and the content that it lacks from its
         "<rect width='100' height='100' fill='url(#h)'/>"));
     tile = tileOf(own);
     REQUIRE(tile.count() == 1);
-    CHECK(tile[0].kind == PrDrawCommandKind_Ellipse);
+    CHECK(tile[0].kind == DrawnKind_Ellipse);
 }
 
 TEST_CASE("a pattern inside its own tile paints its fallback, and patterns that paint each other nest to a bounded depth") {
@@ -210,7 +210,7 @@ TEST_CASE("a pattern inside its own tile paints its fallback, and patterns that 
     tile = tileOf(mutual);
     REQUIRE(tile.count() == 1);
     REQUIRE(tile[0].brushed);
-    Array<Drawn> inner = Drawing::commandsOf(tile[0].brush->image.source.list);
+    Array<Drawn> inner = Drawing::commandsOf(tile[0].brush->image.source.picture);
     REQUIRE(inner.count() == 1);
     CHECK(inner[0].color.g == 1.0f);
 }
@@ -240,8 +240,8 @@ TEST_CASE("shapes that a pattern paints in the same space share its tile") {
         "fill='url(#p)'/><rect y='50' width='40' height='40' fill='url(#p)' transform='scale(2)'/>"));
     Array<const Drawn*> fills = drawing.fills();
     REQUIRE(fills.count() == 3);
-    CHECK(fills[0]->brush->image.source.list == fills[1]->brush->image.source.list);
-    CHECK(fills[0]->brush->image.source.list != fills[2]->brush->image.source.list);
+    CHECK(fills[0]->brush->image.source.picture == fills[1]->brush->image.source.picture);
+    CHECK(fills[0]->brush->image.source.picture != fills[2]->brush->image.source.picture);
 }
 
 TEST_CASE("percentages in a pattern's content are of the viewport, not of the tile") {

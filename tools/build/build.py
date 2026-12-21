@@ -164,7 +164,7 @@ MODES.update(uikit_modes())
 CONFIGURATIONS = ("default", "debug", "release", "profile", "asan", "tsan", "languages")
 # A UIKit platform's devices are named for the platform, as ios, and its simulator after it, as ios-sim. The web's
 # build serves two platforms: Node.js, which runs the unit tests, and the web, whose pages run the page tests and the
-# examples.
+# examples. The web's test run is every test of the build, the unit tests under Node.js and then the page tests.
 SIMULATOR_PLATFORMS = tuple(name + "-sim" for name in UIKIT_PLATFORMS)
 WEB_PLATFORMS = ("node_js", "web")
 CROSS_PLATFORMS = (*WEB_PLATFORMS, *UIKIT_PLATFORMS, *SIMULATOR_PLATFORMS)

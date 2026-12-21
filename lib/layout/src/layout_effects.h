@@ -15,6 +15,7 @@
 
 #include "pr/draw.h"
 #include "pr/draw_filter.h"
+#include "pr/draw_picture.h"
 #include "pr/hash_index.h"
 #include "pr/layout_style.h"
 #include "pr/path.h"
@@ -176,6 +177,15 @@ bool layoutCompositingIsBackdropRoot(const PrLayoutCompositingStyle& compositing
 PrDrawFilterInput layoutFilterAppend(const PrLayoutFilter& filter, PrDrawFilterInput input, PrImageEdgeMode edge,
     PrDrawFilterBuilder* builder);
 
+// Appends the filter of `source` to `builder` (PrLayoutSourceFunctions::filter), reading `*at`, for a box whose border
+// box is `box` and whose filter's object bounding box is `bounds`, and sets `*at` to its result and `*region` to its
+// region. Returns false if the source hides the box.
+bool layoutSourceFilterAppend(const PrLayoutSource& source, PrRect box, PrRect bounds, PrDrawFilterBuilder* builder,
+    PrDrawFilterInput* at, PrRect* region);
+
+// Returns a mask of the values of `picture` over `area`, which are zero outside it, read by `mode` in `space`.
+PrDrawMask layoutMaskOf(const PrDrawPicture* picture, PrRect area, PrDrawMaskMode mode, PrColorSpace space);
+
 // Writes to `out` the outline of `shape` in the reference box `box` as a rectangle with round or square corners, if the
 // shape is one: an inset, a circle or an ellipse. The rectangle is empty if the outline encloses nothing. The shape's
 // compounds are read from `compounds`, if it names any. Returns false for any other shape, whose outline is a path
@@ -188,11 +198,30 @@ bool layoutShapeCornerRect(const LayoutCompounds* PR_NULLABLE compounds, const P
 void layoutShapePath(const LayoutCompounds* PR_NULLABLE compounds, const PrLayoutShape& shape, PrRect box, PrPath* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Transforms
+
+// A box's transform, resolved for its reference box (css-transforms-1/#transform-box), with the perspective of its
+// parent (css-transforms-2/#perspective-property).
+struct LayoutResolvedTransform {
+    PrMatrix4 matrix;               // relative to the origin
+    PrLayoutVec origin;             // relative to the top left of the border box
+    float originZ;                  // in pixels
+    PrVec2 reference;               // the extent of the reference box, in pixels
+    float perspective;              // the parent's distance to the eye in pixels, or 0 for none
+    bool backfaceHidden;            // the box is hidden while its plane shows its back (prDMatrix4ShowsBack)
+
+    // The parent's perspective origin, relative to the top left of the box's border box with the parent unscrolled, and
+    // the parent if it is a scroll container whose offset moves the box against that origin, or kPrLayoutNodeNone.
+    PrLayoutVec perspectiveOrigin;
+    LayoutNodeIndex scroller;
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Resolving a box's effects
 
-// A box's effects, resolved in the space of its border box from its top left, as lib/draw applies them. The clip is
-// pushed around a group of the content, which the filter, the backdrop, the mask, the opacity and the blend apply to.
-// The resolved effects hold references to their lists, paths and filters.
+// A box's effects, resolved in the space of its border box from its top left, as lib/draw applies them. The clips apply
+// around a layer of the content, which the filter, the backdrop, the mask, the opacity and the blend apply to. The
+// resolved effects hold references to their pictures, paths and filters.
 struct LayoutResolvedEffects {
     bool hidden;                        // the box draws nothing, as an empty clip path asks
 
@@ -209,11 +238,11 @@ struct LayoutResolvedEffects {
     PrCornerRect clipShape;
     PrPath* PR_NULLABLE clipPath;
     PrPathFillRule clipRule;
-    PrDrawList* PR_NULLABLE coverage;
+    const PrDrawPicture* PR_NULLABLE coverage;
     PrRect coverageArea;
 
     // The mask, whose values in `maskArea` mask by `maskMode`, and which is zero outside it. Null for none.
-    PrDrawList* PR_NULLABLE mask;
+    const PrDrawPicture* PR_NULLABLE mask;
     PrRect maskArea;
     PrDrawMaskMode maskMode;
     PrColorSpace maskSpace;
@@ -223,10 +252,15 @@ struct LayoutResolvedEffects {
     const PrDrawFilter* PR_NULLABLE filter;
     bool filterSpaced;
 
-    // The backdrop filter, whose region is the border box, and the corner rectangle of the border box that it shows
-    // within.
+    // The backdrop filter, whose region is the border box, and what erases the backdrop outside the border box's
+    // corners at the start of the layer, as the backdrop shows only within them
+    // (filter-effects-2/#backdrop-filter-operation), or null for square corners.
     const PrDrawFilter* PR_NULLABLE backdrop;
-    PrCornerRect backdropShape;
+    const PrDrawPicture* PR_NULLABLE backdropErase;
+
+    // Where the content of a layer with a backdrop filter may draw: the border box and the ink overflow. The layer's
+    // bounds are then known, so that a projection of the layer is bounded even when its content draws nothing.
+    PrRect backdropBounds;
 
     PrDrawBlendMode blendMode;
     PrDrawComposite composite;
@@ -248,18 +282,27 @@ bool layoutEffectsResolve(const LayoutTree* tree, LayoutNodeIndex node, const La
 // Releases what the resolved effects hold, and leaves them empty.
 void layoutEffectsReset(LayoutResolvedEffects* effects);
 
-// What layoutEffectsPush pushed, which layoutEffectsPop pops: clips, and the groups inside them.
-struct LayoutEffectsPushed {
-    uint8_t clips;
-    uint8_t groups;
+// The most scopes that a box's effects open (layoutEffectsScopes).
+constexpr uint32_t kLayoutEffectsMaxScopes = 3;
+
+// A scope that a box's effects open: a clip, a layer inside it, or both, as one node of a scene applies them. The layer
+// draws `content` first, if it is not null.
+struct LayoutEffectScope {
+    bool clips;
+    PrDrawClip clip;
+    bool layered;
+    PrDrawLayer layer;                 // its mask, if any, is `mask`
+    PrDrawMask mask;
+    const PrDrawPicture* PR_NULLABLE content;
 };
 
-// Pushes the effects onto `list`, with `opacity` on the group of the content, which is isolated
-// (compositing-1/#isolation). A box without an effect that needs a group gets no group unless `isolate` is set, as it
-// is for a box in which something blends. The effects of a box that draws nothing must not be pushed. The caller skips
-// such a box.
-LayoutEffectsPushed layoutEffectsPush(const LayoutResolvedEffects& effects, float opacity, bool isolate, PrDrawList* list);
-void layoutEffectsPop(LayoutEffectsPushed pushed, PrDrawList* list);
+// Writes to `out` the scopes that the effects open, outermost first, and returns their number, with `opacity` on the
+// layer of the content, which is isolated (compositing-1/#isolation). A box without an effect that needs a layer gets
+// no layer unless `isolate` is set, as it is for a box in which something blends. The effects of a box that draws
+// nothing open no scopes: the caller skips such a box. The scopes point into the effects, and each layer's mask into
+// its scope, so `out` stays where it is while the scopes are used.
+uint32_t layoutEffectsScopes(const LayoutResolvedEffects& effects, float opacity, bool isolate,
+    LayoutEffectScope out[PR_NONNULL kLayoutEffectsMaxScopes]);
 
 // Returns true if the point `at` is inside the clip path of the box of `node`, which hit testing respects
 // (css-masking-1/#clipping-paths). `fragment` is the box's fragment, or for an inline box, its block container's, with

@@ -13,7 +13,7 @@ constexpr const char* kDot = "<marker id='m' markerWidth='2' markerHeight='2' ov
 // Returns the squares that kDot's marker draws, which are the rects of a drawing that strokes nothing.
 Array<const Drawn*> dots(const Drawing& drawing) {
     Array<const Drawn*> found;
-    for (const Drawn* rect : drawing.of(PrDrawCommandKind_Rect))
+    for (const Drawn* rect : drawing.of(DrawnKind_Rect))
         if (!rect->stroked && near(rect->bounds.right - rect->bounds.left, 2 * scaleOf(rect->transform), 1e-2f))
             found.push(rect);
     return found;
@@ -148,15 +148,15 @@ TEST_CASE("paint-order places markers among the fill and the stroke in the order
     Drawing drawing(svgDocument(format("{}"
         "<path d='M 10 10 H 50' stroke='black' fill='none' marker-start='url(#m)' paint-order='markers'/>", kDot)));
     REQUIRE(drawing.commands.count() == 2);
-    CHECK(drawing.commands[0].kind == PrDrawCommandKind_Rect);
+    CHECK(drawing.commands[0].kind == DrawnKind_Rect);
     CHECK(drawing.commands[1].stroked);
     // stroke markers: the fill comes last.
     Drawing late(svgDocument(format("{}<path d='M 10 10 H 50 V 50' stroke='black' marker-start='url(#m)' "
         "paint-order='stroke markers'/>", kDot)));
     REQUIRE(late.commands.count() == 3);
     CHECK(late.commands[0].stroked);
-    CHECK(late.commands[1].kind == PrDrawCommandKind_Rect);
-    CHECK(late.commands[2].kind == PrDrawCommandKind_Path);
+    CHECK(late.commands[1].kind == DrawnKind_Rect);
+    CHECK(late.commands[2].kind == DrawnKind_Path);
     CHECK_FALSE(late.commands[2].stroked);
 }
 
@@ -192,7 +192,7 @@ TEST_CASE("markers draw at the vertices of a shape's equivalent path, a rect's i
     Drawing drawing(svgDocument("<marker id='m'><circle cx='1' cy='1' r='1'/></marker>"
         "<rect x='10' y='10' width='50' height='20' fill='none' marker-start='url(#m)' "
         "marker-mid='url(#m)' marker-end='url(#m)'/>"));
-    CHECK(drawing.of(PrDrawCommandKind_Ellipse).count() == 5);
+    CHECK(drawing.of(DrawnKind_Ellipse).count() == 5);
 }
 
 TEST_CASE("markers draw on a circle, an ellipse and a line") {
@@ -211,15 +211,15 @@ TEST_CASE("the marker shorthand sets the start, mid and end markers") {
 TEST_CASE("a marker is placed at its vertex by its reference point") {
     Drawing drawing(svgDocument("<marker id='m' markerWidth='10' markerHeight='10' refX='5' refY='5'>"
         "<rect width='10' height='10'/></marker><path d='M 30 40 H 60' fill='none' marker-start='url(#m)'/>"));
-    REQUIRE(drawing.of(PrDrawCommandKind_Rect).count() == 1);
-    CHECK(near(drawing.of(PrDrawCommandKind_Rect)[0]->bounds, PrRect{25, 35, 35, 45}));
+    REQUIRE(drawing.of(DrawnKind_Rect).count() == 1);
+    CHECK(near(drawing.of(DrawnKind_Rect)[0]->bounds, PrRect{25, 35, 35, 45}));
 }
 
 TEST_CASE("refX and refY take the keywords left, center, right, top and bottom") {
     Drawing drawing(svgDocument("<marker id='m' markerWidth='10' markerHeight='20' refX='right' refY='center'>"
         "<rect width='10' height='20'/></marker><path d='M 30 40 H 60' fill='none' marker-start='url(#m)'/>"));
-    REQUIRE(drawing.of(PrDrawCommandKind_Rect).count() == 1);
-    CHECK(near(drawing.of(PrDrawCommandKind_Rect)[0]->bounds, PrRect{20, 30, 30, 50}));
+    REQUIRE(drawing.of(DrawnKind_Rect).count() == 1);
+    CHECK(near(drawing.of(DrawnKind_Rect)[0]->bounds, PrRect{20, 30, 30, 50}));
 }
 
 TEST_CASE("orient auto turns a marker to the path's direction, and auto-start-reverse turns the start around") {
@@ -272,8 +272,8 @@ TEST_CASE("a marker's viewBox maps its content into markerWidth by markerHeight"
     Drawing drawing(svgDocument("<marker id='m' viewBox='0 0 20 20' markerWidth='10' markerHeight='10' "
         "markerUnits='userSpaceOnUse'><rect width='20' height='20'/></marker>"
         "<path d='M 30 30 H 60' fill='none' marker-start='url(#m)'/>"));
-    REQUIRE(drawing.of(PrDrawCommandKind_Rect).count() == 1);
-    CHECK(near(drawing.of(PrDrawCommandKind_Rect)[0]->bounds, PrRect{30, 30, 40, 40}));
+    REQUIRE(drawing.of(DrawnKind_Rect).count() == 1);
+    CHECK(near(drawing.of(DrawnKind_Rect)[0]->bounds, PrRect{30, 30, 40, 40}));
 }
 
 TEST_CASE("a marker clips its content to its viewport unless its overflow is visible") {
@@ -309,7 +309,7 @@ TEST_CASE("a marker paints with its shape's paint as context paint, and does not
     Drawing drawing(svgDocument("<marker id='m' overflow='visible'>"
         "<circle r='2' fill='context-stroke'/><path d='M 0 0 L 5 0' fill='none' marker-end='url(#m)'/>"
         "</marker><path d='M 10 10 L 50 10' stroke='#ff0000' marker-start='url(#m)' marker-end='url(#m)'/>"));
-    Array<const Drawn*> circles = drawing.of(PrDrawCommandKind_Ellipse);
+    Array<const Drawn*> circles = drawing.of(DrawnKind_Ellipse);
     REQUIRE(circles.count() == 2);
     for (const Drawn* circle : circles) {
         CHECK(circle->color.r == 1.0f);
@@ -335,9 +335,10 @@ TEST_CASE("a marker's refX percentage is of the viewport of the shape it is draw
 }
 
 TEST_CASE("markers that draw each other nest to a bounded depth") {
-    // Each marker draws the other on its content's line, so the nesting stops at a depth rather than without end.
-    Drawing drawing(svgDocument("<marker id='a' overflow='visible'><path d='M 0 0 H 1' fill='none' marker-start='url(#b)'/>"
-        "</marker><marker id='b' overflow='visible'><path d='M 0 0 H 1' "
+    // Each marker draws the other on its content's line, which it strokes, so the nesting stops at a depth rather than
+    // without end.
+    Drawing drawing(svgDocument("<marker id='a' overflow='visible'><path d='M 0 0 H 1' fill='none' stroke='black' "
+        "marker-start='url(#b)'/></marker><marker id='b' overflow='visible'><path d='M 0 0 H 1' stroke='black' "
         "marker-start='url(#a)'/></marker><path d='M 10 10 H 50' fill='none' marker-start='url(#a)'/>"));
     CHECK(drawing.commands.count() >= 1);
     CHECK(drawing.commands.count() <= 9);

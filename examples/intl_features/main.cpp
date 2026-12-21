@@ -14,7 +14,6 @@
 #include "pr/construct.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
-#include "pr/draw_list.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
@@ -57,7 +56,7 @@ struct Gpu {
     PrGpuDevice* PR_NULLABLE device = nullptr;
     PrDrawRenderer* PR_NULLABLE renderer = nullptr;
     PrDrawDisplay* PR_NULLABLE display = nullptr;
-    PrDrawPresenter* PR_NULLABLE presenter = nullptr;
+    PrDrawDisplayPresenter* PR_NULLABLE presenter = nullptr;
 };
 
 // The model and everything main composes for its window. `pool` creates the GPU device, so that the window shows before
@@ -79,7 +78,7 @@ struct IntlFeatures {
     UiResources* PR_NULLABLE uiResources = nullptr;
     PrLayoutTree* PR_NULLABLE tree = nullptr;
     PrLayoutCompositor* PR_NULLABLE compositor = nullptr;
-    PrDrawList* PR_NULLABLE list = nullptr;
+    PrLayoutPlayer* PR_NULLABLE player = nullptr;
     PrUi* PR_NULLABLE ui = nullptr;
     PrKit* PR_NULLABLE kit = nullptr;
     UiBuilder* PR_NULLABLE builder = nullptr;
@@ -196,7 +195,7 @@ void fail(IntlFeatures& i, PrStringView message) {
 
 // Destroys the device and every object created on it.
 void closeGpu(Gpu& gpu) {
-    prDrawPresenterDestroy(gpu.presenter);
+    prDrawDisplayPresenterDestroy(gpu.presenter);
     prDrawDisplayDestroy(gpu.display);
     prDrawRendererDestroy(gpu.renderer);
     prGpuDeviceDestroy(gpu.device);
@@ -232,19 +231,20 @@ bool openGpu(IntlFeatures& i) {
     if (gpu.presenter != nullptr)
         return true;
     if (gpu.renderer == nullptr) {
-        if (prDrawRendererCreate(PrDrawRendererBackend_Default, gpu.device, nullptr, &gpu.renderer) != PrStatus_Ok) {
+        PrStatus created = prDrawRendererCreateForDevice(gpu.device, nullptr, &gpu.renderer);
+        if (created != PrStatus_Ok) {
             fail(i, "the GPU device has no renderer");
             return false;
         }
         gpu.display = prDrawDisplayCreate(gpu.device);
     }
-    PrDrawPresenterDesc desc{
+    PrDrawDisplayPresenterDesc desc{
         .renderer = gpu.renderer,
         .display = gpu.display,
         .surface = prAppWindowSurface(i.window),
         .swapChain = {.intent = PrGpuSwapChainIntent_Sdr},
     };
-    PrStatus status = prDrawPresenterCreate(&desc, &gpu.presenter);
+    PrStatus status = prDrawDisplayPresenterCreate(&desc, &gpu.presenter);
     if (status == PrStatus_NotSupported)
         fail(i, "the GPU device cannot render to the window");
     return status == PrStatus_Ok;
@@ -265,20 +265,26 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     if (!openGpu(i))
         return PrAppOutput{.settling = true};
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
-    prDrawPresenterWait(i.gpu.presenter);
+    prDrawDisplayPresenterWait(i.gpu.presenter);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(i.ui, &desc, build, &i);
     float ratio = f->display.pixelRatio;
-    prDrawListClear(i.list);
-    PrColor16 canvas = prLayoutCompositorPlay(i.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), i.list);
-    PrDrawPresentDesc present{
-        .list = i.list,
+    PrDrawPlay play{};
+    PrColor16 canvas = prLayoutCompositorPlay(i.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), i.player, &play);
+    PrDrawDisplayPresentDesc present{
+        .play = &play,
         .extent = prAppFrameTargetExtent(f),
         .clear = canvas,
         .display = f->display.color,
     };
-    prDrawPresenterPresent(i.gpu.presenter, &present);
-    return prUiOutput(i.ui);
+    PrStatus presented = prDrawDisplayPresenterPresent(i.gpu.presenter, &present);
+    PrAppOutput output = prUiOutput(i.ui);
+    // A frame whose pipelines compile shows the frame before, and the window asks for another.
+    if (presented == PrStatus_Pending) {
+        output.wantsFrame = true;
+        output.settling = true;
+    }
+    return output;
 }
 
 bool open(void*, PrAppWindow* window, const PrAppFrame*) {
@@ -299,9 +305,9 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 
 // Captures the window's next frame through its presenter, or answers with no pixels before it has one.
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
-    PrDrawPresenter* presenter = static_cast<IntlFeatures*>(context)->gpu.presenter;
+    PrDrawDisplayPresenter* presenter = static_cast<IntlFeatures*>(context)->gpu.presenter;
     if (presenter != nullptr)
-        prDrawPresenterRequestCapture(presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -356,7 +362,7 @@ bool start(void* context, PrApp* app) {
     i.tree = prLayoutTreeCreate(&treeDesc);
     PrLayoutCompositorDesc compositorDesc{.clock = i.clock, .canvasFilled = true};
     i.compositor = prLayoutCompositorCreate(&compositorDesc);
-    i.list = prDrawListCreate();
+    i.player = prLayoutPlayerCreate();
     PrUiDesc uiDesc{.tree = i.tree, .compositor = i.compositor};
     i.ui = prUiCreate(&uiDesc);
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Light, i.fonts);
@@ -405,7 +411,7 @@ void shutdown(void* context, PrApp*) {
     prKitDestroy(i.kit);
     prUiDestroy(i.ui);
     prAppWindowDestroy(i.window);
-    prDrawListRelease(i.list);
+    prLayoutPlayerDestroy(i.player);
     prLayoutCompositorDestroy(i.compositor);
     prLayoutTreeDestroy(i.tree);
     prTextShaperDestroy(i.shaper);

@@ -1,4 +1,4 @@
-# Layout: style records, trees of boxes laid out into fragments, and painting them into draw lists.
+# Layout: style records, trees of boxes laid out into fragments, and painting them into pictures and scenes.
 pr_library(layout INCLUDE include
     src/layout_style.cpp
     src/layout_anchor.cpp
@@ -53,8 +53,8 @@ pr_library(layout INCLUDE include
     src/layout_wheel.cpp
     src/layout_wrap.cpp
 )
-target_link_libraries(pr_layout PUBLIC prax::clock prax::texture prax::draw prax::text prax::geom prax::font prax::unicode
-                                       prax::path prax::color
+target_link_libraries(pr_layout PUBLIC prax::clock prax::texture prax::draw prax::text prax::geom prax::font
+                                       prax::unicode prax::path prax::color
                                        prax::locale PRIVATE prax::core_cpp)
 
 if (PR_DEVELOP)
@@ -104,7 +104,6 @@ if (PR_DEVELOP)
                                               )
     target_link_libraries(layout_tests PRIVATE prax::font_freetype)
     target_link_libraries(layout_tests PRIVATE prax::text prax::text_builtin)
-    target_link_libraries(layout_tests PRIVATE harness_textures)
-    target_link_libraries(layout_tests PRIVATE prax::draw_cpu)
+    target_link_libraries(layout_tests PRIVATE harness_textures harness_draw prax::draw)
     target_link_libraries(layout_tests PRIVATE test_files)
 endif()

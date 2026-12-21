@@ -23,6 +23,7 @@
 #include "pr/color.h"
 #include "pr/draw.h"
 #include "pr/draw_filter.h"
+#include "pr/draw_picture.h"
 #include "pr/font.h"
 #include "pr/font_set.h"
 #include "pr/geom.h"
@@ -413,8 +414,8 @@ typedef uint8_t PrLayoutContinue;
 
 PR_NO_PADDING_BEGIN
 // The color of text, whether a box is visible, whether an empty table cell paints, whether a box takes the pointer, and
-// whether a wheel over it waits. A group's colors are extended sRGB with straight alpha, as draw lists carry them, in
-// 16-bit floats. Read by painting and hit testing.
+// whether a wheel over it waits. A group's colors are extended sRGB with straight alpha, as pictures carry them, in
+// 16-bit floats. Read by painting and hit testing. Each field but `wheelEvents` is inherited.
 typedef struct PrLayoutColorStyle {
     PrColor16 color;
     PrLayoutVisibility visibility;
@@ -968,10 +969,11 @@ typedef struct PrLayoutSourceFilter {
 // The functions are called on the thread that owns the tree, as it records a scene. Each must be deterministic in its
 // arguments and the state that the client last changed.
 typedef struct PrLayoutSourceFunctions {
-    // Records into `list` the coverage of a clip path, or the content of a mask, for a box whose object bounding box is
-    // `box`, in the box's user space, and writes how the list masks to `out`. Returns false if the box draws nothing,
-    // such as for an empty clip path or a mask region of no area. Null for a source that is neither.
-    bool (*PR_NULLABLE draw)(void* PR_NULLABLE context, PrRect box, PrDrawList* list, PrLayoutSourceMask* out);
+    // Records into `recorder`, which has begun a picture, the coverage of a clip path, or the content of a mask, for a
+    // box whose object bounding box is `box`, in the box's user space, and writes how the picture masks to `out`.
+    // Returns false if the box draws nothing, such as for an empty clip path or a mask region of no area. Null for a
+    // source that is neither.
+    bool (*PR_NULLABLE draw)(void* PR_NULLABLE context, PrRect box, PrDrawRecorder* recorder, PrLayoutSourceMask* out);
 
     // Appends to `builder` the nodes of a filter that reads `input` as its source, for a box whose border box is `box`,
     // in the box's user space, and writes its result to `out`. The filter's object bounding box is `bounds`, which
@@ -985,8 +987,10 @@ typedef struct PrLayoutSourceFunctions {
     // `box`. Hit testing calls it. Null for a source that is not a clip path, or that leaves every point inside.
     bool (*PR_NULLABLE contains)(void* PR_NULLABLE context, PrRect box, PrVec2 point);
 
-    // Adds or releases a reference to the context. Called on any thread. Null if the client keeps the context alive
-    // while the tree may use the source.
+    // Adds or releases a reference to the context. Called on any thread. The tree holds a reference to the context
+    // while anything it keeps names the source, and knows the source by its context's address. Without them, the client
+    // must keep the context alive for the life of the tree: a context freed before then may leave its address to a new
+    // one, which the tree would take for the old.
     void (*PR_NULLABLE retain)(void* PR_NULLABLE context);
     void (*PR_NULLABLE release)(void* PR_NULLABLE context);
 } PrLayoutSourceFunctions;
@@ -1081,10 +1085,10 @@ enum {
 };
 typedef uint8_t PrLayoutImageRendering;
 
-// Draws content into `list` over the rectangle from the origin to `extent`, in pixels, which is the size that the
-// content is shown at. Called on the thread that owns the tree, as it records a scene. It must be deterministic in
-// `extent` and the state that the client last changed.
-typedef void (*PrLayoutPaintFn)(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list);
+// Records content into `recorder`, which has begun a picture, over the rectangle from the origin to `extent`, in
+// pixels, which is the size that the content is shown at. Called on the thread that owns the tree, as it records a
+// scene. It must be deterministic in `extent` and the state that the client last changed.
+typedef void (*PrLayoutPaintFn)(void* PR_NULLABLE context, PrVec2 extent, PrDrawRecorder* recorder);
 
 // Returns the block size in px that content takes at an inline size of `inlineSize` px, as a document's height follows
 // the width that it is laid out at. Called on the thread that owns the tree, as it lays the tree out. It must be
@@ -1094,7 +1098,9 @@ typedef float (*PrLayoutMeasureFn)(void* PR_NULLABLE context, float inlineSize);
 // Content that draws itself at whatever size it is shown, as an SVG image or an application's canvas does, rather than
 // being scaled from one drawing: a callback, and the context that it is called with. A painter with `retain` and
 // `release` shares its context, which the tree holds a reference to while it uses the painter, and they may be called
-// on any thread. Without them, the client keeps the context alive while the tree may call the painter.
+// on any thread. The tree knows a painter by its functions and its context's address. Without `retain` and `release`,
+// the client must keep the context alive for the life of the tree: a context freed before then may leave its address to
+// a new one, which the tree would take for the old, and keep what it drew of the old.
 //
 // A painter that measures has a block size for each inline size, and no natural size: an auto inline size fills the
 // containing block, as a block does, and an auto block size is what `measure` gives for the used inline size. Content
@@ -1107,10 +1113,10 @@ typedef float (*PrLayoutMeasureFn)(void* PR_NULLABLE context, float inlineSize);
 // Null for a painter whose drawing changes only when the client sets its content again.
 //
 // The tree keeps what a painter drew at each extent, and draws it again in place of calling the painter until the
-// painter's revision changes. A drawing that awaits a texture is not kept, and the tree records it again once the
-// texture arrives. A replaced element keeps the drawing of its own painter until the client sets its content again or
-// invalidates it (prLayoutNodeInvalidateContent). Background, mask and mask-border layers share one drawing of a
-// painter at one extent, and keep it only for a painter that shares its context.
+// painter's revision changes. A drawing that awaits a texture (prDrawPictureAwaited) draws it as it arrives, and the
+// tree asks for it again until it does. A replaced element keeps the drawing of its own painter until the client sets
+// its content again or invalidates it (prLayoutNodeInvalidateContent). Background, mask and mask-border layers share
+// one drawing of a painter at one extent, and keep it only for a painter that shares its context.
 //
 // A painter that draws differently at each size, as an image laid out at the size it is drawn at does, has `place`.
 // Each layout of a replaced box whose content it draws calls it with the extent that the content will be drawn at, in
@@ -1130,13 +1136,13 @@ typedef struct PrLayoutPainter {
 void prLayoutPainterRetain(PrLayoutPainter painter);
 void prLayoutPainterRelease(PrLayoutPainter painter);
 
-// What an image is (css-images-3/#image-values): nothing, a decoded image, a draw list, a gradient, a painter, or a
-// cross-fade of other images. A decoded image and a draw list cover their natural size. A gradient, a painter and a
+// What an image is (css-images-3/#image-values): nothing, a decoded image, a picture, a gradient, a painter, or a
+// cross-fade of other images. A decoded image and a picture cover their natural size. A gradient, a painter and a
 // cross-fade draw at whatever size they are given.
 enum {
     PrLayoutImageKind_None,
     PrLayoutImageKind_Image,
-    PrLayoutImageKind_List,
+    PrLayoutImageKind_Picture,
     PrLayoutImageKind_Gradient,
     PrLayoutImageKind_Painter,
     PrLayoutImageKind_CrossFade,
@@ -1257,7 +1263,7 @@ PrLayoutGradient prLayoutGradientDefault(void);
 // Records `gradient` over `rect`, in a gradient box of `box` (css-images-3/#gradient-box), as a background paints it.
 // The gradient's lengths must be pixels or percentages. A compound length (prLayoutLengthIntern) belongs to a tree,
 // which this call has none of.
-void prLayoutGradientDraw(const PrLayoutGradient* gradient, PrRect box, PrRect rect, PrDrawList* list);
+void prLayoutGradientDraw(const PrLayoutGradient* gradient, PrRect box, PrRect rect, PrDrawRecorder* recorder);
 
 // How a background image repeats along one axis to fill its painting area (css-backgrounds-3/#background-repeat): in
 // whole copies from its position, spaced so that whole copies fill the area, scaled so that whole copies fill it, or
@@ -1283,7 +1289,7 @@ typedef uint8_t PrLayoutBackgroundSize;
 // blended.
 typedef struct PrLayoutBackgroundLayer {
     PrLayoutImageKind kind;
-    PrLayoutImageRendering rendering;           // Image and List
+    PrLayoutImageRendering rendering;           // Image and Picture
 
     // Image: true if the image is shown with its orientation applied (PrTextureDesc::orientation), and false if it is
     // shown as its stored texels. The natural size of the image is the size of what is shown.
@@ -1313,8 +1319,8 @@ typedef struct PrLayoutBackgroundLayer {
     PrLayoutLength positionX;
     PrLayoutLength positionY;
 
-    // Image, List, Painter and CrossFade: the image's natural dimensions. Image: the brightest color that it paints, as
-    // a multiple of SDR white, or zero for no limit (PrDrawImageFill::limit).
+    // Image, Picture, Painter and CrossFade: the image's natural dimensions. Image: the brightest color that it paints,
+    // as a multiple of SDR white, or zero for no limit (PrDrawImageFill::limit).
     PrLayoutNaturalSize natural;
     float limit;
 
@@ -1327,7 +1333,7 @@ typedef struct PrLayoutBackgroundLayer {
 
     union {
         const PrTextureSource* image;           // Image: the tree retains a reference
-        PrDrawList* list;                       // List: in its natural space; the tree freezes and retains it
+        const PrDrawPicture* picture;           // Picture: in its natural space; the tree retains it
         PrLayoutGradient gradient;              // Gradient: the tree copies its stops
 
         // Painter: drawn at the tile's size. The tree retains a reference if the painter shares its context, which must

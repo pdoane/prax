@@ -964,6 +964,76 @@ uint32_t sfntCmapGlyph(const SfntCmap& cmap, uint32_t codePoint) {
     }
 }
 
+void sfntCmapEach(const SfntCmap& cmap, bool (*fn)(void* PR_NULLABLE context, uint32_t codePoint, uint32_t glyph),
+        void* PR_NULLABLE context) {
+    const SfntTable& t = cmap.subtable;
+    auto each = [&](uint32_t codePoint, uint32_t glyph) { return glyph == 0 || fn(context, codePoint, glyph); };
+    switch (cmap.format) {
+        case 0:
+            for (uint32_t c = 0; c < 256; ++c) {
+                if (!each(c, t.uint8At(6 + c)))
+                    return;
+            }
+            return;
+        case 4: {
+            uint32_t segments = t.uint16At(6) / 2;
+            uint32_t ends = 14;
+            uint32_t starts = ends + segments * 2 + 2;
+            uint32_t deltas = starts + segments * 2;
+            uint32_t offsets = deltas + segments * 2;
+            uint32_t next = 0;      // the code points below this were mapped, so overlapping segments map each once
+            for (uint32_t i = 0; i < segments; ++i) {
+                uint32_t start = t.uint16At(starts + i * 2);
+                uint32_t end = t.uint16At(ends + i * 2);
+                uint16_t delta = t.uint16At(deltas + i * 2);
+                uint16_t offset = t.uint16At(offsets + i * 2);
+                for (uint32_t c = start > next ? start : next; c <= end; ++c) {
+                    uint32_t glyph = 0;
+                    if (offset == 0) {
+                        glyph = uint16_t(c + delta);
+                    } else {
+                        uint16_t at = t.uint16At(offsets + i * 2 + offset + (c - start) * 2);
+                        glyph = at != 0 ? uint16_t(at + delta) : 0;
+                    }
+                    if (!each(c, glyph))
+                        return;
+                }
+                next = end + 1;
+            }
+            return;
+        }
+        case 6: {
+            uint32_t first = t.uint16At(6);
+            uint32_t count = t.uint16At(8);
+            for (uint32_t i = 0; i < count; ++i) {
+                if (!each(first + i, t.uint16At(10 + i * 2)))
+                    return;
+            }
+            return;
+        }
+        case 12:
+        case 13: {
+            uint32_t groups = entriesIn(t, 16, 12, t.uint32At(12));
+            uint32_t next = 0;
+            for (uint32_t i = 0; i < groups; ++i) {
+                uint32_t group = 16 + i * 12;
+                uint32_t start = t.uint32At(group);
+                uint32_t end = t.uint32At(group + 4);
+                uint32_t glyph = t.uint32At(group + 8);
+                if (end > 0x10ffff)
+                    end = 0x10ffff;
+                for (uint32_t c = start > next ? start : next; c <= end; ++c) {
+                    if (!each(c, cmap.format == 12 ? glyph + (c - start) : glyph))
+                        return;
+                }
+                next = end + 1;
+            }
+            return;
+        }
+        default: return;
+    }
+}
+
 bool sfntCmapSequencesOpen(const Sfnt& sfnt, SfntCmapSequences* out) {
     *out = SfntCmapSequences{};
     SfntTable cmap = sfntTable(sfnt, kCmap);

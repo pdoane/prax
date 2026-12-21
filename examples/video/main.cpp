@@ -1,4 +1,5 @@
-// The video example: videos that lib/media decodes and lib/draw draws, in a window with Studio Kit's controls.
+// The video example: videos that lib/media decodes, lib/draw draws and lib/draw renders, in a window with Studio Kit's
+// controls.
 //
 // The bar above the video chooses what plays: the example's cat, and Sintel's trailer and a shot of Cosmos Laundromat's
 // HDR in each format that `./dev.sh fetch videos` encodes (tools/fetch/NOTICES.md names their sources), or the file
@@ -10,7 +11,7 @@
 // main() is the composition root. The video is a texture source whose picture changes (prMediaVideoSource), which a
 // texture cache plays on the example's timeline (prTextureCachePlay). Each frame shows the picture of the timeline's
 // time: on Metal a texture of Y'CbCr over a CVPixelBuffer's IOSurface without a copy, which the renderer converts as it
-// draws, and on a web page's Canvas 2D device a VideoFrame drawn into a canvas. The draw list draws it, fitted to the
+// draws, and on a web page's Canvas 2D device a VideoFrame drawn into a canvas. The picture draws it, fitted to the
 // pane under the bar, with rounded corners and a shadow, and the video's progress bar below it. Space pauses the
 // timeline, and Escape quits.
 //
@@ -26,7 +27,7 @@
 //
 // Usage: video [--video NAME] [--platform] [FILE]. FILE is a video to play beside the example's own. `--video` chooses
 // the example's video to play first by its name, such as sintel-hevc10, and `--platform` the platform codec's decoders.
-// On the web, the page's query passes the arguments. PR_BACKEND_RENDERER chooses the renderer.
+// On the web, the page's query passes the arguments. PR_BACKEND_GPU chooses the device, and the device its renderer.
 //
 // main() reads the arguments and runs the application. The application's start composes everything that the window
 // uses, and its shutdown frees it, in reverse. The app host (pr/app_host.h) serves automation, whose captures the
@@ -41,7 +42,7 @@
 #include "pr/compress_select.h"
 #include "pr/count_of.h"
 #include "pr/draw_display.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/draw_renderer.h"
 #include "pr/draw_select.h"
 #include "pr/file.h"
@@ -123,9 +124,11 @@ struct Window {
     PrGpuDevice* device = nullptr;
     PrDrawRenderer* renderer = nullptr;
     PrDrawDisplay* display = nullptr;
-    PrDrawPresenter* presenter = nullptr;
+    PrDrawDisplayPresenter* presenter = nullptr;
     PrTextureCache* textures = nullptr;     // on `device` while it exists
-    PrDrawList* list = nullptr;
+    PrDrawRecorder* recorder = nullptr;
+    const PrDrawPicture* PR_NULLABLE picture = nullptr; // the picture of the last frame, until it is done
+    PrLayoutPlayer* player = nullptr;                   // plays the compositor's frames of the controls
 
     PrMediaCodec* codec = nullptr;
     const PrBlob* PR_NULLABLE resource = nullptr; // that the video plays
@@ -171,14 +174,14 @@ constexpr PrStringView kLetters = "PRAX";
 
 // Destroys the device and every object created on it.
 void closeDevice(Window& w) {
-    // The list holds the picture that it drew, so it is emptied before the cache leaves the device.
-    if (w.list != nullptr)
-        prDrawListClear(w.list);
+    // The picture holds the textures that it drew, so it goes before the cache leaves the device.
+    prDrawPictureRelease(w.picture);
+    w.picture = nullptr;
     if (w.textures != nullptr)
         prTextureCacheSetDevice(w.textures, nullptr);
     prMediaVideoDestroy(w.video);
     w.video = nullptr;
-    prDrawPresenterDestroy(w.presenter);
+    prDrawDisplayPresenterDestroy(w.presenter);
     prDrawDisplayDestroy(w.display);
     prDrawRendererDestroy(w.renderer);
     prGpuDeviceDestroy(w.device);
@@ -224,16 +227,16 @@ bool openDevice(Window& w) {
         return false;
     if (w.presenter != nullptr)
         return true;
-    bool created = prDrawRendererCreate(PrDrawRendererBackend_Default, w.device, nullptr, &w.renderer) == PrStatus_Ok;
+    bool created = prDrawRendererCreateForDevice(w.device, nullptr, &w.renderer) == PrStatus_Ok;
     if (created) {
         w.display = prDrawDisplayCreate(w.device);
-        PrDrawPresenterDesc desc{
+        PrDrawDisplayPresenterDesc desc{
             .renderer = w.renderer,
             .display = w.display,
             .surface = prAppWindowSurface(w.window),
             .swapChain = {.intent = PrGpuSwapChainIntent_Hdr},
         };
-        created = prDrawPresenterCreate(&desc, &w.presenter) == PrStatus_Ok;
+        created = prDrawDisplayPresenterCreate(&desc, &w.presenter) == PrStatus_Ok;
     }
     if (!created) {
         closeDevice(w);
@@ -332,7 +335,7 @@ bool showFrame(Window& w, const PrTextureTimeline& timeline, PrDrawSource* out) 
     if (w.video == nullptr)
         return false;
     const PrTextureSource* video = prMediaVideoSource(w.video);
-    // The texture follows the timeline's picture. The cache holds it until the list that records the source does.
+    // The texture follows the timeline's picture. The cache holds it until the picture that records the source does.
     const PrTexture* texture = nullptr;
     PrTextureCacheState state = prTextureCachePlay(w.textures, video, prTextureCacheAskEncoded(0), &timeline, &texture);
     prTextureRelease(texture);
@@ -353,7 +356,7 @@ bool showFrame(Window& w, const PrTextureTimeline& timeline, PrDrawSource* out) 
 // Records the text with the video as its fill. The text is as wide as the window allows, and the video covers the
 // text's box, cropped to the box's shape, so that the letters show the middle of the picture.
 void recordLetters(Window& w, PrDrawSource source, float width, float height) {
-    PrDrawList* list = w.list;
+    PrDrawRecorder* recorder = w.recorder;
     if (w.font == nullptr)
         return;
     // The text is shaped at a size of 100 to learn its width, and again at the size that fits.
@@ -391,13 +394,13 @@ void recordLetters(Window& w, PrDrawSource source, float width, float height) {
     drawn.size = size;
     drawn.glyphs = glyphs.data();
     drawn.glyphCount = glyphs.count();
-    prDrawListGlyphs(list, &drawn, PrVec2{}, {.brush = &brush});
+    prDrawGlyphs(recorder, &drawn, PrVec2{}, {.brush = &brush});
 }
 
 // Records the video into the pane, of `width` by `height`: fitted to it over its shadow, under rounded corners, and its
 // progress beneath.
 void record(Window& w, float width, float height, double seconds) {
-    PrDrawList* list = w.list;
+    PrDrawRecorder* recorder = w.recorder;
     PrDrawSource source{};
     if (!showFrame(w, w.timeline, &source))
         return;
@@ -419,9 +422,9 @@ void record(Window& w, float width, float height, double seconds) {
     PrCornerRect shape = prCornerRectRound(area, 18);
 
     PrDrawShadow shadow{.shape = shape, .offset = PrVec2{0, 10}, .sigma = 16};
-    prDrawListDropShadow(list, &shadow, {.color = PrColor{0, 0, 0, 0.6f}});
+    prDrawShadow(recorder, &shadow, {.color = PrColor{0, 0, 0, 0.6f}});
     PrDrawBrush brush = uprightBrush(w, source, area);
-    prDrawListCornerRect(list, shape, {.brush = &brush});
+    prDrawShape(recorder, prDrawGeometryCornerRect(shape), {.brush = &brush});
 
     // The picture in picture, a quarter of the size, in the bottom right corner of the video.
     PrDrawSource earlier{};
@@ -431,20 +434,21 @@ void record(Window& w, float width, float height, double seconds) {
         };
         PrCornerRect insetShape = prCornerRectRound(corner, 8);
         PrDrawShadow insetShadow{.shape = insetShape, .offset = PrVec2{0, 4}, .sigma = 8};
-        prDrawListDropShadow(list, &insetShadow, {.color = PrColor{0, 0, 0, 0.6f}});
+        prDrawShadow(recorder, &insetShadow, {.color = PrColor{0, 0, 0, 0.6f}});
         PrDrawBrush insetBrush = uprightBrush(w, earlier, corner);
-        prDrawListCornerRect(list, insetShape, {.brush = &insetBrush});
+        prDrawShape(recorder, prDrawGeometryCornerRect(insetShape), {.brush = &insetBrush});
     }
 
     // The progress through the video, beneath it.
     float trackTop = area.bottom + bar - 8;
     PrRect track{left, trackTop, area.right, trackTop + 4};
-    prDrawListCornerRect(list, prCornerRectRound(track, 2), {.color = PrColor{1, 1, 1, 0.18f}});
+    prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(track, 2)), {.color = PrColor{1, 1, 1, 0.18f}});
     double duration = w.info.duration;
     if (prF64IsFinite(duration) && duration > 0) {
         float done = float(prF64Min(prF64Max(seconds / duration, 0), 1));
         PrRect fill{left, trackTop, left + shownWidth * done, trackTop + 4};
-        prDrawListCornerRect(list, prCornerRectRound(fill, 2), {.color = PrColor{0.98f, 0.62f, 0.27f, 1}});
+        prDrawShape(recorder, prDrawGeometryCornerRect(prCornerRectRound(fill, 2)),
+            {.color = PrColor{0.98f, 0.62f, 0.27f, 1}});
     }
 }
 
@@ -551,10 +555,12 @@ void build(void* context, PrUi*, const PrUiRound*) {
     prKitLabel(kit, status, {.text = line}, {.role = PrKitTextRole_Meta, .tone = PrKitTone_Secondary});
 }
 
-// Renders the list into the window at `extent` target pixels, cleared to `clear`, and presents it.
-void render(Window& w, PrUVec2 extent, const PrAppDisplay& display, PrColor16 clear) {
-    PrDrawPresentDesc present{.list = w.list, .extent = extent, .clear = clear, .display = display.color};
-    prDrawPresenterPresent(w.presenter, &present);
+// Renders the picture into the window at `extent` target pixels, cleared to `clear`, and presents it. Returns what
+// presenting returns.
+PrStatus render(Window& w, PrUVec2 extent, const PrAppDisplay& display, PrColor16 clear) {
+    PrDrawPlay play{.picture = w.picture};
+    PrDrawDisplayPresentDesc present{.play = &play, .extent = extent, .clear = clear, .display = display.color};
+    return prDrawDisplayPresenterPresent(w.presenter, &present);
 }
 
 bool open(void*, PrAppWindow* window, const PrAppFrame*) {
@@ -569,7 +575,7 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     // Until its device is ready, the window shows nothing of the application.
     if (!openDevice(w))
         return PrAppOutput{.settling = true};
-    prDrawPresenterWait(w.presenter);
+    prDrawDisplayPresenterWait(w.presenter);
     prTextureCacheSetTime(w.textures, f->time);
     openVideo(w, f->time);
     double seconds = 0;
@@ -591,24 +597,32 @@ PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     prUiFrame(w.ui, &desc, build, &w);
 
     float ratio = f->display.pixelRatio;
-    prDrawListClear(w.list);
-    PrColor16 canvas = prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), w.list);
-    // The video draws in the pane, whose list is in logical pixels from the pane's top left.
+    // The controls' play draws in the frame's picture. The last frame is done, so its picture goes.
+    prDrawPictureRelease(w.picture);
+    prDrawRecorderBegin(w.recorder);
+    PrDrawPlay controls{};
+    PrColor16 canvas = prLayoutCompositorPlay(w.compositor, 0, prAffine2Scale(PrVec2{ratio, ratio}), w.player,
+        &controls);
+    if (controls.picture != nullptr)
+        prDrawEmbed(w.recorder, controls.picture, PrDVec2{0, 0});
+    // The video draws in the pane, in logical pixels from the pane's top left.
     float width = w.pane.right - w.pane.left;
     float height = w.pane.bottom - w.pane.top;
     if (w.video != nullptr && width >= 1 && height >= 1) {
         PrAffine2 place = prAffine2Concat(prAffine2Translate(PrVec2{w.pane.left, w.pane.top}),
             prAffine2Scale(PrVec2{ratio, ratio}));
-        prDrawListPushTransformAffine2(w.list, place);
+        prDrawPushTransform(w.recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(place)});
         record(w, width, height, seconds);
-        prDrawListPopTransform(w.list);
+        prDrawPop(w.recorder);
     }
+    w.picture = prDrawRecorderFinish(w.recorder);
     PrUVec2 extent = prAppFrameTargetExtent(f);
-    if (extent.x != 0 && extent.y != 0)
-        render(w, extent, f->display, canvas);
+    PrStatus presented = extent.x != 0 && extent.y != 0 ? render(w, extent, f->display, canvas) : PrStatus_Ok;
     prTextureCacheTrim(w.textures);
     PrAppOutput output = prUiOutput(w.ui);
     output.wantsFrame = true;
+    // A frame whose pipelines compile shows the frame before.
+    output.settling = output.settling || presented == PrStatus_Pending;
     return output;
 }
 
@@ -641,7 +655,7 @@ void event(void* context, PrAppWindow* window, const PrAppEvent* e) {
 void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
     Window& w = *static_cast<Window*>(context);
     if (w.presenter != nullptr)
-        prDrawPresenterRequestCapture(w.presenter, captured, capturedContext);
+        prDrawDisplayPresenterRequestCapture(w.presenter, captured, capturedContext);
     else
         captured(capturedContext, PrPixelView{});
 }
@@ -714,7 +728,8 @@ bool start(void* context, PrApp* app) {
         return false;
     }
     openResource(w, false);
-    w.list = prDrawListCreate();
+    w.recorder = prDrawRecorderCreate();
+    w.player = prLayoutPlayerCreate();
     // The cache realizes the video's pictures on the device once it is ready.
     PrTextureCacheDesc texturesDesc = prTextureCacheDescDefault(nullptr);
     texturesDesc.tasks = w.pool;
@@ -776,16 +791,20 @@ void appEvent(void* context, PrApp*, const PrAppEvent* e) {
         prAppWindowRequestFrame(w.window);
 }
 
-// Frees what start composed, in reverse, whether or not it finished. The list and the cache hold the video's pictures,
-// which are on the device, so they go before it.
+// Frees what start composed, in reverse, whether or not it finished. The picture and the cache hold the video's
+// pictures, which are on the device, so they go before it.
 void shutdown(void* context, PrApp*) {
     Window& w = *static_cast<Window*>(context);
     prKitDestroy(w.kit);
     prUiDestroy(w.ui);
     prLayoutCompositorDestroy(w.compositor);
     prLayoutTreeDestroy(w.tree);
-    prDrawListRelease(w.list);
-    w.list = nullptr;
+    prDrawPictureRelease(w.picture);
+    w.picture = nullptr;
+    prDrawRecorderDestroy(w.recorder);
+    w.recorder = nullptr;
+    prLayoutPlayerDestroy(w.player);
+    w.player = nullptr;
     prTextureCacheDestroy(w.textures);
     w.textures = nullptr;
     closeDevice(w);

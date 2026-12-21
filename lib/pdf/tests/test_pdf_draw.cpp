@@ -1,6 +1,6 @@
 #include "pr/array.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_list.h"
+#include "pr/draw_items.h"
+#include "pr/draw_picture.h"
 #include "pr/draw_renderer.h"
 #include "pr/float.h"
 #include "pr/font.h"
@@ -17,6 +17,7 @@
 #include "pdf/src/pdf_document.h"
 #include "pdf/src/pdf_encoding.h"
 #include "pdf/tests/pdf_document_fixture.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/harness_resources.h"
 #include "tools/harness/harness_textures.h"
@@ -32,7 +33,7 @@ namespace {
 // the diagnostics of the test complete.
 struct Drawn {
     Loaded loaded;
-    PrDrawList* list = prDrawListCreate();
+    const PrDrawPicture* picture = nullptr;
     Array<uint8_t> rgba;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -44,17 +45,19 @@ struct Drawn {
         PrVec2 extent = prPdfPageExtent(&page);
         width = uint32_t(extent.x);
         height = uint32_t(extent.y);
-        prDrawListClearRect(list, PrRect{0, 0, extent.x, extent.y}, prColor16FromColor(PrColor{1, 1, 1, 1}));
+        PrDrawRecorder* recorder = prDrawRecorderCreate();
+        prDrawRecorderBegin(recorder);
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{0, 0, extent.x, extent.y}),
+            PrDrawPaint{.color = prColor16FromColor(PrColor{1, 1, 1, 1})});
         options.textures = harnessMemoryTextures();
         options.diagnostics = loaded.diagnostics;
-        prPdfPageDraw(loaded.document, 0, &options, list);
+        prPdfPageDraw(loaded.document, 0, &options, recorder);
+        picture = prDrawRecorderFinish(recorder);
+        prDrawRecorderDestroy(recorder);
         rgba.resize(width * height * 4);
-        PrDrawRenderer* renderer = harnessMemoryRenderer();
-        CHECK(prDrawRendererRenderPixels(renderer, list, PrPixels{rgba.data(), size_t(width) * 4, {width, height}},
-            PrPixelFormat_Rgba8) == PrStatus_Ok);
-        prDrawRendererDestroy(renderer);
+        CHECK(harnessRenderPicture(picture, PrPixels{rgba.data(), size_t(width) * 4, {width, height}}) == PrStatus_Ok);
     }
-    ~Drawn() { prDrawListRelease(list); }
+    ~Drawn() { prDrawPictureRelease(picture); }
     Drawn(const Drawn&) = delete;
     Drawn& operator=(const Drawn&) = delete;
 
@@ -73,15 +76,12 @@ constexpr uint32_t kRed = 0xff0000;
 constexpr uint32_t kGreen = 0x00ff00;
 constexpr uint32_t kBlue = 0x0000ff;
 
-// Appends the keys of the marks that `list` pushes, and those of the lists that it embeds, in order.
-void appendMarks(const PrDrawList* list, Array<uint64_t>& out) {
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (commands[i].kind == PrDrawCommandKind_PushMark)
-            out.push(commands[i].key);
-        else if (commands[i].kind == PrDrawCommandKind_Embed)
-            appendMarks(commands[i].embed.list, out);
-    }
+// Appends the keys of the marks that `picture` opens, and those of the pictures that it plays, in order.
+void appendMarks(const PrDrawPicture* picture, Array<uint64_t>& out) {
+    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        if (prDrawItemKind(item) == PrDrawItemKind_Mark)
+            out.push(prDrawItemMark(item));
+    });
 }
 
 // The bytes of a CMYK ICC profile, as hexadecimal for ASCIIHexDecode: a 16-bit table over a grid of two points per ink,
@@ -218,42 +218,30 @@ String ahemPage(PrStringView content, PrStringView entries = "", uint32_t width 
     }, width, height);
 }
 
-// The text of the glyph runs that `list` draws, and of the lists that it embeds, in order.
-void appendText(const PrDrawList* list, String& out) {
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (commands[i].kind == PrDrawCommandKind_Glyphs)
-            out.append(commands[i].glyphs->text);
-        else if (commands[i].kind == PrDrawCommandKind_Embed)
-            appendText(commands[i].embed.list, out);
-    }
-}
-
+// The text of the glyph runs that `picture` draws, and of the pictures that it plays, in order.
 String textOf(const Drawn& drawn) {
     String out;
-    appendText(drawn.list, out);
+    harnessWalkPicture(drawn.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        if (prDrawItemKind(item) == PrDrawItemKind_Glyphs)
+            out.append(prDrawItemGlyphs(item)->run.text);
+    });
     return out;
 }
 
-// The clusters of the glyph runs that `list` draws, and of the lists that it embeds, in order, separated by spaces.
-// Each is checked to be within its run's text.
-void appendClusters(const PrDrawList* list, String& out) {
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        if (commands[i].kind == PrDrawCommandKind_Embed)
-            appendClusters(commands[i].embed.list, out);
-        const PrFontGlyphRun* run = commands[i].kind == PrDrawCommandKind_Glyphs ? commands[i].glyphs : nullptr;
-        for (uint32_t g = 0; run != nullptr && run->clusters != nullptr && g < run->glyphCount; ++g) {
-            CHECK(run->clusters[g] < run->text.size);
-            char number[kPrU64TextMaxBytes];
-            out.append(out.isEmpty() ? "" : " ").append(PrStringView{number, prU64FormatDecimal(run->clusters[g], number)});
-        }
-    }
-}
-
+// The clusters of the glyph runs that the picture draws, and of the pictures that it plays, in order, separated by
+// spaces. Each is checked to be within its run's text.
 String clustersOf(const Drawn& drawn) {
     String out;
-    appendClusters(drawn.list, out);
+    harnessWalkPicture(drawn.picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
+            return;
+        const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;
+        for (uint32_t g = 0; run.clusters != nullptr && g < run.glyphCount; ++g) {
+            CHECK(run.clusters[g] < run.text.size);
+            char number[kPrU64TextMaxBytes];
+            out.append(out.isEmpty() ? "" : " ").append(PrStringView{number, prU64FormatDecimal(run.clusters[g], number)});
+        }
+    });
     return out;
 }
 
@@ -525,10 +513,11 @@ TEST_CASE("pdf draw: an uncolored pattern paints its cell in the color that scn 
 }
 
 TEST_CASE("pdf draw: marked content with an MCID is a mark keyed by the page and the MCID") {
-    Drawn d(onePage("/P << /MCID 3 >> BDC 0 0 5 5 re f EMC /Span BMC 5 5 5 5 re f EMC /P /Props BDC EMC",
-        "<< /Properties << /Props << /MCID 4 >> >> >>"));
+    // A sequence that draws nothing records no mark, as any scope that holds nothing.
+    Drawn d(onePage("/P << /MCID 3 >> BDC 0 0 5 5 re f EMC /Span BMC 5 5 5 5 re f EMC /P /Props BDC 0 5 5 5 re f EMC "
+        "/P << /MCID 5 >> BDC EMC", "<< /Properties << /Props << /MCID 4 >> >> >>"));
     Array<uint64_t> keys;
-    appendMarks(d.list, keys);
+    appendMarks(d.picture, keys);
     REQUIRE(keys.count() == 2);
     CHECK(keys[0] == prPdfMarkKey(3, 3));
     CHECK(keys[1] == prPdfMarkKey(3, 4));
@@ -1307,14 +1296,21 @@ TEST_CASE("pdf annotation: free text shows its contents in its default appearanc
     CHECK(shows(d, kRed, 64));
 }
 
-TEST_CASE("pdf annotation: an annotation draws alone into a list of its own") {
+TEST_CASE("pdf annotation: an annotation draws alone into a picture of its own") {
     String file = annotated("10 0 R", [](Builder& b) {
         b.object(10, "<< /Type /Annot /Subtype /Square /Rect [0 0 20 20] /AP << /N 20 0 R >> >>");
         b.stream(20, kSquareBox, filled("1 0 0 rg"));
     });
     Loaded loaded(file);
-    PrDrawList* list = prDrawListCreate();
-    prPdfAnnotationDraw(loaded.document, 0, 0, nullptr, list);
-    CHECK(prDrawListCommandCount(list) > 0);
-    prDrawListRelease(list);
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    prPdfAnnotationDraw(loaded.document, 0, 0, nullptr, recorder);
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    uint32_t shapes = 0;
+    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        shapes += prDrawItemKind(item) == PrDrawItemKind_Shape ? 1 : 0;
+    });
+    CHECK(shapes > 0);
+    prDrawPictureRelease(picture);
+    prDrawRecorderDestroy(recorder);
 }

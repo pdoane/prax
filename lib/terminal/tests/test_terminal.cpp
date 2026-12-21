@@ -5,8 +5,8 @@
 #include "pr/atomic.h"
 #include "pr/base64.h"
 #include "pr/count_of.h"
-#include "pr/draw_commands.h"
-#include "pr/draw_list.h"
+#include "pr/draw_items.h"
+#include "pr/draw_picture.h"
 #include "pr/environment.h"
 #include "pr/file.h"
 #include "pr/file_path.h"
@@ -36,6 +36,7 @@
 #include "terminal/src/terminal_link.h"
 #include "terminal/src/terminal_shell.h"
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_files.h"
 #include "tools/harness/kit_fixture.h"
 #include "tools/harness/test_files.h"
@@ -690,7 +691,7 @@ TEST_CASE("terminal: the screen fills its extent with whole cells, and the progr
     CHECK(extent.y <= 40);
     String size = format("{} {}", extent.y, extent.x);
     t.frameUntil([&] { return t.shows(size); });
-    CHECK(t.f.paintedCommands() > 0);
+    CHECK(t.f.paintedItems() > 0);
 }
 
 TEST_CASE("terminal: a program that cannot start says so on the screen, and has not exited") {
@@ -1656,20 +1657,34 @@ TEST_CASE("terminal: arcs, braille patterns and Powerline separators are drawn a
     drawer.metrics.underlineThickness = 1;
     PrRect rect{10, 20, 18, 36};
     PrColor color{1, 1, 1, 1};
-    PrDrawList* list = prDrawListCreate();
-    // Returns true if the list draws within the cell. The check allows one pixel past each edge, because the list's
-    // bounds include the pixel that antialiasing may touch past a shape's edge.
-    auto inCell = [&]() {
-        PrRect bounds = prDrawListBounds(list);
-        return bounds.left >= rect.left - 1 && bounds.top >= rect.top - 1 && bounds.right <= rect.right + 1 &&
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    // Records the shape of `codePoint` into a picture of its own, and returns whether it was drawn, the number of items
+    // in the picture and whether the picture draws within the cell. The check allows one pixel past each edge, for the
+    // pixel that antialiasing may touch past a shape's edge.
+    struct Shape {
+        bool drawn;
+        uint32_t items;
+        bool inCell;
+    };
+    auto shape = [&](uint32_t codePoint) {
+        prDrawRecorderBegin(recorder);
+        Shape out{.drawn = terminalDrawShape(&drawer, recorder, codePoint, rect, color)};
+        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+        harnessWalkPicture(picture, [&](PrDrawItem, const PrDrawPlace&) { ++out.items; });
+        PrRect bounds = prDrawPictureFacts(picture).bounds;
+        out.inCell = bounds.left >= rect.left - 1 && bounds.top >= rect.top - 1 && bounds.right <= rect.right + 1 &&
             bounds.bottom <= rect.bottom + 1;
+        prDrawPictureRelease(picture);
+        return out;
     };
     // The blank braille pattern draws nothing, and the full pattern draws its eight dots.
-    CHECK(terminalDrawShape(&drawer, list, 0x2800, rect, color));
-    CHECK(prDrawListCommandCount(list) == 0);
-    CHECK(terminalDrawShape(&drawer, list, 0x28ff, rect, color));
-    CHECK(prDrawListCommandCount(list) == 8);
-    CHECK(inCell());
+    Shape blank = shape(0x2800);
+    CHECK(blank.drawn);
+    CHECK(blank.items == 0);
+    Shape full = shape(0x28ff);
+    CHECK(full.drawn);
+    CHECK(full.items == 8);
+    CHECK(full.inCell);
     // Each arc and separator stays in its cell. The cell clips the joins and caps of a separator's strokes.
     const uint32_t shapes[] = {
         0x256d, 0x256e, 0x256f, 0x2570, 0xe0b0, 0xe0b1, 0xe0b2, 0xe0b3, 0xe0b4, 0xe0b5, 0xe0b6,
@@ -1677,15 +1692,15 @@ TEST_CASE("terminal: arcs, braille patterns and Powerline separators are drawn a
     };
     for (uint32_t codePoint : shapes) {
         CAPTURE(codePoint);
-        prDrawListClear(list);
-        CHECK(terminalDrawShape(&drawer, list, codePoint, rect, color));
-        CHECK(prDrawListCommandCount(list) >= 2);
-        CHECK(inCell());
+        Shape drawn = shape(codePoint);
+        CHECK(drawn.drawn);
+        CHECK(drawn.items >= 2);
+        CHECK(drawn.inCell);
     }
     // Other private-use characters, and letters, are left to the font.
-    CHECK_FALSE(terminalDrawShape(&drawer, list, 0xe0c0, rect, color));
-    CHECK_FALSE(terminalDrawShape(&drawer, list, 'A', rect, color));
-    prDrawListRelease(list);
+    CHECK_FALSE(shape(0xe0c0).drawn);
+    CHECK_FALSE(shape('A').drawn);
+    prDrawRecorderDestroy(recorder);
 }
 
 TEST_CASE("terminal: the icons of Nerd Fonts draw within their cells, centered in the line") {

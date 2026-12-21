@@ -1,8 +1,8 @@
 # Lottie
 
-`lib/lottie` reads animations into draw lists. What it draws is decided from the Lottie specification, After Effects,
-the players that files are made for, and the issues, as [behavior.md](behavior.md) describes. Comments state each
-choice.
+`lib/lottie` reads animations and draws their frames into pictures. What it draws is decided from the Lottie
+specification, After Effects, the players that files are made for, and the issues, as [behavior.md](behavior.md)
+describes. Comments state each choice.
 
 ## Reading
 
@@ -15,15 +15,14 @@ and corrections for older exporters are applied by file version.
 
 - A layer's properties are evaluated at its composition's frame. A precomp's time is its time remap, or else the
   parent's time minus the start time, scaled by the stretch.
-- Layers draw from last to first, within their in and out points. Each layer is nested as follows, from the outside
-  in: a blend or matte group, then its transforms, composed in 3D and drawn flat, then an opacity group, then the
-  precomp's size clip, then the masks. Effects become a filter graph.
-- A composition's active camera is its topmost camera layer in range. Under a camera, a 3D layer is a projected group
-  (`PrDrawGroup::projection`) of its plane: its transforms, then the camera's view, then a perspective of the camera's
-  zoom about the center of the composition as it plays. The group holds the layer's opacity and its content's bounds,
-  and the clip, masks and effects stay in the plane. A run of consecutive 3D layers draws farthest first, by the
-  depth of each anchor, without splitting planes that intersect. 2D layers, and 3D layers without a camera, draw
-  flat.
+- Layers draw from last to first, within their in and out points. Each layer is nested as follows, from the outside in:
+  a blend or matte layer, then its transforms, composed in 3D and drawn flat, then an opacity layer, then the precomp's
+  size clip, then the masks. Effects become a filter graph.
+- A composition's active camera is its topmost camera layer in range. Under a camera, a 3D layer is a projected layer
+  (`PrDrawLayer::projection`) of its plane: its transforms, then the camera's view, then a perspective of the camera's
+  zoom about the center of the composition as it plays. The projected layer holds the layer's opacity and its content's
+  bounds, and the clip, masks and effects stay in the plane. A run of consecutive 3D layers draws farthest first, by the
+  depth of each anchor, without splitting planes that intersect. 2D layers, and 3D layers without a camera, draw flat.
 - Shape items are taken from last to first. Each style paints every path that comes after it in its group and in
   nested groups, as one path in the style's group space. Each path is first transformed by the modifiers that come
   before it, nearest first.

@@ -256,6 +256,25 @@ bool layoutInOwningInline(const LayoutTree* tree, LayoutNodeIndex node) {
     return false;
 }
 
+PrLayoutRect layoutContainerRect(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec offset, bool* scrolls) {
+    *scrolls = layoutFragmentScrolls(tree, fragment);
+    if (*scrolls)
+        return layoutPaddingBox(tree, fragment, offset);
+    PrLayoutRect rect = layoutOverflowClipEdge(tree, fragment, offset);
+    LayoutClips clips = layoutFragmentClips(tree, fragment);
+    if (!clips.x) {
+        rect.left = layoutUnit(-kLayoutClipUnbounded.raw);
+        rect.right = kLayoutClipUnbounded;
+    }
+    if (!clips.y) {
+        rect.top = layoutUnit(-kLayoutClipUnbounded.raw);
+        rect.bottom = kLayoutClipUnbounded;
+    }
+    if (layoutFragmentClipped(tree, fragment))
+        rect = layoutRectIntersect(rect, layoutClipRect(tree, fragment->node, layoutRectAt(offset, fragment->extent)));
+    return rect;
+}
+
 void layoutContainerChain(const LayoutTree* tree, LayoutContainerAt at, RawArray<LayoutContainerAt>& out) {
     if (at.container == kLayoutContainerOutside)
         return;

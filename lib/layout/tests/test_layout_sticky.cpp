@@ -1,5 +1,3 @@
-#include "pr/draw.h"
-#include "pr/draw_cpu.h"
 #include "pr/float.h"
 #include "pr/layout_query.h"
 #include "pr/layout_scene.h"
@@ -46,13 +44,11 @@ float topOf(Fixture& f, PrLayoutNode node, PrLayoutCoordinates coordinates) {
     return prLayoutUnitToPx(prLayoutNodeBounds(f.tree, node, coordinates).top);
 }
 
-// Returns `list` drawn onto `width` by `height` RGBA pixels.
-Array<uint8_t> drawn(PrDrawList* list, uint32_t width, uint32_t height) {
+// Returns `play` drawn onto `width` by `height` RGBA pixels.
+Array<uint8_t> drawn(const PrDrawPlay& play, uint32_t width, uint32_t height) {
     Array<uint8_t> bytes(width * height * 4);
-    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
     PrPixels into{bytes.data(), width * 4, {width, height}};
-    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-    prDrawRendererDestroy(renderer);
+    REQUIRE(harnessRenderPlay(play, into) == PrStatus_Ok);
     return bytes;
 }
 
@@ -221,10 +217,9 @@ TEST_CASE("a scene moves a sticky box by the offsets a player gives, not the tre
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = &scroll;
     options.scrollCount = 1;
-    PrDrawList* list = prDrawListCreate();
-    prLayoutScenePlay(scene, list, &options);
-    Array<uint8_t> played = drawn(list, 200, 200);
-    prDrawListRelease(list);
+    PrLayoutPlayer* player = prLayoutPlayerCreate();
+    Array<uint8_t> played = drawn(prLayoutScenePlay(scene, player, &options), 200, 200);
+    prLayoutPlayerDestroy(player);
     prLayoutSceneRelease(scene);
     CHECK(pixel(played, 200, 5, 5) == "255 0 0 255");
     CHECK(pixel(played, 200, 5, 55) == "0 0 0 0");

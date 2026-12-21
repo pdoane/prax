@@ -7,12 +7,12 @@
 #include "pr/compress_brotli.h"
 #include "pr/compress_deflate.h"
 #include "pr/count_of.h"
+#include "pr/draw_glyph_svg.h"
 #include "pr/font_select.h"
 #include "pr/font_set.h"
 #include "pr/resource.h"
 #include "pr/sort.h"
 #include "pr/string.h"
-#include "pr/svg_glyph.h"
 #include "pr/text_font.h"
 #include "pr/text_layout.h"
 #include "pr/vec.h"
@@ -40,8 +40,8 @@ PrFontSet* fileSet;
 PrFontSet* systemSet;
 PrFontSystem* fontSystem;
 const PrFont* adjusted;
-Array<const PrFont*> matchedFonts;      // a reference to each font that a match returned
-PrDrawGlyphDecoder* svgDecoder;         // the drawings' own decoder, created on first use
+Array<const PrFont*> matchedFonts;     // a reference to each font that a match returned
+PrDrawGlyphDecoder* svgDecoder;        // the drawings' own decoder, created on first use
 
 // Returns the blob of the font file `file`, fonts/<file> of the drawings' resources, which is empty if they have no
 // such file.
@@ -125,9 +125,9 @@ TextStyle styleOf(const char* file, float size, PrColor tint = kInk) {
     return styleOf(fontNamed(file), size, tint);
 }
 
-void guide(PrDrawList* list, PrVec2 from, PrVec2 to, PrColor tint) {
+void guide(PrDrawRecorder* recorder, PrVec2 from, PrVec2 to, PrColor tint) {
     PrDrawStroke hairline = hairlineStroke();
-    prDrawListLine(list, from, to, {.color = tint, .stroke = &hairline});
+    prDrawShape(recorder, prDrawGeometryLine(from, to), {.color = tint, .stroke = &hairline});
 }
 
 float valueOf(const PrFont* font, uint32_t tag) {
@@ -237,7 +237,7 @@ PrTextLayout* fallbackLayout() {
 
 // Sets `text` in `families` at `size` on one line in `fallbackLayout`, with its baseline's start at `origin`. Draws
 // each run in the tint of its font's family if `tinted` gives one. Returns the line's advance.
-float drawByFace(PrDrawList* list, const Families& families, const Array<Tinted>& tinted, const char* text,
+float drawByFace(PrDrawRecorder* recorder, const Families& families, const Array<Tinted>& tinted, const char* text,
         float size, PrVec2 origin, PrTextDirection direction = PrTextDirection_Ltr) {
     PrTextLayout* layout = fallbackLayout();
     PrTextLayoutDesc desc{
@@ -248,12 +248,14 @@ float drawByFace(PrDrawList* list, const Families& families, const Array<Tinted>
     };
     prTextLayoutSet(layout, &desc);
     PrTextLayoutLine line = prTextLayoutLine(layout, 0);
-    prDrawListPushTransformAffine2(list, prAffine2Translate(PrVec2{origin.x, origin.y - line.baseline}));
+    prDrawPushTransform(recorder, PrDrawTransform{
+        .affine = prDAffine2FromAffine2(prAffine2Translate(PrVec2{origin.x, origin.y - line.baseline})),
+    });
     for (uint32_t i = 0; i < prTextLayoutRunCount(layout); ++i) {
         PrFontGlyphRun run = prTextLayoutRun(layout, i);
-        prDrawListGlyphs(list, &run, PrVec2{}, {.color = tinted.isEmpty() ? kInk : tintOf(tinted, run.font)});
+        prDrawGlyphs(recorder, &run, PrVec2{}, {.color = tinted.isEmpty() ? kInk : tintOf(tinted, run.font)});
     }
-    prDrawListPopTransform(list);
+    prDrawPop(recorder);
     return line.width;
 }
 
@@ -269,7 +271,7 @@ const Array<Tinted>& mainFamilies() {
 // ---------------------------------------------------------------------------------------------------------------------
 // Drawings
 
-void fontMatching(PrDrawList* list, float, float, double) {
+void fontMatching(PrDrawRecorder* recorder, float, float, double) {
     PrFontSet* set = fontsOfFiles();
 
     // The weights that a family of three static faces returns, with css-fonts-4's order deciding between them, and bold
@@ -284,7 +286,7 @@ void fontMatching(PrDrawList* list, float, float, double) {
             continue;
         TextStyle style = styleOf(font, 30);
         String text = format("{:g}", double(weight));
-        drawText(list, style, "Ag", PrVec2{x, 80});
+        drawText(recorder, style, "Ag", PrVec2{x, 80});
         label(text, PrVec2{x, 102}, 11, kInk);
         text = format("{:g}{}", double(valueOf(font, kWght)), prFontEmbolden(font) > 0 ? "+b" : "");
         label(text, PrVec2{x, 116}, 11, prFontEmbolden(font) > 0 ? kRed : kGray);
@@ -305,7 +307,7 @@ void fontMatching(PrDrawList* list, float, float, double) {
             r.style.width = stretch;
             const PrFont* font = matchFont(set, r);
             if (font != nullptr)
-                x += drawText(list, styleOf(font, 26), "Hamburg", PrVec2{x, y}) + 16;
+                x += drawText(recorder, styleOf(font, 26), "Hamburg", PrVec2{x, y}) + 16;
         }
         String text = format("width {:g}", double(stretch));
         label(text, PrVec2{x + 10, y});
@@ -337,7 +339,7 @@ void fontMatching(PrDrawList* list, float, float, double) {
             continue;
         TextStyle style = styleOf(font, 30);
         PrVec2 at{30 + float(i % 3) * 350, 390 + float(i / 3) * 60};
-        drawText(list, style, "Slanted type", at);
+        drawText(recorder, style, "Slanted type", at);
         label(slopes[i].name, PrVec2{at.x, at.y + 20});
     }
 
@@ -353,15 +355,15 @@ void fontMatching(PrDrawList* list, float, float, double) {
         const PrFont* fixed = matchFont(set, r);
         if (sized == nullptr || fixed == nullptr)
             continue;
-        float advance = drawText(list, styleOf(sized, size), "Hag", PrVec2{x, 660});
-        drawText(list, styleOf(fixed, size), "Hag", PrVec2{x, 760});
+        float advance = drawText(recorder, styleOf(sized, size), "Hag", PrVec2{x, 660});
+        drawText(recorder, styleOf(fixed, size), "Hag", PrVec2{x, 760});
         String text = format("{:g}px", double(size));
         label(text, PrVec2{x, 600});
         x += max(advance, 40.0f) + 40;
     }
 }
 
-void fallback(PrDrawList* list, float width, float, double) {
+void fallback(PrDrawRecorder* recorder, float width, float, double) {
     const Array<Tinted>& tinted = mainFamilies();
     // The legend: each family in its tint.
     float x = 30;
@@ -373,11 +375,11 @@ void fallback(PrDrawList* list, float width, float, double) {
         PrVec2{30, 50});
 
     // Latin, Han, Devanagari, emoji, a ZWJ sequence, a flag and accents.
-    drawByFace(list, Families{}, tinted, "Hello, \xe4\xb8\x96\xe7\x95\x8c! \xe0\xa4\xa8\xe0\xa4\xae\xe0\xa4\xb8"
+    drawByFace(recorder, Families{}, tinted, "Hello, \xe4\xb8\x96\xe7\x95\x8c! \xe0\xa4\xa8\xe0\xa4\xae\xe0\xa4\xb8"
         "\xe0\xa5\x8d\xe0\xa4\xa4\xe0\xa5\x87 \xf0\x9f\x98\x80 \xf0\x9f\x91\xa9"
         "\xe2\x80\x8d\xf0\x9f\x9a\x80 \xf0\x9f\x87\xaf\xf0\x9f\x87\xb5 \xc3\x80" "\xc3\x89\xc3\x8e", 34, PrVec2{30, 110});
     // Arabic and an emoji.
-    drawByFace(list, Families{}, tinted, "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd8\xa8\xd8\xa7\xd9\x84\xd8\xb9"
+    drawByFace(recorder, Families{}, tinted, "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7 \xd8\xa8\xd8\xa7\xd9\x84\xd8\xb9"
         "\xd8\xa7\xd9\x84\xd9\x85 \xf0\x9f\x98\x80", 34, PrVec2{30, 170}, PrTextDirection_Rtl);
     label("right to left: the runs itemization gives, ordered by their levels, each joined across them", PrVec2{30, 195});
 
@@ -395,15 +397,15 @@ void fallback(PrDrawList* list, float width, float, double) {
     };
     x = 30;
     for (const char* const* pair : pairs) {
-        x += drawByFace(list, Families{}, tinted, pair[0], 40, PrVec2{x, 310}) + 8;
-        x += drawByFace(list, Families{}, tinted, pair[1], 40, PrVec2{x, 310}) + 40;
+        x += drawByFace(recorder, Families{}, tinted, pair[0], 40, PrVec2{x, 310}) + 8;
+        x += drawByFace(recorder, Families{}, tinted, pair[1], 40, PrVec2{x, 310}) + 40;
     }
 
     // Unicode ranges: a family that serves only the digits, named first.
     const Array<Tinted> ranged({{"Noto Serif", kRed}, {"Noto Sans", kInk}});
     label("unicode-range: \"Digits\", Noto Serif for U+0030-0039 only, named before the default family",
         PrVec2{30, 370}, 12, kInk);
-    drawByFace(list, Families({prFontFamilyFromName("Digits")}), ranged, "Order 1234 shipped 56 items on 7/8/9", 34,
+    drawByFace(recorder, Families({prFontFamilyFromName("Digits")}), ranged, "Order 1234 shipped 56 items on 7/8/9", 34,
         PrVec2{30, 420});
 
     // The system's fonts, as the platform lists them: the families of macOS and of Windows, of which those the platform
@@ -424,9 +426,9 @@ void fallback(PrDrawList* list, float width, float, double) {
         const PrFont* heavy = matchFont(system, r);
         if (regular == nullptr || heavy == nullptr)
             continue;
-        float advance = drawText(list, styleOf(regular, 22), family, PrVec2{column, y});
+        float advance = drawText(recorder, styleOf(regular, 22), family, PrVec2{column, y});
         TextStyle style = styleOf(heavy, 22);
-        drawText(list, style, " Bold", PrVec2{column + advance, y});
+        drawText(recorder, style, " Bold", PrVec2{column + advance, y});
         y += 40;
         if (y > 700) {
             y = 530;
@@ -440,7 +442,7 @@ void fallback(PrDrawList* list, float width, float, double) {
 // Shapes `text` down a column in `style`, and across for comparison, and draws it down from `origin` on the column's
 // center line. Glyphs that the font gave a vertical form are drawn in `form`, and the rest in the style's tint. Returns
 // the advance down.
-float drawColumn(PrDrawList* list, const TextStyle& style, const char* text, PrVec2 origin, PrColor form) {
+float drawColumn(PrDrawRecorder* recorder, const TextStyle& style, const char* text, PrVec2 origin, PrColor form) {
     PrTextRun run{};
     run.font = style.font;
     run.text = text;
@@ -472,12 +474,12 @@ float drawColumn(PrDrawList* list, const TextStyle& style, const char* text, PrV
         TextStyle tinted = style;
         tinted.paint.color = tints[k];
         if (!kinds[k].glyphs.isEmpty())
-            drawGlyphs(list, tinted, kinds[k]);
+            drawGlyphs(recorder, tinted, kinds[k]);
     }
     return pen.y - origin.y;
 }
 
-void verticalText(PrDrawList* list, float width, float, double) {
+void verticalText(PrDrawRecorder* recorder, float width, float, double) {
     // A page of manuscript paper: columns right to left, a square an em high for each character, and the vertical forms
     // the font substitutes for punctuation, brackets, the long vowel mark and small kana.
     const char* page[] = {
@@ -500,15 +502,15 @@ void verticalText(PrDrawList* list, float width, float, double) {
     float top = 64;
     // The paper: a square for each character, a gutter between columns, and a frame.
     PrRect paper{right - pitch * 5 - 12, top - 14, right + 12, top + em * squares + 14};
-    prDrawListRect(list, paper, {.color = PrColor{0.99f, 0.97f, 0.93f, 1}});
-    prDrawListRect(list, paper, {.color = withAlpha(kRed, 0.5f), .stroke = &hairline});
+    prDrawShape(recorder, prDrawGeometryRect(paper), {.color = PrColor{0.99f, 0.97f, 0.93f, 1}});
+    prDrawShape(recorder, prDrawGeometryRect(paper), {.color = withAlpha(kRed, 0.5f), .stroke = &hairline});
     for (uint32_t c = 0; c < 5; ++c) {
         float center = right - pitch * (float(c) + 0.5f);
         for (uint32_t k = 0; k < squares; ++k) {
             PrRect square{center - em / 2, top + em * float(k), center + em / 2, top + em * float(k + 1)};
-            prDrawListRect(list, square, {.color = withAlpha(kRed, 0.25f), .stroke = &hairline});
+            prDrawShape(recorder, prDrawGeometryRect(square), {.color = withAlpha(kRed, 0.25f), .stroke = &hairline});
         }
-        drawColumn(list, jp, page[c], PrVec2{center, top}, kRed);
+        drawColumn(recorder, jp, page[c], PrVec2{center, top}, kRed);
     }
     label("a page set top to bottom, columns right to left, an em square for each character",
         PrVec2{paper.left, paper.bottom + 24}, 12, kInk);
@@ -533,8 +535,8 @@ void verticalText(PrDrawList* list, float width, float, double) {
         const Orientation& o = orientations[i];
         float center = left + 28 + float(i) * 80;
         TextStyle style = styleOf(o.file, 30);
-        float down = drawColumn(list, style, o.text, PrVec2{center, top + 30}, kRed);
-        guide(list, PrVec2{center, top + 22}, PrVec2{center, top + 38 + down}, withAlpha(kBlue, 0.35f));
+        float down = drawColumn(recorder, style, o.text, PrVec2{center, top + 30}, kRed);
+        guide(recorder, PrVec2{center, top + 22}, PrVec2{center, top + 38 + down}, withAlpha(kBlue, 0.35f));
         label(o.name, PrVec2{center - 8, top + 12}, 14, kInk);
         label(o.what, PrVec2{center - 24, top + 60 + down + float(i % 2) * 14}, 10);
     }
@@ -553,8 +555,8 @@ void verticalText(PrDrawList* list, float width, float, double) {
             style.featureCount = 1;
         }
         float center = spaced + float(i) * 60;
-        float down = drawColumn(list, style, kana, PrVec2{center, top + 30}, kRed);
-        guide(list, PrVec2{center, top + 22}, PrVec2{center, top + 38 + down}, withAlpha(kBlue, 0.35f));
+        float down = drawColumn(recorder, style, kana, PrVec2{center, top + 30}, kRed);
+        guide(recorder, PrVec2{center, top + 22}, PrVec2{center, top + 38 + down}, withAlpha(kBlue, 0.35f));
         label(i == 0 ? "em grid" : "vpal", PrVec2{center - 14, top + 12}, 12, kInk);
     }
     label("vpal moves and narrows each kana down the line: HarfBuzz and CoreText, which shape down, apply it, and",
@@ -571,14 +573,15 @@ void verticalText(PrDrawList* list, float width, float, double) {
     float across = prFontGlyphAdvance(font, glyph, 0) * big;
     float down = prFontGlyphVerticalAdvance(font, glyph) * big;
     PrVec2 horizontal{at.x - origin.x * big, at.y - origin.y * big};
-    prDrawListRect(list, PrRect{at.x - across / 2, at.y, at.x + across / 2, at.y + down}, {.color = withAlpha(kTeal, 0.12f)});
-    prDrawListRect(list, PrRect{at.x - across / 2, at.y, at.x + across / 2, at.y + down},
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{at.x - across / 2, at.y, at.x + across / 2, at.y + down}),
+        {.color = withAlpha(kTeal, 0.12f)});
+    prDrawShape(recorder, prDrawGeometryRect(PrRect{at.x - across / 2, at.y, at.x + across / 2, at.y + down}),
         {.color = withAlpha(kTeal, 0.8f), .stroke = &hairline});
-    guide(list, PrVec2{at.x, at.y - 24}, PrVec2{at.x, at.y + down + 24}, withAlpha(kRed, 0.6f));
+    guide(recorder, PrVec2{at.x, at.y - 24}, PrVec2{at.x, at.y + down + 24}, withAlpha(kRed, 0.6f));
     TextStyle large = styleOf("NotoSansJP.ttf", big);
-    drawText(list, large, "\xe6\xbc\xa2", horizontal);
-    prDrawListEllipse(list, at, PrVec2{4, 4}, 0, {.color = kRed});
-    prDrawListEllipse(list, horizontal, PrVec2{4, 4}, 0, {.color = kBlue});
+    drawText(recorder, large, "\xe6\xbc\xa2", horizontal);
+    prDrawShape(recorder, prDrawGeometryEllipse(at, PrVec2{4, 4}), {.color = kRed});
+    prDrawShape(recorder, prDrawGeometryEllipse(horizontal, PrVec2{4, 4}), {.color = kBlue});
     String text = format("advance {:.2f} em down, {:.2f} across", double(down / big), double(across / big));
     label(text, PrVec2{at.x - 110, at.y + down + 44}, 11, kInk);
     label("red: the vertical origin on the line's center; blue: the horizontal origin", PrVec2{at.x - 110, at.y + down + 62});
@@ -586,7 +589,7 @@ void verticalText(PrDrawList* list, float width, float, double) {
         PrVec2{at.x - 110, at.y + down + 80});
 }
 
-void metricsAndBaselines(PrDrawList* list, float width, float, double) {
+void metricsAndBaselines(PrDrawRecorder* recorder, float width, float, double) {
     struct Line {
         const char* name;
         float PrFontMetrics::*position;
@@ -619,7 +622,7 @@ void metricsAndBaselines(PrDrawList* list, float width, float, double) {
         PrFontMetrics m = prFontMetrics(font);
         float size = 130;
         PrVec2 origin{30 + column * float(s), 320};
-        float advance = drawText(list, styleOf(font, size), samples[s].text, origin);
+        float advance = drawText(recorder, styleOf(font, size), samples[s].text, origin);
         // Each line across the text, labeled beside it. A label too close to the one above moves down, joined to its
         // line by a leader.
         struct Placed {
@@ -640,9 +643,9 @@ void metricsAndBaselines(PrDrawList* list, float width, float, double) {
         float labelY = 0;
         for (const Placed& p : placed) {
             const Line& line = *p.line;
-            guide(list, PrVec2{origin.x - 10, p.at}, PrVec2{right, p.at}, withAlpha(line.tint, 0.8f));
+            guide(recorder, PrVec2{origin.x - 10, p.at}, PrVec2{right, p.at}, withAlpha(line.tint, 0.8f));
             labelY = max(p.at, labelY + 13);
-            guide(list, PrVec2{right, p.at}, PrVec2{right + 14, labelY}, withAlpha(line.tint, 0.8f));
+            guide(recorder, PrVec2{right, p.at}, PrVec2{right + 14, labelY}, withAlpha(line.tint, 0.8f));
             float value = m.*line.position + 0.0f;
             bool synthesized = line.flag != 0 && (m.fromFont & line.flag) == 0;
             String text = format("{} {:.3f}{}", line.name, double(value), synthesized ? " (synthesized)" : "");
@@ -656,12 +659,12 @@ void metricsAndBaselines(PrDrawList* list, float width, float, double) {
         // Subscript and superscript where the font puts them, and its line's extent.
         TextStyle body = styleOf(font, 40);
         PrVec2 at{origin.x, 560};
-        float x = at.x + drawText(list, body, "X", at);
+        float x = at.x + drawText(recorder, body, "X", at);
         TextStyle sub = styleOf(font, 40 * m.subscriptSize);
-        x += drawText(list, sub, "sub", PrVec2{x, at.y + m.subscriptPosition * 40});
-        x += drawText(list, body, "X", PrVec2{x, at.y});
+        x += drawText(recorder, sub, "sub", PrVec2{x, at.y + m.subscriptPosition * 40});
+        x += drawText(recorder, body, "X", PrVec2{x, at.y});
         TextStyle sup = styleOf(font, 40 * m.superscriptSize);
-        drawText(list, sup, "sup", PrVec2{x, at.y + m.superscriptPosition * 40});
+        drawText(recorder, sup, "sup", PrVec2{x, at.y + m.superscriptPosition * 40});
         label("subscript and superscript as the metrics place them", PrVec2{at.x, 600});
         String text = format("line: ascent {:.3f} + descent {:.3f} + gap {:.3f}",
             double(m.ascent), double(m.descent), double(m.lineGap));
@@ -677,10 +680,10 @@ void metricsAndBaselines(PrDrawList* list, float width, float, double) {
     if (adjusted == nullptr)
         adjusted = prFontCreateDerived(base, &d);
     float x = 30;
-    x += drawText(list, styleOf(base, 40), "Noto Sans ", PrVec2{x, 740});
-    drawText(list, styleOf(adjusted, 40), "size-adjust 80%, ascent-override 120%", PrVec2{x, 740});
+    x += drawText(recorder, styleOf(base, 40), "Noto Sans ", PrVec2{x, 740});
+    drawText(recorder, styleOf(adjusted, 40), "size-adjust 80%, ascent-override 120%", PrVec2{x, 740});
     PrFontMetrics m = prFontMetrics(adjusted);
-    guide(list, PrVec2{x, 740 - m.ascent * 40}, PrVec2{width - 30, 740 - m.ascent * 40}, withAlpha(kRed, 0.8f));
+    guide(recorder, PrVec2{x, 740 - m.ascent * 40}, PrVec2{width - 30, 740 - m.ascent * 40}, withAlpha(kRed, 0.8f));
     label("its ascent", PrVec2{width - 100, 740 - m.ascent * 40 - 4}, 10, kRed);
 }
 
@@ -690,16 +693,16 @@ struct Piece {
     PrTextVariantPosition position;
 };
 
-float drawPieces(PrDrawList* list, TextStyle style, const Piece* pieces, uint32_t count, PrVec2 origin) {
+float drawPieces(PrDrawRecorder* recorder, TextStyle style, const Piece* pieces, uint32_t count, PrVec2 origin) {
     float x = origin.x;
     for (uint32_t i = 0; i < count; ++i) {
         style.position = pieces[i].position;
-        x += drawText(list, style, pieces[i].text, PrVec2{x, origin.y});
+        x += drawText(recorder, style, pieces[i].text, PrVec2{x, origin.y});
     }
     return x - origin.x;
 }
 
-void synthesis(PrDrawList* list, float width, float, double) {
+void synthesis(PrDrawRecorder* recorder, float width, float, double) {
     const char* fonts[] = {"NotoSans.ttf", "Literata.ttf", "RobotoFlex.ttf"};
     float column = (width - 200) / 2;
     label("synthesis off", PrVec2{200, 40}, 13, kInk);
@@ -726,7 +729,7 @@ void synthesis(PrDrawList* list, float width, float, double) {
                 TextStyle style = styleOf(file, 26);
                 style.caps = row.caps;
                 style.synthesis = on != 0 ? PrTextSynthesisFlag_SmallCaps : 0;
-                drawText(list, style, row.text, PrVec2{200 + column * float(on), y + 24});
+                drawText(recorder, style, row.text, PrVec2{200 + column * float(on), y + 24});
             }
             y += 34;
         }
@@ -740,7 +743,7 @@ void synthesis(PrDrawList* list, float width, float, double) {
         for (uint32_t on = 0; on < 2; ++on) {
             TextStyle style = styleOf(file, 26);
             style.synthesis = on != 0 ? PrTextSynthesisFlag_Position : 0;
-            drawPieces(list, style, pieces, 6, PrVec2{200 + column * float(on), y + 24});
+            drawPieces(recorder, style, pieces, 6, PrVec2{200 + column * float(on), y + 24});
         }
         y += 60;
     }
@@ -748,15 +751,15 @@ void synthesis(PrDrawList* list, float width, float, double) {
         "scales capitals to the x-height and places scripts by the metrics", PrVec2{20, y + 20});
 }
 
-void palettesAndHinting(PrDrawList* list, float width, float, double) {
+void palettesAndHinting(PrDrawRecorder* recorder, float width, float, double) {
     // Palettes for light and dark backgrounds, and colors overridden entry by entry.
     TextStyle glaze = styleOf("KalniaGlaze.ttf", 72);
     PrFontVariation bold{kWght, 700};
     glaze.font = fontVaried("KalniaGlaze.ttf", &bold, 1);
     PrRect light{30, 40, width / 2 - 10, 250};
     PrRect dark{width / 2 + 10, 40, width - 30, 250};
-    prDrawListRect(list, light, {.color = kWhite});
-    prDrawListRect(list, dark, {.color = PrColor{0.12f, 0.12f, 0.14f, 1}});
+    prDrawShape(recorder, prDrawGeometryRect(light), {.color = kWhite});
+    prDrawShape(recorder, prDrawGeometryRect(dark), {.color = PrColor{0.12f, 0.12f, 0.14f, 1}});
     PrFontPaletteColor green{1, PrColor{0.1f, 0.8f, 0.2f, 1}};
     struct Variant {
         PrRect panel;
@@ -783,7 +786,7 @@ void palettesAndHinting(PrDrawList* list, float width, float, double) {
         run.palette.index = prFontPaletteSelect(glaze.font, v.flags);
         run.palette.colors = v.colors;
         run.palette.colorCount = v.colors != nullptr ? 1 : 0;
-        prDrawListGlyphs(list, &run, PrVec2{}, {.color = kBlue});
+        prDrawGlyphs(recorder, &run, PrVec2{}, {.color = kBlue});
         String text = format("{} ({})", v.name, run.palette.index);
         label(text, PrVec2{v.panel.left + 20, v.y + 24});
     }
@@ -806,11 +809,11 @@ void palettesAndHinting(PrDrawList* list, float width, float, double) {
         // The pixel grid.
         for (int i = 0; i <= 22; ++i) {
             float at = origin.x + float(i) * kZoom;
-            guide(list, PrVec2{at, origin.y - 12 * kZoom}, PrVec2{at, origin.y + 4 * kZoom}, withAlpha(kInk, 0.12f));
+            guide(recorder, PrVec2{at, origin.y - 12 * kZoom}, PrVec2{at, origin.y + 4 * kZoom}, withAlpha(kInk, 0.12f));
         }
         for (int j = -12; j <= 4; ++j) {
             float at = origin.y + float(j) * kZoom;
-            guide(list, PrVec2{origin.x, at}, PrVec2{origin.x + 22 * kZoom, at}, withAlpha(kInk, j == 0 ? 0.5f : 0.12f));
+            guide(recorder, PrVec2{origin.x, at}, PrVec2{origin.x + 22 * kZoom, at}, withAlpha(kInk, j == 0 ? 0.5f : 0.12f));
         }
         const PrFont* sans = hinted(mode);
         float pen = 0;
@@ -820,7 +823,7 @@ void palettesAndHinting(PrDrawList* list, float width, float, double) {
             PrAffine2 t = prAffine2Concat(prAffine2Scale(PrVec2{kPixelsPerEm * kZoom, kPixelsPerEm * kZoom}),
                 prAffine2Translate(PrVec2{origin.x + prF32Round(pen) * kZoom, origin.y}));
             prFontGlyphOutline(sans, glyph, kPixelsPerEm, t, path);
-            prDrawListPath(list, path, PrPathFillRule_NonZero, {.color = withAlpha(kBlue, 0.6f)});
+            prDrawShape(recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.color = withAlpha(kBlue, 0.6f)});
             prPathDestroy(path);
             pen += prFontGlyphAdvance(sans, glyph, kPixelsPerEm) * kPixelsPerEm;
         }
@@ -837,7 +840,7 @@ void palettesAndHinting(PrDrawList* list, float width, float, double) {
         const float sizes[] = {9.0f, 11.0f, 13.0f};
         for (float size : sizes) {
             TextStyle style = styleOf(hinted(mode), size);
-            drawText(list, style, sample, PrVec2{x, y});
+            drawText(recorder, style, sample, PrVec2{x, y});
             x += size * 26;
         }
     }
@@ -845,7 +848,7 @@ void palettesAndHinting(PrDrawList* list, float width, float, double) {
         "that scales the page, the fit is for the wrong size", PrVec2{30, 800});
 }
 
-void contextAndGraphemes(PrDrawList* list, float, float, double) {
+void contextAndGraphemes(PrDrawRecorder* recorder, float, float, double) {
     // An Arabic word in two colors, split into two runs. Shaped alone, each half takes its isolated forms. Shaped with
     // the other half as context, the halves join.
     const char* word = "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7";
@@ -882,7 +885,7 @@ void contextAndGraphemes(PrDrawList* list, float, float, double) {
             r.size = 48;
             r.glyphs = placed.data();
             r.glyphCount = uint32_t(placed.count());
-            prDrawListGlyphs(list, &r, PrVec2{}, {.color = half == 0 ? kRed : kBlue});
+            prDrawGlyphs(recorder, &r, PrVec2{}, {.color = half == 0 ? kRed : kBlue});
         }
         prTextGlyphBufferDestroy(glyphs);
         label(withContext != 0 ? "with context" : "alone", PrVec2{origin.x, y + 30});
@@ -899,19 +902,19 @@ void contextAndGraphemes(PrDrawList* list, float, float, double) {
     y = 320;
     for (const char* sample : samples) {
         float size = 48;
-        drawByFace(list, Families{}, {}, sample, size, PrVec2{30, y});
+        drawByFace(recorder, Families{}, {}, sample, size, PrVec2{30, y});
         // drawByFace left the sample in the fallback layout. Draws a guide at each caret stop.
         PrTextLayout* layout = fallbackLayout();
         uint32_t end = uint32_t(PrStringView(sample).size);
         for (uint32_t at = 0; at < end; at = prTextLayoutNextCaret(layout, at)) {
             float x = 30 + prTextLayoutCaret(layout, at).x;
-            guide(list, PrVec2{x, y - size}, PrVec2{x, y + 12}, withAlpha(kRed, 0.7f));
+            guide(recorder, PrVec2{x, y - size}, PrVec2{x, y + 12}, withAlpha(kRed, 0.7f));
         }
         y += 100;
     }
 }
 
-void bitmapGlyphs(PrDrawList* list, float, float, double) {
+void bitmapGlyphs(PrDrawRecorder* recorder, float, float, double) {
     // One sbix strike of 109 pixels per em, at sizes around it: scaled down, and scaled up past it.
     label("sbix (Twemoji smiley): one strike of 109 pixels an em, drawn at each size", PrVec2{30, 30}, 12, kInk);
     const PrFont* smiley = fontNamed("TwemojiSmileySbix.ttf");
@@ -924,7 +927,7 @@ void bitmapGlyphs(PrDrawList* list, float, float, double) {
         run.size = size;
         run.glyphs = &glyph;
         run.glyphCount = 1;
-        prDrawListGlyphs(list, &run, PrVec2{}, {.color = kInk});
+        prDrawGlyphs(recorder, &run, PrVec2{}, {.color = kInk});
         String text = format("{:g}px", double(size));
         label(text, PrVec2{x, 270});
         x += size * 1.1f + 30;
@@ -933,7 +936,7 @@ void bitmapGlyphs(PrDrawList* list, float, float, double) {
     // Regional indicator pairs that the font's GSUB joins into flags.
     label("sbix (Noto flags): regional indicators shaped into flags", PrVec2{30, 320}, 12, kInk);
     TextStyle flags = styleOf("NotoFlagsSbix.ttf", 56);
-    drawText(list, flags, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5\xf0\x9f\x87\xab\xf0\x9f\x87\xb7\xf0\x9f"
+    drawText(recorder, flags, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5\xf0\x9f\x87\xab\xf0\x9f\x87\xb7\xf0\x9f"
         "\x87\xa7\xf0\x9f\x87\xb7\xf0\x9f\x87\xb0\xf0\x9f\x87\xaa\xf0\x9f\x87\xa8"
         "\xf0\x9f\x87\xa6\xf0\x9f\x87\xba\xf0\x9f\x87\xa6", PrVec2{30, 395});
 
@@ -944,7 +947,7 @@ void bitmapGlyphs(PrDrawList* list, float, float, double) {
     for (float size : emojiSizes) {
         TextStyle emoji = styleOf("NotoColorEmoji.ttf", size);
         y += size * 1.3f;
-        drawText(list, emoji, "\xf0\x9f\x98\x80\xf0\x9f\x9a\x80\xf0\x9f\x90\x99"
+        drawText(recorder, emoji, "\xf0\x9f\x98\x80\xf0\x9f\x9a\x80\xf0\x9f\x90\x99"
             "8\xef\xb8\x8f\xe2\x83\xa3#\xef\xb8\x8f\xe2\x83\xa3"
             "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5\xf0\x9f\x87\xb0\xf0\x9f\x87\xaa"
             "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x9a\x80", PrVec2{90, y});
@@ -956,7 +959,7 @@ void bitmapGlyphs(PrDrawList* list, float, float, double) {
 // Apple Color Emoji from the system's fonts, whose images are PNG on macOS and Apple's emjc on iOS: a row of emoji, the
 // strikes that both systems have, each drawn at its pixels per em, and the glyphs that draw another glyph's image
 // mirrored.
-void appleColorEmoji(PrDrawList* list, float, float, double) {
+void appleColorEmoji(PrDrawRecorder* recorder, float, float, double) {
     const PrFont* emoji = matchFont(fontsOfSystem(), requestOf("Apple Color Emoji"));
     if (emoji == nullptr) {
         label("Apple Color Emoji, a font of Apple's systems, is not installed here", PrVec2{30, 30}, 12, kInk);
@@ -970,7 +973,7 @@ void appleColorEmoji(PrDrawList* list, float, float, double) {
     String described = format("Apple Color Emoji, from the system's fonts: {} images ({})",
         emjc ? "emjc" : type == "image/png" ? "PNG" : "no", type);
     label(described, PrVec2{30, 30}, 16, emjc ? kTeal : kBlue);
-    drawText(list, styleOf(emoji, 64), "\xf0\x9f\x98\x80\xf0\x9f\x9a\x80\xf0\x9f\x8c\x88\xf0\x9f\x90\x99"
+    drawText(recorder, styleOf(emoji, 64), "\xf0\x9f\x98\x80\xf0\x9f\x9a\x80\xf0\x9f\x8c\x88\xf0\x9f\x90\x99"
         "\xf0\x9f\x8e\x89\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x9a\x80\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5",
         PrVec2{30, 110});
 
@@ -979,14 +982,14 @@ void appleColorEmoji(PrDrawList* list, float, float, double) {
     float x = 30;
     const float strikes[] = {40.0f, 64.0f, 96.0f, 160.0f};
     for (float strike : strikes) {
-        drawText(list, styleOf(emoji, strike), "\xf0\x9f\xa6\x8a", PrVec2{x, 170 + strike});
+        drawText(recorder, styleOf(emoji, strike), "\xf0\x9f\xa6\x8a", PrVec2{x, 170 + strike});
         label(format("{:g}px", double(strike)), PrVec2{x, 350});
         x += strike * 1.2f + 30;
     }
 
     // People facing left, and the sequences that face them right, which draw the same images mirrored (sbix flip).
     label("Mirrored: each person, then the sequence facing it right, which draws its image reflected", PrVec2{30, 390}, 12, kInk);
-    drawText(list, styleOf(emoji, 48), "\xf0\x9f\x9a\xb6\xf0\x9f\x9a\xb6\xe2\x80\x8d\xe2\x9e\xa1\xef\xb8\x8f "
+    drawText(recorder, styleOf(emoji, 48), "\xf0\x9f\x9a\xb6\xf0\x9f\x9a\xb6\xe2\x80\x8d\xe2\x9e\xa1\xef\xb8\x8f "
         "\xf0\x9f\x8f\x83\xf0\x9f\x8f\x83\xe2\x80\x8d\xe2\x9e\xa1\xef\xb8\x8f "
         "\xf0\x9f\xa7\x8e\xf0\x9f\xa7\x8e\xe2\x80\x8d\xe2\x9e\xa1\xef\xb8\x8f "
         "\xf0\x9f\xa7\x91\xe2\x80\x8d\xf0\x9f\xa6\xbc\xf0\x9f\xa7\x91\xe2\x80\x8d\xf0\x9f\xa6\xbc"
@@ -994,9 +997,9 @@ void appleColorEmoji(PrDrawList* list, float, float, double) {
 }
 
 // Draws Nabla, whose color glyphs are both COLR layers and SVG documents, each way in two of its palettes.
-void svgGlyphs(PrDrawList* list, float, float, double) {
+void svgGlyphs(PrDrawRecorder* recorder, float, float, double) {
     if (svgDecoder == nullptr)
-        svgDecoder = prSvgGlyphDecoderCreate(nullptr, nullptr, nullptr);
+        svgDecoder = prDrawGlyphSvgCreate(nullptr, nullptr);
     const PrFont* nabla = fontNamed("Nabla.ttf");
     label("Nabla: its COLR layers, then the same glyphs drawn from its SVG documents, in two palettes", PrVec2{30, 30}, 12, kInk);
     float y = 140;
@@ -1006,7 +1009,7 @@ void svgGlyphs(PrDrawList* list, float, float, double) {
         style.palette = palette;
         ShapedText shaped;
         shapeText(style, "Nabla", PrVec2{30, y}, shaped);
-        drawGlyphs(list, style, shaped);
+        drawGlyphs(recorder, style, shaped);
         PrFontGlyphRun run{};
         run.font = nabla;
         run.size = style.size;
@@ -1015,9 +1018,9 @@ void svgGlyphs(PrDrawList* list, float, float, double) {
         run.palette.index = palette;
         for (uint32_t i = 0; i < run.glyphCount; ++i) {
             PrAffine2 placed = prAffine2Concat(prDrawGlyphTransform(&run, i), prAffine2Translate(PrVec2{320, 0}));
-            prDrawListPushTransformAffine2(list, placed);
-            prDrawGlyphDecoderDecode(svgDecoder, nabla, run.glyphs[i].id, style.size, &run.palette, kInk, list);
-            prDrawListPopTransform(list);
+            prDrawPushTransform(recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(placed)});
+            prDrawGlyphDecoderDecode(svgDecoder, nabla, run.glyphs[i].id, style.size, &run.palette, kInk, recorder);
+            prDrawPop(recorder);
         }
         String text = format("palette {}: COLR, SVG", palette);
         label(text, PrVec2{30, y + 30});
@@ -1080,7 +1083,7 @@ bool hasTable(const PrFont* font, uint32_t tag) {
 
 // PingFang from the system's fonts, whose glyphs Apple's systems draw from hvgl: parts composed of parts, each varying
 // on axes of its own that the font's axes drive. Swept along each axis, and across weight and width together.
-void hvglOutlines(PrDrawList* list, float, float, double) {
+void hvglOutlines(PrDrawRecorder* recorder, float, float, double) {
     label("hvgl: Apple's hierarchical variation glyphs, parts composed of parts, each varying on axes of its own",
         PrVec2{30, 30}, 12, kInk);
     const PrFont* base = matchFont(fontsOfSystem(), requestOf("PingFang SC"));
@@ -1123,7 +1126,7 @@ void hvglOutlines(PrDrawList* list, float, float, double) {
             float width = sweep.tag == kWidthAxis ? value : valueOf(base, kWidthAxis);
             float height = sweep.tag == kHeightAxis ? value : valueOf(base, kHeightAxis);
             const PrFont* instance = pingFangAt(base, weight, width, height);
-            drawText(list, styleOf(instance, 56, sweep.tint), "\xe6\xb0\xb8", PrVec2{30 + float(step) * 80, y});
+            drawText(recorder, styleOf(instance, 56, sweep.tint), "\xe6\xb0\xb8", PrVec2{30 + float(step) * 80, y});
         }
         y += 110;
     }
@@ -1142,7 +1145,7 @@ void hvglOutlines(PrDrawList* list, float, float, double) {
         label(text, PrVec2{30, baseline});
         for (uint32_t column = 0; column < countOf(widths); ++column) {
             const PrFont* instance = pingFangAt(base, weights[row], widths[column], valueOf(base, kHeightAxis));
-            drawText(list, styleOf(instance, 48), "\xe5\xa4\xa9\xe5\x9c\xb0\xe7\x8e\x84\xe9\xbb\x84",
+            drawText(recorder, styleOf(instance, 48), "\xe5\xa4\xa9\xe5\x9c\xb0\xe7\x8e\x84\xe9\xbb\x84",
                 PrVec2{columns[column], baseline});
         }
     }
@@ -1194,15 +1197,16 @@ Woff2Transforms transformsOf(PrByteView bytes) {
     return out;
 }
 
-void dot(PrDrawList* list, PrVec2 at, float radius, PrColor tint, bool hollow) {
+void dot(PrDrawRecorder* recorder, PrVec2 at, float radius, PrColor tint, bool hollow) {
     PrPath* path = prPathCreate();
     prPathAddEllipse(path, at, PrVec2{radius, radius}, 0);
     PrDrawStroke stroke = strokeOf(1.25f);
-    prDrawListPath(list, path, PrPathFillRule_NonZero, {.color = tint, .stroke = hollow ? &stroke : nullptr});
+    prDrawShape(recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero),
+        {.color = tint, .stroke = hollow ? &stroke : nullptr});
     prPathDestroy(path);
 }
 
-void webFonts(PrDrawList* list, float, float, double) {
+void webFonts(PrDrawRecorder* recorder, float, float, double) {
     const char* woff2File = "Literata-Latin.woff2";
     const char* woffFile = "Literata-Latin.woff";
     const PrFont* fromWoff2 = fontNamed(woff2File);
@@ -1232,12 +1236,12 @@ void webFonts(PrDrawList* list, float, float, double) {
         // The font file's bar, with the bar of the compressed file over it.
         const float whole = 280 * float(row.decoded) / largest;
         const float part = 280 * float(row.size) / largest;
-        prDrawListRect(list, PrRect{200, y - 10, 200 + whole, y + 8}, {.color = withAlpha(kGray, 0.35f)});
-        prDrawListRect(list, PrRect{200, y - 10, 200 + part, y + 8}, {.color = row.tint});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{200, y - 10, 200 + whole, y + 8}), {.color = withAlpha(kGray, 0.35f)});
+        prDrawShape(recorder, prDrawGeometryRect(PrRect{200, y - 10, 200 + part, y + 8}), {.color = row.tint});
         String text = format("{} bytes, {:.0f}% of its font file's {}", row.size,
             100.0 * double(row.size) / double(row.decoded), row.decoded);
         label(text, PrVec2{200, y + 24});
-        drawText(list, styleOf(row.font, 40, row.tint), "Hamburgefonstiv", PrVec2{30, y + 74});
+        drawText(recorder, styleOf(row.font, 40, row.tint), "Hamburgefonstiv", PrVec2{30, y + 74});
     }
 
     // What WOFF2 rebuilds: the transformed glyf table's points, each glyph's box computed from them, and the bearings
@@ -1253,9 +1257,10 @@ void webFonts(PrDrawList* list, float, float, double) {
     const PrAffine2 toPage = prAffine2Concat(prAffine2Scale(PrVec2{size, size}), prAffine2Translate(origin));
     PrPath* outline = prPathCreate();
     prFontGlyphOutline(fromWoff2, glyph, 0, toPage, outline);
-    prDrawListPath(list, outline, PrPathFillRule_NonZero, {.color = withAlpha(kBlue, 0.12f)});
+    prDrawShape(recorder, prDrawGeometryPath(outline, PrPathFillRule_NonZero), {.color = withAlpha(kBlue, 0.12f)});
     PrDrawStroke hairline = hairlineStroke();
-    prDrawListPath(list, outline, PrPathFillRule_NonZero, {.color = withAlpha(kBlue, 0.7f), .stroke = &hairline});
+    prDrawShape(recorder, prDrawGeometryPath(outline, PrPathFillRule_NonZero),
+        {.color = withAlpha(kBlue, 0.7f), .stroke = &hairline});
     const PrPathVerb* verbs = prPathVerbs(outline);
     const PrVec2* points = prPathPoints(outline);
     uint32_t at = 0;
@@ -1263,13 +1268,13 @@ void webFonts(PrDrawList* list, float, float, double) {
     for (uint32_t v = 0; v < prPathVerbCount(outline); ++v) {
         if (verbs[v] == PrPathVerb_Move || verbs[v] == PrPathVerb_Line) {
             last = points[at++];
-            dot(list, last, 3, kInk, false);
+            dot(recorder, last, 3, kInk, false);
         } else if (verbs[v] == PrPathVerb_Quad) {
-            guide(list, last, points[at], withAlpha(kRed, 0.4f));
-            guide(list, points[at], points[at + 1], withAlpha(kRed, 0.4f));
-            dot(list, points[at], 3, kRed, true);
+            guide(recorder, last, points[at], withAlpha(kRed, 0.4f));
+            guide(recorder, points[at], points[at + 1], withAlpha(kRed, 0.4f));
+            dot(recorder, points[at], 3, kRed, true);
             last = points[at + 1];
-            dot(list, last, 3, kInk, false);
+            dot(recorder, last, 3, kInk, false);
             at += 2;
         } else if (verbs[v] == PrPathVerb_Cubic) {
             last = points[at + 2];
@@ -1283,17 +1288,18 @@ void webFonts(PrDrawList* list, float, float, double) {
         origin.y + bounds.bottom * size,
     };
     PrDrawStroke boxStroke = strokeOf(1.5f);
-    prDrawListRect(list, box, {.color = kGold, .stroke = &boxStroke});
+    prDrawShape(recorder, prDrawGeometryRect(box), {.color = kGold, .stroke = &boxStroke});
     const float advance = prFontGlyphAdvance(fromWoff2, glyph, 0) * size;
-    guide(list, PrVec2{origin.x - 40, origin.y}, PrVec2{origin.x + advance + 40, origin.y}, withAlpha(kInk, 0.5f));
-    guide(list, PrVec2{origin.x, box.top - 20}, PrVec2{origin.x, box.bottom + 40}, withAlpha(kInk, 0.5f));
-    guide(list, PrVec2{origin.x + advance, box.top - 20}, PrVec2{origin.x + advance, box.bottom + 40}, withAlpha(kInk, 0.5f));
+    guide(recorder, PrVec2{origin.x - 40, origin.y}, PrVec2{origin.x + advance + 40, origin.y}, withAlpha(kInk, 0.5f));
+    guide(recorder, PrVec2{origin.x, box.top - 20}, PrVec2{origin.x, box.bottom + 40}, withAlpha(kInk, 0.5f));
+    guide(recorder, PrVec2{origin.x + advance, box.top - 20}, PrVec2{origin.x + advance, box.bottom + 40},
+        withAlpha(kInk, 0.5f));
     const float bearingY = box.bottom + 24;
-    guide(list, PrVec2{origin.x, bearingY}, PrVec2{box.left, bearingY}, kPurple);
+    guide(recorder, PrVec2{origin.x, bearingY}, PrVec2{box.left, bearingY}, kPurple);
     label("on-curve points", PrVec2{900, 120}, 12, kInk);
-    dot(list, PrVec2{890, 116}, 3, kInk, false);
+    dot(recorder, PrVec2{890, 116}, 3, kInk, false);
     label("control points", PrVec2{900, 142}, 12, kRed);
-    dot(list, PrVec2{890, 138}, 3, kRed, true);
+    dot(recorder, PrVec2{890, 138}, 3, kRed, true);
     label("box: computed from the points", PrVec2{900, 164}, 12, kGold);
     label(transforms.hmtx ? "left side bearing: the box's left" : "left side bearing: from hmtx", PrVec2{900, 186}, 12, kPurple);
     label("origin and advance", PrVec2{900, 208}, 12, kInk);
@@ -1323,7 +1329,7 @@ void webFonts(PrDrawList* list, float, float, double) {
         for (uint32_t column = 0; column < 3; ++column) {
             const PrFontVariation values[] = {{kWght, weights[row]}, {kOpsz, sizes[column]}};
             const PrFont* instance = fontVaried(variableFile, values, 2);
-            drawText(list, styleOf(instance, 36), "Rag", PrVec2{90 + float(column) * 160, y});
+            drawText(recorder, styleOf(instance, 36), "Rag", PrVec2{90 + float(column) * 160, y});
         }
     }
 
@@ -1347,7 +1353,7 @@ void webFonts(PrDrawList* list, float, float, double) {
             prFontGlyphCount(face));
         prRawStringReset(&family);
         label(text, PrVec2{600, y - 50}, 12, kInk);
-        drawText(list, styleOf(face, 72, index == 0 ? kBlue : kTeal), "P", PrVec2{600, y + 30});
+        drawText(recorder, styleOf(face, 72, index == 0 ? kBlue : kTeal), "P", PrVec2{600, y + 30});
     }
 }
 

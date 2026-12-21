@@ -18,7 +18,6 @@ filters/filter/everything-via-xlink-href.svg maxDifference=0-52;totalPixels=0-14
 filters/filter/in-to-invalid-2.svg maxDifference=0-52;totalPixels=0-16500
 filters/filter/region-with-stroke.svg maxDifference=0-48;totalPixels=0-39000
 filters/filter/some-attributes-via-xlink-href.svg maxDifference=0-52;totalPixels=0-14000
-filters/filter/with-region-and-filterUnits=userSpaceOnUse.svg maxDifference=0-52;totalPixels=0-9500
 filters/filter/with-region.svg maxDifference=0-52;totalPixels=0-9500
     filter-effects-1/#feGaussianBlurElement lets a large deviation be approximated by three box blurs, and both
     renderers do, with different boxes, so their falloffs differ wherever a blur fades. The difference is largest where

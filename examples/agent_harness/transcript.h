@@ -174,7 +174,10 @@ struct Transcript {
     String title;                   // the title that the user gave the session, or else the one that was made for it
     Array<Entry> entries;           // in the order that their first records arrived
     Array<uint32_t> conversation;   // the entries from the root to the newest message of the conversation shown
-    uint64_t revision = 0;          // changes each time that the transcript changes
+
+    // Changes each time that the transcript changes, to a number that no transcript of the process has had, so a
+    // revision names both the transcript and its state.
+    uint64_t revision;
 
 private:
     void read(PrStringView text, size_t offset);

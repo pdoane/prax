@@ -818,6 +818,17 @@ TEST_CASE("a device that places channels samples each swizzled format as its swi
             CHECK(mismatches(format, texels.data(), extent.x, extent, sample(f, view), 1) == 0);
             prGpuTextureRelease(f.device, view);
             prGpuTextureRelease(f.device, texture);
+            // A texture of the stored format, which a pass may draw into, reads through a view of the swizzled format
+            // as a texture of that format does.
+            PrGpuTextureUsageFlags usage = PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget;
+            desc = prGpuTextureDesc2d(stored, extent, usage);
+            REQUIRE(prGpuTextureCreate(f.device, &desc, &texture) == PrStatus_Ok);
+            prGpuTextureUpload(f.device, texture, &region, data.data(), extent.x * bytes, uint32_t(data.count()));
+            PrGpuTextureViewDesc swizzledView{.kind = PrGpuTextureKind_2d, .format = format};
+            REQUIRE(prGpuTextureCreateView(f.device, texture, &swizzledView, &view) == PrStatus_Ok);
+            CHECK(mismatches(format, texels.data(), extent.x, extent, sample(f, view), 1) == 0);
+            prGpuTextureRelease(f.device, view);
+            prGpuTextureRelease(f.device, texture);
             ++drawn;
         }
         // Every device that places channels has R8.

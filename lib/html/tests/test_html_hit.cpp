@@ -4,8 +4,6 @@
 
 #include "pr/array.h"
 #include "pr/css_presentation.h"
-#include "pr/draw_list.h"
-#include "pr/draw_renderer.h"
 #include "pr/html.h"
 #include "pr/html_page.h"
 #include "pr/layout_query.h"
@@ -16,6 +14,7 @@
 #include "pr/text_builtin.h"
 
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_textures.h"
 #include "tools/harness/test_files.h"
 
@@ -66,14 +65,11 @@ struct Probed {
         };
         presentation = prCssPresentationCreate(&desc);
         prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{float(kExtent), float(kExtent)}));
-        PrDrawList* list = prDrawListCreate();
-        prLayoutTreePaint(prCssPresentationTree(presentation), list);
+        const PrDrawPicture* painted = prLayoutTreePaint(prCssPresentationTree(presentation));
         pixels = Array<uint8_t>(size_t(kExtent) * kExtent * 4);
-        PrDrawRenderer* cpu = harnessMemoryRenderer();
         PrPixels into{pixels.data(), size_t(kExtent) * 4, {kExtent, kExtent}};
-        REQUIRE(prDrawRendererRenderPixels(cpu, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
-        prDrawRendererDestroy(cpu);
-        prDrawListRelease(list);
+        REQUIRE(harnessRenderPicture(painted, into) == PrStatus_Ok);
+        prDrawPictureRelease(painted);
     }
 
     ~Probed() {

@@ -3,7 +3,7 @@
 // that the link resolves that layer and everything that it links. It reads back the resource that its build staged
 // (resource.txt), as an application reads the files that it is packaged with.
 
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/font_hinter.h"
 #include "pr/font_select.h"
 #include "pr/html_js.h"
@@ -18,7 +18,9 @@
 using namespace pr;
 
 int main() {
-    PrDrawList* list = prDrawListCreate();
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    prDrawPictureRelease(prDrawRecorderFinish(recorder));
     PrTextShaper* shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrFontHinter* hinter = prFontHinterCreate(PrFontHinterBackend_Default);
     PrHtmlJsEngine* (*volatile create)(const PrHtmlJsEngineDesc*) = &prHtmlJsEngineCreate;
@@ -33,7 +35,7 @@ int main() {
     bool ok = shaper != nullptr && create != nullptr && read;
     prFontHinterDestroy(hinter);
     prTextShaperDestroy(shaper);
-    prDrawListRelease(list);
+    prDrawRecorderDestroy(recorder);
     printf("consumer: %s\n", ok                  ? "ok" : shaper == nullptr ? "no shaper" : create == nullptr ? "no HTML engine" :
         "its resource does not read back");
     return ok ? 0 : 1;

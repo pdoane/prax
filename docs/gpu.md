@@ -1,8 +1,8 @@
 # GPU
 
-`lib/gpu` is the interface that every Prax renderer is written against: `lib/draw`'s device backends, canvas, the
-examples and the tools. A renderer is written once, in C++ against `pr/gpu.h` and in Slang against `pr/gpu.slang`, and
-each backend runs it on one graphics API.
+`lib/gpu` is the interface that every Prax renderer is written against: `lib/draw`'s GPU executor, canvas, the examples
+and the tools. A renderer is written once, in C++ against `pr/gpu.h` and in Slang against `pr/gpu.slang`, and each
+backend runs it on one graphics API.
 
 | backend | API | on by default |
 | --- | --- | --- |
@@ -42,8 +42,10 @@ a 3D renderer needs it.
   with each field at a multiple of its alignment (16 bytes for a 4-vector, 8 for a 2-vector, 4 for a scalar) and no
   3-vectors, so C++ and Slang share one definition. Root data is read through the hardware's constant path, so it also
   follows constant buffer packing, under which an array's elements and a structure start at multiples of 16 bytes: its
-  arrays are of 4-vectors, or of structures whose size is a multiple of 16 bytes. The shader build checks each
-  library's root data against C's layout and fails on a difference.
+  arrays are of 4-vectors, or of structures whose size is a multiple of 16 bytes, and it has no 3-vectors. The shader
+  build checks each library's root data against C's layout in the reflection of every target, offsets and size, and
+  fails on a difference. The library's header gives C++ the root data's size, which the structure that C++ writes
+  asserts.
 - **The device tracks no states.** A barrier names a resource's accesses before and after it, and the caller knows
   them. Each backend derives what its API needs from the accesses: Metal 3's chain of fences, Metal 4's stage
   barriers, and the sync, access and image layout of Direct3D 12's enhanced barriers and Vulkan's synchronization2. A
@@ -62,7 +64,9 @@ a 3D renderer needs it.
 - **A command buffer ends once: submitted or cancelled.** A cancel (`prGpuCommandsCancel`) runs none of the recorded
   work and frees what the recording holds as a submission would. The functions that wait for the command buffer learn
   how it ended (`PrGpuOutcome`), and a cancel calls them before it returns, so a library that recorded work learns of
-  the cancel before its next frame. Uploads are the device's work, not the command buffer's, so a cancel keeps them.
+  the cancel before its next frame. Uploads and device work are the device's work, not the command buffer's, so a
+  cancel runs them as a submission would. What a cancel frees waits for no later submission, so a program that only
+  cancels still gets back what it releases.
 - **Uploads are unbounded and ordered.** `prGpuBufferUpload` and `prGpuTextureUpload` take any amount of
   data, which the device stages and copies in a command buffer of its own ahead of the next submission. Several
   uploads to one resource land as if copied in order. A texture upload reads rows that lie any distance apart, as an
@@ -198,12 +202,34 @@ SPIR-V hold every entry point in one module. Direct3D 12 takes DXIL for each ent
 takes DXBC of shader model 5.0. An entry point that reaches a resource by handle has no DXBC, so a Direct3D 11 device
 refuses a pipeline of it, as a WebGPU device does.
 
-A device without bindless runs only the entry points that reach their resources through slots. A renderer that
-reaches resources by handle where it can compiles its source a second time for such devices, with a macro of its own
-(`DEFINES` of `pr_slang`) that turns its handles into slots, as `lib/draw`'s fragment renderer does.
-`PrGpuDeviceOptions::slotsOnly` creates such a device on a system that has bindless, on Metal, Metal 4 and Vulkan, so
-that a renderer's slot path runs and is tested on any of them. The device refuses a pipeline whose entry point reaches
-a resource by handle, as a device that lacks bindless does.
+A device without bindless runs only the entry points that reach their resources through slots. A renderer that reaches
+resources by handle where it can compiles its source a second time for such devices, with a macro of its own (`DEFINES`
+of `pr_slang`) that turns its handles into slots, as `lib/draw`'s GPU executor does, and compiles its library of handles
+only for the targets whose backends have bindless (`TARGETS` of `pr_slang`), so that the web carries no WGSL that it
+cannot run.
+
+Pipelines compile when they are made, unless they are made deferred (`PrGpuGraphicsPipelineDesc::deferred`): the device
+then compiles one in the background, Metal, Metal 4 and WebGPU through their APIs and Vulkan, Direct3D 12 and Direct3D
+11 in jobs of the device's task pool (`PrGpuDeviceOptions::pool`) where it has one, and `prGpuPipelineState` says when
+it can be set. Deferred pipelines that a caller makes at once compile together, so a frame that needs several
+waits for the slowest of them rather than for their sum, and a caller draws with pipelines that are ready meanwhile.
+Where a caller can wait for a deferred pipeline (`PrGpuFeatureFlag_PipelineWait`), it may block on it
+(`prGpuPipelineWait`); a page's program that does not suspend cannot, and returns to its event loop until the pipeline
+is ready, as lib/draw's renderer does when it reports a frame Pending (`pr/draw_renderer.h`).
+
+A pipeline may specialize its shaders (`PrGpuSpecialization`): up to `kPrGpuMaxSpecializationWords` 32-bit words,
+which a shader declares by index and reads as values (`PR_GPU_SPECIALIZED` in `pr/gpu.slang`). One library then holds a
+program once, and each pipeline of it is that program for one choice of its words, which the driver compiles as
+constants, so that code the words rule out costs the pipeline nothing: Metal's function constants, Vulkan's
+specialization constants and WebGPU's pipeline-overridable constants, each with the word's index as its id. Direct3D has
+no such constants: a pipeline binds its words as a constant buffer at `b2`, and its drivers specialize, if they do, in
+the background. Devices that compile nothing as they run, as consoles do, compile each pipeline ahead, so a renderer
+creates pipelines of a finite set of specializations that it can enumerate at build time, and draws everything else with
+a pipeline of a general program.
+
+`PrGpuDeviceOptions::slotsOnly` creates a device without bindless on a system that has it, on Metal, Metal 4 and Vulkan,
+so that a renderer's slot path runs and is tested on any of them. The device refuses a pipeline whose entry point
+reaches a resource by handle, as a device that lacks bindless does.
 
 `pr/gpu.slang` is the shaders' side of the interface. The source compiles once per backend with `PR_GPU_METAL`,
 `PR_GPU_VULKAN`, `PR_GPU_D3D12`, `PR_GPU_D3D11` or `PR_GPU_WEBGPU`, and the header hides what differs:
@@ -213,13 +239,14 @@ a resource by handle, as a device that lacks bindless does.
 | handles | buffers of 8-byte entries that a handle indexes | the shader-visible heaps, indexed directly | the bindless set at set 2: an array of samplers and one of mutable descriptors |
 | push data | a buffer in the stream | 32 root constants at `b0` | push constants |
 | uniforms | a buffer in the stream | a root constant buffer at `b1` | a uniform buffer, pushed at set 1 |
+| specialization | function constants | a root constant buffer at `b2` | specialization constants |
 | reading the target | framebuffer fetch, except in the iOS simulator | none | an input attachment read locally in the rendering, pushed at set 1, on a device with local read |
 
 A pipeline that reads its target (`readsTarget`, and `prGpuTarget` in the shader) reads what the draws before it left,
-on a device with `PrGpuFeatureFlag_TargetReads`. A device without it, such as Metal in the iOS simulator, refuses such
-a pipeline, and the renderer reads what earlier draws left from a texture of its own.
-Where the device lacks `PrGpuFeatureFlag_OrderedTargetReads`, fragments of one draw that cover the same pixel read an
-undefined value, so a renderer splits such draws, as `lib/draw`'s fragment renderer does.
+on a device with `PrGpuFeatureFlag_TargetReads`. A device without it, such as Metal in the iOS simulator, refuses such a
+pipeline, and the renderer reads what earlier draws left from a texture of its own. Where the device lacks
+`PrGpuFeatureFlag_OrderedTargetReads`, fragments of one draw that cover the same pixel read an undefined value, so a
+renderer splits such draws, as `lib/draw`'s GPU executor does.
 
 ## Swap chains
 
@@ -317,7 +344,7 @@ A native draw is the same handoff as an application's sync, but within a pass. A
 own state, and the pass's pipeline and dynamic state are unset. A GPU backend calls the draw while recording. A memory
 or canvas device runs work when it is submitted, so it calls the draw while the draw's work runs, and hands out its
 textures' objects only then. A device that hands out several kinds keeps them in sync, so work through each kind sees
-what was drawn through the others. lib/draw's CPU and Canvas 2D renderers draw this way.
+what was drawn through the others. lib/draw's CPU and Canvas 2D executors draw this way.
 
 ## Adopted textures
 

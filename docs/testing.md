@@ -25,9 +25,10 @@ pages are.
 
 ## Running
 
-`./dev.sh test` is the fast loop: lint, build and unit tests on the host. `./dev.sh ci` checks every target that the
-machine builds: the host in its default and debug builds, and on macOS, the web and the devices of iOS, tvOS and
-visionOS, whose tests are built and not run. The default and debug builds check the assertions, and the release
+`./dev.sh test` is the fast loop: lint, build and unit tests on the host. `./dev.sh test web` runs every test of the
+WebAssembly build: its unit tests under Node.js, then its page tests in headless Chrome. `./dev.sh ci` checks every
+target that the machine builds: the host in its default and debug builds, and on macOS, the web and the devices of iOS,
+tvOS and visionOS, whose tests are built and not run. The default and debug builds check the assertions, and the release
 build, which benchmarks measure, does not. The unit tests read only what the build fetches (`cmake/test_data.cmake`).
 
 A unit test is a test case. The build lists its test programs in `tests.json` (`pr_add_test`), most of them doctest
@@ -62,7 +63,7 @@ Run the suites of the areas that a change touches:
 | PDF pages (`lib/pdf`'s document layer): the interpreter, color, images, shadings, patterns, transparency | `pdfium`, `pdfjs` |
 | SVG, Lottie rendering | `resvg`, `lottie-web`, `skottie`, `rlottie`, `lottie-ios` |
 | the build, a library's public headers or its links | `./dev.sh package` |
-| invalidation, caching, rendering cost | `wpt` with `--verify`, and `./dev.sh pages invalidation` |
+| invalidation, caching, rendering cost | `wpt` with `--verify`, `pages-invalidation` and `pages-frames` |
 
 Corpus revisions are pinned in `tools/fetch/checkouts.py`. A case's key is `<file>:<index>`. `--shaper` and `--hinting`
 run a suite with another of lib/text's shapers or a hinting of lib/font's default hinter, as pr_shell, the reftest
@@ -156,18 +157,30 @@ them alone, as `./dev.sh suite wpt css`. The scoreboard has a table for each are
 progress is followed apart. A plain run of the default build, with or without `--verify`, writes a row for each module,
 and a run of some areas or modules rewrites their rows and keeps the others.
 
-## Invalidation over real pages
+## Real pages
 
-The captured pages under `third_party/pages` are not a suite: each machine rolls its own, so they have no data in
-`suites/` and no scoreboard. `./dev.sh pages invalidation` runs `tools/pages/invalidation.py`, which runs the
-invalidation harness (`tools/pages/invalidation.cpp`) over those pages, which `tools/pages/pages.py` captures whole,
-with everything each page loads. The harness loads each page without its scripts and changes elements spread through it:
-it toggles their classes, sets an attribute, removes and reinserts them, replaces their text, and inserts a float into
-them and removes it. Then it resizes the viewport and back. After each change it checks the presentation against a full
-recomputation and counts what the change cost, by kind of change, together with the work that was wasted: elements
-restyled to the same style, and boxes painted again although nothing that they paint changed. A page fails if a check
-fails. The counts show where invalidation is coarse on real pages and real CSS, and the `page-changes` benchmark
-(docs/performance.md) records them.
+The captured pages under `third_party/pages` are rolled by each machine (`./dev.sh pages roll`), so they have no data in
+`suites/` and no scoreboard, and the suites that check them, `pages-invalidation` and `pages-frames`, run once a roll
+has captured them. The runner of `pages-invalidation`, `tools/pages/invalidation.py`, runs the invalidation harness
+(`tools/pages/invalidation.cpp`) over those pages, which `tools/pages/pages.py` captures whole, with everything each
+page loads. The harness loads each page without its scripts and changes elements spread through it: it toggles their
+classes, sets an attribute, removes and reinserts them, replaces their text, and inserts a float into them and removes
+it. Then it resizes the viewport and back. After each change it checks the presentation against a full recomputation and
+counts what the change cost, by kind of change, together with the work that was wasted: elements restyled to the same
+style, and boxes painted again although nothing that they paint changed. A page fails if a check fails. The counts show
+where invalidation is coarse on real pages and real CSS, and the `page-changes` benchmark (docs/performance.md) records
+them.
+
+The suite `pages-frames` (`tools/pages/frames.py`) renders frames of each captured page with each renderer, CPU and
+GPU, in pr_shell on a virtual clock, so that nothing the page animates moves between the frames. The second frame
+paints the page again and renders it with the same renderer and frame (`pr_shell --render-again`), and so reuses
+everything that the first left behind: what layout recorded, the planner's chunks and retained surfaces, and the caches
+of the renderer and its executor. Then the page scrolls down by half the viewport for each of eight frames, as a
+browser's compositor scrolls between paints, and each frame renders with that renderer and with a new one, a fresh plan
+(`pr_shell --scroll-frames`). A page and a renderer make two cases: `<page>:<renderer>` fails if the second frame's
+pixels are not the first's, and `<page>:<renderer>:scrolled` if a scrolled frame's pixels differ from its fresh plan's
+by more than a level, which the rounding of coordinates that a scroll moves makes; `--keep DIR` keeps the frames of
+each failing case.
 
 A capture is the local copy of what its page loads, so a host answers each captured resource as it answers a local
 one (`PageHost::addCapture`): as from the request's own origin, with no CORS check, whatever the request's mode. A URL
@@ -308,16 +321,17 @@ source tree as FetchContent adds it, and runs each.
 
 - `draw_gallery` draws animated scenes with `lib/draw` alone, and shows a frame of HDR through the display shader
   (`pr/draw_display.h`).
-- `draw_features` shows a captioned drawing of each feature of `lib/draw`'s list, and the workloads that `./dev.sh
+- `draw_features` shows a captioned drawing of each feature of `lib/draw`'s pictures, and the workloads that `./dev.sh
   bench draw` measures, from a library of drawings that the benchmark links.
 - `studio_gallery` shows every widget of Studio Kit, live.
 - `editor` is a level editor of Studio Kit's widgets and a HUD library of its own, composed in one tree.
 - `perspective` stands Kit panels in 3D over a background that it draws with its own pipeline, as a 3D engine would.
 - `incremental` renders Markdown and HTML as they arrive in pieces.
 
-The environment chooses the backends of an example or an app, never its arguments: `PR_BACKEND_RENDERER=triangles`
-chooses lib/draw's renderer, as each selector reads `PR_BACKEND_<NAME>` (`pr/backend.h`). On the web, the page's query
-sets the variables, and `./dev.sh example web` passes the ones that are set where it runs.
+The environment chooses the backends of an example or an app, never its arguments: `PR_BACKEND_GPU=vulkan` chooses
+lib/gpu's Vulkan device, as each selector reads `PR_BACKEND_<NAME>` (`pr/backend.h`), and lib/draw's renderer is the
+one that the device runs. On the web, the page's query sets
+the variables, and `./dev.sh example web` passes the ones that are set where it runs.
 
 The apps:
 

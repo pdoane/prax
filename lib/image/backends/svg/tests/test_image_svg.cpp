@@ -4,7 +4,7 @@
 #include "pr/image_svg.h"
 #include "pr/string_ops.h"
 
-#include "tools/harness/harness_textures.h"
+#include "tools/harness/harness_draw.h"
 
 #include "tools/harness/test.h"
 
@@ -16,7 +16,7 @@ namespace {
 
 // A codec set containing only the SVG codec, drawing at `scale` on the shared memory device.
 struct SvgSet {
-    PrDrawRenderer* rasterizer = harnessMemoryRenderer();
+    PrDrawRenderer* rasterizer = harnessCpuRenderer();
     PrImageCodecSet* set = nullptr;
     PrImageDecoder* decoder = nullptr;
 

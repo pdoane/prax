@@ -580,6 +580,7 @@ struct SimdNeon {
     static PR_FORCE_INLINE VF32 minF32(VF32 a, VF32 b) { return vbslq_f32(vcltq_f32(a, b), a, b); }
     static PR_FORCE_INLINE VF32 maxF32(VF32 a, VF32 b) { return vbslq_f32(vcgtq_f32(a, b), a, b); }
     static PR_FORCE_INLINE VF32 sqrtF32(VF32 a) { return vsqrtq_f32(a); }
+    static PR_FORCE_INLINE VF32 floorF32(VF32 a) { return vrndmq_f32(a); }
     static PR_FORCE_INLINE VF32 convertI32ToF32(V32 a) { return vcvtq_f32_s32(a); }
     static PR_FORCE_INLINE V32 truncateF32ToI32(VF32 a) { return vcvtq_s32_f32(a); }
     static PR_FORCE_INLINE V32 roundF32ToI32(VF32 a) { return vcvtnq_s32_f32(a); }

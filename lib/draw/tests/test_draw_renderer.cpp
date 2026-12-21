@@ -1,0 +1,696 @@
+#include "pr/draw.h"
+#include "pr/draw_picture.h"
+#include "pr/draw_plan.h"
+#include "pr/draw_play.h"
+#include "pr/draw_renderer.h"
+#include "pr/string.h"
+#include "pr/string_ops.h"
+
+#include "draw/src/draw_renderer.h"
+#include "draw/tests/draw_test_executor.h"
+#include "draw/tests/draw_test_pictures.h"
+#include "draw/tests/draw_test_textures.h"
+
+#include "tools/harness/test.h"
+
+using namespace harness;
+
+namespace pr_impl {
+
+namespace {
+
+using namespace pr;
+
+// The pictures of one test, released at its end.
+struct Fixture {
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    Array<const PrDrawPicture*> pictures;
+
+    ~Fixture() {
+        for (const PrDrawPicture* picture : pictures)
+            prDrawPictureRelease(picture);
+        prDrawRecorderDestroy(recorder);
+    }
+
+    const PrDrawPicture* finish() {
+        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+        pictures.push(picture);
+        return picture;
+    }
+
+    // Returns a picture of enough shapes in `rect` that a plan keeps it apart from what embeds it.
+    const PrDrawPicture* large(PrRect rect, PrColor color = PrColor{1, 0, 0, 1}) {
+        prDrawRecorderBegin(recorder);
+        for (uint32_t i = 0; i < 64; ++i)
+            prDrawShape(recorder, prDrawGeometryRect(rect), PrDrawPaint{.color = color});
+        return finish();
+    }
+
+    // Returns a picture that embeds each of the pictures given.
+    const PrDrawPicture* embeds(const PrDrawPicture* a, const PrDrawPicture* PR_NULLABLE b = nullptr,
+            const PrDrawPicture* PR_NULLABLE c = nullptr) {
+        prDrawRecorderBegin(recorder);
+        const PrDrawPicture* PR_NULLABLE embedded[3] = {a, b, c};
+        for (const PrDrawPicture* picture : embedded) {
+            if (picture != nullptr)
+                prDrawEmbed(recorder, picture, PrDVec2{0, 0});
+        }
+        return finish();
+    }
+
+    // Returns a picture that fills `rect` with `color`.
+    const PrDrawPicture* fill(PrRect rect, PrColor color = PrColor{1, 0, 0, 1}) {
+        prDrawRecorderBegin(recorder);
+        PrDrawGeometry geometry = prDrawGeometryRect(rect);
+        prDrawShape(recorder, geometry, PrDrawPaint{.color = color});
+        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+        pictures.push(picture);
+        return picture;
+    }
+
+    // Returns a picture that fills `rect` with an image brush of `source`, a picture.
+    const PrDrawPicture* fillWith(const PrDrawPicture* source, PrRect rect) {
+        prDrawRecorderBegin(recorder);
+        PrDrawBrush brush =
+            prDrawBrushImage(prDrawSourcePicture(source, PrRect{0, 0, 8, 8}), rect, PrDrawSampling_Linear);
+        PrDrawGeometry geometry = prDrawGeometryRect(rect);
+        prDrawShape(recorder, geometry, PrDrawPaint{.color = PrColor{1, 1, 1, 1}, .brush = &brush});
+        const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+        pictures.push(picture);
+        return picture;
+    }
+};
+
+// An executor that translates plays, and counts what the renderer hands it.
+struct TranslatingExecutor : PrDrawExecutor {
+    uint32_t translated = 0;
+    uint32_t renders = 0;
+    bool planned = false;           // whether a render received a plan
+};
+
+struct TranslatingFrame : PrDrawExecutorFrame {
+    TranslatingExecutor* executor;
+};
+
+// Creates the executor on `device`.
+TranslatingExecutor* translatingExecutor(PrGpuDevice* device) {
+    TranslatingExecutor* e = create<TranslatingExecutor>();
+    e->destroyFn = [](PrDrawExecutor* executor) { destroy(static_cast<TranslatingExecutor*>(executor)); };
+    e->name = "translating";
+    e->device = device;
+    e->frameCreateFn = [](PrDrawExecutor* executor) -> PrDrawExecutorFrame* {
+        TranslatingFrame* f = create<TranslatingFrame>();
+        f->executor = static_cast<TranslatingExecutor*>(executor);
+        f->destroyFn = [](PrDrawExecutorFrame* frame) { destroy(static_cast<TranslatingFrame*>(frame)); };
+        f->translateFn = [](PrDrawExecutorFrame* frame, const PrDrawPlay* play, const PrDrawTarget*) -> PrStatus {
+            CHECK(play->picture != nullptr);
+            ++static_cast<TranslatingFrame*>(frame)->executor->translated;
+            return PrStatus_Ok;
+        };
+        f->renderFn = [](PrDrawExecutorFrame* frame, const PrDrawPlan* PR_NULLABLE plan, PrGpuPass*, PrIVec2) {
+            TranslatingExecutor& t = *static_cast<TranslatingFrame*>(frame)->executor;
+            ++t.renders;
+            t.planned = t.planned || plan != nullptr;
+        };
+        return f;
+    };
+    return e;
+}
+
+uint32_t countSurfaces(const PrDrawPlan& plan, PrDrawSurfaceKind kind, bool drawn) {
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < plan.surfaceCount; ++i) {
+        const PrDrawPlanSurface& s = plan.surfaces[i];
+        count += s.kind == kind && ((s.flags & PrDrawSurfaceFlag_Drawn) != 0) == drawn ? 1 : 0;
+    }
+    return count;
+}
+
+} // namespace
+
+} // namespace pr_impl
+
+using namespace pr_impl;
+
+TEST_CASE("a frame prepares, renders, and plans a steady picture once") {
+    Fixture f;
+    const PrDrawPicture* picture = f.fill(PrRect{0, 0, 8, 8});
+    TestRenderer r;
+    uint64_t first = r.prepare(picture).id;
+    uint64_t again = r.prepare(picture).id;
+    CHECK(again == first);
+    uint64_t other = r.prepare(f.fill(PrRect{0, 0, 4, 4})).id;
+    CHECK(other != first);
+    CHECK(r.executor->prepares == 3);
+    prDrawRendererSetReference(r.renderer, PrDrawPlanReferenceFlag_Replan);
+    CHECK(r.prepare(f.pictures[1]).id != other);
+}
+
+TEST_CASE("a picture source is kept, read by later prepares, and drawn again after a cancel") {
+    Fixture f;
+    const PrDrawPicture* source = f.fill(PrRect{0, 0, 8, 8});
+    const PrDrawPicture* picture = f.fillWith(source, PrRect{0, 0, 32, 32});
+    TestRenderer r;
+    PrDrawPlay play{.picture = picture};
+    const PrDrawPlan& drew = r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, true);
+    CHECK(countSurfaces(drew, PrDrawSurfaceKind_Kept, true) == 1);
+    // The cancelled prepare drew nothing that lasts: the next draws the source again, and releases the key.
+    const PrDrawPlan& redrew = r.prepare(play);
+    CHECK(countSurfaces(redrew, PrDrawSurfaceKind_Kept, true) == 1);
+    CHECK(r.executor->released.count() == 1);
+    // A picture that reads it, but is another picture, reads it without drawing it.
+    const PrDrawPlan& read = r.prepare(f.fillWith(source, PrRect{0, 0, 32, 32}));
+    CHECK(countSurfaces(read, PrDrawSurfaceKind_Kept, true) == 0);
+    CHECK(countSurfaces(read, PrDrawSurfaceKind_Kept, false) == 1);
+    CHECK(read.passCount == 1);
+    CHECK(prDrawFrameStats(r.frame).plan.keptSurfaces == 1);
+}
+
+TEST_CASE("Kept surfaces past the budget are released") {
+    PrDrawRendererOptions options = prDrawRendererOptionsDefault();
+    options.surfaceBudget = 1;
+    Fixture f;
+    TestRenderer r(PrDrawExecutorFlag_ReadsDestination, &options);
+    r.prepare(f.fillWith(f.fill(PrRect{0, 0, 8, 8}), PrRect{0, 0, 32, 32}));
+    r.prepare(f.fillWith(f.fill(PrRect{0, 0, 8, 8}, PrColor{0, 0, 1, 1}), PrRect{0, 0, 32, 32}));
+    CHECK(r.executor->released.count() == 1);
+}
+
+TEST_CASE("a play gives keyed scopes its values, and draws no region") {
+    Fixture f;
+    prDrawRecorderBegin(f.recorder);
+    prDrawPushTransform(f.recorder, PrDrawTransform{.affine = prDAffine2Translate(10, 10)});
+    prDrawShape(f.recorder, prDrawGeometryRect(PrRect{0, 0, 4, 4}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    prDrawPop(f.recorder);
+    PrDrawLayer layer = prDrawLayerDefault();
+    layer.opacity = 0.5f;
+    layer.key = 3;
+    prDrawPushLayer(f.recorder, &layer);
+    prDrawShape(f.recorder, prDrawGeometryRect(PrRect{20, 20, 30, 30}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    prDrawPop(f.recorder);
+    prDrawRegion(f.recorder, 5, prDrawGeometryRect(PrRect{40, 40, 50, 50}));
+    TestRenderer r;
+    PrDrawPlay play{.picture = f.finish()};
+    String recorded = planDump(r.prepare(play));
+    CHECK(prStringContains(recorded, "quad [ 10 10 14 14 ] color 1 0 0 1\n"));
+    CHECK(prStringContains(recorded, "quad [ 20 20 30 30 ] color 0.5019531 0 0 0.5019531\n"));
+    CHECK(!prStringContains(recorded, "[ 40 40 50 50 ]"));
+    // A value of the key fades the layer, and leaves the picture as it is.
+    PrDrawValue fade{.key = 3, .flags = PrDrawValueFlag_Opacity, .opacity = 0.25f};
+    play.values = &fade;
+    play.valueCount = 1;
+    CHECK(prStringContains(planDump(r.prepare(play)), "quad [ 20 20 30 30 ] color 0.25097656 0 0 0.25097656\n"));
+}
+
+TEST_CASE("a slot draws its fill within its bounds") {
+    Fixture outer;
+    Fixture inner;
+    // The picture's own drawing lies outside the render, and its slot's inside.
+    prDrawRecorderBegin(outer.recorder);
+    prDrawShape(outer.recorder, prDrawGeometryRect(PrRect{-100, -100, -90, -90}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    prDrawSlot(outer.recorder, 7, PrRect{0, 0, 45, 64});
+    PrDrawSlotFill fill{.key = 7, .play = {.picture = inner.fill(PrRect{40, 40, 50, 50})}};
+    PrDrawPlay play{.picture = outer.finish(), .slotCount = 1, .slots = &fill};
+    TestRenderer r;
+    CHECK(prStringContains(planDump(r.prepare(play)), "quad [ 40 40 45 50 ]"));
+}
+
+TEST_CASE("a part of a picture prepares in its own space") {
+    Fixture f;
+    const PrDrawPicture* picture = f.fill(PrRect{0, 0, 4, 4});
+    TestRenderer r;
+    DrawPart part{
+        .picture = picture,
+        .items = prDrawPictureItems(picture),
+        .space = drawSpaceFromDAffine2(prDAffine2Translate(5, 6)),
+    };
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(r.device, nullptr, &commands));
+    PrDrawTarget target{.extent = {16, 16}, .format = PrPixelFormat_Rgba8, .commands = commands};
+    REQUIRE(drawFramePreparePart(r.frame, &part, &target) == PrStatus_Ok);
+    prGpuCommandsSubmit(commands);
+    const PrDrawPlan* plan = prDrawFramePlan(r.frame);
+    REQUIRE(plan != nullptr);
+    checkPlan(*plan);
+    Array<TestInstance> instances = instancesOf(*plan);
+    REQUIRE(instances.count() == 1);
+    CHECK(instances[0].quad.lo.x == 5);
+    CHECK(instances[0].quad.lo.y == 6);
+}
+
+TEST_CASE("a render into pixels prepares and renders a frame on a memory device") {
+    Fixture f;
+    TestRenderer r;
+    uint8_t bytes[8 * 8 * 4] = {};
+    PrPixels pixels{.data = bytes, .stride = 32, .extent = {8, 8}};
+    PrDrawPlay play{.picture = f.fill(PrRect{0, 0, 4, 4})};
+    CHECK(prDrawRendererRenderPixels(r.renderer, &play, pixels, PrPixelFormat_Rgba8) == PrStatus_Ok);
+    CHECK(r.executor->renders == 1);
+}
+
+TEST_CASE("a render larger than the limit, or of another format, fails") {
+    Fixture f;
+    TestRenderer r;
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(r.device, nullptr, &commands));
+    PrDrawPlay play{.picture = f.fill(PrRect{0, 0, 4, 4})};
+    PrDrawTarget large{.extent = {kPrDrawRenderMaxSize + 1, 4}, .format = PrPixelFormat_Rgba8, .commands = commands};
+    CHECK(prDrawFramePrepare(r.frame, &play, &large) == PrStatus_Limit);
+    CHECK(prDrawFramePlan(r.frame) == nullptr);
+    prGpuCommandsSubmit(commands);
+}
+
+TEST_CASE("a steady play keeps its plan, and a change walks only the pictures that changed") {
+    Fixture f;
+    const PrDrawPicture* parts[3];
+    for (uint32_t i = 0; i < 3; ++i) {
+        float x = float(i) * 16;
+        parts[i] = f.large(PrRect{x, 0, x + 8, 8});
+    }
+    TestRenderer r;
+    PrDrawPlay play{.picture = f.embeds(parts[0], parts[1], parts[2])};
+    const PrDrawPlan& first = r.prepare(play);
+    uint64_t id = first.id;
+    CHECK(prDrawFrameStats(r.frame).fragmentsPlanned == 4);
+    CHECK(r.prepare(play).id == id);
+    // A picture that embeds another in place of one walks that one, and itself; the others add their fragments of the
+    // first plan again.
+    play.picture = f.embeds(parts[0], f.large(PrRect{16, 0, 24, 8}, PrColor{0, 0, 1, 1}), parts[2]);
+    const PrDrawPlan& changed = r.prepare(play);
+    CHECK(changed.id != id);
+    PrDrawStats stats = prDrawFrameStats(r.frame);
+    CHECK(stats.fragmentsTaken == 2);
+    CHECK(stats.fragmentsPlanned == 2);
+    // The Replan reference walks every picture.
+    prDrawRendererSetReference(r.renderer, PrDrawPlanReferenceFlag_Replan);
+    r.prepare(play);
+    CHECK(prDrawFrameStats(r.frame).fragmentsTaken == 0);
+}
+
+TEST_CASE("a scroll draws the scrolled content where it moves it, within the clip") {
+    Fixture f;
+    prDrawRecorderBegin(f.recorder);
+    prDrawPushClip(f.recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 32, 32})});
+    prDrawPushScroll(f.recorder, 1, PrRect{0, 0, 0, 100});
+    // Content past the clip, which a scroll brings into view.
+    for (uint32_t i = 0; i < 8; ++i) {
+        PrDrawGeometry rect = prDrawGeometryRect(PrRect{2, float(i) * 12, 12, float(i) * 12 + 8});
+        prDrawShape(f.recorder, rect, PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    }
+    prDrawPop(f.recorder);
+    prDrawPop(f.recorder);
+    PrDrawValue scrolled{.key = 1, .flags = PrDrawValueFlag_Scroll};
+    PrDrawPlay play{.picture = f.finish(), .values = &scrolled, .valueCount = 1};
+    TestRenderer r;
+    r.prepare(play);
+    scrolled.scroll = PrDVec2{0, 20};
+    // The rectangles move up; those that the clip leaves out draw nothing, and the one that it cuts draws in part.
+    Array<TestInstance> moved = instancesOf(r.prepare(play));
+    REQUIRE(moved.count() == 3);
+    CHECK(moved[0].quad.lo.x == 2);
+    CHECK(moved[0].quad.hi.x == 12);
+    CHECK(moved[2].quad.lo.x == 2);
+    CHECK(moved[2].quad.hi.x == 12);
+}
+
+TEST_CASE("a leaf that samples a picture leaves the fragments beside it to later plays") {
+    Fixture f;
+    const PrDrawPicture* source = f.fill(PrRect{0, 0, 8, 8}, PrColor{0, 0, 1, 1});
+    const PrDrawPicture* large = f.large(PrRect{0, 0, 8, 8});
+    const PrDrawPicture* filled = f.fillWith(source, PrRect{8, 0, 16, 8});
+    PrDrawPlay play{.picture = f.embeds(large, filled)};
+    TestRenderer r;
+    // The first play draws the source's surface, a pass, and the next reads it through a slot, neither of which a
+    // fragment holds: the pictures around the leaf are walked again, and the one beside it is taken.
+    r.prepare(play);
+    CHECK(prDrawFrameStats(r.frame).fragmentsPlanned == 2);
+    r.prepare(play);
+    PrDrawStats stats = prDrawFrameStats(r.frame);
+    CHECK(stats.fragmentsTaken == 1);
+    CHECK(stats.fragmentsPlanned == 0);
+}
+
+TEST_CASE("a picture with a layer is reused where it was planned, and each frame keeps its own plan") {
+    Fixture f;
+    prDrawRecorderBegin(f.recorder);
+    PrDrawLayer layer = prDrawLayerDefault();
+    layer.opacity = 0.5f;
+    prDrawPushLayer(f.recorder, &layer);
+    for (uint32_t i = 0; i < 32; ++i) {
+        PrDrawGeometry a = prDrawGeometryRect(PrRect{0, 0, 20, 20});
+        prDrawShape(f.recorder, a, PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+        PrDrawGeometry b = prDrawGeometryRect(PrRect{10, 10, 30, 30});
+        prDrawShape(f.recorder, b, PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
+    }
+    prDrawPop(f.recorder);
+    const PrDrawPicture* layered = f.finish();
+    TestRenderer r;
+    // The layer's contents draw anew each frame rather than from a surface that they are retained in.
+    prDrawRendererSetReference(r.renderer, PrDrawPlanReferenceFlag_Redraw);
+    PrDrawPlay play{.picture = f.embeds(layered, f.large(PrRect{40, 40, 50, 50}))};
+    String first = planDump(r.prepare(play));
+    CHECK(prStringContains(first, "opacity"));
+    play.picture = f.embeds(layered, f.large(PrRect{40, 40, 50, 50}, PrColor{0, 1, 0, 1}));
+    PrDrawFrame* second = prDrawFrameCreate(r.renderer);
+    const PrDrawPlan& again = r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, second);
+    CHECK(again.surfaceCount == 2);
+    // The first frame's plan stays whole as the second plans again.
+    play.picture = f.embeds(f.large(PrRect{40, 40, 50, 50}, PrColor{0, 1, 0, 1}));
+    r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, second);
+    CHECK(planDump(*prDrawFramePlan(r.frame)) == first);
+    prDrawFrameDestroy(second);
+}
+
+TEST_CASE("a layer whose contents hold a scroll scope keeps them in a surface while the play's values stay") {
+    Fixture f;
+    prDrawRecorderBegin(f.recorder);
+    PrDrawLayer layer = prDrawLayerDefault();
+    layer.opacity = 0.5f;
+    prDrawPushLayer(f.recorder, &layer);
+    prDrawPushClip(f.recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, 32, 32})});
+    prDrawPushScroll(f.recorder, 1, PrRect{0, 0, 0, 100});
+    for (uint32_t i = 0; i < 4; ++i) {
+        PrDrawGeometry rect = prDrawGeometryRect(PrRect{2, float(i) * 12, 12, float(i) * 12 + 8});
+        prDrawShape(f.recorder, rect, PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    }
+    prDrawPop(f.recorder);
+    prDrawPop(f.recorder);
+    prDrawPop(f.recorder);
+    const PrDrawPicture* layered = f.finish();
+    PrDrawValue scrolled{.key = 1, .flags = PrDrawValueFlag_Scroll, .scroll = {0, 4}};
+    TestRenderer r;
+    // Each play changes what lies beside the layer, so that the frame plans again. The layer's contents are drawn into
+    // a Kept surface once they are seen again, and read from it after that.
+    for (uint32_t i = 0; i < 3; ++i) {
+        PrDrawPlay play{
+            .picture = f.embeds(layered, f.large(PrRect{40, 40, 50, 50}, PrColor{0, float(i) / 4, 1, 1})),
+            .values = &scrolled,
+            .valueCount = 1,
+        };
+        const PrDrawPlan& plan = r.prepare(play);
+        CHECK(countSurfaces(plan, PrDrawSurfaceKind_Kept, true) == (i == 1 ? 1u : 0u));
+        CHECK(countSurfaces(plan, PrDrawSurfaceKind_Kept, false) == (i == 2 ? 1u : 0u));
+    }
+    // Another scroll draws them again.
+    scrolled.scroll = PrDVec2{0, 8};
+    PrDrawPlay play{.picture = f.embeds(layered), .values = &scrolled, .valueCount = 1};
+    CHECK(countSurfaces(r.prepare(play), PrDrawSurfaceKind_Kept, false) == 0);
+}
+
+TEST_CASE("a layer keeps its surface from its first play, and a surface that no later prepare reads is released") {
+    Fixture f;
+    auto layered = [&](PrColor color) {
+        prDrawRecorderBegin(f.recorder);
+        PrDrawLayer layer = prDrawLayerDefault();
+        layer.opacity = 0.5f;
+        prDrawPushLayer(f.recorder, &layer);
+        prDrawShape(f.recorder, prDrawGeometryRect(PrRect{10, 10, 20, 20}), PrDrawPaint{.color = color});
+        prDrawShape(f.recorder, prDrawGeometryRect(PrRect{15, 15, 25, 25}), PrDrawPaint{.color = PrColor{0, 0, 1, 1}});
+        prDrawPop(f.recorder);
+        return f.finish();
+    };
+    const PrDrawPicture* picture = layered(PrColor{1, 0, 0, 1});
+    TestRenderer r;
+    const PrDrawPlan& first = r.prepare(picture);
+    CHECK(countSurfaces(first, PrDrawSurfaceKind_Kept, true) == 1);
+    // The next prepare reads it, over what its contents drew, with no pass but the target's.
+    const PrDrawPlan& read = r.prepare(picture);
+    REQUIRE(countSurfaces(read, PrDrawSurfaceKind_Kept, false) == 1);
+    CHECK(read.passCount == 1);
+    for (uint32_t i = 0; i < read.surfaceCount; ++i) {
+        if (read.surfaces[i].kind == PrDrawSurfaceKind_Kept)
+            CHECK(prIRectEquals(read.surfaces[i].box, PrIRect{10, 10, 25, 25}));
+    }
+    // Contents that play once keep their surface only until the next prepare, which releases it.
+    uint32_t released = r.executor->released.count();
+    r.prepare(layered(PrColor{0, 1, 0, 1}));
+    CHECK(r.executor->released.count() == released);
+    r.prepare(layered(PrColor{1, 1, 0, 1}));
+    CHECK(r.executor->released.count() == released + 1);
+}
+
+TEST_CASE("a layer keeps its contents under the values of their own keys, as a scroll around it moves them") {
+    Fixture f;
+    prDrawRecorderBegin(f.recorder);
+    prDrawPushScroll(f.recorder, 2, PrRect{0, 0, 0, 100});
+    PrDrawLayer layer = prDrawLayerDefault();
+    layer.opacity = 0.5f;
+    prDrawPushLayer(f.recorder, &layer);
+    prDrawPushClip(f.recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 20, 32, 52})});
+    prDrawPushScroll(f.recorder, 1, PrRect{0, 0, 0, 100});
+    for (uint32_t i = 0; i < 4; ++i) {
+        PrDrawGeometry rect = prDrawGeometryRect(PrRect{2, 20 + float(i) * 12, 12, 28 + float(i) * 12});
+        prDrawShape(f.recorder, rect, PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    }
+    prDrawPop(f.recorder);
+    prDrawPop(f.recorder);
+    prDrawPop(f.recorder);
+    prDrawPop(f.recorder);
+    const PrDrawPicture* scrolled = f.finish();
+    // The scroll around the layer moves it by whole pixels each play, and its contents are drawn into a Kept surface
+    // once they are seen again under the same values of the key inside, and read from it after that.
+    PrDrawValue values[2] = {
+        PrDrawValue{.key = 1, .flags = PrDrawValueFlag_Scroll, .scroll = {0, 4}},
+        PrDrawValue{.key = 2, .flags = PrDrawValueFlag_Scroll},
+    };
+    TestRenderer r;
+    for (uint32_t i = 0; i < 4; ++i) {
+        values[1].scroll = PrDVec2{0, double(i) * 3};
+        PrDrawPlay play{.picture = scrolled, .values = values, .valueCount = 2};
+        const PrDrawPlan& plan = r.prepare(play);
+        CHECK(countSurfaces(plan, PrDrawSurfaceKind_Kept, true) == (i == 1 ? 1u : 0u));
+        CHECK(countSurfaces(plan, PrDrawSurfaceKind_Kept, false) == (i >= 2 ? 1u : 0u));
+    }
+    // A scroll inside draws them again.
+    values[0].scroll = PrDVec2{0, 8};
+    PrDrawPlay play{.picture = scrolled, .values = values, .valueCount = 2};
+    CHECK(countSurfaces(r.prepare(play), PrDrawSurfaceKind_Kept, false) == 0);
+}
+
+TEST_CASE("a layer that shows in part keeps its contents, and its filter's result, as a scroll moves it") {
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+        bool filtered = pass == 1;
+        CAPTURE(filtered);
+        Fixture f;
+        const PrDrawFilter* filter = nullptr;
+        if (filtered) {
+            PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
+            PrDrawFilterNode blur{};
+            blur.kind = PrDrawFilterKind_Blur;
+            blur.inputs[0] = PrDrawFilterInput_Source;
+            blur.blur.sigma = PrVec2{2, 2};
+            prDrawFilterBuilderAdd(builder, &blur);
+            filter = prDrawFilterCreate(builder);
+            prDrawFilterBuilderDestroy(builder);
+        }
+        prDrawRecorderBegin(f.recorder);
+        prDrawPushScroll(f.recorder, 1, PrRect{0, 0, 0, 1000});
+        PrDrawLayer layer = prDrawLayerDefault();
+        layer.opacity = 0.5f;
+        layer.filter = filter;
+        prDrawPushLayer(f.recorder, &layer);
+        for (uint32_t i = 0; i < 20; ++i) {
+            PrDrawGeometry rect = prDrawGeometryRect(PrRect{2, float(i) * 10, 30, float(i) * 10 + 6});
+            prDrawShape(f.recorder, rect, PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+        }
+        prDrawPop(f.recorder);
+        prDrawPop(f.recorder);
+        const PrDrawPicture* scrolled = f.finish();
+        prDrawFilterRelease(filter);
+        // The layer is 200 pixels tall in a target of 64, and a scroll moves it by whole pixels: its first play keeps
+        // what shows, the move after it keeps what shows and half as far again around it, and the plays after that read
+        // it.
+        PrDrawValue value{.key = 1, .flags = PrDrawValueFlag_Scroll};
+        TestRenderer r;
+        for (uint32_t i = 0; i < 5; ++i) {
+            value.scroll = PrDVec2{0, double(i) * 5};
+            PrDrawPlay play{.picture = scrolled, .values = &value, .valueCount = 1};
+            const PrDrawPlan& plan = r.prepare(play);
+            CHECK(countSurfaces(plan, PrDrawSurfaceKind_Kept, true) == (i < 2 ? 1u : 0u));
+            CHECK(countSurfaces(plan, PrDrawSurfaceKind_Kept, false) == (i >= 2 ? 1u : 0u));
+            if (i >= 2)
+                CHECK(plan.passCount == 1);
+        }
+        // A scroll that shows what it did not keep draws it again.
+        value.scroll = PrDVec2{0, 130};
+        PrDrawPlay play{.picture = scrolled, .values = &value, .valueCount = 1};
+        CHECK(countSurfaces(r.prepare(play), PrDrawSurfaceKind_Kept, true) == 1);
+    }
+}
+
+TEST_CASE("a projected layer bounds what it holds where the play moves the keyed layers in it") {
+    Fixture f;
+    prDrawRecorderBegin(f.recorder);
+    PrDrawLayer plane = prDrawLayerDefault();
+    plane.key = 1;
+    prDrawPushLayer(f.recorder, &plane);
+    prDrawShape(f.recorder, prDrawGeometryRect(PrRect{0, 0, 16, 16}), PrDrawPaint{.color = PrColor{1, 0, 0, 1}});
+    PrDrawLayer inner = prDrawLayerDefault();
+    inner.key = 2;
+    prDrawPushLayer(f.recorder, &inner);
+    prDrawShape(f.recorder, prDrawGeometryRect(PrRect{0, 0, 8, 8}), PrDrawPaint{.color = PrColor{0, 1, 0, 1}});
+    prDrawPop(f.recorder);
+    prDrawPop(f.recorder);
+    const PrDrawPicture* nested = f.finish();
+    // The outer layer is projected by a translation alone, and the inner one is moved past what the outer one held as
+    // recorded, where it still draws.
+    PrDrawValue values[2] = {
+        PrDrawValue{.key = 1, .flags = PrDrawValueFlag_Projection, .projection = prMatrix4Identity()},
+        PrDrawValue{
+            .key = 2,
+            .flags = PrDrawValueFlag_Transform,
+            .transform = PrDrawTransform{.affine = prDAffine2Translate(24, 24)},
+        },
+    };
+    values[0].projection.m[0][3] = 4;
+    PrDrawPlay play{.picture = nested, .values = values, .valueCount = 2};
+    TestRenderer r;
+    const PrDrawPlan& plan = r.prepare(play, PrUVec2{64, 64});
+    bool reaches = false;
+    for (uint32_t i = 0; i < plan.surfaceCount; ++i)
+        reaches = reaches || (i != 0 && plan.surfaces[i].box.right >= 32 && plan.surfaces[i].box.bottom >= 32);
+    CHECK(reaches);
+}
+
+TEST_CASE("a keyed layer keeps its surface from its first play, which its opacity and moves composite again") {
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    draw_test::AnimatedScene scene(recorder);
+    TestRenderer r;
+    const PrDrawPlan& first = r.prepare(scene.play(0.5f), PrUVec2{96, 64});
+    CHECK(countSurfaces(first, PrDrawSurfaceKind_Kept, true) == 1);
+    // The next play reads it, with no pass but the target's.
+    const PrDrawPlan& third = r.prepare(scene.play(0.7f), PrUVec2{96, 64});
+    CHECK(countSurfaces(third, PrDrawSurfaceKind_Kept, false) == 1);
+    CHECK(third.passCount == 1);
+    // A move by whole pixels reads it too, placed elsewhere; a move by part of a pixel draws it again.
+    const PrDrawPlan& moved = r.prepare(scene.play(0.7f, PrDVec2{5, 3}), PrUVec2{96, 64});
+    CHECK(countSurfaces(moved, PrDrawSurfaceKind_Kept, false) == 1);
+    const PrDrawPlan& apart = r.prepare(scene.play(0.7f, PrDVec2{5.5, 3}), PrUVec2{96, 64});
+    CHECK(countSurfaces(apart, PrDrawSurfaceKind_Kept, false) == 0);
+    // A steady play settles the same way, and then keeps its plan.
+    TestRenderer steady;
+    PrDrawPlay play = scene.play(0.5f);
+    CHECK(countSurfaces(steady.prepare(play, PrUVec2{96, 64}), PrDrawSurfaceKind_Kept, true) == 1);
+    uint64_t id = steady.prepare(play, PrUVec2{96, 64}).id;
+    CHECK(countSurfaces(*prDrawFramePlan(steady.frame), PrDrawSurfaceKind_Kept, false) == 1);
+    CHECK(steady.prepare(play, PrUVec2{96, 64}).id == id);
+    prDrawRecorderDestroy(recorder);
+}
+
+TEST_CASE("a picture that samples a texture keeps its plan while the texture holds still, and replans what draws it") {
+    Fixture f;
+    PrTexture* texture = hostTexture(7, PrUVec2{4, 4});
+    prDrawRecorderBegin(f.recorder);
+    PrDrawImageDraw image{
+        .source = prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0),
+        .destination = PrRect{0, 0, 16, 16},
+    };
+    // Enough shapes beneath it that a plan keeps the picture apart.
+    for (uint32_t i = 0; i < 64; ++i)
+        prDrawShape(f.recorder, prDrawGeometryRect(PrRect{0, 0, 1, 1}), PrDrawPaint{.color = PrColor{0, 1, 0, 1}});
+    prDrawImage(f.recorder, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
+    const PrDrawPicture* textured = f.finish();
+    TestRenderer r;
+    PrDrawPlay play{.picture = f.embeds(textured, f.large(PrRect{20, 20, 30, 30}))};
+    const PrDrawPlan& first = r.prepare(play);
+    uint64_t id = first.id;
+    REQUIRE(imagesOf(first).count() == 1);
+    CHECK(imagesOf(first)[0].image.texture.id == 7);
+    CHECK(r.prepare(play).id == id);
+    // Another change takes the fragment that draws the texture.
+    play.picture = f.embeds(textured, f.large(PrRect{20, 20, 30, 30}, PrColor{0, 0, 1, 1}));
+    r.prepare(play);
+    CHECK(prDrawFrameStats(r.frame).fragmentsTaken == 1);
+    id = r.prepare(play).id;
+    // A texture that moves to another view replans what draws it.
+    PrTextureView moved{.texture = PrGpuTexture{8}, .extent = {8, 8}, .levelCount = 1, .rect = {0, 0, 8, 8}, .source = {4, 4}};
+    prTextureSet(texture, nullptr, &moved, 0);
+    const PrDrawPlan& changed = r.prepare(play);
+    CHECK(changed.id != id);
+    REQUIRE(imagesOf(changed).count() == 1);
+    CHECK(imagesOf(changed)[0].image.texture.id == 8);
+    id = r.prepare(play).id;
+    // So does a change to its texels in place.
+    textureChanged(texture);
+    CHECK(r.prepare(play).id != id);
+    // A texture that animates may change in any frame, so each prepare plans again while it does.
+    textureChanged(texture, PrTextureFlag_Animates);
+    id = r.prepare(play).id;
+    CHECK(r.prepare(play).id != id);
+    textureChanged(texture);
+    id = r.prepare(play).id;
+    CHECK(r.prepare(play).id == id);
+    // A texture that holds nothing draws nothing.
+    PrTextureView none{};
+    prTextureSet(texture, nullptr, &none, 0);
+    CHECK(imagesOf(r.prepare(play)).count() == 0);
+    prTextureRelease(texture);
+}
+
+TEST_CASE("a picture source that shows a texture keeps its surface while the texture holds still") {
+    Fixture f;
+    PrTexture* texture = hostTexture(7, PrUVec2{4, 4});
+    prDrawRecorderBegin(f.recorder);
+    PrDrawImageDraw image{
+        .source = prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0),
+        .destination = PrRect{0, 0, 16, 16},
+    };
+    prDrawImage(f.recorder, &image, PrDrawPaint{.color = PrColor{1, 1, 1, 1}});
+    const PrDrawPicture* inner = prDrawRecorderFinish(f.recorder);
+    prDrawRecorderBegin(f.recorder);
+    PrDrawBrush brush = prDrawBrushImage(prDrawSourcePicture(inner, PrRect{0, 0, 16, 16}), PrRect{0, 0, 16, 16},
+        PrDrawSampling_Linear);
+    brush.image.tiles.x = PrDrawExtend_Repeat;
+    PrDrawGeometry rect = prDrawGeometryRect(PrRect{0, 0, 48, 16});
+    prDrawShape(f.recorder, rect, PrDrawPaint{.color = PrColor{1, 1, 1, 1}, .brush = &brush});
+    prDrawPictureRelease(inner);
+    f.pictures.push(prDrawRecorderFinish(f.recorder));
+    PrDrawPlay play{.picture = f.pictures.last()};
+    TestRenderer r;
+    CHECK(countSurfaces(r.prepare(play), PrDrawSurfaceKind_Kept, true) == 1);
+    // Another frame object of the renderer plans the picture again, and reads its own Kept surface.
+    PrDrawFrame* other = prDrawFrameCreate(r.renderer);
+    r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other);
+    CHECK(countSurfaces(r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other), PrDrawSurfaceKind_Kept,
+        false) == 1);
+    textureChanged(texture);
+    CHECK(countSurfaces(r.prepare(play, PrUVec2{64, 64}, PrPixelFormat_Rgba8, false, other), PrDrawSurfaceKind_Kept,
+        true) == 1);
+    prDrawFrameDestroy(other);
+    prTextureRelease(texture);
+}
+
+TEST_CASE("a translating executor receives the plays, and the renderer plans nothing") {
+    Fixture f;
+    PrGpuDevice* device = prGpuMemoryCreate(nullptr);
+    TranslatingExecutor* executor = translatingExecutor(device);
+    PrDrawRenderer* renderer = nullptr;
+    REQUIRE(prDrawRendererCreate(executor, nullptr, &renderer) == PrStatus_Ok);
+    PrDrawPlay play{.picture = f.fill(PrRect{0, 0, 4, 4})};
+    PrDrawFrame* frame = prDrawFrameCreate(renderer);
+    PrGpuCommands* commands = nullptr;
+    REQUIRE(prGpuCommandsBegin(device, nullptr, &commands));
+    PrDrawTarget target{.extent = {8, 8}, .format = PrPixelFormat_Rgba8, .commands = commands};
+    REQUIRE(prDrawFramePrepare(frame, &play, &target) == PrStatus_Ok);
+    CHECK(prDrawFramePlan(frame) == nullptr);
+    CHECK(prDrawFrameStats(frame).plan.passes == 0);
+    PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, PrUVec2{8, 8}, PrGpuTextureUsageFlag_RenderTarget);
+    PrGpuTexture texture{};
+    REQUIRE(prGpuTextureCreate(device, &desc, &texture) == PrStatus_Ok);
+    PrGpuPassDesc pass = prGpuPassDescColor(texture, PrGpuLoad_Clear, PrColor{});
+    PrGpuPass* encoder = prGpuPassBegin(commands, &pass);
+    prDrawFrameRender(frame, encoder, PrIVec2{0, 0});
+    prGpuPassEnd(encoder);
+    prGpuCommandsSubmit(commands);
+    CHECK(executor->translated == 1);
+    CHECK(executor->renders == 1);
+    CHECK(!executor->planned);
+    // A translating executor draws through its own API, not into pixels.
+    uint8_t bytes[8 * 8 * 4] = {};
+    PrPixels pixels{.data = bytes, .stride = 32, .extent = {8, 8}};
+    CHECK(prDrawRendererRenderPixels(renderer, &play, pixels, PrPixelFormat_Rgba8) == PrStatus_NotSupported);
+    prGpuTextureRelease(device, texture);
+    prDrawFrameDestroy(frame);
+    prDrawRendererDestroy(renderer);
+    prGpuDeviceDestroy(device);
+}

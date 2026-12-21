@@ -1,19 +1,20 @@
-// The Canvas 2D draw backend: renders through the browser's 2D canvas, on a device whose textures are web page canvases
-// (PrGpuCanvas). A frame draws into the canvas of its pass's attachment while the pass's work runs
-// (prGpuPassNativeDraw), and the browser rasterizes the paths, gradients, images and shadows.
+// The Canvas 2D backend of lib/draw: an executor that translates plays (pr/draw_translate.h) into calls on the 2D
+// context of a web page's canvas, on a device whose textures are canvases (PrGpuCanvas). A frame draws into the canvas
+// of its pass's attachment while the pass's work runs (prGpuPassNativeDraw), and the browser rasterizes the paths,
+// strokes, gradients, patterns, images and shadows.
 //
-// The 2D context matches lib/draw's specified output as closely as it can, but it always antialiases, draws in 8-bit
-// sRGB with the browser's own rasterization, and draws glyphs from their unhinted outlines. A group with an effect
-// draws into a separate canvas. Of a group's filters, only a chain of blurs and drop shadows is applied; a group with
-// any other filter graph is drawn unfiltered. A projected group draws nothing. A brush that the context has no
-// equivalent paint for, such as a diamond gradient, is evaluated per pixel instead.
+// The context matches lib/draw's specified output as closely as it can, but it always antialiases, draws in 8-bit sRGB
+// with the browser's own rasterization, and draws glyphs from their unhinted outlines. A layer with an effect draws
+// into a canvas of its own. What the context cannot draw, such as a layer's filter other than a chain of blurs and drop
+// shadows, a projected layer or a brush that the context has no paint for, the rasterizer that the host gives it
+// renders on the same device, and the context draws its pixels.
 
 #pragma once
 
 #include "pr/base.h"
-#include "pr/draw_glyph.h"
-#include "pr/draw_renderer.h"
+#include "pr/draw_renderer_backend.h"
 #include "pr/gpu.h"
+#include "pr/status.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -21,19 +22,13 @@ PR_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-// How a Canvas 2D renderer is created.
-typedef struct PrDrawCanvasOptions {
-    // Draws SVG and bitmap glyphs, or null to draw them as nothing. The decoder must outlive the renderer.
-    PrDrawGlyphDecoder* PR_NULLABLE glyphDecoder;
-} PrDrawCanvasOptions;
-
-// Returns options with no glyph decoder.
-PrDrawCanvasOptions prDrawCanvasOptionsDefault(void);
-
-// Creates a renderer on `device`. Null options mean the defaults. Returns NotSupported if the device's textures are not
-// canvases, and Lost if the device is lost.
-PrStatus prDrawCanvasCreate(PrGpuDevice* device, const PrDrawCanvasOptions* PR_NULLABLE options,
-    PrDrawRenderer* PR_NULLABLE* PR_NONNULL out);
+// Creates the Canvas 2D executor on `device`, which a host passes to prDrawRendererCreate, which owns it from then on.
+// The executor rasterizes with `rasterizer`, a renderer on the same device that draws into memory, such as the CPU
+// renderer, which reads the device's textures in place; it takes ownership of the rasterizer, also on failure. Without
+// a rasterizer, what would rasterize draws nothing. Returns NotSupported if the device's textures are not canvases kept
+// in sync with texels in memory, and Lost if the device is lost.
+PrStatus prDrawCanvasCreate(PrGpuDevice* device, PrDrawRenderer* PR_NULLABLE rasterizer,
+    PrDrawExecutor* PR_NULLABLE* PR_NONNULL out);
 
 #if defined(__cplusplus)
 }

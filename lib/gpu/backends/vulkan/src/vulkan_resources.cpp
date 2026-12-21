@@ -540,6 +540,9 @@ PrStatus textureCreateView(PrGpuDevice* device, PrGpuTexture texture, const PrGp
     desc.kind = viewDesc->kind;
     desc.format = viewDesc->format;
     desc.levels = levels;
+    // A swizzled view is only sampled.
+    if (prGpuFormatSwizzle(desc.format) != PrGpuSwizzle_None)
+        desc.usage = PrGpuTextureUsageFlag_Sampled;
     desc.extent.width = width != 0 ? width : 1;
     desc.extent.height = height != 0 ? height : 1;
     if (desc.kind != PrGpuTextureKind_3d)

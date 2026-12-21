@@ -46,8 +46,8 @@
 #include "apps/courier/tests/courier_fixture.h"
 #include "apps/courier/trace.h"
 #include "tools/harness/harness_clock.h"
+#include "tools/harness/harness_draw.h"
 #include "tools/harness/harness_files.h"
-#include "tools/harness/harness_textures.h"
 #include "tools/harness/kit_fixture.h"
 #include "tools/harness/simulated_disk.h"
 
@@ -3179,7 +3179,7 @@ TEST_CASE("a sender's avatar names them by their name, or by their address, with
 TEST_CASE("the reader shows a sender's photo, a logo only where DMARC passed, and queues what the cache lacks") {
     Window w("avatars");
     PrStorage* cache = prStorageMemoryCreate(1 << 20, PrStorageEviction_LeastRecentlyUsed, systemClock());
-    PrDrawRenderer* rasterizer = harnessMemoryRenderer();
+    PrDrawRenderer* rasterizer = harnessCpuRenderer();
     PrImageSvgDesc svgDesc{.rasterizer = rasterizer};
     PrImageCodec* svg = prImageSvgCreate(&svgDesc);
     PrImageCodecSet* images = prImageCodecSetCreate(&svg, 1);

@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/font.h"
 #include "pr/text.h"
 #include "pr/texture_cache.h"
@@ -29,7 +29,7 @@ std::shared_ptr<LottieSource> loadLottie(const std::filesystem::path& path, cons
     LoadFailure* failure);
 PrVec2 lottieSize(const LottieSource& lottie);
 double lottieFrameAt(const LottieSource& lottie, double time);
-void drawLottie(LottieSource& lottie, PrDrawList* list, PrVec2 viewport, double frame);
+void drawLottie(LottieSource& lottie, PrDrawRecorder* recorder, PrVec2 viewport, double frame);
 std::string lottiePlayerUrl(const char* page, const std::filesystem::path& animation);
 
 } // namespace viewer

@@ -8,6 +8,7 @@
 #include "layout/src/layout_box.h"
 #include "layout/src/layout_stacking.h"
 #include "layout/src/layout_tree.h"
+#include "layout/src/layout_walk.h"
 #include "layout/tests/layout_fixture.h"
 
 #include "tools/harness/test.h"
@@ -1042,6 +1043,49 @@ TEST_CASE("a layer's recording that embeds a cached recording of a box held outs
     render(f.tree, 400, 400);
     CHECK(verified(f.tree));
     CHECK(f.hit(PrVec2{10, 10}) == later);
+}
+
+TEST_CASE("a list's runs each paint in one container, which the walk enters before them, and reuse them as it changes") {
+    // The root's list holds boxes at -1 in two scroll containers, more than one run holds. A run ends where its boxes'
+    // container does, and starts in that container, so the root's recording holds the container's clip and the region
+    // of its border box, and the runs hold only their boxes. A narrower viewport narrows the containers and leaves the
+    // boxes as they were, which records the root's layer again around the runs, as does a change of a container's
+    // record.
+    Fixture f;
+    PrLayoutFontStyle style = font();
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block(), nullptr, nullptr, &style);
+    PrLayoutBoxStyle hidden = block(50);
+    hidden.overflowX = PrLayoutOverflow_Hidden;
+    hidden.overflowY = PrLayoutOverflow_Hidden;
+    PrLayoutEffectStyle under = level(-1);
+    PrLayoutNode scrollers[2] = {};
+    for (PrLayoutNode& scroller : scrollers) {
+        scroller = f.element(root, hidden, nullptr, nullptr, &style);
+        PrLayoutNode holder = f.element(scroller, positioned(sized(block(), 100, 40)), nullptr, nullptr, &style);
+        for (uint32_t i = 0; i < kPaintRun; ++i)
+            f.element(holder, zIndexed(absolute(0, 0, 0, 0)), nullptr, &under, &style);
+    }
+    f.layout(px(400, 400));
+    render(f.tree, 400, 400);
+    CHECK(verified(f.tree));
+    f.layout(px(300, 400));
+    render(f.tree, 300, 400);
+    CHECK(verified(f.tree));
+    CHECK(f.hit(PrVec2{250, 20}) == scrollers[0]);
+    CHECK(f.hit(PrVec2{250, 70}) == scrollers[1]);
+    f.layout(px(400, 400));
+    render(f.tree, 400, 400);
+    CHECK(verified(f.tree));
+    CHECK(f.hit(PrVec2{350, 70}) == scrollers[1]);
+    // A container stops taking the pointer, which changes its record and not its box.
+    PrLayoutColorStyle none = prLayoutColorStyleDefault();
+    none.pointerEvents = PrLayoutPointerEvents_None;
+    PrLayoutStyle record = prLayoutStyleRecord(f.tree, prLayoutNodeStyle(f.tree, scrollers[1]));
+    record.groups[PrLayoutGroup_Color] = prLayoutColorStyleIntern(f.tree, &none);
+    prLayoutNodeSetStyle(f.tree, scrollers[1], prLayoutStyleIntern(f.tree, &record));
+    f.layout(px(400, 400));
+    render(f.tree, 400, 400);
+    CHECK(verified(f.tree));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

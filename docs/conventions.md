@@ -99,7 +99,7 @@ compare/                          competitive analysis: Prax beside other implem
 
 | what | spelling |
 | --- | --- |
-| public type / function | `Pr<Tag><Name>` / `pr<Tag><Subject><Verb>`: `PrDrawList`, `prDrawListPushGroup`. The subject is what the function creates, changes or reports, which is not necessarily its first parameter. A function with no subject is `pr<Tag><Verb>`: `prColorConvert` |
+| public type / function | `Pr<Tag><Name>` / `pr<Tag><Subject><Verb>`: `PrDrawScene`, `prDrawNodeSetLayer`. The subject is what the function creates, changes or reports, which is not necessarily its first parameter. A function with no subject is `pr<Tag><Verb>`: `prColorConvert` |
 | enum value / flag | `Pr<Type>_<Name>` / `Pr<Type>Flag_<Name>`. Combinations are members too |
 | constant | `k` prefix. A limit is `k<Subject>Max<What>`. In a public header, an integer that fits in an `int` is `enum { kPrX = n }`. Anything else, such as a float, is `PR_CONSTANT`, which is `constexpr` in C++. A constant is never a macro unless an `#if` reads it |
 | callback type | `Fn` suffix, with `void* context` as its first parameter. A function that takes a callback takes its context as the next parameter |
@@ -123,9 +123,9 @@ specification has a long name and a shorter term for the same thing, use the sho
 larger module keeps the words that say what it is (`PrPathPolyline`, `PrLayoutCompositor`). Some parts of a name are
 rules, and `lint.py` checks them (`function-name`, `creator`):
 
-- The subject is what a function creates, changes or reports. Properties of a part, read or set, are named for the
-  part (`prLayoutNodeParent`, `prKitDockLeafActiveTab`). An edit that rearranges the parts of a container is named for
-  the container (`prLayoutTreeInsert`, `prKitDockAddPanel`, `prDrawListPushClip`).
+- The subject is what a function creates, changes or reports. Properties of a part, read or set, are named for the part
+  (`prLayoutNodeParent`, `prKitDockLeafActiveTab`). An edit that rearranges the parts of a container is named for the
+  container (`prLayoutTreeInsert`, `prKitDockAddPanel`).
 - A getter is named for what it returns, without `Get`. A lookup from another form is `From<Source>`
   (`prLocaleFromTag`, `prGpuFormatFromPixelFormat`), and a conversion to another form is `To<Target>`. No name ends in
   `Of` or `Named`.
@@ -221,7 +221,7 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   - A collection that is stable while it is read, or whose elements are computed one at a time, is read by count and
     index (`prFontAxisCount`, `prFontAxis`).
   - Contiguous storage that the object owns is read by count and pointer, valid until the object changes
-    (`prDrawListCommands`).
+    (`prFetchHeadersList`).
   - A computed snapshot, or one read across a lock, is written into `out`, up to `capacity` elements, and the call
     returns the total (`prLayoutNodeBoxes`). Such a call has no side effects. A call that removes what it returns, such
     as draining a queue, writes up to `capacity` elements and returns how many it wrote. The caller repeats it until
@@ -360,6 +360,12 @@ checklist: a comment that satisfies them, or satisfies `lint.py`, but makes the 
   platform. A set is what its program builds, so no variable chooses its members or their order. The selector also
   creates a set of every format that Prax has, each with its Default backend, for a program that wants them all
   (`pr<Interface>SetCreateDefault`).
+  Where an argument decides the backend, the selector is `FIXED`: it has no enum, descriptor or variable, and creates
+  the backend that the argument decides, never another in its place. lib/draw's selector creates the renderer of a
+  device, the Canvas 2D executor on a device of a page's canvases and the GPU executor on any other
+  (`prDrawRendererCreateForDevice`). Its CPU executor is `UNSELECTED`, because no device's renderer is the CPU executor
+  alone: a program that rasterizes in memory creates it with the options that only the program knows, such as its task
+  pool.
 
 ## Reference
 

@@ -1,11 +1,11 @@
 #include "pr/compress_select.h"
-#include "pr/draw_commands.h"
+#include "pr/draw_items.h"
 #include "pr/image_select.h"
 #include "pr/lottie.h"
 #include "pr/lottie_archive.h"
 #include "pr/string_ops.h"
 
-#include "tools/harness/harness_textures.h"
+#include "tools/harness/harness_draw.h"
 
 #include "tools/harness/test.h"
 
@@ -75,15 +75,20 @@ TEST_CASE("a dotLottie archive's animation reads, with the images it names from 
     options.textures = harnessMemoryTextures();
     PrLottieAnimation* animation = nullptr;
     REQUIRE(prLottieAnimationCreateFromArchive(archive, 0, &options, &animation) == PrStatus_Ok);
-    PrDrawList* list = prDrawListCreate();
-    prLottieAnimationDraw(animation, 0, list);
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
+    prLottieAnimationDraw(animation, 0, recorder);
+    const PrDrawPicture* picture = prDrawRecorderFinish(recorder);
+    prDrawRecorderDestroy(recorder);
     uint32_t drawn = 0;
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawBrush* brush = prDrawListCommands(list)[i].brush;
+    harnessWalkPicture(picture, [&](PrDrawItem item, const PrDrawPlace&) {
+        if (prDrawItemKind(item) != PrDrawItemKind_Shape)
+            return;
+        const PrDrawBrush* brush = prDrawItemBrush(item);
         drawn += brush != nullptr && brush->kind == PrDrawBrushKind_Image;
-    }
+    });
     CHECK(drawn == 1);
-    prDrawListRelease(list);
+    prDrawPictureRelease(picture);
     prLottieAnimationDestroy(animation);
     prLottieArchiveDestroy(archive);
     prImageCodecSetDestroy(imageCodec);

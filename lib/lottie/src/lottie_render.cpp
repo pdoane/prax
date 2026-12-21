@@ -108,19 +108,40 @@ PrRect visibleArea(const LottieRender& r, PrAffine2 toCurrent) {
     return prAffine2MapRect(inverse, root);
 }
 
-// Returns a draw list of the matte layer as it plays. The layer that it mattes is masked by this list.
-PrDrawList* PR_NULLABLE matteList(LottieRender& r, uint32_t compIndex, uint32_t index, double frame,
+// Makes the render record into a picture of its own, until pictureEnd, and returns the recorder it recorded into.
+PrDrawRecorder* pictureBegin(LottieRender& r) {
+    if (r.depth == r.recorders.count)
+        r.recorders.push(prDrawRecorderCreate());
+    PrDrawRecorder* outer = r.recorder;
+    r.recorder = r.recorders.data[r.depth++];
+    prDrawRecorderBegin(r.recorder);
+    return outer;
+}
+
+// Finishes the picture that pictureBegin began, and returns it with a reference for the caller.
+const PrDrawPicture* pictureEnd(LottieRender& r, PrDrawRecorder* outer) {
+    const PrDrawPicture* picture = prDrawRecorderFinish(r.recorder);
+    --r.depth;
+    r.recorder = outer;
+    return picture;
+}
+
+// Returns a picture of the matte layer as it plays. The layer that it mattes is masked by this picture.
+const PrDrawPicture* mattePicture(LottieRender& r, uint32_t compIndex, uint32_t index, double frame,
         const PrMatrix4* PR_NULLABLE camera) {
-    PrDrawList* list = prDrawListCreate();
-    PrDrawList* outer = r.list;
-    r.list = list;
+    PrDrawRecorder* outer = pictureBegin(r);
     drawLayer(r, compIndex, index, frame, camera);
-    r.list = outer;
-    if (prDrawListDepth(list) != 0) {
-        prDrawListRelease(list);
-        return nullptr;
-    }
-    return list;
+    return pictureEnd(r, outer);
+}
+
+// Returns a mask of the values of `picture` over `area`, read by `mode`.
+PrDrawMask pictureMask(const PrDrawPicture* picture, PrRect area, PrDrawMaskMode mode) {
+    PrDrawSource source = prDrawSourcePicture(picture, area);
+    return PrDrawMask{
+        .brush = prDrawBrushImage(source, area, PrDrawSampling_Linear),
+        .mode = mode,
+        .space = PrColorSpace_Srgb,
+    };
 }
 
 // Writes the mask's path at `frame` into `path`, replacing its contents. Only a closed shape masks, so this returns
@@ -143,9 +164,9 @@ bool maskPath(LottieRender& r, const LottieMask& mask, double frame, PrPath* pat
     return true;
 }
 
-// Draws one mask into the mask's list: its path grown or shrunk by its expansion, inverted against `area` if requested,
-// and painted according to its mode.
-void drawMask(LottieRender& r, const LottieMask& mask, double frame, PrRect area, PrDrawList* list) {
+// Records one mask into the mask's picture: its path grown or shrunk by its expansion, inverted against `area` if
+// requested, and painted according to its mode.
+void drawMask(LottieRender& r, const LottieMask& mask, double frame, PrRect area) {
     const LottieAnimation& a = *r.a;
     float opacity = prF32Clamp(lottieScalar(a, mask.opacity, frame, 100) / 100, 0, 1);
     float expansion = lottieScalar(a, mask.expansion, frame, 0);
@@ -178,22 +199,22 @@ void drawMask(LottieRender& r, const LottieMask& mask, double frame, PrRect area
     // everywhere.
     bool intersect = mask.mode == LottieMaskMode_Intersect;
     if (intersect) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.composite = PrDrawComposite_DestinationIn;
-        prDrawListPushGroup(list, &group);
+        prDrawPushLayer(r.recorder, &group);
     }
     if (expansion < 0) {
-        prDrawListPolyline(list, &shrunk, rule, {.color = color});
+        prDrawShape(r.recorder, prDrawGeometryPolyline(&shrunk, rule), {.color = color});
     } else if (prPathVerbCount(path) > 0) {
-        prDrawListPath(list, path, rule, {.color = color});
+        prDrawShape(r.recorder, prDrawGeometryPath(path, rule), {.color = color});
         if (expansion > 0 && !mask.inverted) {
             PrDrawStroke stroke = prDrawStrokeDefault();
             stroke.shape.width = expansion * 2;
-            prDrawListPath(list, path, PrPathFillRule_NonZero, {.color = color, .stroke = &stroke});
+            prDrawShape(r.recorder, prDrawGeometryPath(path, PrPathFillRule_NonZero), {.color = color, .stroke = &stroke});
         }
     }
     if (intersect)
-        prDrawListPopGroup(list);
+        prDrawPop(r.recorder);
     prPathPolylineReset(&shrunk);
     prPathDestroy(path);
 }
@@ -226,11 +247,11 @@ MaskPush pushMasks(LottieRender& r, const LottieLayer& layer, double frame, PrRe
             lottieScalar(a, only->expansion, frame, 0) == 0) {
         PrPath* path = prPathCreate();
         maskPath(r, *only, frame, path);
-        prDrawListPushClipPath(r.list, path, PrPathFillRule_NonZero, PrDrawEdges_Antialiased);
+        prDrawPushClip(r.recorder, PrDrawClip{.geometry = prDrawGeometryPath(path, PrPathFillRule_NonZero)});
         prPathDestroy(path);
         return MaskPush_Clip;
     }
-    PrDrawList* list = prDrawListCreate();
+    PrDrawRecorder* outer = pictureBegin(r);
     bool first = true;
     for (uint32_t i = 0; i < layer.maskCount; ++i) {
         const LottieMask& mask = a.masks.data[layer.masks + i];
@@ -238,25 +259,16 @@ MaskPush pushMasks(LottieRender& r, const LottieLayer& layer, double frame, PrRe
             continue;
         // A first mask that subtracts or intersects starts from a mask that covers everything.
         if (first && (mask.mode == LottieMaskMode_Subtract || mask.mode == LottieMaskMode_Intersect))
-            prDrawListRect(list, area, {.color = PrColor{1, 1, 1, 1}});
+            prDrawShape(r.recorder, prDrawGeometryRect(area), {.color = PrColor{1, 1, 1, 1}});
         first = false;
-        drawMask(r, mask, frame, area, list);
+        drawMask(r, mask, frame, area);
     }
-    PrDrawList* drawn = list;
-    if (prDrawListDepth(list) != 0) {
-        prDrawListRelease(list);
-        drawn = nullptr;
-    }
-    PrDrawSource source = prDrawSourceList(drawn, area);
-    PrDrawBrush brush = prDrawBrushImage(source, area, PrDrawSampling_Linear);
-    PrDrawMask m = prDrawMaskDefault(&brush);
-    m.mode = PrDrawMaskMode_Luminance;
-    m.space = PrColorSpace_Srgb;
-    PrDrawGroup group = prDrawGroupDefault();
-    group.opacity = drawn != nullptr ? 1 : 0;
-    group.mask = drawn != nullptr ? &m : nullptr;
-    prDrawListPushGroup(r.list, &group);
-    prDrawListRelease(drawn);
+    const PrDrawPicture* drawn = pictureEnd(r, outer);
+    PrDrawMask m = pictureMask(drawn, area, PrDrawMaskMode_Luminance);
+    PrDrawLayer group = prDrawLayerDefault();
+    group.mask = &m;
+    prDrawPushLayer(r.recorder, &group);
+    prDrawPictureRelease(drawn);
     return MaskPush_Group;
 }
 
@@ -270,20 +282,21 @@ void drawContent(LottieRender& r, const LottieLayer& layer, double frame) {
             lottieDrawText(r, layer, frame);
             break;
         case LottieLayerKind_Solid:
-            prDrawListRect(r.list, PrRect{0, 0, layer.width, layer.height}, {.color = layer.color});
+            prDrawShape(r.recorder, prDrawGeometryRect(PrRect{0, 0, layer.width, layer.height}),
+                {.color = layer.color});
             break;
         case LottieLayerKind_Image: {
             if (layer.comp == kLottieNone)
                 break;
             const LottieImage& image = a.images.data[layer.comp];
-            // A texture that has not arrived draws nothing, or a smaller version, and the list awaits it.
+            // A texture that has not arrived draws what arrives, and the picture awaits it.
             if (image.image == nullptr || a.textures == nullptr)
                 break;
             const PrTexture* texture = nullptr;
-            PrTextureCacheState state = prDrawListRealize(r.list, a.textures, image.image, prTextureCacheAskEncoded(0), &texture);
-            // The cache holds the texture until the list does.
+            PrTextureCacheState state = prDrawRealize(r.recorder, a.textures, image.image, prTextureCacheAskEncoded(0), &texture);
+            // The cache holds the texture until the picture does.
             prTextureRelease(texture);
-            if (state != PrTextureCacheState_Ready && state != PrTextureCacheState_Partial)
+            if (state == PrTextureCacheState_Failed || texture == nullptr)
                 break;
             // An image whose size differs from its asset's size covers the asset's size, centered and clipped to it.
             const PrTextureDesc& desc = *prTextureSourceDesc(image.image);
@@ -297,9 +310,10 @@ void drawContent(LottieRender& r, const LottieLayer& layer, double frame) {
             PrRect placed{dx, dy, dx + w * scale, dy + h * scale};
             PrDrawBrush brush = prDrawBrushImage(source, placed, PrDrawSampling_Linear);
             prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
-            prDrawListPushClipRect(r.list, PrRect{0, 0, image.width, image.height}, PrDrawEdges_Antialiased);
-            prDrawListRect(r.list, placed, {.brush = &brush});
-            prDrawListPopClip(r.list);
+            prDrawPushClip(r.recorder,
+                PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, image.width, image.height})});
+            prDrawShape(r.recorder, prDrawGeometryRect(placed), {.brush = &brush});
+            prDrawPop(r.recorder);
             break;
         }
         case LottieLayerKind_Precomp: {
@@ -334,52 +348,51 @@ void drawProjectedLayer(LottieRender& r, const LottieComp& comp, uint32_t index,
     PrMatrix4 chain = layerChain(r, comp, index, frame);
     PrMatrix4 projection = prMatrix4Concat(&chain, &camera);
     // The content first, so that its bounds are known.
-    PrDrawList* content = prDrawListCreate();
-    PrDrawList* outer = r.list;
+    PrDrawRecorder* outer = pictureBegin(r);
     PrAffine2 outerRoot = r.toRoot;
     PrAffine2 flat = prAffine2Identity();
     prAffine2FromMatrix4(&chain, &flat);
-    r.list = content;
     r.toRoot = prAffine2Concat(flat, r.toRoot);
     const PrDrawFilter* filter = lottieLayerFilter(r, layer, frame);
     if (filter != nullptr) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.filter = filter;
-        prDrawListPushGroup(r.list, &group);
+        prDrawPushLayer(r.recorder, &group);
     }
     drawContent(r, layer, frame);
     if (filter != nullptr)
-        prDrawListPopGroup(r.list);
+        prDrawPop(r.recorder);
     prDrawFilterRelease(filter);
-    r.list = outer;
+    const PrDrawPicture* content = pictureEnd(r, outer);
     r.toRoot = outerRoot;
     bool clipped = layer.kind == LottieLayerKind_Precomp;
-    PrRect bounds = prDrawListBounds(content);
+    PrDrawPictureFacts facts = prDrawPictureFacts(content);
+    PrRect bounds = facts.bounds;
     // Content that covers its whole plane, as an unbounded operator does, covers the composition.
-    if (!(prF32IsFinite(bounds.left) && prF32IsFinite(bounds.top) && prF32IsFinite(bounds.right) &&
-            prF32IsFinite(bounds.bottom)))
+    if (facts.unbounded)
         bounds = clipped ? PrRect{0, 0, layer.width, layer.height} : PrRect{0, 0, comp.width, comp.height};
     if (clipped)
         bounds = prRectIntersect(bounds, PrRect{0, 0, layer.width, layer.height});
     if (!prRectIsEmpty(bounds)) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.bounds = bounds;
         group.opacity = opacity;
         group.projection = &projection;
-        prDrawListPushGroup(r.list, &group);
+        prDrawPushLayer(r.recorder, &group);
         if (clipped)
-            prDrawListPushClipRect(r.list, PrRect{0, 0, layer.width, layer.height}, PrDrawEdges_Antialiased);
+            prDrawPushClip(r.recorder,
+                PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, layer.width, layer.height})});
         MaskPush masked = layer.maskCount > 0 ? pushMasks(r, layer, frame, bounds) : MaskPush_None;
-        prDrawListEmbed(r.list, content, PrDVec2{0, 0});
+        prDrawEmbed(r.recorder, content, PrDVec2{0, 0});
         if (masked == MaskPush_Clip)
-            prDrawListPopClip(r.list);
+            prDrawPop(r.recorder);
         else if (masked == MaskPush_Group)
-            prDrawListPopGroup(r.list);
+            prDrawPop(r.recorder);
         if (clipped)
-            prDrawListPopClip(r.list);
-        prDrawListPopGroup(r.list);
+            prDrawPop(r.recorder);
+        prDrawPop(r.recorder);
     }
-    prDrawListRelease(content);
+    prDrawPictureRelease(content);
 }
 
 void drawLayer(LottieRender& r, uint32_t compIndex, uint32_t index, double frame, const PrMatrix4* PR_NULLABLE camera) {
@@ -395,21 +408,17 @@ void drawLayer(LottieRender& r, uint32_t compIndex, uint32_t index, double frame
         return;
 
     PrDrawMask mask{};
-    PrDrawList* matte = nullptr;
+    const PrDrawPicture* matte = nullptr;
     if (layer.matte != LottieMatte_None && layer.matteLayer != kLottieNone) {
-        matte = matteList(r, compIndex, layer.matteLayer, frame, camera);
-        PrRect area = visibleArea(r, prAffine2Identity());
-        PrDrawSource source = prDrawSourceList(matte, area);
-        PrDrawBrush brush = prDrawBrushImage(source, area, PrDrawSampling_Linear);
-        mask = prDrawMaskDefault(&brush);
+        matte = mattePicture(r, compIndex, layer.matteLayer, frame, camera);
         bool luma = layer.matte == LottieMatte_Luma || layer.matte == LottieMatte_LumaInverted;
-        mask.mode = luma ? PrDrawMaskMode_Luminance : PrDrawMaskMode_Alpha;
-        mask.space = PrColorSpace_Srgb;
+        mask = pictureMask(matte, visibleArea(r, prAffine2Identity()),
+            luma ? PrDrawMaskMode_Luminance : PrDrawMaskMode_Alpha);
         mask.invert = layer.matte == LottieMatte_AlphaInverted || layer.matte == LottieMatte_LumaInverted;
     }
     bool blended = layer.blend != PrDrawBlendMode_Normal || layer.additive || layer.matte != LottieMatte_None;
     if (blended) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.blendMode = layer.blend;
         group.composite = layer.additive ? PrDrawComposite_PlusLighter : PrDrawComposite_SourceOver;
         group.mask = layer.matte != LottieMatte_None ? &mask : nullptr;
@@ -418,25 +427,25 @@ void drawLayer(LottieRender& r, uint32_t compIndex, uint32_t index, double frame
             group.opacity = mask.invert ? 1 : 0;
         if (matte == nullptr)
             group.mask = nullptr;
-        prDrawListPushGroup(r.list, &group);
+        prDrawPushLayer(r.recorder, &group);
     }
     if (camera != nullptr && layer.threeD) {
         drawProjectedLayer(r, comp, index, frame, opacity, *camera);
         if (blended)
-            prDrawListPopGroup(r.list);
-        prDrawListRelease(matte);
+            prDrawPop(r.recorder);
+        prDrawPictureRelease(matte);
         return;
     }
     PrAffine2 matrix = layerMatrix(r, comp, index, frame);
-    prDrawListPushTransformAffine2(r.list, matrix);
+    prDrawPushTransform(r.recorder, PrDrawTransform{.affine = prDAffine2FromAffine2(matrix)});
     if (opacity < 1) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.opacity = opacity;
-        prDrawListPushGroup(r.list, &group);
+        prDrawPushLayer(r.recorder, &group);
     }
     bool clipped = layer.kind == LottieLayerKind_Precomp;
     if (clipped)
-        prDrawListPushClipRect(r.list, PrRect{0, 0, layer.width, layer.height}, PrDrawEdges_Antialiased);
+        prDrawPushClip(r.recorder, PrDrawClip{.geometry = prDrawGeometryRect(PrRect{0, 0, layer.width, layer.height})});
     MaskPush masked = MaskPush_None;
     if (layer.maskCount > 0) {
         // The visible area in the layer's space, which is where the masks' fills start from.
@@ -445,37 +454,37 @@ void drawLayer(LottieRender& r, uint32_t compIndex, uint32_t index, double frame
     // Effects filter the content before the masks and clips cut it, which is the order that SVG uses.
     const PrDrawFilter* filter = lottieLayerFilter(r, layer, frame);
     if (filter != nullptr) {
-        PrDrawGroup group = prDrawGroupDefault();
+        PrDrawLayer group = prDrawLayerDefault();
         group.filter = filter;
-        prDrawListPushGroup(r.list, &group);
+        prDrawPushLayer(r.recorder, &group);
     }
     PrAffine2 outer = r.toRoot;
     r.toRoot = prAffine2Concat(matrix, r.toRoot);
     drawContent(r, layer, frame);
     r.toRoot = outer;
     if (filter != nullptr)
-        prDrawListPopGroup(r.list);
+        prDrawPop(r.recorder);
     prDrawFilterRelease(filter);
     if (masked == MaskPush_Clip)
-        prDrawListPopClip(r.list);
+        prDrawPop(r.recorder);
     else if (masked == MaskPush_Group)
-        prDrawListPopGroup(r.list);
+        prDrawPop(r.recorder);
     if (clipped)
-        prDrawListPopClip(r.list);
+        prDrawPop(r.recorder);
     if (opacity < 1)
-        prDrawListPopGroup(r.list);
-    prDrawListPopTransform(r.list);
+        prDrawPop(r.recorder);
+    prDrawPop(r.recorder);
     if (blended)
-        prDrawListPopGroup(r.list);
-    prDrawListRelease(matte);
+        prDrawPop(r.recorder);
+    prDrawPictureRelease(matte);
 }
 
 } // namespace
 
-void lottieRenderInit(LottieRender& r, const LottieAnimation& a, PrDrawList* list) {
+void lottieRenderInit(LottieRender& r, const LottieAnimation& a, PrDrawRecorder* recorder) {
     r = LottieRender{};
     r.a = &a;
-    r.list = list;
+    r.recorder = recorder;
     r.toRoot = prAffine2Identity();
     r.path = prPathCreate();
 }
@@ -497,6 +506,9 @@ void lottieRenderReset(LottieRender& r) {
     r.stops.reset();
     r.dashes.reset();
     r.comps.reset();
+    for (PrDrawRecorder* recorder : r.recorders)
+        prDrawRecorderDestroy(recorder);
+    r.recorders.reset();
 }
 
 void lottieDrawComp(LottieRender& r, uint32_t comp, double frame, PrVec2 extent) {

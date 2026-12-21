@@ -145,6 +145,11 @@ bool prRectIsEmpty(PrRect rect) {
     return !(rect.right > rect.left && rect.bottom > rect.top);
 }
 
+bool prRectIsFinite(PrRect rect) {
+    return prF32IsFinite(rect.left) && prF32IsFinite(rect.top) && prF32IsFinite(rect.right) &&
+        prF32IsFinite(rect.bottom);
+}
+
 bool prRectContains(PrRect rect, PrVec2 point) {
     return point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom;
 }
@@ -197,6 +202,10 @@ PrRect prRectIntersect(PrRect a, PrRect b) {
     };
 }
 
+PrRect prRectOutset(PrRect rect, float by) {
+    return PrRect{rect.left - by, rect.top - by, rect.right + by, rect.bottom + by};
+}
+
 bool prRectIsOnPixels(PrRect rect) {
     float edges[4] = {rect.left, rect.top, rect.right, rect.bottom};
     for (float e : edges) {
@@ -216,6 +225,10 @@ uint32_t prIRectWidth(PrIRect rect) {
 
 uint32_t prIRectHeight(PrIRect rect) {
     return rect.bottom > rect.top ? uint32_t(rect.bottom - rect.top) : 0;
+}
+
+uint64_t prIRectArea(PrIRect rect) {
+    return uint64_t(prIRectWidth(rect)) * prIRectHeight(rect);
 }
 
 PrIRect prIRectRoundOut(PrRect rect) {
@@ -255,6 +268,14 @@ PrIRect prIRectAt(PrIVec2 origin, PrUVec2 extent) {
     return PrIRect{origin.x, origin.y, origin.x + int32_t(extent.x), origin.y + int32_t(extent.y)};
 }
 
+PrIRect prIRectOffset(PrIRect rect, PrIVec2 offset) {
+    return PrIRect{rect.left + offset.x, rect.top + offset.y, rect.right + offset.x, rect.bottom + offset.y};
+}
+
+bool prIRectEquals(PrIRect a, PrIRect b) {
+    return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+}
+
 PrIRect prIRectUnion(PrIRect a, PrIRect b) {
     if (prIRectIsEmpty(a))
         return b;
@@ -271,6 +292,10 @@ PrIRect prIRectIntersect(PrIRect a, PrIRect b) {
         a.left > b.left ? a.left : b.left, a.top > b.top ? a.top : b.top,
         a.right < b.right ? a.right : b.right, a.bottom < b.bottom ? a.bottom : b.bottom,
     };
+}
+
+bool prIRectOverlaps(PrIRect a, PrIRect b) {
+    return !prIRectIsEmpty(prIRectIntersect(a, b));
 }
 
 PrIRect prIRectOutset(PrIRect rect, int32_t by) {
@@ -349,10 +374,13 @@ PrCornerRect prCornerRectFit(PrCornerRect shape) {
     factor = sideFactor(factor, height, c[PrRectCorner_TopRight].radii.y, c[PrRectCorner_BottomRight].radii.y);
     if (!(factor > 0))
         factor = 0;
-    for (PrCorner& corner : shape.corners)
+    bool concave = false;
+    for (PrCorner& corner : shape.corners) {
         corner.radii = corner.radii * factor;
+        concave = concave || corner.shape < 0;
+    }
 
-    if (concaveOverlap(rect, c, 1)) {
+    if (concave && concaveOverlap(rect, c, 1)) {
         float low = 0;
         float high = 1;
         for (uint32_t step = 0; step < kConcaveSearchSteps; ++step) {

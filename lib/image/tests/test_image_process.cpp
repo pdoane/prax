@@ -153,6 +153,29 @@ TEST_CASE("a blur in mirror mode reads the pixels mirrored across the edge, the 
         CHECK(v == doctest::Approx(0.5f));
 }
 
+TEST_CASE("a blur keeps its center, whether its boxes are of odd or even width") {
+    // Sigma 3 blurs by boxes of even width, and 2.5 by boxes of odd width. Each spreads a point symmetrically about it.
+    const float sigmas[] = {2.5f, 3.0f, 3.2f, 8.0f};
+    for (float sigma : sigmas) {
+        CAPTURE(sigma);
+        Array<float> line(81, 0.0f);
+        line[40] = 1;
+        PrPixels pixels{reinterpret_cast<uint8_t*>(line.data()), 81 * sizeof(float), {81, 1}};
+        prImageBlur(pixels, PrPixelFormat_RF32, PrVec2{sigma, 0}, PrImageEdgeMode_None);
+        float sum = 0;
+        float moment = 0;
+        for (uint32_t i = 0; i < 81; ++i) {
+            sum += line[i];
+            moment += line[i] * (float(i) - 40);
+        }
+        CHECK(sum == doctest::Approx(1.0f));
+        CHECK(moment > -1e-4f);
+        CHECK(moment < 1e-4f);
+        for (uint32_t k = 1; k < 40; ++k)
+            CHECK(line[40 - k] == doctest::Approx(line[40 + k]).epsilon(1e-5));
+    }
+}
+
 TEST_CASE("a mip level is the rounded mean of each block, repeating the last row or column") {
     const uint8_t above[3 * 4] = {0, 10, 20, 255, 100, 30, 40, 255, 200, 50, 60, 255};
     uint8_t level[4] = {};

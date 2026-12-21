@@ -123,50 +123,21 @@ struct Painted {
     bool turned;                    // true if drawn under a quarter turn
 };
 
-// Appends the glyphs that `list` draws under `transform`, including through the lists it embeds.
-void appendPainted(const PrDrawList* list, PrDAffine2 transform, Array<Painted>& out) {
-    Array<PrDAffine2> stack;
-    stack.push(transform);
-    const PrDrawCommand* commands = prDrawListCommands(list);
-    for (uint32_t i = 0; i < prDrawListCommandCount(list); ++i) {
-        const PrDrawCommand& command = commands[i];
-        const PrDAffine2& t = stack.last();
-        switch (command.kind) {
-            case PrDrawCommandKind_Embed: appendPainted(command.embed.list, t, out); break;
-            case PrDrawCommandKind_PushTransformAffine2: {
-                const PrDAffine2& m = command.affine;
-                stack.push(PrDAffine2{
-                    t.a * m.a + t.c * m.b, t.b * m.a + t.d * m.b, t.a * m.c + t.c * m.d,
-                    t.b * m.c + t.d * m.d, t.a * m.e + t.c * m.f + t.e,
-                    t.b * m.e + t.d * m.f + t.f,
-                });
-                break;
-            }
-            case PrDrawCommandKind_PopTransform: stack.pop(); break;
-            case PrDrawCommandKind_Glyphs:
-                for (uint32_t g = 0; g < command.glyphs->glyphCount; ++g) {
-                    PrVec2 p = command.glyphs->glyphs[g].position;
-                    double x = double(p.x);
-                    double y = double(p.y);
-                    out.push(Painted{
-                        command.glyphs->glyphs[g].id, t.a * x + t.c * y + t.e,
-                        t.b * x + t.d * y + t.f,
-                        t.b != 0,
-                    });
-                }
-                break;
-            default: break;
-        }
-    }
-}
-
-// Returns the glyphs that the tree paints, in the order it paints them.
+// Returns the glyphs that the tree paints, in the order it paints them, through the pictures that it plays.
 Array<Painted> painted(PrLayoutTree* tree) {
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(tree, list);
+    Painting painting = paintTree(tree);
     Array<Painted> out;
-    appendPainted(list, PrDAffine2{1, 0, 0, 1, 0, 0}, out);
-    prDrawListRelease(list);
+    harnessWalkPicture(painting.picture, [&](PrDrawItem item, const PrDrawPlace& space) {
+        if (prDrawItemKind(item) != PrDrawItemKind_Glyphs)
+            return;
+        const PrFontGlyphRun& run = prDrawItemGlyphs(item)->run;
+        const PrDAffine2& t = space.transform;
+        for (uint32_t g = 0; g < run.glyphCount; ++g) {
+            double x = double(run.glyphs[g].position.x);
+            double y = double(run.glyphs[g].position.y);
+            out.push(Painted{run.glyphs[g].id, t.a * x + t.c * y + t.e, t.b * x + t.d * y + t.f, t.b != 0});
+        }
+    });
     return out;
 }
 

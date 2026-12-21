@@ -57,6 +57,7 @@ PathStore* own(Path* path) {
     PathStore* store = path->store;
     if (store->references.load() == 1) {
         store->id.storeRelaxed(0);
+        store->tightState.storeRelaxed(TightBounds_Unknown);
         return store;
     }
     PathStore* copy = createStore();
@@ -405,6 +406,44 @@ PrRectCorner cornerAt(PrRect rect, PrVec2 point, float noise) {
     return left ? PrRectCorner_BottomLeft : PrRectCorner_BottomRight;
 }
 
+// The tight bounds of a store's contents: its points' bounds, but of the curves' extremes in place of their control
+// points.
+PrRect measureTightBounds(const PathStore* store) {
+    if (store->points.count == 0)
+        return PrRect{0, 0, 0, 0};
+    const PrPathVerb* verbs = store->verbs.data;
+    const PrVec2* points = store->points.data;
+    PrRect bounds{points[0].x, points[0].y, points[0].x, points[0].y};
+    PrVec2 current = points[0];
+    uint32_t next = 0;
+    for (uint32_t i = 0; i < store->verbs.count; ++i) {
+        switch (verbs[i]) {
+            case PrPathVerb_Move:
+            case PrPathVerb_Line:
+                current = points[next++];
+                include(bounds, current);
+                break;
+            case PrPathVerb_Quad:
+                include(bounds, points[next + 1]);
+                includeQuadExtremes(bounds, current, points[next], points[next + 1]);
+                current = points[next + 1];
+                next += 2;
+                break;
+            case PrPathVerb_Cubic: {
+                PrVec2 cubic[4] = {current, points[next], points[next + 1], points[next + 2]};
+                include(bounds, cubic[3]);
+                includeCubicExtremes(bounds, cubic);
+                current = cubic[3];
+                next += 3;
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    return bounds;
+}
+
 } // namespace
 
 bool pathIsShared(const PrPath* path) {
@@ -438,6 +477,7 @@ void prPathDestroy(PrPath* PR_NULLABLE path) {
 void prPathClear(PrPath* path) {
     if (path->store->references.load() == 1) {
         path->store->id.storeRelaxed(0);
+        path->store->tightState.storeRelaxed(TightBounds_Unknown);
         path->store->verbs.clear();
         path->store->points.clear();
     } else {
@@ -688,40 +728,16 @@ PrRect prPathBounds(const PrPath* path) {
 }
 
 PrRect prPathTightBounds(const PrPath* path) {
-    const PathStore* store = path->store;
-    if (store->points.count == 0)
-        return PrRect{0, 0, 0, 0};
-    const PrPathVerb* verbs = store->verbs.data;
-    const PrVec2* points = store->points.data;
-    PrRect bounds{points[0].x, points[0].y, points[0].x, points[0].y};
-    PrVec2 current = points[0];
-    uint32_t next = 0;
-    for (uint32_t i = 0; i < store->verbs.count; ++i) {
-        switch (verbs[i]) {
-            case PrPathVerb_Move:
-            case PrPathVerb_Line:
-                current = points[next++];
-                include(bounds, current);
-                break;
-            case PrPathVerb_Quad:
-                include(bounds, points[next + 1]);
-                includeQuadExtremes(bounds, current, points[next], points[next + 1]);
-                current = points[next + 1];
-                next += 2;
-                break;
-            case PrPathVerb_Cubic: {
-                PrVec2 cubic[4] = {current, points[next], points[next + 1], points[next + 2]};
-                include(bounds, cubic[3]);
-                includeCubicExtremes(bounds, cubic);
-                current = cubic[3];
-                next += 3;
-                break;
-            }
-            default:
-                break;
-        }
-    }
-    return bounds;
+    // Measured once for the contents, by the first reader, who publishes them for the readers after it.
+    PathStore* store = path->store;
+    if (store->tightState.load() == TightBounds_Known)
+        return store->tight;
+    uint32_t expected = TightBounds_Unknown;
+    if (!store->tightState.cas(expected, TightBounds_Measuring))
+        return measureTightBounds(store);
+    store->tight = measureTightBounds(store);
+    store->tightState.store(TightBounds_Known);
+    return store->tight;
 }
 
 bool prPathContains(const PrPath* path, PrVec2 point, PrPathFillRule rule) {

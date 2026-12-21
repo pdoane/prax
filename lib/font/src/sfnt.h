@@ -142,6 +142,11 @@ bool sfntCmapOpen(const Sfnt& sfnt, uint16_t platform, uint16_t encoding, SfntCm
 // Returns the glyph that the subtable maps the code point, or its own code, to, or 0 for none.
 uint32_t sfntCmapGlyph(const SfntCmap& cmap, uint32_t codePoint);
 
+// Calls `fn` with each code point that the subtable maps to a glyph other than 0, and that glyph, in increasing order
+// of code point, until `fn` returns false. Each is the glyph that sfntCmapGlyph returns for the code point.
+void sfntCmapEach(const SfntCmap& cmap, bool (*fn)(void* PR_NULLABLE context, uint32_t codePoint, uint32_t glyph),
+    void* PR_NULLABLE context);
+
 // The Unicode Variation Sequences subtable of the cmap table (format 14), which maps a base character and a variation
 // selector to a glyph. The subtable was checked whole when it was opened, so a lookup reads only sorted, bounded
 // records. Reading one changes nothing, so any number of threads may read it at once.

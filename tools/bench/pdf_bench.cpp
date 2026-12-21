@@ -20,7 +20,7 @@
 
 #include "pr/blob.h"
 #include "pr/compress_select.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/file.h"
 #include "pr/font_select.h"
 #include "pr/font_set.h"
@@ -103,13 +103,15 @@ HarnessCounters spend(Run run) {
     return harnessSpent(before, harnessCounters());
 }
 
-// Draws the page at `index` into a list, which it releases.
+// Records the page at `index` into a picture, which it releases.
 void drawPage(const Bench& bench, const PrPdfDocument* document, uint32_t index) {
-    PrDrawList* list = prDrawListCreate();
+    PrDrawRecorder* recorder = prDrawRecorderCreate();
+    prDrawRecorderBegin(recorder);
     PrPdfDrawOptions options = prPdfDrawOptionsDefault();
     options.codec = bench.images;
-    prPdfPageDraw(document, index, &options, list);
-    prDrawListRelease(list);
+    prPdfPageDraw(document, index, &options, recorder);
+    prDrawPictureRelease(prDrawRecorderFinish(recorder));
+    prDrawRecorderDestroy(recorder);
 }
 
 // The document of a file, and the file.

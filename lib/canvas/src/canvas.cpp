@@ -6,13 +6,14 @@
 
 #include "pr/alloc.h"
 #include "pr/assert.h"
-#include "pr/atomic.h"
 #include "pr/color_space.h"
 #include "pr/count_of.h"
 #include "pr/css.h"
 #include "pr/draw_filter.h"
-#include "pr/draw_list.h"
+#include "pr/draw_picture.h"
 #include "pr/float.h"
+#include "pr/gpu.h"
+#include "pr/hash_index.h"
 #include "pr/layout_style.h"
 #include "pr/mem.h"
 #include "pr/path_stroke.h"
@@ -183,78 +184,103 @@ struct CanvasState {
     PrCanvasTextRendering textRendering;
 };
 
-// A context's bitmap as the renderers that draw it see it: a texture on a device, which holds what the context drew up
-// to the revision `drawn` (PrDrawGroupLayer). The context and each snapshot that shows the bitmap hold a reference to
-// it, so a list that draws the bitmap after the context is gone draws into storage that still exists.
-struct CanvasBitmap {
-    Atomic<uint32_t> references;
-    PrUVec2 extent;
-    PrPixelFormat format;
-    uint64_t drawn;                             // read and raised atomically (PrDrawGroupLayer)
-    PrGpuDevice* device;
-    PrGpuTexture texture;
+// What a context draws its bitmap into: the texture on the device of the renderer that presents it, or the pixels in
+// memory that a CPU renderer draws.
+enum {
+    CanvasTarget_Device,
+    CanvasTarget_Memory,
+    CanvasTarget_Count,
+};
+typedef uint8_t CanvasTarget;
+
+// An image that the context's pictures draw: a source that the texture caches realize, or pixels that putImageData
+// wrote. The pictures draw `texture`, which the context makes hold the image's texture on the device of a target before
+// it draws into that target, so that one picture draws on either.
+struct CanvasImage {
+    const PrTextureSource* PR_NULLABLE source;      // the image holds a reference; null for written pixels
+    uint8_t* PR_NULLABLE texels;                    // written pixels, premultiplied and encoded in the bitmap's format
+    PrUVec2 extent;                                 // of `texels`
+    PrTexture* texture;
+
+    // The image's texture on each target's device, once the target asked for it, each with a reference.
+    const PrTexture* PR_NULLABLE realized[CanvasTarget_Count];
+
+    uint32_t uses;                                  // the segments, and the pending drawing, that draw the image
+    uint64_t pending;                               // the pending drawing that last drew it (CanvasContext::serial)
 };
 
-// Drawing that is recorded and waits to be drawn into the bitmap: a frozen list, and its revision.
+// Drawing that is recorded and waits to be drawn into some target: a picture, the images that it draws, and the number
+// of operations that it holds.
 struct CanvasSegment {
-    PrDrawList* list;
-    uint64_t revision;
-};
-
-// What a context shows as of a presentation: its bitmap, and the segments that the bitmap may not hold yet. It is
-// immutable, and the painters and lists that draw it hold a reference to it.
-struct CanvasShown {
-    Atomic<uint32_t> references;
-    CanvasBitmap* bitmap;
-    RawArray<CanvasSegment> segments;
-    PrDrawSampling sampling;
+    const PrDrawPicture* picture;
+    RawArray<CanvasImage*> images;
+    uint32_t operations;
 };
 
 struct CanvasContext {
     PrCanvasSettings settings;
     const PrDomElement* PR_NULLABLE element;
 
-    // The owner's callback, and whether it was called since the last snapshot.
+    // The owner's callback, and whether it was called since the last snapshot or presentation.
     PrCanvasChangedFn PR_NULLABLE changedFn;
     void* PR_NULLABLE changedContext;
     bool notified;
 
-    // The bitmap: premultiplied extended sRGB in `format`. A bitmap of no area, past kPrCanvasBitmapMaxSize, or without
-    // a device has no pixels. `bitmap` holds the bitmap in its texture, and `pixels` holds a copy of it while
-    // `pixelsCurrent` is true.
+    // The bitmap: premultiplied encoded extended sRGB in `format`. A bitmap of no area, past kPrCanvasBitmapMaxSize, or
+    // without a renderer has no pixels, and no texture.
     PrUVec2 extent;
     PrPixelFormat format;
-    uint8_t* PR_NULLABLE pixels;
     bool originClean;
     uint64_t version;                            // raised by every change to what the bitmap shows
     const PrTextureSource* PR_NULLABLE snapshot; // the pixels as an image, until they next change
 
-    CanvasBitmap* PR_NULLABLE bitmap;
-    PrGpuDevice* PR_NULLABLE device;
-    PrTextureCache* PR_NULLABLE textures;       // the cache on `device` that realizes the images that the context draws
-    bool pixelsCurrent;
-
-    // The renderer that presents the context, on `device`, which draws the segments into the bitmap when its pixels are
-    // read or written. The frame that it prepares holds the list that it drew until the next draw.
+    // The device target: the renderer that presents the context, its device and cache, the bitmap's texture there and
+    // the texture that pages draw it as, and the frame that draws into it, which names `drawing` until it is prepared
+    // again.
     PrDrawRenderer* PR_NULLABLE renderer;
+    PrGpuDevice* PR_NULLABLE device;
+    PrTextureCache* PR_NULLABLE textures;       // realizes the images that the context draws on `device`
+    PrGpuTexture texture;
+    PrTexture* PR_NULLABLE bitmap;
     PrDrawFrame* PR_NULLABLE frame;
-    PrDrawList* PR_NULLABLE drawnList;
-    PrGpuTexture scratch;                       // a 1x1 target for the frame, which nothing shows
+    const PrDrawPicture* PR_NULLABLE drawing;
 
-    // The drawing that is recorded and not yet a segment, the clips that it holds open (the ids of the areas of a
-    // clipping region, outermost first), the segments that the bitmap may not hold yet, and the last revision given.
-    PrDrawList* pending;
-    bool recorded;                              // `pending` holds a draw
-    RawArray<CanvasSegment> segments;
-    uint64_t revision;
+    // The memory target: the CPU renderer that draws the bitmap's pixels, its device and the cache there, or none, and
+    // the pixels, once a read or the CPU drew them. While `inMemory` is set, the pixels are what the bitmap holds, and
+    // the device's texture is uploaded from them when it is presented, which `uploaded` says it was since they changed.
+    PrDrawRenderer* PR_NULLABLE rasterizer;
+    PrGpuDevice* PR_NULLABLE rasterizerDevice;
+    PrTextureCache* PR_NULLABLE rasterizerTextures;
+    uint8_t* PR_NULLABLE pixels;
+    bool inMemory;
+    bool uploaded;
+
+    // The drawing that is recorded and not yet a segment, the images that it draws, its operations, and the clips that
+    // it holds open (the ids of the areas of a clipping region, outermost first).
+    PrDrawRecorder* recorder;                  // has begun the pending picture
+    bool recorded;                             // the pending picture holds a draw
+    RawArray<CanvasImage*> pendingImages;
+    uint32_t pendingOperations;
+    uint64_t serial;                            // raised by each commit of the pending drawing
     RawArray<uint64_t> openClips;
     uint64_t nextClipId;
+
+    // The segments that some target may not hold yet, or that a read may yet replay: those since the last one that
+    // covers the bitmap whole, past those that every target holds. `drawn` counts those that each target holds, and
+    // `operations` their operations.
+    RawArray<CanvasSegment> segments;
+    uint32_t drawn[CanvasTarget_Count];
+    uint32_t operations;
+
+    // The images that the segments and the pending drawing draw, and those of sources by the source.
+    RawArray<CanvasImage*> images;
+    KeyIndex imageIndex;
 
     CanvasState state;
     RawArray<CanvasState> saved;                // the drawing state stack, oldest first
     CanvasPath path;                            // the current default path, in the bitmap's space
 
-    RawArray<float> dashes;                        // scratch: the dash list as floats
+    RawArray<float> dashes;                     // scratch: the dash list as floats
 
     // The owner's source of what text is set with, the initial font, which holds a reference, and text set for the last
     // call that drew or measured it.
@@ -263,6 +289,11 @@ struct CanvasContext {
     CanvasFont* defaultFont;
     CanvasText text;
 };
+
+// The most segments, and the most operations, that a context on a GPU device keeps for a read to replay. Past either,
+// the context draws in memory.
+constexpr uint32_t kMaxSegments = 256;
+constexpr uint32_t kMaxOperations = 16384;
 
 PrAffine2 affineOf(PrDAffine2 transform) {
     return prAffine2FromDAffine2(transform);
@@ -447,17 +478,22 @@ size_t strideOf(const CanvasContext* c) {
     return size_t(c->extent.x) * prPixelFormatSize(c->format);
 }
 
-PrPixels pixelsOf(const CanvasContext* c) {
-    return PrPixels{c->pixels, strideOf(c), c->extent};
+PrRect bitmapRect(const CanvasContext* c) {
+    return PrRect{0, 0, float(c->extent.x), float(c->extent.y)};
 }
 
-// Records that what the bitmap shows may have changed, and tells the owner the first time after a snapshot.
-void touched(CanvasContext* c) {
-    ++c->version;
+// Tells the owner that the bitmap should be presented, the first time after a snapshot or a presentation.
+void notify(CanvasContext* c) {
     if (c->notified || c->changedFn == nullptr)
         return;
     c->notified = true;
     c->changedFn(c->changedContext);
+}
+
+// Records that what the bitmap shows may have changed.
+void touched(CanvasContext* c) {
+    ++c->version;
+    notify(c);
 }
 
 // Records that the bitmap's pixels changed (touched), which makes the snapshot stale.
@@ -467,275 +503,429 @@ void changed(CanvasContext* c) {
     c->snapshot = nullptr;
 }
 
-// Makes every pixel of a bitmap without alpha opaque, as if what was drawn had been drawn over opaque black.
-void makeOpaque(CanvasContext* c) {
-    uint32_t count = c->extent.x * c->extent.y;
-    if (holdsBytes(c)) {
-        for (uint32_t i = 0; i < count; ++i)
-            c->pixels[i * 4 + 3] = 255;
+// Makes the bitmap's texture hold its GPU texture afresh, which a consumer that kept what it made from the texels reads
+// as a change (PrTextureView::changes), once its pixels change on the device.
+void bitmapChanged(CanvasContext* c) {
+    PrTextureView view = prTextureViewWhole(c->device, c->texture, PrTextureAlpha_Premultiplied);
+    prTextureSet(c->bitmap, c->device, &view, 0);
+}
+
+// Returns the device and the texture cache of a target.
+PrGpuDevice* PR_NULLABLE deviceOf(const CanvasContext* c, CanvasTarget target) {
+    return target == CanvasTarget_Memory ? c->rasterizerDevice : c->device;
+}
+
+PrTextureCache* PR_NULLABLE texturesOf(const CanvasContext* c, CanvasTarget target) {
+    return target == CanvasTarget_Memory ? c->rasterizerTextures : c->textures;
+}
+
+// --- Images ---
+
+uint64_t imageKey(const CanvasImage* image) {
+    return uint64_t(reinterpret_cast<uintptr_t>(image->source));
+}
+
+void imageFree(CanvasImage* image) {
+    // The texture may outlive the image in what a renderer keeps, so it lets go of the texture on the target's device.
+    PrTextureView none{};
+    prTextureSet(image->texture, nullptr, &none, 0);
+    prTextureRelease(image->texture);
+    for (const PrTexture* realized : image->realized)
+        prTextureRelease(realized);
+    prTextureSourceRelease(image->source);
+    prMemoryFree(image->texels);
+    prMemoryFree(image);
+}
+
+// Makes an image that draws nothing yet, which the pending drawing draws.
+CanvasImage* imageCreate(CanvasContext* c) {
+    CanvasImage* image = allocZeroed<CanvasImage>();
+    PrTextureView none{};
+    image->texture = prTextureCreate(nullptr, &none, 0);
+    c->images.push(image);
+    return image;
+}
+
+// Records that the pending drawing draws `image`.
+void imageUse(CanvasContext* c, CanvasImage* image) {
+    if (image->pending == c->serial)
         return;
+    image->pending = c->serial;
+    ++image->uses;
+    c->pendingImages.push(image);
+}
+
+// Drops the uses of `used`, and frees the images that nothing draws any longer.
+void imagesRelease(CanvasContext* c, RawArray<CanvasImage*>* used) {
+    bool unused = false;
+    for (CanvasImage* image : *used)
+        unused |= --image->uses == 0;
+    used->reset();
+    if (!unused)
+        return;
+    uint32_t kept = 0;
+    for (CanvasImage* image : c->images) {
+        if (image->uses == 0)
+            imageFree(image);
+        else
+            c->images.data[kept++] = image;
     }
-    PrFloat16* halves = reinterpret_cast<PrFloat16*>(c->pixels);
-    for (uint32_t i = 0; i < count; ++i)
-        halves[i * 4 + 3] = prFloat16FromFloat(1);
+    c->images.count = kept;
+    c->imageIndex.clear();
+    for (uint32_t at = 0; at < kept; ++at) {
+        if (c->images.data[at]->source != nullptr)
+            c->imageIndex.insert(imageKey(c->images.data[at]), at);
+    }
 }
 
-// Returns the color that a bitmap starts as: transparent black, or opaque black for a bitmap without alpha.
-PrColor clearColorOf(const CanvasContext* c) {
-    return PrColor{0, 0, 0, c->settings.alpha ? 0.0f : 1.0f};
+// Makes the texture of an image on the device of `target`, unless it has one that holds what the image needs: a
+// source's from the target's cache, which waits for it in memory, or written pixels uploaded. Returns false if the
+// image has not arrived on the device.
+bool realize(CanvasContext* c, CanvasImage* image, CanvasTarget target) {
+    const PrTexture* PR_NULLABLE& realized = image->realized[target];
+    if (image->source == nullptr) {
+        if (realized != nullptr)
+            return true;
+        PrGpuDevice* device = deviceOf(c, target);
+        PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(c->format), image->extent,
+            PrGpuTextureUsageFlag_Sampled);
+        desc.name = "canvas pixels";
+        PrGpuTexture texture{};
+        if (prGpuTextureCreate(device, &desc, &texture) != PrStatus_Ok)
+            return true;
+        size_t stride = size_t(image->extent.x) * prPixelFormatSize(c->format);
+        prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{image->texels, stride, image->extent});
+        PrTextureView view = prTextureViewWhole(device, texture, PrTextureAlpha_Premultiplied);
+        realized = prTextureCreate(device, &view, 0);
+        prGpuTextureRelease(device, texture);
+        return true;
+    }
+    PrTextureCache* textures = texturesOf(c, target);
+    if (textures == nullptr)
+        return true;
+    const PrTexture* texture = nullptr;
+    PrTextureCacheAsk ask = prTextureCacheAskEncoded(0);
+    PrTextureCacheState state;
+    if (target == CanvasTarget_Memory)
+        state = prTextureCacheWait(textures, image->source, ask, &texture);
+    else
+        state = prTextureCacheRealize(textures, image->source, ask, &texture);
+    prTextureRelease(realized);
+    realized = texture;
+    return state != PrTextureCacheState_Pending;
 }
 
-void bitmapRelease(CanvasBitmap* PR_NULLABLE bitmap) {
-    if (bitmap == nullptr || bitmap->references.fetchSub(1) != 1)
+// Makes the texture that pictures draw an image with hold the image's texture on the device of `target`, animating as
+// it does.
+void imageShow(const CanvasContext* c, CanvasImage* image, CanvasTarget target) {
+    PrTextureView view{};
+    PrTextureFlags flags = 0;
+    if (image->realized[target] != nullptr) {
+        prTextureView(image->realized[target], &view);
+        flags = prTextureFlags(image->realized[target]);
+    }
+    prTextureSet(image->texture, view.texture.id != 0 ? deviceOf(c, target) : nullptr, &view, flags);
+}
+
+// Returns the image of `source`, which the pending drawing then draws. The device's cache starts to realize a new image
+// at once, so that it may have arrived by the time the bitmap is drawn there.
+CanvasImage* imageOf(CanvasContext* c, const PrTextureSource* source) {
+    uint64_t key = uint64_t(reinterpret_cast<uintptr_t>(source));
+    uint32_t at = c->imageIndex.find(key, [&](uint32_t i) { return imageKey(c->images.data[i]); });
+    CanvasImage* image = at != kHashMissing ? c->images.data[at] : nullptr;
+    if (image == nullptr) {
+        image = imageCreate(c);
+        prTextureSourceRetain(source);
+        image->source = source;
+        c->imageIndex.insert(key, c->images.count - 1);
+        if (!c->inMemory)
+            realize(c, image, CanvasTarget_Device);
+    }
+    imageUse(c, image);
+    return image;
+}
+
+// --- Segments ---
+
+// Begins the pending drawing, empty.
+void beginPending(CanvasContext* c) {
+    prDrawRecorderBegin(c->recorder);
+    c->recorded = false;
+    c->pendingOperations = 0;
+    c->openClips.clear();
+}
+
+// Drops the first `count` segments.
+void dropSegments(CanvasContext* c, uint32_t count) {
+    if (count == 0)
         return;
-    prGpuTextureRelease(bitmap->device, bitmap->texture);
-    prMemoryFree(bitmap);
-}
-
-void segmentsReset(RawArray<CanvasSegment>* segments) {
-    for (uint32_t i = 0; i < segments->count; ++i)
-        prDrawListRelease(segments->data[i].list);
-    segments->reset();
-}
-
-void shownRelease(void* PR_NULLABLE data) {
-    CanvasShown* shown = static_cast<CanvasShown*>(data);
-    if (shown == nullptr || shown->references.fetchSub(1) != 1)
-        return;
-    bitmapRelease(shown->bitmap);
-    segmentsReset(&shown->segments);
-    prMemoryFree(shown);
-}
-
-void shownRetain(void* PR_NULLABLE data) {
-    static_cast<CanvasShown*>(data)->references.fetchAdd(1);
+    for (uint32_t i = 0; i < count; ++i) {
+        CanvasSegment& segment = c->segments.data[i];
+        c->operations -= segment.operations;
+        prDrawPictureRelease(segment.picture);
+        imagesRelease(c, &segment.images);
+    }
+    c->segments.erase(0, count);
+    for (uint32_t& drawn : c->drawn)
+        drawn = drawn > count ? drawn - count : 0;
 }
 
 // Closes the clips that the pending drawing holds open.
 void closeClips(CanvasContext* c) {
     for (uint32_t i = 0; i < c->openClips.count; ++i)
-        prDrawListPopClip(c->pending);
+        prDrawPop(c->recorder);
     c->openClips.clear();
 }
 
-// Makes the pending drawing a segment of the next revision. A bitmap without alpha is drawn over opaque black at the
-// end of each, so that what it holds stays opaque.
+// Makes the pending drawing a segment. A bitmap without alpha is drawn over opaque black at the end of each, so that
+// what it holds stays opaque.
 void commit(CanvasContext* c) {
     if (!c->recorded)
         return;
     closeClips(c);
     if (!c->settings.alpha) {
-        PrRect bitmap{0, 0, float(c->extent.x), float(c->extent.y)};
+        PrDrawGeometry bitmap = prDrawGeometryRect(bitmapRect(c));
         PrDrawPaint black{.color = PrColor{0, 0, 0, 1}, .composite = PrDrawComposite_DestinationOver};
-        prDrawListRect(c->pending, bitmap, black);
+        prDrawShape(c->recorder, bitmap, black);
     }
-    prDrawListFreeze(c->pending);
-    c->segments.push(CanvasSegment{c->pending, ++c->revision});
-    c->pending = prDrawListCreate();
-    c->recorded = false;
-    c->pixelsCurrent = false;
+    c->segments.push(CanvasSegment{
+        .picture = prDrawRecorderFinish(c->recorder),
+        .images = c->pendingImages,
+        .operations = c->pendingOperations,
+    });
+    c->operations += c->pendingOperations;
+    c->pendingImages = {};
+    ++c->serial;
+    beginPending(c);
 }
 
-// Drops the segments that the bitmap holds.
-void dropDrawn(CanvasContext* c) {
-    if (c->bitmap == nullptr)
-        return;
-    // Renderers on other threads raise the revision as they claim segments (PrDrawGroupLayer).
-    uint64_t drawn = reinterpret_cast<const Atomic<uint64_t>*>(&c->bitmap->drawn)->load();
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < c->segments.count; ++i) {
-        if (c->segments.data[i].revision <= drawn)
-            prDrawListRelease(c->segments.data[i].list);
-        else
-            c->segments.data[kept++] = c->segments.data[i];
-    }
-    c->segments.count = kept;
+// Discards the pending drawing.
+void discard(CanvasContext* c) {
+    imagesRelease(c, &c->pendingImages);
+    ++c->serial;
+    beginPending(c);
 }
 
-// Returns what the context shows now, with one reference: the bitmap and the segments that it may not hold.
-CanvasShown* show(CanvasContext* c, PrDrawSampling sampling) {
-    commit(c);
-    dropDrawn(c);
-    CanvasShown* shown = allocZeroed<CanvasShown>();
-    shown->references.storeRelaxed(1);
-    shown->bitmap = c->bitmap;
-    shown->bitmap->references.fetchAdd(1);
-    shown->sampling = sampling;
-    for (uint32_t i = 0; i < c->segments.count; ++i) {
-        prDrawListRetain(c->segments.data[i].list);
-        shown->segments.push(c->segments.data[i]);
-    }
-    return shown;
+// Forgets the drawing before a draw that replaces every pixel of the bitmap: the pending drawing, and every segment,
+// which no target needs to hold or a read to replay once the draw is drawn.
+void replaceAll(CanvasContext* c) {
+    discard(c);
+    dropSegments(c, c->segments.count);
 }
 
-// Draws what `shown` shows over the rectangle from the origin to `extent`: the segments drawn into the bitmap, each
-// once, then the bitmap (PrLayoutPaintFn). The list holds `shown`.
-void paintShown(void* PR_NULLABLE context, PrVec2 extent, PrDrawList* list) {
-    CanvasShown* shown = static_cast<CanvasShown*>(context);
-    CanvasBitmap* bitmap = shown->bitmap;
-    PrVec2 size{float(bitmap->extent.x), float(bitmap->extent.y)};
-    prDrawListPushTransformAffine2(list, prAffine2Scale(PrVec2{extent.x / size.x, extent.y / size.y}));
-    uint64_t newest = shown->segments.count != 0 ? shown->segments.last().revision : 0;
-    PrDrawGroupLayer layer{
-        .texture = bitmap->texture,
-        .extent = bitmap->extent,
-        .drawn = &bitmap->drawn,
-        .revision = newest,
-        .sampling = shown->sampling,
-    };
-    PrDrawGroup group = prDrawGroupDefault();
-    group.bounds = PrRect{0, 0, size.x, size.y};
-    group.layer = &layer;
-    prDrawListPushGroup(list, &group);
-    for (uint32_t i = 0; i < shown->segments.count; ++i) {
-        PrDrawGroup segment = prDrawGroupDefault();
-        segment.revision = shown->segments.data[i].revision;
-        prDrawListPushGroup(list, &segment);
-        prDrawListEmbed(list, shown->segments.data[i].list, PrDVec2{0, 0});
-        prDrawListPopGroup(list);
+// Returns a picture that plays the segments from `first` up to `last`, with a reference. The pending drawing is empty.
+const PrDrawPicture* playOf(CanvasContext* c, uint32_t first, uint32_t last) {
+    if (last - first == 1) {
+        prDrawPictureRetain(c->segments.data[first].picture);
+        return c->segments.data[first].picture;
     }
-    prDrawListPopGroup(list);
-    prDrawListPopTransform(list);
-    shownRetain(shown);
-    prDrawListHold(list, shownRelease, shown);
+    prDrawRecorderBegin(c->recorder);
+    for (uint32_t i = first; i < last; ++i)
+        prDrawEmbed(c->recorder, c->segments.data[i].picture, PrDVec2{0, 0});
+    const PrDrawPicture* picture = prDrawRecorderFinish(c->recorder);
+    beginPending(c);
+    return picture;
 }
 
-// Draws the segments that the bitmap may not hold into it with the context's own renderer, so that the bitmap holds
-// everything that the context drew. The drawing is device work (prGpuCommandsBeginDeviceWork), which the next
-// submission runs first.
-void flush(CanvasContext* c) {
-    commit(c);
-    dropDrawn(c);
-    if (c->segments.count == 0 || c->bitmap == nullptr)
-        return;
-    if (c->renderer == nullptr)
-        return;
-    CanvasShown* shown = show(c, PrDrawSampling_Nearest);
-    PrDrawList* list = prDrawListCreate();
-    paintShown(shown, PrVec2{1, 1}, list);
-    prDrawListFreeze(list);
-    shownRelease(shown);
-    // The list's group draws into the bitmap. A GPU renderer draws the group while preparing, and a renderer that draws
-    // natively, such as the CPU renderer, draws it while rendering. So the frame also renders, into a pixel that
-    // nothing shows.
-    if (c->frame == nullptr) {
+// Draws the segments that the device's texture does not hold into it, with the renderer that presents the context, in
+// commands that it submits, up to the first that draws an image that has not arrived on the device. Returns false if
+// such a segment waits, or if the device still compiles what they draw with (PrStatus_Pending), and then they draw at a
+// later presentation.
+bool drawDevice(CanvasContext* c) {
+    uint32_t first = c->drawn[CanvasTarget_Device];
+    uint32_t last = first;
+    bool arrived = true;
+    for (; last < c->segments.count; ++last) {
+        for (CanvasImage* image : c->segments.data[last].images)
+            arrived &= realize(c, image, CanvasTarget_Device);
+        if (!arrived)
+            break;
+    }
+    if (last == first)
+        return arrived;
+    for (uint32_t i = first; i < last; ++i) {
+        for (CanvasImage* image : c->segments.data[i].images)
+            imageShow(c, image, CanvasTarget_Device);
+    }
+    const PrDrawPicture* picture = playOf(c, first, last);
+    if (c->frame == nullptr)
         c->frame = prDrawFrameCreate(c->renderer);
-        PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba16F, PrUVec2{1, 1},
-            PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
-        desc.name = "canvas scratch";
-        prGpuTextureCreate(c->device, &desc, &c->scratch);
-    }
-    PrGpuCommands* commands = c->scratch.id != 0 ? prGpuCommandsBeginDeviceWork(c->device) : nullptr;
-    if (commands != nullptr) {
-        PrDrawTarget target{.extent = PrUVec2{1, 1}, .format = PrPixelFormat_RgbaF16, .commands = commands};
-        if (prDrawFramePrepare(c->frame, list, &target) == PrStatus_Ok) {
+    PrGpuCommands* commands = nullptr;
+    if (prGpuCommandsBegin(c->device, nullptr, &commands)) {
+        PrDrawPlay play{.picture = picture};
+        PrDrawTarget target{.extent = c->extent, .format = c->format, .commands = commands};
+        PrStatus prepared = prDrawFramePrepare(c->frame, &play, &target);
+        if (prepared == PrStatus_Ok) {
             PrGpuSubresources all{};
-            prGpuCommandsTextureBarrier(commands, c->scratch, all, PrGpuAccessFlag_ShaderRead | PrGpuAccessFlag_Discard,
+            prGpuCommandsTextureBarrier(commands, c->texture, all, PrGpuAccessFlag_ShaderRead,
                 PrGpuAccessFlag_ColorAttachment);
-            PrGpuPassDesc pass = prGpuPassDescColor(c->scratch, PrGpuLoad_Discard, PrColor{});
-            PrGpuPass* encoder = prGpuPassBegin(commands, &pass);
-            prDrawFrameRender(c->frame, encoder, PrIVec2{0, 0});
-            prGpuPassEnd(encoder);
-            prGpuCommandsTextureBarrier(commands, c->scratch, all, PrGpuAccessFlag_ColorAttachment,
+            PrGpuPassDesc desc = prGpuPassDescColor(c->texture, PrGpuLoad_Keep, PrColor{});
+            PrGpuPass* pass = prGpuPassBegin(commands, &desc);
+            prDrawFrameRender(c->frame, pass, PrIVec2{0, 0});
+            prGpuPassEnd(pass);
+            prGpuCommandsTextureBarrier(commands, c->texture, all, PrGpuAccessFlag_ColorAttachment,
                 PrGpuAccessFlag_ShaderRead);
         }
-        prGpuCommandsEndDeviceWork(commands);
+        prGpuCommandsSubmit(commands);
+        if (prepared == PrStatus_Pending) {
+            // The frame names the picture until it is prepared again.
+            prDrawPictureRelease(c->drawing);
+            c->drawing = picture;
+            return false;
+        }
     }
-    prDrawListRelease(c->drawnList);
-    c->drawnList = list;
-    dropDrawn(c);
+    // The frame names the picture until it is prepared again.
+    prDrawPictureRelease(c->drawing);
+    c->drawing = picture;
+    c->drawn[CanvasTarget_Device] = last;
+    bitmapChanged(c);
+    return arrived;
+}
+
+// Makes the bitmap's pixels in memory, as the bitmap starts. Returns false for a bitmap without pixels, or without a
+// renderer that draws them.
+bool makePixels(CanvasContext* c) {
+    if (c->pixels != nullptr)
+        return true;
+    if (c->bitmap == nullptr || c->rasterizer == nullptr)
+        return false;
+    size_t size = strideOf(c) * c->extent.y;
+    c->pixels = static_cast<uint8_t*>(prMemoryAlloc(size));
+    prMemZero(c->pixels, size);
+    if (!c->settings.alpha) {
+        uint32_t count = c->extent.x * c->extent.y;
+        if (holdsBytes(c)) {
+            for (uint32_t i = 0; i < count; ++i)
+                c->pixels[i * 4 + 3] = 255;
+        } else {
+            PrFloat16* halves = reinterpret_cast<PrFloat16*>(c->pixels);
+            for (uint32_t i = 0; i < count; ++i)
+                halves[i * 4 + 3] = prFloat16FromFloat(1);
+        }
+    }
+    c->uploaded = false;
+    return true;
+}
+
+// Draws the segments that the pixels do not hold into them on the CPU, with the images that they draw decoded first.
+// The pixels exist.
+void drawMemory(CanvasContext* c) {
+    uint32_t first = c->drawn[CanvasTarget_Memory];
+    uint32_t last = c->segments.count;
+    if (first == last)
+        return;
+    for (uint32_t i = first; i < last; ++i) {
+        for (CanvasImage* image : c->segments.data[i].images) {
+            realize(c, image, CanvasTarget_Memory);
+            imageShow(c, image, CanvasTarget_Memory);
+        }
+    }
+    const PrDrawPicture* picture = playOf(c, first, last);
+    PrDrawPlay play{.picture = picture};
+    prDrawRendererRenderPixels(c->rasterizer, &play, PrPixels{c->pixels, strideOf(c), c->extent}, c->format);
+    prDrawPictureRelease(picture);
+    c->drawn[CanvasTarget_Memory] = last;
+    c->uploaded = false;
     prTextureSourceRelease(c->snapshot);
     c->snapshot = nullptr;
 }
 
-// Draws what the context recorded into the bitmap, and brings the pixels up to date with it. This waits for the device,
-// which a program on the web cannot do; a rolling draw list of the bitmap, reset by a full clear or fill and replayed
-// by the CPU renderer for a readback, is to replace the wait.
-void readPixels(CanvasContext* c) {
-    flush(c);
-    if (c->pixelsCurrent || c->bitmap == nullptr)
-        return;
-    // The read gives the bitmap's texels at its extent and in its format, or no texels on a lost device.
-    struct Read {
-        PrPixels into;
-        size_t rowBytes;
-    };
-    Read read{.into = pixelsOf(c), .rowBytes = size_t(c->extent.x) * prPixelFormatSize(c->format)};
-    for (uint32_t y = 0; y < read.into.extent.y; ++y)
-        prMemZero(read.into.data + y * read.into.stride, read.rowBytes);
-    PrGpuCommands* commands = nullptr;
-    if (prGpuCommandsBegin(c->device, nullptr, &commands)) {
-        prGpuCommandsReadTexture(commands, c->bitmap->texture, PrGpuAccessFlag_ShaderRead,
-            [](void* PR_NULLABLE context, PrPixelView texels) {
-                const Read& r = *static_cast<const Read*>(context);
-                for (uint32_t y = 0; texels.data != nullptr && y < r.into.extent.y; ++y)
-                    prMemCopy(r.into.data + y * r.into.stride, texels.data + y * texels.stride, r.rowBytes);
-            }, &read);
-        prGpuDeviceWait(c->device, prGpuCommandsSubmit(commands));
-    }
-    c->pixelsCurrent = true;
+// Drops the segments that every target holds. The pixels are a target whether or not they exist yet, since a read
+// replays what they do not hold, unless no renderer draws them.
+void dropHeld(CanvasContext* c) {
+    uint32_t held = c->rasterizer != nullptr ? c->drawn[CanvasTarget_Memory] : c->segments.count;
+    if (!c->inMemory && c->drawn[CanvasTarget_Device] < held)
+        held = c->drawn[CanvasTarget_Device];
+    dropSegments(c, held);
 }
 
-// Writes the pixels to the bitmap if they have changed. The write is an upload, which waits for the work that reads the
-// texture.
-void writePixels(CanvasContext* c) {
+// Makes a context on a GPU device that keeps more segments than a read should replay draw in memory from then on.
+void limitHistory(CanvasContext* c) {
+    if (c->inMemory || (c->segments.count <= kMaxSegments && c->operations <= kMaxOperations) || !makePixels(c))
+        return;
+    c->inMemory = true;
+    drawMemory(c);
+    dropHeld(c);
+}
+
+// Brings the pixels in memory up to date with what the context drew. Returns false for a bitmap without pixels.
+bool readPixels(CanvasContext* c) {
+    commit(c);
+    if (!makePixels(c))
+        return false;
+    drawMemory(c);
+    dropHeld(c);
+    limitHistory(c);
+    return true;
+}
+
+// Brings the device's texture up to date with what the context drew, as far as the images that it draws have arrived
+// there. Returns false if drawing waits for an image.
+bool present(CanvasContext* c) {
+    commit(c);
     if (c->bitmap == nullptr)
-        return;
-    prGpuTextureWrite(c->device, c->bitmap->texture, PrIVec2{0, 0}, prPixelsView(pixelsOf(c)));
+        return true;
+    limitHistory(c);
+    bool arrived = true;
+    if (!c->inMemory) {
+        arrived = drawDevice(c);
+    } else if (makePixels(c)) {
+        drawMemory(c);
+        if (!c->uploaded) {
+            prGpuTextureWrite(c->device, c->texture, PrIVec2{0, 0}, PrPixelView{c->pixels, strideOf(c), c->extent});
+            bitmapChanged(c);
+            c->uploaded = true;
+        }
+    }
+    dropHeld(c);
+    return arrived;
 }
 
-// Fills the bitmap with transparent black, or with opaque black for a bitmap without alpha: drawing that the bitmap
-// does not hold yet is dropped, and a segment clears the bitmap whole.
+// Fills the bitmap with transparent black, or with opaque black for a bitmap without alpha: the drawing before is
+// forgotten, and a draw clears the bitmap whole.
 void clearBitmap(CanvasContext* c) {
-    closeClips(c);
-    prDrawListClear(c->pending);
-    segmentsReset(&c->segments);
-    if (c->pixels != nullptr) {
-        prMemZero(c->pixels, strideOf(c) * c->extent.y);
-        if (!c->settings.alpha)
-            makeOpaque(c);
-        prDrawListClearRect(c->pending, PrRect{0, 0, float(c->extent.x), float(c->extent.y)}, clearColorOf(c));
+    replaceAll(c);
+    if (c->bitmap != nullptr) {
+        PrDrawGeometry bitmap = prDrawGeometryRect(bitmapRect(c));
+        PrDrawComposite composite = c->settings.alpha ? PrDrawComposite_Clear : PrDrawComposite_SourceOver;
+        prDrawShape(c->recorder, bitmap, PrDrawPaint{.color = PrColor{0, 0, 0, 1}, .composite = composite});
         c->recorded = true;
-        commit(c);
-        c->pixelsCurrent = true;
+        ++c->pendingOperations;
     }
     changed(c);
+}
+
+// Frees the bitmap, with what the context recorded for it.
+void freeBitmap(CanvasContext* c) {
+    replaceAll(c);
+    prMemoryFree(c->pixels);
+    c->pixels = nullptr;
+    prTextureRelease(c->bitmap);
+    c->bitmap = nullptr;
+    if (c->texture.id != 0)
+        prGpuTextureRelease(c->device, c->texture);
+    c->texture = PrGpuTexture{};
 }
 
 // Allocates the bitmap at `extent`, transparent or opaque black, and frees the previous one. A bitmap that the device
 // cannot make, or that has no device, has no pixels.
 void allocateBitmap(CanvasContext* c, PrUVec2 extent) {
-    prMemoryFree(c->pixels);
-    c->pixels = nullptr;
-    bitmapRelease(c->bitmap);
-    c->bitmap = nullptr;
+    freeBitmap(c);
     c->extent = extent;
     bool sized = extent.x != 0 && extent.y != 0 && extent.x <= kPrCanvasBitmapMaxSize &&
         extent.y <= kPrCanvasBitmapMaxSize;
     if (sized && c->device != nullptr) {
-        PrGpuTexture texture{};
         PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(c->format), extent,
             PrGpuTextureUsageFlag_Sampled | PrGpuTextureUsageFlag_RenderTarget);
         desc.name = "canvas";
-        if (prGpuTextureCreate(c->device, &desc, &texture) == PrStatus_Ok) {
-            CanvasBitmap* bitmap = allocZeroed<CanvasBitmap>();
-            bitmap->references.storeRelaxed(1);
-            bitmap->extent = extent;
-            bitmap->format = c->format;
-            bitmap->device = c->device;
-            bitmap->texture = texture;
-            c->bitmap = bitmap;
-            c->pixels = static_cast<uint8_t*>(prMemoryAlloc(strideOf(c) * extent.y));
+        if (prGpuTextureCreate(c->device, &desc, &c->texture) == PrStatus_Ok) {
+            PrTextureView view = prTextureViewWhole(c->device, c->texture, PrTextureAlpha_Premultiplied);
+            c->bitmap = prTextureCreate(c->device, &view, 0);
+        } else {
+            c->texture = PrGpuTexture{};
         }
     }
     clearBitmap(c);
-}
-
-// Discards the pending drawing.
-void discard(CanvasContext* c) {
-    closeClips(c);
-    prDrawListClear(c->pending);
-    c->recorded = false;
 }
 
 // Brings the clips that the pending drawing holds open in line with the clipping region: the areas that both share,
@@ -746,23 +936,24 @@ void syncClips(CanvasContext* c) {
     while (shared < c->openClips.count && shared < clips.count && c->openClips.data[shared] == clips.data[shared].id)
         ++shared;
     while (c->openClips.count > shared) {
-        prDrawListPopClip(c->pending);
+        prDrawPop(c->recorder);
         c->openClips.pop();
     }
     for (uint32_t i = shared; i < clips.count; ++i) {
-        prDrawListPushClipPath(c->pending, clips.data[i].path, clips.data[i].rule, PrDrawEdges_Antialiased);
+        PrDrawClip clip{.geometry = prDrawGeometryPath(clips.data[i].path, clips.data[i].rule)};
+        prDrawPushClip(c->recorder, clip);
         c->openClips.push(clips.data[i].id);
     }
 }
 
-// Reads the pixel at `index` of the bitmap as straight-alpha extended sRGB.
-PrColor readPixel(const CanvasContext* c, size_t index) {
+// Reads the pixel at `index` of pixels in `format`, premultiplied, as straight-alpha extended sRGB.
+PrColor readPixel(const uint8_t* pixels, PrPixelFormat format, size_t index) {
     PrColor p{};
-    if (holdsBytes(c)) {
-        const uint8_t* q = c->pixels + index * 4;
+    if (format == PrPixelFormat_Rgba8) {
+        const uint8_t* q = pixels + index * 4;
         p = PrColor{q[0] / 255.0f, q[1] / 255.0f, q[2] / 255.0f, q[3] / 255.0f};
     } else {
-        const PrFloat16* q = reinterpret_cast<const PrFloat16*>(c->pixels) + index * 4;
+        const PrFloat16* q = reinterpret_cast<const PrFloat16*>(pixels) + index * 4;
         p = PrColor{prFloat16ToFloat(q[0]), prFloat16ToFloat(q[1]), prFloat16ToFloat(q[2]), prFloat16ToFloat(q[3])};
     }
     if (p.a <= 0)
@@ -770,18 +961,19 @@ PrColor readPixel(const CanvasContext* c, size_t index) {
     return PrColor{p.r / p.a, p.g / p.a, p.b / p.a, p.a};
 }
 
-// Writes `color`, straight-alpha extended sRGB, to the pixel at `index` of the bitmap.
-void writePixel(CanvasContext* c, size_t index, PrColor color) {
-    float a = c->settings.alpha ? prF32Clamp(color.a, 0, 1) : 1;
+// Writes `color`, straight-alpha extended sRGB, premultiplied to the pixel at `index` of pixels in `format`. Without
+// `alpha`, the pixel is opaque.
+void writePixel(uint8_t* pixels, PrPixelFormat format, bool alpha, size_t index, PrColor color) {
+    float a = alpha ? prF32Clamp(color.a, 0, 1) : 1;
     PrColor p{color.r * a, color.g * a, color.b * a, a};
-    if (holdsBytes(c)) {
-        uint8_t* q = c->pixels + index * 4;
+    if (format == PrPixelFormat_Rgba8) {
+        uint8_t* q = pixels + index * 4;
         const float channels[] = {p.r, p.g, p.b, p.a};
         for (uint32_t i = 0; i < 4; ++i)
             q[i] = uint8_t(prF32Round(prF32Clamp(channels[i], 0, 1) * 255));
         return;
     }
-    PrFloat16* q = reinterpret_cast<PrFloat16*>(c->pixels) + index * 4;
+    PrFloat16* q = reinterpret_cast<PrFloat16*>(pixels) + index * 4;
     q[0] = prFloat16FromFloat(p.r);
     q[1] = prFloat16FromFloat(p.g);
     q[2] = prFloat16FromFloat(p.b);
@@ -867,33 +1059,18 @@ bool gradientBrush(const CanvasGradient& g, PrDAffine2 transform, PrDrawBrush* o
     return true;
 }
 
-// Returns the image's texture, which the cache holds until the pending list that records it holds it. The context waits
-// for the texture, because its bitmap keeps what it draws and a script reads the bitmap back in the same turn; a
-// rolling draw list of the bitmap, replayed by the CPU renderer, is to replace the wait. An image whose bytes are still
-// arriving is not fully decodable, so it draws nothing (html/canvas.html#check-the-usability-of-the-image-argument).
-// Returns null if the image has no texture.
-const PrTexture* PR_NULLABLE textureOf(const CanvasContext* c, const PrTextureSource* image) {
-    const PrTexture* texture = nullptr;
-    if (c->textures == nullptr)
-        return nullptr;
-    PrTextureCacheState state = prTextureCacheWait(c->textures, image, prTextureCacheAskEncoded(0), &texture);
-    prTextureRelease(texture);
-    return state == PrTextureCacheState_Ready ? texture : nullptr;
-}
-
 // Writes the brush of a pattern, from the pattern's space through its own transform and then `transform`. Returns false
-// if the pattern's image has no texture, or if the pattern is under a transform that collapses the plane. Such a
-// pattern paints nothing.
-bool patternBrush(const CanvasContext* c, const CanvasPattern& p, PrDAffine2 transform, PrDrawSampling sampling,
-        PrDrawBrush* out) {
+// if the context draws no images, or if the pattern is under a transform that collapses the plane. Such a pattern
+// paints nothing.
+bool patternBrush(CanvasContext* c, const CanvasPattern& p, PrDAffine2 transform, PrDrawSampling sampling, PrDrawBrush* out) {
     PrDAffine2 mapped = prDAffine2Concat(p.transform, transform);
-    const PrTexture* texture = invertible(mapped) ? textureOf(c, p.image) : nullptr;
-    if (texture == nullptr)
+    if (c->textures == nullptr || !invertible(mapped))
         return false;
+    CanvasImage* image = imageOf(c, p.image);
     const PrTextureDesc& desc = *prTextureSourceDesc(p.image);
     PrUVec2 pixels = prTextureDescDisplayedExtent(&desc);
     PrRect displayed{0, 0, float(pixels.x), float(pixels.y)};
-    PrDrawSource source = prDrawSourceTexture(texture, displayed, desc.orientation);
+    PrDrawSource source = prDrawSourceTexture(image->texture, displayed, desc.orientation);
     *out = prDrawBrushImage(source, PrRect{0, 0, p.extent.x, p.extent.y}, sampling);
     bool repeatX = p.repetition == PrCanvasRepetition_Repeat || p.repetition == PrCanvasRepetition_RepeatX;
     bool repeatY = p.repetition == PrCanvasRepetition_Repeat || p.repetition == PrCanvasRepetition_RepeatY;
@@ -914,7 +1091,7 @@ struct CanvasPaint {
 
 // Writes the paint of style `role` at the global alpha (html/#drawing-model), with brush space mapped through
 // `brushTransform` into the space of the draw. A style that paints nothing paints transparent black.
-void paintOf(const CanvasContext* c, PrCanvasStyleRole role, PrDAffine2 brushTransform, CanvasPaint* out) {
+void paintOf(CanvasContext* c, PrCanvasStyleRole role, PrDAffine2 brushTransform, CanvasPaint* out) {
     const CanvasState& s = c->state;
     const CanvasStyleValue& style = s.styles[role];
     *out = CanvasPaint{};
@@ -997,68 +1174,96 @@ const PrDrawFilter* PR_NULLABLE drawFilter(const CanvasState& s) {
 const PrDrawFilter* shadowFilter(const CanvasState& s) {
     PrDrawFilterBuilder* builder = prDrawFilterBuilderCreate();
     float sigma = float(s.shadowBlur / 2);
-    PrDrawFilterNode blur{.kind = PrDrawFilterKind_Blur, .inputs = {appendFilter(s, builder)}};
-    blur.blur = PrDrawFilterBlur{PrVec2{sigma, sigma}, PrImageEdgeMode_None};
-    PrDrawFilterInput blurred = prDrawFilterBuilderAdd(builder, &blur);
-    PrDrawFilterNode offset{.kind = PrDrawFilterKind_Offset, .inputs = {blurred}};
-    offset.offset = PrVec2{float(s.shadowOffset.x), float(s.shadowOffset.y)};
-    PrDrawFilterInput moved = prDrawFilterBuilderAdd(builder, &offset);
-    PrDrawFilterNode flood{.kind = PrDrawFilterKind_Flood};
-    flood.flood = s.shadowColor;
-    PrDrawFilterInput colored = prDrawFilterBuilderAdd(builder, &flood);
-    PrDrawFilterNode composite{.kind = PrDrawFilterKind_Composite, .inputs = {colored, moved}};
-    composite.composite = PrDrawComposite_SourceIn;
-    prDrawFilterBuilderAdd(builder, &composite);
+    PrDrawFilterNode shadow{.kind = PrDrawFilterKind_Shadow, .inputs = {appendFilter(s, builder)}};
+    shadow.shadow = PrDrawFilterShadow{
+        .offset = PrVec2{float(s.shadowOffset.x), float(s.shadowOffset.y)},
+        .sigma = PrVec2{sigma, sigma},
+        .color = s.shadowColor,
+        .alone = true,
+    };
+    prDrawFilterBuilderAdd(builder, &shadow);
     const PrDrawFilter* filter = prDrawFilterCreate(builder);
     prDrawFilterBuilderDestroy(builder);
     return filter;
 }
 
 // Returns true if an operator changes what lies beneath where the source is transparent, so that a draw with it is a
-// group over the clipping region (html/#drawing-model). Clear changes only what the draw covers, so that clearing a
+// layer over the clipping region (html/#drawing-model). Clear changes only what the draw covers, so that clearing a
 // shape erases that shape, which is what content draws it for.
 bool unboundedOperation(PrDrawComposite composite) {
     return composite != PrDrawComposite_Clear && prDrawCompositeIsUnbounded(composite);
 }
 
-// Draws a shape as the drawing model says (html/#drawing-model): `record` records it under `shapeTransform` with the
-// paint that it is passed. `paint` holds the global alpha already. A shadow, and an operator that changes what lies
-// beneath a transparent source, are groups in the bitmap's space around the shape.
-template <typename Record>
-void drawPainted(CanvasContext* c, PrDrawPaint paint, PrDAffine2 shapeTransform, Record record) {
-    if (c->pixels == nullptr)
-        return;
+// Returns true if `rect`, mapped through `transform`, covers the bitmap.
+bool coversBitmap(const CanvasContext* c, PrDAffine2 transform, double left, double top, double right, double bottom) {
+    if (transform.b != 0 || transform.c != 0)
+        return false;
+    double x0 = transform.a * left + transform.e;
+    double x1 = transform.a * right + transform.e;
+    double y0 = transform.d * top + transform.f;
+    double y1 = transform.d * bottom + transform.f;
+    return prF64Min(x0, x1) <= 0 && prF64Max(x0, x1) >= double(c->extent.x) && prF64Min(y0, y1) <= 0 &&
+        prF64Max(y0, y1) >= double(c->extent.y);
+}
+
+// Readies the pending drawing for a draw in the current compositing, and returns false if the bitmap has no pixels to
+// draw into. A draw that replaces every pixel of the bitmap forgets the drawing before it: one that copies, which
+// clears what it does not cover, and one that `covers` the bitmap with opaque paint, source-over, which the caller
+// knows of its shape and paint. Either replaces only without a clip, and the second without a shadow or a filter.
+bool beginDraw(CanvasContext* c, bool covers) {
+    if (c->bitmap == nullptr)
+        return false;
     const CanvasState& s = c->state;
     const CanvasOperation& operation = kOperations[s.operation];
+    bool copies = operation.composite == PrDrawComposite_Copy;
+    bool paints = covers && operation.composite == PrDrawComposite_SourceOver &&
+        operation.blendMode == PrDrawBlendMode_Normal && !drawsShadow(s) && !hasFilter(s);
+    if (s.clips.count == 0 && (copies || paints))
+        replaceAll(c);
     syncClips(c);
+    return true;
+}
+
+// Draws a shape as the drawing model says (html/#drawing-model), after beginDraw: `record` records it under
+// `shapeTransform` with the paint that it is passed. `paint` holds the global alpha already. A shadow, and an operator
+// that changes what lies beneath a transparent source, are layers in the bitmap's space around the shape.
+template <typename Record>
+void drawPainted(CanvasContext* c, PrDrawPaint paint, PrDAffine2 shapeTransform, Record record) {
+    const CanvasState& s = c->state;
+    const CanvasOperation& operation = kOperations[s.operation];
+    PrDrawTransform transform{.affine = shapeTransform};
     auto shape = [&](PrDrawPaint shapePaint) {
-        prDrawListPushTransformDAffine2(c->pending, shapeTransform);
+        prDrawPushTransform(c->recorder, transform);
         record(shapePaint);
-        prDrawListPopTransform(c->pending);
+        prDrawPop(c->recorder);
+    };
+    // A layer whose operator changes what lies beneath a transparent source changes the whole clipping region.
+    auto layerOf = [&](const PrDrawFilter* PR_NULLABLE filter) {
+        PrDrawLayer layer = prDrawLayerDefault();
+        layer.composite = operation.composite;
+        layer.blendMode = operation.blendMode;
+        layer.filter = filter;
+        if (unboundedOperation(operation.composite))
+            layer.bounds = bitmapRect(c);
+        return layer;
     };
     PrDrawPaint plain = paint;
     plain.composite = PrDrawComposite_SourceOver;
     plain.blendMode = PrDrawBlendMode_Normal;
     if (drawsShadow(s)) {
         const PrDrawFilter* filter = shadowFilter(s);
-        PrDrawGroup group = prDrawGroupDefault();
-        group.composite = operation.composite;
-        group.blendMode = operation.blendMode;
-        group.filter = filter;
-        prDrawListPushGroup(c->pending, &group);
+        PrDrawLayer layer = layerOf(filter);
+        prDrawPushLayer(c->recorder, &layer);
         shape(plain);
-        prDrawListPopGroup(c->pending);
+        prDrawPop(c->recorder);
         prDrawFilterRelease(filter);
     }
     const PrDrawFilter* filter = drawFilter(s);
     if (filter != nullptr || unboundedOperation(operation.composite)) {
-        PrDrawGroup group = prDrawGroupDefault();
-        group.composite = operation.composite;
-        group.blendMode = operation.blendMode;
-        group.filter = filter;
-        prDrawListPushGroup(c->pending, &group);
+        PrDrawLayer layer = layerOf(filter);
+        prDrawPushLayer(c->recorder, &layer);
         shape(plain);
-        prDrawListPopGroup(c->pending);
+        prDrawPop(c->recorder);
         prDrawFilterRelease(filter);
     } else {
         paint.composite = operation.composite;
@@ -1066,14 +1271,20 @@ void drawPainted(CanvasContext* c, PrDrawPaint paint, PrDAffine2 shapeTransform,
         shape(paint);
     }
     c->recorded = true;
+    ++c->pendingOperations;
     touched(c);
 }
 
 // Draws a shape in style `role`, stroked with `stroke` unless it is null, with brush space mapped by `brushTransform`
-// into the space of the shape (drawPainted).
+// into the space of the shape (drawPainted). `covers` says that the shape covers the bitmap (beginDraw).
 template <typename Record>
 void drawStyled(CanvasContext* c, PrCanvasStyleRole role, const PrDrawStroke* PR_NULLABLE stroke,
-        PrDAffine2 shapeTransform, PrDAffine2 brushTransform, Record record) {
+        PrDAffine2 shapeTransform, PrDAffine2 brushTransform, bool covers, Record record) {
+    const CanvasState& s = c->state;
+    const CanvasStyleValue& style = s.styles[role];
+    bool opaque = style.kind == PrCanvasStyleKind_Color && style.color.a >= 1 && s.globalAlpha >= 1;
+    if (!beginDraw(c, covers && opaque && stroke == nullptr))
+        return;
     CanvasPaint painted;
     paintOf(c, role, brushTransform, &painted);
     painted.paint.stroke = stroke;
@@ -1092,8 +1303,9 @@ void strokePath(CanvasContext* c, const PrPath* path, PrDAffine2 transform) {
     PrPath* traced = prPathCreate();
     canvasPathPrune(path, traced);
     PrDrawStroke stroke = strokeOf(c);
-    drawStyled(c, PrCanvasStyleRole_Stroke, &stroke, transform, prDAffine2Identity(), [&](PrDrawPaint paint) {
-        prDrawListPath(c->pending, traced, PrPathFillRule_NonZero, paint);
+    PrDrawGeometry geometry = prDrawGeometryPath(traced, PrPathFillRule_NonZero);
+    drawStyled(c, PrCanvasStyleRole_Stroke, &stroke, transform, prDAffine2Identity(), false, [&](PrDrawPaint paint) {
+        prDrawShape(c->recorder, geometry, paint);
     });
     prPathDestroy(traced);
 }
@@ -1167,16 +1379,16 @@ void drawText(CanvasContext* c, PrStringView source, double x, double y, const d
         PrCanvasStyleRole role) {
     if (!canvasIsFinite(x, y) || (maxWidth != nullptr && (!canvasIsFinite(*maxWidth) || !(*maxWidth > 0))))
         return;
-    if (!setText(c, source) || c->text.runs.count == 0)
+    if (c->bitmap == nullptr || !setText(c, source) || c->text.runs.count == 0)
         return;
     double scale = maxWidth != nullptr && c->text.width > *maxWidth ? *maxWidth / c->text.width : 1;
     PrDAffine2 local{.a = scale, .d = 1, .e = x, .f = y};
     PrDAffine2 brush{.a = 1 / scale, .d = 1, .e = -x / scale, .f = -y};
     PrDrawStroke stroke = strokeOf(c);
     drawStyled(c, role, role == PrCanvasStyleRole_Stroke ? &stroke : nullptr,
-        prDAffine2Concat(local, c->state.transform), brush, [&](PrDrawPaint paint) {
+        prDAffine2Concat(local, c->state.transform), brush, false, [&](PrDrawPaint paint) {
             for (uint32_t i = 0; i < c->text.runs.count; ++i)
-                prDrawListGlyphs(c->pending, &c->text.runs.data[i], PrVec2{0, 0}, paint);
+                prDrawGlyphs(c->recorder, &c->text.runs.data[i], PrVec2{0, 0}, paint);
         });
 }
 
@@ -1408,10 +1620,19 @@ PrCanvas* prCanvasCreate(const PrCanvasDesc* desc) {
     bool bytes = c->settings.colorType == PrCanvasColorType_Unorm8 && c->settings.colorSpace == PrColorSpace_Srgb;
     c->format = bytes ? PrPixelFormat_Rgba8 : PrPixelFormat_RgbaF16;
     c->originClean = true;
-    c->pending = prDrawListCreate();
     c->renderer = desc->renderer;
     c->device = desc->renderer != nullptr ? prDrawRendererDevice(desc->renderer) : nullptr;
     c->textures = desc->textures;
+    // A renderer that draws in memory is the rasterizer, and draws the pixels that it presents. A context to be read
+    // frequently draws them from the start.
+    bool drawsInMemory = c->device != nullptr && prGpuDeviceHasNativeTarget(c->device, PrGpuNativeTargetKind_Pixels);
+    c->rasterizer = drawsInMemory ? c->renderer : desc->rasterizer;
+    c->rasterizerDevice = c->rasterizer != nullptr ? prDrawRendererDevice(c->rasterizer) : nullptr;
+    c->rasterizerTextures = drawsInMemory ? c->textures : desc->rasterizerTextures;
+    c->inMemory = c->rasterizer != nullptr && (drawsInMemory || c->settings.willReadFrequently);
+    c->recorder = prDrawRecorderCreate();
+    c->serial = 1;
+    beginPending(c);
     c->textSourceFn = desc->textSource;
     c->textSourceContext = desc->textSourceContext;
     PrCssFont* font = nullptr;
@@ -1430,16 +1651,15 @@ PrCanvas* prCanvasCreate(const PrCanvasDesc* desc) {
 void prCanvasDestroy(PrCanvas* PR_NULLABLE canvas) {
     if (canvas == nullptr)
         return;
-    discard(canvas);
-    prDrawListRelease(canvas->pending);
-    segmentsReset(&canvas->segments);
+    freeBitmap(canvas);
+    PR_ASSERT(canvas->images.count == 0);
+    canvas->images.reset();
+    canvas->imageIndex.reset();
+    canvas->segments.reset();
+    prDrawRecorderDestroy(canvas->recorder);
     prTextureSourceRelease(canvas->snapshot);
     prDrawFrameDestroy(canvas->frame);
-    if (canvas->scratch.id != 0)
-        prGpuTextureRelease(canvas->device, canvas->scratch);
-    prDrawListRelease(canvas->drawnList);
-    prMemoryFree(canvas->pixels);
-    bitmapRelease(canvas->bitmap);
+    prDrawPictureRelease(canvas->drawing);
     stateReset(&canvas->state);
     for (uint32_t i = 0; i < canvas->saved.count; ++i)
         stateReset(&canvas->saved.data[i]);
@@ -1467,32 +1687,26 @@ uint64_t prCanvasVersion(const PrCanvas* canvas) {
 }
 
 const PrTextureSource* PR_NULLABLE prCanvasSnapshot(PrCanvas* canvas) {
-    readPixels(canvas);
     canvas->notified = false;
-    if (canvas->pixels == nullptr)
+    if (!readPixels(canvas))
         return nullptr;
     if (canvas->snapshot == nullptr) {
         PrTextureAlpha alpha = canvas->settings.alpha ? PrTextureAlpha_Premultiplied : PrTextureAlpha_None;
-        canvas->snapshot = snapshotOf(prPixelsView(pixelsOf(canvas)), canvas->format, alpha);
+        PrPixelView pixels{canvas->pixels, strideOf(canvas), canvas->extent};
+        canvas->snapshot = snapshotOf(pixels, canvas->format, alpha);
     }
     prTextureSourceRetain(canvas->snapshot);
     return canvas->snapshot;
 }
 
-PrCanvasPresentation prCanvasPresent(PrCanvas* canvas, PrDrawSampling sampling) {
+PrCanvasPresentation prCanvasPresent(PrCanvas* canvas) {
     canvas->notified = false;
-    PrCanvasPresentation presentation{};
-    if (canvas->bitmap == nullptr)
-        return presentation;
-    CanvasShown* shown = show(canvas, sampling);
-    presentation.painter = PrLayoutPainter{
-        .context = shown,
-        .paint = paintShown,
-        .retain = shownRetain,
-        .release = shownRelease,
-    };
-    presentation.revision = canvas->revision;
-    return presentation;
+    // The images that wait to arrive draw at a later presentation, which the owner makes when told.
+    if (!present(canvas))
+        notify(canvas);
+    if (canvas->bitmap != nullptr)
+        prTextureRetain(canvas->bitmap);
+    return PrCanvasPresentation{.texture = canvas->bitmap, .revision = canvas->version};
 }
 
 bool prCanvasIsOriginClean(const PrCanvas* canvas) {
@@ -1518,7 +1732,6 @@ void prCanvasRestore(PrCanvas* canvas) {
 }
 
 void prCanvasReset(PrCanvas* canvas) {
-    discard(canvas);
     clearBitmap(canvas);
     canvasPathClear(&canvas->path);
     for (uint32_t i = 0; i < canvas->saved.count; ++i)
@@ -1697,23 +1910,37 @@ void prCanvasSetFilter(PrCanvas* canvas, PrStringView value) {
 }
 
 void prCanvasClearRect(PrCanvas* canvas, double x, double y, double w, double h) {
-    if (!canvasIsFinite(x, y, w, h) || w == 0 || h == 0 || canvas->pixels == nullptr)
+    if (!canvasIsFinite(x, y, w, h) || w == 0 || h == 0 || canvas->bitmap == nullptr)
         return;
+    double left = prF64Min(x, x + w);
+    double top = prF64Min(y, y + h);
+    double right = prF64Max(x, x + w);
+    double bottom = prF64Max(y, y + h);
+    // A clear of the whole bitmap leaves nothing of what was drawn before it.
+    if (canvas->state.clips.count == 0 && coversBitmap(canvas, canvas->state.transform, left, top, right, bottom))
+        replaceAll(canvas);
     syncClips(canvas);
-    PrRect rect{float(prF64Min(x, x + w)), float(prF64Min(y, y + h)), float(prF64Max(x, x + w)), float(prF64Max(y, y + h))};
-    prDrawListPushTransformDAffine2(canvas->pending, canvas->state.transform);
-    prDrawListClearRect(canvas->pending, rect, PrColor{0, 0, 0, 0});
-    prDrawListPopTransform(canvas->pending);
+    PrDrawTransform transform{.affine = canvas->state.transform};
+    PrDrawGeometry rect = prDrawGeometryRect(PrRect{float(left), float(top), float(right), float(bottom)});
+    prDrawPushTransform(canvas->recorder, transform);
+    prDrawShape(canvas->recorder, rect, PrDrawPaint{.color = PrColor{0, 0, 0, 1}, .composite = PrDrawComposite_Clear});
+    prDrawPop(canvas->recorder);
     canvas->recorded = true;
+    ++canvas->pendingOperations;
     touched(canvas);
 }
 
 void prCanvasFillRect(PrCanvas* canvas, double x, double y, double w, double h) {
     if (!canvasIsFinite(x, y, w, h) || w == 0 || h == 0)
         return;
-    PrRect rect{float(prF64Min(x, x + w)), float(prF64Min(y, y + h)), float(prF64Max(x, x + w)), float(prF64Max(y, y + h))};
-    drawStyled(canvas, PrCanvasStyleRole_Fill, nullptr, canvas->state.transform, prDAffine2Identity(),
-        [&](PrDrawPaint paint) { prDrawListRect(canvas->pending, rect, paint); });
+    double left = prF64Min(x, x + w);
+    double top = prF64Min(y, y + h);
+    double right = prF64Max(x, x + w);
+    double bottom = prF64Max(y, y + h);
+    PrDrawGeometry rect = prDrawGeometryRect(PrRect{float(left), float(top), float(right), float(bottom)});
+    bool covers = coversBitmap(canvas, canvas->state.transform, left, top, right, bottom);
+    drawStyled(canvas, PrCanvasStyleRole_Fill, nullptr, canvas->state.transform, prDAffine2Identity(), covers,
+        [&](PrDrawPaint paint) { prDrawShape(canvas->recorder, rect, paint); });
 }
 
 void prCanvasStrokeRect(PrCanvas* canvas, double x, double y, double w, double h) {
@@ -1743,8 +1970,9 @@ void prCanvasFill(PrCanvas* canvas, const PrCanvasPath2D* PR_NULLABLE path, PrPa
     const PrPath* shape = path != nullptr ? path->path : canvas->path.path;
     PrDAffine2 shapeTransform = path != nullptr ? canvas->state.transform : prDAffine2Identity();
     PrDAffine2 brushTransform = path != nullptr ? prDAffine2Identity() : canvas->state.transform;
-    drawStyled(canvas, PrCanvasStyleRole_Fill, nullptr, shapeTransform, brushTransform,
-        [&](PrDrawPaint paint) { prDrawListPath(canvas->pending, shape, rule, paint); });
+    PrDrawGeometry geometry = prDrawGeometryPath(shape, rule);
+    drawStyled(canvas, PrCanvasStyleRole_Fill, nullptr, shapeTransform, brushTransform, false,
+        [&](PrDrawPaint paint) { prDrawShape(canvas->recorder, geometry, paint); });
 }
 
 void prCanvasStroke(PrCanvas* canvas, const PrCanvasPath2D* PR_NULLABLE path) {
@@ -1793,16 +2021,18 @@ void prCanvasDrawFocusRing(PrCanvas* canvas, const PrCanvasPath2D* PR_NULLABLE p
         return;
     // The ring is a dark outline two of the bitmap's pixels wide, with no shadow, global alpha or operator. The path is
     // mapped to the bitmap and stroked there, so the transform does not scale the ring.
-    PrDrawStroke stroke = prDrawStrokeDefault();
-    stroke.shape.width = 2;
-    PrDrawPaint paint{.color = PrColor{0.0625f, 0.0625f, 0.0625f, 1}, .stroke = &stroke};
-    if (canvas->pixels != nullptr) {
+    if (canvas->bitmap != nullptr) {
+        PrDrawStroke stroke = prDrawStrokeDefault();
+        stroke.shape.width = 2;
+        PrDrawPaint paint{.color = PrColor{0.0625f, 0.0625f, 0.0625f, 1}, .stroke = &stroke};
         PrPath* mapped = prPathCreate();
         prPathAddPath(mapped, shape, prAffine2FromDAffine2(canvas->state.transform));
         syncClips(canvas);
-        prDrawListPath(canvas->pending, mapped, PrPathFillRule_NonZero, paint);
+        PrDrawGeometry geometry = prDrawGeometryPath(mapped, PrPathFillRule_NonZero);
+        prDrawShape(canvas->recorder, geometry, paint);
         prPathDestroy(mapped);
         canvas->recorded = true;
+        ++canvas->pendingOperations;
         touched(canvas);
     }
     prPathDestroy(shape);
@@ -1874,9 +2104,9 @@ void prCanvasDrawImage(PrCanvas* canvas, const PrCanvasImageSource* source,
     double destRight = dx + (right - sx) * scaleX;
     double destBottom = dy + (bottom - sy) * scaleY;
     // The source's CSS pixels map onto the pixels of its image as the image's orientation displays them.
-    const PrTexture* texture = textureOf(canvas, source->image);
-    if (texture == nullptr)
+    if (canvas->textures == nullptr || !beginDraw(canvas, false))
         return;
+    CanvasImage* image = imageOf(canvas, source->image);
     const PrTextureDesc& desc = *prTextureSourceDesc(source->image);
     PrUVec2 pixels = prTextureDescDisplayedExtent(&desc);
     float texelsX = float(pixels.x) / source->extent.x;
@@ -1884,19 +2114,18 @@ void prCanvasDrawImage(PrCanvas* canvas, const PrCanvasImageSource* source,
     PrRect texels{float(left) * texelsX, float(top) * texelsY, float(right) * texelsX, float(bottom) * texelsY};
     PrRect destination{float(destLeft), float(destTop), float(destRight), float(destBottom)};
     PrDrawSampling sampling = PrDrawSampling(samplingOf(canvas->state) | PrDrawSamplingFlag_Gutter);
-    PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, texels, desc.orientation), destination, sampling);
+    PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(image->texture, texels, desc.orientation), destination, sampling);
     prDrawBrushImageUpright(&brush, desc.orientation, PrRect{0, 0, float(desc.extent.x), float(desc.extent.y)});
     brush.opacity = float(canvas->state.globalAlpha);
-    PrDrawPaint paint{.color = PrColor{1, 1, 1, float(canvas->state.globalAlpha)}, .brush = &brush};
-    drawPainted(canvas, paint, canvas->state.transform,
-        [&](PrDrawPaint painted) { prDrawListRect(canvas->pending, destination, painted); });
+    PrDrawGeometry rect = prDrawGeometryRect(destination);
+    drawPainted(canvas, PrDrawPaint{.brush = &brush}, canvas->state.transform,
+        [&](PrDrawPaint painted) { prDrawShape(canvas->recorder, rect, painted); });
 }
 
 void prCanvasGetImageData(PrCanvas* canvas, PrIVec2 origin, const PrCanvasImageData* data, void* out) {
-    readPixels(canvas);
     uint32_t pixelSize = prCanvasPixelFormatSize(data->format);
     prMemZero(out, size_t(data->extent.x) * data->extent.y * pixelSize);
-    if (canvas->pixels == nullptr)
+    if (!readPixels(canvas))
         return;
     bool exact = holdsBytes(canvas) && data->format == PrCanvasPixelFormat_RgbaUnorm8 &&
         data->colorSpace == PrColorSpace_Srgb;
@@ -1922,7 +2151,8 @@ void prCanvasGetImageData(PrCanvas* canvas, PrIVec2 origin, const PrCanvasImageD
                 p[3] = uint8_t(a);
                 continue;
             }
-            PrColor color = convertColor(readPixel(canvas, from), PrColorSpace_Srgb, data->colorSpace);
+            PrColor color = convertColor(readPixel(canvas->pixels, canvas->format, from), PrColorSpace_Srgb,
+                data->colorSpace);
             writeData(out, data->format, to, color);
         }
     }
@@ -1930,7 +2160,7 @@ void prCanvasGetImageData(PrCanvas* canvas, PrIVec2 origin, const PrCanvasImageD
 
 void prCanvasPutImageData(PrCanvas* canvas, const PrCanvasImageData* data,
         const void* pixels, PrIVec2 origin, int32_t dirtyX, int32_t dirtyY, int32_t dirtyWidth, int32_t dirtyHeight) {
-    readPixels(canvas);
+    // The dirty rectangle is clipped to the data, and then to the bitmap where the data's origin puts it.
     int64_t x0 = dirtyX;
     int64_t y0 = dirtyY;
     int64_t x1 = int64_t(dirtyX) + dirtyWidth;
@@ -1945,28 +2175,34 @@ void prCanvasPutImageData(PrCanvas* canvas, const PrCanvasImageData* data,
         y0 = y1;
         y1 = swap;
     }
-    x0 = x0 < 0 ? 0 : x0;
-    y0 = y0 < 0 ? 0 : y0;
-    x1 = x1 > int64_t(data->extent.x) ? int64_t(data->extent.x) : x1;
-    y1 = y1 > int64_t(data->extent.y) ? int64_t(data->extent.y) : y1;
-    if (canvas->pixels == nullptr || x1 <= x0 || y1 <= y0)
+    auto atLeast = [](int64_t value, int64_t low) { return value > low ? value : low; };
+    auto atMost = [](int64_t value, int64_t high) { return value < high ? value : high; };
+    x0 = atLeast(atLeast(x0, 0), -int64_t(origin.x));
+    y0 = atLeast(atLeast(y0, 0), -int64_t(origin.y));
+    x1 = atMost(atMost(x1, int64_t(data->extent.x)), int64_t(canvas->extent.x) - origin.x);
+    y1 = atMost(atMost(y1, int64_t(data->extent.y)), int64_t(canvas->extent.y) - origin.y);
+    if (canvas->bitmap == nullptr || x1 <= x0 || y1 <= y0)
         return;
+    // Data over the whole bitmap leaves nothing of what was drawn before it.
+    PrIVec2 at{int32_t(origin.x + x0), int32_t(origin.y + y0)};
+    PrUVec2 extent{uint32_t(x1 - x0), uint32_t(y1 - y0)};
+    if (at.x == 0 && at.y == 0 && extent.x == canvas->extent.x && extent.y == canvas->extent.y)
+        replaceAll(canvas);
+    // The pixels replace the bitmap's, premultiplied and encoded as it holds them, unclipped and uncomposited.
+    CanvasImage* image = imageCreate(canvas);
+    image->extent = extent;
+    image->texels =
+        static_cast<uint8_t*>(prMemoryAlloc(size_t(extent.x) * extent.y * prPixelFormatSize(canvas->format)));
     bool exact = holdsBytes(canvas) && data->format == PrCanvasPixelFormat_RgbaUnorm8 &&
         data->colorSpace == PrColorSpace_Srgb;
-    for (int64_t y = y0; y < y1; ++y) {
-        int64_t row = origin.y + y;
-        if (row < 0 || row >= int64_t(canvas->extent.y))
-            continue;
-        for (int64_t x = x0; x < x1; ++x) {
-            int64_t column = origin.x + x;
-            if (column < 0 || column >= int64_t(canvas->extent.x))
-                continue;
-            size_t from = size_t(y) * data->extent.x + size_t(x);
-            size_t to = size_t(row) * canvas->extent.x + size_t(column);
+    for (uint32_t y = 0; y < extent.y; ++y) {
+        for (uint32_t x = 0; x < extent.x; ++x) {
+            size_t from = size_t(y0 + y) * data->extent.x + size_t(x0 + x);
+            size_t to = size_t(y) * extent.x + x;
             if (exact) {
                 // Bytes are premultiplied by rounding each channel to the nearest whole number.
                 const uint8_t* p = static_cast<const uint8_t*>(pixels) + from * 4;
-                uint8_t* q = canvas->pixels + to * 4;
+                uint8_t* q = image->texels + to * 4;
                 uint32_t a = canvas->settings.alpha ? p[3] : 255;
                 for (uint32_t i = 0; i < 3; ++i)
                     q[i] = uint8_t((p[i] * a + 127) / 255);
@@ -1974,10 +2210,14 @@ void prCanvasPutImageData(PrCanvas* canvas, const PrCanvasImageData* data,
                 continue;
             }
             PrColor color = convertColor(readData(pixels, data->format, from), data->colorSpace, PrColorSpace_Srgb);
-            writePixel(canvas, to, color);
+            writePixel(image->texels, canvas->format, canvas->settings.alpha, to, color);
         }
     }
-    writePixels(canvas);
+    imageUse(canvas, image);
+    PrDrawSource source = prDrawSourceTexture(image->texture, PrRect{0, 0, float(extent.x), float(extent.y)}, 0);
+    prDrawPixels(canvas->recorder, source, at);
+    canvas->recorded = true;
+    ++canvas->pendingOperations;
     changed(canvas);
 }
 
