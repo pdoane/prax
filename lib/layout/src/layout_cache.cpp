@@ -224,8 +224,11 @@ PR_NOINLINE Placement placeInContext(const LayoutTree* tree, const LayoutCacheEn
     }
     // A result that holds the line that a clamp ends with the block overflow ellipsis, in its box or in what overflows
     // it, would show that line without it. Only a result of the box whose lines hold it, or of a box around that one,
-    // holds it.
+    // holds it. One laid out with no clamp may hold balanced lines, which a clamp that breaks them as stable breaks
+    // otherwise.
     if (const LayoutClamp* clamp = bfc.containing.exclusions->clamp; clamp != nullptr) {
+        if (clamp->stable)
+            return Placement_Differs;
         LayoutBlockSpan span = layoutFragmentBlockSpan(entry.fragment, entry.mode);
         LayoutNodeIndex node = entry.fragment->node;
         bool holds = node == kPrLayoutNodeNone || layoutNodeWithin(tree, clamp->ellipsisContainer, node);

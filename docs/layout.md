@@ -904,6 +904,12 @@ breaks, across lines or at a bidi split, so painting reads no writing mode.
   opportunity that fits, and only if no ordinary opportunity fits. Only the opportunities of `anywhere` count for the
   min-content size. So a context whose text asks only for `break-word` finds its opportunities when a word fits no
   line (`prTextShapingBreakLine`). Text that does not wrap takes none.
+- A line breaks greedily, at the last opportunity that fits, unless its block container's `text-wrap-style` plans its
+  paragraph, the lines from the start of the context or a forced break to the next (layout_wrap.h). Where its first line
+  starts, planning breaks the paragraph greedily, as layout would, beside the floats it meets, and then takes those
+  floats back. From those lines and the room each had, balance narrows every line by the most that keeps their number
+  and breaks them greedily again, and pretty rebreaks the last lines if the last is short. Each line then ends where the
+  plan says if the greedy break reaches that far, so a line that the floats crowd more than planning saw still fits.
 - The first formatted line of a block container is laid out in the records that the producer gives for that line
   (`prLayoutNodeSetFirstLineStyle`). The context then has a second shaping, collected in those records
   (`LayoutInlineShaping::firstLine`). It has the same text and items, and only their font groups differ. The first line
@@ -1141,7 +1147,8 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   at the clamp point. A clamp is a fragmentation context that no break value moves, that keeps no lines together, and
   that breaks inside neither a float nor an independent context. The line just before the clamp point ends with its
   block container's block overflow ellipsis (css-overflow-4/#block-ellipsis), which the line makes room for by breaking
-  earlier, and the content ends after it.
+  earlier, and the content ends after it. A text-wrap-style that rebreaks lines rebreaks only the lines before the
+  clamp point, with the room that the ellipsis leaves.
 - **Caching the clamp.** The second layout takes from the caches whatever the clamp leaves as it was: a box that ends
   before the clamp point, unless it holds the ellipsis line. A box whose lines the clamp changed, by cutting them at the
   clamp point or ending one with the ellipsis, keeps no result, and neither do the boxes around it up to the container,

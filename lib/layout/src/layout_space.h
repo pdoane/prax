@@ -526,9 +526,9 @@ struct LayoutState {
     bool readsFallback;
 
     // Whether anything laid out since the innermost box in a context that clears this flag laid its lines out
-    // differently for the clamp of its line-clamp container (LayoutClamp): one of its lines ended with the block
-    // overflow ellipsis. Such a result holds only for that clamp, and is not kept. A line-clamp container keeps the
-    // flag from escaping it.
+    // differently for the clamp of its line-clamp container (LayoutClamp): its lines that planning saw ended at the
+    // clamp point, one of them ended with the block overflow ellipsis, or it broke balanced lines as stable. Such a
+    // result holds only for that clamp, and is not kept. A line-clamp container keeps the flag from escaping it.
     bool readsClamp;
 
     // Results are taken from the boxes' caches if they hold, and written to them. A layout from scratch neither reads

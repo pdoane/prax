@@ -1909,6 +1909,19 @@ TEST_CASE("writing-mode, text-orientation, dominant-baseline and unicode-bidi re
     CHECK(page.box("o").unicodeBidi == PrTextBidi_BidiOverride);
 }
 
+TEST_CASE("text-wrap-style reaches layout, inherited, avoid-short-last-line as pretty and stable as auto") {
+    Page page("<div id=b style='text-wrap: balance'><span id=in></span></div>"
+        "<div id=p style='text-wrap-style: pretty'></div><div id=a style='text-wrap-style: avoid-short-last-line'></div>"
+        "<div id=s style='text-wrap: stable'></div><div id=d></div>");
+    CHECK(page.font("b").textWrapStyle == PrLayoutTextWrapStyle_Balance);
+    CHECK(page.font("b").textWrapMode == PrLayoutTextWrapMode_Wrap);
+    CHECK(page.font("in").textWrapStyle == PrLayoutTextWrapStyle_Balance);
+    CHECK(page.font("p").textWrapStyle == PrLayoutTextWrapStyle_Pretty);
+    CHECK(page.font("a").textWrapStyle == PrLayoutTextWrapStyle_Pretty);
+    CHECK(page.font("s").textWrapStyle == PrLayoutTextWrapStyle_Auto);
+    CHECK(page.font("d").textWrapStyle == PrLayoutTextWrapStyle_Auto);
+}
+
 TEST_CASE("text-align: match-parent takes each parent's direction, among elements that match the same rules") {
     // Both lists have the same text group, and differ only in direction, in the font group.
     Page page("<style>.rtl { direction: rtl }</style><ol><li id=a>x</li><li id=b>x</li></ol>"

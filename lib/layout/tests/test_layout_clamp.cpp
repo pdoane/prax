@@ -1,5 +1,5 @@
-// Tests line clamping: the content of a block container whose continue is collapse or discard, up to its clamp point,
-// and the block overflow ellipsis that ends the line before it (css-overflow-4/#line-clamp).
+// Tests line clamping: the content of a block container whose continue is not normal, up to its clamp point, and the
+// block overflow ellipsis that ends the line before it (css-overflow-4/#line-clamp).
 
 #include "layout/tests/layout_fixture.h"
 
@@ -7,12 +7,13 @@ namespace pr_impl {
 
 namespace {
 
-// Returns an Ahem font of 10px on lines of 10px. Every glyph is a square of 10px.
-PrLayoutFontStyle ahem(Fixture& f) {
+// Returns an Ahem font of 10px on lines of 10px, wrapped in `style`. Every glyph is a square of 10px.
+PrLayoutFontStyle ahem(Fixture& f, PrLayoutTextWrapStyle style = PrLayoutTextWrapStyle_Auto) {
     const PrFontFamily families[] = {f.family("Ahem.ttf", "Ahem")};
     PrLayoutFontStyle font = prLayoutFontStyleDefault();
     font.font = textFontOf(10, families);
     font.lineHeight = prLayoutLineHeightPx(10);
+    font.textWrapStyle = style;
     return font;
 }
 
@@ -448,6 +449,146 @@ TEST_CASE("the lines of the blocks in a line-clamp container count together towa
     CHECK(prRectHeight(f.bounds(box)) == 30);
     CHECK(prRectHeight(f.bounds(first)) == 20);
     CHECK(prRectHeight(f.bounds(second)) == 10);
+}
+
+TEST_CASE("balance balances only the lines before the clamp point") {
+    // In 110px, auto breaks four, four and one of nine words. Balance alone narrows the lines to 80px, three words
+    // each. Clamped after two lines, the lines it balances are full already.
+    PrStringView text = "aa bb cc dd ee ff gg hh ii";
+    {
+        Fixture f;
+        PrLayoutFontStyle font = ahem(f, PrLayoutTextWrapStyle_Balance);
+        PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+        PrLayoutNode box = f.element(root, clamped(110, PrLayoutContinue_Normal, 0), nullptr, nullptr, &font);
+        f.text(box, text);
+        f.layout(px(200, 200));
+        CHECK(widthsOf(f.tree, font) == widths({80, 80, 80}));
+    }
+    Fixture f;
+    PrLayoutFontStyle font = ahem(f, PrLayoutTextWrapStyle_Balance);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode box = f.element(root, clamped(110, PrLayoutContinue_Collapse, 2), nullptr, nullptr, &font);
+    f.text(box, text);
+    f.layout(px(200, 200));
+    CHECK(verified(f.tree));
+    CHECK(widthsOf(f.tree, font) == widths({110, 110}));
+}
+
+TEST_CASE("balance breaks the lines as stable to find the clamp point, and balances those before it") {
+    // `1 2 3 4 5 6 7 8 9` in 90px, with `3`, `4` and `9` twice as large, and room for 30px. Stable breaks `1 2 3 4`,
+    // 20px tall, and `5 6 7 8`, which ends with the ellipsis `zz` at the clamp point. Balancing them moves nothing.
+    // Balanced first, the lines would be `1 2 3`, `4 5 6` and `7 8 9`, and only the first would fit
+    // (css-overflow-4/#continue).
+    Fixture f;
+    PrLayoutFontStyle font = ahem(f, PrLayoutTextWrapStyle_Balance);
+    font.blockEllipsis = prLayoutStringIntern(f.tree, "zz");
+    PrLayoutFontStyle large = font;
+    const PrFontFamily families[] = {f.family("Ahem.ttf", "Ahem")};
+    large.font = textFontOf(20, families);
+    large.lineHeight = prLayoutLineHeightPx(20);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle style = clamped(90, PrLayoutContinue_Collapse, 0);
+    style.maxLinesAuto = 1;
+    style.maxHeight = prLayoutLengthPx(30);
+    PrLayoutNode box = f.element(root, style, nullptr, nullptr, &font);
+    f.text(box, "1 2 ");
+    f.text(f.element(box, inlineBox(), nullptr, nullptr, &large), "3");
+    f.text(box, " ");
+    f.text(f.element(box, inlineBox(), nullptr, nullptr, &large), "4");
+    f.text(box, " 5 6 7 8 ");
+    f.text(f.element(box, inlineBox(), nullptr, nullptr, &large), "9");
+    f.layout(px(200, 200));
+    CHECK(verified(f.tree));
+    CHECK(glyphsOf(f.tree, font).count() == 10);
+    CHECK(prRectHeight(f.bounds(box)) == 30);
+}
+
+TEST_CASE("balance clamps again where balancing the lines before the clamp point makes them overflow") {
+    // `1 2 3 4 5 6` in 90px, with `3` and `4` twice as large, and room for 30px. Stable breaks `1 2 3 4`, 20px tall,
+    // and `5 6`, which fit with no clamp point. Balanced, `4` moves to the second line, which becomes too tall, so the
+    // clamp point comes after the first, which ends with the ellipsis (css-overflow-4/#continue).
+    Fixture f;
+    PrLayoutFontStyle font = ahem(f, PrLayoutTextWrapStyle_Balance);
+    font.blockEllipsis = prLayoutStringIntern(f.tree, "zz");
+    PrLayoutFontStyle large = font;
+    const PrFontFamily families[] = {f.family("Ahem.ttf", "Ahem")};
+    large.font = textFontOf(20, families);
+    large.lineHeight = prLayoutLineHeightPx(20);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle style = clamped(90, PrLayoutContinue_Collapse, 0);
+    style.maxLinesAuto = 1;
+    style.maxHeight = prLayoutLengthPx(30);
+    PrLayoutNode box = f.element(root, style, nullptr, nullptr, &font);
+    f.text(box, "1 2 ");
+    f.text(f.element(box, inlineBox(), nullptr, nullptr, &large), "3");
+    f.text(box, " ");
+    f.text(f.element(box, inlineBox(), nullptr, nullptr, &large), "4");
+    f.text(box, " 5 6");
+    f.layout(px(200, 200));
+    CHECK(verified(f.tree));
+    CHECK(glyphsOf(f.tree, font).count() == 5);
+    CHECK(prRectHeight(f.bounds(box)) == 20);
+}
+
+TEST_CASE("with no block overflow ellipsis, the line before the clamp point keeps its content for balance") {
+    // In 50px, auto breaks `aa bb`, `cc` and `dddddddddd`, which overflows. With no ellipsis, the line before the clamp
+    // point shows all of its word, and balance, which needs lines that fit, keeps the breaks.
+    Fixture f;
+    PrLayoutFontStyle font = ahem(f, PrLayoutTextWrapStyle_Balance);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode box = f.element(root, clamped(50, PrLayoutContinue_Collapse, 3), nullptr, nullptr, &font);
+    f.text(box, "aa bb cc dddddddddd");
+    f.layout(px(200, 200));
+    CHECK(verified(f.tree));
+    CHECK(glyphsOf(f.tree, font).count() == 16);
+    CHECK(prRectHeight(f.bounds(box)) == 30);
+}
+
+TEST_CASE("a balanced block that stable breaks taller finds the clamp point as stable breaks it") {
+    // `1 2 3 4 5 6` in 90px, with `4` and `6` twice as large, in a block in a container with room for 30px. Stable
+    // breaks `1 2 3 4`, 20px tall, and `5 6`, 20px tall, so the clamp point is after the first line, which ends with
+    // the ellipsis `zz` after `1 2 3`. Balance alone breaks `1 2 3` and `4 5 6`, 30px in all, which fits. The first
+    // layout keeps that block, and the layout that finds the clamp point does not reuse it (css-overflow-4/#continue).
+    Fixture f;
+    PrLayoutFontStyle font = ahem(f, PrLayoutTextWrapStyle_Balance);
+    font.blockEllipsis = prLayoutStringIntern(f.tree, "zz");
+    PrLayoutFontStyle large = font;
+    const PrFontFamily families[] = {f.family("Ahem.ttf", "Ahem")};
+    large.font = textFontOf(20, families);
+    large.lineHeight = prLayoutLineHeightPx(20);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle style = clamped(90, PrLayoutContinue_Collapse, 0);
+    style.maxLinesAuto = 1;
+    style.maxHeight = prLayoutLengthPx(30);
+    PrLayoutNode box = f.element(root, style, nullptr, nullptr, &font);
+    PrLayoutNode paragraph = f.element(box, block(), nullptr, nullptr, &font);
+    f.text(paragraph, "1 2 3 ");
+    f.text(f.element(paragraph, inlineBox(), nullptr, nullptr, &large), "4");
+    f.text(paragraph, " 5 ");
+    f.text(f.element(paragraph, inlineBox(), nullptr, nullptr, &large), "6");
+    f.layout(px(200, 200));
+    CHECK(verified(f.tree));
+    CHECK(glyphsOf(f.tree, font).count() == 5);
+}
+
+TEST_CASE("balance balances the lines before one whose content the ellipsis displaces entirely") {
+    // In 80px, auto breaks `aa bb cc`, `dd`, an inline-block as wide as the line, and `ee`. The ellipsis `zz` displaces
+    // the inline-block, and balance breaks the lines before it into `aa bb` and `cc dd`.
+    Fixture f;
+    PrLayoutFontStyle font = ahem(f, PrLayoutTextWrapStyle_Balance);
+    font.blockEllipsis = prLayoutStringIntern(f.tree, "zz");
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode box = f.element(root, clamped(80, PrLayoutContinue_Collapse, 3), nullptr, nullptr, &font);
+    PrLayoutBoxStyle atomic = block(10);
+    atomic.display = PrLayoutDisplay_InlineBlock;
+    atomic.width = prLayoutLengthPx(80);
+    f.text(box, "aa bb cc dd ");
+    f.element(box, atomic);
+    f.text(box, " ee");
+    f.layout(px(200, 200));
+    CHECK(verified(f.tree));
+    CHECK(widthsOf(f.tree, font) == widths({50, 50, 20}));
+    CHECK(prRectHeight(f.bounds(box)) == 30);
 }
 
 TEST_CASE("a line whose content the ellipsis displaces is as tall as the strut, inside a box from the line before") {

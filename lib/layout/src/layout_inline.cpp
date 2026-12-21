@@ -26,6 +26,7 @@
 #include "layout/src/layout_shaping.h"
 #include "layout/src/layout_sizing.h"
 #include "layout/src/layout_table.h"
+#include "layout/src/layout_wrap.h"
 
 namespace pr_impl {
 
@@ -139,15 +140,16 @@ struct LayoutInlineFloats {
     RawArray<LayoutInlinePlaced> onLine; // the floats that the line places beside it
 };
 
-// How the lines of a block container end in hyphens, as its style limits them (css-text-4/#hyphenation): at most
-// `limit` lines in a row, or any number for 255, not the lines before the breaks that `last` names, and only if the
-// line would leave more than `zone` of its width unfilled without the hyphen. `noHyphen` is true if the line being
-// broken may not end in a hyphen.
-struct LineHyphenation {
+// How the lines of a block container break. Its style limits how they end in hyphens (css-text-4/#hyphenation): not the
+// lines before the breaks that `last` names, and only if the line would leave more than `zone` of its width unfilled
+// without the hyphen. For the line being broken, `noHyphen` is true if it may not end in a hyphen, which the limit on
+// lines in a row that end in one also decides, and `planned` is the end that its paragraph's text-wrap-style chose
+// (layout_wrap.h), or kNoItem for none.
+struct LineBreaking {
     PrLayoutLength zone;
     PrLayoutHyphenateLast last;
-    uint8_t limit;
     bool noHyphen;
+    uint32_t planned;
 };
 
 // The scratch memory of one layout or measurement of a run. A run nested in an atomic inline or a block of another run
@@ -155,7 +157,7 @@ struct LineHyphenation {
 struct LayoutInlineFrame {
     LayoutInlineShaping own;        // the shaping of the run, if the tree caches none
     LayoutInlineSegment segment;    // the segment being laid out or measured
-    LineHyphenation hyphenation;    // of the lines being laid out
+    LineBreaking breaking;          // of the lines being laid out
 
     // By item: what the layout or measurement resolves for each item.
     RawArray<PrLayoutStyleIndex> styles; // the record that styles the item now
@@ -229,6 +231,20 @@ struct LayoutInlineFrame {
     RawArray<bool> clearing;               // by byte: true if a float that clears comes before it
 
     PrTextWordBreaks* PR_NULLABLE words; // the opportunities inside a word that fits no line (breakLine)
+
+    // The breaks that text-wrap-style chose for the paragraph being laid out (layoutWrapPlan): the start of a line,
+    // then the end of each line from there. Empty if its lines break greedily. Planning first breaks the paragraph
+    // greedily: where each of those lines ends, the inline size of each, whether each may not end in a hyphen and its
+    // hyphenation zone, the floats that they placed, which planning takes back, and the boxes open where the paragraph
+    // starts, which planning puts back.
+    RawArray<uint32_t> plan;
+    RawArray<uint32_t> greedyEnds;
+    RawArray<float> greedySizes;
+    RawArray<bool> greedyNoHyphen;
+    RawArray<float> greedyZones;
+    RawArray<LayoutItemIndex> planFloats;
+    RawArray<uint32_t> planOpen;
+    LayoutWrapScratch wrap;
 
     PrTextLayout* PR_NULLABLE ellipsis;  // the block overflow ellipsis of the line being laid out (blockEllipsisOf)
 };
@@ -316,6 +332,14 @@ void destroyFrame(LayoutInlineFrame* f) {
     prTextLayoutDestroy(f->ellipsis);
     f->ellipsis = nullptr;
     prTextWordBreaksDestroy(f->words);
+    f->plan.reset();
+    f->greedyEnds.reset();
+    f->greedySizes.reset();
+    f->greedyNoHyphen.reset();
+    f->greedyZones.reset();
+    f->planFloats.reset();
+    f->planOpen.reset();
+    layoutWrapScratchReset(f->wrap);
     prMemoryFree(f);
 }
 
@@ -540,9 +564,9 @@ bool endsHyphenated(const LayoutInlineShaping& t, uint32_t end) {
 
 // Returns the end of the line that starts at `start`, `origin` from the starting content edge of the block, broken
 // greedily in `inlineSize` before the end of the segment of the frame. The line ends at a hyphenation opportunity only
-// as the hyphenation of the frame allows. If the block container's last full line may not end in a hyphen, a line that
+// as the breaking of the frame allows. If the block container's last full line may not end in a hyphen, a line that
 // would leave only one more line in the segment, in the same room, ends at its last other opportunity, if one fits.
-uint32_t breakLine(LayoutState& state, const LayoutInlineShaping& t, LayoutInlineFrame& f, uint32_t start,
+uint32_t breakGreedily(LayoutState& state, const LayoutInlineShaping& t, LayoutInlineFrame& f, uint32_t start,
         float origin, float inlineSize) {
     if (f.words == nullptr)
         f.words = prTextWordBreaksCreate();
@@ -550,7 +574,7 @@ uint32_t breakLine(LayoutState& state, const LayoutInlineShaping& t, LayoutInlin
     PrTextShapingLine line{.start = start, .end = f.segment.byteEnd, .origin = origin, .positions = f.position.data};
     if (t.info.hyphenAt == nullptr)
         return prTextShapingBreakLine(t.shaped, text, &line, inlineSize, f.words);
-    const LineHyphenation& h = f.hyphenation;
+    const LineBreaking& h = f.breaking;
     line.noHyphen = h.noHyphen;
     if (h.zone.bits != prLayoutLengthPx(0).bits)
         line.hyphenZone = prLayoutUnitToPx(layoutResolve(state.styles, h.zone, prLayoutUnitFromPx(inlineSize)));
@@ -568,6 +592,19 @@ uint32_t breakLine(LayoutState& state, const LayoutInlineShaping& t, LayoutInlin
         }
     }
     return end;
+}
+
+// Returns the end of the line that starts at `start`, as breakGreedily breaks it, or the end that the breaking of the
+// frame planned for the line if that is before it. A planned line fits wherever the greedy line reaches past its end. A
+// plan that ends the line in a hyphen where it may not end in one, as lines placed otherwise than planning placed them
+// may leave it, does not stand.
+uint32_t breakLine(LayoutState& state, const LayoutInlineShaping& t, LayoutInlineFrame& f, uint32_t start,
+        float origin, float inlineSize) {
+    uint32_t end = breakGreedily(state, t, f, start, origin, inlineSize);
+    uint32_t planned = f.breaking.planned;
+    if (planned <= start || planned >= end || (f.breaking.noHyphen && endsHyphenated(t, planned)))
+        return end;
+    return planned;
 }
 
 // Returns true if `last`, a block container's hyphenate-limit-last, keeps the line before a break into the next
@@ -1182,6 +1219,7 @@ struct LinePlace {
     // How far the block overflow ellipsis that ends the line advances, in px, which its frame's `ellipsis` holds, or
     // zero for none (blockEllipsisOf).
     float ellipsis = 0;
+    bool balanced = false;  // its breaks follow a plan of text-wrap-style: balance (LayoutFragmentFlag_Balanced)
     bool noHyphen = false;  // it ends at a hyphenation opportunity with no hyphen, cut there for the ellipsis
 };
 
@@ -1565,7 +1603,7 @@ struct EllipsisEnd {
 
 // Returns where the line from `start` to `end` ends to leave `room` px for the block overflow ellipsis after it: at the
 // last soft wrap opportunity at which its content fits beside the ellipsis (css-overflow-4/#block-ellipsis), less the
-// white space that collapses or hangs at the end. A hyphenation opportunity is one, unless the hyphenation of the frame
+// white space that collapses or hangs at the end. A hyphenation opportunity is one, unless the breaking of the frame
 // allows no hyphen, and the line then ends with its hyphen. The line's start is one if white space that starts the line
 // leaves its opportunity there (LayoutInlineShaping::lineSpaces), but not if the line starts after a soft wrap, at an
 // opportunity of the line before. If none fits, every typographic character unit is an opportunity, whatever prohibits
@@ -1574,7 +1612,7 @@ struct EllipsisEnd {
 // with each, but for the hyphen that one may add, and the character units in order up to the first that does not fit.
 PR_NOINLINE EllipsisEnd ellipsisEnd(const LayoutInlineShaping& t, const LayoutInlineFrame& f, uint32_t start,
         uint32_t end, float room) {
-    bool hyphens = !f.hyphenation.noHyphen;
+    bool hyphens = !f.breaking.noHyphen;
     auto opportunity = [&](uint32_t at) {
         return at == end || t.info.breaks[at] != PrUnicodeLineBreak_Prohibited || (hyphens && endsHyphenated(t, at));
     };
@@ -2255,6 +2293,8 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
     LayoutFragment* fragment = layoutFragmentBuild(children, mark, LayoutFragmentKind_Line, kPrLayoutNodeNone, frame, size);
     if (ellipsed)
         fragment->flags |= LayoutFragmentFlag_Ellipsis;
+    if (place.balanced)
+        fragment->flags |= LayoutFragmentFlag_Balanced;
     layoutFragmentSetOverflow(state.tree, fragment);
     for (uint32_t i = anchorsBefore; i < f.floats.anchors.count; ++i)
         f.floats.anchors.data[i].line = children.count;
@@ -2422,6 +2462,23 @@ uint32_t breakBesideFloats(LayoutState& state, LayoutInlineFrame& f, const Layou
     }
 }
 
+// Keeps the floats that the line being broken placed beside it: makes their fragments, or with `trial`, marks them
+// placed and appends them to it (fitLine).
+void keepFloats(LayoutState& state, LayoutInlineFrame& f, const LayoutSpace& space, const LayoutInlineBfc& bfc,
+        RawArray<LayoutItemIndex>* PR_NULLABLE trial) {
+    LayoutInlineFloats& floats = f.floats;
+    for (uint32_t i = 0; i < floats.onLine.count; ++i) {
+        LayoutItemIndex item = floats.onLine.data[i].item;
+        if (trial != nullptr) {
+            floats.placed.data[item] = true;
+            trial->push(item);
+        } else {
+            pushFloat(state, f, item, floats.onLine.data[i].box, space, bfc);
+        }
+    }
+    floats.onLine.clear();
+}
+
 // Where a line goes: its block-start edge, the space beside the floats that it was broken in, and its end.
 struct LineFit {
     PrLayoutUnit y;
@@ -2444,11 +2501,14 @@ struct ClampEllipsis {
 // Finds where the line from `at`, whose content starts `indent` along it, goes at or below `y`. The line breaks in the
 // space beside the floats at its block offset, at first over the height of the strut. A float placed on the line
 // narrows that space. A line that turns out taller, or that fits nowhere, breaks again. The floats of the frame record
-// the floats that the line places beside it and after it. A line that moves down keeps the floats it placed above. A
+// the floats that the line places beside it and after it.
+//
+// A line that moves down keeps the floats it placed above. If `trial` is not null, the line is broken only to see where
+// it ends, and those floats stay in the exclusions, marked as placed, and are appended to `trial` rather than made. A
 // line that `ellipsis` names stays where the block overflow ellipsis fits beside the floats.
 LineFit fitLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInlineShaping& t, LayoutLineStart at,
         PrLayoutUnit indent, PrLayoutUnit y, LayoutLineExtent strut, const LayoutSpace& space, const LayoutInlineBfc& bfc,
-        const ClampEllipsis* PR_NULLABLE ellipsis) {
+        RawArray<LayoutItemIndex>* PR_NULLABLE trial, const ClampEllipsis* PR_NULLABLE ellipsis) {
     LayoutExclusions& exclusions = *bfc.containing.exclusions;
     LayoutExclusionMark mark = exclusions.mark;
     LayoutInlineFloats& floats = f.floats;
@@ -2495,9 +2555,7 @@ LineFit fitLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInlineShap
                 fit.ellipsis = true;
                 return fit;
             }
-            for (uint32_t i = 0; i < floats.onLine.count; ++i)
-                pushFloat(state, f, floats.onLine.data[i].item, floats.onLine.data[i].box, space, bfc);
-            floats.onLine.clear();
+            keepFloats(state, f, space, bfc, trial);
             mark = exclusions.mark;
             fit.y = below;
             continue;
@@ -2644,11 +2702,7 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
     LayoutLineStart at{segment.byteStart, segment.itemStart, 0};
     uint32_t lines = 0;
     bool afterForced = false;
-    f.hyphenation = LineHyphenation{
-        .zone = font.hyphenateLimitZone,
-        .last = font.hyphenateLimitLast,
-        .limit = font.hyphenateLimitLines,
-    };
+    f.breaking = LineBreaking{.zone = font.hyphenateLimitZone, .last = font.hyphenateLimitLast, .planned = kNoItem};
     // How many lines in a row before the next end in a hyphen, at most 255. The lines of a segment that resumes in a
     // fragmentainer count from its start. Whether the line before a break into the next fragmentainer may not end in
     // one.
@@ -2678,6 +2732,26 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
     f.lineCollected = false;
     if (f.words != nullptr)
         prTextWordBreaksClear(f.words);
+    // Returns the indent of the segment's line numbered `line`, which follows a forced break if `lineAfterForced`.
+    auto indentOf = [&](uint32_t line, bool lineAfterForced) {
+        return indents(font, line == 0 && bfc.firstFormatted, line != 0 && lineAfterForced) ? indent : kLayoutUnitZero;
+    };
+    // Returns true if a line at `lineY` beside a strut of `strutHeight`, after `inRow` lines in a row that end in a
+    // hyphen, may not end in one. A line that leaves the fragmentainer no room for another line of the strut's height
+    // is taken as the last before its break. Its height is known only once it is laid out, and a line is not laid out
+    // again, so a taller line or a break moved by widows may leave a hyphen before the break.
+    auto lastBeforeBreak = [&](PrLayoutUnit lineY, PrLayoutUnit strutHeight) {
+        return hyphenBeforeBreak && lineY + strutHeight + strutHeight > bfc.limit;
+    };
+    auto noHyphenAt = [&](PrLayoutUnit lineY, PrLayoutUnit strutHeight, uint32_t inRow) {
+        return lastBeforeBreak(lineY, strutHeight) ||
+            (font.hyphenateLimitLines != 255 && inRow >= font.hyphenateLimitLines);
+    };
+    // Returns the lines in a row that end in a hyphen, at most 255, after one that ends at `end` follows `inRow`.
+    auto hyphensInRow = [](const LayoutInlineShaping& lt, uint32_t end, uint32_t inRow) {
+        return endsHyphenated(lt, end) ? (inRow < 255 ? inRow + 1 : 255) : 0;
+    };
+
     // In the layout of a line-clamp container's content up to its clamp point, the line just before the clamp point
     // ends with the block overflow ellipsis, after which the content ends (layout_clamp.h).
     LayoutClamp* PR_NULLABLE clamp = bfc.containing.exclusions->clamp;
@@ -2688,22 +2762,163 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
     ClampEllipsis clampEllipsis{.at = ellipsisAt, .style = containerStyle};
     const ClampEllipsis* PR_NULLABLE ellipsisLine = clampEllipsis.at != kLayoutOffsetNone ? &clampEllipsis : nullptr;
 
+    // Under a text-wrap-style other than auto, each paragraph of the segment is planned where its first line starts
+    // (layout_wrap.h), and its lines end where the plan says while each fits where it is placed. A segment with a
+    // preserved tab, whose advance depends on where its line starts, breaks greedily, as does the rest of a paragraph
+    // that resumes after a fragmentation break. In a line-clamp container, the paragraph that planning sees ends at the
+    // clamp point, and its line before the clamp point leaves room for the block overflow ellipsis, or ends it if the
+    // ellipsis displaces all of that line. A layout that finds the clamp point as stable breaks lines does not balance
+    // (css-overflow-4/#continue).
+    bool plans = font.textWrapStyle != PrLayoutTextWrapStyle_Auto && font.textWrapMode == PrLayoutTextWrapMode_Wrap &&
+        !t.tabs && t.info.advances != nullptr;
+    if (plans && clamp != nullptr && clamp->stable && font.textWrapStyle == PrLayoutTextWrapStyle_Balance) {
+        plans = false;
+        state.readsClamp = true;
+    }
+    f.plan.clear();
+    uint32_t plannedFrom = kNoItem;
+    // Plans the paragraph whose first line starts at `at`, laid out with the frame `lf` and the shaping `lt` beside
+    // `lineStrut`. Planning breaks its lines greedily first, as layout breaks them: each beside the floats, below the
+    // one before at the height its alignment gives it, placing the floats it meets, with the boxes open that the lines
+    // before leave open. It takes back those floats and boxes once the lines are broken.
+    auto planParagraph = [&](LayoutInlineFrame& lf, const LayoutInlineShaping& lt, LayoutLineExtent lineStrut) {
+        f.plan.clear();
+        plannedFrom = at.byte;
+        f.greedyEnds.clear();
+        f.greedySizes.clear();
+        f.greedyNoHyphen.clear();
+        f.greedyZones.clear();
+        f.planFloats.clear();
+        f.planOpen.clear();
+        f.planOpen.append(lf.open.span());
+        LayoutExclusions& exclusions = *bfc.containing.exclusions;
+        LayoutExclusionMark mark = exclusions.mark;
+        uint32_t limit = layoutWrapLineLimit(font.textWrapStyle);
+        LayoutLineStart lineAt = at;
+        PrLayoutUnit lineY = y;
+        uint32_t inRow = hyphenated;
+        bool zoned = font.hyphenateLimitZone.bits != prLayoutLengthPx(0).bits;
+        bool whole = false;
+        bool clamped = false;
+        for (uint32_t k = 0; k < limit && !whole && !clamped; ++k) {
+            // The lines after the first continue with the boxes and floats that it leaves, as layLine's do.
+            if (k == 1 && &lf != &f) {
+                f.open.clear();
+                f.open.append(lf.open.span());
+                for (uint32_t i = 0; i < f.planFloats.count; ++i)
+                    f.floats.placed.data[f.planFloats.data[i]] = true;
+            }
+            LayoutInlineFrame& df = k == 0 ? lf : f;
+            const LayoutInlineShaping& dt = k == 0 ? lt : t;
+            LayoutLineExtent dStrut = k == 0 ? lineStrut : strut.extent;
+            PrLayoutUnit lineIndent = k == 0 ? indentOf(lines, afterForced) : indentOf(lines + k, false);
+            df.breaking.planned = kNoItem;
+            df.breaking.noHyphen = noHyphenAt(lineY, dStrut.above + dStrut.below, inRow);
+            LineFit fit = fitLine(state, df, dt, lineAt, lineIndent, lineY, dStrut, space, bfc, &f.planFloats,
+                ellipsized ? nullptr : ellipsisLine);
+            inRow = hyphensInRow(dt, fit.end, inRow);
+            LayoutLineExtent extent = alignLine(state, df, dt, lineAt, fit.end, dStrut);
+            float size = prLayoutUnitToPx(fit.span.right - fit.span.left - lineIndent);
+            // The plan holds each line to the limits on its hyphen that breakLine holds it to, but for the lines in a
+            // row that end in one, which depend on the breaks that the plan chooses.
+            bool noHyphen = lastBeforeBreak(lineY, dStrut.above + dStrut.below);
+            float zone = 0;
+            if (zoned)
+                zone = prLayoutUnitToPx(layoutResolve(state.styles, font.hyphenateLimitZone, prLayoutUnitFromPx(size)));
+            // The lines past the clamp point are not shown, and the paragraph that planning sees ends before them, or
+            // with the line that ends with the block overflow ellipsis.
+            bool past = clamp != nullptr && bfc.limit != kLayoutOffsetNone && fit.y + extent.above + extent.below > bfc.limit;
+            bool last = clamp != nullptr && !past && (fit.ellipsis || fit.y == ellipsisAt);
+            // A line whose content the ellipsis displaces entirely ends the paragraph before it.
+            bool displaced = false;
+            if (float ellipsis = last ? blockEllipsisOf(state, df, containerStyle) : 0; ellipsis > 0) {
+                size -= ellipsis;
+                fit.end = ellipsisEnd(dt, df, lineAt.byte, fit.end, size).end;
+                displaced = fit.end == lineAt.byte;
+            }
+            if (!past && !displaced) {
+                f.greedyEnds.push(fit.end);
+                f.greedySizes.push(size);
+                f.greedyNoHyphen.push(noHyphen);
+                f.greedyZones.push(zone);
+            }
+            clamped = past || last;
+            lineY = fit.y + extent.above + extent.below;
+            keepFloats(state, df, space, bfc, &f.planFloats);
+            for (uint32_t i = 0; i < df.floats.deferred.count; ++i) {
+                LayoutItemIndex item = df.floats.deferred.data[i];
+                placeFloat(state, df, item, lineY, space, bfc);
+                df.floats.placed.data[item] = true;
+                f.planFloats.push(item);
+            }
+            df.floats.deferred.clear();
+            for (uint32_t i = 0; i < df.line.items.count; ++i) {
+                LayoutInlineItemKind kind = dt.items.data[df.line.items.data[i].item].kind;
+                if (kind == LayoutInlineItemKind_Open)
+                    df.open.push(df.line.items.data[i].item);
+                else if (kind == LayoutInlineItemKind_Close)
+                    df.open.pop();
+            }
+            lineAt = df.line.next;
+            whole = fit.end >= segment.byteEnd || endsForced(dt, fit.end);
+        }
+        whole = whole || (clamped && f.greedyEnds.count != 0);
+        state.readsClamp = state.readsClamp || clamped;
+        layoutExclusionsCut(exclusions, mark);
+        for (uint32_t i = 0; i < f.planFloats.count; ++i) {
+            lf.floats.placed.data[f.planFloats.data[i]] = false;
+            f.floats.placed.data[f.planFloats.data[i]] = false;
+        }
+        lf.open.clear();
+        lf.open.append(f.planOpen.span());
+        lf.lineCollected = false;
+        f.lineCollected = false;
+        // The plan depends on the floats beside the lines that planning broke.
+        layoutReadsRange(*bfc.containing.reads, y, lineY);
+        if (!whole)
+            return;
+        // The last full line of the block may not end in a hyphen under hyphenate-limit-last: always, as breakGreedily
+        // keeps it from.
+        uint32_t greedyLines = f.greedyEnds.count;
+        if (font.hyphenateLimitLast == PrLayoutHyphenateLast_Always && greedyLines >= 2 &&
+                f.greedyEnds.data[greedyLines - 1] == segment.byteEnd)
+            f.greedyNoHyphen.data[greedyLines - 2] = true;
+        LayoutWrapParagraph paragraph{
+            .style = font.textWrapStyle,
+            .breaks = t.info.breaks,
+            .spaces = t.spaces.data,
+            .first = LayoutWrapMeasure{lf.position.data, lt.info.advances, &lt.info},
+            .rest = LayoutWrapMeasure{f.position.data, t.info.advances, &t.info},
+            .start = at.byte,
+            .ends = f.greedyEnds.data,
+            .sizes = f.greedySizes.data,
+            .lines = greedyLines,
+            .noHyphen = f.greedyNoHyphen.data,
+            .hyphenZones = zoned ? f.greedyZones.data : nullptr,
+            .hyphenLimit = font.hyphenateLimitLines,
+            .hyphenated = uint8_t(hyphenated < 255 ? hyphenated : 255),
+        };
+        layoutWrapPlan(f.wrap, paragraph, f.plan);
+    };
+    // Returns the end that the plan chose for the line that starts at byte `start`, or kNoItem if it chose none.
+    auto plannedEnd = [&](uint32_t start) {
+        const RawArray<uint32_t>& plan = f.plan;
+        uint32_t i = partitionPoint(0, plan.count, [&](uint32_t j) { return plan.data[j] < start; });
+        return i + 1 < plan.count && plan.data[i] == start ? plan.data[i + 1] : kNoItem;
+    };
+
     // Lays out the line from `at` with the frame `lf` and the shaping `lt`, beside the strut `ls`.
     auto layLine = [&](LayoutInlineFrame& lf, const LayoutInlineShaping& lt, const LineStrut& ls) {
         LayoutLineStart lineFrom = at;
-        PrLayoutUnit lineIndent =
-            indents(font, lines == 0 && bfc.firstFormatted, lines != 0 && afterForced) ? indent : kLayoutUnitZero;
+        PrLayoutUnit lineIndent = indentOf(lines, afterForced);
         LayoutLineExtent lineStrut = result.hasLines ? ls.extent : ls.marked;
-        // A line that leaves the fragmentainer no room for another line of the strut's height is taken as the last
-        // before its break. Its height is known only once it is laid out, and a line is not laid out again, so a taller
-        // line or a break moved by widows may leave a hyphen before the break.
-        LineHyphenation& h = lf.hyphenation;
-        PrLayoutUnit strutHeight = lineStrut.above + lineStrut.below;
-        bool lastHere = hyphenBeforeBreak && y + strutHeight + strutHeight > bfc.limit;
-        h.noHyphen = lastHere || (h.limit != 255 && hyphenated >= h.limit);
-        const ClampEllipsis* PR_NULLABLE lineEllipsis = ellipsized ? nullptr : ellipsisLine;
-        LineFit fit = fitLine(state, lf, lt, at, lineIndent, y, lineStrut, space, bfc, lineEllipsis);
-        hyphenated = endsHyphenated(lt, fit.end) ? (hyphenated < 255 ? hyphenated + 1 : 255) : 0;
+        if (plans && at.byte != plannedFrom && (at.byte == segment.byteStart || endsForced(lt, at.byte)))
+            planParagraph(lf, lt, lineStrut);
+        lf.breaking.planned = plannedEnd(at.byte);
+        lf.breaking.noHyphen = noHyphenAt(y, lineStrut.above + lineStrut.below, hyphenated);
+        LineFit fit = fitLine(state, lf, lt, at, lineIndent, y, lineStrut, space, bfc, nullptr,
+            ellipsized ? nullptr : ellipsisLine);
+        hyphenated = hyphensInRow(lt, fit.end, hyphenated);
         PrLayoutUnit lineSize = fit.span.right - fit.span.left;
         LayoutLogicalOffset lineAt{
             layoutInlineStartFromLeft(bfc.containing, space.mode.direction, fit.span.left, lineSize), fit.y - bfc.top,
@@ -2731,6 +2946,7 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
             .align = lastLike ? lastAlignOf(font) : font.textAlign,
             .container = container,
             .ellipsis = ellipsis,
+            .balanced = lf.breaking.planned != kNoItem && font.textWrapStyle == PrLayoutTextWrapStyle_Balance,
             .noHyphen = noHyphen,
         };
         LineBuilt built = buildLine(state, lf, lt, at, fit.end, lineStrut, place, space, !content);
@@ -2777,7 +2993,7 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
         if (lf.words != nullptr)
             prTextWordBreaksClear(lf.words);
         lf.segment = f.segment;
-        lf.hyphenation = f.hyphenation;
+        lf.breaking = f.breaking;
         resolveItems(state, lf, lt, space);
         startFloats(lf.floats, lt);
         lf.floats.anchors.clear();

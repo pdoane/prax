@@ -1728,6 +1728,17 @@ PrLayoutWhiteSpaceCollapse whiteSpaceCollapseOf(CssValueRun run) {
     }
 }
 
+// Returns the layout's text-wrap-style for `keyword` (css-text-4/#text-wrap-style). Avoid-short-last-line is what
+// pretty does. Stable breaks each line without regard to the lines after it, as auto does.
+PrLayoutTextWrapStyle textWrapStyleOf(PrCssKeyword keyword) {
+    switch (keyword) {
+        case PrCssKeyword_Balance: return PrLayoutTextWrapStyle_Balance;
+        case PrCssKeyword_Pretty:
+        case PrCssKeyword_AvoidShortLastLine: return PrLayoutTextWrapStyle_Pretty;
+        default: return PrLayoutTextWrapStyle_Auto;
+    }
+}
+
 // The headroom in stops that `constrained` allows (css-color-hdr-1/#valdef-dynamic-range-limit-constrained), one stop
 // past SDR white, which the specification leaves to the engine.
 constexpr float kConstrainedHeadroom = 1;
@@ -2851,6 +2862,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     font.whiteSpaceCollapse = whiteSpaceCollapseOf(cssComputedValue(style, PrCssProperty_WhiteSpaceCollapse));
     bool nowrap = cssComputedFirstKeyword(style, PrCssProperty_TextWrapMode) == PrCssKeyword_Nowrap;
     font.textWrapMode = nowrap ? PrLayoutTextWrapMode_Nowrap : PrLayoutTextWrapMode_Wrap;
+    font.textWrapStyle = textWrapStyleOf(cssComputedFirstKeyword(style, PrCssProperty_TextWrapStyle));
     if (!presentation.marker) {
         setTextIndent(r, font, cssComputedValue(style, PrCssProperty_TextIndent));
         font.textAlign = textAlignOf(cssComputedValue(style, PrCssProperty_TextAlignAll));

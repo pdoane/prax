@@ -51,6 +51,7 @@ pr_library(layout INCLUDE include
     src/layout_walk.cpp
     src/layout_wheel.cpp
     src/layout_worker.cpp
+    src/layout_wrap.cpp
 )
 target_link_libraries(pr_layout PUBLIC prax::clock prax::texture prax::draw prax::text prax::geom prax::font prax::unicode
                                        prax::path prax::color
@@ -92,6 +93,7 @@ if (PR_DEVELOP)
         tests/test_layout_text_position.cpp
         tests/test_layout_scroller.cpp
         tests/test_layout_tree.cpp
+        tests/test_layout_wrap.cpp
         tests/test_layout_writing_mode.cpp
     )
     target_compile_definitions(layout_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")
