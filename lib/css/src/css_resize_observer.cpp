@@ -73,6 +73,15 @@ BoxSizes measureSvg(const CssPresentationSvg& svg, const PrDomElement* element, 
     return sizes;
 }
 
+// Returns true if the box `node` has a single content box: it is not an inline box that is not atomic. A replaced
+// element's box is atomic, whatever its display.
+bool hasContentBox(const PrLayoutTree* tree, PrLayoutNode node) {
+    if (prLayoutNodeKind(tree, node) != PrLayoutNodeKind_Element)
+        return true;
+    PrLayoutStyle record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, node));
+    return prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]).display != PrLayoutDisplay_Inline;
+}
+
 // Returns the sizes of the element's boxes in the presentation's last layout (resize-observer-1/#calculate-box-size),
 // with `pixelRatio` device pixels per CSS pixel. An SVG element without a box measures its bounding box. Any other
 // element without a box, and an inline box, which has no single content box, measure zero.
@@ -89,7 +98,7 @@ BoxSizes measure(PrCssPresentation* PR_NULLABLE presentation, const PrDomElement
     PrLayoutStyle record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, node));
     PrLayoutBoxStyle box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
     PrLayoutRect border{};
-    if (box.display == PrLayoutDisplay_Inline || prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Layout, &border, 1) == 0)
+    if (!hasContentBox(tree, node) || prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Layout, &border, 1) == 0)
         return sizes;
     // The content box that a resize observer measures leaves out the room of a scroll container's scrollbars, which the
     // box's style sizes hold.
@@ -228,6 +237,21 @@ uint32_t broadcast(const RawArray<PrCssResizeObserver* PR_NONNULL>& observers,
 
 } // namespace
 
+bool cssResizeObserverContentSize(PrCssPresentation* presentation, const PrDomElement* element, PrCssResizeObserverSize* size) {
+    PrLayoutNode node = cssPresentationBox(presentation, element);
+    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    if (node == kPrLayoutNodeNone || !hasContentBox(tree, node))
+        return false;
+    uint32_t fragments = prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Layout, nullptr, 0);
+    if (fragments == 0)
+        return false;
+    *size = measure(presentation, element, 1).content;
+    // A box that fragments, which never scrolls, has the block size of its content box across its fragments.
+    if (fragments > 1)
+        size->blockSize = px(prLayoutNodeContentBlockSize(tree, node));
+    return true;
+}
+
 } // namespace pr_impl
 
 using namespace pr_impl;
@@ -310,6 +334,9 @@ bool prCssDocumentResizeObservationsPending(const PrDomDocument* document) {
 bool prCssDocumentBroadcastResizeObservations(PrDomDocument* document, double pixelRatio) {
     CssRoot* root = cssDocumentRoot(document);
     root->resizeObservationsPending = false;
+    // The last remembered sizes are recorded as the observations are gathered (css-sizing-4/#last-remembered).
+    if (PrCssPresentation* presentation = cssPresentationOf(document))
+        cssPresentationRememberSizes(presentation);
     bool observing = false;
     for (uint32_t i = 0; i < root->resizeObservers.count && !observing; ++i)
         observing = root->resizeObservers.data[i]->observations.count != 0;

@@ -51,6 +51,7 @@
 #include "css/src/css_object.h"
 #include "css/src/css_presentation_hooks.h"
 #include "css/src/css_presentation_page.h"
+#include "css/src/css_resize_observer.h"
 #include "css/src/css_root.h"
 #include "css/src/css_selection.h"
 #include "css/src/css_serialize.h"
@@ -1372,6 +1373,13 @@ struct Presentation {
     bool placed;
 
     bool waitsForWheel;                             // the element has a wheel listener that is not passive
+
+    // The element's last remembered size (css-sizing-4/#last-remembered), in CSS px, in each logical axis that it
+    // remembers.
+    bool remembersInline;
+    bool remembersBlock;
+    double rememberedInline;
+    double rememberedBlock;
 };
 
 bool neverRendered(const PrDomElement* element);
@@ -1443,16 +1451,23 @@ bool containsInline(CssValueRun run) {
     return false;
 }
 
-// Returns the length of a computed contain-intrinsic-width or contain-intrinsic-height, or none
-// (css-sizing-4/#intrinsic-size-override). An auto before the length, which asks for the last remembered size, is left
-// out.
-PrLayoutLength containIntrinsicOf(PrCssPresentation* r, CssValueRun run) {
+// A computed contain-intrinsic-width or contain-intrinsic-height (css-sizing-4/#intrinsic-size-override): its length,
+// or none, and whether an auto before it asks for the last remembered size in its place.
+struct ContainIntrinsic {
+    PrLayoutLength length;
+    bool remembered;
+};
+
+ContainIntrinsic containIntrinsicOf(PrCssPresentation* r, CssValueRun run) {
+    ContainIntrinsic out{prLayoutLengthNone(), false};
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
         const CssValueNode* value = &run.values[i];
-        if (!cssValueIsKeyword(value, PrCssKeyword_Auto) && !cssValueIsKeyword(value, PrCssKeyword_None))
-            return fixedLengthOf(r, cssValueSubtree(run, i), prLayoutLengthNone());
+        if (cssValueIsKeyword(value, PrCssKeyword_Auto))
+            out.remembered = true;
+        else if (!cssValueIsKeyword(value, PrCssKeyword_None))
+            out.length = fixedLengthOf(r, cssValueSubtree(run, i), prLayoutLengthNone());
     }
-    return prLayoutLengthNone();
+    return out;
 }
 
 // Returns true if `element` is a one-line text control, which has a part that holds its text (::field-content).
@@ -1475,11 +1490,23 @@ PrLayoutRenderedFlags renderedFlagsOf(const PrDomElement* element) {
     return flags;
 }
 
+// Returns `presentation` with the last remembered size of `element` (css-sizing-4/#last-remembered).
+Presentation remembering(Presentation presentation, const PrDomElement* PR_NULLABLE element) {
+    const DomElementState* state = element != nullptr ? element->state : nullptr;
+    if (state != nullptr) {
+        presentation.remembersInline = state->remembersInline;
+        presentation.remembersBlock = state->remembersBlock;
+        presentation.rememberedInline = state->rememberedInline;
+        presentation.rememberedBlock = state->rememberedBlock;
+    }
+    return presentation;
+}
+
 // Returns the presentation of an element that is neither the root nor the body.
 Presentation presentationOf(const PrDomNode* node) {
     const PrDomElement* element = domElementFromNode(node);
     CssBoxTraits traits = traitsOf(node);
-    return Presentation{
+    return remembering(Presentation{
         .buttonLayout = traits.kind == CssBoxKind_Button,
         .replaced = traits.kind == CssBoxKind_Replaced,
         .spans = (traits.flags & CssBoxTraitFlag_Spans) != 0,
@@ -1488,7 +1515,7 @@ Presentation presentationOf(const PrDomNode* node) {
         .characters = traits.characters,
         .placed = element != nullptr && isForeignRoot(element),
         .waitsForWheel = element != nullptr && domHasBlockingWheelListener(element),
-    };
+    }, element);
 }
 
 // Makes a box fill its containing block, in place of where its own position, margins and sizes would put it, as a
@@ -2953,8 +2980,27 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
             box.clipMargin[side] = prLayoutUnitFromPxDouble(margin);
         }
     }
-    box.containIntrinsicWidth = containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicWidth));
-    box.containIntrinsicHeight = containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicHeight));
+    // A box that skips its contents takes its last remembered size, which is logical, in each axis whose
+    // contain-intrinsic-size asks for it and that it remembers (css-sizing-4/#last-remembered).
+    ContainIntrinsic intrinsicWidth =
+        containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicWidth));
+    ContainIntrinsic intrinsicHeight =
+        containIntrinsicOf(r, cssComputedValue(style, PrCssProperty_ContainIntrinsicHeight));
+    bool horizontal = font.writingMode == PrLayoutWritingMode_HorizontalTb;
+    r->asksInline = horizontal ? intrinsicWidth.remembered : intrinsicHeight.remembered;
+    r->asksBlock = horizontal ? intrinsicHeight.remembered : intrinsicWidth.remembered;
+    bool widthRemembered = horizontal ? presentation.remembersInline : presentation.remembersBlock;
+    bool heightRemembered = horizontal ? presentation.remembersBlock : presentation.remembersInline;
+    box.containIntrinsicWidth = intrinsicWidth.length;
+    if (hidden && intrinsicWidth.remembered && widthRemembered) {
+        double size = horizontal ? presentation.rememberedInline : presentation.rememberedBlock;
+        box.containIntrinsicWidth = prLayoutLengthPx(float(size));
+    }
+    box.containIntrinsicHeight = intrinsicHeight.length;
+    if (hidden && intrinsicHeight.remembered && heightRemembered) {
+        double size = horizontal ? presentation.rememberedBlock : presentation.rememberedInline;
+        box.containIntrinsicHeight = prLayoutLengthPx(float(size));
+    }
     // A text field of fixed field sizing sizes its inline axis in characters, and not by the text it shows
     // (html/#the-input-element-as-a-text-entry-widget).
     if (presentation.characters != 0 &&
@@ -2972,6 +3018,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
         box.display = PrLayoutDisplay_Marker;
     if (presentation.placed)
         placeInContainingBlock(box);
+    r->contentBoxed = box.display != PrLayoutDisplay_Inline || presentation.replaced;
     // SVG applies a foreignObject's effects to its content, as it applies the foreignObject's transform, so a placed
     // box takes no compositing group.
     bool filtered = false;
@@ -3377,12 +3424,69 @@ PrLayoutStyleIndex refineRecord(PrCssPresentation* r, const PrDomElement* elemen
     return provider->record(context, element, style, record);
 }
 
+// Takes an element's entry out of the presentation's `remembering`, in place of the last.
+void forgetRemembering(PrCssPresentation* r, CssPresentationEntry& entry) {
+    if (entry.rememberAt == 0)
+        return;
+    uint32_t at = entry.rememberAt - 1;
+    entry.rememberAt = 0;
+    const PrDomNode* last = r->remembering.last();
+    r->remembering.pop();
+    if (last == entry.node)
+        return;
+    r->remembering.data[at] = last;
+    r->entries.data[cssPresentationNodeEntry(r, last)].rememberAt = at + 1;
+}
+
+// Keeps an element's entry in the presentation's `remembering` while the style of its box asks for its last remembered
+// size, as the record just projected from it said (CssPresentation::asksInline, asksBlock), so that the rendering
+// update records it. A box with a content box of its own forgets the size in each axis in which its style does not ask
+// for it, but an inline box that is not atomic neither records nor forgets it, nor does an element of display contents,
+// whose record, which its text takes, is an inline box's.
+void noteRemembering(PrCssPresentation* r, CssPresentationEntry& entry) {
+    PrDomElement* element = const_cast<PrDomElement*>(domElementFromNode(entry.node));
+    if (element == nullptr)
+        return;
+    if (DomElementState* state = element->state; state != nullptr && r->contentBoxed) {
+        state->remembersInline = state->remembersInline && r->asksInline;
+        state->remembersBlock = state->remembersBlock && r->asksBlock;
+    }
+    entry.asksInline = r->asksInline;
+    entry.asksBlock = r->asksBlock;
+    if (!entry.asksInline && !entry.asksBlock) {
+        forgetRemembering(r, entry);
+    } else if (entry.rememberAt == 0) {
+        r->remembering.push(entry.node);
+        entry.rememberAt = r->remembering.count;
+    }
+}
+
+// Records the last remembered size of the element of `entry`, as cssPresentationRememberSizes describes.
+void rememberSize(PrCssPresentation* r, const CssPresentationEntry& entry) {
+    PrDomElement* element = const_cast<PrDomElement*>(domElementFromNode(entry.node));
+    if (cssComputedFirstKeyword(entry.style, PrCssProperty_ContentVisibility) == PrCssKeyword_Hidden)
+        return;
+    PrCssResizeObserverSize size{};
+    if (!cssResizeObserverContentSize(r, element, &size))
+        return;
+    DomElementState* state = domElementState(element);
+    if (entry.asksInline) {
+        state->remembersInline = true;
+        state->rememberedInline = size.inlineSize;
+    }
+    if (entry.asksBlock) {
+        state->remembersBlock = true;
+        state->rememberedBlock = size.blockSize;
+    }
+}
+
 // Returns the record of an entry's box, for a node that is neither the root nor the body. projectCanvas sets the
 // records of the root and the body.
 PrLayoutStyleIndex projectEntry(PrCssPresentation* r, CssPresentationEntry& entry) {
     entry.readsOutside = false;
     r->projecting = entry.node;
     PrLayoutStyleIndex record = recordOf(r, entry.node, entry.style, entry.sideEffects, &entry.readsOutside);
+    noteRemembering(r, entry);
     if (const PrDomElement* element = domElementFromNode(entry.node))
         record = refineRecord(r, element, entry.style, record);
     r->readsOutside = r->readsOutside || entry.readsOutside;
@@ -3911,6 +4015,14 @@ void dropEntry(PrCssPresentation* r, uint32_t at) {
             r->referencing.pop();
             break;
         }
+    }
+    forgetRemembering(r, entry);
+    // A disconnected element forgets its last remembered size at the next rendering update, unless it is connected
+    // again by then.
+    if (const PrDomElement* element = domElementFromNode(entry.node); element != nullptr && element->state != nullptr &&
+            (element->state->remembersInline || element->state->remembersBlock)) {
+        domNodeRetain(const_cast<PrDomElement*>(element));
+        r->dropRemembered.push(const_cast<PrDomElement*>(element));
     }
     if ((entry.ops & CssPresentationBoxOp_Queued) != 0) {
         domNodeRetain(const_cast<PrDomNode*>(entry.node));
@@ -6636,14 +6748,17 @@ void projectCanvas(PrCssPresentation* r, PrDomElement* root, PrDomElement* PR_NU
             bodyEntry.readsOutside = false;
             r->projecting = body;
             prLayoutNodeSetStyle(r->tree, bodyEntry.layoutNode,
-                project(r, bodyEntry.style, Presentation{}, bodyEntry.sideEffects, &bodyEntry.readsOutside));
+                project(r, bodyEntry.style, remembering(Presentation{}, body), bodyEntry.sideEffects,
+                    &bodyEntry.readsOutside));
+            noteRemembering(r, bodyEntry);
             r->readsOutside = r->readsOutside || bodyEntry.readsOutside;
         }
         r->projecting = root;
         setCanvasColor(r, rootEntry.style, &rootEntry.readsOutside);
-        Presentation alone{.fillsViewport = domIsOuterSvg(root)};
+        Presentation alone = remembering(Presentation{.fillsViewport = domIsOuterSvg(root)}, root);
         PrLayoutStyleIndex rootRecord =
             project(r, rootEntry.style, alone, rootEntry.sideEffects, &rootEntry.readsOutside);
+        noteRemembering(r, rootEntry);
         prLayoutNodeSetStyle(r->tree, rootEntry.layoutNode, rootRecord);
         r->readsOutside = r->readsOutside || rootEntry.readsOutside;
         return;
@@ -6665,17 +6780,19 @@ void projectCanvas(PrCssPresentation* r, PrDomElement* root, PrDomElement* PR_NU
     // can be one (css-overflow-3/#overflow-propagation).
     bool scrolls = overflowsVisibly(rootEntry.style) && !overflowsVisibly(bodyEntry.style) &&
         domIsHtml(body, PrDomTag_Body);
-    Presentation rootShare{
+    Presentation rootShare = remembering(Presentation{
         .background = propagates ? bodyEntry.style : nullptr,
         .overflow = scrolls ? bodyEntry.style : nullptr,
         .flow = bodyEntry.style,
-    };
+    }, root);
     setCanvasColor(r, rootEntry.style, &reads);
-    Presentation bodyShare{.dropBackground = propagates, .dropOverflow = scrolls};
+    Presentation bodyShare = remembering(Presentation{.dropBackground = propagates, .dropOverflow = scrolls}, body);
     r->projecting = root;
     prLayoutNodeSetStyle(r->tree, rootEntry.layoutNode, project(r, rootEntry.style, rootShare, rootEntry.sideEffects, &reads));
+    noteRemembering(r, rootEntry);
     r->projecting = body;
     prLayoutNodeSetStyle(r->tree, bodyEntry.layoutNode, project(r, bodyEntry.style, bodyShare, bodyEntry.sideEffects, &reads));
+    noteRemembering(r, bodyEntry);
     rootEntry.readsOutside = reads;
     bodyEntry.readsOutside = reads;
     r->readsOutside = r->readsOutside || reads;
@@ -8125,6 +8242,21 @@ void cssPresentationFlush(PrCssPresentation* presentation) {
     prCssPresentationUpdate(presentation, extent);
 }
 
+void cssPresentationRememberSizes(PrCssPresentation* presentation) {
+    PrCssPresentation* r = presentation;
+    for (PrDomElement* element : r->dropRemembered) {
+        if (!domIsConnected(element)) {
+            element->state->remembersInline = false;
+            element->state->remembersBlock = false;
+        }
+        domNodeRelease(element);
+    }
+    r->dropRemembered.clear();
+    cssPresentationFlush(r);
+    for (const PrDomNode* node : r->remembering)
+        rememberSize(r, r->entries.data[cssPresentationNodeEntry(r, node)]);
+}
+
 void cssPresentationUpdateBoxes(PrCssPresentation* presentation, PrLayoutVec extent) {
     own(presentation);
     restyle(presentation, extent, RestyleReach_All);
@@ -8903,6 +9035,10 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
         freeSvg(r->retiredSvgs.data[i]);
     r->retiredSvgs.reset();
     r->referencing.reset();
+    r->remembering.reset();
+    for (PrDomElement* element : r->dropRemembered)
+        domNodeRelease(element);
+    r->dropRemembered.reset();
     while (r->firsts.count != 0)
         dropFirsts(r, r->firsts.count - 1, false);
     r->firsts.reset();
