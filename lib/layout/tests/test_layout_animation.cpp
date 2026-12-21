@@ -197,6 +197,19 @@ TEST_CASE("transforms interpolate function by function, and by matrix where thei
     CHECK(between.functions[1].kind == PrLayoutTransformKind_Matrix);
 }
 
+TEST_CASE("a matrix of no rotation interpolates to a half turn as from a whole turn, through three quarters") {
+    PrMatrix4 half = prMatrix4Identity();
+    half.m[0][0] = half.m[1][1] = -1;
+    PrLayoutTransformList from = list(matrixOf(prMatrix4Identity()));
+    PrLayoutTransformList to = list(matrixOf(half));
+    PrLayoutTransformList between = prLayoutTransformListInterpolate(&from, &to, 0.5, PrVec2{0, 0});
+    PrMatrix4 threeQuarters = prMatrix4Identity();
+    threeQuarters.m[0][0] = threeQuarters.m[1][1] = 0;
+    threeQuarters.m[0][1] = 1;
+    threeQuarters.m[1][0] = -1;
+    checkNear(prLayoutTransformListMatrix(&between, PrVec2{0, 0}), threeQuarters);
+}
+
 TEST_CASE("transforms that cannot be decomposed interpolate only discretely") {
     PrLayoutTransformList moved = list(function(PrLayoutTransformKind_Translate, 100, 0));
     PrLayoutTransformList scaled = list(function(PrLayoutTransformKind_Scale, 3, 3, 1));
