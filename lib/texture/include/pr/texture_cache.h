@@ -12,9 +12,10 @@
 //
 // Keeping current. The cache keeps each texture that it answered with current: as realizations arrive, as a source that
 // plays moves to another picture, and when the host's frame time reaches a picture (prTextureCacheSetTime), it makes
-// the texture hold the new view and notifies the texture's notifier. A consumer that keeps the texture, as a draw list
-// does, draws what it holds when it draws. Changes that a source notifies take effect at the host's next frame time or
-// ask, so that no lock of the cache is taken on the notifying thread.
+// the texture hold the new view, and counts an arrival so that the host draws again. A consumer that keeps the texture,
+// as a draw list does, draws what it holds when it draws. A texture whose picture changes at a time or when its source
+// notifies animates (PrTextureFlag_Animates). Changes that a source notifies take effect at the host's next frame time
+// or ask, so that no lock of the cache is taken on the notifying thread.
 //
 // Detail. An ask states how many texels the consumer shows (PrTextureCacheAsk::detail). A source may have previews,
 // which are smaller versions of its picture (prTextureSourcePreview). The cache realizes the smallest version that has

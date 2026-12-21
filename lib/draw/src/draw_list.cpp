@@ -100,13 +100,15 @@ void holdFilter(DrawRecording& r, const PrDrawFilter* filter) {
     r.unsettled = r.unsettled || !prDrawFilterIsSettled(filter);
 }
 
-// Takes a reference to the list of a List source, or to the texture of a Texture source.
+// Takes a reference to the list of a List source, or to the texture of a Texture source, and notes whether the texture
+// animates, which keeps the list from being settled.
 void holdSource(DrawRecording& r, const PrDrawSource& source) {
     if (source.kind == PrDrawSourceKind_List && source.list != nullptr) {
         holdList(r, source.list);
     } else if (source.kind == PrDrawSourceKind_Texture && source.texture != nullptr) {
         prTextureRetain(source.texture);
         r.textures.push(source.texture);
+        r.unsettled = r.unsettled || (prTextureFlags(source.texture) & PrTextureFlag_Animates) != 0;
     }
 }
 
@@ -1397,18 +1399,6 @@ bool prDrawListWritesPixels(const PrDrawList* list) {
 
 bool prDrawListIsSettled(const PrDrawList* list) {
     return list->frozen && list->settled;
-}
-
-uint64_t prDrawListRevision(const PrDrawList* list) {
-    const DrawRecording& r = list->recording;
-    uint64_t revision = 0;
-    for (const PrTexture* texture : r.textures)
-        revision += prNotifierCount(prTextureNotifier(texture));
-    for (const PrDrawList* held : r.lists)
-        revision += prDrawListRevision(held);
-    for (const PrDrawFilter* filter : r.filters)
-        revision += prDrawFilterRevision(filter);
-    return revision;
 }
 
 uint64_t prDrawListId(const PrDrawList* list) {

@@ -43,7 +43,7 @@ struct Graph {
     RawArray<const PrDrawList*> lists;
     RawArray<const PrTexture*> textures;    // of the Texture sources that nodes draw, each holding a reference
     PrRect region;
-    bool unsettled;                          // a list that a node draws is not settled (prDrawFilterIsSettled)
+    bool unsettled;                          // a node draws what is not settled (prDrawFilterIsSettled)
 };
 
 struct DrawFilterBuilder {
@@ -103,7 +103,8 @@ uint32_t inputCount(PrDrawFilterKind kind) {
     }
 }
 
-// Takes a reference to the list or the texture of a source, which the graph holds, and notes whether a list is settled.
+// Takes a reference to the list or the texture of a source, which the graph holds, and notes whether the list is
+// settled or the texture animates.
 void holdSource(Graph& g, const PrDrawSource& source) {
     if (source.kind == PrDrawSourceKind_List && source.list != nullptr) {
         drawListRetain(source.list);
@@ -112,6 +113,7 @@ void holdSource(Graph& g, const PrDrawSource& source) {
     } else if (source.kind == PrDrawSourceKind_Texture && source.texture != nullptr) {
         prTextureRetain(source.texture);
         g.textures.push(source.texture);
+        g.unsettled = g.unsettled || (prTextureFlags(source.texture) & PrTextureFlag_Animates) != 0;
     }
 }
 
@@ -684,15 +686,6 @@ bool prDrawFilterReadsBackdrop(const PrDrawFilter* PR_NULLABLE filter) {
 
 bool prDrawFilterIsSettled(const PrDrawFilter* filter) {
     return !filter->graph.unsettled;
-}
-
-uint64_t prDrawFilterRevision(const PrDrawFilter* filter) {
-    uint64_t revision = 0;
-    for (const PrTexture* texture : filter->graph.textures)
-        revision += prNotifierCount(prTextureNotifier(texture));
-    for (const PrDrawList* list : filter->graph.lists)
-        revision += prDrawListRevision(list);
-    return revision;
 }
 
 PrRect prDrawFilterOutset(const PrDrawFilter* filter) {

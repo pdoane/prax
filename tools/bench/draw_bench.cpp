@@ -142,7 +142,8 @@ void makeVideoFrame(PrGpuDevice* PR_NULLABLE device) {
     PrTextureView frame = prTextureViewWhole(device, planes, PrTextureAlpha_None);
     frame.ycbcr = PrColorYcbcr{.bitDepth = 8, .siting = PrColorChromaSiting_Left, .subsamplingX = 1, .subsamplingY = 1};
     prColorYcbcrFromCicp(1, 1, false, &frame.ycbcr);
-    gVideoFrame = prTextureCreate(device, &frame);
+    // A frame of a video, which animates as the video plays.
+    gVideoFrame = prTextureCreate(device, &frame, PrTextureFlag_Animates);
     prGpuTextureRelease(device, planes);
 }
 
