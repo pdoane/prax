@@ -78,6 +78,8 @@ css-text-4/#hyphens-property 6.3.1 Hyphenation Control: the hyphens property
     hyphens-opportunities.html
 css-text-4/#hyphenate-character 6.3.2 Hyphens: the hyphenate-character property
     hyphenate-character.html
+    hyphenate-character-placement.html
+    hyphenate-character-vertical.html
 css-text-4/#hyphenate-size-limits 6.3.3 Hyphenation Size Limit: the hyphenate-limit-zone property
     hyphenate-limit-zone.html
 css-text-4/#hyphenate-char-limits 6.3.4 Hyphenation Character Limits: the hyphenate-limit-chars property

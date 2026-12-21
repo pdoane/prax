@@ -279,6 +279,7 @@ struct DrawnGlyph {
     double x;
     double y;
     float size;
+    const PrFont* font;
 };
 
 // Appends the glyphs that `list` draws under `transform`, in the order it draws them, including through the lists it
@@ -305,7 +306,7 @@ inline void appendGlyphs(const PrDrawList* list, PrDrawTransform transform, Arra
                     double y = double(p.y);
                     out.push(DrawnGlyph{
                         command.glyphs->glyphs[g].id, t.a * x + t.c * y + t.e,
-                        t.b * x + t.d * y + t.f, command.glyphs->size,
+                        t.b * x + t.d * y + t.f, command.glyphs->size, command.glyphs->font,
                     });
                 }
                 break;
@@ -314,14 +315,20 @@ inline void appendGlyphs(const PrDrawList* list, PrDrawTransform transform, Arra
     }
 }
 
-// Returns the ids of the glyphs that the tree paints, in visual order: by line from the top, and from the left along
-// each line. A line paints its fragments in tree order, so on a bidi line the painting order is not the visual order.
-inline Array<uint16_t> paintedGlyphs(PrLayoutTree* tree) {
+// Returns the glyphs that the tree paints, in the order it paints them.
+inline Array<DrawnGlyph> drawnGlyphs(PrLayoutTree* tree) {
     PrDrawList* list = prDrawListCreate();
     prLayoutTreePaint(tree, list);
     Array<DrawnGlyph> drawn;
     appendGlyphs(list, prDrawTransformFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), drawn);
     prDrawListRelease(list);
+    return drawn;
+}
+
+// Returns the ids of the glyphs that the tree paints, in visual order: by line from the top, and from the left along
+// each line. A line paints its fragments in tree order, so on a bidi line the painting order is not the visual order.
+inline Array<uint16_t> paintedGlyphs(PrLayoutTree* tree) {
+    Array<DrawnGlyph> drawn = drawnGlyphs(tree);
     // Glyphs at the same point keep their painting order: the sort orders by index after position.
     Array<uint32_t> order(drawn.count());
     for (uint32_t i = 0; i < order.count(); ++i)

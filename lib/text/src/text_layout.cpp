@@ -92,16 +92,43 @@ void placeLine(TextLayout& t, PrTextLayoutLine& line, const PrTextLayoutDesc& d,
     const PrTextShapedRun* runs = info.runs;
     const PrTextShapedGlyph* glyphs = info.glyphs;
     const uint32_t* glyphAt = info.glyphAt;
+    // A line that ends at a hyphenation opportunity sets the hyphen after the text of the run before it, in the order
+    // of that text.
+    const PrTextShapedHyphen* trail = line.end > line.start ? prTextShapingHyphenAt(&info, line.end) : nullptr;
+    // Each face of the hyphen places the glyphs it sets, as a run does.
+    auto placeHyphen = [&](bool rightToLeft) {
+        uint32_t faceCount = trail->faceEnd - trail->faceStart;
+        for (uint32_t f = 0; f < faceCount; ++f) {
+            uint32_t j = trail->faceStart + (rightToLeft ? faceCount - 1 - f : f);
+            const PrTextShapedHyphenFace& face = info.hyphenFaces[j];
+            PlacedRun placed{prTextFontMatchedFont(d.font, face.face), t.glyphs.count, 0, line.end, false};
+            uint32_t start = j != trail->faceStart ? info.hyphenFaces[j - 1].glyphEnd : trail->glyphStart;
+            uint32_t end = face.glyphEnd;
+            uint32_t count = end - start;
+            for (uint32_t k = 0; k < count; ++k) {
+                const PrTextShapedGlyph& glyph = info.hyphenGlyphs[rightToLeft ? end - 1 - k : start + k];
+                t.glyphs.push(PrFontGlyph{glyph.id, PrVec2{pen + glyph.offset.x, line.baseline + glyph.offset.y}});
+                t.transforms.push(prAffine2Scale(PrVec2{glyph.scale, glyph.scale}));
+                placed.scaled = placed.scaled || glyph.scale != 1;
+                pen += glyph.advance;
+            }
+            placed.glyphCount = count;
+            t.placed.push(placed);
+        }
+    };
     for (uint32_t p = 0; p < t.parts.count; ++p) {
         const PrTextLineRun& part = t.parts.data[p];
         const PrTextItemRun& run = runs[part.run].item;
         if (run.face == kPrTextMatchNone)
             continue;
+        bool rightToLeft = (run.level & 1) != 0;
+        bool trails = trail != nullptr && part.end == line.end;
+        if (trails && rightToLeft)
+            placeHyphen(true);
         PlacedRun placed{prTextFontMatchedFont(d.font, run.face), t.glyphs.count, 0, part.start, false};
         // A right-to-left run's glyphs are in the order of the text, and are drawn from its last.
         uint32_t first = glyphAt[part.start];
         uint32_t count = glyphAt[part.end] - first;
-        bool rightToLeft = (run.level & 1) != 0;
         for (uint32_t k = 0; k < count; ++k) {
             const PrTextShapedGlyph& glyph = glyphs[rightToLeft ? first + count - 1 - k : first + k];
             t.glyphs.push(PrFontGlyph{glyph.id, PrVec2{pen + glyph.offset.x, line.baseline + glyph.offset.y}});
@@ -118,6 +145,8 @@ void placeLine(TextLayout& t, PrTextLayoutLine& line, const PrTextLayoutDesc& d,
         placed.glyphCount = t.glyphs.count - placed.glyphStart;
         if (placed.glyphCount != 0)
             t.placed.push(placed);
+        if (trails && !rightToLeft)
+            placeHyphen(false);
     }
     line.runCount = t.placed.count - line.runStart;
 }
@@ -182,7 +211,13 @@ void prTextLayoutSet(PrTextLayout* layout, const PrTextLayoutDesc* desc) {
         .featureCount = desc->featureCount,
     };
     PrTextFeatureSet* features = prTextFeatureSetCreate(&featureDesc);
-    PrTextPiece piece{.kind = PrTextPieceKind_Text, .end = bytes, .font = desc->font, .features = features};
+    PrTextPiece piece{
+        .kind = PrTextPieceKind_Text,
+        .end = bytes,
+        .font = desc->font,
+        .features = features,
+        .breakStyle = {.hyphens = desc->hyphens},
+    };
     PrTextShapingDesc shapingDesc{
         .text = text,
         .pieces = &piece,

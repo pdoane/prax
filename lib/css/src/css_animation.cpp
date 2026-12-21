@@ -13,6 +13,7 @@
 
 #include "css/src/css_color_value.h"
 #include "css/src/css_keyword.h"
+#include "css/src/css_match.h"
 #include "css/src/css_math.h"
 #include "css/src/css_shape.h"
 #include "css/src/css_style.h"
@@ -1239,7 +1240,7 @@ void addWithoutCommas(CssValuePool* out, CssValueRun run) {
 // of a computed value (addCombined).
 bool reshapes(PrCssProperty property) {
     return takesSides(property) || takesPair(property) || property == PrCssProperty_Clip ||
-        cssTakesBasicShape(property);
+        cssTakesBasicShape(property) || cssOmitsRepetitions(property);
 }
 
 // Returns true if `run` holds a circle() or ellipse() whose radius is an extent keyword. Such a shape animates only
@@ -1274,7 +1275,7 @@ void addFullBasicShape(CssValuePool* out, PrCssProperty property, CssValueRun ru
 
 // Returns `run` in the form that combining reads. If that form differs from `run`, writes it to `scratch`. The form has
 // a value for each side of a property that takesSides, no commas in a clip, every inset and radius of a clip path's
-// inset(), and both radii of a corner.
+// inset(), both radii of a corner, and every repetition of a property whose value may omit some (cssOmitsRepetitions).
 CssValueRun normalized(PrCssProperty property, CssValueRun run, CssValuePool* scratch) {
     if (takesSides(property))
         addFourSides(scratch, run);
@@ -1284,6 +1285,8 @@ CssValueRun normalized(PrCssProperty property, CssValueRun run, CssValuePool* sc
         addFullBasicShape(scratch, property, run);
     else if (takesPair(property))
         addBothOfPair(scratch, run);
+    else if (cssOmitsRepetitions(property))
+        cssAddAllRepetitions(scratch, property, run);
     else
         return run;
     return cssValuePoolRun(scratch, CssValueSpan{0, scratch->values.count});
@@ -1291,7 +1294,8 @@ CssValueRun normalized(PrCssProperty property, CssValueRun run, CssValuePool* sc
 
 // Appends `run`, the result of combining, in the form of a computed value. A property that takesSides is written in its
 // fewest values, and a pair (takesPair) as one value if its two are equal. A clip path's inset() is written in its
-// fewest values, and a radius of its circle() or ellipse() that went below zero is clamped to zero.
+// fewest values, and a radius of its circle() or ellipse() that went below zero is clamped to zero. A value that may
+// omit repetitions omits those that a match would.
 void addCombined(CssValuePool* out, PrCssProperty property, CssValueRun run) {
     if (takesSides(property)) {
         addFewestSides(out, run);
@@ -1299,6 +1303,12 @@ void addCombined(CssValuePool* out, PrCssProperty property, CssValueRun run) {
     }
     if (takesPair(property)) {
         addFewestOfPair(out, run);
+        return;
+    }
+    if (cssOmitsRepetitions(property)) {
+        uint32_t start = out->values.count;
+        cssValuePoolAddRun(out, run);
+        cssOmitRepetitions(property, out, start);
         return;
     }
     if (!cssTakesBasicShape(property)) {

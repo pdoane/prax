@@ -3,6 +3,7 @@
 #pragma once
 
 #include "pr/assert.h"
+#include "pr/atom_table.h"
 #include "pr/hash_index.h"
 #include "pr/layout_style.h"
 #include "pr/mem.h"
@@ -168,6 +169,7 @@ struct LayoutStyles {
     LayoutBackgrounds backgrounds;  // the background layers that the decoration groups name
     LayoutEffectLists effectLists;  // the shapes, masks and filter lists that the compositing groups name
     LayoutGridTemplates grids;      // the track lists, template areas and names that the grid groups name
+    AtomTable strings;              // the strings that groups hold, each its atom plus one (PrLayoutString)
 
     // The number of live compositing groups that blend. If there are none, layoutIsolatesBlending returns false at
     // once.
@@ -220,6 +222,12 @@ struct LayoutStyles {
     RawArray<LayoutFontSetUse> fontSets;
     bool fontJoined;
 };
+
+// Returns true if white-space-collapse `collapse` preserves spaces and tabs (css-text-4/#white-space-collapsing).
+inline bool layoutKeepsSpaces(PrLayoutWhiteSpaceCollapse collapse) {
+    return collapse == PrLayoutWhiteSpaceCollapse_Preserve || collapse == PrLayoutWhiteSpaceCollapse_PreserveSpaces ||
+        collapse == PrLayoutWhiteSpaceCollapse_BreakSpaces;
+}
 
 // Returns `px` rounded to the nearest target pixel, in units.
 PrLayoutUnit layoutRoundToTargetPixel(const LayoutStyles* styles, float px);
@@ -274,6 +282,15 @@ inline PrLayoutUnit layoutGapResolve(const LayoutStyles* styles, PrLayoutLength 
 // Returns the text font of the font group `font`: its own, or the tree's default, or null if the tree has none.
 inline PrTextFont* PR_NULLABLE layoutTextFont(const LayoutStyles* styles, const PrLayoutFontStyle& font) {
     return font.font != nullptr ? font.font : styles->defaultFont;
+}
+
+// Returns the text of an interned string (prLayoutStringIntern), or the null view for kPrLayoutStringNone. The empty
+// string is a view of no bytes that is not null.
+inline PrStringView layoutStylesString(const LayoutStyles* styles, PrLayoutString string) {
+    if (string == kPrLayoutStringNone)
+        return PrStringView{};
+    PrStringView text = atomTableText(&styles->strings, string - 1);
+    return text.data != nullptr ? text : PrStringView{""};
 }
 
 // Returns the record `style`.

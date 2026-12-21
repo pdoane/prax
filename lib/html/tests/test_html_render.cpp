@@ -1766,6 +1766,78 @@ TEST_CASE("writing-mode, text-orientation, dominant-baseline and unicode-bidi re
     CHECK(page.box("o").unicodeBidi == PrTextBidi_BidiOverride);
 }
 
+TEST_CASE("the hyphenation properties reach layout, inherited, with their limits clamped") {
+    Page page("<div id=a style='hyphens: auto; hyphenate-limit-chars: 6 2 3; hyphenate-limit-lines: 2; "
+        "hyphenate-limit-last: always; hyphenate-limit-zone: 8px; hyphenate-character: \"=\"'><span id=in></span></div>"
+        "<div id=b style='hyphens: none; hyphenate-limit-chars: 5 2; hyphenate-limit-last: column; "
+        "hyphenate-limit-zone: 10%'></div><div id=c style='hyphenate-limit-chars: auto 0 300'></div><div id=d></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    PrLayoutFontStyle a = page.font("a");
+    CHECK(a.hyphens == PrTextHyphens_Auto);
+    CHECK(a.hyphenLimits.word == 6);
+    CHECK(a.hyphenLimits.before == 2);
+    CHECK(a.hyphenLimits.after == 3);
+    CHECK(a.hyphenateLimitLines == 2);
+    CHECK(a.hyphenateLimitLast == PrLayoutHyphenateLast_Always);
+    CHECK(a.hyphenateLimitZone.bits == prLayoutLengthPx(8).bits);
+    CHECK(prLayoutStringText(tree, a.hyphenateCharacter) == "=");
+    CHECK(page.font("in").hyphens == PrTextHyphens_Auto);
+    CHECK(page.font("in").hyphenateCharacter == a.hyphenateCharacter);
+    PrLayoutFontStyle b = page.font("b");
+    CHECK(b.hyphens == PrTextHyphens_None);
+    CHECK(b.hyphenLimits.after == 2);
+    CHECK(b.hyphenateLimitLast == PrLayoutHyphenateLast_Column);
+    CHECK(b.hyphenateLimitZone.bits == prLayoutLengthPercent(10).bits);
+    PrLayoutFontStyle c = page.font("c");
+    CHECK(c.hyphenLimits.word == 0);
+    CHECK(c.hyphenLimits.before == 1);
+    CHECK(c.hyphenLimits.after == 255);
+    // The initial values: manual hyphens, no limits, and the font's hyphen.
+    PrLayoutFontStyle d = page.font("d");
+    CHECK(d.hyphens == PrTextHyphens_Manual);
+    CHECK(d.hyphenLimits.word == 0);
+    CHECK(d.hyphenateLimitLines == 255);
+    CHECK(d.hyphenateLimitLast == PrLayoutHyphenateLast_None);
+    CHECK(d.hyphenateLimitZone.bits == prLayoutLengthPx(0).bits);
+    CHECK(d.hyphenateCharacter == kPrLayoutStringNone);
+}
+
+TEST_CASE("text whose hyphens are auto breaks its lines at the opportunities of its language, as its limits allow") {
+    // Every Ahem glyph, the hyphen too, is an em square, 10px here, and a line is 10px high. `hyphenation` hyphenates
+    // as hy-phen-ation in English.
+    auto height = [](const char* style, const char* text) {
+        String html("<div id=d lang=en style='font: 10px/10px Ahem; ");
+        html.append(style);
+        html.append("'>");
+        html.append(text);
+        html.append("</div>");
+        Page page(html);
+        PrRect bounds = page.bounds("d");
+        return int(bounds.bottom - bounds.top + 0.5f);
+    };
+    // `hyphen-` fills a line of 7, and `ation` takes the next.
+    CHECK(height("width: 70px; hyphens: auto", "hyphenation") == 20);
+    CHECK(height("width: 70px", "hyphenation") == 10);
+    CHECK(height("width: 70px; hyphens: auto; hyphenate-limit-chars: 12", "hyphenation") == 10);
+    // A hyphen of two characters leaves room for `hy==` and `phen==`.
+    CHECK(height("width: 70px; hyphens: auto; hyphenate-character: \"==\"", "hyphenation") == 30);
+    // In a line of 6, `hy-` and `phen-`, or with an empty hyphenate character, which shows nothing, `hyphen`.
+    CHECK(height("width: 60px; hyphens: auto", "hyphenation") == 30);
+    CHECK(height("width: 60px; hyphens: auto; hyphenate-character: \"\"", "hyphenation") == 20);
+    // In a line of 9: `hyphen-`, `ation hy-`, `phenation`. With a line in a row at most, the second ends at the space.
+    CHECK(height("width: 90px; hyphens: auto", "hyphenation hyphenation") == 30);
+    CHECK(height("width: 90px; hyphens: auto; hyphenate-limit-lines: 1", "hyphenation hyphenation") == 40);
+    // `a hyphen-` leaves `ation` for the last line. The last full line may not end in a hyphen, so `a` ends it, and
+    // `hyphenation`, which fits on no line, hyphenates still.
+    CHECK(height("width: 90px; hyphens: auto", "a hyphenation") == 20);
+    CHECK(height("width: 90px; hyphens: auto; hyphenate-limit-last: always", "a hyphenation") == 30);
+    // `a` leaves 80px of the line unfilled, which a zone of 81px holds and one of 70px does not.
+    CHECK(height("width: 90px; hyphens: auto; hyphenate-limit-zone: 90%", "a hyphenation") == 30);
+    CHECK(height("width: 90px; hyphens: auto; hyphenate-limit-zone: 70px", "a hyphenation") == 20);
+    // The min-content width breaks at each opportunity: `phen-` and `ation` are the widest pieces.
+    CHECK(height("width: min-content; hyphens: auto", "hyphenation") == 30);
+}
+
 TEST_CASE("glyph-orientation-vertical is a shorthand of text-orientation") {
     // Its angles and numbers are values, not keywords: 0.0 is 0, and 100grad is 90deg.
     Page page("<div id=a style='glyph-orientation-vertical: 0deg'></div><div id=b style='glyph-orientation-vertical: 90'></div>"
@@ -3919,6 +3991,23 @@ TEST_CASE("a mask border's slices, widths and outsets interpolate side by side, 
     frame(page, 250);
     CHECK(resolved(page, "a", PrCssProperty_MaskBorderSlice) == "12.5 15 fill");
     CHECK(resolved(page, "a", PrCssProperty_MaskBorderWidth) == "3px 4px 2px");
+}
+
+TEST_CASE("values that omit repetitions combine with them written out, and omit those that a parse would") {
+    // css-text-4/#propdef-hyphenate-limit-chars: a missing third value is the second, and a missing second is auto. `4
+    // 2` is `4 2 2`, which interpolates with `8 4 6` to `6 3 4`. `4 2 4` and `8 4 2` give `6 3 3`, which omits its
+    // third value as a parse does.
+    Page page("<style>@keyframes k { from { hyphenate-limit-chars: 4 2 4 } to { hyphenate-limit-chars: 8 4 2 } }"
+        "@keyframes short { from { hyphenate-limit-chars: 4 2 } to { hyphenate-limit-chars: 8 4 6 } }"
+        "@keyframes add { from { hyphenate-limit-chars: 0 0 1 } to { hyphenate-limit-chars: 2 2 3 } }"
+        "#a { animation: k 1s linear } #b { animation: short 1s linear }"
+        "#c { hyphenate-limit-chars: 1 2 1; animation: add 1s linear; animation-composition: add }</style>"
+        "<div id=a></div><div id=b></div><div id=c></div>");
+    frame(page, 500);
+    CHECK(resolved(page, "a", PrCssProperty_HyphenateLimitChars) == "6 3");
+    CHECK(resolved(page, "b", PrCssProperty_HyphenateLimitChars) == "6 3 4");
+    // Each keyframe adds to `1 2 1`: `1 2 2`, which a parse would write `1 2`, and `3 4 4`. Halfway is `2 3 3`.
+    CHECK(resolved(page, "c", PrCssProperty_HyphenateLimitChars) == "2 3");
 }
 
 TEST_CASE("lists of a repeatable list repeat to a common length before they add or interpolate") {

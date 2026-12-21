@@ -385,6 +385,10 @@ MATHML_CORE_COMMIT = "66256baa0e7125171ff16b3831acfba3c43179c7"
 CLDR_COMMIT = "acd6d88ae493633240e19a87a721076a8a75c310"
 # The IANA Time Zone Database, release 2026f, whose zones the time zone generator reads.
 TZDB_COMMIT = "a6cb1a1cebcc96269a02b25323c1a9424e3349a8"
+# hyph-utf8 as CTAN released it on 2024-12-31 (tag CTAN-2024.12.31), whose patterns the hyphenation generator reads.
+HYPH_UTF8_COMMIT = "29e003ea905f6740a0d66e114db9f60b26d07516"
+# libhyphen (hunspell/hyphen), whose tests of its hyphenation dictionaries are the corpus of the hyphen suite.
+LIBHYPHEN_COMMIT = "c281a3334362f78a1a6a85561807a63856afa1ae"
 # tc39/test262, whose tests of ECMA-262 and ECMA-402 are the corpus of the test262 suite.
 TEST262_COMMIT = "ebf6ae620a0f292b4845cd4099cb9096735e64ae"
 # CommonMark 0.31.2, and cmark-gfm 0.29.0.gfm.13: the corpora of the Markdown suites, and the implementation that
@@ -794,6 +798,15 @@ CHECKOUTS = {
     # servo/rust-cssparser, for css-parsing-tests.
     "cssparser": lambda: [Git("cssparser", "https://github.com/servo/rust-cssparser.git", CSSPARSER_COMMIT,
                               "src/css-parsing-tests")],
+    # TeX's hyphenation patterns as hyph-utf8 publishes them, for the hyphenation generator: each language's patterns
+    # and exceptions as plain text, and its TeX source, whose header holds the patterns' license and the fewest letters
+    # that they are made to leave on each side of a hyphen.
+    "hyphenation": lambda: [Git("hyph-utf8", "https://github.com/hyphenation/tex-hyphen.git", HYPH_UTF8_COMMIT,
+                                "hyph-utf8/tex/generic/hyph-utf8/patterns/txt",
+                                "hyph-utf8/tex/generic/hyph-utf8/patterns/tex")],
+    # libhyphen's tests, each a dictionary, the words it hyphenates and their hyphenation, for the hyphen suite, and its
+    # READMEs, which describe the dictionaries' format.
+    "libhyphen": lambda: [Git("libhyphen", "https://github.com/hunspell/hyphen.git", LIBHYPHEN_COMMIT, "tests")],
     # Go's regexp testdata, which RE2's tester generated: the expected matches of RE2's syntax, for the re2 suite.
     "go_regexp": lambda: [Git("go", "https://github.com/golang/go.git", GO_COMMIT, "src/regexp/testdata")],
     # RE2's syntax (doc/syntax.txt), the spec that lib/regex's RE2 grammar cites as re2/#....

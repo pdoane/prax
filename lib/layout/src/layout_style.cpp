@@ -41,7 +41,7 @@ uint32_t tableHash(const T& value) {
 }
 
 // The groups' sizes, which determine the cost of hashing and comparing a style.
-PR_SIZE_AUDIT(PrLayoutFontStyle, 56);
+PR_SIZE_AUDIT(PrLayoutFontStyle, 64);
 PR_SIZE_AUDIT(PrLayoutBoxStyle, 136);
 PR_SIZE_AUDIT(PrLayoutEffectStyle, 132);
 PR_SIZE_AUDIT(PrLayoutColorStyle, 12);
@@ -758,6 +758,7 @@ void layoutStylesDestroy(LayoutStyles* PR_NULLABLE styles) {
     layoutBackgroundsReset(&c->backgrounds);
     layoutEffectListsReset(&c->effectLists);
     layoutGridTemplatesReset(&c->grids);
+    atomTableReset(&c->strings);
     layoutCompoundsReset(&c->compounds);
     c->fontSets.reset();
     prMemoryFree(c);
@@ -902,8 +903,14 @@ PrLayoutName prLayoutNameIntern(PrLayoutTree* tree, PrStringView name) {
     return layoutGridTemplatesInternName(&tree->styles->grids, name);
 }
 
+PrLayoutString prLayoutStringIntern(PrLayoutTree* tree, PrStringView text) {
+    return atomTableAdd(&tree->styles->strings, text) + 1;
+}
+
 PrLayoutFontStyle prLayoutFontStyleDefault(void) {
     PrLayoutFontStyle font{};
+    font.hyphenateLimitLines = 255;
+    font.hyphenateLimitZone = prLayoutLengthPx(0);
     font.lineHeight = prLayoutLineHeightNormal();
     font.textIndent = prLayoutLengthPx(0);
     font.textAlignLast = PrLayoutTextAlign_Auto;

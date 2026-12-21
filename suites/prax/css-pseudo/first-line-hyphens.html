@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Hyphenation on ::first-line</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  figure { margin-right: 10px; }
+  .pr-stage { width: 70px; }
+  .pr-stage p { margin: 0; }
+  .char::first-line { hyphenate-character: "="; }
+  .color::first-line { color: #c0392b; }
+  .size::first-line { font-size: 200%; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Pseudo-Elements 4 · 2.1.2 Styling the ::first-line Pseudo-element</div>
+  <h1>Hyphenation on ::first-line</h1>
+  <p class=pr-lede><q>The following CSS properties apply to a ::first-line pseudo-element: … any typesetting
+  properties that apply to inline elements</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-pseudo-4/#first-line-styling">CSS Pseudo-Elements 4 §2.1.2</a></span>
+  'hyphens' and 'hyphenate-character' apply to text, so to the first line's. Each paragraph is <code>lang=en</code>,
+  70px wide, seven 10px letters to a line.</p>
+</header>
+
+<section>
+  <h2>The first line's hyphen</h2>
+  <p>Each paragraph holds "hyphen", a soft hyphen, "ation", twice.</p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure"><p class=char lang=en>hyphen&shy;ation hyphen&shy;ation</p></div>
+    <figcaption><code>hyphenate-character: "="</code> on <code>::first-line</code>: "hyphen=", "ation",
+    "hyphen-", "ation". <span class=pr-flag>Chrome</span> "hyphen-" first.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-measure"><p class=color lang=en>hyphen&shy;ation hyphen&shy;ation</p></div>
+    <figcaption><code>color</code>: the first line red, its hyphen too; the rest black.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-measure"><p class=size lang=en>hyphen&shy;ation hyphen&shy;ation</p></div>
+    <figcaption><code>font-size: 200%</code>: "hyphen-" in 20px letters, 140px, past the edge, since the soft
+    hyphen is the word's only opportunity; the rest at 10px.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

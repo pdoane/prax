@@ -307,6 +307,38 @@ TEST_CASE("orphans move a paragraph whose first lines would end a column to the 
     CHECK(s.top(words[2]) == 40);
 }
 
+TEST_CASE("hyphenate-limit-last keeps the line before a column break from ending in a hyphen") {
+    // Ahem at 20px on 20px lines, 10 characters to a column, in English, whose `hyphenation` is hy-phen-ation. Two
+    // lines fill a column: `hyphen-` and `ation hy-`, then `phenation` in the next.
+    auto inFirst = [](PrLayoutHyphenateLast last) {
+        PrLayoutFragmentationStyle columns = Stage::counted(2);
+        columns.columnFill = PrLayoutColumnFill_Auto;
+        Stage s(columns, 40);
+        const PrFontFamily families[] = {s.f.family("Ahem.ttf", "Ahem")};
+        PrLayoutFontStyle font = prLayoutFontStyleDefault();
+        font.font = textFontOf(20, families, prLocaleFromTag("en-US"));
+        font.lineHeight = prLayoutLineHeightPx(20);
+        font.hyphens = PrTextHyphens_Auto;
+        font.hyphenateLimitLast = last;
+        font.orphans = 1;
+        font.widows = 1;
+        PrLayoutNode paragraph = s.add(s.container, block(), nullptr, nullptr, nullptr, &font);
+        s.f.text(paragraph, "hyphenation hyphenation");
+        s.layout();
+        // The glyphs drawn in the first column, the hyphens and the space included.
+        Array<DrawnGlyph> drawn = drawnGlyphs(s.f.tree);
+        uint32_t count = 0;
+        for (const DrawnGlyph& glyph : drawn)
+            count += glyph.x < double(s.f.bounds(s.container).left) + 210 ? 1 : 0;
+        return count;
+    };
+    CHECK(inFirst(PrLayoutHyphenateLast_None) == 16);
+    CHECK(inFirst(PrLayoutHyphenateLast_Spread) == 16);
+    // The second line ends at the space, and the column holds `hyphen-` and `ation`.
+    CHECK(inFirst(PrLayoutHyphenateLast_Column) == 12);
+    CHECK(inFirst(PrLayoutHyphenateLast_Always) == 12);
+}
+
 TEST_CASE("widows move the last lines of a column to the next column with the lines after the break") {
     PrLayoutFragmentationStyle columns = Stage::counted(2);
     columns.columnFill = PrLayoutColumnFill_Auto;

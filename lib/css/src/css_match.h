@@ -80,6 +80,24 @@ const PrCssKeyword* PR_NULLABLE cssMatchRelativeComponents(const CssMatcher* m);
 // (css-color-5/#serial-color-mix). A computed value folds a mix again once its percentages resolve.
 void cssMixFold(CssValuePool* pool, uint32_t at);
 
+// Trailing repetitions (kCssGrammarOmissions)
+//
+// A property whose grammar repeats one component, such as hyphenate-limit-chars, may omit the trailing repetitions that
+// the prose implies, and a match omits them. Values are combined repetition by repetition with them written out, and
+// the result is put back in the form that a match gives it.
+
+// Returns true if a value of `property` may omit trailing repetitions of its component.
+bool cssOmitsRepetitions(PrCssProperty property);
+
+// Appends `run`, a value of `property`, with the repetitions that it omits written out: each one value that copies an
+// earlier repetition or that the prose implies. A value whose repetitions are not single values, or which omits one
+// that implies a zero, whose unit the value does not say, is appended as it is.
+void cssAddAllRepetitions(CssValuePool* out, PrCssProperty property, CssValueRun run);
+
+// Omits from the value of `property` from `start` to the end of `pool` the trailing repetitions that a match of the
+// property's grammar omits, such as the `2 0 0` of hyphenate-limit-chars that a match gives as `2 0`.
+void cssOmitRepetitions(PrCssProperty property, CssValuePool* pool, uint32_t start);
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END

@@ -2060,6 +2060,10 @@ PrStringView prLayoutNameText(const PrLayoutTree* tree, PrLayoutName name) {
     return atomTableText(&t->styles->grids.names, name - 1);
 }
 
+PrStringView prLayoutStringText(const PrLayoutTree* tree, PrLayoutString string) {
+    return layoutStylesString(tree->styles, string);
+}
+
 PrLayoutUnit prLayoutNodeBorderWidth(const PrLayoutTree* tree, PrLayoutNode node, PrRectSide side) {
     const LayoutTree* t = tree;
     if (!prLayoutNodeIsValid(tree, node))

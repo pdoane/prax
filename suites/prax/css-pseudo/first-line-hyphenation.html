@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Whether ::first-line hyphenates</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  figure { margin-right: 10px; }
+  .pr-stage { width: 70px; }
+  .pr-stage p { margin: 0; }
+  .none::first-line { hyphens: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Pseudo-Elements 4 · 2.1.2 Styling the ::first-line Pseudo-element</div>
+  <h1>Whether ::first-line hyphenates</h1>
+  <p class=pr-lede><q>The following CSS properties apply to a ::first-line pseudo-element: … any typesetting
+  properties that apply to inline elements</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-pseudo-4/#first-line-styling">CSS Pseudo-Elements 4 §2.1.2</a></span>
+  'hyphens' and 'hyphenate-character' apply to text, so to the first line's. Each paragraph is <code>lang=en</code>,
+  70px wide, seven 10px letters to a line.</p>
+</header>
+
+<section>
+  <h2>Whether the first line hyphenates</h2>
+  <p>The paragraphs are <code>hyphens: auto</code>, and hold "a typography typography".</p>
+  <figure>
+    <div class="pr-stage pr-measure"><p lang=en style="hyphens: auto">a typography typography</p></div>
+    <figcaption>The first line ends in a hyphen, within the first "typography".</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure"><p class=none lang=en style="hyphens: auto">a typography typography</p></div>
+    <figcaption><code>hyphens: none</code> on <code>::first-line</code>: the first line is "a" alone; the next
+    lines hyphenate. <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> The first line ends in a
+    hyphen, as without it.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

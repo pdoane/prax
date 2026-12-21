@@ -523,6 +523,18 @@ uint32_t canonicalRepeat(const CssValuePool* pool, const CssMatchEdit* run) {
     return starts[count - 1] + values[starts[count - 1]].next - run->start;
 }
 
+// Returns the omissions of the trailing repetitions of a value of `property`, or null if it may omit none. Sets `*node`
+// to the node that repeats, and `*most` to the most times that it repeats.
+const CssGrammarOmission* PR_NULLABLE repetitionsOf(PrCssProperty property, CssGrammarIndex* node, uint32_t* most) {
+    *node = kCssPropertyGrammarRoot[kCssPropertyAlias[property]];
+    const CssGrammarOmission* omission = omissionOf(*node);
+    if (omission == nullptr || omission->whole.count != 0)
+        return nullptr;
+    uint32_t max = cssGrammarModifier(kCssGrammarNodes[*node])->max;
+    *most = max < kCssGrammarOmissionMaxRepeats ? max : kCssGrammarOmissionMaxRepeats;
+    return omission;
+}
+
 // Returns true if a one-component <position> is on the vertical or inline axis, which the two-component forms write
 // second.
 bool isSecondAxis(const CssValueNode* one) {
@@ -2117,6 +2129,60 @@ const PrCssKeyword* PR_NULLABLE cssMatchRelativeComponents(const CssMatcher* m) 
 
 void cssMixFold(CssValuePool* pool, uint32_t at) {
     foldMix(pool, at);
+}
+
+bool cssOmitsRepetitions(PrCssProperty property) {
+    CssGrammarIndex node;
+    uint32_t most;
+    return repetitionsOf(property, &node, &most) != nullptr;
+}
+
+void cssAddAllRepetitions(CssValuePool* out, PrCssProperty property, CssValueRun run) {
+    CssValueSpan added = cssValuePoolAddRun(out, run);
+    CssGrammarIndex node;
+    uint32_t most = 0;
+    const CssGrammarOmission* omission = repetitionsOf(property, &node, &most);
+    if (omission == nullptr || run.count == 0 || run.count >= most)
+        return;
+    for (uint32_t i = 0; i < run.count; ++i) {
+        if (run.values[i].next != 1)
+            return;
+    }
+    for (uint32_t k = run.count; k < most; ++k) {
+        const CssGrammarImplied& implied = omission->repetitions[k - 1];
+        CssValueNode value{};
+        if (implied.copies != kCssGrammarImpliedOwn) {
+            value = out->values.data[added.start + implied.copies];
+        } else if (implied.count != 0) {
+            const CssGrammarImpliedValue& own = kCssGrammarImpliedValues[implied.first];
+            switch (own.kind) {
+                case CssGrammarImpliedKind_Keyword:
+                    value = cssKeywordValue(own.keyword);
+                    break;
+                case CssGrammarImpliedKind_Number:
+                    value = cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, own.number);
+                    break;
+                case CssGrammarImpliedKind_Percentage:
+                    value = cssNumberValue(PrCssValueKind_Percentage, PrCssUnit_Percent, own.number);
+                    break;
+                default:
+                    out->values.count = added.start + added.count;
+                    return;
+            }
+        } else {
+            return;
+        }
+        cssValuePoolAdd(out, value);
+    }
+}
+
+void cssOmitRepetitions(PrCssProperty property, CssValuePool* pool, uint32_t start) {
+    CssGrammarIndex node;
+    uint32_t most;
+    if (repetitionsOf(property, &node, &most) == nullptr || start == pool->values.count)
+        return;
+    CssMatchEdit run{start, pool->values.count, node, 0};
+    pool->values.count = start + canonicalRepeat(pool, &run);
 }
 
 } // namespace pr_impl

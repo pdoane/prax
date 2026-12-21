@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generates MathML's operator dictionary and the tables that stretch operators from MathML Core's tables, at the commit
-that tools/fetch/checkouts.py pins (MATHML_CORE_COMMIT), which the tables' checkout records in its `commit` file:
+that tools/fetch/checkouts.py pins (MATHML_CORE_COMMIT):
 
   lib/mathml/src/mathml_dictionary.h, lib/mathml/src/mathml_dictionary.cpp
   lib/tex/src/tex_dictionary.h, lib/tex/src/tex_dictionary.cpp
@@ -27,13 +27,6 @@ from tools.gen import gen_common
 from tools.gen.gen_common import namespaced, table, write
 
 SOURCE = "MathML Core's tables"
-
-
-def banner_of(tables):
-    """Returns the banner of the generated files, which links the tables at the commit that `tables` was fetched at."""
-    with open(os.path.join(tables, "commit"), encoding="utf-8") as f:
-        commit = f.read().strip()
-    return gen_common.banner(__file__, SOURCE, "https://github.com/w3c/mathml-core/tree/%s/tables" % commit)
 
 # The forms of an operator, in the order of the spec's encoding of a category: the two least significant bits of the
 # encoding are the form (mathml-core/#operator-dictionary-categories-values).
@@ -389,7 +382,7 @@ def main():
     ap.add_argument("--tables", default=os.path.join(gen_common.ROOT, "third_party", "mathml"))
     ap.add_argument("--out", default=os.path.join(gen_common.ROOT, "lib"))
     args = ap.parse_args()
-    banner = banner_of(args.tables)
+    banner = gen_common.banner(__file__, SOURCE)
 
     ascii_pairs, fences, separators, values, entries = read_dictionary(
         os.path.join(args.tables, "operator-dictionary-compact.html"))

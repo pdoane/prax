@@ -87,15 +87,19 @@ def write(path, chunks):
 
 
 def c_string(text):
-    """Returns a C string literal of `text` encoded as UTF-8. A byte outside printable ASCII becomes an octal escape."""
+    """Returns a C string literal of `text` encoded as UTF-8. A byte outside printable ASCII becomes an octal escape. A
+    digit after an escape starts an adjacent literal, which the compiler joins to the one before: an escape ends after
+    three digits, but MSVC warns of a digit that follows one (C4125)."""
     out = []
+    escaped = False
     for byte in text.encode("utf-8"):
         if byte == 0x22 or byte == 0x5C:
             out.append("\\" + chr(byte))
         elif 0x20 <= byte < 0x7F:
-            out.append(chr(byte))
+            out.append('" "' + chr(byte) if escaped and chr(byte).isdigit() else chr(byte))
         else:
             out.append("\\%03o" % byte)
+        escaped = not 0x20 <= byte < 0x7F
     return '"%s"' % "".join(out)
 
 

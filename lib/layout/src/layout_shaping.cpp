@@ -5,6 +5,7 @@
 
 #include "pr/alloc.h"
 #include "pr/mem.h"
+#include "pr/unicode.h"
 #include "pr/utf8.h"
 
 #include "layout/src/layout_box.h"
@@ -52,15 +53,32 @@ void dropCollapsibleSpace(LayoutInlineShaping& t) {
         t.items.pop();
 }
 
+// Returns true if `codePoint` is an other space separator: of general category Zs, but for U+0020 SPACE and U+00A0
+// NO-BREAK SPACE (css-text-3/#white-space-processing).
+bool isOtherSpace(uint32_t codePoint) {
+    return codePoint != 0xA0 && codePoint != ' ' &&
+        prUnicodeGeneralCategory(codePoint) == PrUnicodeGeneralCategory_SpaceSeparator;
+}
+
+// Returns what the bytes of an other space separator are as white space in text styled by `font`: they hang at the end
+// of a line, unless white space breaks after them or is preserved on a line that does not wrap
+// (css-text-3/#white-space-phase-2), and allow wrapping after them if the line wraps.
+PrTextSpaceFlags otherSpaceFlags(const PrLayoutFontStyle& font) {
+    bool wraps = font.textWrapMode == PrLayoutTextWrapMode_Wrap;
+    PrLayoutWhiteSpaceCollapse collapse = font.whiteSpaceCollapse;
+    if (collapse == PrLayoutWhiteSpaceCollapse_BreakSpaces || (!wraps && layoutKeepsSpaces(collapse)))
+        return 0;
+    return wraps ? PrTextSpaceFlag_Hangs | PrTextSpaceFlag_Wraps : PrTextSpaceFlag_Hangs;
+}
+
 // Appends the bytes of text styled by `font`, with its white space collapsed or preserved as the style says
 // (css-text-4/#white-space-phase-1). `space` says whether the text so far ends in a collapsible space, after which a
 // following collapsible space is removed, and is set if the text now does. A carriage return is a space
-// (css-text-3/#white-space-processing).
+// (css-text-3/#white-space-processing). The other space separators are white space as otherSpaceFlags says.
 void collectText(LayoutInlineShaping& t, PrStringView text, const PrLayoutFontStyle& font, bool& space) {
     PrLayoutWhiteSpaceCollapse collapse = font.whiteSpaceCollapse;
     bool discard = collapse == PrLayoutWhiteSpaceCollapse_Discard;
-    bool keepSpaces = collapse == PrLayoutWhiteSpaceCollapse_Preserve ||
-        collapse == PrLayoutWhiteSpaceCollapse_PreserveSpaces || collapse == PrLayoutWhiteSpaceCollapse_BreakSpaces;
+    bool keepSpaces = layoutKeepsSpaces(collapse);
     bool keepBreaks = collapse == PrLayoutWhiteSpaceCollapse_Preserve ||
         collapse == PrLayoutWhiteSpaceCollapse_PreserveBreaks || collapse == PrLayoutWhiteSpaceCollapse_BreakSpaces;
     // Preserved spaces at the end of a line hang if the line may wrap, except with break-spaces, which wraps after
@@ -69,6 +87,7 @@ void collectText(LayoutInlineShaping& t, PrStringView text, const PrLayoutFontSt
     PrTextSpaceFlags wrapping = wraps ? PrTextSpaceFlag_Wraps : PrTextSpaceFlags(0);
     PrTextSpaceFlags preserved =
         PrTextSpaceFlags(wrapping | (wraps && collapse != PrLayoutWhiteSpaceCollapse_BreakSpaces ? PrTextSpaceFlag_Hangs : 0));
+    PrTextSpaceFlags other = otherSpaceFlags(font);
     for (size_t i = 0; i < text.size; ++i) {
         char c = text.data[i] == '\r' || text.data[i] == '\f' ? ' ' : text.data[i];
         uint32_t source = uint32_t(i);
@@ -93,6 +112,14 @@ void collectText(LayoutInlineShaping& t, PrStringView text, const PrLayoutFontSt
                 // A space collapsed into the space before it shares that space's opportunity.
                 t.spaces.last() = PrTextSpaceFlags(t.spaces.last() | wrapping);
             }
+        } else if (other != 0 && uint8_t(c) >= 0xC0) {
+            uint32_t codePoint = 0;
+            size_t size = prWtf8Decode(text, i, &codePoint);
+            bool separates = isOtherSpace(codePoint);
+            for (size_t k = 0; k < size; ++k)
+                pushByte(t, text.data[i + k], separates ? other : PrTextSpaceFlags(0), uint32_t(i + k));
+            i += size - 1;
+            space = false;
         } else {
             pushByte(t, c, 0, source);
             space = false;
@@ -354,8 +381,8 @@ PrTextTransform transformOf(const LayoutState& state, const LayoutInlineItem& it
 // Transforms the collected text of each text item that has a text-transform, after white space collapsing and before
 // trimming and shaping (css-text-4/#text-transform-order), and moves the items and segments to the bytes they hold
 // after it. The transforms read the text of the item's segment around it as context, so a word continues across inline
-// boxes. A byte that a transform changes is no longer white space, so a space made full-width neither collapses nor
-// hangs.
+// boxes. A character that a transform makes is no longer white space unless it is an other space separator, as a space
+// made full-width is, which is white space as a typed one is (otherSpaceFlags).
 void transformText(const LayoutState& state, LayoutInlineShaping& t) {
     uint32_t firstItem = 0;
     PrLocale locale = 0;
@@ -401,6 +428,8 @@ void transformText(const LayoutState& state, LayoutInlineShaping& t) {
             };
             if (run.transform == PrTextTransform_None)
                 continue;
+            PrTextSpaceFlags other =
+                otherSpaceFlags(layoutFontStyle(state.styles, layoutNodeStyle(state.tree, item.node)));
             copyTo(item.start);
             for (size_t at = run.start; at < run.end;) {
                 uint32_t codePoint = 0;
@@ -416,8 +445,9 @@ void transformText(const LayoutState& state, LayoutInlineShaping& t) {
                         char bytes[kPrUtf8MaxBytes];
                         uint32_t written = prWtf8Encode(mapped[k], bytes);
                         t.text.append(bytes, written);
+                        PrTextSpaceFlags flags = isOtherSpace(mapped[k]) ? other : 0;
                         for (uint32_t b = 0; b < written; ++b) {
-                            t.spaces.push(0);
+                            t.spaces.push(flags);
                             t.sources.push(sources.data[copied]);
                         }
                     }

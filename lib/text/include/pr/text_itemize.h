@@ -83,6 +83,12 @@ typedef struct PrTextPiece {
     const PrTextFeatureSet* PR_NULLABLE features;
     PrTextBreakStyle breakStyle;
 
+    // Text: what ends a line that breaks at a hyphenation opportunity after its text, in UTF-8, and how long the words
+    // that hyphenate automatically must be. A null hyphen is the font's: U+2010 HYPHEN if the face of the text before
+    // the break has it, and U+002D HYPHEN-MINUS otherwise. An empty hyphen shows nothing. A shaping reads these.
+    PrStringView hyphen;
+    PrTextHyphenLimits hyphenLimits;
+
     // Text: the size that the text is set at, in px, or zero for the size of its text font.
     float size;
 
@@ -92,7 +98,10 @@ typedef struct PrTextPiece {
     float wordSpacing;
 
     bool noWrap;                        // Text, Open: true if lines do not wrap inside it
-    bool breakSpaces;                   // Text: true if a line may break after any space or tab
+
+    // Text: true if a line may break after any space, tab or space separator other than U+00A0, except one of line
+    // break class GL.
+    bool breakSpaces;
 
     // Text: true if it is set as mathematical notation. Such text is shaped in the math script (ISO 15924 Zmth,
     // OpenType 'math') whatever the scripts of its characters, because a math font holds its script and dotless forms

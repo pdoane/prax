@@ -17,8 +17,8 @@ USAGE = {
 ./dev.sh package [--languages LANGUAGE,...]
     the libraries as a consumer takes them: built with the build's defaults and installed, tools/package built against
     the installed package and run, and configured against the source tree as FetchContent adds it. --languages
-    builds lib/intl with the locale data of those languages alone (PR_INTL_LANGUAGES), as --languages en,ja, and prints
-    its size (./dev.sh size)""",
+    builds lib/intl with the locale data of those languages alone and lib/text with their hyphenation rules alone
+    (PR_INTL_LANGUAGES, PR_TEXT_HYPHEN_LANGUAGES), as --languages en,ja, and prints lib/intl's size (./dev.sh size)""",
     "size": """\
 ./dev.sh size [languages] [--icu]
     the code and data that lib/intl, with the lib/locale and lib/unicode that it reads, and lib/charset add to a
@@ -43,7 +43,8 @@ def package(argv):
     prefix = os.path.join(builds.PACKAGE, "prefix")
     launcher = builds.compiler_launcher()
     dev.run(["cmake", "-S", ".", "-B", library, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-             "-DCMAKE_INSTALL_PREFIX=" + prefix, "-DPR_INTL_LANGUAGES=" + ";".join(languages), *strict, *launcher,
+             "-DCMAKE_INSTALL_PREFIX=" + prefix, "-DPR_INTL_LANGUAGES=" + ";".join(languages),
+             "-DPR_TEXT_HYPHEN_LANGUAGES=" + ";".join(languages), *strict, *launcher,
              downloads])
     dev.run(["cmake", "--build", library])
     if languages and dev.has("size"):

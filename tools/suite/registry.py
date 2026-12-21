@@ -47,6 +47,8 @@ SUITES = [
           ("tools.suite.url_parsing",), ("url_parsing",)),
     Suite("re2", "lib/regex's RE2 syntax against the searches that RE2's tester recorded, as Go's regexp testdata keeps "
           "them", ("go_regexp",), ("go/src/regexp/testdata/re2-search.txt",), ("tools.suite.re2",), ("regex_re2",)),
+    Suite("hyphen", "lib/text's hyphenation against libhyphen's tests of its dictionaries", ("libhyphen",),
+          ("libhyphen/tests/Makefile.am",), ("tools.suite.hyphen",), ("text_hyphen_suite",)),
     Suite("unicode", "lib/unicode against the Unicode Character Database's and UTS #46's conformance files",
           ("unicode",), ("unicode/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
     # A run names the areas that it takes, every one unless it names some, as `./dev.sh suite wpt css`.

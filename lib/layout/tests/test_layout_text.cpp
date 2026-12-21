@@ -96,6 +96,43 @@ Broken brokenOf(const PrLayoutFontStyle& font, const char* text, float width) {
     return out;
 }
 
+// Returns an Ahem font of 10px on 10px lines, in English, whose `hyphenation` is hy-phen-ation, hyphenating as
+// `hyphens` has it. Every glyph, the hyphen too, is a 10px square.
+PrLayoutFontStyle ahemHyphens(Fixture& f, PrTextHyphens hyphens = PrTextHyphens_Auto) {
+    const PrFontFamily families[] = {f.family("Ahem.ttf", "Ahem")};
+    PrLayoutFontStyle font = textFont(PrLayoutWhiteSpaceCollapse_Collapse);
+    font.font = textFontOf(10, families, prLocaleFromTag("en-US"));
+    font.lineHeight = prLayoutLineHeightPx(10);
+    font.hyphens = hyphens;
+    return font;
+}
+
+// Returns whether `id` is the hyphen of one of the faces that `font` has matched: its own hyphen, or else a
+// hyphen-minus.
+bool isHyphenGlyph(const PrTextFont* font, uint16_t id) {
+    for (uint32_t i = 0; i < prTextFontMatchCount(font); ++i) {
+        const PrFont* face = prTextFontMatchedFont(font, i);
+        uint16_t own = prFontCodePointGlyph(face, 0x2010);
+        if (id == (own != 0 ? own : prFontCodePointGlyph(face, '-')))
+            return true;
+    }
+    return false;
+}
+
+// Returns the glyphs that the tree paints on its topmost line, from the left.
+Array<DrawnGlyph> firstLineGlyphs(PrLayoutTree* tree) {
+    Array<DrawnGlyph> drawn = drawnGlyphs(tree);
+    double top = drawn.count() != 0 ? drawn[0].y : 0;
+    for (const DrawnGlyph& glyph : drawn)
+        top = glyph.y < top ? glyph.y : top;
+    Array<DrawnGlyph> line;
+    for (const DrawnGlyph& glyph : drawn)
+        if (glyph.y == top)
+            line.push(glyph);
+    sortItems(line.span(), [](const DrawnGlyph& a, const DrawnGlyph& b) { return a.x < b.x; });
+    return line;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -168,6 +205,58 @@ TEST_CASE("preserved spaces at a line's end hang where the line may wrap, and br
     float width = widthOf("aaa") + 1;
     CHECK(heightOf(textFont(PrLayoutWhiteSpaceCollapse_Preserve), "aaa      bbb", width) == 40.0f);
     CHECK(heightOf(textFont(PrLayoutWhiteSpaceCollapse_BreakSpaces), "aaa      bbb", width) > 40.0f);
+}
+
+TEST_CASE("other space separators at a line's end hang unless spaces break, and break-spaces wraps after each") {
+    // Ahem at 10px on 10px lines, four characters to a line. After `XX`, six U+3000 IDEOGRAPHIC SPACE hang where the
+    // line may wrap, so the second `XX` starts the second line, whether or not a space comes first. A preserved line
+    // that may not wrap holds them all. With break-spaces they take room, and the line breaks after any of them: `XX`
+    // and two, then four, then `XX`.
+    auto heightIn = [](PrLayoutWhiteSpaceCollapse collapse, PrLayoutTextWrapMode wrap, const char* text) {
+        Fixture f;
+        PrLayoutFontStyle font = ahemHyphens(f, PrTextHyphens_Manual);
+        font.whiteSpaceCollapse = collapse;
+        font.textWrapMode = wrap;
+        PrLayoutNode root = textBlock(f, font, text, 40);
+        CHECK(verified(f.tree));
+        return f.bounds(root).bottom;
+    };
+    const char* spaces = "XX\u3000\u3000\u3000\u3000\u3000\u3000XX";
+    CHECK(heightIn(PrLayoutWhiteSpaceCollapse_Collapse, PrLayoutTextWrapMode_Wrap, spaces) == 20.0f);
+    CHECK(heightIn(PrLayoutWhiteSpaceCollapse_Collapse, PrLayoutTextWrapMode_Wrap,
+        "XX \u3000\u3000\u3000\u3000\u3000\u3000 XX") == 20.0f);
+    CHECK(heightIn(PrLayoutWhiteSpaceCollapse_Preserve, PrLayoutTextWrapMode_Wrap, spaces) == 20.0f);
+    CHECK(heightIn(PrLayoutWhiteSpaceCollapse_Preserve, PrLayoutTextWrapMode_Nowrap, spaces) == 10.0f);
+    CHECK(heightIn(PrLayoutWhiteSpaceCollapse_BreakSpaces, PrLayoutTextWrapMode_Wrap, spaces) == 30.0f);
+}
+
+TEST_CASE("other space separators that end a paragraph hang whole unless spaces are preserved") {
+    // Ahem at 10px, `XX` and U+3000 IDEOGRAPHIC SPACE to 60px, centered in 60px: the spaces hang, with a space among
+    // them, and `XX` is centered alone. Preserved as pre-wrap, they hang only past the end of the line, so they fit and
+    // `XX` starts the line. A space that text-transform makes full-width hangs as a typed one does.
+    auto leftIn = [](PrLayoutWhiteSpaceCollapse collapse, const char* text, const char* transformed) {
+        Fixture f;
+        PrLayoutFontStyle font = ahemHyphens(f, PrTextHyphens_Manual);
+        font.whiteSpaceCollapse = collapse;
+        font.textAlign = PrLayoutTextAlign_Center;
+        font.textAlignLast = PrLayoutTextAlign_Center;
+        PrLayoutNode root = f.element(kPrLayoutNodeNone, block(), nullptr, nullptr, &font);
+        f.text(root, text);
+        if (transformed != nullptr) {
+            PrLayoutFontStyle wide = font;
+            wide.textTransform = PrTextTransformFlag_FullWidth;
+            f.text(f.element(root, inlineBox(), nullptr, nullptr, &wide), transformed);
+        }
+        f.layout(px(60, 600));
+        CHECK(verified(f.tree));
+        Array<DrawnGlyph> line = firstLineGlyphs(f.tree);
+        REQUIRE(line.count() != 0);
+        return line[0].x;
+    };
+    CHECK(leftIn(PrLayoutWhiteSpaceCollapse_Collapse, "XX\u3000\u3000\u3000\u3000", nullptr) == doctest::Approx(20));
+    CHECK(leftIn(PrLayoutWhiteSpaceCollapse_Collapse, "XX \u3000\u3000\u3000", nullptr) == doctest::Approx(20));
+    CHECK(leftIn(PrLayoutWhiteSpaceCollapse_Collapse, "XX", " ") == doctest::Approx(20));
+    CHECK(leftIn(PrLayoutWhiteSpaceCollapse_Preserve, "XX\u3000\u3000\u3000\u3000", nullptr) == doctest::Approx(0));
 }
 
 TEST_CASE("a preserved tab advances to the next tab stop, eight spaces apart from the block's start") {
@@ -482,11 +571,7 @@ TEST_CASE("synthesized small capitals paint at the em that shaping scaled them t
     prTextFeatureSetRelease(caps);
     f.layout(px(400, 600));
     CHECK(verified(f.tree));
-    PrDrawList* list = prDrawListCreate();
-    prLayoutTreePaint(f.tree, list);
-    Array<DrawnGlyph> drawn;
-    appendGlyphs(list, prDrawTransformFromDAffine2(PrDAffine2{1, 0, 0, 1, 0, 0}), drawn);
-    prDrawListRelease(list);
+    Array<DrawnGlyph> drawn = drawnGlyphs(f.tree);
     // The capital keeps the em of the text, and the lowercase letters are capitals at a smaller em.
     REQUIRE(drawn.count() == 3);
     CHECK(drawn[0].size == 16.0f);
@@ -540,4 +625,186 @@ TEST_CASE("capitalize reads words across inline boxes, and a lengthened text kee
     CHECK(f.bounds(inWord).left == doctest::Approx(f.bounds(first).right));
     CHECK(width(inWord) == doctest::Approx(widthOf("xed ")).epsilon(0.002));
     CHECK(verified(f.tree));
+}
+
+TEST_CASE("a line that breaks at a hyphenation opportunity ends with the hyphen of its text") {
+    // Ahem at 10px, 7 characters to a line, in English, whose `hyphenation` is hy-phen-ation.
+    auto glyphsOf = [](PrStringView hyphen, uint16_t* hyphenGlyph) {
+        Fixture f;
+        const PrFontFamily families[] = {f.family("Ahem.ttf", "Ahem")};
+        PrLayoutFontStyle font = textFont(PrLayoutWhiteSpaceCollapse_Collapse);
+        font.font = textFontOf(10, families, prLocaleFromTag("en-US"));
+        font.hyphens = PrTextHyphens_Auto;
+        if (hyphen.data != nullptr)
+            font.hyphenateCharacter = prLayoutStringIntern(f.tree, hyphen);
+        textBlock(f, font, "hyphenation", 70);
+        CHECK(verified(f.tree));
+        const PrFont* face = prTextFontMatchedFont(font.font, 0);
+        uint16_t own = prFontCodePointGlyph(face, 0x2010);
+        *hyphenGlyph = own != 0 ? own : prFontCodePointGlyph(face, '-');
+        return paintedGlyphs(f.tree);
+    };
+    uint16_t hyphen = 0;
+    Array<uint16_t> glyphs = glyphsOf(PrStringView{}, &hyphen);
+    // `hyphen` and its hyphen, then `ation`.
+    REQUIRE(glyphs.count() == 12);
+    CHECK(glyphs[6] == hyphen);
+    // A hyphenate character of its own: `hy==`, `phen==` and `ation`.
+    Array<uint16_t> own = glyphsOf("==", &hyphen);
+    REQUIRE(own.count() == 15);
+    CHECK(own[2] == own[3]);
+    CHECK(own[3] != glyphs[6]);
+}
+
+TEST_CASE("a hyphen sets each of its characters in the text's face if it has it, and in a face that does if not") {
+    // Ahem at 10px, 9 characters to a line, in English, whose `hyphenation` is hy-phen-ation, with a hyphen of `=`,
+    // U+0640 ARABIC TATWEEL, which Ahem does not have and Noto Sans Arabic does, and `=`, in that order whichever the
+    // direction.
+    const PrTextDirection directions[] = {PrTextDirection_Ltr, PrTextDirection_Rtl};
+    for (PrTextDirection direction : directions) {
+        CAPTURE(direction);
+        Fixture f;
+        const PrFontFamily families[] = {
+            f.family("Ahem.ttf", "Ahem"),
+            f.family("NotoSansArabic[wdth,wght].ttf", "Noto Sans Arabic"),
+        };
+        PrLayoutFontStyle font = ahemHyphens(f);
+        font.font = textFontOf(10, families, prLocaleFromTag("en-US"));
+        font.direction = direction;
+        font.hyphenateCharacter = prLayoutStringIntern(f.tree, "=\u0640=");
+        textBlock(f, font, "hyphenation", 90);
+        CHECK(verified(f.tree));
+        Array<DrawnGlyph> line = firstLineGlyphs(f.tree);
+        REQUIRE(line.count() == 9);
+        const PrFont* ahem = prTextFontMatchedFont(font.font, 0);
+        uint32_t arabic = prTextFontMatch(font.font, "\u0640", PrScript_Arab);
+        REQUIRE(arabic != kPrTextMatchNone);
+        const PrFont* tatweel = prTextFontMatchedFont(font.font, arabic);
+        REQUIRE(tatweel != ahem);
+        // A left-to-right word keeps its order in either paragraph, so the hyphen follows the `n`.
+        const DrawnGlyph* hyphen = line.data() + 6;
+        CHECK(hyphen[0].font == ahem);
+        CHECK(hyphen[0].id == prFontCodePointGlyph(ahem, '='));
+        CHECK(hyphen[1].font == tatweel);
+        CHECK(hyphen[1].id == prFontCodePointGlyph(tatweel, 0x640));
+        CHECK(hyphen[2].font == ahem);
+        CHECK(hyphen[2].id == prFontCodePointGlyph(ahem, '='));
+        CHECK(hyphen[0].x < hyphen[1].x);
+        CHECK(hyphen[1].x < hyphen[2].x);
+    }
+}
+
+TEST_CASE("in a right-to-left paragraph, a hyphen follows the text it ends, in the text's own direction") {
+    // `hyphen-` in a line of 9, at its right, its start; the left-to-right word puts its hyphen after the `n`.
+    Fixture f;
+    PrLayoutFontStyle font = ahemHyphens(f);
+    font.direction = PrTextDirection_Rtl;
+    textBlock(f, font, "hyphenation", 90);
+    CHECK(verified(f.tree));
+    Array<DrawnGlyph> line = firstLineGlyphs(f.tree);
+    REQUIRE(line.count() == 7);
+    CHECK(line[0].x == doctest::Approx(20));
+    CHECK(isHyphenGlyph(font.font, line[6].id));
+    CHECK(line[6].x == doctest::Approx(80));
+
+    // A hyphenate character of its own keeps the order of its string: `=` then `>`, after the `n`.
+    Fixture g;
+    PrLayoutFontStyle arrow = ahemHyphens(g);
+    arrow.direction = PrTextDirection_Rtl;
+    arrow.hyphenateCharacter = prLayoutStringIntern(g.tree, "=>");
+    textBlock(g, arrow, "hyphenation", 90);
+    CHECK(verified(g.tree));
+    Array<DrawnGlyph> arrowed = firstLineGlyphs(g.tree);
+    REQUIRE(arrowed.count() == 8);
+    const PrFont* face = prTextFontMatchedFont(arrow.font, 0);
+    CHECK(arrowed[6].id == prFontCodePointGlyph(face, '='));
+    CHECK(arrowed[7].id == prFontCodePointGlyph(face, '>'));
+    CHECK(arrowed[6].x == doctest::Approx(70));
+}
+
+TEST_CASE("right-to-left text that breaks at a soft hyphen ends its line with a hyphen at the left") {
+    // `התפת`, a soft hyphen, `חות`: too wide for a line of 60px, so the first line is `התפת` and its hyphen. The same
+    // line with an empty hyphenate character holds the letters alone, at the same places, to within layout units.
+    auto firstLine = [](PrStringView hyphen) {
+        Fixture f;
+        PrLayoutFontStyle font = textFont(PrLayoutWhiteSpaceCollapse_Collapse);
+        font.font = textFontOf(20, {}, prLocaleFromTag("he"));
+        font.direction = PrTextDirection_Rtl;
+        if (hyphen.data != nullptr)
+            font.hyphenateCharacter = prLayoutStringIntern(f.tree, hyphen);
+        textBlock(f, font, "\u05D4\u05EA\u05E4\u05EA\u00AD\u05D7\u05D5\u05EA", 60);
+        CHECK(verified(f.tree));
+        return firstLineGlyphs(f.tree);
+    };
+    Array<DrawnGlyph> line = firstLine(PrStringView{});
+    Array<DrawnGlyph> letters = firstLine("");
+    REQUIRE(letters.count() == 4);
+    REQUIRE(line.count() == 5);
+    // The hyphen is the extra glyph, at the left of the letters, the end of the line.
+    for (uint32_t i = 0; i < 4; ++i) {
+        CHECK(line[i + 1].id == letters[i].id);
+        CHECK(line[i + 1].x == doctest::Approx(letters[i].x).epsilon(0.002));
+    }
+    CHECK(line[0].x < line[1].x);
+}
+
+TEST_CASE("in upright vertical text, the hyphen stands below the last letter of its line") {
+    // A vertical-rl column of 70px: `hyphen-` down the right column, each glyph 10px below the one before.
+    Fixture f;
+    PrLayoutFontStyle font = ahemHyphens(f);
+    font.writingMode = PrLayoutWritingMode_VerticalRl;
+    font.textOrientation = PrLayoutTextOrientation_Upright;
+    PrLayoutBoxStyle box = block();
+    box.height = prLayoutLengthPx(70);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, box, nullptr, nullptr, &font);
+    f.text(root, "hyphenation");
+    f.layout(px(400, 600));
+    CHECK(verified(f.tree));
+    Array<DrawnGlyph> drawn = drawnGlyphs(f.tree);
+    REQUIRE(drawn.count() == 12);
+    double right = drawn[0].x;
+    for (const DrawnGlyph& glyph : drawn)
+        right = glyph.x > right ? glyph.x : right;
+    Array<DrawnGlyph> column;
+    for (const DrawnGlyph& glyph : drawn)
+        if (glyph.x == right)
+            column.push(glyph);
+    sortItems(column.span(), [](const DrawnGlyph& a, const DrawnGlyph& b) { return a.y < b.y; });
+    REQUIRE(column.count() == 7);
+    CHECK(isHyphenGlyph(font.font, column[6].id));
+    CHECK(column[6].y - column[5].y == doctest::Approx(10));
+    CHECK(column[6].y - column[0].y == doctest::Approx(60));
+}
+
+TEST_CASE("the first line's records set its hyphen, and whether it hyphenates") {
+    // `hyphenation hyphenation` in lines of 7: `hyphen=` by the first line's hyphenate character, `ation`, `hyphen-`,
+    // `ation`.
+    Fixture f;
+    PrLayoutFontStyle font = ahemHyphens(f);
+    PrLayoutNode root = textBlock(f, font, "hyphenation hyphenation", 70);
+    PrLayoutFontStyle first = font;
+    first.hyphenateCharacter = prLayoutStringIntern(f.tree, "=");
+    prLayoutNodeSetFirstLineStyle(f.tree, root, f.style(block(), nullptr, nullptr, &first));
+    f.layout(px(70, 600));
+    CHECK(verified(f.tree));
+    CHECK(f.bounds(root).bottom == 40.0f);
+    Array<DrawnGlyph> line = firstLineGlyphs(f.tree);
+    REQUIRE(line.count() == 7);
+    CHECK(line[6].id == prFontCodePointGlyph(prTextFontMatchedFont(font.font, 0), '='));
+    Array<uint16_t> glyphs = paintedGlyphs(f.tree);
+    REQUIRE(glyphs.count() == 24);
+    CHECK(isHyphenGlyph(font.font, glyphs[18]));
+
+    // `a hyphen-` and `ation` in lines of 9, but a first line that may not hyphenate ends at `a`: `a`, `hyphen-`,
+    // `ation`.
+    Fixture g;
+    PrLayoutFontStyle hyphenating = ahemHyphens(g);
+    PrLayoutNode paragraph = textBlock(g, hyphenating, "a hyphenation", 90);
+    CHECK(g.bounds(paragraph).bottom == 20.0f);
+    PrLayoutFontStyle none = hyphenating;
+    none.hyphens = PrTextHyphens_None;
+    prLayoutNodeSetFirstLineStyle(g.tree, paragraph, g.style(block(), nullptr, nullptr, &none));
+    g.layout(px(90, 600));
+    CHECK(verified(g.tree));
+    CHECK(g.bounds(paragraph).bottom == 30.0f);
 }

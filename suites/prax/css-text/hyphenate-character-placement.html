@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Where the hyphen goes in right-to-left text</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { background: #f9cc9d; }
+  figure { margin-right: 10px; }
+  .he { font: 24px/36px "PR Noto Sans Hebrew"; width: 80px; }
+  .rtl { width: 90px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Text 4 · 6.3.2 Hyphens: the hyphenate-character property</div>
+  <h1>Where the hyphen goes in right-to-left text</h1>
+  <p class=pr-lede><q>the UA must insert the string according to the typographic conventions of the content
+  language, defaulting to immediately before the hyphenation break.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-text-4/#hyphenate-character">CSS Text 4 §6.3.2</a></span>
+  Latin letters are 10px wide; each word has a soft hyphen.</p>
+</header>
+
+<section>
+  <h2>Right to left</h2>
+  <p>Before the break is at the end of the line, which in a right-to-left line is its left end. The Hebrew word is
+  "התפתחות", with a soft hyphen after its fourth letter.</p>
+  <figure>
+    <div class="pr-stage he" dir=rtl lang=he><span class=t>התפת&shy;חות</span></div>
+    <figcaption>"התפת" on the first line with the hyphen at its left, the line's end; "חות" on the
+    second.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure rtl" dir=rtl lang=en><span class=t>hyphen&shy;ation</span></div>
+    <figcaption>An English word in a right-to-left paragraph runs left to right: "hyphen-" at the right, its
+    hyphen after "n", 20px left over at the left; "ation" at the right below. <span class=pr-flag>Firefox</span>
+    The hyphen over the "n".</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure rtl" dir=rtl lang=en style="hyphenate-character: '=&gt;'"><span class=t>hyphen&shy;ation</span></div>
+    <figcaption><code>"=&gt;"</code>: "hyphen=&gt;", 80px, the string in its own order after "n".
+    <span class=pr-flag>Chrome</span> "hyphen&lt;=", the string reversed and mirrored.
+    <span class=pr-flag>Firefox</span> The string over the "n".</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

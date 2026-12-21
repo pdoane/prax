@@ -36,6 +36,7 @@ enum {
     LayoutLineLeafKind_Empty,       // the place of an inline box with nothing else on the line
     LayoutLineLeafKind_Placeholder, // the place of a box out of flow
     LayoutLineLeafKind_Anchor,      // the place of a float
+    LayoutLineLeafKind_Hyphen,      // the glyphs that end a line at a hyphenation opportunity (PrTextShapedHyphen)
 };
 typedef uint8_t LayoutLineLeafKind;
 
@@ -46,8 +47,8 @@ struct LayoutLineLeaf {
     uint32_t from;
     uint32_t to;
     PrLayoutUnit advance;
-    float glyphs;                   // Text: the advance of its glyphs, in px; Tab: its advance to its stop
-    uint32_t glyphStart;            // Text: the range of its glyphs in the shaping
+    float glyphs;                   // Tab: its advance to its stop; any other with glyphs: their advance, in px
+    uint32_t glyphStart;            // Text: the range of its glyphs in the shaping; Hyphen: of its hyphen's
     uint32_t glyphEnd;
     LayoutLineLeafKind kind;
     uint8_t level;
@@ -136,11 +137,23 @@ struct LayoutInlineFloats {
     RawArray<LayoutInlinePlaced> onLine; // the floats that the line places beside it
 };
 
+// How the lines of a block container end in hyphens, as its style limits them (css-text-4/#hyphenation): at most
+// `limit` lines in a row, or any number for 255, not the lines before the breaks that `last` names, and only if the
+// line would leave more than `zone` of its width unfilled without the hyphen. `noHyphen` is true if the line being
+// broken may not end in a hyphen.
+struct LineHyphenation {
+    PrLayoutLength zone;
+    PrLayoutHyphenateLast last;
+    uint8_t limit;
+    bool noHyphen;
+};
+
 // The scratch memory of one layout or measurement of a run. A run nested in an atomic inline or a block of another run
 // uses the frame of the next depth, so it never touches the frame of the outer run.
 struct LayoutInlineFrame {
     LayoutInlineShaping own;        // the shaping of the run, if the tree caches none
     LayoutInlineSegment segment;    // the segment being laid out or measured
+    LineHyphenation hyphenation;    // of the lines being laid out
 
     // By item: what the layout or measurement resolves for each item.
     RawArray<PrLayoutStyleIndex> styles; // the record that styles the item now
@@ -514,13 +527,50 @@ float widthOf(const LayoutInlineShaping& t, const LayoutInlineFrame& f, uint32_t
     return prTextShapingLineWidth(t.shaped, &line);
 }
 
+// Returns true if a line that ends at `end` ends in a hyphen: if a hyphenation opportunity is there.
+bool endsHyphenated(const LayoutInlineShaping& t, uint32_t end) {
+    return prTextShapingHyphenAt(&t.info, end) != nullptr;
+}
+
 // Returns the end of the line that starts at `start`, `origin` from the starting content edge of the block, broken
-// greedily in `inlineSize` before the end of the segment of the frame.
-uint32_t breakLine(const LayoutInlineShaping& t, LayoutInlineFrame& f, uint32_t start, float origin, float inlineSize) {
+// greedily in `inlineSize` before the end of the segment of the frame. The line ends at a hyphenation opportunity only
+// as the hyphenation of the frame allows. If the block container's last full line may not end in a hyphen, a line that
+// would leave only one more line in the segment, in the same room, ends at its last other opportunity, if one fits.
+uint32_t breakLine(LayoutState& state, const LayoutInlineShaping& t, LayoutInlineFrame& f, uint32_t start,
+        float origin, float inlineSize) {
     if (f.words == nullptr)
         f.words = prTextWordBreaksCreate();
+    PrStringView text{t.text.data, t.text.count};
     PrTextShapingLine line{.start = start, .end = f.segment.byteEnd, .origin = origin, .positions = f.position.data};
-    return prTextShapingBreakLine(t.shaped, PrStringView{t.text.data, t.text.count}, &line, inlineSize, f.words);
+    if (t.info.hyphenAt == nullptr)
+        return prTextShapingBreakLine(t.shaped, text, &line, inlineSize, f.words);
+    const LineHyphenation& h = f.hyphenation;
+    line.noHyphen = h.noHyphen;
+    if (h.zone.bits != prLayoutLengthPx(0).bits)
+        line.hyphenZone = prLayoutUnitToPx(layoutResolve(state.styles, h.zone, prLayoutUnitFromPx(inlineSize)));
+    uint32_t end = prTextShapingBreakLine(t.shaped, text, &line, inlineSize, f.words);
+    if (h.last == PrLayoutHyphenateLast_Always && !line.noHyphen && endsHyphenated(t, end)) {
+        PrTextShapingLine rest = line;
+        rest.start = end;
+        if (prTextShapingBreakLine(t.shaped, text, &rest, inlineSize, f.words) == f.segment.byteEnd) {
+            line.noHyphen = true;
+            PrTextShapingLine whole = line;
+            whole.end = prTextShapingBreakLine(t.shaped, text, &whole, inlineSize, f.words);
+            if (!endsHyphenated(t, whole.end) &&
+                    prTextShapingLineWidth(t.shaped, &whole) <= inlineSize + kPrTextLineFitTolerance)
+                end = whole.end;
+        }
+    }
+    return end;
+}
+
+// Returns true if `last`, a block container's hyphenate-limit-last, keeps the line before a break into the next
+// fragmentainer of `kind` from ending in a hyphen. Pages are not laid out as spreads, so every page break is taken as a
+// spread break.
+bool hyphenStopsBefore(PrLayoutHyphenateLast last, LayoutFragmentainerKind kind) {
+    if (kind == LayoutFragmentainerKind_Column)
+        return last >= PrLayoutHyphenateLast_Column;
+    return last >= PrLayoutHyphenateLast_Spread;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -686,6 +736,192 @@ void placeBreakLeaf(LayoutState& state, const LayoutInlineShaping& t, const Layo
     state.scratch->children.push(LayoutLogicalChild{text, LayoutLogicalOffset{x, baseline + lo}});
 }
 
+// Returns the glyphs of a text leaf up to `glyphEnd` in face `face` of the font group `group`, and widens the content
+// area that the leaf's faces span about the dominant baseline `dominant`, from `*lo` to `*hi`, positive downward, to
+// take in the face's.
+PR_FORCE_INLINE LayoutLeafFace leafFace(const LayoutState& state, PrLayoutGroupIndex group, uint32_t face, uint32_t glyphEnd,
+        PrLayoutAlignmentBaseline dominant, PrLayoutUnit* lo, PrLayoutUnit* hi) {
+    const LayoutFontFaces& faces = layoutFontFacesOfGroup(state.styles, group);
+    PR_ASSERT(face < faces.metrics.count);
+    const LayoutFaceMetrics& metrics = faces.metrics.data[face];
+    PrLayoutUnit offset = layoutFaceBaseline(metrics, dominant);
+    *lo = layoutUnitMin(*lo, -metrics.ascent - offset);
+    *hi = layoutUnitMax(*hi, metrics.descent - offset);
+    return LayoutLeafFace{
+        .glyphEnd = glyphEnd,
+        .font = layoutFaceFont(faces, face),
+        .metrics = &metrics,
+        .dominant = offset,
+        .across = 0,
+    };
+}
+
+// The fonts and font ranges of the fragment of a text leaf (layoutFragmentCreateText): its distinct fonts, and its font
+// ranges in the order its glyphs are placed. A leaf in one face at one scale, the common case, has one of each, and
+// needs no scratch: its range is `single`, and `scratch` is null.
+struct LayoutLeafFonts {
+    const PrFont* const* fonts;
+    uint32_t fontCount;
+    const LayoutFragmentFontRange* scratch;
+    uint32_t rangeCount;
+    LayoutFragmentFontRange single;
+
+    const LayoutFragmentFontRange* ranges() const { return scratch != nullptr ? scratch : &single; }
+};
+
+// Sets `out` to the fonts and font ranges of a text leaf whose glyphs, from `g` to `glyphEnd` of `glyphs`, are set in
+// the faces `faces`, in the order of the text, and are placed from the last if `reversed`. `scaled` is true if a glyph
+// of the shaping may be at another scale than one, which divides the ranges by scale.
+PR_FORCE_INLINE void leafFontsOf(LayoutInlineFrame& f, const LayoutLeafFace* faces, uint32_t faceCount,
+        const PrTextShapedGlyph* glyphs, uint32_t g, uint32_t glyphEnd, bool reversed, bool scaled, LayoutLeafFonts& out) {
+    out.single = LayoutFragmentFontRange{0, glyphEnd - g, glyphs[g].scale};
+    out.fonts = &faces[0].font;
+    out.fontCount = 1;
+    out.scratch = nullptr;
+    out.rangeCount = 1;
+    bool rescaled = false;
+    for (uint32_t i = g; scaled && i < glyphEnd && !rescaled; ++i)
+        rescaled = glyphs[i].scale != out.single.scale;
+    if (faceCount == 1 && !rescaled)
+        return;
+    RawArray<const PrFont*>& distinct = f.leafFonts;
+    RawArray<LayoutFragmentFontRange>& placedRanges = f.leafRanges;
+    distinct.clear();
+    placedRanges.clear();
+    if (!rescaled) {
+        // One range for each run of faces of one font.
+        uint32_t placed = 0;
+        for (uint32_t k = 0; k < faceCount; ++k) {
+            uint32_t j = reversed ? faceCount - 1 - k : k;
+            uint32_t start = j != 0 ? faces[j - 1].glyphEnd : g;
+            placed += faces[j].glyphEnd - start;
+            uint32_t font = 0;
+            while (font < distinct.count && distinct.data[font] != faces[j].font)
+                ++font;
+            if (font == distinct.count)
+                distinct.push(faces[j].font);
+            if (placedRanges.count != 0 && placedRanges.last().font == font)
+                placedRanges.last().glyphEnd = placed;
+            else
+                placedRanges.push(LayoutFragmentFontRange{font, placed, out.single.scale});
+        }
+    } else {
+        // One range for each run of glyphs of one font and one scale.
+        uint32_t j = reversed ? faceCount - 1 : 0;
+        uint32_t font = 0;
+        for (uint32_t k = 0; k < glyphEnd - g; ++k) {
+            uint32_t i = reversed ? glyphEnd - 1 - k : g + k;
+            bool entered = k == 0;
+            while (!reversed && i >= faces[j].glyphEnd) {
+                ++j;
+                entered = true;
+            }
+            while (reversed && j != 0 && i < faces[j - 1].glyphEnd) {
+                --j;
+                entered = true;
+            }
+            if (entered) {
+                font = 0;
+                while (font < distinct.count && distinct.data[font] != faces[j].font)
+                    ++font;
+                if (font == distinct.count)
+                    distinct.push(faces[j].font);
+            }
+            float scale = glyphs[i].scale;
+            if (placedRanges.count != 0 && placedRanges.last().font == font && placedRanges.last().scale == scale)
+                placedRanges.last().glyphEnd = k + 1;
+            else
+                placedRanges.push(LayoutFragmentFontRange{font, k + 1, scale});
+        }
+    }
+    out.fonts = distinct.data;
+    out.fontCount = distinct.count;
+    out.scratch = placedRanges.data;
+    out.rangeCount = placedRanges.count;
+}
+
+// Sets where the glyphs of each of the faces `faces` of a text leaf sit across its fragment, whose content area spans
+// `lo` to `hi` about the dominant baseline, in the fragment's frame. An upright glyph has its vertical origin on the
+// central baseline of its face, measured from the left, which is the line-under side. Any other glyph has its
+// alphabetic origin measured from the line-over side, which is the top of the frame that a turn rotates.
+PR_FORCE_INLINE void placeAcross(LayoutLeafFace* faces, uint32_t faceCount, PrLayoutUnit lo, PrLayoutUnit hi, bool upright) {
+    for (uint32_t j = 0; j < faceCount; ++j) {
+        PrLayoutUnit alphabetic = -faces[j].dominant - lo;
+        faces[j].across = prLayoutUnitToPx(upright ? hi - lo - alphabetic - faces[j].metrics->central : alphabetic);
+    }
+}
+
+// Places the hyphen `leaf`, of the item styled by `style`, as a text fragment at `x` along a line in `mode`, as
+// placeTextLeaf places text, and returns its advance. Its glyphs are those of the hyphen of its opportunity
+// (PrTextShapedHyphen), the leaf's place, each in its face of the hyphen, with the dominant baseline of the item
+// `baseline` below the baseline of the line. Justification widens nothing inside it. It has one caret stop, at the
+// opportunity.
+PrLayoutUnit placeHyphenLeaf(LayoutState& state, LayoutInlineFrame& f, const LayoutInlineShaping& t,
+        const LayoutLineLeaf& leaf, PrLayoutStyleIndex style, PrLayoutUnit x, PrLayoutUnit baseline, LayoutMode mode,
+        float* carry) {
+    uint32_t g = leaf.glyphStart;
+    uint32_t glyphEnd = leaf.glyphEnd;
+    if (g == glyphEnd)
+        return textAdvance(leaf, carry);
+    const LayoutInlineItem& item = t.items.data[leaf.item];
+    const PrTextShapedHyphen* hyphen = prTextShapingHyphenAt(&t.info, leaf.from);
+    PR_ASSERT(hyphen != nullptr && hyphen->glyphStart == g && hyphen->glyphEnd == glyphEnd);
+    const LayoutShapingRun& run = t.runs.data[hyphen->run];
+    PrLayoutAlignmentBaseline dominant = layoutDominantBaseline(layoutFontStyle(state.styles, style));
+    PrLayoutUnit lo{kLayoutUnitMax};
+    PrLayoutUnit hi{-kLayoutUnitMax};
+    uint32_t faceCount = hyphen->faceEnd - hyphen->faceStart;
+    LayoutLeafFace single;
+    LayoutLeafFace* faces = &single;
+    const PrTextShapedHyphenFace* hyphenFaces = t.info.hyphenFaces + hyphen->faceStart;
+    if (faceCount == 1) {
+        single = leafFace(state, run.font, hyphenFaces[0].face, glyphEnd, dominant, &lo, &hi);
+    } else {
+        f.leafFaces.clear();
+        for (uint32_t j = 0; j < faceCount; ++j)
+            f.leafFaces.push(leafFace(state, run.font, hyphenFaces[j].face, hyphenFaces[j].glyphEnd, dominant, &lo, &hi));
+        faces = f.leafFaces.data;
+    }
+    placeAcross(faces, faceCount, lo, hi, run.upright);
+    bool reversed = (leaf.level & 1) != 0;
+    LayoutLeafFonts fonts;
+    leafFontsOf(f, faces, faceCount, t.info.hyphenGlyphs, g, glyphEnd, reversed, t.info.scaled, fonts);
+    uint32_t count = glyphEnd - g;
+    float size = prLayoutUnitToPx(layoutFontFaces(state.styles, style).size);
+    LayoutFragment* text =
+        layoutFragmentCreateText(item.node, size, fonts.fonts, fonts.fontCount, fonts.ranges(), fonts.rangeCount, count, 1);
+    ++state.stats->textFragmentsMade;
+    state.stats->textFragmentBytes += layoutFragmentTextBytes(fonts.fontCount, fonts.rangeCount, count, 1);
+    text->turn = turnOf(mode, run.upright);
+    if (t.lined)
+        text->flags |= LayoutFragmentFlag_FirstLine;
+    if (reversed)
+        text->flags |= LayoutFragmentFlag_Reversed;
+    float pen = -*carry;
+    layoutFragmentTextStops(text)[0] = LayoutCaretStop{sourceEnd(state, t, item, leaf.from), pen};
+    text->text.stopCount = 1;
+    text->text.end = sourceEnd(state, t, item, leaf.to);
+    uint32_t j = reversed ? faceCount - 1 : 0;
+    for (uint32_t k = 0; k < count; ++k) {
+        uint32_t i = reversed ? glyphEnd - 1 - k : g + k;
+        while (!reversed && i >= faces[j].glyphEnd)
+            ++j;
+        while (reversed && j != 0 && i < faces[j - 1].glyphEnd)
+            --j;
+        const PrTextShapedGlyph& glyph = t.info.hyphenGlyphs[i];
+        float across = faces[j].across;
+        PrVec2 at{pen + glyph.offset.x, across + glyph.offset.y};
+        if (run.upright)
+            at = PrVec2{across + glyph.offset.x, pen + glyph.offset.y};
+        text->text.glyphs[k] = PrFontGlyph{glyph.id, at};
+        pen += glyph.advance;
+    }
+    PrLayoutUnit advance = textAdvance(leaf, carry);
+    text->extent = layoutPhysicalSize(mode, LayoutLogicalSize{advance, hi - lo});
+    state.scratch->children.push(LayoutLogicalChild{text, LayoutLogicalOffset{x, baseline + lo}});
+    return advance;
+}
+
 // Places the glyphs of the leaf `leaf`, of the item styled by `style`, as a text fragment at `x` along a line in
 // `mode`. Returns how far it reaches along the line: its advance plus the justification it takes inside it.
 //
@@ -718,125 +954,37 @@ PrLayoutUnit placeTextLeaf(LayoutState& state, LayoutInlineFrame& f, const Layou
 
     // The faces of its glyphs, one piece for each shaping run they fall in, and the content area they span about the
     // dominant baseline, positive downward. The face of a run is among the faces of its own group, whose style the item
-    // shares.
+    // shares. A leaf of one run, which is the common case, needs no scratch.
     PrLayoutUnit lo{kLayoutUnitMax};
     PrLayoutUnit hi{-kLayoutUnitMax};
     bool upright = t.runs.data[t.info.glyphs[g].run].upright;
-    auto faceOf = [&](const LayoutShapingRun& run, uint32_t end) {
-        PR_ASSERT(run.upright == upright);
-        const LayoutFontFaces& group = layoutFontFacesOfGroup(state.styles, run.font);
-        PR_ASSERT(run.face < group.metrics.count);
-        const LayoutFaceMetrics& face = group.metrics.data[run.face];
-        PrLayoutUnit offset = layoutFaceBaseline(face, dominant);
-        lo = layoutUnitMin(lo, -face.ascent - offset);
-        hi = layoutUnitMax(hi, face.descent - offset);
-        return LayoutLeafFace{
-            .glyphEnd = end,
-            .font = layoutFaceFont(group, run.face),
-            .metrics = &face,
-            .dominant = offset,
-            .across = 0,
-        };
-    };
-    // A leaf of one run at one scale, which is the common case, has one face, one font and one font range, and needs no
-    // scratch.
     LayoutLeafFace single;
     LayoutLeafFace* faces = &single;
     uint32_t faceCount = 1;
-    const PrFont* const* fonts = &single.font;
-    uint32_t fontCount = 1;
-    LayoutFragmentFontRange singleRange{0, glyphEnd - g, t.info.glyphs[g].scale};
-    const LayoutFragmentFontRange* ranges = &singleRange;
-    uint32_t rangeCount = 1;
     bool reversed = (leaf.level & 1) != 0;
     if (t.info.glyphs[glyphEnd - 1].run == t.info.glyphs[g].run) {
-        single = faceOf(t.runs.data[t.info.glyphs[g].run], glyphEnd);
+        const LayoutShapingRun& run = t.runs.data[t.info.glyphs[g].run];
+        single = leafFace(state, run.font, run.face, glyphEnd, dominant, &lo, &hi);
     } else {
         RawArray<LayoutLeafFace>& pieces = f.leafFaces;
         pieces.clear();
         for (uint32_t i = g; i < glyphEnd;) {
             const LayoutShapingRun& run = t.runs.data[t.info.glyphs[i].run];
+            PR_ASSERT(run.upright == upright);
             uint32_t end = run.glyphEnd < glyphEnd ? run.glyphEnd : glyphEnd;
-            pieces.push(faceOf(run, end));
+            pieces.push(leafFace(state, run.font, run.face, end, dominant, &lo, &hi));
             i = end;
         }
         faces = pieces.data;
         faceCount = pieces.count;
     }
-    // Only a shaping that synthesized glyphs at another scale divides its ranges by scale.
-    bool scaled = false;
-    for (uint32_t i = g; t.info.scaled && i < glyphEnd && !scaled; ++i)
-        scaled = t.info.glyphs[i].scale != singleRange.scale;
-    if (faceCount != 1 && !scaled) {
-        // Its distinct fonts, few, and its font ranges, one for each run of faces of one font, in the order its glyphs
-        // are placed.
-        RawArray<const PrFont*>& distinct = f.leafFonts;
-        RawArray<LayoutFragmentFontRange>& placedRanges = f.leafRanges;
-        distinct.clear();
-        placedRanges.clear();
-        uint32_t placed = 0;
-        for (uint32_t k = 0; k < faceCount; ++k) {
-            uint32_t j = reversed ? faceCount - 1 - k : k;
-            uint32_t start = j != 0 ? faces[j - 1].glyphEnd : g;
-            placed += faces[j].glyphEnd - start;
-            uint32_t font = 0;
-            while (font < distinct.count && distinct.data[font] != faces[j].font)
-                ++font;
-            if (font == distinct.count)
-                distinct.push(faces[j].font);
-            if (placedRanges.count != 0 && placedRanges.last().font == font)
-                placedRanges.last().glyphEnd = placed;
-            else
-                placedRanges.push(LayoutFragmentFontRange{font, placed, singleRange.scale});
-        }
-        fonts = distinct.data;
-        fontCount = distinct.count;
-        ranges = placedRanges.data;
-        rangeCount = placedRanges.count;
-    } else if (scaled) {
-        // Its distinct fonts and its font ranges, one for each run of glyphs of one font and one scale.
-        RawArray<const PrFont*>& distinct = f.leafFonts;
-        RawArray<LayoutFragmentFontRange>& placedRanges = f.leafRanges;
-        distinct.clear();
-        placedRanges.clear();
-        uint32_t j = reversed ? faceCount - 1 : 0;
-        uint32_t font = 0;
-        for (uint32_t k = 0; k < glyphEnd - g; ++k) {
-            uint32_t i = reversed ? glyphEnd - 1 - k : g + k;
-            bool entered = k == 0;
-            while (!reversed && i >= faces[j].glyphEnd) {
-                ++j;
-                entered = true;
-            }
-            while (reversed && j != 0 && i < faces[j - 1].glyphEnd) {
-                --j;
-                entered = true;
-            }
-            if (entered) {
-                font = 0;
-                while (font < distinct.count && distinct.data[font] != faces[j].font)
-                    ++font;
-                if (font == distinct.count)
-                    distinct.push(faces[j].font);
-            }
-            float scale = t.info.glyphs[i].scale;
-            if (placedRanges.count != 0 && placedRanges.last().font == font && placedRanges.last().scale == scale)
-                placedRanges.last().glyphEnd = k + 1;
-            else
-                placedRanges.push(LayoutFragmentFontRange{font, k + 1, scale});
-        }
-        fonts = distinct.data;
-        fontCount = distinct.count;
-        ranges = placedRanges.data;
-        rangeCount = placedRanges.count;
-    }
-    // Where the glyphs of each face sit across the fragment, in its frame. An upright glyph has its vertical origin on
-    // the central baseline of its face, measured from the left, which is the line-under side. Any other glyph has its
-    // alphabetic origin measured from the line-over side, which is the top of the frame that a turn rotates.
-    for (uint32_t j = 0; j < faceCount; ++j) {
-        PrLayoutUnit alphabetic = -faces[j].dominant - lo;
-        faces[j].across = prLayoutUnitToPx(upright ? hi - lo - alphabetic - faces[j].metrics->central : alphabetic);
-    }
+    LayoutLeafFonts leafFonts;
+    leafFontsOf(f, faces, faceCount, t.info.glyphs, g, glyphEnd, reversed, t.info.scaled, leafFonts);
+    const PrFont* const* fonts = leafFonts.fonts;
+    uint32_t fontCount = leafFonts.fontCount;
+    const LayoutFragmentFontRange* ranges = leafFonts.ranges();
+    uint32_t rangeCount = leafFonts.rangeCount;
+    placeAcross(faces, faceCount, lo, hi, upright);
     // Each glyph that starts a cluster has a stop, so a fragment has room for a stop for each glyph, which most text
     // fills, and records how many it took.
     LayoutFragment* text =
@@ -1410,19 +1558,23 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
     }
     PrTextDirection direction = (paragraph & 1) != 0 ? PrTextDirection_Rtl : PrTextDirection_Ltr;
     PrLayoutTextAlign align = place.align;
-    // The preserved white space that ends the line hangs from `hang`, on the end side of the line
-    // (css-text-3/#white-space-phase-2). It takes no room in the line's alignment and reaches no scrollable overflow.
+    // The white space that ends the line hangs from `hang`, on the end side of the line, collapsible spaces within it
+    // included, as breaking measured it (css-text-3/#white-space-phase-2). It takes no room in the line's alignment and
+    // reaches no scrollable overflow. The collapsible spaces that end it are not drawn.
     uint32_t drawn = end;
     while (drawn > line.from.byte && (t.spaces.data[drawn - 1] & PrTextSpaceFlag_Collapsible) != 0)
         --drawn;
     uint32_t hang = drawn;
-    while (hang > line.from.byte && (t.spaces.data[hang - 1] & PrTextSpaceFlag_Hangs) != 0)
+    while (hang > line.from.byte && (t.spaces.data[hang - 1] & (PrTextSpaceFlag_Collapsible | PrTextSpaceFlag_Hangs)) != 0)
         --hang;
     // A line aligned to its left edge in a left-to-right paragraph is placed the same whatever room it leaves. Its
     // leaves split at `hang` only if the white space that hangs passes the line's end.
     bool startAligned = direction == PrTextDirection_Ltr &&
         (align == PrLayoutTextAlign_Start || align == PrLayoutTextAlign_Left);
     uint32_t split = startAligned ? UINT32_MAX : hang;
+    // A line that ends at a hyphenation opportunity sets its hyphen (PrTextShapedHyphen) in a leaf of its own, after
+    // the leaves of its last text item, empty of bytes at the opportunity.
+    const PrTextShapedHyphen* hyphen = end > line.from.byte ? prTextShapingHyphenAt(&t.info, end) : nullptr;
 
     // Builds the leaves and boxes in the order of the text. The boxes still open from the previous line continue on
     // this one.
@@ -1534,7 +1686,22 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
             }
             case LayoutInlineItemKind_Text:
                 if (on.to > on.from) {
+                    auto levelAt = [&](uint32_t b) { return t.bidi ? f.lineLevels.data[b - line.from.byte] : paragraph; };
                     textLeaves(t, f, on, line.from.byte, split, &logical);
+                    if (hyphen != nullptr && on.to == end) {
+                        f.leaves.push(LayoutLineLeaf{
+                            .item = item,
+                            .from = end,
+                            .to = end,
+                            .advance = kLayoutUnitZero,
+                            .glyphs = hyphen->advance,
+                            .glyphStart = hyphen->glyphStart,
+                            .glyphEnd = hyphen->glyphEnd,
+                            .kind = LayoutLineLeafKind_Hyphen,
+                            .level = levelAt(end - 1),
+                        });
+                        logical += hyphen->advance;
+                    }
                     content = true;
                     take(item, layoutTextOnLine(state, t, it, f.styles.data[item], on.from, on.to,
                         aligner.align.data[item].extent));
@@ -1636,27 +1803,35 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
     float measured = 0;
     for (uint32_t p = 0; p < count; ++p) {
         LayoutLineLeaf& leaf = f.leaves.data[f.order.data[p]];
-        if (leaf.kind == LayoutLineLeafKind_Text || leaf.kind == LayoutLineLeafKind_Tab)
+        if (leaf.kind == LayoutLineLeafKind_Text || leaf.kind == LayoutLineLeafKind_Tab ||
+                leaf.kind == LayoutLineLeafKind_Hyphen)
             leaf.advance = textAdvance(leaf, &measured);
         else if (leaf.kind == LayoutLineLeafKind_Atomic)
             measured = 0;
     }
 
-    // The room that the content leaves: its width, less the white space that hangs. At a soft wrap all of that white
-    // space hangs. At the end of a paragraph or before a forced break, only the part past the end of the line hangs.
+    // The room that the content leaves: its width, less the white space that hangs (css-text-3/#white-space-phase-2).
+    // At a soft wrap all of that white space hangs. At the end of a paragraph or before a forced break, preserved white
+    // space hangs only past the end of the line, and the other space separators of text whose spaces collapse hang
+    // whole.
     PrLayoutUnit width = edges;
     PrLayoutUnit hanging = kLayoutUnitZero;
+    PrLayoutUnit always = kLayoutUnitZero;
     for (uint32_t i = 0; i < f.leaves.count; ++i) {
-        width += f.leaves.data[i].advance;
-        if (f.leaves.data[i].hangs)
-            hanging += f.leaves.data[i].advance;
+        const LayoutLineLeaf& leaf = f.leaves.data[i];
+        width += leaf.advance;
+        if (!leaf.hangs)
+            continue;
+        hanging += leaf.advance;
+        if (!layoutKeepsSpaces(layoutFontStyle(state.styles, f.styles.data[leaf.item]).whiteSpaceCollapse))
+            always += leaf.advance;
     }
     PrLayoutUnit room = place.size - place.indent;
     PrLayoutUnit used = width;
     if (hanging > kLayoutUnitZero) {
         PrLayoutUnit before = width - hanging;
         bool soft = !isFinal(t, f.segment, line.from.byte, end) && !endsForced(t, end);
-        used = soft ? before : layoutUnitMax(before, layoutUnitMin(width, room));
+        used = soft ? before : layoutUnitMax(before, layoutUnitMin(width - always, room));
     }
     PrLayoutUnit free = layoutUnitMax(kLayoutUnitZero, room - used);
     LineShares shares{};
@@ -1715,7 +1890,7 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
         bool rightToLeft = (leaf.level & 1) != 0;
         // A gap at its start, on the side from which the order of its text starts.
         bool empty = leaf.kind == LayoutLineLeafKind_Empty || leaf.kind == LayoutLineLeafKind_Placeholder ||
-            leaf.kind == LayoutLineLeafKind_Break;
+            leaf.kind == LayoutLineLeafKind_Break || leaf.kind == LayoutLineLeafKind_Hyphen;
         int32_t gap = empty ? 0 : shares.gapAt(leaf.from);
         if (!rightToLeft)
             x.raw += gap;
@@ -1749,6 +1924,9 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
                 break;
             }
             case LayoutLineLeafKind_Tab: x += textAdvance(leaf, &carry); break;
+            case LayoutLineLeafKind_Hyphen:
+                x += placeHyphenLeaf(state, f, t, leaf, style, x, layoutAlignedBaseline(aligner, leaf.item), space.mode, &carry);
+                break;
             case LayoutLineLeafKind_Break:
                 placeBreakLeaf(state, t, leaf, style, x, layoutAlignedBaseline(aligner, leaf.item), space.mode);
                 break;
@@ -1965,7 +2143,7 @@ uint32_t breakBesideFloats(LayoutState& state, LayoutInlineFrame& f, const Layou
     float width = prLayoutUnitToPx(span.right - span.left) - indentPx;
     for (uint32_t next = floats.next.data[at.item];;) {
         float origin = originOf(span, space, bfc) + indentPx;
-        uint32_t end = breakLine(t, f, at.byte, origin, width);
+        uint32_t end = breakLine(state, t, f, at.byte, origin, width);
         while (next < f.segment.itemEnd && floats.placed.data[next])
             next = floats.next.data[next + 1];
         if (next >= f.segment.itemEnd || !isOnLine(t, at.byte, end, t.items.data[next].start))
@@ -2188,6 +2366,17 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
     LayoutLineStart at{segment.byteStart, segment.itemStart, 0};
     uint32_t lines = 0;
     bool afterForced = false;
+    f.hyphenation = LineHyphenation{
+        .zone = font.hyphenateLimitZone,
+        .last = font.hyphenateLimitLast,
+        .limit = font.hyphenateLimitLines,
+    };
+    // How many lines in a row before the next end in a hyphen, at most 255. The lines of a segment that resumes in a
+    // fragmentainer count from its start. Whether the line before a break into the next fragmentainer may not end in
+    // one.
+    uint32_t hyphenated = 0;
+    bool hyphenBeforeBreak = bfc.limit != kLayoutOffsetNone && bfc.fragmentainer != nullptr &&
+        hyphenStopsBefore(font.hyphenateLimitLast, bfc.fragmentainer->kind);
     openAcross(t, f);
     if (bfc.resume != nullptr) {
         // The lines resume inside the boxes that are open around the item they start at.
@@ -2209,7 +2398,15 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
         PrLayoutUnit lineIndent =
             indents(font, lines == 0 && bfc.firstFormatted, lines != 0 && afterForced) ? indent : kLayoutUnitZero;
         LayoutLineExtent lineStrut = result.hasLines ? ls.extent : ls.marked;
+        // A line that leaves the fragmentainer no room for another line of the strut's height is taken as the last
+        // before its break. Its height is known only once it is laid out, and a line is not laid out again, so a taller
+        // line or a break moved by widows may leave a hyphen before the break.
+        LineHyphenation& h = lf.hyphenation;
+        PrLayoutUnit strutHeight = lineStrut.above + lineStrut.below;
+        bool lastHere = hyphenBeforeBreak && y + strutHeight + strutHeight > bfc.limit;
+        h.noHyphen = lastHere || (h.limit != 255 && hyphenated >= h.limit);
         LineFit fit = fitLine(state, lf, lt, at, lineIndent, y, lineStrut, space, bfc);
+        hyphenated = endsHyphenated(lt, fit.end) ? (hyphenated < 255 ? hyphenated + 1 : 255) : 0;
         PrLayoutUnit lineSize = fit.span.right - fit.span.left;
         LayoutLogicalOffset lineAt{
             layoutInlineStartFromLeft(bfc.containing, space.mode.direction, fit.span.left, lineSize), fit.y - bfc.top,
@@ -2259,6 +2456,7 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
         if (lf.words != nullptr)
             prTextWordBreaksClear(lf.words);
         lf.segment = f.segment;
+        lf.hyphenation = f.hyphenation;
         resolveItems(state, lf, lt, space);
         startFloats(lf.floats, lt);
         lf.floats.anchors.clear();

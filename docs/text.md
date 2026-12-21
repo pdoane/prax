@@ -300,6 +300,24 @@ On top of it, `lib/text` gives:
 flat text that one node or a run of styled nodes shows. Text that no layout shows as it stands, such as masked text,
 uses its bytes' paragraphs as lines (`prTextGeometryFromText`). `lib/pdf` answers it for a page.
 
+## Hyphenation (`pr/text_hyphen.h`)
+
+A hyphenator finds where a word may hyphenate by the rules of one language: Liang's patterns and the words they get
+wrong. A word breaks without changing its spelling, so a libhyphen dictionary that respells a word at a break is not
+supported.
+
+- The rules are compiled into tables in code when the library is built (`tools/gen/hyphen_rules.py`), from hyph-utf8's
+  TeX patterns and libhyphen's dictionaries. `PR_TEXT_HYPHEN_LANGUAGES` chooses the languages that are built in.
+  Nothing is loaded at run time.
+- `prTextHyphenatorFromLocale` finds the rules of a locale's language, those of its region and then its script first.
+- A shaping finds the opportunities of text whose hyphens are auto in the language of its font, and those of its soft
+  hyphens. It shapes each opportunity's hyphen, so that a line that ends there breaks and measures with it. The host
+  says when a line may not end at one (`PrTextShapingLine::noHyphen`, `hyphenZone`).
+- Layout sets a hyphen at the end of its line, as glyphs of its own, after the text it ends in that text's direction,
+  and applies CSS's limits: `hyphenate-limit-chars` to the text, and `hyphenate-limit-lines`, `-last` and `-zone` to the
+  lines of a block container.
+- `./dev.sh suite hyphen` checks the compiler and the hyphenator against libhyphen's own tests.
+
 ## Text editing (`pr/text_edit.h`)
 
 `lib/text_edit` holds what editing means, apart from how the text is shown, so form controls, component libraries and
@@ -501,7 +519,8 @@ empty value means unknown, and stops the walk.
   with that script or region, and comes before the others. A system for a variant (polytonic Greek) is left out.
 - **Case mapping**: SpecialCasing's language conditions (`tr`, `az`, `lt`), and Greek uppercasing.
 - **Quotes**: CLDR's quotation delimiters, for `quotes: auto` when generated content lands.
-- Later: line-break strictness (`line-break` with `ja` and `zh`), and hyphenation dictionaries.
+- **Hyphenation**: the rules of the language, closest region and script first (`pr/text_hyphen.h`).
+- Later: line-break strictness (`line-break` with `ja` and `zh`).
 
 ### The generator
 

@@ -40,10 +40,29 @@ enum {
 };
 typedef uint8_t PrTextOverflowWrap;
 
+// Where words hyphenate: a line breaks at a hyphenation opportunity, and ends with a hyphen. A soft hyphen (U+00AD) is
+// an opportunity after it, and the rules of the text's language find others (pr/text_hyphen.h).
+enum {
+    PrTextHyphens_Manual,   // only at soft hyphens
+    PrTextHyphens_Auto,     // also where the rules of the text's language allow, in a word without a soft hyphen
+    PrTextHyphens_None,     // nowhere, so that a line does not break at a soft hyphen either
+};
+typedef uint8_t PrTextHyphens;
+
+// The fewest characters of a word that hyphenates automatically, and before and after each place where it does, or zero
+// for the default: five for a word, and for either side, what the rules of its language are made for. Marks do not
+// count.
+typedef struct PrTextHyphenLimits {
+    uint8_t word;
+    uint8_t before;
+    uint8_t after;
+} PrTextHyphenLimits;
+
 // How the text that a code point belongs to breaks inside words.
 typedef struct PrTextBreakStyle {
     PrTextWordBreak wordBreak;
     PrTextOverflowWrap overflowWrap;
+    PrTextHyphens hyphens;
 } PrTextBreakStyle;
 
 // An emergency break: one that a word may take only if no other opportunity lets its line fit.
