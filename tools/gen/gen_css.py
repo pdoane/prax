@@ -342,6 +342,21 @@ GENERIC_PRODUCTIONS = {"<boolean-expr>": ("<test>", ["<boolean-expr-group>"])}
 PROPERTY_GRAMMARS = {
     "stop-color": "<color>",
     "stop-opacity": "<'opacity'>",
+    # compat/#css-property-mappings names the legacy box model's properties, which content relies on, and gives them no
+    # grammars of their own. These are the grammars that every engine parses.
+    "-webkit-box-orient": "horizontal | vertical | inline-axis | block-axis",
+    "-webkit-box-pack": "start | end | center | justify",
+    "-webkit-box-align": "start | end | center | baseline | stretch",
+    "-webkit-box-flex": "<number [0,∞]>",
+    "-webkit-box-ordinal-group": "<integer [1,∞]>",
+}
+
+# The properties that no spec in webref defines and content relies on, by name: the spec that names their behavior, and
+# their grammar and initial value. None inherits. compat/#css-property-mappings maps the legacy box model onto flex
+# layout, and -webkit-box-direction, which reverses a legacy box's direction, is one of its properties that the
+# standard leaves out.
+ENGINE_PROPERTIES = {
+    "-webkit-box-direction": ("compat", "normal | reverse", "normal"),
 }
 
 # The engine's private keywords, which parse only in text that the engine writes: user agent sheets, presentational
@@ -687,6 +702,9 @@ GRAMMAR_EXTENSIONS = {
     "<image>": [("css-color-5", "<light-dark-image>"), ("filter-effects-1", "<filter()>")],
     # css-gcpm-3/#selectordef-nth: :nth() is a page pseudo-class, written where css-page's are.
     "<pseudo-page>": [("css-gcpm", ": nth( <a-n-plus-b> [ of <custom-ident> ]? )")],
+    # compat/#css-keyword-mappings: the legacy box model's displays, which lay out as flex layout unless their lines
+    # clamp (css-overflow-4/#webkit-line-clamp), and the prefixed flex displays, which compute to flex and inline-flex.
+    "<display-legacy>": [("compat", "-webkit-box | -webkit-inline-box | -webkit-flex | -webkit-inline-flex")],
 }
 
 # The relative color productions. css-color-5/#relative-colors: within a relative color function,
@@ -924,7 +942,7 @@ STYLE_GROUPS = [
             "overscroll-behavior-y", "scrollbar-width", "scrollbar-gutter", "contain",
             "content-visibility", "container-type", "baseline-source", "alignment-baseline", "baseline-shift",
             "unicode-bidi", "table-layout", "input-security", "shape-outside", "shape-margin", "shape-image-threshold",
-            "white-space-trim", "max-lines", "continue",
+            "white-space-trim", "max-lines", "continue", "-webkit-box-orient",
         ]),
     StyleGroup(
         "Flex", False, "read by layout: flex layout and box alignment",
@@ -932,6 +950,16 @@ STYLE_GROUPS = [
         [
             "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "order", "row-gap", "column-gap",
             "justify-content", "justify-items", "justify-self", "align-content", "align-items", "align-self",
+        ]),
+    StyleGroup(
+        "LegacyBox", False, "read by layout: the flex layout of a legacy box",
+        ("The properties of the legacy box model that a legacy box and its items lay out by in place of the flex "
+         "properties (compat/#css-property-mappings). Few elements declare them, so most styles take the initial group. "
+         "-webkit-box-orient is in the box group, as it decides with continue whether a legacy box clamps its lines, "
+         "which decides its display."),
+        [
+            "-webkit-box-direction", "-webkit-box-pack", "-webkit-box-align", "-webkit-box-flex",
+            "-webkit-box-ordinal-group",
         ]),
     StyleGroup(
         "Decoration", False, "read by painting",
@@ -1074,7 +1102,6 @@ STYLE_GROUPS = [
 # until a group holds them. gen_css.py fails if a longhand is in no group, is not flow-relative, and is not here, so a
 # property that webref adds is placed on purpose.
 NOT_COMPUTED = {
-    "-webkit-box-align", "-webkit-box-flex", "-webkit-box-ordinal-group", "-webkit-box-orient", "-webkit-box-pack",
     "-webkit-text-fill-color", "-webkit-text-stroke-color", "-webkit-text-stroke-width", "-webkit-user-select",
     "anchor-name", "anchor-scope", "animation-delay-end", "animation-delay-start", "animation-range",
     "animation-range-center", "animation-range-end", "animation-range-start", "animation-timeline", "animation-trigger",
@@ -1838,6 +1865,12 @@ INITIAL_VALUES = {
     "stop-color": "black",
     "stop-opacity": "1",
     "max-lines": "auto",                 # css-overflow-4/#propdef-max-lines (PROPERTY_AMENDMENTS)
+    # The legacy box model's initial values (PROPERTY_GRAMMARS).
+    "-webkit-box-orient": "horizontal",
+    "-webkit-box-pack": "start",
+    "-webkit-box-align": "stretch",
+    "-webkit-box-flex": "0",
+    "-webkit-box-ordinal-group": "1",
     "continue": "normal",                # css-overflow-4/#propdef-continue (PROPERTY_AMENDMENTS)
 }
 
@@ -2328,6 +2361,11 @@ def load(webref_dir):
         values[name].amendment = text
     for name, text in GRAMMAR_AMENDMENTS.items():
         values[name].amendment = text
+    for name, (spec, text, initial) in ENGINE_PROPERTIES.items():
+        if name in props:
+            sys.exit("%s: webref defines it now, and ENGINE_PROPERTIES is stale" % name)
+        props[name] = Entry(name, "property")
+        props[name].add(spec, {"name": name, "value": text, "initial": initial, "inherited": "no"})
     for name, text in PROPERTY_GRAMMARS.items():
         if props[name].grammar() is not None:
             sys.exit("%s: webref has a grammar now, and PROPERTY_GRAMMARS is stale" % name)

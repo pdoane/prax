@@ -166,6 +166,8 @@ TAG_SETS = [
       "img", "input", "meter", "object", "progress", "select", "td", "textarea", "th", "video", "wbr"]),
     ("kDomTagsHtmlParagraphs", "The HTML elements that two line breaks set apart in their rendered text (css_boxes.h).",
      ["p"]),
+    ("kDomTagsHtmlLegacyBoxFlows", "The HTML elements that lay out a legacy box display as flow (css_boxes.h).",
+     ["fieldset"]),
     ("kDomTagsSvgBoxes", "The SVG elements whose markup decides more of their boxes than their style does, which "
      "SVG's provider answers for (css_boxes.h).",
      ["svg"]),

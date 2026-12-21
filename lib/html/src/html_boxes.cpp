@@ -190,6 +190,9 @@ constexpr CssBoxProvider kProvider = {
     .traits = traits,
     .reads = reads,
     .paragraphs = kDomTagsHtmlParagraphs,
+    // A fieldset's anonymous content box takes a flex or grid display from it, and no other
+    // (html/#the-fieldset-and-legend-elements).
+    .legacyBoxFlows = kDomTagsHtmlLegacyBoxFlows,
     .pageSchemes = pageSchemesOf,
 };
 

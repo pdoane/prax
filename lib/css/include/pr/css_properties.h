@@ -15,6 +15,7 @@ PR_ASSUME_NONNULL_BEGIN
 // stands for.
 enum {
     PrCssProperty_WebkitBoxAlign,
+    PrCssProperty_WebkitBoxDirection,
     PrCssProperty_WebkitBoxFlex,
     PrCssProperty_WebkitBoxOrdinalGroup,
     PrCssProperty_WebkitBoxOrient,
