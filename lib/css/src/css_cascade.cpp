@@ -1437,15 +1437,16 @@ Fit fits(const CssMatchedStyle& cached, uint32_t hash, const CssCascadeScratch& 
         return Fit_None;
     if (input.parent == nullptr)
         return Fit_Same;
-    if (input.parent->custom != cached.parentCustom || input.parent->childrenAreItems != cached.parentItems ||
+    if (input.parent->custom != cached.parentCustom || (input.parent->flags & CssStyleFlag_Items) != cached.parentItems ||
             input.parent->legacyItems != cached.parentLegacyItems)
         return Fit_None;
     Fit fit = Fit_Same;
+    bool inheritsReset = (cached.style->flags & CssStyleFlag_InheritsReset) != 0;
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g) {
         bool inherited = cssStyleGroupInherited(CssStyleGroup(g));
-        if ((!inherited && !cached.style->inheritsReset) || input.parent->groups[g] == cached.parentGroups[g])
+        if ((!inherited && !inheritsReset) || input.parent->groups[g] == cached.parentGroups[g])
             continue;
-        bool passes = inherited && !cached.style->inheritsReset && (cached.passThrough & (1u << g)) != 0 &&
+        bool passes = inherited && !inheritsReset && (cached.passThrough & (1u << g)) != 0 &&
             (g != CssStyleGroup_Font || !cached.readsFont);
         if (!passes)
             return Fit_None;
@@ -1483,9 +1484,7 @@ const CssComputedStyle* withLocale(const CssComputedStyle* style, PrLocale local
     copy->important = style->important;
     copy->locale = locale;
     copy->appearance = style->appearance;
-    copy->inheritsReset = style->inheritsReset;
-    copy->staticInline = style->staticInline;
-    copy->childrenAreItems = style->childrenAreItems;
+    copy->flags = CssStyleFlags(style->flags & ~CssStyleFlag_Metrics);
     copy->legacyItems = style->legacyItems;
     copy->highlightColors = style->highlightColors;
     copy->font = style->font;
@@ -1511,9 +1510,7 @@ const CssComputedStyle* rebased(const CssMatchedStyle& cached, const CssComputed
     copy->important = style->important;
     copy->locale = locale;
     copy->appearance = style->appearance;
-    copy->inheritsReset = style->inheritsReset;
-    copy->staticInline = style->staticInline;
-    copy->childrenAreItems = style->childrenAreItems;
+    copy->flags = CssStyleFlags(style->flags & ~CssStyleFlag_Metrics);
     copy->legacyItems = style->legacyItems;
     copy->highlightColors = style->highlightColors;
     copy->font = (cached.passThrough & (1u << CssStyleGroup_Font)) != 0 ? parent->font : style->font;
@@ -1538,7 +1535,7 @@ void store(CssMatchedStyle& slot, uint32_t hash, uint64_t sharedHints, DomWidget
         if (input.parent->custom != nullptr)
             cssCustomPropertiesRetain(input.parent->custom);
         slot.parentCustom = input.parent->custom;
-        slot.parentItems = input.parent->childrenAreItems;
+        slot.parentItems = CssStyleFlags(input.parent->flags & CssStyleFlag_Items);
         slot.parentLegacyItems = input.parent->legacyItems;
     }
     slot.rootFont = input.rootFont;
@@ -2686,7 +2683,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
     for (uint32_t i = 0; i < properties.count && !any && (s.declaredGroups & (1u << group)) != 0; ++i)
         any = s.winners.data[properties.properties[i]].declaration != nullptr;
     bool root = input.parent == nullptr;
-    bool item = !root && input.parent->childrenAreItems;
+    bool item = !root && (input.parent->flags & CssStyleFlag_ChildrenAreItems) != 0;
     // On ::before and ::after, `content: normal` computes to none (css-content-3/#valdef-content-normal).
     bool generates = input.pseudo == CssPseudo_Before || input.pseudo == CssPseudo_After;
     // The initial justify-items, plain legacy, computes to the parent's value if that is legacy. Under such a parent an
@@ -2728,7 +2725,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
         overflowX = computedOverflow(x, y);
         overflowY = computedOverflow(y, x);
         if (inherits)
-            s.inheritsReset = true;
+            s.flags |= CssStyleFlag_InheritsReset;
     }
     // The element's computed math-depth, once the font group has computed it.
     int32_t mathDepth = 0;
@@ -2757,7 +2754,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
         }
         if (cascaded.declaration == nullptr) {
             if (blockify && property == PrCssProperty_Display) {
-                s.staticInline = positioned;
+                cssStyleFlagsSet(s.flags, CssStyleFlag_StaticInline, positioned);
                 CssValueNode block = cssKeywordValue(PrCssKeyword_Block);
                 cssStyleAddValue(builder, CssValueRun{&block, 1, nullptr});
                 return;
@@ -2772,12 +2769,12 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
             // The root has no parent to inherit from, so every CSS-wide keyword gives the initial inline, blockified. A
             // float takes its parent's display, blockified, if it inherits, and otherwise the initial inline.
             BlockDisplay block = blockDisplay(PrCssKeyword_Block);
-            s.staticInline = positioned;
+            cssStyleFlagsSet(s.flags, CssStyleFlag_StaticInline, positioned);
             if (!root && keyword == PrCssKeyword_Inherit) {
-                s.inheritsReset = true;
+                s.flags |= CssStyleFlag_InheritsReset;
                 CssValueRun parent = cssComputedValue(input.parent, PrCssProperty_Display);
                 if (!blockified(parent, keepsMath, &block)) {
-                    s.staticInline = false;
+                    cssStyleFlagsSet(s.flags, CssStyleFlag_StaticInline, false);
                     cssStyleAddValue(builder, parent);
                     return;
                 }
@@ -2793,7 +2790,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
         if (keyword != PrCssKeyword_Count) {
             bool inherit = keyword == PrCssKeyword_Inherit || (keyword != PrCssKeyword_Initial && inherited);
             if (inherit && !inherited)
-                s.inheritsReset = true;
+                s.flags |= CssStyleFlag_InheritsReset;
             addDefault(builder, group, i, inherit, input.parent, initial);
             return;
         }
@@ -2806,7 +2803,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
         }
         BlockDisplay block{};
         if (blockify && property == PrCssProperty_Display && blockified(run, keepsMath, &block)) {
-            s.staticInline = positioned;
+            cssStyleFlagsSet(s.flags, CssStyleFlag_StaticInline, positioned);
             cssStyleAddValue(builder, block.run());
             return;
         }
@@ -2946,7 +2943,7 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     RawArray<uint64_t>& key = s.groupKey;
     key.clear();
     key.push(uint64_t(group) | uint64_t(input.pseudo) << 8 | uint64_t(root) << 16 |
-        uint64_t(!root && input.parent->childrenAreItems) << 17 |
+        uint64_t(!root && (input.parent->flags & CssStyleFlag_ChildrenAreItems) != 0) << 17 |
         uint64_t(input.element->space == PrDomNamespace_MathMl) << 18 |
         uint64_t(root ? CssLegacyItems_None : input.parent->legacyItems) << 19);
     key.push(uint64_t(uintptr_t(inherited && !root ? input.parent->groups[group] : nullptr)));
@@ -2966,15 +2963,16 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
         CssCachedGroup& cached = set[way];
         bool hit = cached.hash == hash && cached.key.count == key.count &&
             prMemEquals(cached.key.data, key.data, sizeof(uint64_t) * key.count) &&
-            (!cached.inheritsReset || cached.parentValues == parentValues) && (!cached.readsViewport ||
+            ((cached.flags & CssStyleFlag_InheritsReset) == 0 || cached.parentValues == parentValues) &&
+            (!cached.readsViewport ||
                 (cached.viewport.width == input.viewport.width && cached.viewport.height == input.viewport.height)) &&
             !cached.readsMetrics;
         if (!hit)
             continue;
         cached.used = s.groupLookups;
-        s.inheritsReset = s.inheritsReset || cached.inheritsReset;
+        s.flags |= CssStyleFlags(cached.flags & CssStyleFlag_InheritsReset);
         if (group == CssStyleGroup_Box)
-            s.staticInline = cached.staticInline;
+            s.flags = CssStyleFlags((s.flags & CssStyleFlag_InheritsReset) | cached.flags);
         if (cached.readsViewport)
             *context.readsViewport = true;
         if (cached.readsFont && context.readsFont != nullptr)
@@ -2987,10 +2985,10 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     CssCachedGroup& cached = groupVictim(set, hash);
     cached.used = s.groupLookups;
     // Computes the group with the cascade's flags cleared, to learn what this group sets.
-    bool inheritsReset = s.inheritsReset;
+    CssStyleFlags inheritsReset = CssStyleFlags(s.flags & CssStyleFlag_InheritsReset);
     bool readsViewport = *context.readsViewport;
     bool readsFont = context.readsFont != nullptr && *context.readsFont;
-    s.inheritsReset = false;
+    cssStyleFlagsSet(s.flags, CssStyleFlag_InheritsReset, false);
     *context.readsViewport = false;
     if (context.readsFont != nullptr)
         *context.readsFont = false;
@@ -3009,18 +3007,17 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     cached.custom = custom;
     if (custom != nullptr)
         cssCustomPropertiesRetain(custom);
-    cached.inheritsReset = s.inheritsReset;
-    cached.parentValues = s.inheritsReset ? parentValues : nullptr;
+    cached.flags = s.flags;
+    cached.parentValues = (s.flags & CssStyleFlag_InheritsReset) != 0 ? parentValues : nullptr;
     if (cached.parentValues != nullptr)
         cssStyleValuesRetain(cached.parentValues);
     cached.viewport = input.viewport;
     cached.font = context.font;
     cached.root = context.root;
-    cached.staticInline = s.staticInline;
     cached.readsViewport = *context.readsViewport;
     cached.readsFont = context.readsFont != nullptr && *context.readsFont;
     cached.readsMetrics = context.metrics != nullptr && context.metrics->readsGroup;
-    s.inheritsReset = s.inheritsReset || inheritsReset;
+    s.flags |= inheritsReset;
     *context.readsViewport = *context.readsViewport || readsViewport;
     if (context.readsFont != nullptr)
         *context.readsFont = *context.readsFont || readsFont;
@@ -3157,18 +3154,19 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
         computeGroup(builder, s, CssStyleGroup_Fragmentation, input, context, style->custom);
     style->groups[CssStyleGroup_Scroll] = computeGroup(builder, s, CssStyleGroup_Scroll, input, context, style->custom);
     static_assert(CssStyleGroup_Count == 18, "compute every group of a style");
-    style->inheritsReset = s.inheritsReset;
-    style->staticInline = s.staticInline;
     CssValueRun display = cssComputedValue(style, PrCssProperty_Display);
     bool single = display.count == 1 && display.values[0].kind == PrCssValueKind_Keyword;
     PrCssKeyword keyword = single ? cssValueKeyword(display.values) : PrCssKeyword_Count;
-    style->childrenAreItems = keyword == PrCssKeyword_Flex || keyword == PrCssKeyword_InlineFlex ||
-        keyword == PrCssKeyword_Grid || keyword == PrCssKeyword_InlineGrid ||
-        (keyword == PrCssKeyword_Contents && input.parent != nullptr && input.parent->childrenAreItems);
+    bool items = keyword == PrCssKeyword_Flex || keyword == PrCssKeyword_InlineFlex || keyword == PrCssKeyword_Grid ||
+        keyword == PrCssKeyword_InlineGrid || (keyword == PrCssKeyword_Contents && input.parent != nullptr &&
+            (input.parent->flags & CssStyleFlag_ChildrenAreItems) != 0);
+    CssStyleFlags flags = CssStyleFlags(s.flags & CssStyleFlag_Groups);
+    cssStyleFlagsSet(flags, CssStyleFlag_ChildrenAreItems, items);
+    cssStyleFlagsSet(flags, CssStyleFlag_ReadsFontMetrics, metrics.readsFont);
+    cssStyleFlagsSet(flags, CssStyleFlag_ReadsRootMetrics, metrics.readsRoot);
+    style->flags = flags;
     style->legacyItems = cssLegacyItems(cssComputedValue(style, PrCssProperty_JustifyItems));
     style->font = cssFontBases(context.font.em, context.font.lh);
-    style->readsFontMetrics = metrics.readsFont;
-    style->readsRootMetrics = metrics.readsRoot;
     *readsViewport = s.readsViewport;
     s.readsViewport = readBefore || s.readsViewport;
 }
@@ -3393,9 +3391,8 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         prMemZero(s.winners.data, sizeof(CssCascaded) * PrCssProperty_Count);
     }
     s.element = input.element;
-    s.inheritsReset = false;
+    s.flags = 0;
     s.passThrough = 0;
-    s.staticInline = false;
 
     if (input.matched != nullptr) {
         s.candidates.clear();
@@ -3571,7 +3568,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     }
     // A style that measured a font depends on what the fonts held when it was computed, so no other element takes it,
     // and the element computes it again.
-    bool measured = style->readsFontMetrics || style->readsRootMetrics;
+    bool measured = (style->flags & CssStyleFlag_Metrics) != 0;
     if (slot != nullptr && !measured)
         store(*slot, hash, sharedId, widget, parentAppearance, s, input, style, readsViewport, readsFont);
     if (memo != nullptr && !measured)
@@ -3591,9 +3588,8 @@ const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder*
         prMemZero(s.winners.data, sizeof(CssCascaded) * PrCssProperty_Count);
     }
     s.element = input.element;
-    s.inheritsReset = false;
+    s.flags = 0;
     s.passThrough = 0;
-    s.staticInline = false;
     s.cacheGroups = false;
     s.groupSalt = 0;
     forgetWinners(s);

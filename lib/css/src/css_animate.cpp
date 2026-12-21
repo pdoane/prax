@@ -943,9 +943,7 @@ const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const P
         cssImportantPropertiesRetain(style->important);
     style->locale = base->locale;
     style->appearance = base->appearance;
-    style->inheritsReset = base->inheritsReset || inheritsReset;
-    style->staticInline = base->staticInline;
-    style->childrenAreItems = base->childrenAreItems;
+    style->flags = CssStyleFlags((base->flags & ~CssStyleFlag_Metrics) | (inheritsReset ? CssStyleFlag_InheritsReset : 0));
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g) {
         CssStyleGroupProperties members = cssStyleGroupProperties(CssStyleGroup(g));
         bool any = false;

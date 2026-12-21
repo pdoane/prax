@@ -2832,7 +2832,7 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     bool borderBox = cssComputedFirstKeyword(style, PrCssProperty_BoxSizing) == PrCssKeyword_BorderBox;
     box.boxSizing = borderBox ? PrLayoutBoxSizing_BorderBox : PrLayoutBoxSizing_ContentBox;
     box.position = positionOf(cssComputedValue(style, PrCssProperty_Position));
-    box.staticInline = style->staticInline;
+    box.staticInline = (style->flags & CssStyleFlag_StaticInline) != 0;
     box.floating = floatOf(cssComputedValue(style, PrCssProperty_Float));
     box.clear = clearOf(cssComputedValue(style, PrCssProperty_Clear));
     box.baselineShift = baselineShiftOf(r, cssComputedValue(style, PrCssProperty_BaselineShift));
@@ -4421,8 +4421,7 @@ bool sameStyle(const CssComputedStyle* a, const CssComputedStyle* b, bool sameCu
             return false;
     }
     return sameCustom && a->locale == b->locale && a->appearance == b->appearance &&
-        a->staticInline == b->staticInline && a->childrenAreItems == b->childrenAreItems &&
-        a->legacyItems == b->legacyItems;
+        ((a->flags ^ b->flags) & CssStyleFlag_Boxes) == 0 && a->legacyItems == b->legacyItems;
 }
 
 // How a parent's style changed. This decides which of its children are restyled under it.
@@ -4439,7 +4438,7 @@ ParentChange changeOf(const CssComputedStyle* PR_NULLABLE old, const CssComputed
     // Whether the children are items decides their display when their own styles compute it, and a legacy justify-items
     // decides the justify-items of those whose own is plain legacy.
     if (old == nullptr || !sameCustom || old->locale != style->locale ||
-            old->childrenAreItems != style->childrenAreItems || old->legacyItems != style->legacyItems)
+            ((old->flags ^ style->flags) & CssStyleFlag_Items) != 0 || old->legacyItems != style->legacyItems)
         return ParentChange_Inherited;
     ParentChange change = ParentChange_None;
     for (uint32_t g = 0; g < CssStyleGroup_Count; ++g) {
@@ -4745,9 +4744,7 @@ const CssComputedStyle* lineStyleOf(PrCssPresentation* r, PrLayoutNode box, cons
         mixed.important = parent->important;
         mixed.locale = parent->locale;
         mixed.appearance = parent->appearance;
-        mixed.inheritsReset = parent->inheritsReset;
-        mixed.staticInline = parent->staticInline;
-        mixed.childrenAreItems = parent->childrenAreItems;
+        mixed.flags = CssStyleFlags(parent->flags & ~CssStyleFlag_Metrics);
         mixed.legacyItems = parent->legacyItems;
         mixed.font = parent->font;
         parent = &mixed;
@@ -5906,7 +5903,7 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     // The style that the element presents takes the parent's value of a property that does not inherit if its base
     // style or one of its animations does.
     bool restyle = matches || forced || parent == ParentChange_Inherited ||
-        (parent == ParentChange_Reset && (oldBase->inheritsReset || old->inheritsReset));
+        (parent == ParentChange_Reset && ((oldBase->flags | old->flags) & CssStyleFlag_InheritsReset) != 0);
     bool animate = (flags & DomStyleFlag_Animate) != 0 && old != nullptr;
     if (old == nullptr) {
         ++w.taken;
@@ -7122,9 +7119,9 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
         same = differs(out, domNode, "the locale");
     if (same && fresh->appearance != base->appearance)
         same = differs(out, domNode, "the used appearance");
-    if (same && fresh->staticInline != base->staticInline)
+    if (same && ((fresh->flags ^ base->flags) & CssStyleFlag_StaticInline) != 0)
         same = differs(out, domNode, "whether its display was inline-level before it was blockified");
-    if (same && fresh->childrenAreItems != base->childrenAreItems)
+    if (same && ((fresh->flags ^ base->flags) & CssStyleFlag_ChildrenAreItems) != 0)
         same = differs(out, domNode, "whether its children are flex or grid items");
     if (same && fresh->legacyItems != base->legacyItems)
         same = differs(out, domNode, "its legacy justify-items, which its children may take");
@@ -7460,8 +7457,7 @@ void syncFonts(PrCssPresentation* r) {
     if (r->readsMetrics) {
         for (uint32_t i = 0; i < r->entries.count; ++i) {
             const CssPresentationEntry& entry = r->entries.data[i];
-            if (entry.node != nullptr && entry.style != nullptr &&
-                    (entry.style->readsFontMetrics || entry.style->readsRootMetrics))
+            if (entry.node != nullptr && entry.style != nullptr && (entry.style->flags & CssStyleFlag_Metrics) != 0)
                 mark(seen(const_cast<PrDomNode*>(entry.node)), DomStyleFlag_Self);
         }
     }

@@ -259,6 +259,45 @@ enum : uint8_t {
 };
 typedef uint8_t CssLegacyItems;
 
+// What the cascade decided of an element besides its values (CssComputedStyle::flags).
+enum : uint8_t {
+    // A property that does not inherit takes the parent's value, as with `inherit`.
+    CssStyleFlag_InheritsReset = 1u << 0,
+
+    // Absolutely positioned, with a display blockified from an inline-level one.
+    CssStyleFlag_StaticInline = 1u << 1,
+
+    // The boxes of the element's children are a flex or grid container's items, which blockifies their display
+    // (css-display-4/#transformations). This holds if the element's display is flex, inline-flex, grid or inline-grid.
+    // It also holds for contents, if the parent's children's boxes are items, because contents puts the element's
+    // children among its parent's children (css-display-4/#box-generation).
+    CssStyleFlag_ChildrenAreItems = 1u << 2,
+
+    // A value read a metric of the element's or its parent's font, or of the root's (CssFontMetrics). A change of the
+    // fonts that the style's font may come from restyles such an element.
+    CssStyleFlag_ReadsFontMetrics = 1u << 3,
+    CssStyleFlag_ReadsRootMetrics = 1u << 4,
+
+    // The flags that decide the boxes of the element and of its children, besides its values.
+    CssStyleFlag_Boxes = CssStyleFlag_StaticInline | CssStyleFlag_ChildrenAreItems,
+
+    // The flags that say which metrics the element's values read. A copy of its style for another element leaves them
+    // out.
+    CssStyleFlag_Metrics = CssStyleFlag_ReadsFontMetrics | CssStyleFlag_ReadsRootMetrics,
+
+    // The flags that the groups of a style decide as they are computed (CssCascadeScratch::flags).
+    CssStyleFlag_Groups = CssStyleFlag_InheritsReset | CssStyleFlag_StaticInline,
+
+    // Whether the children's boxes are items.
+    CssStyleFlag_Items = CssStyleFlag_ChildrenAreItems,
+};
+typedef uint8_t CssStyleFlags;
+
+// Sets `flag` in `flags` if `on`, and clears it otherwise.
+inline void cssStyleFlagsSet(CssStyleFlags& flags, CssStyleFlags flag, bool on) {
+    flags = CssStyleFlags(on ? flags | flag : flags & ~flag);
+}
+
 // An element's computed style. It holds a reference to a group of each kind, its custom properties, the longhands that
 // important declarations won, and the locale that its language resolves to. The locale inherits in the same way as the
 // properties of an inherited group.
@@ -274,16 +313,7 @@ struct CssComputedStyle {
     // of the element or pseudo-element that originates it.
     CssAppearance appearance;
 
-    bool inheritsReset;                                  // a property that does not inherit takes the parent's value,
-                                                         // as with `inherit`
-    bool staticInline;                                   // absolutely positioned, with a display blockified from an
-                                                         // inline-level one
-
-    // The boxes of the element's children are a flex or grid container's items, which blockifies their display
-    // (css-display-4/#transformations). This holds if the element's display is flex, inline-flex, grid or inline-grid.
-    // It also holds for contents, if the parent's children's boxes are items, because contents puts the element's
-    // children among its parent's children (css-display-4/#box-generation).
-    bool childrenAreItems;
+    CssStyleFlags flags;
 
     // The position of the element's justify-items if it is legacy, which its children's plain legacy computes to.
     CssLegacyItems legacyItems;
@@ -293,11 +323,6 @@ struct CssComputedStyle {
     // colors (css-pseudo-4/#paired-defaults). The user agent declares no highlight colors, so every cascaded value is
     // an author's.
     bool highlightColors;
-
-    // A value read a metric of the element's or its parent's font, or of the root's (CssFontMetrics). A change of the
-    // fonts that the style's font may come from restyles such an element.
-    bool readsFontMetrics;
-    bool readsRootMetrics;
 
     CssFontBases font;              // the bases that the font group gives (cssComputedStyleSetFontBases)
 };
