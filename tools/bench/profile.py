@@ -28,6 +28,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 import tools
+from tools.bench import xctrace
 
 ROOT = tools.ROOT
 OUT = os.path.join(ROOT, "build", "profile")
@@ -47,15 +48,8 @@ def symbolizer():
 
 def record(binary, args, seconds, name):
     """Records the harness under the Time Profiler and returns the XML of the exported samples."""
-    os.makedirs(OUT, exist_ok=True)
     trace = os.path.join(OUT, name + ".trace")
-    # xctrace writes a new recording only if none exists.
-    shutil.rmtree(trace, ignore_errors=True)
-    subprocess.run(["xctrace", "record", "--template", "Time Profiler", "--output", trace, "--time-limit",
-                    "%ds" % seconds, "--launch", "--", os.path.abspath(binary)] + args,
-                   cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if not os.path.exists(trace):
-        sys.exit("profile: xctrace recorded nothing for %s" % binary)
+    xctrace.record("Time Profiler", binary, args, seconds, trace)
     xml = os.path.join(OUT, name + ".xml")
     with open(xml, "w") as f:
         subprocess.run(["xctrace", "export", "--input", trace, "--xpath",
