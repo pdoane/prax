@@ -156,7 +156,7 @@ TEST_CASE("a terminal begins with a token its first set holds") {
             CssMatchState match = {};
             CssValueSpan span;
             CssTokenKind kind = cssPeek(&source.ts);
-            if (cssParseValue(kCssValueDefGrammarRoot[def], &source.ts, &pool, &match, &span)) {
+            if (cssParseValue(kCssValueDefGrammarRoot[def], CssValueOwner_Element, &source.ts, &pool, &match, &span)) {
                 INFO(textOf(kCssValueDefName[def]), " parsed ", PrStringView(sample));
                 CHECK((first.kinds & (1u << kind)) != 0);
             }
@@ -176,6 +176,15 @@ TEST_CASE("only value terminals are reachable from a declaration") {
     for (PrCssDescriptor i = 0; i < PrCssDescriptor_Count; ++i) {
         if (kCssDescriptorGrammarRoot[i] != CssGrammarRoot_None)
             markReachable(kCssDescriptorGrammarRoot[i], visitedDef, reached);
+    }
+    // A math function takes the place of a numeric value (css-values-4/#math), so a declaration reaches what the math
+    // functions' grammars do, such as random()'s <random-ua-ident>.
+    for (PrCssKeyword keyword = 0; keyword < PrCssKeyword_Count; ++keyword) {
+        CssValueDef def = cssMathFunction(keyword);
+        if (def != CssValueDef_Count && !visitedDef[def]) {
+            visitedDef[def] = true;
+            markReachable(kCssValueDefGrammarRoot[def], visitedDef, reached);
+        }
     }
     for (CssTerminal i = 0; i < CssTerminal_Count; ++i) {
         INFO(textOf(kCssTerminalName[i]));

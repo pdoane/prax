@@ -255,11 +255,6 @@ bool tokenIsVerbatim(const CssTokenStream* ts, uint32_t index) {
     return (cssTokenFlags(ts->tokens, index) & CssTokenFlag_Verbatim) != 0;
 }
 
-// Returns the code point that a delim token holds, or 0 for any other token. needsComment uses it to recognize pairs.
-uint32_t delimOf(const CssTokenStream* ts, uint32_t index) {
-    return cssTokenKind(ts->tokens, index) == CssTokenKind_Delim ? cssTokenDelim(ts->tokens, index) : 0;
-}
-
 // Returns true if a token of `type` starts with an identifier.
 bool startsWithIdent(CssTokenKind type) {
     return type == CssTokenKind_Ident || type == CssTokenKind_Function || type == CssTokenKind_Url ||
@@ -268,31 +263,6 @@ bool startsWithIdent(CssTokenKind type) {
 
 bool isNumeric(CssTokenKind type) {
     return type == CssTokenKind_Number || type == CssTokenKind_Percentage || type == CssTokenKind_Dimension;
-}
-
-// Returns true if the two tokens form a pair that would read back as one token with nothing between them
-// (css-syntax-3/#serialization).
-bool needsComment(const CssTokenStream* ts, uint32_t first, uint32_t second) {
-    CssTokenKind a = cssTokenKind(ts->tokens, first);
-    CssTokenKind b = cssTokenKind(ts->tokens, second);
-    uint32_t delimA = delimOf(ts, first);
-    uint32_t delimB = delimOf(ts, second);
-
-    bool name = a == CssTokenKind_Ident || a == CssTokenKind_AtKeyword || a == CssTokenKind_Hash ||
-        a == CssTokenKind_Dimension || delimA == '#' || delimA == '-';
-    if (name && (startsWithIdent(b) || isNumeric(b) || b == CssTokenKind_Cdc || delimB == '-'))
-        return true;
-    if (a == CssTokenKind_Ident && b == CssTokenKind_OpenParen)
-        return true;
-    if (delimA == '@' && (startsWithIdent(b) || b == CssTokenKind_Cdc || delimB == '-'))
-        return true;
-    if (a == CssTokenKind_Number && (startsWithIdent(b) || isNumeric(b) || b == CssTokenKind_Cdc || delimB == '%'))
-        return true;
-    if ((delimA == '.' || delimA == '+') && isNumeric(b))
-        return true;
-    if (delimA == '/' && delimB == '*')
-        return true;
-    return false;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -351,6 +321,25 @@ void serializeRun(const Values* v, uint32_t first, uint32_t end, CssValueDef par
             ++depth;
         else if (cssValueIsLiteral(value, ')') && depth != 0)
             --depth;
+    }
+}
+
+// Returns the name of the function `keyword` as its specification spells it, which for a transform function along one
+// axis is in camel case (css-transforms-2/#transform-functions).
+PrStringView functionName(PrCssKeyword keyword) {
+    switch (keyword) {
+        case PrCssKeyword_Rotatex: return "rotateX";
+        case PrCssKeyword_Rotatey: return "rotateY";
+        case PrCssKeyword_Rotatez: return "rotateZ";
+        case PrCssKeyword_Scalex: return "scaleX";
+        case PrCssKeyword_Scaley: return "scaleY";
+        case PrCssKeyword_Scalez: return "scaleZ";
+        case PrCssKeyword_Skewx: return "skewX";
+        case PrCssKeyword_Skewy: return "skewY";
+        case PrCssKeyword_Translatex: return "translateX";
+        case PrCssKeyword_Translatey: return "translateY";
+        case PrCssKeyword_Translatez: return "translateZ";
+        default: return cssKeywordName(keyword);
     }
 }
 
@@ -736,7 +725,7 @@ void serializeValue(const Values* v, uint32_t index, CssValueDef parent) {
                 cssSerializePath(v->out, v->run, index);
                 break;
             }
-            prTextBufferAppend(v->out, cssKeywordName(cssValueKeyword(value)));
+            prTextBufferAppend(v->out, functionName(cssValueKeyword(value)));
             prTextBufferAppendChar(v->out, '(');
             serializeRun(v, index + 1, index + value->next, CssValueDef_Count);
             prTextBufferAppendChar(v->out, ')');
@@ -979,7 +968,7 @@ void cssSerializeToken(PrTextBuffer* out, const CssTokenStream* ts, uint32_t ind
 
 void cssSerializeTokens(PrTextBuffer* out, const CssTokenStream* ts, CssTokenSpan span) {
     // Bytes that tokenized as two tokens tokenize as two again, so a run of source contains none of the pairs that
-    // needsComment separates.
+    // cssTokensMerge separates.
     PrStringView source;
     if (cssSpanIsVerbatim(ts->tokens, span, &source)) {
         prTextBufferAppend(out, source);
@@ -988,10 +977,35 @@ void cssSerializeTokens(PrTextBuffer* out, const CssTokenStream* ts, CssTokenSpa
 
     for (uint32_t i = 0; i < span.count; ++i) {
         uint32_t index = span.start + i;
-        if (i != 0 && needsComment(ts, index - 1, index))
+        if (i != 0 && cssTokensMerge(cssTokenEdge(ts->tokens, index - 1), cssTokenEdge(ts->tokens, index)))
             prTextBufferAppend(out, "/**/");
         cssSerializeToken(out, ts, index);
     }
+}
+
+CssTokenEdge cssTokenEdge(const CssTokenArray* tokens, uint32_t index) {
+    CssTokenKind kind = cssTokenKind(tokens, index);
+    return CssTokenEdge{kind, kind == CssTokenKind_Delim ? cssTokenDelim(tokens, index) : 0};
+}
+
+bool cssTokensMerge(CssTokenEdge first, CssTokenEdge second) {
+    CssTokenKind a = first.kind;
+    CssTokenKind b = second.kind;
+    uint32_t delimA = first.delim;
+    uint32_t delimB = second.delim;
+    bool name = a == CssTokenKind_Ident || a == CssTokenKind_AtKeyword || a == CssTokenKind_Hash ||
+        a == CssTokenKind_Dimension || delimA == '#' || delimA == '-';
+    if (name && (startsWithIdent(b) || isNumeric(b) || b == CssTokenKind_Cdc || delimB == '-'))
+        return true;
+    if (a == CssTokenKind_Ident && b == CssTokenKind_OpenParen)
+        return true;
+    if (delimA == '@' && (startsWithIdent(b) || b == CssTokenKind_Cdc || delimB == '-'))
+        return true;
+    if (a == CssTokenKind_Number && (startsWithIdent(b) || isNumeric(b) || b == CssTokenKind_Cdc || delimB == '%'))
+        return true;
+    if ((delimA == '.' || delimA == '+') && isNumeric(b))
+        return true;
+    return delimA == '/' && delimB == '*';
 }
 
 } // namespace pr_impl

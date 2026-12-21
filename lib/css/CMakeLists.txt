@@ -33,6 +33,8 @@ pr_library(css INCLUDE include
     src/css_presentation_hooks.cpp
     src/css_presentation_page.cpp
     src/css_presentation_svg.cpp
+    src/css_random.cpp
+    src/css_registry.cpp
     src/css_resize_observer.cpp
     src/css_root.cpp
     src/css_selection.cpp
@@ -43,6 +45,7 @@ pr_library(css INCLUDE include
     src/css_shape.cpp
     src/css_shorthand.cpp
     src/css_style.cpp
+    src/css_style_query.cpp
     src/css_supports.cpp
     src/css_syntax.cpp
     src/css_syntax_definition.cpp
@@ -92,6 +95,7 @@ if (PR_DEVELOP)
         tests/test_css_media.cpp
         tests/test_css_object.cpp
         tests/test_css_owner.cpp
+        tests/test_css_registry.cpp
         tests/test_css_rule.cpp
         tests/test_css_selector.cpp
         tests/test_css_selector_match.cpp

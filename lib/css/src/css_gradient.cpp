@@ -277,8 +277,11 @@ void cssGradientFromValue(CssValueRun run, uint32_t index, const CssColorContext
     if (g.kind == PrLayoutGradientKind_Radial && g.extent == PrLayoutRadialExtent_Radii && radii == 1)
         g.shape = PrLayoutRadialShape_Circle;
     uint32_t first = i == index ? index + 1 : i < end ? i + 1 : end;
-    if (!interpolates)
-        g.space = cssColorsAreLegacy(run.values, first, end) ? PrColorSpace_Srgb : PrColorSpace_Oklab;
+    if (!interpolates) {
+        bool legacy = cssColorsAreLegacy(run.values, first, end, cssUsesDarkScheme(colors.style, colors.environment),
+            CssLegacyMissing_Modern);
+        g.space = legacy ? PrColorSpace_Srgb : PrColorSpace_Oklab;
+    }
     uint32_t count = stops.count;
     gradientStopsOf(lengths, run, first, end, g.kind == PrLayoutGradientKind_Conic, g.space, colors, cap, stops);
     g.stopCount = stops.count - count;

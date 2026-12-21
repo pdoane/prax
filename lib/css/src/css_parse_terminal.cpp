@@ -16,6 +16,7 @@
 #include "css/src/css_color_value.h"
 #include "css/src/css_match.h"
 #include "css/src/css_path.h"
+#include "css/src/css_random.h"
 #include "css/src/css_serialize.h"
 #include "css/src/css_supports.h"
 
@@ -42,9 +43,8 @@ void takeGiven(CssTokenStream* ts, CssValuePool* pool) {
 }
 
 // Moves the given numeric value at the read point into the pool as a value of `kind`. If `wrap` is set, because the
-// place does not accept the number as is, the value is wrapped in a calculation
-// (css-typed-om-1/#create-an-internal-representation). That happens for a value that is not an integer if an integer is
-// required. A calculation accepts any number, and stores it as the place resolves it.
+// place requires an integer and the value is not one, the value is wrapped in an integer calculation, which rounds it
+// when it computes (css-typed-om-1/#create-an-internal-representation).
 void takeGivenNumber(CssTokenStream* ts, CssValuePool* pool, PrCssValueKind kind, bool wrap) {
     CssValueNode value = *givenValue(ts);
     value.kind = kind;
@@ -53,7 +53,9 @@ void takeGivenNumber(CssTokenStream* ts, CssValuePool* pool, PrCssValueKind kind
         cssValuePoolAdd(pool, value);
         return;
     }
+    uint32_t at = pool->values.count;
     cssMathAddValue(pool, value);
+    pool->values.data[at].aux |= CssValueAuxFlag_MathInteger;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -181,22 +183,10 @@ CssGrammarIndex numericGrammar(const CssMatcher* m, PrCssKeyword keyword) {
     return CssGrammarRoot_None;
 }
 
-// Returns true if a value is part of a <random-key> (css-values-5/#random): one of its keywords, or an ident.
+// Returns true if a value is part of a <random-key> (css-values-5/#random): one of its keywords, `fixed` included, or
+// an ident.
 bool isRandomKey(const CssValueNode* value) {
-    if (value->kind == PrCssValueKind_Ident)
-        return true;
-    if (value->kind != PrCssValueKind_Keyword)
-        return false;
-    switch (cssValueKeyword(value)) {
-        case PrCssKeyword_Auto:
-        case PrCssKeyword_ElementScoped:
-        case PrCssKeyword_PropertyScoped:
-        case PrCssKeyword_PropertyIndexScoped:
-        case PrCssKeyword_Fixed:
-            return true;
-        default:
-            return false;
-    }
+    return cssIsRandomKeyPart(value) || cssValueIsKeyword(value, PrCssKeyword_Fixed);
 }
 
 // Returns the <random-ua-ident> of the random function that the token at `at` names: ua-PROPERTY, or ua-PROPERTY-INDEX
@@ -225,7 +215,7 @@ CssValueNode randomUaIdent(const CssMatcher* m, uint32_t at, bool indexed) {
 // omitted, is `element-scoped property-index-scoped`. `property-scoped` and `property-index-scoped` are replaced by the
 // <random-ua-ident>s they name. The parts of the key are then put in the order its grammar writes them
 // (css-values-4/#serialize-a-functional-notation). The random function is the value at `function`, which the token at
-// `at` starts. Returns false if the key names a <random-ua-ident> that does not start with `ua-`.
+// `at` starts. Returns false if the key is not a <random-key> (cssIsRandomKey).
 bool canonicalRandomKey(const CssMatcher* m, uint32_t function, uint32_t at) {
     CssValuePool* pool = m->pool;
     uint32_t first = function + 1;
@@ -234,6 +224,8 @@ bool canonicalRandomKey(const CssMatcher* m, uint32_t function, uint32_t at) {
         end += pool->values.data[end].next;
 
     bool omitted = end == first;
+    if (!cssIsRandomKey(cssValuePoolRun(pool, CssValueSpan{first, end - first})))
+        return false;
     const CssValueNode* dashed = nullptr;
     const CssValueNode* named = nullptr;
     bool element = omitted;
@@ -242,13 +234,10 @@ bool canonicalRandomKey(const CssMatcher* m, uint32_t function, uint32_t at) {
         const CssValueNode* part = &pool->values.data[i];
         if (part->kind == PrCssValueKind_Ident) {
             PrStringView text = cssValuePoolText(pool, part);
-            if (dashed == nullptr && prStringStartsWith(text, "--")) {
+            if (dashed == nullptr && prStringStartsWith(text, "--"))
                 dashed = part;
-                continue;
-            }
-            if (!prStringStartsWith(text, "ua-"))
-                return false;
-            named = part;
+            else
+                named = part;
             continue;
         }
         switch (cssValueKeyword(part)) {
@@ -297,7 +286,7 @@ bool canonicalRandomKey(const CssMatcher* m, uint32_t function, uint32_t at) {
 // value that belongs to no element, such as a descriptor's value (css-fonts/test_font_feature_values_parsing.html).
 bool matchTreeCounting(const CssMatcher* m) {
     CssTokenStream* ts = m->ts;
-    if (m->property == PrCssProperty_Count)
+    if (m->owner == CssValueOwner_None)
         return false;
     CssTokenStream scan = *ts;
     PrCssKeyword keyword = cssTokenKeyword(ts->tokens, ts->pos);
@@ -321,6 +310,9 @@ bool matchNumericFunction(const CssMatcher* m) {
     PrCssKeyword keyword = cssTokenKeyword(ts->tokens, ts->pos);
     if (keyword == PrCssKeyword_SiblingIndex || keyword == PrCssKeyword_SiblingCount)
         return matchTreeCounting(m);
+    // A random function's base value depends on the element (css-values-5/#random-caching).
+    if (keyword == PrCssKeyword_Random && m->owner == CssValueOwner_None)
+        return false;
     CssGrammarIndex root = numericGrammar(m, keyword);
     if (root == CssGrammarRoot_None || m->depth == kCssMathMaxDepth)
         return false;
@@ -716,11 +708,14 @@ bool freeFormArgument(const CssMatcher* m, bool (*consume)(CssTokenStream*, CssT
         return true;
     }
     bool braces;
-    if (unbrace(ts, &span, &braces) != block)
+    bool unbraced = unbrace(ts, &span, &braces);
+    if (unbraced != block)
         return false;
+    // Empty braces pass an empty argument, as an empty argument after a comma does.
+    bool empty = unbraced && span.count == 0 && afterComma(ts, ts->pos);
     CssTokenStream value = cssSubStream(ts, span);
     CssTokenSpan taken;
-    if (!consume(&value, &taken) || !cssAtEnd(&value))
+    if (!empty && (!consume(&value, &taken) || !cssAtEnd(&value)))
         return false;
     if (braces)
         cssValuePoolAdd(m->pool, cssLiteralValue('{'));
@@ -830,8 +825,8 @@ bool cssParseNumber(const CssMatcher* m) {
 
 // <integer>
 bool cssParseInteger(const CssMatcher* m) {
-    return number(m->ts, m->pool, true, m->match->calculate) ||
-        numericFunction(m, CssMathSlot{CssUnitCategory_Number, CssUnitCategory_Unknown});
+    CssMathSlot slot{.category = CssUnitCategory_Number, .percentages = CssUnitCategory_Unknown, .integer = true};
+    return number(m->ts, m->pool, true, m->match->calculate) || numericFunction(m, slot);
 }
 
 // <percentage>
@@ -957,9 +952,24 @@ bool cssParseFrequency(const CssMatcher* m) {
     return dimensionOf(m, CssUnitCategory_Frequency);
 }
 
-// <resolution>
+// <resolution>, whose range always excludes negative values (css-values-4/#resolution-value). A negative dimension is
+// not one, and a calculation is clamped to the range when it computes (css-values-4/#calc-range).
 bool cssParseResolution(const CssMatcher* m) {
-    return dimensionOf(m, CssUnitCategory_Resolution);
+    uint32_t pos = m->ts->pos;
+    uint32_t values = m->pool->values.count;
+    if (dimension(m->ts, m->pool, CssUnitCategory_Resolution)) {
+        if (m->pool->values.data[values].number >= 0)
+            return true;
+        m->ts->pos = pos;
+        m->pool->values.count = values;
+        return false;
+    }
+    if (!numericFunction(m, CssMathSlot{CssUnitCategory_Resolution, CssUnitCategory_Unknown}))
+        return false;
+    CssValueNode* calculation = &m->pool->values.data[values];
+    if (calculation->kind == PrCssValueKind_Math && cssValueMathRange(calculation) == CssGrammarRange_None)
+        cssValueSetMathRange(calculation, CssGrammarRange_NonNegative);
+    return true;
 }
 
 // <flex>
@@ -1012,6 +1022,21 @@ bool cssParseCustomIdent(const CssMatcher* m) {
     if (isReservedIdent(m->ts, m->ts->pos) || isExcludedIdent(m))
         return false;
     return textToken(m->ts, m->pool, CssTokenKind_Ident, PrCssValueKind_Ident);
+}
+
+// <random-ua-ident>: a <custom-ident> that starts with `ua-` (css-values-5/#typedef-random-ua-ident).
+bool cssParseRandomUaIdent(const CssMatcher* m) {
+    uint32_t pos = m->ts->pos;
+    uint32_t values = m->pool->values.count;
+    uint32_t text = m->pool->text.count;
+    if (!cssParseCustomIdent(m))
+        return false;
+    if (prStringStartsWith(cssValuePoolText(m->pool, &m->pool->values.last()), "ua-"))
+        return true;
+    m->ts->pos = pos;
+    m->pool->values.count = values;
+    m->pool->text.count = text;
+    return false;
 }
 
 // <property-name>: a <custom-ident> that names a property. An identifier that matches a property's name, ASCII
@@ -1399,9 +1424,11 @@ bool cssParseDeclaration(const CssMatcher* m) {
     uint32_t nameAt = cssValuePoolAdd(pool, name);
     cssValuePoolAdd(pool, cssLiteralValue(':'));
 
+    // The declaration is tested as one of a style rule, whose value is an element's, whatever holds the condition.
     CssTokenStream value = cssSubStream(ts, declaration.value);
     CssValueSpan matched;
-    bool parsed = property != PrCssProperty_Count && cssParsePropertyValue(property, &value, pool, m->match, &matched);
+    bool parsed = property != PrCssProperty_Count &&
+        cssParsePropertyValue(property, CssValueOwner_Element, &value, pool, m->match, &matched);
     if (!parsed)
         cssValuePoolAddTokens(pool, ts, declaration.value);
     if (parsed || (property == PrCssProperty_Count && cssTokenIsDashedIdent(ts->tokens, declaration.name)))
@@ -1586,7 +1613,7 @@ bool cssParseWholeValue(const CssMatcher* m) {
         cssValuePoolAdd(pool, cssLiteralValue('{'));
     CssTokenStream value = cssSubStream(ts, span);
     CssValueSpan matched;
-    if (span.count == 0 || !cssParsePropertyValue(m->property, &value, pool, m->match, &matched)) {
+    if (span.count == 0 || !cssParsePropertyValue(m->property, m->owner, &value, pool, m->match, &matched)) {
         pool->values.count = values;
         pool->text.count = text;
         return false;
@@ -1720,6 +1747,7 @@ bool cssParseTerminal(const CssMatcher* m, CssTerminal terminal) {
         case CssTerminal_CustomIdent:                 return cssParseCustomIdent(m);
         case CssTerminal_DashedIdent:                 return cssParseDashedIdent(m);
         case CssTerminal_PropertyName:                return cssParsePropertyName(m);
+        case CssTerminal_RandomUaIdent:               return cssParseRandomUaIdent(m);
         case CssTerminal_String:                      return cssParseString(m);
         case CssTerminal_PathData:                    return cssParsePathData(m);
 

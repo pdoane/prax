@@ -42,8 +42,10 @@ PrCssComposite cssKeyframeComposite(PrCssComposite composite, PrCssComposite eff
     }
 }
 
-CssKeyframes* cssKeyframesCompile(const CssRuleData* rule) {
+CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base) {
     CssKeyframes* keyframes = newKeyframes();
+    if (base.data != nullptr)
+        keyframes->base = prRawStringCopy(base);
     for (uint32_t c = 0; c < rule->children.count; ++c) {
         const CssRuleData* frame = rule->children.data[c];
         if (frame->kind != CssRuleDataKind_Keyframe)
@@ -162,6 +164,7 @@ void cssKeyframesRelease(CssKeyframes* PR_NULLABLE keyframes) {
         cssRuleDataRelease(const_cast<CssRuleData*>(frame.rule));
     }
     keyframes->frames.reset();
+    prRawStringReset(&keyframes->base);
     prMemoryFree(keyframes);
 }
 

@@ -18,6 +18,7 @@
 #include "css/src/css_at_rule.h"
 #include "css/src/css_keyword.h"
 #include "css/src/css_object.h"
+#include "css/src/css_truth.h"
 #include "dom/src/dom_event.h"
 
 PR_ASSUME_NONNULL_BEGIN
@@ -85,6 +86,12 @@ struct CssMediaEnvironment {
     CssMediaReads* PR_NULLABLE reads;
 };
 
+// Adds the features of `from` to `to`.
+void cssMediaReadsAdd(CssMediaReads* to, const CssMediaReads& from);
+
+// Returns true if `reads` holds a feature.
+bool cssMediaReadsAny(const CssMediaReads& reads);
+
 // Returns true if every feature in `reads` has the same value in `a` and in `b`, as a query sees it.
 bool cssMediaReadsAgree(const CssMediaReads& reads, const CssMediaEnvironment& a, const CssMediaEnvironment& b);
 
@@ -145,6 +152,10 @@ void cssMediaEnvironmentSetType(CssMediaEnvironment* environment, PrCssMediaType
 // Returns true if the list is empty or one of its queries is true in the environment. An unknown query counts as false
 // (mediaqueries-5/#evaluating).
 bool cssMediaListMatches(const CssMediaQueries* list, const CssMediaEnvironment* environment);
+
+// Returns the truth of a <media-condition>, or of a <media-feature> written alone, in the environment
+// (css-values-5/#typedef-if-test). The condition's node, or the feature's, is the first value of `condition`.
+CssTruth cssMediaConditionEvaluate(CssValueRun condition, const CssMediaEnvironment* environment, CssMediaReads* reads);
 
 // Returns true if the media query list in `query` matches the environment, as a media attribute asks
 // (html/#matches-the-environment). Each entry that is not a media query counts as `not all`.

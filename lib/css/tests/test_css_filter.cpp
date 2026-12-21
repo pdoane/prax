@@ -21,7 +21,7 @@ struct Filters : CssTestSource {
 
     explicit Filters(PrStringView value) : CssTestSource(value) {
         CssValueSpan span{};
-        REQUIRE(cssParsePropertyValue(PrCssProperty_Filter, &ts, &parsed, &match, &span));
+        REQUIRE(cssParsePropertyValue(PrCssProperty_Filter, CssValueOwner_Element, &ts, &parsed, &match, &span));
         CssStyleContext context{
             .font = cssFontBases(10, 12),
             .root = kCssInitialFontBases,

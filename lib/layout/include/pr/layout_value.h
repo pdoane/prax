@@ -396,6 +396,7 @@ enum {
     PrLayoutCalcOp_Rem,             // two operands
     PrLayoutCalcOp_Abs,             // one operand
     PrLayoutCalcOp_Sign,            // one operand; a number
+    PrLayoutCalcOp_Random,          // random(fixed): the base, a number, then min, max and the step, which may be None
 };
 typedef uint8_t PrLayoutCalcOp;
 

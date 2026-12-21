@@ -125,6 +125,23 @@ struct Calc {
                 *out = CalcValue{x, v[0].power, false};
                 return true;
             }
+            case PrLayoutCalcOp_Random: {
+                if (operands != 4)
+                    return false;
+                for (CalcValue& x : v) {
+                    if (!next(&x))
+                        return false;
+                }
+                CalcValue step{};
+                if (!next(&step))
+                    return false;
+                if (v[0].none || v[0].power != 0 || v[1].none || v[2].none || v[1].power != v[2].power ||
+                        (!step.none && step.power != v[1].power))
+                    return false;
+                double x = prF64RangeAt(v[0].value, v[1].value, v[2].value, step.none ? 0 : step.value);
+                *out = CalcValue{x, v[1].power, false};
+                return true;
+            }
             case PrLayoutCalcOp_Negate:
             case PrLayoutCalcOp_Invert:
             case PrLayoutCalcOp_Abs:

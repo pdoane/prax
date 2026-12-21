@@ -58,6 +58,14 @@ struct CssDeclaration {
 
     PrCssDescriptor descriptor;   // PrCssDescriptor_None for a property or an author's name
     bool important;
+
+    // True if the value holds a random function whose key is not `fixed`, which takes its base value when the value is
+    // computed for an element (cssHoldsRandom).
+    bool random;
+
+    // True if the value holds a tree-counting function, which takes its integer when the value is computed for an
+    // element (cssHoldsTreeCounting).
+    bool treeCounting;
 };
 
 // The declarations of a rule or of an element's style attribute, in the order they serialize. A shorthand is held as
@@ -326,6 +334,9 @@ struct CssDeclaredName {
     PrStringView text;            // an author's name, or the null view
     uint32_t hash;                // the same hash as CssDeclaration::hash
     bool unicodeRanges;           // true if the value is tokenized with unicode ranges allowed
+
+    // What the value belongs to: an element, for a property of a block of a rule that styles elements, or nothing.
+    CssValueOwner owner;
 };
 
 // Resolves what `text` names in a block of the declarations of `rule`. `rule` is CssAtRule_None for a block of
@@ -359,6 +370,14 @@ void cssSerializePropertyValue(PrTextBuffer* out, const CssDeclarationBlock* blo
 // Returns true if `name` is important. For a shorthand, every longhand must be important
 // (cssom-1/#dom-cssstyledeclaration-getpropertypriority).
 bool cssDeclarationBlockImportant(const CssDeclarationBlock* block, const CssDeclaredName& name);
+
+// Returns true if `run` reads the element that it is computed for: it holds a random function that is not fixed
+// (css-values-5/#random-caching) or a tree-counting function (css-values-5/#tree-counting). A value of no element, such
+// as a canvas's or a matrix's, cannot hold one.
+bool cssValueReadsElement(CssValueRun run);
+
+// Returns true if a declaration of `block` reads the element that it applies to (cssValueReadsElement).
+bool cssDeclarationBlockReadsElement(const CssDeclarationBlock* block);
 
 // Prepares declaring `name` (cssom-1/#dom-cssstyledeclaration-setproperty). This sets its declaration, or the
 // declaration of each longhand of a shorthand, in place (cssom-1/#set-a-css-declaration). Rejected for a value the

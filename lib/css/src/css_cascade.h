@@ -20,6 +20,7 @@
 #include "css/src/css_counter.h"
 #include "css/src/css_keyframes.h"
 #include "css/src/css_media.h"
+#include "css/src/css_registry.h"
 #include "css/src/css_rule.h"
 #include "css/src/css_selector_match.h"
 #include "css/src/css_style.h"
@@ -29,6 +30,7 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
+struct CssParser;
 struct CssStyleSheet;
 
 // The layer of a declaration outside every layer. For normal declarations, it wins over every layer
@@ -212,6 +214,10 @@ struct CssRuleReads {
     bool global;                    // a combinator across the tree: a change can restyle any element
     bool direction;                 // :dir(): text under an element whose direction is auto can restyle it
     bool attributes;                // an attr() whose name another function gives: any attribute can restyle
+
+    // An attr() that substitutes its attribute's value: an element's attribute whose value holds an attr() can make any
+    // other attribute restyle it (cssElementNestsAttr).
+    bool nestedAttributes;
 };
 
 // The keyframes of the @keyframes rule that animations name (css-animations-1/#keyframes).
@@ -249,10 +255,20 @@ struct CssRuleSet {
     // The @counter-style rules, in cascade order, and the counter styles that they define.
     RawArray<const CssRuleData* PR_NONNULL> counterStyleRules;
     CssCounterStyles counterStyles;
+
+    // The document's registered custom properties: those of its @property rules, in the order of its sheets, under
+    // those of CSS.registerProperty (css-properties-values-api-1/#determining-registration). Registrations are global,
+    // so the rules of every tree's sheets register alike (css-properties-values-api-1/#shadow-dom).
+    RawArray<const CssRuleData* PR_NONNULL> propertyRules;
+    CssRegistry registry;
     RawArray<CssInvalidation> invalidations;
     HashIndex invalidationIndex;    // `invalidations` by feature
     CssHasAnchors anchors;          // every :has() anchor, which a child added or removed below it can change
     RawArray<CssMediaAnswer> media; // the media query lists that decided what the build filed
+
+    // The environment that the build evaluated media queries in, which the media() tests of an if() read, or null for
+    // none.
+    const CssMediaEnvironment* PR_NULLABLE environment;
     CssRuleReads reads;
 
     // True if the document had a shadow tree when the set was built, so that matching tests each entry's scope. A
@@ -262,6 +278,10 @@ struct CssRuleSet {
 
 // Returns true if a declaration of the block reads attributes through attr() (css-values-5/#attr-notation).
 bool cssBlockReadsAttributes(const CssDeclarationBlock* block);
+
+// Returns true if an attribute of `element` that attr() can read holds an attr(), through which a substitution of the
+// attribute's value reads other attributes of the element (CssRuleReads::nestedAttributes).
+bool cssElementNestsAttr(const PrDomElement* element);
 
 // Returns the keyframes of the @keyframes rule that `name` names, or null if none does.
 CssKeyframes* PR_NULLABLE cssRuleSetKeyframes(const CssRuleSet* set, PrStringView name);
@@ -328,6 +348,10 @@ struct CssCascaded {
     uint32_t order;                        // position in the order that the element's declarations apply; the later
                                            // wins
     const CssSheetData* PR_NULLABLE sheet; // the sheet of the rule that declares it, or null for no rule
+
+    // The root of the tree whose sheet holds the rule that declares it (CssRuleEntry::scope), or null for a declaration
+    // of the user agent's or of the element's own, such as its style attribute.
+    const PrDomNode* PR_NULLABLE tree;
 };
 
 // A slot of a scratch's matched properties cache, which holds computed styles keyed by the entries that the element
@@ -396,6 +420,12 @@ struct CssCachedGroup {
     bool readsViewport;                             // a value resolved a length relative to the viewport's extent
     bool readsFont;                                 // a value depends on the font group (CssStyleContext::readsFont)
     bool readsMetrics;                              // a value read a font's metrics, so the group is not reused
+    bool readsElement;                              // a random function took its base from the element: not reused
+
+    // The parent's custom properties, which the condition of an if() read if `readsParentCustom`. The slot holds a
+    // reference to them.
+    const CssCustomProperties* PR_NULLABLE parentCustom;
+    bool readsParentCustom;
     uint32_t used;                                  // CssCascadeScratch::groupLookups when last stored or taken
 };
 
@@ -407,6 +437,95 @@ constexpr uint32_t kCssCachedGroupWays = 4;
 
 // The size of the Bloom filter of the features of an element's ancestors, in 64-bit words.
 constexpr uint32_t kCssAncestorFilterWords = 64;
+
+// The state of a declared custom property's value as references to it are resolved.
+enum {
+    CssCustomResolution_Pending,
+    CssCustomResolution_Resolving,  // a reference to it now is a cycle (css-values-5/#cyclic-substitution-contexts)
+    CssCustomResolution_Resolved,
+    CssCustomResolution_Invalid,    // the guaranteed-invalid value (css-variables-1/#guaranteed-invalid-value)
+};
+typedef uint8_t CssCustomResolution;
+
+// A keyframe of an animation of a custom property (CssCustomAnimation): a declared value, which the cascade substitutes
+// and computes as it computes the element's custom properties, so that its references read their animated values, a
+// CSS-wide keyword, or a transition's endpoint, which is computed.
+struct CssCustomKeyframe {
+    double offset;
+    PrStringView value;             // the declared or computed value, or the null view for guaranteed-invalid
+    PrStringView base;              // the URL that a declared value's relative URL resolves against, or the null view
+    CssValueRun easing;             // the keyframe's own easing, or empty for the animation's
+    PrCssComposite composite;
+    PrCssKeyword keyword;           // the CSS-wide keyword, or PrCssKeyword_Count for a value
+    bool computed;
+};
+
+// One effect's animation of a custom property of an element, at the effect's iteration progress. An element's
+// animations apply over its cascaded values in composite order, each over what those before it give. Those of the
+// animation origin do not apply over an important declaration, which the transition origin does
+// (css-cascade-5/#cascade-origin).
+struct CssCustomAnimation {
+    PrStringView name;
+    uint32_t hash;                   // cssCustomHash of the name
+    const CssCustomKeyframe* frames; // in order of offset
+    uint32_t count;
+    double progress;
+    CssValueRun easing;             // the effect's easing of keyframes without their own, or empty for linear
+
+    // The times that the effect accumulates its last keyframe's value onto its keyframes, for the iterations before the
+    // current one if its iteration composite operation is accumulate.
+    uint64_t iterations;
+
+    bool transition;
+};
+
+// A custom property that an element declares, as the cascade resolves its value. The views are of the declaration's
+// block, which outlives the style's computation.
+struct CssDeclaredCustom {
+    PrStringView name;
+    uint32_t hash;                  // cssCustomHash of the name
+    PrStringView declared;          // the declared value, unless it is a CSS-wide keyword
+    PrCssKeyword keyword;           // the declared CSS-wide keyword, or PrCssKeyword_Count
+    const CssRegistration* PR_NULLABLE registration;
+    PrStringView base;              // the URL of the sheet that declares it, or the null view
+    CssCustomResolution resolution;
+
+    // The root of the tree of its declaration (CssCascaded::tree), from which its tree-counting functions count.
+    const PrDomNode* PR_NULLABLE tree;
+
+    // Whether only an animation gives it, which animates the value that the element takes without a declaration,
+    // whether the element's declaration is important, and whether an animation animates it.
+    bool undeclared;
+    bool important;
+    bool animated;
+
+    // The font-relative units whose bases its value, or a value that it reads, waits for, and whether a reference from
+    // font-size or line-height to it closed a cycle through them (css-properties-values-api-1/#dependency-cycles).
+    CssFontUnits units;
+    bool cycled;
+
+    CssCustomTraits traits;         // of its value, gained from what its value and its animations' values read
+    bool inCycle;                   // a cycle of references passes through it
+    PrTextBuffer resolved;          // the value with its references substituted, once resolved
+};
+
+// A read by one declared custom property of another whose value is deferred, by their positions.
+struct CssCustomRead {
+    uint32_t from;
+    uint32_t to;
+};
+
+// Counts the siblings of elements for their tree-counting functions (cssSiblingCount). What it found is remembered
+// until it forgets (cssSiblingCounterForget): the last element whose index was found, from which an element after it
+// among the same siblings counts on, and the last parent whose element children were counted. `readStructure` is set
+// once a count reads the structure of a parent's children.
+struct CssSiblingCounter {
+    const PrDomElement* PR_NULLABLE indexed;
+    uint32_t index;
+    const PrDomNode* PR_NULLABLE counted;
+    uint32_t count;
+    bool readStructure;
+};
 
 // What the cascade of one element reuses from the previous one, on one thread. Threads that compute styles concurrently
 // each have their own scratch.
@@ -439,8 +558,58 @@ struct CssCascadeScratch {
     RawArray<uint32_t> filtered;
 
     RawArray<CssCascaded> custom;   // the custom properties declared; the last of each name wins
-    HashIndex customIndex;          // positions in `custom` by cssCustomHash of the name
+
+    // Positions in `custom` by cssCustomHash of the name, and once the custom properties resolve, positions in
+    // `declaredCustom`, which follows `custom` with the properties that only an animation gives.
+    HashIndex customIndex;
+
+    // The custom properties declared, by the positions of `custom`, and then those that only the element's animations
+    // give, as their values resolve, and which of them read which, of those whose values a font-relative length defers.
+    // They are kept while the style's groups compute if a value was deferred (`customDeferred`): the font and text
+    // groups compute with the values as given, and then the custom properties resolve again in the element's font.
+    RawArray<CssDeclaredCustom> declaredCustom;
+    RawArray<CssCustomRead> customReads;
+    RawArray<uint32_t> customStack;     // the positions in declaredCustom being resolved, outermost first
+    bool customDeferred;
+    bool root;                      // the element styled has no parent, so its own font is the root's
+
+    // What the conditions of an if() in the element's values read besides its custom properties
+    // (css-values-5/#if-notation): the parent's custom properties, which `inherit` in a style() query names, and the
+    // context that a value of a style() query computes in. That is the context of the values being computed: the
+    // context of the group being computed, or `parentContext`, which measures the parent's fonts, outside a group.
+    // `readsParentCustom` is set when a condition reads `parentCustom`.
+    const CssCustomProperties* PR_NULLABLE parentCustom;
+    CssStyleContext parentContext;
+    const CssStyleContext* conditionContext;
+    bool readsParentCustom;
+
+    // The animations of the element's custom properties (CssCascadeInput::customAnimations), and what their values
+    // interpolate in.
+    const CssCustomAnimation* PR_NULLABLE customAnimations;
+    uint32_t customAnimationCount;
+    CssInterpolationContext customInterpolation;
+
+    // The parser that registered values are read with, created on first use, and the text of a registered value with
+    // its references substituted, which it computes from.
+    CssParser* PR_NULLABLE parser;
+    PrTextBuffer customSubstituted;
     CssValuePool substituted;       // values with their substitutions made
+    CssValuePool randomized;        // a value with its random functions resolved (cssResolveRandom)
+    CssValuePool counted;           // a value with its tree-counting functions resolved (cssResolveTreeCounting)
+
+    // The tree-counting functions of the element's values (css-values-5/#tree-counting). `counting` gives the element's
+    // sibling-index() and sibling-count(), which `siblings` counts, recording what it reads in `structure`.
+    // `readsSiblings` is set if the element's style read one, which then changes as its siblings do, so that its memo
+    // does not keep it (CssCascadeInput::memo). `countingTree` is the root of the tree of the declaration whose value
+    // is computing, null for the user agent's (cssSiblingCount).
+    CssTreeCounting counting;
+    CssSiblingCounter siblings;
+    bool readsSiblings;
+    const PrDomNode* PR_NULLABLE countingTree;
+
+    // True if a random function of the style being computed took its base value from the element, which no other
+    // element's style may then share (css-values-5/#random-caching).
+    bool readsElement;
     CssValuePool urls;              // a value with its url()s resolved against its sheet's URL
     PrTextBuffer text = {};
 
@@ -448,7 +617,8 @@ struct CssCascadeScratch {
     // which each of its longhands reads. Null if the element has read none yet.
     const CssDeclaration* PR_NULLABLE shorthand;
     CssDeclarationBlock shorthandBlock;
-    bool shorthandTainted;          // the shorthand's substitutions replaced an attr() (css-values-5/#attr-security)
+    CssCustomTraits shorthandTraits; // of what the shorthand's substitutions replaced and read
+    bool shorthandReadsElement;      // its substitutions took a random base value from the element (readsElement)
 
     // The shorthand and the text that `shorthandBlock` was last parsed from, across elements. A shorthand that
     // substitutes to the same text, as one that reads the same custom properties does on every element, is not parsed
@@ -459,11 +629,14 @@ struct CssCascadeScratch {
     // The element being styled, or the originating element of the pseudo-element being styled, whose attributes attr()
     // reads.
     const PrDomElement* PR_NULLABLE element;
+    CssPseudo pseudo;               // the pseudo-element being styled, or CssPseudo_None
     uint16_t passThrough;           // the inherited groups that the style takes from its parent with no declaration
     CssStyleFlags flags;            // the style's flags that its groups decide (CssStyleFlag_Groups)
 
-    // True if a style computed since the scratch last forgot the tree resolved a length relative to the viewport.
+    // True if a style computed since the scratch last forgot the tree resolved a length relative to the viewport, and
+    // the media features that the media() tests of an if() in those styles read.
     bool readsViewport;
+    CssMediaReads mediaReads;
 
     // A Bloom filter of the features of the ancestors of the children of `ancestorsOf`, as the tree was at
     // `ancestorsEpoch`. It holds the ids, classes and types of every ancestor. If an element can match an entry, none
@@ -557,6 +730,11 @@ struct CssCascadeInput {
     // colors (CssComputedStyle::highlightColors).
     CssHighlightParent highlight;
     const CssComputedStyle* PR_NULLABLE originating;
+
+    // The animations of the element's custom properties, in composite order. A style that they animate is computed
+    // whole, with no cache.
+    const CssCustomAnimation* PR_NULLABLE customAnimations;
+    uint32_t customAnimationCount;
 };
 
 // Returns the computed style of an element, or of its pseudo-element, with one reference that the caller holds. The
@@ -583,10 +761,14 @@ typedef void (*CssDeclaredValueFn)(void* PR_NULLABLE context, PrCssProperty long
 // Calls `fn` with each longhand that `declaration` in `block` sets: the declared property, or each longhand of a
 // declared shorthand. Substitution reads the custom properties `custom` and the attributes of `element`
 // (css-values-5/#substitute-arbitrary-substitution-function), and the result is parsed as the declared property. A
-// shorthand is substituted and parsed once for all of its longhands.
+// shorthand is substituted and parsed once for all of its longhands. The conditions of an if() read `parentCustom` as
+// the parent's custom properties, and compute in `conditions`, the context of the declared property's value. The random
+// functions of the result take their base values for `element`, or its pseudo-element `pseudo`, and its tree-counting
+// functions their integers from `counting`.
 void cssCascadeDeclaredValues(CssCascadeScratch* scratch, const CssDeclarationBlock* block,
-    const CssDeclaration* declaration, const CssCustomProperties* PR_NULLABLE custom, const PrDomElement* element,
-    CssDeclaredValueFn fn, void* PR_NULLABLE context);
+    const CssDeclaration* declaration, const CssCustomProperties* PR_NULLABLE custom,
+    const CssCustomProperties* PR_NULLABLE parentCustom, const CssStyleContext& conditions, const PrDomElement* element,
+    CssPseudo pseudo, const CssTreeCounting& counting, CssDeclaredValueFn fn, void* PR_NULLABLE context);
 
 // Returns the pseudo-elements among `pseudos`, bits by CssPseudo, that `element` originates, as bits by CssPseudo. An
 // element originates one if an entry of `set` for that pseudo-element matches it. A pseudo-element of which `set` has
@@ -599,6 +781,17 @@ uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch
 // element, costs no element a style.
 uint32_t cssCascadeGenerating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element);
 
+// Returns the sibling-index() or the sibling-count() of `element`, by `function` (css-values-5/#tree-counting), for a
+// declaration from the tree whose root is `tree`, or null for the user agent's. A declaration from a tree that does not
+// reach the element, as a ::part() from outside the element's shadow tree does not, sees no siblings, and gets 0.
+// Appends to `structure` the read of the element's parent's children: the elements before it for its index, and every
+// element for the count.
+uint32_t cssSiblingCount(CssSiblingCounter* counter, const PrDomElement* element, const PrDomNode* PR_NULLABLE tree,
+    PrCssKeyword function, RawArray<CssStructureRead>* structure);
+
+// Forgets what the counter found, which a change to the tree may have changed, and what it read.
+void cssSiblingCounterForget(CssSiblingCounter* counter);
+
 // Forgets what the matchers learned of the tree, which has changed since, and what the styles read of the structure and
 // the viewport. Each matcher forgets when it is next used.
 void cssCascadeScratchForget(CssCascadeScratch* scratch);
@@ -610,6 +803,14 @@ void cssCascadeScratchReset(CssCascadeScratch* scratch);
 // and its presentational hints (css_hints.h). The cascade cannot build them while it runs on several threads at once,
 // so the code that computes an element's style calls this first, on one thread.
 void cssStylePrepare(PrDomElement* element);
+
+// Returns the CSS-wide keyword that a declared value of a custom property is, or PrCssKeyword_Count. A custom
+// property's value is stored as tokens, so the keyword is recognised from its text: a single identifier
+// (css-variables-1/#defining-variables).
+PrCssKeyword cssCustomWideKeyword(CssValueRun run);
+
+// Returns the parser that the scratch reads registered values with, which it makes on first use.
+CssParser* cssCascadeParser(CssCascadeScratch* scratch);
 
 } // namespace pr_impl
 

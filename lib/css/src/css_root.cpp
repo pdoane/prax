@@ -100,14 +100,7 @@ void cssRootDestroy(CssRoot* PR_NULLABLE style) {
     }
     style->cache.reset();
     style->blocking.reset();
-    for (uint32_t i = 0; i < style->registered.count; ++i) {
-        CssRegisteredProperty* property = &style->registered.data[i];
-        prRawStringReset(&property->name);
-        prRawStringReset(&property->syntax);
-        prRawStringReset(&property->initialValue);
-        cssSyntaxDefinitionReset(&property->definition);
-    }
-    style->registered.reset();
+    cssRegistryReset(&style->registered);
     cssFontFaceSetDestroy(style->fonts);
     cssFontSourcesReset(&style->fontSources);
     cssHighlightRegistryDestroy(style->highlights);
@@ -126,29 +119,15 @@ PrStatus cssRegisterProperty(PrDomDocument* document, PrStringView name, PrStrin
     if (!prStringStartsWith(name, "--"))
         return PrStatus_Syntax;
     CssRoot* style = cssDocumentRoot(document);
-    for (uint32_t i = 0; i < style->registered.count; ++i) {
-        if (prRawStringView(&style->registered.data[i].name) == name)
-            return PrStatus_NotAllowed;
-    }
+    if (cssRegistryFind(&style->registered, name, cssCustomHash(name)) != nullptr)
+        return PrStatus_NotAllowed;
     CssParser parser;
     cssParserInit(&parser);
-    CssRegisteredProperty property = {};
-    bool valid = cssSyntaxDefinitionParse(&parser, syntax, &property.definition);
-    // Only the universal syntax definition accepts no initial value.
-    if (valid && initialValue.data == nullptr)
-        valid = property.definition.universal;
-    else if (valid)
-        valid = cssSyntaxInitialValueValid(&parser, &property.definition, initialValue);
+    bool valid = cssRegistryAdd(&style->registered, &parser, name, syntax, initialValue, inherits);
     cssParserReset(&parser);
-    if (!valid) {
-        cssSyntaxDefinitionReset(&property.definition);
+    if (!valid)
         return PrStatus_Syntax;
-    }
-    property.name = prRawStringCopy(name);
-    property.syntax = prRawStringCopy(syntax);
-    property.initialValue = prRawStringCopy(initialValue);
-    property.inherits = inherits;
-    style->registered.push(property);
+    cssDocumentStyleChanged(document);
     return PrStatus_Ok;
 }
 

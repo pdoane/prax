@@ -353,13 +353,16 @@ void cssAnimationsReset(CssAnimations* animations) {
         animations->timeline->document = nullptr;
         prCssTimelineRelease(animations->timeline);
     }
-    for (uint32_t i = 0; i < animations->targets.count; ++i)
+    for (uint32_t i = 0; i < animations->targets.count; ++i) {
         animations->targets.data[i].effects.reset();
+        cssComputedStyleRelease(animations->targets.data[i].custom);
+    }
     animations->targets.reset();
     animations->targetIndex.reset();
     cssValuePoolReset(&animations->scratch);
     animations->overridden.reset();
     animations->overrides.reset();
+    animations->custom.reset();
     animations->tracks.reset();
     animations->keyframes.reset();
 }
@@ -403,7 +406,7 @@ void cssAnimationIndexEffect(PrCssKeyframeEffect* effect) {
     if (indexed) {
         if (at == kHashMissing) {
             at = animations.targets.count;
-            animations.targets.push(CssAnimatedTarget{effect->target, effect->pseudo, {}});
+            animations.targets.push(CssAnimatedTarget{effect->target, effect->pseudo, {}, nullptr});
             animations.targetIndex.insert(hash, at);
         }
         animations.targets.data[at].effects.push(effect);
@@ -413,6 +416,7 @@ void cssAnimationIndexEffect(PrCssKeyframeEffect* effect) {
         effects.removeFirst(effect);
         if (effects.count == 0) {
             effects.reset();
+            cssComputedStyleRelease(animations.targets.data[at].custom);
             // The last target moves into the place of the one that goes.
             uint32_t last = animations.targets.count - 1;
             animations.targetIndex.erase(hash, at);
@@ -471,6 +475,8 @@ PrCssAnimation* cssAnimationMake(PrDomDocument* document, PrCssAnimationKind kin
         prRawStringReset(&animation->name);
         cssValueListReset(&animation->transitionTo);
         cssValueListReset(&animation->reversingStart);
+        prRawStringReset(&animation->customTo);
+        prRawStringReset(&animation->customReversingStart);
         domListenersDestroy(animation->listeners);
         PrDomDocument* document = animation->document;
         prMemoryFree(animation);
@@ -882,6 +888,10 @@ void prCssKeyframeEffectRelease(PrCssKeyframeEffect* PR_NULLABLE effect) {
     cssValueListReset(&effect->defaultEasing);
     cssValuePoolReset(&effect->values);
     effect->frames.reset();
+    effect->customFrames.reset();
+    effect->customProperties.reset();
+    prTextBufferReset(&effect->customText);
+    cssCustomPropertiesRelease(effect->custom);
     prMemoryFree(effect);
     domNodeRelease(document);
 }
@@ -1048,12 +1058,17 @@ bool prCssKeyframeEffectKeyframeProperty(const PrCssKeyframeEffect* effect, uint
     if (animation != nullptr && animation->kind == PrCssAnimationKind_Transition && effect->keyframes == nullptr) {
         if (frame >= 2 || index != 0)
             return false;
-        *name = prRawStringCopy(cssPropertyName(animation->property));
+        *name = prRawStringClone(&animation->name);
         PrTextBuffer text{};
         for (uint32_t i = 0; i < effect->frames.count; ++i) {
             const CssAnimateKeyframe& k = effect->frames.data[i];
             if (k.offset == double(frame))
                 cssSerializeValues(&text, cssValuePoolRun(&effect->values, k.value));
+        }
+        for (uint32_t i = 0; i < effect->customFrames.count; ++i) {
+            const CssCustomKeyframe& k = effect->customFrames.data[i];
+            if (k.offset == double(frame))
+                prTextBufferAppend(&text, k.value);
         }
         *value = prRawStringCopy(prTextBufferView(&text));
         prTextBufferReset(&text);
@@ -1119,8 +1134,6 @@ PrCssAnimationKind prCssAnimationKind(const PrCssAnimation* animation) {
 }
 
 PrStringView prCssAnimationName(const PrCssAnimation* animation) {
-    if (animation->kind == PrCssAnimationKind_Transition)
-        return cssPropertyName(animation->property);
     return prRawStringView(&animation->name);
 }
 
@@ -1395,6 +1408,16 @@ PrStatus prCssAnimationCommitStyles(PrCssAnimation* animation) {
         prRawStringReset(&value);
     }
     done.reset();
+    // The custom properties alike, each once: an effect's custom properties are distinct.
+    for (uint32_t i = 0; i < effect->customProperties.count; ++i) {
+        PrCssDeclarationName name{};
+        if (!prCssStyleDeclarationNameFromText(computed, effect->customProperties.data[i].name, &name))
+            continue;
+        PrRawString value = prCssStyleDeclarationGetPropertyValue(computed, &name);
+        prCssStyleDeclarationSetProperty(inlineStyle, &name, prRawStringView(&value), false);
+        prRawStringReset(&value);
+        prCssDeclarationNameReset(&name);
+    }
     return PrStatus_Ok;
 }
 

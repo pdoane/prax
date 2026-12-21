@@ -513,6 +513,13 @@ struct CssPresentation {
     bool sceneStale;                         // a layout on the caller's thread changed what the last scene shows
     bool paintersStale;                      // a painter of the tree may have a new revision (PrLayoutPainter)
     bool readsViewport;                      // a computed style resolved a length relative to the viewport's extent
+    bool countsSiblings;                     // a tree-counting function read the structure (css-values-5)
+
+    // Counts the siblings of the targets of keyframes whose values hold tree-counting functions, as the cascade's
+    // scratches count those of the elements that they style. It forgets when they do.
+    CssSiblingCounter keyframeSiblings;
+    CssMediaReads mediaReads;                // the media features that the media() tests of an if() read
+    CssMediaEnvironment mediaRead;           // the environment that they read, if any were read
     bool readsOutside;                       // an entry's readsOutside is set
     const PrDomNode* PR_NULLABLE projecting; // the node whose record is being projected, which an image waits on
 
@@ -685,6 +692,10 @@ inline void cssPresentationMediaChanged(CssPresentation* presentation) {
 // set is out of date. The elements that carry a feature that the rule's selectors are filed under are restyled. If some
 // selector of the rule can style any element, every element is restyled.
 void cssPresentationRuleChanged(PrCssPresentation* presentation, const CssRuleData* rule);
+
+// Records that the styles of the presentation's restyle read the structure of `reads`, whose change then restyles what
+// read it (CssPresentationEntry::structure).
+void cssPresentationReadStructure(PrCssPresentation* presentation, Span<const CssStructureRead> reads);
 
 // Records that a resource document that the document's references name has loaded (dom_resource.h). What the IDs of the
 // references name may have changed, and the uses that reference it are synchronized at the next restyle.

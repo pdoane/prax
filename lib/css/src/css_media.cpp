@@ -193,30 +193,6 @@ bool mediaValue(CssValueRun run, uint32_t first, uint32_t end, const CssMediaEnv
 // ---------------------------------------------------------------------------------------------------------------------
 // Evaluation (mediaqueries-5/#evaluating)
 
-// A three-valued truth, ordered so that `and` is the least of its operands and `or` the greatest.
-enum {
-    Truth_False,
-    Truth_Unknown,
-    Truth_True,
-};
-typedef uint8_t Truth;
-
-Truth truthOf(bool value) {
-    return value ? Truth_True : Truth_False;
-}
-
-Truth negated(Truth truth) {
-    return Truth(Truth_True - truth);
-}
-
-Truth both(Truth a, Truth b) {
-    return a < b ? a : b;
-}
-
-Truth either(Truth a, Truth b) {
-    return a > b ? a : b;
-}
-
 // The orders of a feature's value relative to a query's value that a comparison accepts.
 enum {
     Order_Less = 1 << 0,
@@ -251,11 +227,11 @@ Order comparison(CssValueRun run, uint32_t index) {
 
 // Returns whether the feature's value `held` compares with `given` in an order that `order` accepts. Keywords are
 // either equal or not comparable. A value that the environment does not have is unknown.
-Truth compare(CssMediaValue held, CssMediaValue given, Order order) {
+CssTruth compare(CssMediaValue held, CssMediaValue given, Order order) {
     if (held.keyword == PrCssKeyword_Unknown && prF64IsNan(held.number))
-        return Truth_Unknown;
+        return CssTruth_Unknown;
     if (held.keyword != PrCssKeyword_Unknown || given.keyword != PrCssKeyword_Unknown)
-        return truthOf((order & Order_Equal) != 0 && held.keyword == given.keyword);
+        return cssTruthOf((order & Order_Equal) != 0 && held.keyword == given.keyword);
     Order found = 0;
     if (held.number < given.number)
         found = Order_Less;
@@ -263,7 +239,7 @@ Truth compare(CssMediaValue held, CssMediaValue given, Order order) {
         found = Order_Greater;
     else if (held.number == given.number)
         found = Order_Equal;
-    return truthOf((found & order) != 0);
+    return cssTruthOf((found & order) != 0);
 }
 
 // Returns the feature that the ident at `index` names. The ident is the child of an <mf-name>.
@@ -274,14 +250,14 @@ PrCssDescriptor featureOf(CssValueRun run, uint32_t index) {
 // Evaluates an <mf-boolean> whose <mf-name> has its ident at `index` (mediaqueries-5/#mq-boolean-context). The result
 // is false for zero, for none, and for no-preference. Each feature that accepts none or no-preference defines that
 // value as false in a boolean context.
-Truth booleanFeature(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
+CssTruth booleanFeature(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
     PrCssDescriptor descriptor = featureOf(run, index);
     if (descriptor == PrCssDescriptor_None)
-        return Truth_Unknown;
+        return CssTruth_Unknown;
     CssMediaValue held = featureValue(environment, descriptor);
     if (held.keyword == PrCssKeyword_Unknown)
-        return prF64IsNan(held.number) ? Truth_Unknown : truthOf(held.number != 0);
-    return truthOf(held.keyword != PrCssKeyword_None && held.keyword != PrCssKeyword_NoPreference);
+        return prF64IsNan(held.number) ? CssTruth_Unknown : cssTruthOf(held.number != 0);
+    return cssTruthOf(held.keyword != PrCssKeyword_None && held.keyword != PrCssKeyword_NoPreference);
 }
 
 // Returns the rank of `keyword` among the values of a feature whose values nest, in which a device that matches one
@@ -312,7 +288,7 @@ int32_t nestedRank(PrCssDescriptor descriptor, PrCssKeyword keyword) {
 // Evaluates the <mf-plain> or <mf-range> at `index`: every comparison that it makes of the feature's value with one of
 // its <mf-value>s. A plain feature compares for equality. If its name has a min- or max- prefix, it compares for at
 // least or at most the value (mediaqueries-5/#mq-min-max).
-Truth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
+CssTruth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
     const CssValueNode* values = run.values;
     uint32_t end = index + values[index].next;
     uint32_t name = index + 1;
@@ -320,7 +296,7 @@ Truth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironme
         name += values[name].next;
     PrCssDescriptor descriptor = featureOf(run, name + 1);
     if (descriptor == PrCssDescriptor_None)
-        return Truth_Unknown;
+        return CssTruth_Unknown;
 
     CssValueAuxFlags flags = values[name + 1].aux;
     Order order = Order_Equal;
@@ -331,7 +307,7 @@ Truth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironme
 
     CssMediaValue held = featureValue(environment, descriptor);
     CssMediaValue before = {};
-    Truth truth = Truth_True;
+    CssTruth truth = CssTruth_True;
     for (uint32_t at = index + 1; at < end; at += values[at].next) {
         const CssValueNode* value = &values[at];
         if (value->kind != PrCssValueKind_Production)
@@ -340,11 +316,11 @@ Truth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironme
         switch (cssValueProduction(value)) {
             case CssValueDef_MfName:
                 if (at != index + 1)
-                    truth = both(truth, compare(held, before, flipped(order)));
+                    truth = cssTruthAnd(truth, compare(held, before, flipped(order)));
                 break;
             case CssValueDef_MfValue:
                 if (!mediaValue(run, at + 1, at + value->next, environment, &given))
-                    return Truth_Unknown;
+                    return CssTruth_Unknown;
                 // A nested value that the device's value includes matches as the device's value.
                 if (nestedRank(descriptor, given.keyword) >= 0 &&
                         nestedRank(descriptor, given.keyword) <= nestedRank(descriptor, held.keyword))
@@ -352,7 +328,7 @@ Truth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironme
                 if (at < name)
                     before = given;
                 else
-                    truth = both(truth, compare(held, given, order));
+                    truth = cssTruthAnd(truth, compare(held, given, order));
                 break;
             default:
                 order = comparison(run, at);
@@ -364,7 +340,7 @@ Truth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironme
 
 // Replaces the truths of the operands of the <media-condition> at `index`, which are the last entries of `stack`, with
 // the truth of the condition.
-void combine(CssValueRun run, uint32_t index, RawArray<Truth>* stack) {
+void combine(CssValueRun run, uint32_t index, RawArray<CssTruth>* stack) {
     const CssValueNode* values = run.values;
     uint32_t end = index + values[index].next;
     uint32_t operands = 0;
@@ -374,11 +350,11 @@ void combine(CssValueRun run, uint32_t index, RawArray<Truth>* stack) {
         any = any || cssValueIsProduction(&values[at], CssValueDef_MediaOr);
     }
     uint32_t first = stack->count - operands;
-    Truth least = Truth_True;
-    Truth greatest = Truth_False;
+    CssTruth least = CssTruth_True;
+    CssTruth greatest = CssTruth_False;
     for (uint32_t i = first; i < stack->count; ++i) {
-        least = both(least, stack->data[i]);
-        greatest = either(greatest, stack->data[i]);
+        least = cssTruthAnd(least, stack->data[i]);
+        greatest = cssTruthOr(greatest, stack->data[i]);
     }
     stack->count = first;
     stack->push(any ? greatest : least);
@@ -386,60 +362,79 @@ void combine(CssValueRun run, uint32_t index, RawArray<Truth>* stack) {
 
 // Returns true if the <media-type> at `index` matches the environment. `all` and the environment's type match, and
 // every other type does not (mediaqueries-5/#media-types).
-Truth typeMatches(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
+CssTruth typeMatches(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
     PrCssKeyword type = cssKeywordFromText(cssValueText(run, &run.values[index + 1]));
-    return truthOf(type == PrCssKeyword_All || type == environment->type);
+    return cssTruthOf(type == PrCssKeyword_All || type == environment->type);
 }
 
-// Returns the truth of a <media-query>, whose node is the first node of `query`. The query is read from its end, so
-// every <media-in-parens> is evaluated before the condition that contains it, and leaves its truth on `stack`.
-Truth evaluateQuery(CssValueRun query, const CssMediaEnvironment* environment, RawArray<Truth>* stack) {
-    const CssValueNode* values = query.values;
-    if (query.count == 1)
-        return Truth_False;
+// Evaluates the values of `run` from `first` to its end, which are read from the end, so that every <media-in-parens>
+// is evaluated before the condition that contains it, and leaves its truth on `stack`.
+void evaluateConditions(CssValueRun run, uint32_t first, const CssMediaEnvironment* environment, RawArray<CssTruth>* stack) {
+    const CssValueNode* values = run.values;
     stack->count = 0;
-    for (uint32_t i = query.count; i-- > 1;) {
+    for (uint32_t i = run.count; i-- > first;) {
         const CssValueNode* value = &values[i];
         if (value->kind != PrCssValueKind_Production)
             continue;
         switch (cssValueProduction(value)) {
             case CssValueDef_MfPlain:
             case CssValueDef_MfRange:
-                stack->push(featureComparison(query, i, environment));
+                stack->push(featureComparison(run, i, environment));
                 break;
             case CssValueDef_MediaInParens:
                 if (cssValueIsLiteral(&values[i + 1], '(') && cssValueIsProduction(&values[i + 2], CssValueDef_MfName))
-                    stack->push(booleanFeature(query, i + 3, environment));
+                    stack->push(booleanFeature(run, i + 3, environment));
                 break;
             case CssValueDef_GeneralEnclosed:
-                stack->push(Truth_Unknown);
+                stack->push(CssTruth_Unknown);
                 break;
             case CssValueDef_MediaNot:
-                stack->data[stack->count - 1] = negated(stack->data[stack->count - 1]);
+                stack->data[stack->count - 1] = cssTruthNot(stack->data[stack->count - 1]);
                 break;
             case CssValueDef_MediaCondition:
             case CssValueDef_MediaConditionWithoutOr:
-                combine(query, i, stack);
+                combine(run, i, stack);
                 break;
             default:
                 break;
         }
     }
+}
+
+// Returns the truth of a <media-query>, whose node is the first node of `query`.
+CssTruth evaluateQuery(CssValueRun query, const CssMediaEnvironment* environment, RawArray<CssTruth>* stack) {
+    const CssValueNode* values = query.values;
+    if (query.count == 1)
+        return CssTruth_False;
+    evaluateConditions(query, 1, environment, stack);
     if (cssValueIsProduction(&values[1], CssValueDef_MediaCondition))
         return stack->data[0];
 
     // [ not | only ]? <media-type> [ and <media-condition-without-or> ]?
     uint32_t type = values[1].kind == PrCssValueKind_Keyword ? 2 : 1;
-    Truth truth = typeMatches(query, type, environment);
+    CssTruth truth = typeMatches(query, type, environment);
     if (stack->count != 0)
-        truth = both(truth, stack->data[0]);
-    return cssValueIsKeyword(&values[1], PrCssKeyword_Not) ? negated(truth) : truth;
+        truth = cssTruthAnd(truth, stack->data[0]);
+    return cssValueIsKeyword(&values[1], PrCssKeyword_Not) ? cssTruthNot(truth) : truth;
 }
 
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Environments
+
+void cssMediaReadsAdd(CssMediaReads* to, const CssMediaReads& from) {
+    for (uint32_t i = 0; i < kCssMediaFeatureCount; i += 64)
+        to->bits[i / 64] |= from.bits[i / 64];
+}
+
+bool cssMediaReadsAny(const CssMediaReads& reads) {
+    for (uint64_t bits : reads.bits) {
+        if (bits != 0)
+            return true;
+    }
+    return false;
+}
 
 bool cssMediaReadsAgree(const CssMediaReads& reads, const CssMediaEnvironment& a, const CssMediaEnvironment& b) {
     for (uint32_t at = 0; at < kCssMediaFeatureCount; ++at) {
@@ -535,8 +530,8 @@ bool cssMediaEnvironmentSet(CssMediaEnvironment* environment, PrCssDescriptor fe
     CssTokenStream ts = cssSubStream(&all, cssStreamTrimmed(&all));
     CssValueSpan matched;
     CssMediaValue held;
-    bool set = cssParseValue(kCssDescriptorGrammarRoot[feature], &ts, &parser.pool, &parser.match, &matched) &&
-        mediaValue(cssValuePoolRun(&parser.pool, matched), 0, matched.count, environment, &held);
+    bool set = cssParseValue(kCssDescriptorGrammarRoot[feature], CssValueOwner_None, &ts, &parser.pool, &parser.match,
+        &matched) && mediaValue(cssValuePoolRun(&parser.pool, matched), 0, matched.count, environment, &held);
     if (set)
         *valueOf(environment, feature) = held;
     cssParserReset(&parser);
@@ -658,13 +653,35 @@ void cssMediaEnvironmentSetType(CssMediaEnvironment* environment, PrCssMediaType
 bool cssMediaListMatches(const CssMediaQueries* list, const CssMediaEnvironment* environment) {
     CssValueRun run = cssValueListRun(&list->queries);
     bool matches = run.count == 0;
-    RawArray<Truth> stack = {};
+    RawArray<CssTruth> stack = {};
     for (uint32_t i = 0; i < run.count; i += run.values[i].next) {
         if (cssValueIsProduction(&run.values[i], CssValueDef_MediaQuery))
-            matches = matches || evaluateQuery(cssValueSubtree(run, i), environment, &stack) == Truth_True;
+            matches = matches || evaluateQuery(cssValueSubtree(run, i), environment, &stack) == CssTruth_True;
     }
     stack.reset();
     return matches;
+}
+
+CssTruth cssMediaConditionEvaluate(CssValueRun condition, const CssMediaEnvironment* environment, CssMediaReads* reads) {
+    // The environment is shared between threads, so a copy of it records what this evaluation reads.
+    CssMediaEnvironment reading = *environment;
+    CssMediaReads read{};
+    reading.reads = &read;
+    CssTruth truth = CssTruth_Unknown;
+    // An <mf-boolean> alone is the name of the feature.
+    if (cssValueIsProduction(&condition.values[0], CssValueDef_MfName)) {
+        truth = booleanFeature(condition, 1, &reading);
+    } else {
+        RawArray<CssTruth> stack = {};
+        evaluateConditions(condition, 0, &reading, &stack);
+        if (stack.count == 1)
+            truth = stack.data[0];
+        stack.reset();
+    }
+    cssMediaReadsAdd(reads, read);
+    if (environment->reads != nullptr)
+        cssMediaReadsAdd(environment->reads, read);
+    return truth;
 }
 
 bool cssMediaQueryMatches(PrStringView query, const CssMediaEnvironment* environment) {

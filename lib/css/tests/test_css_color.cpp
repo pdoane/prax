@@ -16,7 +16,25 @@ String color(PrStringView value) {
     CssMatchState match = {};
     CssValueSpan span;
     String result = "invalid";
-    if (cssParsePropertyValue(PrCssProperty_Color, &source.ts, &pool, &match, &span)) {
+    if (cssParsePropertyValue(PrCssProperty_Color, CssValueOwner_Element, &source.ts, &pool, &match, &span)) {
+        PrTextBuffer out = {};
+        cssSerializeValues(&out, cssValuePoolRun(&pool, span));
+        result = textOf(prTextBufferView(&out));
+        prTextBufferReset(&out);
+    }
+    cssValuePoolReset(&pool);
+    cssMatchStateReset(&match);
+    return result;
+}
+
+// Returns the serialization of `value` parsed as the background-image property, or "invalid".
+String backgroundImage(PrStringView value) {
+    CssTestSource source(value);
+    CssValuePool pool = {};
+    CssMatchState match = {};
+    CssValueSpan span;
+    String result = "invalid";
+    if (cssParsePropertyValue(PrCssProperty_BackgroundImage, CssValueOwner_Element, &source.ts, &pool, &match, &span)) {
         PrTextBuffer out = {};
         cssSerializeValues(&out, cssValuePoolRun(&pool, span));
         result = textOf(prTextBufferView(&out));
@@ -33,7 +51,7 @@ bool resolved(PrStringView value, const CssColorContext& context, PrColor* out) 
     CssValuePool pool = {};
     CssMatchState match = {};
     CssValueSpan span;
-    bool ok = cssParsePropertyValue(PrCssProperty_Color, &source.ts, &pool, &match, &span) &&
+    bool ok = cssParsePropertyValue(PrCssProperty_Color, CssValueOwner_Element, &source.ts, &pool, &match, &span) &&
         cssResolveColor(cssValuePoolRun(&pool, span), 0, context, out);
     cssValuePoolReset(&pool);
     cssMatchStateReset(&match);
@@ -115,6 +133,16 @@ TEST_CASE("color-mix() takes the canonical order and percentages") {
     CHECK(color("color-mix(in oklab, teal, peru 40%)") == "color-mix(teal 60%, peru 40%)");
     CHECK(color("color-mix(in lch longer hue, red, green, blue)") == "color-mix(in lch longer hue, red, green, blue)");
     CHECK(color("color-mix(red 50%, green, blue)") == "color-mix(red 50%, green 25%, blue 25%)");
+}
+
+TEST_CASE("a gradient's interpolation method is left out if its stops imply it in either color scheme") {
+    CHECK(backgroundImage("linear-gradient(in srgb, contrast-color(red), red)") == "linear-gradient(contrast-color(red), red)");
+    CHECK(backgroundImage("linear-gradient(in srgb, light-dark(black, white), red)") ==
+        "linear-gradient(light-dark(black, white), red)");
+    CHECK(backgroundImage("linear-gradient(in oklab, light-dark(black, color(srgb 0 0 0)), red)") ==
+        "linear-gradient(in oklab, light-dark(black, color(srgb 0 0 0)), red)");
+    CHECK(backgroundImage("linear-gradient(in srgb, light-dark(black, color(srgb 0 0 0)), red)") ==
+        "linear-gradient(in srgb, light-dark(black, color(srgb 0 0 0)), red)");
 }
 
 TEST_CASE("color-layers() and contrast-color() are colors") {

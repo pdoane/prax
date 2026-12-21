@@ -1471,7 +1471,7 @@ bool addValue(CssValuePool* pool, PrCssProperty property, const SvgAnimateValue&
                 cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, value.numbers.data[0]));
             return true;
         case PrSvgValueType_Color:
-            cssValuePoolAddLegacyColor(pool, value.color);
+            cssValuePoolAddLegacyColor(pool, value.color, 0);
             return true;
         case PrSvgValueType_Path: {
             // d takes path data in path().

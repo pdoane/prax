@@ -16,8 +16,8 @@
 #include "css/src/css_object.h"
 #include "css/src/css_owner.h"
 #include "css/src/css_pseudo.h"
+#include "css/src/css_registry.h"
 #include "css/src/css_style.h"
-#include "css/src/css_syntax_definition.h"
 #include "dom/src/dom_hooks.h"
 #include "dom/src/dom_node.h"
 
@@ -101,15 +101,6 @@ void cssElementAnimated(PrDomElement* element);
 // Frees the element's style data, and the sheet that the element owns.
 void cssElementStyleDestroy(CssElementStyle* PR_NULLABLE style);
 
-// A custom property registered by CSS.registerProperty (css-properties-values-api-1/#registered-custom-property).
-struct CssRegisteredProperty {
-    PrRawString name;
-    PrRawString syntax;                  // syntax as it was given
-    PrRawString initialValue;            // the null string if none was given
-    CssSyntaxDefinition definition;      // result of parsing `syntax`
-    bool inherits;
-};
-
 // The functions through which CSS reaches the presentation of a document. The presentation gives them to the document's
 // CSS state while it presents the document, and each takes the presentation.
 struct CssPresentationHooks {
@@ -153,9 +144,9 @@ struct CssRoot {
     // For a document, the sheets constructed for it, which hold no reference. A sheet removes itself as it is freed.
     RawArray<PrCssStyleSheet* PR_NONNULL> constructed;
 
-    // The registered custom properties (css-properties-values-api-1/#dom-window-registeredpropertyset-slot), in the
-    // order in which they were registered.
-    RawArray<CssRegisteredProperty> registered;
+    // For a document, the custom properties that CSS.registerProperty registered
+    // (css-properties-values-api-1/#dom-window-registeredpropertyset-slot).
+    CssRegistry registered;
 
     PrCssFontFaceSet* PR_NULLABLE fonts;             // css-font-loading-3/#document-font-face-set, created on first use
     PrCssFontCallback fontCallback;                  // notified of font loads, or a null faceStatus for none
@@ -217,7 +208,7 @@ PrCssStyleSheetList* cssDocumentStyleSheets(PrDomDocument* document);
 // Registers the custom property `name` (css-properties-values-api-1/#register-a-custom-property). Returns Syntax for a
 // name that is not a custom property name, a syntax that is not a syntax string, or an initial value that the syntax
 // does not accept. Returns NotAllowed for a name that is already registered. A null `initialValue` means that none was
-// given.
+// given. A registration restyles every element of the document.
 PrStatus cssRegisterProperty(PrDomDocument* document, PrStringView name, PrStringView syntax,
     bool inherits, PrStringView initialValue);
 

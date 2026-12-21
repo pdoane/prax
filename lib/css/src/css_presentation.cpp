@@ -49,6 +49,7 @@
 #include "css/src/css_math.h"
 #include "css/src/css_media.h"
 #include "css/src/css_object.h"
+#include "css/src/css_parser.h"
 #include "css/src/css_presentation_hooks.h"
 #include "css/src/css_presentation_page.h"
 #include "css/src/css_resize_observer.h"
@@ -143,6 +144,18 @@ bool calcNodes(CssValueRun run, uint32_t index, RawArray<PrLayoutCalcNode>& out)
                 case CssValueDef_RemFn:     return operation(PrLayoutCalcOp_Rem);
                 case CssValueDef_AbsFn:     return operation(PrLayoutCalcOp_Abs);
                 case CssValueDef_SignFn:    return operation(PrLayoutCalcOp_Sign);
+                case CssValueDef_RandomFn: {
+                    // A computed random() has a `fixed` key, whose base is its first operand (prF64RangeAt). A step
+                    // left out is None.
+                    uint32_t at = out.count;
+                    if (!operation(PrLayoutCalcOp_Random))
+                        return false;
+                    if (out.data[at].count == 3) {
+                        out.push(prLayoutCalcLeaf(PrLayoutCalcLeaf_None, 0));
+                        out.data[at] = prLayoutCalcOperation(PrLayoutCalcOp_Random, 4);
+                    }
+                    return out.data[at].count == 4;
+                }
                 case CssValueDef_RoundFn:
                     if (strategy == PrCssKeyword_Up)
                         return operation(PrLayoutCalcOp_RoundUp);
@@ -299,11 +312,16 @@ PrLayoutAlignment alignmentOf(CssValueRun run, PrLayoutAlignment otherwise) {
     return PrLayoutAlignment(value | flags);
 }
 
-// Returns the number that a computed flex-grow or flex-shrink holds.
+// Returns the number that a computed flex-grow or flex-shrink holds, in a float's range. A factor past it, written as a
+// number or the sum of an animation, is the largest finite one, as an infinite calculation is
+// (css-values-4/#calc-ieee). NaN, which an animation may give, is 0.
 float factorOf(CssValueRun run, float otherwise) {
     bool number = run.count == 1 &&
         (run.values[0].kind == PrCssValueKind_Number || run.values[0].kind == PrCssValueKind_Integer);
-    return number ? float(run.values[0].number) : otherwise;
+    if (!number)
+        return otherwise;
+    double factor = run.values[0].number;
+    return prF64IsNan(factor) ? 0 : float(prF64Clamp(factor, -double(kPrF32Max), double(kPrF32Max)));
 }
 
 // Sets the preferred aspect ratio of `box` from a computed aspect-ratio (css-sizing-4/#aspect-ratio). The ratio is the
@@ -4488,7 +4506,7 @@ void markChildren(PrCssPresentation* r, PrDomNode* child) {
         return;
     }
     mark(parent, DomStyleFlag_Children);
-    if (!r->rules.reads.structure)
+    if (!r->rules.reads.structure && !r->countsSiblings)
         return;
     // A parent with no entry, which is not an element, is assumed to have had every kind of structure read.
     uint32_t at = cssPresentationNodeEntry(r, parent);
@@ -4613,8 +4631,9 @@ const RawArray<uint32_t>* PR_NULLABLE cachedMatches(const PrCssPresentation* r, 
 // Returns the element's computed style, computed on the presentation's own thread. If `matched` is not null, the style
 // is computed from what the element matched last. A fresh style is computed from the declarations, bypassing the
 // matched properties cache and the element's memo, which verification needs. With the element's entry `at`, the style
-// may come from the entry's memo, which the cascade updates.
-const CssComputedStyle* cascade(PrCssPresentation* r, PrDomElement* element, const CssComputedStyle* PR_NULLABLE parent,
+// may come from the entry's memo, which the cascade updates. Returns the input that the style of `element` under
+// `parent` cascades from, having prepared the element for it.
+CssCascadeInput cascadeInput(PrCssPresentation* r, PrDomElement* element, const CssComputedStyle* PR_NULLABLE parent,
         CssFontBases rootFont, bool fresh = false, const RawArray<uint32_t>* PR_NULLABLE matched = nullptr,
         uint32_t at = kHashMissing) {
     cssStylePrepare(element);
@@ -4630,6 +4649,13 @@ const CssComputedStyle* cascade(PrCssPresentation* r, PrDomElement* element, con
     };
     if (at != kHashMissing && !fresh)
         input.memo = &r->entries.data[at].memo;
+    return input;
+}
+
+const CssComputedStyle* cascade(PrCssPresentation* r, PrDomElement* element, const CssComputedStyle* PR_NULLABLE parent,
+        CssFontBases rootFont, bool fresh = false, const RawArray<uint32_t>* PR_NULLABLE matched = nullptr,
+        uint32_t at = kHashMissing) {
+    CssCascadeInput input = cascadeInput(r, element, parent, rootFont, fresh, matched, at);
     return cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, input);
 }
 
@@ -5805,17 +5831,19 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
         pseudo->pending = 0;
     bool kept = own != kHashMissing && r->entries.data[own].style != nullptr;
     const CssComputedStyle* base = nullptr;
+    // The input that the pseudo-element's style cascades from, alike for its base style and its animated custom
+    // properties.
+    CssCascadeInput input{
+        .element = element,
+        .parent = parent,
+        .rootFont = w.rootFont,
+        .viewport = viewportOf(r),
+        .fresh = false,
+        .matched = nullptr,
+        .pseudo = cascadedPseudo(element, kind),
+    };
     if (restyle && generating) {
         PR_ASSERT(parent != nullptr);
-        CssCascadeInput input{
-            .element = element,
-            .parent = parent,
-            .rootFont = w.rootFont,
-            .viewport = viewportOf(r),
-            .fresh = false,
-            .matched = nullptr,
-            .pseudo = cascadedPseudo(element, kind),
-        };
         base = cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, input);
     } else if (!restyle && !suppressed && kept) {
         const CssPresentationEntry& entry = r->entries.data[own];
@@ -5870,7 +5898,14 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
         }
         entry.animated = cssAnimateHas(r, pseudo);
         if (entry.animated) {
-            pseudoStyle = cssAnimateApply(r, pseudo, base, false, environment);
+            CssAnimateContext context{parent, w.rootFont, viewportOf(r)};
+            const CssComputedStyle* animatedBase = base;
+            if (cssAnimateInvolvesCustom(r, pseudo))
+                animatedBase = cssAnimateCustom(r, pseudo, base, input, context);
+            else
+                cssComputedStyleRetain(base);
+            pseudoStyle = cssAnimateApply(r, pseudo, animatedBase, false, environment);
+            cssComputedStyleRelease(animatedBase);
         } else {
             pseudoStyle = base;
             cssComputedStyleRetain(pseudoStyle);
@@ -6040,8 +6075,11 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     bool customChanged = false;
     // The pseudo-elements that may generate a box, if a prefetch found them with the style.
     uint32_t generating = kGeneratingUnknown;
-    // An element that only its animations change keeps its custom properties.
+    // Whether the style that the element presents keeps its custom properties.
     bool sameCustom = true;
+    // Whether the base styles' custom properties compared, and how.
+    bool baseCompared = false;
+    bool sameBaseCustom = false;
     // Whether the restyle changed the element's counter properties or whether it is a list item, and whether it changed
     // the element's style containment, which scopes the counters of its subtree.
     bool countersChanged = false;
@@ -6063,11 +6101,9 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
             // What the element matched last decides its pseudo-elements, as it decides its style.
             if (!matches && cachedMatches(r, at) != nullptr && generating == kGeneratingUnknown)
                 generating = r->entries.data[at].generating;
-            // The style that an element presents has the custom properties of its base style, whatever its animations
-            // do. Comparing the custom properties of the base styles therefore says whether those that the element
-            // presents changed.
-            sameCustom = old != nullptr && cssCustomPropertiesEqual(oldBase->custom, base->custom);
-            if (old != nullptr && sameStyle(oldBase, base, sameCustom))
+            sameBaseCustom = old != nullptr && cssCustomPropertiesEqual(oldBase->custom, base->custom);
+            baseCompared = true;
+            if (old != nullptr && sameStyle(oldBase, base, sameBaseCustom))
                 ++r->accrued.elementsStyledUnchanged;
         } else {
             cssComputedStyleRetain(base);
@@ -6085,8 +6121,18 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         }
         entry.animated = cssAnimateHas(r, element);
         if (entry.animated) {
-            // A compositor runs the composited animations. The element's box keeps its base effects, as a layer.
-            style = cssAnimateApply(r, element, base, false, environment);
+            // The animations of custom properties apply in the cascade, under those of the longhands. A compositor runs
+            // the composited animations. The element's box keeps its base effects, as a layer.
+            const CssComputedStyle* animatedBase = base;
+            if (cssAnimateInvolvesCustom(r, element)) {
+                CssAnimateContext context{parentStyle, w.rootFont, viewportOf(r)};
+                CssCascadeInput input = cascadeInput(r, element, parentStyle, w.rootFont, false, cachedMatches(r, at));
+                animatedBase = cssAnimateCustom(r, element, base, input, context);
+            } else {
+                cssComputedStyleRetain(base);
+            }
+            style = cssAnimateApply(r, element, animatedBase, false, environment);
+            cssComputedStyleRelease(animatedBase);
             if (animate)
                 ++r->accrued.elementsAnimated;
         } else {
@@ -6104,6 +6150,11 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
             else
                 entry.direction = CssPresentationDirection_Ltr;
         }
+        // The custom properties presented are the base styles' unless animations gave them, which compared once.
+        if (baseCompared && old != nullptr && old->custom == oldBase->custom && style->custom == base->custom)
+            sameCustom = sameBaseCustom;
+        else
+            sameCustom = old != nullptr && cssCustomPropertiesEqual(old->custom, style->custom);
         change = changeOf(old, style, sameCustom);
         valuesChanged = style != old && (old == nullptr || !sameStyle(old, style, sameCustom));
         // A change to the custom properties restyles every descendant, because descendants inherit them.
@@ -6514,7 +6565,8 @@ bool snapsAsBorderWidth(PrCssProperty property) {
 
 // Writes the resolved value of the color `computed`, its used value, and returns true, or returns false if it is not a
 // color that resolves: a keyword, currentcolor included, resolves to sRGB, written with rgb(), and a function that
-// reads the element resolves in its own space (cssom-1/#resolved-values).
+// reads the element resolves in its own space, written as a legacy color if it is one (cssColorsAreLegacy)
+// (cssom-1/#resolved-values).
 bool writeResolvedColor(PrTextBuffer* out, CssValueRun computed, const CssColorContext& context) {
     CssColor color{};
     bool resolvable = computed.count != 0 && (computed.values[0].kind == PrCssValueKind_Keyword ||
@@ -6526,63 +6578,55 @@ bool writeResolvedColor(PrTextBuffer* out, CssValueRun computed, const CssColorC
         PrColor srgb = cssColorToSrgb(color);
         auto channel = [](float c) { return uint8_t(prF32Clamp(c, 0, 1) * 255 + 0.5f); };
         cssValuePoolAddColor(&pool, PrColor8{channel(srgb.r), channel(srgb.g), channel(srgb.b), channel(srgb.a)});
+    } else if (cssColorsAreLegacy(computed.values, 0, computed.count,
+            cssUsesDarkScheme(context.style, context.environment), CssLegacyMissing_Modern)) {
+        cssValuePoolAddLegacyColor(&pool, color, 0);
     } else {
-        cssValuePoolAddColorComponents(&pool, color);
+        cssValuePoolAddColorComponents(&pool, color, 0);
     }
     cssSerializeValues(out, cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count}));
     cssValuePoolReset(&pool);
     return true;
 }
 
-// Returns the index of the text node of the URL that the value at `index` of `run` names: a url token, or the string of
-// url() or src(). Returns kArrayMissing for any other value.
-uint32_t urlTextAt(CssValueRun run, uint32_t index) {
-    const CssValueNode* value = &run.values[index];
-    if (value->kind == PrCssValueKind_Url)
-        return index;
-    bool function = value->kind == PrCssValueKind_Function &&
-        (cssValueKeyword(value) == PrCssKeyword_Url || cssValueKeyword(value) == PrCssKeyword_Src);
-    if (function && value->next > 1 && value[1].kind == PrCssValueKind_String)
-        return index + 1;
-    return kArrayMissing;
+// Returns the document's base URL, which the engine resolves every URL of a style against
+// (css-values-4/#relative-urls), serialized. The caller resets the string.
+PrRawString documentBase(PrCssPresentation* r) {
+    PrUrl* base = domDocumentBaseUrl(r->document);
+    PrRawString href = prUrlSerialize(base, PrUrlSerialization_Whole);
+    prUrlDestroy(base);
+    return href;
 }
 
-// Serializes a computed value with each URL in it made absolute, against the document's base URL, which the engine
-// resolves every URL of a style against (css-values-4/#relative-urls). A URL of a fragment alone is a local URL and
-// stays as written (css-values-4/#local-urls), as does one that does not parse.
+// Serializes a computed value with each relative URL in it made absolute against the document's base URL. A URL of a
+// fragment alone is a local URL and stays as written (css-values-4/#local-urls), as does one that does not parse.
 void serializeAbsoluteUrls(PrTextBuffer* out, PrCssPresentation* r, CssValueRun computed) {
-    bool urls = false;
-    for (uint32_t i = 0; i < computed.count && !urls; ++i)
-        urls = urlTextAt(computed, i) != kArrayMissing;
-    if (!urls) {
+    if (!cssValueRunHasNonLocalUrl(computed)) {
         cssSerializeValues(out, computed);
         return;
     }
     CssValuePool pool{};
     CssValueSpan span = cssValuePoolAddRun(&pool, computed);
-    PrUrl* base = domDocumentBaseUrl(r->document);
-    for (uint32_t i = span.start; i < span.start + span.count; ++i) {
-        CssValueRun run = cssValuePoolRun(&pool, span);
-        uint32_t at = urlTextAt(run, i - span.start);
-        if (at == kArrayMissing)
-            continue;
-        PrStringView reference = cssValueText(run, &run.values[at]);
-        PrUrl* parsed = nullptr;
-        if (reference.size != 0 && reference.data[0] != '#' &&
-                prUrlCreate(reference, base, PrCharset_Utf8, &parsed) == PrStatus_Ok) {
-            PrRawString absolute = prUrlSerialize(parsed, PrUrlSerialization_Whole);
-            PrStringView view = prRawStringView(&absolute);
-            uint32_t start = cssValuePoolAddText(&pool, view);
-            CssValueNode& node = pool.values.data[span.start + at];
-            node.text.start = start;
-            node.text.length = uint32_t(view.size);
-            prRawStringReset(&absolute);
-        }
-        prUrlDestroy(parsed);
-    }
-    prUrlDestroy(base);
+    PrRawString base = documentBase(r);
+    cssValueResolveUrls(&pool, span, prRawStringView(&base));
+    prRawStringReset(&base);
     cssSerializeValues(out, cssValuePoolRun(&pool, span));
     cssValuePoolReset(&pool);
+}
+
+// Writes `value`, the computed value of the registered property `registration`, with each relative URL in it resolved
+// against the document's base URL.
+void writeAbsoluteRegistered(PrTextBuffer* out, PrCssPresentation* r, const CssRegistration* registration, PrStringView value) {
+    PrRawString href = documentBase(r);
+    CssParser parser;
+    cssParserInit(&parser);
+    CssFontUnits units = 0;
+    CssStyleContext context{};
+    if (cssRegistrationCompute(&parser, registration, value, prRawStringView(&href), context, 0, &units, out) ==
+            CssRegisteredValue_Invalid)
+        prTextBufferAppend(out, value);
+    cssParserReset(&parser);
+    prRawStringReset(&href);
 }
 
 // Serializes the resolved value of `property` (cssom-1/#resolved-values). For width and height, this is the used value
@@ -6925,7 +6969,9 @@ const CssComputedStyle* presentedStyle(PrCssPresentation* r, uint32_t at) {
         cssComputedStyleRetain(entry.style);
         return entry.style;
     }
-    const CssComputedStyle* base = entry.base != nullptr ? entry.base : entry.style;
+    const CssComputedStyle* base = cssAnimateCustomStyle(r, entry.node);
+    if (base == nullptr)
+        base = entry.base != nullptr ? entry.base : entry.style;
     return cssAnimateApply(r, entry.node, base, true, colorEnvironmentOf(r, r->headroom, nullptr));
 }
 
@@ -7645,7 +7691,10 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     // change for the walk. A change that makes a use stale is a change of the document, which the presentation has
     // heard.
     domUsesSync(r->document);
-    if (r->mediaStale && !r->restyleAll && cssRuleSetMediaChanged(&r->rules, r->document->media))
+    // A style whose if() tested a media feature that changed may change with it, as a rule whose media query does.
+    bool readsChanged = cssMediaReadsAny(r->mediaReads) &&
+        !cssMediaReadsAgree(r->mediaReads, r->mediaRead, *r->document->media);
+    if (r->mediaStale && !r->restyleAll && (readsChanged || cssRuleSetMediaChanged(&r->rules, r->document->media)))
         r->restyleAll = true;
     bool mediaChanged = r->mediaStale;
     r->mediaStale = false;
@@ -7704,6 +7753,8 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     bool all = r->restyleAll || (resized && r->readsViewport);
     if (all)
         r->readsViewport = false;
+    if (r->restyleAll)
+        r->mediaReads = CssMediaReads{};
     // The user agent's rules change only with the document's conditions and media, either of which restyles every
     // element. A change to the document's sheets files them again over the same user agent's rules.
     if (r->restyleAll || r->userAgentRules.generation == 0) {
@@ -7730,6 +7781,7 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     startThreads(r);
     for (uint32_t i = 0; i < r->threads.count; ++i)
         cssCascadeScratchForget(&r->threads.data[i].scratch);
+    cssSiblingCounterForget(&r->keyframeSiblings);
     queuedDirections(r, all);
     PrDomElement* root = domDocumentElement(r->document);
     if (root != nullptr) {
@@ -7766,17 +7818,16 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     // What the restyle styled can render, the animations pending since included.
     cssAnimateRendered(r);
     for (uint32_t i = 0; i < r->threads.count; ++i) {
-        const RawArray<CssStructureRead>& structure = r->threads.data[i].scratch.structure;
-        for (uint32_t k = 0; k < structure.count; ++k) {
-            uint32_t at = cssPresentationNodeEntry(r, structure.data[k].node);
-            if (at != kHashMissing)
-                r->entries.data[at].structure |= structure.data[k].flags;
-        }
+        cssPresentationReadStructure(r, r->threads.data[i].scratch.structure.span());
         r->readsViewport = r->readsViewport || r->threads.data[i].scratch.readsViewport;
+        r->countsSiblings = r->countsSiblings || r->threads.data[i].scratch.siblings.readStructure;
+        cssMediaReadsAdd(&r->mediaReads, r->threads.data[i].scratch.mediaReads);
         r->accrued.elementsStyledCached += r->threads.data[i].scratch.matchedHits;
         r->threads.data[i].scratch.matchedHits = 0;
         cssCascadeScratchForget(&r->threads.data[i].scratch);
     }
+    r->countsSiblings = r->countsSiblings || r->keyframeSiblings.readStructure;
+    cssSiblingCounterForget(&r->keyframeSiblings);
     // New content that was held back marked the elements that it waits under, and the next update visits them.
     r->holding = root != nullptr && root->pending != 0;
     if (r->holding)
@@ -8071,6 +8122,16 @@ void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec of
         scrollTree(r, link.node, offset, CssPresentationScrollBy_Document);
 }
 
+// Returns the extent of the document's viewport as its host now gives it, which may depend on another document's
+// layout: a frame's on its iframe's box. A host that gives none leaves the extent that the presentation last had.
+PrLayoutVec currentExtent(const PrCssPresentation* presentation) {
+    const DomDocumentHost* host = presentation->document->host;
+    PrVec2 viewport{};
+    if (host != nullptr && host->viewport != nullptr && host->viewport(host->context, &viewport))
+        return prLayoutVecFromPx(viewport);
+    return presentation->extent;
+}
+
 } // namespace
 
 void cssPresentationRuleChanged(PrCssPresentation* presentation, const CssRuleData* rule) {
@@ -8093,6 +8154,14 @@ void cssPresentationRuleChanged(PrCssPresentation* presentation, const CssRuleDa
         addFeatures(presentation, root, features);
     }
     features.reset();
+}
+
+void cssPresentationReadStructure(PrCssPresentation* presentation, Span<const CssStructureRead> reads) {
+    for (const CssStructureRead& read : reads) {
+        uint32_t at = cssPresentationNodeEntry(presentation, read.node);
+        if (at != kHashMissing)
+            presentation->entries.data[at].structure |= read.flags;
+    }
 }
 
 void cssPresentationResourceLoaded(PrCssPresentation* presentation) {
@@ -8187,11 +8256,13 @@ void cssPresentationAttributeChanged(PrCssPresentation* presentation, PrDomEleme
     }
     if (!html)
         return;
-    // A style that reads attributes through attr() restyles its element: the element's inline style, or a rule whose
-    // attr() takes its name from another function.
+    // A style that reads attributes through attr() restyles its element: the element's inline style, a rule whose
+    // attr() takes its name from another function, or one whose attr() substitutes an attribute's value that holds an
+    // attr() in turn.
     const CssElementStyle* style = element->style;
     if (presentation->rules.reads.attributes ||
-            (style != nullptr && style->inlineStyle != nullptr && cssBlockReadsAttributes(&style->inlineStyle->block))) {
+            (style != nullptr && style->inlineStyle != nullptr && cssBlockReadsAttributes(&style->inlineStyle->block)) ||
+            (presentation->rules.reads.nestedAttributes && cssElementNestsAttr(element))) {
         presentation->changed = true;
         mark(element, DomStyleFlag_Self);
     }
@@ -8365,11 +8436,7 @@ void cssPresentationFlush(PrCssPresentation* presentation) {
         host->updatePresentation(host->context);
         return;
     }
-    PrVec2 viewport{};
-    PrLayoutVec extent = presentation->extent;
-    if (host != nullptr && host->viewport != nullptr && host->viewport(host->context, &viewport))
-        extent = prLayoutVecFromPx(viewport);
-    prCssPresentationUpdate(presentation, extent);
+    prCssPresentationUpdate(presentation, currentExtent(presentation));
 }
 
 void cssPresentationRememberSizes(PrCssPresentation* presentation) {
@@ -9023,14 +9090,22 @@ bool cssPresentationStyledValue(PrCssPresentation* presentation, const PrDomElem
 
 bool cssPresentationComputedCustomValue(PrCssPresentation* presentation, const PrDomElement* element, CssPseudo pseudo,
         PrStringView name, PrTextBuffer* out) {
-    restyle(presentation, presentation->extent, RestyleReach_All);
+    // A custom property reads no layout, but its value may read the viewport and the media environment.
+    restyle(presentation, currentExtent(presentation), RestyleReach_All);
     uint32_t at = cssPresentationNodeEntry(presentation, element);
     if (at == kHashMissing || presentation->entries.data[at].style == nullptr)
         return true;
     const CssComputedStyle* style = targetStyle(presentation, at, pseudo);
     PrStringView value{};
-    if (cssCustomValue(style->custom, name, &value))
-        prTextBufferAppend(out, value);
+    if (cssCustomValue(style->custom, name, &value)) {
+        // A registered URL that its sheet left relative is made absolute against the document's base URL, as for a
+        // longhand (serializeAbsoluteUrls). A computed value computes to itself, so only its URLs change.
+        const CssRegistration* registration = cssRegistryFind(&presentation->rules.registry, name, cssCustomHash(name));
+        if (registration != nullptr && cssRegistrationHasUrl(registration) && prStringContains(value, "url("))
+            writeAbsoluteRegistered(out, presentation, registration, value);
+        else
+            prTextBufferAppend(out, value);
+    }
     cssComputedStyleRelease(style);
     return true;
 }

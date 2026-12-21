@@ -50,7 +50,11 @@ TEST_CASE("a transform list parses to its matrix, and a relative length does not
     PrDomMatrix matrix = prDomMatrixIdentity();
     CHECK(prCssMatrixFromString("translate(1em)", &matrix) == PrStatus_Syntax);
     CHECK(prCssMatrixFromString("nonsense", &matrix) == PrStatus_Syntax);
+    // A matrix has no element for a value to read, but a fixed random function reads none.
+    CHECK(prCssMatrixFromString("translate(calc(sibling-index() * 1px))", &matrix) == PrStatus_Syntax);
+    CHECK(prCssMatrixFromString("translate(random(1px, 2px))", &matrix) == PrStatus_Syntax);
     CHECK(prDomMatrixIsIdentity(&matrix));
+    CHECK(text(parsed("translate(random(fixed 0.5, 0px, 10px))")) == "matrix(1, 0, 0, 1, 5, 0)");
 }
 
 TEST_CASE("operations set is2D as the DOMMatrix methods do") {

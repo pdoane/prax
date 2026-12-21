@@ -27,6 +27,7 @@
 #include "css/src/css_color_value.h"
 #include "css/src/css_match.h"
 #include "css/src/css_math.h"
+#include "css/src/css_parse.h"
 #include "css/src/css_path.h"
 #include "css/src/css_rule.h"
 #include "css/src/css_shape.h"
@@ -61,8 +62,12 @@ bool isLength(const CssValueNode* value) {
     return value->kind == PrCssValueKind_Dimension && cssUnitCategory(value->unit) == CssUnitCategory_Length;
 }
 
-// Returns `value` clamped to `range`.
+// Returns `value`, the result of a top-level calculation, clamped to `range`. NaN is censored to 0, and an infinity
+// clamped to the largest finite value of its sign that the engine holds, a float's (css-values-4/#calc-ieee).
 double clampTo(const CssGrammarRange& range, double value) {
+    if (prF64IsNan(value))
+        return 0;
+    value = prF64Clamp(value, -double(kPrF32Max), double(kPrF32Max));
     if ((range.flags & CssGrammarRangeFlag_MinUnbounded) == 0)
         value = prF64Max(value, range.min);
     if ((range.flags & CssGrammarRangeFlag_MaxUnbounded) == 0)
@@ -94,10 +99,9 @@ void addAbsoluteRange(CssValuePool* pool, CssValueRun run, uint32_t begin, uint3
                 }
             }
             // Simplify the calculation again with its lengths in px, so that a function such as sign(1em - 20px)
-            // resolves. A calculation of lengths that resolves to a number or a percentage folds into that value
-            // (css-values-4/#calc-computed-value). A calculation of numbers alone keeps its parsed form, because a
-            // property that takes an <integer> rounds it when it reads it. A calculation of a percentage alone folds
-            // into the percentage (css-values-4/#calc-serialize).
+            // resolves. A calculation that resolves to a number folds into it, rounded for an <integer>, and one of
+            // lengths that resolves to a percentage folds into that (css-values-4/#calc-computed-value). A calculation
+            // of a percentage alone folds into the percentage (css-values-4/#calc-serialize).
             CssValuePool simplified{};
             CssMathScratch math{};
             uint32_t first = cssValuePoolAddRun(&simplified, cssValuePoolRun(&scratch, span)).start;
@@ -111,9 +115,24 @@ void addAbsoluteRange(CssValuePool* pool, CssValueRun run, uint32_t begin, uint3
             // A calculation that folds into one value is clamped to the range of its context
             // (css-values-4/#calc-range).
             const CssGrammarRange& range = kCssGrammarRanges[cssValueMathRange(value)];
-            if (resolved && cssMathTo(folded, 0, PrCssUnit_Px, &px))
+            // A calculation of another dimension, such as a time or an angle, folds into its canonical unit, lengths in
+            // it too, as in calc(1s * sign(1em - 16px)).
+            PrCssNumericType type{};
+            CssUnitCategory category = CssUnitCategory_Unknown;
+            if (resolved && cssMathType(folded, 0, &type))
+                category = cssMathCategory(type);
+            bool dimension = category == CssUnitCategory_Angle || category == CssUnitCategory_Time ||
+                category == CssUnitCategory_Frequency || category == CssUnitCategory_Resolution;
+            PrCssUnit canonical = cssUnitCanonical(category);
+            double amount = 0;
+            if (dimension && cssMathTo(folded, 0, canonical, &amount))
+                cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Dimension, canonical, clampTo(range, amount)));
+            else if (resolved && cssMathTo(folded, 0, PrCssUnit_Px, &px))
                 cssValuePoolAdd(pool, pxValue(clampTo(range, px)));
-            else if (resolved && lengths && cssMathTo(folded, 0, PrCssUnit_Number, &number))
+            else if (resolved && cssValueMathInteger(value) && cssMathTo(folded, 0, PrCssUnit_Number, &number))
+                cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Integer, PrCssUnit_Number,
+                    clampTo(range, cssIntegerOf(number))));
+            else if (resolved && cssMathTo(folded, 0, PrCssUnit_Number, &number))
                 cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, clampTo(range, number)));
             else if (resolved && lengths && cssMathTo(folded, 0, PrCssUnit_Percent, &percent))
                 cssValuePoolAdd(pool,
@@ -133,6 +152,19 @@ void addAbsoluteRange(CssValuePool* pool, CssValueRun run, uint32_t begin, uint3
         double px = 0;
         if (isLength(value) && cssAbsoluteLength(value->number, value->unit, context, &px)) {
             cssValuePoolAdd(pool, pxValue(px));
+            ++i;
+            continue;
+        }
+        // Another dimension, such as an angle or a time, computes to its canonical unit.
+        CssUnitCategory category = CssUnitCategory_Unknown;
+        if (value->kind == PrCssValueKind_Dimension)
+            category = cssUnitCategory(value->unit);
+        if ((category == CssUnitCategory_Angle || category == CssUnitCategory_Time ||
+                category == CssUnitCategory_Frequency || category == CssUnitCategory_Resolution) &&
+                cssUnitScale(value->unit) != 0) {
+            PrCssUnit canonical = cssUnitCanonical(category);
+            cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Dimension, canonical,
+                cssUnitToCanonical(value->number, value->unit)));
             ++i;
             continue;
         }
@@ -172,8 +204,9 @@ double computeFontSize(CssValueRun run, const CssStyleContext& context) {
     }
     CssValuePool pool{};
     addAbsolute(&pool, run, context);
+    CssValueRun absolute = cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count});
     double px = parent;
-    if (!cssResolveLength(cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count}), 0, parent, &px))
+    if (!cssMathToPx(absolute, 0, parent, &px) && !cssResolveLength(absolute, 0, parent, &px))
         px = parent;
     cssValuePoolReset(&pool);
     return prF64Max(0, px);
@@ -211,30 +244,28 @@ float computeFontWeight(CssValueRun run, const CssStyleContext& context) {
     return parent;
 }
 
-// Returns the computed integer of a z-index other than auto (css-position-3/#stacking). A calculation is rounded to the
-// nearest integer, with a tie rounded toward positive infinity (css-values-4/#calc-type-checking). A value outside the
-// range of 32 bits is clamped into it (css-values-4/#numeric-ranges).
+// Returns the computed integer of a z-index other than auto (css-position-3/#stacking): a calculation's, as
+// cssIntegerOf gives it.
 double computeZIndex(CssValueRun specified) {
     double number = 0;
     if (specified.count != 0 && specified.values[0].kind == PrCssValueKind_Math)
         cssMathTo(specified, 0, PrCssUnit_Number, &number);
     else if (specified.count != 0)
         number = specified.values[0].number;
-    if (prF64IsNan(number))
-        return 0;
-    return prF64Min(prF64Max(prF64Floor(number + 0.5), double(INT32_MIN)), double(INT32_MAX));
+    return cssIntegerOf(number);
 }
 
 // Appends the computed line height (css-inline-3/#line-height-property). normal computes to itself. A number, or a
 // calculation of numbers, computes to the number. A length or percentage, or a calculation of them, computes to the
 // length, and a percentage is relative to the element's own font size. Numbers and lengths are clamped to zero
-// (css-values-4/#calc-range).
+// (css-values-4/#calc-range), and a calculation's number as clampTo clamps it (css-values-4/#calc-ieee).
 void computeLineHeight(CssValuePool* pool, CssValueRun specified, const CssStyleContext& context) {
     const CssValueNode& value = specified.values[0];
     double number = value.number;
     if (value.kind == PrCssValueKind_Number || value.kind == PrCssValueKind_Integer ||
             (value.kind == PrCssValueKind_Math && cssMathTo(specified, 0, PrCssUnit_Number, &number))) {
-        cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, prF64Max(0, number)));
+        CssGrammarRange nonNegative{.min = 0, .flags = CssGrammarRangeFlag_MaxUnbounded};
+        cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, clampTo(nonNegative, number)));
         return;
     }
     if (value.kind == PrCssValueKind_Keyword) {
@@ -244,7 +275,8 @@ void computeLineHeight(CssValuePool* pool, CssValueRun specified, const CssStyle
     CssValuePool absolute{};
     addAbsolute(&absolute, specified, context);
     double px = 0;
-    if (cssResolveLength(cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count}), 0, context.font.em, &px))
+    CssValueRun length = cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count});
+    if (cssMathToPx(length, 0, context.font.em, &px) || cssResolveLength(length, 0, context.font.em, &px))
         cssValuePoolAdd(pool, pxValue(prF64Max(0, px)));
     else
         cssValuePoolAddRun(pool, cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count}));
@@ -625,8 +657,11 @@ CssCustomRow entryRow(const CssCustomProperties* set, const CssCustomEntry& entr
     row.hash = entry.hash;
     row.name = entryName(set, entry);
     row.invalid = entry.valueSize == kCssCustomInvalid;
-    if (!row.invalid)
+    if (!row.invalid) {
         row.value = PrStringView{set->text + entry.value, entry.valueSize};
+        row.traits = CssCustomTraits(entry.traits);
+    }
+    row.resets = entry.resets != 0;
     return row;
 }
 
@@ -636,9 +671,9 @@ constexpr uint64_t kCustomContentsMix = 0x9e3779b97f4a7c15ull;
 
 // Returns the hash that a valid entry adds to its set's contents. The hash is even, so that a sum of hashes leaves the
 // low bit free to mark the sum as computed.
-uint64_t entryContents(uint32_t hash, PrStringView value) {
-    uint64_t seed = kCustomContentsSeed ^ (uint64_t(hash) * kCustomContentsMix);
-    return prHashBytes(value.data, value.size, seed) & ~uint64_t(1);
+uint64_t entryContents(const CssCustomRow& row) {
+    uint64_t seed = kCustomContentsSeed ^ (uint64_t(row.hash) * kCustomContentsMix) ^ uint64_t(row.traits);
+    return prHashBytes(row.value.data, row.value.size, seed) & ~uint64_t(1);
 }
 
 // Returns the index of the set's own entry named `name` with hash `hash`, or kHashMissing if there is none.
@@ -662,8 +697,9 @@ bool sameRows(const CssCustomProperties* set, const CssCustomRow* PR_NULLABLE ro
         return false;
     for (uint32_t i = 0; i < count; ++i) {
         CssCustomRow own = entryRow(set, set->entries[i]);
-        if (own.hash != rows[i].hash || own.invalid != rows[i].invalid || own.name != rows[i].name ||
-                (!own.invalid && own.value != rows[i].value))
+        if (own.hash != rows[i].hash || own.invalid != rows[i].invalid || own.resets != rows[i].resets ||
+                own.name != rows[i].name ||
+                (!own.invalid && (own.value != rows[i].value || own.traits != rows[i].traits)))
             return false;
     }
     return true;
@@ -685,10 +721,10 @@ uint64_t contentsOf(const CssCustomProperties* PR_NULLABLE set) {
         if (base != nullptr) {
             uint32_t hidden = findEntry(base, entry.hash, entryName(set, entry));
             if (hidden != kHashMissing && base->entries[hidden].valueSize != kCssCustomInvalid)
-                contents -= entryContents(entry.hash, entryRow(base, base->entries[hidden]).value);
+                contents -= entryContents(entryRow(base, base->entries[hidden]));
         }
         if (entry.valueSize != kCssCustomInvalid)
-            contents += entryContents(entry.hash, entryRow(set, entry).value);
+            contents += entryContents(entryRow(set, entry));
     }
     contents |= 1;
     set->contents.storeRelaxed(contents);
@@ -707,8 +743,8 @@ Layers layersOf(const CssCustomProperties* PR_NULLABLE set) {
     return Layers{set, set->base};
 }
 
-// Looks up `name` in the own entries, then the base. Returns false if neither holds a valid value.
-bool layeredValue(const Layers& layers, uint32_t hash, PrStringView name, PrStringView* out) {
+// Looks up `name` in the own entries, then the base, with its traits. Returns false if neither holds a valid value.
+bool layeredValue(const Layers& layers, uint32_t hash, PrStringView name, PrStringView* out, CssCustomTraits* traits) {
     if (layers.own != nullptr) {
         uint32_t at = findEntry(layers.own, hash, name);
         if (at != kHashMissing) {
@@ -716,10 +752,11 @@ bool layeredValue(const Layers& layers, uint32_t hash, PrStringView name, PrStri
             if (entry.valueSize == kCssCustomInvalid)
                 return false;
             *out = PrStringView{layers.own->text + entry.value, entry.valueSize};
+            *traits = CssCustomTraits(entry.traits);
             return true;
         }
     }
-    return layers.base != nullptr && cssCustomValue(layers.base, name, out);
+    return layers.base != nullptr && cssCustomValue(layers.base, name, out, traits);
 }
 
 // Returns true if every name in the own entries of `of` has the same value in both sets.
@@ -729,9 +766,11 @@ bool ownEntriesAgree(const Layers& of, const Layers& with) {
         PrStringView name = entryName(of.own, entry);
         PrStringView x{};
         PrStringView y{};
-        bool hasX = layeredValue(of, entry.hash, name, &x);
-        bool hasY = layeredValue(with, entry.hash, name, &y);
-        if (hasX != hasY || (hasX && x != y))
+        CssCustomTraits traitsX = 0;
+        CssCustomTraits traitsY = 0;
+        bool hasX = layeredValue(of, entry.hash, name, &x, &traitsX);
+        bool hasY = layeredValue(with, entry.hash, name, &y, &traitsY);
+        if (hasX != hasY || (hasX && (x != y || traitsX != traitsY)))
             return false;
     }
     return true;
@@ -745,7 +784,7 @@ bool sameOwnEntries(const Layers& x, const Layers& y) {
     for (uint32_t i = 0; i < x.own->count; ++i) {
         CssCustomRow p = entryRow(x.own, x.own->entries[i]);
         CssCustomRow q = entryRow(y.own, y.own->entries[i]);
-        if (p.hash != q.hash || p.invalid != q.invalid || p.name != q.name || p.value != q.value)
+        if (p.hash != q.hash || p.invalid != q.invalid || p.name != q.name || p.value != q.value || p.traits != q.traits)
             return false;
     }
     return true;
@@ -1019,7 +1058,7 @@ PrColor toSrgb(const CssColor& color) {
     return PrColor{float(rgb[0]), float(rgb[1]), float(rgb[2]), prF32Clamp(float(alpha), 0, 1)};
 }
 
-bool resolveColorValue(CssValueRun run, uint32_t index, const CssColorContext& in, CssColor* out);
+bool resolveColorValue(CssValueRun run, uint32_t index, const CssColorContext& in, CssColor* out, bool combining = false);
 
 // Returns the value of a color channel written at `at` in the units that `syntax` reads, or false if it is not a
 // number, percentage, angle or calculation of them. `none` is missing. A calculation reads the relative color's
@@ -1054,11 +1093,12 @@ bool channelOf(CssValueRun run, uint32_t at, const CssColorChannelSyntax& syntax
     }
     if (node->kind != PrCssValueKind_Math)
         return false;
-    // A calculation: its component keywords become their numbers, in a copy of it.
-    RawArray<CssValueNode> copy;
-    copy.append(node, node->next);
-    for (uint32_t i = 0; i < copy.count; ++i) {
-        CssValueNode& v = copy.data[i];
+    // A calculation: its component keywords become their numbers, in a copy of it, which simplifies again so that a
+    // math function over them, such as max(), resolves.
+    CssValuePool copy{};
+    cssValuePoolAddRun(&copy, cssValueSubtree(run, at));
+    for (uint32_t i = 0; i < copy.values.count; ++i) {
+        CssValueNode& v = copy.values.data[i];
         if (v.kind != PrCssValueKind_Keyword || names == nullptr)
             continue;
         for (uint32_t k = 0; k < 4; ++k) {
@@ -1068,7 +1108,11 @@ bool channelOf(CssValueRun run, uint32_t at, const CssColorChannelSyntax& syntax
             }
         }
     }
-    CssValueRun calculation{copy.data, copy.count, run.text};
+    CssMathScratch math{};
+    CssMathSlot slot{.category = CssUnitCategory_Unknown, .percentages = CssUnitCategory_Percent};
+    cssMathAdopt(&copy, 0, slot, &math);
+    cssMathScratchReset(&math);
+    CssValueRun calculation = cssValuePoolRun(&copy, CssValueSpan{0, copy.values.count});
     double number = 0;
     CssValueNode result{};
     bool ok = false;
@@ -1082,20 +1126,22 @@ bool channelOf(CssValueRun run, uint32_t at, const CssColorChannelSyntax& syntax
         result = cssNumberValue(PrCssValueKind_Dimension, PrCssUnit_Deg, number);
         ok = true;
     }
-    copy.reset();
+    cssValuePoolReset(&copy);
     if (ok)
         *value = cssColorChannelValue(&result, syntax);
     return ok;
 }
 
-// Resolves a color written with its components (css-color-4/#color-syntax).
-CssColor colorOfChannels(CssValueRun run, uint32_t index) {
+// Resolves a color written with its components (css-color-4/#color-syntax). If `combining`, a color that an animation
+// combined keeps its range (cssColorChannelRange).
+CssColor colorOfChannels(CssValueRun run, uint32_t index, bool combining) {
     CssColorChannels channels = cssColorChannelsFromValue(run, index);
     CssColor color{channels.space, {}, 1, 0};
     for (uint32_t i = 0; i < 4; ++i) {
         double value = 0;
         bool missing = false;
-        if (!channelOf(run, channels.at[i], *channels.meaning[i], nullptr, nullptr, &value, &missing))
+        CssColorChannelSyntax syntax = combining ? cssColorChannelRange(channels, i) : *channels.meaning[i];
+        if (!channelOf(run, channels.at[i], syntax, nullptr, nullptr, &value, &missing))
             value = 0;
         if (missing)
             color.missing |= 1u << i;
@@ -1311,12 +1357,12 @@ double relativeLuminance(PrColor color) {
     return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
 }
 
-bool resolveColorValue(CssValueRun run, uint32_t index, const CssColorContext& in, CssColor* out) {
+bool resolveColorValue(CssValueRun run, uint32_t index, const CssColorContext& in, CssColor* out, bool combining) {
     if (index >= run.count)
         return false;
     const CssValueNode* value = &run.values[index];
     if (value->kind == PrCssValueKind_Color) {
-        *out = colorOfChannels(run, index);
+        *out = colorOfChannels(run, index, combining);
         return true;
     }
     if (value->kind == PrCssValueKind_Keyword) {
@@ -1812,41 +1858,320 @@ void computeSvgLengths(CssValuePool* pool, PrCssProperty property, CssValueRun s
     cssValuePoolReset(&absolute);
 }
 
-// Returns true if `specified` is a value of a property that takes <image> values, and an item of it is filter()
-// (filter-effects-1/#FilterCSSImageValue).
-bool hasFilterImage(PrCssProperty property, CssValueRun specified) {
-    bool images = property == PrCssProperty_BackgroundImage || property == PrCssProperty_MaskImage ||
-        property == PrCssProperty_ListStyleImage || property == PrCssProperty_BorderImageSource ||
-        property == PrCssProperty_MaskBorderSource || property == PrCssProperty_Content ||
-        property == PrCssProperty_ShapeOutside;
-    for (uint32_t i = 0; images && i < specified.count; i += specified.values[i].next) {
-        if (cssValueIsFunction(&specified.values[i], PrCssKeyword_Filter))
+void computeColor(CssValuePool* pool, CssValueRun specified, const CssStyleContext& context, bool color);
+
+// Returns true if `name` is a function that is an <image> (css-images-4/#image-values), or one that takes images or
+// colors as an image's colors.
+bool isImageFunction(PrCssKeyword name) {
+    switch (name) {
+        case PrCssKeyword_LinearGradient:
+        case PrCssKeyword_RepeatingLinearGradient:
+        case PrCssKeyword_RadialGradient:
+        case PrCssKeyword_RepeatingRadialGradient:
+        case PrCssKeyword_ConicGradient:
+        case PrCssKeyword_RepeatingConicGradient:
+        case PrCssKeyword_Image:
+        case PrCssKeyword_ImageSet:
+        case PrCssKeyword_CrossFade:
+        case PrCssKeyword_LightDark:
+        case PrCssKeyword_Filter:
             return true;
+        default:
+            return false;
     }
-    return false;
 }
 
-// Adds the computed value of a value that holds images. A filter() takes its input's computed value and its filter
-// list's (filter-effects-1/#FilterCSSImageValue), and anything else takes its lengths absolute.
-void computeImages(CssValuePool* pool, CssValueRun specified, const CssStyleContext& context) {
-    for (uint32_t i = 0; i < specified.count; i += specified.values[i].next) {
-        const CssValueNode* value = &specified.values[i];
-        CssValueRun item = cssValueSubtree(specified, i);
-        if (!cssValueIsFunction(value, PrCssKeyword_Filter)) {
-            addAbsolute(pool, item, context);
+// Returns true if `item`, an argument of an image function, is a <color>: a color, a color function, or a keyword that
+// names a color. light-dark() is a color if its first argument is one, and otherwise the image form that picks one of
+// two images (css-color-5/#light-dark).
+bool isImageColor(CssValueRun item, const CssStyleContext& context) {
+    const CssValueNode* node = item.values;
+    if (node->kind == PrCssValueKind_Color)
+        return true;
+    if (node->kind == PrCssValueKind_Function) {
+        PrCssKeyword name = cssValueKeyword(node);
+        if (name == PrCssKeyword_LightDark)
+            return item.count > 1 && isImageColor(cssValueSubtree(item, 1), context);
+        return cssIsColorFunction(name) || cssColorSpaceFromKeyword(name) != PrColorSpace_Count;
+    }
+    PrColor color{};
+    return node->kind == PrCssValueKind_Keyword &&
+        cssResolveColor(item, 0, CssColorContext{.current = context.parentColor}, &color);
+}
+
+void computeImage(CssValuePool* pool, CssValueRun item, const CssStyleContext& context);
+
+// Returns true if `name` is a gradient function (css-images-4/#gradients).
+bool isGradientFunction(PrCssKeyword name) {
+    switch (name) {
+        case PrCssKeyword_LinearGradient:
+        case PrCssKeyword_RepeatingLinearGradient:
+        case PrCssKeyword_RadialGradient:
+        case PrCssKeyword_RepeatingRadialGradient:
+        case PrCssKeyword_ConicGradient:
+        case PrCssKeyword_RepeatingConicGradient:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Adds the computed value of the value at `index` of `run`, an argument of the image function `function`. A color
+// computes as a color property's other than color does, an angle to degrees, and a resolution of image-set() to dppx
+// (css-images-4/#image-set-notation). An image computes as one does (computeImage), and anything else takes its lengths
+// absolute.
+void computeImageArgument(CssValuePool* pool, PrCssKeyword function, CssValueRun run, uint32_t index,
+        const CssStyleContext& context) {
+    const CssValueNode* value = &run.values[index];
+    CssValueRun item = cssValueSubtree(run, index);
+    CssUnitCategory category =
+        value->kind == PrCssValueKind_Dimension ? cssUnitCategory(value->unit) : CssUnitCategory_Unknown;
+    if (category == CssUnitCategory_Angle) {
+        cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Dimension, PrCssUnit_Deg,
+            cssUnitToCanonical(value->number, value->unit)));
+    } else if (category == CssUnitCategory_Resolution && function == PrCssKeyword_ImageSet) {
+        cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Dimension, PrCssUnit_Dppx,
+            cssUnitToCanonical(value->number, value->unit)));
+    } else if (isImageColor(item, context)) {
+        computeColor(pool, item, context, false);
+    } else {
+        computeImage(pool, item, context);
+    }
+}
+
+// Adds the computed value of a gradient's prelude, the values from `first` to `end` of `run`: its lengths absolute, a
+// radial gradient's size not negative (css-images-4/#radial-size), and its position computed as a <position> is, which
+// the computed value omits at the center, the default (css-images-4/#serialization).
+void computeGradientPrelude(CssValuePool* pool, PrCssKeyword function, CssValueRun run, uint32_t first, uint32_t end,
+        const CssStyleContext& context) {
+    bool radial = function == PrCssKeyword_RadialGradient || function == PrCssKeyword_RepeatingRadialGradient;
+    bool sized = radial;
+    for (uint32_t i = first; i < end;) {
+        const CssValueNode* value = &run.values[i];
+        if (cssValueIsKeyword(value, PrCssKeyword_In))
+            sized = false;
+        if (!cssValueIsKeyword(value, PrCssKeyword_At)) {
+            uint32_t at = pool->values.count;
+            computeImageArgument(pool, function, run, i, context);
+            CssValueNode* computed = &pool->values.data[at];
+            if (sized && computed->kind == PrCssValueKind_Dimension && computed->number < 0)
+                computed->number = 0;
+            i += value->next;
             continue;
         }
-        uint32_t at = cssValuePoolAdd(pool, *value);
+        // The position runs to the interpolation method.
+        sized = false;
+        uint32_t to = i + 1;
+        while (to < end && !cssValueIsKeyword(&run.values[to], PrCssKeyword_In))
+            to += run.values[to].next;
+        CssValuePool position{};
+        addPosition(&position, CssValueRun{run.values + i + 1, to - i - 1, run.text});
+        CssValuePool absolute{};
+        addAbsolute(&absolute, cssValuePoolRun(&position, CssValueSpan{0, position.values.count}), context);
+        auto half = [&](uint32_t k) {
+            const CssValueNode* axis = &absolute.values.data[k];
+            return axis->kind == PrCssValueKind_Percentage && axis->number == 50;
+        };
+        if (absolute.values.count != 2 || !half(0) || !half(1)) {
+            cssValuePoolAdd(pool, *value);
+            cssValuePoolAddRun(pool, cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count}));
+        }
+        cssValuePoolReset(&absolute);
+        cssValuePoolReset(&position);
+        i = to;
+    }
+}
+
+// Adds the computed value of the arguments of the image function `function`, from `first` to `end` of `run`, each as
+// computeImageArgument computes it. A gradient's prelude computes as computeGradientPrelude does, and is left out with
+// its comma if that leaves it empty. A color stop with two positions is two stops of its color
+// (css-images-4/#color-stop-syntax).
+void computeImageArguments(CssValuePool* pool, PrCssKeyword function, CssValueRun run, uint32_t first, uint32_t end,
+        const CssStyleContext& context) {
+    bool gradient = isGradientFunction(function);
+    // A gradient's items, between commas, are its prelude if its first item does not start with a color, and its color
+    // stops and hints.
+    for (uint32_t i = first, index = 0; i < end; ++index) {
+        uint32_t itemEnd = i;
+        while (itemEnd < end && !cssValueIsLiteral(&run.values[itemEnd], ','))
+            itemEnd += run.values[itemEnd].next;
+        uint32_t next = itemEnd < end ? itemEnd + 1 : itemEnd;
+        bool color = isImageColor(cssValueSubtree(run, i), context);
+        if (gradient && index == 0 && !color) {
+            uint32_t start = pool->values.count;
+            computeGradientPrelude(pool, function, run, i, itemEnd, context);
+            if (pool->values.count != start && itemEnd < end)
+                cssValuePoolAdd(pool, run.values[itemEnd]);
+            i = next;
+            continue;
+        }
+        uint32_t position = i + run.values[i].next;
+        uint32_t second = position < itemEnd ? position + run.values[position].next : itemEnd;
+        if (gradient && color && second < itemEnd) {
+            computeImageArgument(pool, function, run, i, context);
+            computeImageArgument(pool, function, run, position, context);
+            cssValuePoolAdd(pool, cssLiteralValue(','));
+            computeImageArgument(pool, function, run, i, context);
+            computeImageArgument(pool, function, run, second, context);
+        } else {
+            for (uint32_t k = i; k < itemEnd; k += run.values[k].next)
+                computeImageArgument(pool, function, run, k, context);
+        }
+        if (itemEnd < end)
+            cssValuePoolAdd(pool, run.values[itemEnd]);
+        i = next;
+    }
+}
+
+// Adds the computed value of `item`, an <image> or another value of a property that takes images. An image function
+// computes its arguments (computeImageArguments). A filter() takes its input's computed value and its filter list's
+// (filter-effects-1/#FilterCSSImageValue). Anything else takes its lengths absolute.
+void computeImage(CssValuePool* pool, CssValueRun item, const CssStyleContext& context) {
+    const CssValueNode* value = item.values;
+    PrCssKeyword name = value->kind == PrCssValueKind_Function ? cssValueKeyword(value) : PrCssKeyword_Count;
+    if (!isImageFunction(name)) {
+        addAbsolute(pool, item, context);
+        return;
+    }
+    uint32_t at = cssValuePoolAdd(pool, *value);
+    if (name == PrCssKeyword_Filter) {
         uint32_t comma = 1;
         while (comma < item.count && !cssValueIsLiteral(&item.values[comma], ','))
             comma += item.values[comma].next;
-        computeImages(pool, CssValueRun{item.values + 1, comma - 1, item.text}, context);
+        computeImage(pool, CssValueRun{item.values + 1, comma - 1, item.text}, context);
         if (comma < item.count) {
             cssValuePoolAdd(pool, item.values[comma]);
             computeFilter(pool, CssValueRun{item.values + comma + 1, item.count - comma - 1, item.text}, context);
         }
-        pool->values.data[at].next = pool->values.count - at;
+    } else {
+        computeImageArguments(pool, name, item, 1, item.count, context);
     }
+    pool->values.data[at].next = pool->values.count - at;
+}
+
+// Returns true if `specified` is a value of a property that takes <image> values, and holds images rather than the
+// basic shape that shape-outside may take instead (css-shapes-1/#shape-outside-property).
+bool holdsImages(PrCssProperty property, CssValueRun specified) {
+    if (property == PrCssProperty_ShapeOutside) {
+        const CssValueNode* value = specified.values;
+        return value->kind == PrCssValueKind_Url ||
+            (value->kind == PrCssValueKind_Function && isImageFunction(cssValueKeyword(value)));
+    }
+    return property == PrCssProperty_BackgroundImage || property == PrCssProperty_MaskImage ||
+        property == PrCssProperty_ListStyleImage || property == PrCssProperty_BorderImageSource ||
+        property == PrCssProperty_MaskBorderSource || property == PrCssProperty_Content ||
+        property == PrCssProperty_Cursor;
+}
+
+// Adds the computed value of a value of a property that takes images, item by item (computeImage).
+void computeImages(CssValuePool* pool, CssValueRun specified, const CssStyleContext& context) {
+    for (uint32_t i = 0; i < specified.count; i += specified.values[i].next)
+        computeImage(pool, cssValueSubtree(specified, i), context);
+}
+
+// Adds the computed value of a <color> (css-color-4/#resolving-color-values). A color function computes to the color it
+// resolves to, unless it reads what only the element where it is used decides: its color scheme, the display, or
+// currentcolor outside the color property (css-color-5/#resolving-mix, css-color-5/#resolving-rcs). A named color
+// computes to its sRGB value, and currentcolor to the parent's color in the color property, given by `color`.
+// currentcolor elsewhere stays a keyword, and so does a system color, which resolves in the element's color scheme. A
+// deprecated system color computes to the one that it names.
+void computeColor(CssValuePool* pool, CssValueRun specified, const CssStyleContext& context, bool color) {
+    PrCssKeyword keyword = cssValueRunKeyword(specified);
+    CssColorContext resolving{.current = context.parentColor};
+    if (keyword == PrCssKeyword_Count && specified.count != 0 && specified.values[0].kind == PrCssValueKind_Function &&
+            !readsElement(specified, color)) {
+        // A function that resolves to a legacy color, as contrast-color() does, computes to a legacy color.
+        // light-dark(), which reads the scheme, does not compute here.
+        CssColor resolved{};
+        if (!resolveColorValue(specified, 0, resolving, &resolved))
+            cssValuePoolAddRun(pool, specified);
+        else if (cssColorsAreLegacy(specified.values, 0, specified.count, false, CssLegacyMissing_Modern))
+            cssValuePoolAddLegacyColor(pool, resolved, 0);
+        else
+            cssValuePoolAddColorComponents(pool, resolved, 0);
+        return;
+    }
+    if (keyword == PrCssKeyword_Count || (keyword == PrCssKeyword_Currentcolor && !color) ||
+            cssIsCssWideKeyword(keyword)) {
+        addAbsolute(pool, specified, context);
+        return;
+    }
+    PrColor resolved{};
+    if (cssIsSystemColor(keyword))
+        cssValuePoolAdd(pool, cssKeywordValue(cssSystemColorComputed(keyword)));
+    else if (cssResolveColor(specified, 0, resolving, &resolved))
+        cssValuePoolAddColor(pool, prColor8FromColor(resolved));
+    else
+        cssValuePoolAddRun(pool, specified);
+}
+
+// Adds the computed value of a numeric value of the data type `type`, one value, with its lengths in px: a dimension in
+// the canonical unit of its type, and a calculation resolved to a number, a percentage or a dimension in the canonical
+// unit where it can be (css-values-4/#calc-computed-value). A <length-percentage> keeps a calculation that mixes
+// lengths and percentages.
+void computeNumeric(CssValuePool* pool, CssValueDef type, CssValueRun specified, const CssStyleContext& context) {
+    CssValuePool absolute{};
+    addAbsolute(&absolute, specified, context);
+    CssValueRun run = cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count});
+    const CssValueNode* value = run.count != 0 ? &run.values[0] : nullptr;
+    double number = 0;
+    bool math = value != nullptr && value->kind == PrCssValueKind_Math;
+    if (value == nullptr || value->next != run.count) {
+        cssValuePoolAddRun(pool, run);
+    } else if (type == CssValueDef_Number && math && cssMathTo(run, 0, PrCssUnit_Number, &number)) {
+        cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, number));
+    } else if (type == CssValueDef_Integer && (math || value->kind == PrCssValueKind_Number) &&
+            cssMathTo(run, 0, PrCssUnit_Number, &number)) {
+        cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Integer, PrCssUnit_Number, cssIntegerOf(number)));
+    } else if (type == CssValueDef_Percentage && math && cssMathTo(run, 0, PrCssUnit_Percent, &number)) {
+        cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Percentage, PrCssUnit_Number, number));
+    } else if (type == CssValueDef_Angle || type == CssValueDef_Time || type == CssValueDef_Resolution) {
+        CssUnitCategory category = CssUnitCategory_Resolution;
+        if (type == CssValueDef_Angle)
+            category = CssUnitCategory_Angle;
+        else if (type == CssValueDef_Time)
+            category = CssUnitCategory_Time;
+        PrCssUnit canonical = cssUnitCanonical(category);
+        if (cssMathTo(run, 0, canonical, &number))
+            cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Dimension, canonical, number));
+        else
+            cssValuePoolAddRun(pool, run);
+    } else {
+        cssValuePoolAddRun(pool, run);
+    }
+    cssValuePoolReset(&absolute);
+}
+
+// Adds a copy of `run`, whose lengths are absolute, with each calculation of a number or an angle folded into its value
+// (css-values-4/#calc-computed-value).
+void addFoldedRange(CssValuePool* pool, CssValueRun run, uint32_t begin, uint32_t end) {
+    for (uint32_t i = begin; i < end;) {
+        const CssValueNode* value = &run.values[i];
+        double number = 0;
+        if (value->kind == PrCssValueKind_Math && cssMathTo(run, i, PrCssUnit_Number, &number)) {
+            cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, number));
+        } else if (value->kind == PrCssValueKind_Math && cssMathTo(run, i, PrCssUnit_Deg, &number)) {
+            cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Dimension, PrCssUnit_Deg, number));
+        } else if (value->kind == PrCssValueKind_Math || value->next <= 1) {
+            cssValuePoolAddRun(pool, cssValueSubtree(run, i));
+        } else {
+            uint32_t at = pool->values.count;
+            cssValuePoolAddRun(pool, CssValueRun{value, 1, run.text});
+            addFoldedRange(pool, run, i + 1, i + value->next);
+            pool->values.data[at].next = pool->values.count - at;
+        }
+        i += value->next > 1 ? value->next : 1;
+    }
+}
+
+// Adds the computed value of a <transform-function> or a <transform-list> that is not a property's: the functions as
+// specified, with their lengths absolute and their calculations folded where they resolve
+// (css-properties-values-api-1/#calculation-of-computed-values).
+void computeTransformFunctions(CssValuePool* pool, CssValueRun specified, const CssStyleContext& context) {
+    CssValuePool absolute{};
+    addAbsolute(&absolute, specified, context);
+    addFoldedRange(pool, cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count}), 0, absolute.values.count);
+    cssValuePoolReset(&absolute);
 }
 
 // Adds the computed paint-order (SVG2/painting.html#PaintOrder) in its shortest form (cssPaintOrderForm).
@@ -1939,7 +2264,10 @@ void computePaint(CssValuePool* pool, CssValueRun specified, const CssStyleConte
             cssValuePoolAddColor(pool, prColor8FromColor(color));
         } else if (node->kind == PrCssValueKind_Function && !readsElement(value, false) &&
                 resolveColorValue(value, 0, CssColorContext{.current = context.parentColor}, &components)) {
-            cssValuePoolAddColorComponents(pool, components);
+            if (cssColorsAreLegacy(value.values, 0, value.count, false, CssLegacyMissing_Modern))
+                cssValuePoolAddLegacyColor(pool, components, 0);
+            else
+                cssValuePoolAddColorComponents(pool, components, 0);
         } else {
             cssValuePoolAddRun(pool, value);
         }
@@ -2109,9 +2437,14 @@ const CssCustomProperties* cssCustomPropertiesCreate(CssStyleTable* table, const
         const CssCustomRow* PR_NULLABLE rows, uint32_t count) {
     PR_ASSERT(base == nullptr || base->base == nullptr);
     uint64_t hash = kCustomKeySeed ^ uint64_t(uintptr_t(base));
+    bool resets = false;
     for (uint32_t i = 0; i < count; ++i) {
-        hash = prHashBytes(rows[i].name.data, rows[i].name.size, hash ^ rows[i].hash);
-        hash = rows[i].invalid ? hash * kCustomContentsMix : prHashBytes(rows[i].value.data, rows[i].value.size, hash);
+        resets = resets || rows[i].resets;
+        hash = prHashBytes(rows[i].name.data, rows[i].name.size, hash ^ rows[i].hash ^ uint32_t(rows[i].resets));
+        if (rows[i].invalid)
+            hash *= kCustomContentsMix;
+        else
+            hash = prHashBytes(rows[i].value.data, rows[i].value.size, hash ^ rows[i].traits);
     }
     uint32_t key = uint32_t(hash);
     CssCustomTablePart& part = table->customParts[key >> (32 - kCssStyleTablePartBits)];
@@ -2147,7 +2480,9 @@ const CssCustomProperties* cssCustomPropertiesCreate(CssStyleTable* table, const
         CssCustomEntry& entry = made->entries[i];
         entry.hash = row.hash;
         entry.name = at;
-        entry.nameSize = uint32_t(row.name.size);
+        entry.nameSize = uint32_t(row.name.size) & 0x1fffffffu;
+        entry.resets = row.resets ? 1 : 0;
+        entry.traits = row.invalid ? 0u : row.traits & 3u;
         if (row.name.size != 0)
             prMemCopy(made->text + at, row.name.data, row.name.size);
         at += entry.nameSize;
@@ -2160,6 +2495,7 @@ const CssCustomProperties* cssCustomPropertiesCreate(CssStyleTable* table, const
     }
     made->key = key;
     made->owner = table;
+    made->resets = resets;
     uint32_t slot = 0;
     if (part.free.count != 0) {
         slot = part.free.last();
@@ -2175,7 +2511,8 @@ const CssCustomProperties* cssCustomPropertiesCreate(CssStyleTable* table, const
     return made;
 }
 
-bool cssCustomValue(const CssCustomProperties* PR_NULLABLE custom, PrStringView name, PrStringView* out) {
+bool cssCustomValue(const CssCustomProperties* PR_NULLABLE custom, PrStringView name, PrStringView* out,
+        CssCustomTraits* PR_NULLABLE traits) {
     uint32_t hash = cssCustomHash(name);
     for (const CssCustomProperties* set = custom; set != nullptr; set = set->base) {
         uint32_t at = findEntry(set, hash, name);
@@ -2185,6 +2522,8 @@ bool cssCustomValue(const CssCustomProperties* PR_NULLABLE custom, PrStringView 
         if (entry.valueSize == kCssCustomInvalid)
             return false;
         *out = PrStringView{set->text + entry.value, entry.valueSize};
+        if (traits != nullptr)
+            *traits = CssCustomTraits(entry.traits);
         return true;
     }
     return false;
@@ -2210,7 +2549,7 @@ bool cssCustomPropertiesEqual(const CssCustomProperties* PR_NULLABLE a, const Cs
             return false;
         if (!more)
             return true;
-        if (m.hash != n.hash || m.name != n.name || m.value != n.value)
+        if (m.hash != n.hash || m.name != n.name || m.value != n.value || m.traits != n.traits)
             return false;
     }
 }
@@ -2563,29 +2902,8 @@ void cssStyleComputeValue(CssValuePool* pool, PrCssProperty property, CssValueRu
         addAbsolute(pool, specified, context);
         if (pool->values.count == start + 1)
             cssValuePoolAdd(pool, pool->values.data[start]);
-    } else if (cssIsColorProperty(property) && keyword == PrCssKeyword_Count && specified.count != 0 &&
-            specified.values[0].kind == PrCssValueKind_Function &&
-            !readsElement(specified, property == PrCssProperty_Color)) {
-        // A color function computes to the color it resolves to, unless it reads what only the element where it is used
-        // decides: its color scheme, the display, or outside the color property, currentcolor
-        // (css-color-5/#resolving-mix, css-color-5/#resolving-rcs).
-        CssColor color{};
-        if (resolveColorValue(specified, 0, CssColorContext{.current = context.parentColor}, &color))
-            cssValuePoolAddColorComponents(pool, color);
-        else
-            cssValuePoolAddRun(pool, specified);
-    } else if (cssIsColorProperty(property) && keyword != PrCssKeyword_Count &&
-            (keyword != PrCssKeyword_Currentcolor || property == PrCssProperty_Color)) {
-        // A named color computes to its sRGB value, and `color: currentcolor` to the parent's color
-        // (css-color-4/#resolving-color-values). currentcolor elsewhere stays a keyword, and so does a system color,
-        // which resolves in the element's color scheme. A deprecated system color computes to the one that it names.
-        PrColor color{};
-        if (cssIsSystemColor(keyword))
-            cssValuePoolAdd(pool, cssKeywordValue(cssSystemColorComputed(keyword)));
-        else if (cssResolveColor(specified, 0, CssColorContext{.current = context.parentColor}, &color))
-            cssValuePoolAddColor(pool, prColor8FromColor(color));
-        else
-            cssValuePoolAddRun(pool, specified);
+    } else if (cssIsColorProperty(property)) {
+        computeColor(pool, specified, context, property == PrCssProperty_Color);
     } else if (property == PrCssProperty_ZIndex && keyword == PrCssKeyword_Count) {
         cssValuePoolAdd(pool, cssNumberValue(PrCssValueKind_Integer, PrCssUnit_Number, computeZIndex(specified)));
     } else if (isOpacity(property)) {
@@ -2607,7 +2925,7 @@ void cssStyleComputeValue(CssValuePool* pool, PrCssProperty property, CssValueRu
     } else if ((property == PrCssProperty_Filter || property == PrCssProperty_BackdropFilter) &&
             keyword == PrCssKeyword_Count) {
         computeFilter(pool, specified, context);
-    } else if (keyword == PrCssKeyword_Count && hasFilterImage(property, specified)) {
+    } else if (keyword == PrCssKeyword_Count && holdsImages(property, specified)) {
         computeImages(pool, specified, context);
     } else if (property == PrCssProperty_FontSizeAdjust && keyword != PrCssKeyword_None) {
         computeFontSizeAdjust(pool, specified, context);
@@ -2643,6 +2961,21 @@ void cssStyleComputeValue(CssValuePool* pool, PrCssProperty property, CssValueRu
         addAbsolute(&absolute, specified, context);
         computeFontVariationSettings(pool, cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count}));
         cssValuePoolReset(&absolute);
+    } else if (property == PrCssProperty_Scale && keyword == PrCssKeyword_Count) {
+        // Each factor computes to a number: a percentage to its fraction (css-transforms-2/#propdef-scale). A
+        // calculation that does not resolve yet keeps its form.
+        uint32_t start = pool->values.count;
+        addAbsolute(pool, specified, context);
+        for (uint32_t i = start; i < pool->values.count; i += pool->values.data[i].next) {
+            CssValueNode& factor = pool->values.data[i];
+            if (factor.kind == PrCssValueKind_Percentage)
+                factor = cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, factor.number / 100);
+        }
+    } else if (property == PrCssProperty_Rotate && keyword == PrCssKeyword_Count) {
+        // An axis that calculations give computes to numbers, which fold as written ones do.
+        uint32_t start = pool->values.count;
+        addAbsolute(pool, specified, context);
+        cssFoldRotate(pool, start);
     } else if (property == PrCssProperty_D && keyword == PrCssKeyword_Count) {
         // A path computes in absolute coordinates, so that paths of the same commands written relatively and absolutely
         // are of one shape, which interpolates (SVG2/paths.html#PathDataAnimation).
@@ -2656,6 +2989,53 @@ void cssStyleComputeInitial(CssValuePool* pool, PrCssProperty property, const Cs
     CssValuePool parsed{};
     cssStyleComputeValue(pool, property, initialOf(&parsed, property), context);
     cssValuePoolReset(&parsed);
+}
+
+void cssStyleComputeTyped(CssValuePool* pool, CssValueDef type, CssValueRun specified, const CssStyleContext& context) {
+    if (context.counting != nullptr && cssHoldsTreeCounting(specified)) {
+        CssValuePool counted{};
+        cssResolveTreeCounting(&counted, specified, *context.counting);
+        CssStyleContext plain = context;
+        plain.counting = nullptr;
+        cssStyleComputeTyped(pool, type, cssValuePoolRun(&counted, CssValueSpan{0, counted.values.count}), plain);
+        cssValuePoolReset(&counted);
+        return;
+    }
+    // Every random function counts toward the index of property-index-scoped names, `fixed` or not.
+    if (context.random != nullptr) {
+        CssValuePool resolved{};
+        cssResolveRandom(&resolved, specified, *context.random);
+        CssStyleContext plain = context;
+        plain.random = nullptr;
+        cssStyleComputeTyped(pool, type, cssValuePoolRun(&resolved, CssValueSpan{0, resolved.values.count}), plain);
+        cssValuePoolReset(&resolved);
+        return;
+    }
+    switch (type) {
+        case CssValueDef_Angle:
+        case CssValueDef_Integer:
+        case CssValueDef_Length:
+        case CssValueDef_LengthPercentage:
+        case CssValueDef_Number:
+        case CssValueDef_Percentage:
+        case CssValueDef_Resolution:
+        case CssValueDef_Time:
+            computeNumeric(pool, type, specified, context);
+            break;
+        case CssValueDef_Color:
+            computeColor(pool, specified, context, false);
+            break;
+        case CssValueDef_Image:
+            computeImages(pool, specified, context);
+            break;
+        case CssValueDef_TransformFunction:
+        case CssValueDef_TransformList:
+            computeTransformFunctions(pool, specified, context);
+            break;
+        default:
+            addAbsolute(pool, specified, context);
+            break;
+    }
 }
 
 bool cssStyleLengthPx(double number, PrCssUnit unit, const CssStyleContext& context, double* out) {
@@ -3035,6 +3415,10 @@ double cssMathDepthScale(const CssStyleContext& context, int32_t inherited, int3
 
 bool cssResolveColorComponents(CssValueRun run, uint32_t index, const CssColorContext& context, CssColor* out) {
     return resolveColorValue(run, index, context, out);
+}
+
+bool cssResolveColorCombining(CssValueRun run, uint32_t index, const CssColorContext& context, CssColor* out) {
+    return resolveColorValue(run, index, context, out, true);
 }
 
 CssColor cssColorConvert(const CssColor& color, PrColorSpace space) {

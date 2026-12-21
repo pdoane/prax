@@ -232,6 +232,16 @@ String resolved(Page& page, const char* id, PrCssProperty property, const char* 
     return value;
 }
 
+// Returns the computed value of the custom property `text` of the element with `id`, as a script reads it.
+String custom(Page& page, const char* id, const char* text) {
+    PrCssStyleDeclaration* computed = prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(byId(page, id), ""));
+    PrCssDeclarationName name{};
+    REQUIRE(prCssStyleDeclarationNameFromText(computed, text, &name));
+    String value = String::adopt(prCssStyleDeclarationGetPropertyValue(computed, &name));
+    prCssDeclarationNameReset(&name);
+    return value;
+}
+
 // Moves the presentation's time to `time`, updates and paints it, and checks the result against one from scratch.
 // Returns what painting recorded again.
 PrLayoutTreeStats frame(Page& page, double time) {
@@ -442,11 +452,12 @@ Painted paintedAtTwoTimes(const char* html) {
     return Painted{.first = move(start), .second = move(later)};
 }
 
-// Makes a script's animation of `target`'s width from 10px to 110px over `duration`, playing on the document's
+// Makes a script's animation of `target`'s property `name` from `start` to `end` over `duration`, on the document's
 // timeline.
-PrCssAnimation* animateWidth(Page& page, PrDomElement* target, double duration, PrCssFillMode fill) {
-    const PrCssKeyframeProperty from[] = {{"width", "10px"}};
-    const PrCssKeyframeProperty to[] = {{"width", "110px"}};
+PrCssAnimation* animate(Page& page, PrDomElement* target, const char* name, const char* start, const char* end,
+        double duration, PrCssFillMode fill) {
+    const PrCssKeyframeProperty from[] = {{name, start}};
+    const PrCssKeyframeProperty to[] = {{name, end}};
     const PrCssKeyframe frames[] = {
         {kPrF64Nan, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, from, 1},
         {kPrF64Nan, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, to, 1},
@@ -460,6 +471,11 @@ PrCssAnimation* animateWidth(Page& page, PrDomElement* target, double duration, 
     PrCssAnimation* animation = prCssAnimationCreate(page.document, effect, prCssDocumentTimeline(page.document));
     prCssKeyframeEffectRelease(effect);
     return animation;
+}
+
+// Makes a script's animation of `target`'s width from 10px to 110px over `duration`, on the document's timeline.
+PrCssAnimation* animateWidth(Page& page, PrDomElement* target, double duration, PrCssFillMode fill) {
+    return animate(page, target, "width", "10px", "110px", duration, fill);
 }
 
 } // namespace
@@ -667,22 +683,12 @@ TEST_CASE("a pseudo-element's rules style it, under its originating element's fe
 TEST_CASE("a computed style gives the element's custom properties, read one at a time and listed after the longhands") {
     Page page("<style>#a { --fill: rgba(0,0,0,0.48); --blur: 20px; --ref: var(--blur) 1px }#b { --own: x }</style>"
         "<div id=a><div id=b></div></div>");
-    auto custom = [&](const char* id, const char* text) {
-        PrCssStyleDeclaration* computed =
-            prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(byId(page, id), ""));
-        PrCssDeclarationName name{};
-        REQUIRE(prCssStyleDeclarationNameFromText(computed, text, &name));
-        PrRawString read = prCssStyleDeclarationGetPropertyValue(computed, &name);
-        String value = String::adopt(read);
-        prCssDeclarationNameReset(&name);
-        return value;
-    };
-    CHECK(custom("a", "--fill") == "rgba(0,0,0,0.48)");
-    CHECK(custom("a", "--ref") == "20px 1px");
+    CHECK(custom(page, "a", "--fill") == "rgba(0,0,0,0.48)");
+    CHECK(custom(page, "a", "--ref") == "20px 1px");
     // Custom properties inherit.
-    CHECK(custom("b", "--blur") == "20px");
-    CHECK(custom("b", "--own") == "x");
-    CHECK(custom("a", "--own").isEmpty());
+    CHECK(custom(page, "b", "--blur") == "20px");
+    CHECK(custom(page, "b", "--own") == "x");
+    CHECK(custom(page, "a", "--own").isEmpty());
     PrRawString text = prCssStyleDeclarationCssText(
         prCssStylePropertiesAsCssStyleDeclaration(prCssElementComputedStyle(byId(page, "b"), "")));
     String listed = String::adopt(text);
@@ -1093,6 +1099,45 @@ TEST_CASE("attr() substitutes an attribute as a string, a number, a dimension or
     CHECK(resolved(page, "a", PrCssProperty_Width) == "20px");
 }
 
+TEST_CASE("attr() of a type substitutes the functions in its attribute's value, guarding the attribute") {
+    Page page("<!doctype html><style>div { --c: attr(data-c type(*)) }#a { width: attr(data-a type(<length>), 3px) }"
+        "#b { width: attr(data-a type(<length>), 3px) }"
+        "#c { width: attr(data-a type(<length>), 3px); --p: attr(data-a type(*), 1px); height: var(--p) }"
+        "#d { --x: attr(data-a type(*), 2px); height: var(--x) }#e { width: attr(data-a type(<length>)) }</style>"
+        // The value of data-a substitutes an attr() of data-b, which is in em.
+        "<div id=a data-a='attr(data-b em)' data-b=2></div>"
+        // An attribute that reads itself is a cycle, which takes the fallback of the outermost attr().
+        "<div id=b data-a='attr(data-b type(<length>), 5px)' data-b='attr(data-a type(<length>), 6px)'></div>"
+        // So does one that reads itself through a bare attr(), which substitutes nothing.
+        "<div id=c data-a='attr(data-b type(*), 5px)' data-b='attr(data-a)'></div>"
+        // One that reads the custom property that reads it is a cycle of that property, which makes it invalid.
+        "<div id=d data-a='var(--x)'></div>"
+        // A custom property that reads another attribute in turn is substituted on its own.
+        "<div id=e data-a='var(--c)' data-c='attr(data-d px)' data-d=4></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "32px");
+    CHECK(resolved(page, "b", PrCssProperty_Width) == "3px");
+    CHECK(resolved(page, "c", PrCssProperty_Width) == "3px");
+    CHECK(resolved(page, "c", PrCssProperty_Height) == "1px");
+    CHECK(resolved(page, "d", PrCssProperty_Height) == "0px");
+    CHECK(resolved(page, "e", PrCssProperty_Width) == "4px");
+    // A change to an attribute that a substituted value reads restyles the element.
+    prDomElementSetAttribute(byId(page, "a"), "data-b", "3");
+    CHECK(update(page).elementsStyled == 1);
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "48px");
+    prDomElementSetAttribute(byId(page, "e"), "data-d", "9");
+    update(page);
+    CHECK(resolved(page, "e", PrCssProperty_Width) == "9px");
+}
+
+TEST_CASE("an attr() whose type a function gives restyles on a change to an attribute that it substitutes") {
+    Page page("<!doctype html><style>#a { --t: type(<length>); width: attr(data-a var(--t)) }</style>"
+        "<div id=a data-a='attr(data-b px)' data-b=2></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "2px");
+    prDomElementSetAttribute(byId(page, "a"), "data-b", "7");
+    CHECK(update(page).elementsStyled == 1);
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "7px");
+}
+
 TEST_CASE("a list's type, start, reversed and value attributes map to its list style and counters") {
     Page page("<!doctype html><ol id=a type=a start=10><li id=v value=' 7x' type=I></li></ol>"
         "<ol id=r reversed start=20></ol><ol id=n reversed></ol><ol id=o type=CIRCLE></ol>"
@@ -1450,6 +1495,402 @@ TEST_CASE("custom properties substitute into values") {
     CHECK(px(page.box("c").width) == 6.0f);
 }
 
+TEST_CASE("an if() substitutes the value of its first true branch, testing custom properties, support and logic") {
+    Page page("<style>@property --len { syntax: '<length>'; inherits: false; initial-value: 0px }"
+        "#outer { --kind: wide; font-size: 20px }#a { --n: 3; width: if(style(--n: 2): 1px; style(--n > 2): 2px; else: 3px) }"
+        "#b { margin: if(style(--kind: inherit): 1px 2px; else: 0) }"
+        "#c { font-size: 10px; --len: 2em; --t: if(style(--len: 20px): yes; else: no);"
+        " --q: if(style(--len: 2em): yes; else: no); --r: if(style(0 < --len < 1in): yes; else: no) }"
+        "#d { --s: if(supports(display: grid) and (not supports(display: nonsense)): yes; else: no);"
+        " --u: if(not unknown(): yes; else: no); --w: if(style(--missing): yes)}"
+        "#e { --self: if(style(--self): a; else: b); --v: if(style(not (--n: var(--missing))):  yes ;);"
+        " --x: if(style(--n) 1px); --y: if(style(--self): a; else: b) }"
+        "</style><div id=outer><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div></div>");
+    CHECK(px(page.box("a").width) == 2.0f);
+    // A shorthand's value is substituted whole, and `inherit` names the parent's value of the queried property.
+    CHECK(resolved(page, "b", PrCssProperty_MarginTop) == "1px");
+    CHECK(resolved(page, "b", PrCssProperty_MarginRight) == "2px");
+    // A registered property's value is computed, in the element's font, before it is compared, and so is the query's.
+    CHECK(custom(page, "c", "--t") == "yes");
+    CHECK(custom(page, "c", "--q") == "yes");
+    CHECK(custom(page, "c", "--r") == "yes");
+    CHECK(custom(page, "d", "--s") == "yes");
+    // A test that is not known is unknown, and so is its negation, which is not true.
+    CHECK(custom(page, "d", "--u") == "no");
+    CHECK(custom(page, "d", "--w") == "");
+    // A condition that reads the property it is in is a cycle, which makes the property invalid. A property that reads
+    // it is outside the cycle and finds the guaranteed-invalid value. A reference that has no value only makes the
+    // feature that holds it false. The value keeps the whitespace before the semicolon.
+    CHECK(custom(page, "e", "--self") == "");
+    CHECK(custom(page, "e", "--y") == "b");
+    CHECK(custom(page, "e", "--v") == "yes ");
+    // Arguments that are not an <if-args> make the value invalid.
+    CHECK(custom(page, "e", "--x") == "");
+}
+
+TEST_CASE("an if() condition reads what its value reads: the element's font, its parent and the values' traits") {
+    Page page("<style>body { --g: 0 } .p1 { --x: 1 } .p2 { --x: 3 } #outer { font-size: 20px }"
+        ".c { --x: 1; background-color: if(style(--x: inherit): green; else: red) }"
+        "#font { font-size: 10px; --len: 15px; line-height: if(style(--len > 1em): 50px; else: 5px) }"
+        "#text { --s: \")\"; --t: if(style(--s: \")\"): yes; else: no); --x: \"b\" } #text::before { content: \"what if(\" var(--x) }"
+        "#space { --n: 1    2; --w: if(style(--n: 1 2): yes; else: no) }"
+        "#taint { --n: attr(data-n type(<number>)); background-image: if(style(--n: 42): url(a.png); else: none) }"
+        "#plain { --n: 42; background-image: if(style(--n: 42): url(a.png); else: none) }"
+        "</style><div class=p1><div class=c id=c1></div></div><div class=p2><div class=c id=c2></div></div>"
+        "<div id=outer><div id=font></div></div><div id=text></div><div id=space></div>"
+        "<div id=taint data-n=42></div><div id=plain></div>");
+    // Elements whose custom properties are the same compute a condition that reads their parents' apart.
+    CHECK(resolved(page, "c1", PrCssProperty_BackgroundColor) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "c2", PrCssProperty_BackgroundColor) == "rgb(255, 0, 0)");
+    // A condition of the text group measures the element's own font, as the group's values do.
+    CHECK(resolved(page, "font", PrCssProperty_LineHeight) == "50px");
+    // The parentheses and the names in a string are not a function's.
+    CHECK(custom(page, "text", "--t") == "yes");
+    CHECK(resolved(page, "text", PrCssProperty_Content, "::before") == "\"what if(\" \"b\"");
+    // An unregistered value compares as tokens, whatever whitespace separates them.
+    CHECK(custom(page, "space", "--w") == "yes");
+    // A condition that reads a value made from an attribute taints the if(), whose URL is then invalid.
+    CHECK(resolved(page, "taint", PrCssProperty_BackgroundImage) == "none");
+    CHECK(resolved(page, "plain", PrCssProperty_BackgroundImage) != "none");
+
+    Page root("<html id=root><style>@property --vw { syntax: '<length>'; initial-value: 0px; inherits: false }"
+        ":root { font-size: 10px; --len: 15px; --c: if(style(--len > 1rem): yes; else: no); --vw: 100vw;"
+        " overflow: if(style(--vw > 1px): scroll; else: hidden) }</style></html>");
+    // The root's root-relative lengths are of its own font, which its custom properties wait for.
+    CHECK(custom(root, "root", "--c") == "yes");
+    // The root's overflow decides the room of the viewport's scrollbars, so reading the viewport through a custom
+    // property is a cycle, which makes it invalid.
+    CHECK(resolved(root, "root", PrCssProperty_OverflowX) == "visible");
+}
+
+TEST_CASE("a random function's base value is shared by what its cache name shares, and kept as the element restyles") {
+    Page page("<style>@property --n { syntax: '<number>'; inherits: false; initial-value: 0 }"
+        ".own { rotate: random(0deg, 1000000000deg); --n: random(0, 1000000000) }"
+        ".shared { rotate: random(--k, 0deg, 1000000000deg); --n: random(--k, 0, 1000000000) }"
+        ".scoped { rotate: random(--k element-scoped, 0deg, 1000000000deg) }</style>"
+        "<div id=a class=own></div><div id=b class=own></div><div id=c class=shared></div><div id=d class=shared></div>"
+        "<div id=e class=scoped></div><div id=f class=scoped></div>");
+    String a = resolved(page, "a", PrCssProperty_Rotate);
+    // Elements that match the same rules still take their own values.
+    CHECK(a != resolved(page, "b", PrCssProperty_Rotate));
+    CHECK(resolved(page, "e", PrCssProperty_Rotate) != resolved(page, "f", PrCssProperty_Rotate));
+    // A name of the author's own is shared by the elements, but not by the properties, whose ranges differ.
+    CHECK(resolved(page, "c", PrCssProperty_Rotate) == resolved(page, "d", PrCssProperty_Rotate));
+    CHECK(custom(page, "c", "--n") == custom(page, "d", "--n"));
+    CHECK(custom(page, "a", "--n") != custom(page, "b", "--n"));
+    prDomElementSetAttribute(byId(page, "a"), "title", "restyled");
+    update(page);
+    CHECK(resolved(page, "a", PrCssProperty_Rotate) == a);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("sibling-index() and sibling-count() count the element's siblings, and restyle it as they change") {
+    Page page("<style>@property --n { syntax: '<integer>'; inherits: false; initial-value: 0 }"
+        ".c { width: calc(10px * sibling-index()); height: calc(sibling-count() * 1px); z-index: sibling-index();"
+        " position: relative; order: sibling-count(); color: rgb(calc(sibling-index() * 50) 0 0);"
+        " --n: calc(sibling-index() * 2); --u: sibling-index(); padding-left: calc(var(--u) * 1px);"
+        " view-transition-name: ident(\"x\" sibling-index());"
+        " rotate: random(fixed 0.5, 0deg, calc(sibling-index() * 20deg)) }</style>"
+        "<div id=list><p id=first></p><div id=a class=c></div><div id=b class=c></div>"
+        "<div id=s style='width: calc(sibling-index() * 3px)'></div></div>");
+    // Elements that match the same rules take their own counts, which are integers wherever a number goes.
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "20px");
+    CHECK(resolved(page, "b", PrCssProperty_Width) == "30px");
+    CHECK(resolved(page, "a", PrCssProperty_Height) == "4px");
+    CHECK(resolved(page, "a", PrCssProperty_ZIndex) == "2");
+    CHECK(resolved(page, "b", PrCssProperty_Order) == "4");
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(150, 0, 0)");
+    CHECK(resolved(page, "s", PrCssProperty_Width) == "12px");
+    // A registered property computes its count. An unregistered one keeps the function, which counts where it is
+    // substituted.
+    CHECK(custom(page, "a", "--n") == "4");
+    CHECK(custom(page, "a", "--u") == "sibling-index()");
+    CHECK(resolved(page, "b", PrCssProperty_PaddingLeft) == "3px");
+    CHECK(resolved(page, "b", PrCssProperty_ViewTransitionName) == "x3");
+    CHECK(resolved(page, "b", PrCssProperty_Rotate) == "30deg");
+
+    // Removing a preceding sibling lowers the index of those after it, and the count of all of them.
+    prDomNodeRemove(prDomElementAsNode(byId(page, "first")));
+    update(page);
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "10px");
+    CHECK(resolved(page, "a", PrCssProperty_Height) == "3px");
+    CHECK(custom(page, "b", "--n") == "4");
+    CHECK(resolved(page, "b", PrCssProperty_Rotate) == "20deg");
+    CHECK(resolved(page, "s", PrCssProperty_Width) == "9px");
+    // An element inserted after them changes only the count.
+    PrDomElement* last = nullptr;
+    REQUIRE(prDomElementCreate(page.document, "i", nullptr, &last) == PrStatus_Ok);
+    prDomNodeAppendChild(prDomElementAsNode(byId(page, "list")), prDomElementAsNode(last));
+    update(page);
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "10px");
+    CHECK(resolved(page, "a", PrCssProperty_Height) == "4px");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a keyframe's tree-counting function counts its target's siblings, and recomputes as they change") {
+    Page page("<style>@keyframes w { from { width: calc(10px * sibling-index()) } to { width: 0px } }"
+        "@keyframes h { from { height: calc(var(--h) * sibling-count()) } to { height: 0px } }"
+        "#a { animation: w 10s 0s linear paused, h 10s 0s linear paused; --h: 3px }"
+        "#b::before { content: ''; display: block; animation: w 10s 0s linear paused }</style>"
+        "<div id=list><p id=first></p><div id=a></div><div id=b></div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "20px");
+    CHECK(resolved(page, "a", PrCssProperty_Height) == "9px");
+    // A pseudo-element's keyframes count its originating element's siblings.
+    CHECK(resolved(page, "b", PrCssProperty_Width, "::before") == "30px");
+    // Only the keyframes read the siblings, and a change to them still restyles their targets.
+    prDomNodeRemove(prDomElementAsNode(byId(page, "first")));
+    update(page);
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "10px");
+    CHECK(resolved(page, "a", PrCssProperty_Height) == "6px");
+    CHECK(resolved(page, "b", PrCssProperty_Width, "::before") == "20px");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a tree-counting function counts the siblings in the tree of the element that a shadow tree's style styles") {
+    Page page("<div><p></p><p></p><div id=host><span id=light class=s></span></div></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "host", "<style>:host { width: calc(sibling-index() * 1px) }"
+        "::slotted(.s) { width: calc(sibling-count() * 5px) } p { width: calc(sibling-index() * 7px) }</style>"
+        "<p></p><p id=inner></p><slot></slot>");
+    update(page);
+    // The host is the third of its siblings and the slotted element the only one of its own. The shadow tree's element
+    // is the third of the shadow root's elements, its style among them.
+    CHECK(resolved(page, "host", PrCssProperty_Width) == "3px");
+    CHECK(resolved(page, "light", PrCssProperty_Width) == "5px");
+    CHECK(resolvedOf(inShadow(shadow, "#inner"), PrCssProperty_Width) == "21px");
+}
+
+TEST_CASE("a supports condition tests a declaration that reads the element as one of a style rule") {
+    Page page("<style>#a { width: 1px } @supports (width: calc(sibling-index() * 1px)) { #a { width: 2px } }"
+        "@supports (height: random(1px, 2px)) { #a { height: 3px } }</style><div id=a></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "2px");
+    CHECK(resolved(page, "a", PrCssProperty_Height) == "3px");
+}
+
+TEST_CASE("a random-item() substitutes one of its options, which an element-free key shares between elements") {
+    Page page("<style>.p { --w: random-item(--k, a, b, c, d, e, f, g, h); --s: random-item(--k, {x, y}, {x, y});"
+        " --e: random-item(fixed 0, , x); --f: [var(--e, fallback)]; margin-left: 3px; margin-left: random-item(--k);"
+        " margin-right: 1px random-item(fixed 0, , 2px); --g: random-item(foo, a, b); --h: random-item(--a --b, a, b) }"
+        "</style><div id=a class=p></div><div id=b class=p></div>");
+    CHECK_FALSE(custom(page, "a", "--w").isEmpty());
+    CHECK(custom(page, "a", "--w") == custom(page, "b", "--w"));
+    // An option in a block is its contents.
+    CHECK(custom(page, "a", "--s") == "x, y");
+    // An empty option substitutes nothing, which is a value, so a reference to it takes no fallback. No option at all
+    // is invalid at parse time.
+    CHECK(custom(page, "a", "--f") == "[]");
+    CHECK(resolved(page, "a", PrCssProperty_MarginRight) == "1px");
+    CHECK(resolved(page, "a", PrCssProperty_MarginLeft) == "3px");
+    // An ident of the key other than one <dashed-ident> must be a <random-ua-ident>.
+    CHECK(custom(page, "a", "--g") == "");
+    CHECK(custom(page, "a", "--h") == "");
+}
+
+TEST_CASE("the longhands of a shorthand that a random-item() picked for its element are not shared with others") {
+    Page page("<style>.k { border: random-item(auto, 1px solid red, 5px dashed blue) }"
+        ".f { font: random-item(auto, 10px/20px serif, 30px/40px serif) }</style>"
+        "<div class='k f' id=a></div><div class='k f' id=b></div>"
+        "<div class='k f' id=c></div><div class='k f' id=d></div>"
+        "<div class='k f' id=e></div><div class='k f' id=f></div>"
+        "<div class='k f' id=g></div><div class='k f' id=h></div>"
+        "<div class='k f' id=i></div><div class='k f' id=j></div>"
+        "<div class='k f' id=k></div><div class='k f' id=l></div>"
+        "<div class='k f' id=m></div><div class='k f' id=n></div>"
+        "<div class='k f' id=o></div><div class='k f' id=p></div>");
+    const char* ids[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"};
+    bool sizes[2] = {};
+    for (const char* id : ids) {
+        CAPTURE(id);
+        String width = resolved(page, id, PrCssProperty_BorderTopWidth);
+        String style = resolved(page, id, PrCssProperty_BorderTopStyle);
+        CHECK((width == "1px") == (style == "solid"));
+        String size = resolved(page, id, PrCssProperty_FontSize);
+        String height = resolved(page, id, PrCssProperty_LineHeight);
+        CHECK((size == "10px") == (height == "20px"));
+        sizes[size == "10px"] = true;
+    }
+    // Sixteen elements that all pick the same option are a chance of one in 2^15.
+    CHECK(sizes[0]);
+    CHECK(sizes[1]);
+}
+
+TEST_CASE("the random functions of an if() condition and of a keyframe take base values for the element") {
+    Page page("<style>#a { --t: if(style(random(1, 10) < random(11, 30)): yes; else: no) }"
+        "@keyframes w { to { font-weight: random(300, 100) } }"
+        "#b { font-weight: 100; animation: w 10s -5s linear paused }</style><div id=a></div><div id=b></div>");
+    CHECK(custom(page, "a", "--t") == "yes");
+    // The keyframe's maximum is less than its minimum, and so is its minimum.
+    CHECK(resolved(page, "b", PrCssProperty_FontWeight) == "200");
+}
+
+TEST_CASE("a font size's percentages resolve anywhere in a calculation, random() and min() included") {
+    Page page("<style>#p { font-size: 30px }#a { font-size: random(30%, 10%) }#b { font-size: min(30%, 100px) }"
+        "#c { font-size: 10px; line-height: min(150%, 100px) }</style>"
+        "<div id=p><div id=a></div><div id=b></div><div id=c></div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_FontSize) == "9px");
+    CHECK(resolved(page, "b", PrCssProperty_FontSize) == "9px");
+    CHECK(resolved(page, "c", PrCssProperty_LineHeight) == "15px");
+}
+
+TEST_CASE("a random function's fixed base computes to a number in its range, and its percentages are kept") {
+    Page page("<div style='width: 200px'><div id=a style='translate: random(fixed random(-2, -1), 10%, 100%)'></div>"
+        "<div id=b style='width: random(fixed 0.5, 10%, 30%)'></div>"
+        "<div id=c style='width: random(fixed 0.5, 10%, 30%, 15px)'></div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Translate) == "random(fixed 0, 10%, 100%)");
+    // Layout resolves the percentages.
+    CHECK(resolved(page, "b", PrCssProperty_Width) == "40px");
+    CHECK(resolved(page, "c", PrCssProperty_Width) == "35px");
+}
+
+TEST_CASE("a calculation computes to the number it resolves to, an <integer> rounded, and a dimension to its unit") {
+    Page page("<div id=a style='rotate: calc(1) 0 0 400grad; column-count: calc(2.5); scale: 200% calc(3) 50%;"
+        " transition-duration: 500ms; flex-grow: calc(infinity)'></div>"
+        "<div id=b style='color: rgb(from blue max(51, 10) max(g + 51, g) max(b, b))'></div>"
+        "<div style='display: flex; width: 100px'><div id=c style='flex: calc(infinity) 0 0px'></div>"
+        "<div style='flex: 1 0 0px'></div></div>"
+        "<div id=d style='order: calc(infinity); flex-grow: calc(NaN); z-index: calc(-infinity)'></div>"
+        "<div id=e style='order: calc(NaN); scale: calc(50% * sibling-index())'></div>"
+        "<div id=f style='font-size: 20px; transition-delay: calc(1s * sign(1em - 16px)), calc(-infinity * 1s);"
+        " flex-grow: calc(infinity)'></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Rotate) == "x 360deg");
+    CHECK(resolved(page, "a", PrCssProperty_ColumnCount) == "3");
+    // Each of scale's factors is a number, a percentage its fraction.
+    CHECK(resolved(page, "a", PrCssProperty_Scale) == "2 3 0.5");
+    CHECK(resolved(page, "a", PrCssProperty_TransitionDuration) == "0.5s");
+    // A math function over a relative color's components resolves with them.
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "color(srgb 0.2 0.2 1)");
+    // An infinite flex factor takes all the space.
+    CHECK(resolved(page, "c", PrCssProperty_Width) == "100px");
+    // An integer is clamped to the range of 32 bits, and NaN is censored to 0.
+    CHECK(resolved(page, "d", PrCssProperty_Order) == "2147483647");
+    CHECK(resolved(page, "d", PrCssProperty_ZIndex) == "-2147483648");
+    CHECK(resolved(page, "d", PrCssProperty_FlexGrow) == "0");
+    CHECK(resolved(page, "e", PrCssProperty_Order) == "0");
+    // A factor that counts the element's siblings is a number too.
+    CHECK(resolved(page, "e", PrCssProperty_Scale) == "2.5");
+    // A time computes to seconds, its lengths resolved, and an infinity to the largest finite value.
+    CHECK(resolved(page, "f", PrCssProperty_TransitionDelay) == "1s, -3.4028234663852886e+38s");
+    CHECK(resolved(page, "f", PrCssProperty_FlexGrow) == "3.4028234663852886e+38");
+}
+
+TEST_CASE("a flex factor past a float's range, written or summed by an animation, takes all the space") {
+    Page page("<style>@keyframes k { from, to { flex-grow: calc(infinity) } }"
+        ".l { display: flex; width: 100px } .l > div { height: 5px }"
+        "#b { flex: calc(infinity) 0 0px; animation: k 10s paused; animation-composition: add }</style>"
+        "<div class=l><div id=a style='flex: 1e39 0 0px'></div><div style='flex: 1 0 0px'></div></div>"
+        "<div class=l><div id=b></div><div style='flex: 1 0 0px'></div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "100px");
+    CHECK(resolved(page, "b", PrCssProperty_Width) == "100px");
+}
+
+TEST_CASE("a substitution's value is its own tokens, which the tokens beside it do not join") {
+    Page page("<div id=a style='--a: a; --b: b; --n: 1; --u: px; --c: var(--a)var(--b);"
+        " --d: if(style(--a): x)if(style(--a): y); --e: var(--a) var(--b); --f: var(--a)/**/var(--b); --g: x var(--a)c;"
+        " margin-left: var(--n)var(--u); margin-right: var(--n)px'></div>");
+    CHECK(custom(page, "a", "--c") == "a/**/b");
+    CHECK(custom(page, "a", "--d") == "x/**/y");
+    CHECK(custom(page, "a", "--e") == "a b");
+    CHECK(custom(page, "a", "--f") == "a/**/b");
+    CHECK(custom(page, "a", "--g") == "x a/**/c");
+    // A number and an identifier stay two tokens, which no length is, so the declarations are invalid at computed-value
+    // time.
+    CHECK(resolved(page, "a", PrCssProperty_MarginLeft) == "0px");
+    CHECK(resolved(page, "a", PrCssProperty_MarginRight) == "0px");
+
+    // An identifier may end in the whitespace of a hex escape, which another token beside it still joins.
+    Page escapes("<style>#b { --esc: a\\31 ; --b: b; --h: var(--esc)var(--b); --bs: \\\n; --k: var(--bs)b;"
+        " --l: var(--bs)/ }</style><div id=b></div>");
+    CHECK(custom(escapes, "b", "--h") == "a\\31 /**/b");
+    // A backslash that was a delim stays one before a newline, where any other character would make an escape of it.
+    CHECK(custom(escapes, "b", "--k") == "\\\nb");
+    CHECK(custom(escapes, "b", "--l") == "\\\n/");
+
+    // An attribute's value ends what it parses as, as a declared value does: an escape it ends in is U+FFFD, and a
+    // string it ends in closes.
+    Page attributes("<style>#c { --h: attr(data-x type(*))b; --s: attr(data-s type(*))b }</style>"
+        "<div id=c data-x='a\\' data-s='\"a\\'></div>");
+    CHECK(custom(attributes, "c", "--h") == "a\uFFFD/**/b");
+    CHECK(custom(attributes, "c", "--s") == "\"a\"b");
+
+    // A value that ends in a delim backslash keeps it a delim, which no <custom-ident> is.
+    Page delim("<style>@property --r { syntax: '<custom-ident>'; inherits: false; initial-value: init }"
+        "#d { --bs: \\\n; --r: var(--bs) }</style><div id=d></div>");
+    CHECK(custom(delim, "d", "--bs") == "\\\n");
+    CHECK(custom(delim, "d", "--r") == "init");
+}
+
+TEST_CASE("env() substitutes the variable that the user agent defines, or its fallback") {
+    Page page("<style>div { background-color: green }</style>"
+        "<div id=a style='margin-top: env(safe-area-inset-top); margin-left: calc(10px + env(keyboard-inset-left));"
+        " --scale: env(preferred-text-scale)'></div>"
+        "<div id=b style='margin-top: env(unknown, 3px); margin-left: env(safe-area-inset-top 0, 4px);"
+        " background-color: env(unknown)'></div>"
+        "<div id=c style='--x: env(unknown, /* a */ 10px /* b */); --y: [env(unknown, {})]; --z: [env(unknown, {a, b})];"
+        " --w: var(--none, /**/ 1px); --h: [#env(x) @var(--n)]'></div>"
+        "<div id=d style='margin-top: 5px; margin-top: env(safe-area-inset-top ()); --i: env(test -1)'></div>");
+    CHECK(resolved(page, "a", PrCssProperty_MarginTop) == "0px");
+    CHECK(resolved(page, "a", PrCssProperty_MarginLeft) == "10px");
+    CHECK(custom(page, "a", "--scale") == "1");
+    // A variable that the user agent does not define, or indices of one that is not indexed, take the fallback. With
+    // none, the declaration is invalid at computed-value time.
+    CHECK(resolved(page, "b", PrCssProperty_MarginTop) == "3px");
+    CHECK(resolved(page, "b", PrCssProperty_MarginLeft) == "4px");
+    CHECK(resolved(page, "b", PrCssProperty_BackgroundColor) == "rgba(0, 0, 0, 0)");
+    // A fallback is an argument: its tokens without the comments around them, and the contents of braces around it.
+    CHECK(custom(page, "c", "--x") == "10px");
+    CHECK(custom(page, "c", "--y") == "[]");
+    CHECK(custom(page, "c", "--z") == "[a, b]");
+    CHECK(custom(page, "c", "--w") == "1px");
+    // A hash or an at-keyword is no function, though a function's name and a parenthesis follow its first character.
+    CHECK(custom(page, "c", "--h") == "[#env(x) @var(--n)]");
+    // Arguments other than an identifier and its non-negative indices are invalid when parsed.
+    CHECK(resolved(page, "d", PrCssProperty_MarginTop) == "5px");
+    CHECK(custom(page, "d", "--i") == "");
+
+    // The name is the identifier's value, after the first argument substitutes. What substitutes to anything but an
+    // identifier and its indices is invalid at computed-value time, whatever the fallback.
+    Page names("<div id=a style='--n: safe-area-inset-top; --i: 0; --bad: 1px;"
+        " margin-top: env(safe\\-area-inset-top, 5px); margin-left: env(/**/safe-area-inset-top/**/, 6px);"
+        " margin-right: env(var(--n), 7px); margin-bottom: env(var(--n) var(--i), 8px);"
+        " padding-top: 9px; padding-top: env(var(--bad), 10px)'></div>");
+    CHECK(resolved(names, "a", PrCssProperty_MarginTop) == "0px");
+    CHECK(resolved(names, "a", PrCssProperty_MarginLeft) == "0px");
+    CHECK(resolved(names, "a", PrCssProperty_MarginRight) == "0px");
+    CHECK(resolved(names, "a", PrCssProperty_MarginBottom) == "8px");
+    CHECK(resolved(names, "a", PrCssProperty_PaddingTop) == "0px");
+}
+
+TEST_CASE("ident() substitutes the identifier that its arguments join to") {
+    Page page("<div id=a data-name=myname style='--part: \"name\"; view-transition-name: ident(\"my\" var(--part) 3)'>"
+        "</div><div id=b style='view-transition-name: ident(3 \"x\" calc(1 + 2))'></div>"
+        "<div id=c style='view-transition-name: ident(5px)'></div>"
+        "<div id=f style='view-transition-name: ident(\"x\" random(30, 10))'></div>"
+        "<div id=g style='color: green; color: var(ident(\"x\"), red)'></div>"
+        "<div id=d style='--myname: 10px; width: var(ident(\"--\" \"myname\"))'></div>"
+        "<div id=e data-name=myname style='--myname: url(\"a.png\"); background-image: "
+        "var(ident(\"--\" attr(data-name type(*))))'></div>");
+    CHECK(resolved(page, "a", PrCssProperty_ViewTransitionName) == "myname3");
+    // An identifier that cannot be written bare is escaped.
+    CHECK(resolved(page, "b", PrCssProperty_ViewTransitionName) == "\\33 x3");
+    // An argument that is not a string, an integer or an identifier makes it invalid at computed-value time.
+    CHECK(resolved(page, "c", PrCssProperty_ViewTransitionName) == "none");
+    // A random function in an integer takes its value during substitution.
+    CHECK(resolved(page, "f", PrCssProperty_ViewTransitionName) == "x30");
+    // A var() may name its custom property with one. One that is not a custom property's name names none, and the var()
+    // takes its fallback.
+    CHECK(resolved(page, "d", PrCssProperty_Width) == "10px");
+    CHECK(resolved(page, "g", PrCssProperty_Color) == "rgb(255, 0, 0)");
+    // Built from an attribute, it taints the value that it names, whose URL is then invalid.
+    CHECK(resolved(page, "e", PrCssProperty_BackgroundImage) == "none");
+}
+
+TEST_CASE("a calculation over a function that resolves later is not simplified without it") {
+    // anchor-size() has no anchor on an element that is not absolutely positioned, which makes width invalid at
+    // computed-value time rather than taking the other arguments.
+    Page page("<div style='width: 400px'><div id=a style='width: 50px; width: max(0px, anchor-size(width), 100px)'>"
+        "</div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Width) == "400px");
+}
+
 TEST_CASE("an empty custom property substitutes as nothing, declared or inherited, and is not missing") {
     // A value of utility classes is a run of references, most of them to properties declared empty.
     Page page("<style>* { --e: ; }#own { --w: 5px; width: calc(var(--w) var(--e) * 2) }"
@@ -1488,6 +1929,249 @@ TEST_CASE("custom properties layer over the root's, and hide, inherit and overri
     CHECK(px(page.box("root-only").width) == 30.0f);
     CHECK(px(page.box("inherit").width) == 20.0f);
     CHECK(px(page.box("deep").width) == 26.0f);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a registered custom property computes by its syntax, starts from its initial value and may not inherit") {
+    Page page("<style>@property --len { syntax: '<length>'; inherits: false; initial-value: 4px }"
+        "@property --col { syntax: '<color>'; inherits: true; initial-value: red }"
+        ":root { --ref: var(--col) }#outer { font-size: 10px; --len: 2em; --col: lime; width: var(--len) }#inner { width: var(--len) }"
+        "#bad { --len: red; width: var(--len) }#cycle { --len: 3em; font-size: var(--len); --fallback: var(--len, 1px) }"
+        "</style><div id=outer><div id=inner><div id=deep></div></div><div id=bad></div><div id=cycle></div></div><div id=plain></div>");
+    CHECK(custom(page, "outer", "--len") == "20px");
+    CHECK(custom(page, "outer", "--col") == "rgb(0, 255, 0)");
+    CHECK(px(page.box("outer").width) == 20.0f);
+    // A property that does not inherit starts from its initial value in each child. One that does inherits.
+    CHECK(custom(page, "inner", "--len") == "4px");
+    CHECK(px(page.box("inner").width) == 4.0f);
+    CHECK(custom(page, "deep", "--len") == "4px");
+    CHECK(custom(page, "inner", "--col") == "rgb(0, 255, 0)");
+    CHECK(custom(page, "plain", "--col") == "rgb(255, 0, 0)");
+    // The root reads the initial value of a property that it does not declare.
+    CHECK(custom(page, "inner", "--ref") == "rgb(255, 0, 0)");
+    // A value that the syntax does not accept is invalid at computed-value time, and the property is unset.
+    CHECK(custom(page, "bad", "--len") == "4px");
+    CHECK(px(page.box("bad").width) == 4.0f);
+    // font-size and a property relative to it form a cycle, which invalidates both: font-size inherits, and the
+    // property takes its initial value.
+    CHECK(custom(page, "cycle", "--len") == "4px");
+    CHECK(page.fontStyle("cycle").size == 10.0f);
+    CHECK(custom(page, "cycle", "--fallback") == "4px");
+    CHECK(verified(page.presentation));
+
+    // A registration from script restyles the document, and wins over a rule of the same name.
+    PrCssPropertyDefinition definition = prCssPropertyDefinitionDefault();
+    definition.name = "--len";
+    definition.syntax = "<length>";
+    definition.inherits = true;
+    definition.initialValue = "1px";
+    REQUIRE(prCssDocumentRegisterProperty(page.document, &definition) == PrStatus_Ok);
+    update(page);
+    CHECK(custom(page, "inner", "--len") == "20px");
+    CHECK(px(page.box("inner").width) == 20.0f);
+    CHECK(custom(page, "plain", "--len") == "1px");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("an animation of a custom property interpolates by its syntax, and what refers to it follows") {
+    Page page("<style>@property --len { syntax: '<length>'; inherits: true; initial-value: 0px }"
+        "@property --list { syntax: '<transform-list>'; inherits: false; initial-value: scale(1) }"
+        "@keyframes grow { from { --len: 10px; --list: translateX(100px) scale(2) } to { --len: 30px; --list: rotate(180deg) } }"
+        "@keyframes word { from { --word: a } to { --word: b } }@keyframes follow { to { --len: 50px; width: var(--len) } }"
+        "#a { animation: grow 10s -5s linear paused, word 10s -6s linear paused; width: var(--len) }"
+        "#b { width: var(--len) }#c { --len: 10px; width: 10px; animation: follow 10s -5s linear paused }"
+        "@keyframes spin { from { transform: translateX(100px) scale(2) } to { transform: rotate(180deg) } }"
+        "#d { animation: spin 10s -5s linear paused }</style>"
+        "<div id=a><div id=b></div></div><div id=c></div><div id=d></div>");
+
+    CHECK(custom(page, "a", "--len") == "20px");
+    CHECK(px(page.box("a").width) == 20.0f);
+    // A child inherits the value that the animation gives.
+    CHECK(custom(page, "b", "--len") == "20px");
+    CHECK(px(page.box("b").width) == 20.0f);
+    // Transform lists that do not pair function by function interpolate as matrices, as transform's do: a 2D matrix
+    // takes its angle of zero as a whole turn, so half a turn from it goes through three quarters.
+    CHECK(custom(page, "a", "--list") == "matrix(0, -1.5, 1.5, 0, 50, 0)");
+    CHECK(resolved(page, "d", PrCssProperty_Transform) == "matrix(0, -1.5, 1.5, 0, 50, 0)");
+    // A custom property without a registration switches halfway.
+    CHECK(custom(page, "a", "--word") == "b");
+    // A keyframe's reference reads the value that the animation gives: width goes halfway from 10px to --len's 30px.
+    CHECK(custom(page, "c", "--len") == "30px");
+    CHECK(px(page.box("c").width) == 20.0f);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a color that an animation adds keeps its range until it interpolates, and is clamped as it is used") {
+    Page page("<style>@property --c { syntax: '<color>'; inherits: false; initial-value: black }"
+        "@keyframes add { from { --c: rgb(100, 100, 100); color: rgb(100, 100, 100) } to { --c: black; color: black } }"
+        "#a { --c: rgb(200, 200, 200); color: rgb(200, 200, 200); animation: add 10s -5s linear paused;"
+        " animation-composition: add }#b { color: rgb(300, 0, 0) }"
+        "@keyframes red { from, to { color: red } }#c { color: red; animation: red 10s paused; animation-composition: add }"
+        "</style><div id=a></div><div id=b></div><div id=c></div>");
+    // From rgb(300, 300, 300), past the range, halfway to rgb(200, 200, 200).
+    CHECK(custom(page, "a", "--c") == "rgb(250, 250, 250)");
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(250, 250, 250)");
+    // A color that a style sheet writes is clamped, and so is one that an animation's sum leaves past the range.
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(255, 0, 0)");
+    CHECK(resolved(page, "c", PrCssProperty_Color) == "rgb(255, 0, 0)");
+}
+
+TEST_CASE("contrast-color() computes to a legacy color, and interpolates with one in sRGB") {
+    Page page("<style>@property --c { syntax: '<color>'; inherits: false; initial-value: contrast-color(white) }"
+        "@keyframes c { to { --c: white; color: white } }"
+        "#a { color: contrast-color(white) }#b { animation: c 10s -5s linear paused; color: contrast-color(white) }"
+        "</style><div id=a></div><div id=b></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    CHECK(custom(page, "a", "--c") == "rgb(0, 0, 0)");
+    // Halfway between black and white, in sRGB, as two legacy colors interpolate.
+    CHECK(custom(page, "b", "--c") == "rgb(128, 128, 128)");
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(128, 128, 128)");
+}
+
+TEST_CASE("light-dark() is a legacy color in the color schemes where its color for the scheme is") {
+    const char* style = "<style>@keyframes w { to { color: white } }"
+        "div { color: light-dark(black, color(srgb 0 0 0)); box-shadow: 0 0 light-dark(black, color(srgb 0 0 0)) }"
+        "#b { animation: w 10s -5s linear paused }</style><div id=a></div><div id=b></div>";
+    Page light(style);
+    CHECK(resolved(light, "a", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    CHECK(resolved(light, "a", PrCssProperty_BoxShadow) == "rgb(0, 0, 0) 0px 0px 0px 0px");
+    CHECK(resolved(light, "b", PrCssProperty_Color) == "rgb(128, 128, 128)");
+    Page dark(format("<meta name=color-scheme content=dark>{}", style));
+    CHECK(resolved(dark, "a", PrCssProperty_Color) == "color(srgb 0 0 0)");
+    CHECK(resolved(dark, "a", PrCssProperty_BoxShadow) == "color(srgb 0 0 0) 0px 0px 0px 0px");
+    CHECK(resolved(dark, "b", PrCssProperty_Color) != "rgb(128, 128, 128)");
+}
+
+TEST_CASE("an animation of opacity and a custom property is not composited, so what refers to the property follows") {
+    Page page("<style>@property --x { syntax: '<length>'; inherits: true; initial-value: 0px }"
+        "@keyframes fade { from { opacity: 0; --x: 0px } to { opacity: 1; --x: 100px } }"
+        "#a { animation: fade 1s linear }#b { width: var(--x) }</style><div id=a><div id=b></div></div>");
+    frame(page, 0);
+    frame(page, 250);
+    CHECK(px(page.box("b").width) == 25.0f);
+    frame(page, 500);
+    CHECK(px(page.box("b").width) == 50.0f);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a script's animation of a custom property is replaced, and commits its value") {
+    Page page("<style>@property --x { syntax: '<length>'; inherits: false; initial-value: 0px }"
+        "#a { width: var(--x) }</style><div id=a></div>");
+    frame(page, 0);
+    PrCssAnimation* first = animate(page, byId(page, "a"), "--x", "0px", "10px", 500, PrCssFillMode_Forwards);
+    PrCssAnimation* later = animate(page, byId(page, "a"), "--x", "20px", "40px", 1000, PrCssFillMode_Forwards);
+    REQUIRE(prCssAnimationPlay(first) == PrStatus_Ok);
+    REQUIRE(prCssAnimationPlay(later) == PrStatus_Ok);
+    frame(page, 100);
+    frame(page, 2000);
+    // The later animation fills the property, so the earlier is removed once both finish.
+    CHECK(prCssAnimationReplaceState(first) == PrCssReplaceState_Removed);
+    CHECK(prCssAnimationReplaceState(later) == PrCssReplaceState_Active);
+    CHECK(custom(page, "a", "--x") == "40px");
+    // Committed, the value is the element's own.
+    REQUIRE(prCssAnimationCommitStyles(later) == PrStatus_Ok);
+    prCssAnimationCancel(later);
+    frame(page, 2000);
+    CHECK(custom(page, "a", "--x") == "40px");
+    CHECK(px(page.box("a").width) == 40.0f);
+    prCssAnimationRelease(first);
+    prCssAnimationRelease(later);
+}
+
+TEST_CASE("a restyle while an animation runs starts no transition of what the animation animates") {
+    Page page("<style>@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg }"
+        "@keyframes spin { to { --angle: 360deg; width: 100px } }"
+        "#a { width: 0px; transition: all 1s linear; animation: spin 10s linear }"
+        "#a.on { background-color: red }</style><div id=a></div>");
+    frame(page, 0);
+    frame(page, 2500);
+    CHECK(custom(page, "a", "--angle") == "90deg");
+    CHECK(px(page.box("a").width) == 25.0f);
+    prDomElementSetAttribute(byId(page, "a"), "class", "on");
+    frame(page, 2500);
+    frame(page, 3000);
+    // Both follow the animation, which no transition from where the restyle found them covers.
+    CHECK(custom(page, "a", "--angle") == "108deg");
+    CHECK(px(page.box("a").width) == 30.0f);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("the relative URLs of @keyframes resolve against their style sheet's URL, as its declarations' do") {
+    Page page("<base href='http://example.com/'><style>@keyframes inline { from, to { background-image: url(c.png) } }"
+        "#c { animation: inline 1s paused }</style><div id=a></div><div id=b></div><div id=c></div>");
+    PrCssStyleSheetInit init = prCssStyleSheetInitDefault();
+    init.baseUrl = "http://example.com/css/";
+    PrCssStyleSheet* sheet = nullptr;
+    REQUIRE(prCssStyleSheetCreate(page.document, &init, &sheet) == PrStatus_Ok);
+    REQUIRE(prCssStyleSheetReplaceSync(sheet, "@property --image { syntax: '<url>'; inherits: false; "
+        "initial-value: url(http://example.com/none.png) }"
+        "@keyframes k { from, to { background-image: url(a.png); --image: url(b.png); mask-image: var(--mask) } }"
+        "#a { --mask: url(m.png); animation: k 1s paused }"
+        "#b { background-image: url(a.png); --image: url(b.png); mask-image: url(m.png) }") == PrStatus_Ok);
+    REQUIRE(prCssDocumentSetAdoptedStyleSheets(page.document, &sheet, 1) == PrStatus_Ok);
+    frame(page, 0);
+    const char* ids[] = {"a", "b"};
+    for (const char* id : ids) {
+        CHECK(resolved(page, id, PrCssProperty_BackgroundImage) == R"(url("http://example.com/css/a.png"))");
+        CHECK(custom(page, id, "--image") == R"(url("http://example.com/css/b.png"))");
+        // A value that a reference gives resolves where the reference is written.
+        CHECK(resolved(page, id, PrCssProperty_MaskImage) == R"(url("http://example.com/css/m.png"))");
+    }
+    // A sheet given as text resolves against the document's base URL.
+    CHECK(resolved(page, "c", PrCssProperty_BackgroundImage) == R"(url("http://example.com/c.png"))");
+    prCssStyleSheetRelease(sheet);
+}
+
+TEST_CASE("a calculation of times computes to seconds, and delays an animation as the time does") {
+    Page page("<style>@keyframes grow { from { width: 0px } to { width: 100px } }"
+        "#a { --at: 30; animation: grow 100s linear paused; animation-delay: calc(var(--at) * -1s) }</style>"
+        "<div id=a></div>");
+    CHECK(resolved(page, "a", PrCssProperty_AnimationDelay) == "-30s");
+    CHECK(px(page.box("a").width) == 30.0f);
+}
+
+TEST_CASE("a registered <resolution> is never negative: a negative one is invalid, and a calculation clamps") {
+    Page page("<style>@property --r { syntax: '<resolution>'; inherits: false; initial-value: 2x }"
+        "#a { --r: -1x }#b { --r: calc(-1x) }#c { --r: calc(96dpi) }</style><div id=a></div><div id=b></div>"
+        "<div id=c></div>");
+    CHECK(custom(page, "a", "--r") == "2dppx");
+    CHECK(custom(page, "b", "--r") == "0dppx");
+    CHECK(custom(page, "c", "--r") == "1dppx");
+}
+
+TEST_CASE("an empty initial-value is the initial value of a universal registration, and no other's") {
+    Page page("<style>@property --any { syntax: '*'; initial-value: ; inherits: false }"
+        "@property --len { syntax: '<length>'; initial-value: ; inherits: false }"
+        "#a { --pair: var(--any) green; --fallback: var(--any, red); background-color: var(--pair) }"
+        "#b { --len: 3px }</style><div id=a></div><div id=b></div>");
+    // The value is empty, which a substitution reads as nothing, and not the guaranteed-invalid value.
+    CHECK(custom(page, "a", "--fallback") == "");
+    CHECK(resolved(page, "a", PrCssProperty_BackgroundColor) == "rgb(0, 128, 0)");
+    // A <length> may not be empty, so the rule registers nothing and --len is an ordinary custom property.
+    CHECK(custom(page, "b", "--len") == "3px");
+    CHECK(custom(page, "a", "--len") == "");
+}
+
+TEST_CASE("a change to a registered custom property transitions, and what refers to it follows frame by frame") {
+    Page page("<style>@property --len { syntax: '<length>'; inherits: false; initial-value: 0px }"
+        "#a { transition: --len 1s linear; --len: 10px; width: var(--len) }#a.on { --len: 30px }"
+        "#b { transition: all 1s linear allow-discrete; --word: a }#b.on { --word: b }</style>"
+        "<div id=a></div><div id=b></div>");
+    frame(page, 0);
+    prDomElementSetAttribute(byId(page, "a"), "class", "on");
+    prDomElementSetAttribute(byId(page, "b"), "class", "on");
+    frame(page, 0);
+    frame(page, 250);
+    CHECK(custom(page, "a", "--len") == "15px");
+    CHECK(px(page.box("a").width) == 15.0f);
+    CHECK(custom(page, "b", "--word") == "a");
+    CHECK(verified(page.presentation));
+    frame(page, 750);
+    CHECK(custom(page, "a", "--len") == "25px");
+    CHECK(custom(page, "b", "--word") == "b");
+    frame(page, 1000);
+    CHECK(px(page.box("a").width) == 30.0f);
+    CHECK_FALSE(prCssPresentationIsAnimating(page.presentation));
     CHECK(verified(page.presentation));
 }
 
@@ -1765,6 +2449,40 @@ TEST_CASE("a computed url() is absolute, and a url of a fragment alone stays loc
         "<div id=local style='clip-path: url(#c)'>x</div>");
     CHECK(resolved(page, "image", PrCssProperty_BackgroundImage) == R"(url("http://example.com/dir/a.png"))");
     CHECK(resolved(page, "local", PrCssProperty_ClipPath) == R"(url("#c"))");
+}
+
+TEST_CASE("an image computes its colors, its gradient's position and its resolutions, and only an image's colors") {
+    Page page("<base href='http://example.com/'><style>div { color: green; font-size: 10px }"
+        "#a { background-image: radial-gradient(circle at right 2em bottom 10%, red 10%, currentcolor) }"
+        "#b { background-image: conic-gradient(at 50% 50%, red, blue) }"
+        "#c { background-image: image-set('a.png' 192dpi, linear-gradient(lime, color-mix(in srgb, red, blue)) 1x) }"
+        "#d { background-image: cross-fade(url(a.png) 30%, white) }#e { content: counter(red, red) }"
+        "#f { shape-outside: linear-gradient(red, blue) }#g { shape-outside: circle(at right 10px top 0px) }"
+        "#h { background-image: conic-gradient(from 0.5turn at calc(25% + 25%) 50%, red 0grad 50%, blue) }"
+        "#i { background-image: radial-gradient(calc(10px - 2em) 5px in hsl, red, blue) }"
+        "#j { cursor: image-set('a.png' 96dpi), auto }</style>"
+        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div>"
+        "<div id=g></div><div id=h></div><div id=i></div><div id=j></div>");
+    CHECK(resolved(page, "a", PrCssProperty_BackgroundImage) ==
+        "radial-gradient(circle at calc(100% - 20px) 90%, rgb(255, 0, 0) 10%, currentcolor)");
+    // A position at the center is the default, which the computed value omits.
+    CHECK(resolved(page, "b", PrCssProperty_BackgroundImage) == "conic-gradient(rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(resolved(page, "c", PrCssProperty_BackgroundImage) == R"(image-set(url("http://example.com/a.png") 2dppx, )"
+        "linear-gradient(rgb(0, 255, 0), color(srgb 0.5 0 0.5)) 1dppx)");
+    CHECK(resolved(page, "d", PrCssProperty_BackgroundImage) ==
+        R"(cross-fade(url("http://example.com/a.png") 30%, rgb(255, 255, 255)))");
+    // An identifier that names a color is one only where an image takes a color.
+    CHECK(resolved(page, "e", PrCssProperty_Content) == "counter(red, red)");
+    // shape-outside takes an image, or a basic shape, which computes as a shape does.
+    CHECK(resolved(page, "f", PrCssProperty_ShapeOutside) == "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(resolved(page, "g", PrCssProperty_ShapeOutside) == "circle(at calc(100% - 10px) 0px)");
+    // An angle is in degrees, a stop with two positions is two stops, and a calculated center is still the center.
+    CHECK(resolved(page, "h", PrCssProperty_BackgroundImage) ==
+        "conic-gradient(from 180deg, rgb(255, 0, 0) 0deg, rgb(255, 0, 0) 50%, rgb(0, 0, 255))");
+    // A radial gradient's size is not negative.
+    CHECK(resolved(page, "i", PrCssProperty_BackgroundImage) ==
+        "radial-gradient(0px 5px in hsl, rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(resolved(page, "j", PrCssProperty_Cursor) == R"(image-set(url("http://example.com/a.png") 1dppx), auto)");
 }
 
 TEST_CASE("font-variant and white-space serialize from their longhands in a computed style") {
@@ -2643,6 +3361,42 @@ TEST_CASE("the color-gamut and dynamic-range media features describe the display
     // The same display again changes nothing.
     show(4, PrColorSpace_Rec2020);
     CHECK(prCssPresentationStats(presentation).elementsStyled == 0);
+    CHECK(verified(presentation));
+    prHtmlPageDestroy(htmlPage);
+}
+
+TEST_CASE("an if() tests the media environment, and a change to the environment restyles what tested it") {
+    Page page("");
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    host.font = page.defaultFont;
+    host.shaper = page.shaper;
+    PrHtmlPage* htmlPage = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(htmlPage, "<style>#a { width: if(media(width < 500px): 1px; else: 2px) }"
+        "#b { --narrow: if(media((width < 500px) or (height < 100px)): yes; else: no); width: if(style(--narrow: yes): 3px;"
+        " else: 4px) }</style><div id=a></div><div id=b></div>", "about:blank", nullptr) == PrStatus_Ok);
+    PrCssPresentation* presentation = prHtmlPagePresentation(htmlPage);
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(htmlPage));
+    auto width = [&](const char* id) {
+        PrDomElement* element = prDomNodeGetElementById(prDomDocumentAsNode(document), id);
+        REQUIRE(element != nullptr);
+        PrLayoutTree* tree = prCssPresentationTree(presentation);
+        PrLayoutNode node = prCssPresentationLayoutNode(presentation, prDomElementAsNode(element));
+        PrRect bounds = prLayoutRectToPx(prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Viewport));
+        return bounds.right - bounds.left;
+    };
+    auto resize = [&](float x, float y) {
+        prHtmlPageSetViewport(htmlPage, PrVec2{x, y});
+        prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{x, y}));
+    };
+    resize(800, 600);
+    CHECK(width("a") == 2.0f);
+    CHECK(width("b") == 4.0f);
+    resize(400, 600);
+    CHECK(width("a") == 1.0f);
+    CHECK(width("b") == 3.0f);
+    resize(800, 50);
+    CHECK(width("a") == 2.0f);
+    CHECK(width("b") == 3.0f);
     CHECK(verified(presentation));
     prHtmlPageDestroy(htmlPage);
 }
@@ -4206,8 +4960,8 @@ TEST_CASE("filter() images of one input interpolate by their filter lists, and o
         "div { animation: 1s linear } #gray { animation-name: gray } #other { animation-name: other }"
         "#mask { animation-name: mask }</style><div id=gray></div><div id=other></div><div id=mask></div>");
     frame(page, 250);
-    CHECK(resolved(page, "gray", PrCssProperty_BackgroundImage) == "filter(linear-gradient(red, blue), grayscale(0.25)), none");
-    CHECK(resolved(page, "other", PrCssProperty_BackgroundImage) == "filter(linear-gradient(red, blue), grayscale(0))");
+    CHECK(resolved(page, "gray", PrCssProperty_BackgroundImage) == "filter(linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)), grayscale(0.25)), none");
+    CHECK(resolved(page, "other", PrCssProperty_BackgroundImage) == "filter(linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)), grayscale(0))");
     CHECK(resolved(page, "mask", PrCssProperty_MaskImage) == "filter(url(\"a.png\"), blur(2px))");
 }
 
@@ -5612,7 +6366,7 @@ TEST_CASE("filter() images project as their input filtered by the lists of each 
     CHECK(c.kind == PrLayoutImageKind_None);
     // The list computes as the filter property's does: omitted arguments take their defaults.
     CHECK(resolved(page, "d", PrCssProperty_BackgroundImage) ==
-        "filter(linear-gradient(red, blue), grayscale(1) drop-shadow(currentcolor 1px 2px 0px))");
+        "filter(linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)), grayscale(1) drop-shadow(currentcolor 1px 2px 0px))");
 }
 
 TEST_CASE("light-dark() of images picks the image or none of the element's used color scheme") {

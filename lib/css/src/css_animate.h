@@ -45,6 +45,24 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
     const CssComputedStyle* PR_NULLABLE oldBase, const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* base,
     const CssAnimateContext& context, const CssColorEnvironment& environment);
 
+// Returns the target's base style `base` with the values that its effects at the document's time give its custom
+// properties, with one reference that the caller holds. Returns `base` itself if no effect gives one. Since the values
+// of custom properties feed the values that refer to them, the style computes again with the effects in the cascade
+// (CssCascadeInput::customAnimations), from `input`, the input that `base` cascaded from, which may name what the
+// target matched last. The keyframes that substitute custom properties compute again for those of the result. The
+// target keeps the result, which cssAnimateCustomStyle returns, until the next call.
+const CssComputedStyle* cssAnimateCustom(PrCssPresentation* presentation, const PrDomNode* target,
+    const CssComputedStyle* base, const CssCascadeInput& input, const CssAnimateContext& context);
+
+// Returns true if an effect of the target animates a custom property, or has keyframes that refer to one, and so the
+// target's style takes cssAnimateCustom. Otherwise the target's base style stands, and the target forgets the style
+// that cssAnimateCustom last returned.
+bool cssAnimateInvolvesCustom(PrCssPresentation* presentation, const PrDomNode* target);
+
+// Returns the style that cssAnimateCustom last returned for the target, if its effects gave its custom properties
+// values, or null.
+const CssComputedStyle* PR_NULLABLE cssAnimateCustomStyle(const PrCssPresentation* presentation, const PrDomNode* target);
+
 // Returns the target's style with its effects at the document's time applied over `base`, with one reference that the
 // caller holds. Returns `base` itself if no effect applies. The composited effects apply only if `composited` is true,
 // because otherwise a compositor runs them and the target's box keeps its base effects. Colors that interpolate resolve

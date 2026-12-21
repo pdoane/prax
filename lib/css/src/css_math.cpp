@@ -7,6 +7,7 @@
 
 #include "css/src/css_color.h"
 #include "css/src/css_keyword.h"
+#include "css/src/css_random.h"
 #include "css/src/css_value_def.h"
 
 namespace pr_impl {
@@ -922,23 +923,6 @@ double roundBy(PrCssKeyword strategy, double a, double step) {
     }
 }
 
-// Returns the random base value that a `fixed` key gives (css-values-5/#random), from the values of its <number>: a
-// number, or a math function whose tree is a number. Returns NaN if it is neither.
-double baseValue(const CssValueNode* values) {
-    const CssValueNode* number = values->kind == PrCssValueKind_Math ? values + 1 : values;
-    return number->kind == PrCssValueKind_Number ? number->number : kPrF64Nan;
-}
-
-// Returns the value between `min` and `max` at `base` (css-values-5/#random). With a step, it is the multiple of the
-// step above `min` that `base` picks among the multiples up to `max`.
-double randomValue(double base, double min, double max, double step) {
-    if (step <= 0)
-        return min + base * (max - min);
-    double steps = prF64Floor((max - min) / step);
-    double picked = prF64Floor(base * (steps + 1));
-    return min + step * (picked < steps ? picked : steps);
-}
-
 // Computes the value of a math function whose calculations are numeric values in one unit, in the canonical unit of its
 // type. Returns false otherwise, and for round(line-width, ...), which depends on the target pixel.
 bool computeFunction(Builder* b, uint32_t node, CssValueNode* out) {
@@ -956,6 +940,11 @@ bool computeFunction(Builder* b, uint32_t node, CssValueNode* out) {
         const CssMathNode& argument = nodeAt(b, child);
         const CssValueNode& value = argument.value;
         if (argument.leaf != kCssMathNone) {
+            // A function that is not a math function, such as anchor-size() or sibling-index(), and a relative color's
+            // component keyword resolve later, and the calculation with them.
+            if (value.kind == PrCssValueKind_Function ||
+                    (value.kind == PrCssValueKind_Keyword && componentKeyword(cssValueKeyword(&value))))
+                return false;
             if (cssValueIsKeyword(&value, PrCssKeyword_None))
                 ++count;
             else if (cssValueIsKeyword(&value, PrCssKeyword_Fixed))
@@ -963,7 +952,7 @@ bool computeFunction(Builder* b, uint32_t node, CssValueNode* out) {
             else if (value.kind == PrCssValueKind_Keyword)
                 strategy = cssValueKeyword(&value);
             else if (fixed && prF64IsNan(base))
-                base = baseValue(b->scratch->leaves.data + argument.leaf);
+                base = cssRandomFixedBase(b->scratch->leaves.data + argument.leaf);
             continue;
         }
         if (!isNumeric(argument) || (numeric && !unitEquals(first, value)) ||
@@ -1058,7 +1047,8 @@ bool computeFunction(Builder* b, uint32_t node, CssValueNode* out) {
         case CssValueDef_RandomFn:
             if (prF64IsNan(base))
                 return false;
-            same.number = randomValue(base, v[0], v[1], present[2] ? v[2] : 0);
+            // css-values-5/#random-evaluation, with the infinities of css-values-5/#random-infinities.
+            same.number = prF64RangeAt(base, v[0], v[1], present[2] ? v[2] : 0);
             break;
         default:
             return false;
@@ -1427,6 +1417,9 @@ void replaceWithTree(Builder* b, CssValuePool* pool, uint32_t first, Built root)
     CssValueNode math = {};
     math.kind = PrCssValueKind_Math;
     math.aux = b->slot.category != CssUnitCategory_Unknown ? b->slot.category : categoryOf(root.type);
+    math.aux = CssValueAuxFlags(math.aux | uint32_t(b->slot.percentages) << 12);
+    if (b->slot.integer)
+        math.aux |= CssValueAuxFlag_MathInteger;
     uint32_t at = cssValuePoolAdd(pool, math);
     emit(b, pool, tree);
     pool->values.data[at].next = pool->values.count - at;
@@ -1447,6 +1440,50 @@ PrCssNumericType numericTypeOf(const Type& type) {
     out.hasPercentHint = type.hint != kBaseTypeNone;
     out.percentHint = out.hasPercentHint ? PrCssNumericBaseType(type.hint) : PrCssNumericBaseType(0);
     return out;
+}
+
+bool isTreeCounting(const CssValueNode* value) {
+    return cssValueIsFunction(value, PrCssKeyword_SiblingIndex) || cssValueIsFunction(value, PrCssKeyword_SiblingCount);
+}
+
+// Appends the values of `run` from `begin` to `end` with their tree-counting functions resolved
+// (cssResolveTreeCounting). Returns true if it resolved one.
+bool countRange(CssValuePool* out, CssValueRun run, uint32_t begin, uint32_t end, const CssTreeCounting& counting,
+        CssMathScratch* math) {
+    bool counted = false;
+    for (uint32_t i = begin; i < end;) {
+        const CssValueNode* value = &run.values[i];
+        uint32_t size = value->next > 1 ? value->next : 1;
+        if (isTreeCounting(value)) {
+            uint32_t number = counting.count(counting.state, cssValueKeyword(value));
+            cssValuePoolAdd(out, cssNumberValue(PrCssValueKind_Integer, PrCssUnit_Number, number));
+            counted = true;
+            i += size;
+            continue;
+        }
+        uint32_t at = out->values.count;
+        cssValuePoolAddRun(out, CssValueRun{value, 1, run.text});
+        bool inner = false;
+        if (size > 1) {
+            inner = countRange(out, run, i + 1, i + size, counting, math);
+            out->values.data[at].next = out->values.count - at;
+        }
+        if (inner && value->kind == PrCssValueKind_Math) {
+            // The calculation keeps the range and the place that it was parsed in.
+            CssValueAuxFlags aux = out->values.data[at].aux;
+            const CssValueNode* held = &out->values.data[at];
+            CssMathSlot slot{
+                .category = cssValueMathCategory(held),
+                .percentages = cssValueMathPercentages(held),
+                .integer = cssValueMathInteger(held),
+            };
+            if (cssMathAdopt(out, at, slot, math))
+                out->values.data[at].aux = aux;
+        }
+        counted = counted || inner;
+        i += size;
+    }
+    return counted;
 }
 
 } // namespace
@@ -1618,6 +1655,34 @@ bool cssMathTo(CssValueRun run, uint32_t index, PrCssUnit unit, double* out) {
     return ok;
 }
 
+double cssIntegerOf(double number) {
+    if (prF64IsNan(number))
+        return 0;
+    return prF64Clamp(prF64Floor(number + 0.5), double(INT32_MIN), double(INT32_MAX));
+}
+
+bool cssMathToPx(CssValueRun run, uint32_t index, double basis, double* out) {
+    if (run.values[index].kind != PrCssValueKind_Math)
+        return false;
+    CssValuePool pool{};
+    cssValuePoolAddRun(&pool, cssValueSubtree(run, index));
+    for (uint32_t i = 1; i < pool.values.count; ++i) {
+        CssValueNode& node = pool.values.data[i];
+        if (node.kind == PrCssValueKind_Percentage) {
+            node.kind = PrCssValueKind_Dimension;
+            node.unit = PrCssUnit_Px;
+            node.number = node.number * basis / 100;
+        }
+    }
+    CssMathScratch scratch{};
+    CssMathSlot slot{.category = CssUnitCategory_Length, .percentages = CssUnitCategory_Unknown};
+    bool ok = cssMathAdopt(&pool, 0, slot, &scratch) &&
+        cssMathTo(cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count}), 0, PrCssUnit_Px, out);
+    cssMathScratchReset(&scratch);
+    cssValuePoolReset(&pool);
+    return ok;
+}
+
 bool cssMathToSum(CssValueRun run, uint32_t index, const PrCssUnit* PR_NULLABLE units, uint32_t count, CssValuePool* out) {
     SumValue sum;
     RawArray<SumItem> values;
@@ -1681,6 +1746,20 @@ bool cssMathToSum(CssValueRun run, uint32_t index, const PrCssUnit* PR_NULLABLE 
     sum.reset();
     values.reset();
     return ok;
+}
+
+bool cssHoldsTreeCounting(CssValueRun run) {
+    for (uint32_t i = 0; i < run.count; ++i) {
+        if (isTreeCounting(&run.values[i]))
+            return true;
+    }
+    return false;
+}
+
+void cssResolveTreeCounting(CssValuePool* out, CssValueRun run, const CssTreeCounting& counting) {
+    CssMathScratch math{};
+    countRange(out, run, 0, run.count, counting, &math);
+    cssMathScratchReset(&math);
 }
 
 } // namespace pr_impl

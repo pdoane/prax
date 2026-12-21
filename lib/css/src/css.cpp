@@ -23,6 +23,7 @@
 #include "css/src/css_media.h"
 #include "css/src/css_object.h"
 #include "css/src/css_parser.h"
+#include "css/src/css_random.h"
 #include "css/src/css_root.h"
 #include "css/src/css_selector_match.h"
 #include "css/src/css_serialize.h"
@@ -2396,7 +2397,8 @@ PrStatus prCssValueParseColor(PrStringView text, PrCssValue* out) {
     return valueWrite(out, [&](CssValuePool* pool) {
         uint32_t first = pool->values.count;
         bool parsed = parseInto(text, pool, [](CssTokenStream* ts, CssParser* parser, CssValueSpan* span) {
-            return cssParseValue(kCssValueDefGrammarRoot[CssValueDef_Color], ts, &parser->pool, &parser->match, span);
+            return cssParseValue(kCssValueDefGrammarRoot[CssValueDef_Color], CssValueOwner_None, ts, &parser->pool,
+                &parser->match, span);
         });
         if (!parsed)
             return PrStatus_Syntax;
@@ -2413,7 +2415,8 @@ PrStatus prCssValueParseColor(PrStringView text, PrCssValue* out) {
 PrStatus prCssParseColor(PrStringView text, const PrDomElement* PR_NULLABLE element, PrCssUsedColor* out) {
     CssValuePool pool{};
     bool parsed = parseInto(text, &pool, [](CssTokenStream* ts, CssParser* parser, CssValueSpan* span) {
-        return cssParseValue(kCssValueDefGrammarRoot[CssValueDef_Color], ts, &parser->pool, &parser->match, span);
+        return cssParseValue(kCssValueDefGrammarRoot[CssValueDef_Color], CssValueOwner_None, ts, &parser->pool,
+            &parser->match, span);
     });
     CssValueRun run = cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count});
     CssColorContext context{.current = PrColor{0, 0, 0, 1}};
@@ -2425,11 +2428,10 @@ PrStatus prCssParseColor(PrStringView text, const PrDomElement* PR_NULLABLE elem
     }
     CssColor color{};
     bool resolved = parsed && cssResolveColorComponents(run, 0, context, &color);
-    // A keyword resolves to an sRGB color, which serializes as rgb() does, as do hex colors, rgb(), hsl() and hwb(). A
-    // color function's result keeps its own space.
-    const CssValueNode* value = run.values;
-    bool legacy = resolved && (value->kind == PrCssValueKind_Keyword || (value->kind == PrCssValueKind_Color &&
-        (cssValueColorLegacy(value) || color.space == PrColorSpace_Hsl || color.space == PrColorSpace_Hwb)));
+    // A keyword resolves to an sRGB color, which serializes as rgb() does, as do the other legacy colors, even with a
+    // missing component, which serializes as zero. A color function's result keeps its own space.
+    bool legacy = resolved && cssColorsAreLegacy(run.values, 0, run.count,
+        cssUsesDarkScheme(context.style, context.environment), CssLegacyMissing_Zero);
     cssValuePoolReset(&pool);
     if (!resolved)
         return PrStatus_Syntax;
@@ -2476,9 +2478,9 @@ PrRawString prCssUsedColorSerialize(const PrCssUsedColor* color, PrCssColorSeria
     }
     CssValuePool pool{};
     if (color->legacy)
-        cssValuePoolAddLegacyColor(&pool, value);
+        cssValuePoolAddLegacyColor(&pool, value, 0);
     else
-        cssValuePoolAddColorComponents(&pool, value);
+        cssValuePoolAddColorComponents(&pool, value, 0);
     PrRawString text = serializedValues(cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count}));
     cssValuePoolReset(&pool);
     return text;
@@ -2493,7 +2495,7 @@ PrStatus prCssFontCreate(PrStringView text, const PrDomElement* PR_NULLABLE elem
     CssDeclarationBlock block = {};
     if (trimmed.size == 0 ||
             cssDeclarationBlockSet(&block, cssPropertyDeclaredName(PrCssProperty_Font), text, false, nullptr) ==
-            CssEditResult_Rejected) {
+            CssEditResult_Rejected || cssDeclarationBlockReadsElement(&block)) {
         cssDeclarationBlockReset(&block);
         return PrStatus_Syntax;
     }
@@ -2566,7 +2568,8 @@ PrStatus prCssParseFilterList(PrStringView text, const PrDomElement* PR_NULLABLE
     CssValuePool specified{};
     if (trimmed.size == 0 ||
             !cssParseDeclaredValue(cssPropertyDeclaredName(PrCssProperty_Filter), text, &specified, nullptr) ||
-            specified.values.count == 0 || specified.values.data[0].kind == PrCssValueKind_Tokens) {
+            specified.values.count == 0 || specified.values.data[0].kind == PrCssValueKind_Tokens ||
+            cssValueReadsElement(cssValuePoolRun(&specified, CssValueSpan{0, specified.values.count}))) {
         cssValuePoolReset(&specified);
         return PrStatus_Syntax;
     }
@@ -2882,8 +2885,11 @@ PrStatus prCssMatrixFromString(PrStringView text, PrDomMatrix* out) {
         CssParser parser = {};
         CssTokenStream stream = cssParserTokenize(&parser, text);
         CssValueSpan span;
-        valid = cssParsePropertyValue(PrCssProperty_Transform, &stream, &parser.pool, &parser.match, &span);
+        valid = cssParsePropertyValue(PrCssProperty_Transform, CssValueOwner_Element, &stream, &parser.pool,
+            &parser.match, &span);
         CssValueRun run = valid ? cssValuePoolRun(&parser.pool, span) : CssValueRun{};
+        // A matrix belongs to no element for its value to read.
+        valid = valid && !cssValueReadsElement(run);
         if (valid && !(run.count == 1 && cssValueIsKeyword(run.values, PrCssKeyword_None))) {
             for (uint32_t i = 0; valid && i < run.count; i += run.values[i].next) {
                 PrDomMatrix next;

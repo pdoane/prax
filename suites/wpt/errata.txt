@@ -238,6 +238,12 @@ css/css-text/white-space/text-wrap-balance-line-clamp-004.html
     The references predate the resolution and displace the unbreakable word whole, `unbreakable` and
     `123456789012`. The engine draws `unbreaka…` and `12345678…`, as Chrome, Firefox and Safari do.
 
+css/css-transforms/parsing/transform-valid.html:18,20,22,36,38
+    The cases expect scaleX(), scaleY(), scaleZ(), skewX() and skewY() to serialize in lowercase, while
+    translateX() and translateY() keep the camel case that css-transforms-1/#transform-functions and
+    css-transforms-2/#transform-functions spell them in. Chrome, Firefox and Safari serialize every one of these
+    functions in that camel case however it was written, as the engine does.
+
 css/css-typed-om/stylevalue-serialization/cssKeywordValue.tentative.html:1
     css-typed-om-1/#keywordvalue-serialization returns the value string unchanged; the test
     expects identifier escaping.

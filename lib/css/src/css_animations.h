@@ -24,8 +24,10 @@
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
 #include "pr/string_view.h"
+#include "pr/text_buffer.h"
 
 #include "css/src/css_animation.h"
+#include "css/src/css_cascade.h"
 #include "css/src/css_keyframes.h"
 #include "css/src/css_selector.h"
 #include "css/src/css_value.h"
@@ -69,6 +71,14 @@ struct CssAnimateKeyframe {
     bool base;
 };
 
+// A custom property that an effect's keyframes animate, and the run of its keyframes in the effect's `customFrames`.
+struct CssAnimateCustomProperty {
+    PrStringView name;              // in the effect's `customText`
+    uint32_t hash;                  // cssCustomHash of the name
+    uint32_t first;
+    uint32_t count;
+};
+
 // A timeline of a document (web-animations-1/#the-documenttimeline-interface).
 struct CssTimeline {
     uint32_t references;
@@ -110,6 +120,18 @@ struct CssKeyframeEffect {
     // endpoints, which stay computed.
     CssValuePool values;
     RawArray<CssAnimateKeyframe> frames;
+
+    // The keyframes of custom properties, in order of name and then as `frames`, the properties whose runs of them they
+    // are, and the text that they view, their names, values and base URL. The cascade computes their values as it
+    // computes the target's custom properties (CssCustomAnimation). A transition's are its endpoints. `substitutes`
+    // says that a keyframe of `frames` substituted the target's custom properties `custom`, which the effect holds a
+    // reference to, so that the keyframes compute again for other custom properties.
+    RawArray<CssCustomKeyframe> customFrames;
+    RawArray<CssAnimateCustomProperty> customProperties;
+    PrTextBuffer customText;
+    const CssCustomProperties* PR_NULLABLE custom;
+    bool substitutes;
+
     bool computed;
     bool inheritsReset;             // true if a keyframe takes the parent's value of a property that does not inherit
     bool indexed;                   // counted in the document's index of animated targets
@@ -149,13 +171,16 @@ struct CssAnimation : DomCountedTarget {
 
     // A CSS animation or transition: the presentation whose styles run it, or null once they no longer do
     // (css-animations-2/#owning-element-section), its name and position in its animation-name list, or a transition's
-    // property and the values of reversing (css-transitions-1/#reversing).
+    // property, by name, and the values of reversing (css-transitions-1/#reversing). The property of a transition of a
+    // custom property is PrCssProperty_Count, and its values are computed custom property values.
     CssPresentation* PR_NULLABLE owner;
     PrRawString name;
     uint32_t nameIndex;
     PrCssProperty property;
     CssValueList transitionTo;             // the transition's end value
     CssValueList reversingStart;           // css-transitions-1/#transition-reversing-adjusted-start-value
+    PrRawString customTo;
+    PrRawString customReversingStart;
     double reversingFactor;                // css-transitions-1/#transition-reversing-shortening-factor
     bool matched;                          // scratch: an item of the owner's animation-name matched it
 
@@ -193,6 +218,10 @@ struct CssAnimatedTarget {
     const PrDomElement* element;
     CssPseudo pseudo;
     RawArray<PrCssKeyframeEffect* PR_NONNULL> effects;
+
+    // The target's base style with the values that the effects gave its custom properties when the presentation last
+    // sampled them, with a reference, or null if they gave none (cssAnimateCustom).
+    const CssComputedStyle* PR_NULLABLE custom;
 };
 
 // A driver of a document's animations other than its CSS animations and Web Animations, such as SVG's animation
@@ -240,7 +269,8 @@ struct CssAnimations {
     CssValuePool scratch;               // values that a target's effects override
     RawArray<PrCssProperty> overridden; // property of each override; its value is the span at the same index
     RawArray<CssValueSpan> overrides;
-    RawArray<PrLayoutTrack> tracks;     // tracks that cssAnimateTracks made last
+    RawArray<CssCustomAnimation> custom; // the animations of a target's custom properties
+    RawArray<PrLayoutTrack> tracks;      // tracks that cssAnimateTracks made last
     RawArray<PrLayoutKeyframe> keyframes;
 };
 

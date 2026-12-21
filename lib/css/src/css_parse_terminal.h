@@ -102,6 +102,9 @@ bool cssParseIdent(const CssMatcher* m);
 // <custom-ident>
 bool cssParseCustomIdent(const CssMatcher* m);
 
+// <random-ua-ident>: a <custom-ident> that starts with `ua-`.
+bool cssParseRandomUaIdent(const CssMatcher* m);
+
 // <property-name>: a <custom-ident> that names a property.
 bool cssParsePropertyName(const CssMatcher* m);
 

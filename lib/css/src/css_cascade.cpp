@@ -29,8 +29,11 @@
 #include "css/src/css_object.h"
 #include "css/src/css_parse.h"
 #include "css/src/css_parser.h"
+#include "css/src/css_random.h"
 #include "css/src/css_root.h"
 #include "css/src/css_serialize.h"
+#include "css/src/css_shorthand.h"
+#include "css/src/css_style_query.h"
 #include "css/src/css_supports.h"
 #include "css/src/css_syntax_definition.h"
 #include "css/src/css_unit.h"
@@ -63,14 +66,41 @@ enum {
     Substitution_None,
     Substitution_Var,               // var() (css-variables-1/#using-variables)
     Substitution_Attr,              // attr() (css-values-5/#attr-notation)
+    Substitution_If,                // if() (css-values-5/#if-notation)
+    Substitution_Ident,             // ident() (css-values-5/#ident)
+    Substitution_RandomItem,        // random-item() (css-values-5/#random-item)
+    Substitution_Env,               // env() (css-env-1/#env-function)
 };
 typedef uint8_t Substitution;
 
+// Returns the end of the string, comment or escape that starts at `i` of the text of a value, or `i` if none does. A
+// substitution function's name and parentheses in one are not a function's (css-syntax-3/#consume-token).
+size_t skipOpaque(PrStringView text, size_t i) {
+    char c = text.data[i];
+    if (c == '\\')
+        return i + 2 < text.size ? i + 2 : text.size;
+    if (c == '/' && i + 1 < text.size && text.data[i + 1] == '*') {
+        for (size_t at = i + 2; at + 1 < text.size; ++at) {
+            if (text.data[at] == '*' && text.data[at + 1] == '/')
+                return at + 2;
+        }
+        return text.size;
+    }
+    if (c != '"' && c != '\'')
+        return i;
+    size_t at = i + 1;
+    while (at < text.size && text.data[at] != c && text.data[at] != '\n')
+        at += text.data[at] == '\\' ? 2 : 1;
+    return at < text.size ? at + 1 : text.size;
+}
+
 // Returns the arbitrary substitution function whose name and opening parenthesis start at `i` of `text`, and that is
-// not the end of a longer name, and writes the length of the name and parenthesis to `*length`.
+// not the end of a longer name, nor of a hash or an at-keyword token, and writes the length of the name and parenthesis
+// to `*length`.
 Substitution substitutionAt(PrStringView text, size_t i, size_t* length) {
     char before = i != 0 ? text.data[i - 1] : ' ';
-    if (prAsciiIsLetter(before) || prAsciiIsDigit(before) || before == '-')
+    if (prAsciiIsLetter(before) || prAsciiIsDigit(before) || before == '-' || before == '_' || before == '\\' ||
+            before == '#' || before == '@' || uint8_t(before) >= 0x80)
         return Substitution_None;
     auto named = [&](PrStringView name) {
         return i + name.size < text.size && prAsciiEqualsFold(PrStringView{text.data + i, name.size}, name) &&
@@ -83,6 +113,22 @@ Substitution substitutionAt(PrStringView text, size_t i, size_t* length) {
     if (named("attr")) {
         *length = 5;
         return Substitution_Attr;
+    }
+    if (named("if")) {
+        *length = 3;
+        return Substitution_If;
+    }
+    if (named("ident")) {
+        *length = 6;
+        return Substitution_Ident;
+    }
+    if (named("random-item")) {
+        *length = 12;
+        return Substitution_RandomItem;
+    }
+    if (named("env")) {
+        *length = 4;
+        return Substitution_Env;
     }
     return Substitution_None;
 }
@@ -186,8 +232,9 @@ uint32_t ancestorFeature(const PrCssSelectors* selectors, const CssSimpleSelecto
     }
 }
 
-// Calls `visit` with the name of the attribute that each attr() in the block's declarations names, or with the empty
-// view for an attr() whose name another function gives.
+// Calls `visit(name, substitutes)` with the name of the attribute that each attr() in the block's declarations names,
+// or with the empty view for an attr() whose name another function gives. `substitutes` is true for an attr() whose
+// type() substitutes the attribute's value, which can read further attributes (attrValue).
 template <typename Visit>
 void eachAttrRead(const CssDeclarationBlock* block, Visit visit) {
     const CssDeclaration* declarations = cssDeclarations(block);
@@ -201,6 +248,11 @@ void eachAttrRead(const CssDeclarationBlock* block, Visit visit) {
             continue;
         PrStringView text = cssValueText(run, run.values);
         for (size_t at = 0; at < text.size; ++at) {
+            size_t past = skipOpaque(text, at);
+            if (past != at) {
+                at = past - 1;
+                continue;
+            }
             size_t length = 0;
             if (prAsciiLower(text.data[at]) != 'a' || substitutionAt(text, at, &length) != Substitution_Attr)
                 continue;
@@ -213,7 +265,25 @@ void eachAttrRead(const CssDeclarationBlock* block, Visit visit) {
             size_t end = start;
             while (end < text.size && isNameByte(text.data[end]))
                 ++end;
-            visit(PrStringView{text.data + start, end - start});
+            // The type, up to the fallback or the end of the arguments. A type that a function gives may be a type().
+            size_t typeEnd = end;
+            bool nested = false;
+            for (uint32_t nesting = 0; typeEnd < text.size; ++typeEnd) {
+                char c = text.data[typeEnd];
+                if (c == '(') {
+                    ++nesting;
+                    nested = true;
+                } else if (c == ')' && nesting-- == 0) {
+                    break;
+                } else if (c == ',' && nesting == 0) {
+                    break;
+                }
+            }
+            PrStringView type = prStringTrim(PrStringView{text.data + end, typeEnd - end});
+            bool substitutes = nested ||
+                !(type.size == 0 || prAsciiEqualsFold(type, "raw-string") || prAsciiEqualsFold(type, "number") ||
+                    prAsciiEqualsFold(type, "%") || cssUnitFromText(type) != PrCssUnit_Unknown);
+            visit(PrStringView{text.data + start, end - start}, substitutes);
         }
     }
 }
@@ -407,7 +477,7 @@ void fileSelectors(Filing& f, const PrCssSelectors* selectors, uint32_t matcher,
     CssRuleSet* set = f.set;
     PR_ASSERT(f.appearance == CssAppearance_None || !decidesAppearance(block));
     bool attributes = false;
-    eachAttrRead(block, [&](PrStringView) { attributes = true; });
+    eachAttrRead(block, [&](PrStringView, bool) { attributes = true; });
     // Whether the declarations set content, found once the block files a pseudo-element's selector.
     int8_t generates = -1;
     for (uint32_t i = 0; i < selectors->list.count; ++i) {
@@ -995,7 +1065,10 @@ void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView
             PrStringView name = prStringTrim(prTextBufferView(&prelude));
             if (name.size >= 2 && (name.data[0] == '"' || name.data[0] == '\''))
                 name = PrStringView{name.data + 1, name.size - 2};
-            CssKeyframes* compiled = cssKeyframesCompile(rule);
+            PrStringView base{};
+            if (f.sheet != nullptr && !prRawStringIsNull(&f.sheet->href))
+                base = prRawStringView(&f.sheet->href);
+            CssKeyframes* compiled = cssKeyframesCompile(rule, base);
             bool replaced = false;
             for (uint32_t i = 0; i < f.set->keyframes.count && !replaced; ++i) {
                 CssNamedKeyframes& named = f.set->keyframes.data[i];
@@ -1012,6 +1085,9 @@ void fileAtRule(Filing& f, const CssRuleData* rule, uint16_t layer, PrStringView
         }
         case CssAtRule_CounterStyle:
             f.set->counterStyleRules.push(rule);
+            break;
+        case CssAtRule_Property:
+            f.set->propertyRules.push(rule);
             break;
         case CssAtRule_Layer: {
             PrTextBuffer prelude{};
@@ -1102,6 +1178,7 @@ struct CssPlace {
     CssOrigin origin;
     uint32_t layer;                        // the block's layer, or past kCssUnlayered for the element's style attribute
     const CssSheetData* PR_NULLABLE sheet; // the sheet of the rule that holds the block, or null for no rule
+    const PrDomNode* PR_NULLABLE tree;     // the root of the rule's tree (CssCascaded::tree)
 };
 
 // Returns the last normal declaration of `longhand` before the layer `layer` of `origin`. Returns no declaration if no
@@ -1109,7 +1186,8 @@ struct CssPlace {
 CssCascaded rolledBack(const CssCascadeScratch& s, const CssPlace& place, CssOrigin origin, uint32_t layer,
         PrCssProperty longhand) {
     CssCascaded winner{};
-    auto consider = [&](const CssDeclarationBlock* block, const CssSheetData* sheet, CssOrigin declared) {
+    auto consider = [&](const CssDeclarationBlock* block, const CssSheetData* sheet, CssOrigin declared,
+            const PrDomNode* tree) {
         const CssDeclaration* declarations = cssDeclarations(block);
         for (uint32_t k = 0; k < block->count; ++k) {
             const CssDeclaration* d = &declarations[k];
@@ -1127,14 +1205,15 @@ CssCascaded rolledBack(const CssCascadeScratch& s, const CssPlace& place, CssOri
                     .origin = declared,
                     .order = 0,
                     .sheet = sheet,
+                    .tree = tree,
                 };
         }
     };
     auto considerHints = [&]() {
         if (place.hints.shared != nullptr)
-            consider(place.hints.shared, nullptr, CssOrigin_Hint);
+            consider(place.hints.shared, nullptr, CssOrigin_Hint, nullptr);
         if (place.hints.own != nullptr)
-            consider(place.hints.own, nullptr, CssOrigin_Hint);
+            consider(place.hints.own, nullptr, CssOrigin_Hint, nullptr);
     };
     bool hints = origin == CssOrigin_Author;
     for (uint32_t i = 0; i < s.applyingCount; ++i) {
@@ -1145,7 +1224,7 @@ CssCascaded rolledBack(const CssCascadeScratch& s, const CssPlace& place, CssOri
             considerHints();
             hints = false;
         }
-        consider(entry.block, entry.sheet, entry.origin);
+        consider(entry.block, entry.sheet, entry.origin, entry.scope);
     }
     if (hints)
         considerHints();
@@ -1177,6 +1256,7 @@ void apply(CssCascadeScratch& s, const CssDeclarationBlock* block, bool importan
             .origin = place.origin,
             .order = ++s.applied,
             .sheet = place.sheet,
+            .tree = place.tree,
         };
         PrCssKeyword wide = PrCssKeyword_Count;
         if (d->valueCount == 1 && d->property != PrCssProperty_Count)
@@ -1231,7 +1311,7 @@ void applyOrigin(CssCascadeScratch& s, const CssRuleSet* set, const CssHintBlock
         for (uint32_t i = 0; i < count; ++i) {
             const CssRuleEntry& entry = set->entries.data[matched[i]];
             if (entry.origin == origin)
-                apply(s, entry.block, false, CssPlace{set, hints, origin, entry.layer, entry.sheet});
+                apply(s, entry.block, false, CssPlace{set, hints, origin, entry.layer, entry.sheet, entry.scope});
         }
         return;
     }
@@ -1248,7 +1328,7 @@ void applyOrigin(CssCascadeScratch& s, const CssRuleSet* set, const CssHintBlock
         for (uint32_t i = start; i < end; ++i) {
             const CssRuleEntry& entry = set->entries.data[matched[i]];
             if (entry.origin == origin)
-                apply(s, entry.block, true, CssPlace{set, hints, origin, entry.layer, entry.sheet});
+                apply(s, entry.block, true, CssPlace{set, hints, origin, entry.layer, entry.sheet, entry.scope});
         }
         end = start;
     }
@@ -1313,9 +1393,9 @@ void forgetWinners(CssCascadeScratch& s) {
     s.declaredGroups = 0;
     s.applied = 0;
     s.shorthand = nullptr;
-    // The index's slots are cleared only if the last cascade declared a custom property. Most elements declare none,
-    // and the number of slots equals the most custom properties that any element declared.
-    if (s.custom.count != 0) {
+    // The index's slots are cleared only if the last cascade declared or animated a custom property. Most elements
+    // declare none, and the number of slots equals the most custom properties that any element declared.
+    if (s.customIndex.count != 0) {
         s.custom.clear();
         s.customIndex.clear();
     }
@@ -1343,10 +1423,13 @@ void forgetGroup(CssCachedGroup& cached) {
     cssStyleValuesRelease(cached.parentValues);
     cssStyleValuesRelease(cached.parentGroup);
     cssCustomPropertiesRelease(cached.custom);
+    cssCustomPropertiesRelease(cached.parentCustom);
     cached.values = nullptr;
     cached.parentValues = nullptr;
     cached.parentGroup = nullptr;
     cached.custom = nullptr;
+    cached.parentCustom = nullptr;
+    cached.readsParentCustom = false;
     cached.hash = 0;
 }
 
@@ -1918,11 +2001,213 @@ bool isNumberToken(PrStringView text) {
     return i == text.size;
 }
 
-// Appends what attr() gives `element`, for its first argument `first` with its own functions substituted
-// (css-values-5/#attr-substitution). `fallback` says whether a fallback follows the comma. Returns Reference_Missing on
-// failure, which takes the fallback, or makes the value invalid without one. With neither a type nor a fallback, a
-// failure gives the empty string instead.
-Reference attrValue(const PrDomElement* PR_NULLABLE element, PrStringView first, bool fallback, PrTextBuffer* out) {
+// Returns the scope that names the random functions of a value of the property `name` of the element that the scratch
+// styles. `index` counts the value's random functions, if they are named as they are evaluated.
+CssRandomScope randomScope(CssCascadeScratch& s, PrStringView name, PrStringView prefix, uint32_t* PR_NULLABLE index) {
+    return CssRandomScope{
+        .element = s.element,
+        .pseudo = uint32_t(s.pseudo),
+        .document = s.set->document,
+        .property = name,
+        .prefix = prefix,
+        .index = index,
+        .readsElement = &s.readsElement,
+    };
+}
+
+// What the conditions of an if() read besides the custom properties that a lookup reads (css-values-5/#if-notation).
+struct Conditions {
+    CssParser* parser;
+    const CssRegistry* registry;
+    const CssCustomProperties* PR_NULLABLE parent;
+    CssStyleContext style;          // what a value of a style() query computes in
+    const CssMediaEnvironment* PR_NULLABLE media;
+
+    // What the tests read: the features that a media() test reads, ReadsViewport for a style() query that computes a
+    // length relative to the viewport, whether a style() query reads `parent`, and the font-relative units of what a
+    // style() query computes.
+    CssMediaReads* mediaReads;
+    CssCustomTraits* traits;
+    bool* PR_NULLABLE readsParent;
+    CssFontUnits* PR_NULLABLE fontUnits;
+
+    // What names the random functions that the tests evaluate during substitution, under early names
+    // (css-values-5/#random-simplify). `style` computes with it.
+    const CssRandomScope* random;
+};
+
+// What a substitution does with an arbitrary substitution function that has no value.
+enum {
+    Unresolved_Invalid,             // the substitution fails, which makes the value invalid
+    Unresolved_Kept,                // the function stays as written
+};
+typedef uint8_t Unresolved;
+
+// The offsets in a substitution's text where what a function gave starts and ends (keepTokensApart), in ascending
+// order. Most substitutions have a few, which need no allocation.
+struct Boundaries {
+    static constexpr uint32_t kInline = 8;
+    size_t first[kInline];
+    RawArray<size_t> rest;
+    uint32_t count;
+
+    size_t at(uint32_t index) const { return index < kInline ? first[index] : rest.data[index - kInline]; }
+
+    // Adds `offset`, unless it is the last offset already.
+    void add(size_t offset) {
+        if (count != 0 && at(count - 1) == offset)
+            return;
+        if (count < kInline)
+            first[count] = offset;
+        else
+            rest.push(offset);
+        ++count;
+    }
+
+    void reset() {
+        rest.reset();
+        count = 0;
+    }
+};
+
+// Returns true if `c` may end a token that the token after it joins (cssTokensMerge): a name's or a number's character,
+// or one of the delims that pairs with what follows. Whitespace may end one only as the end of a hex escape
+// (endsInEscape).
+bool mayJoinAfter(char c) {
+    return prAsciiIsLetter(c) || prAsciiIsDigit(c) || uint8_t(c) >= 0x80 || c == '_' || c == '-' || c == '\\' ||
+        c == '#' || c == '@' || c == '.' || c == '+' || c == '/';
+}
+
+// Returns true if `c` may start a token that joins the token before it (cssTokensMerge).
+bool mayJoinBefore(char c) {
+    return prAsciiIsLetter(c) || prAsciiIsDigit(c) || uint8_t(c) >= 0x80 || c == '_' || c == '-' || c == '\\' ||
+        c == '.' || c == '+' || c == '%' || c == '(' || c == '*';
+}
+
+// Returns true if the text in [from, at) ends in a hex escape and the whitespace that it consumes
+// (css-syntax-3/#consume-escaped-code-point), which a name's or a number's token may end with.
+bool endsInEscape(const char* text, size_t from, size_t at) {
+    if (at == from || !prAsciiIsSpace(text[at - 1]))
+        return false;
+    size_t k = at - 1;
+    uint32_t digits = 0;
+    while (k > from && digits < 6 && prAsciiIsHexDigit(text[k - 1])) {
+        --k;
+        ++digits;
+    }
+    return digits != 0 && k > from && text[k - 1] == '\\';
+}
+
+// Returns true if the text in [from, at) ends in a backslash that escapes nothing before it. A piece's text writes a
+// last token that its input ended inside as it was read (cssValuePoolAddTokens), so such a backslash was a
+// <delim-token> before a newline. A newline keeps it one, as serialization writes it (css-syntax-3/#serialization),
+// where a comment after it would be escaped.
+bool endsInBackslash(const char* text, size_t from, size_t at) {
+    size_t k = at;
+    while (k > from && text[k - 1] == '\\')
+        --k;
+    return (at - k) % 2 == 1;
+}
+
+// Returns the edge of the last token of `piece`, and sets `*edge` to whether the token ends the piece, or to false for
+// a piece of no token.
+CssTokenEdge lastEdge(CssTokenArray* tokens, CssTokenScratch* scratch, PrStringView piece, bool* edge) {
+    cssTokenize(tokens, scratch, piece);
+    uint32_t count = cssTokenCount(tokens);
+    *edge = count != 0 && tokens->ends.data[count - 1] == piece.size;
+    return *edge ? cssTokenEdge(tokens, count - 1) : CssTokenEdge{};
+}
+
+// Returns the edge of the first token of `piece`, and sets `*edge` to whether the token starts the piece.
+CssTokenEdge firstEdge(CssTokenArray* tokens, CssTokenScratch* scratch, PrStringView piece, bool* edge) {
+    cssTokenize(tokens, scratch, piece);
+    *edge = cssTokenCount(tokens) != 0 && tokens->starts.data[0] == 0;
+    return *edge ? cssTokenEdge(tokens, 0) : CssTokenEdge{};
+}
+
+// Where keepTokensApart separates two pieces, and with what.
+struct Separator {
+    size_t at;
+    PrStringView text;
+};
+
+// Puts a separator in `out` at each of the `boundaries` past `base` where the text before it and the text after it
+// would otherwise read back as other tokens: `/**/`, or a newline after a backslash. The value of a substitution
+// function is its own tokens (css-values-5/#substitute-arbitrary-substitution-function), which the text that
+// substitution builds keeps apart, as serialization does (css-syntax-3/#serialization). The boundaries ascend, and the
+// piece on each side of one is the text to its neighbor. A piece tokenizes on its own, and only where the characters
+// beside the boundary may join.
+void keepTokensApart(PrTextBuffer* out, size_t base, const Boundaries& boundaries) {
+    CssTokenArray tokens{};
+    CssTokenScratch scratch{};
+    RawArray<Separator> separators;
+    size_t grown = 0;
+    for (uint32_t k = 0; k < boundaries.count; ++k) {
+        size_t at = boundaries.at(k);
+        if (at <= base || at >= out->size)
+            continue;
+        size_t from = k != 0 ? boundaries.at(k - 1) : base;
+        size_t to = k + 1 < boundaries.count ? boundaries.at(k + 1) : out->size;
+        if (endsInBackslash(out->data, from, at)) {
+            separators.push(Separator{at, "\n"});
+            grown += 1;
+            continue;
+        }
+        char end = out->data[at - 1];
+        bool joins = mayJoinAfter(end) || endsInEscape(out->data, from, at);
+        if (!joins || !mayJoinBefore(out->data[at]))
+            continue;
+        bool before = false;
+        bool after = false;
+        CssTokenEdge last = lastEdge(&tokens, &scratch, PrStringView{out->data + from, at - from}, &before);
+        if (!before)
+            continue;
+        CssTokenEdge next = firstEdge(&tokens, &scratch, PrStringView{out->data + at, to - at}, &after);
+        if (after && cssTokensMerge(last, next)) {
+            separators.push(Separator{at, "/**/"});
+            grown += 4;
+        }
+    }
+    // Each piece moves once, by the separators before it, from the last piece to the first.
+    if (grown != 0) {
+        size_t end = out->size;
+        prTextBufferResize(out, end + grown);
+        for (uint32_t k = separators.count; k-- != 0;) {
+            const Separator& separator = separators.data[k];
+            prMemMove(out->data + separator.at + grown, out->data + separator.at, end - separator.at);
+            grown -= separator.text.size;
+            prMemCopy(out->data + separator.at + grown, separator.text.data, separator.text.size);
+            end = separator.at;
+        }
+    }
+    separators.reset();
+    cssTokenArrayReset(&tokens);
+    cssTokenScratchReset(&scratch);
+}
+
+template <typename Lookup>
+bool substitute(PrTextBuffer* out, PrStringView text, Lookup& lookup, Unresolved unresolved = Unresolved_Invalid);
+
+// An attribute whose value is substituted for an attr(), which guards it for the substitution
+// (css-values-5/#substitution-context). A lookup holds the innermost (`attributes`), each the one around it (`outer`).
+// The guards of a custom property's substitution are its own, apart from those of a substitution that refers to it, so
+// that its value does not depend on which reads it first.
+struct AttrGuard {
+    PrStringView name;
+    AttrGuard* PR_NULLABLE outer;
+    bool cyclic; // the attribute's value reads itself, which makes its substitution fail
+};
+
+// Appends what attr() gives the element of `lookup`, for its first argument `first` with its own functions substituted
+// (css-values-5/#attr-substitution). `fallback` says whether a fallback follows the comma. A value parsed by a type()
+// has its own arbitrary substitution functions substituted, with the attribute guarded (AttrGuard). An attr() of a
+// guarded attribute, of any type, is a cycle: it fails, and so do the substitutions of the guarded attribute and of
+// each attribute guarded within it. What the substitutions append counts toward the lookup's `attributeWork`. Returns
+// Reference_Missing on failure, which takes the fallback, or makes the value invalid without one. With neither a type
+// nor a fallback, a failure gives the empty string instead.
+template <typename Lookup>
+Reference attrValue(Lookup& lookup, PrStringView first, bool fallback, PrTextBuffer* out) {
+    const PrDomElement* PR_NULLABLE element = lookup.element;
     PrStringView arguments = prStringTrim(first);
     // <attr-name>: an identifier, after an optional '|' that names no namespace. A namespace prefix names a namespace
     // that the engine does not declare.
@@ -1957,6 +2242,14 @@ Reference attrValue(const PrDomElement* PR_NULLABLE element, PrStringView first,
         name = prTextBufferView(&lowered);
     }
     PrStringView value = domAttributeValue(element, name);
+    AttrGuard* guard = lookup.attributes;
+    while (guard != nullptr && guard->name != name)
+        guard = guard->outer;
+    if (guard != nullptr) {
+        for (AttrGuard* g = lookup.attributes; g != guard->outer; g = g->outer)
+            g->cyclic = true;
+        value = PrStringView{};
+    }
     Reference result = Reference_Found;
     if (value.data == nullptr) {
         result = fail();
@@ -1981,10 +2274,30 @@ Reference attrValue(const PrDomElement* PR_NULLABLE element, PrStringView first,
         bool valid = cssSyntaxDefinitionParse(&parser, prStringTrim(PrStringView{type.data + 5, type.size - 6}), &syntax);
         for (uint32_t i = 0; valid && i < syntax.components.count; ++i)
             valid = syntax.components.data[i].type != CssValueDef_Url;
-        if (valid && cssSyntaxValueMatches(&parser, &syntax, value))
-            prTextBufferAppend(out, prStringTrim(value));
+        PrTextBuffer substituted{};
+        // The value is the tokens that it reads as, with a last token that it ends inside written as it was read, as a
+        // declared value's is (cssValuePoolAddTokens): `a\` ending it is the identifier `a` and U+FFFD, which no token
+        // after it extends.
+        CssValuePool tokens{};
+        if (valid) {
+            CssTokenStream stream = cssParserTokenize(&parser, value);
+            cssValuePoolAddTokens(&tokens, &stream, CssTokenSpan{0, cssTokenCount(stream.tokens)});
+            value = PrStringView{tokens.text.data, tokens.text.count};
+        }
+        if (valid) {
+            AttrGuard own{.name = name, .outer = lookup.attributes, .cyclic = false};
+            lookup.attributes = &own;
+            lookup.attributeWork += value.size + 1;
+            valid = substitute(&substituted, value, lookup) && !own.cyclic;
+            lookup.attributeWork += substituted.size;
+            lookup.attributes = own.outer;
+        }
+        if (valid && cssSyntaxValueMatches(&parser, &syntax, prTextBufferView(&substituted)))
+            prTextBufferAppend(out, prStringTrim(prTextBufferView(&substituted)));
         else
             result = fail();
+        prTextBufferReset(&substituted);
+        cssValuePoolReset(&tokens);
         cssSyntaxDefinitionReset(&syntax);
         cssParserReset(&parser);
     } else {
@@ -1994,18 +2307,442 @@ Reference attrValue(const PrDomElement* PR_NULLABLE element, PrStringView first,
     return result;
 }
 
-// Appends `text` to `out`, with each arbitrary substitution function in it replaced: a var() by what `lookup` appends
-// for the custom property that it names, and an attr() by the attribute of `lookup.element` that it names, or either by
-// its fallback (css-values-5/#substitute-arbitrary-substitution-function). Sets `lookup.tainted` if it replaces an
-// attr() (css-values-5/#attr-security). Returns false if a function has neither, or if the result grows past
-// kMaxSubstitution (css-values-5/#long-substitution). Either case makes the value invalid.
+// Appends the value of the environment variable `name` without indices (envValue), and returns Reference_Found, or
+// Reference_Missing if the user agent does not define it.
+Reference envVariable(PrStringView name, PrTextBuffer* out) {
+    static constexpr PrStringView kZero[] = {
+        "safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left",
+        "safe-area-max-inset-top", "safe-area-max-inset-right", "safe-area-max-inset-bottom",
+        "safe-area-max-inset-left", "keyboard-inset-top", "keyboard-inset-right", "keyboard-inset-bottom",
+        "keyboard-inset-left", "keyboard-inset-width", "keyboard-inset-height",
+    };
+    for (PrStringView variable : kZero) {
+        if (name == variable) {
+            prTextBufferAppend(out, "0px");
+            return Reference_Found;
+        }
+    }
+    if (name == "preferred-text-scale") {
+        prTextBufferAppend(out, "1");
+        return Reference_Found;
+    }
+    return Reference_Missing;
+}
+
+// Appends the value of the environment variable that `argument`, env()'s first argument after substitution, names, and
+// returns Reference_Found (css-env-1/#env-function). The argument is a <custom-ident> and the <integer [0,∞]> indices
+// of an indexed variable; one that is not makes the value invalid, and sets `*valid` to false. Returns
+// Reference_Missing for a variable that the user agent does not define, and for indices of one, which takes the
+// fallback. The engine draws on a rectangular display, with no notch, no title bar overlay, no virtual keyboard over
+// the content and one viewport segment: each safe area and keyboard inset is 0px, and the text scale the user prefers
+// is 1.
+Reference envValue(PrStringView argument, PrTextBuffer* out, bool* valid) {
+    CssTokenArray tokens{};
+    CssTokenScratch scratch{};
+    cssTokenize(&tokens, &scratch, argument);
+    PrTextBuffer value{};
+    uint32_t idents = 0;
+    uint32_t indices = 0;
+    for (uint32_t i = 0; i < cssTokenCount(&tokens) && *valid; ++i) {
+        CssTokenKind kind = cssTokenKind(&tokens, i);
+        if (kind == CssTokenKind_Whitespace)
+            continue;
+        if (kind == CssTokenKind_Ident && idents == 0) {
+            PrCssKeyword keyword = cssTokenKeyword(&tokens, i);
+            *valid = keyword != PrCssKeyword_Default && !cssIsCssWideKeyword(keyword);
+            PrStringView text = cssTokenValueText(&tokens, i);
+            uint32_t pos = 0;
+            uint32_t codePoint = 0;
+            while (cssValueNext(text, &pos, &codePoint))
+                prTextBufferAppendCodePoint(&value, codePoint);
+            ++idents;
+        } else {
+            *valid = idents == 1 && kind == CssTokenKind_Number &&
+                (cssTokenFlags(&tokens, i) & CssTokenFlag_Integer) != 0 && cssTokenNumber(&tokens, i) >= 0;
+            ++indices;
+        }
+    }
+    *valid = *valid && idents == 1;
+    PrStringView name = prTextBufferView(&value);
+    Reference found = Reference_Missing;
+    if (*valid && indices == 0)
+        found = envVariable(name, out);
+    prTextBufferReset(&value);
+    cssTokenArrayReset(&tokens);
+    cssTokenScratchReset(&scratch);
+    return found;
+}
+
+// Returns the truth of the <if-test> or the <boolean-expr[ <if-test> ]> at `index` of `run`, or of a group of one.
+// <general-enclosed> is unknown. A style() query reads the custom properties of `lookup`, and sets `*cycle` if one of
+// them depends on the value that the if() is in.
 template <typename Lookup>
-bool substitute(PrTextBuffer* out, PrStringView text, Lookup& lookup) {
+CssTruth ifTruth(CssValueRun run, uint32_t index, Lookup& lookup, const Conditions& c, bool* cycle) {
+    const CssValueNode* value = &run.values[index];
+    if (value->kind == PrCssValueKind_Keyword)
+        return cssTruthOf(cssValueKeyword(value) == PrCssKeyword_Else);
+    if (value->kind != PrCssValueKind_Production)
+        return CssTruth_Unknown;
+    switch (cssValueProduction(value)) {
+        case CssValueDef_IfCondition:
+            return ifTruth(run, index + 1, lookup, c, cycle);
+        case CssValueDef_BooleanExprOfIfTest:
+            return cssTruthCombine(run, index, [&](uint32_t at) { return ifTruth(run, at, lookup, c, cycle); });
+        case CssValueDef_BooleanExprGroupOfIfTest: {
+            uint32_t at = index + 1;
+            if (cssValueIsLiteral(&run.values[at], '('))
+                at += run.values[at].next;
+            return ifTruth(run, at, lookup, c, cycle);
+        }
+        case CssValueDef_IfTest:
+            break;
+        default:
+            return CssTruth_Unknown;
+    }
+    // The test's function, and its argument.
+    const CssValueNode* function = &run.values[index + 1];
+    CssValueRun argument = cssValueSubtree(run, index + 2);
+    switch (function->kind == PrCssValueKind_Function ? cssValueKeyword(function) : PrCssKeyword_Count) {
+        case PrCssKeyword_Supports:
+            // A declaration's support is decided as it parses (cssParseDeclaration).
+            if (argument.values[0].kind == PrCssValueKind_Ident)
+                return cssTruthOf((argument.values[0].aux & CssValueAuxFlag_Supported) != 0);
+            return cssTruthOf(cssSupportsEvaluate(argument));
+        case PrCssKeyword_Media:
+            return c.media != nullptr ? cssMediaConditionEvaluate(argument, c.media, c.mediaReads) : CssTruth_False;
+        default: {
+            bool readsViewport = false;
+            CssStyleContext style = c.style;
+            style.readsViewport = &readsViewport;
+            CssStyleQuerySource source{
+                .readFn = [](void* PR_NULLABLE context, PrStringView name, PrTextBuffer* out) -> CssStyleRead {
+                    Reference found = (*static_cast<Lookup*>(context))(name, out);
+                    if (found == Reference_Found)
+                        return CssStyleRead_Value;
+                    if (found == Reference_Missing)
+                        return CssStyleRead_Invalid;
+                    return CssStyleRead_Cycle;
+                },
+                .context = &lookup,
+                .parent = c.parent,
+                .registry = c.registry,
+                .parser = c.parser,
+                .style = style,
+                .cycle = false,
+                .readParent = false,
+                .fontUnits = 0,
+            };
+            CssTruth truth = cssStyleQueryEvaluate(argument, &source);
+            *cycle = *cycle || source.cycle;
+            if (source.readParent && c.readsParent != nullptr)
+                *c.readsParent = true;
+            if (c.fontUnits != nullptr)
+                *c.fontUnits |= source.fontUnits;
+            if (readsViewport) {
+                *c.traits |= CssCustomTrait_ReadsViewport;
+                if (c.style.readsViewport != nullptr)
+                    *c.style.readsViewport = true;
+            }
+            return truth;
+        }
+    }
+}
+
+// Returns the truth of the condition of an if() branch, `text`, its substitutions made: `else`, or a <boolean-expr[
+// <if-test> ]>. A condition that is neither is false. Sets `*cycle` as ifTruth does.
+template <typename Lookup>
+CssTruth ifCondition(PrStringView text, Lookup& lookup, const Conditions& c, bool* cycle) {
+    CssTokenStream all = cssParserTokenize(c.parser, text);
+    CssTokenStream ts = cssSubStream(&all, cssStreamTrimmed(&all));
+    CssParseContext context{nullptr};
+    CssValuePool pool{};
+    CssValueSpan span{};
+    CssTruth truth = CssTruth_False;
+    if (cssParseProduction(CssValueDef_IfCondition, &ts, &context, &pool, &c.parser->match, &span))
+        truth = ifTruth(cssValuePoolRun(&pool, span), 0, lookup, c, cycle);
+    cssValuePoolReset(&pool);
+    return truth;
+}
+
+// Returns true if `text` is one {}-block, which its first character opens and its last closes.
+bool isWholeBlock(PrStringView text) {
+    if (text.size < 2 || text.data[0] != '{')
+        return false;
+    uint32_t nesting = 0;
+    for (size_t i = 0; i < text.size; ++i) {
+        size_t past = skipOpaque(text, i);
+        if (past != i) {
+            i = past - 1;
+            continue;
+        }
+        char c = text.data[i];
+        if (c == '(' || c == '[' || c == '{')
+            ++nesting;
+        else if ((c == ')' || c == ']' || c == '}') && nesting != 0 && --nesting == 0)
+            return i == text.size - 1;
+    }
+    return false;
+}
+
+// Returns `text` without the whitespace and comments around it, which are no tokens of it (css-syntax-3/#tokenization).
+PrStringView trimTrivia(PrStringView text) {
+    size_t first = text.size;
+    size_t last = 0;
+    for (size_t i = 0; i < text.size;) {
+        if (prAsciiIsSpace(text.data[i])) {
+            ++i;
+            continue;
+        }
+        size_t past = skipOpaque(text, i);
+        bool comment = text.data[i] == '/' && i + 1 < text.size && text.data[i + 1] == '*';
+        size_t end = past != i ? past : i + 1;
+        if (!comment) {
+            first = first == text.size ? i : first;
+            last = end;
+        }
+        i = end;
+    }
+    return first == text.size ? PrStringView{text.data, 0} : PrStringView{text.data + first, last - first};
+}
+
+// Returns the value of a function's argument written as `text`: its tokens, without the whitespace and comments around
+// them, and the contents of a {}-block that is the whole argument (css-values-5/#component-function-commas).
+PrStringView argumentOf(PrStringView text) {
+    PrStringView argument = trimTrivia(text);
+    if (isWholeBlock(argument))
+        argument = trimTrivia(PrStringView{argument.data + 1, argument.size - 2});
+    return argument;
+}
+
+// Appends the value of the if() whose arguments are `arguments` (css-values-5/#if-notation): the value of its first
+// branch whose condition is true, with its substitutions made, or nothing if no condition is. A condition's
+// substitutions are made before it is evaluated, keeping a function that has no value as written (`unresolved` applies
+// to the chosen value). An unknown condition is false. Returns false if the arguments are not an <if-args>, if the
+// chosen value is invalid, or if a condition reads a custom property that depends on the value that the if() is in
+// (css-values-5/#cyclic-substitution-contexts).
+template <typename Lookup>
+bool substituteIf(PrTextBuffer* out, PrStringView arguments, Lookup& lookup, Unresolved unresolved) {
+    Conditions c = lookup.conditions();
+    // The branches are found before any substitution uses the parser again, as views of `arguments`.
+    RawArray<CssIfBranch> spans;
+    CssTokenStream ts = cssParserTokenize(c.parser, arguments);
+    bool valid = cssIfBranches(ts, &spans);
+    RawArray<PrStringView> branches;
+    auto viewOf = [&](CssTokenSpan span) {
+        if (span.count == 0)
+            return PrStringView{};
+        uint32_t start = ts.tokens->starts.data[span.start];
+        return PrStringView{arguments.data + start, ts.tokens->ends.data[span.start + span.count - 1] - start};
+    };
+    for (uint32_t i = 0; valid && i < spans.count; ++i) {
+        branches.push(viewOf(spans.data[i].condition));
+        branches.push(viewOf(spans.data[i].value));
+    }
+    spans.reset();
+    bool chosen = false;
+    for (uint32_t i = 0; valid && !chosen && i < branches.count; i += 2) {
+        // A function of the condition that has no value stays as written, which makes a style() feature whose value
+        // holds it false, and anything else that holds it not a test.
+        PrTextBuffer condition{};
+        bool cycle = false;
+        lookup.cycled = false;
+        if (substitute(&condition, branches.data[i], lookup, Unresolved_Kept))
+            chosen = ifCondition(prTextBufferView(&condition), lookup, c, &cycle) == CssTruth_True;
+        prTextBufferReset(&condition);
+        lookup.cycled = lookup.cycled || cycle;
+        valid = !lookup.cycled;
+        if (valid && chosen)
+            valid = substitute(out, branches.data[i + 1], lookup, unresolved);
+    }
+    branches.reset();
+    return valid;
+}
+
+// Splits `arguments` at its top-level commas into `out`, each part the value of its argument (argumentOf).
+void splitArguments(PrStringView arguments, RawArray<PrStringView>* out) {
+    size_t from = 0;
+    uint32_t nesting = 0;
+    auto add = [&](size_t to) { out->push(argumentOf(PrStringView{arguments.data + from, to - from})); };
+    for (size_t i = 0; i < arguments.size; ++i) {
+        size_t past = skipOpaque(arguments, i);
+        if (past != i) {
+            i = past - 1;
+            continue;
+        }
+        char c = arguments.data[i];
+        if (c == '(' || c == '[' || c == '{') {
+            ++nesting;
+        } else if ((c == ')' || c == ']' || c == '}') && nesting != 0) {
+            --nesting;
+        } else if (c == ',' && nesting == 0) {
+            add(i);
+            from = i + 1;
+        }
+    }
+    add(arguments.size);
+}
+
+// Sets `*base` to the random base value of the <random-key> `text` in `scope`. Returns false if `text` is not a
+// <random-key>.
+bool randomItemBase(CssParser* parser, PrStringView text, const CssRandomScope& scope, double* base) {
+    CssTokenStream all = cssParserTokenize(parser, text);
+    CssTokenStream ts = cssSubStream(&all, cssStreamTrimmed(&all));
+    CssValuePool pool{};
+    CssValueSpan span{};
+    bool valid = cssParseValue(kCssValueDefGrammarRoot[CssValueDef_RandomKey], CssValueOwner_Element, &ts, &pool,
+        &parser->match, &span);
+    if (valid) {
+        CssValueRun key = cssValuePoolRun(&pool, span);
+        if (key.count != 0 && cssValueIsKeyword(&key.values[0], PrCssKeyword_Fixed)) {
+            // A `fixed` key names nothing, but counts as one of the property's random functions.
+            if (scope.index != nullptr)
+                ++*scope.index;
+            *base = key.count > 1 ? cssRandomFixedBase(&key.values[1]) : kPrF64Nan;
+        } else
+            *base = cssIsRandomKey(key) ? cssRandomKeyBase(key, scope) : kPrF64Nan;
+        valid = !prF64IsNan(*base);
+    }
+    cssValuePoolReset(&pool);
+    return valid;
+}
+
+// Appends the value of the random-item() whose arguments are `arguments` (css-values-5/#random-item): the option that
+// the random base value of its key picks, with its substitutions made. The key is substituted first, and named as a
+// random function evaluated during substitution is (css-values-5/#random-simplify). Returns false if the key is not a
+// <random-key>, if the option is empty, or if a substitution fails.
+template <typename Lookup>
+bool substituteRandomItem(PrTextBuffer* out, PrStringView arguments, Lookup& lookup, Unresolved unresolved) {
+    RawArray<PrStringView> parts;
+    splitArguments(arguments, &parts);
+    bool valid = parts.count >= 2;
+    PrTextBuffer key{};
+    double base = 0;
+    if (valid)
+        valid = substitute(&key, parts.data[0], lookup, Unresolved_Invalid);
+    if (valid) {
+        Conditions c = lookup.conditions();
+        valid = randomItemBase(c.parser, prTextBufferView(&key), *c.random, &base);
+    }
+    prTextBufferReset(&key);
+    if (valid) {
+        // css-values-5/#generate-a-random-integer
+        uint32_t options = parts.count - 1;
+        double picked = prF64Floor(base * options);
+        PrStringView option = parts.data[1 + (picked < options ? uint32_t(picked) : options - 1)];
+        valid = substitute(out, option, lookup, unresolved);
+    }
+    parts.reset();
+    return valid;
+}
+
+// Appends to `name` the identifier that the <ident-arg>+ `text` joins to (css-values-5/#ident): an identifier or a
+// string as its value, and an integer in decimal, as it computes in `context`, whose random scope names a random
+// function evaluated during substitution (css-values-5/#random-simplify). Returns false if `text` is not an
+// <ident-arg>+, or if an integer does not resolve.
+bool identOf(CssParser* parser, PrStringView text, const CssStyleContext& context, PrTextBuffer* name) {
+    CssTokenStream ts = cssParserTokenize(parser, text);
+    CssValuePool pool{};
+    CssValuePool resolved{};
+    bool valid = !cssAtEnd(&ts);
+    while (valid && !cssAtEnd(&ts)) {
+        CssTokenSpan component{};
+        cssConsumeComponentValue(&ts, &component);
+        CssTokenStream arg = cssSubStream(&ts, component);
+        CssValueSpan span{};
+        valid = cssParseValue(kCssValueDefGrammarRoot[CssValueDef_IdentArg], CssValueOwner_Element, &arg, &pool,
+            &parser->match, &span);
+        if (!valid)
+            break;
+        const CssValueNode* value = &pool.values.data[span.start];
+        if (value->kind == PrCssValueKind_Ident || value->kind == PrCssValueKind_String) {
+            prTextBufferAppend(name, cssValuePoolText(&pool, value));
+            continue;
+        }
+        resolved.values.count = 0;
+        resolved.text.count = 0;
+        cssStyleComputeTyped(&resolved, CssValueDef_Integer, cssValuePoolRun(&pool, span), context);
+        valid = resolved.values.count == 1 && resolved.values.data[0].kind == PrCssValueKind_Integer;
+        if (valid)
+            cssSerializeNumber(name, resolved.values.data[0].number);
+    }
+    cssValuePoolReset(&pool);
+    cssValuePoolReset(&resolved);
+    return valid;
+}
+
+// Appends the identifier that the ident() whose arguments are `arguments` builds (css-values-5/#ident), serialized. Its
+// arguments are substituted first. Returns false if they are not an <ident-arg>+, or if a substitution fails.
+template <typename Lookup>
+bool substituteIdent(PrTextBuffer* out, PrStringView arguments, Lookup& lookup, Unresolved unresolved) {
+    PrTextBuffer text{};
+    PrTextBuffer name{};
+    bool valid = substitute(&text, arguments, lookup, unresolved);
+    if (valid) {
+        Conditions c = lookup.conditions();
+        valid = identOf(c.parser, prTextBufferView(&text), c.style, &name);
+    }
+    if (valid)
+        cssSerializeIdent(out, prTextBufferView(&name));
+    prTextBufferReset(&text);
+    prTextBufferReset(&name);
+    return valid;
+}
+
+// Appends to `out` what `lookup` appends for the custom property that `name`, a var()'s name written with substitution
+// functions such as an ident(), names once they are substituted (csswg-drafts#14213), and writes to `*found` whether it
+// found one. A name whose substitution fails, or that is not one <custom-property-name>, names none, so the var() takes
+// its fallback. Returns false if a function that `unresolved` keeps leaves the name unresolved. Kept apart from
+// substitute(), whose loop runs for every var().
+template <typename Lookup>
+PR_NOINLINE bool lookupSubstitutedName(PrTextBuffer* out, PrStringView name, Lookup& lookup, Unresolved unresolved,
+        Reference* found) {
+    PrTextBuffer substituted{};
+    bool substitutedAll = substitute(&substituted, name, lookup, Unresolved_Invalid);
+    bool resolved = substitutedAll || unresolved == Unresolved_Invalid;
+    *found = Reference_Missing;
+    if (substitutedAll) {
+        CssTokenStream all = cssParserTokenize(lookup.conditions().parser, prTextBufferView(&substituted));
+        CssTokenSpan span = cssStreamTrimmed(&all);
+        PrStringView text = cssSpanText(all.tokens, span);
+        if (span.count == 1 && cssTokenIsDashedIdent(all.tokens, span.start) && text.size > 2)
+            *found = lookup(text, out);
+    }
+    prTextBufferReset(&substituted);
+    return resolved;
+}
+
+// Appends `text` to `out`, with each arbitrary substitution function in it replaced: a var() by what `lookup` appends
+// for the custom property that it names, an attr() by the attribute of `lookup.element` that it names, or either by its
+// fallback, an if() by the value of its first true branch, an ident() by the identifier it builds
+// (css-values-5/#substitute-arbitrary-substitution-function). Adds to `lookup.traits` Tainted if it replaces an attr()
+// (css-values-5/#attr-security), and `lookup.cycled` if a reference closes a cycle. Returns false if a reference closes
+// a cycle, if a function has no value and `unresolved` does not keep it, or if the result, or the attribute values that
+// its attr() functions substitute in all, grow past kMaxSubstitution (css-values-5/#long-substitution). Each case makes
+// the value invalid.
+template <typename Lookup>
+bool substitute(PrTextBuffer* out, PrStringView text, Lookup& lookup, Unresolved unresolved) {
+    size_t base = out->size;
+    Boundaries boundaries{}; // where what a function gave starts and ends
+    auto done = [&](bool result) {
+        if (result && boundaries.count != 0) {
+            keepTokensApart(out, base, boundaries);
+            result = out->size <= kMaxSubstitution;
+        }
+        boundaries.reset();
+        return result;
+    };
     size_t i = 0;
     while (i < text.size) {
+        size_t past = skipOpaque(text, i);
+        if (past != i) {
+            prTextBufferAppend(out, PrStringView{text.data + i, past - i});
+            i = past;
+            continue;
+        }
         size_t length = 0;
         char lead = prAsciiLower(text.data[i]);
-        Substitution function = lead == 'v' || lead == 'a' ? substitutionAt(text, i, &length) : Substitution_None;
+        bool named = lead == 'v' || lead == 'a' || lead == 'i' || lead == 'r' || lead == 'e';
+        Substitution function = named ? substitutionAt(text, i, &length) : Substitution_None;
         if (function == Substitution_None) {
             prTextBufferAppendChar(out, text.data[i++]);
             continue;
@@ -2015,60 +2752,230 @@ bool substitute(PrTextBuffer* out, PrStringView text, Lookup& lookup) {
         size_t at = start;
         uint32_t nesting = 1;
         size_t comma = 0;
+        bool nested = false; // a function before the first comma, as in a var() name written with an ident()
         for (; at < text.size && nesting != 0; ++at) {
+            size_t opaque = skipOpaque(text, at);
+            if (opaque != at) {
+                at = opaque - 1;
+                continue;
+            }
             char c = text.data[at];
-            if (c == '(')
+            if (c == '(') {
                 ++nesting;
-            else if (c == ')')
+                nested |= comma == 0;
+            } else if (c == ')') {
                 --nesting;
-            else if (c == ',' && nesting == 1 && comma == 0)
+            } else if (c == ',' && nesting == 1 && comma == 0) {
                 comma = at;
+            }
         }
         size_t close = nesting == 0 ? at - 1 : text.size;
         PrStringView first{text.data + start, (comma != 0 ? comma : close) - start};
+        size_t mark = out->size;
+        bool resolved = true;
         Reference found = Reference_Missing;
-        if (function == Substitution_Var) {
-            found = lookup(prStringTrim(first), out);
+        if (function == Substitution_If) {
+            resolved = substituteIf(out, PrStringView{text.data + start, close - start}, lookup, unresolved);
+            found = Reference_Found;
+        } else if (function == Substitution_RandomItem) {
+            resolved = substituteRandomItem(out, PrStringView{text.data + start, close - start}, lookup, unresolved);
+            found = Reference_Found;
+        } else if (function == Substitution_Ident) {
+            resolved = substituteIdent(out, PrStringView{text.data + start, close - start}, lookup, unresolved);
+            found = Reference_Found;
+        } else if (function == Substitution_Env) {
+            // The first argument substitutes before it names the variable (css-values-5/#arbitrary-substitution).
+            PrTextBuffer argument{};
+            resolved = substitute(&argument, first, lookup, unresolved);
+            if (resolved)
+                found = envValue(prTextBufferView(&argument), out, &resolved);
+            prTextBufferReset(&argument);
+        } else if (function == Substitution_Var) {
+            PrStringView name = prStringTrim(first);
+            if (!nested)
+                found = lookup(name, out);
+            else
+                resolved = lookupSubstitutedName(out, name, lookup, unresolved, &found);
         } else {
-            lookup.tainted = true;
+            lookup.traits |= CssCustomTrait_Tainted;
             PrTextBuffer arguments{};
-            if (!substitute(&arguments, first, lookup)) {
-                prTextBufferReset(&arguments);
-                return false;
-            }
-            found = attrValue(lookup.element, prTextBufferView(&arguments), comma != 0, out);
+            resolved = substitute(&arguments, first, lookup, unresolved);
+            if (resolved)
+                found = attrValue(lookup, prTextBufferView(&arguments), comma != 0, out);
             prTextBufferReset(&arguments);
         }
         if (found == Reference_Invalid)
-            return false;
-        if (found == Reference_Missing) {
-            if (comma == 0 || !substitute(out, PrStringView{text.data + comma + 1, close - comma - 1}, lookup))
-                return false;
+            lookup.cycled = true;
+        if (resolved && found == Reference_Missing) {
+            // The fallback is an argument, whose surrounding whitespace and comments are not part of it, and whose
+            // braces are not if they enclose it (css-values-5/#replace-an-arbitrary-substitution-function).
+            PrStringView fallback = argumentOf(PrStringView{text.data + comma + 1, close - comma - 1});
+            resolved = comma != 0 && substitute(out, fallback, lookup, unresolved);
         }
-        if (out->size > kMaxSubstitution)
-            return false;
+        if (lookup.cycled || out->size > kMaxSubstitution || lookup.attributeWork > kMaxSubstitution)
+            return done(false);
+        if (!resolved) {
+            if (unresolved == Unresolved_Invalid)
+                return done(false);
+            prTextBufferResize(out, mark);
+            size_t end = close < text.size ? close + 1 : text.size;
+            prTextBufferAppend(out, PrStringView{text.data + i, end - i});
+        } else {
+            boundaries.add(mark);
+            boundaries.add(out->size);
+        }
         i = close + 1;
     }
-    return true;
+    return done(true);
+}
+
+void markCycle(CssCascadeScratch& s, uint32_t index);
+
+// Returns the scratch's parser, creating it on first use.
+CssParser* parserOf(CssCascadeScratch& s) {
+    if (s.parser == nullptr) {
+        s.parser = allocZeroed<CssParser>();
+        cssParserInit(s.parser);
+    }
+    return s.parser;
 }
 
 // Looks references up in computed custom properties, whose values hold no references, and attr() in the attributes of
-// `element`, the element styled or a pseudo-element's originating element.
+// `element`, the element styled or a pseudo-element's originating element. A reference from font-size or line-height,
+// whose bases a declared custom property of `cycles` defers in `relevant` units, closes a cycle through them, which
+// makes the value invalid (css-properties-values-api-1/#dependency-cycles).
 struct ComputedLookup {
     const CssCustomProperties* PR_NULLABLE custom;
     const PrDomElement* PR_NULLABLE element;
-    bool tainted;                   // an attr() was replaced
+    CssCascadeScratch* PR_NULLABLE scratch; // the element's cascade, which the conditions of an if() read
+    PrStringView property;                  // the name of the property whose value is substituted
+    CssFontUnits relevant;                  // the units of the deferred custom properties that close a cycle
+    CssCustomTraits traits;                 // of what the substitutions replaced and read
+    bool cycled;                            // a reference closed a cycle
+    AttrGuard* PR_NULLABLE attributes;      // the attributes whose values are substituted (AttrGuard)
+    size_t attributeWork;                   // what the substitutions of attribute values read and appended so far
+    uint32_t randoms;                       // the random functions evaluated during substitution so far
+    CssRandomScope early;                   // what names them (Conditions::random)
 
-    Reference operator()(PrStringView name, PrTextBuffer* out) const {
+    Conditions conditions() {
+        CssCascadeScratch& s = *scratch;
+        early = randomScope(s, property, "ua-early-", &randoms);
+        CssStyleContext style = *s.conditionContext;
+        style.random = &early;
+        return Conditions{
+            .parser = parserOf(s),
+            .registry = &s.set->registry,
+            .parent = s.parentCustom,
+            .style = style,
+            .media = s.set->environment,
+            .mediaReads = &s.mediaReads,
+            .traits = &traits,
+            .readsParent = &s.readsParentCustom,
+            .fontUnits = nullptr,
+            .random = &early,
+        };
+    }
+
+    Reference operator()(PrStringView name, PrTextBuffer* out) {
+        if (relevant != 0) {
+            const RawArray<CssDeclaredCustom>& declared = scratch->declaredCustom;
+            auto named = [&](uint32_t k) { return declared.data[k].name == name; };
+            uint32_t at = scratch->customIndex.find(cssCustomHash(name), named);
+            if (at != kHashMissing && (declared.data[at].units & relevant) != 0) {
+                markCycle(*scratch, at);
+                return Reference_Invalid;
+            }
+        }
         // A custom property whose value is empty is still defined. A reference to it substitutes no tokens and does not
         // take its fallback (css-variables-1/#defining-variables).
         PrStringView value{};
-        if (!cssCustomValue(custom, name, &value))
+        CssCustomTraits read = 0;
+        if (!cssCustomValue(custom, name, &value, &read))
             return Reference_Missing;
+        traits |= read;
         prTextBufferAppend(out, value);
         return Reference_Found;
     }
 };
+
+// Returns true if `property`, a longhand, decides on the root how much room the viewport's scrollbars take, which the
+// viewport's extent then leaves to its lengths (css-values-4/#viewport-relative-lengths).
+bool decidesScrollbarRoom(PrCssProperty property) {
+    switch (property) {
+        case PrCssProperty_OverflowX:
+        case PrCssProperty_OverflowY:
+        case PrCssProperty_OverflowBlock:
+        case PrCssProperty_OverflowInline:
+        case PrCssProperty_ScrollbarGutter:
+        case PrCssProperty_ScrollbarWidth:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Returns the font-relative units through which a value of `property`, a longhand or a shorthand, depends on itself:
+// font-size's on the element's font and line height, and line-height's on the element's line height, and on the root
+// the root's (css-properties-values-api-1/#dependency-cycles).
+CssFontUnits cycleUnits(PrCssProperty property, bool root) {
+    CssFontUnits units = 0;
+    bool longhand = !cssIsShorthand(property);
+    if (property == PrCssProperty_FontSize || (!longhand && cssShorthandSets(property, PrCssProperty_FontSize)))
+        units |= CssFontUnit_Element | CssFontUnit_LineHeight | (root ? CssFontUnit_Root | CssFontUnit_RootLineHeight : 0);
+    if (property == PrCssProperty_LineHeight || (!longhand && cssShorthandSets(property, PrCssProperty_LineHeight)))
+        units |= CssFontUnit_LineHeight | (root ? CssFontUnit_RootLineHeight : 0);
+    return units;
+}
+
+// Returns true if the tree-counting functions of a declaration from the tree whose root is `tree` count the siblings of
+// `element`: the element is in that tree, or in a tree that hosts it, from which the declaration reaches the element as
+// :host does. Otherwise, as for a ::part() from a tree outside the element's shadow tree, they give 0
+// (css-values-5/#tree-counting).
+bool countsIn(const PrDomNode* PR_NULLABLE tree, const PrDomElement* element) {
+    if (tree == nullptr)
+        return true;
+    const PrDomNode* own = domNodeRoot(element);
+    for (const PrDomNode* at = tree; at != own;) {
+        const PrDomShadowRoot* shadow = domNodeShadowRoot(at);
+        if (shadow == nullptr || shadow->host == nullptr)
+            return false;
+        at = domNodeRoot(shadow->host);
+    }
+    return true;
+}
+
+// Returns the sibling-index() or sibling-count() of the element whose values the scratch `state` computes, for the
+// declaration from its `countingTree` (cssSiblingCount). The element's style then reads the element, whichever the
+// result, and its siblings.
+uint32_t countSiblings(void* PR_NULLABLE state, PrCssKeyword function) {
+    CssCascadeScratch& s = *static_cast<CssCascadeScratch*>(state);
+    s.readsElement = true;
+    s.readsSiblings = true;
+    return cssSiblingCount(&s.siblings, s.element, s.countingTree, function, &s.structure);
+}
+
+// Returns `run`, a value of `property`, with its random functions resolved for the element (cssResolveRandom), in the
+// scratch's `randomized` pool.
+CssValueRun randomized(CssCascadeScratch& s, PrCssProperty property, CssValueRun run) {
+    CssValuePool* pool = &s.randomized;
+    pool->values.count = 0;
+    pool->text.count = 0;
+    cssResolveRandom(pool, run, randomScope(s, cssPropertyName(property), "ua-", nullptr));
+    return cssValuePoolRun(pool, CssValueSpan{0, pool->values.count});
+}
+
+// Returns `run`, a value of `property`, with what it reads of the element resolved: its tree-counting functions
+// (cssResolveTreeCounting), in the scratch's `counted` pool, if `counting`, and then its random functions, if `random`.
+CssValueRun forElement(CssCascadeScratch& s, PrCssProperty property, CssValueRun run, bool random, bool counting) {
+    if (counting) {
+        CssValuePool* pool = &s.counted;
+        pool->values.count = 0;
+        pool->text.count = 0;
+        cssResolveTreeCounting(pool, run, s.counting);
+        run = cssValuePoolRun(pool, CssValueSpan{0, pool->values.count});
+    }
+    return random ? randomized(s, property, run) : run;
+}
 
 // Returns the value that a winning declaration gives the longhand it declares, with its substitutions made. The result
 // is a run of the longhand's value, or the empty run if the declaration is invalid at computed-value time
@@ -2076,21 +2983,39 @@ struct ComputedLookup {
 CssValueRun declaredValue(CssCascadeScratch& s, const CssCascaded& cascaded, const CssCustomProperties* PR_NULLABLE custom) {
     PrCssProperty property = cascaded.longhand;
     CssValueRun run = cssDeclarationValue(cascaded.block, cascaded.declaration);
+    // The value counts from its declaration's tree, as do the conditions of its substitutions.
+    s.countingTree = cascaded.tree;
     bool pending = run.count == 1 && run.values[0].kind == PrCssValueKind_Tokens;
     if (!pending)
-        return run;
+        return forElement(s, property, run, cascaded.declaration->random, cascaded.declaration->treeCounting);
     PrCssProperty declared = cascaded.declaration->property;
     bool parsed = declared != property && s.shorthand == cascaded.declaration;
     prTextBufferClear(&s.text);
-    ComputedLookup lookup{custom, s.element, false};
-    if (!parsed && !substitute(&s.text, cssValueText(run, run.values), lookup))
+    ComputedLookup lookup{.custom = custom, .element = s.element, .scratch = &s, .property = cssPropertyName(declared)};
+    if (s.customDeferred)
+        lookup.relevant = cycleUnits(declared, s.root);
+    // Each longhand that reads the shorthand's substitution reads what the substitution read, element included.
+    bool readsElement = s.readsElement;
+    s.readsElement = false;
+    bool substituted = parsed || substitute(&s.text, cssValueText(run, run.values), lookup);
+    bool substitutionReadsElement = parsed ? s.shorthandReadsElement : s.readsElement;
+    s.readsElement = readsElement || substitutionReadsElement;
+    if (!substituted)
+        return CssValueRun{};
+    // The root's properties that decide the room that the viewport's scrollbars take cannot read the viewport, which
+    // that room changes: a value whose substitutions read it is a cycle (css-values-4/#viewport-relative-lengths).
+    CssCustomTraits traits = parsed ? s.shorthandTraits : lookup.traits;
+    if (s.root && (traits & CssCustomTrait_ReadsViewport) != 0 && decidesScrollbarRoom(property))
         return CssValueRun{};
     s.substituted.values.count = 0;
     s.substituted.text.count = 0;
-    // A URL made from an attribute's value makes the declaration invalid (css-values-5/#attr-security).
+    // A URL made from an attribute's value makes the declaration invalid (css-values-5/#attr-security). A URL is a url
+    // token, or a url() or src() function, which a quoted URL is written as (css-values-4/#urls).
     auto tainted = [&](CssValueRun value) {
         for (uint32_t i = 0; i < value.count; ++i) {
-            if (value.values[i].kind == PrCssValueKind_Url)
+            const CssValueNode* node = &value.values[i];
+            if (node->kind == PrCssValueKind_Url || (node->kind == PrCssValueKind_Function &&
+                    (cssValueKeyword(node) == PrCssKeyword_Url || cssValueKeyword(node) == PrCssKeyword_Src)))
                 return true;
         }
         return false;
@@ -2099,7 +3024,9 @@ CssValueRun declaredValue(CssCascadeScratch& s, const CssCascaded& cascaded, con
         if (!cssParseDeclaredValue(cssPropertyDeclaredName(property), prTextBufferView(&s.text), &s.substituted, nullptr))
             return CssValueRun{};
         CssValueRun value = cssValuePoolRun(&s.substituted, CssValueSpan{0, s.substituted.values.count});
-        return lookup.tainted && tainted(value) ? CssValueRun{} : value;
+        if ((traits & CssCustomTrait_Tainted) != 0 && tainted(value))
+            return CssValueRun{};
+        return forElement(s, property, value, cssHoldsRandom(value), cssHoldsTreeCounting(value));
     }
     // A shorthand's value is substituted whole, and its longhands are read from the result. Each of the element's
     // longhands that it declares reads the one parse.
@@ -2119,7 +3046,8 @@ CssValueRun declaredValue(CssCascadeScratch& s, const CssCascaded& cascaded, con
             prTextBufferAppend(&s.parsedText, text);
         }
         s.shorthand = cascaded.declaration;
-        s.shorthandTainted = lookup.tainted;
+        s.shorthandTraits = lookup.traits;
+        s.shorthandReadsElement = substitutionReadsElement;
     }
     uint32_t at = cssDeclarationBlockFind(block, cssPropertyDeclaredName(property));
     CssValueRun longhand{};
@@ -2128,142 +3056,572 @@ CssValueRun declaredValue(CssCascadeScratch& s, const CssCascaded& cascaded, con
         CssValueSpan span = cssValuePoolAddRun(pool, cssDeclarationValue(block, &cssDeclarations(block)[at]));
         longhand = cssValuePoolRun(pool, span);
     }
-    return s.shorthandTainted && tainted(longhand) ? CssValueRun{} : longhand;
+    if ((traits & CssCustomTrait_Tainted) != 0 && tainted(longhand))
+        return CssValueRun{};
+    return forElement(s, property, longhand, cssHoldsRandom(longhand), cssHoldsTreeCounting(longhand));
 }
 
-// The state of a custom property's value as references to it are resolved.
-enum {
-    Resolution_Pending,
-    Resolution_Resolving,           // a reference to it now is a cycle (css-values-5/#cyclic-substitution-contexts)
-    Resolution_Resolved,
-    Resolution_Invalid,             // the guaranteed-invalid value (css-variables-1/#guaranteed-invalid-value)
-};
-typedef uint8_t Resolution;
-
-// A custom property that the element declares: its name, its declared value, and, once resolved, that value with its
-// references substituted.
-struct CustomEntry {
-    PrStringView name;
-    uint32_t hash;
-    PrStringView declared;
-    Resolution resolution;
-    PrTextBuffer resolved;
-};
-
-// Resolves `entry` to the value that the CSS-wide keyword `keyword` gives it, whether the keyword was declared or
-// resulted from substitution (css-variables-1/#defining-variables). initial gives the guaranteed-invalid value. The
-// other CSS-wide keywords take the parent's value, because custom properties inherit, or the guaranteed-invalid value
-// if the parent has none.
-void resolveWide(CustomEntry& entry, PrCssKeyword keyword, const CssCustomProperties* PR_NULLABLE parent) {
-    PrStringView inherited{};
-    prTextBufferClear(&entry.resolved);
-    if (keyword != PrCssKeyword_Initial && cssCustomValue(parent, entry.name, &inherited)) {
-        entry.resolution = Resolution_Resolved;
-        prTextBufferAppend(&entry.resolved, inherited);
-    } else {
-        entry.resolution = Resolution_Invalid;
-    }
+// Frees the resolved values of the element's declared custom properties and forgets them.
+void forgetDeclaredCustom(CssCascadeScratch& s) {
+    for (uint32_t i = 0; i < s.declaredCustom.count; ++i)
+        prTextBufferReset(&s.declaredCustom.data[i].resolved);
+    s.declaredCustom.clear();
+    s.customReads.clear();
+    s.customDeferred = false;
 }
 
-// Resolves references among the element's declared custom properties, each property once. A name that the element does
-// not declare takes the parent's computed value, whose references are already substituted.
+// Returns true if the registration computes its values by a syntax other than the universal one, which keeps them as
+// written.
+bool computesBySyntax(const CssRegistration* PR_NULLABLE registration) {
+    return registration != nullptr && !registration->syntax.universal;
+}
+
+// Resolves the custom properties that an element declares, and those that its animations give, each once, in `context`
+// (css-values-5/#cyclic-substitution-contexts). A name that the element does not declare takes the parent's computed
+// value, whose references are already substituted, or the initial value of a registration that does not inherit. A
+// registered value computes by its syntax, unless it holds a font-relative length in `deferred` units, which is
+// resolved as given and computed once the element's font is known. An animated property's keyframes resolve with the
+// property, so that their references read the values that the element's animations give.
 struct CustomLookup {
-    RawArray<CustomEntry>* entries;
-    const HashIndex* byName;        // positions in `entries` by name hash
+    CssCascadeScratch* s;
+    const CssRegistry* registry;
     const CssCustomProperties* PR_NULLABLE parent;
+    const CssStyleContext* context;
+    CssFontUnits deferred;
     const PrDomElement* PR_NULLABLE element; // whose attributes attr() reads
-    bool tainted;                            // an attr() was replaced
+    CssCustomTraits traits;                  // of what the substitution of the entry being resolved replaced and read
+    bool cycled;                             // a reference closed a cycle
+    AttrGuard* PR_NULLABLE attributes;       // the attributes whose values the entry's substitution substitutes
+    size_t attributeWork;                    // what its substitutions of attribute values read and appended so far
+    RawArray<uint32_t>& stack;               // the entries being resolved, outermost first
+    CssFontUnits conditionUnits;             // the font-relative units of what the conditions of an if() computed
+    PrStringView substituting;               // the name of the entry whose value is substituted
+    uint32_t randoms;                        // the random functions that its substitution evaluated so far
+    CssRandomScope early;                    // what names them (Conditions::random)
+
+    CssDeclaredCustom& entry(uint32_t index) { return s->declaredCustom.data[index]; }
+
+    // A condition that computes a length relative to a font whose bases are not yet known defers the entry being
+    // resolved, as a registered value relative to it does.
+    Conditions conditions() {
+        early = randomScope(*s, substituting, "ua-early-", &randoms);
+        CssStyleContext style = *context;
+        style.random = &early;
+        return Conditions{
+            .parser = parserOf(*s),
+            .registry = registry,
+            .parent = parent,
+            .style = style,
+            .media = s->set->environment,
+            .mediaReads = &s->mediaReads,
+            .traits = &traits,
+            .readsParent = nullptr,
+            .fontUnits = &conditionUnits,
+            .random = &early,
+        };
+    }
+
+    // Appends the initial value of `registration`. Returns false for the guaranteed-invalid value.
+    bool appendInitial(const CssRegistration* registration, PrTextBuffer* out) {
+        if (registration->initialReadsViewport)
+            traits |= CssCustomTrait_ReadsViewport;
+        return cssRegistrationInitial(parserOf(*s), registration, *context, out);
+    }
+
+    // Appends the parent's value of `name`, or for the root, the initial value of `registration`. Returns false if
+    // there is none.
+    bool appendInherited(PrStringView name, const CssRegistration* PR_NULLABLE registration, PrTextBuffer* out) {
+        PrStringView inherited{};
+        CssCustomTraits read = 0;
+        if (parent != nullptr && cssCustomValue(parent, name, &inherited, &read)) {
+            traits |= read;
+            prTextBufferAppend(out, inherited);
+            return true;
+        }
+        return parent == nullptr && registration != nullptr && appendInitial(registration, out);
+    }
 
     Reference operator()(PrStringView name, PrTextBuffer* out) {
-        auto named = [&](uint32_t k) { return entries->data[k].name == name; };
-        uint32_t i = byName->find(cssCustomHash(name), named);
-        if (i == kHashMissing)
-            return ComputedLookup{parent, element, false}(name, out);
-        if (!resolve(i))
+        uint32_t hash = cssCustomHash(name);
+        auto named = [&](uint32_t k) { return entry(k).name == name; };
+        uint32_t i = s->customIndex.find(hash, named);
+        if (i == kHashMissing) {
+            // A registered property that the element does not declare has its initial value, unless it inherits one
+            // from a parent.
+            const CssRegistration* registration = cssRegistryFind(registry, name, hash);
+            if (registration != nullptr && (!registration->inherits || parent == nullptr))
+                return appendInitial(registration, out) ? Reference_Found : Reference_Missing;
+            ComputedLookup inherited{.custom = parent, .element = element};
+            Reference found = inherited(name, out);
+            traits |= inherited.traits;
+            return found;
+        }
+        if (entry(i).resolution == CssCustomResolution_Resolving) {
+            // Every entry from the one referenced to the one that refers to it is in the cycle.
+            for (uint32_t k = stack.count; k-- != 0;) {
+                entry(stack.data[k]).inCycle = true;
+                if (stack.data[k] == i)
+                    break;
+            }
             return Reference_Invalid;
-        prTextBufferAppend(out, prTextBufferView(&entries->data[i].resolved));
+        }
+        resolve(i);
+        CssDeclaredCustom& read = entry(i);
+        if (read.units != 0 && stack.count != 0) {
+            entry(stack.last()).units |= read.units;
+            s->customReads.push(CssCustomRead{stack.last(), i});
+        }
+        // A reference to the guaranteed-invalid value takes the fallback.
+        if (read.resolution != CssCustomResolution_Resolved)
+            return Reference_Missing;
+        traits |= read.traits;
+        prTextBufferAppend(out, prTextBufferView(&read.resolved));
         return Reference_Found;
     }
 
-    bool resolve(uint32_t index) {
-        CustomEntry& entry = entries->data[index];
-        if (entry.resolution == Resolution_Resolved)
+    // Appends the value that the CSS-wide keyword `keyword` gives the entry at `index`, whether it was declared or
+    // resulted from substitution (css-variables-1/#defining-variables). initial gives the initial value, which is the
+    // guaranteed-invalid value unless the property is registered with one. inherit gives the parent's value. Any other
+    // keyword does what inherit does for a property that inherits, and initial otherwise: no origin under the author's
+    // declares a custom property. Returns false for the guaranteed-invalid value.
+    bool appendWide(uint32_t index, PrCssKeyword keyword, PrTextBuffer* out) {
+        const CssDeclaredCustom& e = entry(index);
+        bool inherits = e.registration == nullptr || e.registration->inherits;
+        if (keyword == PrCssKeyword_Initial || (keyword != PrCssKeyword_Inherit && !inherits))
+            return e.registration != nullptr && appendInitial(e.registration, out);
+        return appendInherited(e.name, e.registration, out);
+    }
+
+    // Appends the value of the entry at `index` that is invalid at computed-value time
+    // (css-values-5/#invalid-at-computed-value-time). A registered property whose syntax is not universal is then
+    // unset. Any other takes the guaranteed-invalid value, for which this returns false.
+    bool appendInvalid(uint32_t index, PrTextBuffer* out) {
+        return computesBySyntax(entry(index).registration) && appendWide(index, PrCssKeyword_Unset, out);
+    }
+
+    // Appends the computed value that `written`, a value of the entry at `index` as written, gives it once its
+    // references are substituted, with a relative URL resolved against `base`. Returns false for the guaranteed-invalid
+    // value.
+    bool appendComputed(uint32_t index, PrStringView written, PrStringView base, PrTextBuffer* out) {
+        // The value is substituted in place, which is its computed value unless it is registered.
+        size_t start = out->size;
+        // What the substitution finds is its own, apart from that of the substitution that resolves this entry.
+        CssFontUnits outerUnits = conditionUnits;
+        CssCustomTraits outerTraits = traits;
+        bool outerCycled = cycled;
+        AttrGuard* outerAttributes = attributes;
+        size_t outerAttributeWork = attributeWork;
+        // A condition of the outer entry names its random functions with `early`, which the entry's conditions reset.
+        PrStringView outerSubstituting = substituting;
+        uint32_t outerRandoms = randoms;
+        CssRandomScope outerEarly = early;
+        conditionUnits = 0;
+        traits = 0;
+        cycled = false;
+        attributes = nullptr;
+        attributeWork = 0;
+        substituting = entry(index).name;
+        randoms = 0;
+        // Its tree-counting functions count from its declaration's tree, in its substitutions and as it computes.
+        const PrDomNode* outerTree = s->countingTree;
+        s->countingTree = entry(index).tree;
+        bool valid = substitute(out, written, *this);
+        entry(index).units |= deferred & conditionUnits;
+        conditionUnits = outerUnits;
+        cycled = outerCycled;
+        attributes = outerAttributes;
+        attributeWork = outerAttributeWork;
+        substituting = outerSubstituting;
+        randoms = outerRandoms;
+        early = outerEarly;
+        PrStringView value{out->data + start, out->size - start};
+        PrCssKeyword keyword = valid ? cssWideKeywordOfText(value) : PrCssKeyword_Count;
+        const CssRegistration* registration = entry(index).registration;
+        if (!valid) {
+            prTextBufferResize(out, start);
+            valid = appendInvalid(index, out);
+        } else if (keyword != PrCssKeyword_Count) {
+            // A value that is a CSS-wide keyword after substitution acts as that keyword.
+            prTextBufferResize(out, start);
+            valid = appendWide(index, keyword, out);
+        } else if (computesBySyntax(registration)) {
+            // Computing reads no reference, so one buffer holds the substituted value of each registered property.
+            PrTextBuffer* substituted = &s->customSubstituted;
+            prTextBufferClear(substituted);
+            prTextBufferAppend(substituted, value);
+            prTextBufferResize(out, start);
+            CssFontUnits units = 0;
+            bool readsViewport = false;
+            CssStyleContext computing = *context;
+            computing.readsViewport = &readsViewport;
+            // Its random functions are named for the custom property, and counted across its value's items.
+            uint32_t count = 0;
+            CssRandomScope random = randomScope(*s, entry(index).name, "ua-", &count);
+            computing.random = &random;
+            CssRegisteredValue computed = cssRegistrationCompute(parserOf(*s), registration,
+                prTextBufferView(substituted), base, computing, deferred, &units, out);
+            if (readsViewport) {
+                traits |= CssCustomTrait_ReadsViewport;
+                if (context->readsViewport != nullptr)
+                    *context->readsViewport = true;
+            }
+            if (computed == CssRegisteredValue_Invalid)
+                valid = appendInvalid(index, out);
+            else if (computed == CssRegisteredValue_Deferred)
+                entry(index).units |= units & deferred;
+        }
+        s->countingTree = outerTree;
+        // A value's traits are what its computation read, over those of the entry's other values that an animation
+        // combines with it.
+        entry(index).traits |= traits;
+        traits = outerTraits;
+        return valid;
+    }
+
+    // Appends the value that the element's declarations give the entry at `index`, or that it takes without one.
+    // Returns false for the guaranteed-invalid value.
+    bool appendCascaded(uint32_t index, PrTextBuffer* out) {
+        const CssDeclaredCustom& e = entry(index);
+        if (e.undeclared)
+            return appendWide(index, PrCssKeyword_Unset, out);
+        if (e.keyword != PrCssKeyword_Count)
+            return appendWide(index, e.keyword, out);
+        return appendComputed(index, e.declared, e.base, out);
+    }
+
+    // A value of an animation of an entry: the guaranteed-invalid value unless `valid`. A registered property's value
+    // that interpolates is parsed once an animation combines it (cssRegisteredParse), and a combination is written as
+    // text only once the text is read, so that a value keeps its range from one step of an animation to the next.
+    struct Animated {
+        PrTextBuffer text;          // the value, if `written`
+        CssSyntaxValue parsed;      // the value, if `typed`
+        bool valid;
+        bool written;
+        bool typed;
+
+        void reset() {
+            prTextBufferReset(&text);
+            cssSyntaxValueReset(&parsed);
+        }
+    };
+
+    // Returns the text of `value`, which is valid.
+    PrStringView textOf(Animated& value) {
+        if (!value.written) {
+            prTextBufferClear(&value.text);
+            cssRegisteredWrite(value.parsed, &value.text);
+            value.written = true;
+        }
+        return prTextBufferView(&value.text);
+    }
+
+    // Returns true if `value`, of the entry at `index`, is valid and interpolates, and parses it if it is not yet.
+    bool typedOf(uint32_t index, Animated& value) {
+        if (value.typed)
             return true;
-        if (entry.resolution != Resolution_Pending) {
-            entry.resolution = Resolution_Invalid;
+        const CssRegistration* registration = entry(index).registration;
+        if (!value.valid || !computesBySyntax(registration))
             return false;
+        value.typed = cssRegisteredParse(parserOf(*s), registration, textOf(value), &value.parsed);
+        return value.typed;
+    }
+
+    // Replaces `value` with `made`, a combination of values, if `combined`, and otherwise leaves it.
+    static void take(Animated& value, CssSyntaxValue& made, bool combined) {
+        if (!combined)
+            return;
+        cssSyntaxValueReset(&value.parsed);
+        value.parsed = made;
+        made = CssSyntaxValue{};
+        value.typed = true;
+        value.written = false;
+    }
+
+    // Makes `out` the value that the keyframe `frame` of an animation of the entry at `index` gives over `underlying`,
+    // the value under the animation, which `cascaded`, the entry's cascaded value, replaces for revert-layer and
+    // revert-rule. A keyframe that adds or accumulates combines with the underlying value if both interpolate, and
+    // otherwise replaces it.
+    void keyframeValue(uint32_t index, const CssCustomKeyframe& frame, Animated& underlying, PrStringView cascaded,
+            bool cascadedValid, Animated* out) {
+        PrTextBuffer* text = &out->text;
+        if (frame.computed) {
+            out->valid = frame.value.data != nullptr;
+            prTextBufferAppend(text, frame.value);
+        } else if (frame.keyword == PrCssKeyword_RevertLayer || frame.keyword == PrCssKeyword_RevertRule) {
+            out->valid = cascadedValid;
+            prTextBufferAppend(text, cascaded);
+        } else if (frame.keyword != PrCssKeyword_Count) {
+            out->valid = appendWide(index, frame.keyword, text);
+        } else {
+            out->valid = appendComputed(index, frame.value, frame.base, text);
         }
-        entry.resolution = Resolution_Resolving;
-        PrTextBuffer value{};
-        bool valid = substitute(&value, entry.declared, *this);
-        // The entry may have moved while references were resolved, so it is found again by index.
-        CustomEntry& resolved = entries->data[index];
-        if (!valid || resolved.resolution == Resolution_Invalid) {
-            prTextBufferReset(&value);
-            resolved.resolution = Resolution_Invalid;
-            return false;
+        out->written = true;
+        if (frame.composite == PrCssComposite_Replace || !typedOf(index, underlying) || !typedOf(index, *out))
+            return;
+        CssSyntaxValue made{};
+        take(*out, made, cssRegisteredComposite(underlying.parsed, out->parsed, frame.composite, s->customInterpolation, &made));
+    }
+
+    // Replaces `*value`, the value of the entry at `index` under `animation`, with the value that the animation gives
+    // over it, and returns whether that is valid (web-animations-1/#the-effect-value-of-a-keyframe-animation-effect).
+    // Offsets 0 and 1 without a keyframe take the value under the animation. The keyframes accumulate the last
+    // keyframe's value for each iteration before the current one if the effect's iteration composite operation is
+    // accumulate (web-animations-2/#the-effect-value-of-a-keyframe-animation-effect). A registered property's values
+    // interpolate by its syntax where they can. Any others interpolate discretely (web-animations-1/#discrete).
+    bool animate(uint32_t index, const CssCustomAnimation& animation, PrTextBuffer* value, bool valid,
+            PrStringView cascaded, bool cascadedValid) {
+        constexpr uint32_t kFrames = 32;
+        double offsets[kFrames];
+        const CssCustomKeyframe* frames[kFrames];
+        uint32_t count = 0;
+        if (animation.frames[0].offset > 0) {
+            offsets[count] = 0;
+            frames[count++] = nullptr;
         }
-        // A value that is a CSS-wide keyword after substitution acts as that keyword.
-        PrCssKeyword keyword = cssKeywordFromText(prStringTrim(prTextBufferView(&value)));
-        if (cssIsCssWideKeyword(keyword)) {
-            prTextBufferReset(&value);
-            resolveWide(resolved, keyword, parent);
-            return resolved.resolution == Resolution_Resolved;
+        for (uint32_t k = 0; k < animation.count && count + 1 < kFrames; ++k) {
+            offsets[count] = animation.frames[k].offset;
+            frames[count++] = &animation.frames[k];
         }
-        resolved.resolved = value;
-        resolved.resolution = Resolution_Resolved;
-        return true;
+        if (offsets[count - 1] < 1) {
+            offsets[count] = 1;
+            frames[count++] = nullptr;
+        }
+        CssKeyframePair pair = cssKeyframePair(offsets, count, animation.progress);
+        Animated underlying{*value, CssSyntaxValue{}, valid, true, false};
+        *value = PrTextBuffer{};
+        // The value of the keyframe at `at`, or of the underlying value where no keyframe is.
+        auto valueAt = [&](uint32_t at, Animated* out) {
+            if (frames[at] != nullptr) {
+                keyframeValue(index, *frames[at], underlying, cascaded, cascadedValid, out);
+            } else {
+                out->valid = underlying.valid;
+                prTextBufferAppend(&out->text, textOf(underlying));
+                out->written = true;
+            }
+        };
+        Animated ends[2] = {};
+        for (uint32_t end = pair.last ? 1 : 0; end < 2; ++end)
+            valueAt(end == 0 ? pair.from : pair.to, &ends[end]);
+        if (animation.iterations != 0) {
+            Animated final{};
+            valueAt(count - 1, &final);
+            for (uint32_t end = pair.last ? 1 : 0; end < 2; ++end) {
+                if (!typedOf(index, ends[end]) || !typedOf(index, final))
+                    continue;
+                CssSyntaxValue made{};
+                take(ends[end], made, cssRegisteredAccumulate(ends[end].parsed, final.parsed, animation.iterations,
+                    s->customInterpolation, &made));
+            }
+            final.reset();
+        }
+        uint32_t chosen = 1;
+        if (!pair.last) {
+            CssValueRun easing = frames[pair.from] != nullptr ? frames[pair.from]->easing : CssValueRun{};
+            double t = cssKeyframeEase(easing, animation.easing, pair.local);
+            CssSyntaxValue made{};
+            if (typedOf(index, ends[0]) && typedOf(index, ends[1]) &&
+                    cssRegisteredInterpolate(ends[0].parsed, ends[1].parsed, t, s->customInterpolation, &made)) {
+                take(ends[1], made, true);
+            } else {
+                chosen = t < 0.5 ? 0 : 1;
+            }
+        }
+        bool result = ends[chosen].valid;
+        if (result)
+            prTextBufferAppend(value, textOf(ends[chosen]));
+        ends[0].reset();
+        ends[1].reset();
+        underlying.reset();
+        return result;
+    }
+
+    void resolve(uint32_t index) {
+        if (entry(index).resolution != CssCustomResolution_Pending)
+            return;
+        entry(index).resolution = CssCustomResolution_Resolving;
+        stack.push(index);
+        // The value is written in the entry's buffer, which keeps its capacity from element to element. It is held
+        // apart while references resolve, and none reads a value that is resolving.
+        PrTextBuffer value = entry(index).resolved;
+        entry(index).resolved = PrTextBuffer{};
+        prTextBufferClear(&value);
+        bool valid = appendCascaded(index, &value);
+        if (entry(index).animated) {
+            PrTextBuffer cascaded{};
+            prTextBufferAppend(&cascaded, prTextBufferView(&value));
+            bool cascadedValid = valid;
+            for (uint32_t a = 0; a < s->customAnimationCount; ++a) {
+                const CssCustomAnimation& animation = s->customAnimations[a];
+                const CssDeclaredCustom& e = entry(index);
+                if (animation.hash != e.hash || animation.name != e.name || (e.important && !animation.transition))
+                    continue;
+                valid = animate(index, animation, &value, valid, prTextBufferView(&cascaded), cascadedValid);
+            }
+            prTextBufferReset(&cascaded);
+        }
+        stack.pop();
+        CssDeclaredCustom& e = entry(index);
+        if (e.inCycle || e.cycled) {
+            prTextBufferClear(&value);
+            valid = appendInvalid(index, &value);
+        }
+        e.resolved = value;
+        e.resolution = valid ? CssCustomResolution_Resolved : CssCustomResolution_Invalid;
     }
 };
 
-// Returns the CSS-wide keyword that a custom property's value is, or PrCssKeyword_Count. A custom property's value is
-// stored as tokens, so the keyword is recognised from its text: a single identifier
-// (css-variables-1/#defining-variables).
-PrCssKeyword customWideKeyword(CssValueRun run) {
-    PrCssKeyword keyword = wideKeyword(run);
-    if (keyword != PrCssKeyword_Count || run.count != 1 || run.values[0].kind != PrCssValueKind_Tokens)
-        return keyword;
-    PrCssKeyword named = cssKeywordFromText(prStringTrim(cssValueText(run, run.values)));
-    return cssIsCssWideKeyword(named) ? named : PrCssKeyword_Count;
-}
-
-// Returns the computed custom properties of an element whose parent has the custom properties `parent`. The result is
-// the parent's properties with the element's declarations over them, and each declared value has its references
-// substituted. See CssCustomProperties for the layering.
-const CssCustomProperties* PR_NULLABLE customProperties(CssCascadeScratch& s, CssStyleTable* table,
-        const CssCustomProperties* PR_NULLABLE parent) {
-    if (s.custom.count == 0) {
-        if (parent != nullptr)
-            cssCustomPropertiesRetain(parent);
-        return parent;
-    }
-    // Resolve the declared properties.
-    RawArray<CustomEntry> entries;
-    entries.reserve(s.custom.count);
+// Fills the scratch's declared custom properties from the element's cascaded ones, none of them yet resolved.
+void declareCustom(CssCascadeScratch& s, const CssRegistry* registry) {
+    forgetDeclaredCustom(s);
+    s.declaredCustom.reserve(s.custom.count);
     for (uint32_t k = 0; k < s.custom.count; ++k) {
         const CssCascaded& c = s.custom.data[k];
-        PrStringView name = cssDeclarationName(c.block, c.declaration);
+        CssDeclaredCustom& e = s.declaredCustom.emplace();
+        e = CssDeclaredCustom{};
+        e.name = cssDeclarationName(c.block, c.declaration);
+        e.hash = cssCustomHash(e.name);
+        e.registration = cssRegistryFind(registry, e.name, e.hash);
+        if (c.sheet != nullptr && !prRawStringIsNull(&c.sheet->href))
+            e.base = prRawStringView(&c.sheet->href);
+        e.tree = c.tree;
         CssValueRun run = cssDeclarationValue(c.block, c.declaration);
-        PrCssKeyword keyword = customWideKeyword(run);
-        CustomEntry entry{name, cssCustomHash(name), "", Resolution_Pending, {}};
-        if (keyword != PrCssKeyword_Count) {
-            resolveWide(entry, keyword, parent);
-        } else if (run.count != 0 && cssValueHasText(run.values[0].kind)) {
-            entry.declared = cssValueText(run, run.values);
-        }
-        entries.push(entry);
+        e.keyword = cssCustomWideKeyword(run);
+        if (e.keyword == PrCssKeyword_Count && run.count != 0 && cssValueHasText(run.values[0].kind))
+            e.declared = cssValueText(run, run.values);
+        e.important = c.declaration->important;
     }
-    CustomLookup lookup{&entries, &s.customIndex, parent, s.element, false};
-    for (uint32_t i = 0; i < entries.count; ++i)
-        lookup.resolve(i);
+    // An animated property resolves with its animations, and one that the element does not declare follows those that
+    // it does.
+    for (uint32_t a = 0; a < s.customAnimationCount; ++a) {
+        const CssCustomAnimation& animation = s.customAnimations[a];
+        auto named = [&](uint32_t k) { return s.declaredCustom.data[k].name == animation.name; };
+        uint32_t at = s.customIndex.find(animation.hash, named);
+        if (at == kHashMissing) {
+            at = s.declaredCustom.count;
+            s.customIndex.insert(animation.hash, at);
+            CssDeclaredCustom& e = s.declaredCustom.emplace();
+            e = CssDeclaredCustom{};
+            e.name = animation.name;
+            e.hash = animation.hash;
+            e.registration = cssRegistryFind(registry, e.name, e.hash);
+            e.keyword = PrCssKeyword_Count;
+            e.undeclared = true;
+        }
+        s.declaredCustom.data[at].animated = true;
+    }
+}
 
-    // The declared rows, in entry order.
+// Resolves every declared custom property of the scratch (CustomLookup).
+void resolveCustom(CssCascadeScratch& s, const CssRegistry* registry, const CssCustomProperties* PR_NULLABLE parent,
+        const CssStyleContext& context, CssFontUnits deferred) {
+    s.customStack.clear();
+    CustomLookup lookup{
+        .s = &s,
+        .registry = registry,
+        .parent = parent,
+        .context = &context,
+        .deferred = deferred,
+        .element = s.element,
+        .traits = 0,
+        .cycled = false,
+        .attributes = nullptr,
+        .attributeWork = 0,
+        .stack = s.customStack,
+        .conditionUnits = 0,
+    };
+    for (uint32_t i = 0; i < s.declaredCustom.count; ++i)
+        lookup.resolve(i);
+}
+
+// Values that a set's rows view, which live until the set is created.
+struct CustomValues {
+    RawArray<PrTextBuffer> buffers;
+
+    // Returns the computed initial value of `registration` as a row's value, or false for the guaranteed-invalid value.
+    bool initial(CssParser* parser, const CssRegistration* registration, const CssStyleContext& context, PrStringView* out) {
+        if (!registration->initialReadsViewport) {
+            *out = prRawStringView(&registration->initial);
+            return !prRawStringIsNull(&registration->initial);
+        }
+        PrTextBuffer& buffer = buffers.emplace();
+        buffer = PrTextBuffer{};
+        cssRegistrationInitial(parser, registration, context, &buffer);
+        *out = prTextBufferView(&buffer);
+        if (out->data == nullptr)
+            *out = "";
+        return true;
+    }
+
+    void reset() {
+        for (uint32_t i = 0; i < buffers.count; ++i)
+            prTextBufferReset(&buffers.data[i]);
+        buffers.reset();
+    }
+};
+
+// Returns true if `value`, or the guaranteed-invalid value if `present` is false, is not the initial value of
+// `registration`.
+bool otherThanInitial(CssCascadeScratch& s, CustomValues& values, const CssRegistration* registration,
+        const CssStyleContext& context, bool present, PrStringView value) {
+    PrStringView initial{};
+    bool defined = values.initial(parserOf(s), registration, context, &initial);
+    return present != defined || (present && value != initial);
+}
+
+// Returns the row of a registration's initial value.
+CssCustomRow initialRow(CssCascadeScratch& s, CustomValues& values, const CssRegistration* registration,
+        const CssStyleContext& context) {
+    CssCustomRow row{
+        .hash = registration->hash,
+        .name = prRawStringView(&registration->name),
+        .value = PrStringView{},
+        .invalid = false,
+        .traits = CssCustomTraits(registration->initialReadsViewport ? CssCustomTrait_ReadsViewport : 0),
+        .resets = false,
+    };
+    row.invalid = !values.initial(parserOf(s), registration, context, &row.value);
+    return row;
+}
+
+// Returns the computed custom properties of an element whose parent has the custom properties `parent`, from the
+// scratch's resolved declarations. The result is the parent's properties with the element's declarations over them, and
+// for a root, with no parent, the initial value of each registered property under them. The parent's entries that reset
+// (CssCustomRow::resets) take their initial values, unless the element declares them. See CssCustomProperties for the
+// layering.
+const CssCustomProperties* PR_NULLABLE customSet(CssCascadeScratch& s, CssStyleTable* table,
+        const CssRegistry* registry, const CssCustomProperties* PR_NULLABLE parent, const CssStyleContext& context) {
+    CustomValues values;
+    // The declared rows, and the rows that reset the registrations that do not inherit, sorted.
     RawArray<CssCustomRow> declared;
-    declared.reserve(entries.count);
-    for (uint32_t i = 0; i < entries.count; ++i) {
-        const CustomEntry& e = entries.data[i];
-        bool invalid = e.resolution != Resolution_Resolved;
-        declared.push(CssCustomRow{e.hash, e.name, invalid ? PrStringView{} : prTextBufferView(&e.resolved), invalid});
+    declared.reserve(s.declaredCustom.count);
+    for (uint32_t i = 0; i < s.declaredCustom.count; ++i) {
+        const CssDeclaredCustom& e = s.declaredCustom.data[i];
+        bool invalid = e.resolution != CssCustomResolution_Resolved;
+        PrStringView value = invalid ? PrStringView{} : prTextBufferView(&e.resolved);
+        if (!invalid && value.data == nullptr)
+            value = "";
+        bool resets = e.registration != nullptr && !e.registration->inherits &&
+            otherThanInitial(s, values, e.registration, context, !invalid, value);
+        declared.push(CssCustomRow{
+            .hash = e.hash,
+            .name = e.name,
+            .value = value,
+            .invalid = invalid,
+            .traits = e.traits,
+            .resets = resets,
+        });
+    }
+    if (parent != nullptr && parent->resets) {
+        for (uint32_t i = 0; i < parent->count; ++i) {
+            const CssCustomEntry& entry = parent->entries[i];
+            if (entry.resets == 0)
+                continue;
+            PrStringView name{parent->text + entry.name, entry.nameSize};
+            auto named = [&](uint32_t k) { return s.declaredCustom.data[k].name == name; };
+            const CssRegistration* registration = cssRegistryFind(registry, name, entry.hash);
+            if (registration != nullptr && s.customIndex.find(entry.hash, named) == kHashMissing)
+                declared.push(initialRow(s, values, registration, context));
+        }
     }
     sortItems(declared.span(), [](const CssCustomRow& a, const CssCustomRow& b) {
         return cssCustomBefore(a.hash, a.name, b.hash, b.name);
@@ -2271,24 +3629,40 @@ const CssCustomProperties* PR_NULLABLE customProperties(CssCascadeScratch& s, Cs
 
     // The new set is layered over the base of the parent's chain and holds the parent's own entries. A parent with no
     // base is itself the base. Once the entries above the base outgrow it, the new set is flattened and becomes a base
-    // itself.
+    // itself. A root's set holds the initial values under its own.
     const CssCustomProperties* base = parent == nullptr ? nullptr : parent->base != nullptr ? parent->base : parent;
     RawArray<CssCustomRow> inherited;
-    if (parent != nullptr && parent->base != nullptr) {
+    if (parent == nullptr) {
+        for (uint32_t i = 0; i < registry->registrations.count; ++i) {
+            CssCustomRow row = initialRow(s, values, &registry->registrations.data[i], context);
+            if (!row.invalid)
+                inherited.push(row);
+        }
+        sortItems(inherited.span(), [](const CssCustomRow& a, const CssCustomRow& b) {
+            return cssCustomBefore(a.hash, a.name, b.hash, b.name);
+        });
+    } else if (parent->base != nullptr) {
         for (uint32_t i = 0; i < parent->count; ++i) {
             const CssCustomEntry& e = parent->entries[i];
             PrStringView name{parent->text + e.name, e.nameSize};
             bool invalid = e.valueSize == kCssCustomInvalid;
             inherited.push(CssCustomRow{
-                e.hash, name,
-                invalid ? PrStringView{} : PrStringView{parent->text + e.value, e.valueSize},
-                invalid,
+                .hash = e.hash,
+                .name = name,
+                .value = invalid ? PrStringView{} : PrStringView{parent->text + e.value, e.valueSize},
+                .invalid = invalid,
+                .traits = CssCustomTraits(e.traits),
+                .resets = false,
             });
         }
     }
     if (base != nullptr && (inherited.count + declared.count) * 2 > base->count + kCustomFlattenSlack) {
         inherited.clear();
-        cssCustomEach(parent, [&](const CssCustomRow& row) { inherited.push(row); });
+        cssCustomEach(parent, [&](const CssCustomRow& row) {
+            CssCustomRow copy = row;
+            copy.resets = false;
+            inherited.push(copy);
+        });
         base = nullptr;
     }
 
@@ -2326,10 +3700,96 @@ const CssCustomProperties* PR_NULLABLE customProperties(CssCascadeScratch& s, Cs
     rows.reset();
     inherited.reset();
     declared.reset();
-    for (uint32_t k = 0; k < entries.count; ++k)
-        prTextBufferReset(&entries.data[k].resolved);
-    entries.reset();
+    values.reset();
     return made;
+}
+
+// Returns the computed custom properties of the element of `input`, with `parent`, those that it inherits, under them.
+// A registered value relative to the element's font is resolved as written, and the scratch keeps the declarations to
+// resolve them again in that font (finishCustom). Sets `*readsViewport` if a registered value read the viewport.
+const CssCustomProperties* PR_NULLABLE customProperties(CssCascadeScratch& s, CssStyleTable* table,
+        const CssCascadeInput& input, const CssCustomProperties* PR_NULLABLE parent, bool* readsViewport) {
+    const CssRegistry* registry = &s.set->registry;
+    s.root = input.parent == nullptr;
+    s.parentCustom = parent;
+    s.customAnimations = input.customAnimations;
+    s.customAnimationCount = input.customAnimationCount;
+    forgetDeclaredCustom(s);
+    // Only a registered value computes, in the parent's fonts until the element's are known: a value relative to the
+    // element's font or line height waits for them, as do the root's own, which are the root's.
+    CssStyleContext context{};
+    context.font = input.parent != nullptr ? cssStyleFontBases(input.parent) : kCssInitialFontBases;
+    context.root = input.parent != nullptr ? input.rootFont : kCssInitialFontBases;
+    context.viewport = input.viewport;
+    context.readsViewport = readsViewport;
+    context.counting = &s.counting;
+    // Until the element's font is known, the conditions of the values that compute before it read the parent's.
+    s.parentContext = context;
+    s.parentContext.readsViewport = &s.readsViewport;
+    s.conditionContext = &s.parentContext;
+    // An animated value interpolates in the colors that the element inherits, since its own are not yet known.
+    if (s.customAnimationCount != 0) {
+        CssColorContext colors{PrColor{0, 0, 0, 1}, nullptr, kCssDefaultColorEnvironment};
+        if (input.parent != nullptr)
+            colors = cssStyleColorContext(input.parent, kCssDefaultColorEnvironment);
+        s.customInterpolation = CssInterpolationContext{.colors = colors, .fontSize = context.font.em};
+    }
+    // An element that declares and animates nothing shares its parent's set, unless the set holds a value that the
+    // element resets. A root that declares and animates nothing has no set, unless there are registrations, whose
+    // initial values its set holds.
+    bool none = s.custom.count == 0 && s.customAnimationCount == 0;
+    if (none && parent != nullptr && !parent->resets) {
+        cssCustomPropertiesRetain(parent);
+        return parent;
+    }
+    if (none && parent == nullptr && cssRegistryIsEmpty(registry))
+        return nullptr;
+    CssFontUnits deferred = CssFontUnit_Element | CssFontUnit_LineHeight;
+    if (s.root)
+        deferred |= CssFontUnit_Root | CssFontUnit_RootLineHeight;
+    declareCustom(s, registry);
+    resolveCustom(s, registry, parent, context, deferred);
+    for (uint32_t i = 0; i < s.declaredCustom.count && !s.customDeferred; ++i)
+        s.customDeferred = s.declaredCustom.data[i].units != 0;
+    const CssCustomProperties* made = customSet(s, table, registry, parent, context);
+    if (!s.customDeferred)
+        forgetDeclaredCustom(s);
+    return made;
+}
+
+// Resolves the declared custom properties again in `context`, which holds the element's font and line height, once
+// customProperties deferred a registered value relative to them, and returns the set that replaces `provisional`, which
+// this releases. A property that a cycle through font-size or line-height passes through is invalid at computed-value
+// time (css-properties-values-api-1/#dependency-cycles).
+const CssCustomProperties* PR_NULLABLE finishCustom(CssCascadeScratch& s, CssStyleTable* table,
+        const CssCustomProperties* PR_NULLABLE parent, const CssStyleContext& context,
+        const CssCustomProperties* PR_NULLABLE provisional) {
+    const CssRegistry* registry = &s.set->registry;
+    for (uint32_t i = 0; i < s.declaredCustom.count; ++i) {
+        CssDeclaredCustom& e = s.declaredCustom.data[i];
+        prTextBufferClear(&e.resolved);
+        e.resolution = CssCustomResolution_Pending;
+        e.units = 0;
+        e.inCycle = false;
+    }
+    s.customReads.clear();
+    resolveCustom(s, registry, parent, context, 0);
+    const CssCustomProperties* made = customSet(s, table, registry, parent, context);
+    cssCustomPropertiesRelease(provisional);
+    forgetDeclaredCustom(s);
+    return made;
+}
+
+// Records that a reference from font-size or line-height to the declared custom property at `index` closed a cycle
+// through it, and through each deferred property that it read.
+void markCycle(CssCascadeScratch& s, uint32_t index) {
+    if (s.declaredCustom.data[index].cycled)
+        return;
+    s.declaredCustom.data[index].cycled = true;
+    for (uint32_t i = 0; i < s.customReads.count; ++i) {
+        if (s.customReads.data[i].from == index)
+            markCycle(s, s.customReads.data[i].to);
+    }
 }
 
 // Adds the value at `slot` of `group`: the parent's computed value if `inherit` is set and there is a parent, and the
@@ -2526,62 +3986,16 @@ CssValueNode matchParent(const CssComputedStyle* PR_NULLABLE parent, PrCssProper
     return cssKeywordValue((keyword == PrCssKeyword_Start) != rtl ? PrCssKeyword_Left : PrCssKeyword_Right);
 }
 
-// Returns the text of the URL that `value` names, if it is a url() or a src() (css-values-4/#urls), and writes the
-// index of the value that holds the text to `at`. Returns the null view for any other value.
-PrStringView urlText(CssValueRun run, uint32_t index, uint32_t* at) {
-    const CssValueNode* value = &run.values[index];
-    if (value->kind == PrCssValueKind_Url) {
-        *at = index;
-        return cssValueText(run, value);
-    }
-    bool function = value->kind == PrCssValueKind_Function &&
-        (cssValueKeyword(value) == PrCssKeyword_Url || cssValueKeyword(value) == PrCssKeyword_Src);
-    if (!function || value->next < 2 || value[1].kind != PrCssValueKind_String)
-        return PrStringView{};
-    *at = index + 1;
-    return cssValueText(run, &value[1]);
-}
-
 // Returns `run` with each relative URL that its url()s and src()s name resolved against the URL of `sheet`, which is
-// the base of the sheet's URLs (css-values-4/#relative-urls). A URL of a fragment alone refers to the document that
-// uses it, and stays as written. Returns `run` itself if the sheet was given as text, which leaves its URLs relative to
-// the document's base URL.
+// the base of the sheet's URLs (css-values-4/#relative-urls). Returns `run` itself if the sheet was given as text,
+// which leaves its URLs relative to the document's base URL.
 CssValueRun resolveUrls(CssCascadeScratch& s, CssValueRun run, const CssSheetData* PR_NULLABLE sheet) {
-    if (sheet == nullptr || prRawStringIsNull(&sheet->href))
+    if (sheet == nullptr || prRawStringIsNull(&sheet->href) || !cssValueRunHasNonLocalUrl(run))
         return run;
-    bool any = false;
-    for (uint32_t i = 0; i < run.count && !any; ++i) {
-        uint32_t at = 0;
-        PrStringView text = urlText(run, i, &at);
-        any = text.size != 0 && text.data[0] != '#';
-    }
-    if (!any)
-        return run;
-    PrUrl* base = nullptr;
-    if (prUrlCreate(prRawStringView(&sheet->href), nullptr, PrCharset_Utf8, &base) != PrStatus_Ok) {
-        prUrlDestroy(base);
-        return run;
-    }
     s.urls.values.count = 0;
     s.urls.text.count = 0;
     CssValueSpan span = cssValuePoolAddRun(&s.urls, run);
-    for (uint32_t i = 0; i < run.count; ++i) {
-        uint32_t at = 0;
-        PrStringView text = urlText(run, i, &at);
-        if (text.size == 0 || text.data[0] == '#')
-            continue;
-        PrUrl* url = nullptr;
-        if (prUrlCreate(text, base, PrCharset_Utf8, &url) == PrStatus_Ok) {
-            PrRawString resolved = prUrlSerialize(url, PrUrlSerialization_Whole);
-            PrStringView view = prRawStringView(&resolved);
-            CssValueNode& node = s.urls.values.data[span.start + at];
-            node.text.start = cssValuePoolAddText(&s.urls, view);
-            node.text.length = uint32_t(view.size);
-            prRawStringReset(&resolved);
-        }
-        prUrlDestroy(url);
-    }
-    prUrlDestroy(base);
+    cssValueResolveUrls(&s.urls, span, prRawStringView(&sheet->href));
     return cssValuePoolRun(&s.urls, span);
 }
 
@@ -2962,13 +4376,17 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
         (group == CssStyleGroup_Flex && input.parent != nullptr && input.parent->legacyItems != CssLegacyItems_None);
     if ((s.declaredGroups & (1u << group)) == 0 && !groupInherits(group, input) && !special)
         return cssStyleInitial(builder, group);
+    // The conditions of an if() in the group's values compute as its values do.
+    s.conditionContext = &context;
     CssStyleGroupProperties properties = cssStyleGroupProperties(group);
     bool inherited = groupInherits(group, input);
     bool any = false;
     for (uint32_t i = 0; i < properties.count && !any && (s.declaredGroups & (1u << group)) != 0; ++i)
         any = s.winners.data[properties.properties[i]].declaration != nullptr;
-    // A group with no declaration is shared, or the initial one, and costs nothing to compute.
-    if (!s.cacheGroups || !any)
+    // A group with no declaration is shared, or the initial one, and costs nothing to compute. The font and text groups
+    // of a style whose custom properties wait for its font compute with their values as written, and check references
+    // for cycles through them, which no cached group did.
+    if (!s.cacheGroups || !any || s.customDeferred)
         return buildGroup(builder, s, group, input, context, custom);
     // An inherited group whose declarations only restate the initial values under a parent with the initial group is
     // the initial group, which it takes without building or hashing.
@@ -3008,7 +4426,8 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
             ((cached.flags & CssStyleFlag_InheritsReset) == 0 || cached.parentValues == parentValues) &&
             (!cached.readsViewport ||
                 (cached.viewport.width == input.viewport.width && cached.viewport.height == input.viewport.height)) &&
-            !cached.readsMetrics;
+            (!cached.readsParentCustom || cached.parentCustom == s.parentCustom) && !cached.readsMetrics &&
+            !cached.readsElement;
         if (!hit)
             continue;
         cached.used = s.groupLookups;
@@ -3017,6 +4436,7 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
             s.flags = CssStyleFlags((s.flags & CssStyleFlag_InheritsReset) | cached.flags);
         if (cached.readsViewport)
             *context.readsViewport = true;
+        s.readsParentCustom = s.readsParentCustom || cached.readsParentCustom;
         if (cached.readsFont && context.readsFont != nullptr)
             *context.readsFont = true;
         context.font = cssFontBases(cached.font.em, cached.font.lh, context.font.style);
@@ -3030,6 +4450,10 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     CssStyleFlags inheritsReset = CssStyleFlags(s.flags & CssStyleFlag_InheritsReset);
     bool readsViewport = *context.readsViewport;
     bool readsFont = context.readsFont != nullptr && *context.readsFont;
+    bool readsParentCustom = s.readsParentCustom;
+    bool readsElement = s.readsElement;
+    s.readsParentCustom = false;
+    s.readsElement = false;
     cssStyleFlagsSet(s.flags, CssStyleFlag_InheritsReset, false);
     *context.readsViewport = false;
     if (context.readsFont != nullptr)
@@ -3059,6 +4483,13 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
     cached.readsViewport = *context.readsViewport;
     cached.readsFont = context.readsFont != nullptr && *context.readsFont;
     cached.readsMetrics = context.metrics != nullptr && context.metrics->readsGroup;
+    cached.readsElement = s.readsElement;
+    s.readsElement = s.readsElement || readsElement;
+    cached.readsParentCustom = s.readsParentCustom;
+    cached.parentCustom = s.readsParentCustom ? s.parentCustom : nullptr;
+    if (cached.parentCustom != nullptr)
+        cssCustomPropertiesRetain(cached.parentCustom);
+    s.readsParentCustom = s.readsParentCustom || readsParentCustom;
     s.flags |= inheritsReset;
     *context.readsViewport = *context.readsViewport || readsViewport;
     if (context.readsFont != nullptr)
@@ -3075,11 +4506,12 @@ void fileAttrReads(CssRuleSet* set, uint32_t first) {
         if (!entry.attributes || entry.block == last)
             continue;
         last = entry.block;
-        eachAttrRead(entry.block, [&](PrStringView name) {
+        eachAttrRead(entry.block, [&](PrStringView name, bool substitutes) {
             if (name.size != 0)
                 invalidate(set, cssFeatureHash(CssFeature_Attribute, name), Reach{true, false, false, false, 0});
             else
                 set->reads.attributes = true;
+            set->reads.nestedAttributes |= substitutes;
         });
     }
 }
@@ -3102,10 +4534,10 @@ void copyIndex(CssRuleIndex& to, const CssRuleIndex& from) {
 }
 
 // Copies the rule set `from` into the empty `to`, which then holds the same entries for the same document. The user
-// agent's sheets that `from` files declare no layers and no keyframes.
+// agent's sheets that `from` files declare no layers, no keyframes and no registrations.
 void copyRuleSet(CssRuleSet* to, const CssRuleSet* from) {
     PR_ASSERT(from->layers.count == 0 && from->keyframes.count == 0 && from->anchors.anchors.count == 0 &&
-        from->counterStyleRules.count == 0);
+        from->counterStyleRules.count == 0 && from->propertyRules.count == 0);
     to->document = from->document;
     to->entries.append(from->entries.span());
     for (uint32_t p = 0; p < CssPseudo_Count; ++p)
@@ -3154,6 +4586,7 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     else
         context.parentColor = PrColor{0, 0, 0, 1};
     context.viewport = input.viewport;
+    context.counting = &s.counting;
     // Tracks whether this style reads the viewport. The scratch also records this for every style since it last forgot
     // the tree.
     bool readBefore = s.readsViewport;
@@ -3173,6 +4606,11 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     context.font.lh = cssLineHeightPx(cssComputedValue(style, PrCssProperty_LineHeight), context.font.em);
     if (input.parent == nullptr)
         context.root = context.font;
+    // The custom properties relative to the element's font compute now that it is known, before any group that reads
+    // them other than the font and text groups.
+    if (s.customDeferred) {
+        style->custom = finishCustom(s, builder->table, s.parentCustom, context, style->custom);
+    }
     // The typography group follows the font and text groups, whose longhands the font shorthand declares with it, so
     // that a shorthand that substitutes a variable is parsed once for all three.
     style->groups[CssStyleGroup_Typography] =
@@ -3205,6 +4643,8 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
         computeGroup(builder, s, CssStyleGroup_Fragmentation, input, context, style->custom);
     style->groups[CssStyleGroup_Scroll] = computeGroup(builder, s, CssStyleGroup_Scroll, input, context, style->custom);
     static_assert(CssStyleGroup_Count == 20, "compute every group of a style");
+    // The scratch outlives the context of the groups, which the conditions of later values no longer read.
+    s.conditionContext = &s.parentContext;
     CssValueRun display = cssComputedValue(style, PrCssProperty_Display);
     bool single = display.count == 1 && display.values[0].kind == PrCssValueKind_Keyword;
     PrCssKeyword keyword = single ? cssValueKeyword(display.values) : PrCssKeyword_Count;
@@ -3281,8 +4721,28 @@ void cssHasAnchorsReset(CssHasAnchors* set) {
 
 bool cssBlockReadsAttributes(const CssDeclarationBlock* block) {
     bool reads = false;
-    eachAttrRead(block, [&](PrStringView) { reads = true; });
+    eachAttrRead(block, [&](PrStringView, bool) { reads = true; });
     return reads;
+}
+
+bool cssElementNestsAttr(const PrDomElement* element) {
+    for (const PrDomNode* node = element->firstAttribute; node != nullptr; node = node->next) {
+        const PrDomAttr* attribute = static_cast<const PrDomAttr*>(node);
+        PrStringView value = prRawStringView(&attribute->value);
+        if (attribute->space != PrDomNamespace_None)
+            continue;
+        for (size_t at = 0; at + 5 <= value.size; ++at) {
+            size_t past = skipOpaque(value, at);
+            if (past != at) {
+                at = past - 1;
+                continue;
+            }
+            size_t length = 0;
+            if (prAsciiLower(value.data[at]) == 'a' && substitutionAt(value, at, &length) == Substitution_Attr)
+                return true;
+        }
+    }
+    return false;
 }
 
 CssKeyframes* PR_NULLABLE cssRuleSetKeyframes(const CssRuleSet* set, PrStringView name) {
@@ -3333,6 +4793,7 @@ void cssRuleSetBuildUserAgent(CssRuleSet* set, const PrDomDocument* document,
     cssRuleSetReset(set);
     set->generation = generation + 1;
     set->document = document;
+    set->environment = media;
     Filing f{.set = set, .document = document, .media = media, .origin = CssOrigin_UserAgent};
     for (uint32_t i = 0; i < userAgentCount; ++i) {
         if ((userAgent[i].conditions & ~conditions) != 0)
@@ -3352,6 +4813,7 @@ void cssRuleSetBuild(CssRuleSet* set, const CssRuleSet* base, const CssTreeSheet
     cssRuleSetReset(set);
     copyRuleSet(set, base);
     set->generation = generation + 1;
+    set->environment = media;
     Filing f{
         .set = set,
         .document = base->document,
@@ -3375,6 +4837,17 @@ void cssRuleSetBuild(CssRuleSet* set, const CssRuleSet* base, const CssTreeSheet
     fileAttrReads(set, base->entries.count);
     cssCounterStylesBuild(&set->counterStyles, set->counterStyleRules.data, set->counterStyleRules.count,
         media != nullptr ? media->fontSize : 16);
+    // A later rule of a name replaces an earlier one, and a registration by script replaces both.
+    const CssRoot* root = base->document != nullptr ? base->document->style : nullptr;
+    if (set->propertyRules.count != 0) {
+        CssParser parser;
+        cssParserInit(&parser);
+        for (uint32_t i = 0; i < set->propertyRules.count; ++i)
+            cssRegistryAddRule(&set->registry, &parser, set->propertyRules.data[i]);
+        cssParserReset(&parser);
+    }
+    if (root != nullptr)
+        cssRegistryAddAll(&set->registry, &root->registered);
     prTextBufferReset(&f.name);
     f.types.reset();
 }
@@ -3405,6 +4878,7 @@ void cssRuleSetReset(CssRuleSet* set) {
     set->slotted.reset();
     set->lists.reset();
     set->document = nullptr;
+    set->environment = nullptr;
     for (uint32_t i = 0; i < set->layers.count; ++i)
         prRawStringReset(&set->layers.data[i]);
     set->layers.reset();
@@ -3414,6 +4888,8 @@ void cssRuleSetReset(CssRuleSet* set) {
     }
     set->keyframes.reset();
     set->counterStyleRules.reset();
+    set->propertyRules.reset();
+    cssRegistryReset(&set->registry);
     cssCounterStylesReset(&set->counterStyles);
     for (uint32_t i = 0; i < set->invalidations.count; ++i) {
         set->invalidations.data[i].descendants.reset();
@@ -3449,8 +4925,13 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         prMemZero(s.winners.data, sizeof(CssCascaded) * PrCssProperty_Count);
     }
     s.element = input.element;
+    s.pseudo = input.pseudo;
     s.flags = 0;
     s.passThrough = 0;
+    s.readsElement = false;
+    s.readsSiblings = false;
+    s.counting = CssTreeCounting{countSiblings, &s};
+    s.countingTree = nullptr;
 
     if (input.matched != nullptr) {
         s.candidates.clear();
@@ -3502,7 +4983,7 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         conditions |= entry.appearance != CssAppearance_None ? 1u << entry.appearance : 0;
     }
     bool cacheable = !input.fresh && !input.userAgentOnly && inlineStyle == nullptr && hints == nullptr &&
-        animated == nullptr && !attributes && input.highlight == CssHighlightParent_None;
+        animated == nullptr && !attributes && input.highlight == CssHighlightParent_None && input.customAnimationCount == 0;
     CssCascadeMemo* memo = cacheable ? input.memo : nullptr;
     if (input.memo != nullptr && memo == nullptr)
         cssCascadeMemoClear(input.memo);
@@ -3600,7 +5081,9 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
     CssComputedStyle* style = allocZeroed<CssComputedStyle>();
     style->references.storeRelaxed(1);
     // A highlight's custom properties inherit from its originating element (css-pseudo-4/#highlight-cascade).
-    style->custom = customProperties(s, builder->table, origin != nullptr ? origin->custom : nullptr);
+    bool customReadsViewport = false;
+    style->custom = customProperties(s, builder->table, input, origin != nullptr ? origin->custom : nullptr,
+        &customReadsViewport);
 
     // An element's used appearance comes from the declarations that apply under every appearance, which decide
     // appearance and devolution alone. The entries for its appearance then apply in their place in the cascade, which
@@ -3614,6 +5097,10 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
         if ((conditions & (1u << style->appearance)) != 0) {
             s.appearance = style->appearance;
             cascade();
+            // The pass emptied the index of the custom properties, which their declared entries kept, and which the
+            // values that compute from them read.
+            for (uint32_t i = 0; i < s.declaredCustom.count; ++i)
+                s.customIndex.insert(s.declaredCustom.data[i].hash, i);
         }
     }
 
@@ -3626,12 +5113,14 @@ const CssComputedStyle* cssCascadeStyle(const CssRuleSet* set, CssStyleBuilder* 
             s.winners.data[PrCssProperty_BackgroundColor].declaration != nullptr ||
             (input.highlight == CssHighlightParent_Highlight && input.parent->highlightColors);
     }
+    readsViewport = readsViewport || customReadsViewport;
+    s.readsViewport = s.readsViewport || customReadsViewport;
     // A style that measured a font depends on what the fonts held when it was computed, so no other element takes it,
     // and the element computes it again.
     bool measured = (style->flags & CssStyleFlag_Metrics) != 0;
-    if (slot != nullptr && !measured)
+    if (slot != nullptr && !measured && !s.readsElement)
         store(*slot, hash, sharedId, widget, parentAppearance, s, input, style, readsViewport, readsFont);
-    if (memo != nullptr && !measured)
+    if (memo != nullptr && !measured && !s.readsSiblings)
         remember(memo, set, s, input, style, sharedId, widget, readsViewport);
     else if (memo != nullptr)
         cssCascadeMemoClear(memo);
@@ -3648,8 +5137,13 @@ const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder*
         prMemZero(s.winners.data, sizeof(CssCascaded) * PrCssProperty_Count);
     }
     s.element = input.element;
+    s.pseudo = input.pseudo;
     s.flags = 0;
     s.passThrough = 0;
+    s.readsElement = false;
+    s.readsSiblings = false;
+    s.counting = CssTreeCounting{countSiblings, &s};
+    s.countingTree = nullptr;
     s.cacheGroups = false;
     s.groupSalt = 0;
     forgetWinners(s);
@@ -3657,14 +5151,16 @@ const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder*
     s.applying = nullptr;
     s.applyingCount = 0;
     s.appearance = CssAppearance_None;
-    CssPlace place{set, CssHintBlocks{}, CssOrigin_Author, 0, nullptr};
+    CssPlace place{set, CssHintBlocks{}, CssOrigin_Author, 0, nullptr, nullptr};
     for (uint32_t i = 0; i < count; ++i)
         apply(s, blocks[i], false, place);
     for (uint32_t i = 0; i < count; ++i)
         apply(s, blocks[i], true, place);
     CssComputedStyle* style = allocZeroed<CssComputedStyle>();
     style->references.storeRelaxed(1);
-    style->custom = customProperties(s, builder->table, input.parent != nullptr ? input.parent->custom : nullptr);
+    bool customReadsViewport = false;
+    const CssCustomProperties* parentCustom = input.parent != nullptr ? input.parent->custom : nullptr;
+    style->custom = customProperties(s, builder->table, input, parentCustom, &customReadsViewport);
     style->appearance = input.parent != nullptr ? input.parent->appearance : CssAppearance_None;
     style->locale = input.parent != nullptr ? input.parent->locale : PrLocale(0);
     bool readsFont = false;
@@ -3674,19 +5170,28 @@ const CssComputedStyle* cssCascadeBlocks(const CssRuleSet* set, CssStyleBuilder*
 }
 
 void cssCascadeDeclaredValues(CssCascadeScratch* scratch, const CssDeclarationBlock* block,
-        const CssDeclaration* declaration, const CssCustomProperties* PR_NULLABLE custom, const PrDomElement* element,
-        CssDeclaredValueFn fn, void* PR_NULLABLE context) {
+        const CssDeclaration* declaration, const CssCustomProperties* PR_NULLABLE custom,
+        const CssCustomProperties* PR_NULLABLE parentCustom, const CssStyleContext& conditions,
+        const PrDomElement* element, CssPseudo pseudo, const CssTreeCounting& counting, CssDeclaredValueFn fn,
+        void* PR_NULLABLE context) {
     // The scratch's parse of a shorthand may be for another element or other custom properties.
     scratch->shorthand = nullptr;
+    scratch->parentCustom = parentCustom;
+    scratch->parentContext = conditions;
+    scratch->conditionContext = &scratch->parentContext;
+    CssTreeCounting outerCounting = scratch->counting;
+    scratch->counting = counting;
     CssPropertySpan longhands = kCssPropertyLonghands[declaration->property];
     uint32_t count = longhands.count == 0 ? 1 : longhands.count;
     for (uint32_t l = 0; l < count; ++l) {
         PrCssProperty longhand = longhands.count == 0 ? declaration->property : kCssPropertyRuns[longhands.start + l];
         // `fn` may style another element with the scratch.
         scratch->element = element;
+        scratch->pseudo = pseudo;
         CssCascaded cascaded{.declaration = declaration, .block = block, .longhand = longhand};
         fn(context, longhand, declaredValue(*scratch, cascaded, custom));
     }
+    scratch->counting = outerCounting;
 }
 
 uint32_t cssCascadeOriginating(const CssRuleSet* set, CssCascadeScratch* scratch, const PrDomElement* element, uint32_t pseudos) {
@@ -3745,10 +5250,54 @@ uint32_t cssCascadeGenerating(const CssRuleSet* set, CssCascadeScratch* scratch,
     return generating;
 }
 
+uint32_t cssSiblingCount(CssSiblingCounter* counter, const PrDomElement* element, const PrDomNode* PR_NULLABLE tree,
+        PrCssKeyword function, RawArray<CssStructureRead>* structure) {
+    if (!countsIn(tree, element))
+        return 0;
+    const PrDomNode* parent = element->parent;
+    if (parent == nullptr)
+        return 1;
+    bool count = function == PrCssKeyword_SiblingCount;
+    DomStructureFlags reads = DomStructureFlag_Forward | (count ? DomStructureFlag_Backward : 0);
+    if (structure->count != 0 && structure->last().node == parent)
+        structure->last().flags |= reads;
+    else
+        structure->push(CssStructureRead{parent, reads});
+    counter->readStructure = true;
+    if (count) {
+        if (counter->counted != parent) {
+            uint32_t elements = 0;
+            for (const PrDomNode* node = parent->first; node != nullptr; node = node->next)
+                elements += node->type == PrDomNodeType_Element ? 1 : 0;
+            counter->counted = parent;
+            counter->count = elements;
+        }
+        return counter->count;
+    }
+    if (counter->indexed != element) {
+        // Counts back to the element last indexed, if it is an earlier sibling.
+        uint32_t index = 1;
+        const PrDomNode* at = element->previous;
+        for (; at != nullptr && at != counter->indexed; at = at->previous)
+            index += at->type == PrDomNodeType_Element ? 1 : 0;
+        if (at != nullptr)
+            index += counter->index;
+        counter->indexed = element;
+        counter->index = index;
+    }
+    return counter->index;
+}
+
+void cssSiblingCounterForget(CssSiblingCounter* counter) {
+    *counter = CssSiblingCounter{};
+}
+
 void cssCascadeScratchForget(CssCascadeScratch* scratch) {
     ++scratch->epoch;
     scratch->structure.clear();
+    cssSiblingCounterForget(&scratch->siblings);
     scratch->readsViewport = false;
+    scratch->mediaReads = CssMediaReads{};
 }
 
 void cssCascadeScratchReset(CssCascadeScratch* scratch) {
@@ -3776,7 +5325,19 @@ void cssCascadeScratchReset(CssCascadeScratch* scratch) {
     scratch->declared.reset();
     scratch->custom.reset();
     scratch->customIndex.reset();
+    forgetDeclaredCustom(*scratch);
+    scratch->declaredCustom.reset();
+    scratch->customReads.reset();
+    scratch->customStack.reset();
+    prTextBufferReset(&scratch->customSubstituted);
+    if (scratch->parser != nullptr) {
+        cssParserReset(scratch->parser);
+        prMemoryFree(scratch->parser);
+        scratch->parser = nullptr;
+    }
     cssValuePoolReset(&scratch->substituted);
+    cssValuePoolReset(&scratch->randomized);
+    cssValuePoolReset(&scratch->counted);
     prTextBufferReset(&scratch->text);
     cssDeclarationBlockReset(&scratch->shorthandBlock);
     scratch->shorthand = nullptr;
@@ -3790,6 +5351,17 @@ void cssStylePrepare(PrDomElement* element) {
         cssElementInlineStyle(element);
     cssHints(element);
     cssSharedHintsPrepare(element);
+}
+
+PrCssKeyword cssCustomWideKeyword(CssValueRun run) {
+    PrCssKeyword keyword = wideKeyword(run);
+    if (keyword != PrCssKeyword_Count || run.count != 1 || run.values[0].kind != PrCssValueKind_Tokens)
+        return keyword;
+    return cssWideKeywordOfText(cssValueText(run, run.values));
+}
+
+CssParser* cssCascadeParser(CssCascadeScratch* scratch) {
+    return parserOf(*scratch);
 }
 
 } // namespace pr_impl
