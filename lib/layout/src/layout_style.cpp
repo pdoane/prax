@@ -41,7 +41,7 @@ uint32_t tableHash(const T& value) {
 }
 
 // The groups' sizes, which determine the cost of hashing and comparing a style.
-PR_SIZE_AUDIT(PrLayoutFontStyle, 64);
+PR_SIZE_AUDIT(PrLayoutFontStyle, 72);
 PR_SIZE_AUDIT(PrLayoutBoxStyle, 136);
 PR_SIZE_AUDIT(PrLayoutEffectStyle, 132);
 PR_SIZE_AUDIT(PrLayoutColorStyle, 12);
@@ -249,6 +249,8 @@ void countCompounds(LayoutStyles* c, const PrLayoutLength& length, uint32_t delt
 void countCompounds(LayoutStyles* c, const PrLayoutBoxStyle& box, uint32_t delta) {
     if (box.position == PrLayoutPosition_Sticky)
         c->stickyGroups += delta;
+    if (box.continueMode != PrLayoutContinue_Normal)
+        c->clampGroups += delta;
     if (box.display == PrLayoutDisplay_PageMargin)
         c->pageMarginGroups += delta;
     const PrLayoutLength* sizes[] = {

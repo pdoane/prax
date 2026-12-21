@@ -458,6 +458,15 @@ inline const LayoutTreeNode& layoutTreeNode(const LayoutTree* tree, LayoutNodeIn
     return tree->nodes.data[node];
 }
 
+// Returns true if `node` is `ancestor` or one of its descendants.
+inline bool layoutNodeWithin(const LayoutTree* tree, LayoutNodeIndex node, LayoutNodeIndex ancestor) {
+    for (LayoutNodeIndex at = node; at != kPrLayoutNodeNone; at = layoutTreeNode(tree, at).parent) {
+        if (at == ancestor)
+            return true;
+    }
+    return false;
+}
+
 // Returns the root of the node's tree: the node itself or its ancestor that has no parent.
 inline LayoutNodeIndex layoutNodeRoot(const LayoutTree* tree, LayoutNodeIndex node) {
     while (tree->nodes.data[node].parent != kPrLayoutNodeNone)

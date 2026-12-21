@@ -553,7 +553,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
 
     // Returns the key of a container's fragment (Opened::key) of `kind`, whose clip is `clip` in the chunk's space.
     static PrLayoutRect openedKey(LayoutContainerKind kind, PrLayoutRect clip) {
-        return kind == LayoutContainerKind_Clip ? clip : PrLayoutRect{};
+        return kind == LayoutContainerKind_Clip || kind == LayoutContainerKind_Floats ? clip : PrLayoutRect{};
     }
 
     // Makes the fragment `key` of the piece `piece` of the container `node` the one that a reference by node names, and
@@ -1635,6 +1635,8 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             prDrawListPushClipRect(into, clip, PrDrawEdges_Aliased);
         }
         void popClip() { prDrawListPopClip(into); }
+        void pushFloats(LayoutContainerAt, PrLayoutRect rect) { pushClip(nullptr, rect); }
+        void popFloats() { popClip(); }
 
         // The plane is in the walk's space. The text is in the recording's space, offset from it by the origin.
         void pushTransform(const PrDMatrix3& plane) {
@@ -1806,6 +1808,33 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     }
     void popSticky() { leave(); }
 
+    // The floats of a line-clamp container are clipped where they were laid out, with square corners. The clip depends
+    // on the line-clamp container's content box, which no part inside the container checks when it is replayed, so none
+    // of them is cached.
+    void pushFloats(LayoutContainerAt at, PrLayoutRect clip) {
+        LayoutNodeIndex node = at.container;
+        LayoutNodeIndex clamp = layoutFloatsClamp(tree, node);
+        for (uint32_t i = subtrees.count; i-- > 0;) {
+            const Subtree& s = subtrees.data[i];
+            if (s.run == 0 && s.fragment != nullptr && holdsBox(s.fragment->node, clamp))
+                break;
+            subtrees.data[i].placesOutside = true;
+        }
+        container(node, at.piece, nullptr, clip, LayoutContainerKind_Floats);
+    }
+
+    // Returns true if `node` is the box `box` or a box along its placements.
+    bool holdsBox(LayoutNodeIndex node, LayoutNodeIndex box) const {
+        if (node == kPrLayoutNodeNone)
+            return false;
+        for (LayoutNodeIndex at = box; at != kPrLayoutNodeNone; at = layoutCachePlacement(tree->cache, at).parent) {
+            if (at == node)
+                return true;
+        }
+        return false;
+    }
+    void popFloats() { leave(); }
+
     // Records the decoration that follows as a batch of its own, which popBoxClip embeds clipped to `rect`.
     void pushBoxClip(PrLayoutRect rect) {
         flush();
@@ -1828,11 +1857,12 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     }
 
     // Records what follows into the content of the piece `piece` of the container `node` (layoutNodeContainer), which
-    // clips to `clip` and is of `kind`. Its box's fragment is `fragment`, which a sticky box need not give. Only a
-    // scroll container has a scroll range and axes that a user scrolls. A container around the chunk's box, which a box
-    // of a list escapes to, is recorded by a recording around the chunk's. A container's content is entered once in
-    // each phase, and out of order for the boxes of lists in it. It is one container of the chunk, recorded by the
-    // innermost recording that first enters it. A box that only clips has a container for each fragment (Opened).
+    // clips to `clip` and is of `kind`. Its box's fragment is `fragment`, which a sticky box and the container of a
+    // line-clamp container's floats need not give. Only a scroll container has a scroll range and axes that a user
+    // scrolls. A container around the chunk's box, which a box of a list escapes to, is recorded by a recording around
+    // the chunk's. A container's content is entered once in each phase, and out of order for the boxes of lists in it.
+    // It is one container of the chunk, recorded by the innermost recording that first enters it. A box that only clips
+    // has a container for each fragment (Opened).
     void container(LayoutNodeIndex node, uint32_t piece, const LayoutFragment* PR_NULLABLE fragment, PrLayoutRect clip,
             LayoutContainerKind kind) {
         LayoutPaintContainerRef id{node, PaintRefKind_Container, piece};
@@ -2858,6 +2888,8 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     // cluster lies where the cluster's caret stop does along the line, and the glyphs after it up to the next stop
     // belong to the same cluster. A cluster runs to the next cluster in the order of the text.
     void glyphText(const LayoutFragment* fragment) {
+        if ((fragment->flags & LayoutFragmentFlag_Ellipsing) != 0)
+            return;
         const LayoutFragmentText& text = fragment->text;
         const LayoutCaretStop* stops = layoutFragmentTextStops(fragment);
         bool vertical = layoutStyleTraits(styles, layoutFragmentStyle(tree, fragment)).vertical;
@@ -2893,8 +2925,10 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     // Gives `run`, the glyphs from `first` of the fragment, its text and clusters, from the bytes that glyphText found.
     // White space that breaks lines reads as a space. White space at the end of the run that no glyph draws, as a space
     // that hangs or is removed at the end of a line, is left out, so that each glyph's characters are the ones that it
-    // draws.
+    // draws. An ellipsis is shaped from none of its node's text, so its runs carry no text.
     void runTextOf(const LayoutFragment* fragment, uint32_t first, PrFontGlyphRun* run) {
+        if ((fragment->flags & LayoutFragmentFlag_Ellipsing) != 0)
+            return;
         uint32_t begin = UINT32_MAX;
         uint32_t end = 0;
         uint32_t last = 0;

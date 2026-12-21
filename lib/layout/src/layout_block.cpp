@@ -15,6 +15,7 @@
 
 #include "layout/src/layout_box.h"
 #include "layout/src/layout_cache.h"
+#include "layout/src/layout_clamp.h"
 #include "layout/src/layout_flex.h"
 #include "layout/src/layout_flow.h"
 #include "layout/src/layout_fragmentation.h"
@@ -638,9 +639,16 @@ PR_FORCE_INLINE LayoutFlowOutcome flowContent(LayoutState& state, Shell& s, Layo
         .marked = s.anonymous == nullptr,
         .reads = reads,
     };
-    // A multi-column container lays its content out as column sets and spanners (css-multicol-1).
+    // A multi-column container lays its content out as column sets and spanners (css-multicol-1), and a container whose
+    // continue is not normal up to its clamp point (layout_clamp.h).
     bool columns = s.anonymous == nullptr && layoutHasColumns(state.styles, layoutTreeNode(state.tree, s.node).style);
-    LayoutFlowOutcome flow = columns ? layoutMulticolContent(state, input) : layoutFlowContent(state, input);
+    LayoutFlowOutcome flow;
+    if (columns)
+        flow = layoutMulticolContent(state, input);
+    else if (s.anonymous == nullptr && layoutClamps(*s.box))
+        flow = layoutClampedFlowContent(state, input);
+    else
+        flow = layoutFlowContent(state, input);
     content.blockSize = flow.blockSize;
     content.contentBlock = flow.contentBlock;
     content.shift = flow.shift;
@@ -724,6 +732,12 @@ PR_NOINLINE LayoutBreakToken* PR_NULLABLE fragmentedEnd(LayoutState& state, cons
     }
     if (token == nullptr)
         return nullptr;
+    // A clamp whose content past it collapses ends a box that it cuts whole, at the size that the box has with the
+    // content before the clamp, as if that content were all of it.
+    if (fragmentainer.collapses && token == flow.token && !token->atStart) {
+        token->cut = true;
+        return token;
+    }
     // A box that ends here, though its content goes on past the end, keeps its own size: one whose block size its
     // content does not decide, as a fixed or a maximum one, or whose content goes on only in parallel flows. A box that
     // placed none of its content here is no such box: it goes to the next fragmentainer whole, as any other box that
@@ -1408,9 +1422,10 @@ LayoutResult containerPass(LayoutState& state, LayoutNodeIndex node, const Layou
     }
     // A box that breaks inside ends at the break, so its block-end margins and those that collapse through its
     // block-end edge adjoin the break, and are truncated (css-break-4/#break-margins). A box that ends before the
-    // break, whose content alone crosses it, keeps them.
-    bool breaks = result.token != nullptr && !result.token->overflowed;
-    if (breaks)
+    // break, whose content alone crosses it, keeps them, as does one that a clamp ends whole.
+    const LayoutFragmentainer* fragmentainer = layoutSpaceFragmentainer(space);
+    bool breaks = result.token != nullptr && !result.token->overflowed && !result.token->cut;
+    if (breaks && fragmentainer != nullptr && layoutBreakTruncatesMargins(fragmentainer->kind))
         result.end = LayoutStrut{};
     // The fallback that the content of a scroll container reads comes from the container's own sizes, read here, and
     // from the size of the initial containing block, which no space carries.
@@ -1475,8 +1490,11 @@ LayoutResult containerPass(LayoutState& state, LayoutNodeIndex node, const Layou
             layoutFragmentSetOverflow(state.tree, fragment);
     }
     fragment->box.containingInline = space.containing.inlineSize;
-    if (space.fragmentation != nullptr && s.anonymous == nullptr && measure == nullptr)
+    if (space.fragmentation != nullptr && s.anonymous == nullptr && measure == nullptr) {
         markBroken(s, fragment, breaks);
+        if (result.token != nullptr && result.token->cut)
+            fragment->flags |= LayoutFragmentFlag_ClampCut;
+    }
     result.fragment = fragment;
     exportBaselines(state, s.node, space, box, mode, content.blockSize, content.edges, result);
     layoutFragmentSetBaselines(fragment, content.edges[LayoutBaselineEdge_First],
@@ -1637,13 +1655,20 @@ PR_NOINLINE LayoutResult layOut(LayoutState& state, LayoutNodeIndex node, const 
     // In flow in a context, what the box reads of the context is added to the reads of its parent, and becomes the
     // dependencies of its cache entry.
     LayoutReads reads = layoutReadsBegin(*space.bfc->containing.exclusions);
+    bool readsClampBefore = state.readsClamp;
+    state.readsClamp = false;
     result = layoutContainer(state, node, space, nullptr, &reads, nullptr);
+    bool readsClamp = state.readsClamp;
+    state.readsClamp = readsClampBefore || readsClamp;
     if (layoutResultStopped(result))
         return result;
     layoutReadsMerge(*space.bfc->containing.reads, reads);
     ++state.stats->blocksLaidOut;
-    // A result that holds floats not yet placed is laid out again once its parent knows where they go.
-    if (result.unplaced == 0)
+    // A result that holds floats not yet placed is laid out again once its parent knows where they go. A result laid
+    // out for a clamp holds only for it.
+    if (readsClamp)
+        layoutCacheKeepsNoResult(state, node);
+    else if (result.unplaced == 0)
         layoutCacheStore(state, node, space, nullptr, result, &reads);
     return result;
 }

@@ -313,6 +313,11 @@ typedef struct PrLayoutFontStyle {
     // What ends a line of its text that breaks at a hyphenation opportunity (css-text-4/#hyphenate-character), or
     // kPrLayoutStringNone for the hyphen of its font.
     PrLayoutString hyphenateCharacter;
+
+    // What a block container's line just before the clamp point of its line-clamp container shows at its end
+    // (css-overflow-4/#block-ellipsis), or kPrLayoutStringNone for nothing.
+    PrLayoutString blockEllipsis;
+    uint8_t _pad2[4];
 } PrLayoutFontStyle;
 PR_NO_PADDING_END
 
@@ -375,6 +380,17 @@ enum {
     PrLayoutTextOverflow_Ellipsis,
 };
 typedef uint8_t PrLayoutTextOverflow;
+
+// What a block container does with its content past a number of lines or past its block size
+// (css-overflow-4/#continue). Collapse makes it a line-clamp container: an independent formatting context whose content
+// past its clamp point is not shown and does not size it. Discard cuts its content at the same point, and the content
+// past it is not rendered.
+enum {
+    PrLayoutContinue_Normal,
+    PrLayoutContinue_Collapse,
+    PrLayoutContinue_Discard,
+};
+typedef uint8_t PrLayoutContinue;
 
 PR_NO_PADDING_BEGIN
 // The color of text, whether a box is visible, whether an empty table cell paints, whether a box takes the pointer, and
@@ -717,10 +733,16 @@ typedef struct PrLayoutBoxStyle {
     // non-initial value of either would make the box their containing block (css-will-change-1/#will-change).
     PrLayoutHeldBoxes holds : 2;
     uint8_t _pad3 : 1;
-    uint8_t _pad4;
+
+    // What it does with its content past its clamp point, and where that is (css-overflow-4/#max-lines): after
+    // `maxLines` lines if that is not 0, and where its block size ends if `maxLinesAuto` is set. A container whose
+    // continue is not normal and that sets neither clamps nowhere.
+    PrLayoutContinue continueMode : 2;
+    uint8_t maxLinesAuto : 1;
+    uint8_t _pad4 : 5;
 
     uint16_t intrinsicCharacters;
-    uint16_t _pad5;
+    uint16_t maxLines;
 } PrLayoutBoxStyle;
 PR_NO_PADDING_END
 
@@ -1700,13 +1722,15 @@ PrLayoutFlexStyle prLayoutFlexStyleRecord(const PrLayoutTree* tree, PrLayoutGrou
 
 // What a box asks of the break opportunity before it or after it (css-break-4/#break-between). Auto asks nothing. The
 // avoid values ask that no break of their kind fall there, and Avoid asks it of every kind. The other values force a
-// break: a page break, a page break that puts the next page on a given side, a column break, a break of the innermost
-// fragmentation context for Always, and of every context for All.
+// break: a page break, a page break that puts the next page on a given side, a column break, a region break, a break of
+// the innermost fragmentation context for Always, and of every context for All. A region is the content of a box whose
+// continue is discard (PrLayoutContinue_Discard).
 enum {
     PrLayoutBreak_Auto,
     PrLayoutBreak_Avoid,
     PrLayoutBreak_AvoidPage,
     PrLayoutBreak_AvoidColumn,
+    PrLayoutBreak_AvoidRegion,
     PrLayoutBreak_Always,
     PrLayoutBreak_All,
     PrLayoutBreak_Page,
@@ -1715,6 +1739,7 @@ enum {
     PrLayoutBreak_Recto,
     PrLayoutBreak_Verso,
     PrLayoutBreak_Column,
+    PrLayoutBreak_Region,
 };
 typedef uint8_t PrLayoutBreak;
 
@@ -1724,6 +1749,7 @@ enum {
     PrLayoutBreakInside_Avoid,          // that no break of any kind fall there
     PrLayoutBreakInside_AvoidPage,      // that no page break fall there
     PrLayoutBreakInside_AvoidColumn,    // that no column break fall there
+    PrLayoutBreakInside_AvoidRegion,    // that no region break fall there
 };
 typedef uint8_t PrLayoutBreakInside;
 

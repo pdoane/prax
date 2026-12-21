@@ -4,6 +4,7 @@
 
 #include "layout/src/layout_block.h"
 #include "layout/src/layout_box.h"
+#include "layout/src/layout_clamp.h"
 
 namespace pr_impl {
 
@@ -58,10 +59,10 @@ bool isSpanner(const LayoutState& state, LayoutNodeIndex child) {
 }
 
 // Lays out the run of children from `first` through `last` of the container that `in` describes as one column `width`
-// wide, from the token `resume`. The column is an anonymous block that establishes a block formatting context, laid out
-// in `fragmentainer` if it is not null. Returns the column's content, with one reference. Sets `*token` to where the
-// column resumes in the next column, a reference or null, and sets `baselines` to its first and last baselines from its
-// block-start edge.
+// wide, from the token `resume`. A clamp in `in` is the one that the column's lines read. The column is an anonymous
+// block that establishes a block formatting context, laid out in `fragmentainer` if it is not null. Returns the
+// column's content, with one reference. Sets `*token` to where the column resumes in the next column, a reference or
+// null, and sets `baselines` to its first and last baselines from its block-start edge.
 LayoutFragment* layOutColumn(LayoutState& state, const LayoutFlowInput& in, LayoutNodeIndex first, LayoutNodeIndex last,
         PrLayoutUnit width, const LayoutFragmentainer* PR_NULLABLE fragmentainer,
         const LayoutBreakToken* PR_NULLABLE resume, const LayoutBreakToken* PR_NULLABLE* token,
@@ -96,6 +97,7 @@ LayoutFragment* layOutColumn(LayoutState& state, const LayoutFlowInput& in, Layo
         .inner = &none,
         .outer = &none,
         .axis = LayoutBlockAxis{.size = layoutUnit(-1), .stretch = layoutUnit(-1)},
+        .clamp = in.clamp,
     };
     RawArray<LayoutLogicalChild>& children = state.scratch->children;
     uint32_t mark = children.count;
@@ -115,7 +117,8 @@ LayoutFragment* layOutColumn(LayoutState& state, const LayoutFlowInput& in, Layo
 // content left over after the column count needs.
 struct ColumnSet {
     RawArray<LayoutFragment*> columns;
-    RawArray<LayoutBaseline> baselines;     // by LayoutBaselineEdge within each column
+    RawArray<LayoutBaseline> baselines;            // by LayoutBaselineEdge within each column
+    const LayoutBreakToken* PR_NULLABLE lastStart; // where the last of the column count starts, a reference or null
     PrLayoutUnit leftover;
 
     // The tallest column's content, or the tallest column that content which avoids breaking inside needs, if taller
@@ -131,6 +134,8 @@ void resetSet(ColumnSet& set) {
         layoutFragmentRelease(set.columns.data[i]);
     set.columns.reset();
     set.baselines.reset();
+    layoutBreakTokenRelease(set.lastStart);
+    set.lastStart = nullptr;
 }
 
 // Lays out the run of children from `first` through `last` as columns `blockSize` tall, one after another, the first
@@ -152,6 +157,10 @@ void layOutSet(LayoutState& state, const LayoutFlowInput& in, LayoutNodeIndex fi
     if (resume != nullptr)
         layoutBreakTokenRetain(resume);
     for (uint32_t i = 0; i < limit; ++i) {
+        if (i + 1 == count && resume != nullptr) {
+            layoutBreakTokenRetain(resume);
+            set.lastStart = resume;
+        }
         LayoutFragmentainer column{
             .blockSize = blockSize,
             .end = blockSize,
@@ -180,6 +189,40 @@ void layOutSet(LayoutState& state, const LayoutFlowInput& in, LayoutNodeIndex fi
         layoutBreakTokenRelease(resume);
     set.shortage = state.fragmentShortage;
     set.tallest = layoutUnitMax(set.tallest, state.fragmentUnbreakable);
+}
+
+// Cuts the set `set`, laid out from `first` through `last` as columns `width` wide and `blockSize` tall with `atTop`,
+// after its first `count` columns, of the container that `in` describes, whose continue is discard: the content past
+// them is past a region break, and is not rendered (css-overflow-4/#valdef-continue-discard). The line that the last
+// column ends with, if it ends with one, ends with the block overflow ellipsis (css-overflow-4/#block-ellipsis).
+void discardPast(LayoutState& state, const LayoutFlowInput& in, LayoutNodeIndex first, LayoutNodeIndex last,
+        PrLayoutUnit width, PrLayoutUnit blockSize, uint32_t count, ColumnSet& set, bool atTop) {
+    for (uint32_t i = count; i < set.columns.count; ++i)
+        layoutFragmentRelease(set.columns.data[i]);
+    set.columns.resize(count);
+    set.baselines.resize(2 * count);
+    LayoutSpace containing = *in.content;
+    containing.containing.inlineSize = width;
+    containing.containing.blockSize = layoutUnit(-1);
+    LayoutClampLine line = layoutLastLine(state, in.node, set.columns.data[count - 1], containing, in.children);
+    LayoutClamp clamp{.ellipsisAt = line.offset, .ellipsisContainer = line.container, .ellipsized = false};
+    if (clamp.ellipsisAt == kLayoutOffsetNone)
+        return;
+    LayoutFlowInput clamped = in;
+    clamped.clamp = &clamp;
+    LayoutFragmentainer column{
+        .blockSize = blockSize,
+        .end = blockSize,
+        .kind = LayoutFragmentainerKind_Column,
+        .atTop = atTop,
+        .flowAtTop = atTop,
+    };
+    const LayoutBreakToken* token = nullptr;
+    LayoutFragment* fragment = layOutColumn(state, clamped, first, last, width, &column, set.lastStart, &token,
+        set.baselines.data + 2 * (count - 1));
+    layoutBreakTokenRelease(token);
+    layoutFragmentRelease(set.columns.data[count - 1]);
+    set.columns.data[count - 1] = fragment;
 }
 
 // Returns a column `width` wide and `blockSize` tall that holds the content `content`, and takes the content.
@@ -253,6 +296,12 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
     // baseline is the last that they have (css-multicol-1/#the-multi-column-model).
     LayoutBaseline firstBaseline{};
     LayoutBaseline lastBaseline{};
+    // A container whose continue is discard is a fragmentation container that captures region breaks, and renders
+    // nothing past the first: past the columns of the set whose content overflows them, not into an outer fragmentainer
+    // (css-overflow-4/#valdef-continue-discard). Its max-lines has no effect, since its lines are those of its columns'
+    // independent formatting contexts.
+    bool discard = in.box->continueMode == PrLayoutContinue_Discard;
+    bool discarded = false;
     auto set = [&](bool last) {
         if (runFirst == kPrLayoutNodeNone)
             return;
@@ -292,7 +341,11 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
                 runFirst = kPrLayoutNodeNone;
                 return;
             }
-            if (rest != nullptr && ownRoom) {
+            if (rest != nullptr && discard && ownRoom) {
+                layoutBreakTokenRelease(rest);
+                discardPast(state, in, runFirst, runLast, columns.width, blockSize, columns.count, laid, atTop);
+                discarded = true;
+            } else if (rest != nullptr && ownRoom) {
                 // The container's own block size ends here, so the content that it does not fit overflows in columns
                 // past the last, in the inline direction (css-multicol-1/#overflow-columns).
                 layoutBreakTokenRelease(rest);
@@ -336,17 +389,31 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
             if (layoutIsDefinite(room))
                 blockSize = layoutUnitMin(blockSize, layoutUnitMax(room, layoutUnitPx(1)));
             // Each attempt grows the height by the least that pushes less to the next column, or to the tallest
-            // monolithic content, which overflows a shorter column.
+            // monolithic content, which overflows a shorter column. A container that discards stops growing once only
+            // forced breaks push its content past its columns.
             for (uint32_t attempt = 0; attempt < 16; ++attempt) {
                 layOutSet(state, in, runFirst, runLast, columns.width, blockSize, columns.count, laid);
                 bool overflows = laid.tallest > blockSize;
                 if ((laid.columns.count <= columns.count && !overflows) || (layoutIsDefinite(room) && blockSize >= room))
+                    break;
+                if (discard && !overflows && laid.shortage == PrLayoutUnit{INT32_MAX})
                     break;
                 PrLayoutUnit grown = overflows ? laid.tallest : blockSize + layoutUnitMax(layoutUnit(1), laid.shortage);
                 if (laid.shortage == PrLayoutUnit{INT32_MAX} && !overflows)
                     grown = blockSize + layoutUnitMax(layoutUnit(1), laid.leftover / int32_t(columns.count));
                 blockSize = layoutIsDefinite(room) ? layoutUnitMin(grown, room) : grown;
             }
+        }
+        if (outer == nullptr && discard && laid.columns.count > columns.count) {
+            discardPast(state, in, runFirst, runLast, columns.width, blockSize, columns.count, laid, true);
+            discarded = true;
+        }
+        // A balanced set that discards is as tall as the content of its columns.
+        if (discarded && balances) {
+            PrLayoutUnit tallest = kLayoutUnitZero;
+            for (uint32_t i = 0; i < laid.columns.count; ++i)
+                tallest = layoutUnitMax(tallest, layoutLogicalSize(mode, laid.columns.data[i]->extent).blockSize);
+            blockSize = layoutUnitMin(blockSize, tallest);
         }
         runFirst = kPrLayoutNodeNone;
         for (uint32_t i = 0; i < laid.columns.count; ++i) {
@@ -363,10 +430,11 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
         }
         laid.columns.reset();
         laid.baselines.reset();
+        layoutBreakTokenRelease(laid.lastStart);
         cursor += blockSize;
     };
     LayoutNodeIndex end = kPrLayoutNodeNone;
-    for (LayoutNodeIndex child = first; child != end && token == nullptr; child =
+    for (LayoutNodeIndex child = first; child != end && token == nullptr && !discarded; child =
             layoutTreeNode(state.tree, child).next) {
         if (!isSpanner(state, child)) {
             if (runFirst == kPrLayoutNodeNone)
@@ -375,7 +443,7 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
             continue;
         }
         set(false);
-        if (token != nullptr)
+        if (token != nullptr || discarded)
             break;
         // A spanner is laid out across the content box, in a block formatting context of its own, between the column
         // sets before and after it. In a fragmentation context it is monolithic, and goes to the next fragmentainer if
@@ -402,7 +470,7 @@ LayoutFlowOutcome layoutMulticolContent(LayoutState& state, const LayoutFlowInpu
             lastBaseline = layoutBaselineMoved(layoutFragmentBaseline(result.fragment, LayoutBaselineEdge_Last), at);
         cursor += layoutLogicalSize(mode, result.fragment->extent).blockSize + layoutStrutSize(result.end);
     }
-    if (token == nullptr)
+    if (token == nullptr && !discarded)
         set(true);
 
     LayoutFlowOutcome outcome{};

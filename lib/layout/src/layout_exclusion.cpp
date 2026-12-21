@@ -37,6 +37,7 @@ bool meets(const LayoutExclusion& e, PrLayoutUnit y, PrLayoutUnit h) {
 void layoutExclusionsInit(LayoutExclusions& exclusions) {
     exclusions.floats = RawArray<LayoutExclusion>{};
     exclusions.broken = RawArray<LayoutBrokenFloat>{};
+    exclusions.clamp = nullptr;
     PrLayoutUnit none = kLayoutOffsetNone;
     exclusions.mark = LayoutExclusionMark{0, none, {none, none}, none};
 }

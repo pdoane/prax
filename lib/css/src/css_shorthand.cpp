@@ -480,6 +480,72 @@ bool expandTextAlign(const Expansion* e, Items value) {
     return true;
 }
 
+// Sets the longhands of line-clamp to what its none sets them to: max-lines to auto, block-ellipsis to no-ellipsis and
+// continue to normal.
+void clampNone(const Expansion* e) {
+    setKeyword(e, 0, PrCssKeyword_Auto);
+    setKeyword(e, 1, PrCssKeyword_NoEllipsis);
+    setKeyword(e, 2, PrCssKeyword_Normal);
+}
+
+// css-overflow-4/#propdef-line-clamp: none sets the longhands as clampNone does. Any other value sets continue to
+// collapse, or to -webkit-legacy if it ends in that keyword, block-ellipsis to the value given or else to ellipsis, and
+// max-lines to the integer, auto or both given, or else to auto.
+bool expandLineClamp(const Expansion* e, Items value) {
+    CssValuePool* pool = poolOf(e);
+    if (soleKeyword(pool, value) == PrCssKeyword_None) {
+        clampNone(e);
+        return true;
+    }
+    uint32_t integer = UINT32_MAX;
+    bool automatic = false;
+    uint32_t ellipsis = UINT32_MAX;
+    bool legacy = false;
+    for (uint32_t i = value.first; i < value.end; i += pool->values.data[i].next) {
+        const CssValueNode* item = &pool->values.data[i];
+        if (item->kind == PrCssValueKind_Integer || item->kind == PrCssValueKind_Number)
+            integer = i;
+        else if (cssValueIsKeyword(item, PrCssKeyword_Auto))
+            automatic = true;
+        else if (cssValueIsKeyword(item, PrCssKeyword_WebkitLegacy))
+            legacy = true;
+        else
+            ellipsis = i;
+    }
+    // max-lines writes its integer before auto. The pool grows as values are added, so each is copied out first.
+    uint32_t start = pool->values.count;
+    if (integer != UINT32_MAX) {
+        CssValueNode copy = pool->values.data[integer];
+        addValue(pool, copy);
+    }
+    if (automatic || integer == UINT32_MAX)
+        addValue(pool, cssKeywordValue(PrCssKeyword_Auto));
+    slot(e, 0) = CssValueSpan{start, pool->values.count - start};
+    if (ellipsis != UINT32_MAX) {
+        CssValueNode copy = pool->values.data[ellipsis];
+        slot(e, 1) = addValue(pool, copy);
+    } else {
+        setKeyword(e, 1, PrCssKeyword_Ellipsis);
+    }
+    setKeyword(e, 2, legacy ? PrCssKeyword_WebkitLegacy : PrCssKeyword_Collapse);
+    return true;
+}
+
+// css-overflow-4/#propdef--webkit-line-clamp: none sets the longhands as clampNone does, and an integer sets max-lines
+// to it, block-ellipsis to ellipsis and continue to -webkit-legacy.
+bool expandWebkitLineClamp(const Expansion* e, Items value) {
+    CssValuePool* pool = poolOf(e);
+    if (soleKeyword(pool, value) == PrCssKeyword_None) {
+        clampNone(e);
+        return true;
+    }
+    CssValueNode copy = pool->values.data[value.first];
+    slot(e, 0) = addValue(pool, copy);
+    setKeyword(e, 1, PrCssKeyword_Ellipsis);
+    setKeyword(e, 2, PrCssKeyword_WebkitLegacy);
+    return true;
+}
+
 // css-align-3/#propdef-place-content: if the second longhand is omitted, it copies the first. The exception is a
 // baseline place-content, whose justify-content is start.
 bool expandPlace(const Expansion* e, Items value) {
@@ -764,6 +830,8 @@ bool expand(const Expansion* e, Items value) {
         case CssShorthand_TextBox:       return expandTextBox(e, value);
         case CssShorthand_WhiteSpace:    return expandWhiteSpace(e, value);
         case CssShorthand_TextAlign:     return expandTextAlign(e, value);
+        case CssShorthand_LineClamp:     return expandLineClamp(e, value);
+        case CssShorthand_WebkitLineClamp: return expandWebkitLineClamp(e, value);
         case CssShorthand_GlyphOrientationVertical: return expandGlyphOrientationVertical(e, value);
         case CssShorthand_Same:          return expandSame(e, value);
         case CssShorthand_RuleInset:     return expandRuleInset(e, value);
@@ -1423,6 +1491,46 @@ bool serializeWhiteSpace(const Longhands* l, PrTextBuffer* out) {
     return serializeComponents(l, out);
 }
 
+// Returns true if the longhands of line-clamp are those that its none sets (clampNone).
+bool clampIsNone(const Longhands* l) {
+    return textIs(l, 0, "auto") && textIs(l, 1, "no-ellipsis") && textIs(l, 2, "normal");
+}
+
+// css-overflow-4/#propdef-line-clamp: writes none for the longhands that none sets. Longhands that continue collapses,
+// or that -webkit-legacy collapses, write max-lines, then block-ellipsis unless it is ellipsis, then -webkit-legacy.
+// Other longhands have no value of the shorthand.
+bool serializeLineClamp(const Longhands* l, PrTextBuffer* out) {
+    if (clampIsNone(l)) {
+        prTextBufferAppend(out, "none");
+        return true;
+    }
+    bool legacy = textIs(l, 2, "-webkit-legacy");
+    if (!legacy && !textIs(l, 2, "collapse"))
+        return false;
+    uint32_t start = out->size;
+    word(out, start, l->texts[0]);
+    if (!textIs(l, 1, "ellipsis"))
+        word(out, start, l->texts[1]);
+    if (legacy)
+        word(out, start, "-webkit-legacy");
+    return true;
+}
+
+// css-overflow-4/#propdef--webkit-line-clamp: writes none for the longhands that none sets, and the integer for those
+// that an integer sets. Other longhands have no value of the shorthand.
+bool serializeWebkitLineClamp(const Longhands* l, PrTextBuffer* out) {
+    if (clampIsNone(l)) {
+        prTextBufferAppend(out, "none");
+        return true;
+    }
+    CssValueRun lines = l->values[0];
+    if (lines.count != 1 || lines.values[0].kind == PrCssValueKind_Keyword || !textIs(l, 1, "ellipsis") ||
+            !textIs(l, 2, "-webkit-legacy"))
+        return false;
+    prTextBufferAppend(out, l->texts[0]);
+    return true;
+}
+
 // css-writing-modes-4/#glyph-orientation: writes the value that sets the longhand's text-orientation.
 bool serializeGlyphOrientationVertical(const Longhands* l, PrTextBuffer* out) {
     struct GlyphOrientation {
@@ -1678,6 +1786,8 @@ bool serializeLonghands(const Longhands* l, PrTextBuffer* out) {
         case CssShorthand_TextBox:       return serializeTextBox(l, out);
         case CssShorthand_WhiteSpace:    return serializeWhiteSpace(l, out);
         case CssShorthand_TextAlign:     return serializeTextAlign(l, out);
+        case CssShorthand_LineClamp:     return serializeLineClamp(l, out);
+        case CssShorthand_WebkitLineClamp: return serializeWebkitLineClamp(l, out);
         case CssShorthand_GlyphOrientationVertical: return serializeGlyphOrientationVertical(l, out);
         case CssShorthand_Same:          return serializeSame(l, out);
         case CssShorthand_RuleInset:     return serializeRuleInset(l, out);

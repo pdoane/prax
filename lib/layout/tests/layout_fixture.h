@@ -172,7 +172,7 @@ struct Fixture {
         prLayoutTreeLayout(tree, &viewport, 1);
     }
 
-    PrLayoutNode text(PrLayoutNode parent, const char* value) {
+    PrLayoutNode text(PrLayoutNode parent, PrStringView value) {
         return prLayoutNodeCreateText(tree, parent, value);
     }
 
@@ -346,6 +346,35 @@ inline Array<uint16_t> paintedGlyphs(PrLayoutTree* tree) {
     for (uint32_t i : order)
         ids.push(drawn[i].id);
     return ids;
+}
+
+// A line that the tree paints: the left of its leftmost glyph, and the width from there to the right of its rightmost.
+struct PaintedLine {
+    double left;
+    double width;
+};
+
+// Returns the lines that the tree paints in `font`, a font whose every glyph is a square of its size, such as Ahem,
+// from the top. Spaces are left out.
+inline Array<PaintedLine> paintedLines(PrLayoutTree* tree, const PrLayoutFontStyle& font) {
+    uint16_t space = prFontCodePointGlyph(prTextFontMatchedFont(font.font, 0), ' ');
+    Array<DrawnGlyph> drawn;
+    for (const DrawnGlyph& glyph : drawnGlyphs(tree))
+        if (glyph.id != space)
+            drawn.push(glyph);
+    sortItems(drawn.span(), [](const DrawnGlyph& a, const DrawnGlyph& b) {
+        return a.y != b.y ? a.y < b.y : a.x < b.x;
+    });
+    Array<PaintedLine> lines;
+    for (uint32_t i = 0; i < drawn.count();) {
+        uint32_t end = i;
+        while (end < drawn.count() && drawn[end].y == drawn[i].y)
+            ++end;
+        double right = drawn[end - 1].x + double(drawn[end - 1].size);
+        lines.push(PaintedLine{drawn[i].x, right - drawn[i].x});
+        i = end;
+    }
+    return lines;
 }
 
 // Returns the tree's offsets for the scroll containers of its scene.

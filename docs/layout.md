@@ -1112,6 +1112,7 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   (`LayoutMarginChain::truncates`), so its content fills the fragmentainer. A box that resumes has no block-start
   margin. The margins before a break, forced or not, take no room in the fragmentainer it ends: those pending at the
   end of the content there, and the block-end margins of a box that breaks inside, which go with its last fragment.
+  A line-clamp container's clamp point is not such a break, and its margins keep their room.
 - **Sizes across fragments.** A fixed block size, and a min-height that the content does not reach, apply to a box's
   fragments together: each fragment takes what the fragments before it left (css-break-4/#varying-size-boxes).
 - **Pieces of a box.** Each fragmentainer that a box reaches holds a fragment of it with the sides at which it breaks
@@ -1120,6 +1121,31 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   padding. Under `clone`, each fragment has them, and they take room in each fragmentainer. A fragment after the first
   is a continuation (`LayoutFragmentFlag_Continuation`). Placements pass through a continuation as through an anonymous
   box, so a box's placement is its first fragment.
+
+### Line clamping
+
+- A block container whose `continue` is collapse is a line-clamp container (css-overflow-4/#line-clamp-containers,
+  `layout_clamp.h`). It establishes an independent block formatting context, and shows its content up to its clamp
+  point: after `max-lines` lines of its context, counting the lines of the block boxes in it but not of independent
+  contexts, or at the last opportunity at which the content fits the block size that its style allows, whichever comes
+  first. The content past the clamp point has no fragments and does not size the container, and neither do floats
+  before it that reach past it. A box out of flow past it still shows unless a box past it holds it: the box that holds
+  it places it at the static position where its content shown ends.
+- **Discard.** A block container whose `continue` is discard is a fragmentation container that captures region breaks
+  (css-overflow-4/#valdef-continue-discard), and renders nothing past its first. That break is its clamp point: a
+  forced region break between in-flow block-level siblings, or the clamp point that a line-clamp container would have,
+  and in a multi-column container, where its content overflows its columns. Its content is cut there as a line-clamp
+  container's is.
+- **Two layouts.** The first is the content's own unclamped layout, which the caches hold, and finds the clamp point
+  among the opportunities in its fragments. The second lays the content out in one fragmentainer of kind clamp that ends
+  at the clamp point. A clamp is a fragmentation context that no break value moves, that keeps no lines together, and
+  that breaks inside neither a float nor an independent context. The line just before the clamp point ends with its
+  block container's block overflow ellipsis (css-overflow-4/#block-ellipsis), which the line makes room for by breaking
+  earlier, and the content ends after it.
+- **Caching the clamp.** The second layout takes from the caches whatever the clamp leaves as it was: a box that ends
+  before the clamp point, unless it holds the ellipsis line. A box whose lines the clamp changed, by cutting them at the
+  clamp point or ending one with the ellipsis, keeps no result, and neither do the boxes around it up to the container,
+  whose own result is the clamped one. Lines up to a clamp point are laid out afresh.
 
 ### Multi-column layout
 

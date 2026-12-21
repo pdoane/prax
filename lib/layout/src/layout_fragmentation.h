@@ -26,10 +26,17 @@ struct LayoutStyles;
 struct LayoutTree;
 
 // The kind of a fragmentation context, which decides the breaks that its break values force or avoid
-// (css-break-4/#break-types).
+// (css-break-4/#break-types). A clamp is the content of a line-clamp container up to its clamp point
+// (css-overflow-4/#line-clamp-containers), which no break value moves: it breaks between lines and between in-flow
+// siblings, wherever they reach the clamp point, keeps no lines together, and never breaks inside a box that
+// establishes an independent formatting context or inside a float. A region is the content of a box whose continue is
+// discard (css-overflow-4/#valdef-continue-discard), whose region breaks are clamp points: its break values are read to
+// find them, and it is laid out as a clamp.
 enum {
     LayoutFragmentainerKind_Column,
     LayoutFragmentainerKind_Page,
+    LayoutFragmentainerKind_Clamp,
+    LayoutFragmentainerKind_Region,
 };
 typedef uint8_t LayoutFragmentainerKind;
 
@@ -43,6 +50,11 @@ struct LayoutFragmentainer {
     LayoutFragmentainerKind kind;
     bool atTop;         // true if nothing comes before in the fragmentainer
     bool flowAtTop;     // true if no content in flow comes before in the fragmentainer, beside which floats come
+
+    // True for a clamp whose content past its end collapses (continue: collapse): a block container whose content in
+    // flow the end cuts ends there whole, at its own block size if its style decides it, and with its block-end edges,
+    // rather than at the end (LayoutBreakToken::cut, css-overflow-4/#continue).
+    bool collapses;
 };
 
 // Returns `fragmentainer` moved into coordinates whose origin is `at` in its own, with `atTop` and `flowAtTop` as
@@ -55,6 +67,7 @@ inline LayoutFragmentainer layoutFragmentainerMoved(const LayoutFragmentainer& f
         .kind = fragmentainer.kind,
         .atTop = atTop,
         .flowAtTop = flowAtTop,
+        .collapses = fragmentainer.collapses,
     };
 }
 
@@ -107,6 +120,8 @@ struct LayoutBreakToken {
                                                   // (css-break-4/#parallel-flows)
     PrLayoutUnit floatLeft;                       // for a float that resumes, the line-left edge of its margin box
     bool pushed;                                  // true if a float starts whole in the next fragmentainer
+    uint32_t clampLines;                          // for a line-clamp container, the lines of its context before the
+                                                  // break, which its clamp point counts on from (layout_clamp.h)
     PrLayoutUnit consumedContent;                 // for a block container, `consumed` less the block-start edges of its
                                                   // earlier fragments and the block-end edges they clone
 
@@ -123,6 +138,10 @@ struct LayoutBreakToken {
     // does not decide, such as a fixed one, or one whose content is all parallel flows of such boxes. It takes no block
     // size of the fragmentainers after the break, and the content after it goes on in this one.
     bool overflowed;
+
+    // A clamp whose content past it collapses ended the box whole at the break (LayoutFragmentainer::collapses): it has
+    // the size and the block-end edges that it would have if its content before the break were all of it.
+    bool cut;
 
     bool lastResort;                // the break, or one inside the child that it crosses, falls where no break is
                                     // allowed, as the last that a box has (css-break-4/#possible-breaks)
@@ -198,6 +217,13 @@ PrLayoutPageContext layoutStartPageContext(const LayoutTree* tree, LayoutNodeInd
 // an anonymous block box holds among block-level siblings. A run generates one if it holds inline content other than
 // white space that collapses away.
 bool layoutRunGeneratesBox(const LayoutTree* tree, LayoutNodeIndex parent, LayoutNodeIndex first, LayoutNodeIndex last);
+
+// Returns true if the margins that adjoin a break in a context of `kind` are truncated (css-break-4/#break-margins). A
+// clamp point ends the content that a line-clamp container shows rather than moving the rest on, and the margins at it
+// keep their room (css-overflow-4/#line-clamp-containers).
+inline bool layoutBreakTruncatesMargins(LayoutFragmentainerKind kind) {
+    return kind != LayoutFragmentainerKind_Clamp;
+}
 
 // Returns true if the box of `node` avoids breaks inside it in a context of `kind` (css-break-4/#break-within).
 bool layoutAvoidsBreakInside(const LayoutTree* tree, LayoutNodeIndex node, LayoutFragmentainerKind kind);

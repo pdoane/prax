@@ -525,6 +525,12 @@ struct LayoutState {
     // afterward if it was set before, so that each box learns of its own subtree's reads.
     bool readsFallback;
 
+    // Whether anything laid out since the innermost box in a context that clears this flag laid its lines out
+    // differently for the clamp of its line-clamp container (LayoutClamp): one of its lines ended with the block
+    // overflow ellipsis. Such a result holds only for that clamp, and is not kept. A line-clamp container keeps the
+    // flag from escaping it.
+    bool readsClamp;
+
     // Results are taken from the boxes' caches if they hold, and written to them. A layout from scratch neither reads
     // nor writes the caches, and does not read what has changed.
     bool reuse;

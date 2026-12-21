@@ -88,17 +88,18 @@ constexpr PrLayoutRect kLayoutClipNone{
     kLayoutClipUnbounded,
 };
 
-// Returns the clip `clip` moved by `offset`, except for its unbounded sides (kLayoutClipUnbounded).
+// Returns the clip `clip` moved by `offset`, except for its unbounded sides (kLayoutClipUnbounded). A clip may be
+// unbounded on one side of an axis and bounded on the other.
 inline PrLayoutRect layoutClipMoved(PrLayoutRect clip, PrLayoutVec offset) {
     PrLayoutRect moved = layoutRectMoved(clip, offset);
-    if (clip.left.raw == -kLayoutClipUnbounded.raw) {
+    if (clip.left.raw == -kLayoutClipUnbounded.raw)
         moved.left = clip.left;
-        moved.right = clip.right;
-    }
-    if (clip.top.raw == -kLayoutClipUnbounded.raw) {
+    if (clip.top.raw == -kLayoutClipUnbounded.raw)
         moved.top = clip.top;
+    if (clip.right.raw == kLayoutClipUnbounded.raw)
+        moved.right = clip.right;
+    if (clip.bottom.raw == kLayoutClipUnbounded.raw)
         moved.bottom = clip.bottom;
-    }
     return moved;
 }
 

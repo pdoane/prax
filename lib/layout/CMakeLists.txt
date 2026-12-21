@@ -8,6 +8,7 @@ pr_library(layout INCLUDE include
     src/layout_block.cpp
     src/layout_box.cpp
     src/layout_cache.cpp
+    src/layout_clamp.cpp
     src/layout_effects.cpp
     src/layout_compositor.cpp
     src/layout_exclusion.cpp
@@ -63,6 +64,7 @@ if (PR_DEVELOP)
         tests/test_layout_animation.cpp
         tests/test_layout_bidi.cpp
         tests/test_layout_box_model.cpp
+        tests/test_layout_clamp.cpp
         tests/test_layout_effects.cpp
         tests/test_layout_faces.cpp
         tests/test_layout_fallback.cpp

@@ -1072,8 +1072,8 @@ LayoutNodeIndex layoutTreeCreateNode(LayoutTree* tree, PrLayoutNodeKind kind) {
         tree->freeNodes = tree->nodes.data[node].next;
     } else {
         node = tree->nodes.count;
-        // A sticky box's container is named by its node with a bit that no node index reaches.
-        if (node >= kLayoutContainerSticky)
+        // A container is named by its box's node with bits that no node index reaches (kLayoutContainerSticky).
+        if (node >= kLayoutContainerFloats)
             PR_FATAL("layout tree has too many nodes");
         // A new slot starts at generation zero. A freed slot keeps its generation, which its free advanced.
         tree->nodes.emplace().generation = 0;
@@ -1160,6 +1160,10 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
     constexpr uint32_t kDecoration = 1u << PrLayoutGroup_Decoration;
     const PrLayoutBoxStyle& boxBefore = layoutBoxStyle(tree->styles, was);
     const PrLayoutBoxStyle& boxAfter = layoutBoxStyle(tree->styles, style);
+    // The container of a float in a line-clamp container reads the boxes between them (kLayoutContainerFloats).
+    if ((changed & (kBox | kEffect | kFont)) != 0 && layoutStyleChangesFloatsContainer(tree, index, was, style))
+        ++tree->cache.placed;
+
     // Layout reads the font, box, flex, grid, table and math groups, and the border styles and colors of a table and
     // its parts. A math box's parent reads its math group, and lays out again as the box does.
     if ((changed & kBox) != 0) {

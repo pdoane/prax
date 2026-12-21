@@ -53,6 +53,10 @@ struct LayoutFlowInput {
 
     // Set if it is in flow in a context that it does not establish: what its subtree reads of that context.
     LayoutReads* PR_NULLABLE reads;
+
+    // Set if it is a line-clamp container that a layout clamps: the clamp that the lines of its context read
+    // (layout_clamp.h).
+    LayoutClamp* PR_NULLABLE clamp = nullptr;
 };
 
 // What the content of a block container in flow gives its shell.

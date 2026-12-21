@@ -1752,6 +1752,7 @@ void breakInsideRow(Table& t, const LayoutSpace& space, const LayoutSpace& cells
         .kind = layoutSpaceFragmentainer(space)->kind,
         .atTop = atTop,
         .flowAtTop = atTop,
+        .collapses = layoutSpaceFragmentainer(space)->collapses,
     };
     struct Piece {
         uint32_t cell;
