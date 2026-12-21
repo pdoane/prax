@@ -7,6 +7,7 @@
 #include "pr/raw_array.h"
 #include "pr/string_ops.h"
 #include "pr/unicode_grapheme.h"
+#include "pr/utf8.h"
 
 #include "css/src/css_at_rule.h"
 #include "css/src/css_keyword.h"
@@ -58,14 +59,6 @@ const CssCounterStyle* PR_NULLABLE predefinedStyle(PrStringView name) {
     if (style->name == "disclosure-closed")
         return &closed;
     return style;
-}
-
-// Returns the number of code points in UTF-8 text.
-uint32_t codePointsOf(PrStringView text) {
-    uint32_t count = 0;
-    for (size_t i = 0; i < text.size; ++i)
-        count += (uint8_t(text.data[i]) & 0xC0) != 0x80 ? 1 : 0;
-    return count;
 }
 
 // Returns the number of grapheme clusters in text.
@@ -267,7 +260,7 @@ bool appendInitial(PrTextBuffer* out, const CssCounterStyle* style, int64_t valu
                 return false;
             int64_t repeats = (value - 1) / int64_t(count) + 1;
             PrStringView symbol = symbols[(value - 1) % int64_t(count)];
-            if (repeats * int64_t(codePointsOf(symbol)) > kCssCounterMaxCodePoints)
+            if (repeats * int64_t(prWtf8CodePointCount(symbol)) > kCssCounterMaxCodePoints)
                 return false;
             for (int64_t i = 0; i < repeats; ++i)
                 prTextBufferAppend(out, symbol);
@@ -320,7 +313,7 @@ bool appendInitial(PrTextBuffer* out, const CssCounterStyle* style, int64_t valu
                     continue;
                 int64_t repeats = value / tuple.weight;
                 written += uint32_t(repeats > kCssCounterMaxCodePoints ? kCssCounterMaxCodePoints + 1 : repeats) *
-                    codePointsOf(tuple.symbol);
+                    uint32_t(prWtf8CodePointCount(tuple.symbol));
                 if (written > kCssCounterMaxCodePoints) {
                     out->size = mark;
                     return false;
@@ -347,7 +340,7 @@ bool appendInitial(PrTextBuffer* out, const CssCounterStyle* style, int64_t valu
     }
     uint32_t written = 0;
     for (uint32_t i = places; i > 0; --i)
-        written += codePointsOf(symbols[digits[i - 1]]);
+        written += uint32_t(prWtf8CodePointCount(symbols[digits[i - 1]]));
     if (written > kCssCounterMaxCodePoints)
         return false;
     for (uint32_t i = places; i > 0; --i)
@@ -375,7 +368,8 @@ bool appendRepresentation(PrTextBuffer* out, const CssCounterStyle* style, int32
         if (negative)
             length += graphemesOf(style->negative[0]) + graphemesOf(style->negative[1]);
         uint32_t padding = style->minimumLength > length ? style->minimumLength - length : 0;
-        if (padding * codePointsOf(style->padSymbol) + codePointsOf(text) > kCssCounterMaxCodePoints) {
+        uint32_t padLength = uint32_t(prWtf8CodePointCount(style->padSymbol));
+        if (padding * padLength + uint32_t(prWtf8CodePointCount(text)) > kCssCounterMaxCodePoints) {
             out->size = mark;
             return false;
         }

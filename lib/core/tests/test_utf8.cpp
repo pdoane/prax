@@ -140,6 +140,23 @@ TEST_CASE("WTF-8 validates lone surrogates, and stops at a split pair") {
     CHECK(prWtf8Validate("ab\xc0\xaf") == 2);
 }
 
+TEST_CASE("WTF-8 counts a code point for each byte that starts one, in runs of ASCII and out of them") {
+    CHECK(prWtf8CodePointCount("") == 0);
+    CHECK(prWtf8CodePointCount("abc") == 3);
+    CHECK(prWtf8CodePointCount("a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80") == 4);
+    CHECK(prWtf8CodePointCount("\xed\xa0\x80") == 1);   // a lone surrogate
+
+    // A code point past ASCII at each offset of text long enough for several runs of sixteen bytes.
+    for (uint32_t at = 0; at < 40; ++at) {
+        String text;
+        for (uint32_t i = 0; i < 48; ++i)
+            text.append('a');
+        text.replace(at, 1, "\xf0\x9f\x98\x80");
+        CAPTURE(at);
+        CHECK(prWtf8CodePointCount(text) == 48);
+    }
+}
+
 TEST_CASE("validating finds a sequence wherever it falls in a long text") {
     // A well-formed sequence at each offset of text long enough for several blocks, followed by an ill-formed one.
     struct Form {

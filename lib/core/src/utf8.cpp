@@ -473,6 +473,25 @@ uint32_t wtf8Units(PrStringView text) {
     return count;
 }
 
+// Returns the number of code points of `text`, which is well-formed WTF-8: one for each byte that starts one. A run of
+// ASCII costs a test for each sixteen bytes.
+size_t codePoints(PrStringView text) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(text.data);
+    size_t count = 0;
+    size_t at = 0;
+    for (; text.size - at >= 16; at += 16) {
+        if (highBits(bytes + at) == 0) {
+            count += 16;
+            continue;
+        }
+        for (uint32_t k = 0; k < 16; ++k)
+            count += size_t((bytes[at + k] & 0xc0) != 0x80);
+    }
+    for (; at < text.size; ++at)
+        count += size_t((bytes[at] & 0xc0) != 0x80);
+    return count;
+}
+
 // Writes the UTF-16 code units of `text`, which is well-formed WTF-8, to `out`, which has room for them, and returns
 // their number. A run of ASCII costs a test for each eight bytes.
 uint32_t toUtf16(PrStringView text, uint16_t* out) {
@@ -530,6 +549,10 @@ size_t prUtf8Validate(PrStringView text) {
 
 size_t prWtf8Validate(PrStringView text) {
     return validateWtf8(text);
+}
+
+size_t prWtf8CodePointCount(PrStringView text) {
+    return codePoints(text);
 }
 
 uint32_t prUtf8Encode(uint32_t codePoint, char out[PR_NONNULL kPrUtf8MaxBytes]) {

@@ -49,6 +49,10 @@ uint32_t prWtf8DecodeScalar(PrStringView text, size_t offset, uint32_t* outCodeP
 size_t prUtf8Validate(PrStringView text);
 size_t prWtf8Validate(PrStringView text);
 
+// Returns the number of code points of `text`, which is well-formed WTF-8, as UTF-8 is: one for each byte that starts a
+// code point.
+size_t prWtf8CodePointCount(PrStringView text);
+
 // Encodes `codePoint` into `out` as UTF-8, and returns its length in bytes. A surrogate, or a value above
 // kPrUtf8MaxCodePoint, is encoded as kPrUtf8Replacement.
 uint32_t prUtf8Encode(uint32_t codePoint, char out[PR_NONNULL kPrUtf8MaxBytes]);
