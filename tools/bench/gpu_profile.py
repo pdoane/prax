@@ -18,29 +18,20 @@ import argparse
 import collections
 import os
 import re
-import shutil
 import subprocess
-import sys
 import xml.etree.ElementTree as ET
 
 import tools
+from tools.bench import xctrace
 
 ROOT = tools.ROOT
 OUT = os.path.join(ROOT, "build", "profile")
 
 
 def record(binary, args, seconds):
-    """Records the harness under Metal System Trace and returns the trace's path."""
-    os.makedirs(OUT, exist_ok=True)
+    """Records the harness under Metal System Trace and returns the trace's path and the harness's pid."""
     trace = os.path.join(OUT, os.path.basename(binary) + "-gpu.trace")
-    # xctrace writes a new recording only if none exists.
-    shutil.rmtree(trace, ignore_errors=True)
-    subprocess.run(["xctrace", "record", "--template", "Metal System Trace", "--output", trace, "--time-limit",
-                    "%ds" % seconds, "--launch", "--", os.path.abspath(binary)] + args,
-                   cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if not os.path.exists(trace):
-        sys.exit("profile: xctrace recorded nothing for %s" % binary)
-    return trace
+    return trace, xctrace.record("Metal System Trace", binary, args, seconds, trace)
 
 
 def table(trace, schema):
@@ -88,14 +79,11 @@ def main():
     parser.add_argument("--seconds", type=int, default=60, help="the longest recording")
     parser.add_argument("args", nargs="*")
     options = parser.parse_args()
-    trace = record(options.binary, options.args, options.seconds)
+    trace, process = record(options.binary, options.args, options.seconds)
     print("recording: %s" % os.path.relpath(trace, ROOT))
 
-    # The harness's process is the one of its name that used the GPU.
-    name = os.path.basename(options.binary)
     intervals = table(trace, "metal-gpu-intervals")
-    process = next((pid(r.get("process")) for r in intervals if text(r.get("process")).startswith(name + " (")), None)
-    mine = lambda row: process is not None and pid(row.get("process")) == process
+    mine = lambda row: pid(row.get("process")) == str(process)
     # The trace lists only the shaders that a pipeline compiled while it recorded.
     shaders = [r for r in table(trace, "metal-shader-profiler-shader-list") if mine(r)]
 
