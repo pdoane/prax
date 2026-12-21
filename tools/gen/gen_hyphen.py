@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates the hyphenation rules that lib/text builds in (pr/text_hyphen.h), from TeX's patterns as hyph-utf8
 publishes them (https://github.com/hyphenation/tex-hyphen), at the commit that tools/fetch/checkouts.py pins
-(./dev.sh fetch hyphenation), which the checkout holds as its detached HEAD.
+(./dev.sh fetch hyphenation).
 
 Each language that LANGUAGES lists becomes compiled rules (tools/gen/hyphen_rules.py), which a hyphenator reads in
 place: its patterns and exceptions as hyph-utf8's plain text gives them, the fewest letters that its TeX source says the
@@ -374,18 +374,11 @@ def view(text):
     return "PrStringView{%s, %d}" % (c_string(text), len(text.encode("utf-8")))
 
 
-def source_url():
-    """Returns the URL of hyph-utf8's tree at the commit that the checkout is at: the fetch leaves the pinned commit
-    checked out as a detached HEAD, which git records as the commit itself."""
-    with open(os.path.join(CHECKOUT, ".git", "HEAD"), encoding="utf-8") as f:
-        return "https://github.com/hyphenation/tex-hyphen/tree/%s/hyph-utf8" % f.read().strip()
-
-
 def generate(languages):
     check_lists()
     check_notices()
     tags = kept(languages)
-    generated = banner(__file__, "hyph-utf8", source_url())
+    generated = banner(__file__, "hyph-utf8")
     head = namespaced([generated, "\n// The hyphenation rules that lib/text builds in, from hyph-utf8.\n",
                        '\n#pragma once\n\n#include "pr/text_hyphen.h"\n'], [
         "\n// A built-in language, by its hyph-utf8 tag.\n",
