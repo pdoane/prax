@@ -98,10 +98,7 @@ PrLayoutUnit containedInline(LayoutState& state, LayoutNodeIndex node, const PrL
         const LayoutFaceMetrics& face = layoutFontFaces(state.styles, layoutTreeNode(state.tree, node).style).first;
         return face.averageAdvance * int32_t(box.intrinsicCharacters - 1) + face.maxAdvance;
     }
-    PrLayoutLength size = layoutIsHorizontal(mode) ? box.containIntrinsicWidth : box.containIntrinsicHeight;
-    if (layoutLengthIsFixed(size) && !layoutLengthReadsBase(size))
-        return layoutUnitMax(kLayoutUnitZero, layoutResolve(state.styles, size, kLayoutUnitZero));
-    return kLayoutUnitZero;
+    return layoutContainedSize(state.styles, box, layoutIsHorizontal(mode));
 }
 
 // Returns the intrinsic sizes of the block container `node`. For each kind, the size is the larger of the widest
@@ -170,8 +167,19 @@ LayoutIntrinsicSizes containerIntrinsic(LayoutState& state, LayoutNodeIndex node
             state.viewport);
     }
     LayoutIntrinsicSizes sizes{};
-    // A box with inline-size containment measures no content in its inline axis.
+    // A box with inline-size containment measures no content in its inline axis. A grid container with no explicit
+    // intrinsic inner size there has the size of its explicit columns with none of its items.
     if (box.containInline && layoutIsHorizontal(mode.mode) == layoutIsHorizontal(input.mode)) {
+        if (layoutIsGridContainer(box) &&
+                !layoutIsDefinite(layoutExplicitInnerSize(state.styles, box, layoutIsHorizontal(input.mode)))) {
+            LayoutIntrinsicInput grid = children;
+            grid.subgrid = input.subgrid;
+            sizes = layoutGridIntrinsic(state, node, grid, true);
+            sizes.minContent = sizes.minContent + layoutEdgesInline(g);
+            sizes.maxContent = sizes.maxContent + layoutEdgesInline(g);
+            sizes.readsPercentBlock = false;
+            return transferred(sizes);
+        }
         PrLayoutUnit size = containedInline(state, node, box, input.mode) + layoutEdgesInline(g);
         sizes.minContent = size;
         sizes.maxContent = size;
@@ -193,7 +201,7 @@ LayoutIntrinsicSizes containerIntrinsic(LayoutState& state, LayoutNodeIndex node
         } else {
             LayoutIntrinsicInput grid = children;
             grid.subgrid = input.subgrid;
-            sizes = layoutGridIntrinsic(state, node, grid);
+            sizes = layoutGridIntrinsic(state, node, grid, false);
         }
         PrLayoutUnit edges = layoutEdgesInline(g);
         sizes.maxContent = sizes.maxContent + edges;

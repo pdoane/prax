@@ -21,13 +21,13 @@ struct StickyScroller {
 
 StickyScroller scrollerOf(const LayoutTree* tree, LayoutNodeIndex node) {
     StickyScroller found{.box = kLayoutContainerOutside, .around = kPrLayoutNodeNone, .found = true};
-    LayoutNodeIndex at = layoutStickyOuterContainer(tree, node);
+    LayoutNodeIndex at = layoutStickyOuterContainer(tree, node).container;
     while (at != kLayoutContainerViewport && at != kLayoutContainerOutside) {
         LayoutNodeIndex box = layoutContainerBox(at);
         if (layoutContainerIsSticky(at)) {
             if (found.around == kPrLayoutNodeNone)
                 found.around = box;
-            at = layoutStickyOuterContainer(tree, box);
+            at = layoutStickyOuterContainer(tree, box).container;
             continue;
         }
         if (layoutFragmentScrolls(tree, layoutCachePlaced(tree->cache, box))) {
@@ -87,12 +87,8 @@ LayoutNodeIndex containingOf(const LayoutTree* tree, LayoutNodeIndex node) {
 // what it scrolls.
 PrLayoutRect contentOf(const LayoutTree* tree, LayoutNodeIndex containing, LayoutNodeIndex scroller) {
     const LayoutFragment* fragment = layoutCachePlaced(tree->cache, containing);
-    PrLayoutRect unbounded{
-        layoutUnit(-kLayoutClipUnbounded.raw), layoutUnit(-kLayoutClipUnbounded.raw), kLayoutClipUnbounded,
-        kLayoutClipUnbounded,
-    };
     if (fragment == nullptr || fragment->kind != LayoutFragmentKind_Box)
-        return unbounded;
+        return kLayoutClipNone;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, containing).style);
     PrLayoutUnit padding[PrRectSide_Count];
     resolveEdges(tree, fragment, box.padding, padding);
@@ -122,7 +118,7 @@ bool inlineBorder(const LayoutTree* tree, LayoutNodeIndex node, PrLayoutRect* ou
         container = layoutCachePlaced(tree->cache, placement.parent);
     if (container == nullptr)
         return false;
-    LayoutPieces pieces = layoutPiecesFrom(container, layoutNodePosition(tree, node), node, placement.at);
+    LayoutPieces pieces = layoutPiecesFrom(tree->cache, container, layoutNodePosition(tree, node), node, placement.at);
     LayoutPiece piece{};
     bool any = false;
     auto add = [&](PrLayoutRect rect) {

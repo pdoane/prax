@@ -2981,10 +2981,14 @@ PrLayoutStyleIndex project(PrCssPresentation* r, const CssComputedStyle* style, 
     // The clip rectangle applies to an absolutely positioned box alone (css-masking-1/#clip-property).
     bool absolute = box.position == PrLayoutPosition_Absolute || box.position == PrLayoutPosition_Fixed;
     box.clipped = absolute && compositing != 0 && prLayoutCompositingStyleRecord(r->tree, compositing).clips ? 1 : 0;
-    // Size containment has no effect on an internal table box or on an inline box that is not atomic
-    // (css-contain-2/#containment-size).
+    // Size containment has no effect on a box whose inner display is table, on an internal table box, which a caption
+    // is not, or on an inline box that is not atomic (css-contain-2/#containment-size). A replaced element has no inner
+    // display.
     bool inlineBox = box.display == PrLayoutDisplay_Inline && !presentation.replaced;
-    if (prLayoutDisplayIsLayoutInternal(box.display) || inlineBox) {
+    bool isTable = (box.display == PrLayoutDisplay_Table || box.display == PrLayoutDisplay_InlineTable) &&
+        !presentation.replaced;
+    bool internal = prLayoutDisplayIsLayoutInternal(box.display) && box.display != PrLayoutDisplay_TableCaption;
+    if (internal || inlineBox || isTable) {
         box.containInline = 0;
         box.containBlock = 0;
     }

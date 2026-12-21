@@ -197,6 +197,24 @@ TEST_CASE("math row: children side by side on one baseline, sized by their margi
     CHECK(pxOf(rb.top + layoutUnitPx(8)) == pxOf(root.top + layoutUnitPx(20)));
 }
 
+TEST_CASE("math row: size containment gives the row its contained size in both axes, not its children's") {
+    MathFixture m;
+    PrLayoutNode body = m.f.element(kPrLayoutNodeNone, block());
+    PrLayoutMathStyle row = prLayoutMathStyleDefault();
+    row.kind = PrLayoutMathKind_Row;
+    PrLayoutBoxStyle box = prLayoutBoxStyleDefault();
+    box.containInline = 1;
+    box.containBlock = 1;
+    box.containIntrinsicWidth = prLayoutLengthPx(15);
+    PrLayoutNode math = prLayoutNodeCreateElement(m.f.tree, body, m.style(PrLayoutDisplay_InlineMath, row, 0, 0, box));
+    m.space(math, 10, 20, 5);
+    m.space(math, 30, 8, 12);
+    m.layout();
+    PrLayoutRect root = m.bounds(math);
+    CHECK(pxOf(width(root)) == pxOf(layoutUnitPx(15)));
+    CHECK(pxOf(height(root)) == 0);
+}
+
 TEST_CASE("math row: operators take their spaces, except inside an embellished operator") {
     MathFixture m;
     PrLayoutNode math = m.root();

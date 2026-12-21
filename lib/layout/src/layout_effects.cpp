@@ -952,7 +952,7 @@ PrRect borderOf(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragme
         return prLayoutRectToPx(layoutRectAt(kLayoutVecZero, fragment->extent));
     PrLayoutRect bounds{};
     bool any = false;
-    LayoutPieces pieces = layoutPiecesFrom(fragment, kLayoutVecZero, node, opening);
+    LayoutPieces pieces = layoutPiecesFrom(tree->cache, fragment, kLayoutVecZero, node, opening);
     LayoutPiece piece{};
     while (layoutPiecesNext(pieces, &piece)) {
         auto add = [&](PrLayoutRect rect) {
@@ -968,7 +968,6 @@ PrRect borderOf(const LayoutTree* tree, LayoutNodeIndex node, const LayoutFragme
             add(layoutRectAt(piece.offset + part.offset, part.fragment->extent));
         }
     }
-    (void)tree;
     return prLayoutRectToPx(bounds);
 }
 
@@ -1218,7 +1217,7 @@ bool layoutClipCorners(const LayoutTree* tree, const LayoutFragment* fragment, P
     static_assert(PrRectSide_Top == 0 && PrRectSide_Right == 1 && PrRectSide_Bottom == 2 && PrRectSide_Left == 3,
         "insets are in PrRectSide order");
     PrCornerRect border = layoutBorderShape(styles, decoration, prLayoutRectToPx(layoutRectAt(at, fragment->extent)),
-        fragment->broken);
+        layoutFragmentSliced(styles, style, fragment));
     PrCornerRect shape = prCornerRectInset(border, insets);
     // A radius grows by an outset as an outer shadow's radius grows by its spread: by less if the radius is smaller
     // than the outset, so that a sharp corner stays sharp (css-backgrounds-3/#shadow-shape).

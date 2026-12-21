@@ -2026,3 +2026,47 @@ TEST_CASE("wrap-reverse puts a baseline-sharing group flush with the line's cros
     CHECK(s.top(b) - s.top(r) == 20.0f);
     CHECK(s.height(b) == 40.0f);
 }
+
+TEST_CASE("an orthogonal item with size containment gives a row that shrink-wraps its contained size") {
+    // A vertical-lr item 100px tall whose word is 40px wide, with a contained width of 25px, in a row that floats.
+    Stage s;
+    Styled row = flexBox(PrLayoutFlexDirection_Row);
+    row.box.floating = PrLayoutFloat_Left;
+    PrLayoutNode container = s.add(s.root, row);
+    Styled item = flexItem(0, 0, prLayoutLengthAuto());
+    item.box.height = prLayoutLengthPx(100);
+    item.box.containInline = 1;
+    item.box.containBlock = 1;
+    item.box.containIntrinsicWidth = prLayoutLengthPx(25);
+    PrLayoutFontStyle vertical = s.font;
+    vertical.writingMode = PrLayoutWritingMode_VerticalLr;
+    PrLayoutNode contained = s.f.element(container, item.box, nullptr, nullptr, &vertical, &item.flex);
+    s.word(contained, 40);
+    s.layout();
+    CHECK(verified(s.f.tree));
+    CHECK(prRectWidth(s.f.bounds(contained)) == 25);
+    CHECK(prRectWidth(s.f.bounds(container)) == 25);
+}
+
+TEST_CASE("flex items grow and stretch into the block size that size containment gives their container") {
+    // A column contained to 200px with an item that grows, and a row contained to 100px with an item that stretches.
+    Stage s;
+    Styled column = flexBox(PrLayoutFlexDirection_Column);
+    column.box.containInline = 1;
+    column.box.containBlock = 1;
+    column.box.containIntrinsicHeight = prLayoutLengthPx(200);
+    PrLayoutNode columnBox = s.add(s.root, column);
+    PrLayoutNode grown = s.add(columnBox, flexItem(1, 1, prLayoutLengthPx(0)));
+    Styled row = flexBox(PrLayoutFlexDirection_Row);
+    row.box.containInline = 1;
+    row.box.containBlock = 1;
+    row.box.containIntrinsicHeight = prLayoutLengthPx(100);
+    PrLayoutNode rowBox = s.add(s.root, row);
+    PrLayoutNode stretched = s.add(rowBox, flexItem(0, 1, prLayoutLengthPx(50)));
+    s.layout();
+    CHECK(verified(s.f.tree));
+    CHECK(prRectHeight(s.f.bounds(columnBox)) == 200);
+    CHECK(prRectHeight(s.f.bounds(grown)) == 200);
+    CHECK(prRectHeight(s.f.bounds(rowBox)) == 100);
+    CHECK(prRectHeight(s.f.bounds(stretched)) == 100);
+}

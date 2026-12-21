@@ -475,6 +475,19 @@ TEST_CASE("a stretch size reaches layout, and fills the containing block less th
     CHECK(page.bounds("a").right == 800.0f);
 }
 
+TEST_CASE("size containment applies to captions and replaced elements, but not to tables or their internal boxes") {
+    Page page("<style>.c { contain: size }</style><div id=d class=c></div><div id=t class=c style='display: table'>"
+        "</div><table><caption id=cap class=c>x</caption><tr><td id=cell class=c>y</td></tr></table>"
+        "<iframe id=cv class=c style='display: table'></iframe>");
+    CHECK(page.box("d").containBlock == 1);
+    CHECK(page.box("t").containBlock == 0);
+    CHECK(page.box("t").containInline == 0);
+    CHECK(page.box("cap").containBlock == 1);
+    CHECK(page.box("cell").containBlock == 0);
+    CHECK(page.box("cv").containBlock == 1);
+    CHECK(page.box("cv").containInline == 1);
+}
+
 TEST_CASE("the user agent sheet styles HTML's elements") {
     Page page("<body id=b><h1 id=h>Title</h1><p id=p>Text</p><span id=s>x</span></body>");
     CHECK(page.box("b").display == PrLayoutDisplay_Block);

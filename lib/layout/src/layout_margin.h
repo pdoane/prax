@@ -71,6 +71,10 @@ struct LayoutMarginChain {
     PrLayoutUnit floorOrigin;
     bool clearsAdjoining;
 
+    // True if an unforced break comes just before the chain, which truncates the margins that join it
+    // (css-break-4/#break-margins): they take no room.
+    bool truncates;
+
     // The floats adjoining the chain from outside the box that holds it. They wait for the chain to resolve, or are
     // placed where `resolved` says.
     LayoutLineSides adjoining;
@@ -78,7 +82,10 @@ struct LayoutMarginChain {
 
 // Returns a chain from the content edge at `origin` with no margins.
 inline LayoutMarginChain layoutMarginChainAt(PrLayoutUnit origin) {
-    return LayoutMarginChain{origin, LayoutStrut{}, kLayoutOffsetNone, kLayoutOffsetNone, kLayoutOffsetNone, false, 0};
+    return LayoutMarginChain{
+        origin, LayoutStrut{}, kLayoutOffsetNone, kLayoutOffsetNone, kLayoutOffsetNone, false,
+        false, 0,
+    };
 }
 
 // Returns where the chain resolves with `more` margins collapsed into it, if no layout has said where.

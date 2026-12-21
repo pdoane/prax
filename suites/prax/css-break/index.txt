@@ -45,6 +45,7 @@ css-break-4/#breaking-rules 4 Rules for Breaking
     breaking-progress.html
 css-break-4/#possible-breaks 4.1 Possible Break Points
     break-points.html
+    break-points-edges.html
     monolithic.html
     monolithic-slicing.html
 # css-break-4/#break-types 4.2 Types of Breaks: no page; it names page, spread, column and region breaks, which 3.1.2 to 3.1.4 and 2.2 show
@@ -73,6 +74,7 @@ css-break-4/#break-decoration 5.4 Fragmented Borders and Backgrounds: the box-de
     box-decoration-break.html
     box-decoration-break-backgrounds.html
     box-decoration-break-pages.html
+    box-decoration-break-clip.html
 css-break-4/#joining-boxes 5.4.1 Joining Boxes for slice
     joining-boxes.html
 css-break-4/#transforms 5.5 Transforms, Positioning, and Pagination

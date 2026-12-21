@@ -1751,6 +1751,7 @@ void breakInsideRow(Table& t, const LayoutSpace& space, const LayoutSpace& cells
         .end = left,
         .kind = layoutSpaceFragmentainer(space)->kind,
         .atTop = atTop,
+        .flowAtTop = atTop,
     };
     struct Piece {
         uint32_t cell;
@@ -1775,7 +1776,7 @@ void breakInsideRow(Table& t, const LayoutSpace& space, const LayoutSpace& cells
         LayoutCellSpace inputs = cellInputs(t, cell);
         LayoutSpace s = cells;
         layoutSpaceSetCell(s, inputs.collapsed ? &inputs : nullptr);
-        LayoutFragmentation fragmentation{&fragmentainer, from};
+        LayoutFragmentation fragmentation{.fragmentainer = &fragmentainer, .resume = from};
         s.fragmentation = &fragmentation;
         LayoutRequests requests = contentRequests(cell.inlineSize);
         LayoutResult result = layoutBlockFragmented(t.state, cell.node, s, &requests);

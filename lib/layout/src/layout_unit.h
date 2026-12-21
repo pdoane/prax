@@ -82,6 +82,12 @@ inline PrLayoutRect layoutRectMoved(PrLayoutRect rect, PrLayoutVec offset) {
 // moving a clip leaves unchanged.
 constexpr PrLayoutUnit kLayoutClipUnbounded = PrLayoutUnit{kLayoutUnitMax / 4};
 
+// A clip that is unbounded on every side, which clips nothing.
+constexpr PrLayoutRect kLayoutClipNone{
+    PrLayoutUnit{-kLayoutClipUnbounded.raw}, PrLayoutUnit{-kLayoutClipUnbounded.raw}, kLayoutClipUnbounded,
+    kLayoutClipUnbounded,
+};
+
 // Returns the clip `clip` moved by `offset`, except for its unbounded sides (kLayoutClipUnbounded).
 inline PrLayoutRect layoutClipMoved(PrLayoutRect clip, PrLayoutVec offset) {
     PrLayoutRect moved = layoutRectMoved(clip, offset);

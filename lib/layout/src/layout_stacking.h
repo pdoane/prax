@@ -44,17 +44,19 @@ struct LayoutStackingList {
     bool stale;                     // true if it must be found again before it is read
 };
 
-// A piece of a box that paints whole, other than the one that its placement gives (LayoutPlacement): a piece after a
-// fragmentation break, or a fixed box that repeats on each page. Its position is in the viewport's content.
-struct LayoutWholePiece {
+// A copy of a box that paints whole, other than the one that its placement gives (LayoutPlacement): a fixed box that
+// repeats on each page, or a box in a table header or footer that repeats in each fragmentainer. Its position is in the
+// viewport's content.
+struct LayoutRepeat {
     LayoutNodeIndex node;
     PrLayoutVec position;
     const LayoutFragment* fragment; // in the viewport's fragment, which holds it
+    LayoutPieceRef holder;          // the nearest piece of a box around the copy that a placement gives
 };
 
-// The other pieces of a box that paints whole, valid until the next layout or paint.
-struct LayoutWholePieces {
-    const LayoutWholePiece* PR_NULLABLE pieces;
+// The other copies of a box that paints whole, valid until the next layout or paint.
+struct LayoutRepeats {
+    const LayoutRepeat* PR_NULLABLE repeats;
     uint32_t count;
 };
 
@@ -89,10 +91,10 @@ struct LayoutStacking {
     RawArray<LayoutStackedBox> moved;     // the boxes a change moves, which each change empties
     RawArray<LayoutOrderedChild> ordered; // scratch for sorting children by order, empty between uses
 
-    RawArray<LayoutNodeIndex> fragmentationRoots; // sorted, and may hold a node that is no longer a root
-    RawArray<LayoutWholePiece> pieces;            // sorted by node
-    uint32_t piecesLayout;                        // the LayoutTree::layouts that `pieces` were found at
-    bool piecesFound;
+    RawArray<LayoutNodeIndex> fragmentationRoots; // sorted, and may hold a node that is no longer such a root
+    RawArray<LayoutRepeat> repeats;               // sorted by node
+    uint32_t repeatsLayout;                       // the LayoutTree::layouts that `repeats` were found at
+    bool repeatsFound;
 };
 
 // Returns true if the box of `node` paints whole in its stacking context. This is the case for an element or a replaced
@@ -153,12 +155,12 @@ void layoutStackingForget(LayoutTree* tree, LayoutNodeIndex node);
 // Frees the lists.
 void layoutStackingReset(LayoutStacking& stacking);
 
-// Records that `node` is the root of a fragmentation context, whose fragment may hold pieces of boxes that paint whole
+// Records that `node` is the root of a fragmentation context, whose fragment may hold copies of boxes that paint whole
 // other than the ones that their placements give.
 void layoutStackingAddFragmentationRoot(LayoutTree* tree, LayoutNodeIndex node);
 
-// Returns the pieces of the box `node`, which paints whole, other than the one that its placement gives.
-LayoutWholePieces layoutWholePiecesOf(const LayoutTree* tree, LayoutNodeIndex node);
+// Returns the copies of the box `node`, which paints whole, other than the one that its placement gives.
+LayoutRepeats layoutRepeatsOf(const LayoutTree* tree, LayoutNodeIndex node);
 
 // The first list that layoutStackingVerify found wrong: the context that holds it, or kPrLayoutNodeNone if every list
 // is right, and how it is wrong.

@@ -299,9 +299,9 @@ TEST_CASE("an inline box is hit where its clip path shows it, over the box of al
 
 TEST_CASE("a box broken across columns clips its content to corners that are square where it breaks") {
     // The first column's part breaks at its bottom (css-break-4/#break-decoration).
-    Probed probed("<div style='columns: 2; column-gap: 10px; width: 190px; height: 120px; margin: 10px'>"
-        "<div style='height: 200px; border-radius: 30px; overflow: clip'><div id=t style='height: 400px'></div></div>"
-        "</div>");
+    Probed probed("<div style='columns: 2; column-fill: auto; column-gap: 10px; width: 190px; height: 120px; "
+        "margin: 10px'><div style='height: 200px; border-radius: 30px; overflow: clip'><div id=t style='height: 400px'>"
+        "</div></div></div>");
     CHECK(redAt(probed.pixels, 11, 128));
     CHECK(redAt(probed.pixels, 98, 128));
     CHECK(!redAt(probed.pixels, 11, 11));

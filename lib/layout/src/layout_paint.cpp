@@ -41,11 +41,14 @@ struct LayoutPaintScratch {
     // entered it, and records how many parts were open around it there and its index in that recording's containers.
     //
     // A box that only clips has a container for each of its fragments, which clips to that fragment's own padding box
-    // (css-break-4/#break-decoration). Its fragments' containers are told apart by `key`, the fragment's clip in the
-    // chunk's space, which is zero for the other kinds of container. `opened` holds the fragment that the walk entered
-    // last, which a reference to the container by node names, and `others` holds the box's other fragments.
+    // (css-break-4/#break-decoration). Its fragments' containers are told apart by `piece`, the piece of the box that
+    // the fragment is (LayoutContainerAt), and `key`, the fragment's clip in the chunk's space, which tells apart the
+    // copies of a box that repeats and is zero for the other kinds of container. `opened` holds the fragment that the
+    // walk entered last, which a reference to the container by node names if it names that piece, and `others` holds
+    // the box's other fragments.
     struct Opened {
         LayoutNodeIndex node;
+        uint32_t piece;
         PrLayoutRect key;
         uint32_t depth;
         uint32_t index;
@@ -408,7 +411,8 @@ bool entriesCurrent(const LayoutTree* tree, const LayoutPaintRun& run, const Lay
     // If nothing was laid out or placed again since the recording, the boxes have the fragments, positions and
     // containers they had.
     bool placed = run.layouts == tree->layouts && run.placed == tree->cache.placed;
-    // A box placed in the first box's parent is offset from it by their placements, in the first box's container.
+    // A box placed in the piece of the first box's parent that holds the first box is offset from it by their
+    // placements, in the first box's container.
     LayoutPlacement head = layoutCachePlacement(tree->cache, boxes[0].node);
     LayoutNodeIndex siblings = layoutIsInlineBox(tree, boxes[0].node) ? kPrLayoutNodeNone : head.parent;
     for (uint32_t i = 0; i < count; ++i) {
@@ -421,15 +425,20 @@ bool entriesCurrent(const LayoutTree* tree, const LayoutPaintRun& run, const Lay
         bool inlineBox = layoutIsInlineBox(tree, node);
         LayoutPlacement placement = layoutCachePlacement(tree->cache, node);
         LayoutNodeIndex holder = inlineBox ? placement.parent : node;
-        if (holder == kPrLayoutNodeNone || layoutCachePlaced(tree->cache, holder) != kept.fragment)
+        // The pieces of a box after its first, which a fragmentation break makes, are not kept; they are where they
+        // were only if nothing was placed again.
+        if (holder == kPrLayoutNodeNone || layoutCachePlaced(tree->cache, holder) != kept.fragment ||
+                (!inlineBox && layoutCacheSplits(tree->cache, node).count() != 0))
             return false;
-        if (!inlineBox && i != 0 && placement.parent == siblings && siblings != kPrLayoutNodeNone) {
-            if (placement.offset - head.offset != kept.offset || kept.container != run.entries.data[0].container)
+        if (!inlineBox && i != 0 && placement.parent == siblings && placement.piece == head.piece &&
+                siblings != kPrLayoutNodeNone) {
+            if (placement.offset - head.offset != kept.offset || !(kept.container == run.entries.data[0].container))
                 return false;
             continue;
         }
         LayoutPositioned at = inlineBox ? layoutNodePositioned(tree, node) : layoutBoxPositioned(tree, node);
-        if (at.container != kept.container || at.position - first != kept.offset)
+        if (!(LayoutContainerAt{at.container, at.containerPiece} == kept.container) ||
+                at.position - first != kept.offset)
             return false;
     }
     return true;
@@ -527,10 +536,19 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         return stack.count != 0 ? stack.last() : LayoutPaintContainerRef{0, PaintRefKind_Outside};
     }
 
-    // Returns where an open recording records the content of the container `node`, or null.
-    const Opened* PR_NULLABLE openedOf(LayoutNodeIndex node) const {
+    // Returns where an open recording records the content of the piece `piece` of the container `node`, or null. Of the
+    // copies of a piece, this is the one that the walk entered last.
+    const Opened* PR_NULLABLE openedOf(LayoutNodeIndex node, uint32_t piece) const {
         uint32_t at = openedIndex.find(KeyIndex::hashOf(node), [&](uint32_t i) { return opened.data[i].node == node; });
-        return at != kHashMissing ? &opened.data[at] : nullptr;
+        if (at == kHashMissing)
+            return nullptr;
+        if (opened.data[at].piece == piece)
+            return &opened.data[at];
+        for (uint32_t i = others.count; i-- > 0;) {
+            if (others.data[i].node == node && others.data[i].piece == piece)
+                return &others.data[i];
+        }
+        return nullptr;
     }
 
     // Returns the key of a container's fragment (Opened::key) of `kind`, whose clip is `clip` in the chunk's space.
@@ -538,17 +556,17 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         return kind == LayoutContainerKind_Clip ? clip : PrLayoutRect{};
     }
 
-    // Makes the fragment `key` of the container `node` the one that a reference by node names, and returns where an
-    // open recording records its content, or null if none does.
-    const Opened* PR_NULLABLE select(LayoutNodeIndex node, PrLayoutRect key) {
+    // Makes the fragment `key` of the piece `piece` of the container `node` the one that a reference by node names, and
+    // returns where an open recording records its content, or null if none does.
+    const Opened* PR_NULLABLE select(LayoutNodeIndex node, uint32_t piece, PrLayoutRect key) {
         uint32_t at = openedIndex.find(KeyIndex::hashOf(node), [&](uint32_t i) { return opened.data[i].node == node; });
         if (at == kHashMissing)
             return nullptr;
         Opened& last = opened.data[at];
-        if (last.key == key)
+        if (last.piece == piece && last.key == key)
             return &last;
         for (uint32_t i = 0; i < others.count; ++i) {
-            if (others.data[i].node == node && others.data[i].key == key) {
+            if (others.data[i].node == node && others.data[i].piece == piece && others.data[i].key == key) {
                 Opened swapped = last;
                 last = others.data[i];
                 others.data[i] = swapped;
@@ -558,18 +576,18 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         return nullptr;
     }
 
-    // Notes that the recording inside `depth` parts records the content of the fragment `key` of the container `node`
-    // as its `index`, and makes it the fragment that a reference by node names.
-    void open(LayoutNodeIndex node, PrLayoutRect key, uint32_t depth, uint32_t index) {
+    // Notes that the recording inside `depth` parts records the content of the fragment `key` of the piece `piece` of
+    // the container `node` as its `index`, and makes it the fragment that a reference by node names.
+    void open(LayoutNodeIndex node, uint32_t piece, PrLayoutRect key, uint32_t depth, uint32_t index) {
         uint32_t at = openedIndex.find(KeyIndex::hashOf(node), [&](uint32_t i) { return opened.data[i].node == node; });
         if (at == kHashMissing) {
             openedIndex.insert(KeyIndex::hashOf(node), opened.count);
-            opened.push(Opened{node, key, depth, index});
+            opened.push(Opened{node, piece, key, depth, index});
             return;
         }
-        if (select(node, key) == nullptr)
+        if (select(node, piece, key) == nullptr)
             others.push(opened.data[at]);
-        opened.data[at] = Opened{node, key, depth, index};
+        opened.data[at] = Opened{node, piece, key, depth, index};
     }
 
     // Returns how the innermost open recording names the container that `ref` names by node: as one of its own
@@ -577,24 +595,25 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     LayoutPaintContainerRef resolve(LayoutPaintContainerRef ref) const {
         if (ref.kind != PaintRefKind_Container)
             return ref;
-        const Opened* found = openedOf(ref.value);
+        const Opened* found = openedOf(ref.value, ref.piece);
         return found != nullptr && found->depth == subtrees.count ? layoutPaintOwn(found->index) : ref;
     }
 
-    // Returns true if a recording around the innermost one records the content of the container `node`.
-    bool opensAround(LayoutNodeIndex node) const {
-        const Opened* found = openedOf(node);
+    // Returns true if a recording around the innermost one records the content of the piece `piece` of the container
+    // `node`.
+    bool opensAround(LayoutNodeIndex node, uint32_t piece) const {
+        const Opened* found = openedOf(node, piece);
         return found != nullptr && found->depth < subtrees.count;
     }
 
     // Names the containers around the chunk's box, given by `chain` outermost first (layoutContainerChain). The last is
     // named as the chunk's own space, and the others as a recording around the chunk names them.
-    void startIn(const RawArray<LayoutNodeIndex>& chain) {
+    void startIn(const RawArray<LayoutContainerAt>& chain) {
         for (uint32_t i = 0; i + 1 < chain.count; ++i)
-            if (chain.data[i] == kLayoutContainerViewport)
+            if (chain.data[i].container == kLayoutContainerViewport)
                 stack.push(viewportRef());
         else
-            stack.push(LayoutPaintContainerRef{chain.data[i], PaintRefKind_Container});
+            stack.push(LayoutPaintContainerRef{chain.data[i].container, PaintRefKind_Container, chain.data[i].piece});
         if (chain.count != 0)
             stack.push(layoutPaintOwn(kPaintScrollNone));
         else
@@ -806,8 +825,8 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
                 // part may open containers that the recording, or a recording around it, has opened since.
                 const LayoutPaintScroll& s = part.scrolls.data[scrollAt];
                 PrLayoutRect key = openedKey(s.kind, layoutClipMoved(s.clip, at));
-                const Opened* found = select(s.node, key);
-                LayoutPaintContainerRef ref{s.node, PaintRefKind_Container};
+                const Opened* found = select(s.node, s.piece, key);
+                LayoutPaintContainerRef ref{s.node, PaintRefKind_Container, s.piece};
                 if (found != nullptr && found->depth == subtrees.count) {
                     ref = layoutPaintOwn(found->index);
                 } else if (found == nullptr || found->depth > subtrees.count) {
@@ -823,7 +842,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
                         to.boxes.push(box);
                     }
                     ref = layoutPaintOwn(to.scrolls.count);
-                    open(s.node, key, subtrees.count, to.scrolls.count);
+                    open(s.node, s.piece, key, subtrees.count, to.scrolls.count);
                     to.scrolls.push(made);
                 }
                 mapped.push(ref);
@@ -1129,7 +1148,8 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             if (fragment != nullptr)
                 layoutFragmentRetain(fragment);
             LayoutPositioned place = layoutNodePositioned(tree, node);
-            run.entries.push(LayoutPaintPlaced{node, fragment, place.position - s.first, place.container});
+            LayoutContainerAt container{place.container, place.containerPiece};
+            run.entries.push(LayoutPaintPlaced{node, fragment, place.position - s.first, container});
         }
     }
 
@@ -1153,7 +1173,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     }
 
     PrLayoutVec pushScroll(const LayoutFragment* fragment, PrLayoutRect padding, PrLayoutVec) {
-        container(fragment->node, fragment, padding, LayoutContainerKind_Scroll);
+        container(fragment->node, 0, fragment, padding, LayoutContainerKind_Scroll);
         return kLayoutVecZero;
     }
 
@@ -1610,8 +1630,8 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
                 popClip();
             scrolled.pop();
         }
-        void pushClip(const LayoutFragment*, PrLayoutRect rect) {
-            PrRect clip = prLayoutRectToPx(layoutRectMoved(rect, kLayoutVecZero - painter.origin));
+        void pushClip(const LayoutFragment* PR_NULLABLE, PrLayoutRect rect) {
+            PrRect clip = prLayoutRectToPx(layoutClipMoved(rect, kLayoutVecZero - painter.origin));
             prDrawListPushClipRect(into, clip, PrDrawEdges_Aliased);
         }
         void popClip() { prDrawListPopClip(into); }
@@ -1640,15 +1660,15 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     };
 
     // Finds the piece of an inline box that holds its part `part`, which is at `at`: the group of its parts on the line
-    // of `part`. Sets `place` to the box's container, with its content placed so that `part` is at `at`, and the line
-    // that holds the box's opening part. Returns false if the box has no container or the part is not found.
+    // of `part`. Sets `place` to the fragment of the box's container that holds the piece, with its content placed so
+    // that `part` is at `at`, and the piece's line. Returns false if the box has no container or the part is not found.
     bool inlinePiece(const LayoutFragment* part, PrLayoutVec at, LayoutWalkPlace* place, LayoutPiece* found) const {
         LayoutPlacement placement = layoutCachePlacement(tree->cache, part->node);
         const LayoutFragment* container =
             placement.parent != kPrLayoutNodeNone ? layoutCachePlaced(tree->cache, placement.parent) : nullptr;
         if (container == nullptr)
             return false;
-        LayoutPieces pieces = layoutPiecesFrom(container, kLayoutVecZero, part->node, placement.at);
+        LayoutPieces pieces = layoutPiecesFrom(tree->cache, container, kLayoutVecZero, part->node, placement.at);
         LayoutPiece piece{};
         while (layoutPiecesNext(pieces, &piece)) {
             for (uint32_t k = piece.first; piece.kind != LayoutPieceKind_Row && k < piece.parts; ++k) {
@@ -1656,7 +1676,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
                 if (child.fragment != part)
                     continue;
                 PrLayoutVec base = at - piece.offset - child.offset;
-                *place = LayoutWalkPlace{container, base, placement.at};
+                *place = LayoutWalkPlace{pieces.lines.container, base + pieces.lines.base, piece.at};
                 *found = piece;
                 found->offset = piece.offset + base;
                 return true;
@@ -1709,7 +1729,8 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             area.right + prLayoutUnitToPx(fragment->extent.x - inner.right),
             area.bottom + prLayoutUnitToPx(fragment->extent.y - inner.bottom),
         };
-        LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, box, framed);
+        LayoutSideFlags sliced = layoutFragmentSliced(styles, n.style, fragment);
+        LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, sliced, box, framed);
         boxes.boxes[PrLayoutVisualBox_BorderBox] = boxes.boxes[PrLayoutVisualBox_PaddingBox];
         if (localColor || localLayers) {
             // The layers that scroll with the content blend among themselves, and with the color if it scrolls too.
@@ -1736,7 +1757,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         PrRect border = prLayoutRectToPx(layoutRectMoved(layoutRectAt(kLayoutVecZero, fragment->extent), corner - origin));
         TextMask mask{.fragment = fragment, .at = corner, .area = prRectUnion(framed, border), .scrolls = true};
         TextClipRun run{.mask = &mask};
-        LayoutBackgroundBoxes placed = layoutBackgroundBoxes(styles, fragment, box, border);
+        LayoutBackgroundBoxes placed = layoutBackgroundBoxes(styles, fragment, sliced, box, border);
         bool fixedKnown = false;
         bool viewportFixed = false;
         auto pinOf = [&](const PrLayoutBackgroundLayer& layer) {
@@ -1774,16 +1795,13 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
     }
 
     void pushClip(const LayoutFragment* fragment, PrLayoutRect rect) {
-        container(fragment->node, fragment, rect, LayoutContainerKind_Clip);
+        uint32_t piece = layoutCacheSplitOf(tree->cache, fragment->node, fragment);
+        container(fragment->node, piece, fragment, rect, LayoutContainerKind_Clip);
     }
 
     // A sticky box's content is recorded where it was laid out, and clipped by nothing of its own.
-    PrLayoutVec pushSticky(LayoutNodeIndex node) {
-        PrLayoutRect unbounded{
-            layoutUnit(-kLayoutClipUnbounded.raw), layoutUnit(-kLayoutClipUnbounded.raw), kLayoutClipUnbounded,
-            kLayoutClipUnbounded,
-        };
-        container(node | kLayoutContainerSticky, nullptr, unbounded, LayoutContainerKind_Sticky);
+    PrLayoutVec pushSticky(LayoutContainerAt at) {
+        container(at.container, at.piece, nullptr, kLayoutClipNone, LayoutContainerKind_Sticky);
         return kLayoutVecZero;
     }
     void popSticky() { leave(); }
@@ -1809,20 +1827,20 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         return false;
     }
 
-    // Records what follows into the content of the container `node` (layoutNodeContainer), which clips to `clip` and is
-    // of `kind`. Its box's fragment is `fragment`, which a sticky box needs not give. A box that only clips, and a
-    // sticky box, have no scroll range and no axes that a user scrolls. A container around the chunk's box, which a box
+    // Records what follows into the content of the piece `piece` of the container `node` (layoutNodeContainer), which
+    // clips to `clip` and is of `kind`. Its box's fragment is `fragment`, which a sticky box need not give. Only a
+    // scroll container has a scroll range and axes that a user scrolls. A container around the chunk's box, which a box
     // of a list escapes to, is recorded by a recording around the chunk's. A container's content is entered once in
     // each phase, and out of order for the boxes of lists in it. It is one container of the chunk, recorded by the
     // innermost recording that first enters it. A box that only clips has a container for each fragment (Opened).
-    void container(LayoutNodeIndex node, const LayoutFragment* PR_NULLABLE fragment, PrLayoutRect clip,
+    void container(LayoutNodeIndex node, uint32_t piece, const LayoutFragment* PR_NULLABLE fragment, PrLayoutRect clip,
             LayoutContainerKind kind) {
-        LayoutPaintContainerRef id{node, PaintRefKind_Container};
+        LayoutPaintContainerRef id{node, PaintRefKind_Container, piece};
         PrLayoutRect key = openedKey(kind, clip);
-        bool entered = select(node, key) != nullptr;
+        bool entered = select(node, piece, key) != nullptr;
         LayoutPaintContainerRef ref = entered ? resolve(id) : id;
         LayoutNodeIndex owner = layoutContainerBox(node);
-        if (ref.kind == PaintRefKind_Container && inChunk(owner) && !(entered && opensAround(node))) {
+        if (ref.kind == PaintRefKind_Container && inChunk(owner) && !(entered && opensAround(node, piece))) {
             // The container opens after what is recorded so far, such as its box's own background, which plays beneath
             // it and is hit beneath it.
             nameNext();
@@ -1832,6 +1850,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             bool scrolls = kind == LayoutContainerKind_Scroll;
             LayoutPaintScroll made{
                 .node = node,
+                .piece = piece,
                 .parent = current,
                 .segment = to.segments.count,
                 .order = named(),
@@ -1843,7 +1862,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             // it, but the whole scrollport still decides the scroll range.
             PrLayoutRect clipped = scrolls ? layoutScrollClip(tree, fragment, clip) : clip;
             made.clip = layoutClipMoved(clipped, kLayoutVecZero - origin);
-            if (kind != LayoutContainerKind_Sticky)
+            if (kind == LayoutContainerKind_Scroll || kind == LayoutContainerKind_Clip)
                 made.curved = layoutClipCorners(tree, fragment, clipped, made.corners);
             if (scrolls) {
                 PrLayoutRect inner = layoutPaddingBox(tree, fragment, box);
@@ -1864,7 +1883,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
                 made.hit = layoutHitFinds(tree, fragment, visible);
             }
             ref = layoutPaintOwn(to.scrolls.count);
-            open(node, key, subtrees.count, to.scrolls.count);
+            open(node, piece, key, subtrees.count, to.scrolls.count);
             to.scrolls.push(made);
         }
         stack.push(id);
@@ -1883,7 +1902,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         nameNext();
         into().layers.push(LayoutPaintLayer{
             fragment, offset - origin, current, into().segments.count, named(),
-            fragment->node, LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone},
+            fragment->node, LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone, kLayoutPieceNone},
         });
         return true;
     }
@@ -1934,7 +1953,9 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         if (inner || through != 0)
             return;
         layoutFragmentRetain(fragment);
-        chunk->outer.push(LayoutPaintPlaced{node, fragment, at, layoutNodeContainer(tree, node)});
+        LayoutPositioned positioned = layoutNodePositioned(tree, node);
+        LayoutContainerAt container{positioned.container, positioned.containerPiece};
+        chunk->outer.push(LayoutPaintPlaced{node, fragment, at, container});
     }
 
     // Returns the order of the next layer or slot among those that the innermost recording names.
@@ -2098,10 +2119,47 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         return decorated;
     }
 
+    // Returns true if the piece of a box with the border box `rect`, shaped `piece` with square corners at the sides
+    // where it breaks, shows the same corners as the unbroken box shaped `whole` (stitched) cut to it: each corner of
+    // `whole` that is a corner of the piece has the same radii and curves within the piece, and each other corner
+    // curves outside it.
+    static bool sameCorners(const PrCornerRect& whole, const PrCornerRect& piece, PrRect rect) {
+        const PrVec2 points[PrRectCorner_Count] = {
+            {whole.rect.left, whole.rect.top}, {whole.rect.right, whole.rect.top},
+            {whole.rect.right, whole.rect.bottom}, {whole.rect.left, whole.rect.bottom},
+        };
+        const PrVec2 inward[PrRectCorner_Count] = {{1, 1}, {-1, 1}, {-1, -1}, {1, -1}};
+        for (uint32_t i = 0; i < PrRectCorner_Count; ++i) {
+            PrVec2 radii = whole.corners[i].radii;
+            PrVec2 far{points[i].x + inward[i].x * radii.x, points[i].y + inward[i].y * radii.y};
+            PrRect curve{
+                prF32Min(points[i].x, far.x), prF32Min(points[i].y, far.y), prF32Max(points[i].x, far.x),
+                prF32Max(points[i].y, far.y),
+            };
+            bool corner = points[i].x >= rect.left && points[i].x <= rect.right && points[i].y >= rect.top &&
+                points[i].y <= rect.bottom;
+            if (corner) {
+                const PrCorner& own = piece.corners[i];
+                if (own.radii.x != radii.x || own.radii.y != radii.y || own.shape != whole.corners[i].shape ||
+                        curve.left < rect.left || curve.right > rect.right || curve.top < rect.top ||
+                        curve.bottom > rect.bottom)
+                    return false;
+            } else if (radii.x > 0 && radii.y > 0 && curve.left < rect.right && curve.right > rect.left &&
+                    curve.top < rect.bottom && curve.bottom > rect.top) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Records a box's background, unless the canvas took the background, and then its border. The background is its
     // color, within the box that its background-clip names, and its layers over it. A side at which an inline box
     // breaks across lines has no border (css-break-4/#break-decoration), and each of an inline box's fragments places
-    // its background layers in its own boxes. Its outline paints later, in the outlines phase (outline).
+    // its background layers in its own boxes. A piece of a block-level box that a fragmentation break slices paints the
+    // shadows, background and border of the unbroken box (layoutFragmentStitched), cut at the sides where it breaks, if
+    // they differ from its own: if it has background layers, which are placed in the unbroken box, shadows, which no
+    // broken side casts, or corners that differ (sameCorners). Its outline paints later, in the outlines phase
+    // (outline).
     //
     // A table's tracks and track groups paint no decoration, only their outlines. Their cells paint their backgrounds
     // (gridBackgrounds). A table paints its background and border over its grid. A table or cell whose borders collapse
@@ -2135,17 +2193,42 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             at = layoutRectMoved(layoutFragmentTableGrid(fragment).rect, PrLayoutVec{at.left, at.top});
         PrRect rect = prLayoutRectToPx(layoutRectMoved(at, kLayoutVecZero - origin));
         bool rounded = decorated.rounds && layoutHasCorners(decoration);
+        LayoutSideFlags sliced = layoutFragmentSliced(styles, style, fragment);
         PrCornerRect shape;
         if (rounded)
-            shape = layoutBorderShape(styles, decoration, rect, fragment->broken);
+            shape = layoutBorderShape(styles, decoration, rect, sliced);
         else
             shape = prCornerRectRound(rect, 0);
-        if (decorates && !root)
-            shadows(decoration, box, shape, false);
         PrColor16 background = decoration.background;
         const LayoutBackground& layers = layoutBackgroundAt(&styles->backgrounds, decoration.backgroundLayers);
+        bool cut = false;
+        PrRect cutClip{};
+        PrLayoutRect wholeAt{};
+        if (decorates && sliced != 0 && layoutFragmentStitched(tree, fragment, at, &wholeAt)) {
+            PrRect whole = prLayoutRectToPx(layoutRectMoved(wholeAt, kLayoutVecZero - origin));
+            PrCornerRect wholeShape =
+                rounded ? layoutBorderShape(styles, decoration, whole, 0) : prCornerRectRound(whole, 0);
+            cut = layers.count != 0 || decoration.shadows != kPrLayoutShadowNone ||
+                (rounded && !sameCorners(wholeShape, shape, rect));
+            if (cut) {
+                float unbounded = prLayoutUnitToPx(kLayoutClipUnbounded);
+                cutClip = PrRect{-unbounded, -unbounded, unbounded, unbounded};
+                float* sides[PrRectSide_Count] = {&cutClip.top, &cutClip.right, &cutClip.bottom, &cutClip.left};
+                const float edges[PrRectSide_Count] = {rect.top, rect.right, rect.bottom, rect.left};
+                for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
+                    if ((sliced & (1u << side)) != 0)
+                        *sides[side] = edges[side];
+                }
+                prDrawListPushClipRect(out(), cutClip, PrDrawEdges_Snapped);
+                rect = whole;
+                shape = wholeShape;
+                sliced = 0;
+            }
+        }
+        if (decorates && !root)
+            shadows(decoration, box, shape, false);
         if (decorates && !root && (prFloat16ToFloat(background.a) > 0 || layers.count != 0)) {
-            LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, box, rect);
+            LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, sliced, box, rect);
             if (rounded) {
                 uint32_t used = 1u << prLayoutBackgroundClipBox(decoration.backgroundClip);
                 for (uint32_t i = 0; i < layers.count; ++i)
@@ -2157,16 +2240,42 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
             bool scrolls = layoutFragmentScrolls(tree, fragment);
             bool colorScrolls = scrolls && (decoration.backgroundAttachment == PrLayoutBackgroundAttachment_Local ||
                 decoration.backgroundClip == PrLayoutBackgroundClip_Text);
+            // The text that masks the background, and a group that blends it, cover only the piece of a box that is
+            // cut.
+            LayoutBackgroundBoxes bounds = boxes;
+            if (cut) {
+                bounds.boxes[PrLayoutVisualBox_BorderBox] = prRectIntersect(boxes.boxes[PrLayoutVisualBox_BorderBox], cutClip);
+                if (bounds.area.right > bounds.area.left)
+                    bounds.area = prRectIntersect(bounds.area, cutClip);
+            }
             TextMask mask{
                 .fragment = fragment,
                 .at = PrLayoutVec{at.left, at.top},
-                .area = boxes.boxes[PrLayoutVisualBox_BorderBox],
+                .area = bounds.boxes[PrLayoutVisualBox_BorderBox],
             };
             TextClipRun run{.mask = &mask};
             if (layers.blends)
-                openBlending(boxes);
+                openBlending(bounds);
             PrColor16 color = colorScrolls ? PR_COLOR16(0, 0, 0, 0) : background;
-            paintBackground(fragment->node, color, boxes, decoration.backgroundClip, layers, boxes, scrolls, nullptr, run);
+            // No clip is open across a layer fixed to the viewport, which records a pinned segment: the cut then
+            // closes, and clips the color and each layer on its own. A text-clipped color shows only in the piece's
+            // text.
+            bool pins = false;
+            for (uint32_t i = 0; cut && i < layers.count; ++i)
+                pins = pins || layers.layers[i].attachment == PrLayoutBackgroundAttachment_Fixed;
+            pins = pins && fixesToViewport(fragment->node, layers);
+            if (pins) {
+                if (decoration.backgroundClip != PrLayoutBackgroundClip_Text) {
+                    if (paintColor(out(), color, boxes, prLayoutBackgroundClipBox(decoration.backgroundClip)))
+                        recorded();
+                    color = PR_COLOR16(0, 0, 0, 0);
+                }
+                prDrawListPopClip(out());
+            }
+            paintBackground(fragment->node, color, boxes, decoration.backgroundClip, layers, boxes, scrolls,
+                pins ? &cutClip : nullptr, run);
+            if (pins)
+                prDrawListPushClipRect(out(), cutClip, PrDrawEdges_Snapped);
             if (layers.blends)
                 closeGroup();
             releaseTextMask(mask, run);
@@ -2177,7 +2286,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         border.shape = shape;
         bool any = false;
         for (uint32_t side = 0; borders && side < PrRectSide_Count; ++side) {
-            bool broken = (fragment->broken & (1u << side)) != 0;
+            bool broken = (sliced & (1u << side)) != 0;
             PrDrawBorderSide& s = border.sides[side];
             s.width = broken ? 0 : prLayoutUnitToPx(box.border[side]);
             s.style = broken ? PrDrawBorderStyle_None : decoration.borderStyle[side];
@@ -2187,6 +2296,10 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         if (any) {
             prDrawListBorder(out(), &border, {.edges = PrDrawEdges_Snapped});
             recorded();
+        }
+        if (cut) {
+            prDrawListPopClip(out());
+            rect = prLayoutRectToPx(layoutRectMoved(at, kLayoutVecZero - origin));
         }
         if (prDrawBorderStylePaints(decoration.columnRuleStyle) && decoration.columnRuleWidth > kLayoutUnitZero &&
                 prFloat16ToFloat(decoration.columnRuleColor.a) > 0)
@@ -2245,7 +2358,8 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
         float outsetY = prF32Max(outset, (2 * width - (whole.bottom - whole.top)) / 2);
         PrDrawBorder outline{};
         if (rounded) {
-            PrCornerRect corners = layoutBorderShape(styles, decoration, whole, fragment->broken);
+            PrCornerRect corners =
+                layoutBorderShape(styles, decoration, whole, layoutFragmentSliced(styles, style, fragment));
             float offsetX = outsetX - width;
             float offsetY = outsetY - width;
             float grown[PrRectSide_Count] = {
@@ -3332,9 +3446,13 @@ bool outerCurrent(const LayoutTree* tree, const LayoutPaintChunk& chunk) {
             return false;
         bool inlineBox = layoutIsInlineBox(tree, node);
         LayoutNodeIndex holder = inlineBox ? layoutCachePlacement(tree->cache, node).parent : node;
+        // The pieces of a box after its first, which a fragmentation break makes, are not kept.
         if (holder == kPrLayoutNodeNone || layoutCachePlaced(tree->cache, holder) != placed.fragment ||
-                layoutNodePosition(tree, node) - reference != placed.offset ||
-                layoutNodeContainer(tree, node) != placed.container)
+                (!inlineBox && layoutCacheSplits(tree->cache, node).count() != 0))
+            return false;
+        LayoutPositioned positioned = layoutNodePositioned(tree, node);
+        if (positioned.position - reference != placed.offset ||
+                !(LayoutContainerAt{positioned.container, positioned.containerPiece} == placed.container))
             return false;
     }
     return true;
@@ -3401,8 +3519,9 @@ void record(LayoutTree* tree, LayoutPaintChunk& chunk, const LayoutFragment* fra
     if (scratch != nullptr)
         static_cast<LayoutPaintScratch&>(painter) = *scratch;
     LayoutWalk<Painter> w{.tree = tree, .styles = tree->styles, .visitor = painter};
-    RawArray<LayoutNodeIndex> around;
-    layoutContainerChain(tree, layoutNodeContainer(tree, chunk.node), around);
+    RawArray<LayoutContainerAt> around;
+    LayoutPositioned positioned = layoutNodePositioned(tree, chunk.node);
+    layoutContainerChain(tree, LayoutContainerAt{positioned.container, positioned.containerPiece}, around);
     painter.startIn(around);
     around.reset();
     w.layer(chunk.node, fragment, opening, root);
@@ -3503,7 +3622,7 @@ bool sameRecording(const LayoutPaintChunk& a, const LayoutPaintChunk& b) {
         const LayoutPaintScroll& y = b.scrolls.data[i];
         if (x.node != y.node || x.parent != y.parent || prMemCompare(&x.clip, &y.clip, sizeof(PrLayoutRect)) != 0 ||
                 !sameBox(a, x.box, b, y.box) || x.range != y.range || x.userAxes != y.userAxes ||
-                x.chainAxes != y.chainAxes || x.kind != y.kind || x.order != y.order || x.hit != y.hit)
+                x.chainAxes != y.chainAxes || x.kind != y.kind || x.order != y.order || x.hit != y.hit || x.piece != y.piece)
             return false;
     }
     bool same = true;
@@ -3553,15 +3672,15 @@ void layoutPaintCacheReset(LayoutPaintCache& cache) {
     }
 }
 
-LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const LayoutFragment* fragment,
+LayoutBackgroundBoxes layoutBackgroundBoxes(const LayoutStyles* styles, const LayoutFragment* fragment, LayoutSideFlags sliced,
         const PrLayoutBoxStyle& box, PrRect border) {
     LayoutBackgroundBoxes boxes{};
     PrLayoutUnit base = layoutUnitMax(fragment->box.containingInline, kLayoutUnitZero);
     PrRect padding = border;
-    // A side at which the fragment breaks has no border or padding.
+    // A side that a break slices has no border or padding.
     float inset[2][PrRectSide_Count];
     for (uint32_t side = 0; side < PrRectSide_Count; ++side) {
-        bool broken = (fragment->broken & (1u << side)) != 0;
+        bool broken = (sliced & (1u << side)) != 0;
         inset[0][side] = broken ? 0 : prLayoutUnitToPx(box.border[side]);
         inset[1][side] = broken ? 0 : prLayoutUnitToPx(layoutResolve(styles, box.padding[side], base));
     }

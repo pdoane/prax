@@ -334,7 +334,7 @@ struct LayoutFragment {
     LayoutFragmentKind kind;
     union {
         LayoutSideFlags broken;     // Inline, Box: the sides at which the box breaks across lines or fragmentainers,
-                                    // which have no border
+                                    // which slice its decorations unless it clones them (layoutFragmentSliced)
         LayoutStaticEdges edges;    // Placeholder: the edges its static position gives the box
         LayoutTextTurn turn;        // Text: how its glyphs are turned
     };
@@ -635,16 +635,35 @@ LayoutMathData layoutFragmentMathData(const LayoutFragment* fragment);
 // ---------------------------------------------------------------------------------------------------------------------
 // Pieces of inline boxes
 
-// Marks a piece that is not in an anonymous block (LayoutPieceAt). The child of the container is the line itself, or a
-// row.
+// Marks a level of LayoutPieceAt that a place does not go through.
 constexpr uint32_t kLayoutPieceNone = 0xffffffffu;
 
-// The place of a line or a row among the children of a block container. `child` is the child of the container. If that
-// child is an anonymous block, `line` is the line among its children, and otherwise kLayoutPieceNone.
+// The place of a line or a row among the children of a block container, through at most two anonymous boxes. `child` is
+// the child of the container, which is the line or row itself, or an anonymous box. In an anonymous box, `line` is the
+// line or row among its children, unless the anonymous box holds it in an anonymous box of its own, as a column holds
+// an anonymous block among the rows of blocks inside inline boxes: then `box` is that anonymous box among the children
+// of `child`, and `line` is the line or row among its children. A level that the place does not go through is
+// kLayoutPieceNone.
 struct LayoutPieceAt {
     uint32_t child;
+    uint32_t box;
     uint32_t line;
 };
+
+// Returns the fragment that holds the line or row at `at` among the children of `container`, at its offset from `base`,
+// and sets `*index` to the line's or row's index among its children.
+inline LayoutChild layoutPieceHolder(const LayoutFragment* container, PrLayoutVec base, LayoutPieceAt at, uint32_t* index) {
+    if (at.line == kLayoutPieceNone) {
+        *index = at.child;
+        return LayoutChild{container, base};
+    }
+    const LayoutChild& outer = container->children[at.child];
+    *index = at.line;
+    if (at.box == kLayoutPieceNone)
+        return LayoutChild{outer.fragment, base + outer.offset};
+    const LayoutChild& inner = outer.fragment->children[at.box];
+    return LayoutChild{inner.fragment, base + outer.offset + inner.offset};
+}
 
 // The kind of a piece of an inline box.
 enum {
@@ -653,6 +672,25 @@ enum {
 };
 typedef uint8_t LayoutPieceKind;
 
+// A piece of a box: the box `box`, or a box whose fragment holds something, and the piece of it
+// (LayoutPlacement::piece).
+struct LayoutPieceRef {
+    LayoutNodeIndex box;
+    uint32_t piece;
+};
+
+// A container that something paints in (layoutNodeContainer), and the piece of its box that holds it
+// (LayoutPlacement::piece): 0 for the first, and for the viewport's content, a sticky container and none.
+struct LayoutContainerAt {
+    LayoutNodeIndex container;
+    uint32_t piece;
+};
+
+// Returns true if `a` and `b` name the same container and piece.
+inline bool operator==(LayoutContainerAt a, LayoutContainerAt b) {
+    return a.container == b.container && a.piece == b.piece;
+}
+
 // A piece of an inline box, in the content space of its container. The parts of a group are the children of the line
 // from `first` to `parts`, and its content is the children from `parts` to `end`. A row is reached from the child of
 // the container by descending through the one child of each of the `depth` rows around it.
@@ -660,33 +698,53 @@ struct LayoutPiece {
     LayoutPieceKind kind;
     const LayoutFragment* fragment; // Group: the line; Row: the row
     PrLayoutVec offset;
-    LayoutPieceAt at;               // Group: the line's place; Row: the container's child that holds it
+    LayoutPieceAt at;               // Group: the line's place; Row: the container's child that holds it; both in the
+                                    // container's fragment that the iteration is in (LayoutLines::container)
     uint32_t first;
     uint32_t parts;
     uint32_t end;
     uint32_t depth;
 };
 
+struct LayoutSplit;
+
+// A cursor over what holds the lines of a block container, in content order from a place among its children: the
+// children of the container, and those of the anonymous boxes in them, two deep. Where a fragmentation break crosses
+// the container, it goes on in the container's pieces after its first (layoutCacheSplits), placed from its first border
+// box, as the box's content does (css-break-4/#box-splitting).
+struct LayoutLines {
+    const LayoutFragment* container;       // the container's fragment that the cursor is in
+    PrLayoutVec base;                      // the content space of that fragment
+    PrLayoutVec first;                     // the content space of the container's first fragment
+    const LayoutSplit* PR_NULLABLE splits; // the container's pieces after its first
+    uint32_t splitCount;
+    uint32_t split;                        // the next of them, past the one that `container` is
+    LayoutPieceAt at;                      // the next place to look at
+};
+
+// What a cursor over lines finds: a line, a row, or another fragment beside them, at `offset` in the content of the
+// container, at the place `at` in the container's fragment that the cursor is in (LayoutLines::container).
+struct LayoutLineAt {
+    const LayoutFragment* fragment;
+    PrLayoutVec offset;
+    LayoutPieceAt at;
+};
+
+// Sets `*out` to the next fragment of `lines` and returns true, or returns false past the container's last piece.
+bool layoutLinesNext(LayoutLines& lines, LayoutLineAt* out);
+
 // The pieces of an inline box in its container, in tree order from its opening part (CSS2/#painting-order). On each
 // line that the box is on, the pieces are its group of parts and its content there. There is also a row around each
-// block inside the box. The floats of the box are anchored in the content of its groups.
+// block inside the box. The floats of the box are anchored in the content of its groups. Where a fragmentation break
+// crosses the container, the pieces go on in the container's pieces after its first (LayoutLines).
 //
 // Each step looks at the children of the container from the last piece to the next, so iteration costs the number of
 // pieces of the box, not the number of lines of the container.
 struct LayoutPieces {
-    const LayoutFragment* container;
-    PrLayoutVec base;               // the content space of the container
+    LayoutLines lines;               // from the line or row after the last piece
     LayoutNodeIndex node;
-    LayoutPieceAt at;               // the next line or child to look at
     bool done;
 };
-
-// Returns the pieces of the inline box `node` in `container`, whose content is at `base`, starting from the line
-// `opening`, which holds its opening part.
-inline LayoutPieces layoutPiecesFrom(const LayoutFragment* container, PrLayoutVec base, LayoutNodeIndex node,
-        LayoutPieceAt opening) {
-    return LayoutPieces{container, base, node, opening, false};
-}
 
 // Sets `*out` to the next piece of `pieces` and returns true, or returns false after the closing part of the box.
 bool layoutPiecesNext(LayoutPieces& pieces, LayoutPiece* out);

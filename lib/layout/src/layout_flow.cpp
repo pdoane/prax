@@ -26,10 +26,16 @@ struct FlowBreaks {
     const LayoutBreakToken* PR_NULLABLE lineResume;   // the token whose line the run of inline content resumes at
     bool truncates;                                   // true if the margin before the resuming child is truncated
     LayoutBreakToken* PR_NULLABLE tokenOut;           // the token that ends the content in this fragmentainer
+    LayoutBreakToken* PR_NULLABLE parallelFirst;      // the tokens of the children that ended here but whose content
+    LayoutBreakToken* PR_NULLABLE parallelLast;       // goes on past the end, in order, linked by `sibling`
+                                                      // (LayoutBreakToken::parallel)
     LayoutNodeIndex lastBlock;                        // the last block-level child placed in the fragmentainer, or none
                                                       // if the last sibling placed is an anonymous block box
     bool afterAnonymous;                              // true if the last sibling placed is an anonymous block box
     bool placedAny;                                   // true if anything was placed in the fragmentainer
+    bool placedFlow;                                  // true if content in flow was placed in the fragmentainer
+    bool edgesCross;                                  // true if the container's block-start edges cross the end of a
+                                                      // fragmentainer whose top it is at
     PrLayoutName page;                                // the used page value
 
     // The unforced breaks that break-before and break-after avoid (css-break-4/#break-between): the last block-level
@@ -350,18 +356,25 @@ bool breakFloat(LayoutState& state, Container& c, uint32_t child, const PrLayout
     LayoutMode mode = c.content->mode;
     bool atTop = c.frag->fragmentainer.atTop && !c.frag->placedAny;
     PrLayoutUnit borderTop = placed->top + f.margin[LayoutSide_BlockStart];
-    if (borderTop >= c.frag->fragmentainer.end || layoutIsMonolithic(state.tree, child, mode) ||
-            (!atTop && layoutAvoidsBreakInside(state.tree, child, c.frag->fragmentainer.kind)))
+    if (borderTop >= c.frag->fragmentainer.end || layoutIsMonolithic(state.tree, child, mode))
         return false;
-    LayoutFragmentainer fragmentainer = layoutFragmentainerMoved(c.frag->fragmentainer, borderTop, atTop && borderTop == top);
+    bool avoids = layoutAvoidsBreakInside(state.tree, child, c.frag->fragmentainer.kind);
+    if (avoids && !atTop)
+        return false;
+    LayoutFragmentainer fragmentainer =
+        layoutFragmentainerMoved(c.frag->fragmentainer, borderTop, atTop && borderTop == top, atTop && borderTop == top);
     LayoutSpace space = floatSpace(c);
-    LayoutFragmentation fragmentation{&fragmentainer, nullptr};
+    LayoutFragmentation fragmentation{.fragmentainer = &fragmentainer, .resume = nullptr};
     space.fragmentation = &fragmentation;
     LayoutResult result = layoutBlockFragmented(state, child, space);
     if (result.token == nullptr) {
         layoutFragmentRelease(result.fragment);
         return false;
     }
+    // At the top of the fragmentainer, a float that avoids breaking inside breaks only where a taller fragmentainer
+    // would not hold it whole (css-break-3/#unforced-breaks).
+    if (avoids)
+        layoutUnbreakableBreaks(state, c.frag->fragmentainer, placed->bottom - c.frag->fragmentainer.end);
     layoutFragmentRelease(f.fragment);
     f.fragment = result.fragment;
     f.margin[LayoutSide_BlockEnd] = kLayoutUnitZero;
@@ -376,7 +389,8 @@ bool breakFloat(LayoutState& state, Container& c, uint32_t child, const PrLayout
 
 // Lays out again, at the top of the content of the root `c` of a block formatting context, the floats that broke in the
 // fragmentainer before, each from its token in `floats`, at the line-left offset that it had there. A float that breaks
-// again is recorded in the context as breakFloat records it.
+// again is recorded in the context as breakFloat records it. The floats are content placed in the fragmentainer, but
+// not content in flow before what follows them (LayoutFragmentainer::flowAtTop).
 void resumeFloats(LayoutState& state, Container& c, const Flow& flow, const LayoutBreakToken* floats) {
     LayoutMode mode = c.content->mode;
     LayoutExclusions& exclusions = *c.containing.exclusions;
@@ -384,7 +398,7 @@ void resumeFloats(LayoutState& state, Container& c, const Flow& flow, const Layo
         LayoutNodeIndex node = k->node;
         const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(state.tree, node).style);
         LayoutSpace space = floatSpace(c);
-        LayoutFragmentation fragmentation{&c.frag->fragmentainer, k->pushed ? nullptr : k};
+        LayoutFragmentation fragmentation{.fragmentainer = &c.frag->fragmentainer, .resume = k->pushed ? nullptr : k};
         space.fragmentation = &fragmentation;
         LayoutResult result = layoutBlockFragmented(state, node, space);
         LayoutAtomic f{};
@@ -439,6 +453,15 @@ PR_NOINLINE void floatChild(LayoutState& state, Container& c, Flow& flow, uint32
     PrLayoutUnit top = flow.edge == Edge_Located ? flow.contentTop : nextEdge(c, flow);
     LayoutExclusionMark exclusionMark = c.containing.exclusions->mark;
     LayoutExclusion placed = layoutFloatPlace(box, f, c.containing, mode, top);
+    // A float that a break is forced before with no sibling before it, which a break between them would fall at
+    // (forcedBeforeFloat), after something in this fragmentainer, starts past its end, and goes to the next one whole
+    // on its own: the content after it stays. Its side of the spread is not kept.
+    LayoutBreakSide forcedSide = LayoutBreakSide_Any;
+    if (c.frag != nullptr && !(c.frag->fragmentainer.atTop && !c.frag->placedAny) &&
+            layoutFloatForcesBreak(state.tree, child, c.frag->fragmentainer.kind, &forcedSide)) {
+        layoutExclusionsCut(*c.containing.exclusions, exclusionMark);
+        placed = layoutFloatPlace(box, f, c.containing, mode, layoutUnitMax(top, c.frag->fragmentainer.end));
+    }
     // In a fragmentation context a float that reaches past the fragmentainer breaks inside if it may, and the root of
     // its context resumes it at the top of the next fragmentainer. Otherwise it goes to the next one, unless nothing
     // comes before it in this one, and the content beside it moves with it.
@@ -497,18 +520,28 @@ PrLayoutUnit placedEnd(const Flow& flow) {
     return flow.contentTop + flow.cursor;
 }
 
+// Records `token`, the token of a child that ended in this fragmentainer but whose content goes on past it, among the
+// parallel flows of the container `c`, which takes the token.
+void addParallel(Container& c, LayoutBreakToken* token) {
+    PR_ASSERT(token->overflowed && token->sibling == nullptr);
+    if (c.frag->parallelLast != nullptr)
+        c.frag->parallelLast->sibling = token;
+    else
+        c.frag->parallelFirst = token;
+    c.frag->parallelLast = token;
+}
+
 // Ends the content of the container in this fragmentainer before `child`, or inside it if `childToken` is given, which
-// the token takes. A child that starts a run of inline content starts an anonymous block box, whose used page value is
-// the container's.
+// the token takes. The page after a break before `child` takes its name from the content from `child` on
+// (layoutStartPageFrom).
 void breakAt(LayoutState& state, Container& c, LayoutNodeIndex child, const LayoutBreakToken* PR_NULLABLE childToken,
         bool forced, LayoutBreakSide side) {
     LayoutBreakToken* token = layoutBreakTokenCreate(c.node, kLayoutUnitZero, child, childToken);
     if (childToken == nullptr) {
         token->forced = forced;
         token->side = side;
-        bool block = layoutChildKindIsBlock(layoutChildKind(state.tree, child));
         token->hasPage = true;
-        token->page = block ? layoutStartPage(state.tree, child, c.frag->page) : c.frag->page;
+        token->page = layoutStartPageFrom(state.tree, child, c.frag->page);
     }
     c.frag->tokenOut = token;
 }
@@ -525,9 +558,9 @@ void placedBlock(const LayoutState& state, Container& c, LayoutNodeIndex child, 
             LayoutBreakAsk_Avoid;
     if (allowed)
         c.frag->lastAllowed = child;
-    c.frag->placedAny =
-        c.frag->placedAny || layoutLogicalSize(c.content->mode, fragment->extent).blockSize > kLayoutUnitZero ||
-        layoutFragmentHoldsFloats(fragment);
+    bool sized = layoutLogicalSize(c.content->mode, fragment->extent).blockSize > kLayoutUnitZero;
+    c.frag->placedAny = c.frag->placedAny || sized || layoutFragmentHoldsFloats(fragment);
+    c.frag->placedFlow = c.frag->placedFlow || sized;
     c.frag->lastBlock = child;
     c.frag->afterAnonymous = false;
 }
@@ -548,6 +581,16 @@ void pushBefore(LayoutState& state, Container& c, LayoutNodeIndex child) {
     c.frag->rewinds = true;
 }
 
+// Returns true if a break before `child` would violate the break values that avoid it, with no break before it in the
+// fragmentainer that does not and that the container could rewind to instead (pushBefore).
+bool breakBeforeViolates(const LayoutState& state, const Container& c, LayoutNodeIndex child) {
+    if (c.frag->lastBlock == kPrLayoutNodeNone && !c.frag->afterAnonymous)
+        return false;
+    LayoutBreakSide side = LayoutBreakSide_Any;
+    return layoutBreakBetween(state.tree, c.frag->lastBlock, child, c.frag->fragmentainer.kind, c.frag->page, &side) ==
+        LayoutBreakAsk_Avoid && (c.frag->rewound || c.frag->lastAllowed == kPrLayoutNodeNone);
+}
+
 // Lays out a block-level child in flow in a fragmentation context, as flowChild does outside one. A child that resumes
 // is laid out from its token. Any other child is taken unfragmented, from its cache, if it ends in the fragmentainer.
 // Otherwise a child that may break is laid out again in the fragmentainer, and a child that may not is pushed to the
@@ -560,6 +603,9 @@ PR_NOINLINE bool fragmentedChild(LayoutState& state, Container& c, Flow& flow, u
         return false;
     LayoutBfc& bfc = childContext(c, flow, clears);
     bfc.chain.clearsAdjoining = bfc.chain.clearsAdjoining || clearsAdjoining;
+    // An unforced break truncates the margins after it (css-break-4/#break-margins): the child's, and those that
+    // collapse through its block-start edge.
+    bfc.chain.truncates = bfc.chain.truncates || c.frag->truncates;
     c.inFlow.marker = markerFor(c, flow);
     RawArray<LayoutLogicalChild>& children = state.scratch->children;
     uint32_t mark = children.count;
@@ -568,15 +614,21 @@ PR_NOINLINE bool fragmentedChild(LayoutState& state, Container& c, Flow& flow, u
     bool atTop = c.frag->fragmentainer.atTop && !c.frag->placedAny;
     LayoutFragmentainer childFrag = c.frag->fragmentainer;
     childFrag.atTop = atTop;
+    childFrag.flowAtTop = c.frag->fragmentainer.flowAtTop && !c.frag->placedFlow;
     LayoutFragmentainerKind kind = c.frag->fragmentainer.kind;
     bool breakable = !layoutIsMonolithic(state.tree, child, c.content->mode) &&
         (atTop || !layoutAvoidsBreakInside(state.tree, child, kind));
     LayoutSpace fragmented = c.inFlow;
-    LayoutFragmentation fragmentation{&childFrag, c.frag->childResume};
+    LayoutFragmentation fragmentation{.fragmentainer = &childFrag, .resume = c.frag->childResume, .resumesParallel = true};
     fragmented.fragmentation = &fragmentation;
     LayoutResult result{};
     bool laidFragmented = c.frag->childResume != nullptr || (breakable && layoutHasForcedBreakInside(state.tree, child, kind));
+    bool relaxed = false;
+    // The token of the child if it ends here, but its content goes on past the end (LayoutBreakToken::overflowed).
+    LayoutBreakToken* parallel = nullptr;
     for (uint32_t attempt = 0;; ++attempt) {
+        layoutBreakTokenRelease(parallel);
+        parallel = nullptr;
         result = laidFragmented ? layoutBlockFragmented(state, child, fragmented) : layoutBlock(state, child, c.inFlow);
         if (layoutResultStopped(result)) {
             stop(c, flow, result.resolution);
@@ -603,27 +655,85 @@ PR_NOINLINE bool fragmentedChild(LayoutState& state, Container& c, Flow& flow, u
             layoutBreakTokenRelease(result.token);
             return false;
         }
+        // A child that ends here, though its content goes on past the end, is placed as one that ends here, and its
+        // content resumes in parallel with its siblings (css-break-4/#parallel-flows).
+        if (result.token != nullptr && result.token->overflowed) {
+            parallel = const_cast<LayoutBreakToken*>(result.token);
+            result.token = nullptr;
+        }
         PrLayoutUnit end = placedEnd(flow);
-        if (result.token != nullptr && result.token->atStart && !atTop) {
-            // The child placed none of its content here, so it goes to the next fragmentainer whole.
+        bool nowhere = end != kLayoutOffsetNone && end > c.frag->fragmentainer.end;
+        if (result.token != nullptr)
+            nowhere = result.token->atStart || result.token->lastResort;
+        if (relaxed && nowhere) {
+            // Laid out as with nothing before it, the child neither breaks inside where a break is allowed nor fits, so
+            // a break before it is the only one.
             layoutBreakTokenRelease(result.token);
+            layoutBreakTokenRelease(parallel);
             layoutFragmentDiscard(children, mark);
             layoutExclusionsCut(*c.containing.exclusions, exclusionMark);
             flow = saved;
             pushBefore(state, c, child);
             return false;
         }
+        if (result.token != nullptr && result.token->atStart && !atTop) {
+            // The child placed none of its content here, so it goes to the next fragmentainer whole, unless a break
+            // before it would violate the values that avoid it as a break inside it would. Then it breaks inside
+            // instead, as it would with nothing before it (avoiderChild).
+            layoutBreakTokenRelease(result.token);
+            layoutFragmentDiscard(children, mark);
+            layoutExclusionsCut(*c.containing.exclusions, exclusionMark);
+            flow = saved;
+            if (breakBeforeViolates(state, c, child)) {
+                relaxed = true;
+                atTop = true;
+                childFrag.atTop = true;
+                childFrag.flowAtTop = true;
+                laidFragmented = true;
+                continue;
+            }
+            pushBefore(state, c, child);
+            return false;
+        }
         if (result.token != nullptr) {
             // The child placed some of its content before its break.
             c.frag->placedAny = true;
+            c.frag->placedFlow = true;
             breakAt(state, c, child, result.token, false, LayoutBreakSide_Any);
             return false;
         }
-        if (end == kLayoutOffsetNone || end <= c.frag->fragmentainer.end || (atTop && (!breakable || laidFragmented)))
+        // A float that the child placed may cross the fragmentainer's end where the child does not. It breaks there
+        // only in a layout of the child in the fragmentainer, and goes on with a child that may not break.
+        PrLayoutUnit fragmentainerEnd = c.frag->fragmentainer.end;
+        PrLayoutUnit floatsEnd = kLayoutOffsetNone;
+        if (!laidFragmented) {
+            const LayoutExclusions& exclusions = *c.containing.exclusions;
+            for (uint32_t i = exclusionMark.count; i < exclusions.floats.count; ++i) {
+                if (exclusions.floats.data[i].top < fragmentainerEnd)
+                    floatsEnd = layoutUnitMax(floatsEnd, exclusions.floats.data[i].bottom);
+            }
+        }
+        bool floatsPast = floatsEnd > fragmentainerEnd;
+        bool ends = end == kLayoutOffsetNone || end <= fragmentainerEnd;
+        // So may content in flow in the child that overflows it, such as content past a fixed block size. It breaks
+        // there only in a layout of the child in the fragmentainer, which gives it a parallel flow.
+        PrLayoutUnit contentEnd = kLayoutOffsetNone;
+        if (!laidFragmented && breakable && ends && end != kLayoutOffsetNone && result.fragment != nullptr) {
+            PrLayoutUnit top = end - layoutLogicalSize(c.content->mode, result.fragment->extent).blockSize;
+            contentEnd = top + layoutPassedBlockReach(state.tree, result.fragment, c.content->mode);
+        }
+        bool contentPast = contentEnd != kLayoutOffsetNone && contentEnd > fragmentainerEnd;
+        if ((ends && !floatsPast && !contentPast) || (atTop && (!breakable || laidFragmented)))
             break;
-        // The child crosses the fragmentainer's end. It is laid out again in the fragmentainer if it may break, and
-        // otherwise goes to the next fragmentainer.
-        state.fragmentShortage = layoutUnitMin(state.fragmentShortage, end - c.frag->fragmentainer.end);
+        layoutBreakTokenRelease(parallel);
+        parallel = nullptr;
+        // The child, its floats or its content cross the fragmentainer's end. It is laid out again in the fragmentainer
+        // if it may break, and otherwise goes to the next fragmentainer.
+        PrLayoutUnit crossing = layoutUnitMax(ends ? kLayoutOffsetNone : end,
+            layoutUnitMax(floatsPast ? floatsEnd : kLayoutOffsetNone, contentPast ? contentEnd : kLayoutOffsetNone));
+        state.fragmentShortage = layoutUnitMin(state.fragmentShortage, crossing - fragmentainerEnd);
+        if (!ends && atTop && layoutAvoidsBreakInside(state.tree, child, kind))
+            layoutUnbreakableBreaks(state, c.frag->fragmentainer, end - fragmentainerEnd);
         layoutFragmentDiscard(children, mark);
         layoutExclusionsCut(*c.containing.exclusions, exclusionMark);
         flow = saved;
@@ -633,6 +743,8 @@ PR_NOINLINE bool fragmentedChild(LayoutState& state, Container& c, Flow& flow, u
         }
         laidFragmented = true;
     }
+    if (parallel != nullptr)
+        addParallel(c, parallel);
     placedBlock(state, c, child, result.fragment);
     return true;
 }
@@ -685,9 +797,12 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
         const PrLayoutBoxStyle& box, LayoutNodeIndex runLast = kPrLayoutNodeNone) {
     LayoutMode mode = c.content->mode;
     LayoutEdges e = layoutEdgesFromBox(state.styles, layoutLogicalBox(box, mode), c.content->containing.inlineSize);
-    // An unforced break truncates the margins after it (css-break-4/#break-margins).
-    LayoutStrut marginStart =
-        c.frag != nullptr && c.frag->truncates ? LayoutStrut{} : layoutStrut(e.margin[LayoutSide_BlockStart]);
+    // A child that resumes has no block-start margin, and an unforced break truncates the margins after it
+    // (css-break-4/#break-margins): the child's own, or one that joins the margins that an unforced break truncates
+    // before it.
+    bool truncates = c.frag != nullptr &&
+        (c.frag->truncates || c.frag->childResume != nullptr || (collapsing(flow) && c.chain.truncates));
+    LayoutStrut marginStart = truncates ? LayoutStrut{} : layoutStrut(e.margin[LayoutSide_BlockStart]);
     LayoutLineSides adjoining = LayoutLineSides(c.chain.adjoining | flow.adjoining);
     LayoutLineSides clears = layoutClearSides(box, mode.direction);
     // Where the margins before the child end without its own margin, and with it.
@@ -746,7 +861,12 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
     const LayoutResult& result = placed.result;
     LayoutLogicalSize size = layoutLogicalSize(mode, result.fragment->extent);
     LayoutResult broken{};
-    bool overflows = c.frag != nullptr && placed.top + size.blockSize > c.frag->fragmentainer.end;
+    // The child, or content in flow in it that overflows it, crosses the end of the fragmentainer.
+    bool overflows = false;
+    if (c.frag != nullptr) {
+        PrLayoutUnit reach = layoutUnitMax(size.blockSize, layoutPassedBlockReach(state.tree, result.fragment, mode));
+        overflows = placed.top + reach > c.frag->fragmentainer.end;
+    }
     bool atTop = c.frag != nullptr && c.frag->fragmentainer.atTop && !c.frag->placedAny;
     bool breakable = c.frag != nullptr && runLast == kPrLayoutNodeNone && !layoutIsMonolithic(state.tree, child, mode) &&
         (atTop || !layoutAvoidsBreakInside(state.tree, child, c.frag->fragmentainer.kind));
@@ -758,9 +878,10 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
         // forced inside it. It is laid out again in the fragmentainer: a block container in its flow, a table between
         // its rows (layout_table.h), a flex or grid container between its lines or rows, and a multi-column container
         // between its rows of columns.
-        LayoutFragmentainer childFrag = layoutFragmentainerMoved(c.frag->fragmentainer, placed.top, atTop);
+        LayoutFragmentainer childFrag = layoutFragmentainerMoved(c.frag->fragmentainer, placed.top, atTop,
+            atTop || (c.frag->fragmentainer.flowAtTop && !c.frag->placedFlow && placed.top == flow.contentTop));
         LayoutSpace fragmented = *content;
-        LayoutFragmentation fragmentation{&childFrag, c.frag->childResume};
+        LayoutFragmentation fragmentation{.fragmentainer = &childFrag, .resume = c.frag->childResume, .resumesParallel = true};
         fragmented.fragmentation = &fragmentation;
         broken = runLast == kPrLayoutNodeNone ? layoutBlockFragmented(state, child, fragmented) : LayoutResult{};
         if (broken.fragment != nullptr) {
@@ -769,15 +890,41 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
             size = layoutLogicalSize(mode, broken.fragment->extent);
         }
     }
-    if (c.frag != nullptr && placed.result.token != nullptr && placed.result.token->atStart && !atTop) {
+    bool relaxed = false;
+    if (c.frag != nullptr && placed.result.token != nullptr && placed.result.token->atStart && !atTop && breakable &&
+            breakBeforeViolates(state, c, child)) {
+        // The child placed none of its content here, but a break before it would violate the values that avoid it, as a
+        // break inside it would. It is laid out again as with nothing before it, to break inside instead, against the
+        // values that avoid that (css-break-3/#unforced-breaks). If it then neither breaks inside nor fits, it goes on
+        // to the next fragmentainer as before.
+        LayoutFragmentainer childFrag = layoutFragmentainerMoved(c.frag->fragmentainer, placed.top, true, true);
+        LayoutSpace fragmented = *content;
+        LayoutFragmentation fragmentation{.fragmentainer = &childFrag, .resume = c.frag->childResume, .resumesParallel = true};
+        fragmented.fragmentation = &fragmentation;
+        layoutFragmentRelease(placed.result.fragment);
+        layoutBreakTokenRelease(placed.result.token);
+        placed.result = layoutBlockFragmented(state, child, fragmented);
+        size = layoutLogicalSize(mode, placed.result.fragment->extent);
+        relaxed = true;
+    }
+    if (c.frag != nullptr && placed.result.token != nullptr && !atTop &&
+            (placed.result.token->atStart || (relaxed && placed.result.token->lastResort))) {
         // The child placed none of its content here, so it goes to the next fragmentainer whole.
         layoutFragmentRelease(placed.result.fragment);
         layoutBreakTokenRelease(placed.result.token);
         pushBefore(state, c, child);
         return false;
     }
+    // A child that ends here, though its content goes on past the end, is placed as one that ends here, and its content
+    // resumes in parallel with its siblings (css-break-4/#parallel-flows).
+    LayoutBreakToken* parallel = nullptr;
+    if (c.frag != nullptr && placed.result.token != nullptr && placed.result.token->overflowed) {
+        parallel = const_cast<LayoutBreakToken*>(placed.result.token);
+        placed.result.token = nullptr;
+    }
     if (c.frag != nullptr && placed.result.token != nullptr) {
         c.frag->placedAny = true;
+        c.frag->placedFlow = true;
     } else if (c.frag != nullptr) {
         // A box that avoids floats is monolithic in a fragmentation context, and goes to the next fragmentainer if it
         // does not fit, unless nothing comes before it in this one.
@@ -785,9 +932,12 @@ PR_NOINLINE bool avoiderChild(LayoutState& state, Container& c, Flow& flow, uint
             state.fragmentShortage =
                 layoutUnitMin(state.fragmentShortage, placed.top + size.blockSize - c.frag->fragmentainer.end);
             layoutFragmentRelease(result.fragment);
+            layoutBreakTokenRelease(parallel);
             pushBefore(state, c, child);
             return false;
         }
+        if (parallel != nullptr)
+            addParallel(c, parallel);
         placedBlock(state, c, child, result.fragment);
     }
     PrLayoutUnit offset = placed.top - flow.contentTop;
@@ -831,6 +981,7 @@ PR_NOINLINE void inlineSegment(LayoutState& state, Container& c, Flow& flow, Lay
         bfc.limit = c.frag->fragmentainer.end;
         bfc.fragmentainer = &c.frag->fragmentainer;
         bfc.atTop = c.frag->fragmentainer.atTop && !c.frag->placedAny;
+        bfc.flowAtTop = c.frag->fragmentainer.flowAtTop && !c.frag->placedFlow;
         const PrLayoutFontStyle& font = layoutFontStyle(state.styles, layoutTreeNode(state.tree, c.node).style);
         bfc.orphans = font.orphans;
         bfc.widows = font.widows;
@@ -854,8 +1005,10 @@ PR_NOINLINE void inlineSegment(LayoutState& state, Container& c, Flow& flow, Lay
         c.frag->tokenOut->segment = segment;
         c.frag->tokenOut->page = c.frag->page;
     }
-    if (c.frag != nullptr && lines.hasLines)
+    if (c.frag != nullptr && lines.hasLines) {
         c.frag->placedAny = true;
+        c.frag->placedFlow = true;
+    }
     if (lines.stopped) {
         bool located = locate(c, flow, end);
         PR_ASSERT(!located);
@@ -931,32 +1084,148 @@ PR_NOINLINE void wrapInRows(LayoutState& state, const Container& c, uint32_t blo
     children.push(LayoutLogicalChild{inner.fragment, row + inner.offset});
 }
 
+// In a fragmentation context, returns true if the break values force a break between the sibling placed last and the
+// block-level box `box`, or an anonymous block box if it is none. Sets `*side` to the side of the spread that the break
+// goes to.
+bool forcesBreak(LayoutState& state, const Container& c, LayoutNodeIndex box, LayoutBreakSide* side) {
+    if ((c.frag->lastBlock == kPrLayoutNodeNone && !c.frag->afterAnonymous) ||
+            (!c.frag->placedAny && c.frag->fragmentainer.atTop))
+        return false;
+    return layoutBreakBetween(state.tree, c.frag->lastBlock, box, c.frag->fragmentainer.kind, c.frag->page, side) ==
+        LayoutBreakAsk_Force;
+}
+
+// In a fragmentation context, ends the content in this fragmentainer before `child` and returns true if the break
+// values force a break between it and the sibling before it.
+bool forcedBefore(LayoutState& state, Container& c, uint32_t child) {
+    LayoutBreakSide side = LayoutBreakSide_Any;
+    LayoutNodeIndex box = layoutChildKindIsBlock(layoutChildKind(state.tree, child)) ? child : kPrLayoutNodeNone;
+    if (!forcesBreak(state, c, box, &side))
+        return false;
+    breakAt(state, c, child, nullptr, true, side);
+    return true;
+}
+
+// In a fragmentation context, ends the content in this fragmentainer before segment `segment` of the run that starts at
+// the child `first`, and returns true, if the break values force a break between it and the block before it.
+bool forcedBeforeSegment(LayoutState& state, Container& c, const LayoutInlineRun& run, uint32_t segment, uint32_t first) {
+    LayoutBreakSide side = LayoutBreakSide_Any;
+    if (!forcesBreak(state, c, kPrLayoutNodeNone, &side))
+        return false;
+    breakAt(state, c, first, nullptr, true, side);
+    LayoutBreakToken* token = c.frag->tokenOut;
+    token->inLine = true;
+    token->line = layoutInlineSegmentStart(run, segment);
+    token->segment = segment;
+    return true;
+}
+
+// In a fragmentation context, ends the content in this fragmentainer before `child` and returns true if the container
+// rewinds to the break before it.
+bool stopsBefore(LayoutState& state, Container& c, uint32_t child) {
+    if (child != c.frag->stopBefore)
+        return false;
+    breakAt(state, c, child, nullptr, false, LayoutBreakSide_Any);
+    return true;
+}
+
 // Lays out the run of inline-level children from `first` through `last`. Each segment of the run is laid out as an
 // inline formatting context. Between segments, the block-level boxes in flow inside its inline boxes are laid out as
 // block-level children wrapped in the rows of their inline boxes (CSS2/#anonymous-block-level). A run with one segment
-// is alone if `alone` says so.
+// is alone if `alone` says so. In a fragmentation context, a segment with content is an anonymous block box among those
+// blocks, which breaks fall between as between siblings.
 PR_NOINLINE void inlineChildren(LayoutState& state, Container& c, Flow& flow, uint32_t first, uint32_t last, bool alone) {
     LayoutInlineRun run = layoutInlineBegin(state, c.node, first, last, *c.content);
     uint32_t segments = layoutInlineSegmentCount(run);
     uint32_t from = c.frag != nullptr && c.frag->lineResume != nullptr ? c.frag->lineResume->segment : 0;
+    // A run that resumes at a block between its segments resumes that block, and the segments after it.
+    bool atBlock = c.frag != nullptr && c.frag->lineResume != nullptr && c.frag->lineResume->atBlock;
+    if (atBlock)
+        c.frag->lineResume = nullptr;
     for (uint32_t k = from; k < segments && flow.edge != Edge_Stopped && !ended(c); ++k) {
-        inlineSegment(state, c, flow, run, k, alone && segments == 1, k == 0 && !flow.blocks, first);
+        bool anonymous = c.frag != nullptr && !atBlock && layoutInlineSegmentHasContent(run, k);
+        if (anonymous && k > 0 && (c.frag->lineResume == nullptr || c.frag->lineResume->segment != k) &&
+                forcedBeforeSegment(state, c, run, k, first))
+            break;
+        if (!atBlock)
+            inlineSegment(state, c, flow, run, k, alone && segments == 1, k == 0 && !flow.blocks, first);
+        if (anonymous) {
+            c.frag->lastBlock = kPrLayoutNodeNone;
+            c.frag->afterAnonymous = true;
+        }
         if (k + 1 == segments || flow.edge == Edge_Stopped || ended(c))
             continue;
         uint32_t block = layoutInlineBlockAfter(run, k);
         const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(state.tree, block).style);
         flow.blocks = true;
-        bool placed;
-        if (layoutAvoidsFloats(state.tree, block, box, c.children))
-            placed = avoiderChild(state, c, flow, block, box);
-        else if (c.frag != nullptr)
-            placed = fragmentedChild(state, c, flow, block, box);
-        else
-            placed = flowChild<false>(state, c, flow, block, box);
-        if (placed)
+        // Only the block that the run resumes at resumes from a token.
+        if (c.frag != nullptr && !atBlock) {
+            c.frag->childResume = nullptr;
+            c.frag->truncates = false;
+        }
+        // A break goes before the block as before a block-level sibling, if the break values force it or the container
+        // rewinds to it.
+        bool resumes = atBlock;
+        atBlock = false;
+        bool placed = false;
+        if (c.frag == nullptr || resumes || !(stopsBefore(state, c, block) || forcedBefore(state, c, block))) {
+            if (layoutAvoidsFloats(state.tree, block, box, c.children))
+                placed = avoiderChild(state, c, flow, block, box);
+            else if (c.frag != nullptr)
+                placed = fragmentedChild(state, c, flow, block, box);
+            else
+                placed = flowChild<false>(state, c, flow, block, box);
+        }
+        LayoutBreakToken* token = c.frag != nullptr ? c.frag->tokenOut : nullptr;
+        if (token != nullptr && token->child == block) {
+            // A break before the block or inside it is a break in the run, which resumes at the block. A block that
+            // breaks inside has a fragment here, if only of its block-start edges.
+            bool brokeInside = token->childToken != nullptr;
+            token->child = first;
+            token->inLine = true;
+            token->atBlock = true;
+            token->segment = k;
+            if (brokeInside)
+                wrapInRows(state, c, block, box);
+        } else if (placed) {
             wrapInRows(state, c, block, box);
+        }
     }
     layoutInlineEnd(state, run);
+}
+
+// Lays out again, at the top of the content of `c`, the children whose content went on past the end of the
+// fragmentainer before, each from its token in `parallel`. Each is a parallel flow: its box ended before, so it takes
+// no room from what follows it, which starts at the top as well, as if nothing came before it
+// (css-break-4/#parallel-flows). A child whose content goes on past this fragmentainer too is recorded again: a child
+// whose box ended before ends here as well, so none breaks or goes on whole, and the container's own break stays for
+// what follows them. Stops if the layout of the container stops.
+void resumeParallel(LayoutState& state, Container& c, Flow& flow, const LayoutBreakToken* parallel) {
+    Flow start = flow;
+    bool placedAny = c.frag->placedAny;
+    bool placedFlow = c.frag->placedFlow;
+    for (const LayoutBreakToken* k = parallel; k != nullptr; k = k->sibling) {
+        flow = start;
+        c.frag->placedAny = placedAny;
+        c.frag->placedFlow = placedFlow;
+        c.frag->childResume = k;
+        c.frag->truncates = true;
+        const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(state.tree, k->node).style);
+        if (layoutAvoidsFloats(state.tree, k->node, box, c.children))
+            avoiderChild(state, c, flow, k->node, box);
+        else
+            fragmentedChild(state, c, flow, k->node, box);
+        if (flow.edge == Edge_Stopped)
+            return;
+        PR_ASSERT(c.frag->tokenOut == nullptr && !c.frag->rewinds);
+    }
+    flow = start;
+    c.frag->placedAny = placedAny;
+    c.frag->placedFlow = placedFlow;
+    c.frag->lastBlock = kPrLayoutNodeNone;
+    c.frag->lastAllowed = kPrLayoutNodeNone;
+    c.frag->childResume = nullptr;
+    c.frag->truncates = false;
 }
 
 // In a fragmentation context, returns true if the content reaches `child` in this fragmentainer: the children before
@@ -979,27 +1248,25 @@ bool reachesChild(Container& c, const Flow& flow, uint32_t child) {
     return true;
 }
 
-// In a fragmentation context, ends the content in this fragmentainer before `child` and returns true if the break
-// values force a break between it and the sibling before it.
-bool forcedBefore(LayoutState& state, Container& c, uint32_t child) {
+// In a fragmentation context, ends the content in this fragmentainer before `child` and returns true if a break is
+// forced between the float `floated` and the sibling placed before it: a float and an adjacent box in flow are siblings
+// that a break may fall between (css-break-4/#possible-breaks), forced by the break-after of the one or the
+// break-before of the other (css-break-4/#forced-breaks). `child` is the float, or starts the run of inline content
+// that holds it, which generates no box. The break takes the float and what follows it to the next fragmentainer, on
+// the side of the spread that it asks for.
+bool forcedBeforeFloat(LayoutState& state, Container& c, uint32_t child, LayoutNodeIndex floated) {
     if ((c.frag->lastBlock == kPrLayoutNodeNone && !c.frag->afterAnonymous) ||
             (!c.frag->placedAny && c.frag->fragmentainer.atTop))
         return false;
-    LayoutBreakSide side = LayoutBreakSide_Any;
-    LayoutNodeIndex box = layoutChildKindIsBlock(layoutChildKind(state.tree, child)) ? child : kPrLayoutNodeNone;
-    if (layoutBreakBetween(state.tree, c.frag->lastBlock, box, c.frag->fragmentainer.kind, c.frag->page, &side) !=
-            LayoutBreakAsk_Force)
+    LayoutFragmentainerKind kind = c.frag->fragmentainer.kind;
+    LayoutBreakSide afterSide = LayoutBreakSide_Any;
+    LayoutBreakSide beforeSide = LayoutBreakSide_Any;
+    bool after = c.frag->lastBlock != kPrLayoutNodeNone &&
+        layoutBreakAfter(state.tree, c.frag->lastBlock, kind, &afterSide) == LayoutBreakAsk_Force;
+    bool before = layoutFloatForcesBreak(state.tree, floated, kind, &beforeSide);
+    if (!after && !before)
         return false;
-    breakAt(state, c, child, nullptr, true, side);
-    return true;
-}
-
-// In a fragmentation context, ends the content in this fragmentainer before `child` and returns true if the container
-// rewinds to the break before it.
-bool stopsBefore(LayoutState& state, Container& c, uint32_t child) {
-    if (child != c.frag->stopBefore)
-        return false;
-    breakAt(state, c, child, nullptr, false, LayoutBreakSide_Any);
+    breakAt(state, c, child, nullptr, true, beforeSide != LayoutBreakSide_Any ? beforeSide : afterSide);
     return true;
 }
 
@@ -1009,8 +1276,11 @@ PR_NOINLINE bool fragmentedBlockStarts(LayoutState& state, Container& c, const F
         const PrLayoutBoxStyle& box) {
     if (!reachesChild(c, flow, child) || stopsBefore(state, c, child))
         return false;
-    bool inFlowBlock = !layoutPositionIsOutOfFlow(box.position) && box.floating == PrLayoutFloat_None;
-    return !inFlowBlock || !forcedBefore(state, c, child);
+    if (layoutPositionIsOutOfFlow(box.position))
+        return true;
+    if (box.floating != PrLayoutFloat_None)
+        return !forcedBeforeFloat(state, c, child, child);
+    return !forcedBefore(state, c, child);
 }
 
 // In a fragmentation context, returns true if the run of inline content from `first` to `last` is laid out in this
@@ -1021,8 +1291,15 @@ PR_NOINLINE bool fragmentedInlinesStart(LayoutState& state, Container& c, const 
     if (!reachesChild(c, flow, first))
         return false;
     *anonymous = !alone && layoutRunGeneratesBox(state.tree, c.node, first, last);
-    return !(*anonymous && c.frag->lastBlock != kPrLayoutNodeNone && c.frag->lineResume == nullptr &&
-        forcedBefore(state, c, first));
+    if (c.frag->lastBlock == kPrLayoutNodeNone || c.frag->lineResume != nullptr)
+        return true;
+    if (*anonymous)
+        return !forcedBefore(state, c, first);
+    // A run of floats among white space that collapses away is no box, and its floats follow the box before it.
+    if (alone)
+        return true;
+    LayoutNodeIndex floated = layoutRunFirstFloat(state.tree, first, last);
+    return floated == kPrLayoutNodeNone || !forcedBeforeFloat(state, c, first, floated);
 }
 
 // Lays out the children of the container and appends their fragments to the scratch children, until all are laid out or
@@ -1186,6 +1463,27 @@ struct Ending {
     bool collapsedThrough;
 };
 
+// Returns the lowest block-end edge of the floats of the context that `c` is the root of, in this fragmentainer. A
+// float that breaks or goes on whole keeps its exclusion past the fragmentainer's end, which the content after it
+// clears, but what lies past the end is in the fragmentainers after this one.
+PrLayoutUnit lowestHere(const Container& c) {
+    const LayoutExclusions& exclusions = *c.containing.exclusions;
+    PrLayoutUnit lowest = exclusions.mark.lowestAll;
+    if (c.frag == nullptr || exclusions.broken.count == 0 || lowest <= c.frag->fragmentainer.end)
+        return lowest;
+    PrLayoutUnit end = c.frag->fragmentainer.end;
+    lowest = kLayoutOffsetNone;
+    for (uint32_t i = 0; i < exclusions.floats.count; ++i) {
+        PrLayoutUnit bottom = exclusions.floats.data[i].bottom;
+        for (uint32_t b = 0; b < exclusions.broken.count; ++b) {
+            if (exclusions.broken.data[b].exclusion == i)
+                bottom = layoutUnitMin(bottom, end);
+        }
+        lowest = layoutUnitMax(lowest, bottom);
+    }
+    return lowest;
+}
+
 // Ends the content of the container. The pending margins either collapse through its block-end edge or stay inside. A
 // context root grows to contain its floats (CSS2/#root-height). The shell's clamp then gives the block size
 // (layoutContentBlockSize). If its margins still collapse, they resolve at its end, unless it collapses through, and
@@ -1194,7 +1492,11 @@ Ending endFlow(const LayoutState& state, const LayoutFlowInput& in, const Contai
     const LayoutBlockAxis& axis = in.axis;
     Ending ending{};
     ending.contentBlock = flow.cursor;
-    if (flow.content && c.endCollapses && !flow.sealed) {
+    if (flow.content && ended(c)) {
+        // The margins pending adjoin the break that ends the content here, and are truncated
+        // (css-break-4/#break-margins).
+        flow.pending = LayoutStrut{};
+    } else if (flow.content && c.endCollapses && !flow.sealed) {
         // The margins pending collapse through its block-end edge.
     } else if (!flow.content && c.startCollapses) {
         // The margins of the children it holds collapse through its block-start edge.
@@ -1204,7 +1506,8 @@ Ending endFlow(const LayoutState& state, const LayoutFlowInput& in, const Contai
         ending.contentBlock += layoutStrutSize(flow.pending);
     }
     bool fixed = layoutIsDefinite(axis.size);
-    PrLayoutUnit lowest = c.containing.exclusions->mark.lowestAll;
+    // The root of a context grows to hold its floats.
+    PrLayoutUnit lowest = lowestHere(c);
     if (!c.inContext && (!fixed || axis.growsToContent) && lowest != kLayoutOffsetNone)
         ending.contentBlock = layoutUnitMax(ending.contentBlock, lowest);
     // A size from the box's aspect ratio grows to its content, which then ends before the margins that would collapse
@@ -1291,7 +1594,8 @@ PR_NOINLINE void beginFragmented(const LayoutState& state, Container& c, FlowBre
     const LayoutFragmentation& fragmentation = *input.space->fragmentation;
     const LayoutFragmentainer& outer = *fragmentation.fragmentainer;
     breaks = FlowBreaks{
-        .fragmentainer = c.inContext ? outer : layoutFragmentainerMoved(outer, c.origin.blockOffset, outer.atTop),
+        .fragmentainer =
+            c.inContext ? outer : layoutFragmentainerMoved(outer, c.origin.blockOffset, outer.atTop, outer.flowAtTop),
         .resume = fragmentation.resume,
         .resumed = fragmentation.resume == nullptr,
         .lastBlock = kPrLayoutNodeNone,
@@ -1310,6 +1614,28 @@ PR_NOINLINE void beginFragmented(const LayoutState& state, Container& c, FlowBre
         c.startCollapses = false;
 }
 
+// In a fragmentation context, rewinds the container `c`, whose content ended in the fragmentainer with `ending`, to
+// break before its last block-level child that a break may go before, if its block-end border and padding then cross
+// the end. A break before those edges is the last that the box has when its content box ends with its content
+// (css-break-4/#possible-breaks, class C), which a break between its children avoids (fragmentedEnd).
+void keepWithEndEdges(LayoutState& state, Container& c, const Flow& flow, const Ending& ending,
+        const LayoutFlowInput& input, const LayoutEdges& inner) {
+    PrLayoutUnit edges = layoutEdgesContent(inner, LayoutSide_BlockEnd);
+    if (c.frag->tokenOut != nullptr || c.frag->rewound || c.frag->lastAllowed == kPrLayoutNodeNone ||
+            edges == kLayoutUnitZero || input.runFirst != kPrLayoutNodeNone || flow.edge == Edge_Open ||
+            ending.blockSize > ending.contentBlock + input.axis.edges ||
+            layoutFragmentationStyle(state.styles, layoutTreeNode(state.tree, c.node).style).boxDecorationBreak ==
+            PrLayoutBoxDecorationBreak_Clone)
+        return;
+    PrLayoutUnit contentEnd = (c.inContext ? flow.contentTop : kLayoutUnitZero) + ending.contentBlock;
+    PrLayoutUnit end = c.frag->fragmentainer.end;
+    if (contentEnd > end || contentEnd + edges <= end)
+        return;
+    state.fragmentShortage = layoutUnitMin(state.fragmentShortage, contentEnd + edges - end);
+    c.frag->stopBefore = c.frag->lastAllowed;
+    c.frag->rewinds = true;
+}
+
 // Readies the container `c` in a fragmentation context to lay its children out again, from where its content resumes,
 // for an attempt that `rewinding` says rewinds to an earlier break.
 PR_NOINLINE void restartFragmented(Container& c, bool rewinding) {
@@ -1320,9 +1646,13 @@ PR_NOINLINE void restartFragmented(Container& c, bool rewinding) {
     c.frag->lastAllowed = kPrLayoutNodeNone;
     layoutBreakTokenRelease(c.frag->tokenOut);
     c.frag->tokenOut = nullptr;
+    layoutBreakTokenRelease(c.frag->parallelFirst);
+    c.frag->parallelFirst = nullptr;
+    c.frag->parallelLast = nullptr;
     c.frag->resumed = c.frag->resume == nullptr;
     c.frag->lineResume = nullptr;
     c.frag->placedAny = false;
+    c.frag->placedFlow = false;
     c.frag->lastBlock = kPrLayoutNodeNone;
     c.frag->afterAnonymous = false;
 }
@@ -1361,11 +1691,12 @@ LayoutFlowOutcome layoutFlowContent(LayoutState& state, const LayoutFlowInput& i
             left + lineLeftEdge + contentInline,
         };
         c.chain = bfc.chain;
-        c.chain.strut += layoutStrut(e.margin[LayoutSide_BlockStart]);
+        if (!c.chain.truncates)
+            c.chain.strut += layoutStrut(e.margin[LayoutSide_BlockStart]);
         c.clears = input.box->clear != PrLayoutClear_None;
         c.startCollapses = c.edgeStart == kLayoutUnitZero;
         c.contentEndCollapses = layoutEdgesContent(inner, LayoutSide_BlockEnd) == kLayoutUnitZero;
-        c.endCollapses = c.contentEndCollapses && !layoutIsDefinite(input.axis.size);
+        c.endCollapses = c.contentEndCollapses && (!layoutIsDefinite(input.axis.size) || input.axis.containedSize);
     } else {
         c.containing = LayoutContainingBlock{&exclusions, &ownReads, kLayoutUnitZero, contentInline};
     }
@@ -1396,17 +1727,45 @@ LayoutFlowOutcome layoutFlowContent(LayoutState& state, const LayoutFlowInput& i
     LayoutExclusionMark exclusionMark = c.containing.exclusions->mark;
     Flow flow{};
     Ending ending{};
+    bool atTop = c.frag != nullptr && c.frag->fragmentainer.atTop;
+    bool flowAtTop = c.frag != nullptr && c.frag->fragmentainer.flowAtTop;
     for (uint32_t attempt = 0;; ++attempt) {
         flow = startFlow(c);
+        if (c.frag != nullptr) {
+            // Block-start border and padding are monolithic. Where they cross the end of the fragmentainer, the content
+            // after them is not at its top, and a break before the content is a break before the box, or past its edges
+            // if nothing comes before it (css-break-4/#possible-breaks).
+            bool crossed = c.frag->resume == nullptr && c.edgeStart > kLayoutUnitZero && flow.edge != Edge_Stopped &&
+                flow.contentTop > c.frag->fragmentainer.end;
+            c.frag->fragmentainer.atTop = atTop && !crossed;
+            c.frag->fragmentainer.flowAtTop = flowAtTop && !crossed;
+            c.frag->edgesCross = atTop && crossed;
+        }
         if (flow.edge != Edge_Stopped && !c.inContext && c.frag != nullptr && c.frag->resume != nullptr &&
                 c.frag->resume->floats != nullptr)
             resumeFloats(state, c, flow, c.frag->resume->floats);
+        if (flow.edge != Edge_Stopped && c.frag != nullptr && c.frag->resume != nullptr && c.frag->resume->parallel != nullptr)
+            resumeParallel(state, c, flow, c.frag->resume->parallel);
+        // The block-start edges hold on to the first content, which they push past the end only as a last resort: the
+        // fragmentation context grows to hold them together if it can. With nothing placed, the least shortage that the
+        // content records is what its first content needs.
+        bool edgesCross = c.frag != nullptr && c.frag->edgesCross;
+        PrLayoutUnit shortage = state.fragmentShortage;
+        if (edgesCross)
+            state.fragmentShortage = PrLayoutUnit{INT32_MAX};
         if (flow.edge != Edge_Stopped)
             layoutChildren(state, c, flow);
+        if (edgesCross) {
+            if (!c.frag->placedAny && state.fragmentShortage != PrLayoutUnit{INT32_MAX})
+                layoutUnbreakableBreaks(state, c.frag->fragmentainer, state.fragmentShortage);
+            state.fragmentShortage = layoutUnitMin(shortage, state.fragmentShortage);
+        }
         if (flow.edge != Edge_Stopped && marker.fragment != nullptr && !flow.first.present && !flow.blocks)
             markerLine(state, c, flow);
         if (flow.edge != Edge_Stopped)
             ending = endFlow(state, input, c, flow);
+        if (c.frag != nullptr && flow.edge != Edge_Stopped)
+            keepWithEndEdges(state, c, flow, ending, input, inner);
         bool rewinding = c.frag != nullptr && c.frag->rewinds && flow.edge != Edge_Stopped;
         if (!rewinding && (flow.edge != Edge_Stopped || !flow.restart))
             break;
@@ -1434,11 +1793,29 @@ LayoutFlowOutcome layoutFlowContent(LayoutState& state, const LayoutFlowInput& i
             c.frag->tokenOut = layoutBreakTokenCreate(c.node, kLayoutUnitZero, kPrLayoutNodeNone, nullptr);
         c.frag->tokenOut->floats = floats;
     }
+    // The children whose content goes on past the end resume in parallel at the top of the content in the next
+    // fragmentainer. A container that resumes nothing else ends here, and its content goes on only in them
+    // (LayoutBreakToken::overflowed). One that resumes its own content or its floats as well breaks with them, since it
+    // holds them in its own block size.
+    if (flow.edge != Edge_Stopped && c.frag != nullptr && c.frag->parallelFirst != nullptr) {
+        if (c.frag->tokenOut == nullptr) {
+            c.frag->tokenOut = layoutBreakTokenCreate(c.node, kLayoutUnitZero, kPrLayoutNodeNone, nullptr);
+            c.frag->tokenOut->overflowed = true;
+        }
+        c.frag->tokenOut->parallel = c.frag->parallelFirst;
+        c.frag->parallelFirst = nullptr;
+        c.frag->parallelLast = nullptr;
+    }
     layoutExclusionsReset(exclusions);
     LayoutFlowOutcome outcome{};
     outcome.top = kLayoutOffsetNone;
     outcome.stopAt = kLayoutOffsetNone;
     if (flow.edge == Edge_Stopped) {
+        if (c.frag != nullptr) {
+            layoutBreakTokenRelease(c.frag->parallelFirst);
+            c.frag->parallelFirst = nullptr;
+            c.frag->parallelLast = nullptr;
+        }
         if (c.frag != nullptr)
             layoutBreakTokenRelease(c.frag->tokenOut);
         layoutFragmentRelease(marker.fragment);

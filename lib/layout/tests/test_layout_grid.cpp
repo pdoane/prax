@@ -1127,3 +1127,67 @@ TEST_CASE("a grid container with layout containment or a size query container is
         CHECK(s.width(second) == doctest::Approx(75));
     }
 }
+
+TEST_CASE("a grid with size containment and no explicit intrinsic size is as large as its explicit tracks alone") {
+    // A floated grid of one 100px column and one 50px row holds an item larger than both and one more, which an
+    // implicit row would hold. Containment sizes the grid with none of its items.
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    style.templateColumns = s.track(fixed(100));
+    style.templateRows = s.track(fixed(50));
+    PrLayoutBoxStyle box = block();
+    box.display = PrLayoutDisplay_Grid;
+    box.floating = PrLayoutFloat_Left;
+    box.containInline = 1;
+    box.containBlock = 1;
+    PrLayoutNode g = s.add(s.root, box, style);
+    s.item(g, prLayoutGridStyleDefault(), 200, 200);
+    s.item(g, prLayoutGridStyleDefault(), 20, 20);
+    s.layout();
+    CHECK(verified(s.f.tree));
+    CHECK(s.width(g) == 100);
+    CHECK(s.height(g) == 50);
+}
+
+TEST_CASE("flexible rows share the block size that size containment gives a grid") {
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack rowTracks[] = {fr(1), fr(1)};
+    style.templateRows = s.tracks(rowTracks);
+    PrLayoutBoxStyle box = block();
+    box.display = PrLayoutDisplay_Grid;
+    box.containInline = 1;
+    box.containBlock = 1;
+    box.containIntrinsicHeight = prLayoutLengthPx(80);
+    PrLayoutNode g = s.add(s.root, box, style);
+    PrLayoutNode a = s.item(g);
+    PrLayoutNode b = s.item(g);
+    s.layout();
+    CHECK(verified(s.f.tree));
+    CHECK(s.height(g) == 80);
+    CHECK(s.height(a) == 40);
+    CHECK(s.top(b) == 40);
+    CHECK(s.height(b) == 40);
+}
+
+TEST_CASE("the limits of a grid with size containment set the repetitions of its automatic rows") {
+    // Rows of repeat(auto-fill, 50px): two fit a maximum of 120px, and three fill a minimum of 120px.
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack repeated[] = {fixed(50)};
+    style.templateRows = s.repeating(repeated, 0, 1, PrLayoutGridRepeat_AutoFill);
+    PrLayoutBoxStyle box = block();
+    box.display = PrLayoutDisplay_Grid;
+    box.containInline = 1;
+    box.containBlock = 1;
+    PrLayoutBoxStyle most = box;
+    most.maxHeight = prLayoutLengthPx(120);
+    PrLayoutNode capped = s.add(s.root, most, style);
+    PrLayoutBoxStyle least = box;
+    least.minHeight = prLayoutLengthPx(120);
+    PrLayoutNode floored = s.add(s.root, least, style);
+    s.layout();
+    CHECK(verified(s.f.tree));
+    CHECK(s.height(capped) == 100);
+    CHECK(s.height(floored) == 150);
+}

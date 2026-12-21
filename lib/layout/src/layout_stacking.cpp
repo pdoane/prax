@@ -190,30 +190,50 @@ void listChanged(LayoutStacking& s, LayoutStackingList& list) {
     list.version = ++s.versions;
 }
 
-// Appends to `out` the pieces of boxes that paint whole in `fragment`, which is at `at` in the viewport's content,
-// other than the ones that their placements give.
-void collectPieces(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec at, RawArray<LayoutWholePiece>& out) {
+// Appends to `out` the copies of boxes that paint whole in `fragment`, which is at `at` in the viewport's content,
+// other than the ones that their placements give. The pieces of a box after a fragmentation break are not copies: its
+// placements give them (layoutCacheSplits). Returns the piece of a box that `fragment` is, if a placement gives it
+// (LayoutPlacement, layoutCacheSplits), and otherwise one with no box.
+LayoutPieceRef placedPiece(const LayoutTree* tree, const LayoutFragment* fragment) {
+    LayoutNodeIndex node = fragment->node;
+    if (node == kPrLayoutNodeNone || node >= tree->cache.placements.count)
+        return LayoutPieceRef{kPrLayoutNodeNone, 0};
+    if (layoutCachePlaced(tree->cache, node) == fragment)
+        return LayoutPieceRef{node, 0};
+    uint32_t piece = layoutCacheSplitOf(tree->cache, node, fragment);
+    return LayoutPieceRef{piece != 0 ? node : kPrLayoutNodeNone, piece};
+}
+
+// Appends to `out` the copies of boxes that paint whole in `fragment`, which is at `at` in the viewport's content,
+// other than the ones that their placements give. The pieces of a box after a fragmentation break are not copies: its
+// placements give them (layoutCacheSplits). `holder` is the nearest piece around `fragment`, itself included, that a
+// placement gives.
+void collectRepeats(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutVec at, LayoutPieceRef holder,
+        RawArray<LayoutRepeat>& out) {
     for (uint32_t i = 0; i < fragment->childCount; ++i) {
         const LayoutChild& child = fragment->children[i];
         const LayoutFragment* c = child.fragment;
         PrLayoutVec position = at + child.offset;
         bool box = c->kind == LayoutFragmentKind_Box || c->kind == LayoutFragmentKind_Replaced;
-        if (box && c->node != kPrLayoutNodeNone && layoutNodePaintsWhole(tree, c->node)) {
+        if (box && c->node != kPrLayoutNodeNone && (c->flags & LayoutFragmentFlag_Continuation) == 0 &&
+                layoutNodePaintsWhole(tree, c->node)) {
             bool placed = layoutCachePlaced(tree->cache, c->node) == c && layoutBoxPositioned(tree, c->node).position == position;
             if (!placed)
-                out.push(LayoutWholePiece{c->node, position, c});
+                out.push(LayoutRepeat{c->node, position, c, holder});
         }
-        if (c->childCount != 0)
-            collectPieces(tree, c, position, out);
+        if (c->childCount != 0) {
+            LayoutPieceRef inner = placedPiece(tree, c);
+            collectRepeats(tree, c, position, inner.box != kPrLayoutNodeNone ? inner : holder, out);
+        }
     }
 }
 
-// Finds the pieces of the tree's boxes that paint whole, other than the ones that their placements give, from the
+// Finds the copies of the tree's boxes that paint whole, other than the ones that their placements give, from the
 // fragments of the roots of fragmentation contexts that are placed. A root inside another is found twice, and its
-// pieces once.
-void findPieces(const LayoutTree* tree) {
+// copies once.
+void findRepeats(const LayoutTree* tree) {
     LayoutStacking& stacking = tree->stacking;
-    stacking.pieces.clear();
+    stacking.repeats.clear();
     RawArray<LayoutNodeIndex>& roots = stacking.fragmentationRoots;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < roots.count; ++i) {
@@ -222,11 +242,12 @@ void findPieces(const LayoutTree* tree) {
         if (fragment == nullptr)
             continue;
         roots.data[kept++] = root;
-        collectPieces(tree, fragment, layoutBoxPositioned(tree, root).position, stacking.pieces);
+        collectRepeats(tree, fragment, layoutBoxPositioned(tree, root).position, LayoutPieceRef{root, 0},
+            stacking.repeats);
     }
     roots.count = kept;
-    RawArray<LayoutWholePiece>& pieces = stacking.pieces;
-    sortItems(pieces.span(), [](const LayoutWholePiece& a, const LayoutWholePiece& b) {
+    RawArray<LayoutRepeat>& repeats = stacking.repeats;
+    sortItems(repeats.span(), [](const LayoutRepeat& a, const LayoutRepeat& b) {
         if (a.node != b.node)
             return a.node < b.node;
         if (a.position.y != b.position.y)
@@ -236,18 +257,18 @@ void findPieces(const LayoutTree* tree) {
         return a.fragment < b.fragment;
     });
     uint32_t unique = 0;
-    for (uint32_t i = 0; i < pieces.count; ++i) {
-        const LayoutWholePiece& p = pieces.data[i];
+    for (uint32_t i = 0; i < repeats.count; ++i) {
+        const LayoutRepeat& p = repeats.data[i];
         if (unique != 0) {
-            const LayoutWholePiece& q = pieces.data[unique - 1];
+            const LayoutRepeat& q = repeats.data[unique - 1];
             if (q.node == p.node && q.position == p.position && q.fragment == p.fragment)
                 continue;
         }
-        pieces.data[unique++] = p;
+        repeats.data[unique++] = p;
     }
-    pieces.count = unique;
-    stacking.piecesLayout = tree->layouts;
-    stacking.piecesFound = true;
+    repeats.count = unique;
+    stacking.repeatsLayout = tree->layouts;
+    stacking.repeatsFound = true;
 }
 
 } // namespace
@@ -399,8 +420,8 @@ void layoutStackingReset(LayoutStacking& stacking) {
     stacking.moved.reset();
     stacking.ordered.reset();
     stacking.fragmentationRoots.reset();
-    stacking.pieces.reset();
-    stacking.piecesFound = false;
+    stacking.repeats.reset();
+    stacking.repeatsFound = false;
 }
 
 void layoutStackingAddFragmentationRoot(LayoutTree* tree, LayoutNodeIndex node) {
@@ -420,29 +441,29 @@ void layoutStackingAddFragmentationRoot(LayoutTree* tree, LayoutNodeIndex node) 
     for (uint32_t i = roots.count - 1; i > at; --i)
         roots.data[i] = roots.data[i - 1];
     roots.data[at] = node;
-    tree->stacking.piecesFound = false;
+    tree->stacking.repeatsFound = false;
 }
 
-LayoutWholePieces layoutWholePiecesOf(const LayoutTree* tree, LayoutNodeIndex node) {
+LayoutRepeats layoutRepeatsOf(const LayoutTree* tree, LayoutNodeIndex node) {
     LayoutStacking& stacking = tree->stacking;
     if (stacking.fragmentationRoots.count == 0)
-        return LayoutWholePieces{};
-    if (!stacking.piecesFound || stacking.piecesLayout != tree->layouts)
-        findPieces(tree);
-    const RawArray<LayoutWholePiece>& pieces = stacking.pieces;
+        return LayoutRepeats{};
+    if (!stacking.repeatsFound || stacking.repeatsLayout != tree->layouts)
+        findRepeats(tree);
+    const RawArray<LayoutRepeat>& repeats = stacking.repeats;
     uint32_t at = 0;
-    uint32_t end = pieces.count;
+    uint32_t end = repeats.count;
     while (at < end) {
         uint32_t mid = at + (end - at) / 2;
-        if (pieces.data[mid].node < node)
+        if (repeats.data[mid].node < node)
             at = mid + 1;
         else
             end = mid;
     }
     uint32_t stop = at;
-    while (stop < pieces.count && pieces.data[stop].node == node)
+    while (stop < repeats.count && repeats.data[stop].node == node)
         ++stop;
-    return LayoutWholePieces{pieces.data + at, stop - at};
+    return LayoutRepeats{repeats.data + at, stop - at};
 }
 
 LayoutStackingFailure layoutStackingVerify(const LayoutTree* tree) {

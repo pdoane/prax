@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>A box that clips, split at breaks</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .cols { columns: 2; column-gap: 20px; column-rule: 1px dashed #6b7381; height: 60px; column-fill: auto; orphans: 1; widows: 1; }
+  .k { width: 60px; border: 4px solid #2c5a8f; background: #f6d7b4; overflow: clip; }
+  .k > div { width: 80px; height: 20px; break-inside: avoid; }
+  .up { position: relative; z-index: 1; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Fragmentation 4 · 5.4 Fragmented Borders and Backgrounds: the box-decoration-break property</div>
+  <h1>A box that clips, split at breaks</h1>
+  <p class=pr-lede><q>The effect is as though the element were rendered with no breaks present, and then sliced by the breaks afterward</q>, for <code>slice</code>; for <code>clone</code>, <q>Each box fragment is independently wrapped with the border, padding, and margin.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-break-4/#break-decoration">CSS Fragmentation 4 §5.4</a></span> Each stage has two columns 60px tall and 90px wide. The tinted box, 60px wide with a 4px border, clips its overflow, and holds A, B, C and D, each 80px wide and kept whole. C is positioned and stacked above the box.</p>
+</header>
+
+<section>
+  <h2>slice</h2>
+  <figure>
+    <div class="pr-stage pr-measure cols"><div class=k><div class="pr-a pr-fit">A</div><div class="pr-b pr-fit">B</div><div class="pr-c pr-fit up">C</div><div class="pr-d pr-fit">D</div></div></div>
+    <figcaption>A and B in the first column, C and D in the second, each cut at 56px from the box's left edge, inside its right border: C as well. The box is tinted to the foot of the first column, with no border there, and its bottom border is under D.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>clone</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-measure cols"><div class=k style="box-decoration-break: clone"><div class="pr-a pr-fit">A</div><div class="pr-b pr-fit">B</div><div class="pr-c pr-fit up">C</div><div class="pr-d pr-fit">D</div></div></div>
+    <figcaption>The same cuts, in two whole bordered boxes: A and B in the first, C and D in the second. <span class=pr-flag>Safari</span> Slices it, as above.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

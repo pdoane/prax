@@ -285,6 +285,10 @@ struct LayoutGridContainer {
     uint32_t mark;                                // the index of its first item in the scratch items
     uint32_t count;                               // the number of its items
 
+    // True for a grid set up with none of its items, as size containment sizes it (css-contain-2/#containment-size):
+    // only its explicit tracks, sized with nothing in them.
+    bool itemless;
+
     // What a parent grid gives it as a subgrid (LayoutContentInput::subgrid), or null. It is valid only while the grid
     // is set up.
     const LayoutSubgridSpace* PR_NULLABLE subgrid;
@@ -1966,15 +1970,18 @@ void findBaselineExtents(LayoutGridContainer& g, uint32_t k) {
     if (s.item == kLayoutGridItemNone || s.axis != PrLayoutGridAxis_Rows)
         return;
     LayoutGridContainer& n = g.grid(s.grid);
+    uint32_t item = s.item;
     for (const LayoutGridContainer* at = &n; at != &g; at = &g.grid(at->parent)) {
         if (at->axes[PrLayoutGridAxis_Rows].against)
             return;
     }
-    LayoutGridPlace place = n.item(s.item).place[PrLayoutGridAxis_Rows];
+    LayoutGridPlace place = n.item(item).place[PrLayoutGridAxis_Rows];
     if (place != LayoutGridPlace_Baseline && place != LayoutGridPlace_LastBaseline)
         return;
-    findContentContributions(n, s.item, PrLayoutGridAxis_Rows);
-    const LayoutGridItem& it = n.item(s.item);
+    // Finding the item's contributions lays out its content, which may grow the scratch's sizers and items, so both are
+    // found again after it.
+    findContentContributions(n, item, PrLayoutGridAxis_Rows);
+    const LayoutGridItem& it = n.item(item);
     PrLayoutUnit columns = areaOf(n, it, PrLayoutGridAxis_Columns);
     LayoutEdges e = layoutEdgesFromBox(n.state->styles, layoutLogicalBox(*it.box, n.mode()), columns);
     LayoutGridSizer& sizer = g.sizer(k);
@@ -2847,7 +2854,11 @@ uint32_t setUpGrid(LayoutGridContainer& g) {
             a.explicitCount = kPrLayoutGridMaxLine;
         collectNames(g, a, areas, axis == PrLayoutGridAxis_Rows);
     }
-    uint32_t outOfFlow = collectItems(g);
+    uint32_t outOfFlow = 0;
+    if (g.itemless)
+        g.mark = g.scratch().items.count;
+    else
+        outOfFlow = collectItems(g);
     placeItems(g);
     clampToSubgrid(g);
     findImplicitGrid(g);
@@ -3582,7 +3593,8 @@ LayoutFragment* layoutGridFinish(LayoutState& state, const LayoutGridLines& line
     return fragment;
 }
 
-LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex node, const LayoutIntrinsicInput& input) {
+LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex node, const LayoutIntrinsicInput& input,
+        bool itemless) {
     LayoutSpace content{
         .mode = input.mode,
         .available = layoutUnit(-1),
@@ -3604,6 +3616,7 @@ LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex nod
     g.maxSize[PrLayoutGridAxis_Columns] = most;
     g.minSize[PrLayoutGridAxis_Columns] = layoutIsDefinite(least) ? least : kLayoutUnitZero;
     g.subgrid = input.subgrid;
+    g.itemless = itemless;
     setUpGrid(g);
     g.subgrid = nullptr;
     LayoutIntrinsicSizes sizes{};
@@ -3614,6 +3627,20 @@ LayoutIntrinsicSizes layoutGridIntrinsic(LayoutState& state, LayoutNodeIndex nod
     sizes.readsPercentBlock = layoutIsDefinite(input.percentBlock);
     tearDownGrid(g);
     return sizes;
+}
+
+PrLayoutUnit layoutGridItemlessBlockSize(LayoutState& state, LayoutNodeIndex node, const LayoutContentInput& input) {
+    LayoutGridContainer& g = gridOf(state, node, *input.content);
+    g.minSize[PrLayoutGridAxis_Rows] = input.minBlock;
+    g.maxSize[PrLayoutGridAxis_Rows] = input.maxBlock;
+    g.subgrid = input.subgrid;
+    g.itemless = true;
+    setUpGrid(g);
+    g.subgrid = nullptr;
+    sizeTracks(g, PrLayoutGridAxis_Rows, LayoutGridSpace_MaxContent, 0);
+    PrLayoutUnit size = unitOf(totalOf(g, PrLayoutGridAxis_Rows));
+    tearDownGrid(g);
+    return size;
 }
 
 } // namespace pr_impl

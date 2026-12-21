@@ -96,7 +96,7 @@ struct LayoutListIndex {
     uint32_t end;
     LayoutListQuery query;
     uint32_t version;
-    RawArray<LayoutNodeIndex> base;
+    RawArray<LayoutContainerAt> base;
     RawArray<LayoutListArea> areas; // of each box, by its index less `first`
     RawArray<LayoutListArea> nodes; // node 1 is the root, and node i has children 2i and 2i + 1
     uint32_t leaves;                // a power of two: leaf k is node `leaves` + k

@@ -199,12 +199,7 @@ PrLayoutRect layoutScrollClip(const LayoutTree* tree, const LayoutFragment* frag
 }
 
 PrLayoutRect layoutScrollClipLaid(const LayoutTree* tree, const LayoutFragment* fragment, PrLayoutRect port) {
-    PrLayoutRect clip{
-        .left = layoutUnit(-kLayoutClipUnbounded.raw),
-        .top = layoutUnit(-kLayoutClipUnbounded.raw),
-        .right = kLayoutClipUnbounded,
-        .bottom = kLayoutClipUnbounded,
-    };
+    PrLayoutRect clip = kLayoutClipNone;
     if (!layoutFragmentClipped(tree, fragment))
         return clip;
     const PrLayoutBoxStyle& box = layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);
@@ -261,18 +256,19 @@ bool layoutInOwningInline(const LayoutTree* tree, LayoutNodeIndex node) {
     return false;
 }
 
-void layoutContainerChain(const LayoutTree* tree, LayoutNodeIndex container, RawArray<LayoutNodeIndex>& out) {
-    if (container == kLayoutContainerOutside)
+void layoutContainerChain(const LayoutTree* tree, LayoutContainerAt at, RawArray<LayoutContainerAt>& out) {
+    if (at.container == kLayoutContainerOutside)
         return;
-    if (container == kLayoutContainerViewport) {
-        out.push(kLayoutContainerViewport);
+    if (at.container == kLayoutContainerViewport) {
+        out.push(LayoutContainerAt{kLayoutContainerViewport, 0});
         return;
     }
-    if (layoutContainerIsSticky(container))
-        layoutContainerChain(tree, layoutStickyOuterContainer(tree, layoutContainerBox(container)), out);
+    LayoutNodeIndex box = layoutContainerBox(at.container);
+    if (layoutContainerIsSticky(at.container))
+        layoutContainerChain(tree, layoutStickyOuterContainer(tree, box, at.piece), out);
     else
-        layoutContainerChain(tree, layoutBoxPositioned(tree, container).container, out);
-    out.push(container);
+        layoutContainerChain(tree, layoutBoxContainerAt(tree, box, at.piece), out);
+    out.push(at);
 }
 
 } // namespace pr_impl

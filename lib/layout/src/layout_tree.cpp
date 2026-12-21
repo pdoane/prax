@@ -1045,8 +1045,8 @@ void placePainters(LayoutTree* t) {
         if (fragment == nullptr)
             continue;
         PrVec2 extent = prLayoutVecToPx(fragment->extent);
-        LayoutBackgroundBoxes boxes =
-            layoutBackgroundBoxes(styles, fragment, layoutBoxStyle(styles, style), PrRect{0, 0, extent.x, extent.y});
+        LayoutBackgroundBoxes boxes = layoutBackgroundBoxes(styles, fragment, layoutFragmentSliced(styles, style, fragment),
+            layoutBoxStyle(styles, style), PrRect{0, 0, extent.x, extent.y});
         for (uint32_t i = 0; i < layers.count; ++i) {
             const PrLayoutBackgroundLayer& layer = layers.layers[i];
             if (layer.kind != PrLayoutImageKind_Painter || layer.painter.place == nullptr)
@@ -1160,7 +1160,6 @@ void layoutTreeChangeStyle(LayoutTree* tree, LayoutNodeIndex index, PrLayoutStyl
     constexpr uint32_t kDecoration = 1u << PrLayoutGroup_Decoration;
     const PrLayoutBoxStyle& boxBefore = layoutBoxStyle(tree->styles, was);
     const PrLayoutBoxStyle& boxAfter = layoutBoxStyle(tree->styles, style);
-
     // Layout reads the font, box, flex, grid, table and math groups, and the border styles and colors of a table and
     // its parts. A math box's parent reads its math group, and lays out again as the box does.
     if ((changed & kBox) != 0) {

@@ -3079,6 +3079,33 @@ TEST_CASE("text decoration lines cross the text of a box and its inline content,
     CHECK(verified(f.tree));
 }
 
+TEST_CASE("size containment gives a painter that measures its contained block size, and it still fills its line") {
+    // Under contain: size, the box fills its 100px containing block as under inline-size containment, and takes 30px,
+    // its contained height, in place of the 20px that its content would measure.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutContent content{};
+    content.kind = PrLayoutContentKind_Painter;
+    content.painter.paint = [](void* PR_NULLABLE, PrVec2, PrDrawList*) {};
+    content.painter.measure = [](void* PR_NULLABLE, float inlineSize) { return 2000 / inlineSize; };
+    PrLayoutNode nodes[2];
+    for (int i = 0; i < 2; ++i) {
+        PrLayoutBoxStyle box = block();
+        box.display = PrLayoutDisplay_Block;
+        box.containInline = 1;
+        box.containBlock = i == 1;
+        box.containIntrinsicHeight = prLayoutLengthPx(30);
+        nodes[i] = replaced(f, root, box, prLayoutNaturalSizeNone());
+        prLayoutNodeSetContent(f.tree, nodes[i], &content);
+    }
+    f.layout(px(100, 200));
+    CHECK(verified(f.tree));
+    CHECK(prRectWidth(f.bounds(nodes[0])) == 100);
+    CHECK(prRectHeight(f.bounds(nodes[0])) == 20);
+    CHECK(prRectWidth(f.bounds(nodes[1])) == 100);
+    CHECK(prRectHeight(f.bounds(nodes[1])) == 30);
+}
+
 TEST_CASE("a painter that measures fills the inline size and takes the block size that it measures there") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
@@ -3539,6 +3566,167 @@ TEST_CASE("a box with inline-size containment shrink-wraps to its contained size
     float size = prTextFontStyle(font).size;
     CHECK(width(twenty) - width(one) == doctest::Approx(19 * metrics.averageAdvance * size).epsilon(0.01));
     CHECK(width(authored) == doctest::Approx(70));
+}
+
+TEST_CASE("a box with size containment takes its contained block size, which its limits clamp, not its content's") {
+    // Each box has 5px of padding above and below, and three lines of content that the containment ignores.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    auto contained = [&](float intrinsic, float minimum) {
+        PrLayoutBoxStyle box = block();
+        box.containInline = 1;
+        box.containBlock = 1;
+        box.containIntrinsicHeight = intrinsic >= 0 ? prLayoutLengthPx(intrinsic) : prLayoutLengthNone();
+        if (minimum >= 0)
+            box.minHeight = prLayoutLengthPx(minimum);
+        box.padding[PrRectSide_Top] = prLayoutLengthPx(5);
+        box.padding[PrRectSide_Bottom] = prLayoutLengthPx(5);
+        PrLayoutNode node = f.element(root, box);
+        f.text(node, "one");
+        f.element(node, block(0));
+        f.text(node, "two");
+        f.element(node, block(0));
+        f.text(node, "three");
+        return node;
+    };
+    PrLayoutNode none = contained(-1, -1);
+    PrLayoutNode sized = contained(30, -1);
+    PrLayoutNode limited = contained(30, 50);
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    CHECK(prRectHeight(f.bounds(none)) == 10);
+    CHECK(prRectHeight(f.bounds(sized)) == 40);
+    CHECK(prRectHeight(f.bounds(limited)) == 60);
+}
+
+TEST_CASE("margins collapse through the block-end edge of a box with size containment, whose block size is automatic") {
+    // A box contained to 40px holds a 10px block with a 20px bottom margin, which collapses through the box's bottom
+    // edge, as through a box that a minimum enlarges. An empty contained box collapses through between two blocks.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle containing = block();
+    containing.containInline = 1;
+    containing.containBlock = 1;
+    containing.containIntrinsicHeight = prLayoutLengthPx(40);
+    PrLayoutNode box = f.element(root, containing);
+    PrLayoutBoxStyle child = block(10);
+    child.margin[PrRectSide_Bottom] = prLayoutLengthPx(20);
+    f.element(box, child);
+    PrLayoutBoxStyle spaced = block(10);
+    spaced.margin[PrRectSide_Bottom] = prLayoutLengthPx(30);
+    PrLayoutNode before = f.element(root, spaced);
+    PrLayoutBoxStyle empty = block();
+    empty.containInline = 1;
+    empty.containBlock = 1;
+    empty.margin[PrRectSide_Top] = prLayoutLengthPx(20);
+    empty.margin[PrRectSide_Bottom] = prLayoutLengthPx(20);
+    f.element(root, empty);
+    PrLayoutBoxStyle after = block(10);
+    after.margin[PrRectSide_Top] = prLayoutLengthPx(10);
+    PrLayoutNode last = f.element(root, after);
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    CHECK(prRectHeight(f.bounds(box)) == 40);
+    CHECK(f.bounds(before).top == 60);
+    CHECK(f.bounds(last).top == 100);
+}
+
+TEST_CASE("a box with size containment in an orthogonal flow contributes its contained size to its container") {
+    // A vertical-lr float in a horizontal container shrink-wraps to the width that its block axis has.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutFontStyle vertical = prLayoutFontStyleDefault();
+    vertical.writingMode = PrLayoutWritingMode_VerticalLr;
+    PrLayoutBoxStyle box = block();
+    box.floating = PrLayoutFloat_Left;
+    box.height = prLayoutLengthPx(100);
+    box.containInline = 1;
+    box.containBlock = 1;
+    box.containIntrinsicWidth = prLayoutLengthPx(25);
+    PrLayoutNode floated = f.element(root, box, nullptr, nullptr, &vertical);
+    f.text(floated, "a long run of content that the containment ignores");
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    CHECK(prRectWidth(f.bounds(floated)) == 25);
+}
+
+TEST_CASE("a replaced box with size containment has its contained natural size and no natural ratio") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    auto image = [&](float width, float intrinsicWidth, float intrinsicHeight) {
+        PrLayoutBoxStyle box = prLayoutBoxStyleDefault();
+        box.display = PrLayoutDisplay_Block;
+        box.containInline = 1;
+        box.containBlock = 1;
+        if (width >= 0)
+            box.width = prLayoutLengthPx(width);
+        if (intrinsicWidth >= 0)
+            box.containIntrinsicWidth = prLayoutLengthPx(intrinsicWidth);
+        if (intrinsicHeight >= 0)
+            box.containIntrinsicHeight = prLayoutLengthPx(intrinsicHeight);
+        return replaced(f, root, box, natural(100, 50));
+    };
+    PrLayoutNode empty = image(-1, -1, -1);
+    PrLayoutNode sized = image(-1, 40, 20);
+    PrLayoutNode wide = image(60, -1, -1);
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    CHECK(prRectWidth(f.bounds(empty)) == 0);
+    CHECK(prRectHeight(f.bounds(empty)) == 0);
+    CHECK(prRectWidth(f.bounds(sized)) == 40);
+    CHECK(prRectHeight(f.bounds(sized)) == 20);
+    CHECK(prRectWidth(f.bounds(wide)) == 60);
+    CHECK(prRectHeight(f.bounds(wide)) == 0);
+}
+
+TEST_CASE("the block size that size containment gives a box is still automatic for the percentages of its content") {
+    // A box contained to 200px holds a block 50% tall, which is as tall as its content, as in an automatic block size.
+    // Another, contained to 30px, has a minimum of max-content, which is its contained size, and a third, 100px wide
+    // with an aspect ratio of 2, grows from 50px to its contained 80px.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    auto contained = [&](float intrinsic) {
+        PrLayoutBoxStyle box = block();
+        box.containInline = 1;
+        box.containBlock = 1;
+        box.containIntrinsicHeight = prLayoutLengthPx(intrinsic);
+        return box;
+    };
+    PrLayoutNode outer = f.element(root, contained(200));
+    PrLayoutBoxStyle half = block();
+    half.height = prLayoutLengthPercent(50);
+    PrLayoutNode inner = f.element(outer, half);
+    PrLayoutBoxStyle keyword = contained(30);
+    keyword.minHeight = prLayoutLengthMaxContent();
+    PrLayoutNode limited = f.element(root, keyword);
+    f.text(limited, "one");
+    f.element(limited, block(0));
+    f.text(limited, "two");
+    f.element(limited, block(0));
+    f.text(limited, "three");
+    PrLayoutBoxStyle ratio = contained(80);
+    ratio.width = prLayoutLengthPx(100);
+    ratio.aspectRatio = 2;
+    PrLayoutNode grown = f.element(root, ratio);
+    f.layout(px(400, 600));
+    CHECK(verified(f.tree));
+    CHECK(prRectHeight(f.bounds(outer)) == 200);
+    CHECK(prRectHeight(f.bounds(inner)) == 0);
+    CHECK(prRectHeight(f.bounds(limited)) == 30);
+    CHECK(prRectHeight(f.bounds(grown)) == 80);
+}
+
+TEST_CASE("a replaced box with inline-size containment has its contained natural width, its own height and no ratio") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle box = prLayoutBoxStyleDefault();
+    box.display = PrLayoutDisplay_Block;
+    box.containInline = 1;
+    PrLayoutNode image = replaced(f, root, box, natural(60, 60));
+    f.layout(px(400, 400));
+    CHECK(verified(f.tree));
+    CHECK(prRectWidth(f.bounds(image)) == 0);
+    CHECK(prRectHeight(f.bounds(image)) == 60);
 }
 
 TEST_CASE("text runs on either side of an inline box meet it") {

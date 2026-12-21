@@ -2046,11 +2046,32 @@ LineBuilt buildLine(LayoutState& state, LayoutInlineFrame& f, const LayoutInline
 // ---------------------------------------------------------------------------------------------------------------------
 // Lines beside floats
 
-// Places the float of `item` at or below `top`, and returns its margin box.
-LayoutExclusion placeFloat(const LayoutState& state, const LayoutInlineFrame& f, LayoutItemIndex item, PrLayoutUnit top,
+// Places the float of `item` at or below `top`, and returns its margin box. A float that lands after something in the
+// fragmentainer goes on to the next one whole if a break is forced before it, or if it crosses the fragmentainer's end
+// but may not break there, which a fragmentainer as much taller would avoid: it starts past the end, where breakFloat
+// records it.
+LayoutExclusion placeFloat(LayoutState& state, const LayoutInlineFrame& f, LayoutItemIndex item, PrLayoutUnit top,
         const LayoutSpace& space, const LayoutInlineBfc& bfc) {
     const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, f.styles.data[item]);
-    return layoutFloatPlace(box, f.atomics.data[item], bfc.containing, space.mode, top);
+    const LayoutAtomic& atomic = f.atomics.data[item];
+    const LayoutFragmentainer* fragmentainer = bfc.fragmentainer;
+    LayoutExclusions& exclusions = *bfc.containing.exclusions;
+    LayoutExclusionMark mark = exclusions.mark;
+    LayoutExclusion placed = layoutFloatPlace(box, atomic, bfc.containing, space.mode, top);
+    if (fragmentainer == nullptr || atomic.fragment == nullptr || (bfc.atTop && placed.top == bfc.top))
+        return placed;
+    LayoutNodeIndex node = atomic.fragment->node;
+    PrLayoutUnit end = fragmentainer->end;
+    LayoutBreakSide side = LayoutBreakSide_Any;
+    bool forced = placed.top < end && layoutFloatForcesBreak(state.tree, node, fragmentainer->kind, &side);
+    bool whole = placed.top < end && placed.bottom > end && (layoutIsMonolithic(state.tree, node, space.mode) ||
+        layoutAvoidsBreakInside(state.tree, node, fragmentainer->kind));
+    if (!forced && !whole)
+        return placed;
+    if (whole)
+        state.fragmentShortage = layoutUnitMin(state.fragmentShortage, placed.bottom - end);
+    layoutExclusionsCut(exclusions, mark);
+    return layoutFloatPlace(box, atomic, bfc.containing, space.mode, layoutUnitMax(top, end));
 }
 
 // Returns the index of the exclusion `placed` among the floats of the context of `bfc`.
@@ -2082,20 +2103,30 @@ bool breakFloat(LayoutState& state, LayoutAtomic& atomic, const LayoutExclusion&
         exclusions.broken.push(LayoutBrokenFloat{exclusionIndex(bfc, placed), token});
         return true;
     }
-    if (borderTop >= fragmentainer->end || layoutIsMonolithic(state.tree, node, space.mode) ||
-            (!bfc.atTop && layoutAvoidsBreakInside(state.tree, node, fragmentainer->kind)))
+    bool atTop = bfc.atTop && placed.top == bfc.top;
+    if (borderTop >= fragmentainer->end || layoutIsMonolithic(state.tree, node, space.mode))
         return false;
-    LayoutFragmentainer moved = layoutFragmentainerMoved(*fragmentainer, borderTop, false);
+    // At the top of the fragmentainer, a float that avoids breaking inside breaks only where a taller fragmentainer
+    // would not hold it whole (css-break-3/#unforced-breaks).
+    bool avoids = layoutAvoidsBreakInside(state.tree, node, fragmentainer->kind);
+    if (avoids && !atTop)
+        return false;
+    bool movedAtTop = atTop && borderTop == bfc.top;
+    LayoutFragmentainer moved = layoutFragmentainerMoved(*fragmentainer, borderTop, movedAtTop, movedAtTop);
     LayoutSpace floatSpace = space;
     floatSpace.available = space.percentInline;
     floatSpace.bfc = nullptr;
-    LayoutFragmentation fragmentation{&moved, nullptr};
+    LayoutFragmentation fragmentation{.fragmentainer = &moved, .resume = nullptr};
     floatSpace.fragmentation = &fragmentation;
     LayoutResult result = layoutBlockFragmented(state, node, floatSpace);
     if (result.token == nullptr) {
         layoutFragmentRelease(result.fragment);
         return false;
     }
+    // At the top of the fragmentainer, a float that avoids breaking inside breaks only where a taller fragmentainer
+    // would not hold it whole (css-break-3/#unforced-breaks).
+    if (avoids)
+        layoutUnbreakableBreaks(state, *fragmentainer, placed.bottom - fragmentainer->end);
     layoutFragmentRelease(atomic.fragment);
     atomic.fragment = result.fragment;
     atomic.margin[LayoutSide_BlockEnd] = kLayoutUnitZero;
@@ -2381,6 +2412,14 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
     if (bfc.resume != nullptr) {
         // The lines resume inside the boxes that are open around the item they start at.
         at = *bfc.resume;
+        // The floats of the lines before were placed in the fragmentainers before, and the root of the context resumes
+        // those that the breaks crossed or that went on whole. A float where the line before ends is on that line,
+        // unless that line ends with a forced break (isOnLine).
+        for (uint32_t i = segment.itemStart; i < segment.itemEnd; ++i) {
+            const LayoutInlineItem& item = t.items.data[i];
+            if (item.kind == LayoutInlineItemKind_Float && isOnLine(t, segment.byteStart, at.byte, item.start))
+                f.floats.placed.data[i] = true;
+        }
         f.open.clear();
         if (at.item < segment.itemEnd) {
             const RawArray<LayoutInlineAlign>& align = f.aligner.align;
@@ -2491,9 +2530,14 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
     } else {
         RawArray<LayoutLogicalChild>& placedLines = state.scratch->children;
         uint32_t firstMark = placedLines.count;
+        LayoutExclusions& exclusions = *bfc.containing.exclusions;
+        LayoutExclusionMark firstExclusions = exclusions.mark;
+        // Where the layout was before a line: the lines and floats placed, and the floats that broke or went on whole,
+        // which a break before the line takes back.
         struct LineState {
             uint32_t mark;
             uint32_t anchors;
+            LayoutExclusionMark exclusions;
             LayoutLineStart before;
             PrLayoutUnit y;
             LayoutInlineResult kept;
@@ -2501,7 +2545,7 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
         RawArray<LineState> history;
         uint32_t here = 0;
         while (lines == 0 || at.byte < segment.byteEnd || at.item < segment.itemEnd) {
-            LineState line{placedLines.count, f.floats.anchors.count, at, y, result};
+            LineState line{placedLines.count, f.floats.anchors.count, exclusions.mark, at, y, result};
             history.push(line);
             layLine(f, t, strut);
             if (y <= bfc.limit || (here == 0 && bfc.atTop)) {
@@ -2520,12 +2564,12 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
                 if (earlier >= bfc.orphans && earlier > 0)
                     breakAt = earlier;
             }
-            if (here < bfc.orphans && bfc.resume == nullptr && !bfc.atTop) {
+            if (here < bfc.orphans && bfc.resume == nullptr && !bfc.flowAtTop) {
                 line = LineState{
-                    firstMark, 0, LayoutLineStart{segment.byteStart, segment.itemStart, 0}, bfc.top,
+                    firstMark, 0, firstExclusions, LayoutLineStart{segment.byteStart, segment.itemStart, 0}, bfc.top,
                     LayoutInlineResult{},
                 };
-            } else if (here < bfc.orphans && !bfc.atTop) {
+            } else if (here < bfc.orphans && !bfc.flowAtTop) {
                 // A paragraph that resumes below other content, as in a column of a nested multi-column container that
                 // is not at the top of its outer fragmentainer, moves its lines on too.
                 line = history.data[0];
@@ -2533,6 +2577,7 @@ LayoutInlineResult layoutLines(LayoutState& state, LayoutInlineFrame& f, const L
                 line = history.data[breakAt];
             }
             layoutFragmentDiscard(placedLines, line.mark);
+            layoutExclusionsCut(exclusions, line.exclusions);
             f.floats.anchors.count = line.anchors;
             at = line.before;
             y = line.y;
@@ -2825,6 +2870,23 @@ uint32_t layoutInlineBlockAfter(const LayoutInlineRun& run, uint32_t segment) {
     const LayoutInlineItem& block = run.shaping->items.data[run.shaping->segments.data[segment].itemEnd];
     PR_ASSERT(block.kind == LayoutInlineItemKind_Block);
     return block.node;
+}
+
+bool layoutInlineSegmentHasContent(const LayoutInlineRun& run, uint32_t segment) {
+    const LayoutInlineSegment& s = run.shaping->segments.data[segment];
+    if (s.byteEnd != s.byteStart)
+        return true;
+    for (uint32_t i = s.itemStart; i < s.itemEnd; ++i) {
+        LayoutInlineItemKind kind = run.shaping->items.data[i].kind;
+        if (kind == LayoutInlineItemKind_Atomic || kind == LayoutInlineItemKind_Break)
+            return true;
+    }
+    return false;
+}
+
+LayoutLineStart layoutInlineSegmentStart(const LayoutInlineRun& run, uint32_t segment) {
+    const LayoutInlineSegment& s = run.shaping->segments.data[segment];
+    return LayoutLineStart{.byte = s.byteStart, .item = s.itemStart, .consumed = 0};
 }
 
 LayoutInlineResult layoutInlineSegment(LayoutState& state, LayoutInlineRun& run, uint32_t segment,

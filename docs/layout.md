@@ -1041,11 +1041,23 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   it in its own token, which it makes if its content ends in the fragmentainer. The root resumes each such float at the
   top of its content in the next fragmentainer, before its content in flow: a float that broke at the line-left offset
   that it had, and a float pushed whole where it is placed again, below the floats that it clears.
+- **Content in parallel flow** (css-break-4/#parallel-flows). A box whose own block size, which its content does not
+  decide, ends in a fragmentainer while its content goes on past the end ends there. A block container resumes the
+  content of such a child in the next fragmentainer beside what follows the child (`LayoutBreakToken::overflowed`). Any
+  other parent, such as a float's formatting context or a flex, grid or table container, resumes the box itself, in
+  fragments that have no block size of their own. Content past the edge at which the box clips its block axis is never
+  seen, and goes on in no fragmentainer.
 - **Widows and orphans.** A break between lines leaves at least `orphans` lines before it, or moves the whole run of
   lines to the next fragmentainer, and at least `widows` after it, by breaking earlier when that still leaves the
   orphans; the lines past the break are laid out as far as the widows need, to count them.
 - **Forced breaks.** A break-before or break-after value that names the context's kind, or `always`, forces a break
-  between siblings, and propagates from a first or last child to its parent's edge (css-break-4/#break-propagation).
+  between siblings, and propagates from a first or last child to its parent's edge (css-break-4/#break-propagation). A
+  float and the sibling in flow before it are siblings that a break falls between (css-break-4/#possible-breaks): the
+  break-after of the one or the break-before of the float forces it, and the float goes on with what follows it, to the
+  side of the spread that the break asks for. A float's break-before forces only a page break, since browsers force no
+  column break before a float. A float with no sibling before it, first in its parent or among lines, goes to the next
+  page alone if its break-before forces a page break, and the content after it stays: no break point falls before it,
+  and this keeps the author's break without one. A float takes no part in page values.
   Nothing propagates out of monolithic content, whose breaks are ignored, and a column-reverse flex container takes the
   values of its last item at its block-start edge. A forced break with nothing before it in its fragmentainer makes no
   empty fragmentainer. A break to a side of the spread adds a blank page if the next page is of the other side.
@@ -1059,16 +1071,22 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
 - **Unforced breaks** go at the last opportunity that fits. A box that would place none of its content before its break
   goes to the next fragmentainer whole, unless nothing comes before it in this one: a break between its block-start edge
   and its first content is a break before the box (`LayoutBreakToken::atStart`). So a box's edges, or an outside marker
-  without its first line, never end a fragmentainer alone. A block child with no block size and no floats is not
-  content of the fragmentainer, so a break after it alone is a break before its container, and an outside marker stays
-  with the first line after it. A box whose content ends in the fragmentainer but whose block-end padding, border or
-  margin does not breaks after its content (class C), and its block-end edges continue in the next fragmentainer, as do
-  the edges of a box whose size its content does not reach. A break between siblings that their break-before and
-  break-after values avoid moves back to the last earlier break between siblings of the same container that they do not
-  avoid: the container lays its children out again once, and breaks there. If there is none, the break stays. A box
-  whose `break-inside` avoids breaks of the context's kind is laid out as monolithic unless nothing comes before it in
-  its fragmentainer. A block container breaks between its lines no sooner than `orphans` lines into a fragmentainer,
-  unless nothing came before the paragraph there.
+  without its first line, never end a fragmentainer alone. A block child with no block size and no floats is not content
+  of the fragmentainer, so a break after it alone is a break before its container, and an outside marker stays with the
+  first line after it. Block-start and block-end border and padding are monolithic. Block-start edges that cross the
+  fragmentainer's end leave no room for the content after them: the box goes to the next fragmentainer whole if
+  something comes before it, and otherwise holds its edges alone and its content goes on in the next. A box whose
+  content ends in the fragmentainer but whose block-end edges do not breaks before its last block-level child that a
+  break may go before, which goes on with the edges. Failing that, a box with something before it goes to the next
+  fragmentainer whole, and a box at the top breaks before its block-end edges as a last resort
+  (`LayoutBreakToken::lastResort`), for which no break that break values avoid is traded. A box whose size its content
+  does not reach breaks where its content box crosses the end, and its block-end edges go on whole after it. Edges that
+  are all that is left of a box at the top of a fragmentainer overflow it. A break between siblings that their
+  break-before and break-after values avoid moves back to the last earlier break between siblings of the same container
+  that they do not avoid: the container lays its children out again once, and breaks there. If there is none, the break
+  stays. A box whose `break-inside` avoids breaks of the context's kind is laid out as monolithic unless nothing comes
+  before it in its fragmentainer. A block container breaks between its lines no sooner than `orphans` lines into a
+  fragmentainer, unless nothing came before the paragraph there.
 - **Tables** break between their rows (css-tables-3/#fragmentation). A table that its fragmentainer's end crosses is
   laid out again in the fragmentainer at its own width, with the rows of its header group and footer group in every
   fragmentainer, and the body rows from the one it resumes at that fit between them. A row that does not fit goes to the
@@ -1090,13 +1108,18 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   is laid out again in each fragmentainer that it reaches, and takes its sized block size again afterward.
 - **Margins at a break** (css-break-4/#break-margins). The content after a break starts at the block-start edge of the
   fragmentainer: the margins that adjoin an unforced break are truncated, and a forced break keeps the margin after it.
+  A box laid out after an unforced break leaves the truncated margins out of its layout as well as its position
+  (`LayoutMarginChain::truncates`), so its content fills the fragmentainer. A box that resumes has no block-start
+  margin. The margins before a break, forced or not, take no room in the fragmentainer it ends: those pending at the
+  end of the content there, and the block-end margins of a box that breaks inside, which go with its last fragment.
 - **Sizes across fragments.** A fixed block size, and a min-height that the content does not reach, apply to a box's
   fragments together: each fragment takes what the fragments before it left (css-break-4/#varying-size-boxes).
 - **Pieces of a box.** Each fragmentainer that a box reaches holds a fragment of it with the sides at which it breaks
-  (`LayoutFragment::broken`). A fragment before the last fills its fragmentainer to the end. Under
-  `box-decoration-break: slice`, a broken side has no border or padding. Under `clone`, each fragment has them, and they
-  take room in each fragmentainer. A fragment after the first is a continuation (`LayoutFragmentFlag_Continuation`).
-  Placements pass through a continuation as through an anonymous box, so a box's placement is its first fragment.
+  (`LayoutFragment::broken`). A fragment before the last fills its fragmentainer to the end, unless the box's own block
+  size ends sooner (content in parallel flow). Under `box-decoration-break: slice`, a broken side has no border or
+  padding. Under `clone`, each fragment has them, and they take room in each fragmentainer. A fragment after the first
+  is a continuation (`LayoutFragmentFlag_Continuation`). Placements pass through a continuation as through an anonymous
+  box, so a box's placement is its first fragment.
 
 ### Multi-column layout
 
@@ -1108,7 +1131,9 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
 - **Column sets.** A set of `column-fill: auto` in a definite height fills each column in turn. A set that balances
   starts at the height that shares its content's unfragmented height among its columns, and grows by what the content
   left over needs, a bounded number of times, so balancing costs a few layouts of the set, each of which takes the boxes
-  inside its columns from the cache. Columns past the count overflow in the inline direction
+  inside its columns from the cache. Content that a break would separate only as a last resort, such as a box's
+  block-start or block-end edges and the content that they hold on to, grows the set as content that avoids breaking
+  inside does. Columns past the count overflow in the inline direction
   (css-multicol-1/#pagination-and-overflow-outside-multicol).
 - **Spanners.** A child of the container in flow with `column-span: all` is laid out across the container's content box
   between the column sets before and after it (css-multicol-1/#column-span).
@@ -1120,7 +1145,9 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   spanner is monolithic there. A column counts as the top of its fragmentainer only if nothing comes before the
   container in the outer fragmentainer, so content after other content does not overflow a column: it goes to the next
   column, and past the last to the next outer fragmentainer. A container that places none of its content in the outer
-  fragmentainer goes to the next one whole.
+  fragmentainer goes to the next one whole. A container that the outer fragmentainer's end breaks gives an outer set
+  that balances the least growth that its own set's breaks need, since taller columns of its own follow from more room
+  in the outer fragmentainer.
 - **Fragments.** The container's fragment holds each column as an anonymous box (`LayoutFragmentFlag_Column`) of the
   column width and the set's height, which holds that column's content, and each spanner.
 - **Rules.** `column-rule` paints in the middle of each gap between two columns of a set that both hold content, the
@@ -1169,7 +1196,7 @@ pages of paged media (css-page-3), by the rules of css-break-4. It is an input o
   that holds it included. Its placement is its first page's.
 - **Pieces that paint whole.** A box that paints whole paints each of its pieces from its stacking context's list: the
   first from its placement, and the others, such as its pieces in later fragmentainers and a fixed box's repeats, from
-  the fragments of the fragmentation roots that layout registers (`layoutWholePiecesOf`).
+  the fragments of the fragmentation roots that layout registers (`layoutStackingAddFragmentationRoot`).
 - **Margin boxes** are boxes of the tree (css-page-3/#margin-boxes): children of the paginated root whose display is
   `PrLayoutDisplay_PageMargin`, which take no part in the root's layout. The producer gives each page its margin boxes
   by node (`prLayoutTreeSetPageMargins`), as it gives any content, once the content is laid out into pages, since what

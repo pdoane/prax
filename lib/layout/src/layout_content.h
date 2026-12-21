@@ -29,8 +29,33 @@ struct LayoutBlockAxis {
     // content box instead (shellOf).
     PrLayoutUnit gutters;
     PrLayoutUnit stretch;           // the stretch-fit size, or negative if indefinite
+
+    // The block-start border and padding that a fragment after a break leaves out. The size and limits of the box are
+    // those of the whole box less these, so that its size less `edges` is the whole box's content size.
+    PrLayoutUnit dropped;
+
     bool growsToContent;            // true if the size comes from an aspect ratio, and the content may exceed it
+
+    // True if the box has size containment in its block axis, so that `contained` is the size of its content box that
+    // its content has in place of its own (css-contain-2/#containment-size). `containedSize` is true if `size` comes
+    // from it, though the box's block size is still automatic for the collapse of margins through it.
+    bool contains;
+    bool containedSize;
+    PrLayoutUnit contained;
 };
+
+// Returns what is left of `size`, a block size or limit of a box with the style `box` and the axis `axis`, for its
+// fragment after the break `resume`, or `size` for its first. A size of the border box spreads over the border boxes of
+// the box's fragments, and one of the content box over their content boxes, so that edges that each fragment clones
+// take room in each (css-break-4/#break-decoration).
+inline PrLayoutUnit layoutBlockLeft(const LayoutBlockAxis& axis, const PrLayoutBoxStyle& box, PrLayoutUnit size,
+        const LayoutBreakToken* PR_NULLABLE resume) {
+    if (resume == nullptr)
+        return size;
+    if (box.boxSizing == PrLayoutBoxSizing_BorderBox)
+        return size + axis.dropped - resume->consumed;
+    return size - resume->consumedContent;
+}
 
 // What a layout of a box's content is for. A layout either builds the fragments of the content, or solves the content
 // alone for a measurement of the box, to find its size and baselines or its size alone. Only flex and grid containers
