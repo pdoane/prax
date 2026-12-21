@@ -197,7 +197,7 @@ TEST_CASE("a projected group is copied, dumped and bounded by its projected plan
     prDrawListRect(list, PrRect{-1000, -1000, 1000, 1000}, {.color = PrColor{1, 0, 0, 1}});
     // A texture that no device holds, which the list only records.
     PrTextureView texels{.texture = PrGpuTexture{7}, .format = PrGpuFormat_Rgba8, .extent = {1, 1}, .levelCount = 1};
-    PrTexture* texture = prTextureCreate(nullptr, &texels);
+    PrTexture* texture = prTextureCreate(nullptr, &texels, 0);
     PrDrawSource image = prDrawSourceTexture(texture, PrRect{0, 0, 1, 1}, 0);
     prDrawListWritePixels(list, image, PrIVec2{500, 500});
     prTextureRelease(texture);

@@ -59,7 +59,6 @@ struct FragmentPreparedKey {
     bool knockout;
     bool tracks;                // the walk tracks what is drawn into the surface (FragmentWalk::tracks)
     bool extended;              // the frame keeps colors outside [0, 1] (FragmentWalk::extended)
-    uint64_t revision;          // of the textures that the list samples (prDrawListRevision)
 };
 
 // The records that a build made for an embedded list, kept for later builds that embed the same list in the same state,
@@ -94,7 +93,6 @@ struct FragmentPreparedList {
 // its box alone.
 struct FragmentKeptKey {
     uint64_t list;              // the list's id
-    uint64_t revision;          // of the textures that the list samples (prDrawListRevision)
     PrRect area;
     PrUVec2 extent;
     bool precise;               // the layer holds half floats, as every layer of a frame for an RgbaF16 target does
@@ -103,9 +101,9 @@ struct FragmentKeptKey {
 
 // A layer that a frame keeps from build to build: the rendering of an area of a settled list (prDrawListIsSettled),
 // which one build of the frame draws and its later builds read. A list's id names its commands and is never reused, and
-// its revision names what the textures that it samples hold, so a kept layer is never invalidated: a list whose
-// textures changed has another key. It is evicted after kKeptIdleBuilds builds of the frame without use, or least
-// recently used first once the frame's kept layers hold more than the budget.
+// a settled list samples no texture that animates, so a kept layer is never invalidated. It is evicted after
+// kKeptIdleBuilds builds of the frame without use, or least recently used first once the frame's kept layers hold more
+// than the budget.
 //
 // A kept layer belongs to the frame that drew it, and no other frame finds it. A frame is prepared again only once the
 // command buffer of its last build was submitted or cancelled, so each build reads only kept layers that a submitted

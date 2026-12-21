@@ -402,7 +402,7 @@ TEST_CASE("a picture in fewer texels than its source plays in the texels of the 
     prGpuDeviceDestroy(device);
 }
 
-TEST_CASE("a texture that a consumer keeps follows the picture of its timeline, and notifies, without another ask") {
+TEST_CASE("a texture that a consumer keeps follows the picture of its timeline, and animates, without another ask") {
     PrGpuDevice* device = prGpuMemoryCreate(nullptr);
     PrTextureCache* cache = cacheOn(device);
     Flip flip;
@@ -413,15 +413,17 @@ TEST_CASE("a texture that a consumer keeps follows the picture of its timeline, 
     PrTextureView view{};
     prTextureView(kept, &view);
     CHECK(firstByte(device, view) == 10);
-    uint64_t changes = prNotifierCount(prTextureNotifier(kept));
-    // The host's frames move the time on. Nothing asks again, and the texture holds the next picture.
+    CHECK((prTextureFlags(kept) & PrTextureFlag_Animates) != 0);
+    uint64_t arrivals = prTextureCacheArrivals(cache);
+    // The host's frames move the time on. Nothing asks again, and the texture holds the next picture, which is an
+    // arrival, so that the host draws again.
     prTextureCacheSetTime(cache, manualTime(500));
-    CHECK(prNotifierCount(prTextureNotifier(kept)) == changes);
+    CHECK(prTextureCacheArrivals(cache) == arrivals);
     prTextureCacheTrim(cache);
     prTextureCacheSetTime(cache, manualTime(1500));
     prTextureView(kept, &view);
     CHECK(firstByte(device, view) == 20);
-    CHECK(prNotifierCount(prTextureNotifier(kept)) != changes);
+    CHECK(prTextureCacheArrivals(cache) != arrivals);
     // The same ask answers with the same texture.
     const PrTexture* again = nullptr;
     REQUIRE(prTextureCachePlay(cache, source, prTextureCacheAskEncoded(0), nullptr, &again) ==
@@ -434,6 +436,24 @@ TEST_CASE("a texture that a consumer keeps follows the picture of its timeline, 
     CHECK(view.texture.id == 0);
     prTextureRelease(kept);
     prTextureSourceRelease(source);
+    prGpuDeviceDestroy(device);
+}
+
+TEST_CASE("a texture of a source whose picture never changes does not animate, played or realized") {
+    PrGpuDevice* device = prGpuMemoryCreate(nullptr);
+    PrTextureCache* cache = cacheOn(device);
+    const PrTextureSource* still = filled(30);
+    const PrTexture* played = nullptr;
+    REQUIRE(prTextureCachePlay(cache, still, prTextureCacheAskEncoded(0), nullptr, &played) ==
+        PrTextureCacheState_Ready);
+    CHECK((prTextureFlags(played) & PrTextureFlag_Animates) == 0);
+    const PrTexture* realized = nullptr;
+    REQUIRE(prTextureCacheRealize(cache, still, prTextureCacheAskEncoded(0), &realized) == PrTextureCacheState_Ready);
+    CHECK((prTextureFlags(realized) & PrTextureFlag_Animates) == 0);
+    prTextureRelease(realized);
+    prTextureRelease(played);
+    prTextureCacheDestroy(cache);
+    prTextureSourceRelease(still);
     prGpuDeviceDestroy(device);
 }
 

@@ -683,13 +683,23 @@ PrRect prTextureViewRect(const PrTextureView* view, PrRect rect, PrTextureOrient
 // cache, for the textures that it realizes (pr/texture_cache.h), or the host, for a texture that it renders itself.
 // Reference counted, and any thread may read it.
 //
-// Its notifier counts the changes to what it holds: to its view, or to the texels within it. A consumer that keeps work
-// made from the texture, as a renderer keeps a layer, records the count, and makes the work again once it differs.
+// What the texture holds is the owner's to keep: a consumer reads it when it draws and depends on nothing else. The
+// owner that changes it asks for a frame, as the cache does through its arrivals. A texture that animates says so
+// (PrTextureFlag_Animates), so that a consumer keeps nothing made from its texels from one frame to the next.
 typedef struct PrTexture PrTexture;
+
+// What a texture's owner says of what it holds.
+enum {
+    // What the texture holds changes without an ask of the consumer's, as a picture that plays or a texture that a host
+    // renders into in each frame does. A texture without the flag changes only as a consumer that holds it learns
+    // otherwise, as when an ask of its realization is answered (prDrawListAwait).
+    PrTextureFlag_Animates = 1u << 0,
+};
+typedef uint32_t PrTextureFlags;
 
 // Creates a texture that holds `view`, which a host owns. `device` is the device of the view's GPU texture, which the
 // texture holds a reference to, or null for a texture that holds nothing yet. The caller holds the one reference.
-PrTexture* prTextureCreate(PrGpuDevice* PR_NULLABLE device, const PrTextureView* view);
+PrTexture* prTextureCreate(PrGpuDevice* PR_NULLABLE device, const PrTextureView* view, PrTextureFlags flags);
 
 // Add and release a reference. The last release releases the GPU texture that the texture holds.
 void prTextureRetain(const PrTexture* texture);
@@ -699,20 +709,16 @@ void prTextureRelease(const PrTexture* PR_NULLABLE texture);
 // Another thread may change the count at any time.
 uint32_t prTextureReferences(const PrTexture* texture);
 
-// For the texture's owner. Makes the texture hold `view` instead, a GPU texture on `device`, and notifies its notifier.
-// Work that read the view before keeps the GPU texture that it read.
-void prTextureSet(PrTexture* texture, PrGpuDevice* PR_NULLABLE device, const PrTextureView* view);
-
-// For the texture's owner. Notifies the texture's notifier after the texels within its view changed, as a host's canvas
-// does after it renders again.
-void prTextureChanged(PrTexture* texture);
+// For the texture's owner. Makes the texture hold `view` instead, a GPU texture on `device`, with `flags`. Work that
+// read the view before keeps the GPU texture that it read.
+void prTextureSet(PrTexture* texture, PrGpuDevice* PR_NULLABLE device, const PrTextureView* view, PrTextureFlags flags);
 
 // Writes what the texture holds now to `*out`. A texture that holds nothing yet, as one whose realization is pending,
 // has a view of no GPU texture.
 void prTextureView(const PrTexture* texture, PrTextureView* out);
 
-// Returns the notifier of the texture's changes. It is valid while the texture is.
-PrNotifier* prTextureNotifier(const PrTexture* texture);
+// Returns the flags that the texture's owner last gave it.
+PrTextureFlags prTextureFlags(const PrTexture* texture);
 
 // Options of an upload.
 enum {

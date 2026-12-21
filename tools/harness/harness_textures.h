@@ -51,11 +51,11 @@ inline PrDrawSource harnessImageSource(PrTextureCache* textures, const PrTexture
     return source;
 }
 
-// Returns a texture (PrTexture) that holds the whole of `texture`, a texture of `device` that a test made, with
-// `alpha`, and a reference for the caller. The texture holds a reference to the GPU texture.
-inline PrTexture* harnessTexture(PrGpuDevice* device, PrGpuTexture texture, PrTextureAlpha alpha) {
+// Returns a texture (PrTexture) that holds the whole of `texture`, a texture of `device` that a test made, with `alpha`
+// and `flags`, and a reference for the caller. The texture holds a reference to the GPU texture.
+inline PrTexture* harnessTexture(PrGpuDevice* device, PrGpuTexture texture, PrTextureAlpha alpha, PrTextureFlags flags = 0) {
     PrTextureView view = prTextureViewWhole(device, texture, alpha);
-    return prTextureCreate(device, &view);
+    return prTextureCreate(device, &view, flags);
 }
 
 // Returns a cpu renderer on the shared memory device, without a glyph decoder. The caller destroys the renderer.

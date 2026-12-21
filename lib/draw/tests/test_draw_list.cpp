@@ -49,8 +49,8 @@ void apply(const PrAffine4& matrix, const float in[4], float out[4]) {
 }
 
 // Returns a list, frozen, that fills a rectangle with an image of `source`. Returns a texture of 4 by 4 texels that no
-// device holds, which a list only records, with a reference for the caller.
-PrTexture* fakeTexture() {
+// device holds, which a list only records, with `flags` and a reference for the caller.
+PrTexture* fakeTexture(PrTextureFlags flags = 0) {
     PrTextureView view{
         .texture = PrGpuTexture{7},
         .format = PrGpuFormat_Rgba8,
@@ -58,7 +58,7 @@ PrTexture* fakeTexture() {
         .levelCount = 1,
         .rect = PrRect{0, 0, 4, 4},
     };
-    return prTextureCreate(nullptr, &view);
+    return prTextureCreate(nullptr, &view, flags);
 }
 
 // Returns a frozen list with a group that draws into a host's texture, which keeps the list from being settled.
@@ -706,7 +706,7 @@ TEST_CASE("a frozen list is settled unless it awaits an ask or draws into a host
     CHECK(prDrawListIsSettled(list));
     prDrawListRelease(list);
 
-    // A texture's changes are the list's revision (prDrawListRevision), not a reason to be unsettled.
+    // A texture that does not animate draws the same from one frame to the next.
     PrDrawList* sampled = imageList(source);
     CHECK(prDrawListIsSettled(sampled));
     PrDrawNineSlice slices{};
@@ -742,9 +742,9 @@ TEST_CASE("a frozen list is settled unless it awaits an ask or draws into a host
     prTextureRelease(texture);
 }
 
-TEST_CASE("a list's revision changes when a texture that it samples does, by an embed, as a source, as a mask or "
-        "through a filter") {
-    PrTexture* texture = fakeTexture();
+TEST_CASE("a list that samples a texture that animates, by an embed, as a source, as a mask or through a filter, is "
+        "unsettled") {
+    PrTexture* texture = fakeTexture(PrTextureFlag_Animates);
     PrDrawList* inner = imageList(prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0));
 
     PrDrawList* embeds = prDrawListCreate();
@@ -776,18 +776,11 @@ TEST_CASE("a list's revision changes when a texture that it samples does, by an 
     prDrawListFreeze(filters);
 
     PrDrawList* made[] = {inner, embeds, samples, masked, filters};
-    uint64_t before[5];
-    for (uint32_t i = 0; i < 5; ++i)
-        before[i] = prDrawListRevision(made[i]);
-    uint64_t filterBefore = prDrawFilterRevision(filter);
-    // The host renders the texture again, and the lists that sample it, however deeply, change revision.
-    prTextureChanged(texture);
     for (uint32_t i = 0; i < 5; ++i) {
         CAPTURE(i);
-        CHECK(prDrawListRevision(made[i]) != before[i]);
-        CHECK(prDrawListIsSettled(made[i]));
+        CHECK_FALSE(prDrawListIsSettled(made[i]));
     }
-    CHECK(prDrawFilterRevision(filter) != filterBefore);
+    CHECK_FALSE(prDrawFilterIsSettled(filter));
     prDrawFilterRelease(filter);
     for (PrDrawList* l : made)
         prDrawListRelease(l);
@@ -863,7 +856,7 @@ TEST_CASE("a texture source samples its rect where the texture's view holds the 
         .rect = PrRect{40, 8, 42, 9},
         .source = PrUVec2{2, 1},
     };
-    PrTexture* texture = prTextureCreate(nullptr, &view);
+    PrTexture* texture = prTextureCreate(nullptr, &view, 0);
     PrDrawSource source = prDrawSourceTexture(texture, PrRect{0, 0, 2, 1}, 0);
     CHECK(source.kind == PrDrawSourceKind_Texture);
     CHECK(prDrawSourceTexels(source).x == 2);
@@ -883,7 +876,7 @@ TEST_CASE("a texture source samples its rect where the texture's view holds the 
     prDrawListRelease(list);
     // A texture that holds nothing samples nothing.
     PrTextureView none{};
-    prTextureSet(texture, nullptr, &none);
+    prTextureSet(texture, nullptr, &none, 0);
     CHECK_FALSE(prDrawSourceSampled(source, &sampled));
     prTextureRelease(texture);
 }
@@ -903,7 +896,7 @@ TEST_CASE("an upright image brush shows the stored texels turned as the orientat
         .rect = PrRect{40, 8, 42, 9},
         .source = PrUVec2{2, 1},
     };
-    PrTexture* texture = prTextureCreate(nullptr, &view);
+    PrTexture* texture = prTextureCreate(nullptr, &view, 0);
     PrRect displayed{0, 0, 1, 2};
     PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, displayed, desc.orientation),
         PrRect{10, 20, 20, 40}, PrDrawSampling_Linear);

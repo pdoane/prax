@@ -998,7 +998,7 @@ struct PrTexture {
     PrMutex lock;
     PrGpuDevice* PR_NULLABLE device;
     PrTextureView view;
-    PrNotifier* notifier;
+    Atomic<PrTextureFlags> flags;
 };
 struct PrTextureFormatSet : TextureFormatSet {};
 
@@ -1634,11 +1634,11 @@ PrRect prTextureViewRect(const PrTextureView* view, PrRect rect, PrTextureOrient
     };
 }
 
-PrTexture* prTextureCreate(PrGpuDevice* PR_NULLABLE device, const PrTextureView* view) {
+PrTexture* prTextureCreate(PrGpuDevice* PR_NULLABLE device, const PrTextureView* view, PrTextureFlags flags) {
     PrTexture* texture = allocZeroed<PrTexture>();
     texture->references.storeRelaxed(1);
+    texture->flags.storeRelaxed(flags);
     prMutexInit(&texture->lock);
-    texture->notifier = prNotifierCreate();
     texture->device = device;
     texture->view = *view;
     if (device != nullptr && view->texture.id != 0)
@@ -1656,7 +1656,6 @@ void prTextureRelease(const PrTexture* PR_NULLABLE texture) {
         return;
     if (t->device != nullptr && t->view.texture.id != 0)
         prGpuTextureRelease(t->device, t->view.texture);
-    prNotifierRelease(t->notifier);
     prMutexReset(&t->lock);
     prMemoryFree(t);
 }
@@ -1665,7 +1664,7 @@ uint32_t prTextureReferences(const PrTexture* texture) {
     return const_cast<PrTexture*>(texture)->references.load();
 }
 
-void prTextureSet(PrTexture* texture, PrGpuDevice* PR_NULLABLE device, const PrTextureView* view) {
+void prTextureSet(PrTexture* texture, PrGpuDevice* PR_NULLABLE device, const PrTextureView* view, PrTextureFlags flags) {
     if (device != nullptr && view->texture.id != 0)
         prGpuTextureRetain(device, view->texture);
     prMutexLock(&texture->lock);
@@ -1673,14 +1672,10 @@ void prTextureSet(PrTexture* texture, PrGpuDevice* PR_NULLABLE device, const PrT
     PrGpuTexture old = texture->view.texture;
     texture->device = device;
     texture->view = *view;
+    texture->flags.store(flags);
     prMutexUnlock(&texture->lock);
     if (oldDevice != nullptr && old.id != 0)
         prGpuTextureRelease(oldDevice, old);
-    prNotifierNotify(texture->notifier);
-}
-
-void prTextureChanged(PrTexture* texture) {
-    prNotifierNotify(texture->notifier);
 }
 
 void prTextureView(const PrTexture* texture, PrTextureView* out) {
@@ -1690,8 +1685,8 @@ void prTextureView(const PrTexture* texture, PrTextureView* out) {
     prMutexUnlock(lock);
 }
 
-PrNotifier* prTextureNotifier(const PrTexture* texture) {
-    return texture->notifier;
+PrTextureFlags prTextureFlags(const PrTexture* texture) {
+    return const_cast<PrTexture*>(texture)->flags.load();
 }
 
 void prTextureUpload(PrGpuDevice* device, const PrTextureSource* source, PrTextureUploadFlags flags, PrStringView name,

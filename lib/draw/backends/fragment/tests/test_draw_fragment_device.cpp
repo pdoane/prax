@@ -1133,7 +1133,7 @@ TEST_CASE("the fragment renderer draws a texture of Y'CbCr as it draws the pictu
         // The lists hold the textures.
         PrTextureView planesView = prTextureViewWhole(device.gpuDevice, picture.texture, PrTextureAlpha_None);
         planesView.ycbcr = picture.ycbcr;
-        PrTexture* planes = prTextureCreate(device.gpuDevice, &planesView);
+        PrTexture* planes = prTextureCreate(device.gpuDevice, &planesView, 0);
         PrTexture* opaque = harnessTexture(device.gpuDevice, rgb, PrTextureAlpha_None);
         PrDrawList* fromPlanes = draw(prDrawSourceTexture(planes, PrRect{0, 0, 8, 8}, 0));
         PrDrawList* fromRgb = draw(prDrawSourceTexture(opaque, PrRect{0, 0, 8, 8}, 0));
@@ -3563,7 +3563,7 @@ TEST_CASE("the fragment renderer draws a list source that is not settled, or tha
     });
 }
 
-TEST_CASE("the fragment renderer keeps a list source that samples a texture until the texture changes") {
+TEST_CASE("the fragment renderer keeps a list source that samples a still texture, and not one that animates") {
     onEachTier([&](PrGpuDevice* gpuDevice) {
         Device device(gpuDevice, 64, 64);
         PrGpuTextureDesc desc = prGpuTextureDesc2d(prGpuFormatFromPixelFormat(PrPixelFormat_Rgba8), PrUVec2{4, 4},
@@ -3578,19 +3578,30 @@ TEST_CASE("the fragment renderer keeps a list source that samples a texture unti
             red[i * 4 + 3] = 255;
         }
         prGpuTextureWrite(gpuDevice, texels, PrIVec2{0, 0}, PrPixelView{red, 16, {4, 4}});
-        // An icon that draws the host's texture.
-        PrTexture* texture = harnessTexture(gpuDevice, texels, PrTextureAlpha_Premultiplied);
-        PrDrawList* hosted = prDrawListCreate();
-        PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0), PrRect{0, 0, 32, 32},
-            PrDrawSampling_Nearest);
-        prDrawListRect(hosted, PrRect{0, 0, 32, 32}, {.brush = &brush});
-        PrDrawList* page = iconPage(hosted, PrVec2{10, 12});
-        Array<uint8_t> before = device.render(page);
+        // An icon that draws the host's texture, which is still: the renderer keeps its layer.
+        auto icon = [&](const PrTexture* texture) {
+            PrDrawList* list = prDrawListCreate();
+            PrDrawBrush brush = prDrawBrushImage(prDrawSourceTexture(texture, PrRect{0, 0, 4, 4}, 0),
+                PrRect{0, 0, 32, 32}, PrDrawSampling_Nearest);
+            prDrawListRect(list, PrRect{0, 0, 32, 32}, {.brush = &brush});
+            return list;
+        };
+        PrTexture* still = harnessTexture(gpuDevice, texels, PrTextureAlpha_Premultiplied);
+        PrDrawList* stillIcon = icon(still);
+        PrDrawList* stillPage = iconPage(stillIcon, PrVec2{10, 12});
+        Array<uint8_t> before = device.render(stillPage);
         CHECK(device.stats().keptLayersDrawn == 1);
-        device.render(page);
+        device.render(stillPage);
         CHECK(device.stats().keptLayersDrawn == 0);
         CHECK(device.stats().keptLayers == 1);
-        // The host renders blue into the texture and says so. The kept layer is drawn again, and shows blue.
+
+        // The same texels in a texture that animates: the host renders into it, and each frame draws what it holds.
+        PrTexture* animated = harnessTexture(gpuDevice, texels, PrTextureAlpha_Premultiplied, PrTextureFlag_Animates);
+        PrDrawList* animatedIcon = icon(animated);
+        PrDrawList* animatedPage = iconPage(animatedIcon, PrVec2{10, 12});
+        device.render(animatedPage);
+        CHECK(device.stats().keptLayersDrawn == 0);
+        CHECK(device.stats().keptLayers == 0);
         uint8_t blue[4 * 4 * 4];
         for (uint32_t i = 0; i < 16; ++i) {
             blue[i * 4] = 0;
@@ -3599,19 +3610,21 @@ TEST_CASE("the fragment renderer keeps a list source that samples a texture unti
             blue[i * 4 + 3] = 255;
         }
         prGpuTextureWrite(gpuDevice, texels, PrIVec2{0, 0}, PrPixelView{blue, 16, {4, 4}});
-        prTextureChanged(texture);
-        Array<uint8_t> after = device.render(page);
-        CHECK(device.stats().keptLayersDrawn == 1);
+        Array<uint8_t> after = device.render(animatedPage);
+        CHECK(device.stats().keptLayersDrawn == 0);
         const uint8_t* was = before.data() + (28 * 64 + 26) * 4;
         const uint8_t* now = after.data() + (28 * 64 + 26) * 4;
         CHECK(was[0] > 200);
         CHECK(now[2] > 200);
         CHECK(now[0] < 50);
-        prDrawListRelease(page);
-        prDrawListRelease(hosted);
+        prDrawListRelease(animatedPage);
+        prDrawListRelease(animatedIcon);
+        prDrawListRelease(stillPage);
+        prDrawListRelease(stillIcon);
         prDrawFrameDestroy(device.frame);
         device.frame = nullptr;
-        prTextureRelease(texture);
+        prTextureRelease(animated);
+        prTextureRelease(still);
         prGpuTextureRelease(gpuDevice, texels);
     });
 }

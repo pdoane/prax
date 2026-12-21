@@ -93,7 +93,7 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     PrGpuTextureDesc desc = prGpuTextureDesc2d(PrGpuFormat_Rgba8, held.extent, PrGpuTextureUsageFlag_Sampled);
     REQUIRE(prGpuTextureAdopt(device, &native, &desc, nullptr, nullptr, &texture) == PrStatus_Ok);
     PrTextureView view = prTextureViewWhole(device, texture, PrTextureAlpha_None);
-    PrTexture* shown = prTextureCreate(device, &view);
+    PrTexture* shown = prTextureCreate(device, &view, PrTextureFlag_Animates);
     prGpuTextureRelease(device, texture);
 
     // A texture stretched over 200 by 100 px, in a box that clips it to 120 px.
@@ -144,7 +144,6 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
         texels[i * 4] = 255;
         texels[i * 4 + 1] = 0;
     }
-    prTextureChanged(shown);
     f.frame();
     PrColor red = render(uint32_t(box.left + 60), uint32_t(box.top + 50));
     CHECK(red.r == doctest::Approx(1.0));
@@ -153,7 +152,7 @@ TEST_CASE("a texture on the device draws fitted to its box and clipped by the pa
     prDrawRendererDestroy(renderer);
     // The tree's list holds the texture past the device, so the texture lets go of the device's first.
     PrTextureView none{};
-    prTextureSet(shown, nullptr, &none);
+    prTextureSet(shown, nullptr, &none, 0);
     prTextureRelease(shown);
     prGpuDeviceDestroy(device);
 }

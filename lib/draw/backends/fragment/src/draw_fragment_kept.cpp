@@ -26,17 +26,16 @@ constexpr uint64_t kKeptIdleBuilds = 240;
 // Returns the hash of a key, which takes the area's bits. The fields are hashed as bytes, since a fold by a product
 // would hash alike the keys that differ only in fields that it weighs by zero.
 uint32_t keptHash(const FragmentKeptKey& k) {
-    uint32_t words[11] = {
-        uint32_t(k.list), uint32_t(k.list >> 32), k.extent.x, k.extent.y,
-        uint32_t(k.precise) | uint32_t(k.mipmapped) << 1, uint32_t(k.revision), uint32_t(k.revision >> 32),
+    uint32_t words[9] = {
+        uint32_t(k.list), uint32_t(k.list >> 32), k.extent.x, k.extent.y, uint32_t(k.precise) | uint32_t(k.mipmapped) << 1,
     };
-    prMemCopy(words + 7, &k.area, sizeof k.area);
+    prMemCopy(words + 5, &k.area, sizeof k.area);
     return uint32_t(prHashBytes(words, sizeof words, 0));
 }
 
 // Returns true if two keys are equal. The areas compare as bits, as they hash.
 bool sameKept(const FragmentKeptKey& a, const FragmentKeptKey& b) {
-    return a.list == b.list && a.revision == b.revision && prMemEquals(&a.area, &b.area, sizeof a.area) &&
+    return a.list == b.list && prMemEquals(&a.area, &b.area, sizeof a.area) &&
         a.extent.x == b.extent.x && a.extent.y == b.extent.y && a.precise == b.precise && a.mipmapped == b.mipmapped;
 }
 
@@ -123,9 +122,8 @@ Counts countsOf(const FragmentWalk& w) {
     };
 }
 
-// Writes the walk's state, and the revision of `list`, as an embed's key. Returns false where no records are kept:
-// under a clip of shapes or a mask.
-bool keyOf(const FragmentWalk& w, const PrDrawList* list, FragmentPreparedKey* out) {
+// Writes the walk's state as an embed's key. Returns false where no records are kept: under a clip of shapes or a mask.
+bool keyOf(const FragmentWalk& w, FragmentPreparedKey* out) {
     const FragmentWalkClip& c = fragmentClipOf(w);
     if (c.count != 0 || c.mask != 0)
         return false;
@@ -140,7 +138,6 @@ bool keyOf(const FragmentWalk& w, const PrDrawList* list, FragmentPreparedKey* o
         .knockout = w.knockouts.last(),
         .tracks = w.tracks.last(),
         .extended = w.extended,
-        .revision = prDrawListRevision(list),
     };
     return true;
 }
@@ -152,7 +149,7 @@ bool sameKey(const FragmentPreparedKey& a, const FragmentPreparedKey& b) {
         prMemEquals(&a.clipRect, &b.clipRect, sizeof a.clipRect);
     return placed && prMemEquals(&a.surface, &b.surface, sizeof a.surface) && a.opacity == b.opacity &&
         a.composite == b.composite && a.blendMode == b.blendMode && a.knockout == b.knockout && a.tracks == b.tracks &&
-        a.extended == b.extended && a.revision == b.revision;
+        a.extended == b.extended;
 }
 
 // Returns true if the coverage of an instance with `flags` reads a record from the values at its `data`.
@@ -544,7 +541,6 @@ bool fragmentSourceTexture(FragmentWalk& w, const PrDrawSource& source, PrRect t
     float height = float(layer.y);
     FragmentKeptKey key{
         .list = prDrawListId(source.list),
-        .revision = prDrawListRevision(source.list),
         .area = area,
         .extent = layer,
         .precise = w.extended,
@@ -624,7 +620,7 @@ void fragmentEmbed(FragmentWalk& w, const PrDrawList* list) {
     if ((f->reference & PrDrawFragmentReferenceFlag_WalkEmbeds) == 0 && f->prepared.count != 0) {
         id = prDrawListId(list);
         entry = &f->prepared.data[KeyIndex::hashOf(id) & (f->prepared.count - 1)];
-        if ((entry->id == id && entry->never) || !keyOf(w, list, &key)) {
+        if ((entry->id == id && entry->never) || !keyOf(w, &key)) {
             entry = nullptr;
         } else if (entry->id == id && entry->build == f->build && !sameKey(entry->key, key)) {
             entry->never = true;

@@ -243,18 +243,13 @@ bool prDrawGroupResultArea(const PrDrawGroup* group, PrRect* area);
 // Written pixels land in the target's space wherever the list plays.
 bool prDrawListWritesPixels(const PrDrawList* list);
 
-// Returns true if the list is frozen and settled: what it draws depends on nothing but its commands and the textures
-// that it samples, and it is not about to be replaced, so a renderer may keep its rendering from one frame to the next
-// while the list's revision holds (prDrawListRevision). A list is not settled if it awaits an ask
-// (prDrawListAwaitedCount) or holds a group that draws into the host's texture (PrDrawGroup::layer), or if a list that
-// it plays, by an embed, as a source or as a mask, or a filter that it applies (prDrawFilterIsSettled) is not settled.
-// The list computes the answer when it is frozen.
+// Returns true if the list is frozen and settled: what it draws depends on nothing but its commands, and it is not
+// about to be replaced, so a renderer may keep its rendering from one frame to the next. A list is not settled if it
+// awaits an ask (prDrawListAwaitedCount), samples a texture that animates (PrTextureFlag_Animates) or holds a group
+// that draws into the host's texture (PrDrawGroup::layer), or if a list that it plays, by an embed, as a source or as a
+// mask, or a filter that it applies (prDrawFilterIsSettled) is not settled. The list computes the answer when it is
+// frozen.
 bool prDrawListIsSettled(const PrDrawList* list);
-
-// Returns a count of the changes to the textures that the list samples (PrTexture), directly or through a list that it
-// plays or a filter that it applies. It changes whenever any of them does, so a renderer that keeps a rendering of the
-// list records it, and renders the list again once it differs.
-uint64_t prDrawListRevision(const PrDrawList* list);
 
 // Returns a number that is unique to the list's current contents for the life of the process. It is a key for data
 // derived from what the list draws. It changes whenever the list changes.

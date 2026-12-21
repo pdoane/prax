@@ -38,7 +38,8 @@ struct DrawRecording {
     RawArray<PrDrawAwaited> awaited;         // each holds a reference to its source
 
     // True if the commands hold what keeps the list from being settled (prDrawListIsSettled), other than an awaited
-    // ask: a list or a filter that is not settled, or a group that draws into the host's texture.
+    // ask: a texture that animates, a list or a filter that is not settled, or a group that draws into the host's
+    // texture.
     bool unsettled;
 };
 

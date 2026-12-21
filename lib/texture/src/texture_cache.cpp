@@ -166,6 +166,7 @@ struct CacheHandle {
     PrTextureTimeline timeline;         // that timeline, as the last ask gave it
     PrTextureCacheState state;          // of the last answer
     PrTextureView view;                 // what the texture holds
+    PrTextureFlags flags;               // what the texture says of it
     const PrTextureSource* PR_NULLABLE holding;
     uint64_t lastAsked;                 // the value of `trims` at the last ask
     uint32_t at;                        // its position in the cache's `handles`
@@ -177,6 +178,7 @@ struct CacheUpdate {
     PrTexture* texture;
     PrGpuDevice* PR_NULLABLE device;
     PrTextureView view;
+    PrTextureFlags flags;
 };
 
 // A realization in flight: the chain that it reads, and the destination of its texels.
@@ -1539,11 +1541,12 @@ void refresh(CachePlayer& player, double time) {
 // Answers an ask for a source whose picture changes, on `timeline` or on the cache's own timeline: the region of the
 // picture that the source shows at the cache's time there. While that picture is being realized, the answer is the last
 // picture that the timeline was answered with whole. A picture that is not complete is answered as Partial. Writes the
-// source of the answer's region to `*picture`, with a reference for the caller, or null if the answer has no region.
-// Called with the lock held.
+// source of the answer's region to `*picture`, with a reference for the caller, or null if the answer has no region,
+// and to `*flags` whether the answer animates: whether the source said that it shows another picture at a later time,
+// or when it notifies. Called with the lock held.
 PrTextureCacheState play(TextureCache& c, const PrTextureSource* source, const PrTextureCacheAsk& ask,
         const PrTextureTimeline* PR_NULLABLE timeline, PrTextureView* out,
-        const PrTextureSource* PR_NULLABLE* PR_NONNULL picture) {
+        const PrTextureSource* PR_NULLABLE* PR_NONNULL picture, PrTextureFlags* flags) {
     CacheShow* show = showOf(c, source);
     CachePlayer* player = playerOf(c, *show, timeline != nullptr ? timeline->id : 0);
     touchPlayer(c, player);
@@ -1556,6 +1559,7 @@ PrTextureCacheState play(TextureCache& c, const PrTextureSource* source, const P
     if (player->next != kPrF64Infinity)
         player->deadline = prTextureTimelineHostTime(&on, player->next);
     listTimed(c, player, !prClockTimeIsNone(player->deadline));
+    *flags = player->next != kPrF64Infinity || player->notifies ? PrTextureFlag_Animates : 0;
 
     const PrTextureSource* current = player->current;
     const PrTextureSource* answered = current;
@@ -1622,7 +1626,7 @@ CacheHandle* handleOf(TextureCache& c, const PrTextureSource* source, const PrTe
     CacheHandle* handle = allocZeroed<CacheHandle>();
     PrTextureView empty{};
     *handle = CacheHandle{
-        .texture = prTextureCreate(nullptr, &empty),
+        .texture = prTextureCreate(nullptr, &empty, 0),
         .source = source,
         .ask = ask,
         .key = key,
@@ -1645,23 +1649,25 @@ bool sameView(const PrTextureView& a, const PrTextureView& b) {
         a.rect.top == b.rect.top && a.rect.right == b.rect.right && a.rect.bottom == b.rect.bottom;
 }
 
-// Makes the texture hold `view` of `holding`'s realization, once the caller has released the lock (applyUpdates). The
-// texture holds a reference to `holding`, so that the cache keeps the realization while anything holds the texture.
-void holdView(TextureCache& c, CacheHandle& h, const PrTextureView& view, const PrTextureSource* PR_NULLABLE holding,
-        RawArray<CacheUpdate>* updates) {
+// Makes the texture hold `view` of `holding`'s realization, with `flags`, once the caller has released the lock
+// (applyUpdates). The texture holds a reference to `holding`, so that the cache keeps the realization while anything
+// holds the texture.
+void holdView(TextureCache& c, CacheHandle& h, const PrTextureView& view, PrTextureFlags flags,
+        const PrTextureSource* PR_NULLABLE holding, RawArray<CacheUpdate>* updates) {
     if (holding != h.holding) {
         if (holding != nullptr)
             prTextureSourceRetain(holding);
         prTextureSourceRelease(h.holding);
         h.holding = holding;
     }
-    if (sameView(view, h.view))
+    if (sameView(view, h.view) && flags == h.flags)
         return;
     h.view = view;
+    h.flags = flags;
     prTextureRetain(h.texture);
     if (view.texture.id != 0)
         prGpuTextureRetain(c.desc.device, view.texture);
-    updates->push(CacheUpdate{.texture = h.texture, .device = c.desc.device, .view = view});
+    updates->push(CacheUpdate{.texture = h.texture, .device = c.desc.device, .view = view, .flags = flags});
 }
 
 // Answers the texture's ask again, and makes the texture hold the answer. Called with the lock held.
@@ -1671,6 +1677,7 @@ PrTextureCacheState reanswer(TextureCache& c, CacheHandle& h, RawArray<CacheUpda
     const PrTextureSource* source = h.source;
     PrTextureView view{};
     const PrTextureSource* holding = nullptr;
+    PrTextureFlags flags = 0;
     PrTextureCacheState state = PrTextureCacheState_Pending;
     bool notified = prTextureSourceNotifier(source) != nullptr;
     if (h.kind == CacheAskKind_Realize && prTextureSourceChanges(source) && notified && !previewServes(source, h.ask)) {
@@ -1678,10 +1685,10 @@ PrTextureCacheState reanswer(TextureCache& c, CacheHandle& h, RawArray<CacheUpda
         // that may not be readable yet. The ask shows what it shows at the start of a timeline that stays there. A
         // preview that has the detail, such as a thumbnail that arrived before the image, is read as a still source's.
         const PrTextureTimeline still{.id = kStillTimeline};
-        state = play(c, source, h.ask, &still, &view, &holding);
+        state = play(c, source, h.ask, &still, &view, &holding, &flags);
     } else if (h.kind == CacheAskKind_Play && prTextureSourceChanges(source) && !(notified && previewServes(source, h.ask))) {
         const PrTextureTimeline* timeline = h.timelineId != 0 ? &h.timeline : nullptr;
-        state = play(c, source, h.ask, timeline, &view, &holding);
+        state = play(c, source, h.ask, timeline, &view, &holding, &flags);
     } else {
         state = answer(c, source, h.ask, false, &view);
         if (state == PrTextureCacheState_Ready || state == PrTextureCacheState_Partial) {
@@ -1693,9 +1700,9 @@ PrTextureCacheState reanswer(TextureCache& c, CacheHandle& h, RawArray<CacheUpda
     if (state == PrTextureCacheState_Pending || state == PrTextureCacheState_Failed) {
         // A pending texture keeps what it held, as after a device moved, and a failed one holds nothing.
         if (state == PrTextureCacheState_Failed)
-            holdView(c, h, PrTextureView{}, nullptr, updates);
+            holdView(c, h, PrTextureView{}, 0, nullptr, updates);
     } else {
-        holdView(c, h, view, holding, updates);
+        holdView(c, h, view, flags, holding, updates);
     }
     prTextureSourceRelease(holding);
     return state;
@@ -1717,7 +1724,7 @@ void reanswerAll(TextureCache& c, RawArray<CacheUpdate>* updates) {
 // may call the cache.
 void applyUpdates(RawArray<CacheUpdate>* updates) {
     for (const CacheUpdate& update : *updates) {
-        prTextureSet(update.texture, update.device, &update.view);
+        prTextureSet(update.texture, update.device, &update.view, update.flags);
         if (update.view.texture.id != 0)
             prGpuTextureRelease(update.device, update.view.texture);
         prTextureRelease(update.texture);
@@ -1746,7 +1753,7 @@ void removeHandle(TextureCache& c, CacheHandle* h) {
 // holds its realization again once the cache answers it again. Called with the lock held.
 void emptyHandles(TextureCache& c, RawArray<CacheUpdate>* updates) {
     for (CacheHandle* h : c.handles) {
-        holdView(c, *h, PrTextureView{}, nullptr, updates);
+        holdView(c, *h, PrTextureView{}, 0, nullptr, updates);
         h->state = PrTextureCacheState_Pending;
     }
 }

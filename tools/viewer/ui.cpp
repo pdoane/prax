@@ -994,9 +994,9 @@ void uiPrepare(Ui* ui, PrGpuCommands* commands, PrUVec2 extent, PrPixelFormat fo
     for (const ShownImage& image : ui->images) {
         PrUVec2 size = prGpuTextureExtent(ui->device, image.texture);
         PrRect all{0, 0, float(size.x), float(size.y)};
-        // The list holds the texture that wraps the render.
+        // The list holds the texture that wraps the render, which animates as the render is drawn again.
         PrTextureView view = prTextureViewWhole(ui->device, image.texture, PrTextureAlpha_Premultiplied);
-        PrTexture* texture = prTextureCreate(ui->device, &view);
+        PrTexture* texture = prTextureCreate(ui->device, &view, PrTextureFlag_Animates);
         PrDrawSource source = prDrawSourceTexture(texture, all, 0);
         PrDrawSampling sampling = image.nearest ? PrDrawSampling_Nearest : PrDrawSampling_Linear;
         prDrawListPushClipRect(list, image.clip, PrDrawEdges_Aliased);

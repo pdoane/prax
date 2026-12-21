@@ -1840,7 +1840,7 @@ TEST_CASE("a texture of the device draws as a source, read in place, and again a
     prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{bgra, 8, PrUVec2{2, 1}});
 
     PrDrawList* list = prDrawListCreate();
-    PrTexture* drawn = harnessTexture(device, texture, PrTextureAlpha_None);
+    PrTexture* drawn = harnessTexture(device, texture, PrTextureAlpha_None, PrTextureFlag_Animates);
     PrDrawSource source = prDrawSourceTexture(drawn, PrRect{0, 0, 2, 1}, 0);
     PrDrawBrush brush = prDrawBrushImage(source, PrRect{0, 0, 4, 2}, PrDrawSampling_Nearest);
     prDrawListRect(list, PrRect{0, 0, 4, 2}, {.brush = &brush});
@@ -1852,7 +1852,6 @@ TEST_CASE("a texture of the device draws as a source, read in place, and again a
     // What the texture holds now draws in the next render.
     const uint8_t green[8] = {0, 255, 0, 255, 0, 255, 0, 255};
     prGpuTextureWrite(device, texture, PrIVec2{0, 0}, PrPixelView{green, 8, PrUVec2{2, 1}});
-    prTextureChanged(drawn);
     REQUIRE(prDrawRendererRenderPixels(renderer, list, t.pixels, t.format) == PrStatus_Ok);
     CHECK(pixel(t, 0, 0) == "0 255 0 255");
 
