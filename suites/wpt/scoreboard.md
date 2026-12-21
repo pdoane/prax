@@ -34,7 +34,7 @@
 | css/CSS2/cascade                 |       31/31 |         30/31 |   96.7% |
 | css/CSS2/cascade-import          |         8/8 |           8/8 |  100.0% |
 | css/CSS2/colors                  |       19/19 |         19/19 |  100.0% |
-| css/CSS2/css1                    |     164/164 |       156/164 |   95.1% |
+| css/CSS2/css1                    |     164/164 |       159/164 |   96.9% |
 | css/CSS2/css21-errata            |         9/9 |           3/9 |   33.3% |
 | css/CSS2/csswg-issues            |         3/3 |           2/3 |   66.6% |
 | css/CSS2/floats                  |     145/145 |       194/213 |   91.0% |
@@ -117,7 +117,7 @@
 | css/css-style-attr               |       16/16 |         14/16 |   87.5% |
 | css/css-syntax                   |       50/50 |       376/446 |   84.3% |
 | css/css-tables                   |     340/340 |      949/1113 |   85.2% |
-| css/css-text                     |   1877/1877 |     4910/7222 |   67.9% |
+| css/css-text                     |   1877/1877 |     4913/7222 |   68.0% |
 | css/css-text-decor               |     364/365 |     1404/1693 |   82.9% |
 | css/css-transforms               |     912/922 |     5578/6326 |   88.1% |
 | css/css-transitions              |     141/142 |     3197/3453 |   92.5% |
@@ -148,7 +148,7 @@
 | web-animations/interfaces        |       45/47 |       703/865 |   81.2% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32348/32504 | 179036/215482 |   83.0% |
+| **total**                        | 32348/32504 | 179042/215482 |   83.0% |
 
 ## dom
 

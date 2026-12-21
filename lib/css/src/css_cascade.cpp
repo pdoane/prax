@@ -2602,6 +2602,7 @@ bool appliesToFirst(CssPseudo pseudo, PrCssProperty property) {
     }
     switch (cssStyleSlot(property).group) {
         case CssStyleGroup_Font:
+        case CssStyleGroup_Text:
         case CssStyleGroup_Color:
         case CssStyleGroup_Background:
         case CssStyleGroup_Svg:
@@ -2835,6 +2836,9 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
                 run.count == 1 && cssValueIsKeyword(run.values, PrCssKeyword_MatchParent)) {
             CssValueNode matched = matchParent(input.parent, property);
             cssStyleAddValue(builder, CssValueRun{&matched, 1, nullptr});
+            // It computes with the parent's direction, in the font group.
+            if (context.readsFont != nullptr)
+                *context.readsFont = true;
             return;
         }
         cssStyleAddComputed(builder, property, run, context);
@@ -2861,7 +2865,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
         // the other groups, are relative to. Once computed, the root's font size and line height are also the bases of
         // its root-relative lengths: `rem` after `font-size`, and `rlh` after `line-height`
         // (css-values-4/#font-relative-lengths).
-        if (group != CssStyleGroup_Font)
+        if (group != CssStyleGroup_Font && group != CssStyleGroup_Text)
             continue;
         if (property == PrCssProperty_FontSize) {
             context.font =
@@ -2947,6 +2951,9 @@ const CssStyleValues* computeGroup(CssStyleBuilder* builder, CssCascadeScratch& 
         uint64_t(input.element->space == PrDomNamespace_MathMl) << 18 |
         uint64_t(root ? CssLegacyItems_None : input.parent->legacyItems) << 19);
     key.push(uint64_t(uintptr_t(inherited && !root ? input.parent->groups[group] : nullptr)));
+    // text-align: match-parent computes with the parent's direction, which is in its font group.
+    if (group == CssStyleGroup_Text && !root)
+        key.push(uint64_t(uintptr_t(input.parent->groups[CssStyleGroup_Font])));
     addBases(key, context.font);
     addBases(key, context.root);
     key.push(uint64_t(uintptr_t(custom)));
@@ -3117,19 +3124,26 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     bool readBefore = s.readsViewport;
     s.readsViewport = false;
     context.readsViewport = &s.readsViewport;
-    // The font group comes first, because the lengths of the other groups are relative to its size and line height, and
-    // so are the root's own root-relative lengths after them.
+    // The font group comes first, because the lengths of the other groups are measured in the font that it chooses, at
+    // its size, and so are the root's own root-relative lengths after them. The text group follows it with the line
+    // height, which the lengths after it are also relative to. A value of the text group or after it that is relative
+    // to the font reads the font group, which the style then cannot take from a parent that changed it.
     style->groups[CssStyleGroup_Font] = computeGroup(builder, s, CssStyleGroup_Font, input, context, style->custom);
     context.font.style = style;
     if (input.parent == nullptr)
         context.root.style = style;
-    // The typography group follows the font group, whose longhands the font shorthand declares with it, so that a
-    // shorthand that substitutes a variable is parsed once for both.
+    context.readsFont = readsFont;
+    style->groups[CssStyleGroup_Text] = computeGroup(builder, s, CssStyleGroup_Text, input, context, style->custom);
+    // A line height that the text group inherits whole is still of the element's own font size.
+    context.font.lh = cssLineHeightPx(cssComputedValue(style, PrCssProperty_LineHeight), context.font.em);
+    if (input.parent == nullptr)
+        context.root = context.font;
+    // The typography group follows the font and text groups, whose longhands the font shorthand declares with it, so
+    // that a shorthand that substitutes a variable is parsed once for all three.
     style->groups[CssStyleGroup_Typography] =
         computeGroup(builder, s, CssStyleGroup_Typography, input, context, style->custom);
     mapFlowRelative(s, style, readsFont);
     style->important = importantOf(s);
-    context.readsFont = readsFont;
     style->groups[CssStyleGroup_Color] = computeGroup(builder, s, CssStyleGroup_Color, input, context, style->custom);
     style->groups[CssStyleGroup_Decoration] =
         computeGroup(builder, s, CssStyleGroup_Decoration, input, context, style->custom);
@@ -3153,7 +3167,7 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     style->groups[CssStyleGroup_Fragmentation] =
         computeGroup(builder, s, CssStyleGroup_Fragmentation, input, context, style->custom);
     style->groups[CssStyleGroup_Scroll] = computeGroup(builder, s, CssStyleGroup_Scroll, input, context, style->custom);
-    static_assert(CssStyleGroup_Count == 18, "compute every group of a style");
+    static_assert(CssStyleGroup_Count == 19, "compute every group of a style");
     CssValueRun display = cssComputedValue(style, PrCssProperty_Display);
     bool single = display.count == 1 && display.values[0].kind == PrCssValueKind_Keyword;
     PrCssKeyword keyword = single ? cssValueKeyword(display.values) : PrCssKeyword_Count;

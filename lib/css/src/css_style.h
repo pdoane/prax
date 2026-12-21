@@ -395,7 +395,10 @@ struct CssStyleContext {
     PrColor parentColor;            // the parent's computed color, which `color: currentcolor` takes
     CssViewport viewport;
     bool* PR_NULLABLE readsViewport;   // set if a value resolves a length relative to the viewport's extent
-    bool* PR_NULLABLE readsFont;       // set if a value resolves a length relative to the element's font
+
+    // Set if a value depends on the font group: it resolves a length relative to the element's font, or it computes
+    // with the parent's direction.
+    bool* PR_NULLABLE readsFont;
 
     // Measures and records the metrics that ex, cap, ch and ic read, or null to take each metric's fallback.
     CssFontMetrics* PR_NULLABLE metrics;
