@@ -7312,15 +7312,17 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
     };
     if (!pseudoSame(kMarkerPseudo) || !pseudoSame(kBeforePseudo) || !pseudoSame(kFieldContentPseudo))
         return false;
+    // A text control's children are its default value, which its ::field-content shows, and they have no boxes.
+    bool childBoxes = box && !isTextField(element);
     DomFlatChildren children = domFlatChildren(element);
     while (PrDomNode* child = domFlatNext(children)) {
         PrDomElement* e = domElementFromNode(child);
         if (e != nullptr) {
-            if (!verifyElement(r, e, cached, box && !isTextField(element), rootFont, out, expected))
+            if (!verifyElement(r, e, cached, childBoxes, rootFont, out, expected))
                 return false;
         } else if (!domIsText(child)) {
             continue;
-        } else if (box && prRawStringView(&static_cast<PrDomCharacterData*>(child)->data).size != 0 &&
+        } else if (childBoxes && prRawStringView(&static_cast<PrDomCharacterData*>(child)->data).size != 0 &&
                 layoutNodeOf(r, child) == kPrLayoutNodeNone) {
             return differs(out, child, "the text node should generate a box and has none");
         }

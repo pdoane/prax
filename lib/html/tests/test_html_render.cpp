@@ -1886,6 +1886,15 @@ TEST_CASE("controls take a font of 10pt") {
     CHECK(page.fontStyle("p").size == 16.0f);
 }
 
+TEST_CASE("a textarea's text, its default value, has no box of its own, which a full recomputation agrees with") {
+    // The ::field-content shows the value (CssPseudo_FieldContent).
+    Page page("<textarea id=t>default</textarea>");
+    PrDomNode* text = prDomNodeFirstChild(prDomElementAsNode(byId(page, "t")));
+    REQUIRE(text != nullptr);
+    CHECK(prCssPresentationLayoutNode(page.presentation, text) == kPrLayoutNodeNone);
+    CHECK(verified(page.presentation));
+}
+
 TEST_CASE("a control rendered with its base appearance takes its colors and font from the page") {
     Page page("<!doctype html><style>body { color: rgb(0, 128, 0); font-size: 20px } .base { appearance: base }"
         "</style><input id=text class=base><button id=button class=base>x</button><input id=native>");
