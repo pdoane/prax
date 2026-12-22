@@ -1104,6 +1104,16 @@ TEST_CASE("an element's animation runs on the document's timeline, and settles i
         "running finished true finished onfinish true 100");
 }
 
+TEST_CASE("an event handler that is an object but not a function does nothing, and throws nothing") {
+    Fonts fonts;
+    CHECK(run(R"(<body><div id=d></div><script>
+        window.onerror = () => log('error');
+        d.onclick = { handleEvent() { log('called'); } };
+        d.click();
+        log('done');
+        </script>)", "https://example.test/", &fonts) == "done");
+}
+
 TEST_CASE("an animation whose play is pending while it is finished becomes ready in the next frame") {
     Fonts fonts;
     CHECK(run(R"(<body><div id=box></div><script>
