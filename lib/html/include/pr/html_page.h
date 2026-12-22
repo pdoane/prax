@@ -210,7 +210,8 @@ typedef struct PrHtmlHost {
         const PrDomElement* element, PrDomHostState wanted);
 
     // The agent whose event loop runs the page, and whose threads run its rendering. It must outlive the page. If null,
-    // a top-level page gets a new agent, and an iframe's page uses the agent of its parent.
+    // a top-level page gets a new agent. An iframe's page always uses the agent of its parent, whose rendering updates
+    // render the iframe's documents with the parent's.
     PrDomAgent* PR_NULLABLE agent;
 
     // The text font and shaper that the page renders its documents' text with (PrCssPresentationDesc). The shaper and
@@ -266,7 +267,8 @@ typedef struct PrHtmlHost {
     // dates read, by its system time (prHtmlWindowCurrentTime). It must outlive the page. If null, it is the agent's
     // (prDomAgentCreate), and a host that gives no agent gives a clock. A host that steps a clock of its own runs the
     // event loop deterministically, and gives a system time that also moves while a script runs, so that a script that
-    // waits on dates in a loop ends.
+    // waits on dates in a loop ends. An iframe's page always uses the clock of its parent, whose rendering updates time
+    // the iframe's documents with the parent's.
     const PrClock* PR_NULLABLE clock;
 
     // Which animation frames the event loop runs. An iframe's page uses the value from its own host.
@@ -276,10 +278,9 @@ typedef struct PrHtmlHost {
     // the User-Agent string of the fetcher. An iframe's host starts with the mode of its parent's host.
     PrHtmlNavigatorCompatibilityMode navigatorCompatibilityMode;
 
-    // Called at the end of each rendering update (html/#update-the-rendering). If set, the update first brings the
-    // document's presentation fully up to date, including layout, so that the host can check it
-    // (prCssPresentationVerify). This is the same work that a geometry read does. If null, nothing is called, and the
-    // update computes only styles.
+    // Called at the end of each rendering update that renders the page's document (html/#update-the-rendering), with
+    // its presentation settled for the frame, as a host that shows the document shows it. A host can check it then
+    // (prCssPresentationVerify). If null, nothing is called.
     void (*PR_NULLABLE rendered)(void* PR_NULLABLE context, PrHtmlPage* page);
 } PrHtmlHost;
 
@@ -399,6 +400,12 @@ bool prHtmlPageIsNavigating(const PrHtmlPage* page);
 // of its navigation's document (prHtmlPageNavigate).
 bool prHtmlPageIsFetching(const PrHtmlPage* page);
 
+// Returns true if the next rendering opportunity of the event loop of the page's top-level window would update the
+// rendering (html/#update-the-rendering): a document of its frame tree changed since the last update, or has an
+// animation, a frame request or other work for one, or its view has something to show. A host whose page answers false
+// shows the documents as they are.
+bool prHtmlPageRendersNext(const PrHtmlPage* page);
+
 // Returns the number of fetches that the page waits for (prHtmlPageIsFetching), counting its navigation's document as
 // one.
 uint32_t prHtmlPageFetchCount(const PrHtmlPage* page);
@@ -488,10 +495,6 @@ PrCssPresentation* PR_NULLABLE prHtmlPagePresentation(PrHtmlPage* page);
 // Brings a presentation up to date, as prCssPresentationUpdate does, together with what the browsing context draws in
 // its boxes: the content of the outermost svg elements of a page's presentation. Returns true if anything was laid out.
 bool prHtmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent);
-
-// Starts a job of the agent's layout thread for a presentation, as prCssPresentationStart does, with what the browsing
-// context draws in its boxes brought up to date first.
-void prHtmlPresentationStart(PrCssPresentation* presentation, PrLayoutVec extent);
 
 // Returns the time on the host's clock at which the Window's timeline starts (hr-time-3/#sec-time-origin). The
 // timeline's time, which the presentation's animations run on, is the milliseconds from this time.

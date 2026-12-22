@@ -102,6 +102,8 @@ struct Page {
     PrDomAgent* agent = nullptr;
     PrDomDocument* document = nullptr;
     PrCssPresentation* presentation = nullptr;
+    PrCssPresentationStats loaded{};  // the work counts of the first update, which lays the document out
+    PrCssPresentationStats updated{}; // the work counts of the last update that update() ran
 
     // `sheets` follow HTML's user agent sheets.
     explicit Page(PrStringView html, PrVec2 viewport = PrVec2{800, 600},
@@ -135,6 +137,8 @@ struct Page {
         };
         presentation = prCssPresentationCreate(&renderDesc);
         prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(viewport));
+        loaded = prCssPresentationStats(presentation);
+        prCssPresentationSettle(presentation);
     }
 
     ~Page() {
@@ -215,11 +219,14 @@ PrDomElement* byId(Page& page, const char* id) {
     return element;
 }
 
-// Updates the presentation. A case about incremental work checks it against a full recomputation (verified); the WPT
-// suites' --verify runs check every page's.
+// Updates the presentation as a frame does, which settles it: the animations pending before it are ready, at the
+// frame's time. Returns the work counts of the update before the settle. A case about incremental work checks it
+// against a full recomputation (verified); the WPT suites' --verify runs check every page's.
 PrCssPresentationStats update(Page& page) {
     prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-    return prCssPresentationStats(page.presentation);
+    page.updated = prCssPresentationStats(page.presentation);
+    prCssPresentationSettle(page.presentation);
+    return page.updated;
 }
 
 // Returns the resolved value of `property` of the element with `id`, or of its pseudo-element that `pseudoElement`
@@ -3340,7 +3347,7 @@ TEST_CASE("elements that match the same rules under the same inherited style tak
         "<div id=a class=card><p id=pa>a</p></div><div id=b class=card><p id=pb>b</p></div>");
     CHECK(verified(page.presentation));
     // The second card and its paragraph reuse the styles computed for the first card and its paragraph.
-    CHECK(prCssPresentationStats(page.presentation).elementsStyledCached >= 2);
+    CHECK(page.loaded.elementsStyledCached >= 2);
     CHECK(resolved(page, "pb", PrCssProperty_MarginTop) == "4px");
     CHECK(resolved(page, "pb", PrCssProperty_Color) == "rgb(0, 128, 0)");
 
@@ -4721,126 +4728,6 @@ TEST_CASE("a change to the siblings that make an element a scope's root restyles
     CHECK(px(page.box("p").width) != 10.0f);
 }
 
-TEST_CASE("a scroll set while the layout thread lays out applies as the presentation is waited for") {
-    Page page("<div style='height: 5000px'></div>");
-    prHtmlPresentationStart(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-    prCssPresentationSetScroll(page.presentation, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 100}));
-    prCssPresentationWait(page.presentation);
-    PrLayoutVec scroll = prLayoutNodeScroll(prCssPresentationTree(page.presentation), kPrLayoutNodeNone);
-    CHECK(prLayoutUnitToPx(scroll.y) == 100.0f);
-    prLayoutSceneRelease(prCssPresentationTakeScene(page.presentation));
-}
-
-TEST_CASE("the presentations of an agent's documents lay out in turn on the agent's one layout thread") {
-    Page page("<style>body { margin: 0 }</style><div id=a style='height: 10px'></div>");
-    PrDomDocument* other = prHtmlDomParserParseFromString(nullptr, "<div style='height: 20px'>other</div>",
-        PrHtmlDomParserSupportedType_TextHtml);
-    uint32_t sheetCount = 0;
-    const PrCssUserAgentSheet* sheets = prHtmlUserAgentSheets(&sheetCount);
-    PrCssPresentationDesc desc{
-        .document = other,
-        .font = page.defaultFont,
-        .shaper = page.shaper,
-        .agent = page.agent,
-        .userAgentSheets = sheets,
-        .userAgentSheetCount = sheetCount,
-    };
-    PrCssPresentation* presentation = prCssPresentationCreate(&desc);
-    Atomic<uint32_t> done{};
-    prDomAgentSetLayoutDone(page.agent, [](void* context) { static_cast<Atomic<uint32_t>*>(context)->fetchAdd(1); }, &done);
-    for (uint32_t frame = 0; frame < 10; ++frame) {
-        prDomElementSetAttribute(byId(page, "a"), "style", (frame % 2 == 0 ? "height: 30px" : "height: 10px"));
-        prHtmlPresentationStart(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-        // The other presentation waits for this one's job before it takes its changes in, as the two share the layout
-        // thread and its context.
-        prHtmlPresentationStart(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-        const PrLayoutScene* first = prCssPresentationTakeScene(page.presentation);
-        const PrLayoutScene* second = prCssPresentationTakeScene(presentation);
-        CHECK(first != nullptr);
-        CHECK(second != nullptr);
-        CHECK(first != second);
-        prLayoutSceneRelease(first);
-        prLayoutSceneRelease(second);
-        CHECK(page.bounds("a").bottom == (frame % 2 == 0 ? 30.0f : 10.0f));
-    }
-    CHECK(done.load() >= 10);
-    CHECK(verified(page.presentation));
-    CHECK(verified(presentation));
-    prDomAgentSetLayoutDone(page.agent, nullptr, nullptr);
-    prCssPresentationDestroy(presentation);
-    prDomDocumentRelease(other);
-}
-
-TEST_CASE("a job budget takes new content in in steps, and changes to the content taken in at once") {
-    Page page("<style>.hot { background-color: red }</style><div id=first>x</div><div id=list></div>");
-    PrDomNode* list = prDomElementAsNode(byId(page, "list"));
-    for (uint32_t i = 0; i < 1000; ++i) {
-        PrDomElement* item = nullptr;
-        REQUIRE(prDomElementCreate(page.document, "p", nullptr, &item) == PrStatus_Ok);
-        prDomNodeAppendChild(list, prDomElementAsNode(item));
-    }
-    Atomic<uint32_t> done{};
-    prDomAgentSetLayoutDone(page.agent, [](void* context) { static_cast<Atomic<uint32_t>*>(context)->fetchAdd(1); }, &done);
-    // The smallest budget takes in the fewest elements that a job takes.
-    prCssPresentationSetJobBudget(page.presentation, 1e-6);
-    auto job = [&] {
-        prHtmlPresentationStart(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-        prCssPresentationWait(page.presentation);
-        prLayoutSceneRelease(prCssPresentationTakeScene(page.presentation));
-        return prCssPresentationStats(page.presentation);
-    };
-    CHECK(job().elementsStyled < 1000);
-    CHECK(!prCssPresentationIsCurrent(page.presentation));
-
-    // A class on an element already taken in is in the next job, while new content still waits.
-    prDomElementSetAttribute(byId(page, "first"), "class", "hot");
-    job();
-    PrLayoutNode first = prCssPresentationLayoutNode(page.presentation, prDomElementAsNode(byId(page, "first")));
-    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
-    PrLayoutStyle record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, first));
-    PrLayoutDecorationStyle decoration = prLayoutDecorationStyleRecord(tree, record.groups[PrLayoutGroup_Decoration]);
-    CHECK(prColorFromColor16(decoration.background).r == 1.0f);
-    CHECK(!prCssPresentationIsCurrent(page.presentation));
-
-    // Jobs continue until the rest is in, and each tells the host that it is done.
-    uint32_t jobs = 2;
-    while (!prCssPresentationIsCurrent(page.presentation) && jobs < 1000) {
-        job();
-        ++jobs;
-    }
-    CHECK(prCssPresentationIsCurrent(page.presentation));
-    CHECK(jobs > 4);
-    CHECK(done.load() == jobs);
-    CHECK(verified(page.presentation));
-}
-
-TEST_CASE("a presentation lays out and records on its own thread while the document changes") {
-    Page page("<style>.big { height: 50px }</style><div id=outer><div id=a>a</div><div id=b>b</div></div>");
-    PrDrawList* list = prDrawListCreate();
-    for (uint32_t frame = 0; frame < 30; ++frame) {
-        prHtmlPresentationStart(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-        // The document changes while the layout thread lays out its previous state.
-        prDomElementSetAttribute(byId(page, "a"), "class", (frame % 2 == 0 ? "big" : ""));
-        if (frame % 5 == 0) {
-            PrDomElement* added = nullptr;
-            REQUIRE(prDomElementCreate(page.document, "p", nullptr, &added) == PrStatus_Ok);
-            prDomNodeAppendChild(prDomElementAsNode(byId(page, "outer")), prDomElementAsNode(added));
-        }
-        // The paragraphs added at frames 0, 5, 10... are taken out again two frames later.
-        if (frame % 5 == 2)
-            prDomNodeRemoveChild(prDomElementAsNode(byId(page, "outer")),
-                prDomNodeLastChild(prDomElementAsNode(byId(page, "outer"))));
-        const PrLayoutScene* scene = prCssPresentationTakeScene(page.presentation);
-        REQUIRE(scene != nullptr);
-        prDrawListClear(list);
-        prLayoutScenePlay(scene, list, nullptr);
-        prLayoutSceneRelease(scene);
-    }
-    CHECK(update(page).elementsStyled >= 1);
-    CHECK(verified(page.presentation));
-    prDrawListRelease(list);
-}
-
 TEST_CASE("a hit passes through a replaced element that takes no pointer to the box beneath it") {
     // The topmost box is the image's, which takes no pointer, so the hit is the link that holds it, as apple.com's
     // navigation draws its labels.
@@ -5040,21 +4927,22 @@ TEST_CASE("a restyle of whole subtrees divides its work among a pool's threads, 
     HostPool pool(4);
     Page parallel(html, PrVec2{800, 600}, withPool(pool));
     Page serial(html);
-    PrCssPresentationStats stats = prCssPresentationStats(parallel.presentation);
+    PrCssPresentationStats stats = parallel.loaded;
     CHECK(pool.widest > 1);
     CHECK(stats.elementsStyledAhead > 900);
-    CHECK(prCssPresentationStats(serial.presentation).elementsStyledAhead == 0);
+    CHECK(serial.loaded.elementsStyledAhead == 0);
     CHECK(verified(parallel.presentation));
-    CHECK(stats.elementsStyled == prCssPresentationStats(serial.presentation).elementsStyled);
+    CHECK(stats.elementsStyled == serial.loaded.elementsStyled);
 
     // A class on an ancestor that restyles its whole subtree: the rows, their inputs and their cells.
     Page* const pages[] = {&parallel, &serial};
-    for (Page* page : pages) {
-        prDomElementSetAttribute(byId(*page, "top"), "class", "dark");
-        stats = update(*page);
-        CHECK(stats.elementsStyled == 1000);
+    PrCssPresentationStats changed[2];
+    for (uint32_t i = 0; i < 2; ++i) {
+        prDomElementSetAttribute(byId(*pages[i], "top"), "class", "dark");
+        changed[i] = update(*pages[i]);
+        CHECK(changed[i].elementsStyled == 1000);
     }
-    CHECK(prCssPresentationStats(parallel.presentation).elementsStyledAhead == 1000);
+    CHECK(changed[0].elementsStyledAhead == 1000);
     CHECK(verified(parallel.presentation));
 }
 
@@ -5094,8 +4982,8 @@ TEST_CASE("a transition repaints, relayouts or composites as its property says, 
     frame(page, 0);
     CHECK(prCssPresentationIsAnimating(page.presentation));
     PrLayoutTreeStats stats = frame(page, 500);
-    CHECK(prCssPresentationStats(page.presentation).elementsStyled == 0);
-    CHECK(prCssPresentationStats(page.presentation).elementsAnimated == 1);
+    CHECK(page.updated.elementsStyled == 0);
+    CHECK(page.updated.elementsAnimated == 1);
     CHECK(stats.blocksLaidOut == 0);
     CHECK(stats.layersRecorded == 1);
     CHECK(prColorFromColor16(page.decoration("paint").background).r == doctest::Approx(0.5).epsilon(0.01));
@@ -5115,11 +5003,9 @@ TEST_CASE("a transition repaints, relayouts or composites as its property says, 
     frame(page, 2000);
     prDomElementSetAttribute(byId(page, "fade"), "class", "on");
     frame(page, 2000);
-    stats = frame(page, 2500);
-    CHECK(prCssPresentationStats(page.presentation).elementsStyled == 0);
-    CHECK(prCssPresentationStats(page.presentation).elementsAnimated == 0);
-    CHECK(stats.blocksLaidOut == 0);
-    CHECK(stats.layersRecorded == 0);
+    prCssPresentationSetTime(page.presentation, 2500);
+    CHECK_FALSE(prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600})));
+    prCssPresentationSettle(page.presentation);
     PrLayoutEffectStyle effects = page.effects("fade");
     CHECK(effects.layer);
     CHECK(effects.opacity == doctest::Approx(0.2));
@@ -5600,11 +5486,14 @@ TEST_CASE("a host that steps its own clock runs transitions frame by frame") {
     CHECK(width() == 100.0f);
     CHECK(prDomAgentNextTaskDelay(prHtmlPageAgent(page)) == -1);
 
-    // A change starts a transition, which wants a frame at each rendering opportunity until it ends.
+    // A change starts a transition, which wants a frame at each rendering opportunity until it ends. The frame that
+    // first renders it starts it.
     prDomElementSetAttribute(a, "class", "wide");
     CHECK(width() == 100.0f);
     CHECK(prDomAgentNextTaskDelay(prHtmlPageAgent(page)) >= 0);
-    clock.now = 520;
+    clock.now = 40;
+    runDue(page);
+    clock.now = 540;
     runDue(page);
     CHECK(width() == doctest::Approx(200).epsilon(0.01));
     clock.now = 1100;
@@ -5642,9 +5531,12 @@ TEST_CASE("a box-shadow transition moves offsets past zero and blends the shadow
     };
     clock.now = 20;
     runDue(page);
+    // The frame that first renders the transition starts it.
     prDomElementSetAttribute(a, "class", "moved");
     shadow();
-    clock.now = 770;
+    clock.now = 40;
+    runDue(page);
+    clock.now = 790;
     runDue(page);
     // Three quarters of the way: the offsets and the spread have crossed zero, and the colors blend in sRGB.
     PrLayoutShadow at = shadow();
@@ -5880,46 +5772,14 @@ TEST_CASE("geometry reads lay out what changed, and a scroll's events fire at th
     // The root element's scrolling is the viewport's, which the window measures too.
     PrDomElement* root = prCssDocumentScrollingElement(document);
     CHECK(root == prDomDocumentElement(document));
-    // The queries laid the document out on this thread, and no job's scene records it yet. A scroll needs no job, since
-    // no scene holds an offset. The host takes the document's own offsets for its compositor, each container once, and
-    // not the offsets that it set itself.
+    // A query lays the document out at the page's layout extent. The window's scroll and the host's set the same
+    // offset.
     PrCssPresentation* presentation = prHtmlPagePresentation(page);
     prHtmlPageSetViewport(page, PrVec2{200, 100});
     prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{200, 100}));
-    CHECK_FALSE(prCssPresentationIsCurrent(presentation));
-    auto job = [&] {
-        prHtmlPresentationStart(presentation, prLayoutVecFromPx(PrVec2{200, 100}));
-        prCssPresentationWait(presentation);
-        prLayoutSceneRelease(prCssPresentationTakeScene(presentation));
-    };
-    job();
-    CHECK(prCssPresentationIsCurrent(presentation));
-    // A query that lays out nothing new leaves the scene current. One that lays out a change leaves it behind until a
-    // job records it.
-    prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{200, 100}));
-    CHECK(prCssPresentationIsCurrent(presentation));
-    prDomElementSetAttribute(byId("end"), "style", "height: 1200px");
-    CHECK(prCssElementGetBoundingClientRect(byId("end")).height == 1200.0);
-    CHECK_FALSE(prCssPresentationIsCurrent(presentation));
-    job();
-    CHECK(prCssPresentationIsCurrent(presentation));
-    prDomElementSetAttribute(byId("end"), "style", "height: 1000px");
-    job();
-    CHECK(prCssPresentationIsCurrent(presentation));
-    PrLayoutSceneScroll taken[2]{};
-    CHECK(prCssPresentationTakeScrolls(presentation, taken, 2) == 1);
-    CHECK(taken[0].node != kPrLayoutNodeNone);
     PrCssScrollToOptions to{.hasTop = true, .top = 50};
     prHtmlWindowScroll(window, &to);
-    to.top = 100;
-    prHtmlWindowScroll(window, &to);
-    CHECK(prCssPresentationIsCurrent(presentation));
-    REQUIRE(prCssPresentationTakeScrolls(presentation, taken, 2) == 1);
-    CHECK(taken[0].node == kPrLayoutNodeNone);
-    CHECK(taken[0].offset == prLayoutVecFromPx(PrVec2{0, 100}));
-    CHECK(prCssPresentationTakeScrolls(presentation, taken, 2) == 0);
-    prCssPresentationSetScroll(presentation, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 60}));
-    CHECK(prCssPresentationTakeScrolls(presentation, taken, 2) == 0);
+    CHECK(prHtmlWindowScrollY(window) == 50.0);
     prCssPresentationSetScroll(presentation, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 100}));
     CHECK(prHtmlWindowScrollY(window) == 100.0);
     CHECK(prCssElementScrollTop(root) == 100.0);
@@ -6578,11 +6438,12 @@ TEST_CASE("text that a streamed load appends to a text node reaches the presenta
     prHtmlPageDestroy(page);
 }
 
-TEST_CASE("a load restyles on one thread, and a change once the load is in divides its subtrees among a pool's threads") {
+TEST_CASE("a load's rendering updates restyle on one thread, and a change once the load is in divides its subtrees among a pool's threads") {
     Page fonts("");
     HostPool pool(4);
     PrDomAgentOptions options = withPool(pool);
     PrDomAgent* agent = prDomAgentCreate(manualClock(), &options);
+    // The clock stands still, so that no rendering update comes due and restyles what the test measures.
     PrHtmlHost host = prHtmlHostDefault(manualClock());
     host.font = fonts.defaultFont;
     host.shaper = fonts.shaper;
@@ -6599,30 +6460,37 @@ TEST_CASE("a load restyles on one thread, and a change once the load is in divid
         many.append("<p>paragraph</p>");
     prHtmlPageAppendLoad(page, many);
     runDue(page);
-    prHtmlPresentationStart(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-    prCssPresentationWait(presentation);
+    prHtmlPageSetViewport(page, PrVec2{800, 600});
+    prCssPresentationSettle(presentation);
 
-    // A sheet that arrives as the document loads restyles every element, on this thread alone.
+    // A sheet that arrives as the document loads restyles every element. The rendering update's restyle is the load's
+    // background work, on this thread alone.
     prHtmlPageAppendLoad(page, "<style>p { margin: 0 }</style><p>last</p>");
     runDue(page);
-    prHtmlPresentationStart(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-    prCssPresentationWait(presentation);
+    prCssPresentationSettle(presentation);
     CHECK(prCssPresentationStats(presentation).elementsStyled > 2000);
     CHECK(prCssPresentationStats(presentation).elementsStyledAhead == 0);
     CHECK(pool.loops == 0);
 
-    // Once the document is in, a change that restyles a whole subtree is someone's to wait for.
+    // A read waits for its restyle, which goes wide even as the document loads.
+    prHtmlPageAppendLoad(page, "<style>p { margin: 1px }</style>");
+    runDue(page);
+    prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
+    CHECK(prCssPresentationStats(presentation).elementsStyledAhead > 2000);
+    uint32_t loops = pool.loops;
+    CHECK(loops != 0);
+
+    // Once the document is in, a rendering update's restyle of a whole subtree goes wide.
     prHtmlPageEndLoad(page);
     runDue(page);
     REQUIRE(prHtmlDocumentReadyState(document) == PrHtmlDocumentReadyState_Complete);
-    prHtmlPresentationStart(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-    prCssPresentationWait(presentation);
+    prCssPresentationSettle(presentation);
     PrDomElement* body = prDomDocumentBody(document);
     REQUIRE(body != nullptr);
     prDomElementSetAttribute(body, "class", "dark");
-    prHtmlPresentationStart(presentation, prLayoutVecFromPx(PrVec2{800, 600}));
-    prCssPresentationWait(presentation);
+    prCssPresentationSettle(presentation);
     CHECK(prCssPresentationStats(presentation).elementsStyledAhead > 2000);
+    CHECK(pool.loops > loops);
     CHECK(pool.widest > 1);
     CHECK(verified(presentation));
     prHtmlPageDestroy(page);

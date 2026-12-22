@@ -203,8 +203,7 @@ DOCS = os.path.join(common.ROOT, "third_party", "docs")
 
 
 def long_doc_options(parser):
-    parser.add_argument("--job-budget", help="the harness's option, to compare configurations")
-    parser.add_argument("--restyle-threads", help="the same")
+    parser.add_argument("--restyle-threads", help="the harness's option, to compare configurations")
     parser.add_argument("documents", nargs="*", help="documents under third_party/docs by name; all by default")
 
 
@@ -217,9 +216,8 @@ def long_doc(args):
     if not documents:
         sys.exit("no documents under third_party/docs; run ./dev.sh fetch docs")
     options = []
-    for flag, value in [("--job-budget", args.job_budget), ("--restyle-threads", args.restyle_threads)]:
-        if value is not None:
-            options += [flag, value]
+    if args.restyle_threads is not None:
+        options += ["--restyle-threads", args.restyle_threads]
     rows = []
     for document in documents:
         name = os.path.splitext(os.path.basename(document))[0]

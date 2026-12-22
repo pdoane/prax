@@ -1,14 +1,16 @@
 // HTML views: a top-level browsing context's document on a host's screen.
 //
-// A view is how a host presents a browsing context. The view owns the steps between the event loop and the screen. It
-// sizes the viewport, which the window's media environment and the document's layout follow. It brings the rendering
-// through the pipeline of the context's agent, and commits each scene that the agent's layout thread records, with the
-// composited animations, to a compositor (pr/layout_compositor.h). It passes the scroll offsets that the compositor
-// applied back to the document. It routes the host's input to the document's elements.
+// A view is how a host presents a top-level browsing context. The view owns the steps between the event loop and the
+// screen. It sizes the viewport, which the window's media environment and the document's layout follow. It takes part
+// in each rendering update that the window's event loop runs (html/#update-the-rendering): as the update starts, it
+// passes the scroll offsets that the compositor applied back to the documents and hovers what the pointer is over, and
+// once the update has settled the documents, it records the window's document and those of its frames and commits them
+// to a compositor (pr/layout_compositor.h) as one frame, with their composited animations. A frame of the compositor
+// therefore shows the documents only as a rendering update left them. The view routes the host's input to the
+// documents' elements.
 //
-// A host calls a view on the agent's thread: as each of the host's frames starts, as the event loop's tasks run, and as
-// the agent's layout thread finishes its jobs (prDomAgentSetLayoutDone). The host owns the threads: the agent's, and
-// the one that makes the compositor's frames, which may be the same.
+// A host calls a view on the agent's thread, between the event loop's tasks. The host owns the threads: the agent's,
+// and the one that makes the compositor's frames, which may be the same.
 //
 // What the view shows, the host shows through the compositor, whose frames hold the documents' scenes. A user's wheel
 // scrolls in the compositor at once, unless the compositor says that the wheel waits for the document
@@ -37,20 +39,25 @@ extern "C" {
 // The presentation of a browsing context's document.
 typedef struct PrHtmlView PrHtmlView;
 
-// The result of an update.
-typedef struct PrHtmlViewUpdate {
-    bool committed;                 // true if a scene was committed to the compositor
-    bool started;                   // true if a job started on the agent's layout thread
-    bool busy;                      // true if a job is running on the agent's layout thread after the update
-    bool current;                   // true if the last scene shows every change, and no job runs or needs to start
-    PrVec2 extent;                  // the viewport now, which a job started by this update lays out in
-    PrLayoutTreeStats layout;       // if committed, the statistics of the job that recorded the scene
-    PrCssPresentationStats style;   // if started, the statistics of bringing the job's styles and boxes up to date
-} PrHtmlViewUpdate;
+// What a frame of the view held, and what it cost, in milliseconds of the agent's clock (prDomAgentClock).
+typedef struct PrHtmlViewFrameStats {
+    PrVec2 extent;                      // the viewport that the window's document was laid out in
+    double millis;                      // the frame's rendering update, from its start to the commit
+    double presentMillis;               // recording the documents and committing them
+    uint32_t documents;                 // the documents committed: the window's and those of its frames
+    bool laidOut;                       // the window's document was laid out again since the last frame
+    PrLayoutTreeStats layout;           // the window's document's last layout, and the frame's paint
+    PrCssPresentationStats style;       // the window's document's updates since the last frame
+    PrCssPresentationStats framesStyle; // the same, summed over the documents of the window's frames
+} PrHtmlViewFrameStats;
+
+// Called on the agent's thread with each frame that the view commits.
+typedef void (*PrHtmlViewPresentedFn)(void* PR_NULLABLE context, const PrHtmlViewFrameStats* frame);
 
 // Parameters for creating a view.
 typedef struct PrHtmlViewDesc {
-    // The browsing context to present, which must outlive the view. Its host gives it a text font and a shaper.
+    // The top-level browsing context to present, which must outlive the view. Its host gives it a text font and a
+    // shaper. A context has one view at most.
     PrHtmlPage* page;
 
     // The compositor that presents the scenes, which must outlive the view.
@@ -62,17 +69,18 @@ typedef struct PrHtmlViewDesc {
     // the frames' documents are embedded by their own ids, which the view takes from their pages.
     uint64_t embed;
 
-    // The approximate duration of each job of the layout thread, in milliseconds, or 0 for no limit. The presentation
-    // interprets it as prCssPresentationSetJobBudget describes.
-    double jobBudget;
+    // Told of each frame that the view commits, if not null. This is for a host that reports what the frames cost.
+    PrHtmlViewPresentedFn PR_NULLABLE presented;
+    void* PR_NULLABLE presentedContext;
 } PrHtmlViewDesc;
 
 // Creates a view of the browsing context's documents, in the page's viewport (prHtmlPageSetViewport). The view follows
-// the page from one document to the next. The view adds an update to the page's agent (prDomAgentAddUpdate), so that
-// each run of the agent's tasks (prDomAgentRun) brings the rendering to the compositor (prHtmlViewUpdate).
+// the page from one document to the next, and takes part in each rendering update of the page's window, which the
+// agent's event loop runs (prDomAgentRun). A change of how the view shows the documents, input that it applies as an
+// update starts, and offsets that its compositor scrolled to each ask the event loop for an update.
 PrHtmlView* prHtmlViewCreate(const PrHtmlViewDesc* desc);
 
-// Waits for the agent's layout thread, and frees the view.
+// Frees the view. The compositor shows nothing more of its documents.
 void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view);
 
 // Sets the viewport's extent in CSS pixels. The window's media queries see it, and the document is laid out in it.
@@ -89,13 +97,6 @@ void prHtmlViewSetZoom(PrHtmlView* view, float zoom);
 // it at.
 void prHtmlViewSetDisplay(PrHtmlView* view, const PrAppDisplay* display);
 void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* preferences);
-
-// Advances the view's rendering without waiting. The scroll offsets that the compositor applied are passed to the
-// document immediately. The rest of the update is skipped if the document is render-blocked or the agent's layout
-// thread is running a job. Otherwise, the scene of the view's last job is committed to the compositor with the
-// composited animations. A pointer move that waited for the job hovers the element under the pointer. A new job starts
-// if the document, its scroll offsets or the viewport changed since the last job.
-PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view);
 
 // Sets the window whose application's clipboard a text control's cut, copy and paste use, which must outlive the view.
 // With none, they do nothing. A paste reads the clipboard, and the view handles the text as a Paste event once the read
@@ -115,19 +116,17 @@ void prHtmlViewSetMarking(PrHtmlView* view, PrLayoutMarking marking);
 // (prHtmlViewPostFrame). A caret that no time reaches is steady.
 void prHtmlViewSetTime(PrHtmlView* view, PrClockTime time);
 
-// Waits for the agent's layout thread to finish its jobs.
-void prHtmlViewWait(PrHtmlView* view);
-
-// Brings the rendering to the compositor now, on the caller's thread, for a host that makes a frame when it chooses, as
-// a test runner's screenshot does: updates the view and waits for the agent's layout thread until the compositor holds
-// the scenes of the documents as they now are, with their composited animations. A frame that the compositor then makes
+// Runs now, on the caller's thread, the rendering update that the window's event loop would run at its next rendering
+// opportunity, if it would run one, for a host that makes a frame when it chooses, as a test runner's screenshot does.
+// The compositor then holds the documents as they now are, with their composited animations, and a frame that it makes
 // shows them. Commits nothing while the document is render-blocked.
 void prHtmlViewFlush(PrHtmlView* view);
 
-// Brings the document up to date on the caller's thread, for a host that reads its layout or flushes it to the
-// compositor (prHtmlViewFlush): its styles and layout, and a text control's caret and selection. Computing a style
-// starts the fetches that it names. A host runs what those fetches deliver, and repeats this until they deliver
-// nothing, so that it records the document once.
+// Brings the window's document up to date on the caller's thread, for a host that reads its layout or paints its pages:
+// its styles and layout, and a text control's caret and selection. A paged view's pages come from this alone, so it
+// also settles the document as a frame would (prCssPresentationSettle). Computing a style starts the fetches that it
+// names. A host runs what those fetches deliver, and repeats this until they deliver nothing, so that it shows the
+// document once.
 void prHtmlViewPrepare(PrHtmlView* view);
 
 // Sets whether the view lays its document out as pages for print (css-page-3), or continuously if `initial` is null. A
@@ -163,17 +162,16 @@ void prHtmlViewPaintPage(PrHtmlView* view, uint32_t index, PrDrawList* list);
 bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWriterWriteFn write, void* PR_NULLABLE context);
 
 // Returns what the view reports to the window, in viewport px, which a host places (prAppOutputPlaced). The cursor is
-// what the document under the pointer shows there (css-ui-4/#cursor). The view finds it again at each hover, and after
-// a commit of a scene, at most every so often while scenes follow each other and always after the last of them. It
-// reads the cursor property of the element hit, in the innermost document under the pointer. The view shows no cursor
-// images, so the cursor is the keyword that ends the property's value. The value auto shows the text cursor over an
-// editable element, and over text that the user can select: text that user-select does not exclude, outside any widget
-// other than a text control. Auto shows the arrow anywhere else. The cursor is the arrow until the pointer has been
-// over the view.
+// what the document under the pointer shows there (css-ui-4/#cursor). The view finds it again at each hover, and at
+// each frame that it commits. It reads the cursor property of the element hit, in the innermost document under the
+// pointer. The view shows no cursor images, so the cursor is the keyword that ends the property's value. The value auto
+// shows the text cursor over an editable element, and over text that the user can select: text that user-select does
+// not exclude, outside any widget other than a text control. Auto shows the arrow anywhere else. The cursor is the
+// arrow until the pointer has been over the view.
 //
-// The text input is where a focused text control's caret stands in the last layout. The view is settling while the
-// compositor lacks the scene of a document as it now is: while a change waits for a job, a job runs on the agent's
-// layout thread, or a document's rendering is blocked.
+// The text input is where a focused text control's caret stands in the last frame. The view is settling while the
+// compositor lacks the scene of a document as it now is: while a change waits for a rendering update or a frame, or a
+// document's rendering is blocked.
 PrAppOutput prHtmlViewOutput(const PrHtmlView* view);
 
 // What the document did with an event.
@@ -194,11 +192,11 @@ typedef uint8_t PrHtmlViewEventResult;
 // frame. What keys and the wheel scroll that a frame's document cannot take passes on to the containers around the
 // frame.
 //
-// The pointer follows pointerevents4/#mouse-event-order. A move hovers the element under the pointer no later than the
-// next update, and an update hovers once for all the moves since the previous one. A scroll by the compositor also
-// hovers the element that comes under a pointer that has not moved. A press makes the element under the pointer active
-// and fires mousedown at it. A release fires mouseup, and then, if the primary button was pressed, fires click at the
-// nearest element that contained both the press and the release.
+// The pointer follows pointerevents4/#mouse-event-order. A move hovers the element under the pointer as the next
+// rendering update starts, once for all the moves since the previous update. A scroll by the compositor also hovers the
+// element that comes under a pointer that has not moved. A press makes the element under the pointer active and fires
+// mousedown at it. A release fires mouseup, and then, if the primary button was pressed, fires click at the nearest
+// element that contained both the press and the release.
 //
 // Keys follow uievents/#events-keyboard-event-order, at the focused element, or else the body or the document element.
 // A keydown that no listener cancels runs the key's default action: Enter activates a focused link or button, Space
@@ -219,6 +217,12 @@ typedef uint8_t PrHtmlViewEventResult;
 // The events that the view fires are trusted, and carry the time of the event that fires them, which is on the clock
 // that the page's windows run on (PrHtmlHost::clock).
 PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event);
+
+// Maps `point`, in the viewport of `window`, which is the view's window or the window of a frame that the view
+// presents, to the view's viewport, through the content box of each frame's iframe and whatever transforms it is under,
+// as the view's hit test reaches into frames. A host gives a frame's input to the view at the point that this returns.
+// Returns false if a frame's iframe has no box, or a projection puts the point behind the eye.
+bool prHtmlViewMapFromWindow(PrHtmlView* view, PrHtmlWindow* window, PrVec2 point, PrVec2* out);
 
 // Resolves the offset and layer coordinates of a MouseEvent that a view dispatches (PrDomMousePlace), against its
 // current target and the layout of the target's document, and records them in the event. A binding calls this on the

@@ -7,9 +7,9 @@ and compositing in [layout.md](layout.md), and which thread reads the DOM in [do
 
 ## Forces
 
-1. **Script is slow, so the page's thread is precious.** lib/js is an interpreter, several times slower than a JIT,
-   and nothing in the engine closes that gap. What the engine can do is keep everything that is not script off the
-   page's thread or, if someone waits for that work on the page's thread, spread it across cores.
+1. **No frame contradicts the document.** A frame shows the document as one rendering update left it: its styles,
+   layout, scroll offsets and animations settled together, and every document of a browsing context's tree as of the
+   same update. A frame that showed one step and not the next, even for one frame, would be a wrong frame.
 2. **Mutation is the common case.** Pages change classes, attributes, inline style and subtrees all the time. Every
    stage caches what it computed and recomputes only what a change reaches, so the cost of a change depends on what it
    reaches, not on what the document holds.
@@ -27,46 +27,52 @@ and compositing in [layout.md](layout.md), and which thread reads the DOM in [do
 
 ## Threads and their roles
 
-- **The page's thread** belongs to its agent. It parses, runs script, owns the DOM and CSSOM, and computes styles. The
-  cascade reads the DOM directly, with no mirror of it, and `getComputedStyle` answers without crossing threads.
-- **The layout side** is a role, not a thread: one thread at a time holds a presentation's layout tree. The agent's
-  layout thread holds the tree while it lays out a job and records its scene. A synchronous read takes the tree on the
-  page's thread once that job is done. Restyling reads nothing from the tree. It queues the changes to the boxes, and
-  the tree takes the queue when its holder starts a job, so the page's thread styles the next job while the layout
-  thread lays out the previous one.
-- **One pipeline per agent.** The threads belong to the agent (`PrDomAgent`), not to a document. Every document of the
-  agent, including iframes, lays out in turn on the agent's single layout thread and restyles wide on its single pool,
-  so the number of threads does not grow with the number of documents. A host presents a top-level browsing context
-  through a view (`pr/html_view.h`), which runs the steps between the event loop and the compositor.
-- **The compositor** plays the last scene committed to it, scrolls it as a user does, and runs the animations of
-  opacity and transform, on its own thread or in a host's frame, without the page's thread.
-- **Going wide.** A restyle of whole subtrees divides them among threads while the page's thread waits, if someone is
-  waiting for the restyle: a synchronous read, or a change after all of the document's content has been taken in. A
-  load's restyles stay on the page's thread.
+- **The page's thread** belongs to its agent (`PrDomAgent`). It parses, runs script, owns the DOM and CSSOM, and runs
+  the rendering updates: style, layout and recording. Script and rendering take turns on it, so a synchronous read
+  reads the presentation directly, with no other thread to wait for, and a rendering update sees the document that the
+  last task left. The cascade reads the DOM directly, with no mirror of it.
+- **One rendering update per top-level browsing context.** The event loop runs a single rendering update for a
+  top-level window and every iframe in its tree, which run none of their own. It runs each step for every document
+  before the next step, in the iframes' tree order, so a parent's layout sizes each iframe's viewport before the iframe
+  lays out in the same update. Every frame of an agent shares its thread and its pool.
+- **Settling.** Before it records, an update settles each document: it lays out, makes the animations that wait for
+  their first frame ready at the update's time, and lays out again what that changed. It settles again after the
+  ResizeObserver callbacks, and after the focus fix-up, whose events run script, in every document. No script runs
+  after that, so what a frame shows is what the document says at that time.
+- **One commit per update.** A host presents a top-level browsing context through a view (`pr/html_view.h`), the
+  update's first and last steps. At the update's start it takes the offsets that the compositor scrolled to and the
+  pointer's hover; at its end it records every document's scene and commits them to the compositor in one commit, with
+  the document's own scroll offsets and the embeds that left the tree, so the compositor never shows the documents of
+  two updates together.
+- **The compositor** plays the last frame committed to it, scrolls it as a user does, and runs the animations of
+  opacity and transform, on its own thread or in a host's frame, without the page's thread. It keeps scrolling and
+  animating while a long task or update holds the page's thread.
+- **Going wide.** A restyle of whole subtrees divides them among the agent's pool while the page's thread waits, if
+  someone is waiting for the restyle: a synchronous read, the user's input, or a rendering update after all of the
+  document's content has been taken in. The restyles of a load's rendering updates stay on the page's thread.
 
-Style runs on the page's thread, and the box tree is where the threads meet. The alternative would keep a mirror of the
-DOM's style-relevant state on the layout side and restyle there, alongside script, at the cost of the mirror, a log of
-every mutation and a round trip for `getComputedStyle`. That machinery is worth its cost only if restyling is a
-meaningful share of a page's script-thread time after restyling goes wide. The rule sets, invalidation, styles and
-boxes are the same either way, so the alternative would change who owns the cascade, not how it works.
+Style and layout run on the page's thread, between tasks. The alternative, a layout thread that lays out the last
+update's styles while the page's thread runs the next task, overlaps layout with script, but each synchronous read then
+waits for the layout thread, and what layout drives, such as its observers, settles a frame late, which shows a frame
+that contradicts the document. The compositor's thread already keeps scrolling responsive while the page's thread is
+busy, which is what the overlap was for.
 
 ## A change, a read, a load
 
 - **A change** marks what it reaches, as the rule set's invalidations say. The next rendering update restyles the
   marked elements and whatever their changes reach, and queues the boxes that changed. An element restyled only
   because its parent's style changed keeps the rules that it matched last, which the invalidations say still hold, and
-  matches no selectors. The presentation's check against a full recomputation matches every element. The next job lays
+  matches no selectors. The presentation's check against a full recomputation matches every element. The update lays
   out the boxes that changed and their ancestors, reusing every fragment it can, and records again only the recordings
   whose fragments or inputs changed. A change to a paint-only value lays out nothing, and a change to a layer's effects
   records nothing.
 - **A style read** restyles what is pending and answers without laying out, except for the used sizes that a layout
-  decides. **A geometry read** brings the layout tree up to date, waiting for the layout thread if it holds the tree,
-  and finds the node's boxes where layout placed them, at a cost proportional to the node's depth.
+  decides. **A geometry read** brings the layout tree up to date and finds the node's boxes where layout placed them, at
+  a cost proportional to the node's depth.
 - **A load** displays progressively. Its source streams in, and the parser runs in tasks, one slice at a time, so the
   event loop reaches rendering updates between them. Sheets in the head hold back the first rendering until they load.
   A sheet that arrives later restyles what its rules reach. New content needs its own style and little else, and
-  appended content reuses every earlier fragment. With a job budget, the presentation takes in new content in jobs sized
-  to the budget, so that a change that a user makes meanwhile waits for one short job at most.
+  appended content reuses every earlier fragment.
 
 ## The display and the user's preferences
 

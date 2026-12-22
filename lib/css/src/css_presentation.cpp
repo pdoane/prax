@@ -3897,13 +3897,7 @@ void dropPendingBoxes(PrCssPresentation* r, const PrDomElement* element) {
     domFlatWalkReset(walk);
 }
 
-// Returns true if the agent's layout worker is running a job, and so holds the tree.
-bool workerHolds(const PrCssPresentation* r) {
-    return r->agent->worker != nullptr && prLayoutWorkerIsBusy(r->agent->worker);
-}
-
-// Removes an entry's box from the presentation's layout tree, to be erased at the next update. While the worker holds
-// the tree, the nodes that the box presents are forgotten once the worker is done.
+// Removes an entry's box from the presentation's layout tree, to be erased at the next update.
 void eraseBox(PrCssPresentation* r, uint32_t at) {
     PrLayoutNode box = r->entries.data[at].layoutNode;
     r->entries.data[at].boxed = false;
@@ -3916,18 +3910,8 @@ void eraseBox(PrCssPresentation* r, uint32_t at) {
     }
     r->entries.data[at].layoutNode = kPrLayoutNodeNone;
     r->erasing.push(box);
-    if (workerHolds(r))
-        r->unmapping.push(box);
-    else
-        unmap(r, box);
+    unmap(r, box);
 }
-
-// The source of a scroll of the tree.
-enum {
-    CssPresentationScrollBy_Host,            // the host, applying what its compositor already shows
-    CssPresentationScrollBy_Document,        // the document, whose offsets the host takes for its compositor
-};
-typedef uint8_t CssPresentationScrollBy;
 
 // Queues the scroll and scrollend events of the scroll container of layout `node`, or of the document for
 // kPrLayoutNodeNone, for the next rendering update. A container is queued once.
@@ -3947,8 +3931,9 @@ void queueScrolled(PrCssPresentation* r, PrLayoutNode node) {
     r->scrolled.push(target);
 }
 
-// Scrolls the tree, which the presentation owns, in the same way as cssPresentationScrollTo, on behalf of `by`.
-void scrollTree(PrCssPresentation* r, PrLayoutNode node, PrLayoutVec offset, CssPresentationScrollBy by) {
+// Scrolls the tree in the same way as cssPresentationScrollTo. The host's compositor takes the offset with the next
+// frame's scene.
+void scrollTree(PrCssPresentation* r, PrLayoutNode node, PrLayoutVec offset) {
     // A scroll that a compositor made of a box that has since been erased refers to nothing.
     if (node != kPrLayoutNodeNone && !prLayoutNodeIsValid(r->tree, node))
         return;
@@ -3965,15 +3950,6 @@ void scrollTree(PrCssPresentation* r, PrLayoutNode node, PrLayoutVec offset, Css
     prLayoutNodeSetScroll(r->tree, node, to);
     if (to == info.offset)
         return;
-    if (by == CssPresentationScrollBy_Document) {
-        uint32_t at = 0;
-        while (at < r->documentScrolls.count && r->documentScrolls.data[at].node != node)
-            ++at;
-        if (at == r->documentScrolls.count)
-            r->documentScrolls.push(PrLayoutSceneScroll{node, to});
-        else
-            r->documentScrolls.data[at].offset = to;
-    }
     queueScrolled(r, node);
 }
 
@@ -4014,27 +3990,6 @@ bool svgsResized(PrCssPresentation* r) {
             stale = true;
         }
     }
-    return stale;
-}
-
-// Takes the tree back from the worker, waiting if the worker holds it. Then forgets the nodes that the boxes removed in
-// the meantime present, draws again the svg elements that the worker's layout resized, and applies the scrolls that the
-// host made in the meantime. Returns true if the content of an svg element is stale for its box's new extent.
-bool own(PrCssPresentation* r) {
-    if (r->agent->worker != nullptr)
-        prLayoutWorkerWait(r->agent->worker);
-    bool stale = svgsResized(r);
-    anchorsMoved(r);
-    for (uint32_t i = 0; i < r->unmapping.count; ++i)
-        unmap(r, r->unmapping.data[i]);
-    r->unmapping.clear();
-    if (r->pendingScrolls.count == 0)
-        return stale;
-    RawArray<PrLayoutSceneScroll> pending = r->pendingScrolls;
-    r->pendingScrolls = {};
-    for (uint32_t i = 0; i < pending.count; ++i)
-        scrollTree(r, pending.data[i].node, pending.data[i].offset, CssPresentationScrollBy_Host);
-    pending.reset();
     return stale;
 }
 
@@ -5254,13 +5209,11 @@ void runPrefetch(void* PR_NULLABLE context, uint32_t slice, uint32_t) {
 }
 
 // Computes the styles of the descendants of `element`, whose style is `style`, ahead of a walk that restyles each of
-// them. Divides the subtrees among the presentation's threads. Stops at the first element beyond `fresh` elements new
-// to the presentation, because the walk takes no more than that. Wakes a thread for each kPrefetchPerThread elements,
-// and does nothing for fewer than two threads' worth. `rematch` says whether what the descendants match may have
-// changed. If it has not, each descendant takes what it matched last, unless its own change, or the change of an
-// element between it and `element`, can change that.
-void prefetch(PrCssPresentation* r, PrDomElement* element, const CssComputedStyle* style, CssFontBases rootFont,
-        uint32_t fresh, bool rematch) {
+// them. Divides the subtrees among the presentation's threads. Wakes a thread for each kPrefetchPerThread elements, and
+// does nothing for fewer than two threads' worth. `rematch` says whether what the descendants match may have changed.
+// If it has not, each descendant takes what it matched last, unless its own change, or the change of an element between
+// it and `element`, can change that.
+void prefetch(PrCssPresentation* r, PrDomElement* element, const CssComputedStyle* style, CssFontBases rootFont, bool rematch) {
     if (r->prefetchNext != r->prefetched.count || domAgentRestyleWidth(r->agent) == 1)
         return;
     // Lists the descendant elements in tree order, each with its parent's index and the end of its subtree.
@@ -5271,11 +5224,6 @@ void prefetch(PrCssPresentation* r, PrDomElement* element, const CssComputedStyl
         if (e == nullptr)
             continue;
         uint32_t entry = cssPresentationNodeEntry(r, e);
-        if (entry == kHashMissing || r->entries.data[entry].style == nullptr) {
-            if (fresh == 0)
-                break;
-            --fresh;
-        }
         PrDomNode* flatParent = domFlatParent(e);
         while (open.count != 0 && r->prefetched.data[open.last()].element != flatParent) {
             r->prefetched.data[open.last()].end = r->prefetched.count;
@@ -5375,17 +5323,11 @@ void requeueReach(PrCssPresentation* r, PrDomNode* PR_NULLABLE node, CssBoxChang
     });
 }
 
-// The number of new elements that a restyle takes in between readings of the clock.
-constexpr uint32_t kDeadlineStride = 32;
-
 // The state of one update as it walks the document.
 struct Walk {
     PrCssPresentation* presentation;
     bool all;                       // every element is restyled
-    uint32_t fresh;                 // number of new elements that it may still take in, or UINT32_MAX for all
-    uint32_t taken;                 // number of new elements that it took in
-    PrClockTime deadline;           // time on the agent's clock after which it takes in no more, or absent for none
-    bool parallel;                  // a restyle of whole subtrees is divided among the presentation's threads
+    bool parallel;                  // a restyle of whole subtrees divides them among the agent's pool
     CssFontBases rootFont;          // font bases of the root, for root-relative lengths
     PrDomElement* PR_NULLABLE body; // the body element (html/#the-body-element-2)
 };
@@ -6064,15 +6006,6 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     bool restyle = matches || forced || parent == ParentChange_Inherited ||
         (parent == ParentChange_Reset && ((oldBase->flags | old->flags) & CssStyleFlag_InheritsReset) != 0);
     bool animate = (flags & DomStyleFlag_Animate) != 0 && old != nullptr;
-    if (old == nullptr) {
-        ++w.taken;
-        if (w.fresh != UINT32_MAX)
-            --w.fresh;
-        // The clock is read periodically, as new elements are taken in.
-        if (!prClockTimeIsNone(w.deadline) && w.taken % kDeadlineStride == 0 &&
-                prClockNow(prDomAgentClock(w.presentation->agent)) > w.deadline)
-            w.fresh = 0;
-    }
     ParentChange change = ParentChange_None;
     bool customChanged = false;
     // The pseudo-elements that may generate a box, if a prefetch found them with the style.
@@ -6215,10 +6148,9 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     // What the descendants match changes with a change that reaches the subtree, or with the features that this element
     // pushes.
     bool childRematch = rematch || (flags & DomStyleFlag_Subtree) != 0;
-    // For a change that restyles every descendant, their styles are computed ahead in parallel, if a caller waits for
-    // the result.
+    // For a change that restyles every descendant, their styles are computed ahead in parallel.
     if (w.parallel && domFlatHasChildren(element) && (w.all || subtree))
-        prefetch(r, element, style, w.rootFont, w.fresh, w.all || childRematch || (flags & DomStyleFlag_Features) != 0);
+        prefetch(r, element, style, w.rootFont, w.all || childRematch || (flags & DomStyleFlag_Features) != 0);
 
     // A foreignObject of SVG content has a box of its own, a root of the layout tree, whatever its parent's.
     bool box = (parentBox || isForeignRoot(element)) && generatesBox(element, style);
@@ -6300,9 +6232,6 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     // A change that reaches every child, or added children, makes the walk look at each child. Otherwise only the
     // marked children have anything to do.
     bool every = children || checking || change != ParentChange_None || w.all || subtree;
-    // Once the walk may take in no more new elements, the remaining new children wait for a later update, which visits
-    // the element for them. Children that are already in are visited as usual.
-    bool held = false;
     auto showsBox = [&](const PrDomNode* child) {
         return nodeBoxes && ((traits.flags & CssBoxTraitFlag_ShowsOneChild) == 0 || child == traits.shownChild);
     };
@@ -6312,25 +6241,15 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         if (PrDomElement* e = domElementFromNode(child)) {
             bool marked = e->pending != 0;
             uint32_t entry = cssPresentationNodeEntry(r, e);
-            bool fresh = entry == kHashMissing || r->entries.data[entry].style == nullptr;
-            if (fresh && (held || w.fresh == 0)) {
-                held = true;
-                return;
-            }
             bool unseen = entry == kHashMissing || (nodeBoxes && !r->entries.data[entry].boxed && made);
             if (marked || unseen || checking || change != ParentChange_None || w.all || made || subtree)
                 children |= visitElement(w, e, style, change, subtree, childRematch, showsBox(child));
         } else if (domIsText(child)) {
-            // New text waits if a new element before it waits. Text costs the walk nothing of its own.
             bool fresh = cssPresentationNodeEntry(r, child) == kHashMissing;
-            if (fresh && held)
-                return;
             if (made || child->pending != 0 || w.all || fresh)
                 children |= visitText(w, child, showsBox(child));
         }
     });
-    if (held)
-        mark(element, DomStyleFlag_Children);
     r->features.count = features;
     // The boxes of the children of an element of display contents are children of its parent's box, and its text is set
     // in its record.
@@ -6448,8 +6367,7 @@ uint32_t edgeSideOf(PrCssProperty property, bool* padding) {
 }
 
 // Returns true if the resolved value of `property` can be a used value, which a layout decides, or depends on one, as a
-// transform's matrix resolves its percentages against the reference box. Only these read the layout tree, which the
-// layout worker may hold otherwise.
+// transform's matrix resolves its percentages against the reference box. Only these read the layout tree.
 bool resolvesFromLayout(PrCssProperty property) {
     bool padding = false;
     return edgeSideOf(property, &padding) != PrRectSide_Count || property == PrCssProperty_Width ||
@@ -7478,46 +7396,6 @@ bool verifySvgs(PrCssPresentation* r, Difference* out) {
     return true;
 }
 
-// The minimum number of new elements that a job takes in, so that a load makes progress however long its jobs take.
-constexpr uint32_t kMinJobElements = 64;
-
-// The number of new elements that a job takes in per millisecond, which a presentation assumes until its jobs measure
-// it.
-constexpr double kInitialJobRate = 200;
-
-// Returns the number of new elements that the next job takes in. This is the number that the measured rates allow in
-// the budget, using the lower of the rate at which the presentation's thread lays out elements and the rate at which
-// the caller styles them.
-uint32_t jobShare(const PrCssPresentation* r) {
-    if (r->jobBudget <= 0)
-        return UINT32_MAX;
-    double rate = r->jobRate > 0 ? r->jobRate : kInitialJobRate;
-    if (r->restyleRate > 0 && r->restyleRate < rate)
-        rate = r->restyleRate;
-    double share = rate * r->jobBudget;
-    if (share < kMinJobElements)
-        return kMinJobElements;
-    return share < double(UINT32_MAX - 1) ? uint32_t(share) : UINT32_MAX - 1;
-}
-
-// Updates the job rate from the last job, if it took in enough new elements to measure it.
-void measureJob(PrCssPresentation* r) {
-    if (r->agent->worker == nullptr || r->jobTaken < kMinJobElements)
-        return;
-    double time = prLayoutWorkerJobTime(r->agent->worker, r->tree);
-    if (time <= 0)
-        return;
-    double rate = double(r->jobTaken) / time;
-    r->jobRate = r->jobRate > 0 ? (r->jobRate + rate) / 2 : rate;
-}
-
-// How much of the content that is new to the presentation a restyle takes in.
-enum {
-    RestyleReach_All,               // every new element, which a synchronous query needs
-    RestyleReach_Job,               // the rest of the next job's share (newLeft), within the job's budget
-};
-typedef uint8_t RestyleReach;
-
 // Starts loading the faces that text requested, and brings the presentation's font set up to date with the document's
 // fonts (css-fonts-4/#font-face-rule, css-font-loading-3/#font-face-load). The document's fonts are the CSS-connected
 // faces of its sheets and the faces added to its FontFaceSet. The set holds each face as pending until it loads. Then
@@ -7779,10 +7657,9 @@ void familiesChanged(PrCssPresentation* r, const RawArray<CssTreeFamily>& was) {
 }
 
 // Brings styles up to date with the document, for a viewport of `extent`, decides which nodes have boxes, and queues
-// the resulting changes to the tree (applyBoxes). It neither reads nor writes the tree, so it can run while the
-// presentation's thread holds the tree. New elements beyond `reach` wait for a later restyle, which the presentation
-// keeps as pending work. Returns true if anything changed, which leaves the tree out of date.
-bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
+// the resulting changes to the tree (applyBoxes). It reads nothing of the tree. Returns true if anything changed, which
+// leaves the tree out of date.
+bool restyle(PrCssPresentation* r, PrLayoutVec extent) {
 
     syncFonts(r);
     bool resized = extent != r->extent;
@@ -7894,37 +7771,20 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     PrDomElement* root = domDocumentElement(r->document);
     if (root != nullptr) {
         PrDomElement* body = domIsHtml(root, PrDomTag_Html) ? domDocumentBody(r->document) : nullptr;
-        // A restyle for a job takes no longer than the job's budget.
-        bool job = reach == RestyleReach_Job;
-        const PrClock* clock = prDomAgentClock(r->agent);
-        PrClockTime deadline = job && r->jobBudget > 0 ? prClockNow(clock) + r->jobBudget : prClockTimeNone();
-        // The restyles of a load are background work, which uses only this thread. A caller that waits for the restyle,
-        // or a change after all the content is in, counts as someone waiting.
-        bool loading = r->document->readiness == DomReadiness_Loading || r->holding;
-        Walk w{
-            .presentation = r,
-            .all = all,
-            .fresh = job ? r->newLeft : UINT32_MAX,
-            .taken = 0,
-            .deadline = deadline,
-            .parallel = !job || !loading,
-            .rootFont = r->rootFont,
-            .body = body,
-        };
+        // The restyles that a rendering update makes as the document loads are background work, which uses only this
+        // thread. A caller that waits for the restyle, as a script's or the user's read does, or a change once the
+        // content is in, goes wide.
+        bool background = r->settling && r->document->readiness == DomReadiness_Loading;
+        Walk w{.presentation = r, .all = all, .parallel = !background, .rootFont = r->rootFont, .body = body};
         visitElement(w, root, nullptr, ParentChange_None, false, false, true);
         r->rootFont = w.rootFont;
         if (r->countersStale)
             updateCounters(r);
-        if (reach == RestyleReach_Job)
-            r->newLeft = w.fresh;
-        r->newTaken += w.taken;
     }
     dropPrefetch(r);
     r->invalidations.clear();
     r->invalidationIndex.clear();
     r->document->pending = 0;
-    // What the restyle styled can render, the animations pending since included.
-    cssAnimateRendered(r);
     for (uint32_t i = 0; i < r->threads.count; ++i) {
         cssPresentationReadStructure(r, r->threads.data[i].scratch.structure.span());
         r->readsViewport = r->readsViewport || r->threads.data[i].scratch.readsViewport;
@@ -7936,10 +7796,6 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     }
     r->countsSiblings = r->countsSiblings || r->keyframeSiblings.readStructure;
     cssSiblingCounterForget(&r->keyframeSiblings);
-    // New content that was held back marked the elements that it waits under, and the next update visits them.
-    r->holding = root != nullptr && root->pending != 0;
-    if (r->holding)
-        r->changed = true;
     r->layoutStale = true;
     ++r->version;
     // The root's style decides the room that viewport-relative lengths leave out, so a change to that room restyles
@@ -7950,25 +7806,10 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
         if (r->readsViewport) {
             r->restyleAll = true;
             r->changed = true;
-            restyle(r, extent, reach);
+            restyle(r, extent);
         }
     }
     return true;
-}
-
-// Restyles ahead of the next job, and updates the restyle rate if the restyle took in enough new elements to measure
-// it.
-void restyleAhead(PrCssPresentation* r, PrLayoutVec extent) {
-    uint32_t taken = r->newTaken;
-    const PrClock* clock = prDomAgentClock(r->agent);
-    PrClockTime started = prClockNow(clock);
-    restyle(r, extent, RestyleReach_Job);
-    double time = prClockElapsed(clock, started);
-    taken = r->newTaken - taken;
-    if (taken < kMinJobElements || time <= 0)
-        return;
-    double rate = double(taken) / time;
-    r->restyleRate = r->restyleRate > 0 ? (r->restyleRate + rate) / 2 : rate;
 }
 
 // Returns whether a user's wheel anywhere over the document's viewport waits for the document. It does if the window,
@@ -7984,18 +7825,16 @@ PrLayoutWheelEvents viewportWheelEvents(const PrCssPresentation* r) {
     return waits ? PrLayoutWheelEvents_Blocking : PrLayoutWheelEvents_Passive;
 }
 
-// Brings the tree up to date with the changes that the restyles queued since it was last brought up to date, on the
-// thread that holds the tree. Erases the boxes of the nodes that no longer generate one, makes the boxes of the nodes
-// that now do, sets their records and text, puts the children's boxes under their parents' boxes, and sets the root and
-// what the canvas takes. The tree's target pixel ratio is the media environment's resolution, which font metrics,
-// border widths and painting snap to.
+// Brings the tree up to date with the changes that the restyles queued since it was last brought up to date. Erases the
+// boxes of the nodes that no longer generate one, makes the boxes of the nodes that now do, sets their records and
+// text, puts the children's boxes under their parents' boxes, and sets the root and what the canvas takes. The tree's
+// target pixel ratio is the media environment's resolution, which font metrics, border widths and painting snap to.
 void applyBoxes(PrCssPresentation* r) {
     bool boxesChanged = r->boxQueue.count != 0;
     prLayoutTreeSetTargetPixelRatio(r->tree, cssMediaEnvironmentPixelRatio(r->document->media));
     prLayoutTreeSetScrollbarKind(r->tree, cssMediaEnvironmentScrollbarKind(r->document->media));
     prLayoutTreeSetScrollbarsWhileActive(r->tree, cssMediaEnvironmentScrollbarsWhileActive(r->document->media));
     prLayoutTreeSetViewportScrollbars(r->tree, cssMediaEnvironmentViewportScrollbars(r->document->media));
-    prLayoutTreeSetViewportWheelEvents(r->tree, viewportWheelEvents(r));
     PrDomElement* root = domDocumentElement(r->document);
     PrDomElement* body = root != nullptr && domIsHtml(root, PrDomTag_Html) ? domDocumentBody(r->document) : nullptr;
     // The canvas takes the styles of the root and the body, so it is projected again if either box is made or restyled,
@@ -8144,6 +7983,7 @@ void layoutRootsOf(const PrCssPresentation* r, PrLayoutVec extent, RawArray<PrLa
 
 // Records the work done since the last update as the stats of this update.
 void closeUpdate(PrCssPresentation* r) {
+    cssPresentationStatsAdd(&r->sinceTaken, &r->accrued);
     r->stats = r->accrued;
     r->accrued = PrCssPresentationStats{};
 }
@@ -8153,8 +7993,7 @@ void repaintPainters(PrCssPresentation* r) {
     if (!r->paintersStale)
         return;
     r->paintersStale = false;
-    if (prLayoutTreeRepaintPainters(r->tree))
-        r->sceneStale = true;
+    prLayoutTreeRepaintPainters(r->tree);
 }
 
 // Returns the used appearance of the elements that a sheet for `appearance` styles, or None for every element.
@@ -8227,7 +8066,7 @@ bool describeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutSc
 void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
     PrCssPresentation* r = static_cast<PrCssPresentation*>(context);
     if (linkLives(r->tree, link.node))
-        scrollTree(r, link.node, offset, CssPresentationScrollBy_Document);
+        scrollTree(r, link.node, offset);
 }
 
 // Returns the extent of the document's viewport as its host now gives it, which may depend on another document's
@@ -8563,10 +8402,12 @@ void cssPresentationRememberSizes(PrCssPresentation* presentation) {
 }
 
 void cssPresentationUpdateBoxes(PrCssPresentation* presentation, PrLayoutVec extent) {
-    own(presentation);
-    restyle(presentation, extent, RestyleReach_All);
+    restyle(presentation, extent);
     if (presentation->layoutStale || presentation->selectionStale)
         applyBoxes(presentation);
+    // The listeners that make the wheel wait over the whole viewport include the window's, which no change reports, so
+    // each update finds them.
+    prLayoutTreeSetViewportWheelEvents(presentation->tree, viewportWheelEvents(presentation));
 }
 
 bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec extent) {
@@ -8587,17 +8428,14 @@ bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec ex
     roots.reset();
     svgsResized(presentation);
     anchorsMoved(presentation);
-    presentation->sceneStale = presentation->sceneStale || !prLayoutTreeSceneIsCurrent(presentation->tree);
     // The faces that the layout asked for start loading. A set that waited on this layout and loads no face is loaded.
     syncFonts(presentation);
     cssFontsReadinessChanged(presentation->document);
-    // What this update laid out belongs to no job.
-    presentation->newTaken = 0;
     return true;
 }
 
 bool cssPresentationSvgsResized(PrCssPresentation* presentation) {
-    return presentation->svgs.count != 0 && own(presentation);
+    return presentation->svgs.count != 0 && svgsResized(presentation);
 }
 
 PrLayoutNode cssPresentationBox(const PrCssPresentation* presentation, const PrDomNode* node) {
@@ -8608,7 +8446,7 @@ PrLayoutNode cssPresentationScrollBox(PrCssPresentation* presentation, const PrD
     if (domIsHtml(element, PrDomTag_Input)) {
         PrLayoutNode text = prCssPresentationFieldText(presentation, element);
         if (text != kPrLayoutNodeNone)
-            return prLayoutNodeParent(cssPresentationOwnTree(presentation), text);
+            return prLayoutNodeParent(presentation->tree, text);
     }
     return cssPresentationBox(presentation, element);
 }
@@ -8618,7 +8456,6 @@ PrDomNode* PR_NULLABLE cssPresentationNodeFromLayout(const PrCssPresentation* pr
 }
 
 void cssPresentationHits(PrCssPresentation* presentation, PrLayoutVec point, uint32_t limit, RawArray<PrDomNode*>* out) {
-    own(presentation);
     PrLayoutTree* tree = presentation->tree;
     uint32_t start = out->count;
     auto add = [&](PrDomNode* PR_NULLABLE node) {
@@ -8679,7 +8516,7 @@ const CssComputedStyle* PR_NULLABLE cssPresentationStyle(const PrCssPresentation
 }
 
 bool cssPresentationIsInteractive(PrCssPresentation* presentation, const PrDomElement* element) {
-    restyle(presentation, presentation->extent, RestyleReach_All);
+    restyle(presentation, presentation->extent);
     return interactive(presentation, element);
 }
 
@@ -8852,7 +8689,7 @@ CssColorEnvironment cssPresentationColorEnvironment(const PrCssPresentation* pre
 }
 
 CssColorContext cssPresentationColorContext(PrCssPresentation* presentation, const PrDomElement* element) {
-    restyle(presentation, presentation->extent, RestyleReach_All);
+    restyle(presentation, presentation->extent);
     CssColorEnvironment environment = cssPresentationColorEnvironment(presentation);
     const CssComputedStyle* style = cssPresentationStyle(presentation, element);
     if (style == nullptr)
@@ -8861,7 +8698,7 @@ CssColorContext cssPresentationColorContext(PrCssPresentation* presentation, con
 }
 
 const CssComputedStyle* PR_NULLABLE cssPresentationStyleCurrent(PrCssPresentation* presentation, const PrDomElement* element) {
-    restyle(presentation, presentation->extent, RestyleReach_All);
+    restyle(presentation, presentation->extent);
     return cssPresentationStyle(presentation, element);
 }
 
@@ -8893,14 +8730,9 @@ void cssPresentationAnimateTarget(PrCssPresentation* presentation, const PrDomEl
     presentation->changed = true;
 }
 
-PrLayoutTree* cssPresentationOwnTree(PrCssPresentation* presentation) {
-    own(presentation);
-    return presentation->tree;
-}
-
 bool cssPresentationMapFromContent(PrCssPresentation* presentation, const PrDomElement* element, PrDVec2* points,
         uint32_t count) {
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     PrLayoutNode box = layoutNodeOf(presentation, element);
     if (box == kPrLayoutNodeNone)
         return false;
@@ -8913,7 +8745,6 @@ bool cssPresentationMapFromContent(PrCssPresentation* presentation, const PrDomE
 }
 
 void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset, bool smooth) {
-    own(presentation);
     PrCssPresentation* r = presentation;
     const CssMediaEnvironment* media = r->document->media;
     bool reduced = smooth && media != nullptr &&
@@ -8936,7 +8767,7 @@ void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node,
         return;
     }
     prLayoutScrollerCancel(r->scroller, PrLayoutScrollLink{.node = node});
-    scrollTree(presentation, node, offset, CssPresentationScrollBy_Document);
+    scrollTree(presentation, node, offset);
 }
 
 bool cssPresentationScrollsSmoothly(PrCssPresentation* presentation, PrLayoutNode node, PrCssScrollBehavior behavior) {
@@ -8953,7 +8784,6 @@ bool cssPresentationScrollsSmoothly(PrCssPresentation* presentation, PrLayoutNod
 }
 
 PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset) {
-    own(presentation);
     PrLayoutScrollInfo info{};
     if (!prLayoutNodeScrollInfo(presentation->tree, node, &info) || !info.scrollContainer)
         return offset;
@@ -8972,7 +8802,6 @@ void cssPresentationStepSmoothScrolls(PrCssPresentation* presentation, PrClockTi
     presentation->scrollTime = time;
     if (!prLayoutScrollerRunning(presentation->scroller))
         return;
-    own(presentation);
     // A smooth scroll that arrives ends with scrollend, though its last step may move nothing, as one whose eased
     // offset already rounds to its target does.
     auto arrived = [](void* context, PrLayoutScrollLink link) {
@@ -9072,17 +8901,23 @@ const PrDomNode* PR_NULLABLE cssPresentationPseudoNode(const PrCssPresentation* 
     return nullptr;
 }
 
+bool cssPresentationIsCurrent(const PrCssPresentation* presentation) {
+    return !presentation->changed && !cssAnimations(presentation->document).awaitsRender &&
+        !presentation->paintersStale && !prLayoutTreeTexturesStale(presentation->tree) &&
+        cssDocumentRoot(presentation->document)->fontsVersion == presentation->fontsVersion &&
+        !cssPresentationAwaitsFontRequests(presentation);
+}
+
 bool cssPresentationHasWork(const PrCssPresentation* presentation) {
     const CssAnimations& animations = cssAnimations(presentation->document);
     bool driven = false;
     for (uint32_t i = 0; i < animations.drivers.count && !driven; ++i)
         driven = animations.drivers.data[i].hasEvents(animations.drivers.data[i].context);
     // A smooth scroll moves, and fires scroll events, at each rendering update until it ends.
-    return presentation->scrolled.count != 0 || presentation->anchorMoves.count != 0 ||
-        prLayoutScrollerRunning(presentation->scroller) ||
-        animations.events.count != 0 || driven || presentation->changed || presentation->paintersStale ||
-        cssDocumentRoot(presentation->document)->fontsVersion != presentation->fontsVersion ||
-        cssPresentationAwaitsFontRequests(presentation);
+    return !cssPresentationIsCurrent(presentation) || presentation->scrolled.count != 0 ||
+        presentation->anchorMoves.count != 0 || prLayoutScrollerRunning(presentation->scroller) ||
+        animations.events.count != 0 || driven ||
+        viewportWheelEvents(presentation) != prLayoutTreeViewportWheelEvents(presentation->tree);
 }
 
 bool cssPresentationAwaitsFontRequests(const PrCssPresentation* presentation) {
@@ -9108,7 +8943,7 @@ bool cssPresentationLoadsTreeFaces(const PrCssPresentation* presentation) {
 }
 
 void cssPresentationUpdateStyle(PrCssPresentation* presentation) {
-    restyle(presentation, presentation->extent, RestyleReach_Job);
+    restyle(presentation, presentation->extent);
     // The sync may have settled what the set waited for, and no layout follows to report it.
     cssFontsReadinessChanged(presentation->document);
 }
@@ -9151,7 +8986,7 @@ bool cssPresentationComputedValue(PrCssPresentation* presentation, const PrDomEl
     // A flow-relative property resolves as its physical counterpart, using the element's own writing mode and
     // direction.
     if (cssIsFlowRelative(property)) {
-        restyle(presentation, presentation->extent, RestyleReach_All);
+        restyle(presentation, presentation->extent);
         uint32_t at = cssPresentationNodeEntry(presentation, element);
         if (at == kHashMissing || presentation->entries.data[at].style == nullptr)
             return true;
@@ -9166,7 +9001,7 @@ bool cssPresentationComputedValue(PrCssPresentation* presentation, const PrDomEl
     if (resolvesFromLayout(property))
         cssPresentationFlush(presentation);
     else
-        restyle(presentation, presentation->extent, RestyleReach_All);
+        restyle(presentation, presentation->extent);
     uint32_t at = cssPresentationNodeEntry(presentation, element);
     if (at == kHashMissing || presentation->entries.data[at].style == nullptr ||
             cssStyleSlot(property).group == CssStyleGroup_Count)
@@ -9207,7 +9042,7 @@ bool cssPresentationStyledValue(PrCssPresentation* presentation, const PrDomElem
 bool cssPresentationComputedCustomValue(PrCssPresentation* presentation, const PrDomElement* element, CssPseudo pseudo,
         PrStringView name, PrTextBuffer* out) {
     // A custom property reads no layout, but its value may read the viewport and the media environment.
-    restyle(presentation, currentExtent(presentation), RestyleReach_All);
+    restyle(presentation, currentExtent(presentation));
     uint32_t at = cssPresentationNodeEntry(presentation, element);
     if (at == kHashMissing || presentation->entries.data[at].style == nullptr)
         return true;
@@ -9226,28 +9061,24 @@ bool cssPresentationComputedCustomValue(PrCssPresentation* presentation, const P
     return true;
 }
 
-void cssPresentationPrepareJob(PrCssPresentation* presentation, PrLayoutVec extent) {
-    own(presentation);
-    repaintPainters(presentation);
-    measureJob(presentation);
-    restyle(presentation, extent, RestyleReach_Job);
-    applyBoxes(presentation);
+void cssPresentationStatsAdd(PrCssPresentationStats* sum, const PrCssPresentationStats* add) {
+    sum->elementsVisited += add->elementsVisited;
+    sum->elementsStyled += add->elementsStyled;
+    sum->elementsStyledAhead += add->elementsStyledAhead;
+    sum->elementsStyledUnchanged += add->elementsStyledUnchanged;
+    sum->elementsStyledCached += add->elementsStyledCached;
+    sum->elementsAnimated += add->elementsAnimated;
+    sum->boxesCreated += add->boxesCreated;
+    sum->boxesErased += add->boxesErased;
+    sum->counterSteps += add->counterSteps;
+    sum->svgNodesBuilt += add->svgNodesBuilt;
+    sum->svgsVisited += add->svgsVisited;
 }
 
-void cssPresentationPostJob(PrCssPresentation* presentation, PrLayoutVec extent, PrLayoutVec viewport) {
-    closeUpdate(presentation);
-    presentation->layoutStale = false;
-    presentation->sceneStale = false;
-    presentation->jobTaken = presentation->newTaken;
-    presentation->newTaken = 0;
-    presentation->newLeft = jobShare(presentation);
-    presentation->laidOutIn = viewport;
-    RawArray<PrLayoutRoot> roots;
-    layoutRootsOf(presentation, viewport, &roots);
-    prLayoutWorkerPost(domAgentLayoutWorker(presentation->agent), presentation->tree, roots.data, roots.count);
-    roots.reset();
-    // The next job's styles are computed while this one lays out, and wait for it to take their boxes.
-    restyleAhead(presentation, extent);
+PrCssPresentationStats cssPresentationTakeFrameStats(PrCssPresentation* presentation) {
+    PrCssPresentationStats taken = presentation->sinceTaken;
+    presentation->sinceTaken = PrCssPresentationStats{};
+    return taken;
 }
 
 bool cssPresentationUsesDarkScheme(const PrCssPresentation* presentation, const PrDomElement* element) {
@@ -9288,9 +9119,9 @@ PrCssPresentation* prCssPresentationCreate(const PrCssPresentationDesc* desc) {
     prMutexInit(&r->measuring);
     cssStyleTableInit(&r->styles);
     r->agent = desc->agent;
-    r->newLeft = UINT32_MAX;
     r->changed = true;
     r->restyleAll = true;
+    r->compositing = true;
     cssPresentationAttach(r, r->document);
     return r;
 }
@@ -9299,14 +9130,10 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     PrCssPresentation* r = presentation;
     if (r == nullptr)
         return;
-    own(r);
     releaseDroppedQueue(r);
     r->boxQueueDropped.reset();
     cssPageMarginsReset(r->pageMargins);
-    if (r->agent->worker != nullptr)
-        prLayoutWorkerForget(r->agent->worker, r->tree);
     r->erasing.reset();
-    r->unmapping.reset();
     r->invalidations.reset();
     r->invalidationIndex.reset();
     r->features.reset();
@@ -9316,8 +9143,6 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
     r->scrolled.reset();
     r->selected.reset();
     r->anchorMoves.reset();
-    r->pendingScrolls.reset();
-    r->documentScrolls.reset();
     for (uint32_t i = 0; i < r->entries.count; ++i) {
         cssComputedStyleRelease(r->entries.data[i].style);
         cssComputedStyleRelease(r->entries.data[i].base);
@@ -9425,46 +9250,19 @@ bool prCssPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent
     return cssPresentationUpdateLayout(presentation, extent);
 }
 
-void prCssPresentationStart(PrCssPresentation* presentation, PrLayoutVec extent) {
-    cssPresentationPrepareJob(presentation, extent);
-    cssPresentationPostJob(presentation, extent, extent);
-}
-
-void prCssPresentationSetJobBudget(PrCssPresentation* presentation, double milliseconds) {
-    presentation->jobBudget = prF64IsFinite(milliseconds) && milliseconds > 0 ? milliseconds : 0;
-    presentation->newLeft = jobShare(presentation);
-}
-
-bool prCssPresentationIsCurrent(const PrCssPresentation* presentation) {
-    // The listeners that make the wheel wait over the whole viewport are found as each job starts, since the window's
-    // are not the document's to report. A texture that arrived for a paint that waits, or the next picture of an image
-    // that plays, makes the paint stale.
-    return !presentation->changed && !presentation->layoutStale && !presentation->sceneStale &&
-        !prLayoutTreeTexturesStale(presentation->tree) && !presentation->paintersStale &&
-        viewportWheelEvents(presentation) == prLayoutTreeViewportWheelEvents(presentation->tree);
-}
-
-void prCssPresentationWait(PrCssPresentation* presentation) {
-    own(presentation);
-}
-
-bool prCssPresentationIsBusy(const PrCssPresentation* presentation) {
-    return workerHolds(presentation);
-}
-
-const PrLayoutScene* PR_NULLABLE prCssPresentationTakeScene(PrCssPresentation* presentation) {
-    own(presentation);
-    PrLayoutWorker* worker = presentation->agent->worker;
-    return worker != nullptr ? prLayoutWorkerTakeScene(worker, presentation->tree) : nullptr;
-}
-
 void prCssPresentationSetTime(PrCssPresentation* presentation, double milliseconds) {
-    // The animations belong to the document's side, which the presentation's thread does not read.
     cssAnimateUpdate(presentation, milliseconds);
 }
 
+void prCssPresentationSettle(PrCssPresentation* presentation) {
+    presentation->settling = true;
+    cssPresentationFlush(presentation);
+    if (cssAnimateSettle(presentation))
+        cssPresentationFlush(presentation);
+    presentation->settling = false;
+}
+
 uint32_t prCssPresentationTracks(PrCssPresentation* presentation, PrLayoutTrack* PR_NULLABLE out, uint32_t capacity) {
-    own(presentation);
     auto layoutNode = [](const PrCssPresentation* d, const PrDomNode* target) {
         uint32_t at = cssPresentationNodeEntry(d, target);
         if (at != kHashMissing && d->entries.data[at].sideEffects.layer)
@@ -9493,7 +9291,6 @@ PrCssPresentationStats prCssPresentationStats(const PrCssPresentation* presentat
 
 bool prCssPresentationVerify(PrCssPresentation* presentation, PrRawString* PR_NULLABLE report) {
     PrCssPresentation* r = presentation;
-    own(r);
     Difference found{nullptr, {}};
     PrDomElement* root = domDocumentElement(r->document);
     PrLayoutNode cursor = kPrLayoutNodeNone;
@@ -9530,25 +9327,18 @@ bool prCssPresentationVerify(PrCssPresentation* presentation, PrRawString* PR_NU
 }
 
 PrLayoutTree* prCssPresentationTree(PrCssPresentation* presentation) {
-    own(presentation);
     return presentation->tree;
 }
 
 PrDomNode* PR_NULLABLE prCssPresentationNode(const PrCssPresentation* presentation, PrLayoutNode node) {
-    // Waiting for the worker changes nothing that a caller observes.
-    PrCssPresentation* r = const_cast<PrCssPresentation*>(presentation);
-    own(r);
-    return seen(presented(r, node));
+    return seen(presented(presentation, node));
 }
 
 PrLayoutNode prCssPresentationLayoutNode(const PrCssPresentation* presentation, const PrDomNode* node) {
-    own(const_cast<PrCssPresentation*>(presentation));
     return layoutNodeOf(presentation, node);
 }
 
 PrLayoutNode prCssPresentationFieldText(const PrCssPresentation* presentation, const PrDomElement* element) {
-    // The tree is read once the layout worker is done with it.
-    own(const_cast<PrCssPresentation*>(presentation));
     uint32_t at = cssPresentationNodeEntry(presentation, element);
     if (at == kHashMissing)
         return kPrLayoutNodeNone;
@@ -9606,17 +9396,11 @@ PrColor16 prCssPresentationCaretColor(PrCssPresentation* presentation, const PrD
 }
 
 void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset) {
-    if (prCssPresentationIsBusy(presentation)) {
-        presentation->pendingScrolls.push(PrLayoutSceneScroll{node, offset});
-        return;
-    }
-    own(presentation);
     prLayoutScrollerCancel(presentation->scroller, PrLayoutScrollLink{.node = node});
-    scrollTree(presentation, node, offset, CssPresentationScrollBy_Host);
+    scrollTree(presentation, node, offset);
 }
 
 void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec* out) {
-    own(presentation);
     if (prLayoutScrollerScrolls(presentation->scroller, PrLayoutScrollLink{.node = node})) {
         prLayoutScrollerTarget(presentation->scroller, PrLayoutScrollLink{.node = node}, out);
         return;
@@ -9626,19 +9410,9 @@ void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode
 }
 
 void prCssPresentationReveal(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutRect rect) {
-    own(presentation);
     PrLayoutVec offset{};
     while ((node = prLayoutNodeRevealStep(presentation->tree, node, &rect, &offset)) != kPrLayoutNodeNone)
-        scrollTree(presentation, node, offset, CssPresentationScrollBy_Document);
-}
-
-uint32_t prCssPresentationTakeScrolls(PrCssPresentation* presentation, PrLayoutSceneScroll* PR_NULLABLE out,
-        uint32_t capacity) {
-    uint32_t count = presentation->documentScrolls.count < capacity ? presentation->documentScrolls.count : capacity;
-    for (uint32_t i = 0; i < count; ++i)
-        out[i] = presentation->documentScrolls.data[i];
-    presentation->documentScrolls.erase(0, count);
-    return count;
+        scrollTree(presentation, node, offset);
 }
 
 PrDomNode* PR_NULLABLE prCssPresentationHitTest(PrCssPresentation* presentation, PrLayoutVec point) {

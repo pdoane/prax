@@ -50,7 +50,6 @@ pr_library(layout INCLUDE include
     src/layout_value.cpp
     src/layout_walk.cpp
     src/layout_wheel.cpp
-    src/layout_worker.cpp
     src/layout_wrap.cpp
 )
 target_link_libraries(pr_layout PUBLIC prax::clock prax::texture prax::draw prax::text prax::geom prax::font prax::unicode

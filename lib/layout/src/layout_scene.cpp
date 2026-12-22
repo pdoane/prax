@@ -1222,10 +1222,6 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
     PrLayoutScene* scene = allocZeroed<PrLayoutScene>();
     scene->viewportScrollbars = kPaintScrollNone;
     scene->references.storeRelaxed(1);
-    // The scene's boxes are where anchoring's moves since the last scene place them, so the moves go with it.
-    RawArray<PrLayoutScrollAdjustment>& unscened = tree->anchoring.unscened;
-    scene->adjustments = unscened;
-    unscened = {};
     scene->pixelRatio = tree->styles->targetPixelRatio;
     scene->caretHidden = tree->carets.hidden;
     scene->hostCanvasColor = prColorFromColor16(tree->canvasColor);
@@ -1426,7 +1422,6 @@ void layoutSceneDestroy(LayoutScene* scene) {
     scene->regions.reset();
     scene->taken.reset();
     scene->raised.reset();
-    scene->adjustments.reset();
     prMemoryFree(scene);
 }
 
@@ -1656,13 +1651,6 @@ PrLayoutNode prLayoutSceneScrollerAt(const PrLayoutScene* scene, PrLayoutVec poi
     LayoutScrollHit hit = layoutSceneScrollAt(scene, point, nullptr, 0, offsets.data);
     offsets.reset();
     return hit.scroll != kPaintScrollNone ? scene->scrolls.data[hit.scroll].node : PrLayoutNode(kPrLayoutNodeNone);
-}
-
-uint32_t prLayoutSceneScrollAdjustments(const PrLayoutScene* scene, PrLayoutScrollAdjustment* PR_NULLABLE out,
-        uint32_t capacity) {
-    for (uint32_t i = 0; i < scene->adjustments.count && i < capacity; ++i)
-        out[i] = scene->adjustments.data[i];
-    return scene->adjustments.count;
 }
 
 uint32_t prLayoutSceneScrolls(const PrLayoutTree* tree, const PrLayoutScene* scene,

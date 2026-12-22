@@ -187,7 +187,7 @@ Edges rootBoundsOf(const PrCssIntersectionObserver* observer, PrCssPresentation*
         PrLayoutVec extent = cssViewViewportPort(document);
         return grow(Edges{0, 0, px(extent.x), px(extent.y)}, observer->rootMargin);
     }
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     PrLayoutNode node = cssPresentationBox(presentation, element);
     PrLayoutRect clip{};
     if (node != kPrLayoutNodeNone && prLayoutNodeContentClip(tree, node, &clip))
@@ -221,7 +221,7 @@ Intersection intersectionOf(const PrCssIntersectionObserver* observer, PrCssPres
     result.measured = true;
     result.target = edgesOf(prCssElementGetBoundingClientRect(target));
     Edges shown = result.target;
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     PrLayoutNode rootNode = rootElement != nullptr ? cssPresentationBox(presentation, rootElement) : kPrLayoutNodeNone;
     for (PrLayoutNode container = prLayoutNodeClipContainer(tree, node); container != kPrLayoutNodeNone &&
             container != rootNode; container = prLayoutNodeClipContainer(tree, container)) {

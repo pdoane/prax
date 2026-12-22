@@ -32,9 +32,6 @@ namespace {
 // goes.
 constexpr double kTaskBudget = 8;
 
-// The approximate duration of each job of the layout thread, in milliseconds.
-constexpr double kJobBudget = 10;
-
 // The most closed tabs that can reopen.
 constexpr size_t kMaxClosed = 20;
 
@@ -149,7 +146,7 @@ void openPage(Browser& b, Tab& tab, const PrAppFrame& window, bool shown, const 
     prHtmlPageSetUserPreferences(tab.page, &window.preferences);
     prHtmlPageSetLanguages(tab.page, b.languages);
     prHtmlPageSetVisibility(tab.page, visibilityOf(shown));
-    PrHtmlViewDesc view{.page = tab.page, .compositor = b.compositor, .embed = tabId(tab), .jobBudget = kJobBudget};
+    PrHtmlViewDesc view{.page = tab.page, .compositor = b.compositor, .embed = tabId(tab)};
     PrHtmlView* made = prHtmlViewCreate(&view);
     prHtmlViewSetWindow(made, b.window);
     tab.view.store(made);
@@ -436,15 +433,15 @@ TabInfo infoOf(Tab& tab) {
     return info;
 }
 
-// Prints how long a navigation took to settle, once its document is complete and the last scene shows all of it. Until
-// then, background work takes turns with input on the page's thread and the layout thread.
+// Prints how long a navigation took to settle, once its document is complete and the last frame shows all of it. Until
+// then, the load's tasks take turns with input and rendering updates on the page's thread.
 void reportLoad(Tab& tab, const TabInfo& info) {
     if (prClockTimeIsNone(tab.loadStarted) || info.loading)
         return;
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(tab.page));
     const PrCssPresentation* presentation = prHtmlPagePresentation(tab.page);
     if (prHtmlDocumentReadyState(document) != PrHtmlDocumentReadyState_Complete || presentation == nullptr ||
-            prCssPresentationIsBusy(presentation) || !prCssPresentationIsCurrent(presentation))
+            prHtmlPageRendersNext(tab.page))
         return;
     double seconds = prClockElapsed(tab.browser->clock, tab.loadStarted) / 1000;
     printError("browser: {} settled in {:.2f} s\n", info.url, seconds);

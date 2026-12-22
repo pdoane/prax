@@ -1,15 +1,15 @@
 // Layout compositors: presenting scenes, and running the animations of their layers' effects and their scrolling
 // separately from the client.
 //
-// A client commits a scene and the tracks that animate its layers' opacity and transform. At each frame the compositor
-// plays the scene with each track's value at the frame's time, and hands the list to the host to present. A compositor
-// with a thread of its own presents on that thread, so composited animations run while the client's thread is busy.
+// A client commits its frames: each a scene with the tracks that animate its layers' opacity and transform, and the
+// scenes of the contents that it embeds, together. At each frame the compositor plays the scenes with each track's
+// value at the frame's time, and hands the list to the host to present. A compositor with a thread of its own presents
+// on that thread, so composited animations run while the client's thread is busy.
 //
-// A compositor holds the offsets of the scenes' scroll containers, because a scene holds none. It holds the client's
-// offsets, given by the client's commits and scrolls, and its own offsets, set as a user scrolls the containers in the
-// compositor. It hands its own offsets back to the client to apply to its tree. If the compositor scrolled a container
-// since the client last took its offsets, the client's offset for that container gives way to the compositor's, so a
-// scroll on either side is never undone by the other.
+// A compositor holds the offsets of the scenes' scroll containers, because a scene holds none. Each is the client's
+// offset, given by its last commit, moved by the compositor's own scrolls, made as a user scrolls the containers in the
+// compositor, that the commit did not yet include. The compositor hands its scrolls back to the client as how far each
+// moved a container, which the client adds to its own offset, so a scroll on either side is never undone by the other.
 //
 // A scene's slots of embedded content (PrLayoutContentKind_Embed) show the scenes committed for their ids, each with
 // its own tracks and scroll containers, so an embedded document updates without the scene around it. A scroll at a
@@ -79,8 +79,8 @@ PrLayoutCompositor* prLayoutCompositorCreate(const PrLayoutCompositorDesc* desc)
 // Ends the compositor's thread, if it has one, and frees the compositor and what it holds.
 void prLayoutCompositorDestroy(PrLayoutCompositor* PR_NULLABLE compositor);
 
-// What a client commits.
-typedef struct PrLayoutCommit {
+// One scene of a commit: the presented scene, or the content of an embed.
+typedef struct PrLayoutCommitScene {
     // The embedded content that the scene fills, which the slots of committed scenes name (PrLayoutContentKind_Embed),
     // or zero for the scene that the compositor presents.
     uint64_t embed;
@@ -98,27 +98,31 @@ typedef struct PrLayoutCommit {
     uint32_t trackCount;
     PrClockTime timelineOrigin;
 
-    // The client's offsets for the scene's scroll containers (prLayoutSceneScrolls). `scrollsApplied` is what
-    // prLayoutCompositorTakeScrolls returned for the last offsets that the client applied before it read these offsets,
-    // or zero if it applied none.
+    // The client's offsets for the scene's scroll containers (prLayoutSceneScrolls).
     const PrLayoutSceneScroll* PR_NULLABLE scrolls;
     uint32_t scrollCount;
+} PrLayoutCommitScene;
+
+// What a client commits: one frame of what it shows. The client's frame is its scenes together, so that no frame of the
+// compositor shows one of them with another from a different commit.
+typedef struct PrLayoutCommit {
+    const PrLayoutCommitScene* PR_NULLABLE scenes;
+    uint32_t sceneCount;
+
+    // The embedded contents that the client no longer shows, whose slots then show nothing.
+    const uint64_t* PR_NULLABLE removed;
+    uint32_t removedCount;
+
+    // What prLayoutCompositorTakeScrolls returned for the last scrolls that the client applied before it read the
+    // scenes' offsets, or zero if it applied none. The compositor moves each offset by its scrolls that came after.
     uint32_t scrollsApplied;
 } PrLayoutCommit;
 
-// Hands the compositor a scene to present, or to show in the slots of an embedded content, replacing what was committed
-// for it before, along with the client's scroll offsets. The compositor holds a reference to the scene and copies the
-// tracks and offsets. It drops the offsets of containers that the scene does not have.
+// Applies a client's frame at once: each scene replaces what was committed for its embed before, along with its tracks
+// and the client's scroll offsets, and the removed contents are dropped with their offsets. The compositor holds a
+// reference to each scene and copies the tracks and offsets. It drops the offsets of containers that a scene does not
+// have. Callable from any thread.
 void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutCommit* commit);
-
-// Sets the offsets of scroll containers of what is committed for `embed`, as the client's own scrolls moved them, for
-// the frames after the call, with no new scene. `scrollsApplied` has the same meaning as for a commit. Callable from
-// any thread.
-void prLayoutCompositorSetScrolls(PrLayoutCompositor* compositor, uint64_t embed,
-    const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count, uint32_t scrollsApplied);
-
-// Drops what was committed for the embedded content `embed`, whose slots then show nothing, and its scroll offsets.
-void prLayoutCompositorRemove(PrLayoutCompositor* compositor, uint64_t embed);
 
 // Scrolls the scroll container `node` of the scene committed for `embed` (zero for the presented scene), or its
 // viewport for kPrLayoutNodeNone, by `delta` in the scene's units, within its range. Returns how far it moved, or zero
@@ -153,21 +157,26 @@ bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, uint64_t embe
 // sequence's first wheel. Callable from any thread.
 void prLayoutCompositorReleaseWheel(PrLayoutCompositor* compositor);
 
-// One scroll container's offset in the scene committed for `embed`, which is zero for the presented scene. The
-// container is an element, or the viewport for kPrLayoutNodeNone.
+// How far a compositor's own scrolls moved one scroll container in the scene committed for `embed`, which is zero for
+// the presented scene. The container is an element, or the viewport for kPrLayoutNodeNone.
 typedef struct PrLayoutScroll {
     uint64_t embed;
     PrLayoutNode node;
-    PrLayoutVec offset;
+    PrLayoutVec delta;
 } PrLayoutScroll;
 
-// Called with each offset a compositor hands back.
+// Called with each scroll a compositor hands back.
 typedef void (*PrLayoutScrollFn)(void* PR_NULLABLE context, const PrLayoutScroll* scroll);
 
-// Calls `fn` with the offset of each scroll container of the client's contents, the `count` embeds of `embeds`, that
-// the compositor scrolled since the client last took it, for the client to apply to its tree (prLayoutNodeSetScroll).
-// The offsets of other clients' contents wait for them. Returns the value that the client commits as
-// PrLayoutCommit::scrollsApplied with the first scenes it records after applying the offsets.
+// Returns true if the compositor scrolled a container of the client's contents, the `count` embeds of `embeds`, that
+// the client has not taken (prLayoutCompositorTakeScrolls). A client asks for an update of its own while it does.
+// Callable from any thread.
+bool prLayoutCompositorHasScrolls(const PrLayoutCompositor* compositor, const uint64_t* embeds, uint32_t count);
+
+// Calls `fn` with how far the compositor scrolled each scroll container of the client's contents, the `count` embeds of
+// `embeds`, since the client last took it, for the client to add to its tree's offset (prLayoutNodeSetScroll). The
+// scrolls of other clients' contents wait for them. Returns the value that the client commits as
+// PrLayoutCommit::scrollsApplied with the first scenes it records after applying the scrolls.
 uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uint64_t* embeds, uint32_t count,
     PrLayoutScrollFn fn, void* PR_NULLABLE context);
 
@@ -210,13 +219,12 @@ bool prLayoutCompositorScrollbarShows(const PrLayoutCompositor* compositor, uint
 typedef struct PrLayoutCompositorStats {
     uint32_t frames;                // number of frames presented
 
-    // The number of changes to what a frame shows (prLayoutCompositorWantsFrame): commits that changed a content that a
-    // frame shows, and removals of such contents.
+    // The number of changes to what a frame shows (prLayoutCompositorWantsFrame): the scenes of commits that changed a
+    // content that a frame shows, and the removals of such contents.
     uint32_t commits;
     uint32_t removals;
 
-    // The number of changes to scroll offsets of contents that a frame shows: the client's offsets set without a commit
-    // that moved a container, and the compositor's own scrolls that moved one.
+    // The number of the compositor's own scrolls that moved a container of a content that a frame shows.
     uint32_t scrolls;
 
     uint32_t sampled;               // number of track values that the last frame sampled

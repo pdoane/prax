@@ -2947,11 +2947,6 @@ void prDomAgentSetWake(PrDomAgent* agent, PrDomAgentWakeFn PR_NULLABLE wake, voi
     domAgentSetWake(agent, wake, context);
 }
 
-void prDomAgentSetLayoutDone(PrDomAgent* agent, PrDomAgentLayoutDoneFn PR_NULLABLE done, void* PR_NULLABLE context) {
-    agent->layoutDone = done;
-    agent->layoutDoneContext = context;
-}
-
 void prDomAgentQueueMicrotask(PrDomAgent* agent, PrDomMicrotaskFn run, PrDomMicrotaskFn PR_NULLABLE drop,
         void* PR_NULLABLE data) {
     domAgentQueueMicrotask(agent, run, drop, data);
@@ -2979,11 +2974,16 @@ bool prDomAgentScriptRunning(const PrDomAgent* agent) {
 }
 
 void prDomAgentAddUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context) {
-    domAgentAddHook(&agent->updates, fn, context);
+    agent->updates.push(DomAgentTask{fn, context});
 }
 
 void prDomAgentRemoveUpdate(PrDomAgent* agent, PrDomAgentHookFn fn, void* PR_NULLABLE context) {
-    domAgentRemoveHook(&agent->updates, fn, context);
+    for (uint32_t i = 0; i < agent->updates.count; ++i) {
+        if (agent->updates.data[i].fn == fn && agent->updates.data[i].context == context) {
+            agent->updates.erase(i);
+            return;
+        }
+    }
 }
 
 bool prDomAgentRun(PrDomAgent* agent, double milliseconds) {

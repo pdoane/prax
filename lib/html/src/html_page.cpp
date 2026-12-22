@@ -1876,10 +1876,9 @@ void attachFrame(PrHtmlPage* page, PrDomElement* element, PrStringView source, P
         childHost.compile = nullptr;
         childHost.evaluate = nullptr;
     }
-    if (childHost.agent == nullptr)
-        childHost.agent = window->agent;
-    if (childHost.clock == nullptr)
-        childHost.clock = window->clock;
+    // A frame's document renders in the rendering updates of the window around it, on its agent and its clock.
+    childHost.agent = window->agent;
+    childHost.clock = window->clock;
     if (childHost.font == nullptr)
         childHost.font = page->host.font;
     if (childHost.shaper == nullptr)
@@ -3140,8 +3139,9 @@ void setExtentFeatures(PrHtmlPage* page, PrVec2 extent) {
     }
 }
 
-// Brings a frame's viewport up to date as its iframe's content box, after the parent's layout. A frame whose iframe has
-// no box keeps its last viewport.
+// Brings a frame up to date with its iframe in the parent's layout, which this brings up to date: its viewport is the
+// iframe's content box, and its preferred color scheme is the scheme that the iframe uses
+// (css-color-adjust-1/#color-scheme-page). A frame whose iframe has no box keeps its last viewport.
 void updateFrameViewport(PrHtmlPage* page) {
     PrHtmlWindow* parentWindow = page->window->parent;
     PrHtmlPage* parent = parentWindow != nullptr ? htmlDocumentPage(parentWindow->document) : nullptr;
@@ -3155,10 +3155,15 @@ void updateFrameViewport(PrHtmlPage* page) {
     if (container == nullptr)
         return;
     cssPresentationFlush(parent->presentation);
+    PrAppUserPreferences preferences = page->preferences;
+    bool dark = cssPresentationUsesDarkScheme(parent->presentation, container);
+    preferences.colorScheme = dark ? PrAppColorScheme_Dark : PrAppColorScheme_Light;
+    if (preferences.colorScheme != page->preferences.colorScheme)
+        prHtmlPageSetUserPreferences(page, &preferences);
     PrLayoutNode box = cssPresentationBox(parent->presentation, prDomElementAsNode(container));
     if (box == kPrLayoutNodeNone)
         return;
-    PrLayoutRect content = prLayoutNodeReplacedContent(cssPresentationOwnTree(parent->presentation), box);
+    PrLayoutRect content = prLayoutNodeReplacedContent(parent->presentation->tree, box);
     PrVec2 extent = prLayoutVecToPx(prLayoutRectExtent(content));
     if (extent.x > 0 && extent.y > 0)
         prHtmlPageSetViewport(page, extent);
@@ -3442,10 +3447,7 @@ PrStringView firstLanguage(PrStringView header) {
     return first.size != 0 ? first : PrStringView{nullptr, 0};
 }
 
-void rendered(void* context);
-
-// Gives `window` what every window of the page shares: the host's clock and services, and the page's rendering
-// callback. Starts the window's clock.
+// Gives `window` what every window of the page shares: the host's clock and services. Starts the window's clock.
 void shareWithWindow(PrHtmlPage* page, PrHtmlWindow* window) {
     PR_ASSERT(page->host.clock != nullptr || page->host.agent != nullptr);
     window->clock = page->host.clock != nullptr ? page->host.clock : prDomAgentClock(page->host.agent);
@@ -3462,10 +3464,6 @@ void shareWithWindow(PrHtmlPage* page, PrHtmlWindow* window) {
     prRawStringReset(&window->languages);
     window->languages = prRawStringClone(&page->languages);
     window->animationFrames = page->host.animationFrames;
-    if (page->host.rendered != nullptr) {
-        window->rendered = rendered;
-        window->renderedContext = page;
-    }
     htmlWindowStartClock(window);
 }
 
@@ -4262,12 +4260,6 @@ constexpr DomGlobalTasks kWindowTasks = {
     .run = windowRunTask,
     .idle = windowIsIdle,
 };
-
-// Tells the host that a rendering update of the browsing context's window finished (PrHtmlHost::rendered).
-void rendered(void* context) {
-    PrHtmlPage* page = static_cast<PrHtmlPage*>(context);
-    page->host.rendered(page->host.context, page);
-}
 
 // The start of a serialized javascript: URL.
 constexpr PrStringView kJavascriptScheme = "javascript:";
@@ -5313,12 +5305,28 @@ PrStatus htmlDocumentClose(PrDomDocument* document) {
 }
 
 void htmlPageFrames(PrHtmlPage* page, RawArray<PrHtmlPage*>* out) {
-    for (uint32_t i = 0; i < page->window->frames.count; ++i) {
+    // The window holds its frames in the order they were made, and each takes its place by its iframe's.
+    const RawArray<HtmlFrame>& frames = page->window->frames;
+    RawArray<const PrDomNode*> containers;
+    uint32_t start = out->count;
+    for (uint32_t i = 0; i < frames.count; ++i) {
         for (uint32_t k = 0; k < page->children.count; ++k) {
-            if (page->children.data[k]->window == page->window->frames.data[i].window)
-                out->push(page->children.data[k]);
+            PrHtmlPage* child = page->children.data[k];
+            if (child->window != frames.data[i].window)
+                continue;
+            const PrDomNode* container = prDomElementAsNode(frames.data[i].container);
+            uint32_t at = containers.count;
+            containers.push(container);
+            out->push(child);
+            for (; at != 0 && domNodeShadowIncludingPrecedes(container, containers.data[at - 1]); --at) {
+                containers.data[at] = containers.data[at - 1];
+                out->data[start + at] = out->data[start + at - 1];
+            }
+            containers.data[at] = container;
+            out->data[start + at] = child;
         }
     }
+    containers.reset();
 }
 
 void htmlPageRenderEmbeds(PrHtmlPage* page) {
@@ -5570,31 +5578,6 @@ void htmlPageClose(PrHtmlWindow* window, PrHtmlWindow* incumbent) {
         return;
     context->closing = true;
     htmlWindowQueueTask(window, closePageTask, page, nullptr);
-}
-
-void htmlPageFollowFrameScheme(PrHtmlPage* parent, PrHtmlPage* page) {
-    if (parent->presentation == nullptr)
-        return;
-    for (uint32_t i = 0; i < parent->window->frames.count; ++i) {
-        const HtmlFrame& frame = parent->window->frames.data[i];
-        if (frame.window != page->window)
-            continue;
-        PrAppUserPreferences preferences = page->preferences;
-        bool dark = cssPresentationUsesDarkScheme(parent->presentation, frame.container);
-        preferences.colorScheme = dark ? PrAppColorScheme_Dark : PrAppColorScheme_Light;
-        if (preferences.colorScheme != page->preferences.colorScheme)
-            prHtmlPageSetUserPreferences(page, &preferences);
-        return;
-    }
-}
-
-void htmlPresentationPrepareJob(PrCssPresentation* presentation, PrLayoutVec extent) {
-    sizeEmbeddedSvgs(presentation->document);
-    cssPresentationPrepareJob(presentation, extent);
-    if (!cssPresentationSvgIdle(presentation) && svgPresentationUpdate(presentation)) {
-        cssPresentationPrepareJob(presentation, extent);
-        svgPresentationUpdate(presentation);
-    }
 }
 
 bool htmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent, PrLayoutVec viewport) {
@@ -6123,6 +6106,10 @@ bool prHtmlPageIsFetching(const PrHtmlPage* page) {
     return false;
 }
 
+bool prHtmlPageRendersNext(const PrHtmlPage* page) {
+    return htmlWindowWantsFrame(page->window);
+}
+
 uint32_t prHtmlPageFetchCount(const PrHtmlPage* page) {
     uint32_t count = page->documentLoad != nullptr ? 1 : 0;
     for (const HtmlFetch* fetch = page->fetches; fetch != nullptr; fetch = fetch->next)
@@ -6257,11 +6244,6 @@ PrCssPresentation* PR_NULLABLE prHtmlPagePresentation(PrHtmlPage* page) {
 
 bool prHtmlPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent) {
     return htmlPresentationUpdate(presentation, extent, extent);
-}
-
-void prHtmlPresentationStart(PrCssPresentation* presentation, PrLayoutVec extent) {
-    htmlPresentationPrepareJob(presentation, extent);
-    cssPresentationPostJob(presentation, extent, extent);
 }
 
 PrClockTime prHtmlPageTimeOrigin(PrHtmlPage* page) {

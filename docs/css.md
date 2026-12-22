@@ -345,13 +345,9 @@ so a slotted element inherits from its slot. A slot is `display: contents` throu
 assignment, and a host's new shadow root, tell the presentation which nodes left or joined the flat tree. In a document
 that has never had a shadow root, the flat tree is the light tree, and its walks are the light tree's loops.
 
-Restyling reads nothing from the layout tree. It decides which nodes have boxes and queues the resulting changes, and
-the tree takes the queue while the page's thread holds the tree. So a host's job (`prCssPresentationStart`) restyles
-the next job's content while the agent's layout thread lays out the previous job, and the two run as a pipeline instead
-of taking turns. With a job budget (`prCssPresentationSetJobBudget`), content that the document added goes into jobs in
-tree order, as much as the presentation's measured rates of laying out and styling say fits the budget. The rest waits,
-as content that the parser has not reached does. Changes to content already taken in are never held back, so a change
-that a user makes waits for one short job at most.
+Restyling reads nothing from the layout tree. It decides which nodes have boxes and queues the resulting changes, which
+the tree takes before it lays out. A presentation is used on its document's thread alone: script's reads, the rendering
+update's steps and the recording of its scene all run there, in turn.
 
 A box's background projects onto the decoration group: its color and its layers, one for each item of
 `background-image`, with the same item of each other background list property, repeated as needed
@@ -448,7 +444,7 @@ another one. Inserting an item at the start of a list changes every number after
 A pass keeps where it ended for the next: the last element it walked and that element's ancestors, with the counters in
 scope where each of them closes, past its content that the pass walked. The presentation notes the element at each
 change to the participants. If every noted element follows one of those points, the next pass starts at the deepest such
-point and walks only what follows it, so a parser that appends content in jobs pays for what each job appends. A
+point and walks only what follows it, so a parser that appends content in slices pays for what each slice appends. A
 removal, a change before the points, or a reversed counter in scope at the point, whose initial value counts what
 follows, starts the pass at the root.
 
@@ -480,11 +476,10 @@ taken from the draft's tables and their algorithms written as systems of their o
 are resolved with the rule set into styles that take the place of predefined styles of the same names.
 
 CSSOM View's geometry and scrolling (`pr/css_view.h`) also read the presentation. A read brings the presentation up to
-date on the caller's thread, including all the content that is waiting, waits for the layout thread if it holds the
-tree, and answers from the layout tree as painted or as laid out. An element's scroll offset is its box's offset in the
-layout tree, and the root's overflow is the viewport's, which HTML's body gives if the root's overflow is visible. A
-scroll, whether by script or handed back from a compositor, queues its scroll and scrollend events for the next
-rendering update.
+date, including all the content that is waiting, and answers from the layout tree as painted or as laid out. An
+element's scroll offset is its box's offset in the layout tree, and the root's overflow is the viewport's, which HTML's
+body gives if the root's overflow is visible. A scroll, whether by script or handed back from a compositor, queues its
+scroll and scrollend events for the next rendering update.
 
 ## Animations (`css_animation.h`, `dom_animation.h`)
 
@@ -524,6 +519,11 @@ the presentation hands the animations' tracks to a compositor (`prCssPresentatio
 visit the element only when such an animation ends. A read of the element's computed style samples them. Each animation
 keeps the phase that its events last saw. A rendering update finds the changes at its time and fires their
 TransitionEvents and AnimationEvents in the order in which they happened, including those of animations canceled since.
+
+An animation that starts waits for its first frame, as a pending play task (web-animations-1/#pending-play-task), and
+the rendering update that records that frame settles the presentation (`prCssPresentationSettle`) before it records: it
+lays out, runs the pending tasks at the update's time, and lays out again what they changed. So the frame that first
+shows an animation shows it at its start, and a pending animation is never in the tracks that a compositor samples.
 
 A pseudo-element that the presentation generates animates as an element does, with a base style and a presented style of
 its own. Its base style decides whether it exists, so an animation that takes its box away keeps it and its animations,

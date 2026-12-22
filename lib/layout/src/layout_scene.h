@@ -218,10 +218,6 @@ struct LayoutScene {
     float pixelRatio;              // the tree's target pixels per px, to which playing rounds scroll offsets
     bool caretHidden;              // true if the slots of the carets play nothing
 
-    // The moves that scroll anchoring made to the tree's offsets since the scene before this one
-    // (prLayoutSceneScrollAdjustments).
-    RawArray<PrLayoutScrollAdjustment> adjustments;
-
     // The root's background layers over the canvas, from the bottom up, and what they were drawn from: the root's
     // decoration, the root's border box `canvasBorder`, and the viewport's extent `canvasViewport`. A new scene reuses
     // the runs of the previous scene if all of these are unchanged. The decoration names its background layers by an

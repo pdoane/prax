@@ -1,4 +1,5 @@
 #include "pr/array.h"
+#include "pr/count_of.h"
 #include "pr/memory.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
@@ -1009,4 +1010,32 @@ TEST_CASE("a custom element name is a PCENChar run with a hyphen, and a lone sur
     CHECK(!prDomIsValidCustomElementName("myelement"));
     CHECK(!prDomIsValidCustomElementName("font-face"));
     CHECK(!prDomIsValidCustomElementName("x-\xED\xA0\x80"));
+}
+
+TEST_CASE("shadow-including tree order puts a host's shadow tree after the host and before the host's children") {
+    PrDomDocument* document = domDocumentCreate(DomDocumentKind_Html);
+    auto element = [&](PrDomNode* parent) {
+        PrDomElement* made = domElementCreate(document, PrDomNamespace_Html, PrDomTag_Div, "div");
+        prDomNodeAppendChild(parent, made);
+        return static_cast<PrDomNode*>(made);
+    };
+    // root > host (shadow > inside > deep), host > child; root > after.
+    PrDomNode* root = element(document);
+    PrDomNode* host = element(root);
+    PrDomNode* child = element(host);
+    PrDomNode* after = element(root);
+    PrDomShadowRoot* shadow = nullptr;
+    PrDomShadowRootInit init = prDomShadowRootInitDefault(PrDomShadowRootMode_Open);
+    REQUIRE(prDomElementAttachShadow(prDomElementQuery(host), &init, &shadow) == PrStatus_Ok);
+    PrDomNode* inside = element(prDomShadowRootAsNode(shadow));
+    PrDomNode* deep = element(inside);
+    const PrDomNode* const kOrder[] = {document, root, host, prDomShadowRootAsNode(shadow), inside, deep, child, after};
+    constexpr uint32_t kCount = countOf(kOrder);
+    for (uint32_t i = 0; i < kCount; ++i) {
+        for (uint32_t k = 0; k < kCount; ++k) {
+            INFO(i << " before " << k);
+            CHECK(domNodeShadowIncludingPrecedes(kOrder[i], kOrder[k]) == (i < k));
+        }
+    }
+    domNodeRelease(document);
 }

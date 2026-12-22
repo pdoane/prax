@@ -253,14 +253,12 @@ struct HtmlWindow : DomCountedTarget {
     // The requests that the running frame took over. A canceled request has a null invoke.
     RawArray<HtmlFrameRequest> frameRunning;
 
-    const PrClock* clock;                                    // the host's or its agent's (PrHtmlHost::clock)
-    PrHtmlAnimationFrames animationFrames;                   // which animation frames the host's event loop runs
-    void (*PR_NULLABLE rendered)(void* PR_NULLABLE context); // called after each rendering update, or null
-    void* PR_NULLABLE renderedContext;
-    PrClockTime lastFrame;     // the clock's time of the last rendering opportunity
-    uint64_t renderedVersion;  // the presentation's version that the last rendering update ended with
-    PrClockTime timeOrigin;    // hr-time-3/#sec-time-origin, on the clock
-    double timeOriginWall;     // the same moment of the system time, in milliseconds since the Unix epoch
+    const PrClock* clock;                  // the host's or its agent's (PrHtmlHost::clock)
+    PrHtmlAnimationFrames animationFrames; // which animation frames the host's event loop runs
+    PrClockTime lastFrame;                 // the clock's time of the last rendering update that rendered its document
+    uint64_t renderedVersion;              // the presentation's version that the last rendering update ended with
+    PrClockTime timeOrigin;                // hr-time-3/#sec-time-origin, on the clock
+    double timeOriginWall;                 // the same moment of the system time, in milliseconds since the Unix epoch
     PrHtmlPerformance performance;
     PrHtmlScreenOrientation orientation;
     HtmlSessionHistory* history;                    // the session history of its top-level traversable
@@ -343,7 +341,7 @@ PrClockTime htmlWindowClockNow(const PrHtmlWindow* window);
 PrHtmlWindow* htmlWindowCreate(void);
 
 // Restarts the window's clock, as for the global object of a new document. The new time origin is the current time, and
-// so is the time of the last rendering opportunity.
+// so is the time of the last rendering update (htmlWindowFrameTime).
 void htmlWindowStartClock(PrHtmlWindow* window);
 
 // Moves the window's time origin back to `origin`, the start of the navigation of its document, on the window's clock
@@ -365,14 +363,22 @@ double htmlCoarsen(double milliseconds);
 // is.
 double htmlWindowTimeFromClock(const PrHtmlWindow* window, PrClockTime time);
 
-// Returns the time of the window's last rendering opportunity, as htmlWindowNow measures it.
+// Returns the time of the last rendering update that rendered the window's document (PrHtmlWindow::lastFrame), as
+// htmlWindowNow measures it.
 double htmlWindowFrameTime(const PrHtmlWindow* window);
 
-// Returns true if the window's next rendering opportunity would update the rendering, whether or not its event loop
-// runs its updates (PrHtmlWindow::driven), and runs a rendering update at `now` on its clock
-// (html/#update-the-rendering).
+// Returns true if the next rendering opportunity of the window's top-level window would update the rendering of a
+// document of its frame tree, whether or not its event loop runs its updates (PrHtmlWindow::driven), and runs a
+// rendering update of a top-level window at `now` on its clock (html/#update-the-rendering), which renders the
+// documents of its frames too.
 bool htmlWindowWantsFrame(const PrHtmlWindow* window);
 void htmlWindowRunFrame(PrHtmlWindow* window, PrClockTime now);
+
+// Returns true if the last rendering update of the window's top-level window left each document of its frame tree as it
+// now is: none is render-blocked, and none changed (cssPresentationIsCurrent) or awaits a rendering update's steps
+// since. A document that changes with time, as its animations, smooth scrolls, events and frame requests change it, is
+// settled by the update that shows that time.
+bool htmlWindowSettled(const PrHtmlWindow* window);
 
 // Queues `run` with `data` in a task. `drop` frees `data` if the task is cleared before it runs. If `delaysLoad` is
 // set, the document's load event waits for the task.

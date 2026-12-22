@@ -1,6 +1,7 @@
 // HTML views: a top-level browsing context's document on a host's screen.
 
 #include "pr/html_view.h"
+#include "html/src/html_view.h"
 
 #include "pr/alloc.h"
 #include "pr/ascii.h"
@@ -14,7 +15,6 @@
 #include "pr/layout_scene.h"
 #include "pr/layout_scroller.h"
 #include "pr/layout_text_geometry.h"
-#include "pr/layout_worker.h"
 #include "pr/perf.h"
 #include "pr/raw_array.h"
 #include "pr/text_buffer.h"
@@ -45,29 +45,19 @@
 
 namespace pr_impl {
 
-namespace {
-
-// The browsing context of an iframe that the view presents in its iframe's slot.
-struct ViewFrame {
-    PrHtmlPage* page;
-    uint64_t embed;                 // the id by which its scenes fill the slot
-    PrVec2 extent;                  // its viewport: the iframe's content box in the last scene around it
-    bool posted;                    // true if its presentation has a job whose scene the view has not committed
-};
-
-// The default size of an iframe's viewport, used until a scene around the iframe gives its size
-// (html/#the-iframe-element).
-constexpr PrVec2 kFrameExtent{300, 150};
-
-// The least time between the hit tests that keep the cursor up to date with the scenes, in milliseconds.
-constexpr double kCursorInterval = 100;
-
 struct HtmlView;
+
+// A document that the compositor shows for an embed, as the view's last commit of the embed's scene left it, which the
+// view holds.
+struct HtmlViewShown {
+    uint64_t embed;
+    PrDomDocument* document;
+};
 
 // The part of a view that other threads post to (prHtmlViewPostEvent). The view holds a reference, and so does each
 // post that has not run. The view clears `view` and `state` as it is destroyed, on the agent's thread, where the posts
 // run.
-struct ViewInbox {
+struct HtmlViewInbox {
     Atomic<uint32_t> references;
     PrHtmlView* PR_NULLABLE view;
     HtmlView* PR_NULLABLE state;    // the view's own state, which its event handlers take
@@ -88,35 +78,51 @@ struct HtmlView {
     PrLayoutUnit pageGap;
     CssPageBoxes pageBoxes;
 
-    ViewInbox* inbox;
+    HtmlViewInbox* inbox;
     PrLayoutCompositor* PR_NULLABLE compositor;
     uint64_t embed;                              // the content that the document fills (PrHtmlViewDesc::embed)
     float zoom;                                  // px of an embedded document's slot per CSS pixel (prHtmlViewSetZoom)
-    RawArray<uint64_t> taking;                   // scratch: the embeds whose offsets the view takes
-    double jobBudget;
     PrLayoutMarking marking;                     // what the trees of its documents mark
     PrDomDocument* PR_NULLABLE presented;        // the document that the view last presented, held so that its address
                                                  // cannot be reused by a later document
     PrVec2 extent;                               // in CSS pixels
-    bool posted;                                 // true if the presentation has a job whose scene the view has not
-                                                 // committed
-    bool changed;                                // true if the viewport or the presentation changed since the last job
-                                                 // started
+    bool stale;                                  // true if how the view shows its documents changed since its last
+                                                 // frame: its viewport, zoom, marking or caret, or the document
     uint32_t scrollsTaken;                       // the value that prLayoutCompositorTakeScrolls last returned
-    RawArray<PrLayoutTrack> tracks;              // scratch: the presentation's composited animations
-    RawArray<PrLayoutSceneScroll> scrolls;       // scratch: the offsets that a commit gives
-    RawArray<ViewFrame> frames;                  // the iframes' browsing contexts, including nested ones, in the order
-                                                 // found
+
+    // The browsing contexts whose documents the view presents: its own first, then those of its iframes, of theirs, and
+    // so on, each after the context around it (findPages).
+    RawArray<PrHtmlPage*> pages;
     RawArray<PrHtmlPage*> found;                 // scratch: the frames of one browsing context
-    RawArray<PrLayoutSceneEmbed> embeds;         // scratch: the slots of a scene
+    RawArray<uint64_t> embeds;                   // scratch: the embeds of `pages`
+
+    // The documents whose scenes the compositor shows: the window's, and each frame's, whose scene stays while the
+    // frame is render-blocked. A compositor's scroll moves the document that it scrolled, and no other that has since
+    // taken its embed's place.
+    RawArray<HtmlViewShown> shown;
+    RawArray<HtmlViewShown> nextShown;           // scratch: those of the frame being committed
+
+    // Scratch of a frame's commit: its scenes, and their tracks and offsets, each scene's starting at its index in
+    // `trackStarts` and `scrollStarts`.
+    RawArray<PrLayoutCommitScene> commitScenes;
+    RawArray<PrLayoutTrack> tracks;
+    RawArray<uint32_t> trackStarts;
+    RawArray<PrLayoutSceneScroll> scrolls;
+    RawArray<uint32_t> scrollStarts;
+    RawArray<uint64_t> removed;
+
+    // Told of each frame that the view presents (PrHtmlViewDesc::presented), with the time that the frame's rendering
+    // update started and the version of the document's presentation at the last frame.
+    PrHtmlViewPresentedFn PR_NULLABLE onPresented;
+    void* PR_NULLABLE presentedContext;
+    PrClockTime frameStarted;
+    uint64_t presentedVersion;
 
     // The pointer's state: its position as the document last saw it, the element that it hovers, and the element that
     // the main button was pressed on, each in the innermost document that the pointer is over. The view holds the
     // hovered and the pressed elements.
     PrVec2 pointer;
     bool pointed;                   // true once the pointer has been over the view
-    bool cursorStale;               // true if a committed scene may have changed the cursor under the pointer
-    PrClockTime cursorTested;       // when the hit test for the last such scene ran, or absent before one
     bool hoverDue;                  // true if the pointer moved, or the document scrolled under it, since last hovering
     bool moved;                     // true if the pointer moved since last hovering, which reports it with mousemove
     PrAppEvent lastMove;            // the last move of the pointer, without its text
@@ -147,8 +153,7 @@ struct HtmlView {
     bool caretCollapsed;            // true if the control has a caret rather than a selection
     bool caretShown;                // true if the caret stands in the on part of its blink
     bool caretHidden;               // true if the host keeps the caret out of renders
-    bool reveal;                    // true if the user moved the caret, which comes into view
-    bool revealPosted;              // true if the job posted last holds that caret, and brings it into view
+    bool reveal;                    // true if the user moved the caret, which the next frame brings into view
     PrClockTime time;               // the time of the last frame, on the clock that events carry, or absent before one
     PrClockTime caretActivity;      // when the user last moved the caret, which its blink counts from, or absent
 
@@ -204,6 +209,8 @@ struct HtmlView {
     bool thumbDragging;
 };
 
+namespace {
+
 PrDomDocument* documentOf(HtmlView* v) {
     return prHtmlWindowDocument(prHtmlPageWindow(v->page));
 }
@@ -223,8 +230,8 @@ void dropSelection(HtmlView* v) {
 
 void pageBoxOf(void* PR_NULLABLE context, const PrLayoutPageContext* page, PrLayoutPageBox* box);
 
-// Returns the browsing context's presentation, which a navigation replaces along with the document, with the view's job
-// budget set on it.
+// Returns the browsing context's presentation, which a navigation replaces along with the document. A new document is
+// shown at the next frame.
 PrCssPresentation* PR_NULLABLE presentationOf(HtmlView* v) {
     PrCssPresentation* presentation = prHtmlPagePresentation(v->page);
     PrDomDocument* document = documentOf(v);
@@ -235,10 +242,7 @@ PrCssPresentation* PR_NULLABLE presentationOf(HtmlView* v) {
         if (v->presented != nullptr)
             prDomNodeRelease(prDomDocumentAsNode(v->presented));
         v->presented = document;
-        v->posted = false;
-        v->changed = true;
-        if (presentation != nullptr)
-            prCssPresentationSetJobBudget(presentation, v->jobBudget);
+        v->stale = true;
     }
     return presentation;
 }
@@ -249,10 +253,9 @@ PrCssPresentation* PR_NULLABLE presentationOf(HtmlView* v) {
 void paginate(HtmlView* v, PrCssPresentation* presentation) {
     if (!v->paged || prLayoutTreeIsPaginated(prCssPresentationTree(presentation)))
         return;
-    prCssPresentationWait(presentation);
     PrLayoutPagination pagination{.box = pageBoxOf, .context = v, .gap = v->pageGap};
-    prLayoutTreeSetPagination(prCssPresentationTree(presentation), &pagination);
-    v->changed = true;
+    cssPresentationSetPagination(presentation, &pagination);
+    v->stale = true;
 }
 
 // Writes the box that a paged view's document gives the page `page` (PrLayoutPageBoxFn).
@@ -265,165 +268,61 @@ void pageBoxOf(void* PR_NULLABLE context, const PrLayoutPageContext* page, PrLay
 void setViewport(HtmlView* v, PrVec2 extent) {
     v->extent = extent;
     prHtmlPageSetViewport(v->page, extent);
-    v->changed = true;
+    v->stale = true;
 }
 
-// Returns the frame whose scenes fill the slots of `embed`, or null if there is none.
-ViewFrame* PR_NULLABLE frameOf(HtmlView* v, uint64_t embed) {
-    for (uint32_t i = 0; i < v->frames.count; ++i) {
-        if (v->frames.data[i].embed == embed)
-            return &v->frames.data[i];
+// Finds the browsing contexts whose documents the view presents (HtmlView::pages), and their embeds. A browsing context
+// is destroyed in a task (reapDiscarded), so the view finds them again as it is entered from the agent's tasks, and
+// holds no context that is gone while it runs.
+void findPages(HtmlView* v) {
+    v->pages.clear();
+    v->embeds.clear();
+    v->pages.push(v->page);
+    for (uint32_t at = 0; at < v->pages.count; ++at) {
+        v->found.clear();
+        htmlPageFrames(v->pages.data[at], &v->found);
+        v->pages.append(v->found.data, v->found.count);
+    }
+    v->embeds.push(v->embed);
+    for (uint32_t i = 1; i < v->pages.count; ++i)
+        v->embeds.push(htmlPageEmbed(v->pages.data[i]));
+}
+
+// Returns the presentation of the document that the view shows for `embed`, or null if there is none.
+PrCssPresentation* PR_NULLABLE presentationOfEmbed(HtmlView* v, uint64_t embed) {
+    for (uint32_t i = 0; i < v->pages.count; ++i) {
+        if (v->embeds.data[i] == embed)
+            return i == 0 ? presentationOf(v) : prHtmlPagePresentation(v->pages.data[i]);
     }
     return nullptr;
 }
 
-// Returns a frame's presentation, with the view's job budget set on it, or null if the frame's host gives none.
-PrCssPresentation* PR_NULLABLE frameRender(HtmlView* v, const ViewFrame& frame) {
-    PrCssPresentation* presentation = prHtmlPagePresentation(frame.page);
-    if (presentation != nullptr)
-        prCssPresentationSetJobBudget(presentation, v->jobBudget);
-    return presentation;
-}
-
-// Finds the iframes' browsing contexts in the window and in their own windows, and keeps the view's state for those
-// that it already knew. A browsing context that replaced another in an iframe, as a navigation of the iframe does,
-// takes the slot's extent as its viewport. Drops what the compositor held for the slots that are gone. A browsing
-// context is destroyed in a task (reapDiscarded), so the frames are found again as the view is entered from the agent's
-// tasks, and hold no context that is gone while the view runs.
-void findFrames(HtmlView* v) {
-    RawArray<ViewFrame> last = v->frames;
-    v->frames = {};
-    v->frames.push(ViewFrame{v->page, 0, v->extent, false});
-    for (uint32_t at = 0; at < v->frames.count; ++at) {
-        v->found.clear();
-        htmlPageFrames(v->frames.data[at].page, &v->found);
-        for (uint32_t i = 0; i < v->found.count; ++i) {
-            uint64_t embed = htmlPageEmbed(v->found.data[i]);
-            htmlPageFollowFrameScheme(v->frames.data[at].page, v->found.data[i]);
-            ViewFrame frame{v->found.data[i], embed, kFrameExtent, false};
-            for (uint32_t k = 0; k < last.count; ++k) {
-                if (last.data[k].embed != embed)
-                    continue;
-                if (last.data[k].page == frame.page) {
-                    frame = last.data[k];
-                } else {
-                    frame.extent = last.data[k].extent;
-                    prHtmlPageSetViewport(frame.page, frame.extent);
-                    v->changed = true;
-                }
-            }
-            v->frames.push(frame);
-        }
+// Returns the document that the compositor shows for `embed`, or null if it shows none.
+PrDomDocument* PR_NULLABLE shownDocument(const HtmlView* v, uint64_t embed) {
+    for (const HtmlViewShown& shown : v->shown) {
+        if (shown.embed == embed)
+            return shown.document;
     }
-    // The first entry stood for the window itself while the frames were being found.
-    v->frames.erase(0);
-    for (uint32_t k = 0; k < last.count; ++k) {
-        if (frameOf(v, last.data[k].embed) == nullptr)
-            prLayoutCompositorRemove(v->compositor, last.data[k].embed);
-    }
-    last.reset();
+    return nullptr;
 }
 
-// Sizes the frames whose slots `scene` holds to those slots, as the scene's layout determined them.
-void sizeFrames(HtmlView* v, const PrLayoutScene* scene) {
-    uint32_t count = prLayoutSceneEmbeds(scene, nullptr, 0);
-    v->embeds.resize(count);
-    prLayoutSceneEmbeds(scene, v->embeds.data, count);
-    for (uint32_t i = 0; i < count; ++i) {
-        ViewFrame* frame = frameOf(v, v->embeds.data[i].embed);
-        PrVec2 extent = prLayoutVecToPx(v->embeds.data[i].extent);
-        if (frame == nullptr || (frame->extent.x == extent.x && frame->extent.y == extent.y))
-            continue;
-        frame->extent = extent;
-        prHtmlPageSetViewport(frame->page, extent);
-        v->changed = true;
-    }
-}
-
-// Sets `out` to the presentation's scroll offsets for the containers of `scene`.
-void sceneScrolls(PrCssPresentation* presentation, const PrLayoutScene* scene, RawArray<PrLayoutSceneScroll>& out) {
-    const PrLayoutTree* tree = prCssPresentationTree(presentation);
-    out.resize(prLayoutSceneScrolls(tree, scene, nullptr, 0));
-    prLayoutSceneScrolls(tree, scene, out.data, out.count);
-}
-
-// The maximum number of offsets that the view takes from a presentation at once.
-constexpr uint32_t kTakenScrolls = 16;
-
-// Commits the scene that the presentation of `page` recorded for `embed`, if it recorded one, with the presentation's
-// composited animations and scroll offsets. Sizes the frames whose slots the scene holds. Returns true if it committed
-// a scene. The presentation times its animations from the time origin of the page's window
-// (hr-time-3/#sec-time-origin). The commit converts them to the window's clock, which the compositor also reads.
-bool commitScene(HtmlView* v, PrHtmlPage* page, PrCssPresentation* presentation, uint64_t embed, PrAffine2 transform) {
-    const PrLayoutScene* scene = prCssPresentationTakeScene(presentation);
-    if (scene == nullptr)
-        return false;
-    sizeFrames(v, scene);
-    uint32_t count = prCssPresentationTracks(presentation, nullptr, 0);
-    v->tracks.resize(count);
-    prCssPresentationTracks(presentation, v->tracks.data, count);
-    sceneScrolls(presentation, scene, v->scrolls);
-    PrLayoutCommit commit{
-        .embed = embed,
-        .scene = scene,
-        .transform = transform,
-        .tracks = v->tracks.data,
-        .trackCount = count,
-        .timelineOrigin = prHtmlPageTimeOrigin(page),
-        .scrolls = v->scrolls.data,
-        .scrollCount = v->scrolls.count,
-        .scrollsApplied = v->scrollsTaken,
-    };
-    prLayoutCompositorCommit(v->compositor, &commit);
-    prLayoutSceneRelease(scene);
-    return true;
-}
-
-// Gives the compositor the offsets that the document of `presentation` scrolled itself to since they were last taken,
-// for `embed`. No job is needed for these offsets.
-void forwardScrolls(HtmlView* v, PrCssPresentation* presentation, uint64_t embed) {
-    PrLayoutSceneScroll taken[kTakenScrolls];
-    for (;;) {
-        uint32_t count = prCssPresentationTakeScrolls(presentation, taken, kTakenScrolls);
-        if (count == 0)
-            break;
-        prLayoutCompositorSetScrolls(v->compositor, embed, taken, count, v->scrollsTaken);
-    }
-}
-
-// Gives the compositor the offsets that the view's documents scrolled themselves to since they were last taken, unless
-// a job is running.
-void forwardAllScrolls(HtmlView* v) {
-    PrCssPresentation* presentation = presentationOf(v);
-    if (presentation == nullptr || prCssPresentationIsBusy(presentation))
-        return;
-    forwardScrolls(v, presentation, v->embed);
-    for (uint32_t i = 0; i < v->frames.count; ++i) {
-        if (PrCssPresentation* inner = frameRender(v, v->frames.data[i]))
-            forwardScrolls(v, inner, v->frames.data[i].embed);
-    }
-}
-
-// Applies an offset that the compositor scrolled to, for the window's document or a frame's document.
+// Moves a container of the window's document or a frame's document by a scroll of the compositor's, from wherever the
+// document has since scrolled it. A scroll of a document that a navigation has since replaced is dropped.
 void applyScroll(void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
     HtmlView* v = static_cast<HtmlView*>(context);
-    PrCssPresentation* presentation = nullptr;
-    if (scroll->embed == v->embed)
-        presentation = presentationOf(v);
-    else if (const ViewFrame* frame = frameOf(v, scroll->embed))
-        presentation = frameRender(v, *frame);
-    if (presentation != nullptr)
-        prCssPresentationSetScroll(presentation, scroll->node, scroll->offset);
+    PrCssPresentation* presentation = presentationOfEmbed(v, scroll->embed);
+    if (presentation == nullptr || presentation->document != shownDocument(v, scroll->embed))
+        return;
+    PrLayoutTree* tree = prCssPresentationTree(presentation);
+    if (scroll->node != kPrLayoutNodeNone && !prLayoutNodeIsValid(tree, scroll->node))
+        return;
+    prCssPresentationSetScroll(presentation, scroll->node, prLayoutNodeScroll(tree, scroll->node) + scroll->delta);
 }
 
-// Applies to the documents the offsets that the compositor scrolled to since they were last taken. A scroll under the
-// pointer hovers again.
+// Moves the documents' containers by the compositor's scrolls since they were last taken. A scroll under the pointer
+// hovers again.
 void takeScrolls(HtmlView* v) {
-    v->taking.clear();
-    v->taking.push(v->embed);
-    for (uint32_t i = 0; i < v->frames.count; ++i)
-        v->taking.push(v->frames.data[i].embed);
-    uint32_t taken = prLayoutCompositorTakeScrolls(v->compositor, v->taking.data, v->taking.count, applyScroll, v);
+    uint32_t taken = prLayoutCompositorTakeScrolls(v->compositor, v->embeds.data, v->embeds.count, applyScroll, v);
     v->hoverDue = v->hoverDue || (v->pointed && taken != v->scrollsTaken);
     v->scrollsTaken = taken;
 }
@@ -503,9 +402,8 @@ void designate(HtmlView* v, PrDomElement* PR_NULLABLE element, void (*set)(PrDom
         }
         return static_cast<PrDomElement*>(nullptr);
     };
-    set(documentOf(v), designated(documentOf(v)));
-    for (uint32_t i = 0; i < v->frames.count; ++i) {
-        PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(v->frames.data[i].page));
+    for (PrHtmlPage* page : v->pages) {
+        PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
         set(document, designated(document));
     }
     // A frame that the view has not found since it loaded is designated along the element's own chain.
@@ -673,13 +571,10 @@ PrLayoutWheelPhase wheelPhaseOf(PrAppScrollPhase phase) {
 // the view's document, or the current document of one of its frames. Returns null for any other, as a document that is
 // gone is.
 PrCssPresentation* PR_NULLABLE presentationOfOwner(HtmlView* v, uint64_t owner) {
-    PrDomDocument* document = documentOf(v);
-    if (document != nullptr && uint64_t(uintptr_t(document)) == owner)
-        return presentationOf(v);
-    for (uint32_t i = 0; i < v->frames.count; ++i) {
-        PrDomDocument* framed = prHtmlWindowDocument(prHtmlPageWindow(v->frames.data[i].page));
-        if (framed != nullptr && uint64_t(uintptr_t(framed)) == owner)
-            return presentationOfDocument(v, framed);
+    for (PrHtmlPage* page : v->pages) {
+        PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+        if (document != nullptr && uint64_t(uintptr_t(document)) == owner)
+            return presentationOfDocument(v, document);
     }
     return nullptr;
 }
@@ -806,9 +701,9 @@ void release(HtmlView* v) {
 // embed for the document of a frame.
 uint64_t embedOfDocument(const HtmlView* v, const PrDomDocument* document) {
     PrHtmlPage* page = htmlDocumentPage(document);
-    for (uint32_t i = 0; i < v->frames.count; ++i) {
-        if (v->frames.data[i].page == page)
-            return v->frames.data[i].embed;
+    for (uint32_t i = 0; i < v->pages.count; ++i) {
+        if (v->pages.data[i] == page)
+            return v->embeds.data[i];
     }
     return v->embed;
 }
@@ -1743,7 +1638,7 @@ uint32_t valueOffset(bool masked, PrStringView text, uint32_t at) {
 
 // Marks the caret of the focused control as moved by the user at `time`: it shows at once, and comes into view.
 void caretMoved(HtmlView* v, PrClockTime time) {
-    v->changed = true;
+    v->stale = true;
     v->reveal = true;
     v->caretActivity = time;
 }
@@ -2131,7 +2026,7 @@ typedef uint8_t ViewEventFlags;
 
 // Scrolls a user's wheel in the compositor, on the caller's thread, unless it waits for the document. A wheel that
 // turns by lines scrolls smoothly, unless the user prefers reduced motion. Returns what the compositor did.
-ViewEventFlags scrollInCompositor(const ViewInbox* inbox, const PrAppEvent* event) {
+ViewEventFlags scrollInCompositor(const HtmlViewInbox* inbox, const PrAppEvent* event) {
     if (event->kind != PrAppEventKind_Scroll)
         return 0;
     PrLayoutCompositor* compositor = inbox->compositor;
@@ -2205,7 +2100,7 @@ typedef uint8_t ViewPostKind;
 
 // What a thread posted to the view, which a task of the agent applies. An event's text follows the post.
 struct ViewPost {
-    ViewInbox* inbox;
+    HtmlViewInbox* inbox;
     ViewPostKind kind;
     ViewEventFlags flags;
     int32_t delta;
@@ -2214,7 +2109,7 @@ struct ViewPost {
     float zoom;
 };
 
-void releaseInbox(ViewInbox* inbox) {
+void releaseInbox(HtmlViewInbox* inbox) {
     if (inbox->references.fetchSub(1) == 1)
         prMemoryFree(inbox);
 }
@@ -2229,7 +2124,7 @@ void applyPost(void* PR_NULLABLE context) {
             case ViewPostKind_Event:
                 prAppEventSetText(&post->event,
                     PrStringView{reinterpret_cast<const char*>(post + 1), prAppEventText(&post->event).size});
-                findFrames(post->inbox->state);
+                findPages(post->inbox->state);
                 handleEvent(post->inbox->state, &post->event, post->flags);
                 break;
             case ViewPostKind_Frame:
@@ -2249,7 +2144,7 @@ void applyPost(void* PR_NULLABLE context) {
 }
 
 // Returns a post to `inbox` with room for `size` bytes of text after it.
-ViewPost* newPost(ViewInbox* inbox, ViewPostKind kind, size_t size) {
+ViewPost* newPost(HtmlViewInbox* inbox, ViewPostKind kind, size_t size) {
     ViewPost* post = static_cast<ViewPost*>(prMemoryAllocZeroed(sizeof(ViewPost) + size));
     inbox->references.fetchAdd(1);
     post->inbox = inbox;
@@ -2257,14 +2152,9 @@ ViewPost* newPost(ViewInbox* inbox, ViewPostKind kind, size_t size) {
     return post;
 }
 
-// The view's update after each run of the agent's tasks.
-void updateView(void* PR_NULLABLE context) {
-    ViewInbox* inbox = static_cast<ViewInbox*>(context);
-    prHtmlViewUpdate(inbox->view);
-}
-
-// Runs a press of the primary button in the editable text control `element`, at `point` in its document's viewport: one
-// press places the caret, two select a word, three a line, and four the text. Shift extends the selection.
+// The view's update after each run of the agent's tasks. Runs a press of the primary button in the editable text
+// control `element`, at `point` in its document's viewport: one press places the caret, two select a word, three a
+// line, and four the text. Shift extends the selection.
 void pressText(HtmlView* v, PrDomElement* element, PrVec2 point, const PrAppEvent* event) {
     PrLayoutTree* tree = nullptr;
     PrLayoutNode node = fieldTextOf(v, element, &tree);
@@ -2849,40 +2739,35 @@ void showTextControl(HtmlView* v) {
     }
     v->caretOffset = s.caret;
     v->caretAnchor = s.anchor;
-    v->revealPosted = v->reveal;
-    v->reveal = false;
     placeTextInput(v);
 }
 
-// Brings the caret that the user moved into view, once a layout holds it (revealPosted).
+// Brings the caret that the user moved into view, where the document's layout places it.
 void revealCaret(HtmlView* v) {
-    PrLayoutRect rect{};
-    if (!v->revealPosted || !caretAt(v, &rect))
+    v->reveal = false;
+    PrDomElement* target = keyTarget(v);
+    PrCssPresentation* edited = target != nullptr ? presentationOfDocument(v, target->document) : nullptr;
+    if (edited == nullptr)
         return;
-    v->revealPosted = false;
+    cssPresentationFlush(edited);
+    showTextControl(v);
+    PrLayoutRect rect{};
+    if (!caretAt(v, &rect))
+        return;
     rect.right = rect.left + prLayoutUnitFromPx(1);
     prCssPresentationReveal(caretPresentationOf(v), v->caretNode, rect);
 }
 
-// Brings the document up to date on the caller's thread, as prHtmlViewPrepare describes.
-void prepare(HtmlView* view) {
-    PrCssPresentation* presentation = presentationOf(view);
-    if (presentation == nullptr || prHtmlPageIsRenderBlocked(view->page))
-        return;
-    paginate(view, presentation);
-    // What this lays out, the compositor has yet to show: the next update commits a scene of it.
-    bool stale = view->changed || view->posted || !prCssPresentationIsCurrent(presentation);
-    findFrames(view);
-    // A host that paints the document itself takes what updates give a compositor here: the layout, and then the
-    // control's caret and selection and the scroll that reveals the caret, which the layout must hold.
-    PrLayoutVec extent = prLayoutVecFromPx(htmlPageContainingExtent(view->page));
-    PrLayoutVec viewport = prLayoutVecFromPx(htmlPageViewport(view->page));
-    htmlPresentationUpdate(presentation, extent, viewport);
-    showTextControl(view);
-    revealCaret(view);
-    htmlPresentationUpdate(presentation, extent, viewport);
-    view->changed = stale;
-    view->posted = false;
+// Returns true if the focused text control's caret or selection differs from what the view last showed: the caret
+// turned in its blink, or a script or the user moved the selection.
+bool caretChanged(HtmlView* v) {
+    if (v->caretDocument != nullptr && v->caretCollapsed && caretBlinksOn(v) != v->caretShown)
+        return true;
+    PrDomElement* edited = keyTarget(v);
+    if (v->caretDocument == nullptr || edited == nullptr || !htmlTextControlIsEditable(edited))
+        return false;
+    PrTextEditSelection s = prTextEditViewSelections(domTextControlSync(edited)->view)[0];
+    return s.anchor != v->caretAnchor || s.caret != v->caretOffset;
 }
 
 // Extends the selection that a press of the primary button began to where the pointer moved since, once for all of its
@@ -2902,6 +2787,152 @@ void drag(HtmlView* view) {
         dragPdf(view, pressed, position);
     else
         dragDocument(view, position);
+}
+
+// Returns true if the view has something that only a frame shows (htmlViewWantsFrame). It changes nothing, and finds no
+// pages: the compositor holds scrolls only for the embeds that the last frame committed, which the view still holds.
+bool wantsFrame(HtmlView* v) {
+    if (prHtmlPagePresentation(v->page) == nullptr || prHtmlPageIsRenderBlocked(v->page))
+        return false;
+    return v->stale || documentOf(v) != v->presented || v->hoverDue || v->dragDue || caretChanged(v) ||
+        prLayoutCompositorHasScrolls(v->compositor, v->embeds.data, v->embeds.count);
+}
+
+// Applies what the view took in since its last frame, as a rendering update starts (htmlViewBeginFrame): the offsets
+// that the compositor scrolled to, whose scroll events the update fires, one drag for the pointer's moves since the
+// last frame, a hover for those moves and for a scroll under the pointer, and a scroll that brings the caret that the
+// user moved into view, so the update's scroll steps fire its events. The document is brought up to date only for those
+// that read it.
+void beginFrame(HtmlView* v) {
+    v->frameStarted = prClockNow(prDomAgentClock(v->inbox->agent));
+    findPages(v);
+    takeScrolls(v);
+    PrCssPresentation* presentation = presentationOf(v);
+    if (presentation == nullptr || prHtmlPageIsRenderBlocked(v->page))
+        return;
+    paginate(v, presentation);
+    drag(v);
+    if (v->hoverDue) {
+        cssPresentationFlush(presentation);
+        hover(v);
+    }
+    if (v->reveal)
+        revealCaret(v);
+}
+
+// Records the view's documents as the rendering update settled them, and commits them to the compositor as one frame
+// (htmlViewPresent): the window's document and each frame's that is not render-blocked, each with its composited
+// animations and scroll offsets. A frame whose iframe is gone is dropped from the compositor. Nothing is committed
+// while the window's document is render-blocked. The focused text control shows its caret and selection, and the cursor
+// follows what the frame shows under the pointer. The presentations time their animations from the time origins of
+// their windows (hr-time-3/#sec-time-origin), which each scene's commit gives on the windows' clock, which the
+// compositor also reads.
+void present(HtmlView* v) {
+    findPages(v);
+    PrCssPresentation* presentation = presentationOf(v);
+    if (presentation == nullptr || prHtmlPageIsRenderBlocked(v->page))
+        return;
+    const PrClock* clock = prDomAgentClock(v->inbox->agent);
+    PrClockTime recordStarted = prClockNow(clock);
+    PrHtmlViewFrameStats stats{.extent = v->extent};
+    v->commitScenes.clear();
+    v->tracks.clear();
+    v->trackStarts.clear();
+    v->scrolls.clear();
+    v->scrollStarts.clear();
+    v->nextShown.clear();
+    for (uint32_t i = 0; i < v->pages.count; ++i) {
+        PrHtmlPage* page = v->pages.data[i];
+        PrCssPresentation* shown = i == 0 ? presentation : prHtmlPagePresentation(page);
+        // A frame that has nothing to show keeps the scene that its slot showed.
+        bool committed = shown != nullptr && !prHtmlPageIsRenderBlocked(page);
+        PrDomDocument* document = committed ? shown->document : shownDocument(v, v->embeds.data[i]);
+        if (document != nullptr) {
+            prDomNodeRetain(prDomDocumentAsNode(document));
+            v->nextShown.push(HtmlViewShown{v->embeds.data[i], document});
+        }
+        if (!committed)
+            continue;
+        // No script runs after the update's last settle, which this finds the document as it left, at no cost. It keeps
+        // what the view's own steps change from reaching a frame unsettled.
+        prCssPresentationSettle(shown);
+        if (i == 0)
+            showTextControl(v);
+        PrLayoutTree* tree = prCssPresentationTree(shown);
+        prLayoutTreeSetMarking(tree, v->marking);
+        const PrLayoutScene* scene = prLayoutTreeScene(tree);
+        v->trackStarts.push(v->tracks.count);
+        uint32_t count = prCssPresentationTracks(shown, nullptr, 0);
+        v->tracks.resize(v->tracks.count + count);
+        PrLayoutTrack* tracks = v->tracks.data + v->trackStarts.last();
+        prCssPresentationTracks(shown, tracks, count);
+        v->scrollStarts.push(v->scrolls.count);
+        uint32_t scrolls = prLayoutSceneScrolls(tree, scene, nullptr, 0);
+        v->scrolls.resize(v->scrolls.count + scrolls);
+        prLayoutSceneScrolls(tree, scene, v->scrolls.data + v->scrollStarts.last(), scrolls);
+        // The window's document is in its px, which a frame maps to its target, and an embedded one in px of its slot
+        // at its zoom.
+        bool zoomed = i == 0 && v->embed != 0;
+        v->commitScenes.push(PrLayoutCommitScene{
+            .embed = v->embeds.data[i],
+            .scene = scene,
+            .transform = zoomed ? prAffine2Scale(PrVec2{v->zoom, v->zoom}) : prAffine2Identity(),
+            .trackCount = count,
+            .timelineOrigin = prHtmlPageTimeOrigin(page),
+            .scrollCount = scrolls,
+        });
+        if (i == 0) {
+            stats.layout = prLayoutTreeStats(tree);
+            stats.laidOut = shown->version != v->presentedVersion;
+            v->presentedVersion = shown->version;
+            stats.style = cssPresentationTakeFrameStats(shown);
+        } else {
+            PrCssPresentationStats taken = cssPresentationTakeFrameStats(shown);
+            cssPresentationStatsAdd(&stats.framesStyle, &taken);
+        }
+    }
+    // The scenes refer to their tracks and offsets once every scene's are in place, since the arrays move as they grow.
+    for (uint32_t i = 0; i < v->commitScenes.count; ++i) {
+        PrLayoutCommitScene& committed = v->commitScenes.data[i];
+        committed.tracks = committed.trackCount != 0 ? v->tracks.data + v->trackStarts.data[i] : nullptr;
+        committed.scrolls = committed.scrollCount != 0 ? v->scrolls.data + v->scrollStarts.data[i] : nullptr;
+    }
+    // The frames that the last frame showed and this one does not are gone from their slots.
+    v->removed.clear();
+    for (const HtmlViewShown& last : v->shown) {
+        bool kept = false;
+        for (uint32_t i = 0; i < v->embeds.count && !kept; ++i)
+            kept = v->embeds.data[i] == last.embed;
+        if (!kept)
+            v->removed.push(last.embed);
+        prDomNodeRelease(prDomDocumentAsNode(last.document));
+    }
+    RawArray<HtmlViewShown> last = v->shown;
+    v->shown = v->nextShown;
+    v->nextShown = last;
+    PrLayoutCommit commit{
+        .scenes = v->commitScenes.data,
+        .sceneCount = v->commitScenes.count,
+        .removed = v->removed.data,
+        .removedCount = v->removed.count,
+        .scrollsApplied = v->scrollsTaken,
+    };
+    prLayoutCompositorCommit(v->compositor, &commit);
+    for (const PrLayoutCommitScene& committed : v->commitScenes)
+        prLayoutSceneRelease(committed.scene);
+    stats.documents = v->commitScenes.count;
+    v->commitScenes.clear();
+    v->stale = false;
+    // The frame can put a box with another cursor under a pointer that has not moved, or change the cursor of the box
+    // there.
+    if (v->pointed && !v->thumbDragging && !v->scrollbarOver)
+        v->cursor = cursorOf(hitAt(v, v->pointer));
+    placeTextInput(v);
+    PrClockTime done = prClockNow(clock);
+    stats.millis = done - v->frameStarted;
+    stats.presentMillis = done - recordStarted;
+    if (v->onPresented != nullptr)
+        v->onPresented(v->presentedContext, &stats);
 }
 
 // Handles an event that the compositor treated as `flags` say, as prHtmlViewEvent describes. Input other than a move
@@ -2954,26 +2985,27 @@ PrHtmlViewEventResult handleEvent(HtmlView* view, const PrAppEvent* event, ViewE
     }
 }
 
-// Returns true if the compositor holds the scenes of the documents as they now are: no change to the viewport or to a
-// document waits for a job, no job runs, and no document's rendering is blocked.
+// Returns true if the compositor holds the scenes of the documents as they now are: the view's last frame committed the
+// window's document as the last rendering update left it, which left each document of the frame tree as it now is
+// (htmlWindowSettled), and how the view shows them has not changed since.
 bool settled(const HtmlView* v) {
-    if (v->changed || v->posted || prHtmlWindowDocument(prHtmlPageWindow(v->page)) != v->presented)
-        return false;
-    auto current = [](PrHtmlPage* page) {
-        PrCssPresentation* presentation = prHtmlPagePresentation(page);
-        return presentation == nullptr ||
-            (!prHtmlPageIsRenderBlocked(page) && prCssPresentationIsCurrent(presentation));
-    };
-    if (!current(v->page))
-        return false;
-    for (const ViewFrame& frame : v->frames) {
-        if (frame.posted || !current(frame.page))
-            return false;
-    }
-    return true;
+    PrHtmlWindow* window = prHtmlPageWindow(v->page);
+    return !v->stale && prHtmlWindowDocument(window) == v->presented && htmlWindowSettled(window);
 }
 
 } // namespace
+
+bool htmlViewWantsFrame(HtmlView* view) {
+    return wantsFrame(view);
+}
+
+void htmlViewBeginFrame(HtmlView* view) {
+    beginFrame(view);
+}
+
+void htmlViewPresent(HtmlView* view) {
+    present(view);
+}
 
 } // namespace pr_impl
 
@@ -2983,15 +3015,17 @@ using namespace pr_impl;
 struct PrHtmlView : HtmlView {};
 
 PrHtmlView* prHtmlViewCreate(const PrHtmlViewDesc* desc) {
+    PR_ASSERT(prHtmlPageWindow(desc->page)->parent == nullptr);
     PrHtmlView* v = allocZeroed<PrHtmlView>();
     v->page = desc->page;
     v->compositor = desc->compositor;
     v->embed = desc->embed;
     v->zoom = 1;
-    v->jobBudget = desc->jobBudget;
     v->extent = desc->page->viewport;
-    v->changed = true;
-    v->inbox = allocZeroed<ViewInbox>();
+    v->stale = true;
+    v->onPresented = desc->presented;
+    v->presentedContext = desc->presentedContext;
+    v->inbox = allocZeroed<HtmlViewInbox>();
     v->inbox->references.store(1);
     v->inbox->view = v;
     v->inbox->state = v;
@@ -3007,7 +3041,8 @@ PrHtmlView* prHtmlViewCreate(const PrHtmlViewDesc* desc) {
         .heading = headingOfLink,
     };
     v->scroller = prLayoutScrollerCreate(&host);
-    prDomAgentAddUpdate(v->inbox->agent, updateView, v->inbox);
+    PR_ASSERT(v->page->view == nullptr);
+    v->page->view = v;
     return v;
 }
 
@@ -3016,11 +3051,10 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
         return;
     if (view->window != nullptr)
         prAppCancel(prAppWindowApp(view->window), static_cast<HtmlView*>(view));
-    prDomAgentRemoveUpdate(view->inbox->agent, updateView, view->inbox);
+    view->page->view = nullptr;
     view->inbox->view = nullptr;
     view->inbox->state = nullptr;
     releaseInbox(view->inbox);
-    prHtmlViewWait(view);
     release(view);
     releaseSpaced(view);
     dropSelection(view);
@@ -3033,19 +3067,31 @@ void prHtmlViewDestroy(PrHtmlView* PR_NULLABLE view) {
     if (view->presented != nullptr)
         prDomNodeRelease(prDomDocumentAsNode(view->presented));
     htmlPointersReset(view->page);
-    for (uint32_t i = 0; i < view->frames.count; ++i)
-        prLayoutCompositorRemove(view->compositor, view->frames.data[i].embed);
-    // An embedded document's slot shows nothing once the view is gone.
+    // The frames' slots, and an embedded document's slot, show nothing once the view is gone.
+    view->removed.clear();
+    for (const HtmlViewShown& shown : view->shown) {
+        if (shown.embed != view->embed)
+            view->removed.push(shown.embed);
+        prDomNodeRelease(prDomDocumentAsNode(shown.document));
+    }
     if (view->embed != 0)
-        prLayoutCompositorRemove(view->compositor, view->embed);
-    view->tracks.reset();
-    view->scrolls.reset();
-    view->taking.reset();
+        view->removed.push(view->embed);
+    PrLayoutCommit commit{.removed = view->removed.data, .removedCount = view->removed.count};
+    if (commit.removedCount != 0)
+        prLayoutCompositorCommit(view->compositor, &commit);
     prLayoutScrollerDestroy(view->scroller);
     view->chain.reset();
-    view->frames.reset();
+    view->pages.reset();
     view->found.reset();
     view->embeds.reset();
+    view->shown.reset();
+    view->nextShown.reset();
+    view->commitScenes.reset();
+    view->tracks.reset();
+    view->trackStarts.reset();
+    view->scrolls.reset();
+    view->scrollStarts.reset();
+    view->removed.reset();
     cssPageBoxesReset(view->pageBoxes);
     prMemoryFree(view);
 }
@@ -3056,121 +3102,19 @@ void prHtmlViewSetViewport(PrHtmlView* view, PrVec2 extent) {
 }
 
 void prHtmlViewSetZoom(PrHtmlView* view, float zoom) {
-    view->changed = view->changed || zoom != view->zoom;
+    view->stale = view->stale || zoom != view->zoom;
     view->zoom = zoom;
 }
 
 void prHtmlViewSetDisplay(PrHtmlView* view, const PrAppDisplay* display) {
     if (display->pixelRatio != view->page->display.pixelRatio)
-        view->changed = true;
+        view->stale = true;
     prHtmlPageSetDisplay(view->page, display);
 }
 
 void prHtmlViewSetUserPreferences(PrHtmlView* view, const PrAppUserPreferences* preferences) {
     prHtmlPageSetUserPreferences(view->page, preferences);
     view->inbox->reducedMotion.store(preferences->reducedMotion);
-}
-
-PrHtmlViewUpdate prHtmlViewUpdate(PrHtmlView* view) {
-    PrHtmlViewUpdate update{.extent = view->extent};
-    findFrames(view);
-    // The caret's blink is a change of what the view shows, and so is a selection that a script set.
-    if (view->caretDocument != nullptr && view->caretCollapsed && caretBlinksOn(view) != view->caretShown)
-        view->changed = true;
-    PrDomElement* edited = keyTarget(view);
-    if (view->caretDocument != nullptr && edited != nullptr && htmlTextControlIsEditable(edited)) {
-        PrTextEditSelection s = prTextEditViewSelections(domTextControlSync(edited)->view)[0];
-        if (s.anchor != view->caretAnchor || s.caret != view->caretOffset)
-            view->changed = true;
-    }
-    // The offsets that the compositor scrolled to reach the documents now, and the scenes of the next jobs show them.
-    takeScrolls(view);
-    PrCssPresentation* presentation = presentationOf(view);
-    if (presentation == nullptr || prHtmlPageIsRenderBlocked(view->page))
-        return update;
-    if (prCssPresentationIsBusy(presentation)) {
-        update.busy = true;
-        return update;
-    }
-    paginate(view, presentation);
-    // The moves since the last update cause one drag, and with the scrolls under the pointer, one hover, in the next
-    // job.
-    drag(view);
-    if (view->hoverDue)
-        hover(view);
-    // The documents' own scrolls go to the compositor as they are, with no job, before any scene. The scenes' offsets
-    // then include them.
-    forwardAllScrolls(view);
-    // The completed jobs go to the compositor together: the window's scene, then the scenes of its frames, each sized
-    // by the scene around it.
-    if (view->posted) {
-        view->posted = false;
-        update.layout = prLayoutTreeStats(prCssPresentationTree(presentation));
-        // The presented document is in its px, which a frame maps to its target, and an embedded one in px of its slot
-        // at its zoom.
-        PrAffine2 transform = view->embed == 0 ? prAffine2Identity() : prAffine2Scale(PrVec2{view->zoom, view->zoom});
-        update.committed = commitScene(view, view->page, presentation, view->embed, transform);
-        for (uint32_t i = 0; i < view->frames.count; ++i) {
-            ViewFrame& frame = view->frames.data[i];
-            PrCssPresentation* inner = frame.posted ? frameRender(view, frame) : nullptr;
-            frame.posted = false;
-            if (inner != nullptr)
-                commitScene(view, frame.page, inner, frame.embed, prAffine2Identity());
-        }
-        // A new scene can put a box with another cursor under a pointer that has not moved, or change the cursor of the
-        // box there.
-        view->cursorStale = view->pointed;
-        placeTextInput(view);
-        revealCaret(view);
-    }
-    findFrames(view);
-    bool current = !view->changed && prCssPresentationIsCurrent(presentation);
-    for (uint32_t i = 0; i < view->frames.count && current; ++i) {
-        PrCssPresentation* inner = frameRender(view, view->frames.data[i]);
-        if (inner != nullptr && !prHtmlPageIsRenderBlocked(view->frames.data[i].page) &&
-                !prCssPresentationIsCurrent(inner))
-            current = false;
-    }
-    // A hit test walks the boxes, so scenes that follow each other closely, as a load's do, share one. The last of them
-    // always takes one, since no scene follows it.
-    const PrClock* clock = prDomAgentClock(view->inbox->agent);
-    PrClockTime time = prClockNow(clock);
-    if (view->cursorStale && (current || prClockTimeIsNone(view->cursorTested) ||
-            time - view->cursorTested >= kCursorInterval)) {
-        view->cursorStale = false;
-        view->cursorTested = time;
-        view->cursor = cursorOf(hitAt(view, view->pointer));
-    }
-    if (current) {
-        update.current = true;
-        return update;
-    }
-    // Every document's changes go into the tree before any job is posted, so that the jobs run back to back.
-    prLayoutTreeSetMarking(prCssPresentationTree(presentation), view->marking);
-    htmlPresentationPrepareJob(presentation, prLayoutVecFromPx(htmlPageContainingExtent(view->page)));
-    for (uint32_t i = 0; i < view->frames.count; ++i) {
-        ViewFrame& frame = view->frames.data[i];
-        PrCssPresentation* inner = frameRender(view, frame);
-        frame.posted = inner != nullptr && !prHtmlPageIsRenderBlocked(frame.page);
-        if (frame.posted)
-            htmlPresentationPrepareJob(inner, prLayoutVecFromPx(frame.extent));
-    }
-    showTextControl(view);
-    cssPresentationPostJob(presentation, prLayoutVecFromPx(htmlPageContainingExtent(view->page)),
-        prLayoutVecFromPx(htmlPageViewport(view->page)));
-    update.style = prCssPresentationStats(presentation);
-    for (uint32_t i = 0; i < view->frames.count; ++i) {
-        const ViewFrame& frame = view->frames.data[i];
-        if (frame.posted) {
-            PrCssPresentation* inner = prHtmlPagePresentation(frame.page);
-            cssPresentationPostJob(inner, prLayoutVecFromPx(frame.extent), prLayoutVecFromPx(frame.extent));
-        }
-    }
-    update.started = true;
-    update.busy = true;
-    view->posted = true;
-    view->changed = false;
-    return update;
 }
 
 void prHtmlViewSetWindow(PrHtmlView* view, PrAppWindow* PR_NULLABLE window) {
@@ -3180,12 +3124,12 @@ void prHtmlViewSetWindow(PrHtmlView* view, PrAppWindow* PR_NULLABLE window) {
 }
 
 void prHtmlViewSetCaretHidden(PrHtmlView* view, bool hidden) {
-    view->changed = view->changed || view->caretHidden != hidden;
+    view->stale = view->stale || view->caretHidden != hidden;
     view->caretHidden = hidden;
 }
 
 void prHtmlViewSetMarking(PrHtmlView* view, PrLayoutMarking marking) {
-    view->changed = view->changed || view->marking != marking;
+    view->stale = view->stale || view->marking != marking;
     view->marking = marking;
 }
 
@@ -3193,24 +3137,26 @@ void prHtmlViewSetTime(PrHtmlView* view, PrClockTime time) {
     view->time = time;
 }
 
-void prHtmlViewWait(PrHtmlView* view) {
-    if (PrCssPresentation* presentation = presentationOf(view))
-        prCssPresentationWait(presentation);
-}
-
 void prHtmlViewFlush(PrHtmlView* view) {
-    // Each update commits the jobs that finished and starts the next, until no job is needed. A job's scene sizes the
-    // frames whose slots it holds, which then need a job of their own.
-    for (;;) {
-        PrHtmlViewUpdate update = prHtmlViewUpdate(view);
-        if (update.current || !update.busy)
-            return;
-        prHtmlViewWait(view);
-    }
+    PrHtmlWindow* window = prHtmlPageWindow(view->page);
+    if (htmlWindowWantsFrame(window))
+        htmlWindowRunFrame(window, htmlWindowClockNow(window));
 }
 
 void prHtmlViewPrepare(PrHtmlView* view) {
-    prepare(view);
+    findPages(view);
+    PrCssPresentation* presentation = presentationOf(view);
+    if (presentation == nullptr || prHtmlPageIsRenderBlocked(view->page))
+        return;
+    paginate(view, presentation);
+    cssPresentationFlush(presentation);
+    if (view->reveal)
+        revealCaret(view);
+    showTextControl(view);
+    if (view->paged)
+        prCssPresentationSettle(presentation);
+    else
+        cssPresentationFlush(presentation);
 }
 
 void prHtmlViewSetPaged(PrHtmlView* view, const PrLayoutPageBox* PR_NULLABLE initial, float gap) {
@@ -3229,24 +3175,21 @@ void prHtmlViewSetPaged(PrHtmlView* view, const PrLayoutPageBox* PR_NULLABLE ini
     prHtmlPageSetPrint(view->page, initial != nullptr ? &print : nullptr);
     if (presentation == nullptr)
         return;
-    prHtmlViewWait(view);
     // A view that shows the screen has no page-margin boxes.
     if (!view->paged)
         cssPresentationClearPageMargins(presentation);
     PrLayoutPagination pagination{.box = pageBoxOf, .context = view, .gap = view->pageGap};
-    prLayoutTreeSetPagination(prCssPresentationTree(presentation), view->paged ? &pagination : nullptr);
-    view->changed = true;
+    cssPresentationSetPagination(presentation, view->paged ? &pagination : nullptr);
+    view->stale = true;
 }
 
 uint32_t prHtmlViewPageCount(PrHtmlView* view) {
     PrCssPresentation* presentation = presentationOf(view);
     if (!view->paged || presentation == nullptr || prHtmlPageIsRenderBlocked(view->page))
         return 0;
-    prHtmlViewWait(view);
     paginate(view, presentation);
     PrLayoutTree* tree = prCssPresentationTree(presentation);
-    // The page boxes are resolved on this thread, which layout then reads on any thread. New boxes lay the document out
-    // again.
+    // New page boxes lay the document out again.
     CssPageBoxes boxes{};
     cssPageBoxesResolve(documentOf(view), &view->page->window->media, tree, view->initial, boxes);
     bool same = cssPageBoxesEqual(boxes, view->pageBoxes);
@@ -3265,7 +3208,7 @@ uint32_t prHtmlViewPageCount(PrHtmlView* view) {
     prHtmlPageSetPrint(view->page, &print);
     PrLayoutPagination pagination{.box = pageBoxOf, .context = view, .gap = view->pageGap};
     if (!same)
-        prLayoutTreeSetPagination(tree, &pagination);
+        cssPresentationSetPagination(presentation, &pagination);
     prHtmlViewPrepare(view);
     // The margin boxes show what the layout gave each page, such as the page count, and are laid out after the content,
     // which they leave as it is.
@@ -3342,13 +3285,12 @@ bool prHtmlViewWriteDocument(PrHtmlView* view, PrDrawWriter* writer, PrDrawWrite
 }
 
 PrAppOutput prHtmlViewOutput(const PrHtmlView* view) {
-    // A blinking caret needs a frame when it next turns, and a change or a job that a later update takes to the window
-    // needs one now.
+    // A blinking caret needs a frame when it next turns, whose time the frame posts (prHtmlViewPostFrame). The page's
+    // event loop runs its rendering updates of its own accord, and the compositor asks for the frames that show them.
     bool blinks = view->hasTextInput && view->caretCollapsed && !view->caretHidden &&
         !view->page->preferences.reducedMotion;
     return PrAppOutput{
         .cursor = view->cursor,
-        .wantsFrame = view->changed || view->posted,
         .settling = !settled(view),
         .hasTextInput = view->hasTextInput,
         .textInput = view->textInput,
@@ -3359,12 +3301,32 @@ PrAppOutput prHtmlViewOutput(const PrHtmlView* view) {
 PrHtmlViewEventResult prHtmlViewEvent(PrHtmlView* view, const PrAppEvent* event) {
     // The events that the view fires carry the event's time, which their windows read on their own clock.
     PR_ASSERT(event->time.clock == prClockNow(prHtmlPageClock(view->page)).clock);
-    findFrames(view);
-    // The compositor scrolls from where the documents scrolled themselves, by the keys and wheels that the view
-    // scrolled, and by their scripts.
-    if (event->kind == PrAppEventKind_Scroll)
-        forwardAllScrolls(view);
+    findPages(view);
     return handleEvent(view, event, scrollInCompositor(view->inbox, event));
+}
+
+bool prHtmlViewMapFromWindow(PrHtmlView* view, PrHtmlWindow* window, PrVec2 point, PrVec2* out) {
+    findPages(view);
+    PrDVec2 at{double(point.x), double(point.y)};
+    for (PrHtmlWindow* frame = window; frame != prHtmlPageWindow(view->page);) {
+        PrDomElement* container = htmlFrameContainer(prHtmlWindowDocument(frame));
+        PrHtmlWindow* parent = prHtmlWindowParent(frame);
+        PrCssPresentation* presentation =
+            container != nullptr && parent != nullptr ? presentationOfDocument(view, container->document) : nullptr;
+        if (presentation == nullptr)
+            return false;
+        PrLayoutTree* tree = prCssPresentationTree(presentation);
+        PrLayoutNode box = prCssPresentationLayoutNode(presentation, prDomElementAsNode(container));
+        if (box == kPrLayoutNodeNone)
+            return false;
+        PrRect content = prLayoutRectToPx(prLayoutNodeReplacedContent(tree, box));
+        at = PrDVec2{at.x + double(content.left), at.y + double(content.top)};
+        if (!prLayoutNodeMapFromBox(tree, box, &at, 1))
+            return false;
+        frame = parent;
+    }
+    *out = PrVec2{float(at.x), float(at.y)};
+    return true;
 }
 
 void prHtmlMouseEventResolvePlace(PrDomMouseEvent* event) {

@@ -147,11 +147,6 @@ bool prLayoutSceneHasScroll(const PrLayoutScene* scene, PrLayoutNode node);
 PrLayoutNode prLayoutSceneScrollerAt(const PrLayoutScene* scene, PrLayoutVec point,
     const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count);
 
-// Writes to `out` up to `capacity` of the moves that scroll anchoring made to the tree's offsets since the scene before
-// this one, one for each container, and returns the total count. The scene's boxes are where those moves place them, so
-// a compositor that scrolled a container itself moves its own offset by as much when the scene arrives.
-uint32_t prLayoutSceneScrollAdjustments(const PrLayoutScene* scene, PrLayoutScrollAdjustment* PR_NULLABLE out, uint32_t capacity);
-
 // Writes up to `capacity` of the tree's scroll offsets for the scroll containers of `scene`, a scene of the tree, to
 // `out`, each clamped to its container's range, and returns the total count. A container whose node the tree no longer
 // has is unscrolled.

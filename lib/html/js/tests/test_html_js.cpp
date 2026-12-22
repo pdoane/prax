@@ -1104,6 +1104,28 @@ TEST_CASE("an element's animation runs on the document's timeline, and settles i
         "running finished true finished onfinish true 100");
 }
 
+TEST_CASE("an animation whose play is pending while it is finished becomes ready in the next frame") {
+    Fonts fonts;
+    CHECK(run(R"(<body><div id=box></div><script>
+        const a = box.animate({ opacity: [0, 1] }, 1000);
+        a.currentTime = 1500;
+        log(a.pending + ' ' + a.playState);
+        a.ready.then(() => log('ready ' + a.pending + ' ' + a.playState));
+        </script>)", "https://example.test/", &fonts) == "true finished ready false finished");
+}
+
+TEST_CASE("an animation whose effect a script removed while its play was pending still becomes ready") {
+    // It is finished at once, and stays pending until a frame renders it.
+    Fonts fonts;
+    CHECK(run(R"(<div id=d></div><script>
+        const say = (...values) => log(values.map(String).join(' '));
+        const animation = d.animate({marginLeft: ['0px', '100px']}, 100000);
+        animation.effect = null;
+        say(animation.playState, animation.pending);
+        animation.ready.then(() => say(animation.playState, animation.pending));
+        </script>)", "https://example.test/", &fonts) == "finished true finished false");
+}
+
 TEST_CASE("a pseudo-element that its presentation holds across its element's removal counts toward the element") {
     // The presentation holds a pseudo-element whose box waits on queued operations as its element leaves, and lets it
     // go after: the hold counts toward the element, which the removal disconnects in between.

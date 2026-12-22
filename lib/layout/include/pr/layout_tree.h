@@ -439,7 +439,7 @@ void prLayoutTreeRepaint(PrLayoutTree* tree);
 // (PrLayoutPainter::revision): the replaced elements whose content it is, the boxes whose background, mask or mask
 // border layers it paints, and the canvas if the root's background is among them. Returns true if anything is to be
 // drawn again. A tree that holds no painter with a revision returns false at once. A client that runs painters whose
-// revisions change calls this before each job.
+// revisions change calls this before each layout.
 bool prLayoutTreeRepaintPainters(PrLayoutTree* tree);
 
 // ---------------------------------------------------------------------------------------------------------------------

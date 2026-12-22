@@ -35,8 +35,9 @@ A tree holds a node for each element that renders, with its geometry, its resolv
 effects. A paint server, a marker, a clipPath, a mask or a filter is a resource that the nodes which reference it share.
 A resource holds the data of its kind alone. A reference in a shadow tree names the element of its own tree first
 (css-shadow-1/#css-tree-scoped-reference), and the document's otherwise. Building reads the document and the styles on
-the document's thread. Drawing (`svg_draw.h`) reads only the tree, so the layout thread can draw it at a size known only
-then. A length that a viewport decides, such as a percentage, stays unresolved until the tree is drawn.
+the document's thread. Drawing (`svg_draw.h`) reads only the tree, so layout can draw it at a size known only then, and
+a compositor's thread can play it. A length that a viewport decides, such as a percentage, stays unresolved until the
+tree is drawn.
 
 A symbol that a use element instances is a viewport of the use's width and height, or of its own width and height
 attributes, placed at its computed x and y. Its refX and refY, with the keywords of a marker's, name the point of its
@@ -326,7 +327,7 @@ node that establishes a viewport applies its effects in its content's user space
 - **An outermost svg element** is a replaced element (SVG2/render.html#TermReplacedElement), whose content box is its
   viewport. The presentation keeps a record for each such element with a box (`css_presentation_svg.h`), and lib/svg
   fills it: a tree, the element's natural size, and the layout roots of its foreignObjects. The browsing context runs
-  lib/svg's step between the presentation's boxes and its layout (`svgPresentationUpdate`), for each frame, each job
+  lib/svg's step between the presentation's boxes and its layout (`svgPresentationUpdate`), for each rendering update
   and each synchronous read (`DomDocumentHost::updatePresentation`). The box's painter draws the tree at the extent
   that layout gives. The presentation never calls lib/svg to update anything. It notes which SVG elements' styles
   changed and which foreignObjects gained or lost a box, and lib/svg follows the document's tree itself once it draws

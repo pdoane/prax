@@ -94,7 +94,7 @@ BoxSizes measure(PrCssPresentation* PR_NULLABLE presentation, const PrDomElement
         const CssPresentationSvg* svg = drawingSvg(presentation, element);
         return svg != nullptr ? measureSvg(*svg, element, pixelRatio) : sizes;
     }
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     PrLayoutStyle record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, node));
     PrLayoutBoxStyle box = prLayoutBoxStyleRecord(tree, record.groups[PrLayoutGroup_Box]);
     PrLayoutRect border{};
@@ -239,7 +239,7 @@ uint32_t broadcast(const RawArray<PrCssResizeObserver* PR_NONNULL>& observers,
 
 bool cssResizeObserverContentSize(PrCssPresentation* presentation, const PrDomElement* element, PrCssResizeObserverSize* size) {
     PrLayoutNode node = cssPresentationBox(presentation, element);
-    PrLayoutTree* tree = cssPresentationOwnTree(presentation);
+    PrLayoutTree* tree = presentation->tree;
     if (node == kPrLayoutNodeNone || !hasContentBox(tree, node))
         return false;
     uint32_t fragments = prLayoutNodeBoxes(tree, node, PrLayoutCoordinates_Layout, nullptr, 0);

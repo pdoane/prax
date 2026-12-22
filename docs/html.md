@@ -178,20 +178,24 @@ generator takes them from WHATWG's `entities.json`.
   timers. A discarded iframe's window leaves the loop, and a window whose load is running on the stack runs no task
   except from its settle hook.
 - The Window's timers, animation frames, animations, event timestamps and dates run on the host's clock
-  (`PrHtmlHost::clock`), or else on its agent's. A host that steps its own clock runs pages deterministically, as the
-  tests do.
-- A rendering update reveals the document, fires the scroll events that are due, moves its presentation's animations to
-  the frame's time and fires the transition and animation events that changed, runs the animation frame callbacks, and
-  computes the document's styles, which starts the transitions that its changes make. The host's view then lays out and
-  paints the document. Updates are due while frames are requested, while events are waiting, if styles changed, or while
-  the presentation's animations run. A page is idle (`prDomAgentIsIdle`) once nothing is pending except frames for
-  animations that send no more events, so an infinite animation's iterations do not keep a page busy.
-- A view (`pr/html_view.h`) is how a host presents a browsing context. It sizes the viewport, which the media
-  environment follows. It commits the scene of each job to a compositor and starts the next job if something changed.
-  It hands the offsets that the compositor scrolled back to the document, whose next rendering update fires their
-  events. And it routes the host's input (`PrAppEvent`, `prHtmlViewEvent`) to the document's elements. A host calls the
-  view when its frames start, as tasks run, and when the agent's layout thread finishes its jobs
-  (`prDomAgentSetLayoutDone`).
+  (`PrHtmlHost::clock`), or else on its agent's. An iframe's window runs on the clock of the window around it. A host
+  that steps its own clock runs pages deterministically, as the tests do.
+- A top-level window runs one rendering update for itself and every iframe window in its tree, which run none of their
+  own. The update runs each step for every document before the next step, in the iframes' shadow-including tree order:
+  it reveals the documents, fires the scroll events that are due, moves the presentations' animations to the frame's
+  time and fires the transition and animation events that changed, runs the animation frame callbacks, and settles each
+  presentation (`prCssPresentationSettle`) before and after the ResizeObserver callbacks. The focus fix-up follows in
+  every document, then a last settle of every document, since its events run script, then the intersection observations.
+  The view's steps begin and end it: the first takes the compositor's scrolls and the pointer's hover, and the last
+  records every document and commits the frame. Updates are due while frames are requested, while events are waiting, if
+  styles changed, while the presentation's animations run, or while the view has something to show
+  (`prHtmlPageRendersNext`). A page is idle (`prDomAgentIsIdle`) once nothing is pending except frames for animations
+  that send no more events, so an infinite animation's iterations do not keep a page busy.
+- A view (`pr/html_view.h`) is how a host presents a top-level browsing context. It sizes the viewport, which the media
+  environment follows. It presents each rendering update's frame to a compositor in one commit. It hands the offsets
+  that the compositor scrolled back to the document, whose rendering update fires their events. And it routes the
+  host's input (`PrAppEvent`, `prHtmlViewEvent`) to the document's elements. A host runs the agent's event loop, which
+  runs the rendering updates as they come due, and tells the view when its frames start.
 - A user's wheel scrolls in the compositor, on the host's thread, unless the document may cancel it. An element's
   wheel listener that is not passive puts the element's box, with what its descendants reach, in its scene's wheel
   region, and such a listener on the window, the document, its root or its body puts the whole viewport there. The
@@ -211,9 +215,6 @@ generator takes them from WHATWG's `entities.json`.
   whether the user agent autofilled a control (`:autofill`). A restyle asks the host (`PrHtmlHost::elementState`), and a
   script always sees a link as unvisited. The host calls `prHtmlPageInvalidateHostStates` once what it knows changes,
   which restyles the elements that the change can reach.
-- A rendering update does not wait for the layout thread. Its styles are computed at once, and the layout tree takes
-  them when the view starts the next job, so the page's tasks continue while the layout thread lays out
-  (`prCssPresentationIsBusy`).
 - A click that is a MouseEvent runs the activation behavior of an a or area element, or of an SVG a element that is a
   hyperlink, at or above the click's target. The activation behavior follows the hyperlink. Following a URL of the
   document with a fragment scrolls to the element that the fragment indicates, and that element becomes the document's
@@ -226,9 +227,9 @@ generator takes them from WHATWG's `entities.json`.
   rules apply, as its paper and margins give it, and the document's `@page` rules give each page's size, margins and
   background over it (css-page-3/#page-properties), by the page's name, side, and whether it is the first or a blank
   page.
-- Layout asks for a page's box on whichever thread lays the tree out, and the rules are the document's, which only the
-  document's thread reads. So the view resolves the boxes ahead, for every kind of page that the rules' selectors tell
-  apart, each time the host asks for the page count, and layout reads only those boxes.
+- Layout asks for a page's box from within the layout tree, which knows nothing of the document's rules. So the view
+  resolves the boxes ahead, for every kind of page that the rules' selectors tell apart, each time the host asks for
+  the page count, and layout reads only those boxes.
 - Each page's margin boxes come from its @page rules' margin rules (css-page-3/#margin-boxes), which the
   presentation makes into boxes of the tree once the content is laid out into pages (css.md, Page-margin boxes). So
   counting pages lays the content out, makes the margin boxes from what each page holds, and lays out again, which
@@ -244,10 +245,9 @@ generator takes them from WHATWG's `entities.json`.
 An `iframe` is a replaced element whose content is embedded. Its slot shows the document of its browsing context. That
 document is laid out in a viewport of the iframe's content box. A script's query, or a scroll, in the frame's document
 first brings the parent's layout up to date and takes the content box from it (`DomDocumentHost::viewport`), so a frame
-that measures or scrolls itself while it loads sees its real size. A view lays the document out in the extent of the
-slot that the last scene around it gave, which is the same box. The view prepares every document's job before it posts
-any, so the jobs run back to back on the agent's layout thread, and it commits each job's scene to the compositor by
-the document's id.
+that measures or scrolls itself while it loads sees its real size. A rendering update settles the frame's document after
+its parent's, in the same way, so the frame that the view commits shows the frame's document laid out in the box that
+the parent's scene gives it. The view commits each document's scene to the compositor by the document's id.
 
 An `img` is a replaced element of its presentation's tree. Its box is sized by the natural size of the image of its
 current request, and draws the image, decoded by the host's codec (`PrHtmlHost::images`). An SVG image is instead parsed

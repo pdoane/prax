@@ -72,7 +72,7 @@
 | css/css-break                    |   1250/1250 |     1110/1915 |   57.9% |
 | css/css-cascade                  |     158/158 |     1372/1475 |   93.0% |
 | css/css-color                    |     376/376 |   11759/12968 |   90.6% |
-| css/css-color-adjust             |       36/36 |       169/191 |   88.4% |
+| css/css-color-adjust             |       36/36 |       171/191 |   89.5% |
 | css/css-color-hdr                |         4/4 |        66/116 |   56.8% |
 | css/css-conditional              |     466/467 |     2483/3459 |   71.7% |
 | css/css-contain                  |     573/583 |       834/975 |   85.5% |
@@ -145,10 +145,10 @@
 | web-animations/animation-model   |       34/34 |     2310/2792 |   82.7% |
 | web-animations/animation-trigger |         3/3 |           0/3 |    0.0% |
 | web-animations/crashtests        |       39/39 |         39/39 |  100.0% |
-| web-animations/interfaces        |       45/47 |       732/865 |   84.6% |
+| web-animations/interfaces        |       47/47 |       737/868 |   84.9% |
 | web-animations/responsive        |       46/46 |        91/105 |   86.6% |
-| web-animations/timing-model      |       31/34 |       382/406 |   94.0% |
-| **total**                        | 32348/32504 | 183296/215499 |   85.0% |
+| web-animations/timing-model      |       32/34 |       386/406 |   95.0% |
+| **total**                        | 32351/32504 | 183307/215502 |   85.0% |
 
 ## dom
 
@@ -252,7 +252,7 @@
 | html/syntax                                         |   311/311 |     8768/8847 |   99.1% |
 | html/the-xhtml-syntax                               |     15/15 |   21368/25609 |   83.4% |
 | html/user-activation                                |     20/21 |         32/46 |   69.5% |
-| html/webappapis                                     |   311/329 |     2419/2903 |   83.3% |
+| html/webappapis                                     |   311/329 |     2420/2903 |   83.3% |
 | inert                                               |     27/29 |        69/112 |   61.6% |
 | png                                                 |       4/4 |           3/4 |   75.0% |
 | png/apng                                            |     29/29 |         10/29 |   34.4% |
@@ -282,7 +282,7 @@
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8882/9841 | 134694/161186 |   83.5% |
+| **total**                                           | 8882/9841 | 134695/161186 |   83.5% |
 
 ## infrastructure
 

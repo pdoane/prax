@@ -42,15 +42,22 @@ bool shows(const CompositorContent& content) {
     return content.embed == 0 || content.reached || content.played;
 }
 
-// The offset of a scroll container, which frames show. It is either the client's offset or the compositor's own, set by
-// a user's scroll.
+// The offset of a scroll container, which frames show: the client's last committed offset, moved by the compositor's
+// own scrolls that the client has yet to include in a commit. Those are the movement that the client has yet to take,
+// and the movement that it took after the take that its last commit applied.
 struct CompositorScroll {
     uint64_t embed;
     PrLayoutNode node;
     PrLayoutVec offset;
-    uint32_t sequence;              // of the compositor's last scroll of it, or zero if the client set it last
-    bool taken;                     // the client took the compositor's last scroll of it
+    PrLayoutVec pending;            // the compositor's own movement that the client has yet to take
+    PrLayoutVec taken;              // movement that the client took, which no commit has yet applied
+    uint32_t takenAt;               // the take that last took movement (prLayoutCompositorTakeScrolls)
 };
+
+// Returns true if the offset that frames show for the container includes the compositor's own movement.
+bool movedByCompositor(const CompositorScroll& own) {
+    return own.pending != kLayoutVecZero || own.taken != kLayoutVecZero;
+}
 
 // What a frame plays of one content: its scene, to which the frame holds a reference, its transform, and its runs of
 // the frame's effects and offsets.
@@ -86,7 +93,7 @@ struct LayoutCompositor {
     mutable PrMutex mutex;
     RawArray<CompositorContent> contents;
     RawArray<CompositorScroll> scrolls;
-    uint32_t sequence;              // incremented by each scroll
+    uint32_t takes;                 // incremented by each take that takes movement
     PrLayoutCompositorStats stats;
     bool unshown;                   // something was committed, removed or scrolled since the last frame
     PrClockTime fadeAt;             // when a scrollbar's state next changes without a note, on the clock, or absent
@@ -136,24 +143,37 @@ void addScrolls(const LayoutCompositor* c, uint64_t embed, RawArray<PrLayoutScen
     }
 }
 
-// Sets the client's offsets of `embed`, except for containers that the compositor scrolled since `applied`. Drops the
-// offsets of containers that `scene` does not have. Returns true if an offset that a frame shows changed. The mutex is
-// held.
+uint32_t containerOfNode(const LayoutScene* scene, PrLayoutNode node);
+
+// Sets the client's offsets of `embed`, which include the movement that the client took up to the take `applied`, and
+// moves each by the compositor's own movement that they do not include, within the container's range in `scene`, which
+// the movement that the client has yet to take shrinks to. Drops the offsets of containers that `scene` does not have.
+// Returns true if an offset that a frame shows changed. The mutex is held.
 bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLABLE scene,
         const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count, uint32_t applied) {
     bool changed = false;
     for (uint32_t i = 0; i < count; ++i) {
         CompositorScroll* own = scrollOf(c, embed, scrolls[i].node);
-        if (own != nullptr && own->sequence > applied)
-            continue;
         if (own == nullptr) {
             own = &c->scrolls.emplace();
-            *own = CompositorScroll{.embed = embed, .node = scrolls[i].node, .offset = kLayoutVecZero};
+            *own = CompositorScroll{.embed = embed, .node = scrolls[i].node};
             changed = true;
         }
-        changed = changed || own->offset != scrolls[i].offset;
-        own->offset = scrolls[i].offset;
-        own->sequence = 0;
+        if (own->takenAt <= applied)
+            own->taken = kLayoutVecZero;
+        // The client clamps the movement that it took as it applies it, so the pending movement goes on from there, and
+        // keeps only what the range lets it move, which a later scroll back moves from.
+        PrLayoutVec base = scrolls[i].offset + own->taken;
+        PrLayoutVec offset = base + own->pending;
+        uint32_t container = scene != nullptr ? containerOfNode(scene, scrolls[i].node) : kPaintScrollNone;
+        if (container != kPaintScrollNone) {
+            const PrLayoutRect& range = scene->scrolls.data[container].range;
+            base = layoutScrollClamp(base, range);
+            offset = layoutScrollClamp(base + own->pending, range);
+            own->pending = offset - base;
+        }
+        changed = changed || own->offset != offset;
+        own->offset = offset;
     }
     for (uint32_t i = c->scrolls.count; i-- != 0;) {
         const CompositorScroll& own = c->scrolls.data[i];
@@ -164,8 +184,6 @@ bool setScrolls(LayoutCompositor* c, uint64_t embed, const LayoutScene* PR_NULLA
     }
     return changed;
 }
-
-uint32_t containerOfNode(const LayoutScene* scene, PrLayoutNode node);
 
 // Describes a scroll container of a content for the scroller (PrLayoutScrollerHost::describe), at the compositor's
 // offset for it. The mutex is held.
@@ -194,12 +212,10 @@ void moveLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec of
     CompositorScroll* own = scrollOf(c, link.owner, link.node);
     if (own == nullptr) {
         own = &c->scrolls.emplace();
-        *own = CompositorScroll{.embed = link.owner, .node = link.node, .offset = kLayoutVecZero};
+        *own = CompositorScroll{.embed = link.owner, .node = link.node};
     }
-    ++c->sequence;
+    own->pending = own->pending + (offset - own->offset);
     own->offset = offset;
-    own->sequence = c->sequence;
-    own->taken = false;
 }
 
 // Appends to the compositor's chain the scroll containers that a user's scroll at `point` in the scene of `content`
@@ -380,7 +396,7 @@ PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t star
     }
     uint32_t scrolled = 0;
     for (uint32_t i = 0; i < c->scrolls.count; ++i)
-        scrolled += c->scrolls.data[i].sequence != 0 ? 1 : 0;
+        scrolled += movedByCompositor(c->scrolls.data[i]) ? 1 : 0;
     prMutexUnlock(&c->mutex);
     const FramePart* root = nullptr;
     for (uint32_t i = 0; i < c->parts.count; ++i) {
@@ -543,94 +559,86 @@ void prLayoutCompositorDestroy(PrLayoutCompositor* PR_NULLABLE compositor) {
 
 void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutCommit* commit) {
     LayoutCompositor* c = compositor;
-    prLayoutSceneRetain(commit->scene);
-    PR_ASSERT(commit->embed != 0 || prAffine2IsIdentity(commit->transform));
+    for (uint32_t i = 0; i < commit->sceneCount; ++i) {
+        PR_ASSERT(commit->scenes[i].embed != 0 || prAffine2IsIdentity(commit->scenes[i].transform));
+        prLayoutSceneRetain(commit->scenes[i].scene);
+    }
+    RawArray<const PrLayoutScene*> released;
+    RawArray<bool> changes;
     prMutexLock(&c->mutex);
-    CompositorContent* content = contentOf(c, commit->embed);
-    // A commit of what a frame shows already, as a client that commits each of its frames makes, wants no frame.
-    bool changed = content == nullptr || content->scene != commit->scene || commit->trackCount != 0 ||
-        content->tracks.count != 0 || !prMemEquals(&content->transform, &commit->transform, sizeof(PrAffine2));
-    if (content == nullptr) {
-        content = &c->contents.emplace();
-        *content = CompositorContent{};
-        content->embed = commit->embed;
-        content->activity = prLayoutScrollbarActivityCreate();
+    bool wanted = wantsFrame(c);
+    for (uint32_t i = 0; i < commit->sceneCount; ++i) {
+        const PrLayoutCommitScene& committed = commit->scenes[i];
+        CompositorContent* content = contentOf(c, committed.embed);
+        // A commit of what a frame shows already, as a client that commits each of its frames makes, wants no frame.
+        bool changed = content == nullptr || content->scene != committed.scene || committed.trackCount != 0 ||
+            content->tracks.count != 0 || !prMemEquals(&content->transform, &committed.transform, sizeof(PrAffine2));
+        if (content == nullptr) {
+            content = &c->contents.emplace();
+            *content = CompositorContent{};
+            content->embed = committed.embed;
+            content->activity = prLayoutScrollbarActivityCreate();
+        }
+        prLayoutScrollbarActivitySetWhileActive(content->activity, committed.scene->scrollbarsWhileActive);
+        const PrLayoutScene* last = content->scene;
+        content->scene = committed.scene;
+        content->transform = committed.transform;
+        PR_ASSERT(committed.trackCount == 0 || !prClockTimeIsNone(committed.timelineOrigin));
+        content->timelineOrigin = committed.timelineOrigin;
+        content->tracks.clear();
+        content->keyframes.clear();
+        for (uint32_t k = 0; k < committed.trackCount; ++k) {
+            content->keyframes.append(committed.tracks[k].keyframes, committed.tracks[k].keyframeCount);
+            content->tracks.push(committed.tracks[k]);
+        }
+        // The copied tracks point at the keyframes of the content, which no longer move.
+        uint32_t at = 0;
+        for (uint32_t k = 0; k < content->tracks.count; ++k) {
+            content->tracks.data[k].keyframes = content->keyframes.data + at;
+            at += content->tracks.data[k].keyframeCount;
+        }
+        if (setScrolls(c, committed.embed, committed.scene, committed.scrolls, committed.scrollCount,
+                commit->scrollsApplied))
+            changed = true;
+        content->unshown = content->unshown || changed;
+        changes.push(changed);
+        if (last != nullptr)
+            released.push(last);
     }
-    prLayoutScrollbarActivitySetWhileActive(content->activity, commit->scene->scrollbarsWhileActive);
-    const PrLayoutScene* last = content->scene;
-    content->scene = commit->scene;
-    content->transform = commit->transform;
-    PR_ASSERT(commit->trackCount == 0 || !prClockTimeIsNone(commit->timelineOrigin));
-    content->timelineOrigin = commit->timelineOrigin;
-    content->tracks.clear();
-    content->keyframes.clear();
-    for (uint32_t i = 0; i < commit->trackCount; ++i) {
-        content->keyframes.append(commit->tracks[i].keyframes, commit->tracks[i].keyframeCount);
-        content->tracks.push(commit->tracks[i]);
-    }
-    // The copied tracks point at the keyframes of the content, which no longer move.
-    uint32_t at = 0;
-    for (uint32_t i = 0; i < content->tracks.count; ++i) {
-        content->tracks.data[i].keyframes = content->keyframes.data + at;
-        at += content->tracks.data[i].keyframeCount;
-    }
-    if (setScrolls(c, commit->embed, commit->scene, commit->scrolls, commit->scrollCount, commit->scrollsApplied))
-        changed = true;
-    // A new scene's boxes are where scroll anchoring moved them. An offset that the compositor's own scroll set, which
-    // the client's offset did not replace, moves with them, so the scene and its offset arrive in the same frame.
-    if (commit->scene != last) {
-        const RawArray<PrLayoutScrollAdjustment>& adjustments = commit->scene->adjustments;
-        for (uint32_t i = 0; i < adjustments.count; ++i) {
-            CompositorScroll* own = scrollOf(c, commit->embed, adjustments.data[i].node);
-            if (own != nullptr && own->sequence > commit->scrollsApplied)
-                own->offset = own->offset + adjustments.data[i].delta;
+    bool removedShown = false;
+    for (uint32_t i = 0; i < commit->removedCount; ++i) {
+        uint64_t embed = commit->removed[i];
+        for (uint32_t k = 0; k < c->contents.count; ++k) {
+            if (c->contents.data[k].embed != embed)
+                continue;
+            removedShown = removedShown || shows(c->contents.data[k]);
+            c->stats.removals += shows(c->contents.data[k]) ? 1 : 0;
+            released.push(c->contents.data[k].scene);
+            c->contents.data[k].scene = nullptr;
+            resetContent(c->contents.data[k]);
+            c->contents.erase(k);
+            break;
+        }
+        for (uint32_t k = c->scrolls.count; k-- != 0;) {
+            if (c->scrolls.data[k].embed == embed)
+                c->scrolls.erase(k);
         }
     }
     updateReached(c);
-    c->stats.commits += changed && shows(*content) ? 1 : 0;
-    bool wanted = markContentUnshown(c, commit->embed, changed);
+    // What a frame shows is counted once it is known which contents the frame reaches.
+    for (uint32_t i = 0; i < commit->sceneCount; ++i) {
+        const CompositorContent* content = contentOf(c, commit->scenes[i].embed);
+        c->stats.commits += content != nullptr && changes.data[i] && shows(*content) ? 1 : 0;
+    }
+    // A frame that showed a removed content shows its slot empty now.
+    c->unshown = c->unshown || removedShown;
+    bool wants = !wanted && wantsFrame(c);
     prMutexUnlock(&c->mutex);
-    prLayoutSceneRelease(last);
-    notifyWanted(c, wanted);
-}
-
-void prLayoutCompositorSetScrolls(PrLayoutCompositor* compositor, uint64_t embed,
-        const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count, uint32_t scrollsApplied) {
-    prMutexLock(&compositor->mutex);
-    const CompositorContent* content = contentOf(compositor, embed);
-    bool changed = setScrolls(compositor, embed, content != nullptr ? content->scene : nullptr, scrolls, count,
-        scrollsApplied);
-    compositor->stats.scrolls += changed && content != nullptr && shows(*content) ? 1 : 0;
-    bool wanted = markContentUnshown(compositor, embed, changed);
-    prMutexUnlock(&compositor->mutex);
-    notifyWanted(compositor, wanted);
-}
-
-void prLayoutCompositorRemove(PrLayoutCompositor* compositor, uint64_t embed) {
-    const PrLayoutScene* last = nullptr;
-    bool shown = false;
-    prMutexLock(&compositor->mutex);
-    for (uint32_t i = 0; i < compositor->contents.count; ++i) {
-        if (compositor->contents.data[i].embed != embed)
-            continue;
-        shown = shows(compositor->contents.data[i]);
-        last = compositor->contents.data[i].scene;
-        compositor->contents.data[i].scene = nullptr;
-        resetContent(compositor->contents.data[i]);
-        compositor->contents.erase(i);
-        break;
-    }
-    for (uint32_t i = compositor->scrolls.count; i-- != 0;) {
-        if (compositor->scrolls.data[i].embed == embed)
-            compositor->scrolls.erase(i);
-    }
-    compositor->stats.removals += shown ? 1 : 0;
-    updateReached(compositor);
-    // A frame that showed the content shows its slot empty now.
-    bool wanted = markUnshown(compositor, shown);
-    prMutexUnlock(&compositor->mutex);
-    prLayoutSceneRelease(last);
-    notifyWanted(compositor, wanted);
+    for (const PrLayoutScene* scene : released)
+        prLayoutSceneRelease(scene);
+    released.reset();
+    changes.reset();
+    notifyWanted(c, wants);
 }
 
 PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node, PrLayoutVec delta) {
@@ -690,23 +698,42 @@ void prLayoutCompositorReleaseWheel(PrLayoutCompositor* compositor) {
     prMutexUnlock(&compositor->mutex);
 }
 
+bool prLayoutCompositorHasScrolls(const PrLayoutCompositor* compositor, const uint64_t* embeds, uint32_t count) {
+    prMutexLock(&compositor->mutex);
+    bool has = false;
+    for (uint32_t i = 0; i < compositor->scrolls.count && !has; ++i) {
+        const CompositorScroll& own = compositor->scrolls.data[i];
+        if (own.pending == kLayoutVecZero)
+            continue;
+        for (uint32_t k = 0; k < count && !has; ++k)
+            has = embeds[k] == own.embed;
+    }
+    prMutexUnlock(&compositor->mutex);
+    return has;
+}
+
 uint32_t prLayoutCompositorTakeScrolls(PrLayoutCompositor* compositor, const uint64_t* embeds, uint32_t count,
         PrLayoutScrollFn fn, void* PR_NULLABLE context) {
     RawArray<PrLayoutScroll> taking;
     prMutexLock(&compositor->mutex);
+    uint32_t take = compositor->takes + 1;
     for (uint32_t i = 0; i < compositor->scrolls.count; ++i) {
         CompositorScroll& own = compositor->scrolls.data[i];
-        if (own.sequence == 0 || own.taken)
+        if (own.pending == kLayoutVecZero)
             continue;
         bool owned = false;
         for (uint32_t k = 0; k < count && !owned; ++k)
             owned = embeds[k] == own.embed;
         if (!owned)
             continue;
-        own.taken = true;
-        taking.push(PrLayoutScroll{own.embed, own.node, own.offset});
+        taking.push(PrLayoutScroll{own.embed, own.node, own.pending});
+        own.taken = own.taken + own.pending;
+        own.pending = kLayoutVecZero;
+        own.takenAt = take;
     }
-    uint32_t taken = compositor->sequence;
+    if (taking.count != 0)
+        compositor->takes = take;
+    uint32_t taken = compositor->takes;
     prMutexUnlock(&compositor->mutex);
     // The callback runs outside the mutex, so it may scroll.
     for (uint32_t i = 0; i < taking.count; ++i)

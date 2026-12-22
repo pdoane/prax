@@ -11,7 +11,7 @@
 // that the window's thread and the GPU spent on each, the causes that asked for them, and the work that the renderer
 // prepared for the last, with its layers by cause and its pipelines. The command Show Statistics shows the same figures
 // on a panel over the page. Each navigation that the address bar or an argument starts prints how long it took to
-// settle: until its document is complete and the last scene shows all of it.
+// settle: until its document is complete and the last frame shows all of it.
 //
 // main() reads the arguments and runs the application, whose start composes the browser and whose shutdown frees it.
 // Each tab is a page (pr/html_page.h), the navigable that loads each document, with its view (pr/html_view.h) and a

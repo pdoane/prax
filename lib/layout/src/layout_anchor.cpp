@@ -417,7 +417,6 @@ void choose(LayoutTree* tree, LayoutAnchor& anchor) {
 void layoutAnchoringReset(LayoutAnchoring& anchoring) {
     anchoring.anchors.reset();
     anchoring.untaken.reset();
-    anchoring.unscened.reset();
     anchoring.suppressing.reset();
     anchoring.repositioned.reset();
 }
@@ -547,7 +546,6 @@ void layoutAnchoringAdjust(LayoutTree* tree, bool resized) {
         if (delta == kLayoutVecZero)
             continue;
         addMove(anchoring.untaken, anchor.container, delta);
-        addMove(anchoring.unscened, anchor.container, delta);
     }
     // A provisional anchor is chosen again from this layout, among the content that it laid out.
     for (uint32_t i = 0; i < anchoring.anchors.count; ++i) {

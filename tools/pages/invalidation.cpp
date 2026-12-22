@@ -127,9 +127,12 @@ void collect(PrDomNode* node, std::vector<PrDomElement*>* out) {
     }
 }
 
-// Runs a frame after a change, in a viewport of `viewport`. The presentation is brought up to date and painted, then
-// checked, and its work is counted.
-void frame(PrCssPresentation* presentation, bool verify, const char* step, Totals* totals, PrVec2 viewport = kViewport) {
+// Runs a frame after a change, in a viewport of `viewport`. The page's presentation is brought up to date and painted,
+// then checked, and its work is counted. Last, it settles as a rendering update settles it, which makes ready the
+// animations that the change started.
+void frame(PrHtmlPage* page, bool verify, const char* step, Totals* totals, PrVec2 viewport = kViewport) {
+    PrCssPresentation* presentation = prHtmlPagePresentation(page);
+    prHtmlPageSetViewport(page, viewport);
     HarnessCounters started = harnessCounters();
     bool changed = prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(viewport));
     HarnessCounters updated = harnessCounters();
@@ -166,16 +169,15 @@ void frame(PrCssPresentation* presentation, bool verify, const char* step, Total
     kind->blocks += laid.blocksLaidOut;
     kind->commands += laid.commandsRecorded;
     kind->text.add(laid);
-    if (!verify)
-        return;
-    PrRawString report{};
-    if (!prCssPresentationVerify(presentation, &report)) {
-        if (totals->failures++ == 0) {
+    if (verify) {
+        PrRawString report{};
+        if (!prCssPresentationVerify(presentation, &report) && totals->failures++ == 0) {
             PrStringView what = prRawStringView(&report);
             totals->firstFailure = std::string(step) + ": " + std::string(what.data, what.size);
         }
+        prRawStringReset(&report);
     }
-    prRawStringReset(&report);
+    prCssPresentationSettle(presentation);
 }
 
 // Returns true if `match` names the element: if its class attribute holds `match`, `match` is the element's name, or
@@ -261,7 +263,7 @@ int main(int argc, char** argv) {
     }
 
     Totals totals;
-    frame(presentation, verify, "load", &totals);
+    frame(htmlPage, verify, "load", &totals);
     totals = Totals{{}, totals.frames, totals.failures, totals.firstFailure};
     std::vector<PrDomElement*> all;
     collect(prDomElementAsNode(body), &all);
@@ -317,15 +319,15 @@ int main(int argc, char** argv) {
             PrRawString token = prRawStringCopy(prDomTokenListItem(classes, c));
             PrStringView name = prRawStringView(&token);
             prDomTokenListRemove(classes, &name, 1);
-            frame(presentation, verify, "class removed", &totals);
+            frame(htmlPage, verify, "class removed", &totals);
             prDomTokenListAdd(classes, &name, 1);
-            frame(presentation, verify, "class added", &totals);
+            frame(htmlPage, verify, "class added", &totals);
             prRawStringReset(&token);
         }
         prDomTokenListDestroy(classes);
         // Sets an attribute that no selector is likely to read.
         prDomElementSetAttribute(element, "data-invalidation", "1");
-        frame(presentation, verify, "attribute set", &totals);
+        frame(htmlPage, verify, "attribute set", &totals);
         // Removes the element, then puts it back where it was.
         PrDomNode* parent = prDomNodeParentNode(node);
         PrDomNode* next = prDomNodeNextSibling(node);
@@ -333,29 +335,29 @@ int main(int argc, char** argv) {
             // A node removed with no reference to it is freed.
             prDomNodeRetain(node);
             prDomNodeRemove(node);
-            frame(presentation, verify, "removed", &totals);
+            frame(htmlPage, verify, "removed", &totals);
             prDomNodeInsertBefore(parent, node, next);
-            frame(presentation, verify, "inserted", &totals);
+            frame(htmlPage, verify, "inserted", &totals);
             prDomNodeRelease(node);
         }
         // Replaces the element's first text child.
         for (PrDomNode* child = prDomNodeFirstChild(node); child != nullptr; child = prDomNodeNextSibling(child)) {
             if (prDomNodeType(child) == PrDomNodeType_Text) {
                 prDomNodeSetTextContent(child, "Text the check put in place of what was here");
-                frame(presentation, verify, "text replaced", &totals);
+                frame(htmlPage, verify, "text replaced", &totals);
                 break;
             }
         }
         // Inserts a float as the element's first child, beside the content that follows, then removes it.
         prDomNodeInsertBefore(node, prDomElementAsNode(floated), prDomNodeFirstChild(node));
-        frame(presentation, verify, "float inserted", &totals);
+        frame(htmlPage, verify, "float inserted", &totals);
         prDomNodeRemove(prDomElementAsNode(floated));
-        frame(presentation, verify, "float removed", &totals);
+        frame(htmlPage, verify, "float removed", &totals);
     }
     // Narrows the viewport and widens it again, which lays out again whatever depends on its width.
     for (uint32_t i = 0; i < 2; ++i) {
-        frame(presentation, verify, "resized", &totals, kNarrowViewport);
-        frame(presentation, verify, "resized", &totals);
+        frame(htmlPage, verify, "resized", &totals, kNarrowViewport);
+        frame(htmlPage, verify, "resized", &totals);
     }
     prDomNodeRelease(prDomElementAsNode(floated));
 

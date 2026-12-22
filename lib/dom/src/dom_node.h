@@ -297,6 +297,12 @@ uint32_t domNodeDepth(const PrDomNode* node);
 // `b`. Both nodes must be in the same tree, and neither may be an attribute.
 bool domNodePrecedes(const PrDomNode* a, const PrDomNode* b);
 
+// Returns true if `a` precedes `b` in shadow-including tree order (dom/#concept-shadow-including-tree-order), where a
+// host's shadow root follows the host and precedes its children. Returns false for the same node, and true if `a` is a
+// shadow-including ancestor of `b`. Both nodes must have the same shadow-including root, and neither may be an
+// attribute.
+bool domNodeShadowIncludingPrecedes(const PrDomNode* a, const PrDomNode* b);
+
 // Returns the document element, which is the first child of `document` that is an element (dom/#document-trees).
 const PrDomElement* PR_NULLABLE domDocumentElement(const PrDomDocument* document);
 inline PrDomElement* PR_NULLABLE domDocumentElement(PrDomDocument* document) {

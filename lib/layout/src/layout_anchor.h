@@ -39,9 +39,8 @@ struct LayoutAnchor {
 struct LayoutAnchoring {
     RawArray<LayoutAnchor> anchors;    // of the containers whose offsets are not zero
 
-    // The moves that anchoring made since a client last took them, and since the tree's last scene, one per container.
+    // The moves that anchoring made since a client last took them, one per container.
     RawArray<PrLayoutScrollAdjustment> untaken;
-    RawArray<PrLayoutScrollAdjustment> unscened;
 
     // The nodes whose record changed, since the last layout, a value whose change suppresses anchoring along the path
     // from an anchor to its container (LayoutTreeNode::anchorSuppressed), and the nodes that became or stopped being

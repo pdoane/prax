@@ -298,10 +298,9 @@ since everything it reads is geometry and a few facts of a box's record, so a do
   offset of zero. A record that changes such a value marks its node, and the next layout reads the marks along each
   anchor's path. A layout in a new viewport extent suppresses nothing, since a page that adapts to its width changes
   those values around nearly every anchor as it resizes, and keeping the reader's place is what anchoring is for.
-- **The compositor.** A compositor's own offset wins over the client's until the client takes it, so an adjustment is
-  also a delta. The scene that the adjusting layout paints carries the deltas since the last scene, and a commit that
-  replaces a scene adds them to the offsets that the compositor owns, so the new geometry and the offset arrive in the
-  same frame.
+- **The compositor.** A compositor's own scroll is a delta on top of the client's offset, so an adjustment that the
+  client makes reaches the compositor with the scene that the adjusting layout paints, and the user's scroll that the
+  client has yet to take stays on top of it: the new geometry and the offset arrive in the same frame.
 
 ## Layout
 
@@ -705,9 +704,6 @@ where scroll offsets apply, and a scroll still records and lays out nothing.
 - `prLayoutTreeStats` counts what a layout did, and `prLayoutTreeVerify` checks a layout's result against a layout
   from scratch, and that no line of a page crosses an edge of its page area outside a monolithic box, unless the line
   is taller than the page area. Tests assert both: what a change costs, and that what was cached is right.
-- A worker (`pr/layout_worker.h`) is the layout stage of a pipeline: one thread that lays out and records the trees
-  posted to it, in turn. A job holds its tree and the tree's context until the worker is waited for, so a client
-  changes trees between jobs, and one worker serves every tree that its client's thread presents.
 
 ### Math layout
 
@@ -1527,12 +1523,15 @@ from, and the scene plays the layer inside what it resolves to.
   the layer's origin, under its parent's perspective, as a projected group if the result is not affine
   (`prLayoutSceneSampleTracks`). A host that records a scene itself samples the same way, so its list shows what the
   compositor's frame at that time shows.
-- A compositor holds the scene that a client last committed and copies of its tracks. Each frame samples the tracks at
-  the frame's time and plays the scene with their values, on the compositor's thread if it has one, so composited
+- A client commits a frame (`prLayoutCompositorCommit`): a scene for the top level and for each embedded content that
+  changed, each with its tracks and its scroll offsets, and the embedded contents that left. A commit takes effect as
+  one, so the compositor never plays scenes of two commits together. Each of the compositor's frames samples the tracks
+  at the frame's time and plays the scenes with their values, on the compositor's thread if it has one, so composited
   animations run without the client's thread.
-- A compositor holds a scene for each embedded content, committed by its id with its own tracks, and plays each scene
-  in the slots that name it. A user's scroll over a slot scrolls the embedded scene first.
+- A compositor holds a scene for each embedded content, by its id, and plays each scene in the slots that name it. A
+  user's scroll over a slot scrolls the embedded scene first.
 - A compositor scrolls the scene's scroll containers as a user scrolls them, from any thread, and chains any scroll
-  that one container cannot take to the containers around it. It hands the offsets back to the client, which applies
-  them to its tree. A commit says which offsets the client applied before recording its scene, and the compositor shows
-  its own offsets until then.
+  that one container cannot take to the containers around it. It hands back how far it moved each container, which the
+  client adds to its own offset, wherever the client has since moved it. A frame shows the client's committed offset
+  with the movement that no commit has carried yet on top, within the container's range: a commit says which movement
+  the client applied before recording its scene.

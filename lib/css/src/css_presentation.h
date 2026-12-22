@@ -16,7 +16,6 @@
 #include "pr/hash_index.h"
 #include "pr/layout_page.h"
 #include "pr/layout_scroller.h"
-#include "pr/layout_worker.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
@@ -515,8 +514,13 @@ struct CssPresentation {
                                              // feature
     bool layoutStale;                        // an update changed styles or boxes that no layout has laid out since
     PrLayoutVec laidOutIn;                   // the viewport that the last layout laid the tree out in
-    bool sceneStale;                         // a layout on the caller's thread changed what the last scene shows
     bool paintersStale;                      // a painter of the tree may have a new revision (PrLayoutPainter)
+    bool settling;                           // a rendering update settles the presentation (prCssPresentationSettle)
+
+    // A compositor shows the composited effects of the animations, which the styles leave out. A presentation that lays
+    // its tree out in pages composites none, as its pages come from its layout alone (cssPresentationSetPagination).
+    bool compositing;
+
     bool readsViewport;                      // a computed style resolved a length relative to the viewport's extent
     bool countsSiblings;                     // a tree-counting function read the structure (css-values-5)
 
@@ -549,22 +553,14 @@ struct CssPresentation {
 
     bool mediaStale;                         // the media environment changed since the rule set's media queries were
                                              // answered
-    bool holding;                            // the last restyle held new content back for a later restyle
     PrCssPresentationStats stats;            // stats of the last update
+    PrCssPresentationStats sinceTaken;       // stats of the updates since cssPresentationTakeFrameStats last took them
     PrCssPresentationStats accrued;          // stats of the work done since the last update
-    double jobBudget;                        // target duration of a job, in milliseconds, or 0 for no limit
-    double jobRate;                          // new elements taken in per millisecond by the jobs so far
-    double restyleRate;                      // new elements taken in per millisecond by the restyles ahead of jobs so
-                                             // far
-    uint32_t newLeft;                        // new elements that the updates before the next job may still take in
-    uint32_t newTaken;                       // new elements taken in since the last job started
-    uint32_t jobTaken;                       // new elements that the last started job took in
     RawArray<PrLayoutNode> erasing;          // layout nodes whose nodes left the document, which the next update erases
-    RawArray<PrLayoutNode> unmapping;        // those of `erasing` removed while the agent's worker held the tree
 
-    // The nodes whose boxes changed in the restyles since the tree was last brought up to date. The presentation's own
-    // thread applies the changes while it holds the tree. A listed node may have left the document since, and the
-    // entry's own state says what applying it does.
+    // The nodes whose boxes changed in the restyles since the tree was last brought up to date, which the next update
+    // applies before it lays out. A listed node may have left the document since, and the entry's own state says what
+    // applying it does.
     RawArray<const PrDomNode*> boxQueue;
 
     // The queued nodes whose entries were dropped, each with a reference, so that the queue's pointers stay valid until
@@ -640,14 +636,6 @@ struct CssPresentation {
     // What scroll anchoring moved each container by since the last run of the scroll steps, summed over the layouts in
     // between. A container that layouts moved and moved back has not scrolled, and gets no scroll event.
     RawArray<PrLayoutScrollAdjustment> anchorMoves;
-
-    // The host's scrolls made while the presentation's thread held the tree. They apply in order when the presentation
-    // takes the tree back.
-    RawArray<PrLayoutSceneScroll> pendingScrolls;
-
-    // The offsets that the document's own scrolls set since the host last took them (prCssPresentationTakeScrolls),
-    // listed once for each container.
-    RawArray<PrLayoutSceneScroll> documentScrolls;
 
     // The boxes in the margins of a paged presentation's pages (css_presentation_page.h).
     CssPageMargins pageMargins;
@@ -764,8 +752,8 @@ void cssPresentationRememberSizes(PrCssPresentation* presentation);
 void cssPresentationUpdateBoxes(PrCssPresentation* presentation, PrLayoutVec extent);
 bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec extent);
 
-// Takes the tree back from the layout thread, and returns true if the content of an svg element is stale for its box's
-// new extent, which the next update brings in.
+// Returns true if the content of an svg element is stale for its box's new extent, as of the last layout, which the
+// next update brings in.
 bool cssPresentationSvgsResized(PrCssPresentation* presentation);
 
 // Returns true if lib/svg has nothing to bring up to date in the presentation: it keeps no state for it, or the
@@ -887,9 +875,6 @@ void cssPresentationAttributesAnimated(PrCssPresentation* presentation, PrDomEle
 // Samples the effects of the element, or of its pseudo-element `pseudo`, again at the next update.
 void cssPresentationAnimateTarget(PrCssPresentation* presentation, const PrDomElement* element, CssPseudo pseudo);
 
-// Returns the tree, which the caller's thread owns until the presentation next starts a worker.
-PrLayoutTree* cssPresentationOwnTree(PrCssPresentation* presentation);
-
 // Maps `count` points in place from the content box of the box of the replaced element `element`, from its top left, to
 // viewport coordinates as of the last layout, through every transform and scroll offset around the box. Points are in
 // CSS pixels. Returns false if the element has no box, or a projection puts a point behind the eye.
@@ -930,9 +915,16 @@ void cssPresentationSendAnimationEvents(PrCssPresentation* presentation);
 const PrDomNode* PR_NULLABLE cssPresentationPseudoNode(const PrCssPresentation* presentation,
     const PrDomElement* element, CssPseudo pseudo);
 
-// Returns true if the presentation has work for the next rendering update: events of scrolls or of animations to fire,
-// a smooth scroll that runs, a change of the document whose styles it has yet to compute, or a layout to make that may
-// request fonts (cssPresentationAwaitsFontRequests).
+// Returns true if the presentation's last rendering update recorded its document as it now is: no change of the
+// document waits for its styles, no animation's play or pause waits for a frame, and nothing that the scene draws, its
+// painters, textures and fonts, changed since or waits for a layout that may request fonts
+// (cssPresentationAwaitsFontRequests). What changes with time, as running animations and smooth scrolls do, leaves it
+// current.
+bool cssPresentationIsCurrent(const PrCssPresentation* presentation);
+
+// Returns true if the presentation has work for the next rendering update: what makes it not current
+// (cssPresentationIsCurrent), events of scrolls or of animations to fire, a smooth scroll that runs, or a scene to
+// record again for the listeners that make the wheel wait over the viewport.
 bool cssPresentationHasWork(const PrCssPresentation* presentation);
 
 // Returns true if a layout of the presentation may request fonts that are not loaded. This is the case if the document
@@ -946,11 +938,10 @@ bool cssPresentationAwaitsFontRequests(const PrCssPresentation* presentation);
 // (css-font-loading-3/#fontfaceset-pending-on-the-environment).
 bool cssPresentationLoadsTreeFaces(const PrCssPresentation* presentation);
 
-// Brings the presentation's styles up to date with the document, as a rendering update does before its host lays out
-// the document. Style changes start their transitions here. New content beyond the next job's share waits, in the same
-// way as in a job's restyle (prCssPresentationSetJobBudget). The tree takes the changes when the host next starts a job
-// or updates, so this function does not wait for the presentation's thread. Then the document's FontFaceSet switches to
-// loaded if it was waiting only for this update (cssFontsReadinessChanged).
+// Brings the presentation's styles up to date with the document, for a query that reads styles and no layout, in the
+// extent that they were last computed for. Style changes start their transitions here. The tree takes the box changes
+// at the next update. Then the document's FontFaceSet switches to loaded if it was waiting only for this update
+// (cssFontsReadinessChanged).
 void cssPresentationUpdateStyle(PrCssPresentation* presentation);
 
 // Fills `out` with the computed style of the element, or of its pseudo-element `pseudo`, as declarations of the
@@ -985,14 +976,11 @@ bool cssPresentationStyledValue(PrCssPresentation* presentation, const PrDomElem
 bool cssPresentationComputedCustomValue(PrCssPresentation* presentation, const PrDomElement* element, CssPseudo pseudo,
     PrStringView name, PrTextBuffer* out);
 
-// The two halves of prCssPresentationStart. The first brings the styles and the tree up to date and waits for the
-// agent's layout thread. The second posts the job, and then restyles the next job's content ahead. A host that presents
-// several documents can then take in the changes of each document before it posts any job, so that the jobs run back to
-// back, and brings up to date what it draws in the boxes in between. The styles' viewport is `extent`, and `viewport`
-// is the extent of the viewport that the layout's root is laid out in, which is the same but for a paginated tree's
-// (pr/layout_page.h).
-void cssPresentationPrepareJob(PrCssPresentation* presentation, PrLayoutVec extent);
-void cssPresentationPostJob(PrCssPresentation* presentation, PrLayoutVec extent, PrLayoutVec viewport);
+// Adds the work counts of `add` to `sum`.
+void cssPresentationStatsAdd(PrCssPresentationStats* sum, const PrCssPresentationStats* add);
+
+// Returns the work counts of the updates since the last call, summed, for a host that reports what each frame cost.
+PrCssPresentationStats cssPresentationTakeFrameStats(PrCssPresentation* presentation);
 
 // Returns true if the element's used color scheme is dark (css-color-adjust-1/#color-scheme-prop), as of the
 // presentation's last update. An element that the presentation has not styled uses the page's scheme.

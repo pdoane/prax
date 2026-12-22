@@ -1185,19 +1185,39 @@ PrHtmlView* viewOf(Page* page) {
     return page->view;
 }
 
-// Dispatches one event of a host's input through the page's view, and runs the jobs that it queued. Brings the
-// compositor up to date first, as a browser's holds the page's last scene when the event arrives, and after a move,
-// hovers what is under the pointer.
-void dispatchEvent(HostState& s, Page* page, const PrAppEvent& event) {
-    if (page->htmlPage == nullptr)
-        return;
-    PrHtmlView* view = viewOf(page);
-    prHtmlViewFlush(view);
-    prHtmlViewEvent(view, &event);
-    if (event.kind == PrAppEventKind_PointerMove) {
-        prHtmlViewUpdate(view);
-        prHtmlViewWait(view);
+// Returns the page of the top-level browsing context whose frame tree holds `page`, which is the page itself for a
+// top-level one, or null if no page of the run holds it.
+Page* PR_NULLABLE topPageOf(HostState& s, Page* page) {
+    PrHtmlWindow* top = prHtmlPageWindow(page->htmlPage);
+    while (PrHtmlWindow* parent = prHtmlWindowParent(top))
+        top = parent;
+    for (const std::unique_ptr<Page>& held : s.pages) {
+        if (held->htmlPage != nullptr && prHtmlPageWindow(held->htmlPage) == top)
+            return held.get();
     }
+    return nullptr;
+}
+
+// Dispatches one event of a host's input to the page, through the view of its top-level browsing context, as an
+// automation's actions in a frame reach the window that shows it: a position in a frame's viewport is mapped to the
+// view's. Brings the compositor up to date first, as a browser's holds the page's last frame when the event arrives,
+// and after a move, runs the rendering update that hovers what is under the pointer.
+void dispatchEvent(HostState& s, Page* page, const PrAppEvent& event) {
+    Page* top = page->htmlPage != nullptr ? topPageOf(s, page) : nullptr;
+    if (top == nullptr)
+        return;
+    PrHtmlView* view = viewOf(top);
+    prHtmlViewFlush(view);
+    PrAppEvent shown = event;
+    PrVec2 position{};
+    if (prAppEventPosition(&event, &position)) {
+        if (!prHtmlViewMapFromWindow(view, prHtmlPageWindow(page->htmlPage), position, &position))
+            return;
+        prAppEventSetPosition(&shown, position);
+    }
+    prHtmlViewEvent(view, &shown);
+    if (event.kind == PrAppEventKind_PointerMove)
+        prHtmlViewFlush(view);
     s.engine->checkpoint();
 }
 

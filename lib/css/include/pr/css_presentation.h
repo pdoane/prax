@@ -5,8 +5,8 @@
 //
 // A presentation displays one document. An update recomputes the computed styles that DOM and style sheet changes
 // invalidated, applies the resulting box changes to the layout tree, and lays the tree out. Only the document's agent
-// thread calls a presentation. The presentation runs background work on the agent's restyle and layout threads
-// (PrDomAgent), which all presentations of the agent share.
+// thread calls a presentation, and the presentation owns its tree on that thread. A restyle of whole subtrees divides
+// the work among the agent's restyle threads (PrDomAgent), which all presentations of the agent share.
 
 #pragma once
 
@@ -94,56 +94,33 @@ PrCssPresentation* prCssPresentationCreate(const PrCssPresentationDesc* desc);
 // Destroys the presentation, its layout tree and its computed styles.
 void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation);
 
-// Synchronously updates styles and the layout tree, and lays the tree out in a viewport of `extent`
+// Updates styles and the layout tree, and lays the tree out in a viewport of `extent`
 // (css-display-4/#initial-containing-block). The update is incremental: an unchanged document in the same extent costs
 // nothing. When a whole subtree needs restyling, the restyle runs fork/join on the agent's restyle threads, which read
-// the document concurrently while the caller blocks. Blocks first until the agent's layout thread is idle. Returns true
-// if anything changed and the tree was laid out. Only in that case do the tree's stats describe this update.
+// the document concurrently while the caller blocks, unless the update is a rendering update's of a document that is
+// still loading (prCssPresentationSettle), whose restyles stay on the caller's thread. Returns true if anything changed
+// and the tree was laid out. Only in that case do the tree's stats describe this update.
 bool prCssPresentationUpdate(PrCssPresentation* presentation, PrLayoutVec extent);
 
-// Updates styles and box changes in the same way as prCssPresentationUpdate, then starts a job on the agent's layout
-// thread that lays out the tree and records its scene (prLayoutTreeScene). Returns once the job starts. While the job
-// runs, the layout thread owns the tree, and every call on any presentation of the agent blocks until the job finishes.
-// The document may change during the job, and the next update picks up those changes.
-void prCssPresentationStart(PrCssPresentation* presentation, PrLayoutVec extent);
-
-// Sets a target duration in milliseconds for each layout job that prCssPresentationStart starts. 0, the initial value,
-// means no limit. With a limit, newly added content is admitted in tree order. Each job admits as much as the measured
-// layout and style rates predict will fit in the budget. The rest is deferred to later jobs, as if the parser had not
-// reached it yet. Changes to content already admitted are never deferred. prCssPresentationUpdate and synchronous
-// queries admit all content. A host lowers the budget when it wants the next change, such as user input, on screen
-// sooner.
-void prCssPresentationSetJobBudget(PrCssPresentation* presentation, double milliseconds);
-
-// Returns true if the scene of the last job includes every change to the document. This means that nothing changed
-// since, the job budget defers no added content, and no update on the caller's thread, such as a script's query of the
-// layout, has laid out what the scene lacks. A host with time before its next frame starts another job when this is
-// false. A scroll leaves it true, because a scene holds no offsets and the host takes them separately
-// (prCssPresentationTakeScrolls).
-bool prCssPresentationIsCurrent(const PrCssPresentation* presentation);
-
-// Blocks until the agent's layout thread is idle. Returns at once if no job is running.
-void prCssPresentationWait(PrCssPresentation* presentation);
-
-// Returns true if a job is running on the agent's layout thread, which means that a blocking call would block. A host
-// can keep running the page's tasks in the meantime and take the scene once the job finishes.
-bool prCssPresentationIsBusy(const PrCssPresentation* presentation);
-
-// Blocks until the agent's layout thread is idle, then returns the scene recorded by the presentation's last job. The
-// caller owns the returned reference and plays the scene (prLayoutScenePlay) or commits it to a compositor with the
-// presentation's tracks. Returns null if no scene was recorded since the last call.
-const PrLayoutScene* PR_NULLABLE prCssPresentationTakeScene(PrCssPresentation* presentation);
-
-// Sets the presentation's timeline to `milliseconds`. The next update samples transitions and CSS animations at this
-// time. A host sets it at the start of each frame (html/#update-the-rendering). The timeline starts at zero. Does not
-// block on the layout thread.
+// Sets the presentation's timeline to `milliseconds`, which is the time of a frame. Transitions and CSS animations
+// sample at this time, and move to it as the next update styles their targets. A host sets it at the start of each
+// frame (html/#update-the-rendering). The timeline starts at zero.
 void prCssPresentationSetTime(PrCssPresentation* presentation, double milliseconds);
+
+// Settles the presentation for the frame that its host is about to show, once the frame's other steps have run: brings
+// it up to date, as its document's host does for a query, in the viewport that the host gives it, or in its last extent
+// with no host; then makes ready the animations whose play or pause is pending and whose timelines are active: their
+// pending tasks run at the frame's time, and their promises settle afterward (web-animations-1/#ready). If that changed
+// what an effect shows, the presentation is brought up to date again. The frame then shows every animation as it plays
+// from now on.
+void prCssPresentationSettle(PrCssPresentation* presentation);
 
 // Returns the tracks of the composited animations as of the last update, for a compositor to run
 // (pr/layout_compositor.h). An animation is composited when it animates only opacity and transform. Its box is a layer
 // whose recorded effects stay at their base values, so updates do not re-record it as the animation runs. Track times
-// are on the presentation's timeline. Writes up to `capacity` tracks to `out` and returns the total count. Keyframe
-// pointers stay valid until the next call.
+// are on the presentation's timeline. An animation whose play or pause is still pending has no track: a frame settles
+// every animation whose timeline is active (prCssPresentationSettle). Writes up to `capacity` tracks to `out` and
+// returns the total count. Keyframe pointers stay valid until the next call.
 uint32_t prCssPresentationTracks(PrCssPresentation* presentation, PrLayoutTrack* PR_NULLABLE out, uint32_t capacity);
 
 // Returns true if a transition or a running CSS animation changes as the timeline advances.
@@ -207,8 +184,7 @@ PrColor16 prCssPresentationCaretColor(PrCssPresentation* presentation, const PrD
 // Scrolls the scroll container of layout `node`, or the viewport for kPrLayoutNodeNone, to `offset` clamped to its
 // range, in the same way as a user scroll. The scroll and scrollend events fire at the next rendering update. A host
 // uses this to apply offsets that its compositor scrolled to (prLayoutCompositorTakeScrolls). Does nothing if `node` is
-// not a scroll container. Does not block on the layout thread. A scroll made during a job applies when the next call
-// blocks on the job.
+// not a scroll container.
 void prCssPresentationSetScroll(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset);
 
 // Writes the offset that the scroll container `node`, or the viewport for kPrLayoutNodeNone, is heading to: the target
@@ -218,11 +194,6 @@ void prCssPresentationScrollTarget(PrCssPresentation* presentation, PrLayoutNode
 // Scrolls the containers around `node`, as the document's own scrolls do, to bring `rect`, in viewport coordinates as
 // painted, into view (prLayoutNodeRevealStep).
 void prCssPresentationReveal(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutRect rect);
-
-// Writes to `out` up to `capacity` of the offsets that the document's own scrolls set since the last call, one for each
-// container, for the host to give its compositor (prLayoutCompositorSetScrolls). Returns the number written. The host
-// calls it until it writes none. Offsets that the host set (prCssPresentationSetScroll) are not included.
-uint32_t prCssPresentationTakeScrolls(PrCssPresentation* presentation, PrLayoutSceneScroll* PR_NULLABLE out, uint32_t capacity);
 
 // Hit tests `point` in viewport coordinates against the last layout, in paint order. Returns the deepest element or
 // text node whose box is topmost at the point, or null if there is none. A point on an anonymous box hits the node of
