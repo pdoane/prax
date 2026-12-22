@@ -158,8 +158,9 @@ bool prLayoutScrollerTarget(const PrLayoutScroller* scroller, PrLayoutScrollLink
 void prLayoutScrollerCancel(PrLayoutScroller* scroller, PrLayoutScrollLink link);
 
 // Moves each container that scrolls smoothly to its offset at `time`, through the host. Calls `arrived`, if not null,
-// with each container that reaches its target then, which no longer scrolls. Returns true if any still scrolls, so that
-// the caller makes another frame.
+// with each container that reaches its target then, which no longer scrolls. A link that is gone stops its scroll, and
+// one that has become a taker since its scroll started is given the rest of the scroll (PrLayoutScrollerHost::take) and
+// stops; `arrived` is called with each. Returns true if any still scrolls, so that the caller makes another frame.
 typedef void (*PrLayoutScrollArrivedFn)(void* PR_NULLABLE context, PrLayoutScrollLink link);
 bool prLayoutScrollerStep(PrLayoutScroller* scroller, PrClockTime time, PrLayoutScrollArrivedFn PR_NULLABLE arrived,
     void* PR_NULLABLE context);

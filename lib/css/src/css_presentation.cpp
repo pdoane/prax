@@ -8174,29 +8174,40 @@ struct TimelinePlace {
     TimelineAxis axis;
 };
 
+// Writes the box of what the progress-based timeline follows, and the scroll container that it follows in the last
+// layout, with that container's scroll info. Returns false if the box has none, or if it finds no scroll container that
+// scrolls along its axis where it looks for one: the nearest around the box, the viewport for root, or the box itself
+// for self (scroll-animations-1/#scroll-notation).
+bool timelineContainer(PrCssPresentation* r, const PrCssTimeline* timeline, PrLayoutNode* box, PrLayoutNode* container,
+        PrLayoutScrollInfo* info) {
+    const CssTimelineSource& source = timeline->source;
+    *box = timelineBox(r, timeline->element, source.pseudo);
+    if (*box == kPrLayoutNodeNone)
+        return false;
+    *container = scrollContainerAlong(r, *box, source.axis);
+    // An element's own scroll is the viewport's if it is the document's scrolling element.
+    bool viewportsOwn = timeline->element == prCssDocumentScrollingElement(r->document) &&
+        source.pseudo == CssPseudo_None;
+    if (timeline->kind == PrCssTimelineKind_Scroll && source.scroller == CssTimelineScroller_Root)
+        *container = kPrLayoutNodeNone;
+    else if (timeline->kind == PrCssTimelineKind_Scroll && source.scroller == CssTimelineScroller_Self)
+        *container = viewportsOwn ? PrLayoutNode(kPrLayoutNodeNone) : *box;
+    return prLayoutNodeScrollInfo(r->tree, *container, info) && info->scrollContainer &&
+        scrollsAlong(r, *container, source.axis);
+}
+
 // Writes where the last layout put what the progress-based timeline follows, the element of the scroll container that
-// it found, and, if `place` is not null, that container's place. Returns false if its element has no box, or if it
-// finds no scroll container that scrolls along its axis where it looks for one: the nearest around the box, the
-// viewport for root, or the box itself for self (scroll-animations-1/#scroll-notation).
+// it found, and, if `place` is not null, that container's place. Returns false if timelineContainer finds none.
 bool timelineGeometry(PrCssPresentation* r, const PrCssTimeline* timeline, CssTimelineGeometry* out,
         PrDomElement* PR_NULLABLE* scroller, TimelinePlace* PR_NULLABLE place = nullptr) {
     *scroller = nullptr;
     const CssTimelineSource& source = timeline->source;
-    PrLayoutNode box = timelineBox(r, timeline->element, source.pseudo);
-    if (box == kPrLayoutNodeNone)
-        return false;
-    PrLayoutNode container = scrollContainerAlong(r, box, source.axis);
-    // An element's own scroll is the viewport's if it is the document's scrolling element.
-    PrDomElement* scrolling = prCssDocumentScrollingElement(r->document);
-    bool viewportsOwn = timeline->element == scrolling && source.pseudo == CssPseudo_None;
-    if (timeline->kind == PrCssTimelineKind_Scroll && source.scroller == CssTimelineScroller_Root)
-        container = kPrLayoutNodeNone;
-    else if (timeline->kind == PrCssTimelineKind_Scroll && source.scroller == CssTimelineScroller_Self)
-        container = viewportsOwn ? PrLayoutNode(kPrLayoutNodeNone) : box;
+    PrLayoutNode box = kPrLayoutNodeNone;
+    PrLayoutNode container = kPrLayoutNodeNone;
     PrLayoutScrollInfo info{};
-    if (!prLayoutNodeScrollInfo(r->tree, container, &info) || !info.scrollContainer ||
-            !scrollsAlong(r, container, source.axis))
+    if (!timelineContainer(r, timeline, &box, &container, &info))
         return false;
+    PrDomElement* scrolling = prCssDocumentScrollingElement(r->document);
     if (container == kPrLayoutNodeNone) {
         *scroller = scrolling;
     } else {
@@ -8239,6 +8250,15 @@ bool timelineGeometry(PrCssPresentation* r, const PrCssTimeline* timeline, CssTi
     out->visibleStart = viewInset(source.inset, false, portSize, padding[startSide]);
     out->visibleEnd = portSize - viewInset(source.inset, true, portSize, padding[endSide]);
     return true;
+}
+
+// Returns the layout node that shows the composited effects of a target, whose box is a layer for them, or
+// kPrLayoutNodeNone if the target has none.
+PrLayoutNode compositedNode(const PrCssPresentation* presentation, const PrDomNode* target) {
+    uint32_t at = cssPresentationNodeEntry(presentation, target);
+    if (at != kHashMissing && presentation->entries.data[at].sideEffects.layer)
+        return presentation->entries.data[at].layoutNode;
+    return kPrLayoutNodeNone;
 }
 
 } // namespace
@@ -8599,6 +8619,12 @@ bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec ex
 bool cssPresentationMeasureTimeline(PrCssPresentation* presentation, const PrCssTimeline* timeline,
         CssTimelineGeometry* out, PrDomElement* PR_NULLABLE* scroller) {
     return timelineGeometry(presentation, timeline, out, scroller);
+}
+
+bool cssPresentationTimelineContainer(PrCssPresentation* presentation, const PrCssTimeline* timeline, PrLayoutNode* out) {
+    PrLayoutNode box = kPrLayoutNodeNone;
+    PrLayoutScrollInfo info{};
+    return timelineContainer(presentation, timeline, &box, out, &info);
 }
 
 bool cssPresentationTrackScroll(PrCssPresentation* presentation, const PrCssTimeline* timeline, PrLayoutTrackScroll* out) {
@@ -9455,20 +9481,19 @@ void prCssPresentationSettle(PrCssPresentation* presentation) {
     cssPresentationFlush(presentation);
     if (cssAnimateSettle(presentation))
         cssPresentationFlush(presentation);
+    // The compositor moves no container whose offset drives what only the document computes.
+    RawArray<PrLayoutNode> dependent;
+    cssAnimateDependentScrolls(presentation, compositedNode, &dependent);
+    prLayoutTreeSetDependentScrolls(presentation->tree, dependent.data, dependent.count);
+    dependent.reset();
     presentation->settling = false;
 }
 
 uint32_t prCssPresentationTracks(PrCssPresentation* presentation, PrLayoutTrack* PR_NULLABLE out, uint32_t capacity) {
-    auto layoutNode = [](const PrCssPresentation* d, const PrDomNode* target) {
-        uint32_t at = cssPresentationNodeEntry(d, target);
-        if (at != kHashMissing && d->entries.data[at].sideEffects.layer)
-            return d->entries.data[at].layoutNode;
-        return PrLayoutNode(kPrLayoutNodeNone);
-    };
     auto baseOf = [](const PrCssPresentation* d, const PrDomNode* target) -> const CssComputedStyle* {
         return cssPresentationBaseStyle(d, target);
     };
-    const RawArray<PrLayoutTrack>& tracks = cssAnimateTracks(presentation, layoutNode, baseOf);
+    const RawArray<PrLayoutTrack>& tracks = cssAnimateTracks(presentation, compositedNode, baseOf);
     for (uint32_t i = 0; i < tracks.count && i < capacity; ++i)
         out[i] = tracks.data[i];
     return tracks.count;

@@ -1606,6 +1606,7 @@ void prLayoutTreeDestroy(PrLayoutTree* PR_NULLABLE tree) {
         releaseKind(t, n);
     }
     t->nodes.reset();
+    t->dependentScrolls.reset();
     layoutTexturesReset(t->textures);
     prMemoryFree(t->textures);
     t->firstLines.reset();
@@ -2287,6 +2288,15 @@ void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVec
 
 PrLayoutVec prLayoutNodeScroll(const PrLayoutTree* tree, PrLayoutNode element) {
     return layoutNodeScroll(tree, layoutNodeIndex(tree, element));
+}
+
+void prLayoutTreeSetDependentScrolls(PrLayoutTree* tree, const PrLayoutNode* PR_NULLABLE nodes, uint32_t count) {
+    RawArray<PrLayoutNode>& set = tree->dependentScrolls;
+    if (set.count == count && (count == 0 || prMemEquals(set.data, nodes, count * sizeof(PrLayoutNode))))
+        return;
+    set.clear();
+    set.append(nodes, count);
+    tree->pendingPaint |= LayoutInputFlag_Paint;
 }
 
 uint32_t prLayoutTreeTakeScrollAdjustments(PrLayoutTree* tree, PrLayoutScrollAdjustment* PR_NULLABLE out,

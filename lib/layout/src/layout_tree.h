@@ -226,7 +226,7 @@ struct LayoutReplaced {
 // counters against these rules.
 enum {
     LayoutInputFlag_Layout = 1 << 0,    // layout groups, text, children, natural sizes, the viewport's extent
-    LayoutInputFlag_Paint = 1 << 1,     // paint groups, replaced content, and whether a box has a layer
+    LayoutInputFlag_Paint = 1 << 1,     // paint groups, replaced content, whether a box has a layer, scene inputs
     LayoutInputFlag_Effects = 1 << 2,   // a layer's opacity or transform, and whether the caret is hidden
 };
 typedef uint8_t LayoutInputFlags;
@@ -276,6 +276,7 @@ struct LayoutTree {
     PrLayoutVec viewportScroll;        // as set, or as scroll anchoring moved it
     PrColor16 canvasColor;             // the canvas beneath the viewport's root, straight alpha, as set
     PrLayoutWheelEvents viewportWheelEvents;
+    RawArray<PrLayoutNode> dependentScrolls; // as set (prLayoutTreeSetDependentScrolls)
 
     // The kind of the scrollbars, as set, the room that each takes by PrLayoutScrollbarWidth, and true if the kind
     // changed since the last layout, which lays every box out again.

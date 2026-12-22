@@ -1228,6 +1228,7 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
     scene->hostCanvasColor = prColorFromColor16(tree->canvasColor);
     scene->rootBackground = PrColor{0, 0, 0, 0};
     scene->viewportWheelEvents = tree->viewportWheelEvents;
+    scene->dependentScrolls.append(tree->dependentScrolls.span());
     scene->scrollbarsWhileActive = tree->scrollbarsWhileActive;
     const LayoutFragment* viewport = tree->fragment;
     if (viewport != nullptr && viewport->childCount != 0) {
@@ -1415,6 +1416,7 @@ void layoutSceneDestroy(LayoutScene* scene) {
     scene->layers.reset();
     scene->transforms.reset();
     scene->scrolls.reset();
+    scene->dependentScrolls.reset();
     scene->boxes.reset();
     scene->stickies.reset();
     scene->segments.reset();
@@ -1570,6 +1572,17 @@ uint32_t layoutSceneScrollNext(const LayoutScene* scene, uint32_t scroll) {
     if (around == kPaintScrollNone && scroll != 0)
         around = 0;
     return scrollerOf(scene, around);
+}
+
+bool layoutSceneScrollDepends(const LayoutScene* scene, uint32_t scroll) {
+    const LayoutSceneContainer& c = scene->scrolls.data[scroll];
+    if (c.kind != LayoutContainerKind_Scroll)
+        return false;
+    for (PrLayoutNode node : scene->dependentScrolls) {
+        if (node == c.node)
+            return true;
+    }
+    return false;
 }
 
 } // namespace pr_impl

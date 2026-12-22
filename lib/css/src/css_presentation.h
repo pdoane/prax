@@ -768,6 +768,10 @@ bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec ex
 bool cssPresentationMeasureTimeline(PrCssPresentation* presentation, const PrCssTimeline* timeline,
     CssTimelineGeometry* out, PrDomElement* PR_NULLABLE* PR_NONNULL scroller);
 
+// Writes the scroll container that a progress-based timeline follows in the last layout, the layout node of its element
+// or kPrLayoutNodeNone for the viewport, and returns true, or returns false if it finds none (timelineGeometry).
+bool cssPresentationTimelineContainer(PrCssPresentation* presentation, const PrCssTimeline* timeline, PrLayoutNode* out);
+
 // Writes the scroll that a compositor follows for a progress-based timeline, from what the last layout gives it, and
 // returns true, or returns false if the timeline is inactive.
 bool cssPresentationTrackScroll(PrCssPresentation* presentation, const PrCssTimeline* timeline, PrLayoutTrackScroll* out);

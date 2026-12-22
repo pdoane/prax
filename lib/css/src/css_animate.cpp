@@ -2232,9 +2232,15 @@ CssAnimateSideEffects cssAnimateSideEffects(const PrCssPresentation* presentatio
         PrLayoutComputedTiming timing = cssAnimationComputedTiming(effect->animation);
         // An effect is in effect while it has a progress. It is current before its active interval, and in it until its
         // animation finishes.
-        bool finished = prCssAnimationPlayState(effect->animation) == PrCssPlayState_Finished;
+        PrCssPlayState state = prCssAnimationPlayState(effect->animation);
+        bool finished = state == PrCssPlayState_Finished;
         bool started = timing.phase != PrLayoutEffectPhase_None && timing.phase != PrLayoutEffectPhase_Before;
         bool current = timing.phase == PrLayoutEffectPhase_Before || (started && !finished);
+        // A composited effect on a progress-based timeline keeps its layer while its animation plays or finished, since
+        // a scroll alone brings it back into effect, which the compositor then shows from its track.
+        bool scrolled = cssTimelineIsProgress(effect->animation->timeline) && (state == PrCssPlayState_Running || finished);
+        if (effect->animation->composited && presentation->compositing && scrolled)
+            side.layer = true;
         if (prF64IsNan(timing.progress) && !current)
             continue;
         side.layer = side.layer || (effect->animation->composited && presentation->compositing);
@@ -2242,6 +2248,49 @@ CssAnimateSideEffects cssAnimateSideEffects(const PrCssPresentation* presentatio
             side.will |= cssWillChangeFromProperty(effect->frames.data[k].property);
     }
     return side;
+}
+
+void cssAnimateDependentScrolls(PrCssPresentation* presentation, AnimationNodeFn layoutNode, RawArray<PrLayoutNode>* out) {
+    CssAnimations& a = animationsOf(presentation);
+    out->clear();
+    // Many effects follow one timeline, whose container the last layout finds once for them all.
+    RawArray<const PrCssTimeline*> followed;
+    for (const CssAnimatedTarget& animated : a.targets) {
+        for (const PrCssKeyframeEffect* effect : animated.effects) {
+            const PrCssAnimation* animation = effect->animation;
+            PrCssPlayState state = prCssAnimationPlayState(animation);
+            bool plays = state == PrCssPlayState_Running || state == PrCssPlayState_Finished;
+            if (!plays || !cssTimelineIsProgress(animation->timeline) ||
+                    animation->replaceState == PrCssReplaceState_Removed)
+                continue;
+            // A composited effect plays on its target's box wherever the compositor scrolls, once the target's box is a
+            // layer for it.
+            const PrDomNode* target = animated.element;
+            if (animated.pseudo != CssPseudo_None)
+                target = cssPresentationPseudoNode(presentation, animated.element, animated.pseudo);
+            if (target == nullptr)
+                continue;
+            if (animation->composited && effect->computed && layoutNode(presentation, target) != kPrLayoutNodeNone)
+                continue;
+            followed.push(animation->timeline);
+        }
+    }
+    sortItems(followed.span(), [](const PrCssTimeline* x, const PrCssTimeline* y) { return x < y; });
+    for (uint32_t i = 0; i < followed.count; ++i) {
+        PrLayoutNode container = kPrLayoutNodeNone;
+        if ((i == 0 || followed.data[i] != followed.data[i - 1]) &&
+                cssPresentationTimelineContainer(presentation, followed.data[i], &container))
+            out->push(container);
+    }
+    followed.reset();
+    // In order, and each once, so that the same containers make the same set whatever order the targets are in.
+    sortItems(out->span(), [](PrLayoutNode x, PrLayoutNode y) { return x < y; });
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < out->count; ++i) {
+        if (kept == 0 || out->data[i] != out->data[kept - 1])
+            out->data[kept++] = out->data[i];
+    }
+    out->count = kept;
 }
 
 const RawArray<PrLayoutTrack>& cssAnimateTracks(PrCssPresentation* presentation, AnimationNodeFn layoutNode,

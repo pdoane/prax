@@ -453,6 +453,13 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree);
 void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVec offset);
 PrLayoutVec prLayoutNodeScroll(const PrLayoutTree* tree, PrLayoutNode element);
 
+// Sets the scroll containers, of `count` nodes or the viewport for kPrLayoutNodeNone, whose offsets drive what a
+// compositor cannot compute from a scene, as an animation that a scroll drives and the compositor does not play is. A
+// compositor moves none of them: it hands the client what each takes of a scroll (PrLayoutScroll), and a frame shows
+// each at the client's committed offset, with what the offset drives. Replaces the containers set before. A scene holds
+// them.
+void prLayoutTreeSetDependentScrolls(PrLayoutTree* tree, const PrLayoutNode* PR_NULLABLE nodes, uint32_t count);
+
 // A move of a scroll container's offset that scroll anchoring made: the element's, or the viewport's for
 // kPrLayoutNodeNone.
 typedef struct PrLayoutScrollAdjustment {

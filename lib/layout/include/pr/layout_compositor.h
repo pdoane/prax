@@ -127,7 +127,8 @@ void prLayoutCompositorCommit(PrLayoutCompositor* compositor, const PrLayoutComm
 // Scrolls the scroll container `node` of the scene committed for `embed` (zero for the presented scene), or its
 // viewport for kPrLayoutNodeNone, by `delta` in the scene's units, within its range. Returns how far it moved, or zero
 // if nothing is committed or the scene has no such container. Callable from any thread. The frames made after the call
-// show the offset.
+// show the offset, except for a dependent container (prLayoutTreeSetDependentScrolls), whose movement the frames show
+// once the client takes it (prLayoutCompositorTakeScrolls) and commits it.
 PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node, PrLayoutVec delta);
 
 // Scrolls in the same way as a user's scroll by `delta` at `point`, both in the units of the scene committed for
@@ -137,8 +138,10 @@ PrLayoutVec prLayoutCompositorScroll(PrLayoutCompositor* compositor, uint64_t em
 // sequences as wheels do (kPrLayoutWheelSequenceGap), timed by `time`, the scroll's time on the compositor's clock,
 // which is the clock of the user's input: the first container that a sequence moves takes the rest of the sequence
 // alone, and stops at its end, so that a gesture scrolls one container (pr/layout_scroller.h). A `smooth` scroll, as a
-// wheel's notch makes, moves each container smoothly from where it is heading. Returns true if any container moved or
-// started to move. Callable from any thread.
+// wheel's notch makes, moves each container smoothly from where it is heading. A dependent container
+// (prLayoutTreeSetDependentScrolls) takes its part of the scroll as the others do, and the client applies it once it
+// takes it (prLayoutCompositorTakeScrolls). Returns true if any container moved, started to move or took part of the
+// scroll for the client. Callable from any thread.
 bool prLayoutCompositorScrollAt(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutVec point, PrLayoutVec delta,
     PrLayoutWheelPhase phase, bool smooth, PrClockTime time);
 
@@ -158,11 +161,14 @@ bool prLayoutCompositorWheelBlocks(PrLayoutCompositor* compositor, uint64_t embe
 void prLayoutCompositorReleaseWheel(PrLayoutCompositor* compositor);
 
 // How far a compositor's own scrolls moved one scroll container in the scene committed for `embed`, which is zero for
-// the presented scene. The container is an element, or the viewport for kPrLayoutNodeNone.
+// the presented scene. The container is an element, or the viewport for kPrLayoutNodeNone. The movement of a dependent
+// container (prLayoutTreeSetDependentScrolls) is the client's to make, smoothly from where it is heading if `smooth`,
+// as a scroll that the compositor would have run smoothly.
 typedef struct PrLayoutScroll {
     uint64_t embed;
     PrLayoutNode node;
     PrLayoutVec delta;
+    bool smooth;
 } PrLayoutScroll;
 
 // Called with each scroll a compositor hands back.

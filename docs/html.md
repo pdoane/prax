@@ -203,6 +203,13 @@ generator takes them from WHATWG's `entities.json`.
   for a wheel that waits, and scrolls the document as the event's default action. The compositor scrolls a wheel that
   does not wait, and the view then fires a `wheel` that cannot be canceled. A sequence of
   wheels is one gesture. It keeps the target of its first wheel, and its first wheel decides whether the rest wait.
+- A scroll container whose offset drives what the compositor cannot compute is the document's to move, so that no
+  frame shows its offset without what the offset drives. A document's settle names the containers whose
+  progress-based timelines drive an animation that the compositor does not play (`prLayoutTreeSetDependentScrolls`).
+  The compositor's scrolls still chain through them, but hand the document what each takes, which the view applies
+  when it takes the compositor's scrolls, gliding on from where the container is heading if the compositor would have
+  glided. A composited animation on a progress-based timeline keeps its layer while it plays or finished, so that a
+  scroll alone brings it back into effect on the compositor. Keys and scrollbars scroll in the document always.
 - Input reaches into frames. The view hit tests through a frame's content box into the frame's document, so the
   pointer and the wheel go to that document's elements, and keys go to the focused frame's focused element. A scroll
   that a frame's document cannot take passes on to the containers around the frame, unless its root's
