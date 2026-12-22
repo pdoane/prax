@@ -533,7 +533,7 @@ constexpr CssAtRule kMarginRules[PrCssMargin_Count] = {
 void setCounterStyleDescriptor(PrCssRule* rule, PrCssDescriptor descriptor, PrStringView value) {
     CssValuePool pool{};
     bool parsed = parseInto(value, &pool, [&](CssTokenStream* ts, CssParser* parser, CssValueSpan* span) {
-        return cssParseDescriptorValue(descriptor, ts, &parser->pool, &parser->match, span);
+        return cssParseDescriptorValue(descriptor, CssValueOwner_None, ts, &parser->pool, &parser->match, span);
     });
     CssValueRun run = cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count});
     bool accepted = parsed && cssCounterStyleRuleAccepts(rule->data, descriptor, run);

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Container query length units</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { container-type: size; width: 200px; height: 120px; }
+  .bar { height: 20px; background: #d68a3c; color: white; font-size: 12px; line-height: 20px; padding-left: 4px; box-sizing: border-box; white-space: nowrap; }
+  iframe.pr-view { height: 60px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 7 Container Relative Lengths: the cqw, cqh, cqi, cqb, cqmin, cqmax units</div>
+  <h1>Container query length units</h1>
+  <p class=pr-lede><q>Container query length units specify a length relative to the dimensions of a query
+  container.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-lengths">CSS Conditional Rules 5 §7</a></span>
+  Each bar's width is 50 of the unit.</p>
+</header>
+
+<section>
+  <h2>The six units</h2>
+  <figure>
+    <div class=pr-stage><div class="q c"><div class=bar style="width: 50cqw">cqw</div><div class=bar style="width: 50cqh">cqh</div><div class=bar style="width: 50cqi">cqi</div><div class=bar style="width: 50cqb">cqb</div><div class=bar style="width: 50cqmin">cqmin</div><div class=bar style="width: 50cqmax">cqmax</div></div></div>
+    <figcaption>A <code>size</code> container 200 by 120: 100, 60, 100, 60, 60, 100 wide.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class="q c" style="writing-mode: vertical-rl"><div style="writing-mode: horizontal-tb"><div class=bar style="width: 50cqi">cqi</div><div class=bar style="width: 50cqb">cqb</div></div></div></div>
+    <figcaption>The container in <code>vertical-rl</code>, its inline size its height: 60, then 100.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>No container</h2>
+  <p><q>If no eligible query container is available, then use the small viewport size for that axis.</q></p>
+  <figure>
+    <div class=pr-stage><iframe class=pr-view srcdoc="<style>body { margin: 0 } div { height: 20px; background: #d68a3c }</style><div style='width: 50cqw'></div><div style='width: 50cqh'></div>"></iframe></div>
+    <figcaption>In a frame 200 by 60: 100, then 30.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

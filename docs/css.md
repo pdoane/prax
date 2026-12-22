@@ -142,6 +142,20 @@ An entry relative to an implied `:scope` through descendant and child combinator
 their ancestors, among its subject's ancestors, so the features that they must carry are among those that the
 element's ancestors must carry before the entry is matched.
 
+An `@container` rule's style rules are filed as any others, each entry naming its innermost `@container` rule
+(`CssFiledContainer`), whose conditions, and those of each rule around it, must hold for the entry to apply. A condition
+selects the nearest ancestor that is an eligible query container for it, and is unknown if there is none. Its `var()`
+and `attr()` substitute against the container, its tree-counting functions count the container's siblings, and the
+values that a `style()` query names compute as the container's own value would, its container-relative lengths against
+the container's own query containers. A container-relative length in a style is the size of the nearest ancestor that is
+a size query container in its axis, else the small viewport's. The cascade records each condition that reads a
+container's size, and each container that a length reads (`CssContainerRead`), and a new size restyles the content only
+if it changes the truth of one of those conditions or the size in an axis that a length read. Layout gives a container
+its size before it lays out the content, which it restyles for that size (`docs/layout.md`, Size query containers), and
+the restyles that container queries make during an update's layout are part of the update's one style change event
+(css-conditional-5/#animated-containers): the content's transitions and CSS animations are decided once, as the layout
+settles, from the styles before the update.
+
 A rule set also keeps an invalidation for each feature that its selectors read (a class, an ID, an attribute or a
 state). The invalidation says what a change to that feature of an element restyles: the element, its siblings, its
 whole subtree, or the descendants that carry one of the subjects' features. A feature read inside `:has()` also names

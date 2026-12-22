@@ -3060,15 +3060,16 @@ void coverInk(Math& m, Extent& e) {
 LayoutMathOutcome layoutMathContent(LayoutState& state, const LayoutMathInput& input) {
     LayoutTree* tree = state.tree;
     LayoutNodeIndex node = input.node;
-    const LayoutTreeNode& n = layoutTreeNode(tree, node);
-    const PrLayoutFontStyle& fontStyle = layoutFontStyle(state.styles, n.style);
-    LayoutNodeIndex parent = n.parent;
+    // The node's record, by index: laying out the items may grow the nodes (layoutStyleContents).
+    PrLayoutStyleIndex style = layoutTreeNode(tree, node).style;
+    const PrLayoutFontStyle& fontStyle = layoutFontStyle(state.styles, style);
+    LayoutNodeIndex parent = layoutTreeNode(tree, node).parent;
     Math m{
         .state = state,
         .input = input,
         .node = node,
         .mode = input.content->mode,
-        .self = layoutMathStyle(state.styles, n.style),
+        .self = layoutMathStyle(state.styles, style),
         .font = mathFontOf(state, node),
         .compact = (fontStyle.mathFlags & PrLayoutMathFlag_CompactStyle) != 0,
         .cramped = (fontStyle.mathFlags & PrLayoutMathFlag_CompactShift) != 0,
@@ -3111,7 +3112,7 @@ LayoutMathOutcome layoutMathContent(LayoutState& state, const LayoutMathInput& i
     outcome.inlineSized = true;
     if (layoutIsDefinite(input.contentInline) && input.contentInline > e.width) {
         PrLayoutUnit free = input.contentInline - e.width;
-        if (layoutBoxStyle(state.styles, n.style).display == PrLayoutDisplay_TableCell) {
+        if (layoutBoxStyle(state.styles, style).display == PrLayoutDisplay_TableCell) {
             // A cell places its row as its text-align places a line, as MathML 4's columnalign gives it
             // (mathml4/#presm_mtable).
             outcome.shift = cellShift(fontStyle.textAlign, m.mode, free);

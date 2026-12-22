@@ -79,10 +79,10 @@ TEST_CASE("drop-shadow() takes its color before or after its lengths, and the el
     CHECK(prFloat16ToFloat(f[2].color.g) == 1);
 }
 
-TEST_CASE("a drop-shadow() length that does not resolve, such as a container length, is 0 and keeps its place") {
+TEST_CASE("a drop-shadow() container length with no query container is relative to the small viewport") {
     Filters f("drop-shadow(10cqw 20px 3px blue)");
     REQUIRE(f.items.count == 1);
-    CHECK(f[0].offset.x == 0);
+    CHECK(f[0].offset.x == 80);
     CHECK(f[0].offset.y == 20);
     CHECK(f[0].sigma == 3);
 }

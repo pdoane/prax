@@ -175,9 +175,11 @@ bool cssPresentationTakeSvgInvalid(PrCssPresentation* presentation);
 void cssPresentationSetReferences(PrCssPresentation* presentation,
     const CssPresentationReferences* PR_NULLABLE references);
 
-// Sets what lib/svg keeps for the presentation, or null. lib/svg frees it before the presentation is destroyed. Notes
-// are kept only while the presentation has it.
-void cssPresentationSetSvgState(PrCssPresentation* presentation, void* PR_NULLABLE state);
+// Sets what lib/svg keeps for the presentation, or null, and what brings the content of the presentation's outermost
+// svg elements up to date with the notes (svgPresentationUpdate). lib/svg frees the state before the presentation is
+// destroyed. Notes are kept only while the presentation has it.
+void cssPresentationSetSvgState(PrCssPresentation* presentation, void* PR_NULLABLE state,
+    bool (*PR_NULLABLE update)(PrCssPresentation* presentation));
 void* PR_NULLABLE cssPresentationSvgState(const PrCssPresentation* presentation);
 
 } // namespace pr_impl

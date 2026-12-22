@@ -17,6 +17,7 @@
 #include "pr/raw_array.h"
 #include "pr/string_view.h"
 
+#include "css/src/css_container.h"
 #include "css/src/css_counter.h"
 #include "css/src/css_keyframes.h"
 #include "css/src/css_media.h"
@@ -79,6 +80,11 @@ struct CssRuleEntry {
     // The innermost @scope rule around the rule (CssRuleSet::scopes), or kCssScopeNone. The entry's subject must be in
     // a scope of that rule, whose root is the selector's :scope (css-cascade-6/#scoped-rules).
     uint32_t scope;
+
+    // The innermost @container rule around the rule (CssRuleSet::containers), or kCssContainerNone. The entry applies
+    // to an element only where that rule's conditions hold, and those of each rule around it
+    // (css-conditional-5/#container-rule).
+    uint32_t container;
 
     // The entry's place in the cascade before its order: its origin, its encapsulation context, its layer and its
     // specificity, compared as one number.
@@ -256,6 +262,16 @@ struct CssRuleReads {
     bool nestedAttributes;
 };
 
+// An @container rule whose style rules a rule set files (css-conditional-5/#container-rule): its conditions, of which
+// one must hold, and the @container rule around it, whose conditions must hold too.
+struct CssFiledContainer {
+    const CssRuleData* rule;
+    const PrDomNode* PR_NULLABLE tree; // the root of its style sheet's tree, or null for the document's
+    uint32_t outer;                    // the index of the @container rule around it, or kCssContainerNone
+    uint32_t first;                    // the index of its first condition among CssRuleSet::containerConditions
+    uint32_t count;                    // the number of its conditions
+};
+
 // The keyframes of the @keyframes rule that animations name (css-animations-1/#keyframes).
 struct CssNamedKeyframes {
     PrRawString name;
@@ -338,6 +354,8 @@ struct CssRuleSet {
     // The environment that the build evaluated media queries in, which the media() tests of an if() read, or null for
     // none.
     const CssMediaEnvironment* PR_NULLABLE environment;
+    RawArray<CssFiledContainer> containers;           // the @container rules, in order of appearance
+    RawArray<CssContainerClause> containerConditions; // their conditions, each rule's in a run (CssFiledContainer)
     CssRuleReads reads;
 
     // True if the document had a shadow tree when the set was built, so that matching tests each entry's tree. A
@@ -672,6 +690,8 @@ struct CssSiblingCounter {
     bool readStructure;
 };
 
+struct CssCascadeInput;
+
 // What the cascade of one element reuses from the previous one, on one thread. Threads that compute styles concurrently
 // each have their own scratch.
 struct CssCascadeScratch {
@@ -681,6 +701,30 @@ struct CssCascadeScratch {
     const CssRuleSet* PR_NULLABLE set;     // the rule set that the matchers belong to, at `generation`
     uint32_t generation;
     RawArray<uint32_t> candidates;     // the entries that the last element matched, in the order they apply
+
+    // True if an entry whose selector the last element matched is inside an @container rule, so that the element's
+    // container queries decided which of them apply. `selected` then holds every entry whose selector it matched, in
+    // order, and `candidates` those of them whose container queries hold.
+    bool queriesContainers;
+    RawArray<uint32_t> selected;
+
+    // By @container rule: what its conditions gave the element being matched, or a value past CssTruth_True before they
+    // are evaluated.
+    RawArray<CssTruth> containerTruths;
+
+    // What the cascades read of the sizes of query containers, in order, since the caller last emptied it: the
+    // conditions that they evaluated against the containers that they selected, and the containers of their
+    // container-relative lengths. It is what a new size of each container can change (CssContainerRead).
+    RawArray<CssContainerRead> containerReads;
+
+    // The input of the style being computed, whose ancestors its container-relative lengths select containers from, and
+    // the scratch as what resolves those lengths (CssStyleContext::containers).
+    const CssCascadeInput* PR_NULLABLE lengthInput;
+    CssContainerLengths containerLengths;
+
+    // True if a value of the style being computed is relative to the size of a query container, which may change while
+    // the element and what it matched do not: no memo keeps the style.
+    bool readsContainers;
 
     // For each entry in an @scope rule, the proximity of the scope that it last matched in, which orders the
     // candidates.
@@ -776,8 +820,9 @@ struct CssCascadeScratch {
     bool readsSiblings;
     const PrDomNode* PR_NULLABLE countingTree;
 
-    // True if a random function of the style being computed took its base value from the element, which no other
-    // element's style may then share (css-values-5/#random-caching).
+    // True if a value of the style being computed read what is the element's own beyond what it matched, which no other
+    // element's style may then share: a random function took its base value from the element
+    // (css-values-5/#random-caching), or a length was relative to the size of its query container.
     bool readsElement;
     CssValuePool urls;              // a value with its url()s resolved against its sheet's URL
     PrTextBuffer text = {};
@@ -904,7 +949,25 @@ struct CssCascadeInput {
     // whole, with no cache.
     const CssCustomAnimation* PR_NULLABLE customAnimations;
     uint32_t customAnimationCount;
+
+    // The ancestors that the element's container queries select query containers from, or null for none, in which case
+    // every container query is unknown (css-conditional-5/#container-rule).
+    const CssContainerSource* PR_NULLABLE containers;
 };
+
+// Returns the entries whose selectors the scratch's last element matched, in the order they apply, including those
+// whose container queries do not hold for it. A restyle that cannot change what the element matches passes them back
+// (CssCascadeInput::matched).
+inline const RawArray<uint32_t>& cssCascadeMatched(const CssCascadeScratch* scratch) {
+    return scratch->queriesContainers ? scratch->selected : scratch->candidates;
+}
+
+// Evaluates the condition at `condition` of the rule set's @container rules (CssRuleSet::containerConditions) against
+// `container`, a query container that it selected, as the cascade does (cssContainerQueryEvaluate). Lengths relative to
+// the root's font resolve against `rootFont`, those relative to the viewport against `viewport`, and container-relative
+// ones against the container's own query containers among the ancestors that `source` gives after it.
+CssTruth cssCascadeContainerQuery(const CssRuleSet* set, CssCascadeScratch* scratch, uint32_t condition,
+    const CssContainerSource* source, const CssContainerAncestor& container, CssFontBases rootFont, CssViewport viewport);
 
 // Returns the computed style of an element, or of its pseudo-element, with one reference that the caller holds. The
 // style comes from the element's memo (CssCascadeInput::memo), from the scratch's matched properties cache

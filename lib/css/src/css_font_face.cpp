@@ -162,8 +162,8 @@ void sourceRequests(PrCssFontFace* face, PrDomDocument* document, RawArray<PrRaw
     prTextBufferReset(&text);
 }
 
-// Appends the CSS-connected faces of the rules of `list`, and of the lists nested in them, in order. A face in a
-// conditional group rule is left out, because the cascade decides whether its condition holds.
+// Appends the CSS-connected faces of the rules of `list`, and of the lists nested in them, in order. A face in an
+// @media or @supports rule is left out, because the cascade decides whether its condition holds.
 void connectedRules(PrCssRuleList* list, RawArray<PrCssFontFace* PR_NONNULL>* out);
 
 void connectedFaces(PrCssStyleSheet* sheet, RawArray<PrCssFontFace* PR_NONNULL>* out) {
@@ -181,7 +181,8 @@ void connectedRules(PrCssRuleList* list, RawArray<PrCssFontFace* PR_NONNULL>* ou
             out->push(cssFontFaceOfRule(cssRuleListItem(list, i)));
         } else if (data->atRule == CssAtRule_Import && data->imported != nullptr) {
             connectedFaces(cssImportRuleSheet(cssRuleListItem(list, i)), out);
-        } else if (data->atRule == CssAtRule_Layer && data->block) {
+        } else if ((data->atRule == CssAtRule_Layer && data->block) || data->atRule == CssAtRule_Container) {
+            // A container query does not constrain the global rules in it (css-conditional-5/#container-rule).
             connectedRules(&cssRuleListItem(list, i)->cssRules, out);
         }
     }

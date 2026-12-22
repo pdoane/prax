@@ -392,6 +392,36 @@ since everything it reads is geometry and a few facts of a box's record, so a do
   content grows it as any box's content does. The box's intrinsic sizes are the transferred size if its block size is
   definite. A size that its flex container asks of its content has no ratio.
 
+### Size query containers
+
+- A box whose `containerType` is not normal is a size query container. Its descendants' styles may depend on its
+  content box, in each axis that it is a container in and whose size its size containment holds, which the tree asks
+  its client for as it lays out (`PrLayoutStyler`, `PrLayoutQueryState`). The shell knows that box before the content:
+  the inline size, and a block size that size containment decides without the content. Just before the content is laid
+  out, layout passes that box to the styler (`layoutStyleContents`), which sets the descendants' records and makes,
+  erases and moves their nodes as their styles for that state call for, and does nothing if they are already in those
+  styles. Each layout of the content calls it, so a container measured at one size and laid out at another is styled
+  for each in turn, and the layout ends with the content in the styles of the box that the final layout gave the
+  container. A container broken across fragmentainers is styled for its box unbroken. A scroll container's passes for
+  its scrollbars are each styled for the room that the scrollbars leave.
+- A container whose containment holds no axis, such as a table, to which size containment does not apply, has one
+  state, and the content is styled for it before anything reads the content, its intrinsic sizes included. A box that
+  math layout sizes is sized by its content, and is queried in no axis.
+- The styles of a box's content are a function of the states of the containers around it, which no space that the box
+  is laid out in carries. The styler's changes therefore mark the nodes as any change does, which drops the results
+  that hold the old styles. Their walks go to the root, since the layout under way may have stored results for a box
+  that an earlier change had marked. A layout that keeps no records keys what it finds on the tree's count of changes
+  (`LayoutTree::edits`), and a measurement's layout of a box that a final layout takes (`layoutFinal`) is dropped if any
+  change came between.
+- The styler changes nothing outside the container's content, which its containments keep apart: the container is an
+  independent formatting context, and its size does not depend on its content in the axes that are queried. A box out
+  of flow in the content whose containing block is outside the container is laid out by its holder after the content,
+  in its new style.
+- Layout holds no reference into the tree's tables, which the styler's changes may grow, across a call that can reach a
+  container's content: it holds indices and looks the entry up again. A build with assertions can move every such table
+  as layout reaches each box (`layoutTreeSetRelocatesEachBox`, which the layout tests set), and moves them after each
+  styler call, so that a stale reference reads freed memory, which the address sanitizer reports.
+
 ### Boxes out of flow
 
 - A box whose position is absolute or fixed, other than the root, is out of flow (`layout_position.h`). It takes no

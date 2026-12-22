@@ -515,11 +515,11 @@ bool cssParsePropertyValue(PrCssProperty property, CssValueOwner owner, CssToken
     return true;
 }
 
-bool cssParseDescriptorValue(PrCssDescriptor descriptor, CssTokenStream* ts, CssValuePool* pool,
+bool cssParseDescriptorValue(PrCssDescriptor descriptor, CssValueOwner owner, CssTokenStream* ts, CssValuePool* pool,
         CssMatchState* state, CssValueSpan* out) {
     uint32_t pos = ts->pos;
     uint32_t text = pool->text.count;
-    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count, CssValueOwner_None);
+    CssMatcher m = matcherOf(ts, pool, state, nullptr, PrCssProperty_Count, owner);
     if (!matchAll(&m, kCssDescriptorGrammarRoot[descriptor], CssValueDef_Count, false, out))
         return false;
     if (checkDescriptor(descriptor, pool, out))

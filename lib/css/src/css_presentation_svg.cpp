@@ -115,8 +115,10 @@ void cssPresentationSetReferences(PrCssPresentation* presentation,
     presentation->references = references;
 }
 
-void cssPresentationSetSvgState(PrCssPresentation* presentation, void* PR_NULLABLE state) {
+void cssPresentationSetSvgState(PrCssPresentation* presentation, void* PR_NULLABLE state,
+        bool (*PR_NULLABLE update)(PrCssPresentation* presentation)) {
     presentation->svgState = state;
+    presentation->svgUpdate = update;
 }
 
 void* PR_NULLABLE cssPresentationSvgState(const PrCssPresentation* presentation) {

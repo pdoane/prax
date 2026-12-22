@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>container-type</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { width: 160px; height: 60px; }
+  @container (width > 100px) { .w { background: #4f81bd; color: white; } }
+  @container (height > 50px) { .h { background: #4f81bd; color: white; } }
+  @container style(--theme: dark) { .s { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.1 Creating Query Containers: the container-type property</div>
+  <h1>container-type</h1>
+  <p class=pr-lede><q>The container-type property establishes the element as a query container for certain types of
+  queries.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-type">CSS Conditional Rules 5 §5.1</a></span>
+  Each container is 160 by 60, dashed, with <code>--theme: dark</code>; its rows are blue where a query of
+  <code>(width > 100px)</code>, <code>(height > 50px)</code> or <code>style(--theme: dark)</code> is true.</p>
+</header>
+
+<section>
+  <h2>The axes a container answers for</h2>
+  <figure>
+    <div class=pr-stage><div class="q c" style="container-type: size; --theme: dark"><div class="t w">(width > 100px)</div><div class="t h">(height > 50px)</div><div class="t s">style(--theme: dark)</div></div></div>
+    <figcaption><code>size</code>: <q>on both the inline and block axis</q>. Blue, blue, blue.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class="q c" style="container-type: inline-size; --theme: dark"><div class="t w">(width > 100px)</div><div class="t h">(height > 50px)</div><div class="t s">style(--theme: dark)</div></div></div>
+    <figcaption><code>inline-size</code>: <q>on the container's own inline axis</q>. Blue; grey, as no
+    container answers for height; blue.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class="q c" style="container-type: normal; --theme: dark"><div class="t w">(width > 100px)</div><div class="t h">(height > 50px)</div><div class="t s">style(--theme: dark)</div></div></div>
+    <figcaption><code>normal</code>: <q>remains a query container for container style queries</q>. Grey, grey,
+    blue.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>In a vertical writing mode</h2>
+  <figure>
+    <div class=pr-stage><div class="q c" style="container-type: inline-size; writing-mode: vertical-rl; --theme: dark"><div style="writing-mode: horizontal-tb"><div class="t w">(width > 100px)</div><div class="t h">(height > 50px)</div></div></div></div>
+    <figcaption><code>inline-size</code> in <code>vertical-rl</code>: its inline axis is vertical. Grey, then
+    blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The snapped feature</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .snapper { display: flex; width: 200px; overflow-x: auto; scroll-snap-type: x mandatory; }
+  .item { flex: none; width: 160px; scroll-snap-align: start; container-type: scroll-state; }
+  @container scroll-state(snapped: x) { .sn1 { background: #4f81bd; color: white; } }
+  @container scroll-state(snapped: inline) { .sn2 { background: #4f81bd; color: white; } }
+  @container scroll-state(snapped: y) { .sn3 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.3.3 Scroll snapping: the snapped feature</div>
+  <h1>The snapped feature</h1>
+  <p class=pr-lede><q>The snapped container feature queries whether a snap target is, or would be, snapped to its
+  scroll snap container in the given axis.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#snapped">CSS Conditional Rules 5 §6.3.3</a></span>
+  A scroller 200 wide snaps on x to the starts of three items 160 wide, dashed, each with
+  <code>container-type: scroll-state</code>.</p>
+</header>
+
+<section>
+  <h2>The snapped item</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage"><div class=snapper><div class="q item"><div class="t sn1">first: snapped: x</div><div class="t sn2">snapped: inline</div><div class="t sn3">snapped: y</div></div><div class="q item"><div class="t sn1">second: snapped: x</div><div class="t sn2">snapped: inline</div><div class="t sn3">snapped: y</div></div><div class="q item"><div class="t sn1">third</div></div></div></div>
+    <figcaption>At its start, the first item is snapped: blue, blue, grey. The second, of which 40 shows, is not:
+    grey. <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> grey for each.</figcaption>
+  </figure>
+  <p>Scroll the figure: the item that snaps turns blue.</p>
+</section>
+
+</body>
+</html>

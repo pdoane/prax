@@ -9,6 +9,7 @@ pr_library(css INCLUDE include
     src/css_cascade.cpp
     src/css_color_value.cpp
     src/css_computed.cpp
+    src/css_container.cpp
     src/css_counter.cpp
     src/css_counter_pass.cpp
     src/css_filter.cpp

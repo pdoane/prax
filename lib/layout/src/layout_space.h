@@ -436,22 +436,28 @@ struct LayoutInlineBlock {
 };
 
 // A layout of a box that a measurement made during the running layout. The box's final layout takes it if its space is
-// the same (layoutFinal). It holds a reference to the result's fragment.
+// the same and the tree's layout inputs are as they were (layoutFinal): a styler's change since may have styled the
+// content of a container in the box for another state (LayoutTree::edits). It holds a reference to the result's
+// fragment.
 struct LayoutHandoff {
     LayoutNodeIndex node;
     LayoutStoredSpace space;
     LayoutRequests requests;
     LayoutResult result;
+    uint64_t edits;                 // LayoutTree::edits when it was made
 };
 
 // A measurement made by a layout that keeps no records (LayoutState::reuse). The layout gives it again for the same
-// request while it runs: nothing changes during a layout, so a box asked the same question again gives the same answer.
+// request while it runs and while the tree's layout inputs are as they were (LayoutTree::edits): a styler's change
+// since may have styled the box's content for another state of a container around it, which the request does not
+// decide.
 struct LayoutMemo {
     LayoutNodeIndex node;
     LayoutStoredSpace space;
     LayoutRequests requests;
     LayoutMeasureKind kind;
     LayoutMeasurement answer;
+    uint64_t edits;                 // LayoutTree::edits when it was made
 };
 
 // Intrinsic sizes found by a layout that keeps no records. The layout gives them again for the same input while it
@@ -460,6 +466,7 @@ struct LayoutIntrinsicMemo {
     LayoutNodeIndex node;
     LayoutIntrinsicInput input;
     LayoutIntrinsicSizes sizes;
+    uint64_t edits;                 // LayoutTree::edits when it was made
 };
 
 // The scratch memory a tree keeps between layouts.

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The height feature</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { container-type: size; box-sizing: border-box; width: 200px; height: 100px; padding: 10px 0; }
+  @container (height: 80px) { .a { background: #4f81bd; color: white; } }
+  @container (height > 90px) { .b { background: #4f81bd; color: white; } }
+  @container (70px < height < 90px) { .c1 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.1.2 Height: the height feature</div>
+  <h1>The height feature</h1>
+  <p class=pr-lede><q>The height container feature queries the height of the query container’s content box.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#height">CSS Conditional Rules 5 §6.1.2</a></span>
+  Each container is dashed.</p>
+</header>
+
+<section>
+  <h2>The content box</h2>
+  <p>The container is <code>size</code>, 200 wide and 100 tall with <code>box-sizing: border-box</code> and 10 of
+  padding above and below: its content box is 80 tall.</p>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="q c"><div class="t a">(height: 80px)</div><div class="t b">(height > 90px)</div><div class="t c1">(70px &lt; height &lt; 90px)</div></div></div>
+    <figcaption>Blue; grey; blue.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="q" style="container-type: inline-size; height: 80px"><div class="t a">(height: 80px)</div></div></div>
+    <figcaption>An <code>inline-size</code> container 80 tall answers no query for height: grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -422,6 +422,17 @@ struct CssViewport {
 constexpr CssFontBases kCssInitialFontBases =
     cssFontBases(kCssMediumFontSize, kCssMediumFontSize * kCssNormalLineHeight);
 
+// Gives container-relative lengths their base (css-conditional-5/#container-lengths): sets `*px` to the size in px of
+// the content box of the element's query container in the physical axis `vertical`, and returns true, or returns false
+// if no ancestor is a query container in that axis, so that the length is relative to the small viewport.
+typedef bool (*CssContainerLengthFn)(void* PR_NULLABLE context, bool vertical, double* px);
+
+// What resolves an element's container-relative lengths, which a style takes from its ancestors.
+struct CssContainerLengths {
+    CssContainerLengthFn sizeFn;
+    void* PR_NULLABLE context;
+};
+
 // The values that a computed value is relative to (css-values-4/#relative-lengths). The font group computes `font-size`
 // first, then `line-height`, then the rest. `font` changes as it goes. It holds the parent's bases while font-size
 // computes, takes the element's font size before line-height computes, and takes the element's line height after.
@@ -432,6 +443,10 @@ struct CssStyleContext {
     PrColor parentColor;            // the parent's computed color, which `color: currentcolor` takes
     CssViewport viewport;
     bool* PR_NULLABLE readsViewport;   // set if a value resolves a length relative to the viewport's extent
+
+    // The query containers of container-relative lengths, or null to resolve them against the small viewport, as where
+    // no ancestor is a query container.
+    const CssContainerLengths* PR_NULLABLE containers;
 
     // Set if a value depends on the font group: it resolves a length relative to the element's font, or it computes
     // with the parent's direction.

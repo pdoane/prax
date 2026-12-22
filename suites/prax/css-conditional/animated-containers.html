@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Animated containers</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  @keyframes widen { from { width: 100px; } to { width: 200px; } }
+  .grow { container-type: inline-size; animation: widen 4s linear infinite alternate; animation-delay: -3s; }
+  .grow .t { transition: background-color 1s; }
+  @container (width > 150px) { .grow .t { background: #4f81bd; color: white; } }
+  .bar { height: 20px; width: 50cqw; background: #d68a3c; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.5 Animated Containers</div>
+  <h1>Animated containers</h1>
+  <p class=pr-lede><q>A change in the evaluation of a container query must be part of a style change event, even when
+  the change occurred because of animation effects.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#animated-containers">CSS Conditional Rules 5 §5.5</a></span>
+  The dashed container's width is animated from 100 to 200 and back, over 4 seconds each way.</p>
+</header>
+
+<section>
+  <h2>A query that follows an animated size</h2>
+  <p>The row is blue under <code>@container (width > 150px)</code>, and has <code>transition: background-color
+  1s</code>.</p>
+  <figure>
+    <div class="pr-stage pr-motion"><div class="q grow"><div class=t>(width > 150px)</div></div></div>
+    <figcaption>175 wide: blue. As the width crosses 150, the row fades between grey and blue over a second: the
+    change starts a transition.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Container lengths</h2>
+  <p><q>Changes in computed values caused by container query length units must also be part of a style change
+  event.</q> The orange bar is <code>50cqw</code> wide.</p>
+  <figure>
+    <div class="pr-stage pr-motion"><div class="q grow"><div class=bar></div></div></div>
+    <figcaption>87.5 wide, half the container. It keeps half as the container grows and shrinks.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -245,11 +245,12 @@ struct LayoutGridContainerAxis {
     bool collapses;                 // true if a track of an auto-fit repetition may be collapsed
 
     // The template that sizes the explicit grid's first tracks, its automatic repetition expanded, and the sizes of the
-    // tracks that it leaves unsized, which repeat.
-    const LayoutGridTracksEntry* tracks;
+    // tracks that it leaves unsized, which repeat, in `templates` (templateOf, autosOf).
+    const LayoutGridTemplates* templates;
+    PrLayoutGridTracksIndex tracks;
     uint32_t templateCount;
     uint32_t repetitions;           // of its automatic repetition, or 0 if it has none
-    const LayoutGridTracksEntry* autos;
+    PrLayoutGridTracksIndex autos;
 
     // Whether the axis is subgridded (css-grid-2/#subgrids), and if so, the parent's axis that it runs along and
     // whether it runs in the opposite direction. A subgridded axis has the tracks that the container spans in its
@@ -429,9 +430,18 @@ uint32_t repetitionsOf(const LayoutStyles* styles, const LayoutGridTracksEntry& 
     return uint32_t(prF64Min(n, double(most)));
 }
 
+// Returns the template of `axis`, or the sizes of the tracks that it leaves unsized. They are found by index at each
+// read, because a styler's call can grow the templates while the grid lays out its items (layoutStyleContents).
+const LayoutGridTracksEntry& templateOf(const LayoutGridContainerAxis& axis) {
+    return layoutGridTracksAt(axis.templates, axis.tracks);
+}
+const LayoutGridTracksEntry& autosOf(const LayoutGridContainerAxis& axis) {
+    return layoutGridTracksAt(axis.templates, axis.autos);
+}
+
 // Returns the track of the template of `axis` at `index` of its expanded tracks, its automatic repetition repeated.
 const PrLayoutGridTrack& templateTrack(const LayoutGridContainerAxis& axis, uint32_t index) {
-    const LayoutGridTracksEntry& list = *axis.tracks;
+    const LayoutGridTracksEntry& list = templateOf(axis);
     if (axis.repetitions == 0 || index < list.repeatStart)
         return list.tracks[index];
     uint32_t repeated = list.repeatCount * axis.repetitions;
@@ -453,7 +463,7 @@ constexpr PrLayoutGridTrack kAutoTrack{
 const PrLayoutGridTrack& trackSizes(const LayoutGridContainerAxis& axis, int32_t index) {
     if (index >= 0 && uint32_t(index) < axis.templateCount)
         return templateTrack(axis, uint32_t(index));
-    const LayoutGridTracksEntry& autos = *axis.autos;
+    const LayoutGridTracksEntry& autos = autosOf(axis);
     if (autos.trackCount == 0)
         return kAutoTrack;
     int32_t n = int32_t(autos.trackCount);
@@ -515,7 +525,7 @@ void collectNames(LayoutGridContainer& g, LayoutGridContainerAxis& axis, const L
     RawArray<LayoutGridNamedLine>& names = g.scratch().names;
     axis.nameMark = names.count;
     axis.areaMark = g.scratch().areas.count;
-    const LayoutGridTracksEntry& list = *axis.tracks;
+    const LayoutGridTracksEntry& list = templateOf(axis);
     uint32_t shift = axis.repetitions != 0 ? list.repeatCount * (axis.repetitions - 1) : 0;
     for (uint32_t i = 0; i < list.nameCount; ++i) {
         const PrLayoutGridLineName& n = list.names[i];
@@ -543,7 +553,7 @@ void collectSubgridNames(LayoutGridContainer& g, LayoutGridContainerAxis& axis, 
     axis.areaMark = g.scratch().areas.count;
     for (uint32_t i = 0; i < parent.nameCount; ++i)
         names.push(LayoutGridNamedLine{parent.names[i].name, int32_t(parent.names[i].line)});
-    layoutGridTracksEachSubgridName(*axis.tracks, parent.trackCount,
+    layoutGridTracksEachSubgridName(templateOf(axis), parent.trackCount,
         [&](uint32_t line, PrLayoutName name) { names.push(LayoutGridNamedLine{name, int32_t(line)}); });
     g.scratch().areas.append(parent.areas, parent.areaCount);
     addAreas(g, areas, rows);
@@ -1068,7 +1078,7 @@ void fillTracks(LayoutGridContainer& g, PrLayoutGridAxis axis, PrLayoutUnit base
     }
     if (!a.collapses)
         return;
-    const LayoutGridTracksEntry& list = *a.tracks;
+    const LayoutGridTracksEntry& list = templateOf(a);
     uint32_t first = uint32_t(a.explicitStart) + list.repeatStart;
     uint32_t end = first + list.repeatCount * a.repetitions;
     for (uint32_t t = first; t < end; ++t)
@@ -2816,11 +2826,12 @@ uint32_t setUpGrid(LayoutGridContainer& g) {
         const LayoutSubgridAxis* sub = g.subgrid != nullptr ? &g.subgrid->axes[axis] : nullptr;
         if (sub != nullptr && sub->trackCount == 0)
             sub = nullptr;
-        a.tracks = &layoutGridTracksAt(templates, lists[axis]);
+        a.templates = templates;
+        a.tracks = lists[axis];
         // A subgrid template of a container that is not a subgrid is none (css-grid-2/#subgrid-listing).
-        if (a.tracks->subgrid && sub == nullptr)
-            a.tracks = &layoutGridTracksAt(templates, kPrLayoutGridTracksNone);
-        a.autos = &layoutGridTracksAt(templates, autos[axis]);
+        if (templateOf(a).subgrid && sub == nullptr)
+            a.tracks = kPrLayoutGridTracksNone;
+        a.autos = autos[axis];
         a.gap = layoutGapResolve(styles, gaps[axis], g.size[axis]);
         a.gapReadsSize = layoutLengthIsFixed(gaps[axis]) && layoutLengthReadsBase(gaps[axis]);
         a.content = contents[axis];
@@ -2843,11 +2854,12 @@ uint32_t setUpGrid(LayoutGridContainer& g) {
             collectSubgridNames(g, a, *sub, areas, axis == PrLayoutGridAxis_Rows);
             continue;
         }
-        if (a.tracks->repeat != PrLayoutGridRepeat_None) {
-            a.repetitions = repetitionsOf(styles, *a.tracks, g.size[axis], g.minSize[axis], g.maxSize[axis], a.gap);
-            a.collapses = a.tracks->repeat == PrLayoutGridRepeat_AutoFit;
+        const LayoutGridTracksEntry& list = templateOf(a);
+        if (list.repeat != PrLayoutGridRepeat_None) {
+            a.repetitions = repetitionsOf(styles, list, g.size[axis], g.minSize[axis], g.maxSize[axis], a.gap);
+            a.collapses = list.repeat == PrLayoutGridRepeat_AutoFit;
         }
-        a.templateCount = a.tracks->trackCount + (a.repetitions != 0 ? a.tracks->repeatCount * (a.repetitions - 1) : 0);
+        a.templateCount = list.trackCount + (a.repetitions != 0 ? list.repeatCount * (a.repetitions - 1) : 0);
         uint32_t fromAreas = axis == PrLayoutGridAxis_Columns ? areas.columnCount : areas.rowCount;
         a.explicitCount = int32_t(a.templateCount > fromAreas ? a.templateCount : fromAreas);
         if (a.explicitCount > kPrLayoutGridMaxLine)

@@ -298,23 +298,25 @@ using namespace pr_impl;
 TEST_CASE("a style sheet's @font-face rules are the document's faces, before those added") {
     PrHtmlPage* page = prHtmlPageCreate(defaultHost());
     String source = format("<style>@font-face {{ font-family: A; src: {}; }} @layer x {{ @font-face {{ font-family: B; "
-        "src: url(b) }} }} @media print {{ @font-face {{ font-family: C; src: url(c) }} }}</style>", fontUrl());
+        "src: url(b) }} }} @media print {{ @font-face {{ font-family: C; src: url(c) }} }} @container (width > 9999px) "
+        "{{ @font-face {{ font-family: E; src: url(e) }} }}</style>", fontUrl());
     CHECK(prHtmlPageLoad(page, source, "about:blank", nullptr) == PrStatus_Ok);
     PrCssFontFaceSet* fonts = prCssDocumentFonts(prHtmlWindowDocument(prHtmlPageWindow(page)));
-    // A face in a conditional group rule is left to the cascade.
-    REQUIRE(prCssFontFaceSetSize(fonts) == 2);
+    // A face in @media or @supports is left to the cascade. A container query does not constrain one.
+    REQUIRE(prCssFontFaceSetSize(fonts) == 3);
     PrCssFontFace* first = prCssFontFaceSetAt(fonts, 0);
     CHECK(prCssFontFaceIsCssConnected(first));
     CHECK(take(prCssFontFaceDescriptor(first, PrCssFontFaceDescriptor_Family)) == "A");
     CHECK(take(prCssFontFaceDescriptor(prCssFontFaceSetAt(fonts, 1), PrCssFontFaceDescriptor_Family)) == "B");
+    CHECK(take(prCssFontFaceDescriptor(prCssFontFaceSetAt(fonts, 2), PrCssFontFaceDescriptor_Family)) == "E");
 
     PrCssFontFace* added = prCssFontFaceCreate("D", "url(d)", nullptr);
     CHECK(prCssFontFaceSetAdd(fonts, added) == PrStatus_Ok);
-    CHECK(prCssFontFaceSetAt(fonts, 2) == added);
+    CHECK(prCssFontFaceSetAt(fonts, 3) == added);
     CHECK(prCssFontFaceSetAdd(fonts, first) == PrStatus_NotAllowed);
     CHECK_FALSE(prCssFontFaceSetDelete(fonts, first));
     prCssFontFaceSetClear(fonts);
-    CHECK(prCssFontFaceSetSize(fonts) == 2);
+    CHECK(prCssFontFaceSetSize(fonts) == 3);
     CHECK_FALSE(prCssFontFaceSetHas(fonts, added));
     prCssFontFaceRelease(added);
     prHtmlPageDestroy(page);

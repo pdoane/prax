@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>container-name</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .outer { container: page sidebar / inline-size; width: 200px; }
+  .inner { container-type: inline-size; width: 100px; }
+  @container (width > 150px) { .n1 { background: #4f81bd; color: white; } }
+  @container page (width > 150px) { .n2 { background: #4f81bd; color: white; } }
+  @container sidebar (width > 150px) { .n3 { background: #4f81bd; color: white; } }
+  @container page { .n4 { background: #4f81bd; color: white; } }
+  @container footer { .n5 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.2 Naming Query Containers: the container-name property</div>
+  <h1>container-name</h1>
+  <p class=pr-lede><q>The container-name property specifies a list of query container names. These names can be used
+  by @container rules to filter which query containers are targeted.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-name">CSS Conditional Rules 5 §5.2</a></span>
+  Each figure has an outer container 200 wide named <code>page sidebar</code>, and in it an unnamed one 100 wide,
+  dashed, around the rows.</p>
+</header>
+
+<section>
+  <h2>The nearest container with the name</h2>
+  <figure>
+    <div class=pr-stage><div class=outer><div class="q inner"><div class="t n1">(width > 150px)</div><div class="t n2">page (width > 150px)</div><div class="t n3">sidebar (width > 150px)</div></div></div></div>
+    <figcaption>Grey: the nearest container is 100 wide. Blue and blue: either name skips it for the outer
+    one.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class=outer><div class="q inner"><div class="t n4">page</div><div class="t n5">footer</div></div></div></div>
+    <figcaption><q>It is also possible to query for a container only based on its name.</q> Blue, then grey: no
+    container is named <code>footer</code>.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Not tree-scoped</h2>
+  <p><q>Container names are not tree-scoped names.</q> The host is in the outer container; the rule is in its
+  shadow tree's style sheet.</p>
+  <figure>
+    <div class=pr-stage><div class=outer><div><template shadowrootmode=open><style>
+      div { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; }
+      @container page (width > 150px) { div { background: #4f81bd; color: white; } }
+    </style><div>page (width > 150px)</div></template></div></div></div>
+    <figcaption>The name from the page's tree matches: blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -33,6 +33,52 @@ extern "C" {
 // ---------------------------------------------------------------------------------------------------------------------
 // Trees
 
+// A handle to a node of a tree. Handles are never reused: after the node is erased, its handle refers to no node. This
+// makes it safe to hold handles across erases, as a compositor does for the nodes in its committed scenes.
+typedef uint64_t PrLayoutNode;
+
+// The null node handle.
+enum { kPrLayoutNodeNone = 0 };
+
+// The physical axes of a size query container's content box that its descendants may query.
+enum {
+    PrLayoutQueryAxisFlag_Width = 1 << 0,
+    PrLayoutQueryAxisFlag_Height = 1 << 1,
+};
+typedef uint8_t PrLayoutQueryAxisFlags;
+
+// What the descendants of a size query container may read of it (PrLayoutBoxStyle::containerType): the size of its
+// content box, physical, in the axes that it is a container in and whose size its record contains (containInline,
+// containBlock): its inline axis for inline-size, and both for size. A client gives a box that it makes a container the
+// size containment of its axes wherever containment applies (css-contain-2/#containment-size), and a box without it has
+// no axis there. A box that math layout sizes, whose content decides its inline size, has no axes. A query of an axis
+// that the state lacks is unknown (css-conditional-5/#size-container). `contentBox` is 0 in the axes that it does not
+// have. A container that breaks across fragmentainers is queried by the content box that it would have unbroken.
+typedef struct PrLayoutQueryState {
+    PrLayoutVec contentBox;
+    PrLayoutQueryAxisFlags axes;
+} PrLayoutQueryState;
+
+// What a tree asks of its client while it lays out, for the styles that depend on layout. Layout calls it on the thread
+// that lays out, between the layouts of the boxes that it is laying out. A verification's layout calls it too
+// (prLayoutTreeVerify).
+typedef struct PrLayoutStyler {
+    void* PR_NULLABLE context;
+
+    // Brings the descendants of the size query container `container` to `state`: sets their records, and creates,
+    // erases, inserts and removes nodes among them, as their styles for that state call for. Layout calls it each time
+    // it lays out the content of a box whose record makes it a container, before that content, so that the content is
+    // laid out in the styles of the state that it is laid out for, and a layout ends with each container's descendants
+    // in the styles of the state that its laid-out box has. A box laid out as an inline box, which is not atomic, is
+    // never called for, and a query of it is unknown.
+    //
+    // The function changes nothing but the descendants of `container`: not the container, its ancestors or anything
+    // else that layout has placed. It changes nothing if they are already in the styles of `state`, since the styles of
+    // a container's descendants are a function of its state. It neither lays the tree out nor reads its layout. Null if
+    // the client has no size query containers.
+    void (*PR_NULLABLE styleContents)(void* PR_NULLABLE context, PrLayoutNode container, const PrLayoutQueryState* state);
+} PrLayoutStyler;
+
 // What a tree lays text out with, and the target pixel ratio that it lays out and paints for. The tree holds a
 // reference to `font`. It shapes with `shaper`, which outlives it, on the thread that uses it.
 //
@@ -43,6 +89,7 @@ typedef struct PrLayoutTreeDesc {
     PrTextFont* PR_NULLABLE font;       // the text font of a font group that names none
     PrTextShaper* PR_NULLABLE shaper;
     float targetPixelRatio;             // target pixels per px, which font metrics snap to; zero if not yet known
+    PrLayoutStyler styler;              // what styles the content of size query containers
 } PrLayoutTreeDesc;
 
 // Creates an empty tree whose tables of records and groups hold only their defaults. One thread uses a tree at a time.
@@ -148,13 +195,6 @@ PrTextFont* PR_NULLABLE prLayoutTreeDefaultFont(const PrLayoutTree* tree);
 // ---------------------------------------------------------------------------------------------------------------------
 // Nodes
 
-// A handle to a node of a tree. Handles are never reused: after the node is erased, its handle refers to no node. This
-// makes it safe to hold handles across erases, as a compositor does for the nodes in its committed scenes.
-typedef uint64_t PrLayoutNode;
-
-// The null node handle.
-enum { kPrLayoutNodeNone = 0 };
-
 // The kind of a node. Its flags say whether the node is a box that its record styles, rather than content of its
 // parent's lines, and whether it is an element, whose children are laid out in it.
 enum {
@@ -229,6 +269,11 @@ PrLayoutNode prLayoutNodeNextSibling(const PrLayoutTree* tree, PrLayoutNode node
 // contents (css-display-4/#valdef-display-contents). Every other node has a record.
 void prLayoutNodeSetStyle(PrLayoutTree* tree, PrLayoutNode node, PrLayoutStyleIndex style);
 void prLayoutNodeSetText(PrLayoutTree* tree, PrLayoutNode text, PrStringView value);
+
+// Records that the descendants of the size query container `container` are to be styled again, for a change that the
+// client has yet to apply to them (PrLayoutStyler::styleContents). The next layout lays out the container's content
+// again, even if its box is unchanged, and so calls the styler for it first.
+void prLayoutNodeRestyleContents(PrLayoutTree* tree, PrLayoutNode container);
 
 // Sets the record that styles `element` on the first formatted line of its block container
 // (css-pseudo-4/#first-line-styling), or kPrLayoutStyleNone for none. The text directly in the element is set and

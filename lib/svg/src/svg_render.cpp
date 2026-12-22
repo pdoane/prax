@@ -733,7 +733,7 @@ SvgPresentation* svgPresentationCreate(PrCssPresentation* presentation) {
     state->references.presentation = presentation;
     state->document = presentation->document;
     state->resolver = CssPresentationReferences{.reference = referencesReference, .context = state};
-    cssPresentationSetSvgState(presentation, state);
+    cssPresentationSetSvgState(presentation, state, svgPresentationUpdate);
     cssPresentationSetReferences(presentation, &state->resolver);
     svgDocumentFontsSetChanged(svgDocumentFonts(state->document), fontFamilyChanged, state);
     return state;

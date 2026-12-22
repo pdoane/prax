@@ -1312,6 +1312,35 @@ PR_NOINLINE LayoutFragment* PR_NULLABLE mathContent(LayoutState& state, Shell& s
     return layoutMathFinish(state, buildFragment(state, s, mark, content, false, nullptr), math, s.origin, s.inlineSize, mode);
 }
 
+// Brings the content of the size query container that `s` lays out to the state that its content box gives, before the
+// content is laid out (layoutStyleContents). The state has each axis that the container is a container in and that its
+// size containment holds: the shell knows its inline size then, and its block size, which size containment decides
+// without its content. A box that breaks is queried by its box unbroken, of which the shell's block size, less its
+// edges, is the content box in each fragment. A box whose inline size math layout finds is sized by its content even
+// under containment, which gives it its contained size only after, and is queried in no axis (PrLayoutQueryState).
+void styleContents(LayoutState& state, const Shell& s) {
+    const PrLayoutBoxStyle& box = *s.box;
+    PrLayoutQueryState query{};
+    if (!s.mathSized && box.containInline) {
+        const LayoutBlockAxis& axis = s.axis;
+        LayoutLogicalSize content{s.contentSpace.containing.inlineSize, kLayoutUnitZero};
+        LayoutLogicalSize known{layoutUnit(1), kLayoutUnitZero};
+        if (box.containerType == PrLayoutContainerType_Size && box.containBlock) {
+            known.blockSize = layoutUnit(1);
+            if (layoutIsDefinite(axis.size))
+                content.blockSize = layoutUnitMax(kLayoutUnitZero, axis.size - axis.edges);
+            else if (axis.contains)
+                content.blockSize = axis.contained;
+        }
+        LayoutMode mode = s.content.mode;
+        query.contentBox = layoutPhysicalSize(mode, content);
+        PrLayoutVec axes = layoutPhysicalSize(mode, known);
+        query.axes = PrLayoutQueryAxisFlags((axes.x.raw != 0 ? PrLayoutQueryAxisFlag_Width : 0) |
+            (axes.y.raw != 0 ? PrLayoutQueryAxisFlag_Height : 0));
+    }
+    layoutStyleContents(state.tree, s.node, query);
+}
+
 // Lays out the block-level box `node` in `space`: a block container, a flex or grid container, or a table. If
 // `anonymous` is given, it lays out instead the anonymous box of that style that wraps the siblings from `node` through
 // `runLast`. If `node` is text or a line break, the box is the anonymous block of a flex item that wraps the run of
@@ -1335,12 +1364,18 @@ LayoutResult containerPass(LayoutState& state, LayoutNodeIndex node, const Layou
         const LayoutRequests* PR_NULLABLE requests, LayoutReads* PR_NULLABLE reads, LayoutMeasurement* PR_NULLABLE measure,
         LayoutMeasureKind kind, LayoutNodeIndex runLast, const PrLayoutBoxStyle* PR_NULLABLE anonymous,
         PrLayoutScrollFlags scrollbars) {
+#if PR_ASSERTIONS
+    if (state.tree->relocatesEachBox)
+        layoutTreeRelocateTables(state.tree);
+#endif
     bool readsBefore = state.readsFallback;
     state.readsFallback = false;
     Shell s;
     shellOf<kMath>(state, s, node, space, requests, runLast, anonymous, scrollbars);
     const PrLayoutBoxStyle& box = *s.box;
     LayoutMode mode = s.content.mode;
+    if (anonymous == nullptr && layoutIsSizeContainer(box) && state.tree->styler.styleContents != nullptr)
+        styleContents(state, s);
     PR_ASSERT(space.bfc == nullptr || anonymous != nullptr ||
         !layoutEstablishesContext(state.tree, node, box, LayoutOuterMode{space.mode, kLayoutFontGroupNone}));
 
@@ -1519,9 +1554,8 @@ PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex n
         const LayoutRequests* PR_NULLABLE requests, LayoutReads* PR_NULLABLE reads, LayoutMeasurement* PR_NULLABLE measure,
         LayoutMeasureKind kind, LayoutNodeIndex runLast, const PrLayoutBoxStyle* PR_NULLABLE anonymous) {
     LayoutTree* tree = state.tree;
-    LayoutTreeNode& n = tree->nodes.data[node];
     const PrLayoutBoxStyle* box = anonymous;
-    if (box == nullptr && layoutKindIsElement(n.kind))
+    if (const LayoutTreeNode& n = layoutTreeNode(tree, node); box == nullptr && layoutKindIsElement(n.kind))
         box = &layoutBoxStyle(state.styles, n.style);
     if (box == nullptr || !layoutIsScrollContainer(*box) || node == tree->root)
         return containerPass<kMath>(state, node, space, requests, reads, measure, kind, runLast, anonymous, 0);
@@ -1573,10 +1607,14 @@ PR_NOINLINE LayoutResult layoutContainerOf(LayoutState& state, LayoutNodeIndex n
                 // The box's intrinsic sizes measured the room of the scrollbars that it started with. The layout checks
                 // them against all that it shows once it ends (prLayoutTreeLayout). Each layout of the box in one
                 // layout of the tree adds the inline-axis scrollbars that it shows. A layout that sizes the box
-                // otherwise than by its content decides the block-axis scrollbar.
+                // otherwise than by its content decides the block-axis scrollbar. The content's layout may have grown
+                // the nodes (layoutStyleContents), so the node is found again.
+                LayoutTreeNode& n = tree->nodes.data[node];
                 bool again = n.scrollbarsLayout == tree->layoutParity;
-                if (!again)
-                    tree->resettled.push(LayoutScrollbarStart{node, layoutStartScrollbars(tree, node, *box)});
+                if (!again) {
+                    PrLayoutScrollFlags start = layoutStartScrollbars(tree, node, *box);
+                    tree->resettled.push(LayoutScrollbarStart{layoutNodeName(tree, node), start});
+                }
                 PrLayoutScrollFlags hint = PrLayoutScrollFlags(n.scrollbars);
                 PrLayoutScrollFlags inlineAxis = PrLayoutScrollFlags(blockAxis ^ 3u);
                 PrLayoutScrollFlags inlineBars = PrLayoutScrollFlags(overflowed & inlineAxis);
@@ -1768,7 +1806,7 @@ LayoutMeasurement measure(LayoutState& state, LayoutNodeIndex node, const Layout
     if (handed && state.reuse) {
         LayoutScratch& scratch = *state.scratch;
         scratch.handoffIndex.insert(KeyIndex::hashOf(node), scratch.handoffs.count);
-        scratch.handoffs.push(LayoutHandoff{node, layoutStoredSpace(container), requests, result});
+        scratch.handoffs.push(LayoutHandoff{node, layoutStoredSpace(container), requests, result, state.tree->edits});
     }
     else
         layoutFragmentRelease(result.fragment);
@@ -2296,14 +2334,14 @@ LayoutMeasurement layoutMeasure(LayoutState& state, LayoutNodeIndex node, const 
     uint32_t hash = KeyIndex::hashOf(node);
     uint32_t at = s.memoIndex.find(hash, [&](uint32_t i) {
         const LayoutMemo& memo = s.memos.data[i];
-        return memo.node == node && memo.kind >= kind && layoutRequestsEqual(memo.requests, requests) &&
-            sameSpace(memo.space, space);
+        return memo.node == node && memo.edits == state.tree->edits && memo.kind >= kind &&
+            layoutRequestsEqual(memo.requests, requests) && sameSpace(memo.space, space);
     });
     if (at != kHashMissing)
         return s.memos.data[at].answer;
     LayoutMeasurement answer = measure(state, node, space, requests, kind);
     s.memoIndex.insert(hash, s.memos.count);
-    s.memos.push(LayoutMemo{node, layoutStoredSpace(space), requests, kind, answer});
+    s.memos.push(LayoutMemo{node, layoutStoredSpace(space), requests, kind, answer, state.tree->edits});
     return answer;
 }
 
@@ -2317,11 +2355,16 @@ LayoutResult layoutFinal(LayoutState& state, LayoutNodeIndex node, const LayoutS
     });
     if (at == kHashMissing)
         return resultOf(state, node, space, &requests);
-    // A handoff that is taken leaves its slot, which no lookup finds again, and holds no fragment to release.
+    // A handoff that is taken or dropped leaves its slot, which no lookup finds again, and holds no fragment to
+    // release.
     LayoutHandoff& handoff = scratch.handoffs.data[at];
     LayoutResult result = handoff.result;
     handoff.result.fragment = nullptr;
     scratch.handoffIndex.erase(hash, at);
+    if (handoff.edits != state.tree->edits) {
+        layoutFragmentRelease(result.fragment);
+        return resultOf(state, node, space, &requests);
+    }
     layoutCacheStore(state, node, ownSpace(state, node, space), &requests, result, nullptr);
     ++state.stats->handoffsTaken;
     return result;

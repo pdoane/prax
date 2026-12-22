@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Containers across shadow trees</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .outer { container-type: inline-size; width: 200px; }
+  @container (inline-size < 150px) { .host::part(label) { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5 Container Queries</div>
+  <h1>Containers across shadow trees</h1>
+  <p class=pr-lede><q>For the ::part() and ::slotted() pseudo-element selectors, which represent real elements in the
+  DOM tree, query containers can be established by flat tree ancestors of those elements.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-queries">CSS Conditional Rules 5 §5</a></span>
+  Each host is in a container 200 wide; its shadow tree has a container 100 wide, dashed. The queries are
+  <code>(inline-size &lt; 150px)</code>, which only the inner container meets.</p>
+</header>
+
+<section>
+  <h2>::slotted()</h2>
+  <p>The slotted span has no style of its own in the page: a rule of the page would win over the shadow tree's
+  <code>::slotted()</code>.</p>
+  <figure>
+    <div class=pr-stage><div class=outer><div><template shadowrootmode=open><style>
+      .inner { container-type: inline-size; width: 100px; outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+      ::slotted(span) { display: block; padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; }
+      @container (inline-size < 150px) { ::slotted(span) { background: #4f81bd; color: white; } }
+    </style><div class=inner><slot></slot></div></template><span>slotted</span></div></div></div>
+    <figcaption>The slotted span queries the shadow tree's container: blue.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class=outer><div><template shadowrootmode=open><style>
+      slot { display: block; container-type: inline-size; width: 100px; outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+      ::slotted(span) { display: block; padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; }
+      @container (inline-size < 150px) { ::slotted(span) { background: #4f81bd; color: white; } }
+    </style><slot></slot></template><span>slotted</span></div></div></div>
+    <figcaption><q>including the slot itself</q>: the slot is the container. Blue.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>::part()</h2>
+  <p>The page's style sheet has the rule <code>.host::part(label)</code>.</p>
+  <figure>
+    <div class=pr-stage><div class=outer><div class=host><template shadowrootmode=open><style>
+      .inner { container-type: inline-size; width: 100px; outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+      .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; }
+    </style><div class=inner><div class=t part=label>part</div></div></template></div></div></div>
+    <figcaption>The part queries the shadow tree's container, not the page's: blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

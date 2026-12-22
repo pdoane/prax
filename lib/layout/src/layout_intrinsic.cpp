@@ -288,9 +288,16 @@ LayoutIntrinsicSizes computeIntrinsic(LayoutState& state, LayoutNodeIndex node, 
     bool replaced = kind == PrLayoutNodeKind_Replaced;
     if (replaced)
         sizes = layoutReplacedIntrinsic(state, node, input);
-    else if (layoutKindIsElement(kind))
+    else if (layoutKindIsElement(kind)) {
+        // A size query container whose size containment does not hold its inline axis is queried in no axis, so its
+        // content is in the styles of the one state that it has wherever layout reads it, here as when layout lays the
+        // container out (PrLayoutQueryState). A container that holds its inline axis gives intrinsic sizes that do not
+        // read its content.
+        const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(state.tree, node).style);
+        if (layoutIsSizeContainer(box) && !box.containInline && state.tree->styler.styleContents != nullptr)
+            layoutStyleContents(state.tree, node, PrLayoutQueryState{});
         sizes = containerIntrinsic(state, node, input);
-    else
+    } else
         sizes = anonymousIntrinsic(state, node, layoutRunLast(state.tree, node), input);
     // The fallback that the content of a scroll container reads comes from the container's own sizes and the size of
     // the initial containing block.
@@ -326,7 +333,7 @@ LayoutIntrinsicSizes layoutIntrinsicSizes(LayoutState& state, LayoutNodeIndex no
     uint32_t hash = KeyIndex::hashOf(node);
     uint32_t at = s.intrinsicMemoIndex.find(hash, [&](uint32_t i) {
         const LayoutIntrinsicMemo& memo = s.intrinsicMemos.data[i];
-        return memo.node == node && sameInput(memo.input, input);
+        return memo.node == node && memo.edits == state.tree->edits && sameInput(memo.input, input);
     });
     if (at != kHashMissing) {
         sizes = s.intrinsicMemos.data[at].sizes;
@@ -335,7 +342,7 @@ LayoutIntrinsicSizes layoutIntrinsicSizes(LayoutState& state, LayoutNodeIndex no
     }
     sizes = computeIntrinsic(state, node, input);
     s.intrinsicMemoIndex.insert(hash, s.intrinsicMemos.count);
-    s.intrinsicMemos.push(LayoutIntrinsicMemo{node, input, sizes});
+    s.intrinsicMemos.push(LayoutIntrinsicMemo{node, input, sizes, state.tree->edits});
     return sizes;
 }
 

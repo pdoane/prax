@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Style ranges</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .vars { --n: 10; --len: 20px; --other: 30px; }
+  @container style(--n > 5) { .r1 { background: #4f81bd; color: white; } }
+  @container style(--n > 50) { .r2 { background: #4f81bd; color: white; } }
+  @container style(2 < --n < 20) { .r3 { background: #4f81bd; color: white; } }
+  @container style(--len > 5) { .r4 { background: #4f81bd; color: white; } }
+  @container style(--len > 0) { .r5 { background: #4f81bd; color: white; } }
+  @container style(--len < --other) { .r6 { background: #4f81bd; color: white; } }
+  @container style(--len > 1em) { .r7 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.2 Style Container Features</div>
+  <h1>Style ranges</h1>
+  <p class=pr-lede><q>If each &lt;style-range-value> from the range have the same type, compute each and evaluate the
+  comparison; a unitless zero must be treated as being a zero-&lt;length> when compared against a &lt;length>.</q>
+  <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#style-container">CSS Conditional Rules 5 §6.2</a></span>
+  The rows' parent, dashed, has <code>--n: 10; --len: 20px; --other: 30px</code> and a 10px font.</p>
+</header>
+
+<section>
+  <h2>Comparing values</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="q vars" style="font-size: 10px"><div class="t r1">style(--n > 5)</div><div class="t r2">style(--n > 50)</div><div class="t r3">style(2 &lt; --n &lt; 20)</div><div class="t r6">style(--len &lt; --other)</div><div class="t r7">style(--len > 1em)</div></div></div>
+    <figcaption>Blue, grey, blue, blue, and blue: 1em is 10px on the container.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class="q vars"><div class="t r4">style(--len > 5)</div><div class="t r5">style(--len > 0)</div></div></div>
+    <figcaption>A length and a number: <q>Otherwise evaluate to false.</q> Grey. Then a unitless zero: blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

@@ -3206,6 +3206,7 @@ uint32_t prHtmlViewPageCount(PrHtmlView* view) {
     // page's box. Its name comes from the computed `page` values, which no length relative to the area changes, so the
     // area found from the styles as they are holds once they are restyled for it.
     cssPresentationUpdateBoxes(presentation, prLayoutVecFromPx(htmlPageContainingExtent(view->page)));
+    cssPresentationRestyleDeferredContents(presentation);
     PrLayoutPageBox first = cssPageBoxesFind(view->pageBoxes, prLayoutNodeStartPage(tree, presentation->root),
         view->initial);
     PrHtmlPrintDesc print{

@@ -173,9 +173,11 @@ void cssFoldRotate(CssValuePool* pool, uint32_t first);
 bool cssParsePropertyValue(PrCssProperty property, CssValueOwner owner, CssTokenStream* ts, CssValuePool* pool,
     CssMatchState* state, CssValueSpan* out);
 
-// Parses the value of a declaration of `descriptor`, which is the whole of `ts`. The value must match the grammar and
-// satisfy the prose. On failure, the stream and pool are unmodified.
-bool cssParseDescriptorValue(PrCssDescriptor descriptor, CssTokenStream* ts, CssValuePool* pool,
+// Parses the value of a declaration of `descriptor`, which is the whole of `ts`, for a value of `owner`. The value of a
+// feature that a container query tests belongs to the query container (css-conditional-5/#size-container); any other
+// belongs to no element. The value must match the grammar and satisfy the prose. On failure, the stream and pool are
+// unmodified.
+bool cssParseDescriptorValue(PrCssDescriptor descriptor, CssValueOwner owner, CssTokenStream* ts, CssValuePool* pool,
     CssMatchState* state, CssValueSpan* out);
 
 // Keeps the whole of `ts` as tokens. `ts` must be a <declaration-value> or nothing. A custom property's value is kept

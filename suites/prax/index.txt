@@ -14,7 +14,7 @@ css-color css-color-4 css-color-5
 css-color-adjust css-color-adjust-1
 css-color-hdr css-color-hdr-1
 css-conditional css-conditional-3 css-conditional-4 css-conditional-5
-# CSS Containment 3 is empty: its container queries moved to CSS Conditional 5, which is not walked yet.
+# CSS Containment 3 is empty: its container queries moved to CSS Conditional 5, which css-conditional walks.
 css-contain css-contain-2 css-contain-3
 css-content css-content-3
 css-counter-styles css-counter-styles-3

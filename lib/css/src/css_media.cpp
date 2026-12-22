@@ -119,10 +119,23 @@ bool relativeLength(const CssMediaEnvironment* environment, PrCssUnit unit, doub
     }
 }
 
+// Returns the environment as what its media features are evaluated against.
+CssFeatureSource sourceOf(const CssMediaEnvironment* environment) {
+    return CssFeatureSource{
+        .valueFn = [](const void* context, PrCssDescriptor feature) {
+            return featureValue(static_cast<const CssMediaEnvironment*>(context), feature);
+        },
+        .lengthFn = [](const void* context, PrCssUnit unit, double* px) {
+            return relativeLength(static_cast<const CssMediaEnvironment*>(context), unit, px);
+        },
+        .context = environment,
+    };
+}
+
 // Computes the number that the value at `index` represents, in the canonical unit of its type. The value is a number, a
 // dimension, or a node of a calculation tree. Returns false for a percentage, for a function left in a tree, and for a
 // length that the environment gives no px value for.
-bool calculate(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment, double* out) {
+bool calculate(CssValueRun run, uint32_t index, const CssFeatureSource& source, double* out) {
     const CssValueNode* value = &run.values[index];
     switch (value->kind) {
         case PrCssValueKind_Integer:
@@ -135,19 +148,19 @@ bool calculate(CssValueRun run, uint32_t index, const CssMediaEnvironment* envir
                 *out = cssUnitToCanonical(value->number, value->unit);
                 return true;
             }
-            if (!relativeLength(environment, value->unit, &scale))
+            if (!source.lengthFn(source.context, value->unit, &scale))
                 return false;
             *out = value->number * scale;
             return true;
         }
         case PrCssValueKind_Math:
-            return calculate(run, index + 1, environment, out);
+            return calculate(run, index + 1, source, out);
         case PrCssValueKind_Calc: {
             PrCssCalc op = cssValueCalcOperator(value);
             double result = op == PrCssCalc_Product ? 1 : 0;
             for (uint32_t at = index + 1; at < index + value->next; at += run.values[at].next) {
                 double operand;
-                if (!calculate(run, at, environment, &operand))
+                if (!calculate(run, at, source, &operand))
                     return false;
                 switch (op) {
                     case PrCssCalc_Sum:     result += operand; break;
@@ -166,7 +179,7 @@ bool calculate(CssValueRun run, uint32_t index, const CssMediaEnvironment* envir
 
 // Computes the value that a match of a feature's grammar represents, from the values in [first, end): a keyword, or a
 // number, a dimension or a ratio (css-values-4/#ratio). Returns false if one of its numbers is unknown.
-bool mediaValue(CssValueRun run, uint32_t first, uint32_t end, const CssMediaEnvironment* environment, CssMediaValue* out) {
+bool mediaValue(CssValueRun run, uint32_t first, uint32_t end, const CssFeatureSource& source, CssMediaValue* out) {
     const CssValueNode* value = &run.values[first];
     if (value->kind == PrCssValueKind_Keyword) {
         // mediaqueries-5/#valdef-media-resolution-infinite
@@ -177,12 +190,12 @@ bool mediaValue(CssValueRun run, uint32_t first, uint32_t end, const CssMediaEnv
         return true;
     }
     double number;
-    if (!calculate(run, first, environment, &number))
+    if (!calculate(run, first, source, &number))
         return false;
     uint32_t slash = first + value->next;
     if (slash < end) {
         double denominator;
-        if (!calculate(run, slash + 1, environment, &denominator))
+        if (!calculate(run, slash + 1, source, &denominator))
             return false;
         number /= denominator;
     }
@@ -250,11 +263,11 @@ PrCssDescriptor featureOf(CssValueRun run, uint32_t index) {
 // Evaluates an <mf-boolean> whose <mf-name> has its ident at `index` (mediaqueries-5/#mq-boolean-context). The result
 // is false for zero, for none, and for no-preference. Each feature that accepts none or no-preference defines that
 // value as false in a boolean context.
-CssTruth booleanFeature(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
+CssTruth booleanFeature(CssValueRun run, uint32_t index, const CssFeatureSource& source) {
     PrCssDescriptor descriptor = featureOf(run, index);
     if (descriptor == PrCssDescriptor_None)
         return CssTruth_Unknown;
-    CssMediaValue held = featureValue(environment, descriptor);
+    CssMediaValue held = source.valueFn(source.context, descriptor);
     if (held.keyword == PrCssKeyword_Unknown)
         return prF64IsNan(held.number) ? CssTruth_Unknown : cssTruthOf(held.number != 0);
     return cssTruthOf(held.keyword != PrCssKeyword_None && held.keyword != PrCssKeyword_NoPreference);
@@ -288,7 +301,7 @@ int32_t nestedRank(PrCssDescriptor descriptor, PrCssKeyword keyword) {
 // Evaluates the <mf-plain> or <mf-range> at `index`: every comparison that it makes of the feature's value with one of
 // its <mf-value>s. A plain feature compares for equality. If its name has a min- or max- prefix, it compares for at
 // least or at most the value (mediaqueries-5/#mq-min-max).
-CssTruth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnvironment* environment) {
+CssTruth featureComparison(CssValueRun run, uint32_t index, const CssFeatureSource& source) {
     const CssValueNode* values = run.values;
     uint32_t end = index + values[index].next;
     uint32_t name = index + 1;
@@ -305,7 +318,7 @@ CssTruth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnviro
     else if ((flags & CssValueAuxFlag_FeatureMax) != 0)
         order = Order_Less | Order_Equal;
 
-    CssMediaValue held = featureValue(environment, descriptor);
+    CssMediaValue held = source.valueFn(source.context, descriptor);
     CssMediaValue before = {};
     CssTruth truth = CssTruth_True;
     for (uint32_t at = index + 1; at < end; at += values[at].next) {
@@ -319,7 +332,7 @@ CssTruth featureComparison(CssValueRun run, uint32_t index, const CssMediaEnviro
                     truth = cssTruthAnd(truth, compare(held, before, flipped(order)));
                 break;
             case CssValueDef_MfValue:
-                if (!mediaValue(run, at + 1, at + value->next, environment, &given))
+                if (!mediaValue(run, at + 1, at + value->next, source, &given))
                     return CssTruth_Unknown;
                 // A nested value that the device's value includes matches as the device's value.
                 if (nestedRank(descriptor, given.keyword) >= 0 &&
@@ -370,6 +383,7 @@ CssTruth typeMatches(CssValueRun run, uint32_t index, const CssMediaEnvironment*
 // Evaluates the values of `run` from `first` to its end, which are read from the end, so that every <media-in-parens>
 // is evaluated before the condition that contains it, and leaves its truth on `stack`.
 void evaluateConditions(CssValueRun run, uint32_t first, const CssMediaEnvironment* environment, RawArray<CssTruth>* stack) {
+    CssFeatureSource source = sourceOf(environment);
     const CssValueNode* values = run.values;
     stack->count = 0;
     for (uint32_t i = run.count; i-- > first;) {
@@ -379,11 +393,11 @@ void evaluateConditions(CssValueRun run, uint32_t first, const CssMediaEnvironme
         switch (cssValueProduction(value)) {
             case CssValueDef_MfPlain:
             case CssValueDef_MfRange:
-                stack->push(featureComparison(run, i, environment));
+                stack->push(featureComparison(run, i, source));
                 break;
             case CssValueDef_MediaInParens:
                 if (cssValueIsLiteral(&values[i + 1], '(') && cssValueIsProduction(&values[i + 2], CssValueDef_MfName))
-                    stack->push(booleanFeature(run, i + 3, environment));
+                    stack->push(booleanFeature(run, i + 3, source));
                 break;
             case CssValueDef_GeneralEnclosed:
                 stack->push(CssTruth_Unknown);
@@ -531,7 +545,7 @@ bool cssMediaEnvironmentSet(CssMediaEnvironment* environment, PrCssDescriptor fe
     CssValueSpan matched;
     CssMediaValue held;
     bool set = cssParseValue(kCssDescriptorGrammarRoot[feature], CssValueOwner_None, &ts, &parser.pool, &parser.match,
-        &matched) && mediaValue(cssValuePoolRun(&parser.pool, matched), 0, matched.count, environment, &held);
+        &matched) && mediaValue(cssValuePoolRun(&parser.pool, matched), 0, matched.count, sourceOf(environment), &held);
     if (set)
         *valueOf(environment, feature) = held;
     cssParserReset(&parser);
@@ -647,6 +661,12 @@ void cssMediaEnvironmentSetType(CssMediaEnvironment* environment, PrCssMediaType
     environment->type = type == PrCssMediaType_Print ? PrCssKeyword_Print : PrCssKeyword_Screen;
 }
 
+CssTruth cssFeatureEvaluate(CssValueRun run, uint32_t index, const CssFeatureSource& source) {
+    if (cssValueIsProduction(&run.values[index], CssValueDef_MfName))
+        return booleanFeature(run, index + 1, source);
+    return featureComparison(run, index, source);
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Evaluation
 
@@ -670,7 +690,7 @@ CssTruth cssMediaConditionEvaluate(CssValueRun condition, const CssMediaEnvironm
     CssTruth truth = CssTruth_Unknown;
     // An <mf-boolean> alone is the name of the feature.
     if (cssValueIsProduction(&condition.values[0], CssValueDef_MfName)) {
-        truth = booleanFeature(condition, 1, &reading);
+        truth = booleanFeature(condition, 1, sourceOf(&reading));
     } else {
         RawArray<CssTruth> stack = {};
         evaluateConditions(condition, 0, &reading, &stack);

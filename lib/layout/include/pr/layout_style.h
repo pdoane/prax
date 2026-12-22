@@ -391,6 +391,14 @@ enum {
 };
 typedef uint8_t PrLayoutTextOverflow;
 
+// Which axes of its content box a box's descendants may query (css-conditional-5/#container-type).
+enum {
+    PrLayoutContainerType_Normal,       // none: it is no size query container
+    PrLayoutContainerType_InlineSize,   // its inline axis
+    PrLayoutContainerType_Size,         // both axes
+};
+typedef uint8_t PrLayoutContainerType;
+
 // What a block container does with its content past a number of lines or past its block size
 // (css-overflow-4/#continue). Collapse makes it a line-clamp container: an independent formatting context whose content
 // past its clamp point is not shown and does not size it. Discard cuts its content at the same point, and the content
@@ -723,17 +731,13 @@ typedef struct PrLayoutBoxStyle {
     uint8_t containLayout : 1;
     uint8_t containPaint : 1;
 
-    // It is a size query container (css-conditional-5/#container-type), which establishes an independent formatting
-    // context. Its size containment is in containInline and containBlock.
-    uint8_t sizeQueries : 1;
+    // Whether it is a size query container, and in which axes (css-conditional-5/#container-type). A size query
+    // container establishes an independent formatting context, and its content is styled for its content box in those
+    // axes when layout reaches it (PrLayoutStyler). Its size containment is in containInline and containBlock.
+    PrLayoutContainerType containerType : 2;
 
     // What shows at the end of a line that overflows a block container whose overflow clips in the inline axis.
     PrLayoutTextOverflow textOverflow : 1;
-
-    // It makes a stacking context, and paints as a unit at stack level 0 as a positioned box does, with no other effect
-    // on how it paints. A producer sets this if will-change names position or isolation, because a non-initial value of
-    // either would make a stacking context (css-will-change-1/#will-change).
-    uint8_t stacks : 1;
 
     // A scroll container: how wide its scrollbars are. The root's value applies to the viewport.
     PrLayoutScrollbarWidth scrollbarWidth : 2;
@@ -742,7 +746,11 @@ typedef struct PrLayoutBoxStyle {
     // filter and containment make it hold. A producer sets this if will-change names position or contain, because a
     // non-initial value of either would make the box their containing block (css-will-change-1/#will-change).
     PrLayoutHeldBoxes holds : 2;
-    uint8_t _pad3 : 1;
+
+    // It makes a stacking context, and paints as a unit at stack level 0 as a positioned box does, with no other effect
+    // on how it paints. A producer sets this if will-change names position or isolation, because a non-initial value of
+    // either would make a stacking context (css-will-change-1/#will-change).
+    uint8_t stacks : 1;
 
     // What it does with its content past its clamp point, and where that is (css-overflow-4/#max-lines): after
     // `maxLines` lines if that is not 0, and where its block size ends if `maxLinesAuto` is set. A container whose

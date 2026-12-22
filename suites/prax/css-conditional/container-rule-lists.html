@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Lists and nesting of container queries</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .outer { container: outer / inline-size; width: 280px; }
+  .inner .t { white-space: normal; }
+  .inner { container: inner / inline-size; width: 140px; }
+  @container inner (width > 150px), outer (width > 150px) { .l1 { background: #4f81bd; color: white; } }
+  @container inner (width > 150px), outer (width > 9999px) { .l2 { background: #4f81bd; color: white; } }
+  @container inner (width < 150px) { @container outer (width > 150px) { .l3 { background: #4f81bd; color: white; } } }
+  @container inner (width > 150px) { @container outer (width > 150px) { .l4 { background: #4f81bd; color: white; } } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.4 Container Queries: the @container rule</div>
+  <h1>Lists and nesting of container queries</h1>
+  <p class=pr-lede><q>Each &lt;container-condition> in a container query list selects its own query container, and is
+  evaluated independently.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-rule">CSS Conditional Rules 5 §5.4</a></span>
+  The rows are in a container named <code>inner</code>, 140 wide and dashed, in one named <code>outer</code>, 280
+  wide.</p>
+</header>
+
+<section>
+  <h2>A list, and nested rules</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=outer><div class="q inner"><div class="t l1">inner (width > 150px), outer (width > 150px)</div><div class="t l2">inner (width > 150px), outer (width > 9999px)</div></div></div></div>
+    <figcaption><q>A container query list is true if any of its component &lt;container-condition>s are true</q>:
+    blue, then grey. <span class=pr-flag>Safari</span> grey and grey.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=outer><div class="q inner"><div class="t l3">inner (width &lt; 150px), then outer (width > 150px)</div><div class="t l4">inner (width > 150px), then outer (width > 150px)</div></div></div></div>
+    <figcaption><q>Style rules defined on an element inside multiple nested container queries apply when all of the
+    wrapping container queries are true for that element.</q> Blue, then grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

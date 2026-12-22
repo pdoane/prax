@@ -610,7 +610,7 @@ TEST_CASE("a size query container and a box with layout containment establish fo
     Stage s;
     s.add(s.stage, floatLeft(30, 30));
     PrLayoutBoxStyle query = block(10);
-    query.sizeQueries = 1;
+    query.containerType = PrLayoutContainerType_InlineSize;
     PrLayoutNode queried = s.add(s.stage, query);
     PrLayoutBoxStyle layout = block(10);
     layout.containLayout = 1;

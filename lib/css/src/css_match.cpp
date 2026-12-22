@@ -1344,9 +1344,22 @@ PrCssDescriptor featureOf(const CssValuePool* pool, uint32_t first, uint32_t end
     return cssValueFeature(&pool->values.data[*name]);
 }
 
+// Returns what the values of a query's features belong to: a container query's to the query container
+// (css-conditional-5/#size-container), and any other query's to no element.
+CssValueOwner featureOwner(const CssMatcher* m) {
+    return m->features == CssAtRule_Container ? CssValueOwner_Element : CssValueOwner_None;
+}
+
+// Returns true if the <mf-value> at `index` is an <mf-substitution>, which its feature's grammar checks only once it is
+// substituted.
+bool substitutes(const CssValuePool* pool, uint32_t index) {
+    const CssValueNode* value = &pool->values.data[index + 1];
+    return value->kind == PrCssValueKind_Tokens && (value->aux & CssValueAuxFlag_Substitutes) != 0;
+}
+
 // Checks an <mf-plain> or <mf-range>. Its values must be values that its feature accepts, and a range must use a
 // feature that queries compare (mediaqueries-5/#mq-range-context). If not, the name's ident gets PrCssDescriptor_None,
-// and the match stands unchanged.
+// and the match stands unchanged. A value that holds a substitution is left to the feature's evaluation.
 bool checkFeatureValues(const CssMatcher* m, const CssMatchFrame& f, bool range) {
     CssValuePool* pool = m->pool;
     uint32_t end = pool->values.count;
@@ -1361,11 +1374,11 @@ bool checkFeatureValues(const CssMatcher* m, const CssMatchFrame& f, bool range)
     }
     for (uint32_t i = f.anchor + 1; i < end; i += pool->values.data[i].next) {
         CssValueNode value = pool->values.data[i];
-        if (!cssValueIsProduction(&value, CssValueDef_MfValue))
+        if (!cssValueIsProduction(&value, CssValueDef_MfValue) || substitutes(pool, i))
             continue;
         CssTokenStream tokens = cssSubStream(m->ts, CssTokenSpan{value.tokens.start, value.tokens.count});
         CssValueSpan matched;
-        bool takes = cssParseDescriptorValue(descriptor, &tokens, pool, m->match, &matched);
+        bool takes = cssParseDescriptorValue(descriptor, featureOwner(m), &tokens, pool, m->match, &matched);
         pool->values.count = end;
         pool->text.count = text;
         if (!takes) {
@@ -1390,7 +1403,7 @@ void holdFeatureValues(CssMatcher* m, uint32_t later, uint32_t root, const CssMa
     pool->values.push(production);
     for (uint32_t i = run->start + 1; i < run->end; i += pool->values.data[i].next) {
         CssValueNode value = pool->values.data[i];
-        if (!cssValueIsProduction(&value, CssValueDef_MfValue)) {
+        if (!cssValueIsProduction(&value, CssValueDef_MfValue) || substitutes(pool, i)) {
             for (uint32_t j = i; j < i + value.next; ++j) {
                 CssValueNode copy = pool->values.data[j];
                 pool->values.push(copy);
@@ -1401,7 +1414,7 @@ void holdFeatureValues(CssMatcher* m, uint32_t later, uint32_t root, const CssMa
         pool->values.push(value);
         CssTokenStream tokens = cssSubStream(m->ts, CssTokenSpan{value.tokens.start, value.tokens.count});
         CssValueSpan matched;
-        if (!cssParseDescriptorValue(descriptor, &tokens, pool, m->match, &matched)) {
+        if (!cssParseDescriptorValue(descriptor, featureOwner(m), &tokens, pool, m->match, &matched)) {
             pool->values.count = built;
             return;
         }
@@ -2131,6 +2144,7 @@ bool cssMatchQuery(const CssMatcher* m, CssTokenSpan span, CssValueDef productio
     CssTokenStream ts = cssSubStream(m->ts, span);
     CssMatcher nested = cssMatchNested(m, &ts);
     nested.features = features;
+    nested.owner = featureOwner(&nested);
     return cssMatchWhole(&nested, CssGrammarRoot_None, production, true);
 }
 

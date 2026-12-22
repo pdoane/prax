@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Selecting the query container</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .outer { container-type: size; width: 280px; height: 140px; }
+  .inner .t { white-space: normal; }
+  .inner { container-type: inline-size; width: 140px; }
+  @container (width < 150px) { .r1 { background: #4f81bd; color: white; } }
+  @container (height > 50px) { .r2 { background: #4f81bd; color: white; } }
+  @container (width < 150px) and (height > 50px) { .r3 { background: #4f81bd; color: white; } }
+  @container (width > 150px) and (height > 50px) { .r4 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5.4 Container Queries: the @container rule</div>
+  <h1>Selecting the query container</h1>
+  <p class=pr-lede><q>For each element, the query container to be queried is selected from among the element’s ancestor
+  query containers that are established as a valid query container for all the container features in the
+  &lt;container-query>.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-rule">CSS Conditional Rules 5 §5.4</a></span>
+  The outer container is <code>size</code>, 280 by 140; in it, the inner one, dashed, is <code>inline-size</code>,
+  140 wide.</p>
+</header>
+
+<section>
+  <h2>The nearest container for every feature</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=outer><div class="q inner"><div class="t r1">(width &lt; 150px)</div><div class="t r2">(height > 50px)</div><div class="t r3">(width &lt; 150px) and (height > 50px)</div><div class="t r4">(width > 150px) and (height > 50px)</div></div></div></div>
+    <figcaption>Blue: the inner container, 140 wide. Blue: the inner one has no height to query, so the outer, 140
+    tall. Grey: the outer answers both, and is 280 wide. Blue: the outer again, now true.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Each element selects its own</h2>
+  <p>The same rule, <code>(width &lt; 150px)</code>, on a row in the outer container and a row in the inner one.</p>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=outer><div class="t r1">in the outer</div><div class="q inner"><div class="t r1">in the inner</div></div></div></div>
+    <figcaption>Grey: 280 wide; blue: 140 wide.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

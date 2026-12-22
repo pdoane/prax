@@ -229,6 +229,15 @@ PrCssPresentationStats update(Page& page) {
     return page.updated;
 }
 
+// Updates the presentation as update() does, in a viewport `width` wide, which restyles in it the elements whose styles
+// read the viewport, and leaves to layout the content of the size query containers that a change restyles whole.
+PrCssPresentationStats resize(Page& page, float width) {
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{width, 600}));
+    page.updated = prCssPresentationStats(page.presentation);
+    prCssPresentationSettle(page.presentation);
+    return page.updated;
+}
+
 // Returns the resolved value of `property` of the element with `id`, or of its pseudo-element that `pseudoElement`
 // names, as a script reads it.
 String resolved(Page& page, const char* id, PrCssProperty property, const char* pseudoElement = "") {
@@ -273,6 +282,38 @@ void runDue(PrHtmlPage* page) {
     while (prDomAgentNextTaskDelay(agent) == 0 && prDomAgentRunTask(agent)) {
     }
 }
+
+// The transition and animation events that reach a document, each as its type and elapsed time in milliseconds.
+struct AnimationEventLog {
+    String log;
+    PrDomEventListener listener;
+
+    explicit AnimationEventLog(PrDomDocument* document) : listener{
+        [](void* data, PrDomEvent* event) {
+            String* log = static_cast<String*>(data);
+            log->append(prDomEventType(event));
+            if (PrCssTransitionEvent* transition = prCssTransitionEventQuery(event))
+                formatTo(*log, "@{}", int(prCssTransitionEventElapsedTime(transition) * 1000));
+            if (PrCssAnimationEvent* animation = prCssAnimationEventQuery(event))
+                formatTo(*log, "@{}", int(prCssAnimationEventElapsedTime(animation) * 1000));
+            log->append(" ");
+        },
+            &log,
+            1,
+            nullptr,
+            nullptr,
+    } {
+        PrDomEventTarget* target = prDomNodeAsEventTarget(prDomDocumentAsNode(document));
+        const char* const types[] = {
+            "transitionrun", "transitionstart", "transitionend", "transitioncancel",
+            "animationstart", "animationiteration", "animationend", "animationcancel",
+        };
+        for (const char* type : types)
+            prDomEventTargetAddEventListener(target, type, &listener, nullptr);
+    }
+    AnimationEventLog(const AnimationEventLog&) = delete;
+    AnimationEventLog& operator=(const AnimationEventLog&) = delete;
+};
 
 // What a page with a long CSS animation observes as a host steps its clock until the page is idle: each animation
 // event, with its elapsed time and the timeline's time at which it fires, the timeline's time that a timer reads, and
@@ -4205,21 +4246,23 @@ TEST_CASE("absolute and fixed positions reach layout, blockified, their float no
     CHECK(verified(page.presentation));
 }
 
-TEST_CASE("a container length is a length that layout cannot hold, so each property takes its fallback") {
-    // The engine resolves no container length (css-conditional-5/#container-lengths). A size is auto, a maximum none,
-    // and a margin or a padding 0.
-    Page page("<div id=a style='width: 10cqw; height: calc(100cqh / 3); margin-left: 5cqi; margin-right: auto;"
-        " padding-top: 10cqb; min-width: 1cqmin; max-width: 50cqmax'>a</div>"
-        "<div style='display: flex'><div id=f style='margin-left: 10cqw'>f</div></div>");
+TEST_CASE("a container length is relative to its query container's content box, or to the small viewport without one") {
+    // css-conditional-5/#container-lengths: each axis has the nearest ancestor that is a size query container in it.
+    Page page("<style>body { margin: 0 }</style><div id=a style='width: 10cqw; height: calc(100cqh / 3);"
+        " margin-left: 5cqi; margin-right: auto; padding-top: 10cqb; min-width: 1cqmin; max-width: 50cqmax'>a</div>"
+        "<div style='container-type: inline-size; width: 200px; padding: 5px'>"
+        "<div id=b style='width: 50cqw; margin-left: 10cqh'>b</div></div>");
     PrLayoutBoxStyle a = page.box("a");
-    CHECK(a.width.bits == prLayoutLengthAuto().bits);
-    CHECK(a.height.bits == prLayoutLengthAuto().bits);
-    CHECK(px(a.margin[PrRectSide_Left]) == 0);
+    CHECK(px(a.width) == 80);
+    CHECK(px(a.height) == 200);
+    CHECK(px(a.margin[PrRectSide_Left]) == 40);
     CHECK(a.margin[PrRectSide_Right].bits == prLayoutLengthAuto().bits);
-    CHECK(px(a.padding[PrRectSide_Top]) == 0);
-    CHECK(a.minWidth.bits == prLayoutLengthAuto().bits);
-    CHECK(a.maxWidth.bits == prLayoutLengthNone().bits);
-    CHECK(page.bounds("f").left == 8);
+    CHECK(px(a.padding[PrRectSide_Top]) == 60);
+    CHECK(px(a.minWidth) == 6);
+    CHECK(px(a.maxWidth) == 400);
+    // The container is one in its inline axis alone, so a height-relative length passes it by.
+    CHECK(page.bounds("b").left == 65);
+    CHECK(page.bounds("b").right == 165);
     CHECK(verified(page.presentation));
 }
 
@@ -4245,13 +4288,23 @@ TEST_CASE("only a box that clips takes its overflow clip margin into its box gro
     CHECK(verified(page.presentation));
 }
 
-TEST_CASE("a gap in a unit that layout cannot hold is normal") {
-    // Layout resolves no container query lengths (css-conditional-5/#container-lengths).
+TEST_CASE("a container length in a style() query is relative to the query containers of the style container") {
+    // The value that the query names computes as the container's own value of the property would
+    // (css-conditional-5/#style-container), so 10cqw is a tenth of #outer's 200px, not of the small viewport's 800px.
+    Page page("<style>body { margin: 0 } @property --x { syntax: '<length>'; inherits: false; initial-value: 0px }"
+        " #outer { container-type: inline-size; width: 200px } #c { container-name: c; --x: 20px }"
+        " @container c style(--x: 10cqw) { #in { width: 5px } }</style>"
+        "<div id=outer><div id=c><div id=in>in</div></div></div>");
+    CHECK(px(page.box("in").width) == 5);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a gap in container lengths is relative to the small viewport without a query container") {
     Page page("<div id=c style='display: grid; column-gap: 10cqw; row-gap: calc(100cqh / 3)'><p>a</p><p>b</p></div>"
         "<div id=d style='display: flex; gap: calc(1px + 2%)'></div>");
     PrLayoutFlexStyle c = page.flex("c");
-    CHECK(c.columnGap.bits == prLayoutLengthNormal().bits);
-    CHECK(c.rowGap.bits == prLayoutLengthNormal().bits);
+    CHECK(px(c.columnGap) == 80);
+    CHECK(px(c.rowGap) == 200);
     PrLayoutFlexStyle d = page.flex("d");
     CHECK(prLayoutWordKind(d.columnGap.bits) == PrLayoutWordKind_Compound);
     CHECK(verified(page.presentation));
@@ -4281,21 +4334,22 @@ TEST_CASE("a margin that layout cannot hold is zero, and an auto margin stays au
     CHECK(verified(page.presentation));
 }
 
-TEST_CASE("a line height that does not resolve is normal, and a perspective that does not resolve is none") {
-    Page page("<p id=a style='line-height: 10cqw'>a</p><div id=b style='perspective: 10cqw'><div style='transform: rotateY(30deg)'>b</div></div>");
-    CHECK(page.font("a").lineHeight.bits == prLayoutLineHeightNormal().bits);
-    CHECK(page.effects("b").perspective == 0);
-    CHECK(page.box("b").transformed == 0);
+TEST_CASE("a line height and a perspective in container lengths are relative to their query container") {
+    Page page("<div style='container-type: inline-size; width: 200px'><p id=a style='line-height: 10cqw'>a</p>"
+        "<div id=b style='perspective: 10cqw'><div style='transform: rotateY(30deg)'>b</div></div></div>");
+    CHECK(page.font("a").lineHeight.bits != prLayoutLineHeightNormal().bits);
+    CHECK(page.effects("b").perspective == 20);
+    CHECK(page.box("b").transformed == 1);
     CHECK(verified(page.presentation));
 }
 
-TEST_CASE("a shadow's offset that does not resolve is zero, and the other offset keeps its place") {
+TEST_CASE("a shadow's container length is relative to the small viewport without a query container") {
     Page page("<div id=a style='box-shadow: 10cqw 20px blue'></div>");
     PrLayoutTree* tree = prCssPresentationTree(page.presentation);
     PrLayoutShadowIndex shadows = page.decoration("a").shadows;
     REQUIRE(prLayoutShadowCount(tree, shadows) == 1);
     PrLayoutShadow shadow = prLayoutShadowAt(tree, shadows, 0);
-    CHECK(shadow.offset.x == 0);
+    CHECK(shadow.offset.x == 80);
     CHECK(shadow.offset.y == 20);
     CHECK(verified(page.presentation));
 }
@@ -6371,29 +6425,8 @@ TEST_CASE("transitions and animations fire their events at the rendering updates
         "#a { animation: k 100ms linear 2 }</style><div id=t></div><div id=a></div>", "about:blank", nullptr) ==
         PrStatus_Ok);
     PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
-    String log;
-    PrDomEventListener listener{
-        [](void* data, PrDomEvent* event) {
-            String* log = static_cast<String*>(data);
-            log->append(prDomEventType(event));
-            if (PrCssTransitionEvent* transition = prCssTransitionEventQuery(event))
-                formatTo(*log, "@{}", int(prCssTransitionEventElapsedTime(transition) * 1000));
-            if (PrCssAnimationEvent* animation = prCssAnimationEventQuery(event))
-                formatTo(*log, "@{}", int(prCssAnimationEventElapsedTime(animation) * 1000));
-            log->append(" ");
-        },
-        &log,
-        1,
-        nullptr,
-        nullptr,
-    };
-    PrDomEventTarget* target = prDomNodeAsEventTarget(prDomDocumentAsNode(document));
-    const char* const types[] = {
-        "transitionrun", "transitionstart", "transitionend", "transitioncancel",
-        "animationstart", "animationiteration", "animationend", "animationcancel",
-    };
-    for (const char* type : types)
-        prDomEventTargetAddEventListener(target, type, &listener, nullptr);
+    AnimationEventLog events(document);
+    String& log = events.log;
     PrDomElement* t = prDomNodeGetElementById(prDomDocumentAsNode(document), "t");
 
     // A rendering update computes the styles that start the animation and, once its class changes, the transition. Each
@@ -6441,6 +6474,37 @@ TEST_CASE("transitions and animations fire their events at the rendering updates
     clock.now = 320;
     runDue(page);
     CHECK(log == "transitioncancel@0 ");
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("a style that a container query gives only during an update's layout fires no transition events") {
+    Page fonts("");
+    SteppedClock clock;
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    host.context = &clock;
+    host.clock = &clock.reading;
+    host.font = fonts.defaultFont;
+    host.shaper = fonts.shaper;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<style>.c { container-type: size; height: 50px }"
+        "#outer { width: 100px; color: rgb(0, 128, 0) } @container (min-width: 200px) { #inner { color: red } }"
+        "@container (min-width: 400px) { #t { color: rgb(0, 128, 0) } } #t { transition: color 100ms step-start }"
+        "</style><div id=outer class=c><div id=inner class=c><div id=t></div></div></div>", "about:blank", nullptr) ==
+        PrStatus_Ok);
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+    AnimationEventLog events(document);
+    clock.now = 20;
+    runDue(page);
+    // #t is red only between the two containers' layouts. Its before-change style is its style before the update.
+    PrDomNode* root = prDomDocumentAsNode(document);
+    prDomElementSetAttribute(prDomNodeGetElementById(root, "outer"), "style", "width: 200px");
+    prDomElementSetAttribute(prDomNodeGetElementById(root, "inner"), "style", "width: 400px");
+    const double times[] = {40, 60, 200};
+    for (double now : times) {
+        clock.now = now;
+        runDue(page);
+    }
+    CHECK(events.log.isEmpty());
     prHtmlPageDestroy(page);
 }
 
@@ -7433,3 +7497,492 @@ TEST_CASE("an align attribute of a cell or a div, and a center element, place th
     // A justified element places its descendants at the left, even inside a centered one.
     CHECK(page.bounds("k").left == 0.0f);
 }
+
+// --- Container queries ---
+
+TEST_CASE("a box that a container's content erases as layout styles it leaves no sticky box behind") {
+    Page page("<style>.container { min-width: 30px; container-type: inline-size }"
+        ".scroller { overflow: scroll; width: 100px; height: 100px }@container (width = 100px) { .scroller { display: none } }"
+        ".float { float: left }</style><div style='display: flow-root; width: 100px'>"
+        "<div class=float style='width: 50px; height: 50px'></div>"
+        "<div class=float style='width: 100px; height: 50px'></div>"
+        "<div class=container id=c><div class=scroller id=s><div style='position: sticky; top: 0'></div></div></div>"
+        "</div>");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a script reads the style that its container's size gives, after a change to the container and the rules") {
+    Page page("<style>.horizontal { width: 100px; height: 200px; container-type: size }</style>"
+        "<div id=container><div id=target>Test</div></div>");
+    // Each round adds the container's class and a rule, reads, and takes both away, as a script that tests one query
+    // after another does.
+    auto round = [&](const char* query) {
+        CHECK(custom(page, "target", "--applied") == "");
+        prDomElementSetAttribute(byId(page, "container"), "class", "horizontal");
+        PrDomElement* style = nullptr;
+        REQUIRE(prDomElementCreate(page.document, "style", nullptr, &style) == PrStatus_Ok);
+        String text = format("@container {} {{ #target {{ --applied:true }} }}", query);
+        prDomNodeSetTextContent(prDomElementAsNode(style), text.view());
+        prDomNodeAppendChild(prDomElementAsNode(prDomDocumentHead(page.document)), prDomElementAsNode(style));
+        String applied = custom(page, "target", "--applied");
+        prDomElementSetAttribute(byId(page, "container"), "class", "");
+        prDomNodeRemove(prDomElementAsNode(style));
+        return applied;
+    };
+    CHECK(round("(width < 100px)") == "");
+    CHECK(round("(width >= 100px)") == "true");
+    CHECK(round("(height >= 200px)") == "true");
+}
+
+TEST_CASE("a replaced element that becomes a size query container, and then a multicol container, lays out") {
+    Page page("<span style='column-count: 1'><table></table></span><video id=video></video><input id=input>");
+    prDomElementSetAttribute(byId(page, "video"), "style", "container-type: inline-size");
+    update(page);
+    prDomElementSetAttribute(byId(page, "video"), "style", "container-type: inline-size; column-count: 1");
+    prDomElementSetAttribute(byId(page, "input"), "type", "button");
+    update(page);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a container length follows its query container's size, and passes by a container that has no box for it") {
+    Page page("<style>body { margin: 0 } #g, #p { container-type: size } #g { width: 300px; height: 250px }"
+        " #p { width: 200px; height: 150px } #t { width: 10cqw; height: 10cqh }</style>"
+        "<div id=g><div id=p><div id=t></div></div></div>");
+    CHECK(resolved(page, "t", PrCssProperty_Width) == "20px");
+    CHECK(resolved(page, "t", PrCssProperty_Height) == "15px");
+    // A new size of the container restyles the content that read it, in the same update.
+    prDomElementSetAttribute(byId(page, "p"), "style", "width: 100px");
+    update(page);
+    CHECK(px(page.box("t").width) == 10);
+    CHECK(verified(page.presentation));
+    // A table, an inline box and no box at all take no size containment, so the lengths pass to the next container.
+    // Each starts from the container that layout gave a size.
+    const char* displays[] = {"table", "inline", "contents", "none"};
+    for (const char* display : displays) {
+        prDomElementSetAttribute(byId(page, "p"), "style", "");
+        CHECK(resolved(page, "t", PrCssProperty_Width) == "20px");
+        String style = format("display: {}", display);
+        prDomElementSetAttribute(byId(page, "p"), "style", style.view());
+        CHECK(resolved(page, "t", PrCssProperty_Width) == "30px");
+        CHECK(resolved(page, "t", PrCssProperty_Height) == "25px");
+        update(page);
+        CHECK(verified(page.presentation));
+    }
+    // A container that stops being one and is one again before the next layout, which finds its box as it last laid it
+    // out, is given its size again.
+    prDomElementSetAttribute(byId(page, "p"), "style", "");
+    CHECK(resolved(page, "t", PrCssProperty_Width) == "20px");
+    prDomElementSetAttribute(byId(page, "p"), "style", "container-type: normal");
+    // A read of a style that read no container's size restyles the document, and lays nothing out.
+    CHECK(resolved(page, "g", PrCssProperty_Width) == "300px");
+    prDomElementSetAttribute(byId(page, "p"), "style", "");
+    CHECK(resolved(page, "t", PrCssProperty_Width) == "20px");
+    // A container in its inline axis alone is passed by in its block axis.
+    prDomElementSetAttribute(byId(page, "p"), "style", "container-type: inline-size; writing-mode: vertical-lr");
+    CHECK(resolved(page, "t", PrCssProperty_Width) == "30px");
+    CHECK(resolved(page, "t", PrCssProperty_Height) == "15px");
+    prDomElementSetAttribute(byId(page, "p"), "style", "");
+    CHECK(resolved(page, "t", PrCssProperty_Width) == "20px");
+    update(page);
+    CHECK(px(page.box("t").width) == 20);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a container's own pseudo-element follows the container's size") {
+    Page page("<style>body { margin: 0 } #c { container-type: inline-size; width: 200px }"
+        " #c::before { content: ''; display: block; width: 50cqw; height: 1px }</style><div id=c></div>");
+    CHECK(resolved(page, "c", PrCssProperty_Width, "::before") == "100px");
+    prDomElementSetAttribute(byId(page, "c"), "style", "width: 400px");
+    update(page);
+    CHECK(resolved(page, "c", PrCssProperty_Width, "::before") == "200px");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a restyle of a size query container's whole content leaves it to layout, which styles it once") {
+    // A new viewport restyles every element. The content of #o and of #i, which reads their sizes, is styled as layout
+    // gives each container its size, and not before at the size that it had.
+    Page page("<style>body { margin: 0 } #o { container-type: inline-size; width: 50vw } p { width: 10cqw }"
+        " @container (width > 300px) { p { color: green } } #i { container-type: inline-size; width: 50% }</style>"
+        "<div id=o><p id=a>a</p><p>b</p><div id=i><p id=n>n</p></div></div>");
+    // The load styles every element of the content, and layout styles again the four that read the containers' sizes.
+    CHECK(page.loaded.elementsStyled == 13);
+    CHECK(px(page.box("a").width) == 40);
+    CHECK(sameColor(page.color("a").color, PrColor{0, 0.5f, 0, 1}));
+    CHECK(px(page.box("n").width) == 20);
+    CHECK(sameColor(page.color("n").color, PrColor{0, 0, 0, 1}));
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{1400, 600}));
+    // html, head, style, body, #o, its three children, and #n: each once.
+    CHECK(prCssPresentationStats(page.presentation).elementsStyled == 9);
+    CHECK(px(page.box("a").width) == 70);
+    CHECK(px(page.box("n").width) == 35);
+    CHECK(sameColor(page.color("n").color, PrColor{0, 0.5f, 0, 1}));
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a container whose box a restyle makes as it leaves the content to layout gets its children's boxes") {
+    // A custom property on the root restyles every element, and in a new viewport the content of each container is left
+    // to layout as its box is made: the text of one whose box was erased before, and the boxes of the children of one
+    // that had display contents.
+    Page page("<style>#h { container-type: inline-size; display: var(--h, block) }"
+        " #d { container-type: inline-size; display: var(--d, contents) }</style>"
+        "<div id=h>hello <b id=hb>x</b></div><div id=d>there <b id=db>y</b></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    PrDomElement* root = prDomDocumentElement(page.document);
+    prDomElementSetAttribute(root, "style", "--h: none");
+    update(page);
+    CHECK(page.node("h") == kPrLayoutNodeNone);
+    prDomElementSetAttribute(root, "style", "--d: block");
+    resize(page, 900);
+    CHECK(verified(page.presentation));
+    CHECK(prLayoutNodeFirstChild(tree, page.node("h")) != kPrLayoutNodeNone);
+    CHECK(prLayoutNodeFirstChild(tree, page.node("d")) != kPrLayoutNodeNone);
+    CHECK(page.node("db") != kPrLayoutNodeNone);
+}
+
+TEST_CASE("svg content that layout's restyle of a container's content changes is drawn as the update lays it out") {
+    // A custom property on the root restyles every element, and the content of the container, the svg's with it, is
+    // styled as layout lays the container out, after the svg content was brought up to date for the restyle.
+    Page fonts("");
+    SteppedClock clock;
+    PrHtmlHost host = prHtmlHostDefault(manualClock());
+    host.context = &clock;
+    host.clock = &clock.reading;
+    host.font = fonts.defaultFont;
+    host.shaper = fonts.shaper;
+    PrHtmlPage* page = prHtmlPageCreate(&host);
+    REQUIRE(prHtmlPageLoad(page, "<!doctype html><style>:root { --c: rgb(0, 0, 255) }</style>"
+        "<div style='container-type: inline-size'><svg width=20 height=20><rect width=20 height=20"
+        " style='fill: var(--c)' /></svg></div>", "about:blank", nullptr) == PrStatus_Ok);
+    runDue(page);
+    PrLayoutCompositorDesc compositorDesc{.clock = &clock.reading};
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&compositorDesc);
+    PrHtmlViewDesc desc{.page = page, .compositor = compositor};
+    PrHtmlView* view = prHtmlViewCreate(&desc);
+    prHtmlViewSetViewport(view, PrVec2{800, 600});
+    auto painted = [&] {
+        PrDrawList* list = prDrawListCreate();
+        prHtmlViewFlush(view);
+        prLayoutCompositorPlay(compositor, 0, prAffine2Identity(), list);
+        String text = String::adopt(prDrawListDump(list));
+        prDrawListRelease(list);
+        return text;
+    };
+    painted();
+    PrDomDocument* document = prHtmlWindowDocument(prHtmlPageWindow(page));
+    prDomElementSetAttribute(prDomDocumentElement(document), "style", "--c: rgb(0, 255, 0)");
+    // One update, in a new viewport, leaves the svg content nothing to take.
+    PrCssPresentation* presentation = prHtmlPagePresentation(page);
+    prHtmlViewSetViewport(view, PrVec2{900, 600});
+    prHtmlPresentationUpdate(presentation, prLayoutVecFromPx(PrVec2{900, 600}));
+    CHECK(presentation->svgNotes.count == 0);
+    String green = painted();
+    prDomElementSetAttribute(prDomDocumentElement(document), "style", "--c: rgb(0, 0, 255)");
+    String wideBlue = painted();
+    CHECK(green != wideBlue);
+    prDomElementSetAttribute(prDomDocumentElement(document), "style", "--c: rgb(0, 255, 0)");
+    CHECK(painted() == green);
+    prHtmlViewDestroy(view);
+    prLayoutCompositorDestroy(compositor);
+    prHtmlPageDestroy(page);
+}
+
+TEST_CASE("an animation finds the timeline that layout's restyle of a container's content declares, in that update") {
+    // #a, outside the container, is styled before the content of the container, whose #s declares the timeline in the
+    // scope of an element that holds both.
+    Page page("<style>@keyframes fade { to { opacity: 0 } } #o { timeline-scope: --t } #c { container-type: inline-size }"
+        " #s { overflow: hidden; height: 20px; scroll-timeline-name: var(--n, --none) } #s div { height: 40px }"
+        " #a { animation: fade linear; animation-timeline: --t }</style>"
+        "<div id=o><div id=a></div><div id=c><div id=s><div></div></div></div></div>");
+    PrCssAnimation* found[1] = {};
+    REQUIRE(prCssDocumentAnimations(page.document, byId(page, "a"), false, found, 1) == 1);
+    CHECK(prCssAnimationTimeline(found[0]) == nullptr);
+    // The update presents the animation on the timeline, with no restyle after it.
+    prDomElementSetAttribute(prDomDocumentElement(page.document), "style", "--n: --t");
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{900, 600}));
+    CHECK(prCssAnimationTimeline(found[0]) != nullptr);
+    prCssAnimationRelease(found[0]);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("content that a restyle leaves to layout is styled though layout does not lay it out") {
+    // Layout lays out no box that a table column group holds. It lays out a foreignObject's box as SVG places it.
+    Page page("<style>.c { container-type: size; width: 100px; height: 100px } p { padding-left: 1rem }</style>"
+        "<div style='display: table-column-group'><div class=c><p id=g>g</p></div></div>"
+        "<svg><foreignObject width=200 height=200><div class=c><p id=f>f</p></div></foreignObject></svg>");
+    CHECK(verified(page.presentation));
+    prDomElementSetAttribute(prDomDocumentElement(page.document), "style", "font-size: 20px");
+    resize(page, 900);
+    CHECK(resolved(page, "g", PrCssProperty_PaddingLeft) == "20px");
+    CHECK(resolved(page, "f", PrCssProperty_PaddingLeft) == "20px");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a parallel restyle computes ahead none of the content that it leaves to layout, which layout's does") {
+    String html = "<style>#c { container-type: inline-size; width: 50vw } p { width: 10cqw }</style>";
+    for (uint32_t i = 0; i < 600; ++i)
+        html.append("<div></div>");
+    html.append("<div id=c>");
+    for (uint32_t i = 0; i < 600; ++i)
+        html.append("<p></p>");
+    html.append("</div>");
+    HostPool pool(4);
+    Page page(html, PrVec2{800, 600}, withPool(pool));
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{1000, 600}));
+    PrCssPresentationStats stats = prCssPresentationStats(page.presentation);
+    // Every element is styled once, and all but the root ahead: the content by layout's restyle alone.
+    CHECK(stats.elementsStyled == 1205);
+    CHECK(stats.elementsStyledAhead == 1204);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a parallel restyle that leaves a new container's content to layout takes what it computed ahead after it") {
+    // The prefetch computes the content of a container that the inserted subtree holds, which it could not foresee, and
+    // the walk then takes the styles of the elements after the container.
+    HostPool pool(4);
+    Page page("<style>.c { container-type: inline-size }</style><div id=top></div>", PrVec2{800, 600}, withPool(pool));
+    PrDomElement* subtree = nullptr;
+    REQUIRE(prDomElementCreate(page.document, "div", nullptr, &subtree) == PrStatus_Ok);
+    PrDomElement* container = nullptr;
+    REQUIRE(prDomNodeAppendElement(prDomElementAsNode(subtree), "div", nullptr, &container) == PrStatus_Ok);
+    prDomElementSetAttribute(container, "class", "c");
+    PrDomElement* child = nullptr;
+    for (uint32_t i = 0; i < 600; ++i)
+        REQUIRE(prDomNodeAppendElement(prDomElementAsNode(container), "p", nullptr, &child) == PrStatus_Ok);
+    for (uint32_t i = 0; i < 600; ++i)
+        REQUIRE(prDomNodeAppendElement(prDomElementAsNode(subtree), "span", nullptr, &child) == PrStatus_Ok);
+    prDomNodeAppendChild(prDomElementAsNode(byId(page, "top")), prDomElementAsNode(subtree));
+    // An insertion in a new viewport leaves the content of the container to layout.
+    PrCssPresentationStats stats = resize(page, 900);
+    // Each element is styled once, and all but the new subtree's root ahead: the spans and the container from what the
+    // walk computed ahead, and the content from what layout's restyle computed ahead again.
+    CHECK(stats.elementsStyled == 1202);
+    CHECK(stats.elementsStyledAhead == 1201);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a restyle leaves to layout the content of the size query containers whose content layout lays out") {
+    // Layout lays out the content of a button, a text control and a select, and that of no replaced element, whose
+    // content the restyle then styles.
+    Page page("<style>.c { container-type: inline-size; width: 200px } p, option { padding-left: 1rem }</style>"
+        "<button class=c><p id=b>b</p></button><textarea class=c>x</textarea>"
+        "<select class=c><option id=o>o</option></select><video class=c><p id=v>v</p></video>");
+    prDomElementSetAttribute(prDomDocumentElement(page.document), "style", "font-size: 20px");
+    resize(page, 900);
+    CHECK(resolved(page, "b", PrCssProperty_PaddingLeft) == "20px");
+    CHECK(resolved(page, "o", PrCssProperty_PaddingLeft) == "20px");
+    CHECK(resolved(page, "v", PrCssProperty_PaddingLeft) == "20px");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("an element that found no query container finds one that its ancestor becomes") {
+    Page page("<style>body { margin: 0 } #c { width: 200px } #l { width: 50cqw }"
+        " @container (min-width: 1px) { #q { color: green } } @container card { #n { color: green } }</style>"
+        "<div id=c><p id=l>l</p><p id=q>q</p><p id=n>n</p></div>");
+    CHECK(resolved(page, "l", PrCssProperty_Width) == "400px");
+    prDomElementSetAttribute(byId(page, "c"), "style", "container: card / inline-size");
+    CHECK(resolved(page, "l", PrCssProperty_Width) == "100px");
+    CHECK(resolved(page, "q", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "n", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    update(page);
+    CHECK(verified(page.presentation));
+    prDomElementSetAttribute(byId(page, "c"), "style", "container: other / inline-size");
+    CHECK(resolved(page, "n", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    update(page);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a container query's viewport-relative length follows the viewport") {
+    Page page("<style>#c { width: 500px; container-type: inline-size } @container (width > 50vw) { #p { color: red } }"
+        "</style><div id=c><p id=p>p</p></div>", PrVec2{1200, 600});
+    CHECK(resolved(page, "p", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
+    CHECK(resolved(page, "p", PrCssProperty_Color) == "rgb(255, 0, 0)");
+}
+
+TEST_CASE("a size query's custom properties are substituted against its container, and follow it") {
+    Page page("<style>#c { container-type: inline-size; width: 200px; font-size: 10px; --q: 100px }"
+        " @container (width > var(--q)) { #a { color: green } }"
+        " @container (var(--q) < width) and (width < calc(var(--q) * 3)) { #b { color: green } }"
+        " @container (width > var(--missing, 15em)) { #f { color: green } }"
+        " @container (width > var(--missing)) { #u { color: green } }"
+        " @container not (width > var(--word)) { #w { color: green } } @media (width > var(--q)) { #m { color: red } }</style>"
+        "<div id=c><div style='--q: 900px; --word: wide'><p id=a>a</p><p id=b>b</p><p id=f>f</p><p id=u>u</p>"
+        "<p id=w>w</p><p id=m>m</p></div></div>");
+    // The container's own value is read, not the reader's, and its own font resolves the length.
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "f", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    // A reference to nothing, or a value that is no length after substitution, is unknown, as is its negation.
+    CHECK(resolved(page, "u", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    CHECK(resolved(page, "w", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    // A media query has no element to substitute against.
+    CHECK(resolved(page, "m", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    prDomElementSetAttribute(byId(page, "c"), "style", "--q: 300px");
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    update(page);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a size query's attr() reads its container's attribute, whose change restyles the query's readers") {
+    Page page("<style>#c { container-type: inline-size; width: 200px }"
+        " @container (width > attr(data-q px, 0px)) { #a { color: green } }</style>"
+        "<div id=c data-q=100><div><p id=a>a</p></div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    prDomElementSetAttribute(byId(page, "c"), "data-q", "300");
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    update(page);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a size query's tree-counting functions count its container's siblings, and follow them") {
+    Page page("<style>.c { container-type: inline-size; width: 120px }"
+        " @container (width > calc(sibling-index() * 50px)) { p { color: green } }</style>"
+        "<div id=s><div class=c id=c1><div><p id=a>a</p></div></div><div class=c id=c2><div><p id=b>b</p></div></div>"
+        "<div class=c id=c3><div><p id=d>d</p></div></div></div>");
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "d", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    // A sibling inserted before the containers moves each one on.
+    PrDomElement* first = nullptr;
+    REQUIRE(prDomElementCreate(page.document, "div", nullptr, &first) == PrStatus_Ok);
+    prDomNodeInsertBefore(prDomElementAsNode(byId(page, "s")), prDomElementAsNode(first), prDomElementAsNode(byId(page, "c1")));
+    CHECK(resolved(page, "a", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    prDomNodeRemove(prDomElementAsNode(first));
+    CHECK(resolved(page, "b", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    update(page);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a layout's restyle of a container applies the first letters in it, and the update the others after") {
+    Page page("<style>.c { container-type: inline-size } #o::first-letter, #p::first-letter { color: blue }"
+        "@container (min-width: 400px) { #a::first-letter, #b::first-letter, #k::first-letter, #q::first-letter,"
+        "#h { color: green } }</style>"
+        "<div id=a class=c style='width: 400px'><div id=ta class=c style='width: 300px'>AB</div></div>"
+        "<div id=b class=c style='width: 300px'><div id=tb class=c style='width: 300px'>AB</div></div>"
+        "<div id=o><div id=to>XY</div><div id=k class=c style='width: 400px'><div id=h>AB</div></div></div>"
+        "<div id=p><div id=pc class=c style='width: 400px'><div id=q>AB</div></div></div>");
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    // The color of the box of the letter that starts the box of `id`.
+    auto letterColor = [&](const char* id) {
+        PrLayoutNode letter = prLayoutNodeFirstChild(tree, page.node(id));
+        PrLayoutStyle record = prLayoutStyleRecord(tree, prLayoutNodeStyle(tree, letter));
+        PrColor color = prColorFromColor16(prLayoutColorStyleRecord(tree, record.groups[PrLayoutGroup_Color]).color);
+        return int(color.r * 255.0f + 0.5f) << 16 | int(color.g * 255.0f + 0.5f) << 8 | int(color.b * 255.0f + 0.5f);
+    };
+    // One update, painted, and nothing after it.
+    auto paint = [&] {
+        prHtmlPresentationUpdate(page.presentation, prLayoutVecFromPx(PrVec2{800, 600}));
+        PrDrawList* list = prDrawListCreate();
+        prLayoutTreePaint(tree, list);
+        prDrawListRelease(list);
+    };
+    paint();
+    // Each container's letter is its own, and the layout of one keeps the other's.
+    CHECK(childBoxes(page, "ta") == "[A] B");
+    CHECK(childBoxes(page, "tb") == "[A] B");
+    CHECK(letterColor("ta") == 0x008000);
+    CHECK(letterColor("tb") == 0x000000);
+    // An element's first line ends before a container, whose change keeps the element's letter, laid out before the
+    // container. The container's own letter is applied as its content is.
+    CHECK(childBoxes(page, "to") == "[X] Y");
+    CHECK(letterColor("to") == 0x0000ff);
+    CHECK(childBoxes(page, "h") == "[A] B");
+    CHECK(letterColor("h") == 0x008000);
+    // The first letter of an element around a container is in the container, as the letter of an element in it is,
+    // which a change of the container's size restyles.
+    CHECK(childBoxes(page, "q") == "[A] B");
+    CHECK(letterColor("q") == 0x008000);
+    CHECK(verified(page.presentation));
+    prDomElementSetAttribute(byId(page, "pc"), "style", "width: 300px");
+    paint();
+    CHECK(childBoxes(page, "q") == "[A] B");
+    CHECK(letterColor("q") == 0x0000ff);
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a pseudo-element that a container query takes away only during an update's layout keeps its animation") {
+    Page page("<style>.c { height: 50px } #outer { container: outer / size; width: 100px }"
+        "#inner { container: inner / size; width: 100px } @keyframes grow { to { width: 100px } }"
+        "#t::before { content: 'p'; display: inline-block; width: 0px; animation: grow 10s linear }"
+        "@container outer (min-width: 200px) { #t::before { content: none } }"
+        "@container inner (min-width: 400px) { #t::before { content: 'p' } }</style>"
+        "<div id=outer class=c><div id=inner class=c><div id=t>t</div></div></div>");
+    frame(page, 0);
+    frame(page, 1000);
+    CHECK(resolved(page, "t", PrCssProperty_Width, "::before") == "10px");
+    // The ::before is none only between the two containers' layouts, so its animation runs on.
+    prDomElementSetAttribute(byId(page, "outer"), "style", "width: 200px");
+    prDomElementSetAttribute(byId(page, "inner"), "style", "width: 400px");
+    frame(page, 2000);
+    CHECK(resolved(page, "t", PrCssProperty_Width, "::before") == "20px");
+    // A ::before that the update ends without loses its animation, which starts over once it is generated again.
+    prDomElementSetAttribute(byId(page, "inner"), "style", "width: 100px");
+    frame(page, 3000);
+    CHECK(childBoxes(page, "t") == "t");
+    prDomElementSetAttribute(byId(page, "inner"), "style", "width: 400px");
+    frame(page, 4000);
+    frame(page, 5000);
+    CHECK(resolved(page, "t", PrCssProperty_Width, "::before") == "10px");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("an update whose container queries change during its layout is one style change event for transitions") {
+    Page page("<style>.c { container-type: size; height: 50px } #outer { width: 100px; color: rgb(0, 128, 0) }"
+        "@container (min-width: 200px) { #inner { color: rgb(255, 0, 0) } }"
+        "@container (min-width: 400px) { #target, #inner::before, #added { color: rgb(0, 128, 0) } }"
+        "#target, #inner::before, #added { transition: color 1s linear } #inner::before { content: 'b' }"
+        "#target::after { content: 'a'; display: list-item }</style>"
+        "<div id=outer class=c><div id=inner class=c><div id=target>t</div></div></div>");
+    frame(page, 0);
+    CHECK(resolved(page, "target", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    // The marker of #target's ::after, a pseudo-element of a pseudo-element, holds its styles as the others do.
+    CHECK(resolved(page, "target", PrCssProperty_Display, "::after") == "list-item");
+
+    // #target, and the container's pseudo-element, are red only between the two containers' layouts, which is not a
+    // style that they had at the end of an update. Their styles before the update are their before-change styles, the
+    // same as their last, and nothing transitions.
+    prDomElementSetAttribute(byId(page, "outer"), "style", "width: 200px");
+    prDomElementSetAttribute(byId(page, "inner"), "style", "width: 400px");
+    frame(page, 0);
+    CHECK(resolved(page, "inner", PrCssProperty_Color) == "rgb(255, 0, 0)");
+    CHECK(resolved(page, "target", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "inner", PrCssProperty_Color, "::before") == "rgb(0, 128, 0)");
+    CHECK_FALSE(prCssPresentationIsAnimating(page.presentation));
+
+    // A style that a container query gives in one update and changes in the next transitions from the first.
+    prDomElementSetAttribute(byId(page, "inner"), "style", "width: 100px");
+    frame(page, 0);
+    frame(page, 250);
+    CHECK(resolved(page, "target", PrCssProperty_Color) == "rgb(64, 96, 0)");
+    CHECK(resolved(page, "inner", PrCssProperty_Color, "::before") == "rgb(64, 96, 0)");
+
+    // An element that the update styles first has no before-change style, and starts no transition however many times
+    // the update's layout restyles it.
+    frame(page, 2000);
+    PrDomElement* added = nullptr;
+    REQUIRE(prDomElementCreate(page.document, "div", nullptr, &added) == PrStatus_Ok);
+    prDomElementSetAttribute(added, "id", "added");
+    prDomNodeAppendChild(prDomElementAsNode(byId(page, "inner")), prDomElementAsNode(added));
+    prDomElementSetAttribute(byId(page, "inner"), "style", "width: 400px");
+    frame(page, 2000);
+    CHECK(resolved(page, "added", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "target", PrCssProperty_Color) == "rgb(255, 0, 0)");
+    frame(page, 2250);
+    CHECK(resolved(page, "added", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "target", PrCssProperty_Color) == "rgb(191, 32, 0)");
+    CHECK(verified(page.presentation));
+}
+
+TEST_CASE("a container that becomes inline as an ancestor's change restyles its subtree forgets its size") {
+    Page page("<style>#p { --x: 1 } #a { container-type: size; width: 500px; height: 100px }"
+        " @container (width > 100px) { #d { color: red } }</style><div id=p><div id=a><div id=d>d</div></div></div>");
+    CHECK(resolved(page, "d", PrCssProperty_Color) == "rgb(255, 0, 0)");
+    prDomElementSetAttribute(byId(page, "p"), "style", "--x: 2");
+    prDomElementSetAttribute(byId(page, "a"), "style", "display: inline");
+    update(page);
+    CHECK(resolved(page, "d", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    CHECK(verified(page.presentation));
+}
+

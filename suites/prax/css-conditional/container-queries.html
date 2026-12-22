@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Container queries</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .q { container-type: inline-size; }
+  .media { display: grid; grid-template: "img" 40px "text" auto / 100%; font: 12px/20px "PR Noto Sans"; }
+  .media .img { grid-area: img; width: 40px; background: #d68a3c; }
+  .media .text { grid-area: text; padding: 0 6px; background: #b9cde6; }
+  @container (inline-size > 150px) {
+    .media { grid-template: "img text" 40px / 40px 1fr; }
+  }
+  #self { width: 200px; }
+  @container (width > 0px) { #self, #self .t { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 5 Container Queries</div>
+  <h1>Container queries</h1>
+  <p class=pr-lede><q>Style rules applying to a query container's flat tree descendants can be conditioned by querying
+  against it, using the @container conditional group rule.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#container-queries">CSS Conditional Rules 5 §5</a></span>
+  A dashed outline is a container with <code>container-type: inline-size</code>.</p>
+</header>
+
+<section>
+  <h2>Each component answers to its own container</h2>
+  <p>The same component in each: an orange image and its text, side by side under <code>@container (inline-size >
+  150px)</code> and stacked otherwise.</p>
+  <figure>
+    <div class=pr-stage><div class=q style="width: 200px"><div class=media><div class=img></div><div class=text>Side by side</div></div></div></div>
+    <figcaption>A container 200 wide: the image at the left, the text beside it, 160 wide.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class=q style="width: 120px"><div class=media><div class=img></div><div class=text>Stacked</div></div></div></div>
+    <figcaption>A container 120 wide: the image above the text, which is 120 wide.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Descendants, not the container</h2>
+  <p>The container and its child each have a rule in <code>@container (width > 0px)</code>; no container is outside
+  it.</p>
+  <figure>
+    <div class=pr-stage style="padding: 10px; width: 180px"><div class=q id=self style="width: auto; padding: 10px"><div class=t>child</div></div></div>
+    <figcaption>The child blue; the container, with no container of its own to query, stays clear around it.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

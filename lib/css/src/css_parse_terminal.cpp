@@ -628,7 +628,7 @@ bool featureDeclaration(const CssMatcher* m, CssValueDef production) {
     CssTokenStream value = cssSubStream(ts, span);
     CssValueSpan matched;
     if (descriptor == PrCssDescriptor_None || kCssDescriptorFeature[descriptor] != production || span.count == 0 ||
-            !cssParseDescriptorValue(descriptor, &value, pool, m->match, &matched)) {
+            !cssParseDescriptorValue(descriptor, CssValueOwner_Element, &value, pool, m->match, &matched)) {
         pool->values.count = values;
         pool->text.count = text;
         return false;
@@ -1547,6 +1547,29 @@ bool cssParseAnchoredFeature(const CssMatcher* m) {
     return containerFeature(m, CssValueDef_AnchoredFeature) || featureDeclaration(m, CssValueDef_AnchoredFeature);
 }
 
+// <mf-substitution>: in a container query, a component value that holds an arbitrary substitution function
+// (css-values-5/#arbitrary-substitution), kept as tokens. The feature's grammar checks the value once it is substituted
+// against the query container (css-conditional-5/#size-container). A media query has no element to substitute against.
+bool cssParseMfSubstitution(const CssMatcher* m) {
+    if (m->features != CssAtRule_Container)
+        return false;
+    CssTokenStream* ts = m->ts;
+    CssTokenStream run = *ts;
+    CssTokenSpan component;
+    if (!cssConsumeComponentValue(&run, &component))
+        return false;
+    uint32_t values = m->pool->values.count;
+    uint32_t text = m->pool->text.count;
+    cssValuePoolAddTokens(m->pool, ts, component);
+    if ((m->pool->values.data[values].aux & CssValueAuxFlag_Substitutes) == 0) {
+        m->pool->values.count = values;
+        m->pool->text.count = text;
+        return false;
+    }
+    ts->pos = run.pos;
+    return true;
+}
+
 // <style-feature-name>: a property that the UA supports, or a <custom-property-name>
 // (css-conditional-5/#typedef-style-feature-name).
 bool cssParseStyleFeatureName(const CssMatcher* m) {
@@ -1798,6 +1821,7 @@ bool cssParseTerminal(const CssMatcher* m, CssTerminal terminal) {
         case CssTerminal_SizeFeature:                 return cssParseSizeFeature(m);
         case CssTerminal_ScrollStateFeature:          return cssParseScrollStateFeature(m);
         case CssTerminal_AnchoredFeature:             return cssParseAnchoredFeature(m);
+        case CssTerminal_MfSubstitution:              return cssParseMfSubstitution(m);
         case CssTerminal_StyleFeatureName:            return cssParseStyleFeatureName(m);
         case CssTerminal_StyleFeatureValue:           return cssParseStyleFeatureValue(m);
         case CssTerminal_WholeValue:                  return cssParseWholeValue(m);

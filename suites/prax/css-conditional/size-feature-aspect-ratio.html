@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The aspect-ratio feature</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  .q { outline: 1px dashed #2c5a8f; outline-offset: -1px; }
+  .c { container-type: size; }
+  @container (aspect-ratio: 2 / 1) { .a { background: #4f81bd; color: white; } }
+  @container (aspect-ratio > 1) { .b { background: #4f81bd; color: white; } }
+  @container (aspect-ratio: 1) { .c1 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 6.1.5 Aspect-ratio: the aspect-ratio feature</div>
+  <h1>The aspect-ratio feature</h1>
+  <p class=pr-lede><q>The aspect-ratio container feature is defined as the ratio of the value of the width container feature to the value of the height container feature.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#aspect-ratio">CSS Conditional Rules 5 §6.1.5</a></span>
+  Each container is dashed.</p>
+</header>
+
+<section>
+  <h2>Width to height</h2>
+  <figure>
+    <div class=pr-stage><div class="q c" style="width: 200px; height: 100px"><div class="t a">(aspect-ratio: 2 / 1)</div><div class="t b">(aspect-ratio > 1)</div><div class="t c1">(aspect-ratio: 1)</div></div></div>
+    <figcaption>200 by 100: blue, blue, grey.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class="q c" style="width: 100px; height: 100px"><div class="t a">(aspect-ratio: 2 / 1)</div><div class="t b">(aspect-ratio > 1)</div><div class="t c1">(aspect-ratio: 1)</div></div></div>
+    <figcaption>100 by 100: grey, grey, blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>
