@@ -16,6 +16,7 @@ struct FontGlyphMetricTables {
     SfntTable vmtx;
     SfntTable hvar;
     SfntTable vvar;
+    SfntTable vorg;
     uint32_t horizontalCount;       // the long metrics of hmtx; the advance of the last repeats past them
     uint32_t verticalCount;         // the long metrics of vmtx, or 0 if the face has no vertical metrics
 
@@ -42,6 +43,10 @@ void fontGlyphMetricsHorizontal(const FontGlyphMetricTables& tables, SfntCoords 
 // advance by whole units.
 void fontGlyphMetricsVertical(const FontGlyphMetricTables& tables, SfntCoords coords, uint32_t glyph, int32_t yMax,
     int32_t* advance, int32_t* tsb);
+
+// Gets the height of the glyph's vertical origin from VORG, which VVAR's delta moves by whole units. Returns false for
+// a face without the table, whose origins lie above the tops of its glyphs by their top side bearings.
+bool fontGlyphMetricsOrigin(const FontGlyphMetricTables& tables, SfntCoords coords, uint32_t glyph, int32_t* y);
 
 } // namespace pr_impl
 

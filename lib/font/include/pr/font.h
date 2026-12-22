@@ -148,6 +148,15 @@ uint64_t prFontId(const PrFont* font);
 PrByteView prFontData(const PrFont* font);
 uint32_t prFontIndex(const PrFont* font);
 
+// Returns the bytes of the table `tag` (PR_FONT_TAG) of the font, or an empty view if it has none. They are bytes of
+// prFontData, unchecked beyond their extent.
+PrByteView prFontTable(const PrFont* font, uint32_t tag);
+
+// Returns the delta, in font units, that an ItemVariationStore gives for an outer and an inner index at the font's
+// design point. `store` starts at the store and is bytes of one of the font's tables, such as GDEF. Returns zero at the
+// default instance, and for an index that the store does not hold.
+float prFontVariationDelta(const PrFont* font, PrByteView store, uint16_t outer, uint16_t inner);
+
 // Returns the family and style names from the name table of the font. The typographic names are preferred if the table
 // has them.
 PrRawString prFontFamilyName(const PrFont* font);

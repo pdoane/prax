@@ -26,6 +26,11 @@ pr_dependency(test_font_Ahem
     URL_HASH SHA256=b719ecb31c5b21fc573c03f6421c74ac63c271a5a3ff841e34f9705fb94b8448
     DOWNLOAD_NO_EXTRACT ON
     DOWNLOAD_NAME Ahem.ttf)
+pr_dependency(test_font_avar2_kern
+    URL ${_pr_test_wpt}/css/css-fonts/resources/avar2_kern_test.ttf
+    URL_HASH SHA256=e1912c5d1ea800ae629aeb132f71b4c0b31bdda604348f2a0d9ab9affaa73e82
+    DOWNLOAD_NO_EXTRACT ON
+    DOWNLOAD_NAME avar2_kern_test.ttf)
 pr_dependency(test_font_BungeeSpice
     URL ${_pr_test_ofl}/bungeespice/BungeeSpice-Regular.ttf
     URL_HASH SHA256=ccf8e3f7eb1ac87ed217097332856f9007484362a00ae3b42a03c6ef851158d0
@@ -145,6 +150,7 @@ pr_dependency(test_font_NotoSansCJKkrRegularsubset
 set(PR_TEST_FONTS
     "test_font_AD/AD.woff"
     "test_font_Ahem/Ahem.ttf"
+    "test_font_avar2_kern/avar2_kern_test.ttf"
     "font_ArimoItalic/Arimo-Italic.ttf"
     "font_ArimoRegular/Arimo-Regular.ttf"
     "test_font_available002/available-002.woff2"

@@ -440,22 +440,17 @@ float sfntVariationDelta(SfntTable store, uint16_t outer, uint16_t inner, SfntCo
 }
 
 void sfntDeltaSetIndex(SfntTable map, uint32_t index, uint16_t* outer, uint16_t* inner) {
-    if (map.size == 0) {
+    uint8_t format = map.uint8At(0);
+    uint8_t entryFormat = map.uint8At(1);
+    uint32_t count = format == 0 ? map.uint16At(2) : map.uint32At(2);
+    if (count == 0) {
         *outer = 0;
         *inner = uint16_t(index);
         return;
     }
-    uint8_t format = map.uint8At(0);
-    uint8_t entryFormat = map.uint8At(1);
-    uint32_t count = format == 0 ? map.uint16At(2) : map.uint32At(2);
     uint32_t start = format == 0 ? 4 : 6;
     uint32_t entrySize = uint32_t((entryFormat >> 4) & 3) + 1;
     uint32_t innerBits = uint32_t(entryFormat & 0xf) + 1;
-    if (count == 0) {
-        *outer = 0;
-        *inner = 0;
-        return;
-    }
     if (index >= count)
         index = count - 1;
     uint32_t at = start + index * entrySize;
@@ -553,6 +548,25 @@ void sfntNormalize(const Sfnt& sfnt, const float* design, uint32_t count, float*
         }
         out[i] = roundF2dot14(value);
     }
+    if (avar.uint16At(0) != 2)
+        return;
+    // Version 2 then moves each axis by a delta that varies with where the segments put all of the axes.
+    uint32_t mapOffset = avar.uint32At(at);
+    uint32_t storeOffset = avar.uint32At(at + 4);
+    if (storeOffset == 0)
+        return;
+    SfntTable map = mapOffset != 0 ? avar.from(mapOffset) : SfntTable{};
+    SfntTable store = avar.from(storeOffset);
+    RawArray<float> mapped;
+    mapped.append(out, count);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint16_t outer = 0;
+        uint16_t inner = 0;
+        sfntDeltaSetIndex(map, i, &outer, &inner);
+        float value = mapped.data[i] + sfntVariationDelta(store, outer, inner, SfntCoords{mapped.data, count}) / 16384;
+        out[i] = roundF2dot14(value < -1 ? -1 : value > 1 ? 1 : value);
+    }
+    mapped.reset();
 }
 
 float sfntMetricDelta(const Sfnt& sfnt, uint32_t tag, SfntCoords coords) {

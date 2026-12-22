@@ -63,7 +63,7 @@ struct SfntCoords {
 float sfntVariationDelta(SfntTable store, uint16_t outer, uint16_t inner, SfntCoords coords);
 
 // Gets the outer and inner indices that a DeltaSetIndexMap gives `index`. An index past the end of the map takes its
-// last entry. Without a map (an empty table), the outer index is 0 and the inner index is `index`.
+// last entry. Without a map, or with one of no entries, the outer index is 0 and the inner index is `index`.
 void sfntDeltaSetIndex(SfntTable map, uint32_t index, uint16_t* outer, uint16_t* inner);
 
 // Writes to `out` the scalar at the coordinates of each region that the ItemVariationData `outer` of the store lists,
