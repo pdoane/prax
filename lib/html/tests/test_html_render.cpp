@@ -466,8 +466,26 @@ PrCssAnimation* animate(Page& page, PrDomElement* target, const char* name, cons
     const PrCssKeyframeProperty from[] = {{name, start}};
     const PrCssKeyframeProperty to[] = {{name, end}};
     const PrCssKeyframe frames[] = {
-        {kPrF64Nan, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, from, 1},
-        {kPrF64Nan, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, to, 1},
+        {
+            .offset = kPrF64Nan,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = from,
+            .propertyCount = 1,
+        },
+        {
+            .offset = kPrF64Nan,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = to,
+            .propertyCount = 1,
+        },
     };
     PrCssEffectTiming timing = prCssEffectTimingDefault();
     timing.duration = duration;
@@ -5014,7 +5032,7 @@ TEST_CASE("a transition repaints, relayouts or composites as its property says, 
     CHECK(track.node == page.node("fade"));
     float opacity = 0;
     PrMatrix4 matrix = prMatrix4Identity();
-    REQUIRE(prLayoutTrackSample(&track, 2500, PrVec2{0, 0}, &opacity, &matrix));
+    REQUIRE(prLayoutTrackSample(&track, 2500, false, PrVec2{0, 0}, &opacity, &matrix));
     CHECK(double(opacity) == doctest::Approx(0.5));
     // A script reads the value that the compositor shows.
     PrCssDeclarationName name = prCssDeclarationNameFromProperty(PrCssProperty_Opacity);
@@ -5028,7 +5046,7 @@ TEST_CASE("a transition repaints, relayouts or composites as its property says, 
     prDomElementSetAttribute(byId(page, "fade"), "class", "");
     frame(page, 2500);
     REQUIRE(prCssPresentationTracks(page.presentation, &track, 1) == 1);
-    REQUIRE(prLayoutTrackSample(&track, 2750, PrVec2{0, 0}, &opacity, &matrix));
+    REQUIRE(prLayoutTrackSample(&track, 2750, false, PrVec2{0, 0}, &opacity, &matrix));
     CHECK(double(opacity) == doctest::Approx(0.65));
     // Once it ends, the box is no longer a layer.
     frame(page, 4000);
@@ -5098,8 +5116,26 @@ TEST_CASE("keyframes are refused out of order, and those without offsets are spa
     Page page("<div id=a></div>");
     const PrCssKeyframeProperty width[] = {{"width", "10px"}};
     PrCssKeyframe frames[] = {
-        {0.5, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, width, 1},
-        {0.25, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, width, 1},
+        {
+            .offset = 0.5,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = width,
+            .propertyCount = 1,
+        },
+        {
+            .offset = 0.25,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = width,
+            .propertyCount = 1,
+        },
     };
     PrCssEffectTiming timing = prCssEffectTimingDefault();
     PrCssKeyframeEffect* effect = nullptr;
@@ -5115,35 +5151,79 @@ TEST_CASE("keyframes are refused out of order, and those without offsets are spa
 
     // The first keyframe is at 0 unless it says otherwise, and the last at 1, with those between spaced evenly.
     PrCssKeyframe spaced[] = {
-        {kPrF64Nan, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, width, 1},
-        {kPrF64Nan, kPrF64Nan, "ease-in", PrCssComposite_Add, width, 1},
-        {kPrF64Nan, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, width, 1},
-        {0.9, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, width, 1},
-        {kPrF64Nan, kPrF64Nan, PrStringView{}, PrCssComposite_Auto, width, 1},
+        {
+            .offset = kPrF64Nan,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = width,
+            .propertyCount = 1,
+        },
+        {
+            .offset = kPrF64Nan,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = "ease-in",
+            .composite = PrCssComposite_Add,
+            .properties = width,
+            .propertyCount = 1,
+        },
+        {
+            .offset = kPrF64Nan,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = width,
+            .propertyCount = 1,
+        },
+        {
+            .offset = 0.9,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = width,
+            .propertyCount = 1,
+        },
+        {
+            .offset = kPrF64Nan,
+            .computedOffset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
+            .easing = PrStringView{},
+            .composite = PrCssComposite_Auto,
+            .properties = width,
+            .propertyCount = 1,
+        },
     };
     REQUIRE(prCssKeyframeEffectCreate(page.document, byId(page, "a"), "::before", spaced, 5, &timing, &effect) ==
         PrStatus_Ok);
     CHECK(prCssKeyframeEffectPseudoElement(effect) == "::before");
-    PrCssComputedKeyframe read[5] = {};
-    REQUIRE(prCssKeyframeEffectKeyframes(effect, read, 5) == 5);
+    PrCssKeyframeList* read = prCssKeyframeListCreate();
+    prCssKeyframeEffectKeyframes(effect, read);
+    REQUIRE(prCssKeyframeListCount(read) == 5);
     const double offsets[] = {0, 0.3, 0.6, 0.9, 1};
     for (uint32_t i = 0; i < 5; ++i) {
         CAPTURE(i);
-        CHECK(read[i].computedOffset == doctest::Approx(offsets[i]));
-        CHECK(read[i].propertyCount == 1);
+        CHECK(prCssKeyframeListFrame(read, i).computedOffset == doctest::Approx(offsets[i]));
+        CHECK(prCssKeyframeListFrame(read, i).propertyCount == 1);
     }
-    CHECK(prF64IsNan(read[1].offset));
-    CHECK(prRawStringView(&read[1].easing) == "ease-in");
-    CHECK(read[1].composite == PrCssComposite_Add);
-    for (PrCssComputedKeyframe& frame : read)
-        prRawStringReset(&frame.easing);
-    PrRawString name = prRawStringNull();
-    PrRawString value = prRawStringNull();
-    REQUIRE(prCssKeyframeEffectKeyframeProperty(effect, 2, 0, &name, &value));
-    CHECK(prRawStringView(&name) == "width");
-    CHECK(prRawStringView(&value) == "10px");
-    prRawStringReset(&name);
-    prRawStringReset(&value);
+    PrCssComputedKeyframe second = prCssKeyframeListFrame(read, 1);
+    CHECK(prF64IsNan(second.offset));
+    CHECK(second.easing == "ease-in");
+    CHECK(second.composite == PrCssComposite_Add);
+    PrStringView name = {};
+    PrStringView value = {};
+    prCssKeyframeListProperty(read, 2, 0, &name, &value);
+    CHECK(name == "width");
+    CHECK(value == "10px");
+    prCssKeyframeListDestroy(read);
     prCssKeyframeEffectRelease(effect);
 }
 
@@ -6238,8 +6318,34 @@ TEST_CASE("a composited transform keeps the individual transforms before it") {
     REQUIRE(prCssPresentationTracks(page.presentation, &track, 1) == 1);
     float opacity = 1;
     PrMatrix4 matrix = prMatrix4Identity();
-    REQUIRE(prLayoutTrackSample(&track, 500, PrVec2{100, 50}, &opacity, &matrix));
+    REQUIRE(prLayoutTrackSample(&track, 500, false, PrVec2{100, 50}, &opacity, &matrix));
     CHECK(double(matrix.m[0][3]) == doctest::Approx(35));
+}
+
+TEST_CASE("a composited animation on a view timeline is a track on its scroll, which starts at its range once ready") {
+    Page page("<style>#s { height: 100px; overflow: auto } #s > div { height: 200px } #s > #t { height: 50px; "
+        "animation: fade linear; animation-timeline: view(); animation-range: contain }"
+        "@keyframes fade { from { opacity: 0 } to { opacity: 1 } }</style>"
+        "<div id=s><div></div><div id=t></div><div></div></div>");
+    frame(page, 0);
+    // The animation is still to be made ready, as the timeline was inactive until the frame laid it out. Its track
+    // starts where its play will once the next frame renders it: at the start of its range, contain, which is a third
+    // of the way through cover.
+    prCssPresentationSetTime(page.presentation, 16);
+    PrLayoutTrack track{};
+    REQUIRE(prCssPresentationTracks(page.presentation, &track, 1) == 1);
+    CHECK(track.scrolled);
+    CHECK(track.scroll.container != kPrLayoutNodeNone);
+    CHECK(track.scroll.vertical);
+    CHECK_FALSE(track.scroll.flipped);
+    // Cover runs from the subject's top at the scrollport's bottom, 100px, to its bottom at the top, 250px.
+    CHECK(track.scroll.start == doctest::Approx(100));
+    CHECK(track.scroll.end == doctest::Approx(250));
+    CHECK(track.scroll.limit == doctest::Approx(350));
+    CHECK(track.playback.startTime == doctest::Approx(100.0 / 3));
+    CHECK(prF64IsNan(track.playback.holdTime));
+    // The effect fills the contain range, a third of cover.
+    CHECK(track.timing.duration == doctest::Approx(100.0 / 3));
 }
 
 TEST_CASE("transitions and animations fire their events at the rendering updates where their phases change") {

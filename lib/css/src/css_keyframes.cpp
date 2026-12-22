@@ -1,6 +1,8 @@
 // Keyframes: the values that a keyframe effect moves through, whether a @keyframes rule gives them or a script does.
 //
 // css-animations-1 - https://drafts.csswg.org/css-animations-1/
+// css-animations-2 - https://drafts.csswg.org/css-animations-2/
+// scroll-animations-1 - https://drafts.csswg.org/scroll-animations-1/
 // web-animations-1 - https://drafts.csswg.org/web-animations-1/
 
 #include "css/src/css_keyframes.h"
@@ -10,6 +12,8 @@
 #include "pr/text_buffer.h"
 
 #include "css/src/css_parse.h"
+#include "css/src/css_shorthand.h"
+#include "css/src/css_syntax.h"
 
 namespace pr_impl {
 
@@ -29,6 +33,15 @@ CssKeyframes* newKeyframes() {
     CssKeyframes* keyframes = allocZeroed<CssKeyframes>();
     keyframes->references = 1;
     return keyframes;
+}
+
+// Returns true if the keyframe of a @keyframes rule is at `offset`, or the timeline offset `range` and `offset` if
+// `range` is not normal, with the easing `easing` and the composite operation `composite`. `offset` is a timeline
+// offset's percentage.
+bool sameGroup(const CssKeyframeRecord& frame, PrCssKeyword range, double offset, CssValueRun easing,
+        PrCssComposite composite) {
+    bool at = frame.range == range && (range == PrCssKeyword_Normal ? frame.offset == offset : frame.rangeOffset == offset);
+    return at && frame.composite == composite && cssValueRunEquals(cssValueListRun(&frame.easing), easing);
 }
 
 } // namespace
@@ -54,27 +67,49 @@ CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base, co
         const CssDeclarationBlock* block = &frame->style;
         CssValueRun easing = declared(block, PrCssProperty_AnimationTimingFunction);
         CssValueRun composite = declared(block, PrCssProperty_AnimationComposition);
-        // The selectors are the percentages and keywords anywhere in the prelude's productions.
+        PrCssComposite operation = composite.count != 0 ? cssCompositeFromValue(composite) : PrCssComposite_Auto;
+        // The selectors are the percentages and keywords anywhere in the prelude's productions. A range name and the
+        // percentage after it are one timeline offset.
         CssValueRun offsets = cssValueListRun(&frame->prelude);
+        PrCssKeyword range = PrCssKeyword_Normal;
         for (uint32_t i = 0; i < offsets.count; ++i) {
             const CssValueNode* offset = &offsets.values[i];
             double at = -1;
-            if (offset->kind == PrCssValueKind_Percentage)
-                at = offset->number / 100;
-            else if (cssValueIsKeyword(offset, PrCssKeyword_From))
-                at = 0;
-            else if (cssValueIsKeyword(offset, PrCssKeyword_To))
-                at = 1;
-            if (!(at >= 0 && at <= 1))
+            PrCssKeyword named = PrCssKeyword_Normal;
+            if (offset->kind == PrCssValueKind_Keyword) {
+                PrCssKeyword keyword = cssValueKeyword(offset);
+                at = keyword == PrCssKeyword_From ? 0 : keyword == PrCssKeyword_To ? 1 : -1;
+                range = at < 0 ? keyword : PrCssKeyword_Normal;
+            } else if (offset->kind == PrCssValueKind_Percentage) {
+                named = range;
+                at = named == PrCssKeyword_Normal ? offset->number / 100 : offset->number;
+                range = PrCssKeyword_Normal;
+            }
+            if (named == PrCssKeyword_Normal && !(at >= 0 && at <= 1))
                 continue;
+            // A keyframe rule with the same selector, easing and composite operation as an earlier one adds its block
+            // to that keyframe, which moves to the later rule's place.
+            uint32_t group = 0;
+            while (group < keyframes->frames.count &&
+                    !sameGroup(keyframes->frames.data[group], named, at, easing, operation))
+                ++group;
+            cssRuleDataRetain(const_cast<CssRuleData*>(frame));
+            if (group != keyframes->frames.count) {
+                CssKeyframeRecord merged = keyframes->frames.data[group];
+                merged.later.push(frame);
+                keyframes->frames.erase(group);
+                keyframes->frames.push(merged);
+                continue;
+            }
             CssKeyframeRecord& made = keyframes->frames.emplace();
             made = CssKeyframeRecord{};
-            made.offset = at;
-            made.computedOffset = at;
+            made.offset = named == PrCssKeyword_Normal ? at : kPrF64Nan;
+            made.computedOffset = made.offset;
+            made.range = named;
+            made.rangeOffset = named == PrCssKeyword_Normal ? 0 : at;
             made.style = block;
             made.easing = easing.count != 0 ? cssValueListCopy(easing) : CssValueList{};
-            made.composite = composite.count != 0 ? cssCompositeFromValue(composite) : PrCssComposite_Auto;
-            cssRuleDataRetain(const_cast<CssRuleData*>(frame));
+            made.composite = operation;
             made.rule = frame;
         }
     }
@@ -84,11 +119,11 @@ CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base, co
 CssKeyframesError cssKeyframesFromInput(const CssKeyframeInput* inputs, uint32_t count,
         CssKeyframes* PR_NULLABLE* PR_NONNULL out) {
     *out = nullptr;
-    // The given offsets are each in [0, 1], and in order.
+    // The given offsets are each in [0, 1], and in order. Timeline offsets are in any order.
     double last = 0;
     for (uint32_t i = 0; i < count; ++i) {
         double offset = inputs[i].offset;
-        if (prF64IsNan(offset))
+        if (prF64IsNan(offset) || inputs[i].range != PrCssKeyword_Normal)
             continue;
         if (!(offset >= 0 && offset <= 1) || offset < last)
             return CssKeyframesError_Offset;
@@ -99,7 +134,10 @@ CssKeyframesError cssKeyframesFromInput(const CssKeyframeInput* inputs, uint32_t
         const CssKeyframeInput& input = inputs[i];
         CssKeyframeRecord& made = keyframes->frames.emplace();
         made = CssKeyframeRecord{};
-        made.offset = input.offset;
+        bool timeline = input.range != PrCssKeyword_Normal;
+        made.offset = timeline ? kPrF64Nan : input.offset;
+        made.range = input.range;
+        made.rangeOffset = timeline ? input.rangeOffset : 0;
         made.composite = input.composite;
         if (input.easing.data != nullptr && !cssParseEasing(input.easing, &made.easing)) {
             cssKeyframesRelease(keyframes);
@@ -124,24 +162,35 @@ CssKeyframesError cssKeyframesFromInput(const CssKeyframeInput* inputs, uint32_t
         keyframes->frames.data[i].style = &keyframes->frames.data[i].owned;
 
     // web-animations-1/#compute-missing-keyframe-offsets: the first keyframe is at 0 and the last at 1 unless they say
-    // otherwise, and the keyframes between two with offsets are spaced evenly between them.
-    CssKeyframeRecord* frames = keyframes->frames.data;
-    for (uint32_t i = 0; i < count; ++i)
-        frames[i].computedOffset = !prF64IsNan(inputs[i].computedOffset) ? inputs[i].computedOffset : frames[i].offset;
-    if (count > 1 && prF64IsNan(frames[0].computedOffset))
-        frames[0].computedOffset = 0;
-    if (count > 0 && prF64IsNan(frames[count - 1].computedOffset))
-        frames[count - 1].computedOffset = 1;
-    uint32_t previous = 0;
-    for (uint32_t i = 1; i < count; ++i) {
-        if (prF64IsNan(frames[i].computedOffset))
+    // otherwise, and the keyframes between two with offsets are spaced evenly between them. The keyframes with timeline
+    // offsets take no part (web-animations-2/#keyframe-offset-type), and keep NaN until their animation resolves them.
+    RawArray<CssKeyframeRecord*> spaced;
+    for (uint32_t i = 0; i < count; ++i) {
+        CssKeyframeRecord& frame = keyframes->frames.data[i];
+        if (frame.range != PrCssKeyword_Normal) {
+            frame.computedOffset = kPrF64Nan;
             continue;
-        double from = frames[previous].computedOffset;
-        double to = frames[i].computedOffset;
+        }
+        frame.computedOffset = !prF64IsNan(inputs[i].computedOffset) ? inputs[i].computedOffset : frame.offset;
+        spaced.push(&frame);
+    }
+    CssKeyframeRecord** frames = spaced.data;
+    uint32_t n = spaced.count;
+    if (n > 1 && prF64IsNan(frames[0]->computedOffset))
+        frames[0]->computedOffset = 0;
+    if (n > 0 && prF64IsNan(frames[n - 1]->computedOffset))
+        frames[n - 1]->computedOffset = 1;
+    uint32_t previous = 0;
+    for (uint32_t i = 1; i < n; ++i) {
+        if (prF64IsNan(frames[i]->computedOffset))
+            continue;
+        double from = frames[previous]->computedOffset;
+        double to = frames[i]->computedOffset;
         for (uint32_t k = previous + 1; k < i; ++k)
-            frames[k].computedOffset = from + (to - from) * double(k - previous) / double(i - previous);
+            frames[k]->computedOffset = from + (to - from) * double(k - previous) / double(i - previous);
         previous = i;
     }
+    spaced.reset();
     *out = keyframes;
     return CssKeyframesError_None;
 }
@@ -163,22 +212,116 @@ void cssKeyframesRelease(CssKeyframes* PR_NULLABLE keyframes) {
         }
         frame.given.reset();
         cssRuleDataRelease(const_cast<CssRuleData*>(frame.rule));
+        for (uint32_t k = 0; k < frame.later.count; ++k)
+            cssRuleDataRelease(const_cast<CssRuleData*>(frame.later.data[k]));
+        frame.later.reset();
     }
     keyframes->frames.reset();
     prRawStringReset(&keyframes->base);
     prMemoryFree(keyframes);
 }
 
-bool cssKeyframesDeclare(const CssKeyframes* keyframes, PrCssProperty property) {
-    for (uint32_t i = 0; i < keyframes->frames.count; ++i) {
-        const CssDeclarationBlock* block = keyframes->frames.data[i].style;
+uint32_t cssKeyframeBlockCount(const CssKeyframeRecord& frame) {
+    return 1 + frame.later.count;
+}
+
+const CssDeclarationBlock* cssKeyframeBlock(const CssKeyframeRecord& frame, uint32_t index) {
+    return index == 0 ? frame.style : &frame.later.data[index - 1]->style;
+}
+
+bool cssKeyframeOverridden(const CssKeyframeRecord& frame, uint32_t index, PrCssProperty property, PrStringView name) {
+    for (uint32_t b = index + 1; b < cssKeyframeBlockCount(frame); ++b) {
+        const CssDeclarationBlock* block = cssKeyframeBlock(frame, b);
         const CssDeclaration* declarations = cssDeclarations(block);
         for (uint32_t d = 0; d < block->count; ++d) {
-            if (declarations[d].property == property)
+            const CssDeclaration& declaration = declarations[d];
+            if (declaration.important || declaration.descriptor != PrCssDescriptor_None)
+                continue;
+            if (property == PrCssProperty_Count) {
+                if (declaration.property == PrCssProperty_Count && cssDeclarationName(block, &declaration) == name)
+                    return true;
+                continue;
+            }
+            if (declaration.property == property)
                 return true;
+            if (declaration.property >= PrCssProperty_Count)
+                continue;
+            CssPropertyList longhands = cssPropertyLonghands(declaration.property);
+            for (uint32_t l = 0; l < longhands.count; ++l) {
+                if (longhands.data[l] == property)
+                    return true;
+            }
         }
     }
     return false;
+}
+
+bool cssKeyframesDeclare(const CssKeyframes* keyframes, PrCssProperty property) {
+    for (uint32_t i = 0; i < keyframes->frames.count; ++i) {
+        const CssKeyframeRecord& frame = keyframes->frames.data[i];
+        for (uint32_t b = 0; b < cssKeyframeBlockCount(frame); ++b) {
+            const CssDeclarationBlock* block = cssKeyframeBlock(frame, b);
+            const CssDeclaration* declarations = cssDeclarations(block);
+            for (uint32_t d = 0; d < block->count; ++d) {
+                if (declarations[d].property == property)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool cssKeyframesHaveRanges(const CssKeyframes* keyframes) {
+    for (uint32_t i = 0; i < keyframes->frames.count; ++i) {
+        if (keyframes->frames.data[i].range != PrCssKeyword_Normal)
+            return true;
+    }
+    return false;
+}
+
+bool cssIsTimelineRangeName(PrCssKeyword keyword) {
+    switch (keyword) {
+        case PrCssKeyword_Cover:
+        case PrCssKeyword_Contain:
+        case PrCssKeyword_Entry:
+        case PrCssKeyword_Exit:
+        case PrCssKeyword_EntryCrossing:
+        case PrCssKeyword_ExitCrossing:
+        case PrCssKeyword_Scroll:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool cssParseTimelineOffset(PrStringView text, PrCssKeyword* range, double* percent) {
+    // A timeline offset is the form of a <keyframe-selector> with a range name and a percentage.
+    CssTokenScratch scratch{};
+    CssTokenArray tokens{};
+    cssTokenize(&tokens, &scratch, text);
+    CssTokenStream all = cssStream(&tokens);
+    CssTokenStream ts = cssSubStream(&all, cssStreamTrimmed(&all));
+    CssParseContext context{nullptr};
+    CssValuePool pool{};
+    CssMatchState state{};
+    CssValueSpan span{};
+    bool found = false;
+    if (cssParseProduction(CssValueDef_KeyframeSelector, &ts, &context, &pool, &state, &span)) {
+        CssValueRun run = cssValuePoolRun(&pool, span);
+        *range = PrCssKeyword_Normal;
+        for (uint32_t i = 0; i < run.count; ++i) {
+            if (run.values[i].kind == PrCssValueKind_Keyword)
+                *range = cssValueKeyword(&run.values[i]);
+            else if (run.values[i].kind == PrCssValueKind_Percentage)
+                *percent = run.values[i].number;
+        }
+        found = cssIsTimelineRangeName(*range) && prF64IsFinite(*percent);
+    }
+    cssMatchStateReset(&state);
+    cssValuePoolReset(&pool);
+    cssTokenArrayReset(&tokens);
+    cssTokenScratchReset(&scratch);
+    return found;
 }
 
 bool cssParseEasing(PrStringView text, CssValueList* out) {

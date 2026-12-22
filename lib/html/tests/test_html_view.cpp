@@ -4543,6 +4543,21 @@ TEST_CASE("a point of a frame's viewport maps to the view's viewport through the
     CHECK(at.y == 12.0f);
 }
 
+TEST_CASE("a scroll-driven animation draws its timeline's start in the first frame, before its container scrolls") {
+    // A bar that scroll() scales across from nothing, at the top of a scroll container whose content scrolls.
+    Viewed page("<style>body { margin: 0 } #s { width: 40px; height: 40px; overflow: hidden }"
+        "@keyframes grow { from { scale: 0 1 } to { scale: 1 1 } } #c { height: 100px }"
+        "#b { height: 10px; transform-origin: left; background: rgb(255, 0, 0); animation: grow linear both;"
+        " animation-timeline: scroll() }</style><div id=s><div id=b></div><div id=c></div></div>");
+    PrDrawList* list = prDrawListCreate();
+    prHtmlViewFlush(page.view);
+    prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
+    Array<uint8_t> drawn = presentation(list);
+    prDrawListRelease(list);
+    // At a scroll offset of zero the timeline is at 0%, which scales the bar to nothing.
+    CHECK(redAt(drawn, 20, 5) == 0);
+}
+
 TEST_CASE("an iframe's document prefers the iframe's color scheme, and paints an opaque canvas where its own differs") {
     Viewed page("<style>body { margin: 0 } iframe { display: block; border: 0; width: 40px; height: 12px; margin-bottom: "
         "1px }</style><iframe style='color-scheme: light' srcdoc=\"<html style='color-scheme: dark'>\"></iframe>"
@@ -4591,6 +4606,90 @@ TEST_CASE("a compositor's frame shows the composited animations at the time of i
     Array<uint8_t> half = paintAt(500);
     CHECK(redAt(half, 5, 10) == 0);
     CHECK(redAt(half, 25, 10) == 255);
+}
+
+TEST_CASE("a compositor's frame shows a scroll-driven animation at the offset that it scrolled to, with no update") {
+    // The document's time origin is past zero, which a scroll's timeline does not count from.
+    Viewed page("<p>");
+    page.now = 5000;
+    REQUIRE(prHtmlPageLoad(page.page, "<style>body { margin: 0 } div { height: 1040px }"
+        "@keyframes fade { from { opacity: 1 } to { opacity: 0 } }"
+        "#m { position: fixed; top: 0; margin: 0; width: 20px; height: 20px; background: rgb(255, 0, 0); animation: fade linear; "
+        "animation-timeline: scroll(root) }</style><div></div><p id=m></p>", "about:blank", nullptr) == PrStatus_Ok);
+    prHtmlViewSetViewport(page.view, PrVec2{40, 40});
+    // The rendering updates find the timeline active and make the animation ready.
+    while (page.now < 5100 && page.runNextTask()) {
+    }
+    page.frame();
+    auto paint = [&] {
+        PrDrawList* list = prDrawListCreate();
+        prHtmlViewFlush(page.view);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
+        Array<uint8_t> drawn = presentation(list);
+        prDrawListRelease(list);
+        return drawn;
+    };
+    CHECK(redAt(paint(), 5, 10) == 255);
+    REQUIRE(prCssPresentationTracks(prHtmlPagePresentation(page.page), nullptr, 0) == 1);
+    // The compositor scrolls halfway through the 1000px of the root's range, and its next frame shows the box half
+    // faded, though the document has not updated.
+    prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 500}));
+    uint8_t half = redAt(paint(), 5, 10);
+    CHECK(half > 120);
+    CHECK(half < 136);
+    prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 500}));
+    CHECK(redAt(paint(), 5, 10) == 0);
+    // The track moves only as the root scrolls, so the compositor wants no frame for it as the clock runs.
+    page.now += 100;
+    CHECK_FALSE(prLayoutCompositorWantsFrame(page.compositor));
+}
+
+TEST_CASE("a scroll-driven animation that the document finished plays again on the compositor as it scrolls back") {
+    Viewed page("<p>");
+    REQUIRE(prHtmlPageLoad(page.page, "<style>body { margin: 0 } div { height: 1040px }"
+        "@keyframes fade { from { opacity: 1 } to { opacity: 0 } }"
+        "p { position: fixed; top: 0; margin: 0; width: 10px; height: 20px; background: rgb(255, 0, 0); "
+        "animation: fade linear; animation-timeline: scroll(root); animation-range: 0% 50% }"
+        "#m { left: 0 } #f { left: 10px; animation-fill-mode: forwards }</style><div></div><p id=m></p><p id=f></p>",
+        "about:blank", nullptr) == PrStatus_Ok);
+    prHtmlViewSetViewport(page.view, PrVec2{40, 40});
+    // Gives the document the compositor's offsets, and runs its rendering updates for a while.
+    auto update = [&] {
+        page.frame();
+        for (double until = page.now + 100; page.now < until && page.runNextTask();) {
+        }
+        page.frame();
+    };
+    auto paint = [&] {
+        PrDrawList* list = prDrawListCreate();
+        prHtmlViewFlush(page.view);
+        prLayoutCompositorPlay(page.compositor, 0, prAffine2Identity(), list);
+        Array<uint8_t> drawn = presentation(list);
+        prDrawListRelease(list);
+        return drawn;
+    };
+    update();
+    // Past the end of their range, at 750px of 1000px, both animations finish: #m shows its base and #f fills.
+    prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 750}));
+    update();
+    Array<uint8_t> past = paint();
+    CHECK(redAt(past, 5, 10) == 255);
+    CHECK(redAt(past, 15, 10) == 0);
+    // A change elsewhere commits the scene with #f's track.
+    prDomElementSetAttribute(page.byId("m"), "class", "changed");
+    update();
+    // Back at a quarter, halfway through their range, the compositor shows both half faded before the document updates,
+    // and so do the document's styles after it.
+    prLayoutCompositorScroll(page.compositor, 0, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, -500}));
+    uint8_t filled = redAt(paint(), 15, 10);
+    CHECK(filled > 120);
+    CHECK(filled < 136);
+    update();
+    Array<uint8_t> back = paint();
+    CHECK(redAt(back, 5, 10) > 120);
+    CHECK(redAt(back, 5, 10) < 136);
+    CHECK(redAt(back, 15, 10) > 120);
+    CHECK(redAt(back, 15, 10) < 136);
 }
 
 TEST_CASE("a compositor's frame shows a composited animation of a document whose time origin is past zero") {
@@ -5319,15 +5418,20 @@ TEST_CASE("an svg element that takes no pointer lets it through, and its content
 }
 
 TEST_CASE("a paged view prints the composited animations that a compositor shows on the screen") {
-    // #b fades halfway through its time.
+    // #a fades halfway as its scroller is halfway along, and #b halfway through its time.
     Viewed v(R"(<style>
         @page { size: 40px 40px; margin: 0 }
         html, body { margin: 0 }
         @keyframes fade { from { opacity: 1 } to { opacity: 0 } }
-        #b { width: 10px; height: 20px; background: rgb(255, 0, 0); animation: fade 1000s linear -500s paused }
-    </style><div id=b></div>)");
+        #s { overflow: hidden; width: 40px; height: 20px; scroll-timeline: --t }
+        #s div { height: 20px }
+        #a, #b { width: 10px; height: 20px; background: rgb(255, 0, 0) }
+        #a { animation: fade linear; animation-timeline: --t }
+        #b { animation: fade 1000s linear -500s paused }
+    </style><div id=s><div></div><div id=a></div><div></div></div><div id=b></div>)");
     prHtmlViewSetViewport(v.view, PrVec2{40, 40});
     v.frame();
+    prCssElementSetScrollTop(v.byId("s"), 20);
     while (v.now < 100 && v.runNextTask()) {
     }
     v.frame();
@@ -5340,9 +5444,10 @@ TEST_CASE("a paged view prints the composited animations that a compositor shows
         prDrawListRelease(list);
         return drawn;
     };
-    REQUIRE(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 1);
+    REQUIRE(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 2);
     Array<uint8_t> shown = screen();
     CHECK(half(redAt(shown, 5, 10)));
+    CHECK(half(redAt(shown, 5, 30)));
     // A printed page has no compositor: the document's styles hold the effects, and its boxes are no layers for them.
     PrLayoutPageBox initial = prLayoutPageBoxDefault();
     prHtmlViewSetPaged(v.view, &initial, 0);
@@ -5352,14 +5457,72 @@ TEST_CASE("a paged view prints the composited animations that a compositor shows
     prHtmlViewPaintPage(v.view, 0, list);
     Array<uint8_t> printed = presentation(list);
     prDrawListRelease(list);
-    // The page is white beneath it.
+    // The page is white beneath them.
     CHECK(half(printed[(10 * 40 + 5) * 4 + 1]));
-    // Back on the screen, the compositor shows it again.
+    CHECK(half(printed[(30 * 40 + 5) * 4 + 1]));
+    // Back on the screen, the compositor shows them again.
     prHtmlViewSetPaged(v.view, nullptr, 0);
     v.frame();
-    CHECK(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 1);
+    CHECK(prCssPresentationTracks(prHtmlPagePresentation(v.page), nullptr, 0) == 2);
     shown = screen();
     CHECK(half(redAt(shown, 5, 10)));
+    CHECK(half(redAt(shown, 5, 30)));
+}
+
+TEST_CASE("a frame samples the timelines that its layout made stale once, however often it lays out after") {
+    // #c grows its own scroller as the scroller passes halfway, which makes the timeline stale, and #p's width, out of
+    // the scroller's flow, shows the timeline's progress. The frame settles again once its resize observers have run,
+    // after the timeline took its time.
+    Viewed v(R"(<style>
+        body { margin: 0 }
+        @keyframes grow { from { height: 1000px } to { height: 2000px } }
+        @keyframes probe { from { width: 0 } to { width: 100px } }
+        #s { overflow: hidden; width: 100px; height: 100px; scroll-timeline: --t }
+        #c { height: 1000px; animation: grow steps(2, jump-none) both; animation-timeline: --t }
+        #p { position: absolute; top: 200px; height: 1px; animation: probe linear both; animation-timeline: --t }
+    </style><div id=s><div id=c></div><div id=p></div></div>)");
+    v.frame();
+    prCssElementSetScrollTop(v.byId("s"), 540);
+    v.frame();
+    v.frame();
+    // At 60% of 900px #c is 2000px tall, whose layout puts 540px at 540 / 1900 of the new range, where #c steps back. A
+    // second sample would take the 60% of the layout after that again.
+    CHECK(prCssElementGetBoundingClientRect(v.byId("p")).width == doctest::Approx(100.0 * 540 / 1900).epsilon(0.001));
+}
+
+TEST_CASE("a paged view's pages give the timelines that their layout made stale their times from it") {
+    // #s fills the viewport's height, which a page's area gives in print, where #s no longer scrolls and its timeline
+    // is inactive, which leaves #b as its style places it.
+    Viewed v(R"(<style>
+        @page { size: 40px 40px; margin: 0 }
+        body { margin: 0; print-color-adjust: exact }
+        @keyframes move { from { translate: 0 } to { translate: 0 20px } }
+        #s { overflow: hidden; width: 40px; height: 100vh; scroll-timeline: --t }
+        #c { height: 40px }
+        #b { position: absolute; top: 0; width: 10px; height: 10px; background: rgb(255, 0, 0); animation: move linear;
+             animation-timeline: --t }
+    </style><div id=s><div id=c></div><div id=b></div></div>)");
+    prHtmlViewSetViewport(v.view, PrVec2{40, 20});
+    v.frame();
+    prCssElementSetScrollTop(v.byId("s"), 10);
+    v.frame();
+    // On the screen the timeline is halfway, which moves #b down by 10px.
+    PrDrawList* screen = prDrawListCreate();
+    prLayoutCompositorPlay(v.compositor, 0, prAffine2Identity(), screen);
+    Array<uint8_t> shown = presentation(screen);
+    prDrawListRelease(screen);
+    CHECK(rgbAt(shown, 5, 5) != 0xff0000);
+    CHECK(rgbAt(shown, 5, 15) == 0xff0000);
+    PrLayoutPageBox initial = prLayoutPageBoxDefault();
+    initial.extent = prLayoutVecFromPx(PrVec2{40, 40});
+    prHtmlViewSetPaged(v.view, &initial, 0);
+    REQUIRE(prHtmlViewPageCount(v.view) == 1);
+    PrDrawList* list = prDrawListCreate();
+    prHtmlViewPaintPage(v.view, 0, list);
+    Array<uint8_t> printed = presentation(list);
+    prDrawListRelease(list);
+    CHECK(rgbAt(printed, 5, 5) == 0xff0000);
+    CHECK(rgbAt(printed, 5, 15) != 0xff0000);
 }
 
 TEST_CASE("a paged view lays its document out in the page boxes that its @page rules give, and paints each page") {

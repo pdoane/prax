@@ -254,11 +254,14 @@ void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutS
 // Frees the scene and releases its recordings.
 void layoutSceneDestroy(LayoutScene* scene);
 
-// Appends to `out` the effects that `tracks` give the scene's layers at `time`, one for each layer that a track sets at
-// that time, and returns the number of tracks that set a value. A transform is sampled with the extent of its layer's
-// reference box.
+// Appends to `out` the effects that `tracks` give the scene's layers at `time`, with its scroll containers at
+// `scrolls`, one for each layer that a track sets, and returns the number of tracks that set a value. A scrolled
+// track's timeline is at its container's offset, as layoutSceneScrollOffsets gives it, and a track whose container the
+// scene does not have sets nothing. A transform is sampled with the extent of its layer's reference box. `offsets` is
+// scratch that the call overwrites, which a caller that samples each frame keeps.
 uint32_t layoutSceneSampleTracks(const LayoutScene* scene, const PrLayoutTrack* PR_NULLABLE tracks, uint32_t count,
-    double time, RawArray<PrLayoutSceneEffect>& out);
+    double time, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t scrollCount, RawArray<PrLayoutVec>& offsets,
+    RawArray<PrLayoutSceneEffect>& out);
 
 // Returns the scroll container of the scene that presents `node`, or kPaintScrollNone.
 uint32_t layoutSceneNodeScroll(const LayoutScene* scene, PrLayoutNode node);

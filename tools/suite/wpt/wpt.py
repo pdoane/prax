@@ -107,7 +107,7 @@ CSS = os.path.join(WPT, "css")
 # standard that it tests, so an area is a family of specs, not a directory of WPT's.
 AREAS = {
     "accessibility": ("accname", "html-aam", "wai-aria", "core-aam"),
-    "css": ("css", "web-animations", "compat", "resize-observer"),
+    "css": ("css", "web-animations", "scroll-animations", "compat", "resize-observer"),
     "dom": ("dom", "domparsing", "selection", "shadow-dom", "uievents", "pointerevents", "input-events", "webidl",
             "intersection-observer"),
     "encoding": ("encoding",),
@@ -243,7 +243,9 @@ def url_of(path, variant=""):
     """Returns the URL at which the thread's lane's server serves the page at `path`, in the checkout or the scratch
     directory, with the variant that it runs as. A .any.js or .window.js test runs in the page that the server makes for
     it (script_suffix). A page whose name has `.https.` is served over HTTPS. A page that the server does not serve
-    loads at its file: URL."""
+    loads at its file: URL. A reftest's document keeps the query and fragment that its link gives (resolve_href)."""
+    variant = document_suffix(path) + variant
+    path = document_file(path)
     ports = LANES.lane().server.ports
     scratch = os.path.relpath(path, SCRATCH_DIRECTORY)
     checkout = os.path.relpath(path, WPT)
@@ -805,17 +807,34 @@ def kind_of(path, relative):
     return None
 
 
+def resolve_href(path, href):
+    """Returns the document that `href` names from the page at `path`: the file in the checkout that it resolves to,
+    followed by its query and fragment, which the document loads with, as wptrunner loads a reference at its URL."""
+    file = re.split(r"[?#]", href, maxsplit=1)[0]
+    base = WPT if file.startswith("/") else os.path.dirname(path)
+    return os.path.normpath(os.path.join(base, file.lstrip("/"))) + href[len(file):]
+
+
+def document_file(document):
+    """Returns the file of a document that resolve_href gives, without its query and fragment."""
+    return re.split(r"[?#]", document, maxsplit=1)[0]
+
+
+def document_suffix(document):
+    """Returns the query and fragment of a document that resolve_href gives, or the empty string."""
+    return document[len(document_file(document)):]
+
+
 def references(path):
-    """Returns the reftest's references, as (rel, path): each link whose rel is match or mismatch."""
+    """Returns the reftest's references, as (rel, document): each link whose rel is match or mismatch, by the document
+    that it names (resolve_href)."""
     found = []
     for tag in REFTEST_LINK.findall(page_text(path)):
         attributes = {m.group(1).lower(): next(g for g in m.groups()[1:] if g is not None)
                       for m in LINK_ATTRIBUTE.finditer(tag)}
         rel = attributes.get("rel", "").lower()
         if rel in ("match", "mismatch") and attributes.get("href"):
-            href = attributes["href"].split("?")[0].split("#")[0]
-            base = WPT if href.startswith("/") else os.path.dirname(path)
-            found.append((rel, os.path.normpath(os.path.join(base, href.lstrip("/")))))
+            found.append((rel, resolve_href(path, attributes["href"])))
     return found
 
 
@@ -843,9 +862,7 @@ def fuzzy_ranges(path, contents):
         parts = content.rsplit(":", 1)
         key = None
         if len(parts) == 2:
-            href = parts[0].strip().split("?")[0].split("#")[0]
-            base = WPT if href.startswith("/") else os.path.dirname(path)
-            key = os.path.normpath(os.path.join(base, href.lstrip("/")))
+            key = resolve_href(path, parts[0].strip())
         keyed[key] = corpus.fuzzy_content_ranges(parts[-1])
     return keyed
 
@@ -860,8 +877,9 @@ def renderable(path):
     """Returns true if the test and each of its references can be rendered."""
     refs = references(path)
     printed = is_print(path)
+    files = [document_file(r) for _, r in refs]
     return (bool(refs) and drawable(path, printed)
-            and all(os.path.exists(r) and drawable(r, printed) for _, r in refs))
+            and all(os.path.exists(f) and drawable(f, printed) for f in files))
 
 
 def page_ranges(path):
@@ -879,9 +897,7 @@ def page_ranges(path):
         parts = attributes.get("content", "").rsplit(":", 1)
         document = path
         if len(parts) == 2:
-            href = parts[0].strip().split("?")[0].split("#")[0]
-            base = WPT if href.startswith("/") else os.path.dirname(path)
-            document = os.path.normpath(os.path.join(base, href.lstrip("/")))
+            document = resolve_href(path, parts[0].strip())
         ranges[document] = "".join(parts[-1].split())
     return ranges
 

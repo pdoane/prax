@@ -323,7 +323,7 @@ PROSE_GRAMMARS = {
     "<age>": "child | young | old",
     "<gender>": "male | female | neutral",
     # scroll-animations-1/#typedef-timeline-range-name
-    "<timeline-range-name>": "cover | contain | entry | exit | entry-crossing | exit-crossing",
+    "<timeline-range-name>": "cover | contain | entry | exit | entry-crossing | exit-crossing | scroll",
     # css-page-3/#typedef-page-size-page-size
     "<page-size>": "a5 | a4 | a3 | b5 | b4 | jis-b5 | jis-b4 | letter | legal | ledger",
     # css-fonts-4/#typedef-font-palette-palette-identifier,
@@ -396,6 +396,9 @@ PROPERTY_AMENDMENTS = {
     # svg2-draft/painting.html#StrokeWidthProperty), which the corpus tests as invalid (svg/geometry/parsing,
     # svg/painting/parsing).
     "r": ("<length-percentage>", "<length-percentage [0,∞]>"),
+    # scroll-animations-1/#propdef-view-timeline-inset: a list of the insets that view() takes one of
+    # (ENGINE_DEFINITIONS).
+    "view-timeline-inset": ("[ [ auto | <length-percentage> ]{1,2} ]#", "<single-view-timeline-inset>#"),
     "rx": ("<length-percentage> | auto", "<length-percentage [0,∞]> | auto"),
     "ry": ("<length-percentage> | auto", "<length-percentage [0,∞]> | auto"),
     "stroke-width": ("<length-percentage> | <number>", "<number [0,∞]> | <length-percentage [0,∞]>"),
@@ -466,6 +469,13 @@ MISSING_DEFINITIONS = {
     ("css-values-5", "<boolean-expr-group>"),
     # css-anchor-position-2/#container-rule-anchored: anchored( <anchored-query> ) in @container.
     ("css-anchor-position-2", "<query-in-parens>"),
+}
+
+# Productions that no spec names, which the engine defines so that the grammars that write the same component share
+# it, with the spec that writes them. scroll-animations-1/#view-notation takes one <'view-timeline-inset'> in view(), as
+# implementations do, which is an item of the property's list.
+ENGINE_DEFINITIONS = {
+    "<single-view-timeline-inset>": ("scroll-animations-1", "[ auto | <length-percentage> ]{1,2}"),
 }
 
 # The math functions (css-values-4/#math, css-values-5/#progress, css-values-5/#random). Each can
@@ -626,6 +636,15 @@ CUSTOM_IDENT_TERMINALS = ("<custom-ident>", "<property-name>")
 
 # Grammars that a spec amends in prose, as the value definition the amendment produces.
 GRAMMAR_AMENDMENTS = {
+    # scroll-animations-1/#view-notation: one inset (ENGINE_DEFINITIONS).
+    "view()": "view( [ <axis> || <single-view-timeline-inset> ]? )",
+    # The animation shorthand takes no <single-animation-timeline>, as implementations parse it and WPT tests
+    # (scroll-animations/css/animation-shorthand.html), and leaves animation-timeline to reset-only: a timeline name
+    # would be ambiguous with the keyframes name.
+    "<single-animation>": ("<'animation-duration'> || <easing-function> || <'animation-delay-start'> || "
+                           "<single-animation-iteration-count> || <single-animation-direction> || "
+                           "<single-animation-fill-mode> || <single-animation-play-state> || "
+                           "[ none | <keyframes-name> ]"),
     # css-env-1/#env-function: env() names its variable by a <custom-ident>, with the indices of an indexed variable
     # after it, and its fallback is the rest.
     "<env-args>": "env( <custom-ident> <integer [0,∞]>* , <declaration-value>? )",
@@ -1030,7 +1049,9 @@ STYLE_GROUPS = [
             "transition-property", "transition-duration", "transition-timing-function", "transition-delay",
             "transition-behavior", "animation-name", "animation-duration", "animation-timing-function",
             "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode",
-            "animation-play-state", "animation-composition",
+            "animation-play-state", "animation-composition", "animation-timeline", "animation-range-start",
+            "animation-range-end", "scroll-timeline-name", "scroll-timeline-axis", "view-timeline-name",
+            "view-timeline-axis", "view-timeline-inset", "timeline-scope",
         ]),
     StyleGroup(
         "Generated", False, "read by the presentation: generated content, counters, appearance, selection",
@@ -1124,50 +1145,48 @@ STYLE_GROUPS = [
 # property that webref adds is placed on purpose.
 NOT_COMPUTED = {
     "-webkit-text-fill-color", "-webkit-text-stroke-color", "-webkit-text-stroke-width", "-webkit-user-select",
-    "anchor-name", "anchor-scope", "animation-delay-end", "animation-delay-start", "animation-range",
-    "animation-range-center", "animation-range-end", "animation-range-start", "animation-timeline", "animation-trigger",
-    "background-position-x", "background-position-y", "background-repeat-x", "background-repeat-y", "block-step-align",
-    "block-step-insert", "block-step-round", "block-step-size", "bookmark-label", "bookmark-level", "bookmark-state",
-    "border-bottom-clip", "border-boundary", "border-image-outset", "border-image-repeat", "border-image-slice",
-    "border-image-source", "border-image-width", "border-left-clip", "border-limit", "border-right-clip",
-    "border-shape", "border-top-clip", "box-snap", "caret-animation", "caret-shape", "column-height",
-    "column-rule-break", "column-rule-inset-cap-end", "column-rule-inset-cap-start", "column-rule-inset-junction-end",
-    "column-rule-inset-junction-start", "column-rule-visibility-items", "column-wrap", "container-name", "copy-into",
-    "corner", "corner-block-end", "corner-block-start", "corner-bottom", "corner-bottom-left", "corner-bottom-right",
-    "corner-end-end", "corner-end-start", "corner-inline-end", "corner-inline-start", "corner-left", "corner-right",
-    "corner-start-end", "corner-start-start", "corner-top", "corner-top-left", "corner-top-right", "cue-after",
-    "cue-before", "event-trigger", "event-trigger-name", "event-trigger-source", "fill-break", "fill-color",
-    "fill-image", "fill-origin", "fill-position", "fill-repeat", "fill-size", "flex-line-count", "float-defer",
-    "float-offset", "float-reference", "flow-from", "flow-into", "flow-tolerance", "footnote-display",
-    "footnote-policy", "forced-color-adjust", "frame-sizing", "hanging-punctuation", "image-animation",
-    "image-resolution", "initial-letter", "initial-letter-align", "initial-letter-wrap", "inline-sizing",
-    "interest-delay-end", "interest-delay-start", "interpolate-size", "line-break", "line-fit-edge", "line-grid",
-    "line-height-step", "line-padding", "line-snap", "link-parameters", "margin-break", "margin-trim", "marker-side",
-    "min-intrinsic-sizing", "nav-down", "nav-left", "nav-right", "nav-up", "object-view-box", "offset-anchor",
-    "offset-distance", "offset-path", "offset-position", "offset-rotate", "overlay", "pause-after", "pause-before",
-    "pointer-timeline-axis", "pointer-timeline-name", "position-anchor", "position-area", "position-try-fallbacks",
-    "position-try-order", "position-visibility", "print-color-adjust", "reading-flow", "reading-order",
-    "region-fragment", "resize", "rest-after", "rest-before", "row-rule-break", "row-rule-color",
+    "anchor-name", "anchor-scope", "animation-delay-end", "animation-delay-start", "animation-range-center",
+    "animation-trigger", "background-position-x", "background-position-y", "background-repeat-x", "background-repeat-y",
+    "block-step-align", "block-step-insert", "block-step-round", "block-step-size", "bookmark-label", "bookmark-level",
+    "bookmark-state", "border-bottom-clip", "border-boundary", "border-image-outset", "border-image-repeat",
+    "border-image-slice", "border-image-source", "border-image-width", "border-left-clip", "border-limit",
+    "border-right-clip", "border-shape", "border-top-clip", "box-snap", "caret-animation", "caret-shape",
+    "column-height", "column-rule-break", "column-rule-inset-cap-end", "column-rule-inset-cap-start",
+    "column-rule-inset-junction-end", "column-rule-inset-junction-start", "column-rule-visibility-items", "column-wrap",
+    "container-name", "copy-into", "corner", "corner-block-end", "corner-block-start", "corner-bottom",
+    "corner-bottom-left", "corner-bottom-right", "corner-end-end", "corner-end-start", "corner-inline-end",
+    "corner-inline-start", "corner-left", "corner-right", "corner-start-end", "corner-start-start", "corner-top",
+    "corner-top-left", "corner-top-right", "cue-after", "cue-before", "event-trigger", "event-trigger-name",
+    "event-trigger-source", "fill-break", "fill-color", "fill-image", "fill-origin", "fill-position", "fill-repeat",
+    "fill-size", "flex-line-count", "float-defer", "float-offset", "float-reference", "flow-from", "flow-into",
+    "flow-tolerance", "footnote-display", "footnote-policy", "forced-color-adjust", "frame-sizing",
+    "hanging-punctuation", "image-animation", "image-resolution", "initial-letter", "initial-letter-align",
+    "initial-letter-wrap", "inline-sizing", "interest-delay-end", "interest-delay-start", "interpolate-size",
+    "line-break", "line-fit-edge", "line-grid", "line-height-step", "line-padding", "line-snap", "link-parameters",
+    "margin-break", "margin-trim", "marker-side", "min-intrinsic-sizing", "nav-down", "nav-left", "nav-right", "nav-up",
+    "object-view-box", "offset-anchor", "offset-distance", "offset-path", "offset-position", "offset-rotate", "overlay",
+    "pause-after", "pause-before", "pointer-timeline-axis", "pointer-timeline-name", "position-anchor", "position-area",
+    "position-try-fallbacks", "position-try-order", "position-visibility", "print-color-adjust", "reading-flow",
+    "reading-order", "region-fragment", "resize", "rest-after", "rest-before", "row-rule-break", "row-rule-color",
     "row-rule-inset-cap-end", "row-rule-inset-cap-start", "row-rule-inset-junction-end",
     "row-rule-inset-junction-start", "row-rule-style", "row-rule-visibility-items", "row-rule-width", "ruby-align",
     "ruby-merge", "ruby-overhang", "ruby-position", "rule-overlap", "scroll-axis-lock", "scroll-initial-target",
     "scroll-marker-group", "scroll-snap-align", "scroll-snap-stop", "scroll-snap-type", "scroll-target-group",
-    "scroll-timeline-axis", "scroll-timeline-name", "shape-inside", "shape-padding", "slider-orientation",
-    "spatial-navigation-action", "spatial-navigation-contain", "spatial-navigation-function", "speak", "speak-as",
-    "stroke-align", "stroke-alignment", "stroke-break", "stroke-color", "stroke-dash-corner", "stroke-dash-justify",
-    "stroke-dashadjust", "stroke-dashcorner", "stroke-image", "stroke-origin", "stroke-position", "stroke-repeat",
-    "stroke-size", "tab-size", "text-autospace", "text-box-edge", "text-box-trim", "text-combine-upright",
-    "text-decoration-skip", "text-decoration-skip-box", "text-decoration-skip-ink", "text-decoration-skip-self",
-    "text-decoration-skip-spaces", "text-emphasis-color", "text-emphasis-position", "text-emphasis-skip",
-    "text-emphasis-style", "text-fit", "text-group-align", "text-shadow", "text-size-adjust", "text-spacing",
-    "text-spacing-trim", "timeline-scope", "timeline-trigger", "timeline-trigger-activation-range",
-    "timeline-trigger-activation-range-end", "timeline-trigger-activation-range-start", "timeline-trigger-active-range",
-    "timeline-trigger-active-range-end", "timeline-trigger-active-range-start", "timeline-trigger-name",
-    "timeline-trigger-source", "touch-action", "transform-style", "trigger-scope", "view-timeline-axis",
-    "view-timeline-inset", "view-timeline-name", "view-transition-class", "view-transition-group",
-    "view-transition-scope", "voice-balance", "voice-duration", "voice-family", "voice-pitch", "voice-range",
-    "voice-rate", "voice-stress", "voice-volume", "window-drag", "word-space-transform", "wrap-after", "wrap-before",
-    "wrap-flow", "wrap-inside", "wrap-through", "zoom",
+    "shape-inside", "shape-padding", "slider-orientation", "spatial-navigation-action", "spatial-navigation-contain",
+    "spatial-navigation-function", "speak", "speak-as", "stroke-align", "stroke-alignment", "stroke-break",
+    "stroke-color", "stroke-dash-corner", "stroke-dash-justify", "stroke-dashadjust", "stroke-dashcorner",
+    "stroke-image", "stroke-origin", "stroke-position", "stroke-repeat", "stroke-size", "tab-size", "text-autospace",
+    "text-box-edge", "text-box-trim", "text-combine-upright", "text-decoration-skip", "text-decoration-skip-box",
+    "text-decoration-skip-ink", "text-decoration-skip-self", "text-decoration-skip-spaces", "text-emphasis-color",
+    "text-emphasis-position", "text-emphasis-skip", "text-emphasis-style", "text-fit", "text-group-align",
+    "text-shadow", "text-size-adjust", "text-spacing", "text-spacing-trim", "timeline-trigger",
+    "timeline-trigger-activation-range", "timeline-trigger-activation-range-end",
+    "timeline-trigger-activation-range-start", "timeline-trigger-active-range", "timeline-trigger-active-range-end",
+    "timeline-trigger-active-range-start", "timeline-trigger-name", "timeline-trigger-source", "touch-action",
+    "transform-style", "trigger-scope", "view-transition-class", "view-transition-group", "view-transition-scope",
+    "voice-balance", "voice-duration", "voice-family", "voice-pitch", "voice-range", "voice-rate", "voice-stress",
+    "voice-volume", "window-drag", "word-space-transform", "wrap-after", "wrap-before", "wrap-flow", "wrap-inside",
+    "wrap-through", "zoom",
 }
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -1310,6 +1329,19 @@ OMISSIONS = {
     "<feature-tag-value>": [("[ <integer [0,∞]> | on | off ]?", "1 | on")],
     # motion-1/#typedef-ray-size: "If no <ray-size> is specified it defaults to closest-side."
     "ray()": [("<ray-size>?", "closest-side")],
+    # scroll-animations-1/#propdef-view-timeline-inset: "If the second value is omitted, it is set to
+    # the first."
+    "<single-view-timeline-inset>": [("[ auto | <length-percentage> ]{1,2}", [0])],
+    # scroll-animations-1/#propdef-animation-range-start: "If the <length-percentage> is omitted, it
+    # defaults to 0%", and the end's defaults to 100% (scroll-animations-1/#propdef-animation-range-end).
+    "animation-range-start": [("<length-percentage>?", "0%")],
+    "animation-range-end": [("<length-percentage>?", "100%")],
+    # scroll-animations-1/#scroll-notation: the <scroller> "If unspecified, defaults to nearest",
+    # and the <axis> "If unspecified, defaults to block".
+    "scroll()": [("<scroller>", "nearest"), ("<axis>", "block")],
+    # scroll-animations-1/#view-notation: the <axis> defaults to block, and the inset to auto, as
+    # the 'view-timeline-axis' and 'view-timeline-inset' properties do.
+    "view()": [("<axis>", "block"), ("<single-view-timeline-inset>", "auto")],
 }
 
 # The productions whose match a value holds in a form that their prose gives. The matcher folds
@@ -1519,6 +1551,7 @@ SHORTHAND_FORMS = [
     ("Same", "one value, which every longhand takes (css-gaps-1/#propdef-column-rule-inset-start)"),
     ("RuleInset", "css-gaps-1/#propdef-column-rule-inset"),
     ("GapRule", "css-gaps-1/#propdef-column-rule"),
+    ("AnimationRange", "scroll-animations-1/#propdef-animation-range"),
     ("All", "every longhand but direction and unicode-bidi (css-cascade-5/#propdef-all)"),
 ]
 
@@ -1530,7 +1563,7 @@ POSITIONAL_FORMS = {"Box", "Pair"}
 # of a shorthand of one of these forms wraps each such component in a CssGrammarType_Longhand node.
 MARKED_FORMS = {"Mirror", "Components", "Layers", "Background", "BoxShadow", "Mask", "ListStyle", "Flex", "Font",
                 "FontVariant", "GridTemplate", "Grid", "Place", "TextBox", "WhiteSpace", "RuleInset",
-                "GapRule"}
+                "GapRule", "AnimationRange"}
 
 
 def sides(prefix, suffix=""):
@@ -1702,6 +1735,8 @@ SHORTHANDS = {
     "view-timeline": ("Layers",
                       ["view-timeline-name", "view-timeline-axis",
                        "view-timeline-inset"]),  # scroll-animations-1/#propdef-view-timeline
+    # scroll-animations-1/#propdef-animation-range: an omitted end defaults by the start's named range.
+    "animation-range": ("AnimationRange", ["animation-range-start", "animation-range-end"]),
 
     "background": ("Background", ["background-image", "background-position", "background-size",
                                   "background-repeat", "background-attachment", "background-origin",
@@ -2372,6 +2407,11 @@ def load(webref_dir):
         else:
             values[name] = Entry(name, "type")
             values[name].add(spec, {"name": name, "type": "type", "value": text})
+    for name, (spec, text) in ENGINE_DEFINITIONS.items():
+        if name in values:
+            sys.exit("%s: defined now, and ENGINE_DEFINITIONS is stale" % name)
+        values[name] = Entry(name, "type")
+        values[name].add(spec, {"name": name, "type": "type", "value": text})
     for spec, name in DEFERRED_DEFINITIONS:
         entry = props.get(name) or values.get(name)
         if entry is None or not any(s == spec and "value" in d for _, s, d in entry.decls):

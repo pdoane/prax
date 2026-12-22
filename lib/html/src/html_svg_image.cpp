@@ -325,9 +325,14 @@ bool update(HtmlSvgImage* image, PrClockTime now) {
     tracks.resize(prCssPresentationTracks(presentation, nullptr, 0));
     prCssPresentationTracks(presentation, tracks.data, tracks.count);
     double at = htmlWindowFrameTime(window);
+    RawArray<PrLayoutSceneScroll> scrolls;
+    scrolls.resize(prLayoutSceneScrolls(prCssPresentationTree(presentation), scene, nullptr, 0));
+    prLayoutSceneScrolls(prCssPresentationTree(presentation), scene, scrolls.data, scrolls.count);
     RawArray<PrLayoutSceneEffect> effects;
-    effects.resize(prLayoutSceneSampleTracks(scene, tracks.data, tracks.count, at, nullptr, 0));
-    prLayoutSceneSampleTracks(scene, tracks.data, tracks.count, at, effects.data, effects.count);
+    effects.resize(prLayoutSceneSampleTracks(scene, tracks.data, tracks.count, at, scrolls.data, scrolls.count, nullptr, 0));
+    prLayoutSceneSampleTracks(scene, tracks.data, tracks.count, at, scrolls.data, scrolls.count, effects.data,
+        effects.count);
+    scrolls.reset();
     tracks.reset();
     bool same = scene == image->scene && effects.count == image->effects.count;
     for (uint32_t i = 0; same && i < effects.count; ++i) {

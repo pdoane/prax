@@ -444,6 +444,18 @@ class ReftestTests(unittest.TestCase):
         self.assertRegex(output, r"css-a/differs.html\s+0/1\s+FAIL: reftest does not match\n")
         self.assertRegex(output, r"css-a\s+3/3\s+2/3")
 
+    def test_a_reference_loads_with_the_query_and_fragment_that_its_link_gives(self):
+        # The reference draws the color that its query names, as a reference shared by several tests does.
+        colored = ('<div id=square style="width: 100px; height: 100px"></div><script>'
+                   'square.style.background = new URLSearchParams(location.search).get("color") || "red";</script>')
+        output = self.run_reftests({
+            "colored.html": colored,
+            "green.html": '<link rel="match" href="colored.html?color=green#top">' + self.SQUARE % "green",
+            "blue.html": '<link rel="match" href="colored.html?color=green">' + self.SQUARE % "blue",
+        }, ["green.html", "blue.html"])
+        self.assertRegex(output, r"css-a/blue.html\s+0/1\s+FAIL: reftest does not match\n")
+        self.assertRegex(output, r"css-a\s+2/2\s+1/2")
+
     def test_a_page_passes_by_matching_any_of_its_match_references(self):
         output = self.run_reftests({
             "green.html": self.SQUARE % "green",
@@ -478,6 +490,10 @@ class ReftestTests(unittest.TestCase):
         self.assertRegex(output, r"css-a/keyed.html\s+0/1\s+FAIL: reftest does not match\n")
         self.assertRegex(output, r"css-a\s+4/4\s+2/4")
 
+    def test_a_references_query_and_fragment_end_its_file_though_they_hold_a_slash(self):
+        self.assertEqual(wpt.document_file("/w/a/ref.html?url=/b/c#d/e"), "/w/a/ref.html")
+        self.assertEqual(wpt.document_suffix("/w/a/ref.html?url=/b/c#d/e"), "?url=/b/c#d/e")
+
     def test_mismatch_references_chain_after_a_match_reference_without_the_tests_fuzzy_ranges(self):
         square = '<div style="width: 100px; height: 100px; background-color: rgb(%s)"></div>'
         links = ('<meta name="fuzzy" content="0-2;0-10000"><link rel="match" href="ref.html">'
@@ -511,6 +527,8 @@ class ReftestTests(unittest.TestCase):
                            '<meta name="fuzzy" content="5;6-7">')
             self.assertEqual(wpt.fuzzy(path, os.path.join(directory, "a.html")), ((1, 2), (3, 4)))
             self.assertEqual(wpt.fuzzy(path, os.path.join(directory, "b.html")), ((5, 5), (6, 7)))
+            # A key names a reference with its query.
+            self.assertEqual(wpt.fuzzy(path, os.path.join(directory, "a.html?x=1")), ((5, 5), (6, 7)))
         # A measure of zero passes a range that starts at zero, as wptrunner judges it.
         self.assertTrue(corpus.within_fuzzy(((0, 4), (10, 20)), 0, 3))
         self.assertFalse(corpus.within_fuzzy(((1, 4), (10, 20)), 2, 3))

@@ -327,11 +327,12 @@ bool stillRendered(const PrHtmlWindow* window) {
 // html/#run-the-animation-frame-callbacks runs the callbacks that were requested before the update started, each with
 // the frame's time. A callback canceled before its turn does not run. Then each document is settled for the frame, a
 // frame's after the document around it, which sizes the frame's viewport: its styles and layout, its resize observers
-// with the boxes whose sizes changed, and the animations that the frame makes ready (prCssPresentationSettle). Then in
-// each document a focused element that is no longer focusable loses the focus. The script that runs after a document
-// settled, a frame's resize observer that changes the document around the frame or the focus's blur, is settled again
-// in every document before the intersection observations are computed, whose entries wait for a task, and a PDF viewer
-// finds the page most in view. No script runs after that, and the view shows the documents as they now are.
+// with the boxes whose sizes changed, its stale timelines and the animations that the frame makes ready
+// (prCssPresentationSettle). Then in each document a focused element that is no longer focusable loses the focus. The
+// script that runs after a document settled, a frame's resize observer that changes the document around the frame or
+// the focus's blur, is settled again in every document before the intersection observations are computed, whose entries
+// wait for a task, and a PDF viewer finds the page most in view. No script runs after that, and the view shows the
+// documents as they now are.
 void runFrame(PrHtmlWindow* top, PrClockTime now) {
     RawArray<PrHtmlWindow*> windows;
     renderedWindows(top, windows);

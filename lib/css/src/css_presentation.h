@@ -655,6 +655,16 @@ inline const CssComputedStyle* PR_NULLABLE cssPresentationNodeStyle(const CssPre
     return at != kHashMissing ? presentation->entries.data[at].style : nullptr;
 }
 
+// Returns the style of `node` without its animations, or null if the presentation has not styled it.
+inline const CssComputedStyle* PR_NULLABLE cssPresentationBaseStyle(const CssPresentation* presentation,
+        const PrDomNode* node) {
+    uint32_t at = cssPresentationNodeEntry(presentation, node);
+    if (at == kHashMissing)
+        return nullptr;
+    const CssPresentationEntry& entry = presentation->entries.data[at];
+    return entry.base != nullptr ? entry.base : entry.style;
+}
+
 // Records that the document changed in a way that can change any element's style, such as its sheets or its media
 // environment.
 inline void cssPresentationChanged(CssPresentation* presentation) {
@@ -751,6 +761,19 @@ void cssPresentationRememberSizes(PrCssPresentation* presentation);
 // laid out in, and returns true if it did.
 void cssPresentationUpdateBoxes(PrCssPresentation* presentation, PrLayoutVec extent);
 bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec extent);
+
+// Writes what the last layout gives a progress-based timeline: where it put the scroll of the scroll container that the
+// timeline follows, and the subject, and that container's element to `scroller`. Returns false if the timeline's
+// element has no box, or finds no scroll container, which makes the timeline inactive.
+bool cssPresentationMeasureTimeline(PrCssPresentation* presentation, const PrCssTimeline* timeline,
+    CssTimelineGeometry* out, PrDomElement* PR_NULLABLE* PR_NONNULL scroller);
+
+// Writes the scroll that a compositor follows for a progress-based timeline, from what the last layout gives it, and
+// returns true, or returns false if the timeline is inactive.
+bool cssPresentationTrackScroll(PrCssPresentation* presentation, const PrCssTimeline* timeline, PrLayoutTrackScroll* out);
+
+// Sets a progress-based timeline to what the last layout gives it (cssTimelineSample).
+void cssPresentationSampleTimeline(PrCssPresentation* presentation, PrCssTimeline* timeline);
 
 // Returns true if the content of an svg element is stale for its box's new extent, as of the last layout, which the
 // next update brings in.

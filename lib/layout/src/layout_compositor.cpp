@@ -88,6 +88,7 @@ struct LayoutCompositor {
     RawArray<FramePart> parts;             // scratch: the parts a frame plays
     RawArray<PrLayoutSceneEffect> effects; // scratch: the values the tracks give a frame, by part
     RawArray<PrLayoutSceneScroll> offsets; // scratch: the offsets a frame plays, by part
+    RawArray<PrLayoutVec> trackOffsets;    // scratch: the offsets of a part's containers, for its scrolled tracks
     RawArray<PrLayoutScrollbarState> bars; // scratch: the scrollbar states a frame plays, by part
     uint32_t depth;                        // scratch: how many embedded contents the frame is playing inside
     mutable PrMutex mutex;
@@ -356,22 +357,24 @@ PrColor16 frame(LayoutCompositor* c, PrDrawList* PR_NULLABLE into, uint64_t star
         const CompositorContent& content = c->contents.data[k];
         double timelineTime = content.tracks.count != 0 ? time - content.timelineOrigin : 0;
         // A track moves while its playback moves and its effect has not reached the end it plays toward. One whose
-        // delay has not passed moves once it starts. A track of a content that no frame shows moves nothing shown.
+        // delay has not passed moves once it starts. A scrolled track moves only as its container scrolls, for which a
+        // frame is made anyway. A track of a content that no frame shows moves nothing shown.
         for (uint32_t i = 0; i < content.tracks.count && !c->moving && shows(content); ++i) {
             const PrLayoutTrack& track = content.tracks.data[i];
-            if (!prLayoutPlaybackMoves(&track.playback))
+            if (track.scrolled || !prLayoutPlaybackMoves(&track.playback))
                 continue;
             double local = prLayoutPlaybackCurrentTime(&track.playback, timelineTime);
-            PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&track.timing, local, track.playback.rate);
+            PrLayoutComputedTiming computed = prLayoutEffectTimingCompute(&track.timing, local, track.playback.rate, false);
             c->moving = track.playback.rate > 0 ? local < computed.endTime : local > 0;
         }
-        uint32_t effectStart = c->effects.count;
-        sampled +=
-            layoutSceneSampleTracks(content.scene, content.tracks.data, content.tracks.count, timelineTime, c->effects);
+        // The scrolled tracks are sampled at the offsets that the frame plays.
         uint32_t scrollStart = c->offsets.count;
         addScrolls(c, content.embed, c->offsets);
-        // The scrollbars show as the offsets that the frame plays make their containers active.
         uint32_t scrollCount = c->offsets.count - scrollStart;
+        uint32_t effectStart = c->effects.count;
+        sampled += layoutSceneSampleTracks(content.scene, content.tracks.data, content.tracks.count, timelineTime,
+            c->offsets.data + scrollStart, scrollCount, c->trackOffsets, c->effects);
+        // The scrollbars show as the offsets that the frame plays make their containers active.
         prLayoutScrollbarActivityNoteScrolls(content.activity, c->offsets.data + scrollStart, scrollCount, time);
         uint32_t barStart = c->bars.count;
         float barOpacity = 1;
@@ -548,6 +551,7 @@ void prLayoutCompositorDestroy(PrLayoutCompositor* PR_NULLABLE compositor) {
     compositor->parts.reset();
     compositor->effects.reset();
     compositor->offsets.reset();
+    compositor->trackOffsets.reset();
     compositor->bars.reset();
     compositor->scrolls.reset();
     prLayoutScrollerDestroy(compositor->scroller);

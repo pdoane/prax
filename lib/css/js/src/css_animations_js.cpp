@@ -9,6 +9,7 @@
 #include "pr/ascii.h"
 #include "pr/count_of.h"
 #include "pr/css_animations.h"
+#include "pr/css_view.h"
 #include "pr/dom_js.h"
 #include "pr/dom_js_binding.h"
 #include "pr/float.h"
@@ -21,6 +22,7 @@
 #include "pr/webidl_js.h"
 
 #include "css/js/src/css_js_lifetime.h"
+#include "css/js/src/css_typed_om_js.h"
 
 PR_ASSUME_NONNULL_BEGIN
 
@@ -66,18 +68,39 @@ bool readNullableNumber(PrJsRealm* realm, PrJsValue value, double* out) {
     return readFiniteNumber(realm, value, out);
 }
 
-// A keyframe's offset: null and undefined are NaN, a string is CSS text, a number or a percentage, or a calc() that
-// simplifies to one (web-animations-1/#dom-basekeyframe-offset, which level 2 extends to strings), and any other value
-// converts to a finite double. Throws a TypeError for text that is not an offset.
-bool readOffset(PrJsRealm* realm, PrJsValue value, double* out) {
-    if (!prJsValueIsString(value))
-        return readNullableNumber(realm, value, out);
-    PrStringView offset = {};
-    if (!prJsValueToString(realm, value, &offset))
+// A CSSNumberish? time (web-animations-2/#the-animation-interface): null for NaN, a percentage of a progress-based
+// timeline as a CSSUnitValue, and milliseconds as a double.
+PrJsValue numberish(PrJsRealm* realm, double time, bool percent) {
+    if (prF64IsNan(time) || !percent)
+        return nullableNumber(time);
+    return cssJsUnitValue(realm, time == 0 ? 0 : time, PrCssUnit_Percent);
+}
+
+// Reads a CSSNumberish? time, as a time of an animation on a progress-based timeline if `progress`
+// (web-animations-2/#validate-a-cssnumberish-time): null and undefined are NaN, a time on a progress-based timeline is
+// a CSSNumericValue of percentages, and any other is milliseconds, which a CSSNumericValue gives in a unit of duration.
+// Throws a TypeError for any other.
+bool readNumberish(PrCssJs* binding, PrJsValue value, bool progress, double* out) {
+    PrJsRealm* realm = binding->realm;
+    if (prJsValueIsNull(value) || prJsValueIsUndefined(value)) {
+        *out = kPrF64Nan;
+        return true;
+    }
+    if (!cssJsIsNumeric(value))
+        return progress ? typeError(realm, "The time must be a percentage") : readFiniteNumber(realm, value, out);
+    if (cssJsNumericTo(binding, value, progress ? PrCssUnit_Percent : PrCssUnit_Ms, out))
+        return true;
+    if (prJsExceptionPending(binding->heap))
         return false;
+    return typeError(realm, progress ? "The time must be a percentage" : "The time must be a duration");
+}
+
+// Reads `text` as an offset: a number or a percentage, or a calc() that simplifies to one, which is finite. Returns
+// false if it is not one.
+bool readFraction(PrStringView text, double* out) {
     PrCssValue* parsed = prCssValueCreate();
     bool found = false;
-    if (prCssValueParseNumeric(offset, parsed) == PrStatus_Ok) {
+    if (prCssValueParseNumeric(text, parsed) == PrStatus_Ok) {
         // A calc() simplifies to one sum of its terms, which is an offset if its only term is a number or a percentage.
         uint32_t terms = 0;
         for (uint32_t node = 0; node < prCssValueSize(parsed); ++node) {
@@ -93,11 +116,58 @@ bool readOffset(PrJsRealm* realm, PrJsValue value, double* out) {
         found = found && terms == 1 && prF64IsFinite(*out);
     }
     prCssValueDestroy(parsed);
-    if (!found) {
-        *out = kPrF64Nan;
-        return typeError(realm, "Invalid keyframe offset");
+    return found;
+}
+
+// A keyframe's offset: a fraction of the iteration, NaN for none, or a timeline offset, its range and percentage.
+struct ReadOffset {
+    double offset;
+    PrCssKeyword range;             // PrCssKeyword_Normal for none
+    double rangeOffset;
+};
+
+// A keyframe's offset (web-animations-2/#keyframe-offset-type): null and undefined are none, a string or a
+// CSSNumericValue is CSS text, a number or a percentage, or a calc() that simplifies to one, or a timeline offset,
+// which a TimelineRangeOffset gives too, and any other value converts to a finite double. Throws a TypeError for text
+// that is neither.
+bool readOffset(PrJsRealm* realm, PrJsValue value, ReadOffset* out) {
+    *out = ReadOffset{.offset = kPrF64Nan, .range = PrCssKeyword_Normal, .rangeOffset = 0};
+    PrJsObject* object = prJsValueObject(value);
+    if (!prJsValueIsString(value) && object == nullptr)
+        return readNullableNumber(realm, value, &out->offset);
+    PrTextBuffer timeline = {};
+    bool ok = true;
+    if (object != nullptr && !cssJsIsNumeric(value)) {
+        // A TimelineRangeOffset: its range name, which it must give, and its offset, which is 0% if not given.
+        PrJsValue rangeName = prJsUndefined();
+        PrJsValue offset = prJsUndefined();
+        PrStringView read = {};
+        ok = prJsValueProperty(realm, value, "rangeName", &rangeName) && prJsValueProperty(realm, value, "offset", &offset);
+        if (ok && (prJsValueIsUndefined(rangeName) || prJsValueIsNull(rangeName)))
+            ok = typeError(realm, "Invalid keyframe offset");
+        if (ok && prJsValueToString(realm, rangeName, &read)) {
+            prTextBufferAppend(&timeline, read);
+            prTextBufferAppendChar(&timeline, ' ');
+            if (prJsValueIsUndefined(offset))
+                prTextBufferAppend(&timeline, "0%");
+            else if (prJsValueToString(realm, offset, &read))
+                prTextBufferAppend(&timeline, read);
+            else
+                ok = false;
+        } else {
+            ok = false;
+        }
+    } else {
+        PrStringView text = {};
+        ok = prJsValueToString(realm, value, &text);
+        if (ok && !readFraction(text, &out->offset))
+            prTextBufferAppend(&timeline, text);
     }
-    return true;
+    if (ok && timeline.size != 0 &&
+            !prCssTimelineOffsetParse(prTextBufferView(&timeline), &out->range, &out->rangeOffset))
+        ok = typeError(realm, "Invalid keyframe offset");
+    prTextBufferReset(&timeline);
+    return ok;
 }
 
 // A member of an enumeration, of the first `count` of `values`, which throws a TypeError for a string that is not one.
@@ -291,6 +361,8 @@ struct ReadProperty {
 // the current scope.
 struct ReadKeyframe {
     double offset;
+    PrCssKeyword range;
+    double rangeOffset;
     double computedOffset;
     PrStringView easing;
     PrCssComposite composite;
@@ -310,6 +382,8 @@ struct ReadKeyframes {
         ReadKeyframe& frame = frames.emplace();
         frame = {
             .offset = kPrF64Nan,
+            .range = PrCssKeyword_Normal,
+            .rangeOffset = 0,
             .computedOffset = computedOffset,
             .easing = "linear",
             .composite = PrCssComposite_Auto,
@@ -336,6 +410,8 @@ struct ReadKeyframes {
             keyframes.push({
                 .offset = frame.offset,
                 .computedOffset = frame.computedOffset,
+                .range = frame.range,
+                .rangeOffset = frame.rangeOffset,
                 .easing = frame.easing,
                 .composite = frame.composite,
                 .properties = views.data + frame.first,
@@ -397,7 +473,13 @@ bool readBaseKeyframe(PrJsRealm* realm, PrJsValue object, ReadKeyframe* out) {
     if (!prJsValueProperty(realm, object, "easing", &value) ||
             (!prJsValueIsUndefined(value) && !prJsValueToString(realm, value, &out->easing)))
         return false;
-    return prJsValueProperty(realm, object, "offset", &value) && readOffset(realm, value, &out->offset);
+    ReadOffset offset = {};
+    if (!prJsValueProperty(realm, object, "offset", &value) || !readOffset(realm, value, &offset))
+        return false;
+    out->offset = offset.offset;
+    out->range = offset.range;
+    out->rangeOffset = offset.rangeOffset;
+    return true;
 }
 
 // The values that a sequence gives, as strings, with the realm that converts them.
@@ -479,7 +561,7 @@ bool readKeyframeList(PrJsRealm* realm, PrJsValue input, PrJsValue method, ReadK
 // The members of the property-indexed form that apply to its keyframes in order.
 struct IndexedMembers {
     PrJsRealm* realm;
-    RawArray<double> offsets;
+    RawArray<ReadOffset> offsets;
     RawArray<PrStringView> easings;
     RawArray<PrCssComposite> composites;
 };
@@ -504,7 +586,7 @@ bool readIndexedEasing(void* PR_NULLABLE data, PrJsValue value) {
 
 bool readIndexedOffset(void* PR_NULLABLE data, PrJsValue value) {
     IndexedMembers* at = static_cast<IndexedMembers*>(data);
-    double offset = kPrF64Nan;
+    ReadOffset offset = {};
     if (!readOffset(at->realm, value, &offset))
         return false;
     at->offsets.push(offset);
@@ -547,11 +629,15 @@ bool readIndexedKeyframes(PrJsRealm* realm, PrJsValue input, ReadKeyframes* out)
     values.reset();
     resetProperties(&properties);
     for (uint32_t i = 0; ok && i < members.offsets.count; ++i) {
-        double offset = members.offsets.data[i];
+        const ReadOffset& given = members.offsets.data[i];
+        double offset = given.offset;
         if (i < out->frames.count) {
-            out->frames.data[i].offset = offset;
+            ReadKeyframe& frame = out->frames.data[i];
+            frame.offset = offset;
+            frame.range = given.range;
+            frame.rangeOffset = given.rangeOffset;
             if (!prF64IsNan(offset))
-                out->frames.data[i].computedOffset = offset;
+                frame.computedOffset = offset;
         } else if (!prF64IsNan(offset) && !(offset >= 0 && offset <= 1)) {
             // An offset past the keyframes is still checked.
             ok = typeError(realm, "An offset is outside [0, 1]");
@@ -616,6 +702,31 @@ constexpr PrJsHostClass kDocumentTimelineClass = {
     .rootFn = timelineRoot,
 };
 
+constexpr PrJsHostClass kScrollTimelineClass = {
+    .name = "ScrollTimeline",
+    .parent = &kTimelineClass,
+    .retainFn = kTimelineClass.retainFn,
+    .releaseFn = kTimelineClass.releaseFn,
+    .rootFn = timelineRoot,
+};
+
+constexpr PrJsHostClass kViewTimelineClass = {
+    .name = "ViewTimeline",
+    .parent = &kScrollTimelineClass,
+    .retainFn = kTimelineClass.retainFn,
+    .releaseFn = kTimelineClass.releaseFn,
+    .rootFn = timelineRoot,
+};
+
+// The class of a timeline's wrappers, by its kind.
+const PrJsHostClass* timelineClassOf(const PrCssTimeline* timeline) {
+    switch (prCssTimelineKind(timeline)) {
+        case PrCssTimelineKind_Scroll: return &kScrollTimelineClass;
+        case PrCssTimelineKind_View: return &kViewTimelineClass;
+        default: return &kDocumentTimelineClass;
+    }
+}
+
 PrCssKeyframeEffect* effectOf(void* handle) {
     return static_cast<PrCssKeyframeEffect*>(handle);
 }
@@ -636,7 +747,7 @@ constexpr PrJsHostClass kKeyframeEffectClass = {
 PrJsValue timelineValue(PrJsRealm* realm, PrCssTimeline* PR_NULLABLE timeline) {
     if (timeline == nullptr)
         return prJsNull();
-    return prJsObjectValue(prJsWrap(realm, &kDocumentTimelineClass, timeline));
+    return prJsObjectValue(prJsWrap(realm, timelineClassOf(timeline), timeline));
 }
 
 PrJsValue effectValue(PrJsRealm* realm, PrCssKeyframeEffect* PR_NULLABLE effect) {
@@ -659,7 +770,7 @@ void animationTrace(void* handle, PrJsTracer* tracer) {
     if (PrCssKeyframeEffect* effect = prCssAnimationEffect(animation))
         prJsTracerVisitHandle(tracer, &kKeyframeEffectClass, effect);
     if (PrCssTimeline* timeline = prCssAnimationTimeline(animation))
-        prJsTracerVisitHandle(tracer, &kDocumentTimelineClass, timeline);
+        prJsTracerVisitHandle(tracer, timelineClassOf(timeline), timeline);
 }
 
 // The classes of animations and of their events, whose wrappers the DOM's binding makes, which asks the binding for
@@ -819,16 +930,188 @@ PrCssTimeline* PR_NULLABLE thisTimeline(PrJsCall* call) {
     return handle != nullptr ? timelineOf(handle) : nullptr;
 }
 
+bool isProgress(const PrCssTimeline* PR_NULLABLE timeline) {
+    return timeline != nullptr && prCssTimelineKind(timeline) != PrCssTimelineKind_Document;
+}
+
 bool timelineCurrentTime(void* PR_NULLABLE context, PrJsCall* call) {
     (void)context;
     PrCssTimeline* timeline = thisTimeline(call);
-    return timeline != nullptr && prJsCallReturn(call, nullableNumber(prCssTimelineCurrentTime(timeline)));
+    return timeline != nullptr &&
+        prJsCallReturn(call, numberish(prJsCallRealm(call), prCssTimelineCurrentTime(timeline), isProgress(timeline)));
 }
 
-// duration (web-animations-2/#dom-animationtimeline-duration). A document timeline has none.
+// duration (web-animations-2/#dom-animationtimeline-duration): 100% of a progress-based timeline, and none of a
+// document timeline.
 bool timelineDuration(void* PR_NULLABLE context, PrJsCall* call) {
     (void)context;
-    return thisTimeline(call) != nullptr && prJsCallReturn(call, prJsNull());
+    PrCssTimeline* timeline = thisTimeline(call);
+    return timeline != nullptr && prJsCallReturn(call, numberish(prJsCallRealm(call),
+        isProgress(timeline) ? 100 : kPrF64Nan, true));
+}
+
+// The members of ScrollAxis (scroll-animations-1/#enumdef-scrollaxis), by PrCssScrollAxis.
+constexpr PrStringView kAxes[] = {"block", "inline", "x", "y"};
+
+// An element's wrapper, or null.
+PrJsValue elementValue(PrCssJs* binding, PrDomElement* PR_NULLABLE element) {
+    if (element == nullptr)
+        return prJsNull();
+    return prJsObjectValue(prDomJsWrap(binding->dom, prDomElementAsEventTarget(element)));
+}
+
+// An (Element or CSSPseudoElement)? target, of which null is no element.
+bool readTarget(PrJsRealm* realm, PrJsValue value, PrDomElement* PR_NULLABLE* out) {
+    *out = nullptr;
+    if (prJsValueIsNull(value) || prJsValueIsUndefined(value))
+        return true;
+    PrDomNode* node = prDomJsNodeFromValue(value);
+    *out = node != nullptr ? prDomElementQuery(prDomNodeAsEventTarget(node)) : nullptr;
+    return *out != nullptr || typeError(realm, "The target is not an Element");
+}
+
+// A ScrollAxis member of a dictionary, which is block if undefined.
+bool readAxis(PrJsRealm* realm, PrJsValue options, PrCssScrollAxis* out) {
+    PrJsValue value = prJsUndefined();
+    *out = PrCssScrollAxis_Block;
+    if (!member(realm, options, "axis", &value))
+        return false;
+    uint32_t axis = PrCssScrollAxis_Block;
+    if (!prJsValueIsUndefined(value) && !readEnum(realm, value, kAxes, countOf(kAxes), &axis))
+        return false;
+    *out = PrCssScrollAxis(axis);
+    return true;
+}
+
+// Checks that a constructor's options are a dictionary: undefined, null or an object.
+bool readOptions(PrJsRealm* realm, PrJsValue options) {
+    return prJsValueIsUndefined(options) || prJsValueIsNull(options) || prJsValueObject(options) != nullptr ||
+        typeError(realm, "The options are not a dictionary");
+}
+
+// scroll-animations-1/#dom-scrolltimeline-scrolltimeline, whose ScrollTimelineOptions has axis and source, in that
+// order. A source that is not given is the document's scrolling element, and one that is null leaves the timeline
+// inactive.
+bool scrollTimelineConstruct(void* PR_NULLABLE context, PrJsCall* call) {
+    PrCssJs* binding = bindingOf(context);
+    PrJsRealm* realm = prJsCallRealm(call);
+    if (!prJsCallIsConstruct(call))
+        return typeError(realm, "ScrollTimeline's constructor must be called with new");
+    PrJsValue options = prJsCallArg(call, 0);
+    PrCssScrollAxis axis = PrCssScrollAxis_Block;
+    PrJsValue given = prJsUndefined();
+    PrDomElement* source = nullptr;
+    if (!readOptions(realm, options) || !readAxis(realm, options, &axis) || !member(realm, options, "source", &given) ||
+            !readTarget(realm, given, &source))
+        return false;
+    PrDomDocument* document = globalDocument(binding);
+    if (document == nullptr)
+        return false;
+    if (prJsValueIsUndefined(given))
+        source = prCssDocumentScrollingElement(document);
+    PrCssTimeline* timeline = prCssTimelineCreateScroll(document, source, axis);
+    PrJsValue wrapper = timelineValue(realm, timeline);
+    prCssTimelineRelease(timeline);
+    return prJsCallReturn(call, wrapper);
+}
+
+struct InsetText {
+    PrJsRealm* realm;
+    PrTextBuffer text;
+    uint32_t count;
+};
+
+bool appendInset(void* PR_NULLABLE context, PrJsValue value) {
+    InsetText* inset = static_cast<InsetText*>(context);
+    PrStringView item = {};
+    if (!prJsValueToString(inset->realm, value, &item))
+        return false;
+    if (inset->count++ != 0)
+        prTextBufferAppendChar(&inset->text, ' ');
+    prTextBufferAppend(&inset->text, item);
+    return true;
+}
+
+// scroll-animations-1/#dom-viewtimeline-viewtimeline, whose ViewTimelineOptions has axis, inset and subject, in that
+// order. The inset is CSS text, or a sequence of CSSNumericValues and CSSKeywordValues, which reads as their CSS text,
+// of one item of view-timeline-inset. Throws a TypeError if it is not one.
+bool viewTimelineConstruct(void* PR_NULLABLE context, PrJsCall* call) {
+    PrCssJs* binding = bindingOf(context);
+    PrJsRealm* realm = prJsCallRealm(call);
+    if (!prJsCallIsConstruct(call))
+        return typeError(realm, "ViewTimeline's constructor must be called with new");
+    PrJsValue options = prJsCallArg(call, 0);
+    PrCssScrollAxis axis = PrCssScrollAxis_Block;
+    PrJsValue inset = prJsUndefined();
+    PrJsValue given = prJsUndefined();
+    PrDomElement* subject = nullptr;
+    if (!readOptions(realm, options) || !readAxis(realm, options, &axis) || !member(realm, options, "inset", &inset))
+        return false;
+    // The union of DOMString and a sequence takes an iterable object as the sequence, which must have one or two items,
+    // and anything else as a string (webidl/#es-union).
+    InsetText text = {.realm = realm, .text = {}, .count = 0};
+    PrJsValue iterator = prJsUndefined();
+    bool ok =
+        prJsValueObject(inset) == nullptr || prJsValueMethod(realm, inset, PrJsWellKnownSymbol_Iterator, &iterator);
+    if (ok && !prJsValueIsUndefined(iterator)) {
+        ok = prJsValueIterate(realm, inset, iterator, appendInset, &text);
+        if (ok && (text.count == 0 || text.count > 2))
+            ok = typeError(realm, "The inset must have one or two values");
+    } else if (ok && !prJsValueIsUndefined(inset)) {
+        ok = appendInset(&text, inset);
+    }
+    ok = ok && member(realm, options, "subject", &given) && readTarget(realm, given, &subject);
+    PrDomDocument* document = ok ? globalDocument(binding) : nullptr;
+    PrCssTimeline* timeline = nullptr;
+    if (document != nullptr &&
+            prCssTimelineCreateView(document, subject, axis, prTextBufferView(&text.text), &timeline) != PrStatus_Ok)
+        ok = typeError(realm, "The inset is not a valid inset");
+    prTextBufferReset(&text.text);
+    if (timeline == nullptr)
+        return false;
+    PrJsValue wrapper = timelineValue(realm, timeline);
+    prCssTimelineRelease(timeline);
+    return ok && prJsCallReturn(call, wrapper);
+}
+
+PrCssTimeline* PR_NULLABLE thisProgressTimeline(PrJsCall* call, const PrJsHostClass* hostClass) {
+    void* handle = prJsCallThisHandle(call, hostClass);
+    return handle != nullptr ? timelineOf(handle) : nullptr;
+}
+
+bool scrollTimelineSource(void* PR_NULLABLE context, PrJsCall* call) {
+    PrCssTimeline* timeline = thisProgressTimeline(call, &kScrollTimelineClass);
+    return timeline != nullptr && prJsCallReturn(call, elementValue(bindingOf(context), prCssTimelineSource(timeline)));
+}
+
+bool scrollTimelineAxis(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrCssTimeline* timeline = thisProgressTimeline(call, &kScrollTimelineClass);
+    return timeline != nullptr && prJsCallReturn(call, text(prJsCallRealm(call), kAxes[prCssTimelineAxis(timeline)]));
+}
+
+bool viewTimelineSubject(void* PR_NULLABLE context, PrJsCall* call) {
+    PrCssTimeline* timeline = thisProgressTimeline(call, &kViewTimelineClass);
+    return timeline != nullptr &&
+        prJsCallReturn(call, elementValue(bindingOf(context), prCssTimelineSubject(timeline)));
+}
+
+// startOffset and endOffset (scroll-animations-1/#dom-viewtimeline-startoffset), in px, which are 0 while the timeline
+// is inactive.
+template <bool End>
+bool viewTimelineOffset(void* PR_NULLABLE context, PrJsCall* call) {
+    (void)context;
+    PrCssTimeline* timeline = thisProgressTimeline(call, &kViewTimelineClass);
+    if (timeline == nullptr)
+        return false;
+    double start = 0;
+    double end = 0;
+    if (!prCssTimelineViewOffsets(timeline, &start, &end)) {
+        start = 0;
+        end = 0;
+    }
+    double offset = End ? end : start;
+    return prJsCallReturn(call, cssJsUnitValue(prJsCallRealm(call), offset == 0 ? 0 : offset, PrCssUnit_Px));
 }
 
 // web-animations-1/#dom-documenttimeline-documenttimeline, whose DocumentTimelineOptions has originTime.
@@ -901,9 +1184,17 @@ bool effectGetComputedTiming(void* PR_NULLABLE context, PrJsCall* call) {
     PrCssComputedTiming computed = {};
     prCssKeyframeEffectComputedTiming(effect, &timing, &computed);
     PrJsObject* object = timingObject(realm, timing);
-    defineMember(realm, object, "endTime", prJsNumber(computed.endTime));
-    defineMember(realm, object, "activeDuration", prJsNumber(computed.activeDuration));
-    defineMember(realm, object, "localTime", nullableNumber(computed.localTime));
+    // On a progress-based timeline, the times are percentages
+    // (web-animations-2/#dom-animationeffect-getcomputedtiming).
+    PrCssAnimation* animation = prCssKeyframeEffectAnimation(effect);
+    bool percent = animation != nullptr && isProgress(prCssAnimationTimeline(animation));
+    if (percent)
+        defineMember(realm, object, "duration", numberish(realm, timing.duration, true));
+    // With no parent group, the effect's start time is zero (web-animations-2/#dom-computedeffecttiming-starttime).
+    defineMember(realm, object, "startTime", numberish(realm, 0, percent));
+    defineMember(realm, object, "endTime", numberish(realm, computed.endTime, percent));
+    defineMember(realm, object, "activeDuration", numberish(realm, computed.activeDuration, percent));
+    defineMember(realm, object, "localTime", numberish(realm, computed.localTime, percent));
     defineMember(realm, object, "progress", nullableNumber(computed.progress));
     defineMember(realm, object, "currentIteration", nullableNumber(computed.currentIteration));
     return prJsCallReturn(call, prJsObjectValue(object));
@@ -935,6 +1226,14 @@ struct EffectOptions {
     PrStringView id;
     bool hasId;
     PrJsValue timeline;         // animate()'s timeline member, as given
+
+    // animate()'s rangeStart and rangeEnd members as CSS text, which are empty if not given.
+    PrTextBuffer range[2];
+
+    void reset() {
+        prTextBufferReset(&range[0]);
+        prTextBufferReset(&range[1]);
+    }
 };
 
 EffectOptions effectOptionsDefault() {
@@ -946,34 +1245,15 @@ EffectOptions effectOptionsDefault() {
         .id = {},
         .hasId = false,
         .timeline = prJsUndefined(),
+        .range = {},
     };
 }
 
-// Returns true if `value` is a value of `property`, animation-range-start or animation-range-end, whose lengths depend
-// on no font (scroll-animations-1/#named-range-animation-declaration): a range does not change with the target's font.
-bool validRange(PrCssProperty property, PrStringView value) {
-    PrCssDeclarationName name = {.property = property, .descriptor = PrCssDescriptor_None};
-    PrCssValue* parsed = prCssValueCreate();
-    bool valid = prCssValueParse(&name, value, parsed) == PrStatus_Ok;
-    for (uint32_t node = 0; valid && node < prCssValueSize(parsed); ++node) {
-        PrCssValueFields fields = prCssValueFields(parsed, node);
-        valid = fields.kind != PrCssValueKind_Dimension || fields.number.unit < PrCssUnit_Em ||
-            fields.number.unit > PrCssUnit_Rlh;
-    }
-    prCssValueDestroy(parsed);
-    return valid;
-}
-
-// Checks animate()'s range boundary `name`, a value of `property`, and throws a TypeError if it is not one
-// (web-animations-2/#dom-keyframeanimationoptions-rangestart). The boundary is a string, a typed value, which reads as
-// its CSS text, or a TimelineRangeOffset, which reads as its range name followed by its offset. The engine has no
-// timelines that ranges apply to, so a valid range has no effect.
-bool checkRange(PrJsRealm* realm, PrJsValue options, PrStringView name, PrCssProperty property) {
-    PrJsValue value = prJsUndefined();
-    if (!prJsValueProperty(realm, options, name, &value))
-        return false;
-    if (prJsValueIsUndefined(value))
-        return true;
+// Reads a boundary of an attachment range, its end if `end`, as CSS text into `out`, and throws a TypeError if it is
+// not a valid one (prCssAnimationRangeValid) (web-animations-2/#dom-keyframeanimationoptions-rangestart). The boundary
+// is a string, a typed value, which reads as its CSS text, or a TimelineRangeOffset, which reads as its range name
+// followed by its offset.
+bool readRange(PrJsRealm* realm, PrJsValue value, bool end, PrTextBuffer* out) {
     PrJsValue rangeName = prJsUndefined();
     PrJsValue offset = prJsUndefined();
     if (prJsValueObject(value) != nullptr && (!prJsValueProperty(realm, value, "rangeName", &rangeName) ||
@@ -981,21 +1261,27 @@ bool checkRange(PrJsRealm* realm, PrJsValue options, PrStringView name, PrCssPro
         return false;
     bool dictionary = !prJsValueIsUndefined(rangeName) || !prJsValueIsUndefined(offset);
     const PrJsValue parts[] = {dictionary ? rangeName : prJsUndefined(), dictionary ? offset : value};
-    PrTextBuffer range = {};
     bool ok = true;
     for (PrJsValue part : parts) {
         PrStringView read = {};
-        if (!ok || prJsValueIsUndefined(part))
+        if (!ok || prJsValueIsUndefined(part) || prJsValueIsNull(part))
             continue;
         ok = prJsValueToString(realm, part, &read);
-        if (prTextBufferView(&range).size != 0)
-            prTextBufferAppendChar(&range, ' ');
-        prTextBufferAppend(&range, read);
+        if (prTextBufferView(out).size != 0)
+            prTextBufferAppendChar(out, ' ');
+        prTextBufferAppend(out, read);
     }
-    if (ok && !validRange(property, prTextBufferView(&range)))
+    if (ok && !prCssAnimationRangeValid(end, prTextBufferView(out)))
         ok = typeError(realm, "The range is not a valid range");
-    prTextBufferReset(&range);
     return ok;
+}
+
+// Reads animate()'s range boundary `name`, its end if `end`, into `out`, which stays empty if it is not given.
+bool readRangeOption(PrJsRealm* realm, PrJsValue options, PrStringView name, bool end, PrTextBuffer* out) {
+    PrJsValue value = prJsUndefined();
+    if (!prJsValueProperty(realm, options, name, &value))
+        return false;
+    return prJsValueIsUndefined(value) || readRange(realm, value, end, out);
 }
 
 bool readComposite(PrJsRealm* realm, PrJsValue options, PrStringView name, PrCssComposite* out) {
@@ -1040,8 +1326,8 @@ bool readEffectOptions(PrJsRealm* realm, PrJsValue options, bool animate, Effect
     if (out->hasId && !prJsValueToString(realm, value, &out->id))
         return false;
     return prJsValueProperty(realm, options, "timeline", &out->timeline) &&
-        checkRange(realm, options, "rangeStart", PrCssProperty_AnimationRangeStart) &&
-        checkRange(realm, options, "rangeEnd", PrCssProperty_AnimationRangeEnd);
+        readRangeOption(realm, options, "rangeStart", false, &out->range[0]) &&
+        readRangeOption(realm, options, "rangeEnd", true, &out->range[1]);
 }
 
 // A keyframe effect of `target` from a keyframes argument and options, with one reference that the caller holds, or
@@ -1062,16 +1348,6 @@ PrCssKeyframeEffect* PR_NULLABLE makeEffect(PrJsRealm* realm, PrDomDocument* doc
     prCssKeyframeEffectSetComposite(effect, options.composite);
     prCssKeyframeEffectSetIterationComposite(effect, options.iterationComposite);
     return effect;
-}
-
-// An (Element or CSSPseudoElement)? target, of which null is no element.
-bool readTarget(PrJsRealm* realm, PrJsValue value, PrDomElement* PR_NULLABLE* out) {
-    *out = nullptr;
-    if (prJsValueIsNull(value) || prJsValueIsUndefined(value))
-        return true;
-    PrDomNode* node = prDomJsNodeFromValue(value);
-    *out = node != nullptr ? prDomElementQuery(prDomNodeAsEventTarget(node)) : nullptr;
-    return *out != nullptr || typeError(realm, "The target is not an Element");
 }
 
 // web-animations-1/#dom-keyframeeffect-keyframeeffect, and new KeyframeEffect(source), which copies the source
@@ -1180,32 +1456,36 @@ bool effectGetKeyframes(void* PR_NULLABLE context, PrJsCall* call) {
     PrCssKeyframeEffect* effect = thisKeyframeEffect(call);
     if (effect == nullptr)
         return false;
-    RawArray<PrCssComputedKeyframe> frames = {};
-    frames.resize(prCssKeyframeEffectKeyframes(effect, nullptr, 0));
-    prCssKeyframeEffectKeyframes(effect, frames.data, frames.count);
+    PrCssKeyframeList* frames = prCssKeyframeListCreate();
+    prCssKeyframeEffectKeyframes(effect, frames);
     PrJsObject* array = prJsObjectCreateArray(realm);
-    for (uint32_t i = 0; i < frames.count; ++i) {
-        const PrCssComputedKeyframe& frame = frames.data[i];
+    for (uint32_t i = 0; i < prCssKeyframeListCount(frames); ++i) {
+        PrCssComputedKeyframe frame = prCssKeyframeListFrame(frames, i);
         PrJsObject* item = prJsObjectCreateInheriting(prJsRealmHeap(realm), prJsRealmObjectPrototype(realm));
-        defineMember(realm, item, "offset", nullableNumber(frame.offset));
-        defineMember(realm, item, "computedOffset", prJsNumber(frame.computedOffset));
-        defineMember(realm, item, "easing", text(realm, prRawStringView(&frame.easing)));
+        // A timeline offset is a TimelineRangeOffset, and its computed offset is null where the animation has no
+        // timeline with its range (web-animations-2/#keyframe-offset-type).
+        PrJsValue offset = nullableNumber(frame.offset);
+        if (frame.range != PrCssKeyword_Normal) {
+            PrJsObject* range = prJsObjectCreateInheriting(prJsRealmHeap(realm), prJsRealmObjectPrototype(realm));
+            defineMember(realm, range, "rangeName", text(realm, prCssKeywordName(frame.range)));
+            defineMember(realm, range, "offset", cssJsUnitValue(realm, frame.rangeOffset, PrCssUnit_Percent));
+            offset = prJsObjectValue(range);
+        }
+        defineMember(realm, item, "offset", offset);
+        defineMember(realm, item, "computedOffset", frame.unresolved ? prJsNull() : prJsNumber(frame.computedOffset));
+        defineMember(realm, item, "easing", text(realm, frame.easing));
         defineMember(realm, item, "composite", text(realm, kComposites[frame.composite]));
         for (uint32_t k = 0; k < frame.propertyCount; ++k) {
-            PrRawString name = prRawStringNull();
-            PrRawString value = prRawStringNull();
-            if (prCssKeyframeEffectKeyframeProperty(effect, i, k, &name, &value)) {
-                PrRawString idl = idlPropertyName(prRawStringView(&name));
-                defineMember(realm, item, prRawStringView(&idl), text(realm, prRawStringView(&value)));
-                prRawStringReset(&idl);
-            }
-            prRawStringReset(&name);
-            prRawStringReset(&value);
+            PrStringView name = {};
+            PrStringView value = {};
+            prCssKeyframeListProperty(frames, i, k, &name, &value);
+            PrRawString idl = idlPropertyName(name);
+            defineMember(realm, item, prRawStringView(&idl), text(realm, value));
+            prRawStringReset(&idl);
         }
         prJsArrayPush(array, prJsObjectValue(item));
-        prRawStringReset(&frames.data[i].easing);
     }
-    frames.reset();
+    prCssKeyframeListDestroy(frames);
     return prJsCallReturn(call, prJsObjectValue(array));
 }
 
@@ -1316,21 +1596,64 @@ bool animationSetTimeline(void* PR_NULLABLE context, PrJsCall* call) {
     return true;
 }
 
-// startTime and currentTime, by `Get` and `Set`: a CSSNumberish? in milliseconds, of which null is unresolved.
+// startTime and currentTime, by `Get` and `Set`: a CSSNumberish?, of which null is unresolved, in milliseconds, or as a
+// percentage on a progress-based timeline (web-animations-2/#dom-animation-currenttime).
 template <double (*Get)(const PrCssAnimation*)>
 bool animationTime(void* PR_NULLABLE, PrJsCall* call) {
     PrCssAnimation* animation = thisAnimation(call);
-    return animation != nullptr && prJsCallReturn(call, nullableNumber(Get(animation)));
+    return animation != nullptr && prJsCallReturn(call,
+        numberish(prJsCallRealm(call), Get(animation), isProgress(prCssAnimationTimeline(animation))));
 }
 
 template <PrStatus (*Set)(PrCssAnimation*, double)>
-bool animationSetTime(void* PR_NULLABLE, PrJsCall* call) {
+bool animationSetTime(void* PR_NULLABLE context, PrJsCall* call) {
     PrJsRealm* realm = prJsCallRealm(call);
     PrCssAnimation* animation = thisAnimation(call);
     double time = 0;
-    if (animation == nullptr || !readNullableNumber(realm, prJsCallArg(call, 0), &time))
+    if (animation == nullptr || !readNumberish(bindingOf(context), prJsCallArg(call, 0),
+            isProgress(prCssAnimationTimeline(animation)), &time))
         return false;
     return Set(animation, time) == PrStatus_Ok || typeError(realm, "The current time cannot be made unresolved");
+}
+
+// rangeStart and rangeEnd (web-animations-2/#dom-animation-rangestart): the string normal, or a TimelineRangeOffset.
+template <bool End>
+bool animationRange(void* PR_NULLABLE context, PrJsCall* call) {
+    PrCssJs* binding = bindingOf(context);
+    PrJsRealm* realm = prJsCallRealm(call);
+    PrCssAnimation* animation = thisAnimation(call);
+    if (animation == nullptr)
+        return false;
+    PrTextBuffer name = {};
+    PrTextBuffer offset = {};
+    PrJsValue result = prJsUndefined();
+    if (!prCssAnimationRange(animation, End, &name, &offset)) {
+        result = text(realm, "normal");
+    } else {
+        PrJsObject* object = prJsObjectCreateInheriting(prJsRealmHeap(realm), prJsRealmObjectPrototype(realm));
+        PrStringView range = prTextBufferView(&name);
+        defineMember(realm, object, "rangeName", range.size != 0 ? text(realm, range) : prJsNull());
+        PrJsValue numeric = cssJsNumericParse(binding, prTextBufferView(&offset));
+        defineMember(realm, object, "offset", numeric);
+        result = prJsObjectValue(object);
+    }
+    prTextBufferReset(&name);
+    prTextBufferReset(&offset);
+    return !prJsExceptionPending(binding->heap) && prJsCallReturn(call, result);
+}
+
+template <bool End>
+bool animationSetRange(void* PR_NULLABLE, PrJsCall* call) {
+    PrJsRealm* realm = prJsCallRealm(call);
+    PrCssAnimation* animation = thisAnimation(call);
+    if (animation == nullptr)
+        return false;
+    PrTextBuffer range = {};
+    bool ok = readRange(realm, prJsCallArg(call, 0), End, &range) &&
+        (prCssAnimationSetRange(animation, End, prTextBufferView(&range)) == PrStatus_Ok ||
+            typeError(realm, "The range is not a valid range"));
+    prTextBufferReset(&range);
+    return ok;
 }
 
 bool animationPlaybackRate(void* PR_NULLABLE, PrJsCall* call) {
@@ -1349,6 +1672,8 @@ bool animationSetPlaybackRate(void* PR_NULLABLE, PrJsCall* call) {
 
 bool animationPlayState(void* PR_NULLABLE, PrJsCall* call) {
     PrCssAnimation* animation = thisAnimation(call);
+    if (animation != nullptr)
+        prCssAnimationUpdateOwnerStyle(animation);
     return animation != nullptr &&
         prJsCallReturn(call, text(prJsCallRealm(call), kPlayStates[prCssAnimationPlayState(animation)]));
 }
@@ -1361,6 +1686,8 @@ bool animationReplaceState(void* PR_NULLABLE, PrJsCall* call) {
 
 bool animationPending(void* PR_NULLABLE, PrJsCall* call) {
     PrCssAnimation* animation = thisAnimation(call);
+    if (animation != nullptr)
+        prCssAnimationUpdateOwnerStyle(animation);
     return animation != nullptr && prJsCallReturn(call, prJsBool(prCssAnimationPending(animation)));
 }
 
@@ -1449,6 +1776,17 @@ bool resultEvent(PrCssJs* binding, PrJsCall* call, const PrJsHostClass* hostClas
     return prJsCallReturn(call, prJsObjectValue(wrapper));
 }
 
+// A CSSNumberish? time of AnimationPlaybackEventInit: a percentage if it is a CSSNumericValue of percentages, and
+// otherwise milliseconds.
+bool readEventTime(PrCssJs* binding, PrJsValue value, double* out, bool* percent) {
+    *percent = false;
+    if (cssJsIsNumeric(value) && cssJsNumericTo(binding, value, PrCssUnit_Percent, out)) {
+        *percent = true;
+        return true;
+    }
+    return !prJsExceptionPending(binding->heap) && readNumberish(binding, value, false, out);
+}
+
 // AnimationPlaybackEventInit's members, currentTime and timelineTime, after those of EventInit.
 bool playbackEventConstruct(void* PR_NULLABLE context, PrJsCall* call) {
     PrCssJs* binding = bindingOf(context);
@@ -1458,8 +1796,9 @@ bool playbackEventConstruct(void* PR_NULLABLE context, PrJsCall* call) {
     PrJsValue value = prJsUndefined();
     PrCssAnimationPlaybackEventInit init = prCssAnimationPlaybackEventInitDefault();
     if (!eventArguments(call, &type, &dictionary, &init.event) || !member(realm, dictionary, "currentTime", &value) ||
-            !readNullableNumber(realm, value, &init.currentTime) || !member(realm, dictionary, "timelineTime", &value) ||
-            !readNullableNumber(realm, value, &init.timelineTime))
+            !readEventTime(binding, value, &init.currentTime, &init.currentPercent) ||
+            !member(realm, dictionary, "timelineTime", &value) ||
+            !readEventTime(binding, value, &init.timelineTime, &init.timelinePercent))
         return false;
     return resultEvent(binding, call, &kPlaybackEventClass,
         prCssAnimationPlaybackEventAsEvent(prCssAnimationPlaybackEventCreate(type, &init)));
@@ -1500,10 +1839,11 @@ PrCssAnimationPlaybackEvent* PR_NULLABLE thisPlaybackEvent(PrJsCall* call) {
 }
 
 // currentTime and timelineTime, by `Get`.
-template <double (*Get)(const PrCssAnimationPlaybackEvent*)>
+template <double (*Get)(const PrCssAnimationPlaybackEvent*, bool* PR_NULLABLE)>
 bool playbackEventTime(void* PR_NULLABLE, PrJsCall* call) {
     PrCssAnimationPlaybackEvent* event = thisPlaybackEvent(call);
-    return event != nullptr && prJsCallReturn(call, nullableNumber(Get(event)));
+    bool percent = false;
+    return event != nullptr && prJsCallReturn(call, numberish(prJsCallRealm(call), Get(event, &percent), percent));
 }
 
 // The members of a TransitionEvent and of an AnimationEvent, by `Get`, of an event that `Query` casts.
@@ -1539,21 +1879,30 @@ bool elementAnimate(void* PR_NULLABLE context, PrJsCall* call) {
         return node == nullptr ? false : typeError(realm, "Illegal invocation");
     PrDomDocument* document = prDomNodeOwnerDocument(node);
     EffectOptions options = effectOptionsDefault();
-    if (!readEffectOptions(realm, prJsCallArg(call, 1), true, &options))
+    if (!readEffectOptions(realm, prJsCallArg(call, 1), true, &options)) {
+        options.reset();
         return false;
+    }
     PrCssKeyframeEffect* effect = makeEffect(realm, document, element, prJsCallArg(call, 0), options);
-    if (effect == nullptr)
-        return false;
     PrCssTimeline* timeline = prCssDocumentTimeline(document);
-    if (!prJsValueIsUndefined(options.timeline) && !readTimeline(realm, options.timeline, &timeline)) {
+    if (effect == nullptr ||
+            (!prJsValueIsUndefined(options.timeline) && !readTimeline(realm, options.timeline, &timeline))) {
         prCssKeyframeEffectRelease(effect);
+        options.reset();
         return false;
     }
     observeAnimations(binding, document);
+    observeTimeline(binding, timeline);
     PrCssAnimation* animation = prCssAnimationCreate(document, effect, timeline);
     prCssKeyframeEffectRelease(effect);
     if (options.hasId)
         prCssAnimationSetId(animation, options.id);
+    // The range is set before the animation plays, whose start time aligns to it.
+    for (uint32_t end = 0; end < 2; ++end) {
+        if (prTextBufferView(&options.range[end]).size != 0)
+            prCssAnimationSetRange(animation, end != 0, prTextBufferView(&options.range[end]));
+    }
+    options.reset();
     PrStatus status = prCssAnimationPlay(animation);
     bool ok = status == PrStatus_Ok ? prJsCallReturn(call, animationValue(binding, animation)) : throwStatus(realm, status);
     prCssAnimationRelease(animation);
@@ -1642,6 +1991,17 @@ constexpr PrJsMember kTimelineMembers[] = {
     jsAttribute("duration", timelineDuration),
 };
 
+constexpr PrJsMember kScrollTimelineMembers[] = {
+    jsAttribute("source", scrollTimelineSource),
+    jsAttribute("axis", scrollTimelineAxis),
+};
+
+constexpr PrJsMember kViewTimelineMembers[] = {
+    jsAttribute("subject", viewTimelineSubject),
+    jsAttribute("startOffset", viewTimelineOffset<false>),
+    jsAttribute("endOffset", viewTimelineOffset<true>),
+};
+
 constexpr PrJsMember kEffectMembers[] = {
     jsOperation("getTiming", 0, effectGetTiming),
     jsOperation("getComputedTiming", 0, effectGetComputedTiming),
@@ -1666,6 +2026,8 @@ constexpr PrJsMember kAnimationMembers[] = {
     jsAttribute("startTime", animationTime<prCssAnimationStartTime>, animationSetTime<prCssAnimationSetStartTime>),
     jsAttribute("currentTime", animationTime<prCssAnimationCurrentTime>,
         animationSetTime<prCssAnimationSetCurrentTime>),
+    jsAttribute("rangeStart", animationRange<false>, animationSetRange<false>),
+    jsAttribute("rangeEnd", animationRange<true>, animationSetRange<true>),
     jsAttribute("playbackRate", animationPlaybackRate, animationSetPlaybackRate),
     jsAttribute("playState", animationPlayState),
     jsAttribute("replaceState", animationReplaceState),
@@ -1743,6 +2105,8 @@ constexpr PrJsClassDesc kInterfaces[] = {
         .hostClass = &kDocumentTimelineClass,
         .constructor = documentTimelineConstruct,
     },
+    classDesc(&kScrollTimelineClass, scrollTimelineConstruct, 0, kScrollTimelineMembers),
+    classDesc(&kViewTimelineClass, viewTimelineConstruct, 0, kViewTimelineMembers),
     classDesc(&kEffectClass, nullptr, 0, kEffectMembers),
     classDesc(&kKeyframeEffectClass, keyframeEffectConstruct, 1, kKeyframeEffectMembers),
 };
