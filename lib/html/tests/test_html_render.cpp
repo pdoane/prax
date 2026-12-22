@@ -649,6 +649,348 @@ TEST_CASE("author rules apply in order of specificity, importance and appearance
     CHECK(px(page.box("inline").width) == 60.0f);
 }
 
+TEST_CASE("a rule whose subject requires its parent's features through `&` matches where they are, and follows them") {
+    // The rule index files a nested rule under the features that `&` requires: one parent selector's, or each of
+    // several parent selectors'. An element carrying more than one of them matches the rule once.
+    Page page("<style>.a { &.b { width: 10px } &[data-x] { height: 10px } }"
+        ".p, .q { &.r { width: 20px } & + span { width: 30px } }"
+        ".outer .mid { .leaf { width: 40px } } :is(.m, div).z { min-width: 5px }</style>"
+        "<div class=a><div class='a b' id=ab></div><div class=a data-x id=ax></div><div class=b id=b></div></div>"
+        "<div class='p q r' id=pqr></div><span id=after></span><div class='q r' id=qr></div><div class=r id=r></div>"
+        "<div class=outer><div class=mid><div class=leaf id=in></div></div></div>"
+        "<div class=mid><div class=leaf id=out></div></div><div class='m z' id=mz></div><p class=z id=pz></p>");
+    CHECK(verified(page.presentation));
+    CHECK(px(page.box("ab").width) == 10.0f);
+    CHECK(px(page.box("ax").height) == 10.0f);
+    CHECK(px(page.box("b").width) != 10.0f);
+    CHECK(px(page.box("pqr").width) == 20.0f);
+    CHECK(px(page.box("qr").width) == 20.0f);
+    CHECK(px(page.box("r").width) != 20.0f);
+    CHECK(px(page.box("in").width) == 40.0f);
+    CHECK(px(page.box("out").width) != 40.0f);
+    CHECK(px(page.box("mz").minWidth) == 5.0f);
+    CHECK(px(page.box("pz").minWidth) != 5.0f);
+
+    // The features that `&` requires restyle the elements that carry them, and the ancestors' those below them.
+    prDomElementSetAttribute(byId(page, "b"), "class", "a b");
+    prDomElementSetAttribute(byId(page, "r"), "class", "p r");
+    prDomElementSetAttribute(prDomNodeParentElement(prDomElementAsNode(byId(page, "out"))), "class", "mid outer");
+    update(page);
+    CHECK(verified(page.presentation));
+    CHECK(px(page.box("b").width) == 10.0f);
+    CHECK(px(page.box("r").width) == 20.0f);
+    CHECK(px(page.box("out").width) != 40.0f);
+}
+
+TEST_CASE("a nested style rule matches relative to its parent's selectors, with their greatest specificity") {
+    // css-nesting-1/#nest-selector: `&` is :is() of the parent's selectors. `#none` matches nothing, and still gives
+    // the nested selectors the specificity of an ID, which beats the later `.a .b.b`.
+    Page page("<style>#none, .a { .b { width: 10px } &.c { width: 20px } > .d { width: 30px }"
+        "@supports (width: 0) { .e { width: 40px } } } .a .b.b { width: 50px } .a .d { height: 1px }"
+        ".a { .f { .g { width: 60px } } }</style>"
+        "<div class=a id=a><div class=b id=b></div><div><div class=d id=deep></div></div><div class=d id=d></div>"
+        "<div class=e id=e></div><div class=f><div class=g id=g></div></div></div>"
+        "<div class='a c' id=c></div><div class=b id=outside></div>");
+    CHECK(px(page.box("b").width) == 10.0f);
+    CHECK(px(page.box("c").width) == 20.0f);
+    CHECK(px(page.box("d").width) == 30.0f);
+    CHECK(px(page.box("deep").width) != 30.0f);
+    CHECK(px(page.box("e").width) == 40.0f);
+    CHECK(px(page.box("g").width) == 60.0f);
+    CHECK(px(page.box("outside").width) != 10.0f);
+}
+
+TEST_CASE("declarations among nested rules apply in their place, with the selectors of the rule around them") {
+    // css-nesting-1/#nested-declarations-rule: they keep the parent's selectors, each with its own specificity, and a
+    // pseudo-element's.
+    Page page("<style>.a { width: 10px; & { width: 20px } width: 30px; @supports (width: 0) { height: 5px } }"
+        "#none, .p::before { content: 'x'; @supports (width: 0) { width: 7px } }</style>"
+        "<div class=a id=a></div><div class=p id=p></div>");
+    CHECK(px(page.box("a").width) == 30.0f);
+    CHECK(px(page.box("a").height) == 5.0f);
+    CHECK(resolved(page, "p", PrCssProperty_Width, "::before") == "7px");
+    CHECK(px(page.box("p").width) != 7.0f);
+}
+
+TEST_CASE("an `&` stands for none of its parent's selectors that are invalid where it is written") {
+    // A pseudo-element's selector is not valid in :is(), and adds no specificity there, so `div` (0, 0, 1) is later and
+    // wins. A :has() is not valid inside :has() (csswg-drafts#9600).
+    Page page("<style>*, ::before { & * { width: 10px } } div { width: 20px }li:has(b) { :has(> &) { height: 5px } }</style>"
+        "<div id=a></div><ul id=list><li><b>x</b></li></ul>");
+    CHECK(px(page.box("a").width) == 20.0f);
+    CHECK(px(page.box("list").height) != 5.0f);
+}
+
+TEST_CASE("revert-rule rolls a property back to its winner as if the rule were not there") {
+    // css-cascade-5/#revert-rule-keyword: the rule's own earlier declaration and its important declarations go too. A
+    // nested rule, the parent's own declarations after it and a revert-layer each count as a rule of their own.
+    Page page("<style>#a { width: 10px } #a { width: 1px; width: revert-rule }"
+        "#b { width: revert-rule !important; height: 1px } #b { width: 20px; height: 2px }"
+        "#c { width: 30px; & { width: 3px; width: revert-rule } } #d { width: 40px; .x {} width: 4px; width: revert-rule }"
+        "#e { --v: 5px; --w: 50px } #e { --v: revert-rule } #e { --v: revert-rule; --w: revert-rule; width: var(--w) }"
+        "#f { --u: revert-rule }"
+        "@layer one, two; @layer one { #g { width: 60px } } @layer two { #g { width: revert-rule } #g { width: revert-layer } }"
+        "#g { width: 6px } #g { width: revert-layer } #g { width: revert-rule }"
+        "#h { width: 10px } #h { inline-size: 5px } #h { width: 3px; width: revert-rule }"
+        "#i { inline-size: 5px } #i { width: 10px } #i { inline-size: 3px; inline-size: revert-rule }</style>"
+        "<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div>"
+        "<div id=g></div><div id=h></div><div id=i></div>");
+    CHECK(px(page.box("a").width) == 10.0f);
+    CHECK(px(page.box("b").width) == 20.0f);
+    CHECK(px(page.box("b").height) == 2.0f);
+    CHECK(px(page.box("c").width) == 30.0f);
+    CHECK(px(page.box("d").width) == 40.0f);
+    CHECK(custom(page, "e", "--v") == "5px");
+    CHECK(px(page.box("e").width) == 50.0f);
+    // With no winner before it, a custom property has no cascaded value.
+    CHECK(custom(page, "f", "--u").isEmpty());
+    // The unlayered revert-layer rolls back to layer two, whose revert-layer rolls back to layer one's 60px, and the
+    // last rule's revert-rule takes that.
+    CHECK(px(page.box("g").width) == 60.0f);
+    // The winner that a revert-rule restores keeps its place against its flow-relative or physical counterpart.
+    CHECK(px(page.box("h").width) == 5.0f);
+    CHECK(px(page.box("i").width) == 10.0f);
+}
+
+TEST_CASE("a substitution that gives revert, revert-layer or revert-rule rolls back as if it were declared") {
+    // css-values-5/#resolve-property: the value is determined as if the keyword were its specified value all along, for
+    // a longhand, a shorthand's longhands and a custom property, whatever substitution function gives it.
+    Page page("<style>#a { width: 10px } #a { width: 1px; width: var(--none, revert-rule) }"
+        "@layer one { #b { width: 20px } } @layer two { #b { width: var(--none, revert-layer) } }"
+        "#c { margin-top: 3px } #c { margin-top: var(--none, revert) }"
+        "#d { width: 40px } #d { width: attr(data-w type(<length>), revert-rule) }"
+        "#e { margin-left: 5px; margin-top: 7px } #e { margin: var(--none, revert-rule) }"
+        "#f { --v: 6px } #f { --v: var(--none, revert-rule); width: var(--v) }"
+        "@layer one { #g { --w: 7px } } @layer two { #g { --w: revert-layer } } #g { width: var(--w) }"
+        "#h { width: 8px } #h { width: var(--none, revert-rule) } #h { width: var(--none, revert-rule) }"
+        "#i { width: 9px } #i { width: if(style(--x: 1): 1px; else: revert-rule) }"
+        "#j { width: 11px } #j { width: ident(revert- rule) }"
+        "#k { --u: 12px } #k { --u: attr(data-u type(*)) } #k { width: var(--u) }"
+        "#l { margin-top: 13px } #l { margin-top: attr(data-l type(*)) }</style>"
+        "<div id=a></div><div id=b></div><p id=c></p><div id=d></div><div id=e></div><div id=f></div>"
+        "<div id=g></div><div id=h></div><div id=i></div><div id=j></div><div id=k data-u=revert-rule></div>"
+        "<p id=l data-l=revert-layer></p>");
+    CHECK(px(page.box("a").width) == 10.0f);
+    CHECK(px(page.box("b").width) == 20.0f);
+    // An author revert rolls back to the user agent's margin, where an invalid value would take none.
+    CHECK(resolved(page, "c", PrCssProperty_MarginTop) == "16px");
+    CHECK(px(page.box("d").width) == 40.0f);
+    CHECK(resolved(page, "e", PrCssProperty_MarginLeft) == "5px");
+    CHECK(resolved(page, "e", PrCssProperty_MarginTop) == "7px");
+    CHECK(custom(page, "f", "--v") == "6px");
+    CHECK(px(page.box("f").width) == 6.0f);
+    CHECK(custom(page, "g", "--w") == "7px");
+    CHECK(px(page.box("g").width) == 7.0f);
+    // The last rule's revert-rule rolls back to the middle rule's, whose own substitution rolls back past it.
+    CHECK(px(page.box("h").width) == 8.0f);
+    CHECK(px(page.box("i").width) == 9.0f);
+    CHECK(px(page.box("j").width) == 11.0f);
+    CHECK(custom(page, "k", "--u") == "12px");
+    CHECK(px(page.box("k").width) == 12.0f);
+    // An attribute's value may be a CSS-wide keyword. Unlayered, revert-layer rolls back past every author rule.
+    CHECK(resolved(page, "l", PrCssProperty_MarginTop) == "16px");
+}
+
+TEST_CASE("a rollback replays the cascade without what it rolls back from") {
+    // css-cascade-5/#default: each rollback keeps what the earlier ones left out, at either importance, and a
+    // declaration keeps its order against its physical or flow-relative counterpart.
+    Page page("<style>#a { margin-left: 5px } #a { margin-inline-start: 7px } #a { margin-left: var(--n, revert-rule) }"
+        "#a { margin-left: revert-rule }"
+        "#b { width: 5px !important } #b { width: var(--n, revert-rule) !important } #b { width: revert-rule !important }"
+        "#c { width: var(--n, revert-rule) } #c { width: revert-rule }rect { fill: revert-layer }"
+        "#d { width: 15px } #e { width: 22px !important } #e { width: 3px }"
+        ".m { width: 30px } .m { width: attr(data-w type(*)) }</style>"
+        "<div id=a></div><div id=b></div><table id=c width=50></table><svg><rect id=r fill='var(--n, revert-rule)' /></svg>"
+        "<div id=d style='width: var(--n, revert-rule)'></div>"
+        "<div id=e style='width: var(--n, revert-layer) !important'></div>"
+        "<div class=m id=m data-w=revert-rule></div><div class=m id=n data-w=40px></div>");
+    CHECK(resolved(page, "a", PrCssProperty_MarginLeft) == "7px");
+    CHECK(px(page.box("b").width) == 5.0f);
+    // The rule's rollback reaches the hint before the first author rule.
+    CHECK(resolved(page, "c", PrCssProperty_Width) == "50px");
+    // The author's revert-layer rolls back to the hint, whose revert-rule rolls back past it to the default.
+    CHECK(resolved(page, "r", PrCssProperty_Fill) == "rgb(0, 0, 0)");
+    CHECK(px(page.box("d").width) == 15.0f);
+    // An important revert-layer in the style attribute keeps the author's important declarations.
+    CHECK(px(page.box("e").width) == 22.0f);
+    // Two elements that match the same rules roll back by their own attributes.
+    CHECK(px(page.box("m").width) == 30.0f);
+    CHECK(px(page.box("n").width) == 40.0f);
+}
+
+TEST_CASE("a revert-layer rolls back within the layers of its encapsulation context") {
+    // css-cascade-5/#cascade-context: each tree's rules have layers of their own, so a shadow tree's rules are in none
+    // of the document's layers.
+    Page page("<style>@layer a { #h { width: 30px } } #h { width: revert-layer } #g { width: revert-layer }</style>"
+        "<div id=h></div><div id=g></div>");
+    attachShadow(page, "h", "<style>:host { height: 1px }</style>");
+    attachShadow(page, "g", "<style>:host { width: 20px }</style>");
+    update(page);
+    CHECK(px(page.box("h").width) == 30.0f);
+    CHECK(px(page.box("g").width) == 20.0f);
+}
+
+TEST_CASE("a custom property that rolls back is animated by the importance of its winner") {
+    // css-cascade-5/#importance: an animation applies over a normal declaration, which an important one that rolls back
+    // to it does not change. A keyword that a keyframe's substitution gives acts as a declared one.
+    Page page("<style>@property --len { syntax: '<length>'; inherits: false; initial-value: 0px }"
+        "@keyframes g { from { --len: 10px } to { --len: 30px } }@keyframes m { from, to { --v: var(--n, revert-layer) } }"
+        "#a { --len: 1px; animation: g 10s -5s linear paused } #a { --len: revert-rule !important }"
+        "#b { --v: 5px; animation: m 10s -5s linear paused }</style><div id=a></div><div id=b></div>");
+    CHECK(custom(page, "a", "--len") == "20px");
+    CHECK(custom(page, "b", "--v") == "5px");
+}
+
+TEST_CASE("a substitution rolls back in the context that its value computes in") {
+    // css-values-5/#resolve-property: an if() that a font-relative registered value decides, and a shorthand that
+    // substitutes it, read the element's font. A rollback from attr() keeps no taint of the value it replaced.
+    Page page("<style>@property --l { syntax: '<length>'; inherits: false; initial-value: 0px }"
+        "#a { width: 10px } #a { font-size: 20px; --l: 1em; width: if(style(--l: 20px): revert-rule; else: 5px) }"
+        "#b { font-size: 20px; --l: 1em; --c: if(style(--l: 20px): 5px; else: 1px); margin: var(--c, revert-rule) }"
+        "#k { --u: url(a.png) } #k { --u: attr(data-u type(*)) } #k { background-image: var(--u) }</style>"
+        "<div id=a></div><div id=b></div><div id=k data-u=revert-rule></div>");
+    CHECK(px(page.box("a").width) == 10.0f);
+    CHECK(resolved(page, "b", PrCssProperty_MarginLeft) == "5px");
+    CHECK(prStringContains(resolved(page, "k", PrCssProperty_BackgroundImage), "a.png"));
+}
+
+TEST_CASE("a nested @layer statement declares no layers") {
+    // css-nesting-1/#nested-group-rules: only a block nests.
+    Page page("<style>.a { @layer one, two; } @layer two, one; @layer one { .a { width: 10px } }"
+        "@layer two { .a { width: 20px } }</style><div class=a id=a></div>");
+    CHECK(px(page.box("a").width) == 10.0f);
+}
+
+TEST_CASE("a scoped rule matches subjects at and below a root, above its limits") {
+    // css-cascade-6/#scope-limits: the subject must be in scope, and the rest of the selector is not bound by it. Rules
+    // in a group rule in the @scope are scoped too.
+    Page page("<style>@scope (.root) to (.limit) { .x { width: 10px } :scope { height: 5px }"
+        "main :scope .y { width: 20px } @supports (width: 0) { .z { width: 30px } } }</style>"
+        "<main><div class=root id=root><p class=x id=in></p><div class=limit id=limit><p class=x id=below></p></div>"
+        "<p class=y id=y></p><p class=z id=z></p></div><p class=x id=out></p></main>");
+    CHECK(px(page.box("in").width) == 10.0f);
+    CHECK(px(page.box("root").height) == 5.0f);
+    CHECK(px(page.box("y").width) == 20.0f);
+    CHECK(px(page.box("z").width) == 30.0f);
+    CHECK(px(page.box("below").width) != 10.0f);
+    CHECK(px(page.box("limit").width) != 10.0f);
+    CHECK(px(page.box("out").width) != 10.0f);
+}
+
+TEST_CASE("of two scoped declarations of the same specificity, the nearer root wins over order") {
+    // css-cascade-6/#cascade-proximity: proximity comes after specificity and before order of appearance. An implied
+    // :scope adds no specificity, so `.x` beats the scoped `p` whatever their roots.
+    Page page("<style>@scope (.a) { p { width: 10px } } @scope (.b) { p { width: 20px } }"
+        "@scope (.a) { .x { height: 1px } } @scope (.b) { p { height: 2px } }</style>"
+        "<div class=b><div class=a><p id=p class=x></p></div></div><div class=a><div class=b><p id=q></p></div></div>");
+    CHECK(px(page.box("p").width) == 10.0f);
+    CHECK(px(page.box("q").width) == 20.0f);
+    CHECK(px(page.box("p").height) == 1.0f);
+}
+
+TEST_CASE("declarations directly in @scope match its root with no specificity") {
+    // css-cascade-6/#scoped-declarations: they are :where(:scope), so a later type selector wins over them.
+    Page page("<style>@scope (.a) { width: 10px; height: 10px } div { height: 20px }</style><div class=a id=a></div>");
+    CHECK(px(page.box("a").width) == 10.0f);
+    CHECK(px(page.box("a").height) == 20.0f);
+}
+
+TEST_CASE("a nested @scope finds its roots inside the outer scope, and `&` in its start is the parent rule") {
+    // css-cascade-6/#scope-scope and css-nesting-1/#nesting-at-scope. In the scoped rules, `&` is :where(:scope).
+    Page page("<style>@scope (.outer) { @scope (:scope > .inner) { .x { width: 10px } } }"
+        ".card { @scope (& > .body) to (& .stop) { .x { height: 5px } & { min-width: 1px } } }</style>"
+        "<div class=outer><div class=inner><p class=x id=a></p></div><div><div class=inner><p class=x id=b></p>"
+        "</div></div></div><div class=inner><p class=x id=c></p></div>"
+        "<div class=card><div class=body id=body><p class=x id=d></p><div class=stop><p class=x id=e></p></div></div>"
+        "</div>");
+    CHECK(px(page.box("a").width) == 10.0f);
+    CHECK(px(page.box("b").width) != 10.0f);
+    CHECK(px(page.box("c").width) != 10.0f);
+    CHECK(px(page.box("d").height) == 5.0f);
+    CHECK(px(page.box("e").height) != 5.0f);
+    CHECK(resolvedOf(byId(page, "body"), PrCssProperty_MinWidth) == "1px");
+}
+
+TEST_CASE("a nested @scope's root is a root in each outer scope that holds it") {
+    // The limit ends the outer scope rooted at #b before #p, and not the one rooted at #a, which still holds #p.
+    Page page("<style>@scope (.o) to (:scope > * > .lim) { @scope (.i) { p { width: 10px } } }</style>"
+        "<div class=o><div class=o><div class=i><div class=lim><p id=p></p></div></div></div></div>");
+    CHECK(px(page.box("p").width) == 10.0f);
+}
+
+TEST_CASE("an @scope with no start is rooted at the parent of its style element") {
+    Page page("<div id=r><style>@scope { p { width: 10px } :scope { height: 5px } }</style><p id=in></p></div>"
+        "<p id=out></p>");
+    CHECK(px(page.box("in").width) == 10.0f);
+    CHECK(px(page.box("r").height) == 5.0f);
+    CHECK(px(page.box("out").width) != 10.0f);
+}
+
+TEST_CASE("a scoped selector's ancestors include its scope's roots, through the outer rules, and their ancestors") {
+    // The roots' features filter the elements that the rule tests, which must still find each element under a root.
+    Page page("<style>@scope (#o .root) { @scope (> .inner) { .x em { color: green } } }"
+        "@scope (.root) to (.stop) { + p, > .y { color: blue } }</style>"
+        "<div id=o><div class=root><div class=inner><p class=x><em id=yes>e</em></p></div><p class=y id=y></p></div>"
+        "<div class=inner><p class=x><em id=noroot>e</em></p></div></div>"
+        "<div class=root><div class=inner><p class=x><em id=noouter>e</em></p></div></div>"
+        "<div id=late><div id=lr><div class=inner><p class=x><em id=gains>e</em></p></div></div></div>");
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "yes", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "noroot", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    CHECK(resolved(page, "noouter", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    CHECK(resolved(page, "y", PrCssProperty_Color) == "rgb(0, 0, 255)");
+    CHECK(resolved(page, "gains", PrCssProperty_Color) == "rgb(0, 0, 0)");
+    // A root and an outer rule's root that the elements' ancestors gain, and lose.
+    PrDomElement* o = byId(page, "o");
+    PrDomElement* late = byId(page, "late");
+    prDomElementSetAttribute(byId(page, "lr"), "class", "root");
+    prDomElementSetAttribute(o, "id", "");
+    prDomElementSetAttribute(late, "id", "o");
+    update(page);
+    CHECK(resolved(page, "gains", PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolved(page, "yes", PrCssProperty_Color) == "rgb(0, 0, 0)");
+}
+
+TEST_CASE("an @scope rooted at the document holds its top element, and :scope matches no element there") {
+    // css-cascade-6/#scope-limits: a sheet with no owner node is rooted at the document, a virtual root
+    // (selectors-4/#the-scope-pseudo) that is the parent of the root element.
+    Page page("<html id=h><body id=bd><div id=a><p id=b></p></div>");
+    PrCssStyleSheet* sheet = nullptr;
+    REQUIRE(prCssStyleSheetCreate(page.document, nullptr, &sheet) == PrStatus_Ok);
+    REQUIRE(prCssStyleSheetReplaceSync(sheet, "@scope { html { min-height: 1px } > html > body > #a { width: 10px }"
+        " :scope { height: 5px } & { min-width: 3px } :scope > body { width: 7px }"
+        " @scope { #b { width: 20px } } }") == PrStatus_Ok);
+    REQUIRE(prCssDocumentSetAdoptedStyleSheets(page.document, &sheet, 1) == PrStatus_Ok);
+    frame(page, 0);
+    CHECK(px(page.box("h").minHeight) == 1.0f);
+    CHECK(px(page.box("a").width) == 10.0f);
+    CHECK(px(page.box("h").height) != 5.0f);
+    CHECK(px(page.box("h").minWidth) != 3.0f);
+    CHECK(px(page.box("bd").width) != 7.0f);
+    CHECK(px(page.box("b").width) == 20.0f);
+    prCssStyleSheetRelease(sheet);
+}
+
+TEST_CASE("a document scoping root matches :is() and :where() of :scope, and only above its own top element") {
+    // selectors-4/#featureless: a logical combination matches the featureless root if its argument can. A use element's
+    // instance has no parent element either, but the document is not its parent.
+    Page page("<html id=h><body id=bd><svg><defs><g id=t class=g></g></defs><use id=u href='#t'/></svg>");
+    PrCssStyleSheet* sheet = nullptr;
+    REQUIRE(prCssStyleSheetCreate(page.document, nullptr, &sheet) == PrStatus_Ok);
+    REQUIRE(prCssStyleSheetReplaceSync(sheet, "@scope { :where(:scope) > html { min-height: 1px }"
+        " :is(:scope) body { width: 7px } :is(:root, .g:not(defs > *)) { min-width: 3px } }") == PrStatus_Ok);
+    REQUIRE(prCssDocumentSetAdoptedStyleSheets(page.document, &sheet, 1) == PrStatus_Ok);
+    frame(page, 0);
+    CHECK(px(page.box("h").minHeight) == 1.0f);
+    CHECK(px(page.box("bd").width) == 7.0f);
+    CHECK(px(page.box("h").minWidth) == 3.0f);
+    // The instance follows the root element in the walk, which must not lend it the root element's match.
+    PrDomShadowRoot* instances = prDomElementHostedShadowRoot(byId(page, "u"));
+    REQUIRE(instances != nullptr);
+    CHECK(resolvedOf(inShadow(instances, "g"), PrCssProperty_MinWidth) == "auto");
+    prCssStyleSheetRelease(sheet);
+}
+
 TEST_CASE("a pseudo-element's rules style it, under its originating element's features, and it inherits from it") {
     Page page("<style>#a { color: rgb(255, 0, 0); width: 10px; list-style-type: square }"
         "#a::before { content: 'x'; width: 20px }div.c::after { content: counter(n) ' ' }"
@@ -1009,6 +1351,81 @@ TEST_CASE("a document's @counter-style rules define counter styles, resolved by 
     CHECK(childBoxes(page, "fb") == "[#. ] c");
 }
 
+TEST_CASE("a counter style's name finds the @counter-style rules of its declaration's tree, then of its host's tree") {
+    Page page("<!doctype html><style>li { list-style-position: inside }"
+        "@counter-style mark { system: cyclic; symbols: A; suffix: ' ' }"
+        "@counter-style outer { system: cyclic; symbols: O; suffix: ' ' }"
+        "@counter-style base { system: fixed; symbols: B; suffix: ' '; fallback: mark }</style>"
+        "<ol style='list-style-type: mark'><li id=doc>a</li></ol><div id=h></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "h", "<style>li { list-style-position: inside }"
+        "@counter-style mark { system: cyclic; symbols: S; suffix: ' ' }"
+        "@counter-style wrap { system: extends outer; prefix: '<' }"
+        "@counter-style lower-roman { system: cyclic; symbols: R; suffix: ' ' } @counter-style ext { system: extends base }"
+        "#m { list-style-type: mark } #o { list-style-type: outer } #w { list-style-type: wrap }"
+        "#r { list-style-type: lower-roman } #c::before { content: counter(x, mark) }</style>"
+        "<ol id=m><li id=m1>a</li></ol><ol id=o><li id=o1>b</li></ol><ol id=w><li id=w1>c</li></ol>"
+        "<ol id=r><li id=r1>d</li></ol><ol><li id=s style='list-style-type: mark'>e</li></ol><p id=c>f</p>"
+        "<ol style='list-style-type: ext'><li>g</li><li id=e2>h</li></ol>");
+    update(page);
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    auto boxes = [&](const char* selector) {
+        PrDomNode* node = prDomElementAsNode(inShadow(shadow, selector));
+        return boxesUnder(tree, prCssPresentationLayoutNode(page.presentation, node), " ");
+    };
+    CHECK(childBoxes(page, "doc") == "[A ] a");
+    // The shadow tree's style of a name takes the place of the document's, and of a predefined one, in its tree.
+    CHECK(boxes("#m1") == "[S ] a");
+    CHECK(boxes("#r1") == "[R ] d");
+    // A name that the tree does not define finds the host's tree's style, as does the extends of its own style.
+    CHECK(boxes("#o1") == "[O ] b");
+    CHECK(boxes("#w1") == "[<O ] c");
+    // An element's own declarations are in its tree, and so is the counter style of a counter().
+    CHECK(boxes("#s") == "[S ] e");
+    CHECK(boxes("#c") == "[S] f");
+    // A fallback that a style takes from the one that it extends is found where that one's rule names it.
+    CHECK(boxes("#e2") == "[A ] h");
+    // The tree that a value's names reference is no part of its serialization.
+    CHECK(resolvedOf(inShadow(shadow, "#m"), PrCssProperty_ListStyleType) == "mark");
+    CHECK(resolvedOf(inShadow(shadow, "#m1"), PrCssProperty_ListStyleType) == "mark");
+    CHECK(resolvedOf(inShadow(shadow, "#m1"), PrCssProperty_ListStyle) == "inside mark");
+}
+
+TEST_CASE("trees whose sheets share their text each find the names that their declarations reference") {
+    Page page("<!doctype html><style>@counter-style mark { system: cyclic; symbols: D; suffix: ' ' }</style>"
+        "<div id=x></div><div id=y></div>");
+    PrDomShadowRoot* x = attachShadow(page, "x", "<style>li { list-style-position: inside; list-style-type: mark }</style>"
+        "<style>@counter-style mark { system: cyclic; symbols: S; suffix: ' ' }</style><ol><li id=i>a</li></ol>");
+    PrDomShadowRoot* y = attachShadow(page, "y", "<style>li { list-style-position: inside; list-style-type: mark }</style>"
+        "<ol><li id=i>a</li></ol>");
+    update(page);
+    PrLayoutTree* tree = prCssPresentationTree(page.presentation);
+    auto boxes = [&](PrDomShadowRoot* shadow) {
+        PrDomNode* node = prDomElementAsNode(inShadow(shadow, "#i"));
+        return boxesUnder(tree, prCssPresentationLayoutNode(page.presentation, node), " ");
+    };
+    CHECK(boxes(x) == "[S ] a");
+    CHECK(boxes(y) == "[D ] a");
+}
+
+TEST_CASE("an animation's name finds the @keyframes of its declaration's tree, then of its host's tree") {
+    Page page("<!doctype html><style>@keyframes outer { from, to { opacity: 0.1 } }"
+        "@keyframes inner { from, to { opacity: 0.9 } }"
+        "#doc { animation: inner 10s paused } #light { animation: only 10s paused }</style>"
+        "<div id=doc></div><div id=light></div><div id=h></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "h", "<style>@keyframes inner { from, to { opacity: 0.2 } }"
+        "@keyframes only { from, to { opacity: 0.3 } } #a { animation: inner 10s paused }"
+        "#b { animation: outer 10s paused } :host { animation: only 10s paused }</style><div id=a></div><div id=b></div>");
+    update(page);
+    CHECK(resolved(page, "doc", PrCssProperty_Opacity) == "0.9");
+    CHECK(resolvedOf(inShadow(shadow, "#a"), PrCssProperty_Opacity) == "0.2");
+    CHECK(resolvedOf(inShadow(shadow, "#a"), PrCssProperty_AnimationName) == "inner");
+    // A name that the tree does not define finds the host's tree's keyframes.
+    CHECK(resolvedOf(inShadow(shadow, "#b"), PrCssProperty_Opacity) == "0.1");
+    // A shadow tree's keyframes animate what its rules style, its host included, and nothing outside it.
+    CHECK(resolved(page, "h", PrCssProperty_Opacity) == "0.3");
+    CHECK(resolved(page, "light", PrCssProperty_Opacity) == "1");
+}
+
 TEST_CASE("a @counter-style descriptor's calculation resolves its lengths against the initial font") {
     Page page("<!doctype html><style>li { list-style-position: inside }"
         "@counter-style a { system: extends upper-roman; pad: calc(3 + sign(100em - 1px)) '*' }"
@@ -1021,6 +1438,29 @@ TEST_CASE("a @counter-style descriptor's calculation resolves its lengths agains
     CHECK(childBoxes(page, "b1") == "[1. ]");
     CHECK(childBoxes(page, "b2") == "[g. ]");
     CHECK(childBoxes(page, "c") == "[c. ]");
+}
+
+TEST_CASE("a @counter-style descriptor's calculation computes as an <integer>: rounded, clamped and NaN censored") {
+    // A tie rounds toward positive infinity, a weight below its range's 0 is clamped to it, and NaN is 0. A calculation
+    // relative to the viewport, which a rule has none of, leaves its descriptor out.
+    Page page("<!doctype html><style>li { list-style-position: inside }"
+        "@counter-style a { system: additive; additive-symbols: 1 I, calc(-1) X; range: infinite infinite }"
+        "@counter-style b { system: extends upper-roman; range: calc(-2.5) 5 }"
+        "@counter-style c { system: extends decimal; pad: calc(NaN) '*' }"
+        "@counter-style d { system: extends decimal; pad: calc(3 + sign(1vw)) '*' }"
+        "@counter-style e { system: extends upper-roman; pad: calc(infinity) '*' }"
+        "</style><ol style='list-style-type: a' start=-1><li id=a1></li><li id=a2></li></ol>"
+        "<ol style='list-style-type: b' start=-3><li id=b1></li><li id=b2></li></ol>"
+        "<ol style='list-style-type: c'><li id=c></li></ol><ol style='list-style-type: d'><li id=d></li></ol>"
+        "<ol style='list-style-type: e'><li id=e></li></ol>");
+    CHECK(childBoxes(page, "a1") == "[-I. ]");
+    CHECK(childBoxes(page, "a2") == "[X. ]");
+    CHECK(childBoxes(page, "b1") == "[-3. ]");
+    CHECK(childBoxes(page, "b2") == "[-II. ]");
+    CHECK(childBoxes(page, "c") == "[1. ]");
+    CHECK(childBoxes(page, "d") == "[1. ]");
+    // A pad past the longest representation leaves the counter to its fallback.
+    CHECK(childBoxes(page, "e") == "[1. ]");
 }
 
 TEST_CASE("a reversed list starts from the items whose increments reach its counter, outside style containment") {
@@ -4219,6 +4659,28 @@ TEST_CASE("a rule inserted, removed or edited restyles the elements its selector
     CHECK(update(page).elementsStyled == 11);
 }
 
+TEST_CASE("a nested rule inserted or removed restyles what its resolved selectors file under") {
+    Page page("<style id=own>.card { }</style><div id=a class=card><span>s</span></div><div><span>t</span></div>");
+    PrCssStyleSheet* own = prCssStyleSheetListStyleSheetAt(prCssDocumentStyleSheets(page.document), 0);
+    PrCssGroupingRule* card = prCssGroupingRuleQuery(prCssRuleListRuleAt(prCssStyleSheetCssRules(own), 0));
+    REQUIRE(card != nullptr);
+    CHECK(update(page).elementsStyled == 0);
+
+    // A nested style rule restyles by its own subjects, both spans.
+    REQUIRE(prCssGroupingRuleInsertRule(card, "span { width: 10px }", 0, nullptr) == PrStatus_Ok);
+    CHECK(update(page).elementsStyled == 2);
+    REQUIRE(prCssGroupingRuleDeleteRule(card, 0) == PrStatus_Ok);
+    CHECK(update(page).elementsStyled == 2);
+
+    // A group rule's declarations style what the style rule around it styles, which the group rule does not name.
+    REQUIRE(prCssGroupingRuleInsertRule(card, "@supports (width: 0) { width: 10px }", 0, nullptr) == PrStatus_Ok);
+    update(page);
+    CHECK(px(page.box("a").width) == 10.0f);
+    REQUIRE(prCssGroupingRuleDeleteRule(card, 0) == PrStatus_Ok);
+    update(page);
+    CHECK(px(page.box("a").width) != 10.0f);
+}
+
 TEST_CASE("selectors that combine elements restyle what a change reaches") {
     Page page("<style>.on .inner { color: red } .on + p { color: blue } li:first-child { color: green }</style>"
         "<div id=d><span class=inner id=i>x</span></div><p id=p>p</p><ul id=u><li id=l1>1</li></ul>");
@@ -4233,6 +4695,30 @@ TEST_CASE("selectors that combine elements restyle what a change reaches") {
     prDomNodeInsertBefore(prDomElementAsNode(byId(page, "u")), prDomElementAsNode(first), prDomElementAsNode(byId(page, "l1")));
     update(page);
     CHECK(prColorFromColor16(page.color("l1").color).g == 0.0f);
+}
+
+TEST_CASE("a change to what makes an element a scope's root or limit restyles its subtree") {
+    // The scope's roots and limits decide the scopes of the elements at and below them.
+    Page page("<style>@scope (.root) to (.stop) { p { width: 10px } }</style>"
+        "<div id=d><section id=s><p id=p></p></section></div>");
+    CHECK(px(page.box("p").width) != 10.0f);
+    prDomElementSetAttribute(byId(page, "d"), "class", "root");
+    update(page);
+    CHECK(px(page.box("p").width) == 10.0f);
+    prDomElementSetAttribute(byId(page, "s"), "class", "stop");
+    update(page);
+    CHECK(px(page.box("p").width) != 10.0f);
+}
+
+TEST_CASE("a change to the siblings that make an element a scope's root restyles its subtree") {
+    Page page("<style>@scope (section:first-child) { p { width: 10px } }</style>"
+        "<div id=d><section id=s><p id=p></p></section></div>");
+    CHECK(px(page.box("p").width) == 10.0f);
+    PrDomElement* before = nullptr;
+    REQUIRE(prDomElementCreate(page.document, "div", nullptr, &before) == PrStatus_Ok);
+    prDomNodeInsertBefore(prDomElementAsNode(byId(page, "d")), prDomElementAsNode(before), prDomElementAsNode(byId(page, "s")));
+    update(page);
+    CHECK(px(page.box("p").width) != 10.0f);
 }
 
 TEST_CASE("a scroll set while the layout thread lays out applies as the presentation is waited for") {
@@ -6738,6 +7224,21 @@ TEST_CASE("a tree's rules match its own elements, its host through :host and its
     CHECK(resolvedOf(inner, PrCssProperty_Height) != "3px");
 }
 
+TEST_CASE("a host's style attribute is in its own tree's context, which :host's important declarations win over") {
+    // The style attribute's normal declarations win over the shadow tree's :host rules, and lose to their important
+    // ones, as the host's own rules do; its important declarations win over the host's own
+    // (css-cascade-5/#cascade-sort).
+    Page page("<style>#host { background-color: rgb(255, 0, 0) !important }</style><div id=host style='color: rgb(0, 128,"
+        " 0); outline-color: rgb(255, 0, 0) !important; background-color: rgb(0, 128, 0) !important'></div>");
+    attachShadow(page, "host",
+        "<style>:host { color: rgb(255, 0, 0); outline-color: rgb(0, 0, 255) !important }</style>");
+    update(page);
+    PrDomElement* host = byId(page, "host");
+    CHECK(resolvedOf(host, PrCssProperty_Color) == "rgb(0, 128, 0)");
+    CHECK(resolvedOf(host, PrCssProperty_OutlineColor) == "rgb(0, 0, 255)");
+    CHECK(resolvedOf(host, PrCssProperty_BackgroundColor) == "rgb(0, 128, 0)");
+}
+
 TEST_CASE("a sheet's default namespace does not keep :host from matching its featureless host, but :host(*) obeys it") {
     Page page("<div id=bare></div><div id=argument></div>");
     attachShadow(page, "bare", "<style>@namespace url(http://www.w3.org/2000/svg); :host { width: 20px }</style>");
@@ -6745,6 +7246,43 @@ TEST_CASE("a sheet's default namespace does not keep :host from matching its fea
     update(page);
     CHECK(resolvedOf(byId(page, "bare"), PrCssProperty_Width) == "20px");
     CHECK(resolvedOf(byId(page, "argument"), PrCssProperty_Width) != "20px");
+}
+
+TEST_CASE("a :host rule's nested rules match through its featureless host, as :is(:host) does") {
+    // selectors-4/#featureless: the host matches :is() and :where() of :host, and nothing else of them.
+    Page page("<div id=host class=x></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "host", "<style>:host { .n { width: 10px } &::before { content: 'a';"
+        " width: 20px } } :is(.x) .n { height: 5px } :where(:host) .n { min-width: 1px }</style><p class=n></p>");
+    update(page);
+    PrDomElement* inner = inShadow(shadow, ".n");
+    CHECK(resolvedOf(inner, PrCssProperty_Width) == "10px");
+    CHECK(resolvedOf(inner, PrCssProperty_Height) != "5px");
+    CHECK(resolvedOf(inner, PrCssProperty_MinWidth) == "1px");
+    CHECK(resolved(page, "host", PrCssProperty_Width, "::before") == "20px");
+}
+
+TEST_CASE("a shadow tree's @scope can be rooted at its featureless host") {
+    // css-cascade-6/#scope-effects: :scope matches the host where it is the root, and nothing else matches it. An
+    // @scope with no start in a style element at the top of the tree is rooted at the host
+    // (css-cascade-6/#scope-limits).
+    Page page("<div id=host class=x></div><div id=other></div>");
+    PrDomShadowRoot* shadow = attachShadow(page, "host", "<style>@scope (:host) { :scope { width: 10px } .n { width: 20px }"
+        " .x { height: 5px } } @scope { :scope { min-width: 1px } > .n { min-height: 2px } }</style><p class=n></p>");
+    update(page);
+    CHECK(resolvedOf(byId(page, "host"), PrCssProperty_Width) == "10px");
+    CHECK(resolvedOf(byId(page, "host"), PrCssProperty_Height) != "5px");
+    CHECK(resolvedOf(byId(page, "host"), PrCssProperty_MinWidth) == "1px");
+    PrDomElement* inner = inShadow(shadow, ".n");
+    CHECK(resolvedOf(inner, PrCssProperty_Width) == "20px");
+    CHECK(resolvedOf(inner, PrCssProperty_MinHeight) == "2px");
+    CHECK(resolvedOf(byId(page, "other"), PrCssProperty_Width) != "10px");
+}
+
+TEST_CASE("a sheet's default namespace does not keep a :host rule's `&` from matching its featureless host") {
+    Page page("<div id=host></div>");
+    attachShadow(page, "host", "<style>@namespace url(http://www.w3.org/2000/svg); :host { & { width: 20px } }</style>");
+    update(page);
+    CHECK(resolvedOf(byId(page, "host"), PrCssProperty_Width) == "20px");
 }
 
 TEST_CASE("an inherited group whose declarations restate its initial values is the initial group") {

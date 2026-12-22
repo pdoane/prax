@@ -329,7 +329,7 @@ void readCounters(Pass& p, uint32_t at, bool marker) {
     const Step& step = p.steps.data[at];
     const CssComputedStyle* style = step.style;
     CssCounterFlow flow = flowOf(style);
-    const CssCounterStyles* styles = &p.presentation->rules.counterStyles;
+    const PrDomNode* tree = nullptr;
     p.texts.text.clear();
     p.texts.ends.clear();
     auto close = [&]() {
@@ -340,11 +340,13 @@ void readCounters(Pass& p, uint32_t at, bool marker) {
     if (marker) {
         uint32_t counter = counterFor(p, at, "list-item");
         int32_t value = p.counters.data[counter].value;
-        cssCounterAppendMarker(&p.text, styles, cssComputedValue(style, PrCssProperty_ListStyleType), value, flow);
+        CssValueRun type = cssValueTreeScoped(cssComputedValue(style, PrCssProperty_ListStyleType), &tree);
+        cssCounterAppendMarker(&p.text, cssRuleSetCounterStyles(&p.presentation->rules, tree), type, value, flow);
         close();
         return;
     }
-    CssValueRun content = cssComputedValue(style, PrCssProperty_Content);
+    CssValueRun content = cssValueTreeScoped(cssComputedValue(style, PrCssProperty_Content), &tree);
+    const CssCounterStyles* styles = cssRuleSetCounterStyles(&p.presentation->rules, tree);
     for (uint32_t i = 0; i < content.count; i += content.values[i].next) {
         const CssValueNode* item = &content.values[i];
         if (cssValueIsLiteral(item, '/'))
@@ -393,7 +395,7 @@ void readCounters(Pass& p, uint32_t at, bool marker) {
 
 // Returns true if the content of a pseudo-element reads a counter or steps the quote depth.
 bool readsCounters(const CssComputedStyle* style) {
-    CssValueRun content = cssComputedValue(style, PrCssProperty_Content);
+    CssValueRun content = cssValueTreeScoped(cssComputedValue(style, PrCssProperty_Content), nullptr);
     for (uint32_t i = 0; i < content.count; i += content.values[i].next) {
         if (cssValueIsFunction(&content.values[i], PrCssKeyword_Counter) ||
                 cssValueIsFunction(&content.values[i], PrCssKeyword_Counters) ||
@@ -652,7 +654,7 @@ bool cssCountsPseudo(const PrCssPresentation* presentation, const CssComputedSty
 }
 
 bool cssReadsQuotes(const CssComputedStyle* style) {
-    CssValueRun content = cssComputedValue(style, PrCssProperty_Content);
+    CssValueRun content = cssValueTreeScoped(cssComputedValue(style, PrCssProperty_Content), nullptr);
     for (uint32_t i = 0; i < content.count; i += content.values[i].next) {
         if (quoteOf(&content.values[i]) != PrCssKeyword_None)
             return true;

@@ -78,6 +78,9 @@ constexpr CssPresentationHooks kCssHooks = {
         if (cssPresentationAwaitsFontRequests(presentationOf(context)))
             cssPresentationFlush(presentationOf(context));
     },
+    .loadsFonts = [](const void* context) {
+        return cssPresentationLoadsTreeFaces(static_cast<const PrCssPresentation*>(context));
+    },
     .effectChanged = [](void* context, const PrDomElement* element) {
         cssPresentationEffectChanged(presentationOf(context), element);
     },

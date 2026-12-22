@@ -327,6 +327,31 @@ TEST_CASE("a rule's prelude answers its interface's attributes") {
     CHECK((prCssLayerBlockRuleQuery(ruleAt(sheet, 1)) == nullptr));
 }
 
+TEST_CASE("an @scope's start is relative only where the rule is nested, and its end always is") {
+    // css-cascade-6/#scope-scope: a nested @scope's <scope-start> is relative to what encloses it. An implied `&` is
+    // written out, as a nested style rule's is (css-nesting-1/#cssom), and an implied :scope is not.
+    CssTestSheet sheet("@scope (> .a) {} @scope (.a) to (> .b) {} .p { @scope (> .c) to (.d) { @scope (> .e) {} } }");
+    REQUIRE(prCssRuleListLength(prCssStyleSheetCssRules(sheet.handle())) == 2);
+    PrCssScopeRule* top = prCssScopeRuleQuery(ruleAt(sheet, 0));
+    CHECK(take(prCssScopeRuleStart(top)) == ".a");
+    CHECK(take(prCssScopeRuleEnd(top)) == "> .b");
+    PrCssRuleList* nested = prCssGroupingRuleCssRules(prCssGroupingRuleQuery(ruleAt(sheet, 1)));
+    PrCssScopeRule* scope = prCssScopeRuleQuery(prCssRuleListRuleAt(nested, 0));
+    CHECK(take(prCssScopeRuleStart(scope)) == "& > .c");
+    CHECK(take(prCssScopeRuleEnd(scope)) == ".d");
+    PrCssRuleList* inner = prCssGroupingRuleCssRules(prCssScopeRuleAsCssGroupingRule(scope));
+    CHECK(take(prCssScopeRuleStart(prCssScopeRuleQuery(prCssRuleListRuleAt(inner, 0)))) == "> .e");
+}
+
+TEST_CASE("an @import's scope() is apart from its supports() selectors") {
+    CssTestSheet sheet("@import url(a.css) supports(selector(.x)) scope((.a) to (.b));");
+    PrCssImportRule* import = prCssImportRuleQuery(ruleAt(sheet, 0));
+    REQUIRE((import != nullptr));
+    CHECK(take(prCssImportRuleSupportsText(import)) == "selector(.x)");
+    CHECK(take(prCssRuleCssText(ruleAt(sheet, 0))) ==
+        "@import url(\"a.css\") scope((.a) to (.b)) supports(selector(.x));");
+}
+
 TEST_CASE("a descriptor attribute reads and writes its rule's declaration") {
     CssTestSheet sheet("@counter-style foo { system: cyclic; symbols: a b }"
         "@property --x { syntax: '<length>'; inherits: true; initial-value: 0px }@font-face { font-family: bar }"

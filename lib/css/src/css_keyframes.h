@@ -56,14 +56,19 @@ struct CssKeyframes {
     // (css-values-4/#relative-urls), or null for a sheet given as text and for a script's keyframes, whose URLs resolve
     // against the document's base URL.
     PrRawString base;
+
+    // The root of the shadow tree whose sheet's @keyframes rule gave the keyframes, from which their tree-counting
+    // functions count, or null for the document's tree and for a script's keyframes.
+    const PrDomNode* PR_NULLABLE tree;
 };
 
 // Compiles a @keyframes rule of the style sheet at `base` into keyframes, with one reference that the caller holds.
 // `base` is the null view for a sheet given as text. A keyframe rule with several selectors gives a keyframe for each,
 // at its offset. A keyframe's easing and composite operation are the animation-timing-function and
 // animation-composition that it declares (css-animations-1/#keyframes, css-animations-2/#animation-composition). A
-// selector outside [0%, 100%] gives no keyframe.
-CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base);
+// selector outside [0%, 100%] gives no keyframe. `tree` is the root of the shadow tree whose sheet holds the rule, or
+// null for the document's tree.
+CssKeyframes* cssKeyframesCompile(const CssRuleData* rule, PrStringView base, const PrDomNode* PR_NULLABLE tree);
 
 // What a script gives for one keyframe (web-animations-1/#processing-a-keyframes-argument): its offset, or NaN for
 // none, its easing and composite operation, and its properties, each by its CSS name with its value as written.

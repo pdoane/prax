@@ -20,6 +20,7 @@ PR_ASSUME_NONNULL_BEGIN
 namespace pr_impl {
 
 struct CssRuleData;
+struct CssStyleContext;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // A document's counter styles
@@ -35,19 +36,24 @@ struct CssCounterStyleStorage {
 // The counter styles that a document's @counter-style rules define (css-counter-styles-3/#the-counter-style-rule). Of
 // the rules of a name, the last wins whole. A style of a predefined style's name takes its place, except for the styles
 // that no rule may define. A style that extends another takes the algorithm and the descriptors that it does not set
-// from that style, a document's or a predefined one, and the styles of a cycle of `extends` extend decimal. The symbols
-// view the text of the rules, which outlives the set.
+// from that style, one of its tree's, of a tree around it, or a predefined one, and the styles of a cycle of `extends`
+// extend decimal. The symbols view the text of the rules, which outlives the set.
+//
+// The rules of one tree define a set (css-shadow-1/#shadow-names). A name that the set of a shadow tree does not define
+// names the style that the set of its host's tree finds, `outer`, which outlives it.
 struct CssCounterStyles {
     RawArray<CssCounterStyle> styles;
     RawArray<CssCounterStyleStorage> storage;      // by index of `styles`
+    const CssCounterStyles* PR_NULLABLE outer;     // null for the document's tree
 };
 
 // Resolves the counter styles that the `count` @counter-style rules `rules` define, in cascade order, into `out`, in
 // place of what it held. A rule that defines no style, because its symbols are too few for its system, it extends with
 // symbols of its own, or it names a symbol that is an image, which the engine does not draw, is ignored. A calculation
-// in a descriptor resolves font-relative lengths against an initial font of size `em`, in px.
+// in a descriptor computes in `context`, which has no element: its font is the initial font. The rules are those of one
+// tree, and `outer` the set of its host's tree, or null for the document's tree.
 void cssCounterStylesBuild(CssCounterStyles* out, const CssRuleData* const PR_NONNULL* PR_NULLABLE rules,
-    uint32_t count, double em);
+    uint32_t count, const CssStyleContext& context, const CssCounterStyles* PR_NULLABLE outer);
 
 // Returns true if a @counter-style rule may define the style `name`, which is neither none nor a style that no rule may
 // define (css-counter-styles-3/#the-counter-style-rule).
@@ -61,9 +67,10 @@ bool cssCounterStyleRuleAccepts(const CssRuleData* rule, PrCssDescriptor descrip
 // Frees what the set holds.
 void cssCounterStylesReset(CssCounterStyles* styles);
 
-// Returns the counter style that `name` names: a document's, matched exactly, or else a predefined one, whose names
-// match ASCII case-insensitively, as their uses are lowercased (css-counter-styles-3/#typedef-counter-style-name).
-// Returns null if none has the name. `styles` may be null, for a document with none.
+// Returns the counter style that `name` names: one of `styles` or of the sets outside it, matched exactly, the nearest
+// first, or else a predefined one, whose names match ASCII case-insensitively, as their uses are lowercased
+// (css-counter-styles-3/#typedef-counter-style-name). Returns null if none has the name. `styles` may be null, for a
+// document with none.
 const CssCounterStyle* PR_NULLABLE cssCounterStyleFind(const CssCounterStyles* PR_NULLABLE styles, PrStringView name);
 
 // ---------------------------------------------------------------------------------------------------------------------

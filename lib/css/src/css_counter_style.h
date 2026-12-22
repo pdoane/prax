@@ -62,6 +62,8 @@ struct CssCounterRange {
     int32_t high;
 };
 
+struct CssCounterStyles;
+
 // A counter style whose `extends` is resolved: the descriptors of its rule, with the initial value of each descriptor
 // that the rule leaves out. A null view is an empty symbol.
 struct CssCounterStyle {
@@ -91,6 +93,10 @@ struct CssCounterStyle {
     PrStringView padSymbol;
 
     PrStringView fallback;                      // the name of the style that represents a value outside the range
+
+    // The styles of the tree whose rule defines the style, among which its fallback is found
+    // (css-shadow-1/#shadow-names), or null for a predefined style.
+    const CssCounterStyles* PR_NULLABLE owner;
 };
 
 // Returns the predefined counter style that `name` names (css-counter-styles-3/#predefined-counters), matched ASCII

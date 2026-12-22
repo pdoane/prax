@@ -5102,10 +5102,12 @@ void applyFirsts(PrCssPresentation* r) {
         uint32_t i = order.data[o];
         CssPresentationFirsts& firsts = r->firsts.data[i];
         uint32_t at = cssPresentationNodeEntry(r, firsts.element);
-        // A text field's text is not its content, so neither pseudo-element reaches it (csswg-drafts/issues/13926).
+        // A text field's text is not its content, so neither pseudo-element reaches it (csswg-drafts/issues/13926). A
+        // replaced element is no block container, whatever its display (css-display-3/#replaced-element).
         if (at == kHashMissing || !r->entries.data[at].boxed || r->entries.data[at].layoutNode == kPrLayoutNodeNone ||
                 r->entries.data[at].style == nullptr || !isBlockContainer(r->entries.data[at].style) ||
-                isTextField(firsts.element))
+                isTextField(firsts.element) ||
+                (prLayoutNodeKind(r->tree, r->entries.data[at].layoutNode) & PrLayoutNodeKindFlag_Element) == 0)
             continue;
         PrLayoutNode box = r->entries.data[at].layoutNode;
         bool reached = false;
@@ -5603,7 +5605,7 @@ void eachGenerated(PrCssPresentation* r, const CssComputedStyle* style, CssPseud
         fieldText(originating, isMasked(r, originating), text);
         return;
     }
-    CssValueRun content = cssComputedValue(style, PrCssProperty_Content);
+    CssValueRun content = cssValueTreeScoped(cssComputedValue(style, PrCssProperty_Content), nullptr);
     auto counterText = [&](uint32_t at) {
         uint32_t start = at == 0 ? 0 : counters.ends.data[at - 1];
         uint32_t end = at < counters.ends.count ? counters.ends.data[at] : start;
@@ -7523,7 +7525,9 @@ typedef uint8_t RestyleReach;
 // presentation, so that the next layout sees it.
 void syncFonts(PrCssPresentation* r) {
     auto keyAt = [&](uint32_t at) { return r->fontFaces.data[at].key; };
-    auto addressAt = [&](uint32_t at) { return uint64_t(uintptr_t(r->fontFaces.data[at].face)); };
+    auto hashOf = [](const PrCssFontFace* face, const PrDomNode* PR_NULLABLE tree) {
+        return prHashPointer(face, uint64_t(uintptr_t(tree)));
+    };
     uint64_t keys[16];
     uint32_t count = 0;
     while ((count = prFontSetTakeLoads(r->fonts, keys, 16)) != 0) {
@@ -7534,24 +7538,48 @@ void syncFonts(PrCssPresentation* r) {
             PrCssFontFace* face = r->fontFaces.data[at].face;
             if (face->status == PrCssFontFaceStatus_Unloaded)
                 cssFontFaceLoad(face, r->document);
+            // A shadow tree's face is in no set, and the document's set waits while it loads.
+            if (r->fontFaces.data[at].tree != nullptr && face->status == PrCssFontFaceStatus_Loading)
+                cssFontsEnvironmentLoading(r->document);
         }
     }
     CssRoot* style = cssDocumentRoot(r->document);
     if (style->fontsVersion == r->fontsVersion && !r->rulesStale && !r->restyleAll)
         return;
     r->fontsVersion = style->fontsVersion;
+    // The document's faces, then those of each shadow tree's sheets (css-shadow-1/#shadow-names), each with its tree.
     RawArray<PrCssFontFace* PR_NONNULL> faces;
     cssDocumentFontFaces(r->document, &faces);
+    uint32_t documentFaces = faces.count;
+    RawArray<const PrDomNode*> trees;
+    trees.resizeZeroed(faces.count);
+    if (r->document->slots != nullptr) {
+        for (PrDomNode* node = r->document; node != nullptr; node = domShadowIncludingNext(r->document, node)) {
+            PrDomShadowRoot* shadow = domNodeShadowRoot(node);
+            if (shadow == nullptr || shadow->style == nullptr)
+                continue;
+            cssTreeFontFaces(shadow->style, &faces);
+            while (trees.count < faces.count)
+                trees.push(shadow);
+        }
+    }
+    auto entryOf = [&](const PrCssFontFace* face, const PrDomNode* PR_NULLABLE tree) {
+        return r->fontFaceSources.find(hashOf(face, tree), [&](uint32_t at) {
+            return r->fontFaces.data[at].face == face && r->fontFaces.data[at].tree == tree;
+        });
+    };
     // The faces that left the document leave the set. The indexes are rebuilt over the faces that stay.
-    KeyIndex current;
+    HashIndex current;
     for (uint32_t i = 0; i < faces.count; ++i)
-        current.insert(uint64_t(uintptr_t(faces.data[i])), i);
+        current.insert(hashOf(faces.data[i], trees.data[i]), i);
     bool changed = false;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < r->fontFaces.count; ++i) {
         CssPresentationFontFace& known = r->fontFaces.data[i];
-        uint64_t address = uint64_t(uintptr_t(known.face));
-        if (current.find(address, [&](uint32_t at) { return uint64_t(uintptr_t(faces.data[at])); }) != kHashMissing) {
+        uint32_t at = current.find(hashOf(known.face, known.tree), [&](uint32_t c) {
+            return faces.data[c] == known.face && trees.data[c] == known.tree;
+        });
+        if (at != kHashMissing) {
             r->fontFaces.data[kept++] = known;
             continue;
         }
@@ -7563,14 +7591,18 @@ void syncFonts(PrCssPresentation* r) {
     current.reset();
     r->fontFaces.count = kept;
     r->fontFaceKeys.rebuild(r->fontFaces.count, keyAt);
-    r->fontFaceAddresses.rebuild(r->fontFaces.count, addressAt);
+    r->fontFaceSources.clear();
+    for (uint32_t i = 0; i < r->fontFaces.count; ++i)
+        r->fontFaceSources.insert(hashOf(r->fontFaces.data[i].face, r->fontFaces.data[i].tree), i);
     // The set ranks the faces in the order of the font source (css-font-loading-3/#fontfaceset-set-entries), so that a
     // face added for a rule that was put back ranks at the position of its rule.
     RawArray<uint64_t> order;
     bool added = false;
+    PrTextBuffer scoped{};
     for (uint32_t i = 0; i < faces.count; ++i) {
         PrCssFontFace* face = faces.data[i];
-        uint32_t index = r->fontFaceAddresses.find(uint64_t(uintptr_t(face)), addressAt);
+        const PrDomNode* tree = trees.data[i];
+        uint32_t index = entryOf(face, tree);
         PrRawString family = prRawStringNull();
         PrFontFaceDescriptor descriptor{};
         RawArray<PrFontCodePointRange> ranges;
@@ -7579,16 +7611,24 @@ void syncFonts(PrCssPresentation* r) {
         if (index == kHashMissing) {
             cssFontFaceRetain(face);
             described = cssFontFaceDescribe(face, &family, &descriptor, &ranges, &variations);
+            // A shadow tree's face is of the tree's family, which references from the tree and the trees in it reach.
+            if (described && tree != nullptr) {
+                prTextBufferClear(&scoped);
+                prTextBufferAppend(&scoped, descriptor.family);
+                cssAppendTreeFamilyScope(&scoped, tree);
+                descriptor.family = prTextBufferView(&scoped);
+            }
             index = r->fontFaces.count;
             uint64_t key = ++r->nextFontFaceKey;
             r->fontFaces.push(CssPresentationFontFace{
                 .face = face,
+                .tree = tree,
                 .key = key,
                 .status = PrCssFontFaceStatus_Unloaded,
                 .described = described,
             });
             r->fontFaceKeys.insert(key, index);
-            r->fontFaceAddresses.insert(uint64_t(uintptr_t(face)), index);
+            r->fontFaceSources.insert(hashOf(face, tree), index);
             if (described) {
                 prFontSetAddPending(r->fonts, &descriptor, key);
                 // A face whose source the document has already decoded is set immediately, with no frame of fallback.
@@ -7596,6 +7636,8 @@ void syncFonts(PrCssPresentation* r) {
                 if (const PrFont* cached = cssFontFaceCachedFont(face, r->document)) {
                     prFontSetLoaded(r->fonts, key, cached);
                     cssFontFaceLoad(face, r->document);
+                    if (tree != nullptr && face->status == PrCssFontFaceStatus_Loading)
+                        cssFontsEnvironmentLoading(r->document);
                 }
             }
             changed = changed || described;
@@ -7619,6 +7661,8 @@ void syncFonts(PrCssPresentation* r) {
         ranges.reset();
         variations.reset();
     }
+    prTextBufferReset(&scoped);
+    trees.reset();
     if (added)
         prFontSetOrder(r->fonts, order.data, order.count);
     order.reset();
@@ -7626,6 +7670,8 @@ void syncFonts(PrCssPresentation* r) {
     r->unloadedFacesVersion = style->fontSetVersion;
     for (uint32_t i = 0; i < faces.count; ++i)
         r->unloadedFaces += faces.data[i]->status == PrCssFontFaceStatus_Unloaded ? 1 : 0;
+    // The document's FontFaceSet holds the document's faces alone.
+    faces.count = documentFaces;
     cssFontsSourceSynced(r->document, faces);
     faces.reset();
     if (!changed)
@@ -7675,6 +7721,61 @@ void updateCounters(PrCssPresentation* r) {
     r->countersStale = false;
     cssCountersRun(r, CssCountingWalk_Participants, setCounterTexts, r);
     r->accrued.counterSteps += r->counterScratch.steps.count;
+}
+
+// Styles again the hosts of the shadow trees whose @font-face rules define other families than `was` gave them, with
+// their subtrees. Those families decide the computed font-family of the elements in the trees and in the trees in them
+// (cssScopeFamilies), which their hosts' subtrees hold.
+void familiesChanged(PrCssPresentation* r, const RawArray<CssTreeFamily>& was) {
+    const RawArray<CssTreeFamily>& now = r->rules.treeFamilies;
+    if (was.count == 0 && now.count == 0)
+        return;
+    auto hashOf = [](const CssTreeFamily& family) {
+        return uint32_t(prHashString(prRawStringView(&family.family), uint64_t(uintptr_t(family.tree))));
+    };
+    auto indexOf = [&](const RawArray<CssTreeFamily>& families, HashIndex& index) {
+        for (uint32_t i = 0; i < families.count; ++i)
+            index.insert(hashOf(families.data[i]), i);
+    };
+    auto holds = [&](const RawArray<CssTreeFamily>& families, const HashIndex& index, const CssTreeFamily& family) {
+        return index.find(hashOf(family), [&](uint32_t at) {
+            return families.data[at].tree == family.tree &&
+                prRawStringView(&families.data[at].family) == prRawStringView(&family.family);
+        }) != kHashMissing;
+    };
+    HashIndex wasIndex;
+    HashIndex nowIndex;
+    indexOf(was, wasIndex);
+    indexOf(now, nowIndex);
+    HashIndex treeIndex;
+    RawArray<const PrDomNode*> trees;
+    auto listed = [&](const PrDomNode* tree) {
+        auto same = [&](uint32_t at) { return trees.data[at] == tree; };
+        return treeIndex.find(prHashPointer(tree, 0), same) != kHashMissing;
+    };
+    auto changed = [&](const RawArray<CssTreeFamily>& from, const RawArray<CssTreeFamily>& to, const HashIndex& index) {
+        for (const CssTreeFamily& family : from) {
+            if (!holds(to, index, family) && !listed(family.tree)) {
+                treeIndex.insert(prHashPointer(family.tree, 0), trees.count);
+                trees.push(family.tree);
+            }
+        }
+    };
+    changed(was, now, nowIndex);
+    changed(now, was, wasIndex);
+    // A tree that left the document is not visited, and its elements left with it.
+    if (trees.count != 0) {
+        RawArray<uint32_t> none;
+        for (PrDomNode* node = r->document; node != nullptr; node = domShadowIncludingNext(r->document, node)) {
+            PrDomShadowRoot* shadow = domNodeShadowRoot(node);
+            if (shadow != nullptr && listed(shadow))
+                restyleReach(r, shadow->host, true, false, false, true, none);
+        }
+    }
+    wasIndex.reset();
+    nowIndex.reset();
+    treeIndex.reset();
+    trees.reset();
 }
 
 // Brings styles up to date with the document, for a viewport of `extent`, decides which nodes have boxes, and queues
@@ -7764,13 +7865,20 @@ bool restyle(PrCssPresentation* r, PrLayoutVec extent, RestyleReach reach) {
     if (r->restyleAll || r->rulesStale) {
         RawArray<CssTreeSheets> trees;
         treeSheets(r->document, trees);
-        RawArray<const CssRuleData* PR_NONNULL> counterStyles;
+        RawArray<CssFiledCounterStyle> counterStyles;
         counterStyles.append(r->rules.counterStyleRules.span());
+        RawArray<CssTreeFamily> families;
+        for (const CssTreeFamily& family : r->rules.treeFamilies)
+            families.push(CssTreeFamily{family.tree, prRawStringClone(&family.family)});
         cssRuleSetBuild(&r->rules, &r->userAgentRules, trees.data, trees.count, r->document->media);
         trees.reset();
-        const RawArray<const CssRuleData* PR_NONNULL>& now = r->rules.counterStyleRules;
+        familiesChanged(r, families);
+        for (CssTreeFamily& family : families)
+            prRawStringReset(&family.family);
+        families.reset();
+        const RawArray<CssFiledCounterStyle>& now = r->rules.counterStyleRules;
         if (now.count != counterStyles.count ||
-                !prMemEquals(now.data, counterStyles.data, now.count * sizeof(const CssRuleData*)))
+                !prMemEquals(now.data, counterStyles.data, now.count * sizeof(CssFiledCounterStyle)))
             counterStylesChanged(r);
         counterStyles.reset();
     }
@@ -8370,7 +8478,7 @@ void cssPresentationShadowAttached(PrCssPresentation* presentation, PrDomElement
     presentation->changed = true;
     // The rules match by scope once the document has a shadow tree whose sheets style it alone, which a use element's
     // does not (dom_use.h). Filing them again changes no light element's matches.
-    if (!presentation->rules.scoped && host->document->slots->scopes)
+    if (!presentation->rules.shadows && host->document->slots->scopes)
         presentation->rulesStale = true;
     for (PrDomNode* child = host->first; child != nullptr; child = child->next)
         forget(presentation, child);
@@ -8991,6 +9099,14 @@ bool cssPresentationAwaitsFontRequests(const PrCssPresentation* presentation) {
     return !counted || presentation->unloadedFaces != 0;
 }
 
+bool cssPresentationLoadsTreeFaces(const PrCssPresentation* presentation) {
+    for (const CssPresentationFontFace& known : presentation->fontFaces) {
+        if (known.tree != nullptr && known.face->status == PrCssFontFaceStatus_Loading)
+            return true;
+    }
+    return false;
+}
+
 void cssPresentationUpdateStyle(PrCssPresentation* presentation) {
     restyle(presentation, presentation->extent, RestyleReach_Job);
     // The sync may have settled what the set waited for, and no layout follows to report it.
@@ -9262,7 +9378,7 @@ void prCssPresentationDestroy(PrCssPresentation* PR_NULLABLE presentation) {
         cssFontFaceRelease(r->fontFaces.data[i].face);
     r->fontFaces.reset();
     r->fontFaceKeys.reset();
-    r->fontFaceAddresses.reset();
+    r->fontFaceSources.reset();
     cssRuleSetReset(&r->rules);
     cssRuleSetReset(&r->userAgentRules);
     for (uint32_t i = 0; i < r->threads.count; ++i) {

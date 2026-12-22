@@ -234,6 +234,11 @@ enum {
     // production matched. The value of a property holds no such node.
     PrCssValueKind_Production,
 
+    // The computed value of a property whose names are tree-scoped references (css-shadow-1/#shadow-names), declared in
+    // a shadow tree. Its children are the value, whose names find what that tree defines, and then what the trees of
+    // its host define. A value declared in the document's tree, and a declared value, hold no such node.
+    PrCssValueKind_TreeScoped,
+
     PrCssValueKind_Count,
 };
 typedef uint8_t PrCssValueKind;

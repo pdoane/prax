@@ -264,7 +264,8 @@ bool cssParseWholeValue(const CssMatcher* m);
 // ---------------------------------------------------------------------------------------------------------------------
 // Scoping
 
-// <scope-start>: a <selector-list> with no pseudo-element (css-cascade-6/#scope-syntax).
+// <scope-start>: a <selector-list> with no pseudo-element (css-cascade-6/#scope-syntax), which is relative where the
+// @scope rule is nested (css-cascade-6/#scope-scope).
 bool cssParseScopeStart(const CssMatcher* m);
 
 // <scope-end>: a <selector-list> with no pseudo-element. Its :scope and & behave as in a scoped style rule, which

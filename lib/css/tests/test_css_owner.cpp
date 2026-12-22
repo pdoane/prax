@@ -284,8 +284,8 @@ TEST_CASE("a style rule's new selectors change its nested rules' specificity in 
     const CssRuleData* one = sheets.one->data->rules.data[0]->children.data[0];
     const CssRuleData* two = sheets.two->data->rules.data[0]->children.data[0];
     CHECK(one != two);
-    CHECK(one->selectors->complex[0].specificity == cssSpecificity(1, 0, 1));
-    CHECK(two->selectors->complex[0].specificity == cssSpecificity(0, 0, 2));
+    CHECK(cssRuleMatchedSelectors(one)->complex[0].specificity == cssSpecificity(1, 0, 1));
+    CHECK(cssRuleMatchedSelectors(two)->complex[0].specificity == cssSpecificity(0, 0, 2));
 }
 
 TEST_CASE("a flow-relative longhand maps to the physical one on its side, axis or corner in each writing mode") {

@@ -328,17 +328,19 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
     CssValuePool randomized{};
     CssValuePool counted{};
     // The keyframes' tree-counting functions give the target's integers, as the target's declarations do, counted by
-    // the presentation's counter for keyframes. What they read of the structure restyles the target as its siblings
-    // change, which computes its keyframes again.
+    // the presentation's counter for keyframes from the shadow tree of the keyframes, if they are of one. What they
+    // read of the structure restyles the target as its siblings change, which computes its keyframes again.
     struct CountedTarget {
         CssSiblingCounter* counter;
         const PrDomElement* element;
+        const PrDomNode* PR_NULLABLE tree;
         RawArray<CssStructureRead> structure;
-    } target{.counter = &context.presentation->keyframeSiblings, .element = originOf(context.target), .structure = {}};
+    } target{.counter = &context.presentation->keyframeSiblings, .element = originOf(context.target),
+        .tree = effect->keyframes->tree, .structure = {}};
     CssTreeCounting counting{
         .count = [](void* PR_NULLABLE state, PrCssKeyword function) {
             CountedTarget& t = *static_cast<CountedTarget*>(state);
-            return cssSiblingCount(t.counter, t.element, nullptr, function, &t.structure);
+            return cssSiblingCount(t.counter, t.element, t.tree, function, &t.structure);
         },
         .state = &target,
     };
@@ -358,6 +360,8 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             uint32_t start = effect->values.values.count;
             bool base = false;
             PrCssKeyword keyword = cssValueRunKeyword(run);
+            bool wide = run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
+                cssIsCssWideKeyword(cssValueKeyword(run.values));
             // Plain legacy, which initial and unset give too, computes to the parent's justify-items if that is legacy
             // (css-align-3/#valdef-justify-items-legacy).
             bool legacy = keyword == PrCssKeyword_Legacy || keyword == PrCssKeyword_Initial ||
@@ -367,8 +371,7 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                 CssValueNode nodes[2];
                 cssValuePoolAddRun(&effect->values, cssLegacyItemsValue(context.parent->legacyItems, nodes));
                 effect->inheritsReset = true;
-            } else if (run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword &&
-                    cssIsCssWideKeyword(cssValueKeyword(run.values))) {
+            } else if (wide) {
                 // initial, inherit and unset give the values that they give in a declaration. revert gives the user
                 // agent's value, and revert-layer and revert-rule the base value.
                 bool inherits = keyword == PrCssKeyword_Inherit ||
@@ -392,6 +395,11 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
             } else {
                 cssStyleComputeValue(&effect->values, property, run, context.of(property));
             }
+            // A name that a value of keyframes in a shadow tree holds is a reference into that tree.
+            if (!wide && effect->keyframes->tree != nullptr && property == PrCssProperty_FontFamily)
+                cssScopeFamilies(&effect->values, start, &context.presentation->rules, effect->keyframes->tree);
+            else if (!wide && effect->keyframes->tree != nullptr)
+                cssValuePoolScopeTree(&effect->values, start, property, effect->keyframes->tree);
             CssValueSpan value{start, effect->values.values.count - start};
             effect->frames.push(CssAnimateKeyframe{frame.computedOffset, property, value, easing, composite, base});
         };
@@ -1190,7 +1198,8 @@ PrCssFillMode fillOf(CssValueRun item) {
 // Starts, updates and cancels the target's CSS animations (css-animations-1/#animations, css-animations-2/#animations).
 // Each item of animation-name that names keyframes is matched by name to the target's running animations.
 void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base, bool hidden) {
-    CssValueRun names = cssComputedValue(base, PrCssProperty_AnimationName);
+    const PrDomNode* tree = nullptr;
+    CssValueRun names = cssValueTreeScoped(cssComputedValue(base, PrCssProperty_AnimationName), &tree);
     CssListItems nameItems = cssListItems(names);
     if (const RawArray<PrCssKeyframeEffect*>* effects = effectsOf(presentation, target)) {
         for (uint32_t i = 0; i < effects->count; ++i)
@@ -1198,7 +1207,7 @@ void restyleAnimations(PrCssPresentation* presentation, const PrDomNode* target,
     }
     for (uint32_t n = 0; n < nameItems.count && !hidden; ++n) {
         PrStringView name = animationName(cssListItem(names, nameItems, n));
-        CssKeyframes* keyframes = name.size != 0 ? cssRuleSetKeyframes(&presentation->rules, name) : nullptr;
+        CssKeyframes* keyframes = name.size != 0 ? cssRuleSetKeyframes(&presentation->rules, name, tree) : nullptr;
         if (keyframes == nullptr)
             continue;
         PrCssAnimation* a = ownedOf(presentation, target, [&](PrCssAnimation* candidate) {

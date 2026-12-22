@@ -406,6 +406,11 @@ struct CssPresentationTextFonts {
 // the status that the set has for the face.
 struct CssPresentationFontFace {
     PrCssFontFace* face;            // the entry holds a reference
+
+    // The root of the shadow tree whose sheets hold the face, whose family the set holds it in by the tree's name for
+    // the family (cssAppendTreeFamilyScope), or null for a face of the document's. A face of a sheet that several trees
+    // share has an entry in each.
+    const PrDomNode* PR_NULLABLE tree;
     uint64_t key;                   // the set's key for the face, unique for the life of the presentation
     PrCssFontFaceStatus status;
     bool described;                 // true if the set holds the face, because it names a family
@@ -429,13 +434,13 @@ struct CssPresentation {
 
     RawArray<CssPresentationFontFace> fontFaces;
     KeyIndex fontFaceKeys;          // `fontFaces` by their keys
-    KeyIndex fontFaceAddresses;     // `fontFaces` by the addresses of their faces
+    HashIndex fontFaceSources;      // `fontFaces` by their faces and trees
     uint64_t nextFontFaceKey;       // key for the next face, starting from 1
     uint64_t fontsVersion;          // the document's fonts version when the set was last brought up to date
 
-    // The number of the document's faces that had not started loading at the last sync, and the document's
-    // fontSetVersion at that time. A face that has started loading since then leaves the count too high, which delays
-    // nothing past the next sync.
+    // The number of the faces, the document's and its shadow trees', that had not started loading at the last sync, and
+    // the document's fontSetVersion at that time. A face that has started loading since then leaves the count too high,
+    // which delays nothing past the next sync.
     uint32_t unloadedFaces;
     uint64_t unloadedFacesVersion;
 
@@ -935,6 +940,11 @@ bool cssPresentationHasWork(const PrCssPresentation* presentation);
 // fonts changed. Until that layout, the document's FontFaceSet is pending on the environment
 // (css-font-loading-3/#fontfaceset-pending-on-the-environment), and a rendering update lays the document out.
 bool cssPresentationAwaitsFontRequests(const PrCssPresentation* presentation);
+
+// Returns true if a face of a shadow tree's sheets is loading. The document's FontFaceSet holds no such face, and its
+// text's layout depends on the font, so the set is pending on the environment until the face settles
+// (css-font-loading-3/#fontfaceset-pending-on-the-environment).
+bool cssPresentationLoadsTreeFaces(const PrCssPresentation* presentation);
 
 // Brings the presentation's styles up to date with the document, as a rendering update does before its host lays out
 // the document. Style changes start their transitions here. New content beyond the next job's share waits, in the same

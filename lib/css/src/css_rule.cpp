@@ -279,11 +279,41 @@ bool matchValue(const CssDeclaredName& name, CssParser* parser, const CssTokenSt
     return cssParseTokens(&value, &parser->pool, out);
 }
 
-// Returns `declaration` with `random` and `treeCounting` set for its value, `run`.
-CssDeclaration withElementReads(CssDeclaration declaration, CssValueRun run) {
+// Returns `declaration` with `random`, `treeCounting` and `reverts` set for its value, `run`.
+CssDeclaration withValueFacts(CssDeclaration declaration, CssValueRun run) {
     declaration.random = cssHoldsRandom(run);
     declaration.treeCounting = cssHoldsTreeCounting(run);
+    bool keyword = run.count == 1 && run.values[0].kind == PrCssValueKind_Keyword;
+    PrCssKeyword wide = keyword ? cssValueKeyword(run.values) : PrCssKeyword_Count;
+    declaration.reverts =
+        wide == PrCssKeyword_Revert || wide == PrCssKeyword_RevertLayer || wide == PrCssKeyword_RevertRule;
     return declaration;
+}
+
+// Returns true if the tokens of `span`, a value that substitutes, may give revert, revert-layer or revert-rule once
+// substituted (css-values-5/#resolve-property): if they hold one, as a fallback may, or attr() or ident(), which may
+// make one, or a given value, which may hold either.
+bool substitutionMayRevert(const CssTokenArray* tokens, CssTokenSpan span) {
+    for (uint32_t i = span.start; i < span.start + span.count; ++i) {
+        CssTokenKind kind = cssTokenKind(tokens, i);
+        if (kind == CssTokenKind_Value)
+            return true;
+        if (kind != CssTokenKind_Ident && kind != CssTokenKind_Function)
+            continue;
+        // An escape is never shorter than the code point that it spells, so the bytes of any of these names are at
+        // least four long and begin with its first letter or an escape, which most names' bytes do not.
+        PrStringView text = cssTokenText(tokens, i);
+        char lead = text.size >= 4 ? prAsciiLower(text.data[0]) : '\0';
+        if (lead != '\\' && lead != (kind == CssTokenKind_Ident ? 'r' : 'a') && (kind == CssTokenKind_Ident || lead != 'i'))
+            continue;
+        PrCssKeyword keyword = cssTokenKeyword(tokens, i);
+        if (kind == CssTokenKind_Function && (keyword == PrCssKeyword_Attr || keyword == PrCssKeyword_Ident))
+            return true;
+        if (kind == CssTokenKind_Ident && (keyword == PrCssKeyword_Revert || keyword == PrCssKeyword_RevertLayer ||
+                keyword == PrCssKeyword_RevertRule))
+            return true;
+    }
+    return false;
 }
 
 // Adds to the parser's `incoming` the declarations that `declaration` of `shorthand` makes for `value`. For a CSS-wide
@@ -295,7 +325,7 @@ bool declareLonghands(CssParser* parser, PrCssProperty shorthand, CssValueSpan v
         cssIsCssWideKeyword(cssValueKeyword(first));
     if (wide || cssShorthandPending(shorthand, cssValuePoolRun(&parser->pool, value))) {
         declaration.shorthand = wide ? PrCssProperty_Count : shorthand;
-        parser->incoming.push(withElementReads(declaration, cssValuePoolRun(&parser->pool, value)));
+        parser->incoming.push(withValueFacts(declaration, cssValuePoolRun(&parser->pool, value)));
         return true;
     }
     if (!cssExpandShorthand(parser, shorthand, value))
@@ -307,7 +337,7 @@ bool declareLonghands(CssParser* parser, PrCssProperty shorthand, CssValueSpan v
         CssDeclaration longhand = asLonghand(declaration, longhands.data[i]);
         longhand.value = span.start;
         longhand.valueCount = span.count;
-        parser->incoming.push(withElementReads(longhand, cssValuePoolRun(&parser->pool, span)));
+        parser->incoming.push(withValueFacts(longhand, cssValuePoolRun(&parser->pool, span)));
     }
     return true;
 }
@@ -344,9 +374,14 @@ bool declare(CssParser* parser, const CssDeclaredName& name, const CssTokenStrea
     declaration.shorthand = PrCssProperty_Count;
     declaration.descriptor = name.descriptor;
     declaration.important = important;
+    // A custom property's substitutions are checked as it resolves.
+    const CssValueNode* first = &parser->pool.values.data[matched.start];
+    if (name.property != PrCssProperty_Count && matched.count == 1 && first->kind == PrCssValueKind_Tokens &&
+            (first->aux & CssValueAuxFlag_Substitutes) != 0)
+        declaration.mayRevert = substitutionMayRevert(ts->tokens, span);
     if (name.property != PrCssProperty_Count && cssIsShorthand(name.property))
         return declareLonghands(parser, name.property, matched, declaration);
-    parser->incoming.push(withElementReads(declaration, cssValuePoolRun(&parser->pool, matched)));
+    parser->incoming.push(withValueFacts(declaration, cssValuePoolRun(&parser->pool, matched)));
     return true;
 }
 
@@ -546,7 +581,7 @@ void eraseDeclaration(CssDeclarationBlock* block, uint32_t index) {
 
 // Sets the declaration at `index` of a mutable block to `declaration` declaring `run` under `name`.
 void storeAt(CssDeclarationBlock* block, uint32_t index, CssValueRun run, PrStringView name, CssDeclaration declaration) {
-    declaration = withElementReads(declaration, run);
+    declaration = withValueFacts(declaration, run);
     CssValueNode* held = storeDeclaration(run, name, &declaration);
     prMemoryFree(block->stored[index]);
     block->stored[index] = held;
@@ -772,17 +807,22 @@ bool isAt(const CssRuleData* PR_NULLABLE rule, CssAtRule atRule) {
     return rule != nullptr && rule->kind == CssRuleDataKind_At && resolved(rule) == atRule;
 }
 
-// Returns the rule that the chain starts at, or null for the sheet.
-const CssRuleData* PR_NULLABLE ruleOf(const CssRuleChain* PR_NULLABLE chain) {
-    return chain != nullptr ? chain->rule : nullptr;
+// Returns the rule that decides what a style rule in the block of the rule that `chain` starts at is relative to: the
+// nearest style rule or @scope rule that encloses it, or null if there is none.
+const CssRuleData* PR_NULLABLE nestingAncestor(const CssRuleChain* PR_NULLABLE chain) {
+    for (; chain != nullptr; chain = chain->outer) {
+        if (chain->rule->kind == CssRuleDataKind_Style || isAt(chain->rule, CssAtRule_Scope))
+            return chain->rule;
+    }
+    return nullptr;
 }
 
-// Returns the nearest style rule, searching outward from the chain's rule and including it. `&` represents the
-// selectors of that rule.
-const CssRuleData* PR_NULLABLE styleAncestor(const CssRuleChain* PR_NULLABLE chain) {
-    while (chain != nullptr && chain->rule->kind != CssRuleDataKind_Style)
-        chain = chain->outer;
-    return ruleOf(chain);
+// Returns the style rule that `&` represents in a style rule in the block of the rule that `chain` starts at: the
+// nearest style rule that encloses it. Returns null if there is none, or if an @scope comes first, in which case `&` is
+// :where(:scope) (css-cascade-6/#scoped-rules).
+const CssRuleData* PR_NULLABLE nestingRule(const CssRuleChain* PR_NULLABLE chain) {
+    const CssRuleData* ancestor = nestingAncestor(chain);
+    return ancestor != nullptr && ancestor->kind == CssRuleDataKind_Style ? ancestor : nullptr;
 }
 
 // Returns true if the block of the chain's rule is a nested context. A nested context is a style rule's block, or the
@@ -840,9 +880,9 @@ CssContents contentsOf(const CssRuleChain* chain) {
     }
 }
 
-// Returns true if an at-rule is valid in the block of the rule that `parent` starts at, or in the sheet if `parent` is
-// null.
-bool atRuleFits(CssAtRule atRule, const CssRuleChain* PR_NULLABLE parent) {
+// Returns true if an at-rule, written with a block or not, is valid in the block of the rule that `parent` starts at,
+// or in the sheet if `parent` is null.
+bool atRuleFits(CssAtRule atRule, bool block, const CssRuleChain* PR_NULLABLE parent) {
     if (atRule == CssAtRule_Apply) {
         bool allowed = false;
         for (const CssRuleChain* at = parent; at != nullptr; at = at->outer)
@@ -862,8 +902,16 @@ bool atRuleFits(CssAtRule atRule, const CssRuleChain* PR_NULLABLE parent) {
         return true;
     if ((contentsOf(parent) & CssContents_AtRules) == 0)
         return false;
-    if (nested(parent))
-        return bitsetTest(kCssAtRuleNests, atRule);
+    if (nested(parent)) {
+        // The block of an @scope rule, and of the group rules in it, with no style rule between, holds what a sheet
+        // holds but @import and @namespace. The rules that define global names, such as @keyframes, @property and
+        // @layer statements, are not scoped (css-cascade-6/#scope-scope).
+        if (isAt(nestingAncestor(parent), CssAtRule_Scope))
+            return atRule != CssAtRule_Import && atRule != CssAtRule_Namespace;
+        // css-nesting-1/#nested-group-rules: in a style rule, an @layer nests as a block, which holds style rules, and
+        // not as a statement.
+        return bitsetTest(kCssAtRuleNests, atRule) && (block || atRule != CssAtRule_Layer);
+    }
     if (functionBody(parent))
         return cssAtRuleConditional(atRule);
 
@@ -939,20 +987,39 @@ void mergeBlock(CssParser* parser, CssRuleData* rule, CssRuleData* earlier, cons
     mergeDeclarations(parser, &earlier->style, &written->style);
 }
 
-// Parses the selectors of a style rule in the block of the rule that `parent` starts at. Nested selectors are relative,
-// and `&` represents the nearest style rule's selectors (css-nesting-1/#nesting). Directly inside @scope, they are
-// relative to an implied :scope (css-nesting-1/#nesting-at-scope).
+// Returns what the selectors of a style rule in the block of the rule that `parent` starts at are relative to. Nested
+// selectors are relative to `&`, which represents the selectors of nestingRule (css-nesting-1/#nesting). If an @scope
+// rule is nearer than any style rule, the rule is a scoped style rule, whose selectors are relative to an implied
+// :scope (css-cascade-6/#scoped-rules).
+CssSelectorNesting nestingOf(const CssRuleChain* PR_NULLABLE parent) {
+    if (!nested(parent))
+        return CssSelectorNesting_None;
+    return isAt(nestingAncestor(parent), CssAtRule_Scope) ? CssSelectorNesting_Scope : CssSelectorNesting_Style;
+}
+
+// Parses the selectors of a style rule in the block of the rule that `parent` starts at (nestingOf).
 PrCssSelectors* PR_NULLABLE parseSelectors(CssParser* parser, const CssTokenStream* ts,
         CssTokenSpan span, const CssSheetData* PR_NULLABLE sheet, const CssRuleChain* PR_NULLABLE parent) {
     CssSelectorContext context = {};
     context.sheet = sheet;
-    const CssRuleData* style = styleAncestor(parent);
-    context.parent = style != nullptr ? style->selectors : nullptr;
-    if (isAt(ruleOf(parent), CssAtRule_Scope))
-        context.nesting = CssSelectorNesting_Scope;
-    else if (nested(parent))
-        context.nesting = CssSelectorNesting_Style;
+    context.nesting = nestingOf(parent);
     return cssParseSelectors(parser, ts, span, &context);
+}
+
+// Returns the number of selectors of `rule` in which `&` represents the nearest enclosing style rule's selectors: all
+// of a style rule's, and those of an @scope rule's <scope-start> (css-nesting-1/#nesting-at-scope).
+uint32_t nestingCount(const CssRuleData* rule) {
+    return rule->kind == CssRuleDataKind_Style ? rule->selectors->list.count : cssScopeBoundaries(rule).start;
+}
+
+// Returns `selectors` as they match in the block of the rule that `chain` starts at (CssRuleData::nested), or null if
+// they match as written. `&` represents the nearest enclosing style rule's selectors in the first `count` of them.
+PrCssSelectors* PR_NULLABLE nestSelectors(CssParser* parser, const PrCssSelectors* PR_NULLABLE selectors, uint32_t count,
+        const CssRuleChain* PR_NULLABLE chain) {
+    const CssRuleData* parent = nestingRule(chain);
+    if (parent == nullptr || selectors == nullptr)
+        return nullptr;
+    return cssSelectorsNest(&parser->selectors, selectors, count, cssRuleMatchedSelectors(parent));
 }
 
 // Returns the grammar of a keyframe rule's selectors, or of an at-rule's prelude in the form in which it is written.
@@ -1053,15 +1120,34 @@ bool matchPrelude(CssParser* parser, const CssTokenStream* ts, CssTokenSpan span
     return parsed;
 }
 
+// Compiles the selectors of the prelude `matched` of `rule`, in the block of the rule that `parent` starts at. A
+// <scope-start> is relative only where its rule is nested (css-cascade-6/#scope-scope). Returns false for a selector of
+// a <scope-start> elsewhere that starts with a combinator.
+bool compilePrelude(CssParser* parser, CssValueSpan matched, CssRuleData* rule, const CssSheetData* PR_NULLABLE sheet,
+        const CssRuleChain* PR_NULLABLE parent) {
+    CssSelectorNesting nesting = nestingOf(parent);
+    rule->selectors = cssCompilePreludeSelectors(parser, matched, sheet, isAt(rule, CssAtRule_Scope), nesting);
+    if (rule->selectors == nullptr || nesting != CssSelectorNesting_None)
+        return true;
+    const PrCssSelectors* selectors = rule->selectors;
+    CssScopeBoundaries boundaries = cssScopeBoundaries(rule);
+    for (uint32_t i = 0; i < boundaries.start; ++i) {
+        if ((selectors->complex[selectors->list.first + boundaries.first + i].flags & CssComplexFlag_Relative) != 0)
+            return false;
+    }
+    return true;
+}
+
+// Parses the prelude of `rule`, in the block of the rule that `parent` starts at, into the rule.
 bool parsePrelude(CssParser* parser, const CssTokenStream* ts, CssTokenSpan span, CssRuleData* rule,
-        const CssSheetData* PR_NULLABLE sheet) {
+        const CssSheetData* PR_NULLABLE sheet, const CssRuleChain* PR_NULLABLE parent) {
     uint32_t values = parser->pool.values.count;
     uint32_t text = parser->pool.text.count;
     CssValueSpan matched;
     bool parsed = matchPrelude(parser, ts, span, rule, sheet, &matched);
     if (parsed) {
         holdPrelude(rule, cssValuePoolRun(&parser->pool, matched));
-        rule->selectors = cssCompilePreludeSelectors(parser, matched, sheet);
+        parsed = compilePrelude(parser, matched, rule, sheet, parent);
     }
     parser->pool.values.count = values;
     parser->pool.text.count = text;
@@ -1119,7 +1205,7 @@ PrStatus buildRule(CssParser* parser, const CssTokenStream* ts, CssSyntaxRule sy
         if (holder != CssAtRule_None && kCssAtRuleQualifiedContents[holder] != 0) {
             CssRuleData* rule = newRule(CssRuleDataKind_Keyframe);
             rule->style.rule = holder;
-            if (!parsePrelude(parser, ts, syntax.prelude, rule, sheet)) {
+            if (!parsePrelude(parser, ts, syntax.prelude, rule, sheet, parent)) {
                 cssRuleDataRelease(rule);
                 return PrStatus_Syntax;
             }
@@ -1133,6 +1219,7 @@ PrStatus buildRule(CssParser* parser, const CssTokenStream* ts, CssSyntaxRule sy
             return PrStatus_Syntax;
         CssRuleData* rule = newRule(CssRuleDataKind_Style);
         rule->selectors = selectors;
+        rule->nested = nestSelectors(parser, selectors, selectors->list.count, parent);
         buildBlock(parser, ts, syntax.block, rule, parent, sheet);
         *out = rule;
         return PrStatus_Ok;
@@ -1142,19 +1229,21 @@ PrStatus buildRule(CssParser* parser, const CssTokenStream* ts, CssSyntaxRule sy
     CssAtRule atRule = kCssAtRuleAlias[written];
     if (atRule == CssAtRule_None || (block ? kCssAtRuleContents[atRule] == 0 : !bitsetTest(kCssAtRuleStatement, atRule)))
         return PrStatus_Syntax;
-    if (!atRuleFits(atRule, parent))
+    if (!atRuleFits(atRule, block, parent))
         return PrStatus_NotAllowed;
 
     CssRuleData* rule = newRule(CssRuleDataKind_At);
     rule->atRule = written;
     rule->block = block;
-    if (!parsePrelude(parser, ts, syntax.prelude, rule, sheet)) {
+    if (!parsePrelude(parser, ts, syntax.prelude, rule, sheet, parent)) {
         cssRuleDataRelease(rule);
         return PrStatus_Syntax;
     }
     rule->style.rule = atRule;
     if (atRule == CssAtRule_FontFeatureValues)
         addFeatureBlocks(rule);
+    if (atRule == CssAtRule_Scope)
+        rule->nested = nestSelectors(parser, rule->selectors, nestingCount(rule), parent);
     if (block)
         buildBlock(parser, ts, syntax.block, rule, parent, sheet);
     if (!blockFits(rule)) {
@@ -1277,15 +1366,22 @@ void addSheetRules(CssSheetData* sheet, CssParser* parser, const CssTokenStream*
     }
 }
 
-// Recomputes the specificity of the style rules in `rules` and in the group rules among them. In those rules, `&`
-// represents `parent`.
-void respecify(const RawArray<CssRuleData* PR_NONNULL>& rules, const PrCssSelectors* parent) {
+// Recomputes the matched selectors (CssRuleData::nested) of the style rules in `rules`, in the group rules among them
+// and in their own blocks, after a change to the selectors of `parent`, which `&` represents in `rules`. An @scope's
+// <scope-start> follows `parent`, and its block is left as it is, since `&` does not represent `parent` there.
+void renest(CssParser* parser, const RawArray<CssRuleData* PR_NONNULL>& rules, const CssRuleData* parent) {
     for (uint32_t i = 0; i < rules.count; ++i) {
         CssRuleData* rule = rules.data[i];
+        bool scope = isAt(rule, CssAtRule_Scope);
+        if (rule->kind == CssRuleDataKind_Style || (scope && rule->selectors != nullptr)) {
+            cssSelectorsDestroy(rule->nested);
+            rule->nested = cssSelectorsNest(&parser->selectors, rule->selectors, nestingCount(rule),
+                cssRuleMatchedSelectors(parent));
+        }
         if (rule->kind == CssRuleDataKind_Style)
-            cssSelectorsSpecify(rule->selectors, parent);
-        else
-            respecify(rule->children, parent);
+            renest(parser, rule->children, rule);
+        else if (!scope)
+            renest(parser, rule->children, parent);
     }
 }
 
@@ -1802,6 +1898,7 @@ void cssRuleDataRelease(CssRuleData* PR_NULLABLE rule) {
     rule->children.reset();
     cssDeclarationBlockReset(&rule->style);
     cssSelectorsDestroy(rule->selectors);
+    cssSelectorsDestroy(rule->nested);
     cssValueListReset(&rule->prelude);
     cssValueListReset(&rule->media.queries);
     cssSheetDataRelease(rule->imported);
@@ -1814,6 +1911,7 @@ CssRuleData* cssRuleDataCopy(const CssRuleData* rule) {
     copy->atRule = rule->atRule;
     copy->block = rule->block;
     copy->selectors = rule->selectors != nullptr ? cssSelectorsCopy(rule->selectors) : nullptr;
+    copy->nested = rule->nested != nullptr ? cssSelectorsCopy(rule->nested) : nullptr;
     copy->prelude = cssValueListCopy(cssValueListRun(&rule->prelude));
     copy->media.queries = cssValueListCopy(cssValueListRun(&rule->media.queries));
     copyBlock(&copy->style, &rule->style);
@@ -1823,6 +1921,45 @@ CssRuleData* cssRuleDataCopy(const CssRuleData* rule) {
         copy->children.push(rule->children.data[i]);
     }
     return copy;
+}
+
+const PrCssSelectors* PR_NULLABLE cssRuleMatchedSelectors(const CssRuleData* rule) {
+    return rule->nested != nullptr ? rule->nested : rule->selectors;
+}
+
+CssScopeBoundaries cssScopeBoundaries(const CssRuleData* rule) {
+    // The boundaries are the <scope-start> in parentheses if written, then `to` and the <scope-end> in parentheses if
+    // written: an @scope rule's whole prelude, or the argument of an @import rule's scope() at the top level of its
+    // prelude. The selectors of a supports() are counted apart from them (cssCompilePreludeSelectors).
+    CssScopeBoundaries boundaries{.scoped = isAt(rule, CssAtRule_Scope)};
+    CssValueRun run = cssValueListRun(&rule->prelude);
+    uint32_t end = boundaries.scoped ? run.count : 0;   // the end of the boundaries
+    uint32_t selectors = 0;                             // number of the prelude's selectors before `i`
+    uint32_t top = 0;                                   // the next value at the top level of the prelude
+    bool limit = false;
+    for (uint32_t i = 0; i < run.count; ++i) {
+        const CssValueNode* value = &run.values[i];
+        bool atTop = i == top;
+        if (atTop)
+            top += value->next;
+        if (atTop && isAt(rule, CssAtRule_Import) && cssValueIsKeyword(value, PrCssKeyword_Scope)) {
+            boundaries.scoped = true;
+        } else if (atTop && isAt(rule, CssAtRule_Import) && value->kind == PrCssValueKind_Function &&
+                cssValueKeyword(value) == PrCssKeyword_Scope) {
+            boundaries.scoped = true;
+            boundaries.first = selectors;
+            end = i + value->next;
+        }
+        bool bounds = i < end;
+        limit = bounds && (limit || cssValueIsKeyword(value, PrCssKeyword_To));
+        if (cssIsComplexSelectorNode(value)) {
+            ++selectors;
+            if (bounds)
+                ++(limit ? boundaries.end : boundaries.start);
+            i += value->next - 1;
+        }
+    }
+    return boundaries;
 }
 
 CssSheetData* cssSheetDataCopy(const CssSheetData* sheet) {
@@ -1875,6 +2012,7 @@ void cssEditBegin(CssEdit* edit, CssParserSlot slot) {
     edit->name = CssDeclaredName{};
     edit->staged = CssValueSpan{};
     edit->selectors = nullptr;
+    edit->nested = nullptr;
     edit->rule = nullptr;
     edit->index = 0;
     edit->values = edit->scope.parser->pool.values.count;
@@ -1883,8 +2021,8 @@ void cssEditBegin(CssEdit* edit, CssParserSlot slot) {
 
 void cssEditEnd(CssEdit* edit) {
     CssParser* parser = edit->scope.parser;
-    if (edit->selectors != nullptr)
-        cssSelectorsDestroy(edit->selectors);
+    cssSelectorsDestroy(edit->selectors);
+    cssSelectorsDestroy(edit->nested);
     cssRuleDataRelease(edit->rule);
     parser->incoming.count = 0;
     parser->pool.values.count = edit->values;
@@ -1921,6 +2059,7 @@ CssEditResult cssStyleRulePrepareSelectorText(CssEdit* edit, const CssRuleChain*
     edit->selectors = parseSelectors(parser, &ts, cssStreamTrimmed(&ts), sheet, outer);
     if (edit->selectors == nullptr)
         return CssEditResult_Rejected;
+    edit->nested = nestSelectors(parser, edit->selectors, edit->selectors->list.count, outer);
     edit->kind = CssEditKind_Selectors;
     return CssEditResult_Changed;
 }
@@ -1931,7 +2070,7 @@ CssEditResult cssRulePreparePrelude(CssEdit* edit, const CssRuleData* rule,
     CssTokenStream ts = cssParserTokenize(parser, text);
     if (!matchPrelude(parser, &ts, cssStreamAll(&ts), rule, sheet, &edit->staged))
         return CssEditResult_Rejected;
-    edit->selectors = cssCompilePreludeSelectors(parser, edit->staged, sheet);
+    edit->selectors = cssCompilePreludeSelectors(parser, edit->staged, sheet, false, CssSelectorNesting_None);
     edit->kind = CssEditKind_Prelude;
     return CssEditResult_Changed;
 }
@@ -1942,10 +2081,14 @@ void cssRuleCommit(CssEdit* edit, CssRuleData* rule) {
         rule->selectors = edit->selectors;
         edit->selectors = nullptr;
     }
-    if (edit->kind == CssEditKind_Selectors)
-        respecify(rule->children, rule->selectors);
-    else if (edit->kind == CssEditKind_Prelude)
+    if (edit->kind == CssEditKind_Selectors) {
+        cssSelectorsDestroy(rule->nested);
+        rule->nested = edit->nested;
+        edit->nested = nullptr;
+        renest(edit->scope.parser, rule->children, rule);
+    } else if (edit->kind == CssEditKind_Prelude) {
         holdPrelude(rule, cssValuePoolRun(&edit->scope.parser->pool, edit->staged));
+    }
 }
 
 void cssNamespaceRuleParts(const CssRuleData* rule, PrStringView* prefix, PrStringView* url) {

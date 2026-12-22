@@ -17,8 +17,13 @@ namespace pr_impl {
 
 namespace {
 
-// Returns the flags of a Tokens value (CssValueAuxFlag) that the function token at `index` gives it.
-CssValueAuxFlags functionFlags(const CssTokenArray* tokens, uint32_t index) {
+// Returns the flags of a Tokens value (CssValueAuxFlag) that the token at `index` gives it.
+CssValueAuxFlags tokenFlags(const CssTokenArray* tokens, uint32_t index) {
+    CssTokenKind kind = cssTokenKind(tokens, index);
+    if (kind == CssTokenKind_Delim)
+        return cssTokenDelim(tokens, index) == '&' ? CssValueAuxFlag_Nests : 0;
+    if (kind != CssTokenKind_Function)
+        return 0;
     PrCssKeyword keyword = cssTokenKeyword(tokens, index);
     CssValueAuxFlags flags = 0;
     if (keyword == PrCssKeyword_Attr)
@@ -48,12 +53,12 @@ void addGivenTokens(CssValuePool* pool, const CssTokenStream* ts, CssTokenSpan s
             cssSerializeValues(&text, given);
             for (uint32_t k = 0; k < given.count; ++k) {
                 if (given.values[k].kind == PrCssValueKind_Tokens)
-                    value.aux |= given.values[k].aux & (CssValueAuxFlag_ReadsAttributes | CssValueAuxFlag_Substitutes);
+                    value.aux |= given.values[k].aux &
+                        (CssValueAuxFlag_ReadsAttributes | CssValueAuxFlag_Substitutes | CssValueAuxFlag_Nests);
             }
         } else {
             cssSerializeToken(&text, ts, i);
-            if (cssTokenKind(tokens, i) == CssTokenKind_Function)
-                value.aux |= functionFlags(tokens, i);
+            value.aux |= tokenFlags(tokens, i);
         }
     }
     value.text.start = cssValuePoolAddText(pool, prTextBufferView(&text));
@@ -212,6 +217,7 @@ void writeTree(TokenWriter* w, uint32_t index) {
             writeColor(w, index);
             break;
         case PrCssValueKind_Longhand:
+        case PrCssValueKind_TreeScoped:
             writeChildren(w, index);
             break;
         default:
@@ -372,6 +378,46 @@ CssValueSpan cssValuePoolAddRun(CssValuePool* pool, CssValueRun run) {
     return span;
 }
 
+bool cssPropertyTakesTreeScoped(PrCssProperty property) {
+    return property == PrCssProperty_AnimationName || property == PrCssProperty_ListStyleType ||
+        property == PrCssProperty_Content || property == PrCssProperty_FontFamily;
+}
+
+bool cssValuePoolScopeTree(CssValuePool* pool, uint32_t start, PrCssProperty property, const PrDomNode* tree) {
+    uint32_t count = pool->values.count - start;
+    const CssValueNode* values = pool->values.data + start;
+    bool names = false;
+    switch (property) {
+        case PrCssProperty_AnimationName:
+            // Each name of the list, which none is not.
+            for (uint32_t i = 0; i < count && !names; i += values[i].next)
+                names = values[i].kind == PrCssValueKind_Ident || values[i].kind == PrCssValueKind_String;
+            break;
+        case PrCssProperty_ListStyleType:
+            // A counter style's name, which a predefined style's keyword is too, and which none, a string and symbols()
+            // are not.
+            names = count != 0 && (values[0].kind == PrCssValueKind_Ident ||
+                (values[0].kind == PrCssValueKind_Keyword && cssValueKeyword(values) != PrCssKeyword_None));
+            break;
+        case PrCssProperty_Content:
+            // The counter style of a counter() or a counters().
+            for (uint32_t i = 0; i < count && !names; ++i)
+                names = cssValueIsFunction(&values[i], PrCssKeyword_Counter) ||
+                    cssValueIsFunction(&values[i], PrCssKeyword_Counters);
+            break;
+        default:
+            break;
+    }
+    if (!names)
+        return false;
+    CssValueNode scoped = {};
+    scoped.kind = PrCssValueKind_TreeScoped;
+    scoped.next = count + 1;
+    scoped.tree = tree;
+    pool->values.insert(start, scoped);
+    return true;
+}
+
 CssValueSpan cssValuePoolRepeat(CssValuePool* pool, CssValueSpan span) {
     uint32_t start = 0;
     uint32_t size = 0;
@@ -423,10 +469,8 @@ void cssValuePoolAddTokens(CssValuePool* pool, const CssTokenStream* ts, CssToke
     }
     CssValueNode value = {};
     value.kind = PrCssValueKind_Tokens;
-    for (uint32_t i = span.start; i < span.start + span.count; ++i) {
-        if (cssTokenKind(tokens, i) == CssTokenKind_Function)
-            value.aux |= functionFlags(tokens, i);
-    }
+    for (uint32_t i = span.start; i < span.start + span.count; ++i)
+        value.aux |= tokenFlags(tokens, i);
     uint32_t text = pool->text.count;
     if (span.count != 0) {
         uint32_t last = span.start + span.count - 1;
@@ -487,6 +531,7 @@ bool cssValueShapeValid(CssValueRun run, uint32_t index) {
         case PrCssValueKind_Function:
         case PrCssValueKind_Longhand:
         case PrCssValueKind_Production:
+        case PrCssValueKind_TreeScoped:
             return true;
         default:
             return count == 0;

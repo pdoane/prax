@@ -1627,9 +1627,12 @@ bool cssParseWholeValue(const CssMatcher* m) {
 // ---------------------------------------------------------------------------------------------------------------------
 // Scoping
 
-// <scope-start>: a <selector-list> with no pseudo-element (css-cascade-6/#scope-syntax).
+// <scope-start>: a <selector-list> with no pseudo-element (css-cascade-6/#scope-syntax). An @scope rule in a style rule
+// or in another @scope rule has its <scope-start> relative to them, as a style rule there has its selectors
+// (css-cascade-6/#scope-scope), so the parse accepts a <relative-selector-list>, and the rule rejects a combinator that
+// leads a selector of a <scope-start> at the top level.
 bool cssParseScopeStart(const CssMatcher* m) {
-    return scopeSelectors(m, CssValueDef_ComplexRealSelectorList);
+    return scopeSelectors(m, CssValueDef_RelativeRealSelectorList);
 }
 
 // <scope-end>: a <selector-list> with no pseudo-element. Its :scope and & behave as in a scoped style rule, which

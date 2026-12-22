@@ -203,7 +203,7 @@ CssTokenSpan tokenizeValue(CssParser* parser, PrStringView value) {
     return cssTrimWhitespace(&parser->tokens, CssTokenSpan{0, cssTokenCount(&parser->tokens)});
 }
 
-// Returns true if the tokens of `span` are one CSS-wide keyword, which no syntax definition accepts.
+// Returns true if the tokens of `span` are one CSS-wide keyword.
 bool isWideKeyword(const CssTokenArray* tokens, CssTokenSpan span) {
     return span.count == 1 && cssTokenKind(tokens, span.start) == CssTokenKind_Ident &&
         cssIsCssWideKeyword(cssTokenKeyword(tokens, span.start));
@@ -228,8 +228,6 @@ bool isDeclarationValue(const CssTokenArray* tokens, CssTokenSpan span) {
 // Parses the tokens of `span` by `definition` into `out`, which is empty (cssSyntaxValueParse).
 bool parseValue(CssParser* parser, const CssSyntaxDefinition* definition, CssTokenSpan span, CssSyntaxValue* out) {
     const CssTokenArray* tokens = &parser->tokens;
-    if (isWideKeyword(tokens, span))
-        return false;
     if (definition->universal)
         return isDeclarationValue(tokens, span);
     for (uint32_t i = 0; i < definition->components.count; ++i) {
@@ -289,7 +287,7 @@ bool cssSyntaxDefinitionParse(CssParser* parser, PrStringView text, CssSyntaxDef
 
 bool cssSyntaxInitialValueValid(CssParser* parser, const CssSyntaxDefinition* definition, PrStringView value) {
     CssTokenSpan span = tokenizeValue(parser, value);
-    if (!computationallyIndependent(&parser->tokens, span))
+    if (isWideKeyword(&parser->tokens, span) || !computationallyIndependent(&parser->tokens, span))
         return false;
     CssSyntaxValue parsed{};
     bool valid = parseValue(parser, definition, span, &parsed);

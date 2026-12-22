@@ -728,8 +728,12 @@ PrStringView genericOf(const FontSet* set, PrFontGeneric generic) {
 }
 
 // Returns the system of `root` if it has one that it has not asked for `family`, and records the question. Returns null
-// otherwise.
+// otherwise, and for a name that holds a NUL, which names no family of a platform's, whose names end at one.
 PrFontSystem* PR_NULLABLE systemToAsk(FontSet* root, PrStringView family) {
+    for (size_t i = 0; i < family.size; ++i) {
+        if (family.data[i] == '\0')
+            return nullptr;
+    }
     prMutexLock(&root->lock);
     bool asked = root->system == nullptr;
     for (uint32_t i = 0; i < root->systemFamilies.count && !asked; ++i)

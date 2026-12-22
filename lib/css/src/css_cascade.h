@@ -45,6 +45,12 @@ constexpr uint32_t kCssAncestorHashes = 4;
 // of `:is(ol, ul) li`.
 constexpr uint32_t kCssAncestorAlternatives = 6;
 
+// The index of no @scope rule (CssRuleEntry::scope).
+constexpr uint32_t kCssScopeNone = UINT32_MAX;
+
+// The index of no matcher (CssRuleSet::lists).
+constexpr uint32_t kCssMatcherNone = UINT32_MAX;
+
 // One complex selector of a style rule, and the declarations it applies.
 struct CssRuleEntry {
     const PrCssSelectors* selectors;
@@ -56,6 +62,10 @@ struct CssRuleEntry {
     uint16_t layer;
     CssOrigin origin;
     bool attributes;                // the declarations read attributes through attr() (css-values-5/#attr-notation)
+
+    // True if the entry is filed under several features, more than one of which an element may carry. Matching visits
+    // it once (CssCascadeScratch::visited).
+    bool alternatives;
     CssPseudo pseudo;               // what the selector styles
     CssAppearance appearance;       // the used appearance that the entry applies under, or None for every element
     const CssSheetData* sheet;      // the sheet that holds the rule, whose URL its url()s resolve against
@@ -63,22 +73,48 @@ struct CssRuleEntry {
     // The root of the tree whose sheet holds the rule: the document, or a shadow root. A selector matches the elements
     // of that tree (css-shadow-1/#selectors-data-model), the tree's host through :host, and the elements assigned to
     // the tree's slots through ::slotted(). Null for a rule of the user agent's, which matches in every tree.
-    const PrDomNode* PR_NULLABLE scope;
-    uint32_t depth;                 // the number of shadow roots around the scope, which orders encapsulation contexts
+    const PrDomNode* PR_NULLABLE tree;
+    uint32_t depth;                 // the number of shadow roots around the tree, which orders encapsulation contexts
+
+    // The innermost @scope rule around the rule (CssRuleSet::scopes), or kCssScopeNone. The entry's subject must be in
+    // a scope of that rule, whose root is the selector's :scope (css-cascade-6/#scoped-rules).
+    uint32_t scope;
 
     // The entry's place in the cascade before its order: its origin, its encapsulation context, its layer and its
     // specificity, compared as one number.
     uint64_t rank;
 
-    // Features of the compounds that the subject reaches through descendant and child combinators alone, and 0 past the
-    // last. A feature is an id, a class, an attribute name or a type. The element's ancestors must carry these
+    // Features of the compounds that the subject reaches through descendant and child combinators alone, and of those
+    // that the sole selectors of their :is() and :where() reach in turn, as an `&` of a parent with one selector is,
+    // and of the roots of its scopes and their ancestors where those combinators reach an implied :scope, and 0 past
+    // the last. A feature is an id, a class, an attribute name or a type. The element's ancestors must carry these
     // features. If no ancestor carries one of them, the element fails to match without a walk of its ancestors. This is
     // an ancestor filter.
     uint32_t ancestors[kCssAncestorHashes];
 
-    // The types of an ancestor compound that requires one of several types (typeAlternatives), and 0 past the last. The
-    // element's ancestors must carry at least one of them.
+    // The features of an ancestor compound that requires one of several, as `:is(ol, ul) li` does, and 0 past the last.
+    // The element's ancestors must carry at least one of them.
     uint32_t anyAncestor[kCssAncestorAlternatives];
+};
+
+// An @scope rule of a rule set, which gives the scopes that its scoped style rules match in
+// (css-cascade-6/#scope-limits).
+struct CssFiledScope {
+    // The matchers (CssRuleSet::lists) of the selectors of the <scope-start> and of the <scope-end>, and their run of
+    // the matcher's list, or kCssMatcherNone for a part that is not written.
+    uint32_t startMatcher;
+    CssSelectorList start;
+    uint32_t endMatcher;
+    CssSelectorList end;
+
+    // The owner node of the sheet that holds the rule, whose parent is the root if no <scope-start> is written, and the
+    // tree of the sheet, whose host or document is the root if that parent is not an element.
+    const PrDomNode* PR_NULLABLE owner;
+    const PrDomNode* PR_NULLABLE tree;
+
+    // The @scope rule whose block holds this one, with no other between them, or kCssScopeNone. The roots are in its
+    // scopes, whose roots are the <scope-start>'s :scope (css-cascade-6/#scope-scope).
+    uint32_t outer;
 };
 
 // The entries filed under one feature.
@@ -226,6 +262,25 @@ struct CssNamedKeyframes {
     CssKeyframes* keyframes;        // compiled from the rule, holding a reference
 };
 
+// A @counter-style rule, and the root of the shadow tree whose sheet holds it, or null for the document's tree.
+struct CssFiledCounterStyle {
+    const CssRuleData* rule;
+    const PrDomNode* PR_NULLABLE tree;
+};
+
+// The counter styles that the @counter-style rules of a shadow tree define, which the entry owns.
+struct CssTreeCounterStyles {
+    const PrDomNode* tree;
+    CssCounterStyles* styles;
+};
+
+// A family that the @font-face rules of a shadow tree name (css-shadow-1/#shadow-names), with its ASCII letters
+// lowercased, as families match.
+struct CssTreeFamily {
+    const PrDomNode* tree;
+    PrRawString family;
+};
+
 // A media query list that the build of a rule set evaluated, and its result.
 struct CssMediaAnswer {
     const CssMediaQueries* list;    // the list, in a sheet that the build filed
@@ -245,16 +300,30 @@ struct CssRuleSet {
     // The entries whose subject ends in ::slotted(), which match an element through the slots it is assigned to, apart
     // from `filed`.
     RawArray<uint32_t> slotted;
-    RawArray<const PrCssSelectors* PR_NONNULL> lists; // the selectors of each style rule, each list with its own
-                                                      // matcher
+    RawArray<const PrCssSelectors* PR_NONNULL> lists; // the selectors of each style rule and @scope rule, each list
+                                                      // with its own matcher
+    RawArray<CssFiledScope> scopes;                   // the @scope rules, in order of appearance
+
+    // `:where(:scope)`, the selector of declarations directly in an @scope rule (css-cascade-6/#scoped-declarations),
+    // created on first use, and its matcher.
+    PrCssSelectors* PR_NULLABLE scopeRoot;
+    uint32_t scopeRootMatcher;
     const PrDomDocument* PR_NULLABLE document;        // the document whose elements the set matches
     uint32_t generation;                              // incremented by each build; the matchers of a scratch follow it
     RawArray<PrRawString> layers;                     // the name of each layer, in layer order
     RawArray<CssNamedKeyframes> keyframes;            // of the last @keyframes rule of each name
 
-    // The @counter-style rules, in cascade order, and the counter styles that they define.
-    RawArray<const CssRuleData* PR_NONNULL> counterStyleRules;
+    // The @counter-style rules, in cascade order, and the counter styles that they define: those of the document's
+    // tree, and of each shadow tree whose sheets define any (cssRuleSetCounterStyles).
+    RawArray<CssFiledCounterStyle> counterStyleRules;
     CssCounterStyles counterStyles;
+    RawArray<CssTreeCounterStyles> treeCounterStyles;
+
+    // The families that the @font-face rules of each shadow tree name, outside conditional group rules, indexed by
+    // their trees and families. A reference from the tree, or from a tree in it, to a family of the tree finds the
+    // tree's faces of the family.
+    RawArray<CssTreeFamily> treeFamilies;
+    HashIndex treeFamilyIndex;
 
     // The document's registered custom properties: those of its @property rules, in the order of its sheets, under
     // those of CSS.registerProperty (css-properties-values-api-1/#determining-registration). Registrations are global,
@@ -271,9 +340,9 @@ struct CssRuleSet {
     const CssMediaEnvironment* PR_NULLABLE environment;
     CssRuleReads reads;
 
-    // True if the document had a shadow tree when the set was built, so that matching tests each entry's scope. A
+    // True if the document had a shadow tree when the set was built, so that matching tests each entry's tree. A
     // document's first shadow root builds the set again.
-    bool scoped;
+    bool shadows;
 };
 
 // Returns true if a declaration of the block reads attributes through attr() (css-values-5/#attr-notation).
@@ -283,16 +352,35 @@ bool cssBlockReadsAttributes(const CssDeclarationBlock* block);
 // attribute's value reads other attributes of the element (CssRuleReads::nestedAttributes).
 bool cssElementNestsAttr(const PrDomElement* element);
 
-// Returns the keyframes of the @keyframes rule that `name` names, or null if none does.
-CssKeyframes* PR_NULLABLE cssRuleSetKeyframes(const CssRuleSet* set, PrStringView name);
+// Returns the keyframes of the @keyframes rule that `name` names, as a reference from the shadow tree whose root is
+// `tree`, or null for the document's tree: the rule of the tree, or else of its host's tree, out to the document's
+// (css-shadow-1/#shadow-names). Returns null if none does.
+CssKeyframes* PR_NULLABLE cssRuleSetKeyframes(const CssRuleSet* set, PrStringView name, const PrDomNode* PR_NULLABLE tree);
+
+// Returns the counter styles whose names a reference from the shadow tree whose root is `tree`, or null for the
+// document's tree, finds (css-shadow-1/#shadow-names): those of the nearest tree out from it whose sheets define any.
+const CssCounterStyles* cssRuleSetCounterStyles(const CssRuleSet* set, const PrDomNode* PR_NULLABLE tree);
+
+// Makes each family of the computed font-family whose values are those of the pool from `start` on, declared in the
+// shadow tree whose root is `tree`, a TreeScoped value of the tree that defines it, if that is a shadow tree: the tree
+// of the declaration, or the nearest tree out from it whose @font-face rules define the family
+// (css-shadow-1/#shadow-names). The document's faces and the platform's the font set matches by their names. The font
+// set knows that tree's faces by a name of the tree (cssAppendTreeFamilyScope). Returns the number of values that it
+// adds.
+uint32_t cssScopeFamilies(CssValuePool* pool, uint32_t start, const CssRuleSet* set, const PrDomNode* tree);
+
+// Returns the root of the shadow tree of the host of the shadow tree whose root is `tree`, or null if the host is in
+// the document's tree.
+const PrDomNode* PR_NULLABLE cssHostTree(const PrDomNode* tree);
 
 // Returns what a change to the feature that hashes to `hash` invalidates: the first invalidation of its chain
 // (CssInvalidation::next). Returns null if no selector reads the feature.
 const CssInvalidation* PR_NULLABLE cssRuleSetInvalidation(const CssRuleSet* set, uint32_t hash);
 
 // Appends to `out` the features of the elements that `rule` can style: the most selective feature of the subject of
-// each complex selector of its style rules, in the rule itself or in the conditional and layer rules that it holds.
-// Returns false if any element can be styled: for a subject with no feature, or a rule that is not of those kinds.
+// each complex selector of its style rules, as they match, in the rule itself or in the conditional, layer, @scope and
+// style rules that it holds. Returns false if any element can be styled: for a subject with no feature, or a rule that
+// is not of those kinds.
 bool cssRuleSubjectFeatures(const CssRuleData* rule, RawArray<uint32_t>* out);
 
 // A user agent's sheet (PrCssUserAgentSheet), parsed: the document's conditions that it applies under, and the used
@@ -326,8 +414,8 @@ struct CssTreeSheets {
 };
 
 // Files the style rules of each tree's sheets in order, after those of `base`, with their conditions evaluated against
-// `media`. Each entry's scope is its tree. The set starts as a copy of `base`, which costs less than filing the user
-// agent's sheets again.
+// `media`. Each entry names the tree whose sheet holds its rule (CssRuleEntry::tree). The set starts as a copy of
+// `base`, which costs less than filing the user agent's sheets again.
 void cssRuleSetBuild(CssRuleSet* set, const CssRuleSet* base, const CssTreeSheets* PR_NULLABLE trees,
     uint32_t treeCount, const CssMediaEnvironment* PR_NULLABLE media);
 
@@ -349,9 +437,51 @@ struct CssCascaded {
                                            // wins
     const CssSheetData* PR_NULLABLE sheet; // the sheet of the rule that declares it, or null for no rule
 
-    // The root of the tree whose sheet holds the rule that declares it (CssRuleEntry::scope), or null for a declaration
+    // The root of the tree whose sheet holds the rule that declares it (CssRuleEntry::tree), or null for a declaration
     // of the user agent's or of the element's own, such as its style attribute.
     const PrDomNode* PR_NULLABLE tree;
+};
+
+// An element's presentational hints, in the order that they apply: those that another element gives it
+// (cssSharedHints), then those of its own attributes (cssHints).
+struct CssHintBlocks {
+    const CssDeclarationBlock* PR_NULLABLE shared;
+    const CssDeclarationBlock* PR_NULLABLE own;
+};
+
+// The declarations of an element's cascade, besides those of the rules that it matched: its presentational hints, its
+// style attribute and its animations, or a list of blocks that apply in place of every other declaration.
+struct CssCascadeSources {
+    CssHintBlocks hints;
+    const CssDeclarationBlock* PR_NULLABLE inlineStyle;
+    const CssDeclarationBlock* PR_NULLABLE animated;
+    bool userAgentOnly; // only the user agent's declarations apply
+
+    // The encapsulation context of the element, in which its style attribute and its animations apply.
+    uint32_t depth;
+
+    const CssDeclarationBlock* PR_NONNULL const* PR_NULLABLE blocks;
+    uint32_t blockCount;
+};
+
+// What an exclusion leaves out of the cascade, as a rollback replays it.
+enum {
+    // The declarations of `block` at either importance, where the cascade visits it in `origin`, `depth` and `layer`
+    CssExclusionKind_Block,
+    CssExclusionKind_Span,   // the blocks that the cascade visits at positions `first` to `last`, inclusive
+    CssExclusionKind_Author, // every origin but the user agent's
+};
+typedef uint8_t CssExclusionKind;
+
+// Declarations that a revert, a revert-layer or a revert-rule leaves out of an element's cascade.
+struct CssExclusion {
+    CssExclusionKind kind;
+    CssOrigin origin;
+    uint32_t depth;
+    uint32_t layer;
+    const CssDeclarationBlock* PR_NULLABLE block;
+    uint32_t first;
+    uint32_t last;
 };
 
 // A slot of a scratch's matched properties cache, which holds computed styles keyed by the entries that the element
@@ -484,10 +614,7 @@ struct CssCustomAnimation {
 struct CssDeclaredCustom {
     PrStringView name;
     uint32_t hash;                  // cssCustomHash of the name
-    PrStringView declared;          // the declared value, unless it is a CSS-wide keyword
-    PrCssKeyword keyword;           // the declared CSS-wide keyword, or PrCssKeyword_Count
     const CssRegistration* PR_NULLABLE registration;
-    PrStringView base;              // the URL of the sheet that declares it, or the null view
     CssCustomResolution resolution;
 
     // The root of the tree of its declaration (CssCascaded::tree), from which its tree-counting functions count.
@@ -515,6 +642,24 @@ struct CssCustomRead {
     uint32_t to;
 };
 
+// A scope that an element is in (css-cascade-6/#in-scope): its root, the root of the scope of the outer @scope rule
+// that the root is in (CssFiledScope::outer), or null outside every other, and the number of generations between the
+// root and the element, which is the scope's proximity (css-cascade-6/#cascade-proximity). The root is an element, or a
+// document for the root of a tree.
+struct CssScopeActivation {
+    const PrDomNode* root;
+    const PrDomNode* PR_NULLABLE outer;
+    uint32_t proximity;
+};
+
+// The scopes of one @scope rule that an element is in: a run of CssCascadeScratch::activations, nearest root first.
+struct CssScopeMemo {
+    const PrDomElement* element;
+    uint32_t scope;                 // the @scope rule (CssRuleSet::scopes)
+    uint32_t first;
+    uint32_t count;
+};
+
 // Counts the siblings of elements for their tree-counting functions (cssSiblingCount). What it found is remembered
 // until it forgets (cssSiblingCounterForget): the last element whose index was found, from which an element after it
 // among the same siblings counts on, and the last parent whose element children were counted. `readStructure` is set
@@ -537,11 +682,35 @@ struct CssCascadeScratch {
     uint32_t generation;
     RawArray<uint32_t> candidates;     // the entries that the last element matched, in the order they apply
 
+    // For each entry in an @scope rule, the proximity of the scope that it last matched in, which orders the
+    // candidates.
+    RawArray<uint32_t> proximities;
+
+    // For each entry filed under several features (CssRuleEntry::alternatives), the visit of the rule index that last
+    // found it, so that a visit finds it once. `visit` counts the visits.
+    RawArray<uint32_t> visited;
+    uint32_t visit;
+
+    // The scopes that elements are in, found as matches need them from those of the elements' parents, and kept for the
+    // rule set's generation while the tree is as it was at `scopesEpoch`, indexed by element and @scope rule.
+    // `scopePath` is scratch for the walk to an element from its nearest ancestor with a memo.
+    RawArray<CssScopeMemo> scopeMemos;
+    HashIndex scopeMemoIndex;
+    RawArray<CssScopeActivation> activations;
+    RawArray<const PrDomElement* PR_NONNULL> scopePath;
+    uint32_t scopesEpoch;
+
     // What the matches read of nodes' children (CssSelectorMatcher::structure) since the scratch last forgot the tree.
     RawArray<CssStructureRead> structure;
 
     RawArray<CssCascaded> winners;     // for each property, the declaration that wins so far
     RawArray<PrCssProperty> declared;  // the properties that have a winner
+
+    // The properties of `declared` whose winners may roll back, until they settle in the context that their values
+    // compute in, and what the rollbacks being made leave out of the cascade.
+    RawArray<PrCssProperty> unsettled;
+    RawArray<CssExclusion> exclusions;
+    CssCascadeSources sources;         // what the element's cascade applies besides the rules that it matched
 
     // A bit for each style group (1 << CssStyleGroup) that a property of `declared` belongs to. A group whose bit is
     // clear has no winner.
@@ -557,7 +726,7 @@ struct CssCascadeScratch {
     uint32_t applyingCount;
     RawArray<uint32_t> filtered;
 
-    RawArray<CssCascaded> custom;   // the custom properties declared; the last of each name wins
+    RawArray<CssCascaded> custom;          // the custom properties declared; the last of each name wins
 
     // Positions in `custom` by cssCustomHash of the name, and once the custom properties resolve, positions in
     // `declaredCustom`, which follows `custom` with the properties that only an animation gives.
