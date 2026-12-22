@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>font-tech() and font-format()</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports font-tech(variations) { #t1 { background: #4f81bd; color: white; } }
+  @supports font-tech(features-opentype) { #t2 { background: #4f81bd; color: white; } }
+  @supports font-format(woff2) { #f1 { background: #4f81bd; color: white; } }
+  @supports font-format(truetype) { #f2 { background: #4f81bd; color: white; } }
+  @supports font-format("woff2") { #f3 { background: #4f81bd; color: white; } }
+  @supports font-format(woff2) and font-tech(variations) { #c1 { background: #4f81bd; color: white; } }
+  @supports not font-format("woff2") { #c2 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 2.1.1 Font techs and formats</div>
+  <h1>font-tech() and font-format()</h1>
+  <p class=pr-lede><q>A CSS processor is considered to support a font tech when it is capable of utilizing the
+  specified font technology in layout and rendering.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#support-definition-ext-fonts">CSS Conditional Rules 5 §2.1.1</a></span>
+  A rule that applies turns its box blue. Each tech and format here is one that every browser draws.</p>
+</header>
+
+<section>
+  <h2>A tech, a format</h2>
+  <p><q>A CSS processor is considered to support a font format when it is capable of utilizing the specified font
+  format in layout and rendering, and this format is not specified as a &lt;string>.</q></p>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=t1>font-tech(variations)</div><div class=t id=t2>font-tech(features-opentype)</div></div>
+    <figcaption>Blue and blue.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=f1>font-format(woff2)</div><div class=t id=f2>font-format(truetype)</div><div class=t id=f3>font-format("woff2")</div></div>
+    <figcaption>Blue, blue, then grey: a string.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>With the other conditions</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=c1>font-format(woff2) and font-tech(variations)</div><div class=t id=c2>not font-format("woff2")</div></div>
+    <figcaption>Blue and blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

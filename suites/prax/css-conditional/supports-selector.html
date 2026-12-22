@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The selector() function</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports selector(a > b) { #s1 { background: #4f81bd; color: white; } }
+  @supports selector(:has(> img)) { #s2 { background: #4f81bd; color: white; } }
+  @supports selector(:unknown) { #s3 { background: #4f81bd; color: white; } }
+  @supports selector(div::unknown) { #s4 { background: #4f81bd; color: white; } }
+  @supports not selector(:unknown) { #s5 { background: #4f81bd; color: white; } }
+  @supports selector(:hover) and (color: red) { #s6 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 4 · 2 Extensions to the @supports rule</div>
+  <h1>The selector() function</h1>
+  <p class=pr-lede><q>The result is true if the UA supports the selector provided as an argument to the function.</q>
+  <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-4/#at-supports-ext">CSS Conditional Rules 4 §2</a></span>
+  A rule that applies turns its box blue.</p>
+</header>
+
+<section>
+  <h2>A selector as the condition</h2>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=s1>selector(a > b)</div><div class=t id=s2>selector(:has(> img))</div><div class=t id=s3>selector(:unknown)</div><div class=t id=s4>selector(div::unknown)</div></div>
+    <figcaption>Blue, blue, then grey and grey: no such pseudo-class or pseudo-element.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=s5>not selector(:unknown)</div><div class=t id=s6>selector(:hover) and (color: red)</div></div>
+    <figcaption>With the other conditions: blue and blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

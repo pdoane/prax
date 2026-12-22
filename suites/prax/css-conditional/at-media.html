@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The @media rule</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; }
+  @media screen { #a1 { background: #4f81bd; color: white; } }
+  @media print { #a2 { background: #4f81bd; color: white; } }
+  @media print, screen { #a3 { background: #4f81bd; color: white; } }
+  @media { #a4 { background: #4f81bd; color: white; } }
+  iframe.pr-view { height: 40px; }
+  #narrow { width: 100px; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 3 · 5 Media-specific style sheets: the @media rule</div>
+  <h1>The @media rule</h1>
+  <p class=pr-lede><q>It consists of the at-keyword @media followed by a (possibly empty) media query list (as defined
+  in [MEDIAQUERIES-4]), followed by a block containing arbitrary rules. The condition of the rule is the result of the
+  media query.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-3/#at-media">CSS Conditional Rules 3 §5</a></span>
+  A rule that applies turns its box blue.</p>
+</header>
+
+<section>
+  <h2>The condition is the media query's result</h2>
+  <figure>
+    <div class=pr-stage><div class=t id=a1>@media screen</div><div class=t id=a2>@media print</div><div class=t id=a3>@media print, screen</div><div class=t id=a4>@media</div></div>
+    <figcaption>On screen: blue, grey, blue, and blue, as an empty list is true.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>Against the document's viewport</h2>
+  <p>Each frame's document has the rule <code>@media (min-width: 150px)</code>.</p>
+  <figure>
+    <div class=pr-stage><iframe class=pr-view srcdoc="<style>body { margin: 0; font: 12px/20px sans-serif } div { padding: 0 6px; background: #e4e7ec } @media (min-width: 150px) { div { background: #4f81bd; color: white } }</style><div>200 wide</div>"></iframe></div>
+    <figcaption>A frame 200 wide: blue.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><iframe class=pr-view id=narrow srcdoc="<style>body { margin: 0; font: 12px/20px sans-serif } div { padding: 0 6px; background: #e4e7ec } @media (min-width: 150px) { div { background: #4f81bd; color: white } }</style><div>100 wide</div>"></iframe></div>
+    <figcaption>A frame 100 wide: grey.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

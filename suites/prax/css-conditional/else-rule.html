@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>The @else rule</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @when media(min-width: 9999px) { #c1 { background: #d68a3c; color: white; } }
+  @else supports(display: block) { #c1 { background: #4f81bd; color: white; } }
+  @else { #c1 { background: #6aa36a; color: white; } }
+
+  @when supports(display: block) { #c2 { background: #4f81bd; color: white; } }
+  @else supports(display: block) { #c2 { background: #d68a3c; color: white; } }
+
+  @when supports(colour: red) { #c3 { background: #d68a3c; color: white; } }
+  @else { #c3 { background: #4f81bd; color: white; } }
+
+  @supports (colour: red) { #c4 { background: #d68a3c; color: white; } }
+  @else { #c4 { background: #4f81bd; color: white; } }
+
+  @media (min-width: 0px) { #c5 { background: #4f81bd; color: white; } }
+  @else { #c5 { background: #d68a3c; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 4 Chained Conditionals: the @else rule</div>
+  <h1>The @else rule</h1>
+  <p class=pr-lede><q>Within a conditional rule chain, the conditions of each conditional group rule are evaluated in
+  order. If one of them is true, the conditions of all following conditional group rules in the chain evaluate to
+  false, regardless of their stated condition.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#else-rule">CSS Conditional Rules 5 §4</a></span>
+  Each box has one chain; the rule that should apply makes it blue, any other orange or green.</p>
+</header>
+
+<section>
+  <h2>The first true condition</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=c1>false, (display: block), else</div><div class=t id=c2>(display: block), (display: block)</div></div>
+    <figcaption>Blue: the second rule, and not the last; blue: the first, and not the second, though its condition
+    holds. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span>
+    grey and grey.</figcaption>
+  </figure>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=c3>(colour: red), else</div></div>
+    <figcaption><q>If its &lt;boolean-condition> is omitted, it's treated as having a condition that's always
+    true.</q> Blue. <span class=pr-flag>Chrome</span> <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span>
+    grey.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>A chain that starts with @supports or @media</h2>
+  <p><q>A conditional rule chain is a series of consecutive conditional group rules, starting with a conditional group
+  rule other than @else, followed by zero or more @else rules.</q></p>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=c4>@supports (colour: red), else</div><div class=t id=c5>@media (min-width: 0px), else</div></div>
+    <figcaption>Blue: the @else; blue: the @media, and not the @else. <span class=pr-flag>Chrome</span>
+    <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> grey, then blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

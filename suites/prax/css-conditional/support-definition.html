@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Definition of support</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports (border: 2px solid red) { #c1 { background: #4f81bd; color: white; } }
+  @supports (border: 2px solid rainbow) { #c2 { background: #4f81bd; color: white; } }
+  @supports (border: 2px wavy red) { #c3 { background: #4f81bd; color: white; } }
+  @supports (--anything: rainbow wavy) { #c4 { background: #4f81bd; color: white; } }
+  @supports (width: calc(100% - 10px)) { #c5 { background: #4f81bd; color: white; } }
+  @supports (width: calc(100% - 10)) { #c6 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 3 · 6.1 Definition of support</div>
+  <h1>Definition of support</h1>
+  <p class=pr-lede><q>A CSS processor is considered to support a declaration (consisting of a property and value) if
+  it accepts that declaration (rather than discarding it as a parse error) within a style rule.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-3/#support-definition">CSS Conditional Rules 3 §6.1</a></span>
+  A rule that applies turns its box blue.</p>
+</header>
+
+<section>
+  <h2>Every part of the value</h2>
+  <p><q>implementations must implement all parts of the value in order to consider the declaration supported, either
+  inside a style rule or in the declaration condition of an @supports rule.</q></p>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=c1>(border: 2px solid red)</div><div class=t id=c2>(border: 2px solid rainbow)</div><div class=t id=c3>(border: 2px wavy red)</div></div>
+    <figcaption>A shorthand: blue, then grey and grey, as <code>rainbow</code> is not a color nor <code>wavy</code> a
+    border style.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=c5>(width: calc(100% - 10px))</div><div class=t id=c6>(width: calc(100% - 10))</div><div class=t id=c4>(--anything: rainbow wavy)</div></div>
+    <figcaption>Blue, then grey, as a length less a number is no type; a custom property takes any value: blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

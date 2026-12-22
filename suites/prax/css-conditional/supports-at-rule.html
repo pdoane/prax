@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>at-rule()</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  .t { padding: 0 6px; font-size: 12px; line-height: 20px; background: #e4e7ec; color: #1f2430; white-space: nowrap; }
+  @supports at-rule(@media) { #a1 { background: #4f81bd; color: white; } }
+  @supports at-rule(@font-face) { #a2 { background: #4f81bd; color: white; } }
+  @supports at-rule(@container) { #a3 { background: #4f81bd; color: white; } }
+  @supports at-rule(@charset) { #a4 { background: #4f81bd; color: white; } }
+  @supports at-rule(@unknown) { #a5 { background: #4f81bd; color: white; } }
+  @supports not at-rule(@unknown) { #a6 { background: #4f81bd; color: white; } }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 5 · 2.1.2 At-rules</div>
+  <h1>at-rule()</h1>
+  <p class=pr-lede><q>A CSS processor is considered to support an at-rule if it would accept an at-rule beginning with
+  the specified at-keyword within any context.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-5/#support-definition-at-rules">CSS Conditional Rules 5 §2.1.2</a></span>
+  A rule that applies turns its box blue.</p>
+</header>
+
+<section>
+  <h2>An at-keyword as the condition</h2>
+  <figure class=pr-erratum>
+    <div class="pr-stage pr-wide"><div class=t id=a1>at-rule(@media)</div><div class=t id=a2>at-rule(@font-face)</div><div class=t id=a3>at-rule(@container)</div></div>
+    <figcaption>Blue, blue, blue. <span class=pr-flag>Safari</span> <span class=pr-flag>Firefox</span> grey for
+    all three.</figcaption>
+  </figure>
+  <figure>
+    <div class="pr-stage pr-wide"><div class=t id=a4>at-rule(@charset)</div><div class=t id=a5>at-rule(@unknown)</div><div class=t id=a6>not at-rule(@unknown)</div></div>
+    <figcaption>Grey: <q>Because @charset is not a valid at-rule, it is not considered to be supported</q>; grey;
+    blue.</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>

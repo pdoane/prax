@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang=en>
+<head>
+<meta charset=utf-8>
+<title>Rules inside conditional group rules</title>
+<link rel=stylesheet href=../shared/page.css>
+<link rel=stylesheet href=../shared/fonts.css>
+<style>
+  @media all {
+    @font-face { font-family: "Inside True"; src: url(../../../third_party/fonts/Literata.ttf) format("truetype"); }
+    @counter-style inside-true { system: cyclic; symbols: "▶"; suffix: " "; }
+  }
+  @media not all {
+    @font-face { font-family: "Inside False"; src: url(../../../third_party/fonts/Literata.ttf) format("truetype"); }
+    @counter-style inside-false { system: cyclic; symbols: "▶"; suffix: " "; }
+  }
+  .face { padding: 0 6px; font-size: 24px; line-height: 40px; }
+  #f1 { font-family: "Inside True", "PR Noto Sans Mono"; }
+  #f2 { font-family: "Inside False", "PR Noto Sans Mono"; }
+  ol { margin: 0; padding: 0 0 0 40px; font: 13px/20px "PR Noto Sans"; }
+  #l1 { list-style-type: inside-true; }
+  #l2 { list-style-type: inside-false; }
+</style>
+</head>
+<body>
+<header>
+  <div class=pr-eyebrow>CSS Conditional Rules 3 · 3 Contents of conditional group rules</div>
+  <h1>Rules inside conditional group rules</h1>
+  <p class=pr-lede><q>All conditional group rules are defined to take a &lt;rule-list> in their block, and accept any
+  rule that is normally allowed at the top-level of a stylesheet, and not otherwise restricted.</q> <span class=pr-cite><a href="https://drafts.csswg.org/css-conditional-3/#contents-of">CSS Conditional Rules 3 §3</a></span>
+  Each figure's family or counter style is defined by a rule in a group, <code>@media all</code> or <code>@media not
+  all</code>.</p>
+</header>
+
+<section>
+  <h2>@font-face</h2>
+  <p>The family is Literata, falling back to Noto Sans Mono.</p>
+  <figure>
+    <div class=pr-stage><div class=face id=f1>Fragile</div></div>
+    <figcaption>In <code>@media all</code>: Literata, a serif.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><div class=face id=f2>Fragile</div></div>
+    <figcaption>In <code>@media not all</code>: no such family, so the mono fallback.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>@counter-style</h2>
+  <p>The counter style has a triangle for its symbol; an undefined name is <code>decimal</code>.</p>
+  <figure>
+    <div class=pr-stage><ol id=l1><li>one<li>two</ol></div>
+    <figcaption>In <code>@media all</code>: a triangle before each item.</figcaption>
+  </figure>
+  <figure>
+    <div class=pr-stage><ol id=l2><li>one<li>two</ol></div>
+    <figcaption>In <code>@media not all</code>: "1." and "2.".</figcaption>
+  </figure>
+</section>
+
+</body>
+</html>
