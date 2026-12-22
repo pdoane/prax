@@ -7,6 +7,7 @@
 #include "pr/assert.h"
 #include "pr/count_of.h"
 #include "pr/float.h"
+#include "pr/search.h"
 
 #include "font/src/font.h"
 #include "font/src/font_math_unicode.h"
@@ -488,16 +489,8 @@ float prFontMathGlyphKern(const PrFont* font, uint16_t glyph, PrFontMathCorner c
     uint32_t declared = kern.uint16At(0);
     uint32_t count = fitting(kern, 2, 4, declared);
     float units = height / face.scale;
-    uint32_t low = 0;
-    uint32_t high = count;
-    while (low < high) {
-        uint32_t middle = low + (high - low) / 2;
-        if (float(kern.int16At(2 + middle * 4)) <= units)
-            low = middle + 1;
-        else
-            high = middle;
-    }
-    return float(kern.int16At(2 + declared * 4 + low * 4)) * face.scale;
+    uint32_t entry = partitionPoint(0, count, [&](uint32_t i) { return float(kern.int16At(2 + i * 4)) <= units; });
+    return float(kern.int16At(2 + declared * 4 + entry * 4)) * face.scale;
 }
 
 float prFontMathMinConnectorOverlap(const PrFont* font) {

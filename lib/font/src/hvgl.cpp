@@ -24,6 +24,7 @@
 #include "pr/bit_cast.h"
 #include "pr/float.h"
 #include "pr/raw_array.h"
+#include "pr/search.h"
 
 namespace pr_impl {
 
@@ -139,23 +140,12 @@ struct Loader {
 
 // Returns the part that hvpm maps `part` to: its place in a range of the map, from the range's destination.
 uint32_t mappedPart(const HvglFace& face, uint32_t part) {
-    uint32_t low = 0;
-    uint32_t high = face.rangeCount;
-    while (low < high) {
-        uint32_t middle = low + (high - low) / 2;
-        uint32_t at = 12 * middle;
-        uint32_t start = le32(face.ranges, at);
-        uint32_t end = le32(face.ranges, at + 4);
-        if (part < start) {
-            high = middle;
-        } else if (part > end) {
-            low = middle + 1;
-        } else {
-            uint32_t mapped = part - start + le32(face.ranges, at + 8);
-            return mapped >= part - start && mapped < face.partCount ? mapped : part;
-        }
-    }
-    return part;
+    uint32_t range = partitionPoint(0, face.rangeCount, [&](uint32_t i) { return le32(face.ranges, 12 * i + 4) < part; });
+    if (range == face.rangeCount || le32(face.ranges, 12 * range) > part)
+        return part;
+    uint32_t offset = part - le32(face.ranges, 12 * range);
+    uint32_t mapped = offset + le32(face.ranges, 12 * range + 8);
+    return mapped >= offset && mapped < face.partCount ? mapped : part;
 }
 
 // Gets the data of the part, after the map, and its offset in the table. Returns false if the part is past the end or

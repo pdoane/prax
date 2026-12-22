@@ -111,23 +111,35 @@ void sfntPostGlyphNames(const Sfnt& sfnt, uint32_t glyphCount, RawArray<PrString
 // Returns the family name that matching reads: the typographic family if the name table has one.
 PrRawString sfntFamily(const Sfnt& sfnt);
 
+// The codes that a cmap subtable maps, which a code point is converted to.
+enum {
+    SfntCmapEncoding_Direct,        // Unicode, or codes that the caller has
+    SfntCmapEncoding_Symbol,        // Microsoft's symbols: 8-bit codes, at U+F000
+    SfntCmapEncoding_MacRoman,
+    SfntCmapEncoding_MacTurkish,    // Mac Roman but for the letters of Turkish
+};
+typedef uint8_t SfntCmapEncoding;
+
 // A subtable of the cmap table, which maps code points to glyphs. Reading one changes nothing, so any number of threads
 // may read it at once.
 struct SfntCmap {
     SfntTable subtable;             // empty for none, which maps nothing
     uint16_t format;
+    SfntCmapEncoding encoding;
 };
 
-// Opens the subtable that maps Unicode code points, as FreeType chooses it: the last subtable of a 32-bit Unicode
-// encoding, or else the last of any Unicode encoding, among those of a format that maps characters. Returns false and
-// opens none if there is no such subtable, or if the subtable chosen is not of a format that sfntCmapGlyph reads.
+// Opens the subtable that maps Unicode code points: the last subtable of a 32-bit Unicode encoding, or else the last of
+// any Unicode encoding, among those of a format that maps characters, as FreeType chooses. An old font may have none,
+// and then its subtable of Microsoft's symbols or of a Macintosh script maps those code points that the encoding has.
+// Returns false and opens none if there is no such subtable, or if the subtable chosen is not of a format that
+// sfntCmapGlyph reads.
 bool sfntCmapUnicode(const Sfnt& sfnt, SfntCmap* out);
 
-// Opens the first subtable of the platform and encoding. Returns false and opens none if there is no such subtable, or
-// if it is not of a format that sfntCmapGlyph reads.
+// Opens the first subtable of the platform and encoding, to look up its own codes. Returns false and opens none if
+// there is no such subtable, or if it is not of a format that sfntCmapGlyph reads.
 bool sfntCmapOpen(const Sfnt& sfnt, uint16_t platform, uint16_t encoding, SfntCmap* out);
 
-// Returns the glyph that the subtable maps the code point to, or 0 for none.
+// Returns the glyph that the subtable maps the code point, or its own code, to, or 0 for none.
 uint32_t sfntCmapGlyph(const SfntCmap& cmap, uint32_t codePoint);
 
 // The Unicode Variation Sequences subtable of the cmap table (format 14), which maps a base character and a variation

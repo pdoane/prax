@@ -20,6 +20,7 @@
 #include "pr/mem.h"
 #include "pr/mutex.h"
 #include "pr/raw_array.h"
+#include "pr/search.h"
 #include "pr/sort.h"
 #include "pr/vec.h"
 
@@ -696,7 +697,7 @@ void buildPostNames(const Font* font) {
         return;
     prMutexLock(&font->mutex);
     if (font->postNamesBuilt.loadRelaxed() == 0) {
-        if (font->cff.table.size == 0)
+        if (font->cff.table.size == 0 || font->cff.cff2)
             sfntPostGlyphNames(font->sfnt, font->glyphCount, font->postNames);
         font->postNamesBuilt.store(1);
     }
@@ -1107,7 +1108,7 @@ uint16_t prFontCmapGlyph(const PrFont* font, uint16_t platform, uint16_t encodin
 PrStringView prFontGlyphName(const PrFont* font, uint16_t glyph) {
     if (glyph >= font->glyphCount)
         return PrStringView{};
-    if (font->cff.table.size != 0)
+    if (font->cff.table.size != 0 && !font->cff.cff2)
         return cffGlyphName(font->cff, glyph);
     const Font* data = font;
     buildPostNames(data);
@@ -1119,19 +1120,11 @@ uint16_t prFontNamedGlyph(const PrFont* font, PrStringView name) {
     buildGlyphIndex(data);
     // The glyphs whose names are found, sorted by name.
     const RawArray<uint16_t>& named = data->namedGlyphs;
-    uint32_t low = 0;
-    uint32_t high = named.count;
-    while (low < high) {
-        uint32_t middle = (low + high) / 2;
-        PrStringView at = prFontGlyphName(font, named.data[middle]);
-        int32_t order = compareNames(at, name);
-        if (order == 0)
-            return named.data[middle];
-        if (order < 0)
-            low = middle + 1;
-        else
-            high = middle;
-    }
+    uint32_t at = partitionPoint(0, named.count, [&](uint32_t i) {
+        return compareNames(prFontGlyphName(font, named.data[i]), name) < 0;
+    });
+    if (at < named.count && compareNames(prFontGlyphName(font, named.data[at]), name) == 0)
+        return named.data[at];
     return 0;
 }
 
