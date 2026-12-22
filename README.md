@@ -178,7 +178,7 @@ third-party library. A development build (`PR_DEVELOP`), an examples build (`PR_
 | resources | `PR_RESOURCE_WINDOWS` | the files beside the executable | Windows | on |
 | syntax languages | `PR_SYNTAX_TREESITTER` | tree-sitter's grammars | every platform | off |
 | task pool | `PR_TASK_BUILTIN` | Prax | every platform | on |
-| text shaper | `PR_TEXT_SIMPLE` | one glyph per character, with pair kerning | every platform | on |
+| text shaper | `PR_TEXT_BUILTIN` | Prax, over the font's OpenType tables | every platform | on |
 | text shaper | `PR_TEXT_CORETEXT` | CoreText | Apple platforms | on |
 | text shaper | `PR_TEXT_HARFBUZZ` | HarfBuzz | every platform | off |
 | text shaper | `PR_TEXT_KB` | kb | every platform | off |

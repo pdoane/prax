@@ -206,10 +206,9 @@ depends on the other. A producer that shapes runs itself places a glyph buffer a
 
 ## Shaping (`pr/text.h`)
 
-`lib/text` is a backend interface. Its backends wrap kb_text_shape (`kb`), HarfBuzz (`harfbuzz`, the reference) and
-CoreText (`coretext`), and a host may implement its own. The simple backend (`simple`) needs no library: it gives each
-character its glyph and kerns pairs by GPOS or the kern table, which is all that Latin, Greek and Cyrillic text without
-ligatures needs. It places such text as HarfBuzz does.
+`lib/text` is a backend interface. The built-in backend (`builtin`) is Prax's own, needs no library, and is the default
+of a build that has it. The others wrap HarfBuzz (`harfbuzz`, the reference), kb_text_shape (`kb`) and CoreText
+(`coretext`), and a host may implement its own.
 
 - A run carries its script and its locale (`pr/locale.h`), and each backend converts them at its boundary. HarfBuzz
   and CoreText take the locale's BCP 47 tag, and kb takes its OpenType tags.
@@ -237,10 +236,38 @@ ligatures needs. It places such text as HarfBuzz does.
 - Fallback happens before shaping, by cluster, in a text font, and a run is in one face. Each run is shaped in its font
   with its surrounding context. A default ignorable code point that a face draws as nothing produces no glyph.
 - A backend sets a variation sequence that the font lists in the sequence's glyph. HarfBuzz and CoreText read the
-  font's sequences themselves, and the simple shaper reads them from `lib/font`. kb maps each code point on its own. A
+  font's sequences themselves, and the built-in shaper reads them from `lib/font`. kb maps each code point on its own. A
   selector that the font does not list for its base is ignored, as any default ignorable code point is.
 
 Tests compare every backend with HarfBuzz. Known differences are separate tests marked to fail.
+
+### The built-in shaper
+
+The built-in shaper sets the text of every script that OpenType has shaping rules for as HarfBuzz does, in less time. It
+reads fonts through `lib/font`, as the rest of Prax does. The `harfbuzz` suite holds it to HarfBuzz's own shaping tests,
+`./dev.sh stress text` compares its glyphs with HarfBuzz's over random text, and `./dev.sh bench shape` compares the
+time of each backend.
+
+- It is driven by the font's data: every lookup type of GSUB and GPOS, GDEF, variations, and the kern table. The rules
+  that a font cannot state come from the Unicode data and the OpenType script specifications: joining, normalization,
+  the composition of Hangul, the order of marks, and the order of the letters and vowel signs of a syllable. It does not
+  read Graphite's tables.
+- Apple's tables take the place of OpenType's in a font that has them, as in Core Text: morx or mort for GSUB, kerx for
+  GPOS, with the anchors of ankr, and trak for the spacing of a size (`PrTextRun::size`). The tables decide, font by
+  font, inside the one shaper. OpenType features map to Apple's settings.
+- A font that leaves a script's shaping to the shaper gets it. Marks without anchors are placed by the bounds of their
+  glyphs, and Arabic letters without lookups take the glyphs of Unicode's presentation forms.
+- The scripts whose syllables are drawn in another order than they are written in take the rules of one of four
+  specifications: those of the Universal Shaping Engine, of the Indic scripts, of Khmer and of Myanmar. Each has a
+  grammar of syllables and a class for each character, which `tools/gen/gen_shaping.py` makes into an automaton. The
+  shaper finds the syllables, and reorders the glyphs of each between the lookups that make the forms of its letters. A
+  syllable that breaks the grammar takes a dotted circle.
+- A face holds what does not depend on the run: the glyph and traits of each character, and its lookups, read when first
+  used. A font holds plans, each the lookups that a script, a language, a direction and a set of features apply. A plan
+  knows which lookups may start at each glyph, so a run applies only the lookups that some glyph of it may start.
+- Each step runs only if a character of the run calls for it, by the traits of the run's characters together.
+- The bytes of a font are untrusted. A read past the end of a table is zero, and a run has a budget of work and of glyphs
+  in proportion to its length.
 
 ## Breaks within words (`pr/text_break.h`)
 

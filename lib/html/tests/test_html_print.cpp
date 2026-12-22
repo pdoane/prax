@@ -10,7 +10,7 @@
 #include "pr/layout_page.h"
 #include "pr/string_ops.h"
 #include "pr/task_select.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/texture_cache.h"
 
 #include "html/tests/support/html_test_fetch.h"
@@ -32,7 +32,7 @@ namespace {
 struct Printing {
     TestClock clock;
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrImageCodecSet* images = prImageCodecSetCreateDefault(compress);

@@ -469,11 +469,24 @@ def name_keys(name):
     return {re.sub(r"[^a-z]", "", n.lower()) for n in names}
 
 
+# The most OpenType tags of a script, which is kPrScriptMaxOpenTypeTags.
+MAX_SCRIPT_TAGS = 3
+
+# The tags that the registry names otherwise than ISO 15924 names their scripts: "Mathematical text layout" is the
+# notation Zmth.
+NOTATIONS = {"math": "Zmth"}
+
+# The scripts of India whose fonts may be made for the Universal Shaping Engine, which reads the tag of the script's
+# version 3. The registry does not list these tags, but shapers and fonts share them: "dev3" follows "dev2".
+UNIVERSAL_SCRIPTS = ("Beng", "Deva", "Gujr", "Guru", "Knda", "Mlym", "Orya", "Taml", "Telu")
+
+
 def script_opentype_tags(reg, scripts):
     """Returns the OpenType tags of each ISO 15924 script, newest first and deprecated last. A tag belongs to a script
     if the tag is the script's code in lowercase, or if the tag's name, without a version suffix ("v.2"), names the
     script as the registry does. A tag whose name lists several scripts ("Hiragana and Katakana") belongs to each of
-    them. A tag for no ISO 15924 script (default, math and music) is the shaper's own, and is returned as unmatched."""
+    them, and NOTATIONS name what no name matches. A tag for no ISO 15924 script (the default and music) is the
+    shaper's own, and is returned as unmatched."""
     by_name = {}
     for code in reg.scripts:
         for name in reg.script_name[code]:
@@ -483,7 +496,7 @@ def script_opentype_tags(reg, scripts):
     unmatched = []
     for script in scripts:
         base = re.sub(r"\s*v\.\d+$", "", script.name)
-        codes = set()
+        codes = {NOTATIONS[script.tag]} if script.tag in NOTATIONS else set()
         if script.tag.title() in reg.script_index:
             codes.add(script.tag.title())
         for part in [base] + re.split(r",\s*|\s+and\s+", base):
@@ -497,8 +510,11 @@ def script_opentype_tags(reg, scripts):
         for code in codes:
             if all(s.tag != script.tag for s in out[code]):
                 out[code].append(script)
-    return {code: [s.tag for s in sorted(tags, key=lambda s: (s.deprecated, not s.tag[-1].isdigit()))]
-            for code, tags in out.items()}, unmatched
+    tags = {code: [s.tag for s in sorted(found, key=lambda s: (s.deprecated, not s.tag[-1].isdigit()))]
+            for code, found in out.items()}
+    for code in UNIVERSAL_SCRIPTS:
+        tags[code].insert(0, tags[code][0][:3] + "3")
+    return tags, unmatched
 
 
 # The language systems that the registry names for a script or a region of their language, keyed by tag, with the
@@ -512,6 +528,12 @@ QUALIFIED = {
     "ZHTM": ("Hant", "MO"),     # Chinese, Traditional, Macao SAR
     "ZHP": ("Bopo", None),      # Chinese, Phonetic: written in Bopomofo
     "KGE": ("Geok", None),      # Khutsuri Georgian
+}
+
+# Systems that apply to a script and region of their language beside those that the registry names for it. Macao writes
+# Chinese as Hong Kong does, and had no system of its own when most fonts were made.
+ALSO_QUALIFIED = {
+    "ZHH": ("Hant", "MO"),
 }
 
 # Systems for a variant, which the engine does not distinguish, so they are left out.
@@ -552,6 +574,7 @@ def language_systems(reg, part1, systems, used):
                 chosen += [s for s in ordered(member) if s not in chosen]
         if chosen:
             out[language] = [(s.tag,) + qualifier(s) for s in chosen]
+            out[language] += [(s.tag,) + ALSO_QUALIFIED[s.tag] for s in chosen if s.tag in ALSO_QUALIFIED]
     return out
 
 
@@ -817,7 +840,7 @@ enum {
 enum { kPrLocaleMaxTag = 12 };
 
 // The most OpenType tags a script has (prScriptOpenTypeTags).
-enum { kPrScriptMaxOpenTypeTags = 2 };
+enum { kPrScriptMaxOpenTypeTags = 3 };
 
 // Returns the locale of `language`, `script` and `region`.
 PR_CONSTEXPR PrLocale prLocaleMake(PrLanguage language, PrScript script, PrRegion region) {
@@ -1260,8 +1283,9 @@ def data_source(m):
 
     open_type = []
     for code in reg.scripts:
-        t = m.script_tags.get(code, [])[:2]
-        open_type.append("{%s}" % ", ".join(["0x%08xu" % tag_value(x) for x in t] + ["0"] * (2 - len(t))))
+        t = m.script_tags.get(code, [])
+        assert len(t) <= MAX_SCRIPT_TAGS, code
+        open_type.append("{%s}" % ", ".join(["0x%08xu" % tag_value(x) for x in t] + ["0"] * (MAX_SCRIPT_TAGS - len(t))))
     out += [gen_common.table("extern const uint32_t kScriptOpenType[kScriptCount][kPrScriptMaxOpenTypeTags]",
                              open_type, 4),
             gen_common.table("extern const PrScriptDirection kScriptDirection[kScriptCount]",

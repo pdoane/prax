@@ -36,6 +36,18 @@ bool prUnicodeNormalizeWithin(PrStringView text, PrUnicodeNormalForm form, uint3
 // Returns true if `text` is well-formed and in `form`.
 bool prUnicodeIsNormalized(PrStringView text, PrUnicodeNormalForm form);
 
+// The most code points in the canonical decomposition of one code point.
+enum { kPrUnicodeDecompositionMax = 4 };
+
+// Writes the full canonical decomposition of `codePoint` to `out` and returns its length. A code point that does not
+// decompose is its own decomposition.
+uint32_t prUnicodeDecompose(uint32_t codePoint, uint32_t out[PR_NONNULL kPrUnicodeDecompositionMax]);
+
+// Writes the primary composite of `first` followed by `second` to `*composite` and returns true, or returns false if
+// the two compose to nothing. A Hangul leading consonant composes with a vowel, and their syllable with a trailing
+// consonant.
+bool prUnicodeCompose(uint32_t first, uint32_t second, uint32_t* composite);
+
 // The most code points that a segment of a PrUnicodeNfdReader holds.
 enum { kPrUnicodeNfdSegmentMax = 32 };
 

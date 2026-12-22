@@ -128,13 +128,16 @@ TEST_CASE("a locale packs its language, script and region, and writes its tag") 
 
 TEST_CASE("a script has its OpenType tags, the newest first") {
     uint32_t tags[kPrScriptMaxOpenTypeTags];
-    REQUIRE(prScriptOpenTypeTags(PrScript_Deva, tags) == 2);
-    CHECK(tags[0] == ot("dev2"));
-    CHECK(tags[1] == ot("deva"));
+    REQUIRE(prScriptOpenTypeTags(PrScript_Deva, tags) == 3);
+    CHECK(tags[0] == ot("dev3"));
+    CHECK(tags[1] == ot("dev2"));
+    CHECK(tags[2] == ot("deva"));
     REQUIRE(prScriptOpenTypeTags(PrScript_Latn, tags) == 1);
     CHECK(tags[0] == ot("latn"));
     REQUIRE(prScriptOpenTypeTags(PrScript_Laoo, tags) == 1);
     CHECK(tags[0] == ot("lao"));
+    REQUIRE(prScriptOpenTypeTags(PrScript_Zmth, tags) == 1);
+    CHECK(tags[0] == ot("math"));
     CHECK(prScriptOpenTypeTags(PrScript_Zzzz, tags) == 0);
 }
 

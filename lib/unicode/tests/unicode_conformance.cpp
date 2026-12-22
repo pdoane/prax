@@ -402,7 +402,16 @@ void graphemeBreakTest(PrStringView file, Report* report) {
             at += length;
         }
         pushed.push(view.size);
-        report->outcome(actual == expected && pushed == expected, data);
+        // Asking of each code point finds the same offsets.
+        Array<size_t> found;
+        PrUnicodeGraphemeCursor cursor{};
+        for (size_t at = 0; at < view.size;) {
+            uint32_t codePoint = 0;
+            at += prUtf8Decode(view, at, &codePoint);
+            if (prUnicodeGraphemeStartsAt(view, at, &cursor))
+                found.push(at);
+        }
+        report->outcome(actual == expected && pushed == expected && found == expected, data);
     }
 }
 

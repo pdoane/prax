@@ -60,6 +60,10 @@ void destroyFont(PrTextShaper*, void* state) {
     hb_font_destroy(static_cast<HbFont*>(state)->hb);
 }
 
+// The glyph that HarfBuzz gives the default ignorable characters that draw nothing, which are dropped. No font has it,
+// because a font has at most 65535 glyphs.
+constexpr hb_codepoint_t kInvisibleGlyph = 0xffff;
+
 struct HbBackend : PrTextShaper {
     TextSharedFontCache fonts;
     hb_buffer_t* buffer;
@@ -135,24 +139,34 @@ PrStatus shape(PrTextShaper* shaper, void*, void* fontState, const PrTextRun* ru
     }
     hb_buffer_guess_segment_properties(buffer);
     hb_buffer_set_cluster_level(buffer, HB_BUFFER_CLUSTER_LEVEL_MONOTONE_CHARACTERS);
+    hb_buffer_set_invisible_glyph(buffer, kInvisibleGlyph);
     h->features.clear();
     for (uint32_t i = 0; i < run->featureCount; ++i) {
         const PrTextFeature& f = run->features[i];
         unsigned end = f.end == HB_FEATURE_GLOBAL_END ? f.end : f.end + start;
         h->features.push(hb_feature_t{f.tag, f.value, f.start + start, end});
     }
+    hb_font_set_ptem(font->hb, run->size);
     hb_shape(font->hb, buffer, h->features.data, h->features.count);
     unsigned count = 0;
     const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &count);
     const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
-    PrTextGlyph* glyphs = prTextGlyphBufferAppend(out, count);
+    unsigned shown = 0;
+    for (unsigned i = 0; i < count; ++i)
+        shown += infos[i].codepoint != kInvisibleGlyph;
+    PrTextGlyph* to = prTextGlyphBufferAppend(out, shown);
     float scale = 1 / font->unitsPerEm;
     for (unsigned i = 0; i < count; ++i) {
+        if (infos[i].codepoint == kInvisibleGlyph)
+            continue;
         const hb_glyph_position_t& p = positions[i];
-        glyphs[i].id = uint16_t(infos[i].codepoint);
-        glyphs[i].cluster = infos[i].cluster - start;
-        glyphs[i].offset = PrVec2{float(p.x_offset) * scale, -float(p.y_offset) * scale};
-        glyphs[i].advance = PrVec2{float(p.x_advance) * scale, -float(p.y_advance) * scale};
+        *to++ = PrTextGlyph{
+            .id = uint16_t(infos[i].codepoint),
+            .cluster = infos[i].cluster - start,
+            .offset = PrVec2{float(p.x_offset) * scale, -float(p.y_offset) * scale},
+            .advance = PrVec2{float(p.x_advance) * scale, -float(p.y_advance) * scale},
+            .scale = 1,
+        };
     }
     return PrStatus_Ok;
 }

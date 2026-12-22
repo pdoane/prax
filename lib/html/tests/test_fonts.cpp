@@ -11,7 +11,7 @@
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
 #include "pr/string_ops.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "css/src/css_presentation.h"
 #include "css/src/css_root.h"
@@ -97,7 +97,7 @@ PrDomEventListener recorder(Heard* heard) {
 // set with Tinos as serif and as the default, and Arimo as sans-serif.
 struct Served {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();
     PrTextFont* defaultFont = nullptr;
     Array<String> fetched;      // the files fetched, in order

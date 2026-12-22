@@ -54,6 +54,7 @@ Run the suites of the areas that a change touches:
 | Unicode's algorithms (`lib/unicode`): bidi, normalization, segmentation, IDNA | `unicode` |
 | shell, runner, anything every page uses | `wpt`, and `./dev.sh stress wpt-runner` |
 | font bundles | `font-coverage` |
+| the text shaper (`lib/text`'s built-in backend) | `harfbuzz`, and `./dev.sh stress text` |
 | image decoders | `bmpsuite`, `pillow`, `qoi`, `exr`, `avif`, `jbig2`, `jpeg2000` |
 | AV1 and HEIF (`lib/av1`, `lib/heif`, `lib/isobmff`) | `av1`, `avif` |
 | PDF files (`lib/pdf`): cross-reference data, objects, recovery, filters | `pdf-objects` |

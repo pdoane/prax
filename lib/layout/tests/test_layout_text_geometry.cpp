@@ -8,7 +8,7 @@
 #include "pr/layout_tree.h"
 #include "pr/span.h"
 #include "pr/string.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/text_selection.h"
 
 #include "tools/harness/test_files.h"
@@ -52,7 +52,7 @@ bool walks(const PrTextGeometry& g, PrTextPosition at, PrTextMotion motion, Span
 // A tree over Noto Sans Arabic and Arimo in an 800 by 600 px viewport.
 struct Fixture {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutNode root = kPrLayoutNodeNone;

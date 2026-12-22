@@ -7,7 +7,7 @@
 #include "pr/semantic.h"
 #include "pr/set.h"
 #include "pr/string.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
@@ -23,7 +23,7 @@ namespace {
 // A page presented by a view, over Tinos, painted with its content marked.
 struct Structured {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* defaultFont = nullptr;
     PrHtmlPage* page = nullptr;
     PrHtmlView* view = nullptr;

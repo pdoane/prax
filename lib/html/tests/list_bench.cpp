@@ -25,7 +25,7 @@
 #include "pr/print.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_clock.h"
@@ -128,7 +128,7 @@ PrTextFont* makeFont(PrFontSet** fonts, PrTextShaper** shaper) {
     }
     prTextBufferReset(&path);
     prFontSetSetDefaultFamily(*fonts, prFontFamilyGeneric(PrFontGeneric_Serif));
-    *shaper = prTextHarfBuzzCreate();
+    *shaper = prTextBuiltinCreate();
     PrTextFontDesc defaultFontDesc{.set = *fonts, .style = prFontStyleDefault()};
     return prTextFontCreate(&defaultFontDesc);
 }

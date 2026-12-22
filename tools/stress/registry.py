@@ -77,6 +77,7 @@ STRESSES = [
     module("av1", "the decoder over aomenc's bitstreams with each byte flipped and each prefix"),
     module("image", "the AVIF codec over files of each structure with each byte flipped and each prefix"),
     module("font", "a math font's MATH table cut to every length"),
+    module("text", "Prax's own shaper beside HarfBuzz over random text in each script that it shapes"),
     module("storage", "the database through random batches, a power loss or damage at every write, and processes "
            "killed at random", others=("storage_worker",)),
     module("mail", "the engine through each scenario with a fault at every command and every write of its store"),

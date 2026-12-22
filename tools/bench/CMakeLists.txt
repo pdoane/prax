@@ -22,23 +22,28 @@ target_link_libraries(compress_bench PRIVATE prax::compress_select)
 # What an immediate-mode frame costs, declared whole and laid out and painted, which ./dev.sh bench ui runs.
 pr_harness(ui_bench prax::layout ui_bench.cpp)
 target_link_libraries(ui_bench PRIVATE)
-target_link_libraries(ui_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(ui_bench PRIVATE prax::text_builtin)
 target_link_libraries(ui_bench PRIVATE prax::file harness_files)
 target_compile_definitions(ui_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
 # What editing text costs at each size of document, which ./dev.sh bench text-edit runs.
 pr_harness(text_edit_bench prax::text_edit text_edit_bench.cpp)
 target_link_libraries(text_edit_bench PRIVATE prax::font prax::layout)
-target_link_libraries(text_edit_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(text_edit_bench PRIVATE prax::text_builtin)
 target_link_libraries(text_edit_bench PRIVATE prax::file harness_files)
 target_compile_definitions(text_edit_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
+
+# What shaping text costs with each shaper backend, which ./dev.sh bench shape runs.
+pr_harness(shape_bench prax::text shape_bench.cpp)
+target_link_libraries(shape_bench PRIVATE prax::text_select prax::font prax::unicode prax::file harness_files)
+target_compile_definitions(shape_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
 # What a windowed view costs at each size of document, which ./dev.sh bench text-view runs.
 pr_harness(text_view_bench prax::text_view text_view_bench.cpp)
 target_link_libraries(text_view_bench PRIVATE prax::draw_select prax::gpu_select prax::draw prax::font prax::gpu
                                               prax::layout prax::mime prax::syntax)
 target_link_libraries(text_view_bench PRIVATE prax::syntax_select)
-target_link_libraries(text_view_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(text_view_bench PRIVATE prax::text_builtin)
 target_link_libraries(text_view_bench PRIVATE prax::file harness_clock harness_files)
 target_compile_definitions(text_view_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
@@ -81,7 +86,7 @@ target_link_libraries(editor_bench PRIVATE prax::gpu_select prax::components_kit
                                            prax::draw prax::gpu prax::layout prax::ui
                                            prax::ui_cpp prax::font prax::color prax::core_cpp
                                            pr_warnings)
-target_link_libraries(editor_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(editor_bench PRIVATE prax::text_builtin)
 target_link_libraries(editor_bench PRIVATE prax::draw_fragment)
 target_link_libraries(editor_bench PRIVATE harness_files harness_resources)
 pr_font_bundle_resources(editor_bench Complete)
@@ -92,7 +97,7 @@ target_link_libraries(doc_bench PRIVATE prax::compress_select prax::image_select
                                         prax::draw prax::gpu harness prax::font_bundle prax::font prax::css
                                         prax::layout prax::fetch prax::fetch_select prax::task pr_warnings)
 target_link_libraries(doc_bench PRIVATE prax::font_select)
-target_link_libraries(doc_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(doc_bench PRIVATE prax::text_builtin)
 target_link_libraries(doc_bench PRIVATE prax::net_null)
 target_link_libraries(doc_bench PRIVATE prax::task_select prax::semantic)
 target_link_libraries(doc_bench PRIVATE prax::draw_fragment)
@@ -116,7 +121,7 @@ endif()
 # bench limits runs.
 pr_harness(limits_bench prax::html limits_bench.cpp)
 target_link_libraries(limits_bench PRIVATE prax::dom prax::draw prax::font prax::layout prax::lottie prax::svg prax::text)
-target_link_libraries(limits_bench PRIVATE prax::text_harfbuzz)
+target_link_libraries(limits_bench PRIVATE prax::text_builtin)
 target_link_libraries(limits_bench PRIVATE prax::file harness_clock harness_files)
 target_compile_definitions(limits_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 

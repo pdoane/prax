@@ -21,7 +21,7 @@
 #include "pr/layout_tree.h"
 #include "pr/string_ops.h"
 #include "pr/text_buffer.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_files.h"
@@ -226,7 +226,7 @@ PrTextFont* makeFont(PrFontSet** fonts, PrTextShaper** shaper) {
     }
     prTextBufferReset(&path);
     prFontSetSetDefaultFamily(*fonts, prFontFamilyFromName("Arimo"));
-    *shaper = prTextHarfBuzzCreate();
+    *shaper = prTextBuiltinCreate();
     PrFontStyle style = prFontStyleDefault();
     style.size = 12;
     PrTextFontDesc desc{.set = *fonts, .style = style};

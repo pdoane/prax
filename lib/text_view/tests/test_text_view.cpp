@@ -9,7 +9,7 @@
 #include "pr/layout_tree.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/text_view.h"
 
 #include "tools/harness/harness_clock.h"
@@ -35,7 +35,7 @@ struct TextRange {
 // A view of a text in a tree over one font, Arimo unless a test names another, in a port of 800 by 400 px.
 struct Shown {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
     PrLayoutTree* tree = nullptr;
     PrTextEditBuffer* buffer = nullptr;

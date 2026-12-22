@@ -111,12 +111,12 @@ if (PR_DEVELOP)
         target_sources(html_tests PRIVATE tests/test_html_fetch_thread.cpp)
         target_link_libraries(html_tests PRIVATE prax::net_sockets)
     endif()
-    # Rendering shapes text with HarfBuzz, using the fonts in the checkout.
+    # Rendering shapes text with the built-in shaper, using the fonts in the checkout.
     target_link_libraries(html_tests PRIVATE prax::texture prax::compress_select prax::image_select prax::app
                                      prax::css prax::image prax::compress prax::draw prax::dom prax::font
                                      prax::layout prax::markdown html_test_fetch prax::task prax::locale prax::fetch
                                      prax::mime prax::svg prax::url)
-    target_link_libraries(html_tests PRIVATE prax::text_harfbuzz)
+    target_link_libraries(html_tests PRIVATE prax::text_builtin)
     target_link_libraries(html_tests PRIVATE prax::task_builtin prax::task_select)
     target_link_libraries(html_tests PRIVATE harness_textures)
     target_link_libraries(html_tests PRIVATE prax::draw_cpu prax::draw_select prax::fetch prax::pdf)
@@ -148,19 +148,19 @@ if (PR_DEVELOP)
     # The style benchmark's cases through the C API, which ./dev.sh bench restyle runs beside the shell's.
     pr_harness(style_bench prax::html tests/style_bench.cpp)
     target_link_libraries(style_bench PRIVATE prax::css prax::layout)
-    target_link_libraries(style_bench PRIVATE prax::text_harfbuzz)
+    target_link_libraries(style_bench PRIVATE prax::text_builtin)
     target_link_libraries(style_bench PRIVATE prax::file harness_files)
     target_compile_definitions(style_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
     # What a frame costs after each kind of change, and loading a page in pieces, which ./dev.sh bench frame runs.
     pr_harness(frame_bench prax::html tests/frame_bench.cpp)
     target_link_libraries(frame_bench PRIVATE prax::css  prax::layout)
-    target_link_libraries(frame_bench PRIVATE prax::text_harfbuzz)
+    target_link_libraries(frame_bench PRIVATE prax::text_builtin)
     target_link_libraries(frame_bench PRIVATE prax::file harness_files)
     target_compile_definitions(frame_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
     pr_harness(list_bench prax::html tests/list_bench.cpp)
     target_link_libraries(list_bench PRIVATE prax::css prax::layout)
-    target_link_libraries(list_bench PRIVATE prax::text_harfbuzz)
+    target_link_libraries(list_bench PRIVATE prax::text_builtin)
     target_link_libraries(list_bench PRIVATE prax::file harness_files)
     target_compile_definitions(list_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")
 
@@ -168,7 +168,7 @@ if (PR_DEVELOP)
     pr_harness(print_bench prax::html tests/print_bench.cpp)
     target_link_libraries(print_bench PRIVATE prax::compress_select prax::draw prax::draw_select
                                               prax::compress prax::layout)
-    target_link_libraries(print_bench PRIVATE prax::text_harfbuzz)
+    target_link_libraries(print_bench PRIVATE prax::text_builtin)
     target_link_libraries(print_bench PRIVATE prax::semantic)
     target_link_libraries(print_bench PRIVATE prax::file harness_files)
     target_compile_definitions(print_bench PRIVATE PR_FONTS_DIR="${PROJECT_SOURCE_DIR}/third_party/fonts")

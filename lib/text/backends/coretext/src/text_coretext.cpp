@@ -34,8 +34,11 @@ struct CtFace {
 struct CtFont {
     CTFontRef ct;
     CFStringRef name;                   // the PostScript name, which a run in another face does not share
-    float unitsPerEm;
+    float size;                         // that of `ct`, which tracking depends on
 };
+
+// The size of a run that gives none.
+constexpr float kDefaultSize = 12;
 
 bool createFace(PrTextShaper*, const PrFont* font, void* state) {
     CtFace* out = static_cast<CtFace*>(state);
@@ -66,7 +69,7 @@ void destroyFace(PrTextShaper*, void* state) {
 // which the font lists the axes.
 void createFont(PrTextShaper*, void* face, const PrFont* font, void* state) {
     CtFont* out = static_cast<CtFont*>(state);
-    out->unitsPerEm = float(prFontMetrics(font).unitsPerEm);
+    out->size = kDefaultSize;
     CGFontRef graphics = static_cast<CtFace*>(face)->graphics;
     CFRetain(graphics);
     if (prFontAxisCount(font) != 0) {
@@ -90,7 +93,7 @@ void createFont(PrTextShaper*, void* face, const PrFont* font, void* state) {
             graphics = varied;
         }
     }
-    out->ct = CTFontCreateWithGraphicsFont(graphics, CGFloat(out->unitsPerEm), nullptr, nullptr);
+    out->ct = CTFontCreateWithGraphicsFont(graphics, CGFloat(out->size), nullptr, nullptr);
     CFRelease(graphics);
     out->name = CTFontCopyPostScriptName(out->ct);
 }
@@ -263,17 +266,25 @@ PrStatus shape(PrTextShaper* shaper, void*, void* fontState, const PrTextRun* ru
     CtBackend* c = static_cast<CtBackend*>(shaper);
     CtFont* font = static_cast<CtFont*>(fontState);
     bool vertical = run->axis == PrTextAxis_Vertical;
+    float size = run->size > 0 ? run->size : kDefaultSize;
+    if (font->size != size) {
+        CTFontRef sized = CTFontCreateCopyWithAttributes(font->ct, CGFloat(size), nullptr, nullptr);
+        CFRelease(font->ct);
+        font->ct = sized;
+        font->size = size;
+    }
     toUtf16(c, run->text);
     CFAttributedStringRef text = createText(c, run, font->ct);
     CTLineRef line = CTLineCreateWithAttributedString(text);
     CFRelease(text);
     CFArrayRef runs = CTLineGetGlyphRuns(line);
     CFIndex runCount = CFArrayGetCount(runs);
-    float scale = 1 / font->unitsPerEm;
+    float scale = 1 / size;
     // The runs are in visual order along the line, and so are the glyphs of each run. CoreText places each glyph from
     // the origin of the line. Here, each advance runs to the x of the next glyph, and the advance of the last glyph
     // runs to the end of its run. The offset keeps the remainder, on the baseline. A line down places its glyphs from
     // `down`, the distance of its pen from its start.
+    uint32_t first = prTextGlyphBufferGlyphCount(out);
     double runStart = 0;
     double down = 0;
     for (CFIndex r = 0; r < runCount; ++r) {
@@ -305,6 +316,7 @@ PrStatus shape(PrTextShaper* shaper, void*, void* fontState, const PrTextRun* ru
             CGPoint p = c->positions.data[i];
             double next = i + 1 < count ? c->positions.data[i + 1].x : runEnd;
             PrTextGlyph& g = glyphs[i];
+            g = PrTextGlyph{.scale = 1};
             g.id = fallback ? 0 : c->glyphs.data[i];
             CFIndex index = c->indices.data[i];
             g.cluster = index < CFIndex(c->byteOf.count) ? c->byteOf.data[index] : 0;
@@ -324,6 +336,7 @@ PrStatus shape(PrTextShaper* shaper, void*, void* fontState, const PrTextRun* ru
         }
         runStart = runEnd;
     }
+    prTextGlyphBufferDropIgnorables(out, first, run);
     CFRelease(line);
     for (uint32_t i = 0; i < c->featured.count; ++i)
         CFRelease(c->featured.data[i].ct);

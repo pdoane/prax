@@ -9,7 +9,7 @@
 #include "pr/string_ops.h"
 #include "pr/svg.h"
 #include "pr/svg_render.h"
-#include "pr/text_kb.h"
+#include "pr/text_builtin.h"
 #include "pr/text_select.h"
 
 #include "dom/src/dom_node.h"
@@ -353,7 +353,7 @@ TEST_CASE("text shapes across the elements that change nothing that shaping read
     prFontRelease(font);
     PrSvgDrawOptions options{};
     options.fonts = set;
-    options.shaper = prTextKbCreate();
+    options.shaper = prTextBuiltinCreate();
     // Returns the x of each glyph that `body` draws, and the number of glyph runs that draw them.
     auto positions = [&](const char* body, uint32_t* runs) {
         String source = format("<svg xmlns='http://www.w3.org/2000/svg'><text font-family='Noto Sans' "
@@ -399,7 +399,7 @@ TEST_CASE("text in the host's fonts is shaped, and a generic family is the set's
     prFontSetSetGeneric(set, PrFontGeneric_SansSerif, "Noto Sans");
     PrSvgDrawOptions options{};
     options.fonts = set;
-    options.shaper = prTextKbCreate();
+    options.shaper = prTextBuiltinCreate();
     PrDomDocument* document = parse("<svg xmlns='http://www.w3.org/2000/svg'><text font-family='Missing, sans-serif'"
         " font-size='20' x='10' y='30'>Hello</text></svg>");
     PrDrawList* list = prDrawListCreate();

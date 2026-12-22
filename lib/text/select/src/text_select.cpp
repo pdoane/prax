@@ -11,19 +11,22 @@
 #if defined(PR_TEXT_HAS_CORETEXT)
 #include "pr/text_coretext.h"
 #endif
-#if defined(PR_TEXT_HAS_SIMPLE)
-#include "pr/text_simple.h"
+#if defined(PR_TEXT_HAS_BUILTIN)
+#include "pr/text_builtin.h"
 #endif
 
 namespace pr_impl {
 
 namespace {
 
-constexpr PrStringView kBackendNames[PrTextShaperBackend_Count] = {"default", "harfbuzz", "kb", "coretext", "simple"};
+constexpr PrStringView kBackendNames[PrTextShaperBackend_Count] = {"default", "harfbuzz", "kb", "coretext", "builtin"};
 
 // The backends that the build includes, in order of preference, followed by Default. Default creates the first entry,
 // so in a build without backends it creates nothing.
 constexpr PrTextShaperBackend kBuilt[] = {
+#if defined(PR_TEXT_HAS_BUILTIN)
+    PrTextShaperBackend_Builtin,
+#endif
 #if defined(PR_TEXT_HAS_HARFBUZZ)
     PrTextShaperBackend_HarfBuzz,
 #endif
@@ -32,9 +35,6 @@ constexpr PrTextShaperBackend kBuilt[] = {
 #endif
 #if defined(PR_TEXT_HAS_CORETEXT)
     PrTextShaperBackend_CoreText,
-#endif
-#if defined(PR_TEXT_HAS_SIMPLE)
-    PrTextShaperBackend_Simple,
 #endif
     PrTextShaperBackend_Default,
 };
@@ -80,8 +80,8 @@ PrTextShaper* PR_NULLABLE prTextShaperCreate(PrTextShaperBackend backend) {
 #if defined(PR_TEXT_HAS_CORETEXT)
         case PrTextShaperBackend_CoreText: return prTextCoreTextCreate();
 #endif
-#if defined(PR_TEXT_HAS_SIMPLE)
-        case PrTextShaperBackend_Simple: return prTextSimpleCreate();
+#if defined(PR_TEXT_HAS_BUILTIN)
+        case PrTextShaperBackend_Builtin: return prTextBuiltinCreate();
 #endif
         default: return nullptr;
     }

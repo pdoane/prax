@@ -50,6 +50,8 @@ SUITES = [
           "them", ("go_regexp",), ("go/src/regexp/testdata/re2-search.txt",), ("tools.suite.re2",), ("regex_re2",)),
     Suite("hyphen", "lib/text's hyphenation against libhyphen's tests of its dictionaries", ("libhyphen",),
           ("libhyphen/tests/Makefile.am",), ("tools.suite.hyphen",), ("text_hyphen_suite",)),
+    Suite("harfbuzz", "lib/text's own shaper against HarfBuzz's shaping tests", ("harfbuzz",),
+          ("harfbuzz/test/shape/data",), ("tools.suite.harfbuzz",), ("text_shape_suite",)),
     Suite("unicode", "lib/unicode against the Unicode Character Database's and UTS #46's conformance files",
           ("unicode",), (unicode_version.DIRECTORY + "/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
     # A run names the areas that it takes, every one unless it names some, as `./dev.sh suite wpt css`.

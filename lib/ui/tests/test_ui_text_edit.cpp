@@ -6,8 +6,8 @@
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
+#include "pr/text_builtin.h"
 #include "pr/text_edit.h"
-#include "pr/text_harfbuzz.h"
 #include "pr/ui.h"
 #include "pr/ui_text_edit.h"
 
@@ -25,7 +25,7 @@ namespace {
 // An edit of a buffer, in a tree over Arimo, with two styles of runs, which each round interns.
 struct Styled {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;

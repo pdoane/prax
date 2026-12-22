@@ -86,6 +86,18 @@ def ui(args):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# shape
+
+def shape_options(parser):
+    parser.add_argument("samples", nargs="*", help="samples by the start of the name; every sample by default")
+
+
+def shape(args):
+    """Each row is a shaper's measure of a sample. The built-in shaper's rows are filed as prax."""
+    return by_engine(args, "shape_bench", args.samples), []
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # text-edit
 
 def text_edit(args):

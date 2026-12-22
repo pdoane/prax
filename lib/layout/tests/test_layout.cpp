@@ -1,7 +1,7 @@
 #include "pr/float.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "layout/src/layout_value.h"
 
@@ -21,7 +21,7 @@ float px(PrLayoutLength length) {
 // An empty tree over an empty font set.
 struct Tree {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrLayoutTree* tree = nullptr;
 
     Tree() {

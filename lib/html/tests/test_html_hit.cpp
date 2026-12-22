@@ -13,7 +13,7 @@
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/string_ops.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_textures.h"
@@ -33,7 +33,7 @@ constexpr uint32_t kExtent = 200;
 // A document laid out and rendered by the cpu backend on a black canvas. Its element `t` is painted pure red.
 struct Probed {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* defaultFont = nullptr;
     PrDomAgent* agent = nullptr;
     PrDomDocument* document = nullptr;

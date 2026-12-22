@@ -10,8 +10,8 @@
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
+#include "pr/text_builtin.h"
 #include "pr/text_font.h"
-#include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
@@ -26,7 +26,7 @@ namespace {
 // A document presented over Ahem, with New Computer Modern Math as the math family.
 struct MathPage {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* defaultFont = nullptr;
     PrDomAgent* agent = nullptr;
     PrDomDocument* document = nullptr;

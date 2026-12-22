@@ -11,7 +11,7 @@
 #include "pr/memory.h"
 #include "pr/path_data.h"
 #include "pr/string_ops.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/texture.h"
 #include "pr/thread.h"
 

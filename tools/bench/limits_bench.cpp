@@ -29,7 +29,7 @@
 #include "pr/svg_render.h"
 #include "pr/text.h"
 #include "pr/text_buffer.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_clock.h"
@@ -52,7 +52,7 @@ struct Drawn {
 // The text that an HTML document is laid out with: the set of the checkout's Tinos, a shaper, and the default font.
 struct Text {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
 
     Text() {

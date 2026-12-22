@@ -14,9 +14,9 @@
 // auto|never|always] [DRAWING]...` measures the named renderers, the collections whose names contain the words, and the
 // drawings named by number or by a word of the name. --shaper names the shaper that shapes the text. --slots measures
 // on a device of the slots tier. --pack says how the texture caches pack images. By default, draw_bench measures every
-// feature drawing on the viewer's default renderer at a pixel ratio of 2, and shapes with HarfBuzz. The collections are
-// the drawings of draw_features, its features, workloads and limits (examples/draw_features), and the vector artwork of
-// draw_gallery's scenes (examples/draw_gallery).
+// feature drawing on the viewer's default renderer at a pixel ratio of 2, and shapes with the default shaper. The
+// collections are the drawings of draw_features, its features, workloads and limits (examples/draw_features), and the
+// vector artwork of draw_gallery's scenes (examples/draw_gallery).
 //
 // A renderer on a device renders each drawing twice, each in a row of its own: to 8 bits, and to half floats (`kHdr`),
 // whose rows end in "hdr". A renderer in memory renders to 8 bits. A row on a device also has a draw measure and a

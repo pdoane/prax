@@ -18,7 +18,6 @@ struct TextGlyphBuffer {
     RawArray<char> piece;                      // the text of a piece
     RawArray<uint32_t> origin;                 // for each byte of the text of the piece, its byte in the run
     RawArray<uint32_t> probe;                  // glyph ids that a probe compares
-    RawArray<uint32_t> boundaries;             // the offsets at which grapheme clusters start
     RawArray<uint64_t> order;                  // the glyphs by cluster, which spacing finds the clusters' ends by
     PrTextGlyphBuffer* PR_NULLABLE scratch;    // the buffer that pieces and probes shape into
 };

@@ -162,15 +162,8 @@ void spacingOf(const PrTextRun& run, PrStringView text, const PrTextGlyph* glyph
             uint32_t past = at + 1;
             while (past < count && clusterAt(past) == clusterAt(at))
                 ++past;
-            // The last glyph of a cluster in the order of the text is its last placed, or its first right to left. A
-            // default ignorable code point that draws nothing has its glyph removed, so it takes no spacing.
-            uint32_t glyph = uint32_t(order.data[rightToLeft ? at : past - 1]);
-            uint32_t drawn = 0;
-            prWtf8Decode(text, clusterAt(at), &drawn);
-            bool removed = (prUnicodeFlags(drawn) & PrUnicodeFlag_DefaultIgnorable) != 0 &&
-                glyphs[glyph].advance.x == 0 && glyphs[glyph].advance.y == 0;
-            if (!removed)
-                last = glyph;
+            // The last glyph of a cluster in the order of the text is its last placed, or its first right to left.
+            last = uint32_t(order.data[rightToLeft ? at : past - 1]);
             at = past;
         }
         grapheme = end;
@@ -355,10 +348,12 @@ PrStatus shapeSynthesizedCaps(PrTextShaper* shaper, const PrTextRun& run, float 
 // Merges clusters until they never decrease in the order of the text. If the cluster of a glyph is below the cluster of
 // an earlier glyph, the glyphs back to that earlier glyph take the cluster of the later glyph.
 void mergeClusters(PrTextGlyph* glyphs, uint32_t count, bool rightToLeft) {
-    for (uint32_t k = 1; k < count; ++k) {
-        uint32_t i = rightToLeft ? count - 1 - k : k;
-        uint32_t cluster = glyphs[i].cluster;
-        for (uint32_t j = k; j > 0; --j) {
+    uint32_t previous = 0;
+    for (uint32_t k = 0; k < count; ++k) {
+        uint32_t cluster = glyphs[rightToLeft ? count - 1 - k : k].cluster;
+        bool ascends = cluster >= previous;
+        previous = cluster;
+        for (uint32_t j = k; !ascends && j > 0; --j) {
             PrTextGlyph& before = glyphs[rightToLeft ? count - j : j - 1];
             if (before.cluster <= cluster)
                 break;
@@ -367,24 +362,20 @@ void mergeClusters(PrTextGlyph* glyphs, uint32_t count, bool rightToLeft) {
     }
 }
 
-// Marks the first glyph, in the order of the text, of each cluster that starts a grapheme cluster.
+// Marks the first glyph, in the order of the text, of each cluster that starts a grapheme cluster. The clusters ascend
+// in that order.
 void markGraphemes(PrTextGlyphBuffer& g, PrStringView text, bool rightToLeft) {
-    g.boundaries.clear();
-    for (size_t at = 0; at < text.size; at = prUnicodeGraphemeNext(text, at))
-        g.boundaries.push(uint32_t(at));
     uint32_t count = g.glyphs.count;
-    uint32_t next = 0;
     uint32_t previous = kWholeRun;
+    PrUnicodeGraphemeCursor cursor{};
     for (uint32_t k = 0; k < count; ++k) {
         PrTextGlyph& glyph = g.glyphs.data[rightToLeft ? count - 1 - k : k];
-        glyph.flags &= PrTextGlyphFlags(~PrTextGlyphFlag_ClusterStart);
-        if (glyph.cluster == previous)
-            continue;
+        // Between two ASCII characters there is a boundary, but for a carriage return and a line feed.
+        uint32_t at = glyph.cluster;
+        bool isAscii = at != 0 && (uint8_t(text.data[at - 1]) | uint8_t(text.data[at])) < 0x80 && text.data[at] != '\n';
+        bool starts = at != previous && (isAscii || prUnicodeGraphemeStartsAt(text, at, &cursor));
+        glyph.flags = starts ? PrTextGlyphFlag_ClusterStart : 0;
         previous = glyph.cluster;
-        while (next < g.boundaries.count && g.boundaries.data[next] < glyph.cluster)
-            ++next;
-        if (next < g.boundaries.count && g.boundaries.data[next] == glyph.cluster)
-            glyph.flags |= PrTextGlyphFlag_ClusterStart;
     }
 }
 
@@ -422,9 +413,9 @@ PrStatus shapeRun(PrTextShaper* shaper, const PrTextRun* run, PrTextGlyphBuffer&
     shaped.features = g.features.data;
     shaped.featureCount = g.features.count;
     PrStatus status = PrStatus_Ok;
-    PrFontMetrics metrics = prFontMetrics(font);
     float sizeAdjust = prFontSizeAdjust(font);
     if (synthesizeCaps) {
+        PrFontMetrics metrics = prFontMetrics(font);
         // Small capitals as tall as the x-height, within reason.
         float scale = metrics.capHeight > 0 ? metrics.xHeight / metrics.capHeight : 0.7f;
         status = shapeSynthesizedCaps(shaper, shaped, prF32Clamp(scale, 0.6f, 0.9f), g);
@@ -445,14 +436,15 @@ PrStatus shapeRun(PrTextShaper* shaper, const PrTextRun* run, PrTextGlyphBuffer&
     float positionScale = 1;
     float shift = 0;
     if (synthesizePosition) {
+        PrFontMetrics metrics = prFontMetrics(font);
         bool sub = run->position == PrTextVariantPosition_Subscript;
         positionScale = (sub ? metrics.subscriptSize : metrics.superscriptSize) / sizeAdjust;
         shift = sub ? metrics.subscriptPosition : metrics.superscriptPosition;
     }
     bool vertical = run->axis == PrTextAxis_Vertical;
-    for (uint32_t i = 0; i < g.glyphs.count; ++i) {
+    float k = sizeAdjust * positionScale;
+    for (uint32_t i = 0; (k != 1 || synthesizePosition) && i < g.glyphs.count; ++i) {
         PrTextGlyph& glyph = g.glyphs.data[i];
-        float k = sizeAdjust * positionScale;
         glyph.offset = glyph.offset * k;
         glyph.advance = glyph.advance * k;
         glyph.scale *= positionScale;
@@ -472,27 +464,9 @@ PrStatus shapeRun(PrTextShaper* shaper, const PrTextRun* run, PrTextGlyphBuffer&
             glyph.advance.x += (hinted - design) * s;
         }
     }
-    // A default ignorable code point for which shaping left a glyph with no advance draws nothing. HarfBuzz, for
-    // example, leaves the space glyph of the font. A font that marks missing characters, such as Last Resort, has a
-    // visible space glyph.
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < g.glyphs.count; ++i) {
-        const PrTextGlyph& glyph = g.glyphs.data[i];
-        uint32_t codePoint = 0;
-        if (glyph.cluster < run->text.size)
-            prWtf8Decode(run->text, glyph.cluster, &codePoint);
-        bool ignorable = (prUnicodeFlags(codePoint) & PrUnicodeFlag_DefaultIgnorable) != 0 && glyph.advance.x == 0 &&
-            glyph.advance.y == 0;
-        if (!ignorable) {
-            if (spaced)
-                g.spacing.data[kept] = g.spacing.data[i];
-            g.glyphs.data[kept++] = glyph;
-        }
-    }
-    g.glyphs.count = kept;
     // The spacing after a glyph widens its advance. Right to left, the space is on the glyph's left, so the glyph moves
     // right by it.
-    for (uint32_t i = 0; spaced && i < kept; ++i) {
+    for (uint32_t i = 0; spaced && i < g.glyphs.count; ++i) {
         PrTextGlyph& glyph = g.glyphs.data[i];
         float spacing = g.spacing.data[i];
         if (vertical) {
@@ -624,7 +598,6 @@ void prTextGlyphBufferDestroy(PrTextGlyphBuffer* PR_NULLABLE buffer) {
     buffer->piece.reset();
     buffer->origin.reset();
     buffer->probe.reset();
-    buffer->boundaries.reset();
     buffer->spacing.reset();
     buffer->order.reset();
     prMemoryFree(buffer);
@@ -647,8 +620,6 @@ PrTextGlyph* prTextGlyphBufferAppend(PrTextGlyphBuffer* buffer, uint32_t count) 
     uint32_t start = array.count;
     array.reserve(start + count);
     array.count = start + count;
-    for (uint32_t i = start; i < array.count; ++i)
-        array.data[i] = PrTextGlyph{0, 0, {0, 0}, {0, 0}, 1, 0};
     return array.data + start;
 }
 
