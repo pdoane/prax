@@ -31,9 +31,10 @@ import re
 
 from tools.gen import gen_common
 from tools.gen import gen_locale
+from tools.gen import unicode_version
 from tools.gen.gen_common import namespaced, table, write
 
-UCD_URL = "https://www.unicode.org/Public/17.0.0/ucd/"
+UCD_URL = unicode_version.UCD_URL
 BANNER = gen_common.banner(__file__, UCD_URL + "extracted/DerivedBidiClass.txt",
                            UCD_URL + "BidiBrackets.txt", UCD_URL + "BidiMirroring.txt", UCD_URL + "UnicodeData.txt")
 
@@ -66,7 +67,7 @@ DATA_BANNER = gen_common.banner(__file__, UCD_URL + "auxiliary/GraphemeBreakProp
 
 NORMALIZATION_BANNER = gen_common.banner(__file__, UCD_URL + "UnicodeData.txt", UCD_URL + "CompositionExclusions.txt")
 
-IDNA_URL = "https://www.unicode.org/Public/17.0.0/idna/"
+IDNA_URL = unicode_version.IDNA_URL
 IDNA_BANNER = gen_common.banner(__file__, IDNA_URL + "IdnaMappingTable.txt")
 
 # The Status values of the IDNA Mapping Table, in IdnaStatus's order.
@@ -475,6 +476,9 @@ def math_variants(unicode_data):
             name = fields[1]
             code_point = int(fields[0], 16)
             source = int(parts[1], 16)
+            # MathML Core's tables have no ligature.
+            if " LIGATURE " in name:
+                continue
             if name == "PLANCK CONSTANT":
                 forms[1 << 21 | source] = code_point
                 continue
@@ -976,7 +980,7 @@ def emit_data(path, ucd):
     write(path, namespaced(head, body, public=True))
 
 
-EMOJI_URL = "https://www.unicode.org/Public/17.0.0/emoji/"
+EMOJI_URL = unicode_version.EMOJI_URL
 PROPERTY_BANNER = gen_common.banner(__file__, UCD_URL + "PropList.txt", UCD_URL + "DerivedCoreProperties.txt",
                                     UCD_URL + "emoji/emoji-data.txt", UCD_URL + "DerivedNormalizationProps.txt",
                                     UCD_URL + "UnicodeData.txt", UCD_URL + "extracted/DerivedGeneralCategory.txt",
@@ -1318,7 +1322,7 @@ def emit_properties(path, ucd):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ucd", default=os.path.join(gen_common.ROOT, "third_party", "unicode"))
+    ap.add_argument("--ucd", default=os.path.join(gen_common.ROOT, "third_party", unicode_version.DIRECTORY))
     ap.add_argument("--out", default=os.path.join(gen_common.ROOT, "lib", "unicode", "src"))
     args = ap.parse_args()
 

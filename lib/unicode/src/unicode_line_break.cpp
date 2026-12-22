@@ -104,8 +104,8 @@ PrUnicodeLineBreak between(const Text& t, uint32_t k, bool afterJoiner) {
     // LB11, LB12, LB12a.
     if (a == PrUnicodeLineBreakClass_WJ || b == PrUnicodeLineBreakClass_WJ || a == PrUnicodeLineBreakClass_GL)
         return PrUnicodeLineBreak_Prohibited;
-    if (b == PrUnicodeLineBreakClass_GL && a != PrUnicodeLineBreakClass_SP && a != PrUnicodeLineBreakClass_BA &&
-            a != PrUnicodeLineBreakClass_HY && a != PrUnicodeLineBreakClass_HH)
+    if (b == PrUnicodeLineBreakClass_GL && a != PrUnicodeLineBreakClass_SP && a != PrUnicodeLineBreakClass_HY &&
+            a != PrUnicodeLineBreakClass_HH)
         return PrUnicodeLineBreak_Prohibited;
     // LB13, LB14.
     if (b == PrUnicodeLineBreakClass_CL || b == PrUnicodeLineBreakClass_CP || b == PrUnicodeLineBreakClass_EX ||

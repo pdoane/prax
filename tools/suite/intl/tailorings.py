@@ -18,22 +18,13 @@ from tools.fetch import checkouts
 from tools.suite import corpus
 from tools.suite import unicode
 
-# The record: a file of each part, <part>.txt, and the stamp, the commit of the CLDR whose collations it holds.
-RECORD = os.path.join(corpus.ROOT, "third_party", "intl-references", "tailorings")
-STAMP = "cldr-commit"
-
-
-def recorded():
-    """Returns true if the record holds the collations of the CLDR that the build reads."""
-    try:
-        with open(os.path.join(RECORD, STAMP), encoding="utf-8") as f:
-            return f.read().strip() == checkouts.CLDR_COMMIT
-    except OSError:
-        return False
+# The record: a file of each part, <part>.txt, for the collations of the CLDR that the build reads. Its directory's name
+# has the CLDR's commit, because worktrees at different commits share third_party.
+RECORD = os.path.join(corpus.ROOT, "third_party", "intl-references", "tailorings-" + checkouts.CLDR_COMMIT[:12])
 
 
 def main():
-    if not recorded():
+    if not os.path.isdir(RECORD):
         sys.exit("ICU's order of CLDR's collations is not recorded for this CLDR; ./dev.sh compare intl records it")
     parts = sorted(name[:-len(".txt")] for name in os.listdir(RECORD) if name.endswith(".txt"))
     return unicode.run("intl-tailorings", "intl_tailoring", RECORD, parts, "cldr")

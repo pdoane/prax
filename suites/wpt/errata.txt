@@ -426,3 +426,7 @@ svg/types/scripted/SVGRect.html:2
     SVGRect a [LegacyWindowAlias] of DOMRect, whose attributes are unrestricted doubles. The engine follows them, as
     does WPT's own interfaces/geometry.idl, which css/geometry/idlharness.any.js checks. Chrome, Firefox and Safari keep
     a separate SVGRect, as they keep SVGPoint and SVGMatrix.
+
+url/IdnaTestV2.any.js:2492-2493
+    These cases expect U+3E8AC to be disallowed in a host, as in Unicode 17, which does not assign it. Unicode 18 assigns
+    it to an ideograph, which its IdnaMappingTable.txt makes valid.

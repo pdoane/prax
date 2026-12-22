@@ -208,11 +208,16 @@ void twoEras(PrIntlCalendarDate* date, uint16_t after, uint16_t before) {
     }
 }
 
-// Returns the Japanese era that a day is in: the last whose first day is no later, or the first era for a day before
-// it.
-uint16_t japaneseEra(int64_t days) {
+// Sets the Japanese era that a day is in, the last whose first day is no later, and its year. A day before the first is
+// in the Gregorian calendar's eras.
+void japaneseEra(PrIntlCalendarDate* date, int64_t days) {
     uint32_t at = partitionPoint(0, kIntlJapaneseEraCount, [&](uint32_t i) { return kIntlJapaneseEraStarts[i] <= days; });
-    return uint16_t(at > 0 ? at - 1 : 0);
+    if (at == 0) {
+        twoEras(date, 1, 0);
+        return;
+    }
+    date->era = uint16_t(kIntlJapaneseEraFirst + at - 1);
+    date->year = date->extendedYear - prDateTimeFromDays(kIntlJapaneseEraStarts[at - 1]).year + 1;
 }
 
 } // namespace
@@ -281,11 +286,7 @@ PrIntlCalendarDate prIntlCalendarDateFromDays(PrCalendar calendar, int64_t days)
             date.extendedYear = ymd.year - 1911;
             twoEras(&date, 1, 0);
             break;
-        case PrCalendar_Japanese: {
-            date.era = japaneseEra(days);
-            date.year = ymd.year - prDateTimeFromDays(kIntlJapaneseEraStarts[date.era]).year + 1;
-            break;
-        }
+        case PrCalendar_Japanese: japaneseEra(&date, days); break;
         // Coptic has the one era, its era 1, which counts back from its year 1 as 0 and less.
         case PrCalendar_Coptic: date.era = 1; break;
         // The Islamic calendars' era of their year 1 is their era 0.

@@ -8,6 +8,7 @@ import os
 import sys
 
 from tools import dev
+from tools.gen import unicode_version
 
 
 class Suite:
@@ -50,7 +51,7 @@ SUITES = [
     Suite("hyphen", "lib/text's hyphenation against libhyphen's tests of its dictionaries", ("libhyphen",),
           ("libhyphen/tests/Makefile.am",), ("tools.suite.hyphen",), ("text_hyphen_suite",)),
     Suite("unicode", "lib/unicode against the Unicode Character Database's and UTS #46's conformance files",
-          ("unicode",), ("unicode/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
+          ("unicode",), (unicode_version.DIRECTORY + "/BidiTest.txt",), ("tools.suite.unicode",), ("unicode_conformance",)),
     # A run names the areas that it takes, every one unless it names some, as `./dev.sh suite wpt css`.
     Suite("wpt", "web-platform-tests in pr_shell, by area: CSS, the DOM, HTML, SVG, MathML, networking and the rest",
           ("wpt", "webfeatures", "fonts"), ("wpt/.git",), ("tools.suite.wpt.wpt",), ("pr_shell", "reftest")),

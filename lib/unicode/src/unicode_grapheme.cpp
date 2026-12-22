@@ -38,7 +38,7 @@ bool keeps(const PrUnicodeGraphemeState& look, PrUnicodeGraphemeBreak next, uint
         return true;                                                // GB9a
     if (before == PrUnicodeGraphemeBreak_Prepend)
         return true;                                                // GB9b
-    if (look.conjunct == 2 && prUnicodeIndicConjunctBreak(nextCodePoint) == PrUnicodeIndicConjunctBreak_Consonant)
+    if (look.linked && prUnicodeIndicConjunctBreak(nextCodePoint) == PrUnicodeIndicConjunctBreak_Consonant)
         return true;                                                // GB9c
     if (look.pictographicZwj && (prUnicodeFlags(nextCodePoint) & PrUnicodeFlag_ExtendedPictographic))
         return true;                                                // GB11
@@ -55,12 +55,8 @@ void advance(PrUnicodeGraphemeState& look, uint32_t codePoint, PrUnicodeGrapheme
     look.pictographicZwj = look.pictographic && b == PrUnicodeGraphemeBreak_ZWJ;
     look.pictographic = pictographic || (look.pictographic && b == PrUnicodeGraphemeBreak_Extend);
     PrUnicodeIndicConjunctBreak incb = prUnicodeIndicConjunctBreak(codePoint);
-    if (incb == PrUnicodeIndicConjunctBreak_Consonant)
-        look.conjunct = 1;
-    else if (incb == PrUnicodeIndicConjunctBreak_Linker && look.conjunct != 0)
-        look.conjunct = 2;
-    else if (incb != PrUnicodeIndicConjunctBreak_Extend)
-        look.conjunct = 0;
+    look.linked =
+        incb == PrUnicodeIndicConjunctBreak_Linker || (look.linked && incb == PrUnicodeIndicConjunctBreak_Extend);
 }
 
 bool isLetter(PrUnicodeWordBreak b) {

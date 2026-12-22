@@ -2,6 +2,11 @@
 # <file>:<index>, or a file for every case of the file, followed by the indented reason: what the sources say and why
 # the corpus loses.
 
+br:325
+br:412
+    CLDR 49 sorts Breton's ꝃ as "ker" (CLDR-19234). The ICU that made the record has the rules of CLDR 48, which do not
+    name the letter.
+
 th:27
 th:31
 th:32

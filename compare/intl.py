@@ -3,7 +3,7 @@ platform's ICU, on macOS: Apple's libicucore. It also records ICU's answers that
 intl-tailorings suites check lib/intl against without ICU (tools/suite/intl), through the Node.js that the pinned
 Emscripten release installs (tools/build/emsdk.py), whose Intl is ICU's: each calendar's dates (intl/calendars.mjs), and
 each of CLDR's collations' words in ICU's order (intl/tailorings.mjs). A record that is missing is written, and the
-tailorings' again when the CLDR that their words come from moves.
+tailorings' for each CLDR that their words come from.
 """
 
 import argparse
@@ -112,8 +112,6 @@ def record_tailorings(node):
             for relation, word in sorted_words[part]:
                 f.write("%s %s\n" % (relation, " ".join("%04X" % ord(c) for c in word)))
         parts.append(part)
-    with open(os.path.join(directory, tailorings.STAMP), "w", encoding="utf-8") as f:
-        f.write(checkouts.CLDR_COMMIT + "\n")
     shutil.rmtree(tailorings.RECORD, ignore_errors=True)
     os.rename(directory, tailorings.RECORD)
     print("intl: recorded ICU's order of %d collations" % len(parts))
@@ -143,13 +141,13 @@ def run(argv, measure):
     parser.add_argument("cases", nargs="*", help="cases by the start of the name, as collator latin; every case by "
                         "default")
     args = parser.parse_args(argv)
-    if not tailorings.recorded() or not os.path.isdir(calendars.RECORD) or len(os.listdir(calendars.RECORD)) < len(
+    if not os.path.isdir(tailorings.RECORD) or not os.path.isdir(calendars.RECORD) or len(os.listdir(calendars.RECORD)) < len(
             calendars.CALENDARS):
         checkouts.fetch("cldr")
         emsdk.fetch()
         node = emsdk.node(build.ROOT)
         record_calendars(node)
-        if not tailorings.recorded():
+        if not os.path.isdir(tailorings.RECORD):
             record_tailorings(node)
     if not dev.darwin():
         print("intl: the speed comparison reads the platform's ICU, on macOS")

@@ -1585,7 +1585,9 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr_impl {
 
-// The Japanese eras' first days, sorted, by CLDR's number of the era.
+// The Japanese eras' first days, sorted, by CLDR's number of the era less the number of the first. The days before them
+// are in the Gregorian calendar's eras.
+constexpr uint32_t kIntlJapaneseEraFirst = %(first)d;
 constexpr uint32_t kIntlJapaneseEraCount = %(eras)d;
 extern const int64_t kIntlJapaneseEraStarts[kIntlJapaneseEraCount];
 
@@ -1603,9 +1605,11 @@ def calendar_files():
         year, month, day = (int(part) for part in era.get("start").split("-"))
         starts.append((int(era.get("type")), days_from_civil(year, month, day)))
     starts.sort()
-    assert [number for number, _ in starts] == list(range(len(starts)))
+    first = starts[0][0]
+    assert [number for number, _ in starts] == list(range(first, first + len(starts)))
+    assert japanese.find("inheritEras").get("calendar") == "gregorian"
     assert all(a[1] < b[1] for a, b in zip(starts, starts[1:]))
-    header = [generated(), CALENDAR_HEADER % {"eras": len(starts)}]
+    header = [generated(), CALENDAR_HEADER % {"first": first, "eras": len(starts)}]
     source = [generated(), '\n#include "intl/src/intl_calendar_data.h"\n\nnamespace pr_impl {\n',
               gen_common.table("extern const int64_t kIntlJapaneseEraStarts[kIntlJapaneseEraCount]",
                                [str(days) for _, days in starts], 8),
@@ -1652,7 +1656,7 @@ PERIODS = ["am", "pm", "midnight", "noon", "morning1", "morning2", "afternoon1",
 ERA_WIDTHS = ["eraAbbr", "eraNarrow", "eraNames"]
 LENGTHS = ["full", "long", "medium", "short"]
 APPEND_REQUESTS = ["Era", "Year", "Quarter", "Month", "Week", "Day", "Day-Of-Week", "Hour", "Minute", "Second",
-                   "Timezone"]
+                   "Timezone", "Date-Timezone", "Time-Day-Of-Week"]
 # The fields that an interval pattern's greatest difference names, in the order of their numbers in a key.
 INTERVAL_FIELDS = "GyMdaBhHms"
 # The month of the Hebrew calendar that a leap year names apart, and the number of that name in a key.
@@ -1705,7 +1709,7 @@ def calendar_key(steps):
         return "Append", APPEND_REQUESTS.index(attrs[2]["request"])
     if part == "dateTimeFormats" and len(steps) == 3 and steps[2] == "intervalFormatFallback":
         return "IntervalFallback", 0
-    if part == "dateTimeFormats" and len(steps) == 4 and steps[1] == "intervalFormats":
+    if part == "dateTimeFormats" and len(steps) == 4 and steps[2].startswith("intervalFormatItem"):
         field = attrs[3]["id"]
         if field not in INTERVAL_FIELDS:
             return None
@@ -2054,11 +2058,12 @@ NO_VALUE = "∅∅∅"
 
 
 def minutes_of(text):
-    """Returns the minutes since 1970 of metaZones.xml's UTC time of a change, as 1991-10-27 07:00."""
+    """Returns the minutes since 1970 of metaZones.xml's UTC time of a change, as 1991-10-27 07:00: the first whole
+    minute that it holds for, if the change has seconds."""
     day, clock = text.split(" ")
     year, month, date = (int(part) for part in day.split("-"))
-    hour, minute = (int(part) for part in clock.split(":"))
-    return days_from_civil(year, month, date) * 1440 + hour * 60 + minute
+    hour, minute, *seconds = (int(part) for part in clock.split(":"))
+    return days_from_civil(year, month, date) * 1440 + hour * 60 + minute + (sum(seconds) != 0)
 
 
 def cldr_zone_ids():

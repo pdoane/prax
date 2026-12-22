@@ -79,6 +79,9 @@ TEST_CASE("a tailoring orders scripts, prefixes and accents as its rules say" * 
     // Canadian French weighs accents from the end of the string.
     CHECK(order("fr-CA", "cote < côte < coté < côté") == "cote < côte < coté < côté");
     CHECK(order("fr", "cote < coté < côte < côté") == "cote < coté < côte < côté");
+    // U+FFFE separates parts that are weighed in turn, each from its end.
+    CHECK(order("fr-CA", "cote\uFFFEcôté < coté\uFFFEcote") == "cote\uFFFEcôté < coté\uFFFEcote");
+    CHECK(order("fr-CA", "a\uFFFEcôte < a\uFFFEcoté < á\uFFFEcote") == "a\uFFFEcôte < a\uFFFEcoté < á\uFFFEcote");
     // Thai ignores punctuation, and puts its script before Latin.
     CHECK(order("th", "1 < ก < ก-ข = กข < กา < เก < แก < ข < ค < a") == "1 < ก < ก-ข = กข < กา < เก < แก < ข < ค < a");
     // The prolonged sound mark weighs as the vowel of the kana before it.
