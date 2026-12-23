@@ -164,8 +164,8 @@ Media paneMedia(const PaneChoice& pane, const Resolved& pipeline, const Document
 bool setsText(const Resolved& pipeline);
 
 // Creates controls drawn on the device, a device of prGpuDeviceCreate, which renders them into the frame over the
-// documents, in `window`, whose clipboard they use.
-Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window);
+// documents, in `window`, a window of `app`, whose clipboard they use. They run on the app's clock (prAppClock).
+Ui* uiCreate(const PrApp* app, PrGpuDevice* device, PrAppWindow* window);
 
 // Destroys the controls.
 void uiDestroy(Ui* ui);

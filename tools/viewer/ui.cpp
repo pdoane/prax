@@ -4,6 +4,7 @@
 
 #include "tools/viewer/ui.h"
 
+#include "pr/app_application.h"
 #include "pr/app_display.h"
 #include "pr/draw_display.h"
 #include "pr/draw_list.h"
@@ -27,7 +28,6 @@
 #include "pr/text_select.h"
 #include "pr/ui.h"
 
-#include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_resources.h"
 #include "tools/viewer/document_tree.h"
 #include "tools/viewer/zoom.h"
@@ -844,7 +844,7 @@ bool setsText(const Resolved& pipeline) {
     return pipeline.renderer.kind == RendererKind_Prax || pipeline.converter.kind == ConverterKind_Prax;
 }
 
-Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
+Ui* uiCreate(const PrApp* app, PrGpuDevice* device, PrAppWindow* window) {
     Ui* ui = new Ui{};
     ui->device = device;
     ui->fonts = prFontSetCreate(nullptr);
@@ -853,8 +853,8 @@ Ui* uiCreate(PrGpuDevice* device, PrAppWindow* window) {
     ui->shaper = prTextShaperCreate(PrTextShaperBackend_Default);
     PrLayoutTreeDesc tree{.shaper = ui->shaper};
     ui->layout = prLayoutTreeCreate(&tree);
-    // The controls' frames record the compositor's frames, on the system's clock, which the frames' times count.
-    PrLayoutCompositorDesc compositor{.clock = systemClock(), .canvasFilled = true};
+    // The controls' frames record the compositor's frames, on the app's clock, which the frames' times are on.
+    PrLayoutCompositorDesc compositor{.clock = prAppClock(app), .canvasFilled = true};
     ui->compositor = prLayoutCompositorCreate(&compositor);
     PrUiDesc uiDesc{.tree = ui->layout, .compositor = ui->compositor};
     ui->ui = prUiCreate(&uiDesc);

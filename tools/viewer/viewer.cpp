@@ -1127,7 +1127,7 @@ bool openViewer(Viewer& v) {
     };
     for (std::unique_ptr<Pane>& pane : v.panes)
         pane = std::make_unique<Pane>(shared, true);
-    v.ui = uiCreate(v.device, window);
+    v.ui = uiCreate(app, v.device, window);
     prAppWindowSetSemantics(window, windowSemantics, windowAct, &v);
     return true;
 }
