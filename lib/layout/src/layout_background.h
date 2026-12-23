@@ -107,13 +107,10 @@ struct LayoutTextures {
     LayoutPainterDrawings drawings;
 };
 
-// One interned list of background layers. Its layers' gradients point into `stops`, and their filter lists into
-// `filters`, which the entry owns.
+// One interned list of background layers. Their images point to copies that the entry owns (layoutImageCopy).
 struct LayoutBackground {
     PrLayoutBackgroundLayer* PR_NULLABLE layers;    // null while the entry is free, and for the empty list at index 0
     uint32_t count;
-    PrLayoutColorStop* PR_NULLABLE stops;
-    PrLayoutFilter* PR_NULLABLE filters;
     RawArray<uint8_t> key;                             // the bytes that equal lists share (backgroundKey)
     uint32_t hash;
     uint32_t references;                            // number of decoration groups that name it
@@ -276,8 +273,35 @@ void layoutPainterDrawingsErasePlaced(LayoutPainterDrawings* drawings, uint32_t 
 // Drops every kept drawing and every kept list of a mask layer, keeping the storage.
 void layoutPainterDrawingsClear(LayoutPainterDrawings* drawings);
 
-// Copies the filter items of `image` into `filters` from `next`, points the image at the copy, and advances `next`.
-void layoutImageTakeFilters(PrLayoutBackgroundLayer& image, PrLayoutFilter* PR_NULLABLE filters, uint32_t* next);
+// The image of a background, mask or mask border layer, or of an item of a cross-fade, is the part of a
+// PrLayoutBackgroundLayer that describes what draws: its kind, rendering, orientation, natural dimensions, limit,
+// filter list and what its kind draws. The functions below read that part alone, and recurse into a cross-fade's items.
+
+// Appends the bytes that identify `image` to `key`: a gradient's stops, a filter list's items and a cross-fade's items
+// in place of the pointers to them, an image's or list's address, and a painter's function and context. Equal images
+// append equal bytes.
+void layoutImageKey(RawArray<uint8_t>& key, const PrLayoutBackgroundLayer& image);
+
+// Adds `delta` to the references of what `image` names: its images and lists, the contexts of its painters that share
+// them, the sources of its filter lists, and the compounds of its gradients' lengths unless `compounds` is null. A list
+// is frozen when it gains a reference.
+void layoutImageCount(LayoutCompounds* PR_NULLABLE compounds, const PrLayoutBackgroundLayer& image, uint32_t delta);
+
+// Points `image` at copies of the arrays that it points to, which layoutImageFree frees: its filter items, its
+// gradient's stops and its cross-fade's items, with copies of theirs.
+void layoutImageCopy(PrLayoutBackgroundLayer& image);
+void layoutImageFree(PrLayoutBackgroundLayer& image);
+
+// Calls `visit` with each painter that draws `image`, its own or one of an image that it cross-fades.
+template <typename Visit>
+void layoutImageEachPainter(const PrLayoutBackgroundLayer& image, Visit visit) {
+    if (image.kind == PrLayoutImageKind_Painter) {
+        visit(image.painter);
+    } else if (image.kind == PrLayoutImageKind_CrossFade) {
+        for (uint32_t i = 0; i < image.crossFade.itemCount; ++i)
+            layoutImageEachPainter(image.crossFade.items[i].image, visit);
+    }
+}
 
 // Returns the source of the image of `layer` drawn at its concrete object size `size`, in pixels, filtered by its
 // filter list. The source covers the rectangle from the origin to `size`, or the image's own extent if it is unfiltered

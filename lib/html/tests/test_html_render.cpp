@@ -5480,6 +5480,25 @@ TEST_CASE("filter() images of one input interpolate by their filter lists, and o
     CHECK(resolved(page, "mask", PrCssProperty_MaskImage) == "filter(url(\"a.png\"), blur(2px))");
 }
 
+TEST_CASE("cross-fade()s of the same images interpolate their percentages, and other pairs of images switch halfway") {
+    // A percentage that only one side gives takes the share that the other side's omitted one would.
+    Page page("<style>@keyframes fade { from { background-image: cross-fade(url(a.png) 20%, url(b.png)) } "
+        "to { background-image: cross-fade(url(a.png) 60%, url(b.png)) } }"
+        "@keyframes share { from { background-image: cross-fade(url(a.png), url(b.png) 80%) } "
+        "to { background-image: cross-fade(url(a.png) 60%, url(b.png) 40%) } }"
+        "@keyframes other { from { background-image: cross-fade(url(a.png) 20%, url(b.png)) } "
+        "to { background-image: cross-fade(url(c.png) 60%, url(b.png)) } }"
+        "@keyframes plain { from { background-image: url(a.png) } to { background-image: url(b.png) } }"
+        "div { animation: 1s linear } #fade { animation-name: fade } #share { animation-name: share }"
+        "#other { animation-name: other } #plain { animation-name: plain }</style>"
+        "<div id=fade></div><div id=share></div><div id=other></div><div id=plain></div>");
+    frame(page, 250);
+    CHECK(resolved(page, "fade", PrCssProperty_BackgroundImage) == R"(cross-fade(url("a.png") 30%, url("b.png")))");
+    CHECK(resolved(page, "share", PrCssProperty_BackgroundImage) == R"(cross-fade(url("a.png") 30%, url("b.png") 70%))");
+    CHECK(resolved(page, "other", PrCssProperty_BackgroundImage) == R"(cross-fade(url("a.png") 20%, url("b.png")))");
+    CHECK(resolved(page, "plain", PrCssProperty_BackgroundImage) == R"(url("a.png"))");
+}
+
 TEST_CASE("basic shapes interpolate where their kinds agree, and clip interpolates each edge") {
     Page page("<style>@keyframes circle { from { clip-path: circle(10px at 0px 0px) } to { clip-path: circle(50px at 100% 40px) } }"
         "@keyframes inset { from { clip-path: inset(0px) } to { clip-path: xywh(10px 20px 50% 40px) } }"

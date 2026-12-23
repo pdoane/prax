@@ -1313,19 +1313,23 @@ point. The tree keeps each fragment's area while it holds the fragment and the e
 ones that the area was found for.
 
 A background is a color under a list of layers (css-backgrounds-3). The color fills the box that the bottom layer's clip
-names. Each layer is an image -- a decoded image, a draw list, or a gradient -- sized and placed in the box that its
-origin names and repeated within the box that its clip names. The tree interns a box's layers as one entry, as it
-interns a calculation (`layout_background.h`), so the decoration group that names them compares as bits, equal lists are
-one entry, and a layout frees an entry that no group names. A layer paints as one brush over the area that its tiles
-cover: a gradient that one tile covers paints as a gradient brush, and any other image as an image brush whose source
-repeats it, which for a gradient is a list that draws one tile. A gradient's stops resolve against its line or ray for
-each tile's size, and its brush spans the range of its stops, since a brush pads past its range by clamping. A repeating
-conic gradient repeats its stops around the turn. A client may draw a gradient without a tree (`prLayoutGradientDraw`)
-if its lengths are pixels or percentages, as an SVG mask layer does. The root's background paints the canvas: its color,
-and its layers placed by the root's boxes over the whole canvas. Each fragment of an inline box places its layers in its
-own boxes, as `box-decoration-break: clone` does. A scroll container's layers that are attached to its content (`local`)
-are recorded with the content, so they scroll with it. They are placed and painted in the scrollable overflow area. The
-background color goes with them if the bottom layer is attached to the content.
+names. Each layer is an image -- a decoded image, a draw list, a gradient, a painter, or a cross-fade of other images --
+sized and placed in the box that its origin names and repeated within the box that its clip names. A cross-fade draws
+each of its images stretched over its own size, added in at its weight, into a layer that starts transparent, which
+averages them premultiplied (css-images-4/#cross-fade-painting). An unfiltered gradient, which includes a solid color,
+adds in as a fill rather than through a layer of its own, so its colors are not rounded first. The tree interns a box's
+layers as one entry, as it interns a calculation (`layout_background.h`), so the decoration group that names them
+compares as bits, equal lists are one entry, and a layout frees an entry that no group names. A layer paints as one
+brush over the area that its tiles cover: a gradient that one tile covers paints as a gradient brush, and any other
+image as an image brush whose source repeats it, which for a gradient is a list that draws one tile. A gradient's stops
+resolve against its line or ray for each tile's size, and its brush spans the range of its stops, since a brush pads
+past its range by clamping. A repeating conic gradient repeats its stops around the turn. A client may draw a gradient
+without a tree (`prLayoutGradientDraw`) if its lengths are pixels or percentages, as an SVG mask layer does. The root's
+background paints the canvas: its color, and its layers placed by the root's boxes over the whole canvas. Each fragment
+of an inline box places its layers in its own boxes, as `box-decoration-break: clone` does. A scroll container's layers
+that are attached to its content (`local`) are recorded with the content, so they scroll with it. They are placed and
+painted in the scrollable overflow area. The background color goes with them if the bottom layer is attached to the
+content.
 
 A background color or layer clipped to text (css-backgrounds-4/#valdef-background-clip-text) paints within the coverage
 of the text in its box's flow: the glyphs and text decorations of the box and of its in-flow and floated descendants,

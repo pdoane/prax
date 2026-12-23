@@ -1129,17 +1129,29 @@ typedef struct PrLayoutPainter {
 void prLayoutPainterRetain(PrLayoutPainter painter);
 void prLayoutPainterRelease(PrLayoutPainter painter);
 
-// What an image is (css-images-3/#image-values): nothing, a decoded image, a draw list, a gradient, or a painter. A
-// decoded image and a draw list cover their natural size. A gradient and a painter draw at whatever size they are
-// given.
+// What an image is (css-images-3/#image-values): nothing, a decoded image, a draw list, a gradient, a painter, or a
+// cross-fade of other images. A decoded image and a draw list cover their natural size. A gradient, a painter and a
+// cross-fade draw at whatever size they are given.
 enum {
     PrLayoutImageKind_None,
     PrLayoutImageKind_Image,
     PrLayoutImageKind_List,
     PrLayoutImageKind_Gradient,
     PrLayoutImageKind_Painter,
+    PrLayoutImageKind_CrossFade,
 };
 typedef uint8_t PrLayoutImageKind;
+
+// An image of a cross-fade and its weight (PrLayoutCrossFadeItem, after PrLayoutBackgroundLayer, which it holds).
+typedef struct PrLayoutCrossFadeItem PrLayoutCrossFadeItem;
+
+// The weighted average of images (css-images-4/#cross-fade-painting): each item's image drawn stretched to the size of
+// the cross-fade, and the premultiplied pixels averaged by the items' weights, as a renderer composites them. Weights
+// that sum to less than one leave the rest to transparent black.
+typedef struct PrLayoutCrossFade {
+    uint32_t itemCount;
+    const PrLayoutCrossFadeItem* PR_NULLABLE items; // the tree copies them, with what their images point to
+} PrLayoutCrossFade;
 
 // The shape of a gradient (css-images-4/#gradients). A linear gradient's colors vary along a line through the image's
 // center, a radial gradient's out from its center along rays to an ending shape, and a conic gradient's around its
@@ -1300,8 +1312,8 @@ typedef struct PrLayoutBackgroundLayer {
     PrLayoutLength positionX;
     PrLayoutLength positionY;
 
-    // Image, List and Painter: the image's natural dimensions. Image: the brightest color that it paints, as a multiple
-    // of SDR white, or zero for no limit (PrDrawImageFill::limit).
+    // Image, List, Painter and CrossFade: the image's natural dimensions. Image: the brightest color that it paints, as
+    // a multiple of SDR white, or zero for no limit (PrDrawImageFill::limit).
     PrLayoutNaturalSize natural;
     float limit;
 
@@ -1320,8 +1332,17 @@ typedef struct PrLayoutBackgroundLayer {
         // Painter: drawn at the tile's size. The tree retains a reference if the painter shares its context, which must
         // draw the same for the same size for as long as the layer is interned, since a layer is never invalidated.
         PrLayoutPainter painter;
+
+        PrLayoutCrossFade crossFade;            // CrossFade: drawn at the tile's size
     };
 } PrLayoutBackgroundLayer;
+
+// An image of a cross-fade, and its weight in the average, from zero to one. Of the item's layer, only what describes
+// its image is read: its kind, rendering, orientation, natural dimensions, limit, filter list and what its kind draws.
+struct PrLayoutCrossFadeItem {
+    PrLayoutBackgroundLayer image;
+    float weight;
+};
 
 // Returns a layer with no image, repeated, scrolling, positioned in the padding box and painted within the border box,
 // at its natural size, at the top left, blending normally, and unfiltered.

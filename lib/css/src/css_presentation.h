@@ -65,11 +65,13 @@ enum {
 };
 typedef uint8_t CssPresentationImageState;
 
-// Where the gradient stops and filter items of a projected image start in the presentation's scratch arrays. The arrays
-// move as they grow, so an image's pointers into them are set once every image of a value is resolved.
+// Where the gradient stops, filter items and cross-fade items of a projected image start in the presentation's scratch
+// arrays. The arrays move as they grow, so an image's pointers into them are set once every image of a value is
+// resolved.
 struct CssPresentationImageSpans {
     uint32_t stops;
     uint32_t filters;
+    uint32_t items;
 };
 
 // An image that a style names by URL (css-images-3/#url-notation), which paints once it has loaded.
@@ -536,13 +538,15 @@ struct CssPresentation {
     HashIndex imageIndex;                              // `images` by hash of the URL
     RawArray<CssPresentationImageFetch*> imageFetches; // fetches in flight, whose presentation its destruction clears
 
-    // Scratch: an element's background layers, their images' gradient stops and filter items, the sources that the
-    // filter items name, which the presentation holds a reference to until the tree holds its own, and where each
-    // layer's stops and items start.
+    // Scratch: an element's background layers, their images' gradient stops, filter items and cross-fade items, the
+    // sources that the filter items name, which the presentation holds a reference to until the tree holds its own,
+    // where each cross-fade item's stops and items start, and where each layer's start.
     RawArray<PrLayoutBackgroundLayer> backgroundLayers;
     RawArray<PrLayoutColorStop> backgroundStops;
     RawArray<PrLayoutFilter> imageFilters;
     RawArray<PrLayoutSource> imageSources;
+    RawArray<PrLayoutCrossFadeItem> crossFadeItems;
+    RawArray<CssPresentationImageSpans> crossFadeSpans;  // by index of the item
     RawArray<CssPresentationImageSpans> backgroundSpans; // by index of the layer
 
     // Scratch: an element's mask layers, where each layer's stops and filter items start, a basic shape's points, and a

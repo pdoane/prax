@@ -104,21 +104,6 @@ bool matches(PrStringView query, const HtmlImageEnvironment& environment) {
     return environment.media == nullptr || cssMediaQueryMatches(query, environment.media);
 }
 
-// Returns true if the environment decodes images of the MIME type `type`, as a source element's type must say
-// (html/#update-the-source-set). SVG images are drawn whatever the codec.
-bool decodes(PrStringView type, const HtmlImageEnvironment& environment) {
-    PrStringView essence = prMimeTypeEssenceFromString(type);
-    char lower[64];
-    if (essence.size == 0 || essence.size > sizeof(lower))
-        return false;
-    for (size_t i = 0; i < essence.size; ++i)
-        lower[i] = prAsciiLower(essence.data[i]);
-    PrStringView folded{lower, essence.size};
-    if (folded == "image/svg+xml")
-        return true;
-    return environment.images != nullptr && prImageCodecSetSupportsType(environment.images, folded);
-}
-
 // Selects the candidate of the source set whose density is the lowest at least the pixel ratio, or else the highest. A
 // candidate's density is its density descriptor, its width over the source size, or 1 without either
 // (html/#normalise-the-source-densities).
@@ -214,6 +199,19 @@ void htmlParseSrcset(PrStringView value, RawArray<HtmlImageCandidate>* out) {
     descriptors.reset();
 }
 
+bool htmlDecodesImageType(PrStringView type, const PrImageCodecSet* PR_NULLABLE images) {
+    PrStringView essence = prMimeTypeEssenceFromString(type);
+    char lower[64];
+    if (essence.size == 0 || essence.size > sizeof(lower))
+        return false;
+    for (size_t i = 0; i < essence.size; ++i)
+        lower[i] = prAsciiLower(essence.data[i]);
+    PrStringView folded{lower, essence.size};
+    if (folded == "image/svg+xml")
+        return true;
+    return images != nullptr && prImageCodecSetSupportsType(images, folded);
+}
+
 double htmlSourceSize(PrStringView value, const HtmlImageEnvironment& environment) {
     double fallback = environment.viewportWidth;
     if (value.size == 0)
@@ -280,7 +278,7 @@ HtmlImageSource htmlSelectImageSource(const PrDomElement* img, const HtmlImageEn
             if (media.data != nullptr && !matches(media, environment))
                 continue;
             PrStringView type = domAttributeValue(source, "type");
-            if (type.data != nullptr && !decodes(type, environment))
+            if (type.data != nullptr && !htmlDecodesImageType(type, environment.images))
                 continue;
             double sourceSize = htmlSourceSize(domAttributeValue(source, "sizes"), environment);
             selected = selectCandidate(set, sourceSize, environment.pixelRatio);

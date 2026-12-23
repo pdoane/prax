@@ -2268,6 +2268,10 @@ bool decodeImage(void* PR_NULLABLE context, PrByteView bytes, PrStringView url, 
     return out->image != nullptr || out->variants.painter != nullptr;
 }
 
+bool decodesImageType(void* PR_NULLABLE context, PrStringView type) {
+    return htmlDecodesImageType(type, static_cast<PrHtmlPage*>(context)->host.images);
+}
+
 // Divides the natural size of the current request by its pixel density
 // (html/#density-corrected-intrinsic-width-and-height).
 void correctForDensity(DomElementState* state) {
@@ -5826,6 +5830,7 @@ PrHtmlPage* htmlPageCreate(const PrHtmlHost* host, const HtmlPageOptions* PR_NUL
         .fetch = fetchHost,
         .compress = page->host.compress,
         .decodeImage = decodeImage,
+        .decodesImageType = decodesImageType,
         .updatePresentation = updatePresentationNow,
         .viewport = viewportNow,
         .sameOriginContainer = sameOriginContainer,

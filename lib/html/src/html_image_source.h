@@ -39,6 +39,11 @@ struct HtmlImageEnvironment {
     const PrImageCodecSet* PR_NULLABLE images;
 };
 
+// Returns true if `images` decodes images of the MIME type `type`, as a source element's type
+// (html/#update-the-source-set) and an image-set()'s type() (css-images-4/#image-set-notation) ask. False if `type` is
+// not a valid MIME type string. SVG images are drawn whatever the codec.
+bool htmlDecodesImageType(PrStringView type, const PrImageCodecSet* PR_NULLABLE images);
+
 // Returns the source size that a sizes attribute's value gives, in CSS pixels (html/#parse-a-sizes-attribute): the
 // length of the first entry whose media condition matches. An absent or invalid value gives 100vw.
 double htmlSourceSize(PrStringView value, const HtmlImageEnvironment& environment);
