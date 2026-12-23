@@ -2531,6 +2531,12 @@ void domAttach(PrDomNode* parent, PrDomNode* child, PrDomNode* PR_NULLABLE befor
     link(parent, child, before, stepped);
 }
 
+void domRunConnectionSteps(RawArray<PrDomElement* PR_NONNULL>* stepped) {
+    RawArray<PrDomElement* PR_NONNULL> scripts;
+    runConnectionSteps(stepped, &scripts);
+    runPostConnectionSteps(&scripts);
+}
+
 void domDetach(PrDomNode* child, RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped) {
     PR_ASSERT(child->type != PrDomNodeType_Attribute);
     PrDomNode* parent = child->parent;

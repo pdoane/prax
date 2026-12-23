@@ -110,7 +110,7 @@
 | css/css-scroll-anchoring            |       77/78 |         92/98 |   93.8% |
 | css/css-scroll-snap                 |     182/197 |       489/838 |   58.3% |
 | css/css-scrollbars                  |       57/57 |       115/115 |  100.0% |
-| css/css-shadow                      |     203/203 |       354/480 |   73.7% |
+| css/css-shadow                      |     203/203 |       363/480 |   75.6% |
 | css/css-shapes                      |     382/382 |     7282/7752 |   93.9% |
 | css/css-size-adjust                 |         5/5 |       207/215 |   96.2% |
 | css/css-sizing                      |     786/787 |     6045/6574 |   91.9% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       754/870 |   86.6% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       389/406 |   95.8% |
-| **total**                           | 32633/32780 | 185809/217725 |   85.3% |
+| **total**                           | 32633/32780 | 185818/217725 |   85.3% |
 
 ## dom
 
@@ -172,7 +172,7 @@
 | domparsing/tentative             |     25/36 |       42/1104 |    3.8% |
 | input-events                     |     32/34 |      118/3248 |    3.6% |
 | intersection-observer            |   110/113 |       286/347 |   82.4% |
-| pointerevents                    |   175/228 |     1030/1367 |   75.3% |
+| pointerevents                    |   176/228 |     1031/1367 |   75.4% |
 | pointerevents/bugs               |       1/2 |           0/2 |    0.0% |
 | pointerevents/compat             |     12/15 |         24/56 |   42.8% |
 | pointerevents/crashtests         |       1/1 |           1/1 |  100.0% |
@@ -208,7 +208,7 @@
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       179/192 |   93.2% |
 | webidl/ecmascript-binding        |     43/43 |       281/314 |   89.4% |
-| **total**                        | 1753/1878 | 102656/116701 |   87.9% |
+| **total**                        | 1754/1878 | 102657/116701 |   87.9% |
 
 ## encoding
 

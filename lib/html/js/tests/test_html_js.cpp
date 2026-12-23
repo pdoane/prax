@@ -947,6 +947,32 @@ TEST_CASE("the parser inserts as the DOM does: an observer has its records, and 
         </script>)") == "connected BODY,X-C,P,SCRIPT");
 }
 
+TEST_CASE("the shadow tree that a parsed custom element's constructor attaches takes its insertion steps with the host") {
+    // The inner element comes from a parsed template's contents, which no registry upgrades, and is upgraded once the
+    // parser connects its host, after the script in the shadow tree has run as the insertion's post-connection step
+    // (html/#insert-an-element-at-the-adjusted-insertion-location). The tree's style element makes its sheet.
+    CHECK(run(R"html(<template id=t><x-inner></x-inner></template><script>
+        customElements.define('x-inner', class extends HTMLElement {
+            constructor() { super(); log('inner ' + this.isConnected); }
+            connectedCallback() { log('inner connected'); }
+        });
+        customElements.define('x-outer', class extends HTMLElement {
+            constructor() {
+                super();
+                const script = document.createElement('script');
+                script.textContent = "log('script')";
+                const style = document.createElement('style');
+                style.textContent = 'x-inner { color: rgb(1, 2, 3) }';
+                const shadow = this.attachShadow({mode: 'open'});
+                shadow.append(style, document.getElementById('t').content.cloneNode(true), script);
+            }
+            connectedCallback() { log('outer connected'); }
+        });
+        </script><x-outer></x-outer><script>
+        log(document.querySelector('x-outer').shadowRoot.querySelector('style').sheet.cssRules.length);
+        </script>)html") == "script outer connected inner true inner connected 1");
+}
+
 TEST_CASE("a srcdoc document resolves URLs against its container's base, and a window's getter is its own realm's") {
     CHECK(run(R"(<base href="https://example.test/base/"><iframe srcdoc="<a href=x>x</a>"></iframe><script>
         const frame = document.querySelector('iframe');

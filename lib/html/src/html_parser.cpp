@@ -770,14 +770,15 @@ void detach(PrDomNode* node) {
 
 // Puts `node` in `parent` before `before`, or last, as the DOM's insert does (dom/#concept-node-insert), with the
 // records that the parents' observers take. A node that the tree builder moves leaves its parent first.
-void attach(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE before) {
+void attach(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE before,
+        RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped = nullptr) {
     if (node->parent != nullptr && domMutationsObserved(node->parent->document)) {
         domNodeRetain(node);
         detach(node);
-        domAttach(parent, node, before);
+        domAttach(parent, node, before, stepped);
         domNodeRelease(node);
     } else {
-        domAttach(parent, node, before);
+        domAttach(parent, node, before, stepped);
     }
     if (domMutationsObserved(parent->document))
         domQueueTreeRecord(parent, &node, 1, nullptr, 0, node->previous, node->next);
@@ -841,8 +842,10 @@ void addAttributes(Tree* t, PrDomElement* element, DomNamespaceId space) {
 // Inserts `node` in `parent` before `before` if pre-insertion validity allows it
 // (dom/#concept-node-ensure-pre-insertion-validity). Otherwise the node is dropped, and removed from its current place.
 // A script can cause this by moving nodes that the parser holds: a node that is a host-including inclusive ancestor of
-// `parent`, which an empty node cannot be, or a second element for a document.
-void insertAt(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE before) {
+// `parent`, which an empty node cannot be, or a second element for a document. The elements that the insertion connects
+// and that have insertion steps are added to `stepped`, if it is given (domAttach).
+void insertAt(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE before,
+        RawArray<PrDomElement* PR_NONNULL>* PR_NULLABLE stepped = nullptr) {
     const PrDomElement* element = domElementFromNode(node);
     bool holds = node->first != nullptr || (element != nullptr &&
         (domElementContents(element) != nullptr || domShadowRootOfHost(element) != nullptr));
@@ -855,7 +858,7 @@ void insertAt(PrDomNode* parent, PrDomNode* node, PrDomNode* PR_NULLABLE before)
         detach(node);
         return;
     }
-    attach(parent, node, before);
+    attach(parent, node, before, stepped);
 }
 
 // Recreates an element for the entry's start tag (html/#create-an-element-for-the-token), with the namespace and name
@@ -927,11 +930,23 @@ PrDomElement* insertElement(Tree* t, DomNamespaceId space, PrDomTag tag, PrStrin
     bool reacts = registry != nullptr && t->p->context == nullptr;
     if (reacts)
         domCustomReactionsPush(registry->agent);
+    RawArray<PrDomElement* PR_NONNULL> stepped;
     t->p->inserting = true;
-    insertAt(parent, element, before);
+    insertAt(parent, element, before, &stepped);
     t->p->inserting = false;
     if (domIsConnected(element))
         domCustomConnectionChanged(element);
+    // The element takes its other insertion steps as its parse goes on. A shadow tree that a custom element's
+    // constructor attached to it is connected with it, and the elements of that tree take theirs as any insertion's do:
+    // a custom element in it is upgraded, a style element's sheet is made, and a script runs.
+    if (stepped.count != 0 && stepped.data[0] == element)
+        stepped.erase(0);
+    if (stepped.count != 0) {
+        enterScript(t->p);
+        domRunConnectionSteps(&stepped);
+        leaveScript(t->p);
+    }
+    stepped.reset();
     if (reacts && domCustomReactionsQueued(registry->agent)) {
         enterScript(t->p);
         domCustomReactionsPop(registry->agent);
