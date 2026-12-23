@@ -145,6 +145,7 @@ void factors(PrDrawComposite op, float sa, float da, float* fa, float* fb) {
         case PrDrawComposite_DestinationOut: *fa = 0; *fb = 1 - sa; return;
         case PrDrawComposite_DestinationAtop: *fa = 1 - da; *fb = sa; return;
         case PrDrawComposite_Xor: *fa = 1 - da; *fb = 1 - sa; return;
+        case PrDrawComposite_Lighter: *fa = 1; *fb = 1; return;
         default: *fa = 1; *fb = 1 - sa; return;
     }
 }
@@ -269,6 +270,9 @@ void withOperator(PrDrawComposite op, F f) {
             return;
         case PrDrawComposite_Xor:
             f(OperatorOf<PrDrawComposite_Xor>{});
+            return;
+        case PrDrawComposite_Lighter:
+            f(OperatorOf<PrDrawComposite_Lighter>{});
             return;
         case PrDrawComposite_PlusLighter:
             f(OperatorOf<PrDrawComposite_PlusLighter>{});

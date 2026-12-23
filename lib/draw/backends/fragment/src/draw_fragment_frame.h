@@ -184,13 +184,13 @@ inline PrIRect fragmentInstancePixels(const FragmentInstance& i, PrVec2 offset, 
 constexpr float kFragmentOpaqueMinPixels = 16384;
 
 // Returns true if the instance of Solid coverage replaces every pixel that it shades with its color: its quad lies on
-// whole pixels within its clip's rectangle, its color's alpha is one, and the clip has no shape or mask. Such an
-// instance with no paint record draws the same with blending off. It takes only instances of kFragmentOpaqueMinPixels
-// or more.
+// whole pixels within its clip's rectangle, its color's alpha is one, the clip has no shape or mask, and it draws
+// source-over rather than adding. Such an instance with no paint record draws the same with blending off. It takes only
+// instances of kFragmentOpaqueMinPixels or more.
 inline bool fragmentInstanceIsOpaque(const FragmentInstance& i, const FragmentClip* PR_NULLABLE clip) {
     const PrAffine2& t = i.transform;
-    if ((i.flags & FragmentInstanceFlag_Coverage) != FragmentCoverage_Solid || PrColor(i.color).a < 1 || t.a != 1 ||
-            t.b != 0 || t.c != 0 || t.d != 1)
+    if ((i.flags & FragmentInstanceFlag_Coverage) != FragmentCoverage_Solid || (i.flags & FragmentInstanceFlag_Adds) != 0 ||
+            PrColor(i.color).a < 1 || t.a != 1 || t.b != 0 || t.c != 0 || t.d != 1)
         return false;
     PrRect box{i.bounds.left + t.e, i.bounds.top + t.f, i.bounds.right + t.e, i.bounds.bottom + t.f};
     if (!prRectIsOnPixels(box) || prRectWidth(box) * prRectHeight(box) < kFragmentOpaqueMinPixels)
@@ -240,6 +240,12 @@ inline FragmentClass fragmentClassOf(const FragmentInstance& i, const FragmentPa
 inline FragmentClass fragmentInstanceClass(const FragmentInstance& i) {
     return (i.flags & FragmentInstanceFlag_Class) >> kFragmentClassShift;
 }
+
+// Returns which pipeline draws the instance among those of the classes: its class, past FragmentClass_Count if it adds.
+inline uint32_t fragmentInstanceBlend(const FragmentInstance& i) {
+    return fragmentInstanceClass(i) + ((i.flags & FragmentInstanceFlag_Adds) != 0 ? FragmentClass_Count : 0);
+}
+static_assert(2 * FragmentClass_Count <= 32, "a mask of 32 bits holds each instance's fragmentInstanceBlend");
 
 // What a texture request does.
 enum {

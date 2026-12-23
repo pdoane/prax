@@ -106,7 +106,7 @@ typedef struct PrDrawPart {
 } PrDrawPart;
 
 // The maximum number of pipelines that a renderer reports in PrDrawStats.
-enum { kPrDrawStatsMaxPipelines = 16 };
+enum { kPrDrawStatsMaxPipelines = 24 };
 
 // What one of a renderer's pipelines drew in a frame. A pipeline is a shader program that draws primitives, such as a
 // small shader for simple instances or a general one for everything else.

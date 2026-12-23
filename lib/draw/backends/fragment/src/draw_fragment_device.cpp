@@ -44,11 +44,12 @@
 namespace pr_impl {
 
 // How a pipeline draws: painting blended over the destination by the entry point of an instance class (FragmentClass),
-// painting that reads the destination from the target, a filter step that replaces the destination, painting that reads
-// the destination from a snapshot of the layer, or painting that replaces the destination
-// (FragmentInstanceFlag_Writes).
+// painting added to the destination by such an entry point (FragmentInstanceFlag_Adds), painting that reads the
+// destination from the target, a filter step that replaces the destination, painting that reads the destination from a
+// snapshot of the layer, or painting that replaces the destination (FragmentInstanceFlag_Writes).
 enum {
     FragmentMode_Blend,
+    FragmentMode_Add,
     FragmentMode_Read,
     FragmentMode_Filter,
     FragmentMode_Snapshot,
@@ -57,8 +58,9 @@ enum {
 };
 typedef uint8_t FragmentMode;
 
-// The entry points of the modes, and of each class for Blend.
+// The entry points of the modes, and of each class for Blend and Add.
 constexpr const char* kFragmentEntries[FragmentMode_Count] = {
+    "fragmentShade",
     "fragmentShade",
     "fragmentBlend",
     "filterStep",
@@ -252,12 +254,13 @@ uint32_t textureIndex(const FragmentDevice* d, uint32_t id) {
     return at != kHashMissing ? at : kArrayMissing;
 }
 
-// Returns the pipeline that draws into targets of `format` in `mode`, for Blend with the entry point of the class
-// `variant` and for Filter with the entry point of the operation `variant` less one (kFragmentFilterOpEntries), created
-// on first use, or zero if the device cannot create it. Zero is the general entry point of either. Every class but
-// General runs the vertex shader classVertex, which passes what those classes read (ClassVertexOut).
+// Returns the pipeline that draws into targets of `format` in `mode`, for Blend and Add with the entry point of the
+// class `variant` and for Filter with the entry point of the operation `variant` less one (kFragmentFilterOpEntries),
+// created on first use, or zero if the device cannot create it. Zero is the general entry point of either. Every class
+// but General runs the vertex shader classVertex, which passes what those classes read (ClassVertexOut).
 PrGpuPipeline pipelineFor(FragmentDevice* d, PrGpuFormat format, FragmentMode mode, uint32_t variant) {
-    if (mode != FragmentMode_Blend && mode != FragmentMode_Filter)
+    bool classes = mode == FragmentMode_Blend || mode == FragmentMode_Add;
+    if (!classes && mode != FragmentMode_Filter)
         variant = 0;
     for (uint32_t i = 0; i < d->pipelines.count; ++i) {
         const FragmentPipeline& p = d->pipelines.data[i];
@@ -267,7 +270,7 @@ PrGpuPipeline pipelineFor(FragmentDevice* d, PrGpuFormat format, FragmentMode mo
     PrGpuGraphicsPipelineDesc desc = prGpuGraphicsPipelineDescDefault(d->library);
     desc.vertex = "instanceVertex";
     desc.fragment = kFragmentEntries[mode];
-    if (mode == FragmentMode_Blend) {
+    if (classes) {
         desc.fragment = kFragmentClassEntries[variant];
         if (variant != FragmentClass_General)
             desc.vertex = "classVertex";
@@ -279,6 +282,8 @@ PrGpuPipeline pipelineFor(FragmentDevice* d, PrGpuFormat format, FragmentMode mo
     desc.formats.color[0] = format;
     if (mode == FragmentMode_Blend && variant != FragmentClass_Opaque)
         desc.blend[0] = prGpuBlendPremultiplied();
+    if (mode == FragmentMode_Add)
+        desc.blend[0] = prGpuBlendAdditive();
     desc.readsTarget = mode == FragmentMode_Read;
     desc.name = "fragment";
     PrGpuPipeline pipeline{};
@@ -535,8 +540,8 @@ void drawInstances(const FragmentDevice* d, const FragmentFrame* frame, const Fr
 
 // Calls `fn(mode, instanceClass, first, count)` with each run of the pass's instances that one pipeline draws, in
 // order. A pass with a filter is one run of its step. Otherwise the runs follow the instances: runs that replace the
-// destination, runs that read it, from the target or from the pass's snapshot, and runs that blend over it, each with
-// the entry point of its instances' class. This is the one place that chooses a run's pipeline.
+// destination, runs that read it, from the target or from the pass's snapshot, and runs that blend over it or add to
+// it, each with the entry point of its instances' class. This is the one place that chooses a run's pipeline.
 template <typename Fn>
 void eachRun(const FragmentFrame* frame, const FragmentPass& fp, Fn fn) {
     if (fp.count == 0)
@@ -547,7 +552,8 @@ void eachRun(const FragmentFrame* frame, const FragmentPass& fp, Fn fn) {
     }
     uint32_t start = fp.first;
     uint32_t end = fp.first + fp.count;
-    constexpr FragmentInstanceFlags kRun = FragmentInstanceFlag_ReadsDestination | FragmentInstanceFlag_Writes;
+    constexpr FragmentInstanceFlags kRun =
+        FragmentInstanceFlag_ReadsDestination | FragmentInstanceFlag_Writes | FragmentInstanceFlag_Adds;
     while (start < end) {
         FragmentInstanceFlags kind = frame->instances[start].flags & kRun;
         uint32_t stop = start + 1;
@@ -559,13 +565,14 @@ void eachRun(const FragmentFrame* frame, const FragmentPass& fp, Fn fn) {
             FragmentMode mode = fp.snapshot != 0 ? FragmentMode_Snapshot : FragmentMode_Read;
             fn(mode, FragmentClass_General, start, stop - start);
         } else {
+            FragmentMode mode = (kind & FragmentInstanceFlag_Adds) != 0 ? FragmentMode_Add : FragmentMode_Blend;
             uint32_t at = start;
             while (at < stop) {
                 FragmentClass c = fragmentInstanceClass(frame->instances[at]);
                 uint32_t to = at + 1;
                 while (to < stop && fragmentInstanceClass(frame->instances[to]) == c)
                     ++to;
-                fn(FragmentMode_Blend, c, at, to - at);
+                fn(mode, c, at, to - at);
                 at = to;
             }
         }
@@ -698,6 +705,7 @@ constexpr FragmentStatsPipeline kFragmentStatsPipelines[] = {
     {"shadow clipped", FragmentMode_Blend, FragmentClass_ShadowClipped},
     {"opaque", FragmentMode_Blend, FragmentClass_Opaque},
     {"general", FragmentMode_Blend, FragmentClass_General},
+    {"add", FragmentMode_Add, FragmentClass_General},
     {"read", FragmentMode_Read, FragmentClass_General},
     {"snapshot", FragmentMode_Snapshot, FragmentClass_General},
     {"write", FragmentMode_Write, FragmentClass_General},

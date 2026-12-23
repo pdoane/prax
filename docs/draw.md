@@ -369,7 +369,10 @@ reference path. A host never takes a reference path.
   in the shader instead. Straight-alpha textures are premultiplied after filtering, so the colors of their transparent
   texels bleed into their edges. A texture is sampled through the plain form of its format, and a texture of floats is
   encoded in the shader.
-- Blends that the API does not support read the destination through framebuffer fetch or a snapshot of the layer.
+- Source-over and lighter composite by the pipeline's blending, lighter as one and one, so drawing with them reads
+  nothing and an 8-bit target's format clips the sums. Plus-lighter blends as lighter into a layer of 8 bits, whose
+  clipping is plus-lighter's. Other operators and blend modes read the destination through
+  framebuffer fetch or a snapshot of the layer.
 - A projected group composites as one quad that samples its layer through the projection.
 - On a device without bindless, each kind of texture that an instance reads has a slot of its own, an image's slot
   holds its sampler, and a run of instances takes a new draw where the texture or the sampler in a slot changes.

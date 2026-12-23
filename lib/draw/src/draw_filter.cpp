@@ -273,6 +273,7 @@ bool graphKeepsTransparency(const Graph& g) {
                     case PrDrawComposite_SourceOver:
                     case PrDrawComposite_DestinationOver:
                     case PrDrawComposite_Xor:
+                    case PrDrawComposite_Lighter:
                     case PrDrawComposite_PlusLighter:
                         keeps = a && b;
                         break;

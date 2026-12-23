@@ -72,6 +72,10 @@ enum : uint32_t {
     // within a clip that lets through whole pixels).
     FragmentInstanceFlag_Writes = 0x200,
 
+    // Its paint adds to the destination, which blending by one and one computes: lighter, or plus-lighter into 8 bits,
+    // whose format clips the sum at one.
+    FragmentInstanceFlag_Adds = 0x400,
+
     FragmentInstanceFlag_Class = 0xf000,              // its FragmentClass, shifted by kFragmentClassShift
 };
 typedef uint32_t FragmentInstanceFlags;
@@ -84,7 +88,7 @@ PR_FRAGMENT_CONSTANT uint32_t kFragmentClassShift = 12;
 // them exactly what the general entry point renders: it runs the general code, with the code that its instances never
 // reach compiled out. An instance's class is the smallest class that takes it, which the builder computes from the
 // instance and its records alone (fragmentClassOf). The device draws each run of instances of one class with that
-// class's pipeline.
+// class's pipeline, which blends source-over, or adds for instances that add (FragmentInstanceFlag_Adds).
 //
 // An instance that reads or writes the destination (FragmentInstanceFlag_ReadsDestination, FragmentInstanceFlag_Writes)
 // is General. The other classes are defined by the records, in these terms:
@@ -103,8 +107,8 @@ PR_FRAGMENT_CONSTANT uint32_t kFragmentClassShift = 12;
 //
 // Opaque takes the Basic instances that replace every pixel that they shade (fragmentInstanceIsOpaque): Solid coverage
 // over a quad of whole target pixels, of kFragmentOpaqueMinPixels or more, within a rectangular clip's rectangle, with
-// no paint record and a color of alpha one. Its pipeline runs Basic's entry point with blending off, which renders
-// those instances exactly as Basic does, so that the device need not read what lies beneath.
+// no paint record and a color of alpha one, drawn source-over. Its pipeline runs Basic's entry point with blending off,
+// which renders those instances exactly as Basic does, so that the device need not read what lies beneath.
 //
 // Each class but General takes its instances under a rectangular clip. The Clipped form of each but Opaque takes them
 // under a rectangular clip or a clip of one shape. A clip with a mask or with two shapes is left to General.
@@ -407,8 +411,9 @@ PR_FRAGMENT_PUBLIC(PrDrawComposite_DestinationIn, 7)
 PR_FRAGMENT_PUBLIC(PrDrawComposite_DestinationOut, 8)
 PR_FRAGMENT_PUBLIC(PrDrawComposite_DestinationAtop, 9)
 PR_FRAGMENT_PUBLIC(PrDrawComposite_Xor, 10)
-PR_FRAGMENT_PUBLIC(PrDrawComposite_PlusLighter, 11)
-PR_FRAGMENT_PUBLIC(PrDrawComposite_PlusDarker, 12)
+PR_FRAGMENT_PUBLIC(PrDrawComposite_Lighter, 11)
+PR_FRAGMENT_PUBLIC(PrDrawComposite_PlusLighter, 12)
+PR_FRAGMENT_PUBLIC(PrDrawComposite_PlusDarker, 13)
 PR_FRAGMENT_PUBLIC(PrDrawBlendMode_Normal, 0)
 PR_FRAGMENT_PUBLIC(PrDrawBlendMode_Multiply, 1)
 PR_FRAGMENT_PUBLIC(PrDrawBlendMode_Screen, 2)

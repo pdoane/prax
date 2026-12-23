@@ -33,7 +33,11 @@ typedef struct PrDrawTransform PrDrawTransform;
 // An immutable graph of filter steps (draw_filter.h).
 typedef struct PrDrawFilter PrDrawFilter;
 
-// How a draw's result, once blended (PrDrawBlendMode), combines with what lies beneath.
+// How a draw's result, once blended (PrDrawBlendMode), combines with what lies beneath: the Porter-Duff operators, and
+// plus-lighter and plus-darker. Lighter, Porter-Duff's plus, adds color and alpha alike, with no limit of its own: the
+// target's format bounds the sum, so an 8-bit target clips it at one and an extended-range one keeps it, alpha
+// included. An alpha above one is no color that a later draw can composite with, so a draw that adds into an
+// extended-range target keeps its alpha within one itself. Plus-lighter clips the sum at one in any target.
 enum {
     PrDrawComposite_SourceOver,
     PrDrawComposite_Clear,
@@ -46,6 +50,7 @@ enum {
     PrDrawComposite_DestinationOut,
     PrDrawComposite_DestinationAtop,
     PrDrawComposite_Xor,
+    PrDrawComposite_Lighter,
     PrDrawComposite_PlusLighter,
     PrDrawComposite_PlusDarker,
     PrDrawComposite_Count,
@@ -78,6 +83,13 @@ enum {
     PrDrawBlendMode_Count,
 };
 typedef uint8_t PrDrawBlendMode;
+
+// Returns true if a draw that composites with `composite` after blending with `blend` reads what lies beneath it, in a
+// destination that clamps each channel to [0, 1] if `clamped`, as one of 8 bits does. A renderer's blending computes
+// source-over and lighter of the normal blend mode from the source alone, by fixed factors, and plus-lighter likewise
+// as lighter into a clamped destination, whose clamping is plus-lighter's. Every other operator or blend mode reads the
+// destination.
+bool prDrawCompositeReadsDestination(PrDrawComposite composite, PrDrawBlendMode blend, bool clamped);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Paint

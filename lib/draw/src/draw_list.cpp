@@ -567,6 +567,7 @@ bool commandsReadBackdrop(const PrDrawCommand* commands, uint32_t count) {
 // is not opaque within a clip (prDrawListReadsDestination).
 struct DestinationReads {
     bool always;
+    bool unclamped;             // it reads a destination that does not clamp its channels, under any transform
     bool clearsInClips;
     bool clears;                // it has a Clear that is not opaque, within a clip or not
 };
@@ -578,8 +579,10 @@ DestinationReads commandsDestinationReads(const PrDrawCommand* commands, uint32_
     uint32_t clips = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const PrDrawCommand& c = commands[i];
-        if (c.composite != PrDrawComposite_SourceOver || c.blendMode != PrDrawBlendMode_Normal)
+        if (prDrawCompositeReadsDestination(c.composite, c.blendMode, true))
             reads.always = true;
+        else if (prDrawCompositeReadsDestination(c.composite, c.blendMode, false))
+            reads.unclamped = true;
         switch (c.kind) {
             case PrDrawCommandKind_PushClipRect:
             case PrDrawCommandKind_PushClipTargetRect:
@@ -603,6 +606,7 @@ DestinationReads commandsDestinationReads(const PrDrawCommand* commands, uint32_
             case PrDrawCommandKind_Embed: {
                 DestinationReads inner = listDestinationReads(c.embed.list);
                 reads.always = reads.always || inner.always;
+                reads.unclamped = reads.unclamped || inner.unclamped;
                 reads.clears = reads.clears || inner.clears;
                 // A Clear of the embedded list lies within the clips in force here too.
                 reads.clearsInClips = reads.clearsInClips || inner.clearsInClips || (clips != 0 && inner.clears);
@@ -618,7 +622,7 @@ DestinationReads commandsDestinationReads(const PrDrawCommand* commands, uint32_
 // Returns what the list reads of the destination, as it was cached when the list was frozen.
 DestinationReads listDestinationReads(const PrDrawList* list) {
     if (list->frozen)
-        return DestinationReads{list->readsDestination, list->clearsInClips, list->clears};
+        return DestinationReads{list->readsDestination, list->readsUnclamped, list->clearsInClips, list->clears};
     return commandsDestinationReads(list->recording.commands.data, list->recording.commands.count);
 }
 
@@ -850,6 +854,7 @@ void drawListFreeze(DrawList* list) {
         const RawArray<PrDrawCommand>& commands = list->recording.commands;
         DestinationReads reads = commandsDestinationReads(commands.data, commands.count);
         list->readsDestination = reads.always;
+        list->readsUnclamped = reads.unclamped;
         list->clearsInClips = reads.clearsInClips;
         list->clears = reads.clears;
         // A list that awaits an ask draws an approximation or leaves an image out, and its holder records a new list
@@ -1270,9 +1275,9 @@ bool prDrawListReadsBackdrop(const PrDrawList* list) {
     return commandsReadBackdrop(list->recording.commands.data, list->recording.commands.count);
 }
 
-bool prDrawListReadsDestination(const PrDrawList* list, const PrDrawTransform* transform) {
+bool prDrawListReadsDestination(const PrDrawList* list, const PrDrawTransform* transform, bool clamped) {
     DestinationReads reads = listDestinationReads(list);
-    if (reads.always)
+    if (reads.always || (!clamped && reads.unclamped))
         return true;
     return reads.clearsInClips &&
         commandsClearInPart(list->recording.commands.data, list->recording.commands.count, *transform, true);

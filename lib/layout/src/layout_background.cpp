@@ -577,9 +577,9 @@ PrDrawSampling samplingOf(const PrLayoutBackgroundLayer& layer) {
 // Returns a list that draws `fade` over the rectangle from the origin to `size` (css-images-4/#cross-fade-painting):
 // each item's image stretched over it and added in at its weight. The list is a source, which a backend renders into a
 // layer of its own that starts transparent (PrDrawSourceKind_List), so the layer holds the weighted sum of the images'
-// premultiplied pixels. The weights sum to at most one, so no sum clamps. An unfiltered gradient, which a solid color
-// is, draws as a fill of its own, at its weight, so that its colors reach the sum unrounded. An image whose texture has
-// not arrived adds nothing.
+// premultiplied pixels. The weights sum to at most one, so the sum's alpha is at most one. An unfiltered gradient,
+// which a solid color is, draws as a fill of its own, at its weight, so that its colors reach the sum unrounded. An
+// image whose texture has not arrived adds nothing.
 PrDrawList* crossFadeList(LayoutTextures* PR_NULLABLE textures, const LayoutCompounds* PR_NULLABLE compounds,
         const PrLayoutCrossFade& fade, PrVec2 size) {
     PrRect own{0, 0, size.x, size.y};
@@ -590,7 +590,7 @@ PrDrawList* crossFadeList(LayoutTextures* PR_NULLABLE textures, const LayoutComp
             continue;
         if (item.image.kind == PrLayoutImageKind_Gradient && item.image.filterCount == 0) {
             LayoutBackgroundFill fill{};
-            gradientFill(compounds, item.image.gradient, own, own, PrDrawBlendMode_Normal, PrDrawComposite_PlusLighter, &fill);
+            gradientFill(compounds, item.image.gradient, own, own, PrDrawBlendMode_Normal, PrDrawComposite_Lighter, &fill);
             fill.brush.opacity *= item.weight;
             fill.color.a = prFloat16FromFloat(prFloat16ToFloat(fill.color.a) * item.weight);
             drawFill(fill, PrDrawEdges_Antialiased, list);
@@ -606,7 +606,7 @@ PrDrawList* crossFadeList(LayoutTextures* PR_NULLABLE textures, const LayoutComp
             brush.image.tiles.flags = PrDrawTileFlag_Clamped;
             if (item.image.kind == PrLayoutImageKind_Image && item.image.filterCount == 0)
                 brush.image.limit = item.image.limit;
-            prDrawListRect(list, own, {.brush = &brush, .composite = PrDrawComposite_PlusLighter});
+            prDrawListRect(list, own, {.brush = &brush, .composite = PrDrawComposite_Lighter});
         }
         prDrawListRelease(drawn);
     }

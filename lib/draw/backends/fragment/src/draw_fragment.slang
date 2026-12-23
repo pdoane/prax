@@ -1472,6 +1472,7 @@ float4 composite(float4 s, float4 d, uint op, uint mode) {
     case PrDrawComposite_DestinationOut: fa = 0; fb = 1 - s.a; break;
     case PrDrawComposite_DestinationAtop: fa = 1 - d.a; fb = s.a; break;
     case PrDrawComposite_Xor: fa = 1 - d.a; fb = 1 - s.a; break;
+    case PrDrawComposite_Lighter: fa = 1; fb = 1; break;
     default: break;
     }
     return s * fa + d * fb;

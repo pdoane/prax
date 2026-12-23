@@ -56,10 +56,11 @@ struct DrawList {
     bool readsBackdrop;             // once frozen: prDrawListReadsBackdrop
     bool settled;                   // once frozen: prDrawListIsSettled
 
-    // Once frozen: whether it reads the destination under any transform, whether it has a Clear that is not opaque
-    // within a clip, which reads the destination under some, and whether it has such a Clear at all, which a clip of a
-    // list that plays it may hold (prDrawListReadsDestination).
+    // Once frozen: whether it reads the destination under any transform, whether it reads one that does not clamp its
+    // channels, whether it has a Clear that is not opaque within a clip, which reads the destination under some, and
+    // whether it has such a Clear at all, which a clip of a list that plays it may hold (prDrawListReadsDestination).
     bool readsDestination;
+    bool readsUnclamped;
     bool clearsInClips;
     bool clears;
 
