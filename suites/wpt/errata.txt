@@ -34,10 +34,13 @@ css/compositing/mix-blend-mode/mix-blend-mode-stacking-context-001.html
 
 css/css-conditional/js/CSS-supports-details-content-pseudo-parsing.html:7
 css/css-forms/parsing/picker-select-pseudo-element.html:17
+css/css-shadow/part/pseudo-elements-after-part.html:0
     css-pseudo-4/#element-backed: "All pseudo-classes and pseudo-elements are syntactically
-    allowed after an element-backed pseudo-element", which ::details-content is, and
+    allowed after an element-backed pseudo-element", which ::details-content and ::part() are, and
     ::picker(select) is, being the select popover (html/#the-select-element-2). The corpus
-    rejects ::part() and ::slotted() after them, which not every engine does.
+    rejects ::part() and ::slotted() after them, which not every engine does. css-shadow-1/#part
+    says that ::part()::part() never matches, not that it is invalid, and the engine matches nothing
+    with it.
 
 css/css-counter-styles/japanese-formal/counter-japanese-formal-extended.html
 css/css-counter-styles/japanese-informal/counter-japanese-informal-extended.html

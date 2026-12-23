@@ -30,6 +30,7 @@ pr_library(css INCLUDE include
     src/css_parse.cpp
     src/css_parse_terminal.cpp
     src/css_parser.cpp
+    src/css_part.cpp
     src/css_path.cpp
     src/css_presentation.cpp
     src/css_presentation_hooks.cpp
@@ -97,6 +98,7 @@ if (PR_DEVELOP)
         tests/test_css_media.cpp
         tests/test_css_object.cpp
         tests/test_css_owner.cpp
+        tests/test_css_part.cpp
         tests/test_css_registry.cpp
         tests/test_css_rule.cpp
         tests/test_css_selector.cpp

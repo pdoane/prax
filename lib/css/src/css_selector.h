@@ -335,6 +335,19 @@ PrStringView cssPseudoName(CssPseudo pseudo);
 // computes: a pseudo-element that the engine does not generate, or a pseudo-class that follows a pseudo-element.
 CssPseudo cssSelectorPseudo(const PrCssSelectors* selectors, uint32_t complex);
 
+// A complex selector whose subject compound holds ::part() (css-shadow-1/#part). The simple selectors before ::part()
+// match its originating element, a shadow host. Those after it, up to the next pseudo-element, match the element that
+// ::part() represents, a part of the host's shadow tree, and a pseudo-element after them is one of that element's.
+struct CssPartSelector {
+    uint32_t part;                  // the index of ::part() among the subject compound's simple selectors
+    uint32_t end;                   // the index of the first simple selector after those of the part element
+    CssPseudo pseudo;               // what the selector styles of the part element: CssPseudo_None for the element
+};
+
+// Returns true and writes `out` if the subject compound of the complex selector at `complex` holds ::part(), and the
+// selector styles something of the part element that the cascade computes (cssSelectorPseudo).
+bool cssSelectorPart(const PrCssSelectors* selectors, uint32_t complex, CssPartSelector* out);
+
 // Frees the selectors.
 void cssSelectorsDestroy(PrCssSelectors* PR_NULLABLE selectors);
 

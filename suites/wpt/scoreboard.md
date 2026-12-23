@@ -65,19 +65,19 @@
 | css/compositing                     |       80/81 |       215/233 |   92.2% |
 | css/css-align                       |     296/296 |     4062/5364 |   75.7% |
 | css/css-anchor-position             |     520/526 |   10451/13918 |   75.0% |
-| css/css-animations                  |     206/207 |     1403/1509 |   92.9% |
+| css/css-animations                  |     206/207 |     1406/1509 |   93.1% |
 | css/css-backgrounds                 |     859/859 |     6419/6946 |   92.4% |
 | css/css-borders                     |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                         |     148/148 |      960/1132 |   84.8% |
 | css/css-break                       |   1250/1250 |     1110/1915 |   57.9% |
-| css/css-cascade                     |     158/158 |     1393/1495 |   93.1% |
+| css/css-cascade                     |     158/158 |     1399/1495 |   93.5% |
 | css/css-color                       |     376/376 |   11776/12968 |   90.8% |
 | css/css-color-adjust                |       36/36 |       171/191 |   89.5% |
 | css/css-color-hdr                   |         4/4 |        66/116 |   56.8% |
-| css/css-conditional                 |     466/467 |     3050/3459 |   88.1% |
+| css/css-conditional                 |     466/467 |     3062/3459 |   88.5% |
 | css/css-contain                     |     573/583 |       836/975 |   85.7% |
 | css/css-content                     |       78/78 |       288/322 |   89.4% |
-| css/css-counter-styles              |     259/259 |       401/402 |   99.7% |
+| css/css-counter-styles              |     259/259 |       402/402 |  100.0% |
 | css/css-display                     |     249/249 |       659/776 |   84.9% |
 | css/css-easing                      |       14/14 |       126/158 |   79.7% |
 | css/css-env                         |       11/11 |         52/53 |   98.1% |
@@ -95,7 +95,7 @@
 | css/css-lists                       |     224/224 |     1067/1159 |   92.0% |
 | css/css-logical                     |       91/92 |     1194/1371 |   87.0% |
 | css/css-masking                     |     559/559 |     6432/6855 |   93.8% |
-| css/css-mixins                      |       55/55 |       177/603 |   29.3% |
+| css/css-mixins                      |       55/55 |       175/603 |   29.0% |
 | css/css-motion-path                 |         1/1 |           1/1 |  100.0% |
 | css/css-multicol                    |     717/717 |     1916/2228 |   85.9% |
 | css/css-nesting                     |       47/47 |       149/149 |  100.0% |
@@ -110,7 +110,7 @@
 | css/css-scroll-anchoring            |       77/78 |         92/98 |   93.8% |
 | css/css-scroll-snap                 |     182/197 |       489/838 |   58.3% |
 | css/css-scrollbars                  |       57/57 |       115/115 |  100.0% |
-| css/css-shadow                      |     203/203 |       363/480 |   75.6% |
+| css/css-shadow                      |     203/203 |       423/480 |   88.1% |
 | css/css-shapes                      |     382/382 |     7282/7752 |   93.9% |
 | css/css-size-adjust                 |         5/5 |       207/215 |   96.2% |
 | css/css-sizing                      |     786/787 |     6045/6574 |   91.9% |
@@ -139,11 +139,11 @@
 | css/mediaqueries                    |       94/94 |       445/478 |   93.0% |
 | css/motion                          |     148/148 |     4810/5061 |   95.0% |
 | css/printing                        |       31/31 |         22/31 |   70.9% |
-| css/selectors                       |     518/527 |     5803/6069 |   95.6% |
+| css/selectors                       |     518/527 |     5808/6069 |   95.6% |
 | resize-observer                     |       37/39 |       127/135 |   94.0% |
 | scroll-animations/animation-trigger |       51/52 |       394/951 |   41.4% |
 | scroll-animations/crashtests        |       11/11 |         11/11 |  100.0% |
-| scroll-animations/css               |     107/108 |       747/764 |   97.7% |
+| scroll-animations/css               |     108/108 |       748/764 |   97.9% |
 | scroll-animations/scroll-timelines  |       54/54 |       381/389 |   97.9% |
 | scroll-animations/view-timelines    |       49/51 |         64/83 |   77.1% |
 | web-animations                      |         1/1 |       166/218 |   76.1% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       754/870 |   86.6% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       389/406 |   95.8% |
-| **total**                           | 32633/32780 | 185818/217725 |   85.3% |
+| **total**                           | 32634/32780 | 185904/217725 |   85.3% |
 
 ## dom
 
@@ -187,7 +187,7 @@
 | selection/crashtests             |     34/35 |         34/35 |   97.1% |
 | selection/shadow-dom             |     23/23 |        76/120 |   63.3% |
 | selection/textcontrols           |       7/9 |         27/75 |   36.0% |
-| shadow-dom                       |    98/100 |       690/788 |   87.5% |
+| shadow-dom                       |    98/100 |       691/788 |   87.6% |
 | shadow-dom/crashtests            |     24/25 |         24/25 |   96.0% |
 | shadow-dom/declarative           |     47/57 |      645/7791 |    8.2% |
 | shadow-dom/focus                 |     40/40 |       105/112 |   93.7% |
@@ -208,7 +208,7 @@
 | uievents/textInput               |       5/7 |          7/22 |   31.8% |
 | webidl                           |       2/2 |       179/192 |   93.2% |
 | webidl/ecmascript-binding        |     43/43 |       281/314 |   89.4% |
-| **total**                        | 1754/1878 | 102657/116701 |   87.9% |
+| **total**                        | 1754/1878 | 102658/116701 |   87.9% |
 
 ## encoding
 
@@ -233,7 +233,7 @@
 | custom-elements/parser                              |     10/11 |         21/32 |   65.6% |
 | custom-elements/reactions                           |     29/29 |       208/331 |   62.8% |
 | custom-elements/registries                          |     32/39 |     1942/2312 |   83.9% |
-| custom-elements/state                               |       5/5 |         27/28 |   96.4% |
+| custom-elements/state                               |       5/5 |         28/28 |  100.0% |
 | custom-elements/upgrading                           |       4/5 |         20/23 |   86.9% |
 | focus                                               |     40/43 |         25/56 |   44.6% |
 | gif                                                 |       1/1 |           0/1 |    0.0% |
@@ -287,7 +287,7 @@
 | workers/multi-globals                               |       1/1 |           0/1 |    0.0% |
 | workers/same-site-cookies                           |       4/6 |           1/6 |   16.6% |
 | workers/semantics                                   |     23/29 |          0/32 |    0.0% |
-| **total**                                           | 8883/9841 | 134695/161186 |   83.5% |
+| **total**                                           | 8883/9841 | 134696/161186 |   83.5% |
 
 ## infrastructure
 

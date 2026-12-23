@@ -75,7 +75,11 @@ a URL.
 A selector matches in a tree's context (css-shadow-1/#selectors-data-model): a combinator walks no further than its
 tree's root. In a shadow tree's context, the host is the parent of the tree's top elements, and only `:host`, `:host()`
 and `:host-context()` match it (`CssSelectorMatcher::host`). `::slotted()` matches the elements assigned to a slot,
-through the slots that are themselves assigned. A query or `matches()` on a node of a shadow tree matches in that
+through the slots that are themselves assigned. `::part()` matches the elements of a host's shadow tree that the shadow
+root's part element map holds under each of its names (css-shadow-1/#part): the selectors before it match the host, in
+the context of the host's tree or, through `:host`, of the host's shadow tree, and the selectors after it match the
+part. The names come from the part's `part` attribute and the `exportparts` attributes of the hosts between it and the
+host that originates the `::part()` (`css_part.h`). A query or `matches()` on a node of a shadow tree matches in that
 tree's context.
 
 ## The cascade (`css_cascade.h`)
@@ -114,27 +118,29 @@ element, as the features of the element's own selectors do. Every other pseudo-e
 
 The document's rule set files the sheets of every tree, the document's and each shadow root's, after the user agent's
 rules. Each entry keeps the root of the tree whose sheet holds it (`CssRuleEntry::tree`), and an element matches the
-user agent's entries, its own tree's entries, the `:host` entries of the shadow tree that it hosts, and the
-`::slotted()` entries of the trees whose slots it is assigned to. One set keeps one index of invalidations and one set
-of matchers and caches for every tree. A tree's depth, its number of shadow-including ancestor shadow roots, orders the
-encapsulation contexts before layers and specificity (css-cascade-5/#cascade-context): a normal declaration of an outer
-tree wins over an inner one, and an important declaration of an inner tree wins. An element's style attribute is in the
-context of the element's tree, after that tree's rules and before those of any other context that wins over it. A set
-tests trees only if its document had a shadow root when the set was built (`CssRuleSet::shadows`), and a document's
-first shadow root builds the set again.
+user agent's entries, its own tree's entries, the `:host` entries of the shadow tree that it hosts, the `::slotted()`
+entries of the trees whose slots it is assigned to, and the `::part()` entries of the trees around the hosts whose shadow
+roots expose it as a part, and of those hosts' shadow trees through `:host`. One set keeps one index of invalidations
+and one set of matchers and caches for every tree. A tree's depth, its number of shadow-including ancestor shadow roots,
+orders the encapsulation contexts before layers and specificity (css-cascade-5/#cascade-context): a normal declaration
+of an outer tree wins over an inner one, and an important declaration of an inner tree wins. An element's style
+attribute is in the context of the element's tree, after that tree's rules and before those of any other context that
+wins over it. A set tests trees only if its document had a shadow root when the set was built (`CssRuleSet::shadows`),
+and a document's first shadow root builds the set again.
 
 An `@scope` rule is filed as a scope (`CssFiledScope`) that its entries name (`CssRuleEntry::scope`), with its
-`<scope-start>` and `<scope-end>` as matchers of their own, and the scope of the `@scope` rule that holds it, whose roots
-its roots must be in (css-cascade-6/#scope-scope). An `@import` with `scope()` files the imported sheet's rules in such
-a scope. A scoped entry matches with `:scope` at each root of a scope that the element is in, nearest first. A root
-with no `<scope-start>` is the parent element of the sheet's owner node, else the tree's host, else the document. A
-document is a virtual root, the parent of its top element, that no element matches as `:scope`
-(selectors-4/#the-scope-pseudo). The scopes of each element are found once per tree change, from its parent's, so that
-finding them for every element of a tree costs each element one step. The roots and limits are matched against each
-element of the walk with the subtree's structure read, since they decide the scopes of the whole subtree, and a change
-to a feature that they read restyles the subtree of the element that carries it. Among declarations whose layer and
-specificity tie, the one whose scope's root is nearer the element wins (css-cascade-6/#cascade-proximity). A set with
-no `@scope` rule pays nothing for them: matching is specialized for the kinds of entries that a set has.
+`<scope-start>` and `<scope-end>` as matchers of their own, and the scope of the `@scope` rule that holds it, whose
+roots its roots must be in (css-cascade-6/#scope-scope). An `@import` with `scope()` files the imported sheet's rules in
+such a scope. A scoped entry matches with `:scope` at each root of a scope that its subject is in, nearest first: the
+element of the entry's tree that the selector's subject compound matches, which for `::slotted()` is the slot and for
+`::part()` the host that originates it. A root with no `<scope-start>` is the parent element of the sheet's owner node,
+else the tree's host, else the document. A document is a virtual root, the parent of its top element, that no element
+matches as `:scope` (selectors-4/#the-scope-pseudo). The scopes of each element are found once per tree change, from its
+parent's, so that finding them for every element of a tree costs each element one step. The roots and limits are matched
+against each element of the walk with the subtree's structure read, since they decide the scopes of the whole subtree,
+and a change to a feature that they read restyles the subtree of the element that carries it. Among declarations whose
+layer and specificity tie, the one whose scope's root is nearer the element wins (css-cascade-6/#cascade-proximity). A
+set with no `@scope` rule pays nothing for them: matching is specialized for the kinds of entries that a set has.
 
 A selector list whose matches can depend on `:scope`, through `:scope` or `&`, written or implied
 (`CssSelectors::readsScope`), forgets what its matcher learned when the root changes, and every other list keeps it.

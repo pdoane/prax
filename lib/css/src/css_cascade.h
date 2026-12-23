@@ -163,6 +163,7 @@ enum {
     CssFeature_Attribute = 4,       // the presence or value of an attribute, by the attribute's name
     CssFeature_PseudoClass = 5,     // a state that is not decided by attributes, by the pseudo-class's name
     CssFeature_State = 6,           // any of the states that attributes decide, under the empty name
+    CssFeature_Part = 7,            // a name of ::part(), under which only the entries of ::part() are filed
 };
 typedef uint8_t CssFeature;
 
@@ -303,6 +304,24 @@ struct CssMediaAnswer {
     bool matched;
 };
 
+// An entry whose subject compound holds ::part() (css-shadow-1/#part), which styles an element of a shadow tree, or one
+// of its pseudo-elements, through the host that originates the ::part().
+struct CssPartEntry {
+    uint32_t entry;                 // the index of the entry
+    CssPartSelector part;           // the roles of the subject compound's selectors
+    bool generates;                 // the declarations set content, for a ::before or an ::after
+};
+
+// A shadow root whose part element map holds the element being matched (cssEachPartScope): its host, the root of the
+// tree whose rules match the host as any of its elements (treeOf), and the names under which the map holds the element,
+// a run of the scratch's part names.
+struct CssPartScope {
+    const PrDomElement* host;
+    const PrDomNode* tree;
+    uint32_t first;
+    uint32_t count;
+};
+
 // The style rules of a document's sheets, filed for matching. A selector of a pseudo-element is filed by the features
 // of its originating element, which matching tests, and its features restyle the originating element.
 struct CssRuleSet {
@@ -316,6 +335,14 @@ struct CssRuleSet {
     // The entries whose subject ends in ::slotted(), which match an element through the slots it is assigned to, apart
     // from `filed`.
     RawArray<uint32_t> slotted;
+
+    // The entries whose subject compound holds ::part(), which match an element through the hosts that originate it,
+    // apart from `filed`. `partIndex` files them, by their index in `parts`, under the first name of their ::part(),
+    // which a part must be held under (CssFeature_Part). Only its buckets are used.
+    RawArray<CssPartEntry> parts;
+    CssRuleIndex partIndex;
+    uint32_t partPseudos;                             // what the parts style, one bit each by CssPseudo
+    uint32_t partGenerating;                          // the ::before and ::after whose parts set content, by CssPseudo
     RawArray<const PrCssSelectors* PR_NONNULL> lists; // the selectors of each style rule and @scope rule, each list
                                                       // with its own matcher
     RawArray<CssFiledScope> scopes;                   // the @scope rules, in order of appearance
@@ -701,6 +728,8 @@ struct CssCascadeScratch {
     const CssRuleSet* PR_NULLABLE set;     // the rule set that the matchers belong to, at `generation`
     uint32_t generation;
     RawArray<uint32_t> candidates;     // the entries that the last element matched, in the order they apply
+    RawArray<PrStringView> partNames;  // the part names of the element being matched (cssEachPartScope)
+    RawArray<CssPartScope> partScopes; // the shadow roots whose part element maps hold the element being matched
 
     // True if an entry whose selector the last element matched is inside an @container rule, so that the element's
     // container queries decided which of them apply. `selected` then holds every entry whose selector it matched, in

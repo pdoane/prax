@@ -1635,6 +1635,54 @@ void resolveNesting(CssSelectorPool* pool, CssSelectorList list, uint32_t nestin
     }
 }
 
+// Returns what the simple selectors of `subject` from `start` style: CssPseudo_None if there is no pseudo-element among
+// them, the pseudo-element that they end in, or CssPseudo_Count for one that the cascade does not compute or for a
+// pseudo-class after a pseudo-element. The subject compound's pseudo-elements keep their written order, after the
+// selectors of the originating element.
+CssPseudo pseudoFrom(const PrCssSelectors* selectors, const CssCompoundSelector* subject, uint32_t start) {
+    CssPseudoElement first = CssPseudoElement_None;
+    CssPseudoElement second = CssPseudoElement_None;
+    for (uint32_t k = start; k < subject->simpleCount; ++k) {
+        const CssSimpleSelector* simple = &selectors->simple[subject->simple + k];
+        if (simple->kind == CssSimpleKind_PseudoElement) {
+            if (second != CssPseudoElement_None)
+                return CssPseudo_Count;
+            (first == CssPseudoElement_None ? first : second) = simple->pseudoElement;
+        } else if (first != CssPseudoElement_None) {
+            return CssPseudo_Count;
+        }
+    }
+    if (second == CssPseudoElement_None) {
+        switch (first) {
+            case CssPseudoElement_None:
+                return CssPseudo_None;
+            case CssPseudoElement_Before:
+                return CssPseudo_Before;
+            case CssPseudoElement_After:
+                return CssPseudo_After;
+            case CssPseudoElement_Marker:
+                return CssPseudo_Marker;
+            case CssPseudoElement_FirstLine:
+                return CssPseudo_FirstLine;
+            case CssPseudoElement_FirstLetter:
+                return CssPseudo_FirstLetter;
+            case CssPseudoElement_FieldContent:
+                return CssPseudo_FieldContent;
+            case CssPseudoElement_Placeholder:
+                return CssPseudo_Placeholder;
+            case CssPseudoElement_Selection:
+                return CssPseudo_Selection;
+            default:
+                return CssPseudo_Count;
+        }
+    }
+    if (second != CssPseudoElement_Marker)
+        return CssPseudo_Count;
+    if (first == CssPseudoElement_Before)
+        return CssPseudo_BeforeMarker;
+    return first == CssPseudoElement_After ? CssPseudo_AfterMarker : CssPseudo_Count;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1671,47 +1719,29 @@ CssPseudo cssSelectorPseudo(const PrCssSelectors* selectors, uint32_t complex) {
     const CssComplexSelector* c = &selectors->complex[complex];
     if (c->pseudoElement == CssPseudoElement_None)
         return CssPseudo_None;
-    // The subject compound's pseudo-elements keep their written order, after the selectors of the originating element.
+    return pseudoFrom(selectors, &selectors->compounds[c->compound], 0);
+}
+
+bool cssSelectorPart(const PrCssSelectors* selectors, uint32_t complex, CssPartSelector* out) {
+    const CssComplexSelector* c = &selectors->complex[complex];
+    if ((c->flags & CssComplexFlag_Invalid) != 0 || c->pseudoElement == CssPseudoElement_None)
+        return false;
     const CssCompoundSelector* subject = &selectors->compounds[c->compound];
-    CssPseudoElement first = CssPseudoElement_None;
-    CssPseudoElement second = CssPseudoElement_None;
-    for (uint32_t k = 0; k < subject->simpleCount; ++k) {
-        const CssSimpleSelector* simple = &selectors->simple[subject->simple + k];
-        if (simple->kind == CssSimpleKind_PseudoElement) {
-            if (second != CssPseudoElement_None)
-                return CssPseudo_Count;
-            (first == CssPseudoElement_None ? first : second) = simple->pseudoElement;
-        } else if (first != CssPseudoElement_None) {
-            return CssPseudo_Count;
-        }
-    }
-    if (second == CssPseudoElement_None) {
-        switch (first) {
-            case CssPseudoElement_Before:
-                return CssPseudo_Before;
-            case CssPseudoElement_After:
-                return CssPseudo_After;
-            case CssPseudoElement_Marker:
-                return CssPseudo_Marker;
-            case CssPseudoElement_FirstLine:
-                return CssPseudo_FirstLine;
-            case CssPseudoElement_FirstLetter:
-                return CssPseudo_FirstLetter;
-            case CssPseudoElement_FieldContent:
-                return CssPseudo_FieldContent;
-            case CssPseudoElement_Placeholder:
-                return CssPseudo_Placeholder;
-            case CssPseudoElement_Selection:
-                return CssPseudo_Selection;
-            default:
-                return CssPseudo_Count;
-        }
-    }
-    if (second != CssPseudoElement_Marker)
-        return CssPseudo_Count;
-    if (first == CssPseudoElement_Before)
-        return CssPseudo_BeforeMarker;
-    return first == CssPseudoElement_After ? CssPseudo_AfterMarker : CssPseudo_Count;
+    const CssSimpleSelector* simple = &selectors->simple[subject->simple];
+    uint32_t part = 0;
+    while (part < subject->simpleCount && simple[part].kind != CssSimpleKind_PseudoElement)
+        ++part;
+    if (part == subject->simpleCount || simple[part].pseudoElement != CssPseudoElement_PartFn ||
+            simple[part].argument == kCssSelectorNone)
+        return false;
+    uint32_t end = part + 1;
+    while (end < subject->simpleCount && simple[end].kind != CssSimpleKind_PseudoElement)
+        ++end;
+    CssPseudo pseudo = pseudoFrom(selectors, subject, end);
+    if (pseudo == CssPseudo_Count)
+        return false;
+    *out = CssPartSelector{.part = part, .end = end, .pseudo = pseudo};
+    return true;
 }
 
 void cssSelectorsDestroy(PrCssSelectors* PR_NULLABLE selectors) {

@@ -4906,7 +4906,8 @@ const CssComputedStyle* cascadeFirst(PrCssPresentation* r, const PrDomElement* e
 bool stylesFirsts(const PrCssPresentation* r) {
     const CssRuleIndex& line = r->rules.filed[CssPseudo_FirstLine];
     const CssRuleIndex& letter = r->rules.filed[CssPseudo_FirstLetter];
-    return !cssRuleIndexIsEmpty(line) || !cssRuleIndexIsEmpty(letter);
+    constexpr uint32_t kFirsts = (1u << CssPseudo_FirstLine) | (1u << CssPseudo_FirstLetter);
+    return !cssRuleIndexIsEmpty(line) || !cssRuleIndexIsEmpty(letter) || (r->rules.partPseudos & kFirsts) != 0;
 }
 
 // Returns the style of the highlight pseudo-element `pseudo` of `element`, which inherits as `highlight` says from
