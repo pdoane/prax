@@ -217,6 +217,35 @@ TEST_CASE("a line's stops run along it, with a stop for each part where a level 
         0) == 0);
 }
 
+TEST_CASE("a text moved since the last layout into a box made in its old box's slot is not in the last layout") {
+    Fixture f;
+    PrLayoutBoxStyle box = block();
+    box.width = prLayoutLengthPx(400);
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, box);
+    PrLayoutNode kept = f.text(f.element(root, block()), "kept");
+    PrLayoutNode oldBox = f.element(root, block());
+    PrLayoutNode moved = f.text(oldBox, "moved");
+    f.layout(px(800, 600));
+
+    // The text outlives its box. The placement that it keeps names the box's slot, which holds a new box, not laid out.
+    prLayoutTreeRemove(f.tree, moved);
+    prLayoutTreeErase(f.tree, oldBox);
+    PrLayoutNode newBox = f.element(root, block());
+    REQUIRE(uint32_t(newBox) == uint32_t(oldBox));
+    prLayoutTreeInsert(f.tree, newBox, moved, kPrLayoutNodeNone);
+
+    PrLayoutLineStop stops[16];
+    CHECK(prLayoutLineStops(f.tree, root, PrLayoutTextPosition{kept, 0}, PrTextAffinity_Downstream,
+        PrLayoutLineStep_Same, nullptr, nullptr, stops, 16) == 5);
+    PrLayoutRect rect{};
+    CHECK(!prLayoutNodeTextCaret(f.tree, moved, 0, PrTextAffinity_Downstream, PrLayoutCoordinates_Viewport,
+        &rect));
+
+    f.layout(px(800, 600));
+    CHECK(prLayoutNodeTextCaret(f.tree, moved, 0, PrTextAffinity_Downstream, PrLayoutCoordinates_Viewport,
+        &rect));
+}
+
 TEST_CASE("the position nearest a point: the nearer edge of the character under it, on the nearest line") {
     Block b("ab\n\ncd");
     PrRect a = b.caret(0);
