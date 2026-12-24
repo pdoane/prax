@@ -1566,6 +1566,12 @@ double maxContentOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
     return it.maxContent[axis] + it.shimStart[axis] + it.shimEnd[axis];
 }
 
+// Returns the min-content contribution of the item `i` along `axis` without its baseline shims.
+double unshimmedMinContentOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
+    findContentContributions(g, i, axis);
+    return g.item(i).minContent[axis];
+}
+
 // Returns the minimum contribution of the item `i` to `axis` (css-grid-1/#min-size-contribution): the outer size that
 // its used minimum size gives if its preferred size behaves as auto or depends on its containing block, and otherwise
 // its min-content contribution. An automatic minimum is its content-based minimum size where it applies
@@ -1588,7 +1594,7 @@ double minimumOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
         (layoutLengthIsFixed(sizes.size) && layoutLengthReadsBase(sizes.size));
     double minimum = 0;
     if (!behavesAuto) {
-        minimum = minContentOf(g, i, axis) - g.item(i).shimStart[axis] - g.item(i).shimEnd[axis];
+        minimum = unshimmedMinContentOf(g, i, axis);
     } else if (layoutLengthIsAuto(sizes.min)) {
         PrLayoutUnit least = edges;
         if (takesContentMinimum(g, copy, axis)) {
@@ -1609,7 +1615,7 @@ double minimumOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
                 content = layoutMeasure(*g.state, copy.node, space, requests, LayoutMeasureKind_Size).blockSize;
                 endSubgridInputs(g, layoutSpaceSubgrid(space));
             } else {
-                content = unitOf(minContentOf(g, i, axis) - g.item(i).shimStart[axis] - g.item(i).shimEnd[axis]) - margins;
+                content = unitOf(unshimmedMinContentOf(g, i, axis)) - margins;
             }
             double cap = fixedSpanOf(g, copy, axis);
             if (cap >= 0)
@@ -1630,7 +1636,7 @@ double minimumOf(LayoutGridContainer& g, uint32_t i, PrLayoutGridAxis axis) {
         }
         minimum = rawOf(least + margins);
     } else if (layoutLengthIsContentBased(sizes.min)) {
-        minimum = minContentOf(g, i, axis) - g.item(i).shimStart[axis] - g.item(i).shimEnd[axis];
+        minimum = unshimmedMinContentOf(g, i, axis);
     } else {
         PrLayoutUnit least = edges;
         if (layoutLengthIsFixed(sizes.min))
@@ -1844,13 +1850,16 @@ double share(LayoutGridContainer& g, PrLayoutGridAxis axis, const uint32_t* trac
 }
 
 // Distributes extra space to the base sizes of the tracks of `axis` that `affected` selects, or to their growth limits
-// if `limits` is true, to accommodate the contributions that `contribution` gives of the sizers at `items`, `count` of
-// them (css-grid-1/#extra-space). `beyond` says which tracks take space past their limits. Flexible tracks share space
-// by their flex factors if `byFlex` is true, and every other distribution is equal. A track whose growth limit becomes
-// finite here is infinitely growable if `growable` is true.
+// if `limits` is true, to accommodate the contributions that `contribution` gives of the sizers that `items` lists from
+// `first`, `count` of them (css-grid-1/#extra-space). A contribution may lay out an item, which may size a grid of its
+// own in the same scratch memory and reallocate `items`, so each is read from the array after the one before it
+// contributes. `beyond` says which tracks take space past their limits. Flexible tracks share space by their flex
+// factors if `byFlex` is true, and every other distribution is equal. A track whose growth limit becomes finite here is
+// infinitely growable if `growable` is true.
 template <typename Affected, typename Contribution>
-void distribute(LayoutGridContainer& g, PrLayoutGridAxis axis, const uint32_t* items, uint32_t count, bool limits,
-        Affected affected, Contribution contribution, LayoutGridBeyond beyond, bool byFlex, bool growable) {
+void distribute(LayoutGridContainer& g, PrLayoutGridAxis axis, const RawArray<uint32_t>& items, uint32_t first,
+        uint32_t count, bool limits, Affected affected, Contribution contribution, LayoutGridBeyond beyond, bool byFlex,
+        bool growable) {
     uint32_t trackCount = g.axes[axis].trackCount;
     for (uint32_t t = 0; t < trackCount; ++t) {
         LayoutGridSizedTrack& track = g.track(axis, t);
@@ -1875,18 +1884,18 @@ void distribute(LayoutGridContainer& g, PrLayoutGridAxis axis, const uint32_t* i
     };
     auto room = [&](const LayoutGridSizedTrack& track) { return limitOfTrack(track) - sizeOf(track) - track.incurred; };
     for (uint32_t k = 0; k < count; ++k) {
-        uint32_t i = items[k];
+        uint32_t i = items.data[first + k];
         double wanted = contribution(i);
-        int32_t first = g.sizer(i).start;
+        int32_t start = g.sizer(i).start;
         int32_t end = g.sizer(i).end;
-        double sum = gapsWithin(g, axis, first, end);
-        for (int32_t t = first; t < end; ++t)
+        double sum = gapsWithin(g, axis, start, end);
+        for (int32_t t = start; t < end; ++t)
             sum += sizeOf(g.track(axis, uint32_t(t)));
         double space = prF64Max(0, wanted - sum);
         uint32_t mark = set.count;
         double factors = 0;
         uint32_t flexible = 0;
-        for (int32_t t = first; t < end; ++t) {
+        for (int32_t t = start; t < end; ++t) {
             LayoutGridSizedTrack& track = g.track(axis, uint32_t(t));
             track.incurred = 0;
             if (affected(track)) {
@@ -2133,17 +2142,17 @@ void resolveIntrinsicSizes(LayoutGridContainer& g, PrLayoutGridAxis axis, Layout
         auto minContent = [&](uint32_t i) { return sizerMinContent(g, i); };
         auto maxContent = [&](uint32_t i) { return sizerMaxContent(g, i); };
         auto limitedMaxContent = [&](uint32_t i) { return limitedMaxContentOf(g, i, axis); };
-        distribute(g, axis, group.data + groupMark, members, false,
+        distribute(g, axis, group, groupMark, members, false,
             [&](const LayoutGridSizedTrack& t) { return only(isIntrinsic(t.min), t); }, minimum,
             LayoutGridBeyond_Intrinsic, flexible, false);
-        distribute(g, axis, group.data + groupMark, members, false, [&](const LayoutGridSizedTrack& t) {
+        distribute(g, axis, group, groupMark, members, false, [&](const LayoutGridSizedTrack& t) {
             return only(t.min == LayoutGridSizing_MinContent || t.min == LayoutGridSizing_MaxContent, t);
         }, minContent, LayoutGridBeyond_Intrinsic, flexible, false);
         if (space == LayoutGridSpace_MaxContent)
-            distribute(g, axis, group.data + groupMark, members, false, [&](const LayoutGridSizedTrack& t) {
+            distribute(g, axis, group, groupMark, members, false, [&](const LayoutGridSizedTrack& t) {
                 return only(t.min == LayoutGridSizing_Auto || t.min == LayoutGridSizing_MaxContent, t);
             }, limitedMaxContent, LayoutGridBeyond_MaxContent, flexible, false);
-        distribute(g, axis, group.data + groupMark, members, false,
+        distribute(g, axis, group, groupMark, members, false,
             [&](const LayoutGridSizedTrack& t) { return only(t.min == LayoutGridSizing_MaxContent, t); }, maxContent,
             LayoutGridBeyond_MaxContent, flexible, false);
         raiseLimits(g, axis);
@@ -2151,10 +2160,10 @@ void resolveIntrinsicSizes(LayoutGridContainer& g, PrLayoutGridAxis axis, Layout
             continue;
         for (uint32_t t = 0; t < g.axes[axis].trackCount; ++t)
             g.track(axis, t).infinitelyGrowable = false;
-        distribute(g, axis, group.data + groupMark, members, true,
+        distribute(g, axis, group, groupMark, members, true,
             [](const LayoutGridSizedTrack& t) { return isIntrinsic(t.max); },
             minContent, LayoutGridBeyond_Limits, false, true);
-        distribute(g, axis, group.data + groupMark, members, true,
+        distribute(g, axis, group, groupMark, members, true,
             [](const LayoutGridSizedTrack& t) { return maxIsMaxContent(t.max); },
             maxContent, LayoutGridBeyond_Limits, false, false);
     }

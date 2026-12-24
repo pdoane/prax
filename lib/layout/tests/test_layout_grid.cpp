@@ -327,6 +327,34 @@ TEST_CASE("an item spanning auto tracks grows the tracks that its content needs"
     CHECK(s.width(spanning) == doctest::Approx(100));
 }
 
+TEST_CASE("items spanning auto tracks may each be a grid whose own spanning items size it as they contribute") {
+    // Each outer item's contribution sizes its own grid in the same scratch memory, with more spanning items than the
+    // outer grid has, so the outer grid's list of them grows under it.
+    Stage s;
+    PrLayoutGridStyle style = prLayoutGridStyleDefault();
+    const PrLayoutGridTrack columnTracks[] = {
+        minmax(prLayoutTrackBreadthMinContent(), prLayoutTrackBreadthMaxContent()),
+        minmax(prLayoutTrackBreadthMinContent(), prLayoutTrackBreadthMaxContent()),
+    };
+    style.templateColumns = s.tracks(columnTracks);
+    PrLayoutFlexStyle flex = prLayoutFlexStyleDefault();
+    flex.justifyContent = PrLayoutAlignment_Start;
+    PrLayoutNode g = s.grid(s.root, style, 400, flex);
+    PrLayoutNode inner[2];
+    for (uint32_t k = 0; k < 2; ++k) {
+        PrLayoutGridStyle innerStyle = area(PrLayoutGridLine{}, line(1), PrLayoutGridLine{}, span(2));
+        innerStyle.templateColumns = s.tracks(columnTracks);
+        inner[k] = s.grid(g, innerStyle, -1, flex);
+        for (uint32_t i = 0; i < 300; ++i)
+            s.word(s.item(inner[k], area(PrLayoutGridLine{}, line(1), PrLayoutGridLine{}, span(2))), 20 + 10 * float(k));
+    }
+    s.layout();
+    // Each grid's content is the widest of its spanning items, 20 and 30. The outer tracks hold the wider grid, and
+    // both grids stretch to the tracks that they share, so the narrower one is 30 wide too.
+    CHECK(s.width(inner[0]) == doctest::Approx(30));
+    CHECK(s.width(inner[1]) == doctest::Approx(30));
+}
+
 TEST_CASE("line placement counts from the end with negative lines and creates implicit tracks") {
     Stage s;
     PrLayoutGridStyle style = prLayoutGridStyleDefault();
