@@ -36,6 +36,11 @@ struct CssAnimateContext {
     CssViewport viewport;
 };
 
+// Stops the target's CSS animations if it renders nothing: its base style displays nothing, and no transition of
+// display carries it there any more (css-animations-1/#animations). A presentation calls this as it presents a target
+// whose transitions it has decided, since the end of such a transition stops the target's rendering without a restyle.
+void cssAnimateStopUnrendered(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base);
+
 // Starts, changes and cancels the target's transitions and CSS animations as its base style changes from `oldBase` to
 // `base` (css-transitions-1/#starting, css-animations-1/#animations), and computes the keyframes of every effect that
 // targets it. `old` is how `oldBase` presented with its animations. The old styles are null for a target styled for the

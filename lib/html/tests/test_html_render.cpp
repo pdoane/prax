@@ -8158,6 +8158,51 @@ TEST_CASE("revert-layer rolls an animated value back to the author origin, and t
     CHECK(resolved(page, "b", PrCssProperty_Display) == "grid");
 }
 
+TEST_CASE("a transition of display to none keeps the element rendered while its other transitions run") {
+    Page page("<style>#t { width: 100px; height: 100px; opacity: 1; transition: opacity 1s linear, display 1s;"
+        " transition-behavior: allow-discrete } #t.gone { display: none; opacity: 0 }"
+        " #u { transition: opacity 1s linear } #u.gone { display: none; opacity: 0 }</style>"
+        "<div id=t></div><div id=u></div>");
+    frame(page, 0);
+    prDomElementSetAttribute(byId(page, "t"), "class", "gone");
+    prDomElementSetAttribute(byId(page, "u"), "class", "gone");
+    frame(page, 0);
+    // Without a transition of display, the other element stops rendering at once.
+    CHECK(page.node("u") == kPrLayoutNodeNone);
+    frame(page, 500);
+    CHECK(page.node("t") != kPrLayoutNodeNone);
+    CHECK(resolved(page, "t", PrCssProperty_Display) == "block");
+    CHECK(resolved(page, "t", PrCssProperty_Opacity) == "0.5");
+    // Shown again before it ends, the element reverses its transitions from where they are.
+    prDomElementSetAttribute(byId(page, "t"), "class", "");
+    frame(page, 500);
+    frame(page, 750);
+    CHECK(resolved(page, "t", PrCssProperty_Opacity) == "0.75");
+    prDomElementSetAttribute(byId(page, "t"), "class", "gone");
+    frame(page, 1000);
+    frame(page, 2100);
+    CHECK(page.node("t") == kPrLayoutNodeNone);
+    CHECK(!prCssPresentationIsAnimating(page.presentation));
+}
+
+TEST_CASE("a CSS animation runs on while a transition of display carries its element to none, and stops after") {
+    Page page("<style>@keyframes w { from { width: 0 } to { width: 100px } } #t { height: 10px; animation: w 10s linear;"
+        " transition: display 1s allow-discrete } #t.gone { display: none }</style><div id=t></div>");
+    frame(page, 0);
+    prDomElementSetAttribute(byId(page, "t"), "class", "gone");
+    frame(page, 500);
+    CHECK(resolved(page, "t", PrCssProperty_Width) == "5px");
+    CHECK(page.node("t") != kPrLayoutNodeNone);
+    frame(page, 1600);
+    CHECK(verified(page.presentation));
+    CHECK(page.node("t") == kPrLayoutNodeNone);
+    // Shown again, the element starts its animation over, which ended as it stopped rendering.
+    prDomElementSetAttribute(byId(page, "t"), "class", "");
+    frame(page, 2000);
+    frame(page, 3000);
+    CHECK(resolved(page, "t", PrCssProperty_Width) == "10px");
+}
+
 TEST_CASE("an absolutely positioned box takes its static position from the display that its animations leave it") {
     // A box that animates to display block is block-level, below the line, and one that animates its float alone keeps
     // its declared inline display, and its place on the line.

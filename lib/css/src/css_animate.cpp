@@ -1281,14 +1281,33 @@ void restyleCustomTransitions(PrCssPresentation* presentation, const PrDomNode* 
     prTextBufferReset(&probe);
 }
 
+// Returns true if a transition of display carries the target from `before`, where it is rendered, to `base`, where it
+// is not: a discrete transition of display shows the value that is not none until it ends
+// (css-display-4/#display-animation), so the target stays rendered while it runs.
+bool displayCarries(const TransitionLists& lists, const CssComputedStyle* before) {
+    int32_t item = transitionItem(lists.properties, lists.propertyItems, PrCssProperty_Display);
+    if (item < 0 || displaysNone(before))
+        return false;
+    TransitionTiming timing = transitionTiming(lists, uint32_t(item));
+    return timing.discrete && timing.duration + timing.delay > 0;
+}
+
+// Returns true if the target renders nothing in its base style `base`, which a style that displays nothing does unless
+// a transition of display carries the target there from `before`, the style that it presented last (displayCarries).
+bool rendersNothing(const CssComputedStyle* base, const CssComputedStyle* PR_NULLABLE before) {
+    return displaysNone(base) && (before == nullptr || !displayCarries(transitionLists(base), before));
+}
+
 // Starts, reverses and cancels the target's transitions (css-transitions-1/#starting).
 void restyleTransitions(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* PR_NULLABLE oldBase,
         const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* base,
         const CssInterpolationContext& interpolation) {
     TransitionLists lists = transitionLists(base);
-    // No transition runs for a style that displays nothing, or that the target takes for the first time.
-    bool stops = displaysNone(base) || oldBase == nullptr || displaysNone(oldBase);
+    // Transitions run while the target is rendered, as its presented styles say (css-transitions-2/#starting): none
+    // starts for a target that takes a style for the first time or that the last style did not render, and every one
+    // stops once a style renders nothing, unless a transition of display carries it there.
     const CssComputedStyle* before = old != nullptr ? old : oldBase;
+    bool stops = before == nullptr || displaysNone(before) || rendersNothing(base, before);
     AnimatedProperties animated;
     animatedProperties(presentation, target, &animated);
     CssValuePool value{};
@@ -2144,6 +2163,15 @@ bool makeReady(PrCssPresentation* presentation) {
 
 } // namespace
 
+void cssAnimateStopUnrendered(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base) {
+    if (!displaysNone(base))
+        return;
+    const PrCssAnimation* display = transitionOf(presentation, target, PrCssProperty_Display);
+    if (display != nullptr && !prF64IsNan(cssAnimationComputedTiming(display).progress))
+        return;
+    restyleAnimations(presentation, target, base, true);
+}
+
 void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target,
         const CssComputedStyle* PR_NULLABLE oldBase, const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* base,
         const CssAnimateContext& context, const CssColorEnvironment& environment) {
@@ -2151,8 +2179,9 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
     // The timelines that the element declares are there for the animations that name them.
     if (target->type != DomTargetType_PseudoElement)
         restyleTimelines(presentation, const_cast<PrDomElement*>(originOf(target)), base);
-    // The after-change style holds the animations that the new style names (css-transitions-1/#after-change-style).
-    restyleAnimations(presentation, target, base, displaysNone(base));
+    // The after-change style holds the animations that the new style names (css-transitions-1/#after-change-style),
+    // which stop while the target renders nothing (css-animations-1/#animations).
+    restyleAnimations(presentation, target, base, rendersNothing(base, old != nullptr ? old : oldBase));
     restyleTransitions(presentation, target, oldBase, old, base, interpolation);
     // Every effect that targets the target computes its keyframes for its new style.
     RawArray<PrCssKeyframeEffect*> stack;
