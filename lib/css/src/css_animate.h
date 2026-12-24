@@ -45,30 +45,35 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
     const CssComputedStyle* PR_NULLABLE oldBase, const CssComputedStyle* PR_NULLABLE old, const CssComputedStyle* base,
     const CssAnimateContext& context, const CssColorEnvironment& environment);
 
-// Returns the target's base style `base` with the values that its effects at the document's time give its custom
-// properties, with one reference that the caller holds. Returns `base` itself if no effect gives one. Since the values
-// of custom properties feed the values that refer to them, the style computes again with the effects in the cascade
-// (CssCascadeInput::customAnimations), from `input`, the input that `base` cascaded from, which may name what the
-// target matched last. The keyframes that substitute custom properties compute again for those of the result. The
-// target keeps the result, which cssAnimateCustomStyle returns, until the next call.
-const CssComputedStyle* cssAnimateCustom(PrCssPresentation* presentation, const PrDomNode* target,
+// Returns the target's base style `base` as the cascade computes it with what the target's effects at the document's
+// time give the values that the cascade reads, with one reference that the caller holds: the values of its custom
+// properties, which feed the values that refer to them (CssCascadeInput::customAnimations), and those of the properties
+// that it reads as it computes the others (CssCascadeInput::animations). The style computes again from `input`, the
+// input that `base` cascaded from, which may name what the target matched last. Returns `base` itself if the effects
+// change none of those. The keyframes that substitute custom properties compute again for those of the result, and
+// those relative to the target's font for its font and line height. The target keeps the result, which
+// cssAnimateCascadeStyle returns, until the next call.
+const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const PrDomNode* target,
     const CssComputedStyle* base, const CssCascadeInput& input, const CssAnimateContext& context);
 
-// Returns true if an effect of the target animates a custom property, or has keyframes that refer to one, and so the
-// target's style takes cssAnimateCustom. Otherwise the target's base style stands, and the target forgets the style
-// that cssAnimateCustom last returned.
-bool cssAnimateInvolvesCustom(PrCssPresentation* presentation, const PrDomNode* target);
+// Returns true if an effect of the target animates a value that the cascade reads, and so the target's style takes
+// cssAnimateCascade: a custom property, or keyframes that refer to one, or a property that the cascade reads
+// (cssCascadeReads). So does a target whose keyframes are relative to a font or line height other than those of `base`,
+// its base style. Otherwise the target's base style stands, and the target forgets the style that cssAnimateCascade
+// last returned.
+bool cssAnimateInvolvesCascade(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base);
 
-// Returns the style that cssAnimateCustom last returned for the target, if its effects gave its custom properties
-// values, or null.
-const CssComputedStyle* PR_NULLABLE cssAnimateCustomStyle(const PrCssPresentation* presentation, const PrDomNode* target);
+// Returns the style that cssAnimateCascade last returned for the target, if its effects changed what the cascade reads,
+// or null.
+const CssComputedStyle* PR_NULLABLE cssAnimateCascadeStyle(const PrCssPresentation* presentation, const PrDomNode* target);
 
 // Restyles the targets of the composited effects, which the presentation's styles take in or leave out
 // (PrCssPresentation::compositing) as it stops or starts compositing.
 void cssAnimateCompositingChanged(PrCssPresentation* presentation);
 
 // Returns the target's style with its effects at the document's time applied over `base`, with one reference that the
-// caller holds. Returns `base` itself if no effect applies. The composited effects apply only if `composited` is true
+// caller holds, but for the values of the properties that the cascade reads (cssCascadeReads), which cssAnimateCascade
+// gives `base`. Returns `base` itself if no effect applies. The composited effects apply only if `composited` is true
 // or the presentation composites none, because otherwise a compositor runs them and the target's box keeps its base
 // effects. Colors that interpolate resolve in `environment`, so that a color for a display's headroom keeps its range.
 const CssComputedStyle* cssAnimateApply(PrCssPresentation* presentation, const PrDomNode* target,

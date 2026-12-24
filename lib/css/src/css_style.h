@@ -452,6 +452,10 @@ struct CssStyleContext {
     // with the parent's direction.
     bool* PR_NULLABLE readsFont;
 
+    // True if `root` is the element's own font, as the root element's is once its font computes, so that a
+    // root-relative length reads the font too (readsFont).
+    bool rootIsFont;
+
     // Measures and records the metrics that ex, cap, ch and ic read, or null to take each metric's fallback.
     CssFontMetrics* PR_NULLABLE metrics;
 

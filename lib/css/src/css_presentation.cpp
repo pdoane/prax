@@ -6542,8 +6542,8 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
         if (entry.animated) {
             CssAnimateContext context{parent, w.rootFont, viewportOf(r)};
             const CssComputedStyle* animatedBase = base;
-            if (cssAnimateInvolvesCustom(r, pseudo))
-                animatedBase = cssAnimateCustom(r, pseudo, base, input, context);
+            if (cssAnimateInvolvesCascade(r, pseudo, base))
+                animatedBase = cssAnimateCascade(r, pseudo, base, input, context);
             else
                 cssComputedStyleRetain(base);
             pseudoStyle = cssAnimateApply(r, pseudo, animatedBase, false, environment);
@@ -6763,10 +6763,10 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
             // The animations of custom properties apply in the cascade, under those of the longhands. A compositor runs
             // the composited animations. The element's box keeps its base effects, as a layer.
             const CssComputedStyle* animatedBase = base;
-            if (cssAnimateInvolvesCustom(r, element)) {
+            if (cssAnimateInvolvesCascade(r, element, base)) {
                 CssAnimateContext context{parentStyle, w.rootFont, viewportOf(r)};
                 CssCascadeInput input = cascadeInput(r, element, parentStyle, w.rootFont, false, cachedMatches(r, at));
-                animatedBase = cssAnimateCustom(r, element, base, input, context);
+                animatedBase = cssAnimateCascade(r, element, base, input, context);
             } else {
                 cssComputedStyleRetain(base);
             }
@@ -7647,7 +7647,7 @@ const CssComputedStyle* presentedStyle(PrCssPresentation* r, uint32_t at) {
         cssComputedStyleRetain(entry.style);
         return entry.style;
     }
-    const CssComputedStyle* base = cssAnimateCustomStyle(r, entry.node);
+    const CssComputedStyle* base = cssAnimateCascadeStyle(r, entry.node);
     if (base == nullptr)
         base = entry.base != nullptr ? entry.base : entry.style;
     return cssAnimateApply(r, entry.node, base, true, colorEnvironmentOf(r, r->headroom, nullptr));

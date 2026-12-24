@@ -495,11 +495,14 @@ struct CssHintBlocks {
 };
 
 // The declarations of an element's cascade, besides those of the rules that it matched: its presentational hints, its
-// style attribute and its animations, or a list of blocks that apply in place of every other declaration.
+// style attribute, its animated attributes, the values of its animations and transitions that the cascade reads
+// (CssCascadeInput::animations), or a list of blocks that apply in place of every other declaration.
 struct CssCascadeSources {
     CssHintBlocks hints;
     const CssDeclarationBlock* PR_NULLABLE inlineStyle;
     const CssDeclarationBlock* PR_NULLABLE animated;
+    const CssDeclarationBlock* PR_NULLABLE animations;
+    const CssDeclarationBlock* PR_NULLABLE transitions;
     bool userAgentOnly; // only the user agent's declarations apply
 
     // The encapsulation context of the element, in which its style attribute and its animations apply.
@@ -979,6 +982,13 @@ struct CssCascadeInput {
     const CssCustomAnimation* PR_NULLABLE customAnimations;
     uint32_t customAnimationCount;
 
+    // The values that the element's animations and its transitions give the properties that the cascade reads
+    // (cssCascadeReads), as declarations of the animation origin, after the author's normal declarations, and of the
+    // transition origin, after every other (css-cascade-5/#cascade-origin). A style with either is computed whole, with
+    // no cache.
+    const CssDeclarationBlock* PR_NULLABLE animations;
+    const CssDeclarationBlock* PR_NULLABLE transitions;
+
     // The ancestors that the element's container queries select query containers from, or null for none, in which case
     // every container query is unknown (css-conditional-5/#container-rule).
     const CssContainerSource* PR_NULLABLE containers;
@@ -997,6 +1007,15 @@ inline const RawArray<uint32_t>& cssCascadeMatched(const CssCascadeScratch* scra
 // ones against the container's own query containers among the ancestors that `source` gives after it.
 CssTruth cssCascadeContainerQuery(const CssRuleSet* set, CssCascadeScratch* scratch, uint32_t condition,
     const CssContainerSource* source, const CssContainerAncestor& container, CssFontBases rootFont, CssViewport viewport);
+
+// Returns true if the cascade reads the property's value as it computes an element's other values, or derives from it
+// what it keeps beside them, so that an animated value of it applies in the cascade (CssCascadeInput::animations):
+// display, position and float, which blockify the display and make the float none (css-display-4/#transformations,
+// CSS2/#dis-pos-flo), the overflow pair, each of which computes by the other, what makes a legacy display clamp its
+// lines, the appearance, which decides the user agent's rules that apply (css-ui-4/#appearance-switching), the font
+// group and the line height, which lengths relative to the font and flow-relative properties read, and the math depth,
+// by which font-size: math computes.
+bool cssCascadeReads(PrCssProperty property);
 
 // Returns the computed style of an element, or of its pseudo-element, with one reference that the caller holds. The
 // style comes from the element's memo (CssCascadeInput::memo), from the scratch's matched properties cache

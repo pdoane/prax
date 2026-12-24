@@ -614,6 +614,15 @@ const CssComputedStyle* PR_NULLABLE targetBaseStyle(const PrCssKeyframeEffect* e
 // ---------------------------------------------------------------------------------------------------------------------
 // Internal
 
+void cssAnimatedTargetForget(CssAnimatedTarget* target) {
+    cssComputedStyleRelease(target->cascaded);
+    target->cascaded = nullptr;
+    cssComputedStyleRelease(target->cascadedFrom);
+    target->cascadedFrom = nullptr;
+    target->cascadeValues.reset();
+    cssValuePoolReset(&target->cascadePool);
+}
+
 CssAnimations& cssAnimations(PrDomDocument* document) {
     return cssDocumentRoot(document)->animations;
 }
@@ -658,7 +667,7 @@ void cssAnimationsReset(CssAnimations* animations) {
     animations->unresolved = nullptr;
     for (uint32_t i = 0; i < animations->targets.count; ++i) {
         animations->targets.data[i].effects.reset();
-        cssComputedStyleRelease(animations->targets.data[i].custom);
+        cssAnimatedTargetForget(&animations->targets.data[i]);
     }
     animations->targets.reset();
     animations->targetIndex.reset();
@@ -666,6 +675,10 @@ void cssAnimationsReset(CssAnimations* animations) {
     animations->overridden.reset();
     animations->overrides.reset();
     animations->custom.reset();
+    animations->cascadeValues.reset();
+    cssValuePoolReset(&animations->cascadePool);
+    cssDeclarationBlockReset(&animations->animationDeclarations);
+    cssDeclarationBlockReset(&animations->transitionDeclarations);
     animations->tracks.reset();
     animations->keyframes.reset();
 }
@@ -931,7 +944,7 @@ void cssAnimationIndexEffect(PrCssKeyframeEffect* effect) {
     if (indexed) {
         if (at == kHashMissing) {
             at = animations.targets.count;
-            animations.targets.push(CssAnimatedTarget{effect->target, effect->pseudo, {}, nullptr});
+            animations.targets.push(CssAnimatedTarget{.element = effect->target, .pseudo = effect->pseudo});
             animations.targetIndex.insert(hash, at);
         }
         animations.targets.data[at].effects.push(effect);
@@ -941,7 +954,7 @@ void cssAnimationIndexEffect(PrCssKeyframeEffect* effect) {
         effects.removeFirst(effect);
         if (effects.count == 0) {
             effects.reset();
-            cssComputedStyleRelease(animations.targets.data[at].custom);
+            cssAnimatedTargetForget(&animations.targets.data[at]);
             // The last target moves into the place of the one that goes.
             uint32_t last = animations.targets.count - 1;
             animations.targetIndex.erase(hash, at);
@@ -1493,6 +1506,7 @@ void prCssKeyframeEffectRelease(PrCssKeyframeEffect* PR_NULLABLE effect) {
     effect->customProperties.reset();
     prTextBufferReset(&effect->customText);
     cssCustomPropertiesRelease(effect->custom);
+    cssComputedStyleRelease(effect->font);
     prMemoryFree(effect);
     domNodeRelease(document);
 }

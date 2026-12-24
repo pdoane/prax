@@ -8115,3 +8115,145 @@ TEST_CASE("a container that becomes inline as an ancestor's change restyles its 
     CHECK(verified(page.presentation));
 }
 
+TEST_CASE("animated display, position, float and overflow compute as declared ones do, by each other") {
+    Page page("<style>@keyframes inline { to { display: inline } } @keyframes unfloat { to { float: none } }"
+        " @keyframes out { to { position: absolute; float: left } } @keyframes visible { to { overflow-x: visible } }"
+        " #a { position: absolute; animation: inline 10s step-start } #b { display: inline; float: left;"
+        " animation: unfloat 10s step-start } #c { animation: out 10s step-start }"
+        " #o { overflow: hidden; animation: visible 10s step-start }</style>"
+        "<div id=a></div><span id=b></span><span id=c></span><div id=o></div>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    // An absolutely positioned box's display is blockified, a box that stops floating is not, and one that becomes
+    // absolutely positioned is, and floats no more.
+    CHECK(resolved(page, "a", PrCssProperty_Display) == "block");
+    CHECK(resolved(page, "b", PrCssProperty_Float) == "none");
+    CHECK(resolved(page, "b", PrCssProperty_Display) == "inline");
+    CHECK(resolved(page, "c", PrCssProperty_Position) == "absolute");
+    CHECK(resolved(page, "c", PrCssProperty_Float) == "none");
+    CHECK(resolved(page, "c", PrCssProperty_Display) == "block");
+    // Visible beside hidden computes to auto.
+    CHECK(resolved(page, "o", PrCssProperty_OverflowX) == "auto");
+    // Once the animations end, each box is as it was declared.
+    frame(page, 20000);
+    CHECK(resolved(page, "b", PrCssProperty_Float) == "left");
+    CHECK(resolved(page, "b", PrCssProperty_Display) == "block");
+    CHECK(resolved(page, "c", PrCssProperty_Display) == "inline");
+    CHECK(resolved(page, "o", PrCssProperty_OverflowX) == "hidden");
+}
+
+TEST_CASE("revert-layer rolls an animated value back to the author origin, and the style attribute's back past both") {
+    // The animation origin is a layer of its own for revert-layer, so #a's keyframe rolls back to its style attribute.
+    // An important revert-layer of a style attribute rolls back the element-attached declarations and the animation
+    // origin together (css-cascade-5/#revert-layer), so #b takes its rule's grid.
+    Page page("<style>@keyframes back { to { display: revert-layer } } @keyframes flex { to { display: flex } }"
+        " #a { display: block; animation: back 10s step-start } #b { display: grid; animation: flex 10s step-start }"
+        "</style><span id=a style='display: inline-block'></span><span id=b style='display: revert-layer !important'>"
+        "</span>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "a", PrCssProperty_Display) == "inline-block");
+    CHECK(resolved(page, "b", PrCssProperty_Display) == "grid");
+}
+
+TEST_CASE("an absolutely positioned box takes its static position from the display that its animations leave it") {
+    // A box that animates to display block is block-level, below the line, and one that animates its float alone keeps
+    // its declared inline display, and its place on the line.
+    Page page("<style>body { margin: 0 } .b { display: inline-block; width: 30px; height: 20px }"
+        " @keyframes block { to { display: block } } @keyframes right { to { float: right } }"
+        " span.t { position: absolute; display: inline; width: 10px; height: 10px }"
+        " #a { animation: block 10s step-start } #f { animation: right 10s step-start }</style>"
+        "<div><span class=b></span><span id=a class=t></span></div><div><span class=b></span><span id=f class=t></span></div>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    CHECK(page.bounds("a").left == 0);
+    CHECK(page.bounds("a").top > 0);
+    CHECK(resolved(page, "f", PrCssProperty_Float) == "none");
+    CHECK(page.bounds("f").left == 30);
+}
+
+TEST_CASE("the animated box values of a pseudo-element, and those that substitute animated custom properties, adjust") {
+    Page page("<style>@keyframes inline { to { display: inline } } @keyframes f { from { --f: left } to { --f: none } }"
+        " @keyframes float { to { float: var(--f, right) } }"
+        " #q::before { content: ''; position: absolute; animation: inline 10s step-start }"
+        " #v { display: inline; animation: f 10s linear, float 10s step-start }</style><div id=q></div><span id=v></span>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "q", PrCssProperty_Display, "::before") == "block");
+    CHECK(resolved(page, "v", PrCssProperty_Float) == "left");
+    CHECK(resolved(page, "v", PrCssProperty_Display) == "block");
+    // The float takes the custom property that the other animation gives it in the same frame, and its display then is
+    // not blockified.
+    frame(page, 6000);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "v", PrCssProperty_Float) == "none");
+    CHECK(resolved(page, "v", PrCssProperty_Display) == "inline");
+}
+
+TEST_CASE("an animated appearance decides the user agent's rules that apply, as a declared one does") {
+    Page page("<style>@keyframes base { to { appearance: base } } #a { animation: base 10s step-start }"
+        " #d { appearance: base }</style><button id=a></button><button id=d></button>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "a", PrCssProperty_Appearance) == "base");
+    CHECK(resolved(page, "a", PrCssProperty_BorderTopStyle) == resolved(page, "d", PrCssProperty_BorderTopStyle));
+    CHECK(resolved(page, "a", PrCssProperty_BackgroundColor) == resolved(page, "d", PrCssProperty_BackgroundColor));
+    frame(page, 20000);
+    CHECK(resolved(page, "a", PrCssProperty_Appearance) == "auto");
+}
+
+TEST_CASE("the lengths relative to an animated font and line height, declared or animated, follow them") {
+    Page page("<style>@keyframes size { to { font-size: 40px } } @keyframes height { to { line-height: 30px } }"
+        " @keyframes pad { to { padding-left: 2em } } @keyframes depth { to { math-depth: 2 } }"
+        " #e { font-size: 10px; width: 2em; animation: size 10s step-start, pad 10s step-start }"
+        " #l { line-height: 10px; height: 2lh; animation: height 10s step-start }"
+        " #m { font-size: math; animation: depth 10s step-start } #n { font-size: math; math-depth: 2 }</style>"
+        "<div id=e></div><div id=l></div><div><div id=m></div><div id=n></div></div>");
+    frame(page, 0);
+    frame(page, 10);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "e", PrCssProperty_Width) == "80px");
+    CHECK(resolved(page, "e", PrCssProperty_PaddingLeft) == "80px");
+    CHECK(resolved(page, "l", PrCssProperty_Height) == "60px");
+    CHECK(resolved(page, "m", PrCssProperty_FontSize) == resolved(page, "n", PrCssProperty_FontSize));
+    // Once the animations end, the lengths are relative to the declared font and line height again.
+    frame(page, 20000);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "e", PrCssProperty_Width) == "20px");
+    CHECK(resolved(page, "l", PrCssProperty_Height) == "20px");
+    CHECK(resolved(page, "m", PrCssProperty_FontSize) != resolved(page, "n", PrCssProperty_FontSize));
+}
+
+TEST_CASE("an animated font size computes once, and the keyframes relative to it compute for it in turn") {
+    Page page("<style>@keyframes g { to { font-size: 30px } } @keyframes add { to { font-size: 10px } }"
+        " @keyframes f { to { font-size: 40px; line-height: 2em; padding-top: 1lh } }"
+        " @keyframes big { to { font-size: 40px } } @keyframes lh { to { line-height: 150% } }"
+        " @keyframes rem { to { height: 10rem } } html { font-size: 10px; width: 10rem; animation: big 10s step-start,"
+        " rem 10s step-start } #e { font-size: 10px; width: 2em; animation: g 10s linear }"
+        " #c { font-size: 10px; animation: add 10s linear, add 10s linear; animation-composition: add }"
+        " #f { font-size: 10px; line-height: 20px; animation: f 10s linear }"
+        " #p { font-size: 10px; line-height: 150%; animation: big 10s step-start }"
+        " #k { font-size: 10px; animation: big 10s step-start, lh 10s step-start }"
+        "</style><html id=r><div id=e></div><div id=c></div><div id=f></div><div id=p></div><div id=k></div>");
+    frame(page, 0);
+    frame(page, 5000);
+    CHECK(verified(page.presentation));
+    CHECK(resolved(page, "e", PrCssProperty_FontSize) == "20px");
+    CHECK(resolved(page, "e", PrCssProperty_Width) == "40px");
+    CHECK(resolved(page, "c", PrCssProperty_FontSize) == "20px");
+    // The line height computes for the font size, and the padding for the line height.
+    CHECK(resolved(page, "f", PrCssProperty_FontSize) == "25px");
+    CHECK(resolved(page, "f", PrCssProperty_LineHeight) == "35px");
+    CHECK(resolved(page, "f", PrCssProperty_PaddingTop) == "17.5px");
+    CHECK(resolved(page, "p", PrCssProperty_LineHeight) == "60px");
+    CHECK(resolved(page, "k", PrCssProperty_LineHeight) == "60px");
+    // The root's lengths relative to the root's font are relative to its own.
+    CHECK(resolved(page, "r", PrCssProperty_Width) == "400px");
+    CHECK(resolved(page, "r", PrCssProperty_Height) == "400px");
+}
+

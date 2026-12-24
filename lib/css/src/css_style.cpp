@@ -276,6 +276,11 @@ void computeLineHeight(CssValuePool* pool, CssValueRun specified, const CssStyle
     addAbsolute(&absolute, specified, context);
     double px = 0;
     CssValueRun length = cssValuePoolRun(&absolute, CssValueSpan{0, absolute.values.count});
+    // A percentage is relative to the element's font size, as an em is.
+    for (uint32_t i = 0; i < length.count && context.readsFont != nullptr; ++i) {
+        if (length.values[i].kind == PrCssValueKind_Percentage)
+            *context.readsFont = true;
+    }
     if (cssMathToPx(length, 0, context.font.em, &px) || cssResolveLength(length, 0, context.font.em, &px))
         cssValuePoolAdd(pool, pxValue(prF64Max(0, px)));
     else
@@ -3653,8 +3658,10 @@ bool cssAbsoluteLength(double number, PrCssUnit unit, const CssStyleContext& con
     }
     if (context.readsViewport != nullptr && cssUnitViewportRelative(unit))
         *context.readsViewport = true;
+    bool rootRelative = unit == PrCssUnit_Rem || unit == PrCssUnit_Rex || unit == PrCssUnit_Rcap ||
+        unit == PrCssUnit_Rch || unit == PrCssUnit_Ric || unit == PrCssUnit_Rlh;
     bool fontRelative = unit == PrCssUnit_Em || unit == PrCssUnit_Ex || unit == PrCssUnit_Cap || unit == PrCssUnit_Ch ||
-        unit == PrCssUnit_Ic || unit == PrCssUnit_Lh;
+        unit == PrCssUnit_Ic || unit == PrCssUnit_Lh || (context.rootIsFont && rootRelative);
     if (context.readsFont != nullptr && fontRelative)
         *context.readsFont = true;
     *out = absolute ? cssUnitToCanonical(number, unit) : number * scale;
