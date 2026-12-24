@@ -81,7 +81,7 @@ bool readLanguageId(Reader* reader, LanguageId* out) {
         out->region = reader->subtags[reader->at++];
     while (reader->more() && localeIsVariantSubtag(reader->peek())) {
         PrStringView variant = reader->subtags[reader->at++];
-        if (out->variants.find(variant) != kArrayMissing)
+        if (out->variants.contains(variant))
             return false;
         out->variants.push(variant);
     }

@@ -65,7 +65,7 @@ DomMutationObservers* observersOf(PrDomDocument* document) {
 
 // Adds the observer to the document's list, if it is not on it yet.
 void list(PrDomMutationObserver* observer, PrDomDocument* document) {
-    if (observer->documents.find(document) != kArrayMissing)
+    if (observer->documents.contains(document))
         return;
     domDocumentRetain(document);
     observer->documents.push(document);

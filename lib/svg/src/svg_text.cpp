@@ -917,7 +917,7 @@ Font fontFor(Layout& t, const Char& c, const TextSpan& span, PrStringView cluste
         PrStringView name = familyName(t, family);
         uint32_t hash = svgFontFamilyHash(name);
         RawArray<uint32_t>& reads = t.b->tree->fontFamilies;
-        if (reads.find(hash) == kArrayMissing)
+        if (!reads.contains(hash))
             reads.push(hash);
         for (uint32_t i = 0; i < documentFonts->faces.count; ++i) {
             SvgFontFace& face = documentFonts->faces.data[i];

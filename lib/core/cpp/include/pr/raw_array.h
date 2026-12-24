@@ -28,9 +28,6 @@ uint32_t arrayInitialCapacity() {
     return bytes > kArrayInitialCount ? bytes : kArrayInitialCount;
 }
 
-// The index that RawArray::find returns when no element equals the value.
-constexpr uint32_t kArrayMissing = 0xffffffffu;
-
 // A growable array that owns its storage. Elements are copied as bytes, so they must be trivially copyable, and none is
 // constructed or destroyed. The owner frees the storage with `reset`. Growth invalidates `data` and references into it,
 // so a value that `push`, `insert` or `append` copies must not be stored in the array itself.
@@ -132,17 +129,21 @@ struct RawArray {
     // Returns the bytes of the array's storage, which its capacity holds, for an owner that counts what it holds.
     uint64_t capacityBytes() const { return uint64_t(capacity) * sizeof(T); }
 
-    // Returns the index of the first element equal to `value`, or kArrayMissing if there is none.
-    uint32_t find(const T& value) const {
-        for (uint32_t i = 0; i < count; ++i) {
-            if (data[i] == value)
-                return i;
-        }
-        return kArrayMissing;
+    // Returns the index of the first element equal to `value`, or kArrayMissing if there is none (Span::find).
+    template <typename Value>
+    uint32_t find(const Value& value) const {
+        return span().find(value);
+    }
+
+    // Returns true if an element equals `value`.
+    template <typename Value>
+    bool contains(const Value& value) const {
+        return span().contains(value);
     }
 
     // Removes the first element equal to `value`, and keeps the order of the rest. Returns false if there is none.
-    bool removeFirst(const T& value) {
+    template <typename Value>
+    bool removeFirst(const Value& value) {
         uint32_t at = find(value);
         if (at == kArrayMissing)
             return false;

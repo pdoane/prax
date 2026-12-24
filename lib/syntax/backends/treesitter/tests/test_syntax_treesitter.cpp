@@ -455,7 +455,7 @@ TEST_CASE("each built-in language is the language of a format that the classifie
         bool injected = false;
         for (PrStringView only : kInjected)
             injected = injected || language->name == only;
-        CHECK(injected == (reached.find(language) == kArrayMissing));
+        CHECK(injected == (!reached.contains(language)));
     }
     prSyntaxRegistryDestroy(registry);
 }

@@ -1227,7 +1227,7 @@ void vulkanUploadsRecord(VulkanDevice* d, VulkanCommands* c, VkCommandBuffer buf
         const VulkanUpload& upload = d->uploads.data[i];
         const VulkanResource& target = vulkanResourceAt(d, upload.target);
         if (target.kind == VulkanSlotKind_Buffer) {
-            if (written.find(upload.target) != kArrayMissing) {
+            if (written.contains(upload.target)) {
                 dependency.pMemoryBarriers = &between;
                 d->vk.CmdPipelineBarrier2(buffer, &dependency);
                 written.clear();

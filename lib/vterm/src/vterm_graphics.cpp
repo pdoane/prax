@@ -954,7 +954,7 @@ void deleteCommand(Vterm* vterm, const GraphicsCommand& command) {
                 if (image.id != 0 && image.id >= command.x && image.id <= command.y)
                     touched.push(image.key);
             }
-            removeWhere([&](const VtermStoredPlacement& p) { return touched.find(p.image) != kArrayMissing; });
+            removeWhere([&](const VtermStoredPlacement& p) { return touched.contains(p.image); });
             break;
         default:
             break;

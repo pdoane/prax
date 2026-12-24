@@ -1399,7 +1399,7 @@ void textureUpload(PrGpuDevice* device, PrGpuTexture texture, const PrGpuTexture
         }
     }
     ID3D12GraphicsCommandList7* list = d->uploads.list;
-    if (d->uploadBatch.written.find(texture.id) == kArrayMissing) {
+    if (!d->uploadBatch.written.contains(texture.id)) {
         d->uploadBatch.written.push(texture.id);
         textureBarrier(list, r, rangeOf(r, PrGpuSubresources{}), PrGpuAccessFlag_ShaderRead, PrGpuAccessFlag_CopyWrite);
     }

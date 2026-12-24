@@ -829,7 +829,7 @@ uint32_t prCssDocumentElementsFromPoint(PrDomDocument* document, double x, doubl
     cssPresentationHits(presentation, PrLayoutVec{units(x), units(y)}, UINT32_MAX, &nodes);
     RawArray<PrDomElement*> elements;
     auto add = [&](PrDomElement* element) {
-        if (elements.find(element) == kArrayMissing)
+        if (!elements.contains(element))
             elements.push(element);
     };
     for (uint32_t i = 0; i < nodes.count; ++i) {

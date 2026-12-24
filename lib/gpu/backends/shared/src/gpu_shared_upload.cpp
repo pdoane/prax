@@ -49,7 +49,7 @@ void gpuSharedUploadAddCopy(GpuSharedUploadBatch* batch, const GpuSharedUploadCo
 }
 
 bool gpuSharedUploadNeedsTextureBarrier(GpuSharedUploadBatch* batch, uint32_t texture) {
-    if (batch->textures.find(texture) == kArrayMissing) {
+    if (!batch->textures.contains(texture)) {
         batch->textures.push(texture);
         return false;
     }

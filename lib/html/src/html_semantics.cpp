@@ -810,7 +810,7 @@ void textAlternative(NameComputation& c, const PrDomElement* element, NameStep s
     // Each element is consulted once, except that aria-labelledby may name the element whose name is computed, or one
     // that the computation passed through.
     if (!step.labelledBy || step.content) {
-        if (c.visited.find(element) != kArrayMissing)
+        if (c.visited.contains(element))
             return;
     }
     c.visited.push(element);
@@ -1331,7 +1331,7 @@ void walkChildren(StructurePass& pass, PrDomNode* node, PrSemanticNode parent, P
         walkOne(child);
     PrDomElement* owner = asElement(node);
     for (uint32_t i = 0; owner != nullptr && i < pass.owned.count; ++i) {
-        if (pass.owned.data[i].owner != owner || pass.walked.find(pass.owned.data[i].element) != kArrayMissing)
+        if (pass.owned.data[i].owner != owner || pass.walked.contains(pass.owned.data[i].element))
             continue;
         pass.walked.push(pass.owned.data[i].element);
         PrDomElement* owned = const_cast<PrDomElement*>(pass.owned.data[i].element);

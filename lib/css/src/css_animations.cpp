@@ -1698,11 +1698,11 @@ void prCssKeyframeEffectKeyframes(const PrCssKeyframeEffect* effect, PrCssKeyfra
                 CssStyleSlot slot = cssStyleSlot(property);
                 if (slot.group == CssStyleGroup_Count || slot.group == CssStyleGroup_Animation)
                     return;
-                if (animated.find(property) == kArrayMissing)
+                if (!animated.contains(property))
                     animated.push(property);
-                if (computed.data[i] <= 0 && early.find(property) == kArrayMissing)
+                if (computed.data[i] <= 0 && !early.contains(property))
                     early.push(property);
-                if (computed.data[i] >= 1 && late.find(property) == kArrayMissing)
+                if (computed.data[i] >= 1 && !late.contains(property))
                     late.push(property);
             };
             forEachKeyframeProperty(records.data[i], [&](PrCssProperty property, uint32_t, const CssDeclaration*) {
@@ -1725,7 +1725,7 @@ void prCssKeyframeEffectKeyframes(const PrCssKeyframeEffect* effect, PrCssKeyfra
     auto implicit = [&](double offset, const RawArray<PrCssProperty>& set) {
         bool any = false;
         for (uint32_t p = 0; p < animated.count && !any; ++p)
-            any = set.find(animated.data[p]) == kArrayMissing;
+            any = !set.contains(animated.data[p]);
         if (!any)
             return;
         PrCssComposite composite =
@@ -1733,7 +1733,7 @@ void prCssKeyframeEffectKeyframes(const PrCssKeyframeEffect* effect, PrCssKeyfra
         report.frame(offset, offset, prTextBufferView(&defaultEasing), composite);
         for (uint32_t p = 0; p < animated.count; ++p) {
             PrCssProperty property = animated.data[p];
-            if (set.find(property) != kArrayMissing)
+            if (set.contains(property))
                 continue;
             PrTextBuffer value{};
             if (base != nullptr)
@@ -2194,7 +2194,7 @@ PrStatus prCssAnimationCommitStyles(PrCssAnimation* animation) {
     RawArray<PrCssProperty> done;
     for (uint32_t i = 0; i < effect->frames.count; ++i) {
         PrCssProperty property = effect->frames.data[i].property;
-        if (done.find(property) != kArrayMissing)
+        if (done.contains(property))
             continue;
         done.push(property);
         PrCssDeclarationName name = prCssDeclarationNameFromProperty(property);

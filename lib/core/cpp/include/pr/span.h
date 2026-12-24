@@ -10,6 +10,9 @@ PR_ASSUME_NONNULL_BEGIN
 
 namespace pr {
 
+// The index that a search of a span or an array returns when no element equals the value (Span::find).
+constexpr uint32_t kArrayMissing = 0xffffffffu;
+
 // A pointer and a count of the elements that follow it. A span owns nothing, and is valid while its elements are. A
 // span of `const T` reads them, and a span of `T` may change them. An array converts to a span implicitly, so that a
 // function that reads a list takes a span and its caller passes a local array, and so does a span of `T` to a span of
@@ -57,6 +60,23 @@ struct Span {
     constexpr Span from(uint32_t start) const {
         PR_ASSERT(start <= used);
         return Span(elements + start, used - start);
+    }
+
+    // Returns the index of the first element equal to `value`, or kArrayMissing if there is none. The value may be of
+    // another type that compares with the elements, as a pointer to const does with pointers.
+    template <typename Value>
+    constexpr uint32_t find(const Value& value) const {
+        for (uint32_t i = 0; i < used; ++i) {
+            if (elements[i] == value)
+                return i;
+        }
+        return kArrayMissing;
+    }
+
+    // Returns true if an element equals `value`.
+    template <typename Value>
+    constexpr bool contains(const Value& value) const {
+        return find(value) != kArrayMissing;
     }
 
     friend constexpr bool operator==(Span a, Span b) {

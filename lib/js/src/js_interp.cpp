@@ -817,7 +817,7 @@ bool keysIterator(JsRealm* realm, JsObject* PR_NULLABLE object, JsObject** out) 
             JsKey key = keys.data[i];
             if (!key.isIndex && jsNameIsSymbol(key.value))
                 continue;
-            if (seen.find(jsKeyTableKey(key)) != kArrayMissing)
+            if (seen.contains(jsKeyTableKey(key)))
                 continue;
             ok = jsCheckInterrupt(realm);
             JsDescriptor descriptor = {};

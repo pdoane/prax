@@ -1455,7 +1455,7 @@ void prJsCollectionAssign(PrJsObject* collection, const PrJsValue* PR_NULLABLE k
     }
     for (JsEntry* entry = jsCollectionFirst(internal); entry != nullptr;) {
         JsEntry* next = jsEntryLive(entry->next);
-        if (kept.find(uintptr_t(entry)) == kArrayMissing)
+        if (!kept.contains(uintptr_t(entry)))
             jsCollectionDelete(internal, entry->key);
         entry = next;
     }
@@ -1532,7 +1532,7 @@ void prJsSlotSet(PrJsHeap* heap, PrJsSlot* slot, PrJsValue value) {
 }
 
 bool prJsHeapOpaqueRootIsLive(const PrJsHeap* heap, const void* root) {
-    return heap->liveRoots.find(uintptr_t(root)) != kArrayMissing;
+    return heap->liveRoots.contains(uintptr_t(root));
 }
 
 void prJsRealmSetPrototype(PrJsRealm* realm, const PrJsHostClass* hostClass, PrJsObject* prototype) {
@@ -1565,7 +1565,7 @@ void prJsRealmSetGlobalHandle(PrJsRealm* realm, const PrJsHostClass* hostClass, 
         PR_ASSERT(*slot == nullptr);
         *slot = global;
     } else {
-        PR_ASSERT(heap->wrappers.find(uintptr_t(handle)) == kArrayMissing);
+        PR_ASSERT(!heap->wrappers.contains(uintptr_t(handle)));
         *heap->wrappers.findOrInsert(uintptr_t(handle), 0) = heap->wrapperCells.count;
     }
     heap->wrapperCells.push(global);

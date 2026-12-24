@@ -43,7 +43,7 @@ void cssHighlightRelease(PrCssHighlight* PR_NULLABLE highlight) {
 }
 
 void cssHighlightAdd(PrCssHighlight* highlight, PrDomRange* range) {
-    if (highlight->ranges.find(range) != kArrayMissing)
+    if (highlight->ranges.contains(range))
         return;
     domRangeRetain(range);
     highlight->ranges.push(range);

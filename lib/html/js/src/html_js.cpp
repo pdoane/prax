@@ -429,7 +429,7 @@ void checkpoint(HtmlJsEngine* engine) {
         PrDomAgent* next = nullptr;
         for (uint32_t i = 0; i < engine->agents.count && next == nullptr; ++i) {
             PrDomAgent* agent = engine->agents.data[i].agent;
-            if (done.find(agent) == kArrayMissing)
+            if (!done.contains(agent))
                 next = agent;
         }
         if (next == nullptr)

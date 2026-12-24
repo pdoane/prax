@@ -2222,7 +2222,7 @@ void prLayoutNodeSetContent(PrLayoutTree* tree, PrLayoutNode replaced, const PrL
     prLayoutPainterRelease(r.painter);
     r.painter = painter;
     layoutTreeNoteRevision(t, painter);
-    if (painter.place != nullptr && t->placing.find(index) == kArrayMissing)
+    if (painter.place != nullptr && !t->placing.contains(index))
         t->placing.push(index);
     t->placePending = t->placePending || painter.place != nullptr;
     r.limit = image != nullptr ? content->limit : 0;
