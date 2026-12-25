@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A fonts.xml whose sans-serif family is not closed, which the system refuses. -->
+<familyset version="23">
+    <family name="sans-serif">
+        <font weight="400" style="normal">Arimo-Regular.ttf</font>
+    <family name="serif">
+        <font weight="400" style="normal">Tinos-Regular.ttf</font>
+    </family>
+</familyset>
