@@ -26,6 +26,7 @@
 #include "css/src/css_serialize.h"
 #include "dom/src/dom_flat.h"
 #include "dom/src/dom_node.h"
+#include "dom/src/dom_top_layer.h"
 
 namespace pr_impl {
 
@@ -249,6 +250,9 @@ struct KeyframeContext {
     // The target's computed custom properties, which supply the values of the var() references in keyframe values.
     const CssCustomProperties* PR_NULLABLE custom;
 
+    // Whether the target's base style is rendered in the top layer, which the style that revert rolls back to is too.
+    bool topLayer;
+
     const CssStyleContext& of(PrCssProperty property) const {
         return property == PrCssProperty_FontSize ? fontSize : property == PrCssProperty_LineHeight ? lineHeight : own;
     }
@@ -272,6 +276,7 @@ KeyframeContext keyframeContext(const CssComputedStyle* base, const CssAnimateCo
         .animation = c,
         .reverted = nullptr,
         .custom = base->custom,
+        .topLayer = (base->flags & CssStyleFlag_TopLayer) != 0,
     };
     contexts.lineHeight.font = cssFontBases(cssStyleFontSize(base), context.font.lh);
     contexts.own.font = cssStyleFontBases(base);
@@ -299,6 +304,9 @@ const CssComputedStyle* revertedStyle(KeyframeContext& context) {
             .pseudo = pseudoOf(context.target),
             .userAgentOnly = true,
         };
+        // The top layer's rules are the user agent's (css-position-4/#top-styling), which revert keeps.
+        input.inTopLayer = input.pseudo == CssPseudo_None && domInTopLayer(input.element);
+        input.topLayer = context.topLayer;
         context.reverted = cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, input);
     }
     return context.reverted;
@@ -821,6 +829,50 @@ const CssDeclarationBlock* PR_NULLABLE declareCascadeValues(const RawArray<CssAn
         any = true;
     }
     return any ? block : nullptr;
+}
+
+// Returns true if the effect is a transition of overlay. The user agent's important rules decide overlay, which only a
+// transition overrides (css-position-4/#overlay).
+bool transitionsOverlay(const PrCssKeyframeEffect* effect) {
+    const PrCssAnimation* animation = effect->animation;
+    if (animation == nullptr || animation->kind != PrCssAnimationKind_Transition || animation->owner == nullptr)
+        return false;
+    for (const CssAnimateKeyframe& frame : effect->frames) {
+        if (frame.property == PrCssProperty_Overlay)
+            return true;
+    }
+    return false;
+}
+
+// Returns the overlay that the effects of `stack` give the target over the overlay of its base style `base`, as
+// cssAnimateApply gives it: that of the last transition of overlay, over the base.
+PrCssKeyword animatedOverlay(const PrCssPresentation* presentation, const RawArray<PrCssKeyframeEffect*>& stack,
+        const CssComputedStyle* base) {
+    CssValueRun under = cssComputedValue(base, PrCssProperty_Overlay);
+    // The overlay is a keyword, whose interpolation reads no color.
+    CssInterpolationContext interpolation = cssStyleInterpolationContext(base, kCssDefaultColorEnvironment);
+    CssValuePool given{};
+    CssValueRun overlay = under;
+    for (const PrCssKeyframeEffect* effect : stack) {
+        const PrCssAnimation* animation = effect->animation;
+        if (!transitionsOverlay(effect) || !effect->computed || animation->replaceState == PrCssReplaceState_Removed ||
+                (animation->composited && presentation->compositing))
+            continue;
+        PrLayoutComputedTiming timing = cssAnimationComputedTiming(animation);
+        if (prF64IsNan(timing.progress))
+            continue;
+        CssValuePool next{};
+        if (addEffectValue(&next, effect, PrCssProperty_Overlay, timing, under, under, interpolation)) {
+            cssValuePoolReset(&given);
+            given = next;
+            overlay = cssValuePoolRun(&given, CssValueSpan{0, given.values.count});
+        } else {
+            cssValuePoolReset(&next);
+        }
+    }
+    PrCssKeyword keyword = cssValueRunFirstKeyword(overlay);
+    cssValuePoolReset(&given);
+    return keyword;
 }
 
 // Returns true if a compositor can run an animation of the target's opacity or transform, which it shows on the
@@ -2208,7 +2260,7 @@ void cssAnimateRestyled(PrCssPresentation* presentation, const PrDomNode* target
 }
 
 const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const PrDomNode* target,
-        const CssComputedStyle* base, const CssCascadeInput& input, const CssAnimateContext& context) {
+        const CssComputedStyle* base, const CssCascadeInput& input, bool layered, const CssAnimateContext& context) {
     CssAnimations& a = animationsOf(presentation);
     uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
     RawArray<PrCssKeyframeEffect*> stack;
@@ -2242,6 +2294,10 @@ const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const
             }
         }
     }
+    // The element is rendered in the top layer while its overlay, as its effects leave it, is auto.
+    bool topLayer = input.topLayer;
+    if (layered)
+        topLayer = animatedOverlay(presentation, stack, base) == PrCssKeyword_Auto;
     // The values of the properties that the cascade reads are declarations of the animation and the transition origins,
     // which it reads as it reads any other.
     collectCascadeValues(presentation, a, stack, base, a.cascadeValues, a.cascadePool);
@@ -2250,12 +2306,12 @@ const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const
     // reference that the caller holds. A style that no animation of a custom property decides is kept with what it
     // computed from, and the same inputs give it again.
     auto cascade = [&]() -> const CssComputedStyle* {
-        if (a.custom.count == 0 && a.cascadeValues.count == 0) {
+        if (a.custom.count == 0 && topLayer == input.topLayer && a.cascadeValues.count == 0) {
             cssComputedStyleRetain(base);
             return base;
         }
         bool keeps = a.custom.count == 0 && kept != nullptr;
-        if (keeps && kept->cascaded != nullptr && kept->cascadedFrom == base &&
+        if (keeps && kept->cascaded != nullptr && kept->cascadedFrom == base && kept->cascadedTopLayer == topLayer &&
                 sameCascadeValues(kept->cascadeValues, kept->cascadePool, a.cascadeValues, a.cascadePool)) {
             cssComputedStyleRetain(kept->cascaded);
             return kept->cascaded;
@@ -2268,6 +2324,7 @@ const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const
         animated.customAnimationCount = a.custom.count;
         animated.animations = declareCascadeValues(a.cascadeValues, a.cascadePool, false, &a.animationDeclarations);
         animated.transitions = declareCascadeValues(a.cascadeValues, a.cascadePool, true, &a.transitionDeclarations);
+        animated.topLayer = topLayer;
         PrCssPresentation* r = presentation;
         const CssComputedStyle* style =
             cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, animated);
@@ -2276,6 +2333,7 @@ const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const
             if (keeps) {
                 kept->cascadedFrom = base;
                 cssComputedStyleRetain(base);
+                kept->cascadedTopLayer = topLayer;
                 for (const CssAnimatedCascadeValue& value : a.cascadeValues) {
                     CssAnimatedCascadeValue copy = value;
                     copy.value = cssValuePoolAddRun(&kept->cascadePool, cssValuePoolRun(&a.cascadePool, value.value));
@@ -2349,7 +2407,8 @@ const CssComputedStyle* cssAnimateCascade(PrCssPresentation* presentation, const
     return style;
 }
 
-bool cssAnimateInvolvesCascade(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base) {
+bool cssAnimateInvolvesCascade(PrCssPresentation* presentation, const PrDomNode* target, const CssComputedStyle* base,
+        bool layered) {
     CssAnimations& a = animationsOf(presentation);
     uint32_t at = cssAnimatedTarget(a, originOf(target), pseudoOf(target));
     if (at == kHashMissing)
@@ -2357,7 +2416,8 @@ bool cssAnimateInvolvesCascade(PrCssPresentation* presentation, const PrDomNode*
     CssAnimatedTarget& kept = a.targets.data[at];
     for (uint32_t i = 0; i < kept.effects.count; ++i) {
         const PrCssKeyframeEffect* effect = kept.effects.data[i];
-        if (effect->customProperties.count != 0 || effect->substitutes || animatesRead(effect) || readsOtherFont(effect, base))
+        if (effect->customProperties.count != 0 || effect->substitutes || animatesRead(effect) ||
+                (layered && transitionsOverlay(effect)) || readsOtherFont(effect, base))
             return true;
     }
     cssAnimatedTargetForget(&kept);

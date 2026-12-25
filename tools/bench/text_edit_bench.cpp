@@ -139,8 +139,8 @@ void measureMotion(const std::string& document, uint32_t lines, bool& first) {
     record.groups[PrLayoutGroup_Font] = prLayoutFontStyleIntern(tree, &fontStyle);
     PrLayoutNode root = prLayoutNodeCreateElement(tree, kPrLayoutNodeNone, prLayoutStyleIntern(tree, &record));
     PrLayoutNode text = prLayoutNodeCreateText(tree, root, document);
-    PrLayoutRoot viewport{root, prLayoutVecFromPx(PrVec2{800, 600})};
-    prLayoutTreeLayout(tree, &viewport, 1);
+    PrLayoutViewport viewport{.root = root, .extent = prLayoutVecFromPx(PrVec2{800, 600})};
+    prLayoutTreeLayout(tree, &viewport, nullptr, 0);
     PrTextEditSelection caret{.anchor = uint32_t(document.size() / 2), .caret = uint32_t(document.size() / 2)};
     // A press makes its own geometry, whose answers last only as long as it does.
     auto report = [&](const char* label, PrTextMotion motion) {

@@ -2024,10 +2024,12 @@ void interpolate(CssValuePool* out, PrCssProperty property, CssValueRun from, Cs
             return;
         }
     }
-    // Display between none and another value is the other value, and content-visibility between hidden and another
-    // value is the other value (css-display-4/#display-animation, css-contain-2/#content-visibility-animation).
-    if (property == PrCssProperty_Display || property == PrCssProperty_ContentVisibility) {
-        PrCssKeyword hidden = property == PrCssProperty_Display ? PrCssKeyword_None : PrCssKeyword_Hidden;
+    // Display between none and another value is the other value, content-visibility between hidden and another value is
+    // the other value, and so is overlay between none and auto (css-display-4/#display-animation,
+    // css-contain-2/#content-visibility-animation, css-position-4/#overlay).
+    if (property == PrCssProperty_Display || property == PrCssProperty_ContentVisibility ||
+            property == PrCssProperty_Overlay) {
+        PrCssKeyword hidden = property == PrCssProperty_ContentVisibility ? PrCssKeyword_Hidden : PrCssKeyword_None;
         bool fromHidden = from.count == 1 && cssValueIsKeyword(from.values, hidden);
         bool toHidden = to.count == 1 && cssValueIsKeyword(to.values, hidden);
         if (fromHidden != toHidden && progress > 0 && progress < 1) {

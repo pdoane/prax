@@ -53,6 +53,9 @@ constexpr char kHtmlStyle[] = "@namespace \"http://www.w3.org/1999/xhtml\";\n"
     " height: fit-content; margin: auto; border: solid; padding: 1em; background-color: Canvas; color: CanvasText; }\n"
     "dialog:modal { position: fixed; overflow: auto; inset-block: 0; max-width: calc(100% - 6px - 2em);"
     " max-height: calc(100% - 6px - 2em); }\n"
+    // css-ui-4/#inertness asks the HTML sheet to make a modal dialog interactive, as what blocks the rest of its
+    // document, whatever it inherits.
+    "dialog:modal { interactivity: auto; }\n"
     "dialog::backdrop { background: rgba(0, 0, 0, 0.1); }\n"
     "[popover]:not(:popover-open):not(dialog[open]) { display: none; }\n"
     "dialog:popover-open { display: block; }\n"

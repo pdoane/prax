@@ -1201,8 +1201,16 @@ void drawRoots(LayoutTree* tree) {
 } // namespace
 
 bool layoutSceneIsCurrent(const LayoutTree* tree) {
-    // Nothing a scene reads changed since the last one: its layout, its recordings and its effects.
-    return tree->scene != nullptr && tree->pendingPaint == 0 && tree->sceneFragment == tree->fragment;
+    // Nothing a scene reads changed since the last one: its layout, its recordings and its effects, and the top layer
+    // that it shows, which a layout may change while the root keeps its fragment.
+    if (tree->scene == nullptr || tree->pendingPaint != 0 || tree->sceneFragment != tree->fragment ||
+            tree->sceneTopLayer.count != tree->topLayer.count)
+        return false;
+    for (uint32_t i = 0; i < tree->topLayer.count; ++i) {
+        if (tree->sceneTopLayer.data[i] != tree->topLayer.data[i].fragment)
+            return false;
+    }
+    return true;
 }
 
 const PrLayoutScene* layoutScene(LayoutTree* tree) {
@@ -1304,6 +1312,17 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
         });
         addLayer(tree, scene, root.fragment->node, root.fragment,
             LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone, kLayoutPieceNone}, root.offset, true, kPaintScrollNone, 0, 0, 0);
+        // Each box of the top layer is a layer of its own after the root's, in the viewport's content, or in the
+        // viewport if the viewport does not scroll it (layoutRootScrolls). None of the root's effects applies to it.
+        for (const LayoutTopLayerBox& box : tree->topLayer) {
+            if (box.fragment == nullptr || box.fragment->childCount == 0)
+                continue;
+            const LayoutChild& top = box.fragment->children[0];
+            uint32_t placement = layoutRootScrolls(tree, box.node) ? 0 : kPaintScrollNone;
+            addLayer(tree, scene, top.fragment->node, top.fragment,
+                LayoutPieceAt{kLayoutPieceNone, kLayoutPieceNone, kLayoutPieceNone}, top.offset, false,
+                kPaintScrollNone, placement, 0, 0);
+        }
         for (uint32_t i = 0; tree->pagination.box != nullptr && i < tree->pages.count; ++i)
             scene->pages.push(LayoutScenePage{.box = tree->pages.data[i].box, .offset = tree->pages.data[i].offset});
     }
@@ -1312,6 +1331,9 @@ const PrLayoutScene* layoutScene(LayoutTree* tree) {
     prLayoutSceneRetain(scene);
     tree->scene = scene;
     tree->sceneFragment = tree->fragment;
+    tree->sceneTopLayer.clear();
+    for (const LayoutTopLayerBox& box : tree->topLayer)
+        tree->sceneTopLayer.push(box.fragment);
     return scene;
 }
 
@@ -1364,6 +1386,10 @@ void layoutScenePlay(const LayoutScene* scene, PrDrawList* list, const PrLayoutS
         player.closeTo(0);
         if (page)
             prDrawListPopGroup(list);
+        // The top layer plays over the page group and the canvas, in its order.
+        for (uint32_t i = scene->layers.data[0].end; i < scene->layers.count; i = scene->layers.data[i].end)
+            player.layer(i);
+        player.closeTo(0);
         player.reset();
     };
     if (scene->pages.count == 0 || content) {
@@ -1557,7 +1583,8 @@ LayoutScrollHit layoutSceneScrollAt(const LayoutScene* scene, PrLayoutVec point,
         .covered = false,
         .frames = Frames{scene, {}, {}},
     };
-    finder.layer(0, point);
+    for (uint32_t i = 0; i < scene->layers.count; i = scene->layers.data[i].end)
+        finder.layer(i, point);
     finder.frames.reset();
     return LayoutScrollHit{
         scrollerOf(scene, finder.found), finder.slot, finder.slotPoint, finder.blocks,

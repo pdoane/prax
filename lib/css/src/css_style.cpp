@@ -2720,6 +2720,8 @@ void cssComputedStyleRelease(const CssComputedStyle* PR_NULLABLE style) {
 }
 
 bool cssStyleIsImportant(const CssComputedStyle* style, PrCssProperty property) {
+    if (property == PrCssProperty_Overlay)
+        return true;
     const CssImportantProperties* important = style->important;
     if (important == nullptr)
         return false;

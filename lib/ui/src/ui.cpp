@@ -680,7 +680,7 @@ struct Ui {
     RawArray<UiPortalWindow*> portalWindows;
     PrLayoutStyleIndex portalRootStyle;
     PrVec2 portalExtent;
-    RawArray<PrLayoutRoot> roots;    // the roots of the round's layout
+    RawArray<PrLayoutRoot> roots;    // the portals' roots in the round's layout
     RawArray<UiSemantic> semantics;  // by slot
 };
 
@@ -2629,19 +2629,18 @@ void compactQueue(Ui* ui) {
 // portal's own viewport. Then takes each portal's extent, which places it in the next round.
 void layoutRound(Ui* ui, PrLayoutVec extent) {
     ui->roots.clear();
-    PrLayoutRoot viewport{kPrLayoutNodeNone, extent};
-    prLayoutTreeFrameRoots(ui->tree, &viewport.node, 1);
-    ui->roots.push(viewport);
+    PrLayoutViewport viewport{.root = kPrLayoutNodeNone, .extent = extent};
+    prLayoutTreeFrameRoots(ui->tree, &viewport.root, 1);
     PrLayoutVec portalExtent = prLayoutVecFromPx(ui->portalExtent);
     for (uint32_t i = 0; i < ui->portals.count; ++i) {
         const UiPortal& s = ui->portals.data[i];
         if (s.root != kPrLayoutNodeNone)
-            ui->roots.push(PrLayoutRoot{s.root, portalExtent});
+            ui->roots.push(PrLayoutRoot{.node = s.root, .extent = portalExtent});
     }
-    prLayoutTreeLayout(ui->tree, ui->roots.data, ui->roots.count);
+    prLayoutTreeLayout(ui->tree, &viewport, ui->roots.data, ui->roots.count);
     // Each portal in the overlay goes where its extent puts it, against the bounds of the main root, which the overlay
     // fills. A portal that moves is laid out again. That layout places the portal and nothing else.
-    PrRect area = prLayoutRectToPx(prLayoutNodeBounds(ui->tree, viewport.node, PrLayoutCoordinates_Viewport));
+    PrRect area = prLayoutRectToPx(prLayoutNodeBounds(ui->tree, viewport.root, PrLayoutCoordinates_Viewport));
     bool moved = false;
     for (uint32_t i = 0; i < ui->portals.count; ++i) {
         UiPortal& s = ui->portals.data[i];
@@ -2653,7 +2652,7 @@ void layoutRound(Ui* ui, PrLayoutVec extent) {
         }
     }
     if (moved)
-        prLayoutTreeLayout(ui->tree, ui->roots.data, ui->roots.count);
+        prLayoutTreeLayout(ui->tree, &viewport, ui->roots.data, ui->roots.count);
 }
 
 // Returns the extent of `node` in the tree's latest layout.

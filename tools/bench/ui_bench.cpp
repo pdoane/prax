@@ -202,9 +202,10 @@ void declare(Work* w) {
 
 // Lays out and paints the frame that the tree declared.
 void finish(Work* w, bool paint) {
-    PrLayoutRoot viewport{kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{kViewportWidth, kViewportHeight})};
-    prLayoutTreeFrameRoots(w->tree, &viewport.node, 1);
-    prLayoutTreeLayout(w->tree, &viewport, 1);
+    PrLayoutVec extent = prLayoutVecFromPx(PrVec2{kViewportWidth, kViewportHeight});
+    PrLayoutViewport viewport{.root = kPrLayoutNodeNone, .extent = extent};
+    prLayoutTreeFrameRoots(w->tree, &viewport.root, 1);
+    prLayoutTreeLayout(w->tree, &viewport, nullptr, 0);
     if (paint) {
         prLayoutSceneRelease(w->scene);
         w->scene = prLayoutTreeScene(w->tree);

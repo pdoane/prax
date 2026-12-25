@@ -121,8 +121,8 @@ bool layoutEllipsisShows(const LayoutTree* tree, LayoutNodeIndex block);
 // Returns true if the box `fragment` paints whole, from its stacking context's list (layoutPaintsWholeAs).
 bool layoutFragmentPaintsWhole(const LayoutTree* tree, const LayoutFragment* fragment);
 
-// Returns the box style of the element that `fragment` is a box fragment of, or null. The root's fragment returns null,
-// because the root's overflow is the viewport's.
+// Returns the box style of the element that `fragment` is a box fragment of, or null. The fragment of a document's root
+// returns null, because its overflow is its viewport's (layoutIsDocumentRoot).
 const PrLayoutBoxStyle* PR_NULLABLE layoutOverflowBox(const LayoutTree* tree, const LayoutFragment* fragment);
 
 // Returns the axes in which the box `fragment` clips its content (layoutClips).
@@ -1344,15 +1344,37 @@ struct LayoutWalk {
         containers.push(LayoutWalkContainer{LayoutContainerAt{kLayoutContainerViewport, 0}, scroll});
         whole(root.fragment, root.offset - scroll, true);
     }
+
+    // Visits a box of the top layer whose fragment of the viewport is `fragment`, in the viewport's content, scrolled
+    // as the visitor says, or in the viewport itself if the box is fixed (layoutRootScrolls). Its list holds the boxes
+    // out of flow that its viewport holds.
+    void topLayer(const LayoutFragment* fragment) {
+        if (fragment->childCount == 0)
+            return;
+        const LayoutChild& box = fragment->children[0];
+        PrLayoutVec scroll = kLayoutVecZero;
+        if (layoutRootScrolls(tree, box.fragment->node)) {
+            scroll = visitor.scrollViewport(layoutViewportScroll(tree, tree->fragment));
+            containers.push(LayoutWalkContainer{LayoutContainerAt{kLayoutContainerViewport, 0}, scroll});
+        }
+        whole(box.fragment, box.offset - scroll, false);
+    }
 };
 
-// Visits the tree's last layout with `visitor`, from the viewport.
+// Visits the tree's last layout with `visitor`, from the viewport: the root, then each box of the top layer over it, in
+// its order.
 template <typename Visitor>
 void layoutWalk(const LayoutTree* tree, Visitor& visitor) {
     if (tree->fragment == nullptr)
         return;
     LayoutWalk<Visitor> w{.tree = tree, .styles = tree->styles, .visitor = visitor};
     w.viewport(tree->fragment);
+    for (const LayoutTopLayerBox& box : tree->topLayer) {
+        if (box.fragment == nullptr)
+            continue;
+        w.release();
+        w.topLayer(box.fragment);
+    }
     w.release();
 }
 

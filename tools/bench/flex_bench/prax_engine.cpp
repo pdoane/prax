@@ -152,8 +152,9 @@ public:
     }
 
     void layout(float width, float height) override {
-        PrLayoutRoot viewport{root_, PrLayoutVec{prLayoutUnitFromPx(width), prLayoutUnitFromPx(height)}};
-        prLayoutTreeLayout(tree_, &viewport, 1);
+        PrLayoutVec extent{prLayoutUnitFromPx(width), prLayoutUnitFromPx(height)};
+        PrLayoutViewport viewport{.root = root_, .extent = extent};
+        prLayoutTreeLayout(tree_, &viewport, nullptr, 0);
     }
 
     void startCounting() override {}

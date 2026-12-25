@@ -28,6 +28,7 @@
 #include "dom/src/dom_select.h"
 #include "dom/src/dom_selection.h"
 #include "dom/src/dom_slot.h"
+#include "dom/src/dom_top_layer.h"
 #include "dom/src/dom_traversal.h"
 #include "dom/src/dom_use.h"
 
@@ -304,6 +305,10 @@ void releaseNode(PrDomNode* node) {
             if (element->state != nullptr || element->document->formAttributed.count != 0)
                 domControlDestroy(element);
             if (element->state != nullptr) {
+                domTakeRememberedFocus(element);
+                for (PrDomElement* subject : element->state->rememberedBy)
+                    subject->state->previouslyFocused = nullptr;
+                element->state->rememberedBy.reset();
                 if (element->state->forgetEmbedded != nullptr)
                     element->state->forgetEmbedded(element->state->embedded);
                 domCustomDestroy(element->state->custom);
@@ -1140,6 +1145,7 @@ bool hasConnectionSteps(const PrDomElement* element) {
     const PrDomDocument* document = element->document;
     if (element->state != nullptr || document->focused == element || document->hovered == element ||
             document->active == element || document->target == element ||
+            (document->topLayer.count != 0 && domTopLayerContains(element)) ||
             element->customState == PrDomCustomElementState_Undefined ||
             element->customState == PrDomCustomElementState_Custom || hasAutofocus(element))
         return true;
@@ -1175,12 +1181,14 @@ void runConnectionSteps(RawArray<PrDomElement* PR_NONNULL>* stepped,
             domNodeRetain(element);
             scripts->push(element);
         }
-        // html/#the-dialog-element: a removed dialog is no longer modal. The focus moves from a removed element to the
-        // viewport (html/#html-element-removing-steps). A removed element is no longer designated or activated.
+        // html/#the-dialog-element: a removed dialog is no longer modal. A removed element leaves the top layer at
+        // once, and the focus moves from it to the viewport (html/#html-element-removing-steps). A removed element is
+        // no longer designated or activated.
         if (element->state != nullptr && !domIsConnected(element))
             element->state->modal = false;
         PrDomDocument* document = element->document;
         if (!domIsConnected(element)) {
+            domTopLayerRemoveImmediately(element);
             document->focused = document->focused == element ? nullptr : document->focused;
             document->hovered = document->hovered == element ? nullptr : document->hovered;
             document->active = document->active == element ? nullptr : document->active;
@@ -1615,6 +1623,8 @@ void destroyDocument(PrDomDocument* document) {
     // A hold is a reference, so none remains.
     document->holds.reset();
     document->autofocusCandidates.reset();
+    document->topLayer.reset();
+    document->topLayerRemovals.reset();
     domNotifyDocumentDestroyed(document);
     domListenersDestroy(document->listeners);
     PrDomNode* node = document->first;
@@ -2120,6 +2130,23 @@ DomElementState* domElementState(PrDomElement* element) {
         element->state->imageUrl = prRawStringNull();
     }
     return element->state;
+}
+
+void domRememberFocus(PrDomElement* subject, PrDomElement* PR_NULLABLE element) {
+    domTakeRememberedFocus(subject);
+    if (element == nullptr)
+        return;
+    domElementState(subject)->previouslyFocused = element;
+    domElementState(element)->rememberedBy.push(subject);
+}
+
+PrDomElement* PR_NULLABLE domTakeRememberedFocus(PrDomElement* subject) {
+    PrDomElement* element = subject->state != nullptr ? subject->state->previouslyFocused : nullptr;
+    if (element == nullptr)
+        return nullptr;
+    subject->state->previouslyFocused = nullptr;
+    element->state->rememberedBy.removeFirst(subject);
+    return element;
 }
 
 void domTreeChanged(PrDomDocument* document) {

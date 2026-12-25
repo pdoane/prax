@@ -90,6 +90,11 @@ void htmlFocusFlushAutofocus(PrDomDocument* top);
 // from then on. The dialog focusing steps end it (html/#dialog-focusing-steps).
 void htmlFocusEndAutofocus(PrDomDocument* document);
 
+// Runs the dialog focusing steps for `dialog` (html/#dialog-focusing-steps), which a dialog that shows runs: unless the
+// dialog is inert, focuses the dialog if it has the autofocus attribute, or else its focus delegate, or else the dialog
+// itself, and ends the autofocus of its top-level document.
+void htmlFocusDialog(PrDomElement* dialog);
+
 // Records a key pressed in the document. The focused element shows its focus from then on. A modifier key alone is not
 // recorded.
 void htmlFocusKey(PrDomDocument* document);
@@ -99,6 +104,11 @@ void htmlFocusKey(PrDomDocument* document);
 // order, and leaves them for the documents around them. Returns false if no area follows in `direction`, and then moves
 // the focus to the viewport, so that the next navigation starts again at the first or last area.
 bool htmlFocusNavigate(PrDomDocument* document, HtmlFocusDirection direction);
+
+// Returns the focused element (html/#focused): the DOM anchor of the currently focused area of the top-level
+// traversable around `document` (html/#currently-focused-area-of-a-top-level-traversable), through the iframes that
+// hold the focus, or null if that area is a document's viewport.
+PrDomElement* PR_NULLABLE htmlFocusedElement(PrDomDocument* document);
 
 // Returns the element that key input goes to: the focused element of the document's focused iframe, through each nested
 // one, or else the document's focused element, or else its body or its document element (uievents/#event-type-keydown).

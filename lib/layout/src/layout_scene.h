@@ -38,7 +38,7 @@ typedef uint32_t SceneLayerIndex;
 struct LayoutSceneLayer {
     PrLayoutNode node;
     SceneLayerIndex end;            // past the last layer of its subtree
-    SceneLayerIndex parent;         // the layer it is in, or kPaintScrollNone for the root's
+    SceneLayerIndex parent;         // the layer it is in, or kPaintScrollNone for the root's and a top layer box's
     uint32_t segmentsBefore;
     uint32_t order;                 // its order among the layers and slots that its parent's recording names
     uint32_t placement;             // the container it is in, or kPaintScrollNone for none, past the viewport
@@ -175,10 +175,11 @@ struct LayoutScenePage {
     PrLayoutVec offset;
 };
 
-// A scene. The viewport's scroll is its first scroll container, which holds the root's layer.
+// A scene. The viewport's scroll is its first scroll container, which holds the root's layer. The layers of the boxes
+// of the top layer follow the root's subtree, each in the viewport's scroll or past the viewport (prLayoutTreeLayout).
 struct LayoutScene {
     mutable Atomic<uint32_t> references; // changes behind const, as an immutable scene's holders come and go
-    RawArray<LayoutSceneLayer> layers;   // the root's first, each layer before its subtree
+    RawArray<LayoutSceneLayer> layers;   // the root's first, each layer before its subtree, then the top layer's
     RawArray<LayoutSceneTransform> transforms;
     RawArray<LayoutResolvedEffects> effects; // the resolved clip paths, masks, filters and blending of layers
     RawArray<LayoutSceneContainer> scrolls;

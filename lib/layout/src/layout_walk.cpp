@@ -167,7 +167,7 @@ bool layoutFragmentPaintsWhole(const LayoutTree* tree, const LayoutFragment* fra
 }
 
 const PrLayoutBoxStyle* PR_NULLABLE layoutOverflowBox(const LayoutTree* tree, const LayoutFragment* fragment) {
-    if (fragment->node == kPrLayoutNodeNone || layoutTreeNode(tree, fragment->node).parent == kPrLayoutNodeNone ||
+    if (fragment->node == kPrLayoutNodeNone || layoutIsDocumentRoot(tree, fragment->node) ||
             fragment->kind != LayoutFragmentKind_Box)
         return nullptr;
     return &layoutBoxStyle(tree->styles, layoutTreeNode(tree, fragment->node).style);

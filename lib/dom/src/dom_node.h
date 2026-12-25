@@ -32,7 +32,7 @@ PR_SIZE_AUDIT(DomText, 128);
 PR_SIZE_AUDIT(DomComment, 128);
 PR_SIZE_AUDIT(DomProcessingInstruction, 160);
 PR_SIZE_AUDIT(DomDocumentType, 192);
-PR_SIZE_AUDIT(DomDocument, 672);
+PR_SIZE_AUDIT(DomDocument, 704);
 
 // Returns the fragment that a template element holds (html/#the-template-element), or null for any other element.
 inline PrDomNode* PR_NULLABLE domElementContents(const PrDomElement* element) {
@@ -212,6 +212,14 @@ void domScriptParserCreated(PrDomElement* element, bool fragment);
 
 // Returns the state that only some elements have, creating it on first use.
 DomElementState* domElementState(PrDomElement* element);
+
+// Makes `subject` remember `element`, or nothing, as the element that was focused before it showed
+// (html/#previously-focused-element). The memory keeps neither element alive: freeing either forgets it, as no script
+// could focus a freed element. It holds across moves, which a reference that disconnecting cleared would not.
+void domRememberFocus(PrDomElement* subject, PrDomElement* PR_NULLABLE element);
+
+// Returns the element that `subject` remembers as previously focused, or null, and forgets it.
+PrDomElement* PR_NULLABLE domTakeRememberedFocus(PrDomElement* subject);
 
 // Gives the document a tree version that no document has had (PrDomDocument::treeVersion), as a change to its tree, or
 // a node's move into or out of it, makes the caches of its collections stale.

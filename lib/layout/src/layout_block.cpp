@@ -1816,68 +1816,95 @@ LayoutMeasurement measure(LayoutState& state, LayoutNodeIndex node, const Layout
 // ---------------------------------------------------------------------------------------------------------------------
 // The initial containing block and pages
 
-// Lays out the root in a viewport of `extent` with `scrollbars`, which take room at `gutters` of the viewport, and
-// returns a fragment of the viewport that holds it (viewportOf).
-LayoutFragment* viewportPass(LayoutState& state, uint32_t root, PrLayoutVec extent, PrLayoutScrollFlags scrollbars,
-        LayoutSideFlags gutters) {
-    // The root is a block box whatever its display (css-display-4/#root). It is laid out in the initial containing
-    // block, whose writing mode is the root's (css-writing-modes-4/#principal-flow). The initial containing block, and
-    // the viewport that fixed boxes are laid out in, are the scrollport, which the room for the scrollbars leaves out.
-    LayoutMode mode = layoutOwnMode(state.tree, root);
-    PrLayoutRect port = layoutGuttersInset(layoutRectAt(kLayoutVecZero, extent), gutters,
-        layoutScrollbarRoom(state.tree, layoutBoxStyle(state.styles, layoutTreeNode(state.tree, root).style)));
+// Lays out the root in a viewport of `extent` whose scrollport, the initial containing block, is `port` in the writing
+// mode `mode`, with `scrollbars`, which take room at `gutters` of the viewport, and returns a fragment of the viewport
+// that holds it (viewportOf, layoutTopLayer).
+LayoutFragment* viewportPass(LayoutState& state, uint32_t root, PrLayoutVec extent, PrLayoutRect port, LayoutMode mode,
+        PrLayoutScrollFlags scrollbars, LayoutSideFlags gutters) {
+    // The initial containing block, and the viewport that fixed boxes are laid out in, are the scrollport, which the
+    // room for the scrollbars leaves out.
     PrLayoutVec corner{port.left, port.top};
     PrLayoutVec outer = extent;
     extent = PrLayoutVec{layoutRectWidth(port), layoutRectHeight(port)};
     LayoutLogicalSize initial = layoutLogicalSize(mode, extent);
-    LayoutSpace space{
-        .mode = mode,
-        .available = initial.inlineSize,
-        .percentInline = initial.inlineSize,
-        .percentBlock = initial.blockSize,
-        .containing = initial,
-        .blockLimit = layoutUnit(-1),
-        .fallback = extent,
-    };
-    LayoutResult result = layoutBlock(state, root, space);
     const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(state.tree, root).style);
-    LayoutLogicalSize size = layoutLogicalSize(mode, result.fragment->extent);
-    LayoutLogicalOffset offset{result.marginInlineStart, layoutStrutSize(result.start)};
-    // A root that floats shrinks to fit, and goes to its own side of the initial containing block
-    // (CSS2/#float-position).
-    if (box.floating != PrLayoutFloat_None && box.display != PrLayoutDisplay_None) {
-        PrLayoutFloat floating = box.floating;
-        bool ltr = mode.direction == PrTextDirection_Ltr;
-        bool end = floating == PrLayoutFloat_InlineEnd || (floating == PrLayoutFloat_Right && ltr) ||
-            (floating == PrLayoutFloat_Left && !ltr);
-        if (end) {
-            LayoutEdges e = layoutEdgesFromBox(state.styles, layoutLogicalBox(box, mode), initial.inlineSize);
-            offset.inlineOffset = initial.inlineSize - size.inlineSize - e.margin[LayoutSide_InlineEnd];
+    const LayoutFragment* fragment = nullptr;
+    PrLayoutVec at{};
+    // What the viewport scrolls through besides what the root reaches: the margin box of a root in flow, from the
+    // origin of the principal writing mode, or the border box of a box out of flow.
+    PrLayoutRect reach{};
+    if (layoutIsOutOfFlow(state.tree, root)) {
+        // A box of the top layer is placed by its insets in the initial containing block, from a static position at its
+        // start corner (css-position-4/#top-styling).
+        LayoutPending pending{
+            .node = root,
+            .at = kLayoutVecZero,
+            .edges = layoutStaticEdges(mode),
+            .inLines = false,
+            .fixed = box.position == PrLayoutPosition_Fixed,
+            .running = false,
+        };
+        pending.at = PrLayoutVec{
+            (pending.edges & LayoutStaticEdge_Right) != 0 ? extent.x : kLayoutUnitZero,
+            (pending.edges & LayoutStaticEdge_Bottom) != 0 ? extent.y : kLayoutUnitZero,
+        };
+        LayoutChild placed = layoutAbsolute(state, pending,
+            LayoutAbsoluteBlock{.rect = layoutRectAt(kLayoutVecZero, extent), .mode = mode, .fallback = extent});
+        fragment = placed.fragment;
+        at = placed.offset;
+        reach = layoutRectAt(at, fragment->extent);
+    } else {
+        // The root is a block box whatever its display (css-display-4/#root), laid out in the initial containing block.
+        LayoutSpace space{
+            .mode = mode,
+            .available = initial.inlineSize,
+            .percentInline = initial.inlineSize,
+            .percentBlock = initial.blockSize,
+            .containing = initial,
+            .blockLimit = layoutUnit(-1),
+            .fallback = extent,
+        };
+        LayoutResult result = layoutBlock(state, root, space);
+        fragment = result.fragment;
+        LayoutLogicalSize size = layoutLogicalSize(mode, fragment->extent);
+        LayoutLogicalOffset offset{result.marginInlineStart, layoutStrutSize(result.start)};
+        // A root that floats shrinks to fit, and goes to its own side of the initial containing block
+        // (CSS2/#float-position).
+        if (box.floating != PrLayoutFloat_None && box.display != PrLayoutDisplay_None) {
+            PrLayoutFloat floating = box.floating;
+            bool ltr = mode.direction == PrTextDirection_Ltr;
+            bool end = floating == PrLayoutFloat_InlineEnd || (floating == PrLayoutFloat_Right && ltr) ||
+                (floating == PrLayoutFloat_Left && !ltr);
+            if (end) {
+                LayoutEdges e = layoutEdgesFromBox(state.styles, layoutLogicalBox(box, mode), initial.inlineSize);
+                offset.inlineOffset = initial.inlineSize - size.inlineSize - e.margin[LayoutSide_InlineEnd];
+            }
         }
+        at = layoutPhysicalOffset(mode, offset + layoutRelativeOffset(state.styles, box, space), size, initial);
+        // Scrolling starts from the corner of the initial containing block that is the origin of the principal writing
+        // mode.
+        LayoutLogicalSize margins{
+            offset.inlineOffset + size.inlineSize,
+            layoutStrutSize(result.start) + size.blockSize + layoutStrutSize(result.end),
+        };
+        reach = layoutRectAt(layoutPhysicalOffset(mode, kLayoutLogicalOffsetZero, margins, initial),
+            layoutPhysicalSize(mode, margins));
     }
-    PrLayoutVec at = layoutPhysicalOffset(mode, offset + layoutRelativeOffset(state.styles, box, space), size, initial);
     // Holds the boxes out of flow that no box in the root holds, after the root: absolutely positioned boxes in the
     // initial containing block, and fixed boxes in the viewport (css-position-3/#def-cb).
     RawArray<LayoutChild> held;
-    layoutViewportHold(state, result.fragment, at, extent, mode, held);
+    layoutViewportHold(state, fragment, at, extent, mode, held);
     LayoutFragment* viewport = layoutFragmentCreate(LayoutFragmentKind_Box, kPrLayoutNodeNone, 1 + held.count);
     viewport->extent = outer;
     viewport->overflow = layoutRectAt(kLayoutVecZero, extent);
     viewport->box.scrollbars = scrollbars;
     viewport->box.gutters = gutters;
-    viewport->children[0] = LayoutChild{result.fragment, at + corner};
+    viewport->children[0] = LayoutChild{fragment, at + corner};
     for (uint32_t i = 0; i < held.count; ++i)
         viewport->children[1 + i] = LayoutChild{held.data[i].fragment, held.data[i].offset + corner};
     layoutFragmentSummarize(viewport);
-    // The viewport scrolls through the margin box of the root and what the root reaches without clipping. Scrolling
-    // starts from the corner of the initial containing block that is the origin of the principal writing mode.
-    LayoutLogicalSize margins{
-        offset.inlineOffset + size.inlineSize,
-        layoutStrutSize(result.start) + size.blockSize + layoutStrutSize(result.end),
-    };
-    PrLayoutRect reach = layoutRectAt(layoutPhysicalOffset(mode, kLayoutLogicalOffsetZero, margins, initial),
-        layoutPhysicalSize(mode, margins));
-    reach = layoutRectUnion(reach, layoutRectMoved(result.fragment->overflow, at));
+    // The viewport scrolls through the root and what the root reaches without clipping.
+    reach = layoutRectUnion(reach, layoutRectMoved(fragment->overflow, at));
     // The parts of a fixed box that lie outside the viewport cannot be scrolled to.
     for (uint32_t i = 0; i < held.count; ++i) {
         const LayoutFragment* f = held.data[i].fragment;
@@ -1903,11 +1930,35 @@ LayoutFragment* viewportPass(LayoutState& state, uint32_t root, PrLayoutVec exte
     return viewport;
 }
 
-// Lays out the root in a viewport of `extent`, and returns a fragment of the viewport that holds it. The viewport takes
-// its scrollbars from the root's overflow, and its room for them from the root's scrollbar-width and scrollbar-gutter
-// (css-overflow-3/#overflow-propagation, #scrollbar-gutter-property). It settles them as a scroll container's layout
-// does (layoutContainerOf), from the scrollbars that it showed in the tree's last layout.
-LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent) {
+// Lays out each box of `topLayer` in the initial containing block that is `port` of a viewport of `extent`, in the
+// principal writing mode `mode`, writing a fragment of the viewport for each to `laid`. Adds the scrollable overflow of
+// those that are not fixed to that of `scrolled`, the viewport that scrolls through them, if there is one.
+void topLayerOf(LayoutState& state, PrLayoutVec extent, PrLayoutRect port, LayoutMode mode,
+        LayoutFragment* PR_NULLABLE scrolled, Span<const LayoutTopLayerBox> topLayer,
+        Span<const LayoutFragment* PR_NULLABLE> laid) {
+    PR_ASSERT(laid.count() == topLayer.count());
+    for (uint32_t i = 0; i < topLayer.count(); ++i) {
+        LayoutNodeIndex node = topLayer[i].node;
+        laid[i] = viewportPass(state, node, extent, port, mode, 0, 0);
+        if (scrolled != nullptr && !layoutIsFixed(state.tree, node))
+            scrolled->overflow = layoutRectUnion(scrolled->overflow, laid[i]->overflow);
+    }
+}
+
+// Releases the fragments that topLayerOf wrote.
+void releaseTopLayer(Span<const LayoutFragment* PR_NULLABLE> laid) {
+    for (const LayoutFragment* fragment : laid)
+        layoutFragmentRelease(fragment);
+}
+
+// Lays out the root, and its top layer (topLayerOf), in a viewport of `extent`, and returns a fragment of the viewport
+// that holds the root. The viewport takes its scrollbars from the overflow of both, and its room for them from the
+// root's scrollbar-width and scrollbar-gutter (css-overflow-3/#overflow-propagation, #scrollbar-gutter-property). It
+// settles them as a scroll container's layout does (layoutContainerOf), from the scrollbars that it showed in the
+// tree's last layout.
+LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent, Span<const LayoutTopLayerBox> topLayer,
+        Span<const LayoutFragment* PR_NULLABLE> laid) {
+    PR_ASSERT(root != kPrLayoutNodeNone || topLayer.count() == 0);
     if (root == kPrLayoutNodeNone) {
         LayoutFragment* viewport = layoutFragmentCreate(LayoutFragmentKind_Box, kPrLayoutNodeNone, 0);
         viewport->extent = extent;
@@ -1916,18 +1967,22 @@ LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent
     }
     LayoutTree* tree = state.tree;
     const PrLayoutBoxStyle& box = layoutBoxStyle(state.styles, layoutTreeNode(tree, root).style);
+    // The initial containing block's writing mode is the root's (css-writing-modes-4/#principal-flow).
     LayoutMode mode = layoutOwnMode(tree, root);
+    PrLayoutUnit room = layoutScrollbarRoom(tree, box);
     // Only the tree's root scrolls in the viewport. Another root is laid out alone in its containing block.
     bool scrolls = root == tree->root && !tree->viewportScrollbarsHidden;
     PrLayoutScrollFlags scrollbars = scrolls ? layoutScrollbarsShown(box, tree->viewportScrollbars) : 0;
     for (uint32_t pass = 0;; ++pass) {
         LayoutSideFlags gutters = scrolls ? layoutGutterSides(tree, box, mode, scrollbars) : 0;
-        LayoutFragment* viewport = viewportPass(state, root, extent, scrollbars, gutters);
+        PrLayoutRect port = layoutGuttersInset(layoutRectAt(kLayoutVecZero, extent), gutters, room);
+        LayoutFragment* viewport = viewportPass(state, root, extent, port, mode, scrollbars, gutters);
+        topLayerOf(state, extent, port, mode, viewport, topLayer, laid);
         if (!scrolls)
             return viewport;
         PrLayoutScrollFlags needed = scrollbars;
         if (pass != 2) {
-            PrLayoutRect port = layoutViewportPort(tree, viewport);
+            port = layoutViewportPort(tree, viewport);
             PrLayoutRect content = layoutViewportContent(tree, viewport);
             needed = layoutScrollbarsShown(box,
                 layoutOverflowing(PrLayoutVec{layoutRectWidth(port), layoutRectHeight(port)}, content));
@@ -1937,6 +1992,7 @@ LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent
             if (pass == 0 && scrollbars != fixed &&
                     layoutFitsWithoutRoom(layoutRectAt(kLayoutVecZero, viewport->extent), port, content)) {
                 layoutFragmentRelease(viewport);
+                releaseTopLayer(laid);
                 scrollbars = fixed;
                 continue;
             }
@@ -1948,6 +2004,7 @@ LayoutFragment* viewportOf(LayoutState& state, uint32_t root, PrLayoutVec extent
             return viewport;
         }
         layoutFragmentRelease(viewport);
+        releaseTopLayer(laid);
         scrollbars = needed;
     }
 }
@@ -2406,14 +2463,20 @@ void layoutEndLayout(LayoutState& state) {
 // ---------------------------------------------------------------------------------------------------------------------
 // The initial containing block
 
-const LayoutFragment* layoutViewport(LayoutState& state, uint32_t root, PrLayoutVec extent) {
+const LayoutFragment* layoutViewport(LayoutState& state, uint32_t root, PrLayoutVec extent,
+        Span<const LayoutTopLayerBox> topLayer, Span<const LayoutFragment* PR_NULLABLE> laid) {
     LayoutTree* tree = state.tree;
     if (root == kPrLayoutNodeNone || root != tree->root || tree->pagination.box == nullptr) {
         if (root == tree->root && state.reuse)
             tree->pages.clear();
-        return viewportOf(state, root, extent);
+        return viewportOf(state, root, extent, topLayer, laid);
     }
-    return pagesOf(state, root, extent);
+    // Pages lay the top layer out in the extent of their own fragment, in the root's writing mode
+    // (css-writing-modes-4/#principal-flow), and do not scroll.
+    const LayoutFragment* pages = pagesOf(state, root, extent);
+    PrLayoutRect port = layoutRectAt(kLayoutVecZero, pages->extent);
+    topLayerOf(state, pages->extent, port, layoutOwnMode(tree, root), nullptr, topLayer, laid);
+    return pages;
 }
 
 PrLayoutAlignment layoutJustifyItems(const LayoutState& state, LayoutNodeIndex node) {

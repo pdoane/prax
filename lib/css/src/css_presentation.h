@@ -196,11 +196,12 @@ struct CssCountingResume {
 
 // The pseudo-elements whose boxes the presentation generates, by index of CssPresentationEntry::pseudos, which is the
 // pseudo-element's CssPseudo less CssPseudo_Before.
-constexpr uint32_t kCssPresentationPseudos = 4;
+constexpr uint32_t kCssPresentationPseudos = 5;
 constexpr uint32_t kBeforePseudo = CssPseudo_Before - CssPseudo_Before;
 constexpr uint32_t kAfterPseudo = CssPseudo_After - CssPseudo_Before;
 constexpr uint32_t kMarkerPseudo = CssPseudo_Marker - CssPseudo_Before;
 constexpr uint32_t kFieldContentPseudo = CssPseudo_FieldContent - CssPseudo_Before;
+constexpr uint32_t kBackdropPseudo = CssPseudo_Backdrop - CssPseudo_Before;
 
 // What a typography group asks of shaping, or null for the shaper's defaults (CssPresentation::featureSets).
 struct CssPresentationFeatures {
@@ -571,6 +572,11 @@ struct CssPresentation {
     bool rulesStale;                         // the rule set is out of date, except for the rules a change restyles by
                                              // feature
     bool layoutStale;                        // an update changed styles or boxes that no layout has laid out since
+
+    // A layout's restyle of a size query container's content left an element of the top layer, or a ::backdrop, to the
+    // restyle after the layout. Their boxes are roots that the layout lays out apart from the container's, which the
+    // restyle may not make or erase while the layout runs (deferLayered).
+    bool layeredStale;
     PrLayoutVec laidOutIn;                   // the viewport that the last layout laid the tree out in
     bool paintersStale;                      // a painter of the tree may have a new revision (PrLayoutPainter)
     bool settling;                           // a rendering update settles the presentation (prCssPresentationSettle)
@@ -804,6 +810,15 @@ void cssPresentationShadowAttached(PrCssPresentation* presentation, PrDomElement
 // passive (PrLayoutWheelEvents).
 void cssPresentationWheelListenersChanged(PrCssPresentation* presentation, PrDomElement* element);
 
+// Restyles the element, whose place in its document's top layer changed: it was added, it was moved to the top, its
+// removal was requested, or it was removed (dom_top_layer.h). Its style follows whether it is in the top layer, and the
+// boxes of the top layer are laid out in its order.
+void cssPresentationTopLayerChanged(PrCssPresentation* presentation, PrDomElement* element);
+
+// Removes from the top layer each element pending removal whose presented overlay is none, or that is not rendered
+// (css-position-4/#process-top-layer-removals). An element whose overlay a transition keeps auto stays until it ends.
+void cssPresentationProcessTopLayerRemovals(PrCssPresentation* presentation);
+
 // Restyles the elements that a change to the element's states that no attribute decides can reach. Those states are
 // whether the element is defined as a custom element (:defined), and its custom states (:state()).
 void cssPresentationStatesChanged(PrCssPresentation* presentation, PrDomElement* element);
@@ -876,10 +891,11 @@ PrDomNode* PR_NULLABLE cssPresentationNodeFromLayout(const PrCssPresentation* pr
 
 // Appends the topmost `limit` nodes under `point`, in viewport coordinates as of the last layout, to `out`, topmost
 // first and each once. These are the nodes whose boxes are hit (prCssPresentationHitTest). A hit box may contribute no
-// node: a replaced element whose pointer-events is none contributes only the nodes of its content. The elements of an
-// outermost svg element's content that are hit come before the svg element, and the nodes of a foreignObject's content
-// come before the foreignObject. An element of a use element's shadow tree stands for itself. The hit test stops once
-// it has found `limit` nodes.
+// node: a replaced element whose pointer-events is none contributes only the nodes of its content, and a node that a
+// modal dialog makes inert contributes none (html/#blocked-by-a-modal-dialog). The elements of an outermost svg
+// element's content that are hit come before the svg element, and the nodes of a foreignObject's content come before
+// the foreignObject. An element of a use element's shadow tree stands for itself. The hit test stops once it has found
+// `limit` nodes.
 void cssPresentationHits(PrCssPresentation* presentation, PrLayoutVec point, uint32_t limit, RawArray<PrDomNode*>* out);
 
 // Returns the element's computed style as of the last update, or null if the presentation did not style it.
@@ -890,6 +906,10 @@ const CssComputedStyle* PR_NULLABLE cssPresentationStyle(const PrCssPresentation
 // visibility is visible, and it is not inert (css-ui-4/#inertness). The presentation first styles the document, every
 // new element included, as a synchronous query does.
 bool cssPresentationIsInteractive(PrCssPresentation* presentation, const PrDomElement* element);
+
+// Returns true if the element is inert (html/#inert, css-ui-4/#inertness): a modal dialog blocks it, or its
+// interactivity computes to inert. The presentation first styles the document, as cssPresentationIsInteractive does.
+bool cssPresentationIsInert(PrCssPresentation* presentation, const PrDomElement* element);
 
 // Returns the node of the document that the box `box` presents, or null for an anonymous box.
 const PrDomNode* PR_NULLABLE cssPresentationBoxNode(const PrCssPresentation* presentation, PrLayoutNode box);

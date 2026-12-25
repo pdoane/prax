@@ -44,6 +44,12 @@ bool hiddenOrInert(const PrDomElement* element) {
     return false;
 }
 
+// Returns true if the element is an editing host by its own contenteditable attribute (html/#editing-host).
+bool editingHost(const PrDomElement* element) {
+    DomContentEditable editable = domContentEditable(domAttributeValue(element, "contenteditable"));
+    return editable == DomContentEditable_True || editable == DomContentEditable_PlaintextOnly;
+}
+
 // Returns true if the element is focusable by its kind (html/#focusable-area), regardless of its tabindex.
 bool focusableKind(const PrDomElement* element) {
     // An SVG a element that is a hyperlink (SVG2/interact.html#Focus). A MathML a element with an href, as an HTML a
@@ -63,6 +69,9 @@ bool focusableKind(const PrDomElement* element) {
         case PrDomTag_Select:
         case PrDomTag_Textarea:
             return !domElementDisabled(element);
+        // A dialog takes the focus that its focusing steps give it when nothing within it can
+        // (html/#dialog-focusing-steps), which sequential navigation passes over (sequentiallyFocusable).
+        case PrDomTag_Dialog:
         case PrDomTag_Iframe:
             return true;
         case PrDomTag_Audio:
@@ -70,28 +79,65 @@ bool focusableKind(const PrDomElement* element) {
             return domAttribute(element, PrDomNamespace_None, "controls") != nullptr;
         case PrDomTag_Summary:
             return htmlSummaryActivates(element);
-        default: {
-            // An editing host (html/#editing-host).
-            DomContentEditable editable = domContentEditable(domAttributeValue(element, "contenteditable"));
-            return editable == DomContentEditable_True || editable == DomContentEditable_PlaintextOnly;
-        }
+        default:
+            return editingHost(element);
     }
 }
 
-// Returns the focus delegate (html/#focus-delegate) of a shadow host that delegates focus. This is the first focusable
-// area in its shadow tree, in tree order. A host within that tree that delegates focus stands for its own delegate.
-PrDomElement* PR_NULLABLE focusDelegate(PrDomElement* host) {
-    PrDomShadowRoot* shadow = domShadowRootOfHost(host);
-    if (shadow == nullptr || !shadow->delegatesFocus)
+// Returns true if the element is a sequentially focusable area (html/#sequentially-focusable): a focusable area whose
+// tabindex value is not negative. One without a tabindex attribute is, as platforms have it, unless it is a dialog that
+// is not an editing host, which takes the focus only as the dialog focusing steps give it
+// (html/#dialog-focusing-steps).
+bool sequentiallyFocusable(const PrDomElement* element) {
+    int32_t index = 0;
+    bool focusedAsShown = domIsHtml(element, PrDomTag_Dialog) && !editingHost(element);
+    if (tabIndexAttribute(element, &index) ? index < 0 : focusedAsShown)
+        return false;
+    return htmlFocusable(element);
+}
+
+PrDomElement* PR_NULLABLE focusDelegate(PrDomElement* target);
+
+// Returns the focusable area that a descendant which is not one itself stands for, as a focus delegate looks for one
+// (html/#get-the-focusable-area): the focus delegate of a shadow host whose root delegates focus, or null.
+PrDomElement* PR_NULLABLE areaFor(PrDomElement* element) {
+    PrDomShadowRoot* shadow = domShadowRootOfHost(element);
+    return shadow != nullptr && shadow->delegatesFocus ? focusDelegate(element) : nullptr;
+}
+
+// Returns the autofocus delegate of the descendants of `root` (html/#autofocus-delegate): the first with the autofocus
+// attribute, in tree order, that is a focusable area or stands for one.
+PrDomElement* PR_NULLABLE autofocusDelegate(PrDomNode* root) {
+    for (PrDomNode* node = root->first; node != nullptr; node = domNodeNext(root, node)) {
+        PrDomElement* element = domElementFromNode(node);
+        if (element == nullptr || domAttribute(element, PrDomNamespace_None, "autofocus") == nullptr)
+            continue;
+        if (PrDomElement* area = htmlFocusable(element) ? element : areaFor(element))
+            return area;
+    }
+    return nullptr;
+}
+
+// Returns the focus delegate of `target` (html/#focus-delegate), or null for a shadow host whose root does not delegate
+// focus. A host's delegate is in its shadow tree, and any other target's among its descendants: the autofocus delegate
+// if there is one, and otherwise the first focusable area in tree order, or for a dialog the first sequentially
+// focusable area. A descendant that is not one may stand for one (areaFor).
+PrDomElement* PR_NULLABLE focusDelegate(PrDomElement* target) {
+    PrDomShadowRoot* shadow = domShadowRootOfHost(target);
+    if (shadow != nullptr && !shadow->delegatesFocus)
         return nullptr;
-    for (PrDomNode* node = shadow->first; node != nullptr; node = domNodeNext(shadow, node)) {
+    PrDomNode* root = shadow != nullptr ? static_cast<PrDomNode*>(shadow) : target;
+    if (PrDomElement* found = autofocusDelegate(root))
+        return found;
+    bool dialog = domIsHtml(target, PrDomTag_Dialog);
+    for (PrDomNode* node = root->first; node != nullptr; node = domNodeNext(root, node)) {
         PrDomElement* element = domElementFromNode(node);
         if (element == nullptr)
             continue;
-        if (htmlFocusable(element))
+        if (dialog ? sequentiallyFocusable(element) : htmlFocusable(element))
             return element;
-        if (PrDomElement* delegate = focusDelegate(element))
-            return delegate;
+        if (PrDomElement* area = areaFor(element))
+            return area;
     }
     return nullptr;
 }
@@ -258,7 +304,7 @@ void appendOrderedScope(PrDomNode* owner, RawArray<PrDomElement* PR_NONNULL>* ou
         int32_t index = 0;
         if (!tabIndexAttribute(member, &index))
             index = 0;
-        if (index >= 0 && (isScopeOwner(member) || htmlFocusable(member)))
+        if (isScopeOwner(member) ? index >= 0 : sequentiallyFocusable(member))
             items.push(ScopeItem{member, index, i});
     }
     members.reset();
@@ -301,6 +347,26 @@ PrDomDocument* PR_NULLABLE frameDocument(const PrDomElement* element) {
             return frame.window->document;
     }
     return nullptr;
+}
+
+// Returns the document of the top-level traversable that holds `document` through frames.
+PrDomDocument* topDocument(PrDomDocument* document) {
+    PrDomDocument* top = document;
+    for (PrDomElement* container = htmlFrameContainer(top); container != nullptr; container = htmlFrameContainer(top))
+        top = container->document;
+    return top;
+}
+
+// Returns the innermost document that holds the focus from `document`: through each focused iframe, the iframe's own.
+PrDomDocument* focusedDocument(PrDomDocument* document) {
+    PrDomDocument* at = document;
+    while (at->focused != nullptr) {
+        PrDomDocument* inner = frameDocument(at->focused);
+        if (inner == nullptr)
+            break;
+        at = inner;
+    }
+    return at;
 }
 
 PrDomElement* PR_NULLABLE firstArea(PrDomDocument* document, bool forward);
@@ -713,9 +779,7 @@ void htmlFocusFlushAutofocus(PrDomDocument* top) {
 }
 
 void htmlFocusEndAutofocus(PrDomDocument* document) {
-    PrDomDocument* top = document;
-    for (PrDomElement* container = htmlFrameContainer(top); container != nullptr; container = htmlFrameContainer(top))
-        top = container->document;
+    PrDomDocument* top = topDocument(document);
     if (top != document && !sameOriginAncestors(document))
         return;
     RawArray<PrDomDocument* PR_NONNULL> documents;
@@ -724,6 +788,16 @@ void htmlFocusEndAutofocus(PrDomDocument* document) {
         documents.data[i]->autofocusCandidates.count = 0;
     documents.reset();
     top->autofocusProcessed = true;
+}
+
+void htmlFocusDialog(PrDomElement* dialog) {
+    PrCssPresentation* presentation = cssPresentationOf(dialog->document);
+    if (presentation != nullptr ? cssPresentationIsInert(presentation, dialog) : hiddenOrInert(dialog))
+        return;
+    PrDomElement* control = domAttribute(dialog, PrDomNamespace_None, "autofocus") != nullptr ? dialog : nullptr;
+    control = control != nullptr ? control : focusDelegate(dialog);
+    htmlFocus(control != nullptr ? control : dialog, HtmlFocusIndication_Script);
+    htmlFocusEndAutofocus(dialog->document);
 }
 
 void htmlFocusKey(PrDomDocument* document) {
@@ -778,14 +852,14 @@ bool htmlFocusNavigate(PrDomDocument* document, HtmlFocusDirection direction) {
     return false;
 }
 
+PrDomElement* PR_NULLABLE htmlFocusedElement(PrDomDocument* document) {
+    return focusedDocument(topDocument(document))->focused;
+}
+
 PrDomElement* PR_NULLABLE htmlKeyTarget(PrDomDocument* document) {
-    PrDomDocument* at = document;
-    while (at->focused != nullptr) {
-        PrDomDocument* inner = frameDocument(at->focused);
-        if (inner == nullptr)
-            return at->focused;
-        at = inner;
-    }
+    PrDomDocument* at = focusedDocument(document);
+    if (at->focused != nullptr)
+        return at->focused;
     if (PrDomElement* body = domDocumentBody(at))
         return body;
     return domDocumentElement(at);

@@ -927,6 +927,9 @@ DISCRETE = {
     # css-lists-3 animates the counter properties by computed value type, which interpolates the integers of a list of
     # counter names. WPT's css-lists-no-interpolation, and every browser, switch them discretely.
     "counter-increment", "counter-reset", "counter-set",
+    # css-position-4/#overlay gives the type in prose: a discrete step that keeps auto between the endpoints, as display
+    # keeps a value other than none, which a transition takes only with allow-discrete (WPT's overlay-interpolation).
+    "overlay",
 }
 
 # The properties that animate as a repeatable list although webref gives another animation type, with the reason.
@@ -1037,8 +1040,8 @@ STYLE_GROUPS = [
         "Effect", False, "read by compositing: opacity, transforms and stacking",
         "",
         [
-            "opacity", "z-index", "will-change", "transform", "translate", "rotate", "scale", "transform-origin",
-            "transform-box", "perspective", "perspective-origin", "backface-visibility",
+            "opacity", "z-index", "overlay", "will-change", "transform", "translate", "rotate", "scale",
+            "transform-origin", "transform-box", "perspective", "perspective-origin", "backface-visibility",
         ]),
     StyleGroup(
         "Compositing", False, "read by compositing: clip paths, masks, filters, blending and view transition names",
@@ -1174,7 +1177,7 @@ NOT_COMPUTED = {
     "initial-letter-wrap", "inline-sizing", "interest-delay-end", "interest-delay-start", "interpolate-size",
     "line-break", "line-fit-edge", "line-grid", "line-height-step", "line-padding", "line-snap", "link-parameters",
     "margin-break", "margin-trim", "marker-side", "min-intrinsic-sizing", "nav-down", "nav-left", "nav-right", "nav-up",
-    "object-view-box", "offset-anchor", "offset-distance", "offset-path", "offset-position", "offset-rotate", "overlay",
+    "object-view-box", "offset-anchor", "offset-distance", "offset-path", "offset-position", "offset-rotate",
     "pause-after", "pause-before", "pointer-timeline-axis", "pointer-timeline-name", "position-anchor", "position-area",
     "position-try-fallbacks", "position-try-order", "position-visibility", "print-color-adjust", "reading-flow",
     "reading-order", "region-fragment", "resize", "rest-after", "rest-before", "row-rule-break", "row-rule-color",

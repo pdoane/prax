@@ -68,6 +68,7 @@
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_resource.h"
 #include "dom/src/dom_slot.h"
+#include "dom/src/dom_top_layer.h"
 #include "dom/src/dom_use.h"
 
 namespace pr_impl {
@@ -4852,6 +4853,39 @@ const RawArray<uint32_t>* PR_NULLABLE cachedMatches(const PrCssPresentation* r, 
     return current ? &entry.matched : nullptr;
 }
 
+// Returns true if the top layer of the element's document holds the element where it can render there. The root
+// element, whose box is the root of the others, is rendered where it is, as nothing can be its sibling. The content of
+// a table column renders nothing (CSS2/tables.html#columns), and an element there renders nowhere.
+bool layerHolds(const PrCssPresentation* r, const PrDomElement* element) {
+    if (element->document->topLayer.count == 0 || element->parent == element->document || !domTopLayerContains(element))
+        return false;
+    for (const PrDomNode* at = domFlatParent(element); at != nullptr; at = domFlatParent(at)) {
+        const CssComputedStyle* style = cssPresentationNodeStyle(r, at);
+        if (style == nullptr)
+            continue;
+        PrCssKeyword display = cssComputedFirstKeyword(style, PrCssProperty_Display);
+        if (display == PrCssKeyword_TableColumn || display == PrCssKeyword_TableColumnGroup)
+            return false;
+    }
+    return true;
+}
+
+// Sets the place of `element` in its document's top layer in the input of its base style (CssCascadeInput::topLayer):
+// it is rendered there while the top layer holds it and it is not pending removal, as its own overlay says. Its
+// animations may decide otherwise (cssAnimateCascade).
+void topLayerInput(const PrCssPresentation* r, const PrDomElement* element, CssCascadeInput& input) {
+    if (element->document->topLayer.count == 0)
+        return;
+    input.inTopLayer = domInTopLayer(element);
+    input.topLayer = input.inTopLayer && layerHolds(r, element);
+}
+
+// Returns true if the pseudo-element `kind` of an element whose presented style is `parent` is rendered in the top
+// layer: a ::backdrop is, while its element is (css-position-4/#backdrop).
+bool pseudoInTopLayer(CssPseudo kind, const CssComputedStyle* PR_NULLABLE parent) {
+    return kind == CssPseudo_Backdrop && parent != nullptr && (parent->flags & CssStyleFlag_TopLayer) != 0;
+}
+
 // Returns the element's computed style, computed on the presentation's own thread. If `matched` is not null, the style
 // is computed from what the element matched last. A fresh style is computed from the declarations, bypassing the
 // matched properties cache and the element's memo, which verification needs. With the element's entry `at`, the style
@@ -4874,6 +4908,7 @@ CssCascadeInput cascadeInput(PrCssPresentation* r, PrDomElement* element, const 
     };
     if (at != kHashMissing && !fresh)
         input.memo = &r->entries.data[at].memo;
+    topLayerInput(r, element, input);
     return input;
 }
 
@@ -5477,7 +5512,9 @@ void dropPrefetch(PrCssPresentation* r) {
 // Returns the style that a prefetch computed for `element` under `parentStyle`, or null if there is none. The walk
 // takes prefetched styles in tree order. A style computed under a different parent style is dropped, and the walk
 // computes the element's style itself. This happens if the parent presents an animation, which the cascade does not.
-// The walk takes an element's style only after its parent's, so the parent style that a prefetch read is still held.
+// The walk takes an element's style only after its parent's, so the parent style that a prefetch read is still held. A
+// prefetch computes no element's place in the top layer, whose ancestors' styles decide whether it renders there
+// (layerHolds), and so the style of an element that the top layer holds is dropped too.
 const CssComputedStyle* PR_NULLABLE takePrefetched(PrCssPresentation* r, const PrDomElement* element,
         const CssComputedStyle* PR_NULLABLE parentStyle, uint32_t* generating) {
     if (r->prefetchNext == r->prefetched.count)
@@ -5489,7 +5526,7 @@ const CssComputedStyle* PR_NULLABLE takePrefetched(PrCssPresentation* r, const P
     ++r->prefetchNext;
     const CssComputedStyle* style = next.style;
     *generating = next.generating;
-    if (next.parentStyle != parentStyle) {
+    if (next.parentStyle != parentStyle || (element->document->topLayer.count != 0 && domTopLayerContains(element))) {
         cssComputedStyleRelease(style);
         style = nullptr;
     } else {
@@ -5982,11 +6019,51 @@ void placePseudo(PrCssPresentation* r, const PrDomElement* element, uint32_t whi
         placeBox(r, box, r->entries.data[own].layoutNode, next);
 }
 
+// Returns true if `style` is the style of an element rendered in the top layer (css-position-4/#top-layer), whose box,
+// if it has one, is a root of the layout tree, which the viewport lays out over the root's (layoutRootsOf).
+bool rendersInTopLayer(const CssComputedStyle* PR_NULLABLE style) {
+    return style != nullptr && (style->flags & CssStyleFlag_TopLayer) != 0;
+}
+
+// Returns true if an element rendered in the top layer at the entry `at` is a root of the layout tree.
+bool layeredRoot(const PrCssPresentation* r, uint32_t at) {
+    return at != kHashMissing && !isPseudo(r->entries.data[at].node) && rendersInTopLayer(r->entries.data[at].style);
+}
+
+// Returns true if `element`, styled by `style`, generates a box, where `parentBox` says whether its parent's box holds
+// its children's. A foreignObject of SVG content has a box of its own, a root of the layout tree, whatever its
+// parent's. An element rendered in the top layer has one only where its parent's box would hold it, which no ancestor
+// of display none or replaced element does (css-position-4/#top-styling).
+bool generatesOwnBox(const PrDomElement* element, const CssComputedStyle* style, bool parentBox) {
+    return (parentBox || isForeignRoot(element)) && generatesBox(element, style);
+}
+
+// Marks for a restyle each element of the top layer in the flat subtree of `element`, without `element`, whose display
+// or boxes changed. Those decide whether the elements of the top layer render there (layerHolds) and have a box
+// (generatesOwnBox), which is a root, apart from the boxes of the subtree that come and go with the element's. The
+// marks reach up to `element`, for a walk that visits it now. Returns true if it marked any.
+bool markLayered(PrCssPresentation* r, PrDomElement* element) {
+    bool marked = false;
+    for (PrDomElement* layered : r->document->topLayer) {
+        if (layered == element || !presentedWithin(layered, element))
+            continue;
+        marked = true;
+        layered->pending |= DomStyleFlag_Self;
+        for (PrDomNode* up = domFlatParent(layered); up != nullptr && up != element; up = domFlatParent(up)) {
+            if ((up->pending & DomStyleFlag_Descendant) != 0)
+                break;
+            up->pending |= DomStyleFlag_Descendant;
+        }
+    }
+    return marked;
+}
+
 // Puts the boxes of the element's children under `box`, from `next` on, in their order, between the boxes of its
 // ::before and its ::after (css-pseudo-4/#generated-content). The box of its ::marker comes first, ahead of ::before
 // (css-lists-3/#marker-pseudo). The root's page-margin boxes follow its ::after. A text control's ::field-content
 // follows ::before. A child of display contents is replaced by the boxes of its own children, and its text is set in
-// its record.
+// its record. A child rendered in the top layer, and its ::backdrop, have boxes of their own, which are roots
+// (layoutRootsOf).
 void placeChildren(PrCssPresentation* r, const PrDomElement* element, PrLayoutNode box, PrLayoutNode& next) {
     PrLayoutStyleIndex textStyle = kPrLayoutStyleNone;
     bool styled = false;
@@ -6000,7 +6077,7 @@ void placeChildren(PrCssPresentation* r, const PrDomElement* element, PrLayoutNo
             return;
         }
         PrLayoutNode node = at != kHashMissing ? r->entries.data[at].layoutNode : PrLayoutNode(kPrLayoutNodeNone);
-        if (node == kPrLayoutNodeNone)
+        if (node == kPrLayoutNodeNone || layeredRoot(r, at))
             return;
         if (domIsText(child)) {
             if (!styled)
@@ -6047,8 +6124,13 @@ void reconcile(PrCssPresentation* r, PrDomElement* element, PrLayoutNode box) {
 //
 // A text field's ::field-content generates one if its content is not none and its display generates one. It is the
 // field's text, which content normal leaves empty until the field holds a value.
+//
+// A ::backdrop generates one while its element is rendered in the top layer, if its content is not none and its display
+// generates one (css-position-4/#backdrop). Its content does not default to none, as that of ::before does.
 bool generatesPseudo(const PrDomElement* element, CssPseudo pseudo, const CssComputedStyle* style) {
     PrCssKeyword content = cssComputedFirstKeyword(style, PrCssProperty_Content);
+    if (pseudo == CssPseudo_Backdrop)
+        return rendersInTopLayer(style) && content != PrCssKeyword_None && generatesBox(element, style);
     if (pseudo == CssPseudo_FieldContent)
         return isTextField(element) && content != PrCssKeyword_None && generatesBox(element, style);
     if (cssPseudoIsMarker(pseudo)) {
@@ -6136,6 +6218,10 @@ void eachGenerated(PrCssPresentation* r, const CssComputedStyle* style, CssPseud
         fieldText(originating, isMasked(r, originating), text);
         return;
     }
+    // A ::backdrop's content decides only whether it generates a box. Like an element's, it holds no strings, counters
+    // or images (css-content-3/#content-property).
+    if (pseudo == CssPseudo_Backdrop)
+        return;
     CssValueRun content = cssValueTreeScoped(cssComputedValue(style, PrCssProperty_Content), nullptr);
     auto counterText = [&](uint32_t at) {
         uint32_t start = at == 0 ? 0 : counters.ends.data[at - 1];
@@ -6443,6 +6529,14 @@ bool pseudoMarked(const PrCssPresentation* r, uint32_t at) {
 void visitMarkerOf(Walk& w, uint32_t at, CssPseudo kind, PrDomElement* element,
     const CssComputedStyle* PR_NULLABLE style, bool restyle, bool suppressed);
 
+// Leaves the element, which the top layer holds, or its ::backdrop, to the restyle after the layout whose restyle of a
+// size query container's content reached it (Walk::scope, layeredStale).
+void deferLayered(PrCssPresentation* r, PrDomElement* element) {
+    mark(element, DomStyleFlag_Self);
+    r->changed = true;
+    r->layeredStale = true;
+}
+
 // Brings the pseudo-element `kind` that the entry at `at` holds at `which` up to date: its style, under `parent`, the
 // presented style of what originates it, its animations, its box, and whether it takes part in the counter pass.
 // `element` is the originating element, `restyle` says whether its style is computed again, and `generating` whether it
@@ -6476,6 +6570,7 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
         .matched = nullptr,
         .pseudo = cascadedPseudo(element, kind),
         .containers = &r->containers,
+        .topLayer = pseudoInTopLayer(kind, parent),
     };
     if (restyle && generating) {
         PR_ASSERT(parent != nullptr);
@@ -6542,8 +6637,8 @@ bool visitPseudo(Walk& w, uint32_t at, uint32_t which, CssPseudo kind, PrDomElem
         if (entry.animated) {
             CssAnimateContext context{parent, w.rootFont, viewportOf(r)};
             const CssComputedStyle* animatedBase = base;
-            if (cssAnimateInvolvesCascade(r, pseudo, base))
-                animatedBase = cssAnimateCascade(r, pseudo, base, input, context);
+            if (cssAnimateInvolvesCascade(r, pseudo, base, false))
+                animatedBase = cssAnimateCascade(r, pseudo, base, input, false, context);
             else
                 cssComputedStyleRetain(base);
             pseudoStyle = cssAnimateApply(r, pseudo, animatedBase, false, environment);
@@ -6673,12 +6768,24 @@ bool visitPseudos(Walk& w, uint32_t at, PrDomElement* element, const CssComputed
     // A text field's part is its own, which no rule for unusual boxes suppresses.
     if (restyle && holds && isTextField(element))
         generating |= 1u << CssPseudo_FieldContent;
+    // An element rendered in the top layer has a ::backdrop while it has a box (css-position-4/#backdrop). Its box is a
+    // root before the element's, rather than among the children's (layoutRootsOf).
+    bool boxed = r->entries.data[at].boxed;
+    if (restyle && boxed && rendersInTopLayer(style))
+        generating |= 1u << CssPseudo_Backdrop;
     if (generating == 0 && !any)
         return false;
     for (uint32_t which = 0; which < kCssPresentationPseudos; ++which) {
         CssPseudo kind = CssPseudo(CssPseudo_Before + which);
-        bool hidden = kind == CssPseudo_FieldContent ? !holds : suppressed;
-        changed = visitPseudo(w, at, which, kind, element, style, restyle, (generating & (1u << kind)) != 0, hidden) || changed;
+        if (kind == CssPseudo_Backdrop && w.scope != nullptr) {
+            if (restyle && ((generating & (1u << kind)) != 0 || r->entries.data[at].pseudos[which] != nullptr))
+                deferLayered(r, element);
+            continue;
+        }
+        bool hidden = kind == CssPseudo_FieldContent ? !holds : kind == CssPseudo_Backdrop ? !boxed : suppressed;
+        bool made = visitPseudo(w, at, which, kind, element, style, restyle, (generating & (1u << kind)) != 0, hidden);
+        if (kind != CssPseudo_Backdrop)
+            changed = made || changed;
     }
     return changed;
 }
@@ -6691,12 +6798,17 @@ bool visitPseudos(Walk& w, uint32_t at, PrDomElement* element, const CssComputed
 bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NULLABLE parentStyle, ParentChange parent,
         bool forced, bool rematch, bool parentBox) {
     PrCssPresentation* r = w.presentation;
+    if (w.scope != nullptr && element != w.scope && r->document->topLayer.count != 0 && domTopLayerContains(element)) {
+        deferLayered(r, element);
+        return false;
+    }
     ++r->accrued.elementsVisited;
     DomStyleFlags flags = element->pending;
     element->pending = 0;
     uint32_t at = entryFor(r, element);
     const CssComputedStyle* old = r->entries.data[at].style;
     const CssComputedStyle* oldBase = r->entries.data[at].base != nullptr ? r->entries.data[at].base : old;
+    bool wasLayered = rendersInTopLayer(old);
     bool carried = r->features.count != 0 && carries(element, r->features.data, r->features.count);
     bool matches = w.all || rematch || old == nullptr || (flags & DomStyleFlag_Self) != 0 || carried;
     // The style that the element presents takes the parent's value of a property that does not inherit if its base
@@ -6720,8 +6832,11 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     // Whether the restyle changed a computed value, which is all that SVG content reads.
     bool valuesChanged = false;
     const CssComputedStyle* style = old;
-    // Whether what container queries read of the element changed, decided while its old style is held.
+    // Whether what container queries read of the element changed, its display changed while the top layer holds any
+    // element, and its font changed, decided while its old style is held.
     bool queriesChanged = false;
+    bool displayChanged = false;
+    bool fontChanged = old == nullptr;
     if (restyle || animate) {
         const CssComputedStyle* base = oldBase;
         if (restyle) {
@@ -6769,10 +6884,11 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
             // The animations of custom properties apply in the cascade, under those of the longhands. A compositor runs
             // the composited animations. The element's box keeps its base effects, as a layer.
             const CssComputedStyle* animatedBase = base;
-            if (cssAnimateInvolvesCascade(r, element, base)) {
+            bool layered = layerHolds(r, element);
+            if (cssAnimateInvolvesCascade(r, element, base, layered)) {
                 CssAnimateContext context{parentStyle, w.rootFont, viewportOf(r)};
                 CssCascadeInput input = cascadeInput(r, element, parentStyle, w.rootFont, false, cachedMatches(r, at));
-                animatedBase = cssAnimateCascade(r, element, base, input, context);
+                animatedBase = cssAnimateCascade(r, element, base, input, layered, context);
             } else {
                 cssComputedStyleRetain(base);
             }
@@ -6820,6 +6936,10 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         if (old != nullptr && r->refined && styleReaches(element, old, style))
             requeueReach(r, element, CssBoxChange_Style);
         queriesChanged = old != nullptr && style != old && r->queried && queriedChanged(old, style);
+        displayChanged = r->document->topLayer.count != 0 && old != nullptr && style != old &&
+            cssComputedFirstKeyword(old, PrCssProperty_Display) !=
+            cssComputedFirstKeyword(style, PrCssProperty_Display);
+        fontChanged = old == nullptr || old->groups[CssStyleGroup_Font] != style->groups[CssStyleGroup_Font];
         cssComputedStyleRelease(entry.base);
         cssComputedStyleRelease(old);
         entry.style = style;
@@ -6849,8 +6969,7 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         // (css-values-4/#font-relative-lengths).
         CssFontBases rootFont = cssStyleFontBases(style);
         // rex, rcap, rch and ric also read the root's font. A page that has measured no metric has never read it.
-        bool metrics = r->readsMetrics &&
-            (old == nullptr || old->groups[CssStyleGroup_Font] != style->groups[CssStyleGroup_Font]);
+        bool metrics = r->readsMetrics && fontChanged;
         if ((rootFont.em != w.rootFont.em || rootFont.lh != w.rootFont.lh || metrics) && !w.all)
             w.all = true;
         w.rootFont = rootFont;
@@ -6902,8 +7021,7 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     if (w.parallel && !defer && domFlatHasChildren(element) && (w.all || subtree))
         prefetch(r, element, style, w.rootFont, w.all || childRematch || (flags & DomStyleFlag_Features) != 0, w.defers);
 
-    // A foreignObject of SVG content has a box of its own, a root of the layout tree, whatever its parent's.
-    bool box = (parentBox || isForeignRoot(element)) && generatesBox(element, style);
+    bool box = generatesOwnBox(element, style, parentBox);
     bool contents = parentBox && passesBoxes(element, style);
     CssBoxTraits traits = cssBoxTraits(element);
     bool replaced = traits.kind == CssBoxKind_Replaced;
@@ -6940,6 +7058,10 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
         if (replaced && imageDrawingOf(r, style) != r->entries.data[at].imageDrawing)
             queueBox(r, at, CssPresentationBoxOp_Content);
     }
+    // A box rendered in the top layer is a root rather than a child of its parent's box.
+    if (rendersInTopLayer(style) != wasLayered)
+        boxChanged = true;
+    bool relayered = r->document->topLayer.count != 0 && (boxChanged || displayChanged) && markLayered(r, element);
     if (box) {
         r->entries.data[at].replaced = replaced;
         r->entries.data[at].semiReplaced = semiReplaced;
@@ -6981,8 +7103,9 @@ bool visitElement(Walk& w, PrDomElement* element, const CssComputedStyle* PR_NUL
     if (!defer && (flags & DomStyleFlag_Features) != 0)
         pushFeatures(r, element);
     bool checking = r->features.count != 0;
-    bool visit = !defer && (made || w.all || subtree || change != ParentChange_None || checking || requeried ||
-        (flags & (DomStyleFlag_Descendant | DomStyleFlag_Children)) != 0);
+    bool visit =
+        !defer && (made || w.all || subtree || change != ParentChange_None || checking || requeried || relayered ||
+            (flags & (DomStyleFlag_Descendant | DomStyleFlag_Children)) != 0);
     if (!visit) {
         if (pseudos && contents)
             return true;
@@ -7094,8 +7217,11 @@ const PrDomElement* PR_NULLABLE fallbackAround(const PrDomElement* element) {
 // since the content of its svg element draws it: it is rendered if it and its ancestors in that content are displayed
 // and none is never rendered. An element there that the presentation did not style, such as an HTML element outside a
 // foreignObject, is rendered if its parent is. A canvas's fallback content has no box either, and counts if it is
-// displayed and the canvas is rendered (html/#being-used-as-relevant-canvas-fallback-content).
+// displayed and the canvas is rendered (html/#being-used-as-relevant-canvas-fallback-content). An element that a modal
+// dialog blocks is inert whatever its style (html/#blocked-by-a-modal-dialog).
 bool interactive(const PrCssPresentation* r, const PrDomElement* element) {
+    if (domBlockedBy(domModalBlocker(element->document), element))
+        return false;
     const PrDomElement* parent = domElementFromNode(element->parent);
     bool svgContent = parent != nullptr && parent->space == PrDomNamespace_Svg && parent->tag != PrDomTag_ForeignObject;
     if (svgContent && neverRendered(element))
@@ -7714,6 +7840,7 @@ const CssComputedStyle* targetStyle(PrCssPresentation* r, uint32_t at, CssPseudo
             .matched = nullptr,
             .pseudo = target,
             .containers = &r->containers,
+            .topLayer = pseudoInTopLayer(target, parent),
         };
         const CssComputedStyle* made =
             cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, input);
@@ -7882,6 +8009,7 @@ bool verifyPseudo(PrCssPresentation* r, PrDomElement* element, uint32_t at, uint
             .matched = nullptr,
             .pseudo = cascadedPseudo(element, kind),
             .containers = &r->containers,
+            .topLayer = pseudoInTopLayer(kind, style),
         };
         fresh = cssCascadeStyle(&r->rules, &r->threads.data[0].builder, &r->threads.data[0].scratch, input);
     }
@@ -7900,6 +8028,8 @@ bool verifyPseudo(PrCssPresentation* r, PrDomElement* element, uint32_t at, uint
         name = "its ::after::marker";
     else if (kind == CssPseudo_FieldContent)
         name = "its ::field-content";
+    else if (kind == CssPseudo_Backdrop)
+        name = "its ::backdrop";
     bool same = true;
     bool kept = own != kHashMissing && r->entries.data[own].style != nullptr;
     // An element whose box holds no children keeps the styles of its pseudo-elements until its box holds them again,
@@ -7985,12 +8115,20 @@ bool verifyPseudo(PrCssPresentation* r, PrDomElement* element, uint32_t at, uint
             same = differs(out, element, name);
             prTextBufferAppend(&out->what, ": the boxes of its content");
         }
-        if (same && node != expected) {
-            same = differs(out, element, name);
-            prTextBufferAppend(&out->what, ": the box is not at its place among its parent's boxes");
+        // A ::backdrop's box is a root (layoutRootsOf).
+        if (kind == CssPseudo_Backdrop) {
+            if (same && prLayoutNodeParent(r->tree, node) != kPrLayoutNodeNone) {
+                same = differs(out, element, name);
+                prTextBufferAppend(&out->what, ": the box is not a root");
+            }
+        } else {
+            if (same && node != expected) {
+                same = differs(out, element, name);
+                prTextBufferAppend(&out->what, ": the box is not at its place among its parent's boxes");
+            }
+            if (same)
+                expected = prLayoutNodeNextSibling(r->tree, expected);
         }
-        if (same)
-            expected = prLayoutNodeNextSibling(r->tree, expected);
     }
     cssComputedStyleRelease(fresh);
     return same;
@@ -8028,6 +8166,8 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
         same = differs(out, domNode, "whether its children are the items of a legacy box");
     if (same && ((fresh->flags ^ base->flags) & CssStyleFlag_LegacyItem) != 0)
         same = differs(out, domNode, "whether it is an item of a legacy box");
+    if (same && ((fresh->flags ^ base->flags) & CssStyleFlag_TopLayer) != 0)
+        same = differs(out, domNode, "whether it is rendered in the top layer");
     for (uint32_t g = 0; same && g < CssStyleGroup_Count; ++g) {
         if (fresh->groups[g] != base->groups[g]) {
             same = differs(out, domNode, "the computed values of the style group ");
@@ -8038,7 +8178,7 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
     cssComputedStyleRelease(fresh);
     if (!same)
         return false;
-    bool box = (parentBox || isForeignRoot(element)) && generatesBox(element, cached);
+    bool box = generatesOwnBox(element, cached, parentBox);
     bool contents = parentBox && passesBoxes(element, cached);
     if (contents != r->entries.data[at].contents)
         return differs(out, domNode, "whether its parent's box holds its children's boxes");
@@ -8094,6 +8234,13 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
     }
     if (box && (prLayoutNodeKind(r->tree, node) == PrLayoutNodeKind_LineBreak) != isLineBreak(element))
         return differs(out, domNode, "the box's kind");
+    // The box of an element rendered in the top layer, and that of its ::backdrop, are roots (layoutRootsOf).
+    bool layered = box && rendersInTopLayer(cached);
+    if (layered && prLayoutNodeParent(r->tree, node) != kPrLayoutNodeNone)
+        return differs(out, domNode, "the box rendered in the top layer is not a root");
+    PrLayoutNode backdrop = kPrLayoutNodeNone;
+    if (!verifyPseudo(r, element, at, kBackdropPseudo, CssPseudo_Backdrop, cached, layered, box, rootFont, out, backdrop))
+        return false;
     box = box && holdsChildren(element);
     // The boxes of the children of an element of display contents are children of its parent's box, starting at the
     // place that `cursor` names.
@@ -8128,8 +8275,9 @@ bool verifyElement(PrCssPresentation* r, PrDomElement* element, const CssCompute
                 layoutNodeOf(r, child) == kPrLayoutNodeNone) {
             return differs(out, child, "the text node should generate a box and has none");
         }
-        // A foreignObject's box is a root, among no box's children.
-        PrLayoutNode childBox = e != nullptr && isForeignRoot(e) ? PrLayoutNode(kPrLayoutNodeNone) : layoutNodeOf(r, child);
+        // The box of a foreignObject or of an element rendered in the top layer is a root, among no box's children.
+        bool root = e != nullptr && (isForeignRoot(e) || layeredRoot(r, cssPresentationNodeEntry(r, e)));
+        PrLayoutNode childBox = root ? PrLayoutNode(kPrLayoutNodeNone) : layoutNodeOf(r, child);
         if (childBox != kPrLayoutNodeNone && domIsText(child)) {
             bool reads = false;
             PrLayoutStyleIndex textStyle = kPrLayoutStyleNone;
@@ -8791,11 +8939,28 @@ void applyBoxes(PrCssPresentation* r, const PrDomElement* PR_NULLABLE scope) {
     cssPresentationMarkSelection(r, boxesChanged);
 }
 
-// Appends to `out` the roots that the presentation lays out: the box of the document's root in the viewport of
-// `extent`, then the content of each foreignObject that the content of an svg element draws, at the size of its
-// positioning rectangle. A foreignObject comes after those around it, whose drawings draw it (prLayoutNodeDraw).
-void layoutRootsOf(const PrCssPresentation* r, PrLayoutVec extent, RawArray<PrLayoutRoot>* out) {
-    out->push(PrLayoutRoot{r->root, extent});
+// Appends to `out` the boxes rendered in the top layer, which the viewport lays out over the root's box, in the order
+// of the top layer: for each element rendered there that has a box, the box of its ::backdrop, if it has one, and then
+// its own (css-position-4/#top-layer).
+void topLayerOf(const PrCssPresentation* r, RawArray<PrLayoutNode>* out) {
+    if (r->root == kPrLayoutNodeNone)
+        return;
+    for (const PrDomElement* layered : r->document->topLayer) {
+        uint32_t at = cssPresentationNodeEntry(r, layered);
+        if (!layeredRoot(r, at) || r->entries.data[at].layoutNode == kPrLayoutNodeNone)
+            continue;
+        const CssPresentationPseudo* backdrop = r->entries.data[at].pseudos[kBackdropPseudo];
+        uint32_t own = backdrop != nullptr ? cssPresentationNodeEntry(r, backdrop) : kHashMissing;
+        if (own != kHashMissing && r->entries.data[own].layoutNode != kPrLayoutNodeNone)
+            out->push(r->entries.data[own].layoutNode);
+        out->push(r->entries.data[at].layoutNode);
+    }
+}
+
+// Appends to `out` the roots that the presentation lays out besides the viewport's: the content of each foreignObject
+// that the content of an svg element draws, at the size of its positioning rectangle. A foreignObject comes after those
+// around it, whose drawings draw it (prLayoutNodeDraw).
+void layoutRootsOf(const PrCssPresentation* r, RawArray<PrLayoutRoot>* out) {
     if (r->foreignBoxes == 0 || r->svgs.count == 0)
         return;
     struct Ordered {
@@ -8812,7 +8977,8 @@ void layoutRootsOf(const PrCssPresentation* r, PrLayoutVec extent, RawArray<PrLa
             uint32_t depth = 0;
             for (const PrDomNode* up = found.data[k].element; up != nullptr; up = up->parent)
                 ++depth;
-            roots.push(Ordered{depth, PrLayoutRoot{found.data[k].root, prLayoutVecFromPx(found.data[k].extent)}});
+            PrLayoutRoot root{.node = found.data[k].root, .extent = prLayoutVecFromPx(found.data[k].extent)};
+            roots.push(Ordered{depth, root});
         }
     }
     sortItems(roots.span(), [](const Ordered& a, const Ordered& b) { return a.depth < b.depth; });
@@ -9491,6 +9657,29 @@ void cssPresentationWheelListenersChanged(PrCssPresentation* presentation, PrDom
     mark(element, DomStyleFlag_Self);
 }
 
+void cssPresentationTopLayerChanged(PrCssPresentation* presentation, PrDomElement* element) {
+    presentation->changed = true;
+    presentation->layoutStale = true;
+    mark(element, DomStyleFlag_Self);
+}
+
+void cssPresentationProcessTopLayerRemovals(PrCssPresentation* presentation) {
+    PrDomDocument* document = presentation->document;
+    if (document->topLayerRemovals.count == 0)
+        return;
+    RawArray<PrDomElement*> removed;
+    for (PrDomElement* element : document->topLayerRemovals) {
+        uint32_t at = cssPresentationNodeEntry(presentation, element);
+        const CssPresentationEntry* entry = at != kHashMissing ? &presentation->entries.data[at] : nullptr;
+        bool rendered = entry != nullptr && entry->style != nullptr && (entry->boxed || entry->contents);
+        if (!rendered || cssComputedFirstKeyword(entry->style, PrCssProperty_Overlay) != PrCssKeyword_Auto)
+            removed.push(element);
+    }
+    for (PrDomElement* element : removed)
+        domTopLayerRemoveImmediately(element);
+    removed.reset();
+}
+
 void cssPresentationStatesChanged(PrCssPresentation* presentation, PrDomElement* element) {
     if (invalidates(presentation) && presentation->rules.reads.states)
         invalidate(presentation, element, cssFeatureHash(CssFeature_State, ""));
@@ -9573,6 +9762,7 @@ void cssPresentationUpdateBoxes(PrCssPresentation* presentation, PrLayoutVec ext
 bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec extent) {
     repaintPainters(presentation);
     RawArray<PrLayoutRoot> roots;
+    RawArray<PrLayoutNode> layered;
     bool laidOut = false;
     for (;;) {
         // A viewport that lays out pages lays them out in their page boxes, so its extent changes no style or box. It
@@ -9581,19 +9771,29 @@ bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec ex
             presentation->layoutStale = false;
             presentation->laidOutIn = extent;
             roots.clear();
-            layoutRootsOf(presentation, extent, &roots);
-            prLayoutTreeLayout(presentation->tree, roots.data, roots.count);
+            layoutRootsOf(presentation, &roots);
+            layered.clear();
+            topLayerOf(presentation, &layered);
+            PrLayoutViewport viewport{
+                .root = presentation->root,
+                .extent = extent,
+                .topLayer = layered.data,
+                .topLayerCount = layered.count,
+            };
+            prLayoutTreeLayout(presentation->tree, &viewport, roots.data, roots.count);
             laidOut = true;
         }
         // The content left to layout that it did not lay out is styled. The animations of the restyles that waited for
         // the layout start from the styles before the update, and the update styles them again, and lays them out, to
         // present them. The ::first-line and ::first-letter that a layout's restyle of a container's content left stale
-        // apply as well.
+        // apply as well, and the elements of the top layer and the ::backdrop that it left (layeredStale) are styled.
         bool restyled = restyleDeferredContents(presentation);
         bool decided = decideDeferredAnimations(presentation);
+        bool relayered = presentation->layeredStale;
+        presentation->layeredStale = false;
         // The animations that name a timeline find it among what the layout's restyles styled, as after a restyle.
         bool retimed = cssAnimateResolveTimelines(presentation);
-        if (restyled || decided || retimed || firstsStale(presentation)) {
+        if (restyled || decided || retimed || relayered || firstsStale(presentation)) {
             presentation->layoutStale = true;
             cssPresentationUpdateBoxes(presentation, presentation->extent);
             continue;
@@ -9604,6 +9804,7 @@ bool cssPresentationUpdateLayout(PrCssPresentation* presentation, PrLayoutVec ex
             break;
     }
     roots.reset();
+    layered.reset();
     // The update's work includes the restyles that its layout made.
     closeUpdate(presentation);
     if (!laidOut) {
@@ -9681,8 +9882,12 @@ PrDomNode* PR_NULLABLE cssPresentationNodeFromLayout(const PrCssPresentation* pr
 void cssPresentationHits(PrCssPresentation* presentation, PrLayoutVec point, uint32_t limit, RawArray<PrDomNode*>* out) {
     PrLayoutTree* tree = presentation->tree;
     uint32_t start = out->count;
+    // A node that a modal dialog makes inert hit tests as if its pointer-events were none, with the boxes that it
+    // generates (html/#blocked-by-a-modal-dialog, css-ui-4/#inert).
+    const PrDomElement* blocker = domModalBlocker(presentation->document);
     auto add = [&](PrDomNode* PR_NULLABLE node) {
-        if (node != nullptr && out->count - start < limit && out->find(node) == kArrayMissing)
+        if (node != nullptr && out->count - start < limit && !domBlockedBy(blocker, node) &&
+                out->find(node) == kArrayMissing)
             out->push(node);
     };
     // Most points hit few boxes, which one walk finds. Only if those boxes give too few nodes does a second walk find
@@ -9741,6 +9946,14 @@ const CssComputedStyle* PR_NULLABLE cssPresentationStyle(const PrCssPresentation
 bool cssPresentationIsInteractive(PrCssPresentation* presentation, const PrDomElement* element) {
     styleCurrent(presentation, element, presentation->extent);
     return interactive(presentation, element);
+}
+
+bool cssPresentationIsInert(PrCssPresentation* presentation, const PrDomElement* element) {
+    if (domBlockedBy(domModalBlocker(element->document), element))
+        return true;
+    styleCurrent(presentation, element, presentation->extent);
+    const CssComputedStyle* style = cssPresentationStyle(presentation, element);
+    return style != nullptr && cssComputedFirstKeyword(style, PrCssProperty_Interactivity) == PrCssKeyword_Inert;
 }
 
 const PrDomNode* PR_NULLABLE cssPresentationBoxNode(const PrCssPresentation* presentation, PrLayoutNode box) {
@@ -9819,6 +10032,7 @@ const CssComputedStyle* cssPresentationStyleUnder(PrCssPresentation* presentatio
         .matched = nullptr,
         .pseudo = CssPseudo_None,
     };
+    topLayerInput(presentation, element, input);
     CssPresentationThread& thread = presentation->threads.data[0];
     uint32_t reads = readsMark(presentation);
     const CssComputedStyle* style = cssCascadeStyle(&presentation->rules, &thread.builder, &thread.scratch, input);

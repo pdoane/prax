@@ -306,13 +306,14 @@ struct CssSelectors {
 // (css-pseudo-4/#treelike), or the first line or first letter of a block container's text
 // (css-pseudo-4/#first-line-pseudo, css-pseudo-4/#first-letter-pseudo). A marker belongs to an element, a ::before or
 // an ::after (css-lists-3/#marker-pseudo). ::field-content is the part of a text control that holds its editable text
-// (css-forms-1).
+// (css-forms-1). ::backdrop is the box beneath an element rendered in the top layer (css-position-4/#backdrop).
 enum {
     CssPseudo_None,                 // the element itself
     CssPseudo_Before,
     CssPseudo_After,
     CssPseudo_Marker,
     CssPseudo_FieldContent,
+    CssPseudo_Backdrop,
     CssPseudo_BeforeMarker,
     CssPseudo_AfterMarker,
     CssPseudo_FirstLine,

@@ -27,6 +27,7 @@
 #include "dom/src/dom_microsyntax.h"
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_slot.h"
+#include "dom/src/dom_top_layer.h"
 #include "html/src/html_canvas.h"
 #include "html/src/html_document.h"
 #include "html/src/html_focus.h"
@@ -1078,7 +1079,8 @@ PrStatus prHtmlDialogElementShow(PrHtmlDialogElement* element) {
     if (prHtmlDialogElementOpen(element))
         return modal ? PrStatus_InvalidState : PrStatus_Ok;
     prHtmlDialogElementSetOpen(element, true);
-    htmlFocusEndAutofocus(element->document);
+    domRememberFocus(element, htmlFocusedElement(element->document));
+    htmlFocusDialog(element);
     return PrStatus_Ok;
 }
 
@@ -1090,7 +1092,14 @@ PrStatus prHtmlDialogElementShowModal(PrHtmlDialogElement* element) {
         return PrStatus_InvalidState;
     prHtmlDialogElementSetOpen(element, true);
     domElementState(element)->modal = true;
-    htmlFocusEndAutofocus(element->document);
+    // A dialog that the top layer holds, pending removal since it closed, moves to the top
+    // (css-position-4/#add-an-element-to-the-top-layer). It blocks the rest of its document, which is inert
+    // (html/#blocked-by-a-modal-dialog).
+    domTopLayerAdd(element);
+    domRememberFocus(element, htmlFocusedElement(element->document));
+    htmlFocusDialog(element);
+    // The focus that stays outside a dialog that takes none is inert, and leaves at once.
+    htmlFocusFixup(element->document);
     return PrStatus_Ok;
 }
 
@@ -1099,9 +1108,20 @@ void prHtmlDialogElementClose(PrHtmlDialogElement* element, PrStringView result)
         return;
     prHtmlDialogElementSetOpen(element, false);
     DomElementState* state = domElementState(element);
+    // A modal dialog stays rendered in the top layer while a transition of its overlay runs.
+    bool wasModal = state->modal;
+    if (wasModal)
+        domTopLayerRequestRemoval(element);
     state->modal = false;
     if (result.data != nullptr)
         prRawStringReplace(&state->returnValue, result);
+    // The focus returns to where it was before the dialog showed, if the dialog held it or blocked the rest of the
+    // document.
+    if (PrDomElement* previous = domTakeRememberedFocus(element)) {
+        PrDomElement* focused = element->document->focused;
+        if (wasModal || (focused != nullptr && domShadowIncludingContains(element, focused)))
+            htmlFocus(previous, HtmlFocusIndication_Script);
+    }
     const DomDocumentHost* host = element->document->host;
     if (host == nullptr)
         return;

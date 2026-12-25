@@ -6,11 +6,12 @@
 // natural dimensions. Nodes hold no pointers to client objects, so a client can build, compare and modify trees as
 // plain data. A client maps its own objects to nodes with keys (prLayoutNodeSetKey).
 //
-// Layout runs on the roots that it is given: nodes with no parent, each in a containing block of its own. The first is
-// the viewport's, which the tree's scenes show. Painting (pr/layout_scene.h) and geometry queries (pr/layout_query.h)
-// read the result of the last prLayoutTreeLayout, so a layout must follow every change before painting or querying.
-// Geometry is in layout units (PrLayoutUnit), relative to the top left of the containing block of the node's root: the
-// initial containing block for the viewport's root.
+// Layout runs on the boxes with no parent that it is given: the viewport's root, the boxes of its top layer over it,
+// and embedded roots, each in a containing block of its own. The tree's scenes show the viewport. Painting
+// (pr/layout_scene.h) and geometry queries (pr/layout_query.h) read the result of the last prLayoutTreeLayout, so a
+// layout must follow every change before painting or querying. Geometry is in layout units (PrLayoutUnit), relative to
+// the top left of the containing block of the node's root: the initial containing block for the viewport's root and the
+// boxes of its top layer.
 
 #pragma once
 
@@ -247,7 +248,8 @@ PrLayoutNodeKind prLayoutNodeKind(const PrLayoutTree* tree, PrLayoutNode node);
 PrLayoutNode prLayoutTreeRoot(const PrLayoutTree* tree);
 
 // Inserts detached `node` as a child of element `parent`, before child `before`, or last if `before` is
-// kPrLayoutNodeNone. The node is not a root of the last layout.
+// kPrLayoutNodeNone. The node is not the viewport's root or an embedded root of the last layout. A box of the
+// viewport's top layer leaves it, and the next layout lays it out where it is inserted.
 void prLayoutTreeInsert(PrLayoutTree* tree, PrLayoutNode parent, PrLayoutNode node, PrLayoutNode before);
 
 // Detaches the node from its parent. The node and its descendants remain valid and can be inserted again.
@@ -519,23 +521,39 @@ uint32_t prLayoutTreeTakeScrollAdjustments(PrLayoutTree* tree, PrLayoutScrollAdj
 // ---------------------------------------------------------------------------------------------------------------------
 // Layout
 
-// A root that a layout lays out: a box with no parent, an element or a replaced element such as the root svg element of
-// an SVG document, and the extent of its containing block.
+// The content of a viewport: the root, a box with no parent or kPrLayoutNodeNone for a viewport with no content, the
+// extent of the viewport, and the viewport's top layer, the boxes with no parent rendered over the root, from the
+// bottom (css-position-4/#top-layer). A viewport with no root has no top layer.
+typedef struct PrLayoutViewport {
+    PrLayoutNode root;
+    PrLayoutVec extent;
+    const PrLayoutNode* PR_NULLABLE topLayer;
+    uint32_t topLayerCount;
+} PrLayoutViewport;
+
+// A root embedded in the content of a replaced element: a box with no parent, an element or a replaced element such as
+// the root svg element of an SVG document, and the extent of its containing block.
 typedef struct PrLayoutRoot {
     PrLayoutNode node;
     PrLayoutVec extent;
 } PrLayoutRoot;
 
-// Lays out `count` roots, at least one, committing an open frame first (pr/layout_frame.h).
+// Lays out the viewport and `count` embedded roots, committing an open frame first (pr/layout_frame.h).
 //
-// The first root is the viewport's, in a viewport of its extent, which is the initial containing block
-// (css-display-4/#initial-containing-block). Its node may be kPrLayoutNodeNone for a viewport with no content. Its
-// background is the canvas's, the viewport scrolls it and takes its overflow, and fixed boxes are placed in the
-// viewport. A scene shows it.
+// The viewport's root is laid out in the viewport, whose scrollport is the initial containing block
+// (css-display-4/#initial-containing-block), in flow whatever its position. Its background is the canvas's, the
+// viewport scrolls it and takes its overflow, and fixed boxes are placed in the viewport. A scene shows it.
 //
-// Each other root is laid out in a containing block of its extent, which holds every box out of flow under it, as an
-// embedded document's root is: by a replaced element's painter (prLayoutNodeDraw), which draws it in its content.
-// Viewport units in it are still the viewport's.
+// Each box of the top layer is laid out after the root, as if it were the root's sibling (css-position-4/#top-styling):
+// out of flow in the initial containing block, whose writing mode is the root's (css-writing-modes-4/#principal-flow),
+// from a static position at its start corner, or in the viewport if its position is fixed. Its containing block holds
+// every box out of flow under it that no box in it holds. The viewport's scene shows the top layer over the root, in
+// its order, and none of the root's effects applies to it. A fixed box of the top layer stays in place in the viewport,
+// with what it holds, as a fixed box does. Any other scrolls with the viewport's content.
+//
+// Each embedded root is laid out in flow in a containing block of its extent, which holds every box out of flow under
+// it, as an embedded document's root is: by a replaced element's painter (prLayoutNodeDraw), which draws it in its
+// content. Viewport units in it are still the viewport's.
 //
 // Layout is incremental: a block box reuses its cached result, subtree included, when nothing in the subtree changed
 // and its constraint space is the same. A change confined to a record's paint groups invalidates no layout.
@@ -546,7 +564,8 @@ typedef struct PrLayoutRoot {
 // moves the container's offset by as far as the anchor moved in that axis, unless a change that suppresses anchoring
 // reached the anchor in a layout in the same viewport extent (css-scroll-anchoring-1/#suppression-triggers). A layout
 // that has nothing to lay out anchors nothing.
-void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutRoot* roots, uint32_t count);
+void prLayoutTreeLayout(PrLayoutTree* tree, const PrLayoutViewport* viewport, const PrLayoutRoot* PR_NULLABLE roots,
+    uint32_t count);
 
 // Work counts for the last layout and paint, for tests, benchmarks and debugging. The counters name the work that the
 // implementation does, and change when it does.

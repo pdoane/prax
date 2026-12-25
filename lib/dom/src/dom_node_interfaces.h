@@ -309,7 +309,7 @@ struct DomDocumentSubscriber {
 constexpr uint32_t kDomDocumentSubscribers = 7;
 
 // The number of entries of DomDocumentHooks (DomHook_Count).
-constexpr uint32_t kDomDocumentHooks = 25;
+constexpr uint32_t kDomDocumentHooks = 26;
 
 // The document that a node was made in, while the node belongs to another. Script finds the node's realm by it
 // (html/#concept-relevant-realm), which adoption does not change.
@@ -414,6 +414,12 @@ struct DomDocument : PrDomNode {
     // yet to flush (html/#autofocus-candidates). An element that leaves the document leaves the list. The top-level
     // document gathers the candidates of its frames' documents with its own.
     RawArray<PrDomElement* PR_NONNULL> autofocusCandidates;
+
+    // The top layer (css-position-4/#document-top-layer), last on top, and those of its elements that are pending
+    // removal (css-position-4/#pending-top-layer-removals), in the order of their requests. Each is connected
+    // (dom_top_layer.h).
+    RawArray<PrDomElement* PR_NONNULL> topLayer;
+    RawArray<PrDomElement* PR_NONNULL> topLayerRemovals;
 
     PrDomElement* PR_NULLABLE hovered;  // connected element that the user designates (html/#selector-hover)
     PrDomElement* PR_NULLABLE active;   // connected element being activated (html/#selector-active)

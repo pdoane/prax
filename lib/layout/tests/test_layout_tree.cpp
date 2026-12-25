@@ -541,6 +541,16 @@ void checkTextClipped(PrByteView clipped, PrByteView plain, uint32_t width, uint
     CHECK((blue > 0) == (split < height));
 }
 
+// Returns a box out of flow at `left`, `top`, `size` pixels square, positioned as `position`.
+PrLayoutBoxStyle placedSquare(PrLayoutPosition position, float left, float top, float size) {
+    PrLayoutBoxStyle box = block(size);
+    box.width = prLayoutLengthPx(size);
+    box.position = position;
+    box.inset[PrRectSide_Left] = prLayoutLengthPx(left);
+    box.inset[PrRectSide_Top] = prLayoutLengthPx(top);
+    return box;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -605,8 +615,8 @@ TEST_CASE("a tree with no font and no shaper lays out boxes, and atomic inlines 
     PrLayoutNode atomic = prLayoutNodeCreateElement(tree, line, styled(PrLayoutDisplay_InlineBlock, 30, 20));
     PrLayoutNode image = prLayoutNodeCreateReplaced(tree, line, styled(PrLayoutDisplay_Inline, -1, -1));
     prLayoutNodeSetNaturalSize(tree, image, PrLayoutNaturalSize{prLayoutUnitFromPx(40), prLayoutUnitFromPx(15), 0});
-    PrLayoutRoot viewport{root, px(200, 100)};
-    prLayoutTreeLayout(tree, &viewport, 1);
+    PrLayoutViewport viewport{.root = root, .extent = px(200, 100)};
+    prLayoutTreeLayout(tree, &viewport, nullptr, 0);
     auto bounds = [&](PrLayoutNode node) { return prLayoutNodeBounds(tree, node, PrLayoutCoordinates_Layout); };
     // The line is as tall as its tallest atomic inline, on a baseline with no strut, at their bottom margin edges.
     CHECK(prLayoutUnitToPx(bounds(line).top) == 10.0f);
@@ -631,8 +641,8 @@ TEST_CASE("a scene's canvas is the root's background over the tree's canvas colo
     style.groups[PrLayoutGroup_Decoration] = prLayoutDecorationStyleIntern(tree, &decoration);
     PrLayoutNode root = prLayoutNodeCreateElement(tree, kPrLayoutNodeNone, prLayoutStyleIntern(tree, &style));
     prLayoutTreeSetCanvasColor(tree, prColor16FromColor(PrColor{0, 0, 1, 1}));
-    PrLayoutRoot viewport{root, px(20, 20)};
-    prLayoutTreeLayout(tree, &viewport, 1);
+    PrLayoutViewport viewport{.root = root, .extent = px(20, 20)};
+    prLayoutTreeLayout(tree, &viewport, nullptr, 0);
     const PrLayoutScene* scene = prLayoutTreeScene(tree);
     // Half red over opaque blue, blended on encoded values.
     PrColor canvas = prColorFromColor16(prLayoutSceneCanvasColor(scene));
@@ -956,8 +966,8 @@ TEST_CASE("text in a tree with no fonts is set in no face, and takes no room") {
     record.groups[PrLayoutGroup_Box] = prLayoutBoxStyleIntern(tree, &box);
     PrLayoutNode root = prLayoutNodeCreateElement(tree, kPrLayoutNodeNone, prLayoutStyleIntern(tree, &record));
     PrLayoutNode text = prLayoutNodeCreateText(tree, root, "no face sets this");
-    PrLayoutRoot viewport{root, px(200, 100)};
-    prLayoutTreeLayout(tree, &viewport, 1);
+    PrLayoutViewport viewport{.root = root, .extent = px(200, 100)};
+    prLayoutTreeLayout(tree, &viewport, nullptr, 0);
     CHECK(verified(tree));
     PrLayoutRect bounds = prLayoutNodeBounds(tree, text, PrLayoutCoordinates_Layout);
     CHECK(bounds.right.raw - bounds.left.raw == 0);
@@ -3185,8 +3195,9 @@ TEST_CASE("a root other than the viewport's is laid out in a containing block of
     corner.inset[PrRectSide_Right] = prLayoutLengthPx(0);
     corner.inset[PrRectSide_Bottom] = prLayoutLengthPx(0);
     PrLayoutNode placed = f.element(other, corner);
-    PrLayoutRoot roots[2] = {{root, px(100, 100)}, {other, px(60, 40)}};
-    prLayoutTreeLayout(f.tree, roots, 2);
+    PrLayoutViewport viewport{.root = root, .extent = px(100, 100)};
+    PrLayoutRoot others[1] = {{.node = other, .extent = px(60, 40)}};
+    prLayoutTreeLayout(f.tree, &viewport, others, 1);
     auto bounds = [&](PrLayoutNode node) {
         return prLayoutRectToPx(prLayoutNodeBounds(f.tree, node, PrLayoutCoordinates_Layout));
     };
@@ -3201,15 +3212,268 @@ TEST_CASE("a root other than the viewport's is laid out in a containing block of
     CHECK(f.hit(PrVec2{50, 35}) == kPrLayoutNodeNone);
 
     // A change in the other root lays out that root again, and a new extent lays it out at that extent.
-    roots[1].extent = px(80, 40);
-    prLayoutTreeLayout(f.tree, roots, 2);
+    others[0].extent = px(80, 40);
+    prLayoutTreeLayout(f.tree, &viewport, others, 1);
     CHECK(bounds(child).right == 80.0f);
     CHECK(bounds(placed).left == 60.0f);
     CHECK(verified(f.tree));
 
     // A root that a layout is not given is laid out no more.
-    prLayoutTreeLayout(f.tree, roots, 1);
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
     CHECK(bounds(child).right == 0.0f);
+    CHECK(verified(f.tree));
+}
+
+TEST_CASE("the top layer shows over the viewport's root in its order, and none of the root's effects applies to it") {
+    Fixture f;
+    // The root fades and moves what it holds, which the boxes of its list do not escape.
+    PrLayoutEffectStyle effects = prLayoutEffectStyleDefault();
+    effects.opacity = 0.5f;
+    effects.transform = prLayoutTransformFromAffine2(prAffine2Translate(PrVec2{0, 20}));
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block(), nullptr, &effects);
+    PrLayoutDecorationStyle red = background(PrColor{1, 0, 0, 1});
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    PrLayoutDecorationStyle blue = background(PrColor{0, 0, 1, 1});
+    PrLayoutNode content = f.element(root, block(10), &red);
+    PrLayoutBoxStyle topmost = placedSquare(PrLayoutPosition_Absolute, 0, 0, 20);
+    topmost.zIndexed = 1;
+    PrLayoutEffectStyle raised = prLayoutEffectStyleDefault();
+    raised.zIndex = INT32_MAX;
+    f.element(root, topmost, &red, &raised);
+    PrLayoutNode a = f.element(kPrLayoutNodeNone, placedSquare(PrLayoutPosition_Absolute, 0, 0, 10), &green);
+    PrLayoutNode b = f.element(kPrLayoutNodeNone, placedSquare(PrLayoutPosition_Fixed, 5, 0, 10), &blue);
+    f.root = root;
+    PrLayoutNode top[2] = {a, b};
+    PrLayoutViewport viewport{.root = root, .extent = px(20, 40), .topLayer = top, .topLayerCount = 2};
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    // Each is laid out as a box out of flow in the initial containing block, and shows where it is laid out.
+    checkRect(f.bounds(a), 0, 0, 10, 10);
+    checkRect(f.bounds(b), 5, 0, 15, 10);
+    checkRect(f.bounds(content), 0, 20, 20, 30);
+    CHECK(prLayoutTreeRoot(f.tree) == root);
+    Array<uint8_t> pixels = render(f.tree, 20, 40);
+    CHECK(pixel(pixels, 20, 2, 2) == "0 255 0 255");
+    CHECK(pixel(pixels, 20, 7, 2) == "0 0 255 255");
+    CHECK(pixel(pixels, 20, 17, 2) == "0 0 0 0");
+    // The root's own content is faded and moved, under the top layer, whatever its z-index.
+    CHECK(pixel(pixels, 20, 17, 25) == pixel(pixels, 20, 17, 35));
+    CHECK(pixel(pixels, 20, 17, 25) != "255 0 0 255");
+    // Hit testing finds the last box of the top layer first, then the one before it. The moved root is not there.
+    PrLayoutNode found[4]{};
+    REQUIRE(prLayoutTreeHitTest(f.tree, px(7, 2), found, 4) == 2);
+    CHECK(found[0] == b);
+    CHECK(found[1] == a);
+    CHECK(f.hit(PrVec2{2, 2}) == a);
+    CHECK(f.hit(PrVec2{17, 25}) != a);
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    CHECK(prLayoutSceneHasLayer(scene, a));
+    CHECK(prLayoutSceneHasLayer(scene, b));
+    prLayoutSceneRelease(scene);
+
+    // Its order is the order of the list, which a layout that changes nothing else shows.
+    top[0] = b;
+    top[1] = a;
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    CHECK(pixel(render(f.tree, 20, 40), 20, 7, 2) == "0 255 0 255");
+    CHECK(f.hit(PrVec2{7, 2}) == a);
+
+    // A box that a layout's top layer does not hold shows no more, and a box that becomes an embedded root shows only
+    // where it is drawn.
+    viewport.topLayerCount = 1;
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    CHECK(pixel(render(f.tree, 20, 40), 20, 2, 2) == "0 0 0 0");
+    CHECK(f.hit(PrVec2{2, 2}) != a);
+    viewport.topLayerCount = 0;
+    PrLayoutRoot embedded{.node = b, .extent = px(20, 40)};
+    prLayoutTreeLayout(f.tree, &viewport, &embedded, 1);
+    CHECK(verified(f.tree));
+    CHECK(pixel(render(f.tree, 20, 40), 20, 7, 2) == "0 0 0 0");
+    CHECK(f.hit(PrVec2{7, 2}) != b);
+}
+
+TEST_CASE("a fixed box of the top layer stays in the viewport as it scrolls, and another scrolls with its content") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutNode tall = f.element(root, block(100));
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    PrLayoutDecorationStyle blue = background(PrColor{0, 0, 1, 1});
+    PrLayoutNode a = f.element(kPrLayoutNodeNone, placedSquare(PrLayoutPosition_Absolute, 0, 0, 10), &green);
+    // A fixed box that the absolute box does not hold is fixed to the viewport too.
+    PrLayoutNode pinned = f.element(a, placedSquare(PrLayoutPosition_Fixed, 0, 30, 5), &blue);
+    PrLayoutNode fixed = f.element(kPrLayoutNodeNone, placedSquare(PrLayoutPosition_Fixed, 10, 0, 10), &blue);
+    f.root = root;
+    PrLayoutNode top[2] = {a, fixed};
+    PrLayoutViewport viewport{.root = root, .extent = px(20, 40), .topLayer = top, .topLayerCount = 2};
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    render(f.tree, 20, 40);
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 20));
+    Array<uint8_t> pixels = render(f.tree, 20, 40);
+    CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
+    CHECK(verified(f.tree));
+    // The absolute box scrolled out of view; the fixed box of the top layer and the fixed box in the other stay.
+    CHECK(pixel(pixels, 20, 2, 2) == "0 0 0 0");
+    CHECK(pixel(pixels, 20, 12, 2) == "0 0 255 255");
+    CHECK(pixel(pixels, 20, 2, 32) == "0 0 255 255");
+    checkRect(f.bounds(a), 0, -20, 10, -10);
+    checkRect(f.bounds(fixed), 10, 0, 20, 10);
+    checkRect(f.bounds(pinned), 0, 30, 5, 35);
+    checkRect(prLayoutRectToPx(prLayoutNodeBounds(f.tree, a, PrLayoutCoordinates_Layout)), 0, 0, 10, 10);
+    CHECK(prLayoutNodeFixedToViewport(f.tree, fixed));
+    CHECK(prLayoutNodeFixedToViewport(f.tree, pinned));
+    CHECK_FALSE(prLayoutNodeFixedToViewport(f.tree, a));
+    CHECK(f.hit(PrVec2{12, 2}) == fixed);
+    CHECK(f.hit(PrVec2{2, 2}) == tall);
+    CHECK(f.hit(PrVec2{2, 32}) == pinned);
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 0));
+    CHECK(f.hit(PrVec2{2, 2}) == a);
+}
+
+TEST_CASE("the viewport scrolls through a box of the top layer that is not fixed, which may give it scrollbars") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    f.element(root, block(10));
+    PrLayoutNode a = f.element(kPrLayoutNodeNone, placedSquare(PrLayoutPosition_Absolute, 0, 50, 10));
+    PrLayoutNode fixed = f.element(kPrLayoutNodeNone, placedSquare(PrLayoutPosition_Fixed, 0, 90, 10));
+    f.root = root;
+    PrLayoutNode top[2] = {a, fixed};
+    PrLayoutViewport viewport{.root = root, .extent = px(20, 40), .topLayer = top, .topLayerCount = 2};
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    PrLayoutScrollInfo info{};
+    REQUIRE(prLayoutNodeScrollInfo(f.tree, kPrLayoutNodeNone, &info));
+    // The absolute box reaches 60px down, and the fixed box past it adds nothing.
+    CHECK(prLayoutUnitToPx(info.range.bottom) == 20.0f);
+    CHECK(info.scrollbars == PrLayoutScrollFlag_Y);
+    checkRect(f.bounds(a), 0, 50, 10, 60);
+    // Without the box, nothing overflows the viewport.
+    viewport.topLayer = &fixed;
+    viewport.topLayerCount = 1;
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    REQUIRE(prLayoutNodeScrollInfo(f.tree, kPrLayoutNodeNone, &info));
+    CHECK(prLayoutUnitToPx(info.range.bottom) == 0.0f);
+    CHECK(info.scrollbars == 0);
+}
+
+TEST_CASE("a box of the top layer's overflow is its own, and a compositor scrolls it as it scrolls any container") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    f.element(root, block(100));
+    PrLayoutBoxStyle dialog = placedSquare(PrLayoutPosition_Fixed, 0, 0, 10);
+    dialog.overflowY = PrLayoutOverflow_Scroll;
+    PrLayoutNode layered = f.element(kPrLayoutNodeNone, dialog);
+    PrLayoutDecorationStyle red = background(PrColor{1, 0, 0, 1});
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    f.element(layered, block(10), &red);
+    f.element(layered, block(10), &green);
+    f.root = root;
+    PrLayoutViewport viewport{.root = root, .extent = px(20, 20), .topLayer = &layered, .topLayerCount = 1};
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    PrLayoutScrollInfo info{};
+    REQUIRE(prLayoutNodeScrollInfo(f.tree, layered, &info));
+    CHECK(info.scrollContainer);
+    CHECK(prLayoutUnitToPx(info.range.bottom) == 10.0f);
+    // What overflows it is clipped.
+    CHECK(pixel(render(f.tree, 20, 20), 20, 5, 15) == "0 0 0 0");
+    CHECK(prLayoutNodeScrollContainer(f.tree, prLayoutNodeFirstChild(f.tree, layered)) == layered);
+
+    Host host;
+    PrLayoutCompositorDesc desc{
+        .context = &host,
+        .clock = &host.clock,
+        .present = hostPresent,
+        .target = hostTarget,
+        .wantFrame = hostWantFrame,
+    };
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    CHECK(prLayoutSceneHasScroll(scene, layered));
+    CHECK(prLayoutSceneScrollerAt(scene, px(5, 5), nullptr, 0) == layered);
+    CHECK(prLayoutSceneScrollerAt(scene, px(15, 5), nullptr, 0) == kPrLayoutNodeNone);
+    commitTree(compositor, f.tree, scene, 0, 0);
+    prLayoutSceneRelease(scene);
+    prLayoutCompositorFrame(compositor);
+    CHECK(pixel(host.pixels, 20, 5, 5) == "255 0 0 255");
+    // The wheel over the box scrolls it, and past its range the viewport, beneath which it stays.
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    prLayoutCompositorFrame(compositor);
+    CHECK(pixel(host.pixels, 20, 5, 5) == "0 255 0 255");
+    prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, addScroll, f.tree);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, layered).y) == 10.0f);
+    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 5.0f);
+    checkRect(f.bounds(layered), 0, 0, 10, 10);
+    prLayoutCompositorDestroy(compositor);
+}
+
+TEST_CASE("a box of the top layer takes its static position at the start corner of the root's initial containing block") {
+    Fixture f;
+    PrLayoutBoxStyle rtl = block();
+    PrLayoutFontStyle font = prLayoutFontStyleDefault();
+    font.direction = PrTextDirection_Rtl;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, rtl, nullptr, nullptr, &font);
+    f.element(root, block(10));
+    // Its own direction does not move its static position, which the root's writing mode decides.
+    PrLayoutBoxStyle box = block(10);
+    box.width = prLayoutLengthPx(10);
+    box.position = PrLayoutPosition_Absolute;
+    PrLayoutNode placed = f.element(kPrLayoutNodeNone, box);
+    f.root = root;
+    PrLayoutViewport viewport{.root = root, .extent = px(30, 20), .topLayer = &placed, .topLayerCount = 1};
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    checkRect(f.bounds(placed), 20, 0, 30, 10);
+    // Percentages are of the initial containing block.
+    box.width = prLayoutLengthPercent(50);
+    box.height = prLayoutLengthPercent(50);
+    prLayoutNodeSetStyle(f.tree, placed, f.style(box));
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    checkRect(f.bounds(placed), 15, 0, 30, 10);
+}
+
+TEST_CASE("a box of the top layer that is inserted or erased leaves the top layer, and the next scene shows it so") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutDecorationStyle green = background(PrColor{0, 1, 0, 1});
+    PrLayoutBoxStyle square = placedSquare(PrLayoutPosition_Absolute, 10, 0, 10);
+    PrLayoutNode a = f.element(kPrLayoutNodeNone, square, &green);
+    PrLayoutNode b = f.element(kPrLayoutNodeNone, placedSquare(PrLayoutPosition_Absolute, 0, 0, 10), &green);
+    f.root = root;
+    PrLayoutNode top[2] = {a, b};
+    PrLayoutViewport viewport{.root = root, .extent = px(20, 20), .topLayer = top, .topLayerCount = 2};
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    CHECK(f.hit(PrVec2{12, 2}) == a);
+    render(f.tree, 20, 20);
+
+    // Inserted in the root, it is a box of the root, held by the root's containing block.
+    PrLayoutBoxStyle inFlow = block(10);
+    inFlow.width = prLayoutLengthPx(10);
+    prLayoutNodeSetStyle(f.tree, a, f.style(inFlow, &green));
+    prLayoutTreeInsert(f.tree, root, a, kPrLayoutNodeNone);
+    viewport.topLayer = &b;
+    viewport.topLayerCount = 1;
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    checkRect(f.bounds(a), 0, 0, 10, 10);
+    CHECK(prLayoutNodeParent(f.tree, a) == root);
+    CHECK(f.hit(PrVec2{2, 2}) == b);
+    CHECK(pixel(render(f.tree, 20, 20), 20, 12, 2) == "0 0 0 0");
+    // The paint recorded again because the top layer changed.
+    CHECK(verified(f.tree));
+
+    // Erased, it shows no more.
+    prLayoutTreeErase(f.tree, b);
+    viewport.topLayerCount = 0;
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
+    CHECK(verified(f.tree));
+    CHECK(f.hit(PrVec2{2, 2}) == a);
+    CHECK(pixel(render(f.tree, 20, 20), 20, 2, 2) == "0 255 0 255");
     CHECK(verified(f.tree));
 }
 
@@ -3241,8 +3505,9 @@ TEST_CASE("a painter draws another root in a replaced box's content, and draws a
     };
     content.painter.context = &host;
     prLayoutNodeSetContent(f.tree, node, &content);
-    PrLayoutRoot roots[2] = {{root, px(40, 40)}, {hosted, px(20, 10)}};
-    prLayoutTreeLayout(f.tree, roots, 2);
+    PrLayoutViewport viewport{.root = root, .extent = px(40, 40)};
+    PrLayoutRoot others[1] = {{.node = hosted, .extent = px(20, 10)}};
+    prLayoutTreeLayout(f.tree, &viewport, others, 1);
     CHECK(prLayoutNodeDrawingRevision(f.tree, hosted) == 0);
     Array<uint8_t> pixels = render(f.tree, 40, 40);
     CHECK(host.calls == 1);
@@ -3258,7 +3523,7 @@ TEST_CASE("a painter draws another root in a replaced box's content, and draws a
     CHECK(host.calls == 1);
     CHECK(prLayoutNodeDrawingRevision(f.tree, hosted) == first);
     prLayoutNodeSetStyle(f.tree, fill, f.style(block(10), &red));
-    prLayoutTreeLayout(f.tree, roots, 2);
+    prLayoutTreeLayout(f.tree, &viewport, others, 1);
     pixels = render(f.tree, 40, 40);
     CHECK(host.calls == 2);
     CHECK(prLayoutNodeDrawingRevision(f.tree, hosted) != first);
@@ -3278,15 +3543,16 @@ TEST_CASE("every root that a frame creates is committed, and a root that it does
     CHECK(prLayoutTreeFrameRoots(f.tree, roots, 2) == 2);
     CHECK(roots[0] == first);
     CHECK(roots[1] == second);
-    PrLayoutRoot laid[2] = {{first, px(40, 40)}, {second, px(20, 10)}};
-    prLayoutTreeLayout(f.tree, laid, 2);
+    PrLayoutViewport viewport{.root = first, .extent = px(40, 40)};
+    PrLayoutRoot others[1] = {{.node = second, .extent = px(20, 10)}};
+    prLayoutTreeLayout(f.tree, &viewport, others, 1);
     CHECK(prLayoutTreeFrameRoots(f.tree, nullptr, 0) == 2);
     CHECK(verified(f.tree));
 
     prLayoutTreeBeginFrame(f.tree);
     PrLayoutNode again = prLayoutTreeFrameElement(f.tree, kPrLayoutNodeNone, 0, box);
     CHECK(again == first);
-    prLayoutTreeLayout(f.tree, laid, 1);
+    prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
     CHECK_FALSE(prLayoutNodeIsValid(f.tree, second));
     CHECK(prLayoutTreeFrameRoots(f.tree, nullptr, 0) == 1);
     CHECK(verified(f.tree));
@@ -5036,8 +5302,8 @@ TEST_CASE("a compositor shows an embedded scene in its slot, and scrolls into it
     PrLayoutDecorationStyle greenFill = background(PrColor{0, 1, 0, 1});
     prLayoutNodeCreateElement(inner, innerRoot, document.style(block(10), &redFill));
     prLayoutNodeCreateElement(inner, innerRoot, document.style(block(10), &greenFill));
-    PrLayoutRoot innerViewport{innerRoot, px(20, 10)};
-    prLayoutTreeLayout(inner, &innerViewport, 1);
+    PrLayoutViewport innerViewport{.root = innerRoot, .extent = px(20, 10)};
+    prLayoutTreeLayout(inner, &innerViewport, nullptr, 0);
     const PrLayoutScene* innerScene = prLayoutTreeScene(inner);
 
     Host host;
@@ -5103,12 +5369,12 @@ TEST_CASE("a commit is one frame of the client: its scenes and its removals show
     PrLayoutNode innerRoot = prLayoutNodeCreateElement(inner, kPrLayoutNodeNone, document.style(block()));
     PrLayoutDecorationStyle redFill = background(PrColor{1, 0, 0, 1});
     PrLayoutNode box = prLayoutNodeCreateElement(inner, innerRoot, document.style(block(10), &redFill));
-    PrLayoutRoot innerViewport{innerRoot, px(20, 10)};
-    prLayoutTreeLayout(inner, &innerViewport, 1);
+    PrLayoutViewport innerViewport{.root = innerRoot, .extent = px(20, 10)};
+    prLayoutTreeLayout(inner, &innerViewport, nullptr, 0);
     const PrLayoutScene* red = prLayoutTreeScene(inner);
     PrLayoutDecorationStyle greenFill = background(PrColor{0, 1, 0, 1});
     prLayoutNodeSetStyle(inner, box, document.style(block(10), &greenFill));
-    prLayoutTreeLayout(inner, &innerViewport, 1);
+    prLayoutTreeLayout(inner, &innerViewport, nullptr, 0);
     const PrLayoutScene* green = prLayoutTreeScene(inner);
 
     Host host;
@@ -5197,12 +5463,12 @@ TEST_CASE("a compositor wants frames for the contents that its presented scene s
     PrLayoutNode innerRoot = prLayoutNodeCreateElement(inner, kPrLayoutNodeNone, document.style(block()));
     PrLayoutDecorationStyle redFill = background(PrColor{1, 0, 0, 1});
     PrLayoutNode red = prLayoutNodeCreateElement(inner, innerRoot, document.style(block(10), &redFill));
-    PrLayoutRoot innerViewport{innerRoot, px(20, 10)};
-    prLayoutTreeLayout(inner, &innerViewport, 1);
+    PrLayoutViewport innerViewport{.root = innerRoot, .extent = px(20, 10)};
+    prLayoutTreeLayout(inner, &innerViewport, nullptr, 0);
     const PrLayoutScene* first = prLayoutTreeScene(inner);
     PrLayoutDecorationStyle greenFill = background(PrColor{0, 1, 0, 1});
     prLayoutNodeSetStyle(inner, red, document.style(block(10), &greenFill));
-    prLayoutTreeLayout(inner, &innerViewport, 1);
+    prLayoutTreeLayout(inner, &innerViewport, nullptr, 0);
     const PrLayoutScene* second = prLayoutTreeScene(inner);
 
     Host host;

@@ -970,8 +970,8 @@ TEST_CASE("a view embedded in a slot of another scene commits its document for t
     PrLayoutNode slot = prLayoutNodeCreateReplaced(outer, root, prLayoutStyleIntern(outer, &sized));
     PrLayoutContent content{.kind = PrLayoutContentKind_Embed, .embed = 9};
     prLayoutNodeSetContent(outer, slot, &content);
-    PrLayoutRoot viewport{root, prLayoutVecFromPx(PrVec2{40, 40})};
-    prLayoutTreeLayout(outer, &viewport, 1);
+    PrLayoutViewport viewport{.root = root, .extent = prLayoutVecFromPx(PrVec2{40, 40})};
+    prLayoutTreeLayout(outer, &viewport, nullptr, 0);
     const PrLayoutScene* scene = prLayoutTreeScene(outer);
     PrLayoutCommitScene committed{.scene = scene, .transform = prAffine2Identity()};
     PrLayoutCommit commit{.scenes = &committed, .sceneCount = 1};
@@ -1749,6 +1749,75 @@ TEST_CASE("Tab past the last area leaves the document with the focus at the view
     CHECK(prHtmlActiveElement(document) == page.byId("c"));
 }
 
+TEST_CASE("a dialog that shows focuses its autofocus delegate, or its first sequentially focusable area, or itself") {
+    Viewed page("<button id=outer></button><dialog id=outer-dialog><dialog id=d tabindex=0><button disabled></button>"
+        "<dialog><button autofocus></button></dialog><button id=minus tabindex=-1></button><button id=first></button>"
+        "<div><span><button id=auto autofocus></button></span></div><button id=last></button></dialog></dialog>");
+    page.frame();
+    PrDomNode* document = prDomDocumentAsNode(page.document());
+    auto dialog = [&](const char* id) { return prHtmlDialogElementQuery(prDomElementAsEventTarget(page.byId(id))); };
+    prHtmlFocus(page.byId("outer"), nullptr);
+    CHECK(prHtmlActiveElement(document) == page.byId("outer"));
+    // A dialog with nothing within it that can take the focus takes it itself.
+    REQUIRE(prHtmlDialogElementShowModal(dialog("outer-dialog")) == PrStatus_Ok);
+    CHECK(prHtmlActiveElement(document) == page.byId("outer-dialog"));
+    // The autofocus delegate goes first, past the areas before it and the one in a closed dialog.
+    REQUIRE(prHtmlDialogElementShowModal(dialog("d")) == PrStatus_Ok);
+    CHECK(prHtmlActiveElement(document) == page.byId("auto"));
+    // Closing a modal dialog gives the focus back to where it was before the dialog showed.
+    prHtmlDialogElementClose(dialog("d"), PrStringView{});
+    CHECK(prHtmlActiveElement(document) == page.byId("outer-dialog"));
+    // Without one, the first sequentially focusable area takes it, which an area of negative tabindex is not.
+    prDomNodeRemove(prDomElementAsNode(page.byId("auto")));
+    REQUIRE(prHtmlDialogElementShowModal(dialog("d")) == PrStatus_Ok);
+    CHECK(prHtmlActiveElement(document) == page.byId("first"));
+    prHtmlDialogElementClose(dialog("d"), PrStringView{});
+    prHtmlDialogElementClose(dialog("outer-dialog"), PrStringView{});
+    CHECK(prHtmlActiveElement(document) == page.byId("outer"));
+}
+
+TEST_CASE("Tab passes over a dialog without a tabindex unless it is an editing host") {
+    Viewed page("<button id=a></button><dialog id=d open><button id=b></button></dialog>"
+        "<dialog id=e tabindex=0 open></dialog><dialog id=f contenteditable open></dialog>");
+    page.frame();
+    PrDomNode* document = prDomDocumentAsNode(page.document());
+    PrAppEvent tab{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_Tab, .code = PrAppKeyCode_Tab}};
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
+    CHECK(prHtmlActiveElement(document) == page.byId("a"));
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
+    CHECK(prHtmlActiveElement(document) == page.byId("b"));
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
+    CHECK(prHtmlActiveElement(document) == page.byId("e"));
+    CHECK(page.input(tab) == PrHtmlViewEventResult_Handled);
+    CHECK(prHtmlActiveElement(document) == page.byId("f"));
+}
+
+TEST_CASE("a dialog gives the focus back as it closes, to an element that moved, and to none that was freed") {
+    Viewed page("<input id=i><dialog id=d><button id=b></button></dialog><div id=other></div>");
+    page.frame();
+    PrDomNode* document = prDomDocumentAsNode(page.document());
+    PrHtmlDialogElement* d = prHtmlDialogElementQuery(prDomElementAsEventTarget(page.byId("d")));
+    PrDomElement* input = page.byId("i");
+    prHtmlFocus(input, nullptr);
+    // A dialog that is not modal gives the focus back only if it holds the focus.
+    REQUIRE(prHtmlDialogElementShow(d) == PrStatus_Ok);
+    CHECK(prHtmlActiveElement(document) == page.byId("b"));
+    prDomNodeAppendChild(prDomElementAsNode(page.byId("other")), prDomElementAsNode(input));
+    prHtmlDialogElementClose(d, PrStringView{});
+    CHECK(prHtmlActiveElement(document) == input);
+    REQUIRE(prHtmlDialogElementShow(d) == PrStatus_Ok);
+    prHtmlFocus(input, nullptr);
+    prHtmlDialogElementClose(d, PrStringView{});
+    CHECK(prHtmlActiveElement(document) == input);
+    // An element that was freed while the dialog showed is forgotten, and the focus fixup of the next rendering update
+    // moves the focus from the closed dialog.
+    REQUIRE(prHtmlDialogElementShowModal(d) == PrStatus_Ok);
+    prDomNodeRemove(prDomElementAsNode(input));
+    prHtmlDialogElementClose(d, PrStringView{});
+    page.frame();
+    CHECK(prHtmlActiveElement(document) == prDomDocumentBody(page.document()));
+}
+
 TEST_CASE("the focus moves to the viewport when a blur listener takes both elements out of the document") {
     Viewed page("<input id=a><input id=b><div id=c></div>");
     page.frame();
@@ -1770,6 +1839,19 @@ TEST_CASE("the focus moves to the viewport when a blur listener takes both eleme
     prHtmlFocus(page.byId("b"), nullptr);
     CHECK(prDomNodeGetElementById(prDomDocumentAsNode(page.document()), "a") == nullptr);
     CHECK(prDomNodeGetElementById(prDomDocumentAsNode(page.document()), "b") == nullptr);
+    CHECK(prHtmlActiveElement(document) == prDomDocumentBody(page.document()));
+}
+
+TEST_CASE("an inert dialog takes no focus as it shows, and a modal one leaves the focus at the viewport") {
+    Viewed page("<input id=i><dialog id=d inert><input autofocus></dialog>");
+    page.frame();
+    PrDomNode* document = prDomDocumentAsNode(page.document());
+    PrHtmlDialogElement* d = prHtmlDialogElementQuery(prDomElementAsEventTarget(page.byId("d")));
+    prHtmlFocus(page.byId("i"), nullptr);
+    REQUIRE(prHtmlDialogElementShow(d) == PrStatus_Ok);
+    CHECK(prHtmlActiveElement(document) == page.byId("i"));
+    prHtmlDialogElementClose(d, PrStringView{});
+    REQUIRE(prHtmlDialogElementShowModal(d) == PrStatus_Ok);
     CHECK(prHtmlActiveElement(document) == prDomDocumentBody(page.document()));
 }
 
