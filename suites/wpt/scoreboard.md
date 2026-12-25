@@ -93,7 +93,7 @@
 | css/css-images                      |     507/508 |     3819/4061 |   94.0% |
 | css/css-inline                      |     251/251 |      739/1047 |   70.5% |
 | css/css-lists                       |     224/224 |     1067/1159 |   92.0% |
-| css/css-logical                     |       91/92 |     1194/1371 |   87.0% |
+| css/css-logical                     |       91/92 |     1223/1371 |   89.2% |
 | css/css-masking                     |     559/559 |     6432/6855 |   93.8% |
 | css/css-mixins                      |       55/55 |       175/603 |   29.0% |
 | css/css-motion-path                 |         1/1 |           1/1 |  100.0% |
@@ -123,7 +123,7 @@
 | css/css-transitions                 |     141/142 |     3226/3453 |   93.4% |
 | css/css-typed-om                    |     370/372 |    9295/12919 |   71.9% |
 | css/css-ui                          |   1076/1076 |     2751/2899 |   94.8% |
-| css/css-values                      |     512/512 |    6985/10398 |   67.1% |
+| css/css-values                      |     512/512 |    6954/10398 |   66.8% |
 | css/css-variables                   |     249/249 |       716/774 |   92.5% |
 | css/css-view-transitions            |     429/494 |     1205/1753 |   68.7% |
 | css/css-viewport                    |     136/137 |       576/743 |   77.5% |
@@ -150,10 +150,10 @@
 | web-animations/animation-model      |       34/34 |     2310/2792 |   82.7% |
 | web-animations/animation-trigger    |         3/3 |           0/3 |    0.0% |
 | web-animations/crashtests           |       39/39 |         39/39 |  100.0% |
-| web-animations/interfaces           |       47/47 |       754/870 |   86.6% |
+| web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
-| web-animations/timing-model         |       32/34 |       389/406 |   95.8% |
-| **total**                           | 32634/32780 | 185962/217726 |   85.4% |
+| web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
+| **total**                           | 32634/32780 | 185967/217726 |   85.4% |
 
 ## dom
 
