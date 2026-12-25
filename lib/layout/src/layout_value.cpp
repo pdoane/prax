@@ -22,12 +22,15 @@ struct CalcValue {
     bool none;
 };
 
-// A walk of a calculation's nodes that evaluates them against `base` pixels, and notes whether they read the base.
+// A walk of a calculation's nodes that evaluates them against `base` pixels, with `size` pixels as the size of a
+// calc-size()'s basis, and notes whether they read the base.
 struct Calc {
     const PrLayoutCalcNode* nodes;
     uint32_t count;
     uint32_t at;                    // the next node
     double base;
+    double size;
+    bool sizes;                     // true if the calculation may read `size`
     bool percent;                   // true if a percentage was read
 
     // Evaluates the node at `at` and its operands, and moves past them. Returns false if the calculation is malformed
@@ -184,15 +187,19 @@ struct Calc {
             case PrLayoutCalcLeaf_None:
                 *out = CalcValue{0, 0, true};
                 return true;
+            case PrLayoutCalcLeaf_Size:
+                *out = CalcValue{size, 1, false};
+                return sizes;
             default:
                 return false;
         }
     }
 };
 
-// Evaluates a whole calculation against `base`. Returns false if it is not a length.
-bool evaluate(const PrLayoutCalcNode* nodes, uint32_t count, double base, double* out, bool* percent) {
-    Calc calc{.nodes = nodes, .count = count, .at = 0, .base = base, .percent = false};
+// Evaluates a whole calculation against `base`, with `size` as its basis's size if `sizes` is set. Returns false if it
+// is not a length, or reads `size` without `sizes`.
+bool evaluate(const PrLayoutCalcNode* nodes, uint32_t count, double base, double size, bool sizes, double* out, bool* percent) {
+    Calc calc{.nodes = nodes, .count = count, .at = 0, .base = base, .size = size, .sizes = sizes, .percent = false};
     CalcValue value{};
     if (!calc.next(&value) || calc.at != count || value.power != 1 || value.none)
         return false;
@@ -212,24 +219,42 @@ uint32_t hashNodes(const PrLayoutCalcNode* nodes, uint32_t count) {
     return uint32_t(prHashBytes(nodes, sizeof(PrLayoutCalcNode) * count, kCompoundSeed));
 }
 
-} // namespace
-
-PrLayoutLength layoutCompoundsIntern(LayoutCompounds* compounds, const PrLayoutCalcNode* nodes, uint32_t count) {
+// Returns the units that the compound at `index` computes against `base`, with `size` as the size of its basis.
+PrLayoutUnit computeCompound(const LayoutCompounds* compounds, uint32_t index, PrLayoutUnit base, PrLayoutUnit size) {
+    const LayoutCompound& c = compounds->entries.data[index];
     double px = 0;
     bool percent = false;
-    if (count == 0 || !evaluate(nodes, count, 0, &px, &percent))
-        return prLayoutLengthAuto();
+    if (!evaluate(c.nodes, c.count, prLayoutUnitToPxDouble(base), prLayoutUnitToPxDouble(size), true, &px, &percent))
+        return PrLayoutUnit{0};
+    return prLayoutUnitFromPxDouble(px);
+}
+
+} // namespace
+
+PrLayoutLength layoutCompoundsIntern(LayoutCompounds* compounds, PrLayoutSizeBasis basis, const PrLayoutCalcNode* nodes,
+        uint32_t count) {
+    double px = 0;
+    bool percent = false;
+    bool sizes = basis >= PrLayoutSizeBasis_Percent;
+    if (count == 0 || !evaluate(nodes, count, 0, 0, sizes, &px, &percent))
+        return basis == PrLayoutSizeBasis_Percent ? prLayoutLengthPercent(100) : layoutSizeBasisLength(basis);
     // NaN propagates through every operation, so a calculation with a NaN leaf is NaN against any base, and a NaN
-    // result is 0 (css-values-4/#calc-ieee). A compound holds no NaN. Another calculation can make NaN at some bases,
-    // as an infinite percentage does at 0, and resolves to 0 at those bases.
+    // result is 0 (css-values-4/#calc-ieee). A compound holds no NaN, and a calc-size() whose calculation is 0 still
+    // acts as its basis. Another calculation can make NaN at some bases, as an infinite percentage does at 0, and
+    // resolves to 0 at those bases.
     for (uint32_t i = 0; i < count; ++i) {
-        if (nodes[i].op == PrLayoutCalcOp_Value && prF64IsNan(nodes[i].value))
+        if (nodes[i].op != PrLayoutCalcOp_Value || !prF64IsNan(nodes[i].value))
+            continue;
+        if (basis == PrLayoutSizeBasis_None)
             return prLayoutLengthUnits(PrLayoutUnit{0});
+        PrLayoutCalcNode zero = prLayoutCalcLeaf(PrLayoutCalcLeaf_Px, 0);
+        return layoutCompoundsIntern(compounds, basis, &zero, 1);
     }
-    // Pixels alone compute now, and a lone percentage becomes its word if the word can hold it exactly.
-    if (!percent)
+    // Pixels alone compute now, and a lone percentage becomes its word if the word can hold it exactly. A calc-size()
+    // stays a compound, which acts as its basis.
+    if (basis == PrLayoutSizeBasis_None && !percent)
         return prLayoutLengthUnits(prLayoutUnitFromPxDouble(px));
-    if (count == 1 && fitsPercent(nodes[0].value))
+    if (basis == PrLayoutSizeBasis_None && count == 1 && fitsPercent(nodes[0].value))
         return prLayoutLengthPercent(float(nodes[0].value));
 #if PR_ASSERTIONS
     for (uint32_t i = 0; i < count; ++i) {
@@ -242,19 +267,28 @@ PrLayoutLength layoutCompoundsIntern(LayoutCompounds* compounds, const PrLayoutC
         PR_ASSERT(prMemEquals(&made, &node, sizeof(PrLayoutCalcNode)));
     }
 #endif
+    // A calculation with a percentage reads the base, as does a size of a percentage basis.
+    bool readsBase = percent || basis == PrLayoutSizeBasis_Percent;
     uint32_t hash = hashNodes(nodes, count);
     uint32_t found = compounds->index.find(hash, [&](uint32_t i) {
         const LayoutCompound& c = compounds->entries.data[i];
         return c.count == count && prMemEquals(c.nodes, nodes, sizeof(PrLayoutCalcNode) * count);
     });
     if (found != kHashMissing)
-        return PrLayoutLength{prLayoutWordCompound(found)};
+        return PrLayoutLength{prLayoutWordCompound(found, basis, readsBase)};
     uint32_t at = 0;
     if (compounds->free.count != 0) {
         at = compounds->free.last();
         compounds->free.pop();
     } else {
         at = compounds->entries.count;
+        // A word has no room for more compounds. A calculation past them is what it gives with no base, and a
+        // calc-size() past them is what its basis gives alone.
+        if (at >= kLayoutCompoundsMax) {
+            if (basis != PrLayoutSizeBasis_None)
+                return basis == PrLayoutSizeBasis_Percent ? prLayoutLengthPercent(100) : layoutSizeBasisLength(basis);
+            return prLayoutLengthUnits(prLayoutUnitFromPxDouble(px));
+        }
         compounds->entries.push(LayoutCompound{});
     }
     PrLayoutCalcNode* copy = allocArray<PrLayoutCalcNode>(count);
@@ -262,16 +296,25 @@ PrLayoutLength layoutCompoundsIntern(LayoutCompounds* compounds, const PrLayoutC
     compounds->entries.data[at] = LayoutCompound{copy, count, hash, 0};
     compounds->index.insert(hash, at);
     compounds->candidates.push(at);
-    return PrLayoutLength{prLayoutWordCompound(at)};
+    return PrLayoutLength{prLayoutWordCompound(at, basis, readsBase)};
 }
 
-PrLayoutUnit layoutCompoundResolve(const LayoutCompounds* compounds, uint32_t index, PrLayoutUnit base) {
-    const LayoutCompound& c = compounds->entries.data[index];
-    double px = 0;
-    bool percent = false;
-    if (!evaluate(c.nodes, c.count, prLayoutUnitToPxDouble(base), &px, &percent))
-        return PrLayoutUnit{0};
-    return prLayoutUnitFromPxDouble(px);
+PrLayoutUnit layoutCompoundResolve(const LayoutCompounds* compounds, uint32_t word, PrLayoutUnit base) {
+    uint32_t index = prLayoutWordCompoundIndex(word);
+    switch (prLayoutWordCompoundBasis(word)) {
+        case PrLayoutSizeBasis_None:
+            return computeCompound(compounds, index, base, PrLayoutUnit{0});
+        case PrLayoutSizeBasis_Any:
+            return computeCompound(compounds, index, base.raw < 0 ? PrLayoutUnit{0} : base, PrLayoutUnit{0});
+        case PrLayoutSizeBasis_Percent:
+            return computeCompound(compounds, index, base, base);
+        default:
+            return PrLayoutUnit{0};
+    }
+}
+
+PrLayoutUnit layoutCompoundSized(const LayoutCompounds* compounds, uint32_t index, PrLayoutUnit base, PrLayoutUnit size) {
+    return computeCompound(compounds, index, base.raw < 0 ? PrLayoutUnit{0} : base, size);
 }
 
 void layoutCompoundsCount(LayoutCompounds* compounds, uint32_t word, uint32_t delta) {

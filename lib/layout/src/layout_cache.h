@@ -274,6 +274,7 @@ struct LayoutIntrinsicEntry {
     bool readsPercentBlock;         // true if the sizes read percentBlock, so that another base may change them
     bool readsFallback;             // true if the sizes read the fallback
     bool fillsAvailable;            // same as LayoutIntrinsicSizes::fillsAvailable
+    bool transferred;               // same as LayoutIntrinsicSizes::transferred
 };
 
 // What a measurement asks of a box (layoutMeasure): its block size alone, or its baselines as well. A flex container

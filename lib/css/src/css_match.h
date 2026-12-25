@@ -45,6 +45,7 @@ struct CssMatcher {
 
     uint32_t start;                              // first token of the property's value
     uint32_t depth;                              // number of functions that enclose a numeric function
+    bool sizes;                                  // in a calc-size() calculation, which reads the `size` keyword
     uint32_t choices;                            // number of choices below this match's own, which are its parent's
     uint32_t edits;                              // number of edits below this match's own
     uint32_t floor;                              // number of frames below this match's last choice; they may not change

@@ -3899,10 +3899,7 @@ PrAffine2 layoutFitContent(const LayoutStyles* styles, const PrLayoutDecorationS
     float scaleX = width > 0 ? float(drawnWidth / width) : 1;
     float scaleY = height > 0 ? float(drawnHeight / height) : 1;
     PrVec2 offset = prLayoutVecToPx(at);
-    *drawn = PrLayoutVec{
-        prLayoutUnitClamped(int64_t(prF64Round(drawnWidth))),
-        prLayoutUnitClamped(int64_t(prF64Round(drawnHeight))),
-    };
+    *drawn = PrLayoutVec{prLayoutUnitRounded(drawnWidth), prLayoutUnitRounded(drawnHeight)};
     return PrAffine2{scaleX, 0, 0, scaleY, offset.x, offset.y};
 }
 

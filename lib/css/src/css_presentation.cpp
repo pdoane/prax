@@ -83,15 +83,26 @@ bool hasKeyword(CssValueRun run, PrCssKeyword keyword) {
     return false;
 }
 
+// Returns true if `node` is a keyword that is an operand of a calculation: the none of clamp(), or the size of a
+// calc-size() calculation. Any other keyword of a math function, as round()'s strategy, is an argument of its own.
+bool isOperandKeyword(const CssValueNode& node) {
+    if (node.kind != PrCssValueKind_Keyword)
+        return false;
+    PrCssKeyword keyword = cssValueKeyword(&node);
+    return keyword == PrCssKeyword_None || keyword == PrCssKeyword_Size;
+}
+
 // Appends the node at `index` of a computed calculation tree, and the nodes of its operands, to `out` as layout
-// calculation nodes. Returns false for a node that layout calculations cannot hold.
+// calculation nodes. The `size` of a calc-size() calculation is a PrLayoutCalcLeaf_Size leaf. Returns false for a node
+// that layout calculations cannot hold.
 bool calcNodes(CssValueRun run, uint32_t index, RawArray<PrLayoutCalcNode>& out) {
     const CssValueNode* value = &run.values[index];
     auto leaf = [&](PrLayoutCalcLeaf kind, double number) {
         out.push(prLayoutCalcLeaf(kind, number));
         return true;
     };
-    // Appends an operation, then the operands among the node's children, skipping commas and keywords.
+    // Appends an operation, then the operands among the node's children, skipping commas and the keywords that are not
+    // operands.
     auto operation = [&](PrLayoutCalcOp op) {
         uint32_t at = out.count;
         out.push(prLayoutCalcOperation(op, 0));
@@ -99,8 +110,8 @@ bool calcNodes(CssValueRun run, uint32_t index, RawArray<PrLayoutCalcNode>& out)
         CssValueRun children = cssValueChildren(run, index);
         for (uint32_t i = 0; i < children.count; i = i + children.values[i].next) {
             const CssValueNode& child = children.values[i];
-            if (child.kind == PrCssValueKind_Literal ||
-                    (child.kind == PrCssValueKind_Keyword && cssValueKeyword(&child) != PrCssKeyword_None))
+            bool argument = child.kind == PrCssValueKind_Keyword && !isOperandKeyword(child);
+            if (child.kind == PrCssValueKind_Literal || argument)
                 continue;
             if (!calcNodes(children, i, out))
                 return false;
@@ -122,6 +133,8 @@ bool calcNodes(CssValueRun run, uint32_t index, RawArray<PrLayoutCalcNode>& out)
             return scale != 0 && leaf(PrLayoutCalcLeaf_Px, cssUnitToCanonical(value->number, value->unit));
         }
         case PrCssValueKind_Keyword:
+            if (cssValueKeyword(value) == PrCssKeyword_Size)
+                return leaf(PrLayoutCalcLeaf_Size, 0);
             return cssValueKeyword(value) == PrCssKeyword_None && leaf(PrLayoutCalcLeaf_None, 0);
         case PrCssValueKind_Calc:
             switch (value->aux & CssValueAuxFlag_CalcOperator) {
@@ -134,7 +147,7 @@ bool calcNodes(CssValueRun run, uint32_t index, RawArray<PrLayoutCalcNode>& out)
             PrCssKeyword strategy = PrCssKeyword_Nearest;
             CssValueRun children = cssValueChildren(run, index);
             for (uint32_t i = 0; i < children.count; i = i + children.values[i].next) {
-                if (children.values[i].kind == PrCssValueKind_Keyword)
+                if (children.values[i].kind == PrCssValueKind_Keyword && !isOperandKeyword(children.values[i]))
                     strategy = cssValueKeyword(&children.values[i]);
             }
             switch (cssMathFunction(cssValueKeyword(value))) {
@@ -175,10 +188,44 @@ bool calcNodes(CssValueRun run, uint32_t index, RawArray<PrLayoutCalcNode>& out)
     }
 }
 
+// Appends to `out` the calc-size() `run` of a computed value prepared (cssCalcSizeOf): its calculation, with what its
+// basis was substituted into it, and sets `basis` to the basis that it is left with. Returns false if the preparation
+// fails, or the calc-size() is more than layout calculations hold.
+bool calcSizeNodes(CssValueRun run, RawArray<PrLayoutCalcNode>& out, PrLayoutSizeBasis* basis) {
+    CssValuePool pool{};
+    CssMathScratch scratch{};
+    bool held = cssCalcSizeOf(&pool, run, &scratch);
+    if (held) {
+        CssValueRun prepared = cssValuePoolRun(&pool, CssValueSpan{0, pool.values.count});
+        const CssValueNode* given = &prepared.values[kCssCalcSizeBasis];
+        // A prepared basis is a keyword or 100%.
+        PrCssKeyword keyword = given->kind == PrCssValueKind_Keyword ? cssValueKeyword(given) : PrCssKeyword_Count;
+        switch (keyword) {
+            case PrCssKeyword_Any:        *basis = PrLayoutSizeBasis_Any; break;
+            case PrCssKeyword_Auto:       *basis = PrLayoutSizeBasis_Auto; break;
+            case PrCssKeyword_Stretch:    *basis = PrLayoutSizeBasis_Stretch; break;
+            case PrCssKeyword_MinContent: *basis = PrLayoutSizeBasis_MinContent; break;
+            case PrCssKeyword_MaxContent: *basis = PrLayoutSizeBasis_MaxContent; break;
+            case PrCssKeyword_FitContent: *basis = PrLayoutSizeBasis_FitContent; break;
+            case PrCssKeyword_Content:    *basis = PrLayoutSizeBasis_Content; break;
+            default:                      held = false; break;
+        }
+        if (given->kind == PrCssValueKind_Percentage) {
+            *basis = PrLayoutSizeBasis_Percent;
+            held = true;
+        }
+        held = held && calcNodes(prepared, kCssCalcSizeCalculation, out);
+    }
+    cssMathScratchReset(&scratch);
+    cssValuePoolReset(&pool);
+    return held;
+}
+
 // Returns a length in the form that layout takes: pixels, a percentage, a calculation of both, auto, none, stretch,
-// min-content, max-content or fit-content. A value that layout cannot hold is `fallback`, which the caller chooses from
-// the property's grammar, usually its initial value. Such a value is a calculation that layout calculations cannot
-// hold, a sizing function that layout does not support, such as fit-content(), or any other keyword.
+// min-content, max-content, fit-content or a calc-size(). A value that layout cannot hold is `fallback`, which the
+// caller chooses from the property's grammar, usually its initial value. Such a value is a calculation that layout
+// calculations cannot hold, a sizing function that layout does not support, such as fit-content(), or any other
+// keyword.
 PrLayoutLength lengthOf(PrCssPresentation* r, CssValueRun run, PrLayoutLength fallback) {
     switch (cssValueRunFirstKeyword(run)) {
         case PrCssKeyword_Auto: return prLayoutLengthAuto();
@@ -193,6 +240,13 @@ PrLayoutLength lengthOf(PrCssPresentation* r, CssValueRun run, PrLayoutLength fa
     if (run.count == 0)
         return fallback;
     const CssValueNode* value = &run.values[0];
+    if (value->kind == PrCssValueKind_Function && cssValueKeyword(value) == PrCssKeyword_CalcSize) {
+        r->calc.clear();
+        PrLayoutSizeBasis basis = PrLayoutSizeBasis_None;
+        if (!calcSizeNodes(run, r->calc, &basis))
+            return fallback;
+        return prLayoutLengthInternSize(r->tree, basis, r->calc.data, r->calc.count);
+    }
     if (value->kind == PrCssValueKind_Percentage)
         return prLayoutLengthPercent(float(value->number));
     if (value->kind != PrCssValueKind_Math) {
@@ -753,11 +807,9 @@ PrLayoutFlexStyle flexOf(PrCssPresentation* r, const CssComputedStyle* style) {
     } else {
         flex.grow = factorOf(cssComputedValue(style, PrCssProperty_FlexGrow), 0);
         flex.shrink = factorOf(cssComputedValue(style, PrCssProperty_FlexShrink), 1);
-        // Flex layout sizes a basis of content, auto, a content-based size or a length. A stretch basis sizes as
-        // content.
+        // Flex layout sizes a basis of content, or any size that a width takes.
         CssValueRun basis = cssComputedValue(style, PrCssProperty_FlexBasis);
-        PrCssKeyword basisKeyword = cssValueRunFirstKeyword(basis);
-        bool content = basisKeyword == PrCssKeyword_Content || basisKeyword == PrCssKeyword_Stretch;
+        bool content = cssValueRunFirstKeyword(basis) == PrCssKeyword_Content;
         flex.basis = content ? prLayoutLengthContent() : lengthOf(r, basis, prLayoutLengthAuto());
         CssValueRun order = cssComputedValue(style, PrCssProperty_Order);
         if (order.count == 1 && order.values[0].kind == PrCssValueKind_Integer)

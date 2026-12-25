@@ -313,7 +313,8 @@ void countCompounds(LayoutStyles* c, const PrLayoutCompositingStyle& compositing
 void countCompounds(LayoutStyles* c, const PrLayoutFlexStyle& flex, uint32_t delta) {
     // A basis may be content, and a gap may be normal; no other length may be either.
     PR_ASSERT(flex.basis.bits == prLayoutLengthContent().bits || layoutLengthIsAuto(flex.basis) ||
-        layoutLengthIsContentBased(flex.basis) || prLayoutWordKind(flex.basis.bits) < PrLayoutWordKind_Number ||
+        layoutLengthIsStretch(flex.basis) || layoutLengthIsContentBased(flex.basis) ||
+        prLayoutWordKind(flex.basis.bits) < PrLayoutWordKind_Number ||
         prLayoutWordKind(flex.basis.bits) == PrLayoutWordKind_Compound);
     layoutCompoundsCount(&c->compounds, flex.basis.bits, delta);
     const PrLayoutLength gaps[] = {flex.rowGap, flex.columnGap};
@@ -1386,7 +1387,13 @@ PrLayoutScrollStyle prLayoutScrollStyleRecord(const PrLayoutTree* tree, uint32_t
 }
 
 PrLayoutLength prLayoutLengthIntern(PrLayoutTree* tree, const PrLayoutCalcNode* nodes, uint32_t count) {
-    return layoutCompoundsIntern(&tree->styles->compounds, nodes, count);
+    return layoutCompoundsIntern(&tree->styles->compounds, PrLayoutSizeBasis_None, nodes, count);
+}
+
+PrLayoutLength prLayoutLengthInternSize(PrLayoutTree* tree, PrLayoutSizeBasis basis, const PrLayoutCalcNode* nodes,
+        uint32_t count) {
+    PR_ASSERT(basis != PrLayoutSizeBasis_None && basis < PrLayoutSizeBasis_Count);
+    return layoutCompoundsIntern(&tree->styles->compounds, basis, nodes, count);
 }
 
 PrLayoutUnit prLayoutLengthResolve(const PrLayoutTree* tree, PrLayoutLength length, PrLayoutUnit base) {

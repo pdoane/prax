@@ -59,10 +59,21 @@ ReplacedBox replacedBox(LayoutState& state, LayoutNodeIndex node, const LayoutSp
     PrLayoutUnit stretchBlock =
         layoutStretchFit(space.percentBlock, e.margin[LayoutSide_BlockStart], e.margin[LayoutSide_BlockEnd]);
 
+    // The content size that `length` makes of `size`, the content size of the keyword it acts as (layoutSizedBy).
+    auto sized = [&](PrLayoutLength length, double size, PrLayoutUnit base, PrLayoutUnit edges) -> double {
+        if (!layoutLengthIsSized(length))
+            return size;
+        PrLayoutUnit border = prLayoutUnitRounded(size) + edges;
+        return double(layoutUnitMax(kLayoutUnitZero,
+            layoutSizedBy(state.styles, box, length, border, edges, base) - edges).raw);
+    };
     // Sizes of the content box in units, or below zero if the style leaves the size to the content.
     auto contentSize = [&](PrLayoutLength length, PrLayoutUnit base, PrLayoutUnit stretch, PrLayoutUnit edges) -> double {
-        if (layoutLengthIsStretch(length))
-            return layoutIsDefinite(stretch) ? double(layoutUnitMax(kLayoutUnitZero, stretch - edges).raw) : -1;
+        if (layoutLengthIsStretch(length)) {
+            if (!layoutIsDefinite(stretch))
+                return -1;
+            return sized(length, double(layoutUnitMax(kLayoutUnitZero, stretch - edges).raw), base, edges);
+        }
         if (!layoutResolves(length, base))
             return -1;
         PrLayoutUnit size = layoutResolve(state.styles, length, base);
@@ -77,12 +88,13 @@ ReplacedBox replacedBox(LayoutState& state, LayoutNodeIndex node, const LayoutSp
                 layoutEdgesInline(layoutEdgesFromBox(state.styles, logical, layoutUnit(-1))), edgesInline);
         reads = reads || sizes.readsPercentBlock;
         PrLayoutUnit size = layoutKeywordSize(length, sizes, stretchInline) - edgesInline;
-        return double(layoutUnitMax(kLayoutUnitZero, size).raw);
+        return sized(length, double(layoutUnitMax(kLayoutUnitZero, size).raw), space.percentInline, edgesInline);
     };
     // The content block size as auto with no block limits, which a block limit that is a keyword uses.
-    auto keywordBlock = [&](PrLayoutLength) -> double {
+    auto keywordBlock = [&](PrLayoutLength length) -> double {
         ReplacedPolicy unlimited{.fit = policy.fit, .autoBlock = true, .requests = policy.requests};
-        return double(replacedBox(state, node, space, unlimited, reads).contentSize.blockSize.raw);
+        double size = double(replacedBox(state, node, space, unlimited, reads).contentSize.blockSize.raw);
+        return sized(length, size, space.percentBlock, edgesBlock);
     };
     // A minimum that is a <length>, as a content size, or negative. An intrinsic size with no natural size falls back
     // to it (css-sizing-3/#intrinsic-sizes).
@@ -142,13 +154,16 @@ ReplacedBox replacedBox(LayoutState& state, LayoutNodeIndex node, const LayoutSp
 
     // The limits, with a maximum never below its minimum. If both sizes are left to a ratio, they keep the ratio as
     // they meet the limits (CSS2/#min-max-widths), and other sizes meet each limit independently. Intrinsic sizes have
-    // no inline limits, and a block size measured for a block limit that is a keyword has no block limits.
+    // no inline limits, and a block size measured for a block limit that is a keyword has no block limits. A minimum of
+    // auto is zero, which a calc-size() based on auto makes its size of.
     auto limit = [&](PrLayoutLength length, PrLayoutUnit base, PrLayoutUnit stretch, PrLayoutUnit edges,
             double otherwise, bool inlineAxis) {
         if ((inlineAxis && (intrinsic || fixedInline)) || (!inlineAxis && (policy.autoBlock || requestsBlock)))
             return otherwise;
         double size;
-        if (!layoutLengthIsContentBased(length))
+        if (layoutLengthIsAuto(length))
+            size = sized(length, 0, base, edges);
+        else if (!layoutLengthIsContentBased(length))
             size = contentSize(length, base, stretch, edges);
         else if (inlineAxis)
             size = keywordInline(length);
@@ -172,77 +187,96 @@ ReplacedBox replacedBox(LayoutState& state, LayoutNodeIndex node, const LayoutSp
     LayoutLogicalSize defaultSize = layoutLogicalSize(space.mode, PrLayoutVec{layoutUnitPx(300), layoutUnitPx(150)});
     double defaultInline = double(defaultSize.inlineSize.raw);
     double defaultBlock = double(defaultSize.blockSize.raw);
-    bool autoInline = inlineSize < 0;
-    bool autoBlock = blockSize < 0;
     // Content that measures has no natural size. An auto inline size fills the containing block, as a block's does, and
     // an auto block size is what the content measures at the inline size that the limits leave. Size containment in an
     // axis gives the box its natural size there in place of what the content measures (layoutNaturalSize): an intrinsic
     // inline size, and an auto block size.
     const LayoutReplaced& replaced = layoutReplaced(state.tree, node);
     PrLayoutMeasureFn measure = replaced.contentKind == PrLayoutContentKind_Painter ? replaced.painter.measure : nullptr;
-    if (measure != nullptr) {
-        if (autoInline && box.containInline && intrinsic) {
-            inlineSize = prF64Max(0, naturalInline);
-        } else if (autoInline && policy.fit == ReplacedFit_MinContent) {
-            inlineSize = 0;
-        } else if (autoInline && policy.fit == ReplacedFit_MaxContent) {
-            inlineSize = double(layoutLogicalSize(space.mode, state.viewport).inlineSize.raw);
-            if (state.reuse)
-                layoutTreeReadViewport(state.tree, node);
-        } else if (autoInline && layoutIsDefinite(stretchInline)) {
-            inlineSize = double(layoutUnitMax(kLayoutUnitZero, stretchInline - edgesInline).raw);
-        } else if (autoInline) {
-            inlineSize = defaultInline;
-        }
-        inlineSize = prF64Min(prF64Max(inlineSize, minInline), maxInline);
-        if (autoBlock && box.containBlock) {
-            blockSize = prF64Max(0, naturalBlock);
-        } else if (autoBlock) {
-            float measured = measure(replaced.painter.context, float(inlineSize / double(kPrLayoutUnitsPerPx)));
-            blockSize = prF64Max(0, double(measured) * double(kPrLayoutUnitsPerPx));
-        }
-    } else if (autoInline && autoBlock) {
-        if (naturalInline >= 0) {
-            inlineSize = naturalInline;
-            blockSize = naturalBlock >= 0 ? naturalBlock : ratio > 0 ? toBlock(inlineSize) : defaultBlock;
-        } else if (naturalBlock >= 0) {
-            blockSize = naturalBlock;
-            inlineSize = ratio > 0 ? toInline(blockSize) : defaultInline;
-        } else if (ratio > 0) {
-            if (policy.fit == ReplacedFit_MinContent) {
+    // Gives each size that is auto, which is below zero, its auto size as described above.
+    auto settle = [&](double& inlineSize, double& blockSize) {
+        bool autoInline = inlineSize < 0;
+        bool autoBlock = blockSize < 0;
+        if (measure != nullptr) {
+            if (autoInline && box.containInline && intrinsic) {
+                inlineSize = prF64Max(0, naturalInline);
+            } else if (autoInline && policy.fit == ReplacedFit_MinContent) {
                 inlineSize = 0;
-            } else if (policy.fit == ReplacedFit_MaxContent) {
-                double fromBlock = lengthMinimum(logical.minBlockSize, edgesBlock);
-                inlineSize = prF64Max(lengthMinimum(logical.minInlineSize, edgesInline),
-                    fromBlock >= 0 ? toInline(fromBlock) : -1);
-                if (inlineSize < 0) {
-                    inlineSize = double(layoutLogicalSize(space.mode, state.viewport).inlineSize.raw);
-                    if (state.reuse)
-                        layoutTreeReadViewport(state.tree, node);
-                }
-            } else {
-                if (layoutIsDefinite(stretchInline))
-                    inlineSize = double(layoutUnitMax(kLayoutUnitZero, stretchInline - edgesInline).raw);
-                else
-                    inlineSize = defaultInline;
+            } else if (autoInline && policy.fit == ReplacedFit_MaxContent) {
+                inlineSize = double(layoutLogicalSize(space.mode, state.viewport).inlineSize.raw);
+                if (state.reuse)
+                    layoutTreeReadViewport(state.tree, node);
+            } else if (autoInline && layoutIsDefinite(stretchInline)) {
+                inlineSize = double(layoutUnitMax(kLayoutUnitZero, stretchInline - edgesInline).raw);
+            } else if (autoInline) {
+                inlineSize = defaultInline;
             }
-            blockSize = toBlock(inlineSize);
-        } else {
-            double minimum = intrinsic ? lengthMinimum(logical.minInlineSize, edgesInline) : -1;
-            inlineSize = minimum >= 0 ? minimum : defaultInline;
-            blockSize = defaultBlock;
+            inlineSize = prF64Min(prF64Max(inlineSize, minInline), maxInline);
+            if (autoBlock && box.containBlock) {
+                blockSize = prF64Max(0, naturalBlock);
+            } else if (autoBlock) {
+                float measured = measure(replaced.painter.context, float(inlineSize / double(kPrLayoutUnitsPerPx)));
+                blockSize = prF64Max(0, double(measured) * double(kPrLayoutUnitsPerPx));
+            }
+        } else if (autoInline && autoBlock) {
+            if (naturalInline >= 0) {
+                inlineSize = naturalInline;
+                blockSize = naturalBlock >= 0 ? naturalBlock : ratio > 0 ? toBlock(inlineSize) : defaultBlock;
+            } else if (naturalBlock >= 0) {
+                blockSize = naturalBlock;
+                inlineSize = ratio > 0 ? toInline(blockSize) : defaultInline;
+            } else if (ratio > 0) {
+                if (policy.fit == ReplacedFit_MinContent) {
+                    inlineSize = 0;
+                } else if (policy.fit == ReplacedFit_MaxContent) {
+                    double fromBlock = lengthMinimum(logical.minBlockSize, edgesBlock);
+                    inlineSize = prF64Max(lengthMinimum(logical.minInlineSize, edgesInline),
+                        fromBlock >= 0 ? toInline(fromBlock) : -1);
+                    if (inlineSize < 0) {
+                        inlineSize = double(layoutLogicalSize(space.mode, state.viewport).inlineSize.raw);
+                        if (state.reuse)
+                            layoutTreeReadViewport(state.tree, node);
+                    }
+                } else {
+                    if (layoutIsDefinite(stretchInline))
+                        inlineSize = double(layoutUnitMax(kLayoutUnitZero, stretchInline - edgesInline).raw);
+                    else
+                        inlineSize = defaultInline;
+                }
+                blockSize = toBlock(inlineSize);
+            } else {
+                double minimum = intrinsic ? lengthMinimum(logical.minInlineSize, edgesInline) : -1;
+                inlineSize = minimum >= 0 ? minimum : defaultInline;
+                blockSize = defaultBlock;
+            }
+        } else if (autoInline) {
+            // The ratio transfers the used block size, with its limits applied (CSS2/#inline-replaced-width).
+            double fallback = defaultInline;
+            if (intrinsic && lengthMinimum(logical.minInlineSize, edgesInline) >= 0)
+                fallback = lengthMinimum(logical.minInlineSize, edgesInline);
+            blockSize = prF64Min(prF64Max(blockSize, minBlock), maxBlock);
+            inlineSize = ratio > 0 ? toInline(blockSize) : naturalInline >= 0 ? naturalInline : fallback;
+        } else if (autoBlock) {
+            inlineSize = prF64Min(prF64Max(inlineSize, minInline), maxInline);
+            blockSize = ratio > 0 ? toBlock(inlineSize) : naturalBlock >= 0 ? naturalBlock : defaultBlock;
         }
-    } else if (autoInline) {
-        // The ratio transfers the used block size, with its limits applied (CSS2/#inline-replaced-width).
-        double fallback = defaultInline;
-        if (intrinsic && lengthMinimum(logical.minInlineSize, edgesInline) >= 0)
-            fallback = lengthMinimum(logical.minInlineSize, edgesInline);
-        blockSize = prF64Min(prF64Max(blockSize, minBlock), maxBlock);
-        inlineSize = ratio > 0 ? toInline(blockSize) : naturalInline >= 0 ? naturalInline : fallback;
-    } else if (autoBlock) {
-        inlineSize = prF64Min(prF64Max(inlineSize, minInline), maxInline);
-        blockSize = ratio > 0 ? toBlock(inlineSize) : naturalBlock >= 0 ? naturalBlock : defaultBlock;
+    };
+    // A calc-size() whose basis behaves as auto makes its size of what auto gives (css-values-5/#resolving-calc-size),
+    // which the other size then follows as it follows a size of its own.
+    bool sizedInline = inlineSize < 0 && !intrinsic && !fixedInline && layoutLengthIsSized(logical.inlineSize);
+    bool sizedBlock = blockSize < 0 && !policy.autoBlock && !requestsBlock && layoutLengthIsSized(logical.blockSize);
+    if (sizedInline || sizedBlock) {
+        double givenInline = inlineSize;
+        double givenBlock = blockSize;
+        settle(givenInline, givenBlock);
+        if (sizedInline)
+            inlineSize = sized(logical.inlineSize, givenInline, space.percentInline, edgesInline);
+        if (sizedBlock)
+            blockSize = sized(logical.blockSize, givenBlock, space.percentBlock, edgesBlock);
     }
+    bool autoInline = inlineSize < 0;
+    bool autoBlock = blockSize < 0;
+    settle(inlineSize, blockSize);
 
     if (measure == nullptr && autoInline && autoBlock && ratio > 0 && inlineSize > 0 && blockSize > 0) {
         // CSS2's table, which names the inline size w and the block size h.

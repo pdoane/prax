@@ -224,6 +224,8 @@ PrLayoutUnit inlineSizeOf(LayoutState& state, LayoutNodeIndex node, const Layout
     // Stretch fills what the margins leave, whether or not the box shrinks to fit (css-sizing-3/#stretch-fit-size).
     bool autoSize = !layoutLengthIsFixed(logical.inlineSize) && !layoutLengthIsContentBased(logical.inlineSize);
     bool ratioSized = false;
+    PrLayoutLength minimum = logical.minInlineSize;
+    PrLayoutUnit ratioLeast = kLayoutUnitZero;
     PrLayoutUnit size = kLayoutUnitZero;
     if (layoutLengthIsStretch(logical.inlineSize)) {
         size = layoutUnitMax(kLayoutUnitZero, stretch);
@@ -231,8 +233,15 @@ PrLayoutUnit inlineSizeOf(LayoutState& state, LayoutNodeIndex node, const Layout
         // The automatic minimum in the ratio-dependent axis is the min-content size, unless the box scrolls
         // (css-sizing-4/#aspect-ratio-minimum). This also applies out of flow.
         ratioSized = true;
-        if (layoutLengthIsAuto(logical.minInlineSize) && !layoutIsScrollContainer(box))
-            size = layoutUnitMax(size, keyword(prLayoutLengthMinContent()));
+        // Sizes that the ratio transfers are already floored by it. The floor applies to the size that the preferred
+        // size makes, and the limits then leave the minimum to it.
+        if (layoutLengthIsAuto(logical.minInlineSize) && !layoutIsScrollContainer(box)) {
+            ratioLeast = keyword(prLayoutLengthMinContent());
+            if (!intrinsic.transferred)
+                ratioLeast =
+                    layoutSizedBy(state.styles, box, logical.minInlineSize, ratioLeast, edges, space.percentInline);
+            minimum = prLayoutLengthAuto();
+        }
     } else if (autoSize && (shrinks || fits || table)) {
         size = keyword(prLayoutLengthFitContent());
     } else if (autoSize) {
@@ -242,11 +251,12 @@ PrLayoutUnit inlineSizeOf(LayoutState& state, LayoutNodeIndex node, const Layout
     } else {
         size = layoutBorderSize(box, layoutResolve(state.styles, logical.inlineSize, space.percentInline), edges);
     }
+    size = layoutSizedBy(state.styles, box, logical.inlineSize, size, edges, space.percentInline);
+    size = layoutUnitMax(size, ratioLeast);
     // A size equal to the stretch-fit size follows the available space, unless zero floors it.
     *fills = !ratioSized && size == stretch && stretch > kLayoutUnitZero;
     PrLayoutUnit filled = size;
-    size = layoutClampSize(state.styles, box, size, logical.minInlineSize, logical.maxInlineSize,
-        space.percentInline, edges, stretch, keyword);
+    size = layoutClampSize(state.styles, box, size, minimum, logical.maxInlineSize, space.percentInline, edges, stretch, keyword);
     // A limit clamps it to a size of its own, which follows the available space only if the limit is a keyword.
     if (size != filled)
         *fills = layoutLengthIsStretch(logical.minInlineSize) || layoutLengthIsStretch(logical.maxInlineSize) ||
@@ -395,14 +405,21 @@ struct Shell {
 
 // Returns the limit `length` of the block size of the box `s` as a size of its content box, with its percentages
 // resolved against `percentBlock`, or `otherwise` if the box takes no limits or `length` does not resolve. A limit
-// gives the border box, which holds the room for a scroll container's scrollbars in its content box.
+// gives the border box, which holds the room for a scroll container's scrollbars in its content box. A minimum of auto
+// is zero, which a calc-size() based on auto makes its size of.
 PR_FORCE_INLINE PrLayoutUnit contentLimit(LayoutState& state, const Shell& s, PrLayoutLength length,
         PrLayoutUnit percentBlock, PrLayoutUnit otherwise) {
-    if (!s.clamps || !layoutResolves(length, percentBlock))
+    if (!s.clamps)
         return otherwise;
     const LayoutBlockAxis& axis = s.axis;
-    PrLayoutUnit size = layoutBorderSize(
-        *s.box, layoutResolve(state.styles, length, percentBlock), axis.edges - axis.gutters + axis.dropped);
+    PrLayoutUnit outer = axis.edges - axis.gutters + axis.dropped;
+    PrLayoutUnit size;
+    if (layoutLengthIsAuto(length) && layoutLengthIsSized(length))
+        size = layoutSizedBy(state.styles, *s.box, length, outer, outer, percentBlock);
+    else if (layoutResolves(length, percentBlock))
+        size = layoutBorderSize(*s.box, layoutResolve(state.styles, length, percentBlock), outer);
+    else
+        return otherwise;
     return layoutUnitMax(kLayoutUnitZero, size - axis.edges - axis.dropped);
 }
 
@@ -538,6 +555,7 @@ PR_FORCE_INLINE void shellOf(LayoutState& state, Shell& s, LayoutNodeIndex node,
         if (aspect.ratio > 0) {
             PrLayoutUnit plainBlock = layoutEdgesBlock(whole);
             PrLayoutUnit size = layoutAspectBlock(aspect, s.inlineSize, layoutEdgesInline(plain), plainBlock);
+            size = layoutSizedBy(state.styles, box, sizing.blockSize, size, plainBlock, space.percentBlock);
             axis.size = layoutClampSize(state.styles, box, size, sizing.minBlockSize, sizing.maxBlockSize,
                 space.percentBlock, plainBlock, axis.stretch, layoutNoKeyword) - dropped;
             axis.growsToContent = layoutLengthIsAuto(sizing.minBlockSize) && !s.scrolls;
@@ -816,6 +834,8 @@ bool sameBandsKey(const LayoutBandsMemo& m, const Shell& s, const LayoutContentI
             m.input.origin.inlineOffset != input.origin.inlineOffset ||
             m.input.origin.blockOffset != input.origin.blockOffset || m.input.blockSize != input.blockSize ||
             m.input.minBlock != input.minBlock || m.input.maxBlock != input.maxBlock ||
+            m.input.sizing.length.bits != input.sizing.length.bits || m.input.sizing.edges != input.sizing.edges ||
+            m.input.sizing.gutters != input.sizing.gutters || m.input.sizing.base != input.sizing.base ||
             m.input.scrolls != input.scrolls || m.subgrid != layoutSubgridKey(input.subgrid) ||
             m.axisSize != s.axis.size || m.axisEdges != s.axis.edges ||
             m.percentBlock != s.space->percentBlock || m.clamps != s.clamps)
@@ -1131,6 +1151,7 @@ PR_NOINLINE void independentContent(LayoutState& state, Shell& s, LayoutContentG
             layoutIsDefinite(axis.size) ? layoutUnitMax(kLayoutUnitZero, axis.size - axis.edges) : layoutUnit(-1),
         .minBlock = contentLimit(state, s, sizing.minBlockSize, percentBlock, kLayoutUnitZero),
         .maxBlock = contentLimit(state, s, sizing.maxBlockSize, percentBlock, layoutUnit(-1)),
+        .sizing = {},
         .scrolls = s.scrolls,
         .goal = goal,
         .subgrid = layoutSpaceSubgrid(*s.space),
@@ -1138,9 +1159,17 @@ PR_NOINLINE void independentContent(LayoutState& state, Shell& s, LayoutContentG
     for (LayoutSide side = 0; side < LayoutSide_Count; ++side)
         input.padding[side] = s.inner.padding[side];
     // A block size from its aspect ratio that its content may exceed is the minimum for the size its content decides.
+    // Otherwise a block size that the box's style gives from what its content decides comes from its sizing.
     if (axis.growsToContent) {
         input.minBlock = layoutUnitMax(input.minBlock, input.blockSize);
         input.blockSize = layoutUnit(-1);
+    } else if (s.clamps && !layoutIsDefinite(axis.size)) {
+        input.sizing = LayoutContentSizing{
+            .length = sizing.blockSize,
+            .edges = axis.edges - axis.gutters + axis.dropped,
+            .gutters = axis.gutters,
+            .base = percentBlock,
+        };
     }
     LayoutScratch& scratch = *state.scratch;
     if (bands != nullptr) {

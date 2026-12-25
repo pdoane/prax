@@ -672,6 +672,26 @@ void serializeMath(const Values* v, uint32_t index) {
     prTextBufferAppendChar(v->out, ')');
 }
 
+// Serializes the calc-size() at `index`. Its arguments that are calculations are written as the arguments of a math
+// function are, without calc() (css-values-5/#calc-size, css/css-values/calc-size/calc-size-parsing.html).
+void serializeCalcSize(const Values* v, uint32_t index) {
+    const CssValueNode* node = &v->run.values[index];
+    prTextBufferAppend(v->out, "calc-size(");
+    for (uint32_t i = index + 1; i < index + node->next; i += v->run.values[i].next) {
+        const CssValueNode* argument = &v->run.values[i];
+        if (cssValueIsLiteral(argument, ',')) {
+            prTextBufferAppend(v->out, ", ");
+        } else if (argument->kind == PrCssValueKind_Math) {
+            uint32_t mark = v->out->size;
+            serializeTree(v, i + 1);
+            stripParentheses(v->out, mark);
+        } else {
+            serializeValue(v, i, CssValueDef_Count);
+        }
+    }
+    prTextBufferAppendChar(v->out, ')');
+}
+
 // Serializes the value at `index` as a component value (cssom-1/#serialize-a-css-component-value).
 void serializeValue(const Values* v, uint32_t index, CssValueDef parent) {
     const CssValueNode* value = &v->run.values[index];
@@ -723,6 +743,10 @@ void serializeValue(const Values* v, uint32_t index, CssValueDef parent) {
         case PrCssValueKind_Function:
             if (cssValueKeyword(value) == PrCssKeyword_Path) {
                 cssSerializePath(v->out, v->run, index);
+                break;
+            }
+            if (cssValueKeyword(value) == PrCssKeyword_CalcSize) {
+                serializeCalcSize(v, index);
                 break;
             }
             prTextBufferAppend(v->out, functionName(cssValueKeyword(value)));

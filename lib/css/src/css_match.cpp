@@ -2126,6 +2126,7 @@ CssMatcher cssMatchNested(const CssMatcher* m, CssTokenStream* ts) {
     nested.owner = m->owner;
     nested.start = m->start;
     nested.depth = m->depth;
+    nested.sizes = m->sizes;
     return nested;
 }
 

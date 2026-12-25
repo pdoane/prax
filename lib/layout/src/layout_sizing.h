@@ -65,9 +65,25 @@ inline PrLayoutUnit layoutBorderSize(const PrLayoutBoxStyle& box, PrLayoutUnit s
     return box.boxSizing == PrLayoutBoxSizing_BorderBox ? layoutUnitMax(size, edges) : size + edges;
 }
 
-// Returns true if `length` resolves against `base`: it is fixed, and it either needs no base or `base` is definite.
+// Returns true if `length` resolves against `base`: it is fixed, and it either needs no base or `base` is definite. A
+// calc-size() based on `any` is definite whatever the base (css-values-5/#calc-size).
 inline bool layoutResolves(PrLayoutLength length, PrLayoutUnit base) {
-    return layoutLengthIsFixed(length) && (layoutIsDefinite(base) || !layoutLengthReadsBase(length));
+    return layoutLengthIsFixed(length) && (layoutIsDefinite(base) || !layoutLengthReadsBase(length) ||
+        layoutLengthBasis(length) == PrLayoutSizeBasis_Any);
+}
+
+// Returns the border-box size that a size or limit `length` gives from `size`, the border-box size of the keyword that
+// it acts as (layoutLengthActsAs). That is `size` unless `length` is a calc-size() based on the keyword, whose
+// calculation reads the keyword's size in the box that box-sizing measures, with `edges` of padding and borders, and
+// whose percentages are of `base` (css-values-5/#resolving-calc-size). Its result is measured in the same box, and is
+// at least zero there. A negative `size`, which no keyword gives, is left negative.
+inline PrLayoutUnit layoutSizedBy(const LayoutStyles* styles, const PrLayoutBoxStyle& box, PrLayoutLength length,
+        PrLayoutUnit size, PrLayoutUnit edges, PrLayoutUnit base) {
+    if (!layoutLengthIsSized(length) || !layoutIsDefinite(size))
+        return size;
+    PrLayoutUnit measured = box.boxSizing == PrLayoutBoxSizing_BorderBox ? size : layoutUnitMax(kLayoutUnitZero, size - edges);
+    PrLayoutUnit sized = layoutLengthSized(&styles->compounds, length, measured, base);
+    return layoutBorderSize(box, layoutUnitMax(kLayoutUnitZero, sized), edges);
 }
 
 // Returns the border-box size that fills `available` less the margins `start` and `end`, with auto margins taken as
@@ -89,14 +105,58 @@ inline LayoutIntrinsicSizes layoutWithEdges(LayoutIntrinsicSizes sizes, PrLayout
     return sizes;
 }
 
+// Returns the content-box block size that a box styled by `box` makes of `decided`, the content-box block size that its
+// content decides, before its limits clamp it (LayoutContentSizing).
+inline PrLayoutUnit layoutContentSized(const LayoutStyles* styles, const PrLayoutBoxStyle& box,
+        const LayoutContentSizing& sizing, PrLayoutUnit decided) {
+    if (!layoutLengthIsSized(sizing.length))
+        return decided;
+    PrLayoutUnit outer = sizing.edges + sizing.gutters;
+    PrLayoutUnit sized = layoutSizedBy(styles, box, sizing.length, decided + outer, sizing.edges, sizing.base);
+    return layoutUnitMax(kLayoutUnitZero, sized - outer);
+}
+
+// Returns layoutClampSize's clamp of `size` where a limit is a calc-size() based on a keyword. Each limit is what its
+// calculation makes of the size of the keyword it acts as (layoutSizedBy), and a minimum based on auto makes its size
+// of zero.
+template <typename Keyword>
+PR_NOINLINE PrLayoutUnit layoutClampSized(const LayoutStyles* styles, const PrLayoutBoxStyle& box, PrLayoutUnit size,
+        PrLayoutLength min, PrLayoutLength max, PrLayoutUnit base, PrLayoutUnit edges, PrLayoutUnit stretch, Keyword keyword) {
+    // Returns the border-box size of the limit `limit`, or a negative size if it is ignored.
+    auto limitOf = [&](PrLayoutLength limit, bool minimum) {
+        PrLayoutLength acts = layoutLengthActsAs(limit);
+        PrLayoutUnit given = layoutUnit(-1);
+        if (layoutLengthIsStretch(acts) && layoutIsDefinite(stretch))
+            given = layoutUnitMax(stretch, edges);
+        else if (layoutLengthIsContentBased(acts) && layoutIsDefinite(given = keyword(acts)))
+            given = layoutUnitMax(given, edges);
+        else if (minimum && layoutLengthIsAuto(acts))
+            given = edges;
+        else if (layoutResolves(limit, base))
+            return layoutBorderSize(box, layoutResolve(styles, limit, base), edges);
+        else
+            return layoutUnit(-1);
+        return layoutSizedBy(styles, box, limit, given, edges, base);
+    };
+    PrLayoutUnit limit = limitOf(max, false);
+    if (layoutIsDefinite(limit))
+        size = layoutUnitMin(size, limit);
+    limit = limitOf(min, true);
+    return layoutUnitMax(size, layoutIsDefinite(limit) ? limit : edges);
+}
+
 // Returns a border-box size clamped by the box's minimum and maximum, with the minimum winning over the maximum
 // (css-sizing-3/#min-size-properties). Each limit resolves against `base`, and is ignored if it reads the base and
 // `base` is negative. A limit of stretch is the stretch-fit size `stretch`, and is ignored if that is negative. A limit
 // of min-content, max-content or fit-content is the border-box size that `keyword` gives for it, and is ignored if that
-// is negative.
+// is negative. A limit that is a calc-size() based on one of these keywords, or a minimum based on auto, is what its
+// calculation makes of the keyword's size (layoutClampSized). A minimum of auto is zero. A caller whose box has an
+// automatic minimum of more than zero passes a minimum of plain auto, and floors the size itself.
 template <typename Keyword>
 PrLayoutUnit layoutClampSize(const LayoutStyles* styles, const PrLayoutBoxStyle& box, PrLayoutUnit size,
         PrLayoutLength min, PrLayoutLength max, PrLayoutUnit base, PrLayoutUnit edges, PrLayoutUnit stretch, Keyword keyword) {
+    if (layoutLengthIsSized(min) || layoutLengthIsSized(max))
+        return layoutClampSized(styles, box, size, min, max, base, edges, stretch, keyword);
     PrLayoutUnit limit = layoutUnit(-1);
     if (layoutLengthIsStretch(max) && layoutIsDefinite(stretch))
         size = layoutUnitMin(size, layoutUnitMax(stretch, edges));

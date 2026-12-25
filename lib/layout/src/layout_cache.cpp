@@ -1117,6 +1117,7 @@ bool layoutCacheFindIntrinsic(LayoutState& state, LayoutNodeIndex node, const La
         .readsPercentBlock = entry.readsPercentBlock,
         .readsFallback = entry.readsFallback,
         .fillsAvailable = entry.fillsAvailable,
+        .transferred = entry.transferred,
     };
     state.readsFallback = state.readsFallback || entry.readsFallback;
     return true;
@@ -1141,6 +1142,7 @@ void layoutCacheStoreIntrinsic(LayoutState& state, LayoutNodeIndex node, const L
         .readsPercentBlock = sizes.readsPercentBlock,
         .readsFallback = sizes.readsFallback,
         .fillsAvailable = sizes.fillsAvailable,
+        .transferred = sizes.transferred,
     };
 }
 

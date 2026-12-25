@@ -109,11 +109,6 @@ double contentOf(const PrLayoutBoxStyle& box, PrLayoutUnit size, PrLayoutUnit ed
     return box.boxSizing == PrLayoutBoxSizing_BorderBox ? double(size.raw - edges.raw) : double(size.raw);
 }
 
-// Returns the unit nearest to `raw` units.
-PrLayoutUnit unitOf(double raw) {
-    return prLayoutUnitClamped(int64_t(prF64Round(raw)));
-}
-
 // Returns true if a flex direction's main axis is the inline axis.
 bool isRow(PrLayoutFlexDirection direction) {
     return direction == PrLayoutFlexDirection_Row || direction == PrLayoutFlexDirection_RowReverse;
@@ -188,6 +183,7 @@ struct Flex {
     PrLayoutUnit blockSize;         // the block size of its content box, or negative if the items decide it
     PrLayoutUnit minBlock;
     PrLayoutUnit maxBlock;
+    LayoutContentSizing sizing;     // how it makes its block size from what its items decide
     PrLayoutUnit mainGap;           // between two items on a line
     PrLayoutUnit crossGap;          // between two lines
     uint32_t mark;                  // index of its first item in the scratch items
@@ -287,6 +283,7 @@ PrLayoutUnit provisionalCross(Flex& f, const LayoutFlexItem& it) {
         size = layoutBorderSize(*it.box, layoutResolve(f.state.styles, it.crossSize, base), it.edgesCross);
     else
         size = keyword(layoutLengthIsContentBased(it.crossSize) ? it.crossSize : prLayoutLengthFitContent());
+    size = layoutSizedBy(f.state.styles, *it.box, it.crossSize, size, it.edgesCross, base);
     return layoutClampSize(f.state.styles, *it.box, size, it.minCrossSize, it.maxCrossSize, base, it.edgesCross,
         stretch, keyword);
 }
@@ -313,7 +310,8 @@ PrLayoutUnit crossThrough(const LayoutFlexItem& it, const LayoutAspect& aspect, 
 
 // Returns the cross size of a main-block item at its main size (css-flexbox-2/#hypothetical-cross-size). An item with a
 // preferred aspect ratio whose cross size is auto, and that is not stretched, takes its cross size from its main size
-// through the ratio, clamped by its cross limits. Any other item keeps its provisional cross size.
+// through the ratio, which a calc-size() makes its size of (layoutSizedBy), clamped by its cross limits. Any other item
+// keeps its provisional cross size.
 PrLayoutUnit hypotheticalCross(Flex& f, const LayoutFlexItem& it) {
     if (it.stretched || !layoutLengthIsAuto(it.crossSize))
         return it.cross;
@@ -321,8 +319,10 @@ PrLayoutUnit hypotheticalCross(Flex& f, const LayoutFlexItem& it) {
     if (aspect.ratio <= 0)
         return it.cross;
     PrLayoutUnit base = f.row ? f.content.percentBlock : f.inlineSize;
-    return layoutClampSize(f.state.styles, *it.box, crossThrough(it, aspect, it.main), it.minCrossSize,
-        it.maxCrossSize, base, it.edgesCross, layoutUnit(-1), layoutNoKeyword);
+    PrLayoutUnit cross =
+        layoutSizedBy(f.state.styles, *it.box, it.crossSize, crossThrough(it, aspect, it.main), it.edgesCross, base);
+    return layoutClampSize(f.state.styles, *it.box, cross, it.minCrossSize, it.maxCrossSize, base, it.edgesCross,
+        layoutUnit(-1), layoutNoKeyword);
 }
 
 // The main sizes that the preferred aspect ratio of an item gives, as content-box main sizes. Each is negative if the
@@ -350,36 +350,62 @@ struct MainSizes {
 // Returns the main sizes of an item styled by `box` and `flex`, from `mainLength` and its limits. Their percentages
 // resolve against `base` if it is definite, and `edges` are the padding and borders across the main axis. `content`
 // gives the main size of the content box for a sizing keyword, and for min-content it gives the content size
-// suggestion. An auto basis uses the preferred size. A basis of content, or one that does not resolve, uses the
-// max-content size of the content unless it names another keyword. The automatic minimum of a scroll container is zero.
-// The specified size suggestion of a `compressible` item, a semi-replaced one such as a form control, resolves its
-// percentages against zero (css-sizing-3/#replaced-percentage-min-contribution).
+// suggestion. A basis, size or limit of stretch is `stretch`, the border-box size that fills the container's main size
+// less the item's margins, or acts as auto if `stretch` is negative (css-sizing-3/#stretch-fit-size). An auto basis
+// uses the preferred size. A basis of content, or one that does not resolve, uses the max-content size of the content
+// unless it names another keyword. The automatic minimum of a scroll container is zero. The specified size suggestion
+// of a `compressible` item, a semi-replaced one such as a form control, resolves its percentages against zero
+// (css-sizing-3/#replaced-percentage-min-contribution). A size, basis or limit that is a calc-size() based on a keyword
+// makes its size of what the keyword gives, which for a basis based on auto is what the preferred size gives
+// (css-values-5/#calc-size).
 template <typename Content>
 MainSizes mainSizesOf(const LayoutStyles* styles, const PrLayoutBoxStyle& box, const PrLayoutFlexStyle& flex,
-        PrLayoutLength mainLength, PrLayoutLength minLength, PrLayoutLength maxLength,
-        PrLayoutUnit base, PrLayoutUnit edges, const RatioSizes& ratio, bool compressible, Content content) {
+        PrLayoutLength mainLength, PrLayoutLength minLength, PrLayoutLength maxLength, PrLayoutUnit base,
+        PrLayoutUnit edges, PrLayoutUnit stretch, const RatioSizes& ratio, bool compressible, Content content) {
     auto resolved = [&](PrLayoutLength length) { return contentOf(box, layoutResolve(styles, length, base), edges); };
+    // Returns the content-box size that `length` makes of `inner`, the content-box size of the keyword it acts as.
+    auto sized = [&](PrLayoutLength length, double inner) {
+        if (!layoutLengthIsSized(length))
+            return inner;
+        PrLayoutUnit border = prLayoutUnitRounded(inner) + edges;
+        return double((layoutSizedBy(styles, box, length, border, edges, base) - edges).raw);
+    };
+    // Returns true if `length` is a keyword that gives a size: stretch, if `stretch` is definite, or a keyword of the
+    // content.
+    auto keywordSized = [&](PrLayoutLength length) {
+        return (layoutLengthIsStretch(length) && layoutIsDefinite(stretch)) || layoutLengthIsContentBased(length);
+    };
+    // Returns the content-box size that a keyword that gives a size gives.
+    auto keyword = [&](PrLayoutLength length) -> double {
+        PrLayoutLength acts = layoutLengthActsAs(length);
+        if (layoutLengthIsStretch(acts))
+            return double((layoutUnitMax(stretch, edges) - edges).raw);
+        return content(acts);
+    };
     MainSizes out{};
     PrLayoutLength basis = flex.basis;
-    if (layoutLengthIsAuto(basis))
-        basis = mainLength;
-    out.contentBased = !layoutResolves(basis, base) || layoutLengthIsContentBased(basis);
-    // A basis of content, whether named or given by an auto size, takes the base that the ratio gives.
-    bool contentBasis = !layoutLengthIsContentBased(basis) && !layoutResolves(basis, base);
-    if (out.contentBased && contentBasis && ratio.base >= 0) {
-        out.contentBased = false;
-        out.base = ratio.base;
+    PrLayoutLength given = layoutLengthIsAuto(basis) ? mainLength : basis;
+    if (layoutResolves(given, base)) {
+        out.base = sized(basis, resolved(given));
     } else {
-        if (out.contentBased)
-            out.base = content(layoutLengthIsContentBased(basis) ? basis : prLayoutLengthMaxContent());
+        bool named = keywordSized(given);
+        // A basis of content, whether named or given by an auto size, takes the base that the ratio gives.
+        if (!named && ratio.base >= 0)
+            out.base = ratio.base;
         else
-            out.base = resolved(basis);
+            out.base = named ? keyword(given) : content(prLayoutLengthMaxContent());
+        out.contentBased = !named ? ratio.base < 0 : !layoutLengthIsStretch(given);
+        out.base = sized(given, out.base);
+        if (given.bits != basis.bits)
+            out.base = sized(basis, out.base);
     }
     out.max = 1e18;
-    if (layoutLengthIsContentBased(maxLength))
-        out.max = content(maxLength);
+    if (layoutLengthIsNone(maxLength))
+        ;
     else if (layoutResolves(maxLength, base))
         out.max = resolved(maxLength);
+    else if (keywordSized(maxLength))
+        out.max = sized(maxLength, keyword(maxLength));
     if (layoutLengthIsAuto(minLength)) {
         // The automatic minimum starts from the content size suggestion, clamped by the cross limits through the ratio.
         // It then takes the lesser of that and the transferred size suggestion for a replaced item, and the greater of
@@ -396,10 +422,12 @@ MainSizes mainSizesOf(const LayoutStyles* styles, const PrLayoutBoxStyle& box, c
                 PrLayoutUnit specified = compressible ? kLayoutUnitZero : base;
                 minimum = prF64Min(minimum, contentOf(box, layoutResolve(styles, mainLength, specified), edges));
             }
-            out.min = prF64Max(0, prF64Min(minimum, out.max));
+            out.min = prF64Max(0, prF64Min(sized(minLength, minimum), out.max));
+        } else {
+            out.min = prF64Max(0, prF64Min(sized(minLength, 0), out.max));
         }
-    } else if (layoutLengthIsContentBased(minLength)) {
-        out.min = content(minLength);
+    } else if (keywordSized(minLength)) {
+        out.min = sized(minLength, keyword(minLength));
     } else if (layoutResolves(minLength, base)) {
         out.min = resolved(minLength);
     }
@@ -415,7 +443,9 @@ RatioSizes ratioSizesOf(Flex& f, const LayoutFlexItem& it) {
         return kNoRatio;
     PrLayoutUnit base = f.row ? f.content.percentBlock : f.inlineSize;
     auto inner = [&](PrLayoutUnit cross) { return double((mainThrough(it, aspect, cross) - it.edgesMain).raw); };
+    // A cross size that stretch gives, which a calc-size() makes its size of (layoutSizedBy), clamped.
     auto clamped = [&](PrLayoutUnit cross) {
+        cross = layoutSizedBy(f.state.styles, *it.box, it.crossSize, cross, it.edgesCross, base);
         return layoutClampSize(f.state.styles, *it.box, cross, it.minCrossSize, it.maxCrossSize, base, it.edgesCross,
             layoutUnit(-1), layoutNoKeyword);
     };
@@ -460,6 +490,9 @@ void sizeMain(Flex& f, LayoutFlexItem& it) {
 
     // The main size of the content. A main-inline item takes it from its intrinsic sizes. A main-block item takes it
     // from a measurement of its block size at its cross size, asking for the size of its content.
+    LayoutSide mainStart = f.row ? LayoutSide_InlineStart : LayoutSide_BlockStart;
+    LayoutSide mainEnd = f.row ? LayoutSide_InlineEnd : LayoutSide_BlockEnd;
+    PrLayoutUnit available = layoutStretchFit(base, it.e.margin[mainStart], it.e.margin[mainEnd]);
     bool measured = false;
     LayoutIntrinsicSizes sizes{};
     LayoutMeasurement content{};
@@ -474,14 +507,11 @@ void sizeMain(Flex& f, LayoutFlexItem& it) {
         measured = true;
         if (!it.mainInline)
             return double(content.blockSize.raw - it.edgesMain.raw);
-        LayoutSide mainStart = f.row ? LayoutSide_InlineStart : LayoutSide_BlockStart;
-        LayoutSide mainEnd = f.row ? LayoutSide_InlineEnd : LayoutSide_BlockEnd;
-        PrLayoutUnit available = layoutStretchFit(base, it.e.margin[mainStart], it.e.margin[mainEnd]);
         return double(layoutKeywordSize(keyword, sizes, available).raw - it.edgesMain.raw);
     };
     bool compressible = layoutTreeNode(f.state.tree, it.node).kind == PrLayoutNodeKind_SemiReplaced;
     MainSizes main = mainSizesOf(f.state.styles, *it.box, *it.flex, it.mainSize, it.minMainSize, it.maxMainSize, base,
-        it.edgesMain, ratioSizesOf(f, it), compressible, ofContent);
+        it.edgesMain, available, ratioSizesOf(f, it), compressible, ofContent);
     it.base = main.base;
     it.minMain = main.min;
     it.maxMain = main.max;
@@ -495,15 +525,23 @@ double gapsOf(const Flex& f, uint32_t count) {
     return count > 1 ? double(f.mainGap.raw) * double(count - 1) : 0;
 }
 
-// Returns the main size of the content box of the container (css-flexbox-2/#line-sizing). This is the inline size of a
-// row, or the block size of a column if the container has its own. Otherwise it is the sum of the hypothetical outer
-// sizes of the items and the gaps between them, clamped. The sum covers every item if `visible` is true, and otherwise
-// every item except the collapsed ones (css-flexbox-2/#algo-visibility).
-double containerMain(Flex& f, bool visible) {
-    if (f.row)
-        return double(f.inlineSize.raw);
-    if (layoutIsDefinite(f.blockSize))
-        return double(f.blockSize.raw);
+// The main sizes of the content box of the container, in units.
+struct ContainerMain {
+    double decided;                 // the size that the items decide, or the main size if they do not decide it
+    double lines;                   // the available main space, which the items are collected into lines in
+    double main;                    // the main size, which the items flex in (css-flexbox-2/#algo-main-container)
+};
+
+// Returns the main sizes of the content box of the container (css-flexbox-2/#line-sizing). Each is the inline size of a
+// row, or the block size of a column if the container has its own. Otherwise the items decide them: the sum of their
+// hypothetical outer sizes and the gaps between them, clamped, is the available main space. The main size is that sum
+// made the container's by its sizing (layoutContentSized), clamped, so that a calc-size() block size changes the size
+// that the items flex in but not their lines. The sum covers every item if `visible` is true, and otherwise every item
+// except the collapsed ones (css-flexbox-2/#algo-visibility).
+ContainerMain containerMain(Flex& f, bool visible) {
+    double given = double(f.row ? f.inlineSize.raw : f.blockSize.raw);
+    if (f.row || layoutIsDefinite(f.blockSize))
+        return ContainerMain{.decided = given, .lines = given, .main = given};
     double sum = gapsOf(f, visible ? f.count : f.count - f.collapsed);
     for (uint32_t i = 0; i < f.count; ++i) {
         const LayoutFlexItem& it = f.item(i);
@@ -511,9 +549,17 @@ double containerMain(Flex& f, bool visible) {
             continue;
         sum += it.hypothetical + double(it.edgesMain.raw + it.marginsMain.raw);
     }
-    if (layoutIsDefinite(f.maxBlock))
-        sum = prF64Min(sum, double(f.maxBlock.raw));
-    return prF64Max(sum, double(f.minBlock.raw));
+    auto clamped = [&](double size) {
+        if (layoutIsDefinite(f.maxBlock))
+            size = prF64Min(size, double(f.maxBlock.raw));
+        return prF64Max(size, double(f.minBlock.raw));
+    };
+    double lines = clamped(sum);
+    if (!layoutLengthIsSized(f.sizing.length))
+        return ContainerMain{.decided = sum, .lines = lines, .main = lines};
+    const PrLayoutBoxStyle& box = layoutBoxStyle(f.state.styles, layoutTreeNode(f.state.tree, f.node).style);
+    double sized = double(layoutContentSized(f.state.styles, box, f.sizing, prLayoutUnitRounded(sum)).raw);
+    return ContainerMain{.decided = sum, .lines = lines, .main = clamped(sized)};
 }
 
 // Returns the outer hypothetical main size of an item, which line breaking sums (css-flexbox-2/#algo-line-break). It is
@@ -667,7 +713,7 @@ void resolveFlexibleLengths(Flex& f, const LayoutFlexLine& line, double main) {
     for (uint32_t i = first; i < end; ++i) {
         LayoutFlexItem& it = f.item(i);
         sum += it.target;
-        PrLayoutUnit rounded = unitOf(sum);
+        PrLayoutUnit rounded = prLayoutUnitRounded(sum);
         it.main = layoutUnitMax(rounded - placed + it.edgesMain, it.edgesMain);
         placed = rounded;
     }
@@ -892,7 +938,7 @@ PrLayoutUnit sizeContainerCross(Flex& f, PrLayoutUnit* lines) {
         PrLayoutUnit placed = kLayoutUnitZero;
         double free = double((cross - *lines).raw);
         for (uint32_t l = 0; l < f.lineCount; ++l) {
-            PrLayoutUnit end = unitOf(free * double(l + 1) / double(f.lineCount));
+            PrLayoutUnit end = prLayoutUnitRounded(free * double(l + 1) / double(f.lineCount));
             f.line(l).cross = f.line(l).cross + end - placed;
             placed = end;
         }
@@ -901,7 +947,8 @@ PrLayoutUnit sizeContainerCross(Flex& f, PrLayoutUnit* lines) {
     return cross;
 }
 
-// Stretches the stretched items of `line` to its cross size, clamped by their limits (css-flexbox-2/#algo-stretch).
+// Stretches the stretched items of `line` to its cross size, which a calc-size() makes its size of (layoutSizedBy),
+// clamped by their limits (css-flexbox-2/#algo-stretch).
 void stretchItems(Flex& f, const LayoutFlexLine& line) {
     PrLayoutUnit base = f.row ? f.content.percentBlock : f.inlineSize;
     for (uint32_t i = line.first; i < line.first + line.count; ++i) {
@@ -909,7 +956,8 @@ void stretchItems(Flex& f, const LayoutFlexLine& line) {
         if (!it.stretched)
             continue;
         PrLayoutUnit stretch = layoutUnitMax(line.cross - it.marginsCross, it.edgesCross);
-        it.cross = layoutClampSize(f.state.styles, *it.box, stretch, it.minCrossSize, it.maxCrossSize, base,
+        PrLayoutUnit size = layoutSizedBy(f.state.styles, *it.box, it.crossSize, stretch, it.edgesCross, base);
+        it.cross = layoutClampSize(f.state.styles, *it.box, size, it.minCrossSize, it.maxCrossSize, base,
             it.edgesCross, stretch, layoutNoKeyword);
     }
 }
@@ -941,7 +989,7 @@ void placeMain(Flex& f, const LayoutFlexLine& line, double main) {
         double before = double(it.e.margin[first].raw) + (it.e.marginAuto[first] ? share : 0);
         double after = double(it.e.margin[last].raw) + (it.e.marginAuto[last] ? share : 0);
         double start = cursor + before;
-        it.mainOffset = f.reverse ? unitOf(main - start) - it.main : unitOf(start);
+        it.mainOffset = f.reverse ? prLayoutUnitRounded(main - start) - it.main : prLayoutUnitRounded(start);
         cursor = start + double(it.main.raw) + after + between;
     }
 }
@@ -1010,7 +1058,7 @@ void placeLines(Flex& f, PrLayoutUnit cross, PrLayoutUnit lines) {
     between += double(f.crossGap.raw);
     for (uint32_t l = 0; l < f.lineCount; ++l) {
         LayoutFlexLine& line = f.line(l);
-        line.offset = unitOf(cursor);
+        line.offset = prLayoutUnitRounded(cursor);
         cursor += double(line.cross.raw) + between;
         PrLayoutUnit start = f.crossReverse ? cross - line.offset - line.cross : line.offset;
         for (uint32_t i = line.first; i < line.first + line.count; ++i) {
@@ -1041,7 +1089,7 @@ void placeOutOfFlow(Flex& f, LayoutLogicalOffset origin, double main, PrLayoutUn
     // Main-start is the end of the axis if the items run from its end.
     if (f.reverse && mainAlign != LayoutStaticAlign_Center)
         mainAlign = mainAlign == LayoutStaticAlign_Start ? LayoutStaticAlign_End : LayoutStaticAlign_Start;
-    PrLayoutUnit mainSize = unitOf(main);
+    PrLayoutUnit mainSize = prLayoutUnitRounded(main);
     layoutEachItem(tree, f.node, [&](uint32_t c, const PrLayoutBoxStyle&) {
         if (!layoutIsOutOfFlow(tree, c))
             return;
@@ -1113,6 +1161,7 @@ LayoutContentOutcome solve(LayoutState& state, LayoutNodeIndex node, const Layou
         .blockSize = input.blockSize,
         .minBlock = input.minBlock,
         .maxBlock = input.maxBlock,
+        .sizing = input.sizing,
         .mainGap = row ? columnGap : rowGap,
         .crossGap = row ? rowGap : columnGap,
         .mark = items.count,
@@ -1206,10 +1255,10 @@ LayoutContentOutcome solve(LayoutState& state, LayoutNodeIndex node, const Layou
     // each collapsed item is the cross size of its line. The round that counts then collects the collapsed items at
     // zero size and drops them (css-flexbox-2/#algo-visibility).
     if (f.collapsed != 0) {
-        double visibleMain = containerMain(f, true);
-        collectLines(f, visibleMain, true);
+        ContainerMain visibleMain = containerMain(f, true);
+        collectLines(f, visibleMain.lines, true);
         for (uint32_t l = 0; l < f.lineCount; ++l)
-            resolveFlexibleLengths(f, f.line(l), visibleMain);
+            resolveFlexibleLengths(f, f.line(l), visibleMain.main);
         findBaselineItems(f);
         for (uint32_t l = 0; l < f.lineCount; ++l)
             sizeLine(f, l, LayoutContentGoal_Size);
@@ -1223,8 +1272,9 @@ LayoutContentOutcome solve(LayoutState& state, LayoutNodeIndex node, const Layou
         state.scratch->flex->lines.count = f.lineMark;
         f.lineCount = 0;
     }
-    double main = containerMain(f, false);
-    collectLines(f, main, false);
+    ContainerMain sizes = containerMain(f, false);
+    double main = sizes.main;
+    collectLines(f, sizes.lines, false);
     if (f.collapsed != 0)
         dropCollapsed(f);
     for (uint32_t l = 0; l < f.lineCount; ++l)
@@ -1250,7 +1300,7 @@ LayoutContentOutcome solve(LayoutState& state, LayoutNodeIndex node, const Layou
     placeLines(f, cross, lines);
 
     LayoutContentOutcome outcome{};
-    outcome.contentBlock = row ? cross : unitOf(main);
+    outcome.contentBlock = row ? cross : prLayoutUnitRounded(sizes.decided);
     *linesCross = lines;
 
     // Lays out the items at their final requests, and finds the baselines of the container (findBaselineItems). The
@@ -1388,9 +1438,9 @@ LayoutIntrinsicSizes layoutFlexIntrinsic(LayoutState& state, LayoutNodeIndex nod
                 return double(size.raw - edges.raw);
             };
             MainSizes main = mainSizesOf(state.styles, box, itemFlex, logical.inlineSize, logical.minInlineSize,
-                logical.maxInlineSize, layoutUnit(-1), edges, kNoRatio, false, ofContent);
+                logical.maxInlineSize, layoutUnit(-1), edges, layoutUnit(-1), kNoRatio, false, ofContent);
             double hypothetical = prF64Max(0, prF64Max(prF64Min(main.base, main.max), main.min));
-            PrLayoutUnit outer = layoutUnitMax(unitOf(hypothetical) + edges, edges) + margins;
+            PrLayoutUnit outer = layoutUnitMax(prLayoutUnitRounded(hypothetical) + edges, edges) + margins;
             if (itemFlex.grow == 0)
                 result[kind] = layoutUnitMin(result[kind], outer);
             if (itemFlex.shrink == 0)

@@ -616,6 +616,25 @@ TEST_CASE("a calc-size() basis keyword is a sizing keyword of the property") {
     CHECK_FALSE(matches("max-width", "calc-size(none, 10px)"));
 }
 
+TEST_CASE("a calc-size() calculation reads size unless its basis is any") {
+    CHECK(serialized("width", "calc-size(fit-content, 30px + size / 2)") == "calc-size(fit-content, 30px + (0.5 * size))");
+    CHECK(serialized("width", "calc-size(calc-size(2in, 30px), 25em)") == "calc-size(calc-size(192px, 30px), 25em)");
+    CHECK(serialized("width", "calc-size(any, 50px + 30%)") == "calc-size(any, 30% + 50px)");
+    CHECK(serialized("width", "calc-size(10px, sign(size) * size)") == "calc-size(10px, sign(size) * size)");
+    CHECK(matches("flex-basis", "calc-size(auto, size)"));
+    CHECK_FALSE(matches("width", "calc-size(any, size)"));
+    CHECK_FALSE(matches("width", "calc-size(size, 10px)"));
+    CHECK_FALSE(matches("width", "calc(50px * sign(size))"));
+    CHECK_FALSE(matches("width", "calc-size(0px, 0)"));
+    CHECK_FALSE(matches("width", "calc-size(auto, size+1px)"));
+}
+
+TEST_CASE("a math function over a value known only later keeps it") {
+    CHECK(serialized("top", "max(anchor(--a top), 10px)") == "max(anchor(--a top), 10px)");
+    CHECK(serialized("top", "abs(anchor(--a top))") == "abs(anchor(--a top))");
+    CHECK(serialized("color", "rgb(from red calc(sign(r) * 9) 0 0)") == "rgb(from red calc(9 * sign(r)) 0 0)");
+}
+
 TEST_CASE("prose productions written as grammar take what their prose says") {
     // css-ui-4/#typedef-id, css-ui-4/#typedef-target-name
     CHECK(serialized("nav-up", "#a \"_parent\"") == "#a \"_parent\"");

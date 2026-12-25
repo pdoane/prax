@@ -150,6 +150,11 @@ constexpr PrLayoutUnit prLayoutUnitClamped(int64_t raw) {
     return PrLayoutUnit{raw > INT32_MAX ? INT32_MAX : raw < INT32_MIN ? INT32_MIN : static_cast<int32_t>(raw)};
 }
 
+// Returns the unit nearest to `raw` units, as sizing computes them in doubles, clamped to the range of a unit.
+inline PrLayoutUnit prLayoutUnitRounded(double raw) {
+    return prLayoutUnitClamped(int64_t(prF64Round(raw)));
+}
+
 // The operators of units, each saturating at the ends of the range. A sum costs an add and a branch on its overflow,
 // which is never taken in practice.
 inline PrLayoutUnit operator+(PrLayoutUnit a, PrLayoutUnit b) {

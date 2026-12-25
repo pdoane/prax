@@ -21,6 +21,9 @@ struct LayoutCompound {
     uint32_t references;            // number of group entries whose words name it
 };
 
+// The number of compound values that a tree's styles may hold: as many as a word's index can name.
+constexpr uint32_t kLayoutCompoundsMax = 1u << 23;
+
 // The compound values of a tree's styles. An index names its entry until the entry is freed.
 struct LayoutCompounds {
     RawArray<LayoutCompound> entries;
@@ -29,23 +32,67 @@ struct LayoutCompounds {
     RawArray<uint32_t> candidates;     // same as LayoutTable::candidates
 };
 
-// Returns true if a length is auto, none or stretch, or none of the keywords: pixels, a percentage or a compound.
+// Returns the length of the sizing keyword that a basis is, or auto for a basis that is not a keyword.
+inline PrLayoutLength layoutSizeBasisLength(PrLayoutSizeBasis basis) {
+    switch (basis) {
+        case PrLayoutSizeBasis_Stretch:     return prLayoutLengthStretch();
+        case PrLayoutSizeBasis_MinContent:  return prLayoutLengthMinContent();
+        case PrLayoutSizeBasis_MaxContent:  return prLayoutLengthMaxContent();
+        case PrLayoutSizeBasis_FitContent:  return prLayoutLengthFitContent();
+        case PrLayoutSizeBasis_Content:     return prLayoutLengthContent();
+        default:                            return prLayoutLengthAuto();
+    }
+}
+
+// Returns the basis of a length that is a compound, or PrLayoutSizeBasis_None for any other length.
+inline PrLayoutSizeBasis layoutLengthBasis(PrLayoutLength length) {
+    if ((length.bits & 15u) != 7u)
+        return PrLayoutSizeBasis_None;
+    return prLayoutWordCompoundBasis(length.bits);
+}
+
+// Returns true if a length is a calc-size() based on a sizing keyword, whose size its basis gives. The classifiers
+// below run on every size that layout reads, so each tests the word's bits without decoding its kind: a compound's low
+// bits are 0111 and a keyword's are 11111 (PrLayoutWordKind).
+inline bool layoutLengthIsSized(PrLayoutLength length) {
+    return (length.bits & 15u) == 7u && prLayoutWordCompoundBasis(length.bits) >= PrLayoutSizeBasis_Auto;
+}
+
+// Returns true if a length is a calc-size() based on `basis`.
+inline bool layoutLengthIsSizedBy(PrLayoutLength length, PrLayoutSizeBasis basis) {
+    return (length.bits & 15u) == 7u && prLayoutWordCompoundBasis(length.bits) == basis;
+}
+
+// Returns the keyword that a calc-size() based on a sizing keyword acts as for every purpose but its size
+// (css-values-5/#calc-size), or `length` itself if it is any other length.
+inline PrLayoutLength layoutLengthActsAs(PrLayoutLength length) {
+    return layoutLengthIsSized(length) ? layoutSizeBasisLength(prLayoutWordCompoundBasis(length.bits)) : length;
+}
+
+// Returns true if a length is auto, none or stretch, or none of the keywords: pixels, a percentage or a compound. A
+// calc-size() counts as the keyword it is based on (layoutLengthActsAs).
 inline bool layoutLengthIsAuto(PrLayoutLength length) {
-    return length.bits == prLayoutLengthAuto().bits;
+    return length.bits == prLayoutLengthAuto().bits || layoutLengthIsSizedBy(length, PrLayoutSizeBasis_Auto);
 }
 inline bool layoutLengthIsNone(PrLayoutLength length) {
     return length.bits == prLayoutLengthNone().bits;
 }
 inline bool layoutLengthIsStretch(PrLayoutLength length) {
-    return length.bits == prLayoutLengthStretch().bits;
+    return length.bits == prLayoutLengthStretch().bits || layoutLengthIsSizedBy(length, PrLayoutSizeBasis_Stretch);
 }
 // Returns true if a length is min-content, max-content or fit-content, which size a box from its content.
 inline bool layoutLengthIsContentBased(PrLayoutLength length) {
-    return length.bits == prLayoutLengthMinContent().bits || length.bits == prLayoutLengthMaxContent().bits ||
-        length.bits == prLayoutLengthFitContent().bits;
+    if (length.bits == prLayoutLengthMinContent().bits || length.bits == prLayoutLengthMaxContent().bits ||
+            length.bits == prLayoutLengthFitContent().bits)
+        return true;
+    if ((length.bits & 15u) != 7u)
+        return false;
+    PrLayoutSizeBasis basis = prLayoutWordCompoundBasis(length.bits);
+    return basis == PrLayoutSizeBasis_MinContent || basis == PrLayoutSizeBasis_MaxContent ||
+        basis == PrLayoutSizeBasis_FitContent;
 }
 inline bool layoutLengthIsFixed(PrLayoutLength length) {
-    return prLayoutWordKind(length.bits) != PrLayoutWordKind_Keyword;
+    return (length.bits & 31u) != 31u && !layoutLengthIsSized(length);
 }
 
 // Returns true if every index below `count` for which `unreferenced` holds is among `candidates`, as
@@ -64,11 +111,16 @@ bool layoutCandidatesCover(const RawArray<uint32_t>& candidates, uint32_t count,
     return covered;
 }
 
-// Interns the calculation of `count` nodes as prLayoutLengthIntern defines.
-PrLayoutLength layoutCompoundsIntern(LayoutCompounds* compounds, const PrLayoutCalcNode* nodes, uint32_t count);
+// Interns the calculation of `count` nodes based on `basis`, as prLayoutLengthIntern defines for a basis of
+// PrLayoutSizeBasis_None and prLayoutLengthInternSize for any other.
+PrLayoutLength layoutCompoundsIntern(LayoutCompounds* compounds, PrLayoutSizeBasis basis, const PrLayoutCalcNode* nodes,
+    uint32_t count);
 
-// Returns the units that the compound at `index` computes against `base`.
-PrLayoutUnit layoutCompoundResolve(const LayoutCompounds* compounds, uint32_t index, PrLayoutUnit base);
+// Returns the units that the compound word `word` computes against `base`, as layoutLengthResolve defines.
+PrLayoutUnit layoutCompoundResolve(const LayoutCompounds* compounds, uint32_t word, PrLayoutUnit base);
+
+// Returns the units that the calc-size() compound at `index` computes to, as layoutLengthSized defines.
+PrLayoutUnit layoutCompoundSized(const LayoutCompounds* compounds, uint32_t index, PrLayoutUnit base, PrLayoutUnit size);
 
 // Adds `delta` to the references of the compound that `word` names, if it names one.
 void layoutCompoundsCount(LayoutCompounds* compounds, uint32_t word, uint32_t delta);
@@ -83,7 +135,8 @@ bool layoutCompoundsVerify(const LayoutCompounds* compounds);
 void layoutCompoundsReset(LayoutCompounds* compounds);
 
 // Returns the units that `length` resolves to against `base`. Pixels need no base, a percentage scales it, and a
-// compound computes with it. A keyword is zero.
+// compound computes with it. A calc-size() based on `any` resolves its percentages against zero if `base` is negative,
+// and one based on a percentage reads all of `base` as its size. A keyword, and a calc-size() based on one, are zero.
 inline PrLayoutUnit layoutLengthResolve(const LayoutCompounds* compounds, PrLayoutLength length, PrLayoutUnit base) {
     switch (prLayoutWordKind(length.bits)) {
         case PrLayoutWordKind_Px:
@@ -93,10 +146,20 @@ inline PrLayoutUnit layoutLengthResolve(const LayoutCompounds* compounds, PrLayo
             return PrLayoutUnit{scaled > INT32_MAX ? INT32_MAX : scaled < INT32_MIN ? INT32_MIN : int32_t(scaled)};
         }
         case PrLayoutWordKind_Compound:
-            return layoutCompoundResolve(compounds, prLayoutWordCompoundIndex(length.bits), base);
+            return layoutCompoundResolve(compounds, length.bits, base);
         default:
             return PrLayoutUnit{0};
     }
+}
+
+// Returns the units that a calc-size() based on a sizing keyword computes to, with `size` as what its keyword gives and
+// its percentages of `base`, or of zero if `base` is negative (css-values-5/#resolving-calc-size). Any other length is
+// `size`.
+inline PrLayoutUnit layoutLengthSized(const LayoutCompounds* compounds, PrLayoutLength length, PrLayoutUnit size,
+        PrLayoutUnit base) {
+    if (!layoutLengthIsSized(length))
+        return size;
+    return layoutCompoundSized(compounds, prLayoutWordCompoundIndex(length.bits), base, size);
 }
 
 // Returns true if a baseline shift is one of its keywords, rather than a raise.
@@ -132,10 +195,10 @@ inline bool layoutLineHeightIsNormal(PrLayoutLineHeight height) {
     return height.bits == prLayoutLineHeightNormal().bits;
 }
 
-// Returns true if `length` reads the base it resolves against: a percentage, or a compound, which holds one.
+// Returns true if `length` reads the base it resolves against: a percentage, or a compound that holds one or whose
+// calc-size() basis is one.
 inline bool layoutLengthReadsBase(PrLayoutLength length) {
-    PrLayoutWordKind kind = prLayoutWordKind(length.bits);
-    return kind == PrLayoutWordKind_Percent || kind == PrLayoutWordKind_Compound;
+    return (length.bits & 3u) == 1u || ((length.bits & 15u) == 7u && prLayoutWordCompoundReadsBase(length.bits));
 }
 
 } // namespace pr_impl

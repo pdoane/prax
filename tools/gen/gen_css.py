@@ -678,8 +678,13 @@ GRAMMAR_AMENDMENTS = {
     # functions (css-values-4/#functional-numeric) as its operands. In a relative color, a
     # component keyword is a <number> that a math function may accept (css-color-5/#component-keyword).
     # Outside a relative color, its terminal matches nothing.
+    # In a calc-size() calculation, `size` is a <length> (css-values-5/#calc-size).
     "<calc-value>": "<number-token> | <dimension-token> | <percentage-token> | <calc-keyword> "
-                    "| <color-component-keyword> | ( <calc-sum> ) | <numeric-function>",
+                    "| <color-component-keyword> | <calc-size-keyword> | ( <calc-sum> ) | <numeric-function>",
+    # css-values-5/#calc-size: each <calc-sum> of calc-size() is a calculation, stored as its tree. The calculation may
+    # use the `size` keyword unless the basis is `any`.
+    "calc-size()": "calc-size( [ any , <calc-size-sum> | [ <size-keyword> | <calc-size-sum> | <calc-size()> ] , "
+                   "<calc-size-calculation> ] )",
     # css-values-4/#math: a math function may take the place of the <number> or <dimension> of a
     # media feature's value. The feature's own grammar checks its type. In a container query, the
     # value may hold an arbitrary substitution function (ENGINE_TERMINALS).

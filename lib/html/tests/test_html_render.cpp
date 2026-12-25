@@ -7215,9 +7215,9 @@ TEST_CASE("anonymous boxes, replaced tables, fixed row backgrounds, stretch base
     Page track("<table><tr id=a style='background: linear-gradient(red, blue) fixed'><td>x</td></tr></table>");
     CHECK(track.box("a").display == PrLayoutDisplay_TableRow);
     paint(track);
-    // A stretch basis sizes as content.
+    // A stretch basis reaches layout as stretch, which fills the container's main size.
     Page stretch("<div style='display: flex'><div id=a style='flex: 0 1 stretch'>x</div></div>");
-    CHECK(stretch.flex("a").basis.bits == prLayoutLengthContent().bits);
+    CHECK(stretch.flex("a").basis.bits == prLayoutLengthStretch().bits);
     // A br that is the document's element lays out as an element, as the viewport's root.
     Page root("<p>a</p>");
     PrDomNode* document = prDomDocumentAsNode(root.document);
@@ -8878,3 +8878,129 @@ TEST_CASE("a modal dialog is in the top layer while it is open, and a dialog tha
     frame(page, 20);
 }
 
+TEST_CASE("a calc-size() size is what its calculation makes of what its basis gives") {
+    // The content is 30px wide and 20px tall. `size` is measured in the box that box-sizing names, and the result is
+    // measured there too.
+    Page page("<style>body { margin: 0; width: 400px } .c > div { width: 30px; height: 20px } .p { padding: 5px }</style>"
+        "<div id=h class=c style='height: calc-size(auto, size * 2)'><div></div></div>"
+        "<div id=b class='c p' style='box-sizing: border-box; height: calc-size(auto, size * 2)'><div></div></div>"
+        "<div id=w class=c style='width: calc-size(stretch, size / 2 - 10%)'><div></div></div>"
+        "<div id=m class=c style='width: calc-size(min-content, size + 7px)'><div></div></div>"
+        "<div id=a class=c style='width: calc-size(any, 25%)'><div></div></div>"
+        "<div id=n class=c style='width: calc-size(calc-size(50%, size / 2), size + 1px)'><div></div></div>"
+        "<div id=l class=c style='width: 300px; max-width: calc-size(max-content, size * 3)'><div></div></div>"
+        "<div id=fit style='width: fit-content'><div id=f class=c style='width: calc-size(auto, size * 2)'><div></div></div>"
+        "</div>");
+    auto width = [&](const char* id) { PrRect r = page.bounds(id); return r.right - r.left; };
+    auto height = [&](const char* id) { PrRect r = page.bounds(id); return r.bottom - r.top; };
+    CHECK(height("h") == 40.0f);
+    // The border box is 30px tall, so it is 60px.
+    CHECK(height("b") == 60.0f);
+    CHECK(width("w") == 160.0f);
+    CHECK(width("m") == 37.0f);
+    CHECK(width("a") == 100.0f);
+    // A nested basis gives its own basis, 100%, and its calculation is the size: 400 / 2 / 2 + 1.
+    CHECK(width("n") == 101.0f);
+    CHECK(width("l") == 90.0f);
+    // A container's fit-content size takes the calculation of its child's contribution, twice 30px. The child's auto
+    // width then fills that, and doubles it.
+    CHECK(width("fit") == 60.0f);
+    CHECK(width("f") == 120.0f);
+}
+
+TEST_CASE("a calc-size() limit and automatic minimum make their size of what their keyword gives") {
+    Page page("<style>body { margin: 0 } .c > div { width: 150px }</style>"
+        "<div id=r class=c style='aspect-ratio: 1/2; height: 100px; min-width: calc-size(auto, size - 50px)'>"
+        "<div></div></div><div style='display: flex; width: 0; height: 100px'>"
+        "<div id=x class=c style='min-width: calc-size(auto, size + 20px)'><div></div></div></div>");
+    auto width = [&](const char* id) { PrRect r = page.bounds(id); return r.right - r.left; };
+    // The ratio gives 50px, and the automatic minimum is the min-content size, 150px, less 50px.
+    CHECK(width("r") == 100.0f);
+    // A flex item's automatic minimum is its content size suggestion, 150px, plus 20px.
+    CHECK(width("x") == 170.0f);
+}
+
+TEST_CASE("a flex basis of stretch fills the container, and one based on auto takes the preferred size's") {
+    Page page("<style>body { margin: 0 } .f { display: flex; width: 500px } .f > div > div { width: 30px }</style>"
+        "<div class=f><div id=s style='flex: 0 1 stretch; margin-right: 20px'><div></div></div></div>"
+        "<div class=f><div id=a style='flex: none; flex-basis: calc-size(auto, size + 14px); "
+        "width: calc-size(fit-content, size * 2)'><div></div></div></div>");
+    auto width = [&](const char* id) { PrRect r = page.bounds(id); return r.right - r.left; };
+    CHECK(width("s") == 480.0f);
+    // The width gives twice the 30px content, and the basis adds 14px to that.
+    CHECK(width("a") == 74.0f);
+}
+
+TEST_CASE("a column flex container's calc-size() height is the size its items flex in, not the one that breaks lines") {
+    // The available main space is indefinite, so both items share one line. The container's height is then 100px, and
+    // the items shrink into it.
+    Page page("<style>body { margin: 0 } #f { display: flex; flex-direction: column; flex-wrap: wrap; width: 100px; "
+        "height: calc-size(auto, min(size, 100px)) } #f > div { width: 100px; height: 60px }</style>"
+        "<div id=f><div id=a></div><div id=b></div></div>");
+    PrRect f = page.bounds("f");
+    PrRect a = page.bounds("a");
+    PrRect b = page.bounds("b");
+    CHECK(f.bottom - f.top == 100.0f);
+    CHECK(a.bottom - a.top == 50.0f);
+    CHECK(b.left == 0.0f);
+    CHECK(b.top == 50.0f);
+}
+
+TEST_CASE("a grid item's calc-size() size makes its size of the stretched or content size its basis gives") {
+    Page page("<style>body { margin: 0; width: 400px } .k { width: 30px; height: 20px }</style>"
+        "<div style='display: grid; height: 120px'><div id=a style='width: calc-size(auto, size / 2); "
+        "height: calc-size(auto, size * 2)'><div class=k></div></div></div>"
+        "<div style='display: grid'><div id=c style='width: calc-size(max-content, size * 2)'><div class=k></div>"
+        "</div></div>"
+        "<div style='display: grid; grid-template-columns: min-content'><div id=t style='width: calc-size(auto, "
+        "size + 10px)'><div class=k></div></div></div>");
+    auto size = [&](const char* id) {
+        PrRect r = page.bounds(id);
+        return PrVec2{r.right - r.left, r.bottom - r.top};
+    };
+    CHECK(size("a") == PrVec2{200, 240});
+    CHECK(size("c") == PrVec2{60, 20});
+    // The track is the item's min-content contribution, 40px, and the item stretches to it before adding 10px.
+    CHECK(size("t") == PrVec2{50, 20});
+}
+
+TEST_CASE("a calc-size() minimum based on auto makes its size of zero, or of the automatic minimum where there is one") {
+    // A block's automatic minimum is zero. An item of a flex row's is its content size, 30px.
+    Page page("<style>body { margin: 0; width: 400px } .k { width: 30px; height: 20px }</style>"
+        "<div id=b style='width: 0; min-width: calc-size(auto, size + 6px)'><div class=k></div></div>"
+        "<div style='display: flex; width: 0'><div id=f style='flex: 0 0 0; min-width: calc-size(auto, max(10px, 50px - "
+        "size))'><div class=k></div></div></div>"
+        "<div style='display: flex; width: 0'><div id=o style='flex: 0 0 0; overflow: hidden; "
+        "min-width: calc-size(auto, size + 30px)'><div class=k></div></div></div>"
+        "<div id=cw style='width: min-content'><div id=c style='width: 0; min-width: calc-size(auto, size + 12px)'></div></div>");
+    auto width = [&](const char* id) { PrRect r = page.bounds(id); return r.right - r.left; };
+    CHECK(width("b") == 6.0f);
+    // max(10px, 50px - 30px): the calculation is of the content size, not of zero.
+    CHECK(width("f") == 20.0f);
+    // A scroll container's automatic minimum is zero.
+    CHECK(width("o") == 30.0f);
+    // The minimum floors the box's contribution to its container's min-content size.
+    CHECK(width("cw") == 12.0f);
+}
+
+TEST_CASE("a flex item's calc-size() cross size makes its size of the line it stretches to, and of its ratio's") {
+    Page page("<style>body { margin: 0; width: 400px } .f { display: flex; height: 200px }</style>"
+        "<div class=f><div id=s style='width: 10px; height: calc-size(auto, size / 2)'></div></div>"
+        "<div class=f style='align-items: start'><div id=r style='width: 60px; aspect-ratio: 2; "
+        "height: calc-size(auto, size + 4px)'></div></div>");
+    auto height = [&](const char* id) { PrRect r = page.bounds(id); return r.bottom - r.top; };
+    CHECK(height("s") == 100.0f);
+    // The ratio gives 30px from the width.
+    CHECK(height("r") == 34.0f);
+}
+
+TEST_CASE("a calc-size() calculation rounds size by its strategy, and a ratio's minimum floors what it makes") {
+    Page page("<style>body { margin: 0; width: 400px } .k { width: 100px; height: 30px }</style>"
+        "<div id=u style='height: calc-size(auto, round(up, size, 20px))'><div class=k></div></div>"
+        "<div id=r style='aspect-ratio: 1; height: 50px; width: calc-size(auto, size / 2)'><div class=k></div></div>");
+    PrRect u = page.bounds("u");
+    PrRect r = page.bounds("r");
+    CHECK(u.bottom - u.top == 40.0f);
+    // The ratio gives 50px, which the calculation makes 25px, which the min-content size floors at 100px.
+    CHECK(r.right - r.left == 100.0f);
+}

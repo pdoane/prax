@@ -416,6 +416,10 @@ struct LayoutIntrinsicSizes {
     // if its percentage columns ask for more than the whole table. The max-content size stays what the content needs,
     // and is what the box contributes to its container.
     bool fillsAvailable;
+
+    // True if the sizes are the size that the box's preferred aspect ratio transfers from its definite block size,
+    // which its automatic minimum already floors (css-sizing-4/#aspect-ratio-automatic).
+    bool transferred;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------

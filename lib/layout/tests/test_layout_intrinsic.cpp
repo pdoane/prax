@@ -30,6 +30,18 @@ PrLayoutBoxStyle withWidth(PrLayoutBoxStyle box, PrLayoutLength width) {
     return box;
 }
 
+// Returns calc-size(`basis`, size * `scale` + `pixels`).
+PrLayoutLength calcSize(Fixture& f, PrLayoutSizeBasis basis, double scale, double pixels) {
+    PrLayoutCalcNode nodes[] = {
+        prLayoutCalcOperation(PrLayoutCalcOp_Sum, 2),
+        prLayoutCalcOperation(PrLayoutCalcOp_Product, 2),
+        prLayoutCalcLeaf(PrLayoutCalcLeaf_Size, 0),
+        prLayoutCalcLeaf(PrLayoutCalcLeaf_Number, scale),
+        prLayoutCalcLeaf(PrLayoutCalcLeaf_Px, pixels),
+    };
+    return prLayoutLengthInternSize(f.tree, basis, nodes, 5);
+}
+
 // Returns `pixels` plus `percent`, as calc() gives it.
 PrLayoutLength calc(Fixture& f, double pixels, double percent) {
     PrLayoutCalcNode nodes[] = {
@@ -487,4 +499,52 @@ TEST_CASE("intrinsic sizes: a change of writing mode measures again in the other
     prLayoutNodeSetStyle(f.tree, box, f.style(sized));
     layout(f);
     CHECK(widthOf(f, box) == 100);
+}
+
+TEST_CASE("intrinsic sizes: an image's calc-size() makes its size of its basis's, which the ratio carries across") {
+    // R is 400 by 200 in a container 500px wide and 300px tall. Each image is a block.
+    struct Case {
+        PrLayoutSizeBasis basis;
+        double scale;
+        double pixels;
+        bool inlineAxis;
+        bool limit;                 // true for a maximum, false for a preferred size
+        double width;
+        double height;
+    };
+    const Case cases[] = {
+        {PrLayoutSizeBasis_Auto, 0.5, 0, true, false, 200, 100},
+        {PrLayoutSizeBasis_Auto, 1, 10, false, false, 420, 210},
+        {PrLayoutSizeBasis_FitContent, 0.25, 0, true, false, 100, 50},
+        {PrLayoutSizeBasis_Stretch, 1, -100, true, false, 400, 200},
+        {PrLayoutSizeBasis_Stretch, 0.5, 0, false, false, 300, 150},
+        {PrLayoutSizeBasis_MinContent, 0.5, 0, true, true, 200, 100},
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.width);
+        Fixture f;
+        PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+        PrLayoutBoxStyle container = withWidth(block(300), prLayoutLengthPx(500));
+        PrLayoutNode box = f.element(root, container);
+        PrLayoutBoxStyle image = block();
+        PrLayoutLength length = calcSize(f, c.basis, c.scale, c.pixels);
+        if (c.limit)
+            image.maxWidth = length;
+        else if (c.inlineAxis)
+            image.width = length;
+        else
+            image.height = length;
+        PrLayoutNode node = replaced(f, box, image, imageR());
+        layout(f);
+        CHECK(widthOf(f, node) == c.width);
+        CHECK(heightOf(f, node) == c.height);
+    }
+    // A minimum of auto is zero, which calc-size(auto, size + 5px) makes 5px.
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle image = withWidth(block(10), prLayoutLengthPx(0));
+    image.minWidth = calcSize(f, PrLayoutSizeBasis_Auto, 1, 5);
+    PrLayoutNode node = replaced(f, root, image, imageR());
+    layout(f);
+    CHECK(widthOf(f, node) == 5);
 }

@@ -42,6 +42,24 @@ String width(const char* value) {
     return specified("width", value);
 }
 
+String serialized(const CssValuePool* pool) {
+    PrTextBuffer out = {};
+    cssSerializeValues(&out, cssValuePoolRun(pool, CssValueSpan{0, pool->values.count}));
+    return take(&out);
+}
+
+// Returns the serialization of the value of width `value` as a prepared calc-size() (cssCalcSizeOf), or the empty
+// string if it has none.
+String prepared(PrStringView value) {
+    Parsed parsed("width", value);
+    CssValuePool pool = {};
+    CssMathScratch scratch = {};
+    String result = parsed.valid && cssCalcSizeOf(&pool, parsed.run(), &scratch) ? serialized(&pool) : String();
+    cssMathScratchReset(&scratch);
+    cssValuePoolReset(&pool);
+    return result;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -245,4 +263,35 @@ TEST_CASE("a tree-counting function is an integer, and a leaf of a calculation")
     CHECK(specified("rotate", "calc(sibling-index() * 2rad * pi)") == "calc(360deg * sibling-index())");
     CHECK(specified("z-index", "sibling-index(1)").isEmpty());
     CHECK(specified("left", "calc(10 * sibling-index())").isEmpty());
+}
+
+TEST_CASE("a calc-size() is prepared with its basis substituted into its calculation") {
+    CHECK(prepared("calc-size(auto, size * 2)") == "calc-size(auto, 2 * size)");
+    CHECK(prepared("calc-size(any, 20px)") == "calc-size(any, 20px)");
+    // A basis of a calculation with no percentage is any, and its value is the size.
+    CHECK(prepared("calc-size(37px, size * 3)") == "calc-size(any, 111px)");
+    // A percentage of the basis is its fraction of 100%.
+    CHECK(prepared("calc-size(50%, size - 20px)") == "calc-size(100%, -20px + (0.5 * size))");
+    // A calc-size() basis gives its basis, and its calculation is the size.
+    CHECK(prepared("calc-size(calc-size(min-content, size + 20px), 2 * size)") == "calc-size(min-content, 2 * (20px + size))");
+    CHECK(prepared("calc-size(calc-size(any, 30px), 20px)") == "calc-size(any, 20px)");
+}
+
+TEST_CASE("a sizing keyword or a length is prepared as the calc-size() that it stands for") {
+    CHECK(prepared("fit-content") == "calc-size(fit-content, size)");
+    CHECK(prepared("30%") == "calc-size(any, 30%)");
+    CHECK(prepared("calc(10px + 5%)") == "calc-size(any, 5% + 10px)");
+    CHECK(prepared("fit-content(10px)").isEmpty());
+    CHECK(prepared("none").isEmpty());
+}
+
+TEST_CASE("a calc-size() that nests past the limit fails to be prepared") {
+    // Each level doubles the substituted calculation.
+    String value("auto");
+    for (uint32_t i = 0; i < 13; ++i) {
+        String outer("calc-size(");
+        outer.append(value).append(", size + size)");
+        value = outer;
+    }
+    CHECK(prepared(value).isEmpty());
 }
