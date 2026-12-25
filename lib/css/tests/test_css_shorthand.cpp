@@ -496,6 +496,33 @@ TEST_CASE("a side's radius shorthand sets its two corners, horizontal radii befo
     CHECK(logical.value("border-block-end-radius") == "1px 2px");
 }
 
+TEST_CASE("a set declaration moves after the declarations of its logical group that map the other way") {
+    Block block("height: 1px; block-size: 2px; width: 3px");
+    REQUIRE(block.set("height", "4px"));
+    CHECK(block.text() == "block-size: 2px; width: 3px; height: 4px;");
+    // A declaration with the same mapping logic, or of another group, keeps it in place.
+    Block same("height: 1px; width: 2px; max-block-size: 3px");
+    REQUIRE(same.set("height", "4px"));
+    CHECK(same.text() == "height: 4px; width: 2px; max-block-size: 3px;");
+    // So does a flow-relative one before a physical one, and a shorthand's longhands move as they are set.
+    Block logical("margin-inline-start: 1px; margin-left: 2px");
+    REQUIRE(logical.set("margin-inline-start", "3px"));
+    CHECK(logical.text() == "margin-left: 2px; margin-inline-start: 3px;");
+    Block shorthand("margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px; margin-block-start: 2px");
+    REQUIRE(shorthand.set("margin", "5px"));
+    CHECK(shorthand.value("margin-top") == "5px");
+    CHECK(shorthand.text() == "margin-block-start: 2px; margin: 5px;");
+    // A set that leaves the value as it was still moves it.
+    Block unchanged("margin-top: 1px; margin-block-start: 2px");
+    CHECK(unchanged.set("margin-top", "1px"));
+    CHECK(unchanged.text() == "margin-block-start: 2px; margin-top: 1px;");
+    // all sets longhands of both mapping logics, each of which moves after the others once.
+    Block all("width: 1px; block-size: 2px; margin-top: 3px; margin-block-start: 4px");
+    CHECK(all.set("all", "inherit"));
+    CHECK(all.value("width") == "inherit");
+    CHECK(all.value("margin-block-start") == "inherit");
+}
+
 TEST_CASE("shorthand serialization respects intermixed logical mappings") {
     Block blocked("margin-top: 1px; margin-inline-start: 2px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px");
     CHECK(blocked.text() ==
