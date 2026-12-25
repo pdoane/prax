@@ -35,13 +35,14 @@ PR_ASSUME_NONNULL_BEGIN
 @interface PrUiKitView : UIView <UITextInput, UIGestureRecognizerDelegate>
 #else
 @interface PrUiKitView : UIView <UITextInput, UIPointerInteractionDelegate, UIDropInteractionDelegate,
-UIGestureRecognizerDelegate>
+UIGestureRecognizerDelegate, UIScrollViewDelegate>
 #endif
 @property(nonatomic, weak) PrUiKitWindow* owner;
 @property(nonatomic) BOOL editing;                  // the window's latest output has text input
 @property(nonatomic) PrAppTextInputKind inputKind;  // the kind of that text
 @property(nonatomic) CGRect caret;                  // where that text's caret stands, in the view
 @property(nonatomic) PrAppCursor cursor;            // the cursor of the window's latest output, which the pointer shows
+@property(nonatomic) BOOL touchPans;                // a direct touch's drag pans, as the latest output asks
 @property(nonatomic) UIKeyboardType keyboardType;
 @property(nonatomic) UIReturnKeyType returnKeyType;
 @property(nonatomic, getter=isSecureTextEntry) BOOL secureTextEntry;

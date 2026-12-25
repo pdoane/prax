@@ -555,6 +555,7 @@ struct Ui {
     bool pressedRound[kUiButtons];  // true if the button was pressed in the current round
     PrRect textInput;               // the caret of the text being edited, if hasTextInput
     bool hasTextInput;
+    bool touchPans;                 // a direct touch's drag pans (prUiSetTouchPans)
     PrAppTextInputKind textInputKind;
     PrAppCursor cursor;
     RawArray<UiWheel> wheels;
@@ -2948,6 +2949,7 @@ PrAppOutput outputOf(const Ui* ui) {
         .titleBarRegions = ui->titleBarRegions.data,
         .titleBarRegionCount = ui->titleBarRegions.count,
         .dropOperation = dropOperationOf(ui),
+        .touchPans = ui->touchPans && !ui->scrollbar.dragging && !ui->payload.armed,
     };
 }
 
@@ -3902,6 +3904,10 @@ void prUiSetTextInput(PrUi* ui, PrRect caret, PrAppTextInputKind kind) {
     ui->hasTextInput = true;
     ui->textInput = caret;
     ui->textInputKind = kind;
+}
+
+void prUiSetTouchPans(PrUi* ui, bool pans) {
+    ui->touchPans = pans;
 }
 
 void prUiTitleBarRegion(PrUi* ui, PrLayoutNode node, PrAppTitleBarRegionKind kind) {
