@@ -24,6 +24,7 @@
 #include "css/src/css_random.h"
 #include "css/src/css_root.h"
 #include "css/src/css_serialize.h"
+#include "css/src/css_shorthand.h"
 #include "dom/src/dom_flat.h"
 #include "dom/src/dom_node.h"
 #include "dom/src/dom_top_layer.h"
@@ -1055,34 +1056,6 @@ void addCustomTransitionValue(PrTextBuffer* out, const PrCssAnimation* animation
         prTextBufferAppend(out, progress < 0.5 ? from : to);
 }
 
-// Returns the last item of the target's transition-property list that names `property`, or -1 if none does
-// (css-transitions-1/#transition-property-property).
-int32_t transitionItem(CssValueRun list, const CssListItems& items, PrCssProperty property) {
-    int32_t found = -1;
-    for (uint32_t i = 0; i < items.count; ++i) {
-        CssValueRun item = cssListItem(list, items, i);
-        if (item.count != 1)
-            continue;
-        const CssValueNode* value = item.values;
-        if (cssValueIsKeyword(value, PrCssKeyword_All)) {
-            found = int32_t(i);
-            continue;
-        }
-        if (value->kind != PrCssValueKind_Property)
-            continue;
-        PrCssProperty named = kCssPropertyAlias[cssValueProperty(value)];
-        if (named == property)
-            found = int32_t(i);
-        // A shorthand names its longhands.
-        CssPropertySpan longhands = kCssPropertyLonghands[named];
-        for (uint32_t k = 0; k < longhands.count; ++k) {
-            if (kCssPropertyRuns[longhands.start + k] == property)
-                found = int32_t(i);
-        }
-    }
-    return found;
-}
-
 // Returns the last item of the target's transition-property list that names the custom property `name`, or all, or -1
 // if none does.
 int32_t customTransitionItem(CssValueRun list, const CssListItems& items, PrStringView name) {
@@ -1111,10 +1084,13 @@ PrStringView animationName(CssValueRun item) {
     return "";
 }
 
-// The transition properties of a style, as lists of items.
+// The transition properties of a style, as lists of items, and the writing mode and direction of the style, by which
+// the flow-relative properties that transition-property names map to physical ones.
 struct TransitionLists {
     CssValueRun properties;
     CssListItems propertyItems;
+    PrCssKeyword writingMode;
+    PrCssKeyword direction;
     CssValueRun durations;
     CssListItems durationItems;
     CssValueRun delays;
@@ -1129,6 +1105,8 @@ TransitionLists transitionLists(const CssComputedStyle* style) {
     TransitionLists lists{};
     lists.properties = cssComputedValue(style, PrCssProperty_TransitionProperty);
     lists.propertyItems = cssListItems(lists.properties);
+    lists.writingMode = cssComputedFirstKeyword(style, PrCssProperty_WritingMode);
+    lists.direction = cssComputedFirstKeyword(style, PrCssProperty_Direction);
     lists.durations = cssComputedValue(style, PrCssProperty_TransitionDuration);
     lists.durationItems = cssListItems(lists.durations);
     lists.delays = cssComputedValue(style, PrCssProperty_TransitionDelay);
@@ -1138,6 +1116,38 @@ TransitionLists transitionLists(const CssComputedStyle* style) {
     lists.behaviors = cssComputedValue(style, PrCssProperty_TransitionBehavior);
     lists.behaviorItems = cssListItems(lists.behaviors);
     return lists;
+}
+
+// Returns the last item of the transition-property list that names the longhand `property`, or -1 if none does
+// (css-transitions-1/#transition-property-property). An item names the longhands of a shorthand, and the physical
+// longhand that a flow-relative one maps to by the style's writing mode and direction, so that a change of the writing
+// mode or the direction transitions what the names map to then.
+int32_t transitionItem(const TransitionLists& lists, PrCssProperty property) {
+    int32_t found = -1;
+    auto names = [&](PrCssProperty longhand) {
+        return cssPhysicalProperty(longhand, lists.writingMode, lists.direction) == property;
+    };
+    for (uint32_t i = 0; i < lists.propertyItems.count; ++i) {
+        CssValueRun item = cssListItem(lists.properties, lists.propertyItems, i);
+        if (item.count != 1)
+            continue;
+        const CssValueNode* value = item.values;
+        if (cssValueIsKeyword(value, PrCssKeyword_All)) {
+            found = int32_t(i);
+            continue;
+        }
+        if (value->kind != PrCssValueKind_Property)
+            continue;
+        PrCssProperty named = kCssPropertyAlias[cssValueProperty(value)];
+        CssPropertyList longhands = cssPropertyLonghands(named);
+        if (longhands.count == 0 && names(named))
+            found = int32_t(i);
+        for (uint32_t k = 0; k < longhands.count; ++k) {
+            if (names(longhands.data[k]))
+                found = int32_t(i);
+        }
+    }
+    return found;
 }
 
 // The timing of a transition that item `item` of the transition lists gives, and whether it may transition values that
@@ -1374,7 +1384,7 @@ void restyleCustomTransitions(PrCssPresentation* presentation, const PrDomNode* 
 // is not: a discrete transition of display shows the value that is not none until it ends
 // (css-display-4/#display-animation), so the target stays rendered while it runs.
 bool displayCarries(const TransitionLists& lists, const CssComputedStyle* before) {
-    int32_t item = transitionItem(lists.properties, lists.propertyItems, PrCssProperty_Display);
+    int32_t item = transitionItem(lists, PrCssProperty_Display);
     if (item < 0 || displaysNone(before))
         return false;
     TransitionTiming timing = transitionTiming(lists, uint32_t(item));
@@ -1405,7 +1415,7 @@ void restyleTransitions(PrCssPresentation* presentation, const PrDomNode* target
         for (uint32_t p = 0; p < members.count; ++p) {
             PrCssProperty property = members.properties[p];
             PrCssAnimation* running = transitionOf(presentation, target, property);
-            int32_t item = transitionItem(lists.properties, lists.propertyItems, property);
+            int32_t item = transitionItem(lists, property);
             if (item < 0 || stops) {
                 if (running != nullptr)
                     disown(running);

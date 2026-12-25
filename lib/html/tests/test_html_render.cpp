@@ -8516,6 +8516,44 @@ TEST_CASE("of two shorthands of a script keyframe that set the same longhands, t
     }
 }
 
+TEST_CASE("transition-property names the physical property that a flow-relative one maps to in the after-change style") {
+    Page page("<style>div { transition-duration: 10s; transition-delay: -5s; transition-timing-function: linear }"
+        "</style><div id=b style='height: 0px; width: 0px; block-size: 0px'></div>"
+        "<div id=i style='direction: rtl; margin-inline-start: 0px'></div>"
+        "<div id=n style='width: 0px; height: 0px'></div><div id=p style='margin-left: 200px'></div>");
+    frame(page, 0);
+    prDomElementSetAttribute(byId(page, "b"), "style",
+        "height: 0px; width: 0px; block-size: 100px; transition-property: block-size");
+    prDomElementSetAttribute(byId(page, "i"), "style",
+        "direction: rtl; margin-inline-start: 100px; transition-property: margin-inline-start");
+    prDomElementSetAttribute(byId(page, "n"), "style",
+        "width: 0px; height: 200px; block-size: 100px; transition-property: block-size, height");
+    prDomElementSetAttribute(byId(page, "p"), "style",
+        "margin-left: 200px; margin-inline-start: 100px; transition-property: margin-inline-start");
+    frame(page, 10);
+    CHECK(resolved(page, "b", PrCssProperty_Height) == "50px");
+    CHECK(resolved(page, "i", PrCssProperty_MarginRight) == "50px");
+    CHECK(resolved(page, "n", PrCssProperty_Height) == "50px");
+    CHECK(resolved(page, "p", PrCssProperty_MarginLeft) == "150px");
+    // A change of the writing mode or the direction transitions what the names map to then, and cancels the transitions
+    // of what they no longer name.
+    prDomElementSetAttribute(byId(page, "b"), "style",
+        "height: 0px; width: 0px; block-size: 100px; transition-property: block-size; writing-mode: vertical-rl");
+    prDomElementSetAttribute(byId(page, "n"), "style",
+        "width: 0px; height: 200px; block-size: 100px; transition-property: block-size, height; "
+            "writing-mode: vertical-rl");
+    prDomElementSetAttribute(byId(page, "p"), "style",
+        "margin-left: 200px; margin-inline-start: 100px; transition-property: margin-inline-start; direction: rtl");
+    frame(page, 10);
+    CHECK(resolved(page, "b", PrCssProperty_Width) == "50px");
+    CHECK(resolved(page, "b", PrCssProperty_Height) == "0px");
+    // The height that block-size gave is 200px now, to which a new transition runs from 50px.
+    CHECK(resolved(page, "n", PrCssProperty_Width) == "50px");
+    CHECK(resolved(page, "n", PrCssProperty_Height) == "125px");
+    CHECK(resolved(page, "p", PrCssProperty_MarginLeft) == "200px");
+    CHECK(resolved(page, "p", PrCssProperty_MarginRight) == "50px");
+}
+
 TEST_CASE("a property that a change of the writing mode leaves unanimated transitions from its animated value") {
     Page page("<style>@keyframes a { to { margin-inline-start: 40px } } #d { transition: margin-left 10s linear;"
         " animation: a 100s step-start }</style><div id=d></div>");
