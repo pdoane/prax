@@ -70,7 +70,7 @@
 | css/css-borders                     |     181/181 |     1431/1670 |   85.6% |
 | css/css-box                         |     148/148 |      960/1132 |   84.8% |
 | css/css-break                       |   1250/1250 |     1110/1915 |   57.9% |
-| css/css-cascade                     |     158/158 |     1400/1496 |   93.5% |
+| css/css-cascade                     |     158/158 |     1401/1497 |   93.5% |
 | css/css-color                       |     376/376 |   11776/12968 |   90.8% |
 | css/css-color-adjust                |       36/36 |       171/191 |   89.5% |
 | css/css-color-hdr                   |         4/4 |        66/116 |   56.8% |
@@ -123,7 +123,7 @@
 | css/css-transitions                 |     141/142 |     3226/3453 |   93.4% |
 | css/css-typed-om                    |     370/372 |    9295/12919 |   71.9% |
 | css/css-ui                          |   1076/1076 |     2751/2899 |   94.8% |
-| css/css-values                      |     512/512 |    7990/10398 |   76.8% |
+| css/css-values                      |     512/512 |    9800/10398 |   94.2% |
 | css/css-variables                   |     249/249 |       716/774 |   92.5% |
 | css/css-view-transitions            |     429/494 |     1205/1753 |   68.7% |
 | css/css-viewport                    |     136/137 |       576/743 |   77.5% |
@@ -147,13 +147,13 @@
 | scroll-animations/scroll-timelines  |       54/54 |       381/389 |   97.9% |
 | scroll-animations/view-timelines    |       49/51 |         64/83 |   77.1% |
 | web-animations                      |         1/1 |       166/218 |   76.1% |
-| web-animations/animation-model      |       34/34 |     2310/2792 |   82.7% |
+| web-animations/animation-model      |       34/34 |     2311/2792 |   82.7% |
 | web-animations/animation-trigger    |         3/3 |           0/3 |    0.0% |
 | web-animations/crashtests           |       39/39 |         39/39 |  100.0% |
 | web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
-| **total**                           | 32635/32780 | 187058/217737 |   85.9% |
+| **total**                           | 32635/32780 | 188870/217738 |   86.7% |
 
 ## dom
 

@@ -5985,6 +5985,8 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
         computeGroup(builder, s, CssStyleGroup_Compositing, input, context, style->custom);
     style->groups[CssStyleGroup_Animation] =
         computeGroup(builder, s, CssStyleGroup_Animation, input, context, style->custom);
+    style->groups[CssStyleGroup_Interpolation] =
+        computeGroup(builder, s, CssStyleGroup_Interpolation, input, context, style->custom);
     style->groups[CssStyleGroup_Box] = computeGroup(builder, s, CssStyleGroup_Box, input, context, style->custom);
     style->groups[CssStyleGroup_Flex] = computeGroup(builder, s, CssStyleGroup_Flex, input, context, style->custom);
     style->groups[CssStyleGroup_LegacyBox] =
@@ -6000,7 +6002,7 @@ void computeGroups(CssStyleBuilder* builder, CssCascadeScratch& s, const CssCasc
     style->groups[CssStyleGroup_Fragmentation] =
         computeGroup(builder, s, CssStyleGroup_Fragmentation, input, context, style->custom);
     style->groups[CssStyleGroup_Scroll] = computeGroup(builder, s, CssStyleGroup_Scroll, input, context, style->custom);
-    static_assert(CssStyleGroup_Count == 20, "compute every group of a style");
+    static_assert(CssStyleGroup_Count == 21, "compute every group of a style");
     // The scratch outlives the context of the groups, which the conditions of later values no longer read.
     s.conditionContext = &s.parentContext;
     CssValueRun display = cssComputedValue(style, PrCssProperty_Display);

@@ -60,6 +60,23 @@ String prepared(PrStringView value) {
     return result;
 }
 
+// Returns the serialization of the calc-size() that combines the values of width `a` and `b` (cssCalcSizeCombine),
+// weighted by `weights` if given, or the empty string if they do not combine.
+String combined(const char* a, const char* b, const double* weights) {
+    Parsed x("width", a);
+    Parsed y("width", b);
+    CssValuePool pools[3] = {};
+    CssMathScratch scratch = {};
+    bool held = cssCalcSizeOf(&pools[0], x.run(), &scratch) && cssCalcSizeOf(&pools[1], y.run(), &scratch) &&
+        cssCalcSizeCombine(&pools[2], cssValuePoolRun(&pools[0], CssValueSpan{0, pools[0].values.count}),
+            cssValuePoolRun(&pools[1], CssValueSpan{0, pools[1].values.count}), weights, &scratch);
+    String result = held ? serialized(&pools[2]) : String();
+    cssMathScratchReset(&scratch);
+    for (CssValuePool& pool : pools)
+        cssValuePoolReset(&pool);
+    return result;
+}
+
 } // namespace
 
 } // namespace pr_impl
@@ -294,4 +311,13 @@ TEST_CASE("a calc-size() that nests past the limit fails to be prepared") {
         value = outer;
     }
     CHECK(prepared(value).isEmpty());
+}
+
+TEST_CASE("calc-size()s combine if their bases agree, or one is any, and weight their calculations to interpolate") {
+    const double half[2] = {0.5, 0.5};
+    CHECK(combined("calc-size(auto, size)", "calc-size(auto, size * 2)", half) == "calc-size(auto, (0.5 * size) + (1 * size))");
+    CHECK(combined("auto", "calc-size(any, 0px)", half) == "calc-size(auto, 0px + (0.5 * size))");
+    CHECK(combined("calc-size(fit-content, 20px)", "calc-size(any, 40px)", nullptr) == "calc-size(fit-content, 60px)");
+    CHECK(combined("auto", "fit-content", half).isEmpty());
+    CHECK(combined("calc-size(50%, size)", "calc-size(min-content, size)", half).isEmpty());
 }
