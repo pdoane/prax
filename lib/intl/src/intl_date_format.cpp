@@ -461,6 +461,37 @@ PrStringView glueOf(uint16_t data, PrCalendar calendar, uint32_t length) {
     return dateText(data, calendar, IntlDateKind_DateTimeFormat, length);
 }
 
+// Returns true if `field` is the one field of `s`.
+bool isOnly(const IntlDateFields& s, IntlDateField field) {
+    for (uint32_t f = 0; f < IntlDateField_Count; ++f) {
+        if ((s.count[f] != 0) != (f == field))
+            return false;
+    }
+    return true;
+}
+
+void appendRepeated(PrTextBuffer* out, char letter, uint32_t count) {
+    for (uint32_t k = 0; k < count; ++k)
+        prTextBufferAppend(out, PrStringView{&letter, 1});
+}
+
+// Appends the glue that joins the date's fields, in place of {1}, to a time's, in place of {0}. A date with only a time
+// zone, which `isZone` says, and a time with only a weekday have joints of their own (UTS #35, "Missing Skeleton
+// Fields").
+void appendGlue(PrTextBuffer* out, uint16_t data, PrCalendar calendar, const IntlDateFields& date, bool isZone) {
+    PrStringView own = {};
+    if (isZone)
+        own = dateText(data, calendar, IntlDateKind_Append, IntlDateAppend_DateTimezone);
+    else if (isOnly(date, IntlDateField_Weekday))
+        own = dateText(data, calendar, IntlDateKind_Append, IntlDateAppend_TimeDayOfWeek);
+    if (own.data == nullptr)
+        prTextBufferAppend(out, glueOf(data, calendar, glueLength(date)));
+    else if (isZone)
+        appendJoined(out, own, "{0}", "{1}");   // the date is {0} there
+    else
+        prTextBufferAppend(out, own);
+}
+
 // Appends to `out` the pattern of `want` from the locale's formats, and writes the date's and time's patterns where it
 // joins them.
 void matchPattern(IntlDateTimeFormat* format, const IntlDateFields& want) {
@@ -494,11 +525,18 @@ void matchPattern(IntlDateTimeFormat* format, const IntlDateFields& want) {
             appendAdjusted(&datePattern, date->pattern, dateWant);
         if (time != nullptr)
             appendAdjusted(&timePattern, time->pattern, timeWant);
-        PrStringView glue = glueOf(format->data, calendar, glueLength(dateWant));
+        // A time zone alone has no format of its own.
+        bool isZone = isOnly(timeWant, IntlDateField_Zone);
+        if (time == nullptr && isZone)
+            appendRepeated(&timePattern, timeWant.letter[IntlDateField_Zone], timeWant.count[IntlDateField_Zone]);
+        PrTextBuffer joint = {};
+        appendGlue(&joint, format->data, calendar, dateWant, isZone);
+        PrStringView glue = prTextBufferView(&joint);
         appendJoined(&pattern, glue, prTextBufferView(&datePattern), prTextBufferView(&timePattern));
         format->datePattern = prRawStringCopy(prTextBufferView(&datePattern));
         format->timePattern = prRawStringCopy(prTextBufferView(&timePattern));
         format->glue = prRawStringCopy(glue);
+        prTextBufferReset(&joint);
         prTextBufferReset(&datePattern);
         prTextBufferReset(&timePattern);
         dates.reset();

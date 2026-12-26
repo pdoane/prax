@@ -9,7 +9,8 @@ intl_calendars harness and the record each hold a line for each year, of the day
 date does not follow from the day before's, so the lines are compared whole.
 
 The calendars that ICU computes over the Julian calendar before the Gregorian reform of 1582, as lib/intl does not,
-are compared from 1583.
+are compared from 1583, and the Japanese calendar from the first whole year of Meiji, its first era: ICU has the eras
+before it, which CLDR no longer does.
 """
 
 import os
@@ -21,7 +22,7 @@ from tools.suite import corpus
 # The calendars, with the first year that each is compared from, and the last year of every calendar.
 CALENDARS = {
     "buddhist": 1583, "coptic": -500, "ethioaa": -500, "ethiopic": -500, "gregory": -500, "hebrew": -500,
-    "indian": -500, "islamic-civil": -500, "islamic-tbla": -500, "iso8601": -500, "japanese": 1583, "persian": -500,
+    "indian": -500, "islamic-civil": -500, "islamic-tbla": -500, "iso8601": -500, "japanese": 1869, "persian": -500,
     "roc": 1583,
 }
 LAST_YEAR = 2600
@@ -94,11 +95,9 @@ def main():
             results[calendar] = compare_calendar(args.binary, calendar)
         return [{"ok": results[calendar][case.key][0], "detail": results[calendar][case.key][1]} for case in batch]
 
-    def show(case, why, got, cut):
-        detail = got["detail"] if got else ""
-        if cut is not None and len(detail) > cut:
-            detail = detail[:cut] + "..."
-        print("  %s  %s%s" % (case.key, why, "\n      " + detail if detail else ""))
+    def show(case, got, cut):
+        detail = got["detail"]
+        return (detail if cut is None or len(detail) <= cut else detail[:cut] + "...",) if detail else ()
 
     width = max(len(case.key) for _, cases in parts for case in cases)
     return corpus.compare(parts, args, data, width, answer, lambda case, got: got["ok"], show)

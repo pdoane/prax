@@ -36,6 +36,10 @@ TEST_CASE("the calendars over the Gregorian year count it from their own epochs 
     // Heisei's last day, and Reiwa's first.
     check(PrCalendar_Japanese, 2019, 4, 30, 235, 31, 4, 30);
     check(PrCalendar_Japanese, 2019, 5, 1, 236, 1, 5, 1);
+    // Meiji's first day, and the day before it, which is in the Gregorian era.
+    check(PrCalendar_Japanese, 1868, 10, 23, 232, 1, 10, 23);
+    check(PrCalendar_Japanese, 1868, 10, 22, 1, 1868, 10, 22);
+    check(PrCalendar_Japanese, 0, 6, 1, 0, 1, 6, 1);
 }
 
 TEST_CASE("the arithmetic calendars begin their years and months on their own days") {

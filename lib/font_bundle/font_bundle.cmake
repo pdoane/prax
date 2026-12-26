@@ -326,8 +326,8 @@ pr_dependency(font_NotoSerifKRVF
     DOWNLOAD_NO_EXTRACT ON
     DOWNLOAD_NAME NotoSerifKR-VF.otf)
 pr_dependency(font_LastResortRegular
-    URL https://github.com/unicode-org/last-resort-font/releases/download/17.000/LastResort-Regular.ttf
-    URL_HASH SHA256=c25223fd85c6dbb4cc720a5ae77c15bc1b5317b4488e37ba648180cbe1682a5e
+    URL https://github.com/unicode-org/last-resort-font/releases/download/18.000/LastResort-Regular.ttf
+    URL_HASH SHA256=ca7df8948cec84240f19508a17a74de037c98ba3a54e1aaa50ea6edbbdc37f64
     DOWNLOAD_NO_EXTRACT ON
     DOWNLOAD_NAME LastResort-Regular.ttf)
 pr_dependency(font_NotoColorEmoji

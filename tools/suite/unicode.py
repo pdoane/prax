@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 
+from tools.gen import unicode_version
 from tools.suite import corpus
 
 PARTS = ("BidiTest", "BidiCharacterTest", "NormalizationTest", "LineBreakTest", "GraphemeBreakTest", "WordBreakTest",
@@ -94,7 +95,8 @@ def run(name, harness, tests, parts, fetch):
 
 
 def main():
-    return run("unicode", "unicode_conformance", os.path.join(corpus.ROOT, "third_party", "unicode"), PARTS, "unicode")
+    data = os.path.join(corpus.ROOT, "third_party", unicode_version.DIRECTORY)
+    return run("unicode", "unicode_conformance", data, PARTS, "unicode")
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ import urllib.request
 import zipfile
 
 from tools import dev
+from tools.gen import unicode_version
 
 THIRD_PARTY = os.path.join(dev.ROOT, "third_party")
 # The locks of the checkouts, which every worktree shares through third_party (locked).
@@ -381,8 +382,8 @@ ENCODING_COMMIT = "be17ac5c49881336538acfc7b40dba3c8009144b"
 PUBLIC_SUFFIX_COMMIT = "3db7776283b0874634fea8b01168f785360d64f2"
 # MathML Core's repository, whose tables the MathML generator reads.
 MATHML_CORE_COMMIT = "66256baa0e7125171ff16b3831acfba3c43179c7"
-# Unicode CLDR, release 48, whose data the locale and Intl generators read.
-CLDR_COMMIT = "acd6d88ae493633240e19a87a721076a8a75c310"
+# Unicode CLDR, release 49, whose data the locale and Intl generators read.
+CLDR_COMMIT = "96e54b273d2da4ec6fbad350ba19ff23fa24a588"
 # The IANA Time Zone Database, release 2026f, whose zones the time zone generator reads.
 TZDB_COMMIT = "a6cb1a1cebcc96269a02b25323c1a9424e3349a8"
 # hyph-utf8 as CTAN released it on 2024-12-31 (tag CTAN-2024.12.31), whose patterns the hyphenation generator reads.
@@ -505,7 +506,6 @@ CMAP_RESOURCES = ("Adobe-CNS1-7/CMap", "Adobe-GB1-6/CMap", "Adobe-Japan1-7/CMap"
 # 32000-2, 9.10.2), for the PDF CMaps generator.
 MAPPING_RESOURCES_PDF_COMMIT = "2dd5e53fb74a01718b9dfd448a0d1cce6fff2aa5"
 
-UCD = "https://www.unicode.org/Public/17.0.0/ucd/"
 OFL = "https://raw.githubusercontent.com/google/fonts/%s/ofl/" % GOOGLE_FONTS_COMMIT
 COLOR = "https://raw.githubusercontent.com/googlefonts/color-fonts/%s/fonts/" % COLOR_FONTS_COMMIT
 WPT_RAW = "https://raw.githubusercontent.com/web-platform-tests/wpt/%s/" % WPT_COMMIT
@@ -912,8 +912,8 @@ CHECKOUTS = {
     # The Unicode Character Database files that the generators read, at one version, UTS #51's emoji sequences for that
     # version, UTS #46's mapping table and conformance tests for that version, and the Unihan database's radical-stroke
     # counts (UAX #38, kRSUnicode), which the collations' radical-stroke order follows.
-    "unicode": lambda: [Files("unicode", [
-        (path.split("/")[-1], UCD + path) for path in (
+    "unicode": lambda: [Files(unicode_version.DIRECTORY, [
+        (path.split("/")[-1], unicode_version.UCD_URL + path) for path in (
             "extracted/DerivedBidiClass.txt", "extracted/DerivedJoiningType.txt", "BidiBrackets.txt", "BidiMirroring.txt",
             "BidiTest.txt",
             "BidiCharacterTest.txt", "LineBreak.txt", "auxiliary/LineBreakTest.txt", "EastAsianWidth.txt",
@@ -926,11 +926,11 @@ CHECKOUTS = {
             "VerticalOrientation.txt",
             "PropertyValueAliases.txt", "CompositionExclusions.txt", "NormalizationTest.txt",
             "DerivedNormalizationProps.txt")] + [
-        ("emoji-sequences.txt", "https://www.unicode.org/Public/17.0.0/emoji/emoji-sequences.txt"),
-        ("emoji-zwj-sequences.txt", "https://www.unicode.org/Public/17.0.0/emoji/emoji-zwj-sequences.txt"),
-        ("IdnaMappingTable.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaMappingTable.txt"),
-        ("IdnaTestV2.txt", "https://www.unicode.org/Public/17.0.0/idna/IdnaTestV2.txt"),
-    ]), Zip("unicode", UCD + "Unihan.zip", "f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e",
+        ("emoji-sequences.txt", unicode_version.EMOJI_URL + "emoji-sequences.txt"),
+        ("emoji-zwj-sequences.txt", unicode_version.EMOJI_URL + "emoji-zwj-sequences.txt"),
+        ("IdnaMappingTable.txt", unicode_version.IDNA_URL + "IdnaMappingTable.txt"),
+        ("IdnaTestV2.txt", unicode_version.IDNA_URL + "IdnaTestV2.txt"),
+    ]), Zip(unicode_version.DIRECTORY, unicode_version.UCD_URL + "Unihan.zip", "4c93ea9c1f636451729a840978f1667a53886af37ba854fdcce109721c63d43e",
             ("Unihan_IRGSources.txt",))],
     # Unicode CLDR, for the language and internationalization generators: its supplemental data (likely subtags,
     # populations, plural rules, regions' conventions), each locale's data, the keys and types of the BCP 47 extensions

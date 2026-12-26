@@ -14,7 +14,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
 find_package(prax 0.1 REQUIRED COMPONENTS core core_cpp compress compress_select zstd layout font text text_select
                                           vterm wasm exr image image_select image_builtin av1 heif markdown intl
-                                          date_time locale unicode storage file file_select path)
+                                          date_time locale unicode storage file file_select path clock
+                                          clock_select)
 
 # Prax's source tree, for the measuring code that the comparisons share with Prax's own benchmarks (tools/harness).
 get_filename_component(PRAX_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
@@ -36,9 +37,10 @@ target_compile_options(compare_warnings INTERFACE
     $<IF:$<CXX_COMPILER_ID:MSVC>,/W4 /WX,-Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers>)
 
 # The measuring code of Prax's benchmarks (tools/harness/harness.h), which reads the processor's counters.
-add_library(compare_harness STATIC ${PRAX_ROOT}/tools/harness/harness.cpp ${PRAX_ROOT}/tools/harness/cpu_counters.cpp)
+add_library(compare_harness STATIC ${PRAX_ROOT}/tools/harness/harness.cpp ${PRAX_ROOT}/tools/harness/harness_clock.cpp
+                                   ${PRAX_ROOT}/tools/harness/cpu_counters.cpp)
 target_include_directories(compare_harness PUBLIC ${PRAX_ROOT})
-target_link_libraries(compare_harness PUBLIC prax::core prax::core_cpp)
+target_link_libraries(compare_harness PUBLIC prax::clock prax::core prax::core_cpp PRIVATE prax::clock_select)
 
 # The codecs and the PNG files of the harnesses (tools/harness/harness_codecs.h, harness_png.h).
 add_library(compare_png STATIC ${PRAX_ROOT}/tools/harness/harness_codecs.cpp ${PRAX_ROOT}/tools/harness/harness_png.cpp)

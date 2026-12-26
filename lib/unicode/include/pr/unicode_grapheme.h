@@ -23,10 +23,7 @@ typedef struct PrUnicodeGraphemeState {
     PrUnicodeGraphemeBreak before;      // the Grapheme_Cluster_Break of the cluster's last code point
     bool pictographic;                  // true if the cluster ends in Extended_Pictographic Extend*
     bool pictographicZwj;               // true if the cluster ends in Extended_Pictographic Extend* ZWJ
-
-    // The progress of an Indic conjunct at the cluster's end: 1 after a Consonant and the Extend code points after it,
-    // 2 once a Linker follows them, and 0 otherwise.
-    uint8_t conjunct;
+    bool linked;                        // true if the cluster ends in Linker Extend* of Indic_Conjunct_Break
 } PrUnicodeGraphemeState;
 
 // The state of a cluster that begins with `codePoint`.

@@ -39,6 +39,9 @@ constexpr uint16_t kTertiaryMask = 0x3fff;
 constexpr uint16_t kCommonSecondary = kIntlCollationCommonSecondary;
 constexpr uint16_t kCommonTertiary = kIntlCollationCommonTertiary;
 
+// The noncharacter that separates parts of a string that weigh one after the other, as a last and a first name do.
+constexpr uint32_t kSeparator = 0xfffe;
+
 // Returns an element of the root collation's table.
 Element rootElement(uint32_t packed) {
     uint32_t t = packed & kIntlCollationTertiaryMask;
@@ -530,29 +533,67 @@ uint32_t nextPrimary(Comparer& c, Side* side) {
     }
 }
 
-// Compares the non-zero weights of a level, from the end if `backwards`.
+// Reads the weights of a level in the order that the level weighs them: forward, or backward in each of the parts that
+// U+FFFE separates, the parts and the separators between them being in their order still (UTS #10, S3.6).
+struct LevelReader {
+    const RawArray<Weights>& weights;
+    bool backwards;
+    uint32_t next;          // forward: the next weights
+    uint32_t start;         // backward: the start and the end of the part, whose weights from `next` on are read
+    uint32_t end;
+
+    LevelReader(const RawArray<Weights>& list, bool isBackward) :
+            weights(list), backwards(isBackward), next(0), start(0), end(0) {
+        if (backwards)
+            open(0);
+    }
+
+    // Starts the part at `from`.
+    void open(uint32_t from) {
+        start = from;
+        end = from;
+        while (end < weights.count && weights.data[end].primary != kIntlCollationSeparator)
+            ++end;
+        next = end;
+    }
+
+    // Returns the next weight that is not zero, or zero at the end.
+    template <typename Weight>
+    uint32_t read(Weight weight) {
+        for (;;) {
+            uint32_t at = next;
+            if (!backwards && next < weights.count) {
+                ++next;
+            } else if (backwards && next > start) {
+                at = --next;
+            } else if (backwards && end < weights.count) {
+                at = end;
+                open(end + 1);
+            } else {
+                return 0;
+            }
+            if (uint32_t value = weight(weights.data[at]))
+                return value;
+        }
+    }
+};
+
+// Compares the non-zero weights of a level, backward if `backwards`.
 template <typename Weight>
 int compareLevel(const RawArray<Weights>& a, const RawArray<Weights>& b, bool backwards, Weight weight) {
-    uint32_t i = 0;
-    uint32_t j = 0;
-    auto at = [backwards](const RawArray<Weights>& w, uint32_t k) {
-        return backwards ? w.data[w.count - 1 - k] : w.data[k];
-    };
+    LevelReader x(a, backwards);
+    LevelReader y(b, backwards);
     for (;;) {
-        while (i < a.count && weight(at(a, i)) == 0)
-            ++i;
-        while (j < b.count && weight(at(b, j)) == 0)
-            ++j;
-        if (i == a.count || j == b.count)
-            return i == a.count ? (j == b.count ? 0 : -1) : 1;
-        uint32_t x = weight(at(a, i++));
-        uint32_t y = weight(at(b, j++));
-        if (x != y)
-            return x < y ? -1 : 1;
+        uint32_t p = x.read(weight);
+        uint32_t q = y.read(weight);
+        if (p != q)
+            return p < q ? -1 : 1;
+        if (p == 0)
+            return 0;
     }
 }
 
-// Compares the code points of `a` and `b` in NFD.
+// Compares the code points of `a` and `b` in NFD, U+FFFE before every other.
 int compareIdentical(PrStringView a, PrStringView b) {
     PrUnicodeNfdReader x;
     PrUnicodeNfdReader y;
@@ -567,7 +608,7 @@ int compareIdentical(PrStringView a, PrStringView b) {
         if (!more)
             return 0;
         if (p != q)
-            return p < q ? -1 : 1;
+            return p == kSeparator || (q != kSeparator && p < q) ? -1 : 1;
     }
 }
 
@@ -948,10 +989,10 @@ PR_NOINLINE FastLatin* PR_NULLABLE makeFast(Comparer& c) {
 // characters, where its first element has no primary weight, which a variable character before it would shift too. A
 // character after it that holds weights begins with a starter, which no contraction but a contiguous one or reordering
 // crosses. A character that is its own NFD and begins contractions is held as contracting, and weighs by the characters
-// after it as it is read.
+// after it as it is read. The separator of parts is not held for a level weighed from the end, which it divides.
 void computeHeld(Comparer& c, uint32_t codePoint, HeldEntry* out) {
     out->count = kHeldAbsent;
-    if (codePoint - 0xd800 < 0x800)
+    if (codePoint - 0xd800 < 0x800 || (codePoint == kSeparator && c.backwards))
         return;
     char bytes[kPrUtf8MaxBytes];
     Side& side = c.held->side;

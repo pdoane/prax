@@ -25,12 +25,13 @@ import xml.etree.ElementTree as ElementTree
 from tools.gen import cldr
 from tools.gen import gen_common
 from tools.gen import gen_unicode
+from tools.gen import unicode_version
 
 UCA = os.path.join(cldr.CLDR, "common", "uca")
 COLLATION = os.path.join(cldr.CLDR, "common", "collation")
-UCD = os.path.join(gen_common.ROOT, "third_party", "unicode")
+UCD = os.path.join(gen_common.ROOT, "third_party", unicode_version.DIRECTORY)
 # The Unihan database, whose radical-stroke counts the unihan collation orders the ideographs by.
-UNIHAN_URL = "https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip"
+UNIHAN_URL = unicode_version.UCD_URL + "Unihan.zip"
 
 # The root's common secondary and tertiary weights, and the tertiary bits of an uppercase element.
 COMMON_SECONDARY = 0x20
@@ -102,10 +103,11 @@ def implicit_ranges():
             else:
                 out.append((cp, cp, 0, base, True))
     # The blocks whose characters are weighed by their offset from the first of their script's blocks: Tangut's
-    # ideographs, its components, Nushu and the Khitan Small Script.
+    # ideographs, its components, Nushu, the Khitan Small Script, Jurchen with its radicals, and Seal.
     blocks = ((0x17000, 0x187FF, 0x17000, 0xFB00), (0x18D00, 0x18D7F, 0x17000, 0xFB00),
               (0x18800, 0x18AFF, 0x18800, 0xFB01), (0x18D80, 0x18DFF, 0x18800, 0xFB01),
-              (0x1B170, 0x1B2FF, 0x1B170, 0xFB02), (0x18B00, 0x18CFF, 0x18B00, 0xFB03))
+              (0x1B170, 0x1B2FF, 0x1B170, 0xFB02), (0x18B00, 0x18CFF, 0x18B00, 0xFB03),
+              (0x18E00, 0x191DF, 0x18E00, 0xFB04), (0x3D000, 0x3FC3F, 0x3D000, 0xFB05))
     out += [(first, last, offset, base, False) for first, last, offset, base in blocks]
     return sorted(out)
 
@@ -126,10 +128,13 @@ class Root:
         self.singles, self.contractions = root()
         self.implicits = implicit_ranges()
         self.firsts = [r[0] for r in self.implicits]
-        # U+FFFE's primary weight, 1, which CLDR reserves for a merge separator below every other, is not variable.
+        # U+FFFE's primary weight, which CLDR reserves for a merge separator below every other, is not variable.
+        separator = self.singles[0xFFFE][0][0]
         variable = [p for elements in self.all_elements() for p, s, t, v in elements if v and p]
-        regular = [p for elements in self.all_elements() for p, s, t, v in elements if not v and p > 1]
+        regular = [p for elements in self.all_elements() for p, s, t, v in elements if not v and p > separator]
         assert max(variable) < min(regular), "the variable primaries precede the others"
+        assert separator < min(variable), "the merge separator precedes the variable primaries"
+        self.separator = separator << 16
         self.first_variable = min(variable) << 16
         self.last_variable = max(variable) << 16
 
@@ -258,7 +263,7 @@ def reorder_groups(root_data):
     first = {}
     for cp, elements in sorted(root_data.singles.items()):
         primaries = [e for e in elements if e[0]]
-        if primaries and 1 < primaries[0][0] < 0xFB00 and primaries[0][0] not in first:
+        if primaries and root_data.first_variable >> 16 <= primaries[0][0] < 0xFB00 and primaries[0][0] not in first:
             first[primaries[0][0]] = (cp, primaries[0][3])
     currency = min(p for p, (cp, v) in first.items() if not v and categories.get(cp) == "Sc")
     digit = min(p for p, (cp, v) in first.items() if categories.get(cp) == "Nd")
@@ -666,6 +671,7 @@ class Builder:
                 order.append(node)
             node = self.next[node]
         w = self.weights
+        first_variable = self.root.first_variable
         last_variable = self.root.last_variable
 
         def find(predicate, last):
@@ -687,7 +693,7 @@ class Builder:
         if what == "primary ignorable":
             return find(lambda e: e[0] == 0 and e[1] != 0, last)
         if what == "variable":
-            return find(lambda e: 0 < e[0] <= last_variable, last)
+            return find(lambda e: first_variable <= e[0] <= last_variable, last)
         if what == "regular":
             return find(lambda e: e[0] > last_variable and e[0] >> 16 < 0xFB00, last)
         if what == "implicit":
@@ -1298,6 +1304,9 @@ constexpr uint64_t kIntlCollationUnsafe[2] = {%(unsafe0)#xull, %(unsafe1)#xull};
 constexpr uint32_t kIntlCollationFirstVariable = %(first_variable)#x;
 constexpr uint32_t kIntlCollationLastVariable = %(last_variable)#x;
 
+// The primary weight of U+FFFE, which separates the parts of a string that weigh one after the other.
+constexpr uint32_t kIntlCollationSeparator = %(separator)#x;
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END
@@ -1455,6 +1464,7 @@ def root_files(root_data, generated):
                                         "implicits": len(implicits), "last_variable": root_data.last_variable,
                                         "unsafe0": root_unsafe[0], "unsafe1": root_unsafe[1],
                                         "first_variable": root_data.first_variable,
+                                        "separator": root_data.separator,
                                         "secondaries": ROOT_SECONDARIES, "tertiaries": ROOT_TERTIARIES,
                                         "common_secondary": root_data.common_secondary,
                                         "common_tertiary": root_data.common_tertiary}]
