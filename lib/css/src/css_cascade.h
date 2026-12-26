@@ -560,12 +560,11 @@ struct CssMatchedStyle {
     uint32_t used;                  // when the slot was last stored or taken, on the scratch's count of lookups
     uint64_t sharedHints;           // the number of the shared hints that applied (cssSharedHints), or 0 for none
 
-    // The inherited groups that the style took from its parent unchanged, one bit each by CssStyleGroup. Another
-    // element whose parent has other such groups takes the style with its own parent's groups in their place. The
-    // style's other groups do not depend on them, unless `readsFont` is set: the style resolved a length relative to
-    // its font, mapped a flow-relative property by its writing mode, or computed a value with its parent's direction,
-    // which the font group holds.
-    uint16_t passThrough;
+    // The inherited groups that the style took from its parent unchanged. Another element whose parent has other such
+    // groups takes the style with its own parent's groups in their place. The style's other groups do not depend on
+    // them, unless `readsFont` is set: the style resolved a length relative to its font, mapped a flow-relative
+    // property by its writing mode, or computed a value with its parent's direction, which the font group holds.
+    CssStyleGroupSet passThrough;
     bool readsFont;
 };
 
@@ -788,9 +787,8 @@ struct CssCascadeScratch {
     RawArray<CssExclusion> exclusions;
     CssCascadeSources sources;         // what the element's cascade applies besides the rules that it matched
 
-    // A bit for each style group (1 << CssStyleGroup) that a property of `declared` belongs to. A group whose bit is
-    // clear has no winner.
-    uint32_t declaredGroups;
+    // The style groups that a property of `declared` belongs to. A group that is not in the set has no winner.
+    CssStyleGroupSet declaredGroups;
 
     uint32_t applied;               // number of declarations applied to the element so far, which orders them
 
@@ -876,7 +874,7 @@ struct CssCascadeScratch {
     // reads.
     const PrDomElement* PR_NULLABLE element;
     CssPseudo pseudo;               // the pseudo-element being styled, or CssPseudo_None
-    uint16_t passThrough;           // the inherited groups that the style takes from its parent with no declaration
+    CssStyleGroupSet passThrough;   // the inherited groups that the style takes from its parent with no declaration
     CssStyleFlags flags;            // the style's flags that its groups decide (CssStyleFlag_Groups)
 
     // True if a style computed since the scratch last forgot the tree resolved a length relative to the viewport, and

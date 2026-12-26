@@ -8011,7 +8011,7 @@ bool differs(Difference* out, const PrDomNode* node, const char* what) {
 // The names of the style groups, for reports.
 constexpr const char* kGroupNames[] = {
     "font", "text", "color", "box", "flex", "legacy box", "decoration", "background", "effect", "compositing", "animation",
-    "generated", "list", "svg", "svg geometry", "table", "typography", "grid", "fragmentation", "scroll",
+    "generated", "list", "interpolation", "svg", "svg geometry", "table", "typography", "grid", "fragmentation", "scroll",
 };
 static_assert(countOf(kGroupNames) == CssStyleGroup_Count);
 

@@ -1931,4 +1931,30 @@ bool cssCalcSizeOf(CssValuePool* out, CssValueRun value, CssMathScratch* scratch
     });
 }
 
+bool cssCalcSizeCombine(CssValuePool* out, CssValueRun a, CssValueRun b, const double* PR_NULLABLE weights,
+        CssMathScratch* scratch) {
+    const CssValueNode* x = &a.values[1];
+    const CssValueNode* y = &b.values[1];
+    bool xAny = cssValueIsKeyword(x, PrCssKeyword_Any);
+    bool yAny = cssValueIsKeyword(y, PrCssKeyword_Any);
+    // A basis is a keyword or 100%.
+    bool same = x->kind == y->kind && (x->kind != PrCssValueKind_Keyword || cssValueKeyword(x) == cssValueKeyword(y));
+    if (!same && !xAny && !yAny)
+        return false;
+    return addCalcSize(out, xAny ? *y : *x, scratch, [&] {
+        uint32_t sum = cssValuePoolAdd(out, calcOperator(PrCssCalc_Sum));
+        for (uint32_t k = 0; k < 2; ++k) {
+            uint32_t product =
+                weights != nullptr ? cssValuePoolAdd(out, calcOperator(PrCssCalc_Product)) : kCssMathNone;
+            cssValuePoolAddRun(out, cssValueSubtree(k == 0 ? a : b, kCalcSizeRoot));
+            if (product != kCssMathNone) {
+                cssValuePoolAdd(out, cssNumberValue(PrCssValueKind_Number, PrCssUnit_Number, weights[k]));
+                out->values.data[product].next = out->values.count - product;
+            }
+        }
+        out->values.data[sum].next = out->values.count - sum;
+        return true;
+    });
+}
+
 } // namespace pr_impl

@@ -179,6 +179,14 @@ struct CssKeyframePlacement {
     double end;
 };
 
+// Whether an effect's sizing keywords interpolate with lengths (CssInterpolationContext::sizeKeywords).
+enum {
+    CssEffectSizeKeywords_Unset,    // not yet decided: the effect has not met its target's style
+    CssEffectSizeKeywords_Numeric,  // interpolate-size: numeric-only
+    CssEffectSizeKeywords_Allowed,  // interpolate-size: allow-keywords
+};
+typedef uint8_t CssEffectSizeKeywords;
+
 // A keyframe effect (web-animations-1/#keyframe-effects).
 struct CssKeyframeEffect {
     uint32_t references;
@@ -234,6 +242,11 @@ struct CssKeyframeEffect {
 
     bool computed;
     CssKeyframePlacement placement; // of the computed keyframes' timeline offsets
+
+    // The target's interpolate-size as the effect might start: for a transition, that of the after-change style, and
+    // otherwise that of the style that its keyframes first compute for. A later change leaves it, and the effect
+    // (css-values-5/#interpolate-size).
+    CssEffectSizeKeywords sizeKeywords;
     bool inheritsReset;             // true if a keyframe takes the parent's value of a property that does not inherit
     bool indexed;                   // counted in the document's index of animated targets
 };

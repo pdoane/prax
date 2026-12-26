@@ -304,9 +304,26 @@ const CssComputedStyle* revertedStyle(KeyframeContext& context) {
     return context.reverted;
 }
 
+// Returns the effect's own `interpolation`: with the interpolate-size that the effect keeps, once it is set.
+CssInterpolationContext effectInterpolation(const PrCssKeyframeEffect* effect,
+        const CssInterpolationContext& interpolation) {
+    CssInterpolationContext own = interpolation;
+    if (effect->sizeKeywords != CssEffectSizeKeywords_Unset)
+        own.sizeKeywords = effect->sizeKeywords == CssEffectSizeKeywords_Allowed;
+    return own;
+}
+
+CssEffectSizeKeywords sizeKeywordsOf(bool allowed) {
+    return allowed ? CssEffectSizeKeywords_Allowed : CssEffectSizeKeywords_Numeric;
+}
+
 // Computes the effect's keyframes for the target into the effect (css-animations-1/#keyframes,
 // web-animations-1/#computing-property-values). A keyframe that declares no composite operation takes the effect's.
 void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
+    if (effect->sizeKeywords == CssEffectSizeKeywords_Unset) {
+        CssValueRun size = cssComputedValue(context.style, PrCssProperty_InterpolateSize);
+        effect->sizeKeywords = sizeKeywordsOf(cssValueRunKeyword(size) == PrCssKeyword_AllowKeywords);
+    }
     cssValuePoolReset(&effect->values);
     effect->frames.clear();
     effect->customFrames.clear();
@@ -640,8 +657,8 @@ uint64_t iterationsBefore(const PrCssKeyframeEffect* effect, const PrLayoutCompu
 // the current one (web-animations-2/#the-effect-value-of-a-keyframe-animation-effect). Returns false if no keyframe
 // gives the property.
 bool addEffectValue(CssValuePool* out, const PrCssKeyframeEffect* effect, PrCssProperty property,
-        const PrLayoutComputedTiming& timing, CssValueRun underlying, CssValueRun base,
-        const CssInterpolationContext& interpolation) {
+        const PrLayoutComputedTiming& timing, CssValueRun underlying, CssValueRun base, const CssInterpolationContext& context) {
+    CssInterpolationContext interpolation = effectInterpolation(effect, context);
     struct Frame {
         double offset;
         CssValueRun value;
@@ -1032,7 +1049,8 @@ void addTransitionValue(CssValuePool* out, const PrCssAnimation* animation,
     const PrCssKeyframeEffect* effect = animation->effect;
     CssValueRun from = cssValuePoolRun(&effect->values, effect->frames.data[0].value);
     CssValueRun to = cssValuePoolRun(&effect->values, effect->frames.data[1].value);
-    cssInterpolate(out, animation->property, from, to, transitionProgress(animation), interpolation);
+    cssInterpolate(out, animation->property, from, to, transitionProgress(animation),
+        effectInterpolation(effect, interpolation));
 }
 
 // Appends the value now of the transition of a custom property, whose registration is `registration`, or null for none.
@@ -1170,10 +1188,11 @@ double reverse(const PrCssAnimation* running, TransitionTiming* timing) {
 }
 
 // Makes a transition of the target with `timing`, the easing of item `item` of the transition lists, and the reversing
-// shortening factor `factor`, which cancels `running`, the transition of its property that runs, and plays. The caller
-// sets its property and its endpoints, and releases it.
+// shortening factor `factor`, which cancels `running`, the transition of its property that runs, and plays. It keeps
+// the interpolate-size of `interpolation`, the after-change style's. The caller sets its property and its endpoints,
+// and releases it.
 PrCssAnimation* makeTransition(PrCssPresentation* presentation, const PrDomNode* target, const TransitionLists& lists,
-        uint32_t item, const TransitionTiming& timing, double factor) {
+        uint32_t item, const TransitionTiming& timing, double factor, const CssInterpolationContext& interpolation) {
     PrCssAnimation* made = makeOwned(presentation, target, PrCssAnimationKind_Transition);
     made->reversingFactor = factor;
     PrCssKeyframeEffect* effect = made->effect;
@@ -1185,6 +1204,7 @@ PrCssAnimation* makeTransition(PrCssPresentation* presentation, const PrDomNode*
     effect->fill = PrCssFillMode_Backwards;
     setEffectEasing(effect, cssListItem(lists.easings, lists.easingItems, item));
     effect->computed = true;
+    effect->sizeKeywords = sizeKeywordsOf(interpolation.sizeKeywords);
     return made;
 }
 
@@ -1288,7 +1308,8 @@ void restyleCustomTransitions(PrCssPresentation* presentation, const PrDomNode* 
         } else {
             reversingStart = prRawStringCopy(from);
         }
-        PrCssAnimation* made = makeTransition(presentation, target, lists, uint32_t(item), timing, factor);
+        PrCssAnimation* made =
+            makeTransition(presentation, target, lists, uint32_t(item), timing, factor, interpolation);
         made->property = PrCssProperty_Count;
         made->name = prRawStringCopy(name);
         made->customTo = prRawStringCopy(end);
@@ -1445,7 +1466,8 @@ void restyleTransitions(PrCssPresentation* presentation, const PrDomNode* target
             } else {
                 reversingStart = cssValueListCopy(start);
             }
-            PrCssAnimation* made = makeTransition(presentation, target, lists, uint32_t(item), timing, factor);
+            PrCssAnimation* made =
+                makeTransition(presentation, target, lists, uint32_t(item), timing, factor, interpolation);
             made->property = property;
             made->name = prRawStringCopy(cssPropertyName(property));
             made->transitionTo = cssValueListCopy(end);

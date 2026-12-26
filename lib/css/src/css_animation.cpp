@@ -2274,6 +2274,53 @@ void addPaletteBetween(CssValuePool* out, CssValueRun from, CssValueRun to, doub
     out->values.data[function].next = out->values.count - function;
 }
 
+// How two values of a property combine, as calc-size()s or otherwise (css-values-5/#interpolate-calc-size).
+enum {
+    SizeCombination_Values,     // as any other values of the property
+    SizeCombination_CalcSizes,  // as calc-size()s
+    SizeCombination_Discrete,   // not at all: calc-size()s whose bases do not agree, or a calc-size() and another value
+};
+typedef uint8_t SizeCombination;
+
+// Appends to `out`, if given, the calc-size() whose calculation is the sum of those of `a` and `b`, weighted by
+// `weights` if given (cssCalcSizeCombine), if they are values of a property that takes calc-size() that combine as
+// calc-size()s: either is a calc-size(), or, if `sizeKeywords`, one is a sizing keyword and the other a
+// <length-percentage> (css-values-5/#interpolate-size). Returns how they combine.
+SizeCombination combineSizes(CssValuePool* PR_NULLABLE out, PrCssProperty property, CssValueRun a, CssValueRun b,
+        const double* PR_NULLABLE weights, bool sizeKeywords) {
+    if (!bitsetTest(kCssPropertyCalcSize, property))
+        return SizeCombination_Values;
+    enum { Other, Keyword, Length, CalcSize };
+    auto kindOf = [](CssValueRun run) -> uint8_t {
+        if (run.count == 0 || run.values[0].next != run.count)
+            return Other;
+        if (cssValueIsFunction(run.values, PrCssKeyword_CalcSize))
+            return CalcSize;
+        if (run.values[0].kind == PrCssValueKind_Keyword)
+            return cssValueIsKeyword(run.values, PrCssKeyword_None) ? Other : Keyword;
+        return isLengthPercentage(run, 0) ? Length : Other;
+    };
+    uint8_t x = kindOf(a);
+    uint8_t y = kindOf(b);
+    bool keywords = sizeKeywords && ((x == Keyword && y == Length) || (x == Length && y == Keyword));
+    if (x != CalcSize && y != CalcSize && !keywords)
+        return SizeCombination_Values;
+    if (x == Other || y == Other)
+        return SizeCombination_Discrete;
+    CssMathScratch scratch{};
+    CssValuePool prepared[2] = {};
+    CssValuePool check{};
+    bool combined = cssCalcSizeOf(&prepared[0], a, &scratch) && cssCalcSizeOf(&prepared[1], b, &scratch) &&
+        cssCalcSizeCombine(out != nullptr ? out : &check,
+            cssValuePoolRun(&prepared[0], CssValueSpan{0, prepared[0].values.count}),
+            cssValuePoolRun(&prepared[1], CssValueSpan{0, prepared[1].values.count}), weights, &scratch);
+    cssValuePoolReset(&check);
+    for (CssValuePool& pool : prepared)
+        cssValuePoolReset(&pool);
+    cssMathScratchReset(&scratch);
+    return combined ? SizeCombination_CalcSizes : SizeCombination_Discrete;
+}
+
 // Gives `pool` the length that text-decoration-inset's auto stands for in a font of `fontSize` px, and points `a` or
 // `b` at it, if one of them is auto and the other is not (w3c/csswg-drafts#13036). Auto with auto stays auto.
 void insetAutoAsLength(PrCssProperty property, CssValueRun* a, CssValueRun* b, double fontSize, CssValuePool* pool) {
@@ -2586,10 +2633,17 @@ CssInterpolationContext cssStyleInterpolationContext(const CssComputedStyle* sty
     return CssInterpolationContext{
         .colors = cssStyleColorContext(style, environment),
         .fontSize = cssStyleFontSize(style),
+        .sizeKeywords = cssValueRunKeyword(cssComputedValue(style, PrCssProperty_InterpolateSize)) ==
+            PrCssKeyword_AllowKeywords,
     };
 }
 
 bool cssInterpolable(PrCssProperty property, CssValueRun from, CssValueRun to, const CssInterpolationContext& context) {
+    switch (combineSizes(nullptr, property, from, to, nullptr, context.sizeKeywords)) {
+        case SizeCombination_CalcSizes: return !cssValueRunEquals(from, to);
+        case SizeCombination_Discrete:  return false;
+        case SizeCombination_Values:    break;
+    }
     CssValuePool lengths{};
     insetAutoAsLength(property, &from, &to, context.fontSize, &lengths);
     bool result = interpolableValues(property, from, to, context.colors);
@@ -2599,6 +2653,16 @@ bool cssInterpolable(PrCssProperty property, CssValueRun from, CssValueRun to, c
 
 void cssInterpolate(CssValuePool* out, PrCssProperty property, CssValueRun from, CssValueRun to, double progress,
         const CssInterpolationContext& context) {
+    double weights[2] = {1 - progress, progress};
+    switch (combineSizes(out, property, from, to, weights, context.sizeKeywords)) {
+        case SizeCombination_CalcSizes:
+            return;
+        case SizeCombination_Discrete:
+            cssValuePoolAddRun(out, progress < 0.5 ? from : to);
+            return;
+        case SizeCombination_Values:
+            break;
+    }
     CssValuePool lengths{};
     insetAutoAsLength(property, &from, &to, context.fontSize, &lengths);
     interpolateValues(out, property, from, to, progress, context.colors);
@@ -2617,6 +2681,16 @@ PrCssComposite cssCompositeFromValue(CssValueRun item) {
 
 void cssComposite(CssValuePool* out, PrCssProperty property, CssValueRun underlying, CssValueRun value,
         PrCssComposite composite, const CssInterpolationContext& context) {
+    // Calc-size()s add their calculations, which accumulation does too.
+    SizeCombination sizes = SizeCombination_Values;
+    if (composite != PrCssComposite_Replace)
+        sizes = combineSizes(out, property, underlying, value, nullptr, context.sizeKeywords);
+    if (sizes == SizeCombination_CalcSizes)
+        return;
+    if (sizes == SizeCombination_Discrete) {
+        cssValuePoolAddRun(out, value);
+        return;
+    }
     CssValuePool lengths{};
     insetAutoAsLength(property, &underlying, &value, context.fontSize, &lengths);
     compositeValues(out, property, underlying, value, composite, context.colors);

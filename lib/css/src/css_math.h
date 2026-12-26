@@ -192,6 +192,13 @@ constexpr uint32_t kCssCalcSizeValuesMax = 4096;
 // calculation would nest deeper than kCssMathMaxDepth.
 bool cssCalcSizeOf(CssValuePool* out, CssValueRun value, CssMathScratch* scratch);
 
+// Appends the prepared calc-size() whose calculation is the sum of the calculations of the prepared calc-size()s `a`
+// and `b`, each multiplied by its weight in `weights` if given, which interpolates them, or else as they are, which
+// adds them. Its basis is the basis that they share, or that of one if the other's is `any`
+// (css-values-5/#interpolate-calc-size). Returns false, appending nothing, if their bases differ otherwise.
+bool cssCalcSizeCombine(CssValuePool* out, CssValueRun a, CssValueRun b, const double* PR_NULLABLE weights,
+    CssMathScratch* scratch);
+
 } // namespace pr_impl
 
 PR_ASSUME_NONNULL_END
