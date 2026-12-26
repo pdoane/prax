@@ -74,8 +74,8 @@
 | css/css-color                       |     376/376 |   11776/12968 |   90.8% |
 | css/css-color-adjust                |       36/36 |       171/191 |   89.5% |
 | css/css-color-hdr                   |         4/4 |        66/116 |   56.8% |
-| css/css-conditional                 |     466/467 |     3071/3459 |   88.7% |
-| css/css-contain                     |     573/583 |       837/975 |   85.8% |
+| css/css-conditional                 |     466/467 |     3073/3459 |   88.8% |
+| css/css-contain                     |     573/583 |       838/975 |   85.9% |
 | css/css-content                     |       78/78 |       288/322 |   89.4% |
 | css/css-counter-styles              |     259/259 |       402/402 |  100.0% |
 | css/css-display                     |     249/249 |       664/776 |   85.5% |
@@ -105,7 +105,7 @@
 | css/css-parser-api                  |         1/1 |          5/71 |    7.0% |
 | css/css-position                    |     376/388 |     1670/1770 |   94.3% |
 | css/css-properties-values-api       |     123/123 |     1247/1393 |   89.5% |
-| css/css-pseudo                      |     339/342 |      769/1126 |   68.2% |
+| css/css-pseudo                      |     339/342 |      771/1126 |   68.4% |
 | css/css-ruby                        |     178/178 |       118/247 |   47.7% |
 | css/css-scroll-anchoring            |       77/78 |         92/98 |   93.8% |
 | css/css-scroll-snap                 |     182/197 |       489/838 |   58.3% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
-| **total**                           | 32635/32780 | 187053/217737 |   85.9% |
+| **total**                           | 32635/32780 | 187058/217737 |   85.9% |
 
 ## dom
 

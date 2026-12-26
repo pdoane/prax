@@ -1708,10 +1708,9 @@ void prCssKeyframeEffectKeyframes(const PrCssKeyframeEffect* effect, PrCssKeyfra
             if (prF64IsNan(computed.data[i]))
                 continue;
             // A shorthand that a declaration keeps, as it holds a CSS-wide keyword or a substitution, sets its
-            // longhands. A property that no style animates sets nothing.
+            // longhands. A property that no style holds, or that does not animate, sets nothing.
             auto add = [&](PrCssProperty property) {
-                CssStyleSlot slot = cssStyleSlot(property);
-                if (slot.group == CssStyleGroup_Count || slot.group == CssStyleGroup_Animation)
+                if (cssStyleSlot(property).group == CssStyleGroup_Count || !bitsetTest(kCssPropertyAnimatable, property))
                     return;
                 if (!animated.contains(property))
                     animated.push(property);

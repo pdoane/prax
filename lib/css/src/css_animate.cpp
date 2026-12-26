@@ -33,15 +33,6 @@ namespace pr_impl {
 
 namespace {
 
-// The groups whose properties animate. The animation properties themselves do not.
-constexpr CssStyleGroup kAnimatedGroups[] = {
-    CssStyleGroup_Font, CssStyleGroup_Text, CssStyleGroup_Color, CssStyleGroup_Box, CssStyleGroup_Flex,
-    CssStyleGroup_LegacyBox, CssStyleGroup_Decoration, CssStyleGroup_Background, CssStyleGroup_Effect,
-    CssStyleGroup_Compositing, CssStyleGroup_Generated, CssStyleGroup_List, CssStyleGroup_Svg,
-    CssStyleGroup_SvgGeometry, CssStyleGroup_Table, CssStyleGroup_Typography, CssStyleGroup_Grid,
-    CssStyleGroup_Fragmentation, CssStyleGroup_Scroll,
-};
-
 CssValueRun listRun(const CssValueList& list) {
     return cssValueListRun(&list);
 }
@@ -405,8 +396,8 @@ void computeKeyframes(PrCssKeyframeEffect* effect, KeyframeContext& context) {
                 property = cssPhysicalProperty(property, writingMode, direction);
                 readsFont = true;
             }
-            CssStyleSlot slot = cssStyleSlot(property);
-            if (slot.group == CssStyleGroup_Count || slot.group == CssStyleGroup_Animation)
+            // A property that does not animate is ignored (css-animations-1/#keyframes).
+            if (cssStyleSlot(property).group == CssStyleGroup_Count || !bitsetTest(kCssPropertyAnimatable, property))
                 return;
             uint32_t start = effect->values.values.count;
             bool base = false;
@@ -1410,10 +1401,12 @@ void restyleTransitions(PrCssPresentation* presentation, const PrDomNode* target
     AnimatedProperties animated;
     animatedProperties(presentation, target, &animated);
     CssValuePool value{};
-    for (CssStyleGroup group : kAnimatedGroups) {
+    for (CssStyleGroup group = 0; group < CssStyleGroup_Count; ++group) {
         CssStyleGroupProperties members = cssStyleGroupProperties(group);
         for (uint32_t p = 0; p < members.count; ++p) {
             PrCssProperty property = members.properties[p];
+            if (!bitsetTest(kCssPropertyAnimatable, property))
+                continue;
             PrCssAnimation* running = transitionOf(presentation, target, property);
             int32_t item = transitionItem(lists, property);
             if (item < 0 || stops) {
