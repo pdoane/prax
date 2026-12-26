@@ -3228,6 +3228,9 @@ def emit_style_group_header(path, groups):
             "enum {\n"]
     body += enum_members(members)
     body.append("    CssStyleGroup_Count,\n};\ntypedef uint8_t CssStyleGroup;\n")
+    body.append("\n// A set of groups, a bit for each by CssStyleGroup.\ntypedef uint32_t CssStyleGroupSet;\n"
+                "static_assert(CssStyleGroup_Count <= sizeof(CssStyleGroupSet) * 8, "
+                "\"a set of groups has a bit for each\");\n")
     body.append("\n// The location of a property's computed value: its group, and its position among the group's values. "
                 "The group is\n// CssStyleGroup_Count for a property that the engine does not compute.\n"
                 "struct CssStyleSlot {\n    CssStyleGroup group;\n    uint8_t index;\n};\n"
@@ -3236,8 +3239,8 @@ def emit_style_group_header(path, groups):
                 "struct CssStyleGroupProperties {\n    const PrCssProperty* properties;\n    uint32_t count;\n};\n"
                 "extern const CssStyleGroupProperties kCssStyleGroupProperties[CssStyleGroup_Count];\n")
     mask = sum(1 << i for i, g in enumerate(groups) if g.inherited)
-    body.append("\n// The groups whose properties inherit, a bit for each group.\n"
-                "constexpr uint32_t kCssStyleGroupsInherited = 0x%xu;\n" % mask)
+    body.append("\n// The groups whose properties inherit.\n"
+                "constexpr CssStyleGroupSet kCssStyleGroupsInherited = 0x%xu;\n" % mask)
     write(path, namespaced(head, body))
 
 

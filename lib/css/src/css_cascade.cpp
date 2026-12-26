@@ -5452,7 +5452,7 @@ const CssStyleValues* buildGroup(CssStyleBuilder* builder, CssCascadeScratch& s,
             shared = cssStyleInitial(builder, group);
         if (inherited && input.parent != nullptr) {
             cssStyleValuesRetain(shared);
-            s.passThrough |= uint16_t(1u << group);
+            s.passThrough |= 1u << group;
         }
         return shared;
     }
