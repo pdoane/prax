@@ -41,6 +41,13 @@ PrStatus prWebViewPrint(PrWebView* view, PrStringView path, PrVec2 paper, PrWebV
     return PrStatus_Ok;
 }
 
+PrStatus prWebViewSendInput(PrWebView* view, const PrAppEvent* events, uint32_t count, PrWebViewDoneFn done,
+        void* PR_NULLABLE context) {
+    if (view->sendInputFn == nullptr)
+        return PrStatus_NotSupported;
+    return view->sendInputFn(view, events, count, done, context);
+}
+
 uint32_t prWebViewProcesses(PrWebView* view, PrWebViewProcess* PR_NULLABLE out, uint32_t capacity) {
     return view->processesFn != nullptr ? view->processesFn(view, out, capacity) : 0;
 }

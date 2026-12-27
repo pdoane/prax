@@ -964,7 +964,7 @@ using namespace pr_impl;
 // Delivers the key event of `source`. If `mark` is not kNoMark, the host holds the events since `mark`, and the key
 // goes ahead of them.
 - (void)key:(NSEvent*)source kind:(PrAppEventKind)kind composing:(BOOL)composing mark:(uint32_t)mark {
-    AppKitMacKey mac = appKitMacKeyOf(source);
+    PrAppMacKey mac = appKitMacKeyOf(source);
     PrAppEvent event{};
     event.kind = kind;
     event.time = appKitTime(source.timestamp);
@@ -1017,7 +1017,7 @@ using namespace pr_impl;
 }
 // A modifier key reports a change of the flags, which says whether the key went down or up.
 - (void)flagsChanged:(NSEvent*)e {
-    AppKitMacKey mac = appKitMacKeyOf(e);
+    PrAppMacKey mac = appKitMacKeyOf(e);
     if (mac.key == PrAppKey_Unknown)
         return;
     [self key:e kind:appKitModifierDown(e, mac.code) ? PrAppEventKind_KeyDown : PrAppEventKind_KeyUp];

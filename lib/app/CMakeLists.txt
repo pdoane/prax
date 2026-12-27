@@ -7,6 +7,7 @@ pr_library(app INCLUDE include
     src/app_event.cpp
     src/app_input.cpp
     src/app_keymap.cpp
+    src/app_mac_keys.cpp
     src/app_menu.cpp
     src/app_popup.cpp
     src/app_shell.cpp

@@ -46,7 +46,7 @@ TEST_CASE("the public header compiles as C") {
     CHECK(prTestWebViewCApi() == 0);
 }
 
-TEST_CASE("the interface passes calls through, and an engine without printing or processes reports none") {
+TEST_CASE("the interface passes calls through, and an engine without printing, input or processes reports none") {
     FakeView fake{};
     createFake(fake);
     PrWebView* view = &fake.view;
@@ -58,10 +58,17 @@ TEST_CASE("the interface passes calls through, and an engine without printing or
     prWebViewShow(view, &host, PrRect{}, PrRect{});
     prWebViewHide(view);
     CHECK(prWebViewPrint(view, "page.pdf", PrVec2{}, [](void*, PrStatus) {}, nullptr) == PrStatus_NotSupported);
+    PrAppEvent key{.kind = PrAppEventKind_KeyDown, .keyboard = {.key = PrAppKey_Left, .code = PrAppKeyCode_ArrowLeft}};
+    CHECK(prWebViewSendInput(view, &key, 1, [](void*, PrStatus) {}, nullptr) == PrStatus_NotSupported);
     CHECK(prWebViewProcesses(view, nullptr, 0) == 0);
+    fake.view.sendInputFn = [](PrWebView* sent, const PrAppEvent*, uint32_t count, PrWebViewDoneFn, void*) -> PrStatus {
+        fakeOf(sent).calls.push(format("input {}", count));
+        return PrStatus_Ok;
+    };
+    CHECK(prWebViewSendInput(view, &key, 1, [](void*, PrStatus) {}, nullptr) == PrStatus_Ok);
     prWebViewDestroy(view);
     prWebViewDestroy(nullptr);
-    CHECK(fake.calls == Array<String>({"resize", "load", "evaluate", "capture", "show", "hide", "destroy"}));
+    CHECK(fake.calls == Array<String>({"resize", "load", "evaluate", "capture", "show", "hide", "input 1", "destroy"}));
 }
 
 TEST_CASE("backends are named in lowercase, and a backend that the build lacks creates nothing") {
