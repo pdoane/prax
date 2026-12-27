@@ -163,7 +163,6 @@ struct LayoutPaintScroll {
     PrLayoutRect clip;
     PrLayoutRect range;
     PrLayoutVec portExtent;
-    PrLayoutRect content;
     PrLayoutScrollFlags userAxes;
     PrLayoutScrollFlags chainAxes;
     LayoutContainerKind kind;

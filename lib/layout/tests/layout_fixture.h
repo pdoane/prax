@@ -242,6 +242,16 @@ inline PrLayoutVec px(float x, float y) {
     return prLayoutVecFromPx(PrVec2{x, y});
 }
 
+// Returns a scroll offset of pixels in units.
+inline PrLayoutScrollVec scrollPx(float x, float y) {
+    return prLayoutScrollVecFromVec(px(x, y));
+}
+
+// Returns the scroll offset of `element` in pixels.
+inline PrVec2 scrollOf(const PrLayoutTree* tree, PrLayoutNode element) {
+    return prLayoutScrollVecToPxFloat(prLayoutNodeScroll(tree, element));
+}
+
 // Returns natural dimensions in pixels, each negative for none.
 inline PrLayoutNaturalSize natural(float width, float height, float ratio = 0) {
     PrLayoutNaturalSize size = prLayoutNaturalSizeNone();

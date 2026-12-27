@@ -1903,8 +1903,7 @@ struct Painter : LayoutWalkVisitor, LayoutPaintScratch {
                     made.box = to.boxes.count;
                     to.boxes.push(own);
                 }
-                made.content = layoutScrollContent(tree, fragment, box);
-                made.range = layoutBoxScrollRange(box, port, made.content);
+                made.range = layoutBoxScrollRange(box, port, layoutScrollContent(tree, fragment, box));
                 made.portExtent = port;
                 made.userAxes = layoutUserAxes(box);
                 made.chainAxes = layoutChainAxes(box);

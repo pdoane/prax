@@ -125,8 +125,8 @@ void prTextEditorAddServer(PrTextEditor* editor, const PrTextEditorServerDesc* d
 // parses what changed.
 void prTextEditorFrame(PrTextEditor* editor, PrLayoutNode parent, PrVec2 extent, const PrUiPalette* palette);
 
-// Gives the shown document the layout of the frame, and improves the estimates of the heights of its lines for the time
-// that a frame can spare. Returns true if another frame would show something different, as while a document loads.
+// Gives the shown document the layout of the frame. Returns true if another frame would show something different, as
+// while a document loads.
 bool prTextEditorLaidOut(PrTextEditor* editor);
 
 // The element that shows the text of the shown document, in the last frame, or kPrLayoutNodeNone. It takes focus.

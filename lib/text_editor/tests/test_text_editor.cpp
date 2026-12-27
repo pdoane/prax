@@ -199,8 +199,9 @@ TEST_CASE("text editor: a document of text shows, takes focus, and numbers its l
     CHECK(prStringContains(e.textUnder(prTextEditorTextNode(e.editor)), "xonetwothree"));
 }
 
-TEST_CASE("text editor: a press on the scrollbar puts the thumb's middle under the pointer, wherever the editor is") {
+TEST_CASE("text editor: a press on the scrollbar puts the thumb's middle under the pointer, over the whole document") {
     Editor e;
+    e.f.preferences.scrollbarsTakeSpace = true;
     e.top = 300;
     String text;
     for (uint32_t i = 0; i < 2000; ++i)
@@ -210,10 +211,10 @@ TEST_CASE("text editor: a press on the scrollbar puts the thumb's middle under t
     PrTextView* view = prTextEditorDocumentView(document);
     PrRect port = e.f.bounds(prTextEditorTextNode(e.editor));
     REQUIRE(port.top == doctest::Approx(300.0));
-    float x = port.right + 6;
+    float x = port.right - 6;
 
-    // A press at the bottom of the track shows the end, and a press at the top shows the start, even though the track
-    // starts far below the top of the viewport.
+    // A press at the bottom of the track shows the end, and a press at the top shows the start, though only the rows
+    // near what the port shows are laid out.
     PrVec2 bottom{x, port.bottom - 1};
     e.f.move(bottom);
     e.f.frame();

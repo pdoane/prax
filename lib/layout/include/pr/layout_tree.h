@@ -494,11 +494,32 @@ bool prLayoutTreeRepaintPainters(PrLayoutTree* tree);
 
 // Sets or returns the scroll offset of an element's scroll container, or of the viewport for kPrLayoutNodeNone. The
 // viewport scrolls the document and uses the root's overflow value; the root itself does not clip
-// (css-overflow-3/#overflow-propagation). The tree stores the offset unclamped. Painting and queries clamp it to the
-// scroll range of the last layout. Setting an offset drops the container's scroll anchor (prLayoutTreeLayout), so the
-// next layout chooses another from where the container then shows.
-void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVec offset);
-PrLayoutVec prLayoutNodeScroll(const PrLayoutTree* tree, PrLayoutNode element);
+// (css-overflow-3/#overflow-propagation). The tree stores the offset unclamped, though for a container other than a
+// window of a longer content (prLayoutNodeSetVirtualScroll) only as far as a unit reaches, which is past any range it
+// has. Painting and queries clamp it to the scroll range of the last layout. Setting an offset drops the container's
+// scroll anchor (prLayoutTreeLayout), so the next layout chooses another from where the container then shows.
+void prLayoutNodeSetScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutScrollVec offset);
+PrLayoutScrollVec prLayoutNodeScroll(const PrLayoutTree* tree, PrLayoutNode element);
+
+// A scroll container's content as a window of a longer content, as a list that lays out only the items near what it
+// shows is. Along `axes`, the longer content's scrollable overflow reaches from `start` to `end`, in the container's
+// unscrolled space, as it would if all of it were laid out, and the content that the container lays out has its origin
+// at `base` in it. The other fields along other axes are not read.
+typedef struct PrLayoutVirtualScroll {
+    PrLayoutScrollFlags axes;
+    PrLayoutScrollVec start;
+    PrLayoutScrollVec end;
+    PrLayoutScrollVec base;
+} PrLayoutVirtualScroll;
+
+// Makes the content of the element's scroll container a window of a longer content as `desc` says, or makes it the
+// whole content again if `desc` has no axes. Along the window's axes, the container's scroll range is the range of the
+// longer content, its offsets are offsets in it, and the scrollbars, keys and smooth scrolls go over all of it. At an
+// offset, what the container lays out scrolls by the offset less `base`, which stays within the range of what it lays
+// out: past it, the container shows the end of what it lays out, as a compositor's scroll ahead of the client does,
+// until the client lays out the window there. The container's offset stays as it is, so a new base moves what it lays
+// out under it. Scroll anchoring passes over the container, whose client knows what it shows.
+void prLayoutNodeSetVirtualScroll(PrLayoutTree* tree, PrLayoutNode element, PrLayoutVirtualScroll desc);
 
 // Sets the scroll containers, of `count` nodes or the viewport for kPrLayoutNodeNone, whose offsets drive what a
 // compositor cannot compute from a scene, as an animation that a scroll drives and the compositor does not play is. A
@@ -511,7 +532,7 @@ void prLayoutTreeSetDependentScrolls(PrLayoutTree* tree, const PrLayoutNode* PR_
 // kPrLayoutNodeNone.
 typedef struct PrLayoutScrollAdjustment {
     PrLayoutNode node;
-    PrLayoutVec delta;
+    PrLayoutScrollVec delta;
 } PrLayoutScrollAdjustment;
 
 // Writes to `out` up to `capacity` of the moves that scroll anchoring made since the last call, one for each container,

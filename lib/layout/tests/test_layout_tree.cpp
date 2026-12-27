@@ -883,7 +883,7 @@ TEST_CASE("a box that only clips scrolls by no offset, the tree's or a player's,
     f.layout(px(20, 40));
 
     // Scrolled while it is a scroll container, its content moves.
-    prLayoutNodeSetScroll(f.tree, box, px(0, 20));
+    prLayoutNodeSetScroll(f.tree, box, scrollPx(0, 20));
     CHECK(pixel(render(f.tree, 20, 40), 20, 10, 10) == "255 0 0 255");
     CHECK(f.hit(PrVec2{10, 10}) == below);
 
@@ -902,7 +902,7 @@ TEST_CASE("a box that only clips scrolls by no offset, the tree's or a player's,
     CHECK(verified(f.tree));
 
     // A new offset moves nothing either, and the scene names no scroll container for it.
-    prLayoutNodeSetScroll(f.tree, box, px(0, 20));
+    prLayoutNodeSetScroll(f.tree, box, scrollPx(0, 20));
     CHECK(pixel(render(f.tree, 20, 40), 20, 10, 10) == "0 255 0 255");
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, box, &info));
@@ -911,7 +911,7 @@ TEST_CASE("a box that only clips scrolls by no offset, the tree's or a player's,
     CHECK(!prLayoutSceneHasScroll(scene, box));
 
     // A player's offset for it moves nothing.
-    PrLayoutSceneScroll offset{box, px(0, 20)};
+    PrLayoutSceneScroll offset{box, scrollPx(0, 20)};
     PrDrawList* list = prDrawListCreate();
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = &offset;
@@ -997,7 +997,7 @@ TEST_CASE("a box shows where the boxes that clip it and the viewport leave it, a
     CHECK(shown(rows[1]).bottom == 40.0f);
     CHECK(shown(rows[3]).bottom == 0.0f);
     CHECK(shown(below).bottom == 0.0f);
-    prLayoutNodeSetScroll(f.tree, view, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(80)});
+    prLayoutNodeSetScroll(f.tree, view, scrollPx(0, 80));
     f.layout(px(60, 60));
     CHECK(shown(rows[0]).bottom == 0.0f);
     CHECK(shown(rows[3]).top == 10.0f);
@@ -1940,8 +1940,8 @@ TEST_CASE("a scroll container's background that text clips stays with the box, a
 
     // Scrolled after a paint, so that the recording made before the scroll plays: the band stays at the box's top, over
     // the text that scrolled there.
-    PrLayoutVec offsets[] = {px(0, 20), px(0, 7)};
-    for (PrLayoutVec offset : offsets) {
+    PrLayoutScrollVec offsets[] = {scrollPx(0, 20), scrollPx(0, 7)};
+    for (PrLayoutScrollVec offset : offsets) {
         prLayoutNodeSetScroll(f.tree, box, offset);
         Array<uint8_t> clipped = render(f.tree, 100, 40);
         CHECK(verified(f.tree));
@@ -1969,7 +1969,7 @@ TEST_CASE("a scroll inside a box whose background text clips moves the text that
     f.layout(px(100, 100));
     renderPaint(f.tree, 100, 100);
 
-    prLayoutNodeSetScroll(f.tree, inner, px(0, 13));
+    prLayoutNodeSetScroll(f.tree, inner, scrollPx(0, 13));
     Array<uint8_t> clipped = render(f.tree, 100, 40);
     CHECK(verified(f.tree));
     prLayoutNodeSetStyle(f.tree, box, f.style(block()));
@@ -2483,7 +2483,7 @@ TEST_CASE("a background layer fixed to the viewport stays with it as its box scr
     CHECK(pixel(pixels, 20, 10, 10) == "255 0 0 255");
     CHECK(pixel(pixels, 20, 10, 30) == "0 0 255 255");
     // Scrolled, the box moves and the layer does not.
-    prLayoutNodeSetScroll(f.tree, box, px(0, 30));
+    prLayoutNodeSetScroll(f.tree, box, scrollPx(0, 30));
     pixels = render(f.tree, 20, 40);
     CHECK(pixel(pixels, 20, 10, 10) == "255 0 0 255");
     CHECK(pixel(pixels, 20, 10, 30) == "0 0 255 255");
@@ -2513,7 +2513,7 @@ TEST_CASE("a background layer fixed to the viewport scrolls with its box under a
     backgroundBox(f, box, 20, 100, &layer, 1);
     f.layout(px(20, 40));
     // Placed as a scrolling layer is, in its box 100 tall, whose top half is red.
-    prLayoutNodeSetScroll(f.tree, box, px(0, 40));
+    prLayoutNodeSetScroll(f.tree, box, scrollPx(0, 40));
     Array<uint8_t> pixels = render(f.tree, 20, 40);
     CHECK(pixel(pixels, 20, 10, 5) == "255 0 0 255");
     CHECK(pixel(pixels, 20, 10, 15) == "0 0 255 255");
@@ -3309,7 +3309,7 @@ TEST_CASE("a fixed box of the top layer stays in the viewport as it scrolls, and
     PrLayoutViewport viewport{.root = root, .extent = px(20, 40), .topLayer = top, .topLayerCount = 2};
     prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
     render(f.tree, 20, 40);
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 20));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 20));
     Array<uint8_t> pixels = render(f.tree, 20, 40);
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
     CHECK(verified(f.tree));
@@ -3327,7 +3327,7 @@ TEST_CASE("a fixed box of the top layer stays in the viewport as it scrolls, and
     CHECK(f.hit(PrVec2{12, 2}) == fixed);
     CHECK(f.hit(PrVec2{2, 2}) == tall);
     CHECK(f.hit(PrVec2{2, 32}) == pinned);
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 0));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 0));
     CHECK(f.hit(PrVec2{2, 2}) == a);
 }
 
@@ -3345,7 +3345,7 @@ TEST_CASE("the viewport scrolls through a box of the top layer that is not fixed
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, kPrLayoutNodeNone, &info));
     // The absolute box reaches 60px down, and the fixed box past it adds nothing.
-    CHECK(prLayoutUnitToPx(info.range.bottom) == 20.0f);
+    CHECK(float(prLayoutScrollRangeToPx(info.range).bottom) == 20.0f);
     CHECK(info.scrollbars == PrLayoutScrollFlag_Y);
     checkRect(f.bounds(a), 0, 50, 10, 60);
     // Without the box, nothing overflows the viewport.
@@ -3354,7 +3354,7 @@ TEST_CASE("the viewport scrolls through a box of the top layer that is not fixed
     prLayoutTreeLayout(f.tree, &viewport, nullptr, 0);
     CHECK(verified(f.tree));
     REQUIRE(prLayoutNodeScrollInfo(f.tree, kPrLayoutNodeNone, &info));
-    CHECK(prLayoutUnitToPx(info.range.bottom) == 0.0f);
+    CHECK(float(prLayoutScrollRangeToPx(info.range).bottom) == 0.0f);
     CHECK(info.scrollbars == 0);
 }
 
@@ -3376,7 +3376,7 @@ TEST_CASE("a box of the top layer's overflow is its own, and a compositor scroll
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, layered, &info));
     CHECK(info.scrollContainer);
-    CHECK(prLayoutUnitToPx(info.range.bottom) == 10.0f);
+    CHECK(float(prLayoutScrollRangeToPx(info.range).bottom) == 10.0f);
     // What overflows it is clipped.
     CHECK(pixel(render(f.tree, 20, 20), 20, 5, 15) == "0 0 0 0");
     CHECK(prLayoutNodeScrollContainer(f.tree, prLayoutNodeFirstChild(f.tree, layered)) == layered);
@@ -3404,8 +3404,8 @@ TEST_CASE("a box of the top layer's overflow is its own, and a compositor scroll
     prLayoutCompositorFrame(compositor);
     CHECK(pixel(host.pixels, 20, 5, 5) == "0 255 0 255");
     prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, addScroll, f.tree);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, layered).y) == 10.0f);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 5.0f);
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, layered)).y) == 10.0f);
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone)).y) == 5.0f);
     checkRect(f.bounds(layered), 0, 0, 10, 10);
     prLayoutCompositorDestroy(compositor);
 }
@@ -3593,7 +3593,7 @@ TEST_CASE("a scroll container clips and scrolls its content") {
     Array<uint8_t> before = render(f.tree, 20, 40);
     CHECK(pixel(before, 20, 10, 10) == "0 0 0 0");
     CHECK(pixel(before, 20, 10, 30) == "0 0 0 0");
-    prLayoutNodeSetScroll(f.tree, s, px(0, 100));
+    prLayoutNodeSetScroll(f.tree, s, scrollPx(0, 100));
     Array<uint8_t> after = render(f.tree, 20, 40);
     CHECK(pixel(after, 20, 10, 10) == "0 255 0 255");
     CHECK(pixel(after, 20, 10, 30) == "0 0 0 0");
@@ -3620,12 +3620,12 @@ TEST_CASE("a scene scrolls a container's content as it plays, and a scroll recor
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &info));
     CHECK(info.scrollContainer);
-    CHECK(prLayoutUnitToPx(info.range.bottom) == 30.0f);
+    CHECK(prLayoutScrollRangeToPx(info.range).bottom == 30.0f);
     CHECK(info.userAxes == PrLayoutScrollFlag_Y);
 
     // The offset is clamped to the range, and the scene, which holds no offset, is the same one.
     const PrLayoutScene* last = prLayoutTreeScene(f.tree);
-    prLayoutNodeSetScroll(f.tree, s, px(0, 100));
+    prLayoutNodeSetScroll(f.tree, s, scrollPx(0, 100));
     const PrLayoutScene* scrolled = prLayoutTreeScene(f.tree);
     CHECK(scrolled == last);
     prLayoutSceneRelease(scrolled);
@@ -3637,7 +3637,7 @@ TEST_CASE("a scene scrolls a container's content as it plays, and a scroll recor
     CHECK(pixel(after, 20, 10, 30) == "0 0 0 0");
     CHECK(verified(f.tree));
     REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &info));
-    CHECK(prLayoutUnitToPx(info.offset.y) == 30.0f);
+    CHECK(prLayoutScrollVecToPxFloat(info.offset).y == 30.0f);
 
     // A scene holds no offsets: a player plays it at the player's offsets, and the tree's offsets are the tree's own.
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
@@ -3646,8 +3646,8 @@ TEST_CASE("a scene scrolls a container's content as it plays, and a scroll recor
     REQUIRE(scrolls.count() == 2);
     CHECK(scrolls[0].node == kPrLayoutNodeNone);
     CHECK(scrolls[1].node == s);
-    CHECK(scrolls[1].offset == px(0, 30));
-    PrLayoutSceneScroll offset{s, PrLayoutVec{}};
+    CHECK(scrolls[1].offset == scrollPx(0, 30));
+    PrLayoutSceneScroll offset{s, PrLayoutScrollVec{}};
     PrDrawList* list = prDrawListCreate();
     PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
     options.scrolls = &offset;
@@ -3672,14 +3672,14 @@ TEST_CASE("the viewport scrolls the document, as the root's overflow lets it") {
     f.layout(px(20, 40));
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, kPrLayoutNodeNone, &info));
-    CHECK(prLayoutUnitToPx(info.range.bottom) == 60.0f);
+    CHECK(prLayoutScrollRangeToPx(info.range).bottom == 60.0f);
     CHECK(info.userAxes == (PrLayoutScrollFlag_X | PrLayoutScrollFlag_Y));
     // The root itself is no scroll container: its overflow is the viewport's.
     REQUIRE(prLayoutNodeScrollInfo(f.tree, root, &info));
     CHECK_FALSE(info.scrollContainer);
 
     render(f.tree, 20, 40);
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 60));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 60));
     Array<uint8_t> pixels = render(f.tree, 20, 40);
     CHECK(pixel(pixels, 10, 10, 10) == "0 255 0 255");
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
@@ -3695,7 +3695,7 @@ TEST_CASE("the viewport scrolls the document, as the root's overflow lets it") {
     f.layout(px(20, 40));
     REQUIRE(prLayoutNodeScrollInfo(f.tree, kPrLayoutNodeNone, &info));
     CHECK(info.userAxes == PrLayoutScrollFlag_X);
-    CHECK(prLayoutUnitToPx(info.offset.y) == 60.0f);
+    CHECK(prLayoutScrollVecToPxFloat(info.offset).y == 60.0f);
 }
 
 TEST_CASE("geometry follows the boxes as they move, whether a query looks for one node or reads every box placed") {
@@ -3742,7 +3742,7 @@ TEST_CASE("geometry follows the boxes as they move, whether a query looks for on
         f.bounds(node);
 
     // A scroll moves boxes in the viewport, and not as laid out.
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 50));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 50));
     checkRect(f.bounds(last), 5, 360, 105, 370);
     checkRect(prLayoutRectToPx(prLayoutNodeBounds(f.tree, last, PrLayoutCoordinates_Layout)), 0, 410, 100, 420);
     CHECK(verified(f.tree));
@@ -4559,7 +4559,7 @@ TEST_CASE("a compositor with a thread presents frames while the caller's thread 
             prClockNow(&host.clock));
         applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, f.tree);
     }
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) > 0.0f);
+    CHECK(scrollOf(f.tree, kPrLayoutNodeNone).y > 0.0f);
     while (prLayoutCompositorStats(compositor).frames < 3) {
     }
     CHECK(prLayoutCompositorStats(compositor).commits == 20);
@@ -4578,12 +4578,12 @@ TEST_CASE("a client's scroll that no commit has carried yet and the compositor's
     const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
     commitTree(compositor, f.tree, scene, 0, 0);
     // The client scrolls itself to 30, and the user scrolls by 10 in the compositor before a commit carries the 30.
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 30));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 30));
     prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 10), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock));
     // The client takes the compositor's scroll on top of its own.
     uint32_t applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, addScroll, f.tree);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 40);
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone)).y) == 40);
     commitTree(compositor, f.tree, scene, 0, applied);
     // The compositor shows the client's 40, so a scroll back to the top moves it all the way.
     CHECK(prLayoutUnitToPx(prLayoutCompositorScroll(compositor, 0, kPrLayoutNodeNone, px(0, -100)).y) == -40);
@@ -4618,7 +4618,7 @@ TEST_CASE("a compositor's scroll that a commit's smaller range cuts short moves 
     // A scroll back by 5 moves the 10 that the frame shows to 5, which the client then takes.
     CHECK(prLayoutUnitToPx(prLayoutCompositorScroll(compositor, 0, kPrLayoutNodeNone, px(0, -5)).y) == -5);
     prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, addScroll, f.tree);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 5);
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone)).y) == 5);
     prLayoutCompositorDestroy(compositor);
 }
 
@@ -4656,12 +4656,12 @@ TEST_CASE("a compositor's own scroll stays on top of the client's offset that sc
     // The block above grows, and anchoring moves the client's offset with what it shows.
     prLayoutNodeSetStyle(f.tree, first, f.style(block(15)));
     f.layout(px(20, 20));
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 35);
+    CHECK(scrollOf(f.tree, kPrLayoutNodeNone).y == 35);
     commit(applied);
     // The compositor's scroll that the client has yet to take moves the anchored offset on, and taking it moves the
     // client's offset by as much.
     prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, f.tree);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 45);
+    CHECK(scrollOf(f.tree, kPrLayoutNodeNone).y == 45);
     prLayoutCompositorDestroy(compositor);
 }
 
@@ -4820,7 +4820,7 @@ TEST_CASE("a compositor hands the client the scrolls of a container whose offset
     prLayoutSceneRelease(scene);
     CHECK(shown() == "255 0 0 255");
     update();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 10);
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, container)).y) == 10);
     CHECK(shown() == "0 255 0 255");
 
     // A wheel over the container does not wait. The container takes what it can of the scroll for the client, which no
@@ -4833,20 +4833,20 @@ TEST_CASE("a compositor hands the client the scrolls of a container whose offset
     CHECK(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
     CHECK(shown() == "0 255 0 255");
     update();
-    CHECK(handedTo(container).delta == px(0, 10));
+    CHECK(handedTo(container).delta == scrollPx(0, 10));
     CHECK_FALSE(handedTo(container).smooth);
-    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, 5));
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 20);
+    CHECK(handedTo(kPrLayoutNodeNone).delta == scrollPx(0, 5));
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, container)).y) == 20);
     host.now = 2000;
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
     update();
-    CHECK(handedTo(container).delta == px(0, 0));
-    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, 15));
+    CHECK(handedTo(container).delta == scrollPx(0, 0));
+    CHECK(handedTo(kPrLayoutNodeNone).delta == scrollPx(0, 15));
     CHECK(prLayoutCompositorScroll(compositor, 0, container, px(0, -5)) == px(0, -5));
     CHECK(prLayoutCompositorScroll(compositor, 0, kPrLayoutNodeNone, px(0, -20)) == px(0, -20));
     update();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 15);
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, container)).y) == 15);
 
     // A smooth scroll of the container that runs as it becomes dependent hands the client the rest of it, which the
     // client goes on with smoothly.
@@ -4858,9 +4858,9 @@ TEST_CASE("a compositor hands the client the scrolls of a container whose offset
     host.now = 3020;
     prLayoutCompositorFrame(compositor);
     update();
-    PrLayoutVec glided = handedTo(container).delta;
-    CHECK(glided.y < PrLayoutUnit{});
-    CHECK(glided.y > px(0, -15).y);
+    PrLayoutScrollVec glided = handedTo(container).delta;
+    CHECK(glided.y < 0);
+    CHECK(glided.y > scrollPx(0, -15).y);
     prLayoutTreeSetDependentScrolls(f.tree, &container, 1);
     update();
     // The frame that hands the rest over asks the host for another, whose update takes it.
@@ -4871,7 +4871,7 @@ TEST_CASE("a compositor hands the client the scrolls of a container whose offset
     CHECK(host.wanted > wanted);
     update();
     CHECK(handedTo(container).smooth);
-    CHECK(glided + handedTo(container).delta == px(0, -15));
+    CHECK(glided + handedTo(container).delta == scrollPx(0, -15));
     host.now = 4000;
     prLayoutCompositorFrame(compositor);
     CHECK_FALSE(prLayoutCompositorHasScrolls(compositor, &kPresented, 1));
@@ -4888,14 +4888,14 @@ TEST_CASE("a compositor hands the client the scrolls of a container whose offset
     prLayoutSceneRelease(scene);
     CHECK(shown() == "0 255 0 255");
     update();
-    CHECK(handedTo(container).delta == px(0, 10));
+    CHECK(handedTo(container).delta == scrollPx(0, 10));
     CHECK_FALSE(handedTo(container).smooth);
 
     // Movement that waits for the client keeps within a range that shrinks before the client takes it, and a later
     // scroll goes on from the container's end, chaining all of itself past it.
     prLayoutTreeSetDependentScrolls(f.tree, &container, 1);
     update();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, container).y) == 10);
+    CHECK(float(prLayoutScrollVecToPx(prLayoutNodeScroll(f.tree, container)).y) == 10);
     CHECK(prLayoutCompositorScroll(compositor, 0, container, px(0, 10)) == px(0, 10));
     PrLayoutBoxStyle shorter = block(15);
     prLayoutNodeSetStyle(f.tree, prLayoutNodeLastChild(f.tree, container), f.style(shorter));
@@ -4907,11 +4907,11 @@ TEST_CASE("a compositor hands the client the scrolls of a container whose offset
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 4), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
     update();
-    CHECK(handedTo(container).delta == px(0, 0));
-    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, 4));
+    CHECK(handedTo(container).delta == scrollPx(0, 0));
+    CHECK(handedTo(kPrLayoutNodeNone).delta == scrollPx(0, 4));
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, container, &info));
-    CHECK(prLayoutUnitToPx(info.offset.y) == 5);
+    CHECK(float(prLayoutScrollVecToPx(info.offset).y) == 5);
 
     // A dependent viewport takes what its containers pass on for the client, and the compositor moves the containers.
     PrLayoutNode viewport = kPrLayoutNodeNone;
@@ -4923,8 +4923,8 @@ TEST_CASE("a compositor hands the client the scrolls of a container whose offset
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, -10), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
     update();
-    CHECK(handedTo(container).delta == px(0, -5));
-    CHECK(handedTo(kPrLayoutNodeNone).delta == px(0, -4));
+    CHECK(handedTo(container).delta == scrollPx(0, -5));
+    CHECK(handedTo(kPrLayoutNodeNone).delta == scrollPx(0, -4));
     prLayoutCompositorDestroy(compositor);
 }
 
@@ -4957,7 +4957,7 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, record, &taken);
     REQUIRE(taken.count() == 1);
     CHECK(taken[0].node == s);
-    CHECK(prLayoutUnitToPx(taken[0].delta.y) == 10);
+    CHECK(float(prLayoutScrollVecToPx(taken[0].delta).y) == 10);
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 15), px(0, 30), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
     taken.clear();
@@ -4965,6 +4965,188 @@ TEST_CASE("a scroll container whose overscroll behavior contains a scroll keeps 
     REQUIRE(taken.count() == 1);
     CHECK(taken[0].node == kPrLayoutNodeNone);
     prLayoutCompositorDestroy(compositor);
+}
+
+// A window of a longer content (prLayoutNodeSetVirtualScroll): a container 40px tall, whose four blocks of 20px, red,
+// green, blue and white, stand for a content 100M px long, which no unit reaches across, laid out from 50M px in.
+struct Window {
+    static constexpr double kLong = 100'000'000;
+    static constexpr double kBase = 50'000'000;
+    Fixture f;
+    PrLayoutNode s = kPrLayoutNodeNone;
+    PrLayoutNode blocks[4] = {};
+
+    Window(float width = 20, float height = 40) {
+        PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+        PrLayoutBoxStyle scroller = block(height);
+        scroller.width = prLayoutLengthPx(width);
+        scroller.overflowY = PrLayoutOverflow_Scroll;
+        s = f.element(root, scroller);
+        const PrColor colors[] = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}, {1, 1, 1, 1}};
+        for (uint32_t i = 0; i < 4; ++i) {
+            PrLayoutDecorationStyle fill = background(colors[i]);
+            blocks[i] = f.element(s, block(20), &fill);
+        }
+        place(kBase);
+        f.layout(px(width, height));
+    }
+
+    // Lays out the blocks from `base` px into the longer content.
+    void place(double base) {
+        prLayoutNodeSetVirtualScroll(f.tree, s, PrLayoutVirtualScroll{
+            .axes = PrLayoutScrollFlag_Y,
+            .end = at(kLong),
+            .base = at(base),
+        });
+    }
+
+    static PrLayoutScrollVec at(double y) {
+        return prLayoutScrollVecFromPx(PrDVec2{0, y});
+    }
+
+    PrLayoutScrollInfo info() {
+        PrLayoutScrollInfo out{};
+        REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &out));
+        return out;
+    }
+};
+
+TEST_CASE("a window of a longer content scrolls over all of it, and what it lays out moves by the offset less its base") {
+    Window w;
+    PrLayoutScrollInfo info = w.info();
+    CHECK(info.range.top == 0);
+    CHECK(info.range.bottom == Window::at(Window::kLong - 40).y);
+    CHECK(info.offset == PrLayoutScrollVec{});
+
+    // An offset in the window shows what is laid out there.
+    prLayoutNodeSetScroll(w.f.tree, w.s, Window::at(Window::kBase + 20));
+    CHECK(prLayoutNodeScroll(w.f.tree, w.s) == Window::at(Window::kBase + 20));
+    CHECK(w.info().offset == Window::at(Window::kBase + 20));
+    CHECK(w.f.bounds(w.blocks[1]).top == 0);
+    CHECK(pixel(render(w.f.tree, 20, 40), 20, 10, 10) == "0 255 0 255");
+
+    // A new base leaves the offset as it is, and moves what is laid out under it.
+    w.place(Window::kBase + 20);
+    w.f.layout(px(20, 40));
+    CHECK(prLayoutNodeScroll(w.f.tree, w.s) == Window::at(Window::kBase + 20));
+    CHECK(w.f.bounds(w.blocks[0]).top == 0);
+    CHECK(pixel(render(w.f.tree, 20, 40), 20, 10, 10) == "255 0 0 255");
+
+    // Past what is laid out, the offset holds, and the container shows the end of what it lays out.
+    prLayoutNodeSetScroll(w.f.tree, w.s, Window::at(Window::kBase + 1000));
+    CHECK(w.info().offset == Window::at(Window::kBase + 1000));
+    CHECK(w.f.bounds(w.blocks[2]).top == 0);
+    Array<uint8_t> past = render(w.f.tree, 20, 40);
+    CHECK(pixel(past, 20, 10, 10) == "0 0 255 255");
+    CHECK(pixel(past, 20, 10, 30) == "255 255 255 255");
+
+    // The tree gives a scene the offset in the longer content, and a scene played at an offset shows the window there.
+    const PrLayoutScene* scene = prLayoutTreeScene(w.f.tree);
+    Array<PrLayoutSceneScroll> scrolls = treeScrolls(w.f.tree, scene);
+    REQUIRE(scrolls.count() == 2);
+    CHECK(scrolls[1].offset == Window::at(Window::kBase + 1000));
+    PrLayoutSceneScroll offset{w.s, Window::at(Window::kBase + 30)};
+    PrLayoutScenePlayOptions options = prLayoutScenePlayOptionsDefault();
+    options.scrolls = &offset;
+    options.scrollCount = 1;
+    PrDrawList* list = prDrawListCreate();
+    prLayoutScenePlay(scene, list, &options);
+    Array<uint8_t> played(20 * 40 * 4);
+    PrDrawRenderer* renderer = prDrawCpuCreate(harnessMemoryDevice(), nullptr);
+    PrPixels into{played.data(), size_t(20) * 4, {20, 40}};
+    REQUIRE(prDrawRendererRenderPixels(renderer, list, into, PrPixelFormat_Rgba8) == PrStatus_Ok);
+    prDrawRendererDestroy(renderer);
+    prDrawListRelease(list);
+    prLayoutSceneRelease(scene);
+    CHECK(pixel(played, 20, 10, 5) == "255 0 0 255");
+    CHECK(pixel(played, 20, 10, 15) == "0 255 0 255");
+    CHECK(verified(w.f.tree));
+
+    // As the whole content again, the container scrolls over what it lays out.
+    prLayoutNodeSetVirtualScroll(w.f.tree, w.s, PrLayoutVirtualScroll{});
+    info = w.info();
+    CHECK(info.range.bottom == Window::at(40).y);
+    CHECK(info.offset == Window::at(40));
+    CHECK(verified(w.f.tree));
+}
+
+TEST_CASE("a change to the longer content makes a new scene, and records nothing") {
+    Window w;
+    const PrLayoutScene* before = prLayoutTreeScene(w.f.tree);
+    w.place(Window::kBase);
+    const PrLayoutScene* same = prLayoutTreeScene(w.f.tree);
+    CHECK(same == before);
+    prLayoutSceneRelease(same);
+    w.place(Window::kBase + 20);
+    const PrLayoutScene* after = prLayoutTreeScene(w.f.tree);
+    CHECK(after != before);
+    CHECK(prLayoutTreeStats(w.f.tree).layersRecorded == 0);
+    prLayoutSceneRelease(after);
+    prLayoutSceneRelease(before);
+    CHECK(verified(w.f.tree));
+}
+
+TEST_CASE("a window's scrollbar places its thumb over the longer content") {
+    Window w(100, 100);
+    prLayoutNodeSetScroll(w.f.tree, w.s, Window::at((Window::kLong - 100) / 2));
+    render(w.f.tree, 100, 100);
+    // The overlay's thumb is as short as a thumb gets, and halfway along its track.
+    PrLayoutScrollbarHit hit{};
+    REQUIRE(prLayoutNodeScrollbarHit(w.f.tree, w.s, px(96, 50), &hit));
+    CHECK(hit.part == PrLayoutScrollbarPart_Thumb);
+    CHECK(hit.thumbCenter == doctest::Approx(50).epsilon(0.02));
+    CHECK(hit.perPx > 1'000'000);
+}
+
+TEST_CASE("the compositor scrolls a window past what it lays out, and gives its client the movement in the longer content") {
+    Window w;
+    prLayoutNodeSetScroll(w.f.tree, w.s, Window::at(Window::kBase));
+    Host host;
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    const PrLayoutScene* scene = prLayoutTreeScene(w.f.tree);
+    commitTree(compositor, w.f.tree, scene, 0, 0);
+    prLayoutSceneRelease(scene);
+    // What is laid out reaches 40px past the base. The compositor goes on past it, over the longer content.
+    for (uint32_t i = 0; i < 3; ++i) {
+        CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 30), PrLayoutWheelPhase_Unknown, false,
+            prClockNow(&host.clock)));
+    }
+    Array<PrLayoutScroll> taken;
+    PrLayoutScrollFn record = [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
+        static_cast<Array<PrLayoutScroll>*>(context)->push(*scroll);
+    };
+    prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, record, &taken);
+    REQUIRE(taken.count() == 1);
+    CHECK(taken[0].node == w.s);
+    CHECK(taken[0].delta == Window::at(90));
+    prLayoutCompositorDestroy(compositor);
+}
+
+TEST_CASE("scroll anchoring passes over a window, and an erased window leaves nothing behind") {
+    // The window is at the start of the longer content, where anchoring could move it.
+    Window w;
+    w.place(0);
+    prLayoutNodeSetScroll(w.f.tree, w.s, Window::at(20));
+    w.f.layout(px(20, 40));
+    prLayoutNodeSetStyle(w.f.tree, w.blocks[0], w.f.style(block(30)));
+    w.f.layout(px(20, 40));
+    CHECK(prLayoutNodeScroll(w.f.tree, w.s) == Window::at(20));
+    CHECK(w.f.bounds(w.blocks[1]).top == 10);
+    PrLayoutScrollAdjustment adjustment{};
+    CHECK(prLayoutTreeTakeScrollAdjustments(w.f.tree, &adjustment, 1) == 0);
+
+    prLayoutTreeErase(w.f.tree, w.s);
+    PrLayoutBoxStyle scroller = block(40);
+    scroller.overflowY = PrLayoutOverflow_Scroll;
+    PrLayoutNode again = w.f.element(prLayoutTreeRoot(w.f.tree), scroller);
+    w.f.element(again, block(60));
+    w.f.layout(px(20, 40));
+    PrLayoutScrollInfo info{};
+    REQUIRE(prLayoutNodeScrollInfo(w.f.tree, again, &info));
+    CHECK(info.range.bottom == Window::at(20).y);
+    CHECK(prLayoutNodeScroll(w.f.tree, again) == PrLayoutScrollVec{});
+    CHECK(verified(w.f.tree));
 }
 
 TEST_CASE("overscroll behavior applies along each scrollable axis of a scroll container, whether or not a user scrolls it") {
@@ -4993,8 +5175,8 @@ TEST_CASE("overscroll behavior applies along each scrollable axis of a scroll co
     REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &info));
     CHECK(info.chainAxes == PrLayoutScrollFlag_Y);
     CHECK(prLayoutUnitToPx(info.content.bottom) == 30);
-    CHECK(info.range.top.raw == 0);
-    CHECK(info.range.bottom.raw == 0);
+    CHECK(info.range.top == 0);
+    CHECK(info.range.bottom == 0);
 }
 
 TEST_CASE("a scroll container keeps room for its scrollbars between its borders and its padding, as wide as set") {
@@ -5142,7 +5324,7 @@ TEST_CASE("the viewport keeps room for the scrollbars of the root's overflow, an
     CHECK(prLayoutVecToPx(info.extent) == PrVec2{200, 100});
     CHECK(prLayoutVecToPx(info.portExtent) == PrVec2{185, 100});
     CHECK(info.scrollbars == PrLayoutScrollFlag_Y);
-    CHECK(prLayoutUnitToPx(info.range.bottom) == 900);
+    CHECK(prLayoutScrollRangeToPx(info.range).bottom == 900);
     CHECK(width(prLayoutNodeBounds(f.tree, root, PrLayoutCoordinates_Layout)) == 185);
     CHECK(verified(f.tree));
     // A viewport that shows no scrollbars lays the root out in all of it.
@@ -5225,8 +5407,8 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     };
     uint32_t applied = prLayoutCompositorTakeScrolls(compositor, &kPresented, 1, apply, &taken);
     CHECK(taken.count == 2);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, s).y) == 10.0f);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, kPrLayoutNodeNone).y) == 5.0f);
+    CHECK(scrollOf(f.tree, s).y == 10.0f);
+    CHECK(scrollOf(f.tree, kPrLayoutNodeNone).y == 5.0f);
 
     // A commit after the client applied them gives the client's offsets, which are the same.
     commit(applied);
@@ -5236,7 +5418,7 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
 
     // The client's own scroll shows with its next commit, of the same scene: the container is back at the top. It is a
     // change of what the commit shows, and no scroll of the compositor's.
-    prLayoutNodeSetScroll(f.tree, s, px(0, 0));
+    prLayoutNodeSetScroll(f.tree, s, scrollPx(0, 0));
     uint32_t commits = prLayoutCompositorStats(compositor).commits;
     commit(applied);
     prLayoutCompositorFrame(compositor);
@@ -5262,7 +5444,7 @@ TEST_CASE("content far down a document paints, places and hits as it does at the
             f.text(content, "Ag");
             f.element(root, block(40));
             f.layout(px(40, 40));
-            prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, spacer));
+            prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, spacer));
         }
     };
     Page top(0);
@@ -5325,21 +5507,21 @@ TEST_CASE("a compositor shows an embedded scene in its slot, and scrolls into it
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 8), px(0, 4), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
     struct Taken {
-        PrLayoutVec outer;
-        PrLayoutVec inner;
+        PrLayoutScrollVec outer;
+        PrLayoutScrollVec inner;
     } taken{};
     // Each client takes the offsets of its own contents.
     const uint64_t both[] = {0, 7};
     prLayoutCompositorTakeScrolls(compositor, &both[1], 1, [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         static_cast<Taken*>(context)->inner = scroll->delta;
     }, &taken);
-    CHECK(taken.inner == px(0, 10));
-    CHECK(taken.outer == px(0, 0));
+    CHECK(taken.inner == scrollPx(0, 10));
+    CHECK(taken.outer == scrollPx(0, 0));
     prLayoutCompositorTakeScrolls(compositor, both, 2, [](void* PR_NULLABLE context, const PrLayoutScroll* scroll) {
         Taken* t = static_cast<Taken*>(context);
         (scroll->embed == 7 ? t->inner : t->outer) = scroll->delta;
     }, &taken);
-    CHECK(taken.outer == px(0, 4));
+    CHECK(taken.outer == scrollPx(0, 4));
 
     // A slot whose content is dropped shows nothing.
     removeContent(compositor, 7);
@@ -5592,7 +5774,7 @@ TEST_CASE("positioned boxes after the first that share a scroll container are hi
     PrLayoutNode inner = f.element(positioned, spanStyle);
     f.layout(px(400, 300));
     render(f.tree, 400, 300);
-    prLayoutNodeSetScroll(f.tree, view, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(120)});
+    prLayoutNodeSetScroll(f.tree, view, scrollPx(0, 120));
     render(f.tree, 400, 300);
     CHECK(f.hit(PrVec2{100, 90}) == positioned);
     CHECK(f.hit(PrVec2{250, 90}) == inner);
@@ -5787,14 +5969,14 @@ TEST_CASE("a scroll offset plays rounded to whole target pixels, and records not
     f.layout(px(10, 20));
     render(f.tree, 10, 20);
     // 2.5 rounds to 3, so the red box covers the pixels above 7 whole.
-    prLayoutNodeSetScroll(f.tree, s, px(0, 2.5f));
+    prLayoutNodeSetScroll(f.tree, s, scrollPx(0, 2.5f));
     Array<uint8_t> pixels = render(f.tree, 10, 20);
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
     CHECK(pixel(pixels, 10, 5, 6) == "255 0 0 255");
     CHECK(pixel(pixels, 10, 5, 7) == "0 255 0 255");
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(f.tree, s, &info));
-    CHECK(info.offset == px(0, 2.5f));
+    CHECK(info.offset == scrollPx(0, 2.5f));
 }
 
 TEST_CASE("replaced content fills its content box's snapped edges") {
@@ -5875,7 +6057,7 @@ TEST_CASE("scrollbars that show while active show as their container scrolls, li
     PrLayoutScrollbarActivity* activity = prLayoutScrollbarActivityCreate();
     prLayoutScrollbarActivitySetWhileActive(activity, true);
     PrLayoutNode node = 7;
-    PrLayoutSceneScroll scroll{node, px(0, 0)};
+    PrLayoutSceneScroll scroll{node, scrollPx(0, 0)};
     float rest = 0;
     PrClockTime next{};
     PrLayoutScrollbarState state{};
@@ -5884,7 +6066,7 @@ TEST_CASE("scrollbars that show while active show as their container scrolls, li
     CHECK(prLayoutScrollbarActivityStates(activity, manualTime(0), &state, 1, &rest, &next) == 0);
     CHECK(rest == 0);
     CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node, manualTime(0)));
-    scroll.offset = px(0, 10);
+    scroll.offset = scrollPx(0, 10);
     prLayoutScrollbarActivityNoteScrolls(activity, &scroll, 1, manualTime(1000));
     REQUIRE(prLayoutScrollbarActivityStates(activity, manualTime(1000), &state, 1, &rest, &next) == 1);
     CHECK(state.opacity == 1);

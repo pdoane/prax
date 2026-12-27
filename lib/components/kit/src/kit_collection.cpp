@@ -788,8 +788,8 @@ PrLayoutNode listView(PrKit& kit, PrLayoutNode parent, PrUiKey key, uint32_t cou
     uint32_t rowCount = (count + tiles - 1) / tiles;
     float total = rowHeight * float(rowCount);
     float maxOffset = total > port ? total - port : 0;
-    PrLayoutVec scroll = prLayoutNodeScroll(tree, view);
-    float offset = prLayoutUnitToPx(scroll.y);
+    PrLayoutScrollVec scroll = prLayoutNodeScroll(tree, view);
+    float offset = float(prLayoutScrollVecToPx(scroll).y);
     offset = offset < 0 ? 0 : offset > maxOffset ? maxOffset : offset;
 
     v.tiles = tiles;
@@ -816,7 +816,8 @@ PrLayoutNode listView(PrKit& kit, PrLayoutNode parent, PrUiKey key, uint32_t cou
             float to = revealOffset(offset, port, rowHeight, tiles, v.selection->lead);
             if (to != offset) {
                 offset = to;
-                prLayoutNodeSetScroll(tree, view, PrLayoutVec{scroll.x, prLayoutUnitFromPx(offset)});
+                PrLayoutScrollVec lead = prLayoutScrollVecFromPx(PrDVec2{0, double(offset)});
+                prLayoutNodeSetScroll(tree, view, PrLayoutScrollVec{scroll.x, lead.y});
             }
         }
     }
@@ -959,12 +960,13 @@ bool prKitListReveal(PrKit* kit, PrLayoutNode view, uint32_t index) {
     PrVec2 port{};
     if (!prUiScrollport(kit->ui, view, PrUiAxisFlag_Y, &port))
         return false;
-    PrLayoutVec scroll = prLayoutNodeScroll(kit->tree, view);
-    float offset = prLayoutUnitToPx(scroll.y);
+    PrLayoutScrollVec scroll = prLayoutNodeScroll(kit->tree, view);
+    float offset = prLayoutScrollVecToPxFloat(scroll).y;
     float to = revealOffset(offset, port.y, v->rowHeight, v->tiles, index);
     if (to == offset)
         return true;
-    prLayoutNodeSetScroll(kit->tree, view, PrLayoutVec{scroll.x, prLayoutUnitFromPx(to)});
+    PrLayoutScrollVec lead = prLayoutScrollVecFromPx(PrDVec2{0, double(to)});
+    prLayoutNodeSetScroll(kit->tree, view, PrLayoutScrollVec{scroll.x, lead.y});
     prUiRequestRound(kit->ui, PrUiRoundTiming_ThisFrame);
     return true;
 }
@@ -1274,7 +1276,7 @@ PrLayoutNode prKitTable(PrKit* kit, PrLayoutNode parent, PrKitTable table, PrKit
     if (prUiExtent(ui, view, PrUiAxisFlag_X, &viewExtent) && prUiScrollport(ui, view, PrUiAxisFlag_X, &portExtent))
         prLayoutTreeFrameSetStyle(tree, header,
             kitStyle(k, HeaderPortBox{.gutter = viewExtent.x - portExtent.x}, KitFixed{}));
-    prLayoutNodeSetScroll(tree, header, PrLayoutVec{prLayoutNodeScroll(tree, view).x, prLayoutUnitFromPx(0)});
+    prLayoutNodeSetScroll(tree, header, PrLayoutScrollVec{prLayoutNodeScroll(tree, view).x, 0});
     kitProvide<View>(k, frame, KitContext_View) = v;
     kitDeclare(k, frame, PrSemanticRole_Table);
     return frame;

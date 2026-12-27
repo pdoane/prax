@@ -475,7 +475,7 @@ TEST_CASE("a text area scrolls to keep the caret in view") {
     e.f.frame();
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(e.f.tree, e.node, &info));
-    CHECK(info.offset.y.raw > 0);
+    CHECK(info.offset.y > 0);
     PrLayoutRect caret{};
     REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), e.selection().caret, PrTextAffinity_Downstream,
         PrLayoutCoordinates_Viewport, &caret));
@@ -494,7 +494,7 @@ TEST_CASE("a text field scrolls along its line to keep the caret in view, and ba
     PrLayoutNode value = prLayoutNodeFirstChild(e.f.tree, e.node);
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(e.f.tree, value, &info));
-    CHECK(info.offset.x.raw > 0);
+    CHECK(info.offset.x > 0);
     PrLayoutRect caret{};
     REQUIRE(prLayoutNodeTextCaret(e.f.tree, e.textNode(), e.selection().caret, PrTextAffinity_Downstream,
         PrLayoutCoordinates_Viewport, &caret));
@@ -503,7 +503,7 @@ TEST_CASE("a text field scrolls along its line to keep the caret in view, and ba
     e.f.frame();
     e.f.frame();
     REQUIRE(prLayoutNodeScrollInfo(e.f.tree, value, &info));
-    CHECK(info.offset.x.raw == 0);
+    CHECK(info.offset.x == 0);
 }
 
 TEST_CASE("a caller that keeps its old text rejects an edit") {

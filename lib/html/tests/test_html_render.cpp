@@ -2959,7 +2959,7 @@ TEST_CASE("the body's overflow is the viewport's when the root's is visible") {
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(prCssPresentationTree(page.presentation), kPrLayoutNodeNone, &info));
     CHECK(info.userAxes == 0);
-    CHECK(prLayoutUnitToPx(info.range.bottom) > 0.0f);
+    CHECK(prLayoutScrollRangeToPx(info.range).bottom > 0.0f);
     Page scrolling("<html style='overflow: scroll'><body id=b style='overflow: hidden'></body></html>");
     CHECK(scrolling.box("b").overflowY == PrLayoutOverflow_Hidden);
 }
@@ -6052,7 +6052,7 @@ TEST_CASE("geometry reads lay out what changed, and a scroll's events fire at th
     PrCssScrollToOptions to{.hasTop = true, .top = 50};
     prHtmlWindowScroll(window, &to);
     CHECK(prHtmlWindowScrollY(window) == 50.0);
-    prCssPresentationSetScroll(presentation, kPrLayoutNodeNone, prLayoutVecFromPx(PrVec2{0, 100}));
+    prCssPresentationSetScroll(presentation, kPrLayoutNodeNone, prLayoutScrollVecFromPx(PrDVec2{0, 100}));
     CHECK(prHtmlWindowScrollY(window) == 100.0);
     CHECK(prCssElementScrollTop(root) == 100.0);
     CHECK(prCssElementGetBoundingClientRect(byId("a")).y == -92.0);

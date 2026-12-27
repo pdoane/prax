@@ -621,7 +621,7 @@ TEST_CASE("a spinner scrolled out of view requests no frames, and requests them 
     f.frame();
     f.frame();
     CHECK(!prUiOutput(f.ui).wantsFrame);
-    prLayoutNodeSetScroll(f.tree, view, PrLayoutVec{prLayoutUnitFromPx(0), prLayoutUnitFromPx(400)});
+    prLayoutNodeSetScroll(f.tree, view, prLayoutScrollVecFromPx(PrDVec2{0, 400}));
     f.frame();
     CHECK(prUiOutput(f.ui).wantsFrame);
     CHECK(kitVerified(f.tree));

@@ -60,6 +60,14 @@ PrLayoutUnit units(double value) {
     return prLayoutUnitFromPxDouble(value);
 }
 
+// A scroll offset's component in pixels, and pixels as one.
+double px(int64_t raw) {
+    return double(raw) / double(kPrLayoutUnitsPerPx);
+}
+int64_t scrollUnits(double value) {
+    return prLayoutScrollVecFromPx(PrDVec2{value, 0}).x;
+}
+
 PrDomRect domRect(PrLayoutRect rect) {
     return PrDomRect{px(rect.left), px(rect.top), px(rect.right - rect.left), px(rect.bottom - rect.top)};
 }
@@ -150,11 +158,11 @@ void scrollElement(PrDomElement* element, const PrCssScrollToOptions* options, b
     PrLayoutScrollInfo info{};
     if (!prLayoutNodeScrollInfo(presentation->tree, node, &info) || !info.scrollContainer)
         return;
-    PrLayoutVec to = info.offset;
+    PrLayoutScrollVec to = info.offset;
     if (options->hasLeft)
-        to.x = by ? to.x + units(finiteOr0(options->left)) : units(finiteOr0(options->left));
+        to.x = by ? to.x + scrollUnits(finiteOr0(options->left)) : scrollUnits(finiteOr0(options->left));
     if (options->hasTop)
-        to.y = by ? to.y + units(finiteOr0(options->top)) : units(finiteOr0(options->top));
+        to.y = by ? to.y + scrollUnits(finiteOr0(options->top)) : scrollUnits(finiteOr0(options->top));
     cssPresentationScrollTo(presentation, node, to,
         cssPresentationScrollsSmoothly(presentation, node, options->behavior));
 }
@@ -209,8 +217,8 @@ double alignedScroll(PrCssScrollLogicalPosition position, double start, double e
 struct PlannedScroll {
     PrCssPresentation* presentation;
     PrLayoutNode node;
-    PrLayoutVec from;
-    PrLayoutVec to;
+    PrLayoutScrollVec from;
+    PrLayoutScrollVec to;
 };
 
 template <typename Target>
@@ -267,7 +275,7 @@ bool scrollAround(PrCssPresentation* presentation, PrDomElement* subject, Target
         PrCssScrollLogicalPosition yPosition = vertical ? options->inlinePosition : options->block;
         double dx = along(xPosition, backwardX, rect.x, rect.x + rect.width, px(port.left), px(port.right));
         double dy = along(yPosition, backwardY, rect.y, rect.y + rect.height, px(port.top), px(port.bottom));
-        PrLayoutVec to = info.offset + PrLayoutVec{units(dx), units(dy)};
+        PrLayoutScrollVec to = info.offset + PrLayoutScrollVec{scrollUnits(dx), scrollUnits(dy)};
         // A smooth scroll is tried at once, so that the scrolls around it are worked out from where it ends, and starts
         // once they are.
         if (cssPresentationScrollsSmoothly(presentation, node, options->behavior))
@@ -503,15 +511,15 @@ PrLayoutVec cssViewViewportPort(PrDomDocument* document) {
     return info.portExtent;
 }
 
-PrLayoutVec cssViewViewportScroll(PrDomDocument* document) {
+PrLayoutScrollVec cssViewViewportScroll(PrDomDocument* document) {
     PrCssPresentation* presentation = presentationFor(document);
     PrLayoutScrollInfo info{};
     if (presentation == nullptr || !prLayoutNodeScrollInfo(presentation->tree, kPrLayoutNodeNone, &info))
-        return PrLayoutVec{};
+        return PrLayoutScrollVec{};
     return info.offset;
 }
 
-void cssViewScrollViewport(PrDomDocument* document, PrLayoutVec offset, PrCssScrollBehavior behavior) {
+void cssViewScrollViewport(PrDomDocument* document, PrLayoutScrollVec offset, PrCssScrollBehavior behavior) {
     if (PrCssPresentation* presentation = presentationFor(document)) {
         bool smooth = cssPresentationScrollsSmoothly(presentation, kPrLayoutNodeNone, behavior);
         cssPresentationScrollTo(presentation, kPrLayoutNodeNone, offset, smooth);
@@ -519,7 +527,7 @@ void cssViewScrollViewport(PrDomDocument* document, PrLayoutVec offset, PrCssScr
 }
 
 void cssViewScrollViewportBy(PrDomDocument* document, PrLayoutVec delta, PrCssScrollBehavior behavior) {
-    cssViewScrollViewport(document, cssViewViewportScroll(document) + delta, behavior);
+    cssViewScrollViewport(document, cssViewViewportScroll(document) + prLayoutScrollVecFromVec(delta), behavior);
 }
 
 bool cssViewIsRendered(PrDomElement* element) {

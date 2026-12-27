@@ -38,14 +38,14 @@ struct Boxes {
                         box.taker ? PrLayoutScrollLinkKind_Taker : PrLayoutScrollLinkKind_Container),
                     .userAxes = box.userAxes,
                     .chainAxes = box.chainAxes,
-                    .offset = prLayoutVecFromPx(box.offset),
-                    .range = prLayoutRectFromPx(PrRect{0, 0, box.extent.x, box.extent.y}),
+                    .offset = prLayoutScrollVecFromVec(prLayoutVecFromPx(box.offset)),
+                    .range = prLayoutScrollRangeFromRect(prLayoutRectFromPx(PrRect{0, 0, box.extent.x, box.extent.y})),
                     .port = prLayoutVecFromPx(PrVec2{100, 100}),
                 };
                 return true;
             },
-            .move = [](void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec offset) {
-                static_cast<Boxes*>(context)->boxes[link.node].offset = prLayoutVecToPx(offset);
+            .move = [](void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutScrollVec offset) {
+                static_cast<Boxes*>(context)->boxes[link.node].offset = prLayoutScrollVecToPxFloat(offset);
             },
             .take = [](void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayoutVec delta) {
                 Box& box = static_cast<Boxes*>(context)->boxes[link.node];
@@ -65,6 +65,10 @@ constexpr PrLayoutScrollLink kChain[] = {{.node = 0}, {.node = 1}, {.node = 2}};
 
 PrLayoutVec px(float x, float y) {
     return prLayoutVecFromPx(PrVec2{x, y});
+}
+
+PrLayoutScrollVec scrollPx(float x, float y) {
+    return prLayoutScrollVecFromVec(px(x, y));
 }
 
 } // namespace
@@ -147,20 +151,54 @@ TEST_CASE("smooth scrolls add up from their targets and step to them, and an ins
     b.boxes[0].extent = PrVec2{0, 1000};
     prLayoutScrollerScrollBy(b.scroller, kChain, 1, px(0, 40), PrLayoutScrollerFlag_Smooth, manualTime(0));
     prLayoutScrollerScrollBy(b.scroller, kChain, 1, px(0, 40), PrLayoutScrollerFlag_Smooth, manualTime(10));
-    PrLayoutVec target{};
+    PrLayoutScrollVec target{};
     CHECK(prLayoutScrollerTarget(b.scroller, kChain[0], &target));
-    CHECK(prLayoutUnitToPx(target.y) == 80);
+    CHECK(prLayoutScrollVecToPx(target).y == 80);
     CHECK(b.boxes[0].offset.y == 0);
     uint32_t arrivals = 0;
     auto arrived = [](void* PR_NULLABLE context, PrLayoutScrollLink) { ++*static_cast<uint32_t*>(context); };
     CHECK_FALSE(prLayoutScrollerStep(b.scroller, manualTime(10 + kPrLayoutSmoothScrollMaxTime), arrived, &arrivals));
     CHECK(b.boxes[0].offset.y == 80);
     CHECK(arrivals == 1);
-    prLayoutScrollerScrollTo(b.scroller, kChain[0], px(0, 500), true, manualTime(0));
+    prLayoutScrollerScrollTo(b.scroller, kChain[0], scrollPx(0, 500), true, manualTime(0));
     CHECK(prLayoutScrollerScrolls(b.scroller, kChain[0]));
-    prLayoutScrollerScrollTo(b.scroller, kChain[0], px(0, 10), false, manualTime(0));
+    prLayoutScrollerScrollTo(b.scroller, kChain[0], scrollPx(0, 10), false, manualTime(0));
     CHECK_FALSE(prLayoutScrollerRunning(b.scroller));
     CHECK(b.boxes[0].offset.y == 10);
+}
+
+TEST_CASE("a smooth scroll goes on from where the container is, so that what else moves it moves the target too") {
+    Boxes b;
+    b.boxes[0].extent = PrVec2{0, 1000};
+    prLayoutScrollerScrollTo(b.scroller, kChain[0], scrollPx(0, 400), true, manualTime(0));
+    prLayoutScrollerStep(b.scroller, manualTime(100), nullptr, nullptr);
+    float stepped = b.boxes[0].offset.y;
+    CHECK(stepped > 0);
+    CHECK(stepped < 400);
+    // Scroll anchoring moves the container 30 px down, as content grows above what it shows.
+    b.boxes[0].offset.y = stepped + 30;
+    CHECK_FALSE(prLayoutScrollerStep(b.scroller, manualTime(kPrLayoutSmoothScrollMaxTime), nullptr, nullptr));
+    CHECK(b.boxes[0].offset.y == 430);
+}
+
+TEST_CASE("a smooth scroll to an edge of the range keeps to it as the range changes") {
+    Boxes b;
+    b.boxes[0].extent = PrVec2{0, 1000};
+    PrLayoutUnit line = prLayoutUnitFromPx(40);
+    PrLayoutScrollerFlags smooth = PrLayoutScrollerFlag_Smooth;
+    CHECK(prLayoutScrollerKey(b.scroller, kChain, 1, PrLayoutScrollKey_End, PrVec2{0, 1}, line, smooth, manualTime(0)));
+    prLayoutScrollerStep(b.scroller, manualTime(100), nullptr, nullptr);
+    // The content grows as the container scrolls, as a virtual list learns the sizes of its items.
+    b.boxes[0].extent.y = 1600;
+    prLayoutScrollerStep(b.scroller, manualTime(200), nullptr, nullptr);
+    b.boxes[0].extent.y = 1800;
+    CHECK_FALSE(prLayoutScrollerStep(b.scroller, manualTime(kPrLayoutSmoothScrollMaxTime), nullptr, nullptr));
+    CHECK(b.boxes[0].offset.y == 1800);
+    // A scroll that ends short of the edge keeps its place.
+    prLayoutScrollerScrollTo(b.scroller, kChain[0], scrollPx(0, 1000), true, manualTime(0));
+    b.boxes[0].extent.y = 2400;
+    CHECK_FALSE(prLayoutScrollerStep(b.scroller, manualTime(kPrLayoutSmoothScrollMaxTime), nullptr, nullptr));
+    CHECK(b.boxes[0].offset.y == 1000);
 }
 
 TEST_CASE("a press on a scrollbar's track moves the thumb's center to it, and the drag goes on from there") {

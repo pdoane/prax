@@ -650,7 +650,7 @@ TEST_CASE("a fixed box no transform holds is placed in the viewport, and stays a
     // only what is not fixed.
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(s.f.tree, kPrLayoutNodeNone, &info));
-    prLayoutNodeSetScroll(s.f.tree, kPrLayoutNodeNone, px(0, 100));
+    prLayoutNodeSetScroll(s.f.tree, kPrLayoutNodeNone, scrollPx(0, 100));
     checkRect(s.f.bounds(fixed), 10, 10, 30, 30);
     checkRect(s.f.bounds(abs), 50, -90, 70, -70);
     CHECK(s.f.hit(PrVec2{20, 20}) == fixed);
@@ -669,7 +669,7 @@ TEST_CASE("an absolutely positioned box in a scroll container held outside it es
     PrLayoutNode atStatic = s.add(container, square());
     s.add(container, block(100));
     s.layout();
-    prLayoutNodeSetScroll(s.f.tree, container, px(0, 30));
+    prLayoutNodeSetScroll(s.f.tree, container, scrollPx(0, 30));
     CHECK(s.left(placed) == 10);
     CHECK(s.top(placed) == 10);
     CHECK(s.left(atStatic) == 50);
@@ -965,7 +965,7 @@ TEST_CASE("a box out of flow escapes an opacity layer's clip and scrolling when 
     // Faded, and outside the container's clip. The colors are premultiplied.
     CHECK(pixel(before, 100, 70, 70) == "128 0 0 128");
     // A scroll of the container moves nothing of the box, and records nothing.
-    prLayoutNodeSetScroll(f.tree, container, px(0, 30));
+    prLayoutNodeSetScroll(f.tree, container, scrollPx(0, 30));
     Array<uint8_t> after = render(f.tree, 100, 100);
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
     CHECK(pixel(after, 100, 70, 70) == "128 0 0 128");
@@ -986,7 +986,7 @@ TEST_CASE("a fixed box in a fading body stays put as the document scrolls, and a
     f.layout(px(50, 50));
     CHECK(verified(f.tree));
     CHECK(pixel(render(f.tree, 50, 50), 50, 10, 10) == "128 0 0 128");
-    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 100));
+    prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 100));
     Array<uint8_t> scrolled = render(f.tree, 50, 50);
     CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
     CHECK(pixel(scrolled, 50, 10, 10) == "128 0 0 128");
@@ -1012,7 +1012,7 @@ TEST_CASE("a fixed box in an absolute box, both held outside a fading layer, pai
         CHECK(verified(f.tree));
         CHECK(pixel(render(f.tree, 100, 100), 100, 5, 5) == (ownLayer ? "64 0 0 64" : "128 0 0 128"));
         // A scroll of the document moves nothing of it, and records nothing.
-        prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, px(0, 10));
+        prLayoutNodeSetScroll(f.tree, kPrLayoutNodeNone, scrollPx(0, 10));
         Array<uint8_t> scrolled = render(f.tree, 100, 100);
         CHECK(prLayoutTreeStats(f.tree).layersRecorded == 0);
         CHECK(pixel(scrolled, 100, 5, 5) == (ownLayer ? "64 0 0 64" : "128 0 0 128"));

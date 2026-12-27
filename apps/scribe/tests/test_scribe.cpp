@@ -92,13 +92,13 @@ struct Editor {
         settle();
     }
 
-    // Returns the middle of the scrollbar's track, which runs along the port's right edge, or below it for vertical
-    // lines, 12 px across.
+    // Returns the middle of the port's scrollbar, which runs along its right edge, or along its bottom for vertical
+    // lines.
     PrVec2 trackMiddle() {
         PrRect box = portBox();
         if (options().writingMode != PrLayoutWritingMode_HorizontalTb)
-            return PrVec2{(box.left + box.right) / 2, box.bottom + 6};
-        return PrVec2{box.right + 6, (box.top + box.bottom) / 2};
+            return PrVec2{(box.left + box.right) / 2, box.bottom - 6};
+        return PrVec2{box.right - 6, (box.top + box.bottom) / 2};
     }
 
     PrTextEditorDocument* document() { return prTextEditorShown(s.editor); }
@@ -390,12 +390,18 @@ TEST_CASE("the View menu sets vertical lines, whose arrows, wheel and scrollbar 
         e.key(reversed ? PrAppKey_Right : PrAppKey_Left);
         CHECK(e.info().caret.line == 0);
 
-        // A wheel that turns one way moves through the document, since wrapped lines have nowhere to scroll along.
+        // A wheel across the port moves through the document, toward the side that the rows stack to. A wheel down it
+        // moves nothing, since wrapped lines have nowhere to scroll along, as a browser's vertical scroll container
+        // does.
         PrRect port = e.portBox();
         PrVec2 inside{(port.left + port.right) / 2, (port.top + port.bottom) / 2};
         e.f.move(inside);
         e.f.frame();
         e.f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = inside, .delta = PrVec2{0, 200}}});
+        e.settle();
+        CHECK(e.info().offset == 0);
+        PrVec2 across{reversed ? -200.0f : 200.0f, 0};
+        e.f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = inside, .delta = across}});
         e.settle();
         CHECK(e.info().offset == doctest::Approx(200.0));
 

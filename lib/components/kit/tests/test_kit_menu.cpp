@@ -231,14 +231,14 @@ TEST_CASE("a select's list longer than its room scrolls by the wheel, and its sc
     f.move(at);
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = at, .delta = PrVec2{0, 60}}});
     f.frame();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, list).y) == 60);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, list)).y == 60);
     // While the list shows, it holds the wheel: the page beside it does not scroll away from under it.
     PrRect pageBox = f.bounds(page);
     PrVec2 beside{pageBox.right - 10, pageBox.top + 10};
     f.move(beside);
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
     f.frame();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 0);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, page)).y == 0);
     // Once it closes, the same wheel scrolls the page.
     f.key(PrAppKey_Escape);
     f.frame();
@@ -246,7 +246,7 @@ TEST_CASE("a select's list longer than its room scrolls by the wheel, and its sc
     REQUIRE(menu == kPrLayoutNodeNone);
     f.push(PrAppEvent{.kind = PrAppEventKind_Scroll, .scroll = {.position = beside, .delta = PrVec2{0, 60}}});
     f.frame();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, page).y) == 60);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, page)).y == 60);
     CHECK(kitVerified(f.tree));
 }
 

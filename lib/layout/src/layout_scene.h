@@ -132,9 +132,16 @@ struct LayoutSceneContainer {
     uint32_t segment;               // the first of its layer's segments that holds its content
     uint32_t order;                 // its order among the layers and slots that its layer's recording names
     PrLayoutRect clip;
-    PrLayoutRect range;
+
+    // A scroll container's range of offsets, and the range of them over what it lays out. Along the axes `windowed`,
+    // its content is a window of a longer content, which `range` reaches over, whose origin is at `base` in the longer
+    // content (prLayoutNodeSetVirtualScroll). Along other axes, the ranges are the same and `base` is zero.
+    PrLayoutScrollRange range;
+    PrLayoutRect shown;
+    PrLayoutScrollVec base;
+    PrLayoutScrollFlags windowed;
+
     PrLayoutVec portExtent;
-    PrLayoutRect content;
     PrLayoutScrollFlags userAxes;
     PrLayoutScrollFlags chainAxes;
     LayoutContainerKind kind;       // no query names a box that only clips, or a sticky box
@@ -270,13 +277,15 @@ uint32_t layoutSceneSampleTracks(const LayoutScene* scene, const PrLayoutTrack* 
 // Returns the scroll container of the scene that presents `node`, or kPaintScrollNone.
 uint32_t layoutSceneNodeScroll(const LayoutScene* scene, PrLayoutNode node);
 
-// Sets `out`, indexed by the scene's containers, to the offset at which each container is played. A scroll container's
-// offset is taken from `scrolls` and clamped to its range, or is zero if `scrolls` gives none. If `pixelRatio` is not
-// zero, the offset is then rounded to whole target pixels at that ratio, half up. A sticky box's offset follows from
-// its scroll container's, and a box that only clips has none. The cost is proportional to the number of containers if
-// `scrolls` follows the scene's order, as a tree's offsets do (prLayoutSceneScrolls), and to their product otherwise.
+// Sets `out`, indexed by the scene's containers, to the offset at which each container is played, and `positions`, if
+// given, to each scroll container's scroll offset. A scroll container's offset is taken from `scrolls` and clamped to
+// its range, or is zero if `scrolls` gives none. If `pixelRatio` is not zero, the offset is then rounded to whole
+// target pixels at that ratio, half up. A window of a longer content plays at its offset less its base, within the
+// range of what it lays out. A sticky box's offset follows from its scroll container's, and a box that only clips has
+// none. The cost is proportional to the number of containers if `scrolls` follows the scene's order, as a tree's
+// offsets do (prLayoutSceneScrolls), and to their product otherwise.
 void layoutSceneScrollOffsets(const LayoutScene* scene, const PrLayoutSceneScroll* PR_NULLABLE scrolls, uint32_t count,
-    float pixelRatio, RawArray<PrLayoutVec>& out);
+    float pixelRatio, RawArray<PrLayoutVec>& out, RawArray<PrLayoutScrollVec>* PR_NULLABLE positions = nullptr);
 
 // What a user's scroll at a point of a scene meets first: the container of the topmost segment, within the bounds of
 // what it draws, scrollport or slot at the point (ScrollFinder). If the scroll meets a slot, it also holds the slot and

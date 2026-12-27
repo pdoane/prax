@@ -1011,7 +1011,7 @@ bool cssPresentationMapFromContent(PrCssPresentation* presentation, const PrDomE
 // reduced motion. A scroll stops a smooth scroll of the container that runs. If the offset changes, a scroll event is
 // due at each run of the scroll steps that moves it, and scrollend at the run that ends it, at the element or, for the
 // viewport, at the document. Does nothing for a node that is not a scroll container.
-void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset, bool smooth);
+void cssPresentationScrollTo(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec offset, bool smooth);
 
 // Returns true if a scroll of `node`, or of the viewport for kPrLayoutNodeNone, that `behavior` asks for moves
 // smoothly: smooth, or auto where the box's element, or the root element for the viewport, has a scroll-behavior of
@@ -1021,7 +1021,7 @@ bool cssPresentationScrollsSmoothly(PrCssPresentation* presentation, PrLayoutNod
 // Moves the scroll container `node` to `offset` within its range, and returns where it went, without anything that a
 // scroll does besides: no events, no smooth scroll. A scroll that is worked out from where earlier ones leave the
 // boxes, as scrolling into view is, tries each this way, and then puts it back and scrolls it.
-PrLayoutVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutVec offset);
+PrLayoutScrollVec cssPresentationScrollTrial(PrCssPresentation* presentation, PrLayoutNode node, PrLayoutScrollVec offset);
 
 // Moves each smooth scroll to where it is at `time`, the time of the window's frame on its clock, which queues its
 // scroll events.

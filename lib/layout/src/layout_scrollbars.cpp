@@ -19,7 +19,7 @@ namespace {
 // the absent time if it has not been.
 struct ScrollbarEntry {
     PrLayoutNode node;
-    PrLayoutVec offset;
+    PrLayoutScrollVec offset;
     PrClockTime active;
     bool seen;
 };
@@ -198,7 +198,6 @@ bool prLayoutNodeScrollbarHit(PrLayoutTree* tree, PrLayoutNode node, PrLayoutVec
         };
     }
     LayoutMode mode = layoutOwnMode(t, owner);
-    PrRect content = prLayoutRectToPx(info.content);
     LayoutScrollbarShape shape{
         .inner = prLayoutRectToPx(inner),
         .room = prLayoutUnitToPx(layoutScrollbarRoom(t, box)),
@@ -207,9 +206,8 @@ bool prLayoutNodeScrollbarHit(PrLayoutTree* tree, PrLayoutNode node, PrLayoutVec
         .left = layoutIsHorizontal(mode) && mode.direction == PrTextDirection_Rtl,
         .wide = info.scrollbars,
         .port = prLayoutVecToPx(info.portExtent),
-        .content = PrVec2{content.right - content.left, content.bottom - content.top},
-        .range = prLayoutRectToPx(info.range),
-        .offset = prLayoutVecToPx(info.offset),
+        .range = prLayoutScrollRangeToPx(info.range),
+        .offset = prLayoutScrollVecToPxFloat(info.offset),
     };
     LayoutScrollbarParts parts = layoutScrollbarParts(shape);
     PrVec2 at = prLayoutVecToPx(point);

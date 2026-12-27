@@ -710,9 +710,9 @@ TEST_CASE("the lines and floats around a block in an inline box keep their overf
         PrLayoutScrollInfo info{};
         REQUIRE(prLayoutNodeScrollInfo(s.f.tree, scroller, &info));
         CHECK(prLayoutUnitToPx(info.content.right) == 300.0f);
-        CHECK(prLayoutUnitToPx(info.range.right) == 200.0f);
+        CHECK(prLayoutScrollRangeToPx(info.range).right == 200.0f);
         // Scrolled to its far edge, the content's end is at the scrollport's end.
-        prLayoutNodeSetScroll(s.f.tree, scroller, px(200, 0));
+        prLayoutNodeSetScroll(s.f.tree, scroller, scrollPx(200, 0));
         s.layout();
         CHECK(s.left(wide) + s.width(wide) == 100);
     }
@@ -749,7 +749,7 @@ TEST_CASE("content reached through a row scrolls into view") {
     PrLayoutNode last = s.add(inner, inlineBlock(10, 10));
     s.layout();
     double before = s.left(last);
-    prLayoutNodeSetScroll(s.f.tree, scroller, px(200, 0));
+    prLayoutNodeSetScroll(s.f.tree, scroller, scrollPx(200, 0));
     s.layout();
     CHECK(s.left(last) == before - 200);
     CHECK(s.left(end) == -200);

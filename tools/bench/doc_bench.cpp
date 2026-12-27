@@ -489,7 +489,7 @@ int main(int argc, char** argv) {
     for (uint32_t pass = 0; pass < 2; ++pass) {
         PrLayoutUnit at{0};
         for (uint32_t i = 0; i < kScrollSamples; ++i) {
-            PrLayoutUnit to{int32_t(int64_t(info.range.bottom.raw) * i / (kScrollSamples - 1))};
+            PrLayoutUnit to{int32_t(info.range.bottom * i / (kScrollSamples - 1))};
             prLayoutCompositorScroll(b.compositor, 0, kPrLayoutNodeNone, PrLayoutVec{PrLayoutUnit{0}, to - at});
             at = to;
             (pass == 0 ? cold : warm).sample([&] { prLayoutCompositorFrame(b.compositor); });
@@ -560,12 +560,12 @@ int main(int argc, char** argv) {
             sample(afterPaint);
             prDomElementSetAttribute(written, "style", i % 2 == 0 ? "padding-top: 3px" : "padding-top: 5px");
             sample(afterLayout);
-            PrLayoutVec scroll = prLayoutVecFromPx(PrVec2{0, float(100 + 50 * i)});
+            PrLayoutScrollVec scroll = prLayoutScrollVecFromPx(PrDVec2{0, double(100 + 50 * i)});
             prCssPresentationSetScroll(presentation, kPrLayoutNodeNone, scroll);
             sample(afterScroll);
         }
         prDomElementRemoveAttribute(written, "style");
-        prCssPresentationSetScroll(presentation, kPrLayoutNodeNone, PrLayoutVec{});
+        prCssPresentationSetScroll(presentation, kPrLayoutNodeNone, PrLayoutScrollVec{});
         frameNow(b, extent);
         row(first, "geometry after paint", afterPaint);
         row(first, "geometry after layout", afterLayout);

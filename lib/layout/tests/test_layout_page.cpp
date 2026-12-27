@@ -1296,13 +1296,13 @@ TEST_CASE("the viewport stacks the pages the pagination's gap apart, centered ac
     PrLayoutScrollInfo info{};
     REQUIRE(prLayoutNodeScrollInfo(b.f.tree, kPrLayoutNodeNone, &info));
     CHECK(prLayoutUnitToPx(info.portExtent.y) == 600);
-    CHECK(prLayoutUnitToPx(info.range.bottom) == 410);
-    CHECK(prLayoutUnitToPx(info.range.right) == 0);
+    CHECK(prLayoutScrollRangeToPx(info.range).bottom == 410);
+    CHECK(prLayoutScrollRangeToPx(info.range).right == 0);
     // A viewport narrower than the pages scrolls across them too.
     b.f.layout(px(300, 600));
     REQUIRE(prLayoutNodeScrollInfo(b.f.tree, kPrLayoutNodeNone, &info));
     CHECK(prLayoutUnitToPx(b.page(0).offset.x) == 0);
-    CHECK(prLayoutUnitToPx(info.range.right) == 100);
+    CHECK(prLayoutScrollRangeToPx(info.range).right == 100);
 }
 
 TEST_CASE("a stacked box on a later page of a box that clips paints on that page, clipped to that page's part") {

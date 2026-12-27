@@ -19,11 +19,11 @@ namespace pr_impl {
 // zero if the document has no presentation.
 PrLayoutVec cssViewViewportExtent(PrDomDocument* document);
 PrLayoutVec cssViewViewportPort(PrDomDocument* document);
-PrLayoutVec cssViewViewportScroll(PrDomDocument* document);
+PrLayoutScrollVec cssViewViewportScroll(PrDomDocument* document);
 
 // Scroll the viewport to `offset`, or by `delta`, within its range (cssom-view-1/#dom-window-scroll), as `behavior`
 // says, or for auto as the root element's scroll-behavior does.
-void cssViewScrollViewport(PrDomDocument* document, PrLayoutVec offset, PrCssScrollBehavior behavior);
+void cssViewScrollViewport(PrDomDocument* document, PrLayoutScrollVec offset, PrCssScrollBehavior behavior);
 void cssViewScrollViewportBy(PrDomDocument* document, PrLayoutVec delta, PrCssScrollBehavior behavior);
 
 // Returns true if the element is being rendered (html/#being-rendered), as of a layout that this call brings up to

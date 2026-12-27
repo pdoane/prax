@@ -1122,14 +1122,14 @@ TEST_CASE("the wheel scrolls the innermost scroll container, and what it cannot 
     f.frame();
     f.wheel(50, 50, 0, 60);
     f.frame();
-    CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(60).raw);
-    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
+    CHECK(prLayoutNodeScroll(f.tree, inner).y == prLayoutUnitFromPx(60).raw);
+    CHECK(prLayoutNodeScroll(f.tree, outer).y == 0);
     // A later gesture: the inner container has 40 px left to scroll, and the outer container takes the other 60 px.
     f.time += 1000;
     f.wheel(50, 50, 0, 100);
     f.frame();
-    CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(100).raw);
-    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == prLayoutUnitFromPx(60).raw);
+    CHECK(prLayoutNodeScroll(f.tree, inner).y == prLayoutUnitFromPx(100).raw);
+    CHECK(prLayoutNodeScroll(f.tree, outer).y == prLayoutUnitFromPx(60).raw);
     // A scroll records nothing and lays out nothing.
     CHECK(prLayoutTreeStats(f.tree).blocksLaidOut == 0);
 }
@@ -1151,14 +1151,14 @@ TEST_CASE("gestures keep the container that they first scrolled until a pause, a
     f.frame();
     f.wheel(50, 50, 0, 60, PrAppScrollPhase_Momentum);
     f.frame();
-    CHECK(prLayoutNodeScroll(f.tree, inner).y.raw == prLayoutUnitFromPx(100).raw);
-    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
+    CHECK(prLayoutNodeScroll(f.tree, inner).y == prLayoutUnitFromPx(100).raw);
+    CHECK(prLayoutNodeScroll(f.tree, outer).y == 0);
     // A flick soon after keeps the inner container.
     f.time += 50;
     f.wheel(50, 50, 0, 0, PrAppScrollPhase_Begin);
     f.wheel(50, 50, 0, 30, PrAppScrollPhase_Change);
     f.frame();
-    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
+    CHECK(prLayoutNodeScroll(f.tree, outer).y == 0);
     // Momentum that the inner container at its end cannot take keeps nothing, and a flick after a pause in moving
     // chains past it.
     for (int i = 0; i < 20; ++i) {
@@ -1166,12 +1166,12 @@ TEST_CASE("gestures keep the container that they first scrolled until a pause, a
         f.wheel(50, 50, 0, 20, PrAppScrollPhase_Momentum);
         f.frame();
     }
-    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == 0);
+    CHECK(prLayoutNodeScroll(f.tree, outer).y == 0);
     f.time += 16;
     f.wheel(50, 50, 0, 0, PrAppScrollPhase_Begin);
     f.wheel(50, 50, 0, 30, PrAppScrollPhase_Change);
     f.frame();
-    CHECK(prLayoutNodeScroll(f.tree, outer).y.raw == prLayoutUnitFromPx(30).raw);
+    CHECK(prLayoutNodeScroll(f.tree, outer).y == prLayoutUnitFromPx(30).raw);
 }
 
 TEST_CASE("a scrollbar's thumb drags its container's content, and a press on its track moves the thumb there") {
@@ -1184,7 +1184,7 @@ TEST_CASE("a scrollbar's thumb drags its container's content, and a press on its
         prUiSetFlags(f.ui, content, PrUiFlag_Pressable);
     };
     f.frame();
-    auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
+    auto offset = [&] { return prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, scroller)).y; };
     // The vertical scrollbar runs down the right 15 px, above the horizontal one, and its thumb starts at its top. The
     // track of 181 px past its insets holds a thumb of 185 / 1000 of it, so a px of the thumb is 815 / 147.5 px of the
     // scroll range.
@@ -1239,12 +1239,12 @@ TEST_CASE("a smooth scroll eases to its target over a time that grows with its d
     PrLayoutNode scroller = kPrLayoutNodeNone;
     f.build = [&] { scroller = f.scroller(f.root, 0, 0, 200, 200, 200, 3000); };
     f.frame();
-    auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
-    PrLayoutVec target = prLayoutVecFromPx(PrVec2{0, 1000});
-    double time = prLayoutSmoothScrollTime(PrLayoutVec{}, target);
+    auto offset = [&] { return prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, scroller)).y; };
+    PrLayoutScrollVec target = prLayoutScrollVecFromPx(PrDVec2{0, 1000});
+    double time = prLayoutSmoothScrollTime(PrLayoutScrollVec{}, target);
     CHECK(time == doctest::Approx(prF64Sqrt(1000) / 60 * 1000));
     prUiScrollTo(f.ui, scroller, target, PrUiScrollBehavior_Smooth);
-    PrLayoutVec aim{};
+    PrLayoutScrollVec aim{};
     prUiScrollTarget(f.ui, scroller, &aim);
     CHECK(aim == target);
     // Halfway through its time, `ease` has gone about 80% of the way.
@@ -1256,7 +1256,7 @@ TEST_CASE("a smooth scroll eases to its target over a time that grows with its d
     f.frame();
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
     // A wheel during a smooth scroll stops it where it is.
-    prUiScrollTo(f.ui, scroller, PrLayoutVec{}, PrUiScrollBehavior_Smooth);
+    prUiScrollTo(f.ui, scroller, PrLayoutScrollVec{}, PrUiScrollBehavior_Smooth);
     f.frame(100);
     float stopped = offset();
     CHECK(stopped < 1000);
@@ -1270,7 +1270,7 @@ TEST_CASE("a smooth scroll eases to its target over a time that grows with its d
     // For a user who prefers reduced motion, it moves at once.
     f.preferences.reducedMotion = true;
     f.frame();
-    prUiScrollTo(f.ui, scroller, prLayoutVecFromPx(PrVec2{0, 2000}), PrUiScrollBehavior_Smooth);
+    prUiScrollTo(f.ui, scroller, prLayoutScrollVecFromPx(PrDVec2{0, 2000}), PrUiScrollBehavior_Smooth);
     CHECK(offset() == 2000);
 }
 
@@ -1288,18 +1288,18 @@ TEST_CASE("a wheel that turns by lines scrolls smoothly by lines of the default 
     };
     notch(2);
     f.frame(0);
-    PrLayoutVec target{};
+    PrLayoutScrollVec target{};
     prUiScrollTarget(f.ui, scroller, &target);
-    CHECK(target.y.raw == prLayoutUnitFromPx(2 * kPrAppScrollLineHeight).raw);
-    CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == 0);
+    CHECK(target.y == prLayoutUnitFromPx(2 * kPrAppScrollLineHeight).raw);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y == 0);
     // A notch while the scroll runs goes on from its target.
     f.frame(50);
     notch(1);
     f.frame(0);
     prUiScrollTarget(f.ui, scroller, &target);
-    CHECK(target.y.raw == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
+    CHECK(target.y == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
     f.frame(1000);
-    CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y == prLayoutUnitFromPx(3 * kPrAppScrollLineHeight).raw);
 }
 
 TEST_CASE("keys that no node claims scroll the nearest scroll container that can move their way") {
@@ -1313,9 +1313,9 @@ TEST_CASE("keys that no node claims scroll the nearest scroll container that can
     };
     f.frame();
     auto target = [&](PrLayoutNode node) {
-        PrLayoutVec at{};
+        PrLayoutScrollVec at{};
         prUiScrollTarget(f.ui, node, &at);
-        return prLayoutUnitToPx(at.y);
+        return prLayoutScrollVecToPxFloat(at).y;
     };
     // From the node under the pointer, Down scrolls the inner container a line, and End takes it to its end.
     f.move(50, 50);
@@ -1334,7 +1334,7 @@ TEST_CASE("keys that no node claims scroll the nearest scroll container that can
     f.frame();
     CHECK(target(outer) == 600);
     f.frame(2000);
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, outer).y) == 600);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, outer)).y == 600);
 }
 
 TEST_CASE("a wheel node takes the deltas itself") {
@@ -1895,7 +1895,7 @@ TEST_CASE("reveal scrolls a node into its scroll container's view") {
     f.frame();
     reveal = true;
     f.frame();
-    CHECK(prLayoutNodeScroll(f.tree, scroller).y.raw == prLayoutUnitFromPx(350).raw);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y == prLayoutUnitFromPx(350).raw);
 }
 
 TEST_CASE("a container that follows its end keeps its bottom in view as it grows, until a scroll leaves the bottom") {
@@ -1910,7 +1910,7 @@ TEST_CASE("a container that follows its end keeps its bottom in view as it grows
     auto above = [&] {
         PrLayoutScrollInfo info{};
         REQUIRE(prLayoutNodeScrollInfo(f.tree, scroller, &info));
-        return prLayoutUnitToPx(PrLayoutUnit{info.range.bottom.raw - info.offset.y.raw});
+        return prLayoutUnitToPx(prLayoutUnitFromRaw64(info.range.bottom - info.offset.y));
     };
     f.frame();
     CHECK(above() == 0);
@@ -2483,7 +2483,7 @@ TEST_CASE("a popup in a viewport of its own has scrollbars that the pointer hove
     CHECK(desktop.opened[0]->extent.x == 200);
     CHECK(desktop.opened[0]->extent.y == 220);
     PrUiViewport viewport = prUiNodeViewport(f.ui, scroller);
-    auto offset = [&] { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y); };
+    auto offset = [&] { return prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, scroller)).y; };
     // The pointer on the popup's vertical scrollbar, the right 15 px of the scroller, is over the scroller, and not its
     // content.
     f.viewport = viewport;
@@ -2549,7 +2549,7 @@ TEST_CASE("a popup in a viewport of its own shows an overlay scrollbar as the wh
     f.move(100, 100);
     f.wheel(100, 100, 0, 60);
     f.frame();
-    CHECK(prLayoutUnitToPx(prLayoutNodeScroll(f.tree, scroller).y) == 60);
+    CHECK(prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, scroller)).y == 60);
     CHECK(prLayoutCompositorScrollbarShows(f.compositor, viewport, scroller));
     // The vertical overlay's band is the right 12 px, over the content.
     f.move(195, 100);
@@ -2585,7 +2585,7 @@ TEST_CASE("while a portal that holds the wheel shows, a wheel scrolls only withi
         sublist = f.scroller(later, 0, 0, 100, 100, 100, 500);
     };
     f.frame();
-    auto offset = [&](PrLayoutNode node) { return prLayoutUnitToPx(prLayoutNodeScroll(f.tree, node).y); };
+    auto offset = [&](PrLayoutNode node) { return prLayoutScrollVecToPxFloat(prLayoutNodeScroll(f.tree, node)).y; };
     PrRect box = prLayoutRectToPx(prLayoutNodeBounds(f.tree, list, PrLayoutCoordinates_Viewport));
     // A wheel over the page, outside the portal, scrolls nothing.
     f.move(300, 300);

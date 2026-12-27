@@ -327,7 +327,7 @@ int measureFile(const char* path) {
     PrStringView text{reinterpret_cast<const char*>(mapping.data), mapping.size};
     timed("open", [&] {
         b.buffer = prTextEditBufferCreate(text);
-        b.view = prTextViewCreate(b.buffer, systemClock());
+        b.view = prTextViewCreate(b.buffer);
     });
     b.registry = prSyntaxRegistryCreateDefault();
     PrStringView type = prMimeFormatInfo(prMimeFormatFromBytes(mapping, path)).type;
@@ -456,10 +456,6 @@ int measureFile(const char* path) {
     while (settling < 1000 && b.frame())
         ++settling;
     printf("%-44s %10.2f ms over %u frames\n", "frames until the view settles", (prClockNow(systemClock()) - start), settling);
-    start = prClockNow(systemClock());
-    while (prTextViewRefine(b.view, 1000)) {
-    }
-    printf("%-44s %10.2f ms\n", "refining every line", (prClockNow(systemClock()) - start));
     typeHere(lines / 2, "the middle");
     typeHere(longest, "the longest line");
     b.width = 1000;
@@ -495,7 +491,7 @@ int main(int argc, char** argv) {
             prTextViewDestroy(b.view);
             prTextEditBufferDestroy(b.buffer);
             b.buffer = prTextEditBufferCreate(document);
-            b.view = prTextViewCreate(b.buffer, systemClock());
+            b.view = prTextViewCreate(b.buffer);
             b.frame();
         }));
         prTextViewScrollTo(b.view, prTextViewInfo(b.view).documentSize / 2);
@@ -506,11 +502,9 @@ int main(int argc, char** argv) {
         prTextViewReveal(b.view);
         b.frame();
         b.frame();
-        report("refine", harnessMeasure([&] {
+        report("width change", harnessMeasure([&] {
             b.width += 1;
             b.frame();
-            while (prTextViewRefine(b.view, 1000)) {
-            }
         }));
         report("keystroke", harnessMeasure([&] {
             prTextViewInsert(b.view, "x", PrTextEditMerge_None);

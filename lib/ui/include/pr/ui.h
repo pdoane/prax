@@ -934,11 +934,11 @@ typedef uint8_t PrUiScrollBehavior;
 
 // Scrolls the scroll container `node` to `offset`, as `behavior` says. An instant scroll stops a smooth scroll of the
 // container that runs. A smooth scroll ends at `offset` as layout then clamps it to the container's range.
-void prUiScrollTo(PrUi* ui, PrLayoutNode node, PrLayoutVec offset, PrUiScrollBehavior behavior);
+void prUiScrollTo(PrUi* ui, PrLayoutNode node, PrLayoutScrollVec offset, PrUiScrollBehavior behavior);
 
 // Writes the offset that the scroll container `node` is scrolling to, the target of its smooth scroll if one runs and
 // its offset otherwise, to `out`.
-void prUiScrollTarget(const PrUi* ui, PrLayoutNode node, PrLayoutVec* out);
+void prUiScrollTarget(const PrUi* ui, PrLayoutNode node, PrLayoutScrollVec* out);
 
 // Scrolls each scroll container around the node, starting with the nearest, by the smallest amount that brings the
 // node's box into view, or brings `rect`, in viewport coordinates as painted, into view, as `behavior` says. Uses the

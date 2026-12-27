@@ -2210,20 +2210,23 @@ int32_t prHtmlWindowScreenColorDepth(PrHtmlWindow* window) {
 }
 
 double prHtmlWindowScrollX(PrHtmlWindow* window) {
-    return prLayoutUnitToPxDouble(cssViewViewportScroll(window->document).x);
+    return prLayoutScrollVecToPx(cssViewViewportScroll(window->document)).x;
 }
 
 double prHtmlWindowScrollY(PrHtmlWindow* window) {
-    return prLayoutUnitToPxDouble(cssViewViewportScroll(window->document).y);
+    return prLayoutScrollVecToPx(cssViewViewportScroll(window->document)).y;
 }
 
 void prHtmlWindowScroll(PrHtmlWindow* window, const PrCssScrollToOptions* options) {
     PrDomDocument* document = window->document;
-    PrLayoutVec at = cssViewViewportScroll(document);
-    auto units = [](double px) { return prLayoutUnitFromPxDouble(prF64IsFinite(px) ? px : 0); };
-    cssViewScrollViewport(document, PrLayoutVec{
-        options->hasLeft ? units(options->left) : at.x,
-        options->hasTop ? units(options->top) : at.y,
+    PrLayoutScrollVec at = cssViewViewportScroll(document);
+    PrLayoutScrollVec to = prLayoutScrollVecFromPx(PrDVec2{
+        prF64IsFinite(options->left) ? options->left : 0,
+        prF64IsFinite(options->top) ? options->top : 0,
+    });
+    cssViewScrollViewport(document, PrLayoutScrollVec{
+        options->hasLeft ? to.x : at.x,
+        options->hasTop ? to.y : at.y,
     }, options->behavior);
 }
 
