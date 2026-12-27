@@ -64,7 +64,7 @@
 #include "pr/semantic.h"
 #include "pr/task.h"
 #include "pr/task_select.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/thread.h"
 
 #include "tools/harness/harness.h"
@@ -252,7 +252,7 @@ bool setUp(Bench& b) {
     prFontBundleInstall(b.fonts, programResources(), &bundle, 1);
     b.system = prFontSystemCreate(PrFontSystemBackend_Default, systemFiles());
     prFontSetSetSystem(b.fonts, b.system);
-    b.shaper = prTextHarfBuzzCreate();
+    b.shaper = prTextBuiltinCreate();
     b.compress = prCompressCodecSetCreateDefault();
     b.images = prImageCodecSetCreateDefault(b.compress);
     PrTextFontDesc defaultFontDesc{.set = b.fonts, .style = prFontStyleDefault()};

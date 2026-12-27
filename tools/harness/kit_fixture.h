@@ -31,7 +31,7 @@
 #include "pr/string.h"
 #include "pr/string_view.h"
 #include "pr/svg_glyph.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/texture_cache.h"
 #include "pr/ui.h"
 
@@ -127,7 +127,7 @@ struct KitFixture {
         fonts = prFontSetCreate(nullptr);
         prFontBundleInstall(fonts, programResources(), kitFonts.bundles, kitFonts.bundleCount);
         prFontSetSetSystem(fonts, kitFonts.system);
-        shaper = prTextHarfBuzzCreate();
+        shaper = prTextBuiltinCreate();
         PrLayoutTreeDesc desc{.shaper = shaper, .targetPixelRatio = 1};
         tree = prLayoutTreeCreate(&desc);
         PrLayoutCompositorDesc compositorDesc{.context = this, .clock = &clock, .canvasFilled = true};

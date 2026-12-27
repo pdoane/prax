@@ -532,7 +532,7 @@ uint32_t prUtf8Decode(PrStringView text, size_t offset, uint32_t* outCodePoint) 
     return decode<Form_Utf8>(text, offset, outCodePoint);
 }
 
-uint32_t prWtf8Decode(PrStringView text, size_t offset, uint32_t* outCodePoint) {
+uint32_t prWtf8DecodeAny(PrStringView text, size_t offset, uint32_t* outCodePoint) {
     return decode<Form_Wtf8>(text, offset, outCodePoint);
 }
 

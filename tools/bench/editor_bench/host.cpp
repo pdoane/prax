@@ -5,7 +5,7 @@
 #include "pr/font_bundle.h"
 #include "pr/kit_theme.h"
 #include "pr/layout_frame.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/harness_resources.h"
@@ -62,7 +62,7 @@ bool hostOpen(Host& host) {
     PrFontBundle bundle = PrFontBundle_Complete;
     if (prFontBundleInstall(host.fonts, programResources(), &bundle, 1) == 0)
         return false;
-    host.shaper = prTextHarfBuzzCreate();
+    host.shaper = prTextBuiltinCreate();
     host.paths = prPathCacheCreate();
     PrKitTheme theme = prKitThemeStudio(PrKitThemeVariant_Dark, host.fonts);
     theme.paths = host.paths;

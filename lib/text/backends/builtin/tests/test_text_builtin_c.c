@@ -1,10 +1,10 @@
-#include "pr/text_simple.h"
+#include "pr/text_builtin.h"
 
-int prTestTextSimpleCApi(void);
+int prTestTextBuiltinCApi(void);
 
 // The public headers compile as C. A shaper is made and freed.
-int prTestTextSimpleCApi(void) {
-    PrTextShaper* shaper = prTextSimpleCreate();
+int prTestTextBuiltinCApi(void) {
+    PrTextShaper* shaper = prTextBuiltinCreate();
     int result = shaper == NULL;
     prTextShaperDestroy(shaper);
     return result;

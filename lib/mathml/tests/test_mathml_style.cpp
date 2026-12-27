@@ -13,8 +13,8 @@
 #include "pr/layout_tree.h"
 #include "pr/layout_value.h"
 #include "pr/string.h"
+#include "pr/text_builtin.h"
 #include "pr/text_font.h"
-#include "pr/text_harfbuzz.h"
 #include "pr/text_transform.h"
 
 #include "tools/harness/harness_clock.h"
@@ -41,7 +41,7 @@ const PrFont* load(const char* name) {
 // `mathFont`.
 struct Page {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* defaultFont = nullptr;
     PrDomAgent* agent = nullptr;
     PrDomDocument* document = nullptr;

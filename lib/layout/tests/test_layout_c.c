@@ -5,7 +5,7 @@
 #include "pr/layout_style.h"
 #include "pr/layout_text_geometry.h"
 #include "pr/layout_tree.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 int prTestLayoutCApi(void);
 
@@ -13,7 +13,7 @@ int prTestLayoutCApi(void);
 // out an empty root.
 int prTestLayoutCApi(void) {
     PrFontSet* fonts = prFontSetCreate(NULL);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFontDesc defaultFontDesc = {.set = fonts, .style = prFontStyleDefault()};
     PrTextFont* defaultFont = prTextFontCreate(&defaultFontDesc);
     PrLayoutTreeDesc desc = {.font = defaultFont, .shaper = shaper, .targetPixelRatio = 1};

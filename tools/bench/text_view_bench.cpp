@@ -27,7 +27,7 @@
 #include "pr/string_view.h"
 #include "pr/syntax.h"
 #include "pr/syntax_select.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/text_view.h"
 #include "pr/time.h"
 
@@ -65,7 +65,7 @@ std::string makeDocument(uint32_t lines) {
 // A view in a tree, in a port of 1000 by 800 px.
 struct Bench {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
     PrLayoutTree* tree = nullptr;
     PrTextEditBuffer* buffer = nullptr;

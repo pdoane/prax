@@ -17,7 +17,7 @@
 #include "pr/span.h"
 #include "pr/string.h"
 #include "pr/string_view.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "layout/src/layout_tree.h"
 #include "tools/harness/harness_textures.h"
@@ -58,7 +58,7 @@ inline Fixture* PR_NULLABLE& currentFixture() {
 struct Fixture {
     Fixture* PR_NULLABLE previous = currentFixture();
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrLayoutTree* PR_NULLABLE tree = nullptr;
     PrLayoutNode root = kPrLayoutNodeNone;  // the last element created with no parent, which layout lays out
 

@@ -400,7 +400,7 @@ def arguments(binary, tests):
     ap.add_argument("--verbose", action="store_true", help="print every case, and each entry that excuses one")
     ap.add_argument("--failures", action="store_true", help="print every case that fails, and how")
     ap.add_argument("--list", action="store_true", help="count the corpus and run nothing")
-    ap.add_argument("--shaper", choices=["default", "harfbuzz", "kb", "coretext", "simple"],
+    ap.add_argument("--shaper", choices=["default", "harfbuzz", "kb", "coretext", "builtin"],
                     help="the shaper the harness sets text with, lib/text's default unless named; a run with one "
                          "leaves the scoreboard alone")
     ap.add_argument("--hinting", choices=["none", "light", "full"],

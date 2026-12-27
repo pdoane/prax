@@ -212,6 +212,7 @@ void measureCharacters(Layout& t, const LottieTextDocument& d, PrStringView text
             run.after = PrStringView{paragraph.data + range.end, range.contextEnd - range.end};
             run.direction = PrTextDirection_Ltr;
             run.script = range.script;
+            run.size = d.size;
             if (prTextShaperShape(t.options->shaper, &run, t.glyphs) != PrStatus_Ok)
                 continue;
             uint32_t count = prTextGlyphBufferGlyphCount(t.glyphs);

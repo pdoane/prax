@@ -640,6 +640,7 @@ float advanceOf(PrTextShaper* PR_NULLABLE shaper, PrTextGlyphBuffer* buffer, con
     run.text = text;
     run.axis = upright ? PrTextAxis_Vertical : PrTextAxis_Horizontal;
     run.locale = locale;
+    run.size = size;
     run.pixelsPerEm = size * ratio;
     if (prTextShaperShape(shaper, &run, buffer) != PrStatus_Ok)
         return 0;

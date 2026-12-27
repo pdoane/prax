@@ -113,5 +113,5 @@ target_link_libraries(kit_fixture INTERFACE prax::compress_select prax::image_se
                                             prax::font prax::draw prax::draw_cpu
                                             prax::layout prax::ui prax::compress prax::image prax::svg prax::texture
                                             harness_png doctest::doctest)
-target_link_libraries(kit_fixture INTERFACE prax::text_harfbuzz)
+target_link_libraries(kit_fixture INTERFACE prax::text_builtin)
 target_link_libraries(kit_fixture INTERFACE harness_resources harness_textures prax::gpu_memory)

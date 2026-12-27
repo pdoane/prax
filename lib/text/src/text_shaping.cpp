@@ -9,6 +9,7 @@
 #include "pr/mem.h"
 #include "pr/memory.h"
 #include "pr/raw_array.h"
+#include "pr/search.h"
 #include "pr/string_ops.h"
 #include "pr/unicode.h"
 #include "pr/unicode_bidi.h"
@@ -480,6 +481,7 @@ bool shapeText(TextShaping& t, const PrTextShapingDesc& d, const PrTextItemRun& 
     shaped.axis = item.upright ? PrTextAxis_Vertical : PrTextAxis_Horizontal;
     shaped.script = piece.math ? PrScript_Zmth : item.script;
     shaped.locale = prTextFontLocale(piece.font);
+    shaped.size = size;
     shaped.pixelsPerEm = size * (d.pixelRatio > 0 ? d.pixelRatio : 1);
     prTextFeatureSetApply(piece.features, &shaped);
     shaped.letterSpacing = size > 0 ? piece.letterSpacing / size : 0;
@@ -955,16 +957,9 @@ uint8_t prTextShapingParagraphLevel(const PrTextShaping* shaping, uint32_t byte)
     const RawArray<PrTextParagraph>& paragraphs = shaping->paragraphs;
     if (paragraphs.count == 0)
         return shaping->direction == PrTextDirection_Rtl ? 1 : 0;
-    uint32_t low = 0;
-    uint32_t high = paragraphs.count - 1;
-    while (low < high) {
-        uint32_t middle = low + (high - low) / 2;
-        if (byte < paragraphs.data[middle].end)
-            high = middle;
-        else
-            low = middle + 1;
-    }
-    return paragraphs.data[low].level;
+    // A byte past the end is in the last paragraph.
+    uint32_t index = partitionPoint(0, paragraphs.count - 1, [&](uint32_t i) { return paragraphs.data[i].end <= byte; });
+    return paragraphs.data[index].level;
 }
 
 void prTextShapingPositions(const PrTextShaping* shaping, const PrTextShapingSegment* segment,
@@ -1118,18 +1113,10 @@ uint32_t prTextShapingLineRuns(const PrTextShaping* shaping, uint32_t start, uin
     const TextShaping& t = *shaping;
     uint8_t paragraph = prTextShapingParagraphLevel(shaping, start);
     // The first run that reaches past the start of the line.
-    uint32_t low = 0;
-    uint32_t high = t.runs.count;
-    while (low < high) {
-        uint32_t middle = low + (high - low) / 2;
-        if (t.runs.data[middle].item.end <= start)
-            low = middle + 1;
-        else
-            high = middle;
-    }
+    uint32_t first = partitionPoint(0, t.runs.count, [&](uint32_t i) { return t.runs.data[i].item.end <= start; });
     RawArray<PrTextLineRun> logical;
     RawArray<uint8_t> levels;
-    for (uint32_t r = low; r < t.runs.count && t.runs.data[r].item.start < end; ++r) {
+    for (uint32_t r = first; r < t.runs.count && t.runs.data[r].item.start < end; ++r) {
         const PrTextItemRun& run = t.runs.data[r].item;
         uint32_t from = run.start > start ? run.start : start;
         uint32_t to = run.end < end ? run.end : end;

@@ -134,9 +134,8 @@ void compose(RawArray<uint32_t>* text) {
     text->count = kept;
 }
 
-// Writes the full canonical decomposition of `codePoint` to `out`, which holds four code points, and returns its
-// length.
-uint32_t decompose(uint32_t codePoint, uint32_t out[4]) {
+// Writes the full canonical decomposition of `codePoint` to `out` and returns its length.
+uint32_t decompose(uint32_t codePoint, uint32_t out[kPrUnicodeDecompositionMax]) {
     if ((prUnicodeFlags(codePoint) & PrUnicodeFlag_CanonicalDecomposition) == 0) {
         out[0] = codePoint;
         return 1;
@@ -154,7 +153,7 @@ uint32_t decompose(uint32_t codePoint, uint32_t out[4]) {
         out[0] = codePoint;
         return 1;
     }
-    PR_ASSERT(count <= 4);
+    PR_ASSERT(count <= kPrUnicodeDecompositionMax);
     prMemCopy(out, parts, count * sizeof(uint32_t));
     return count;
 }
@@ -235,6 +234,14 @@ bool prUnicodeIsNormalized(PrStringView text, PrUnicodeNormalForm form) {
     return normalized;
 }
 
+uint32_t prUnicodeDecompose(uint32_t codePoint, uint32_t out[PR_NONNULL kPrUnicodeDecompositionMax]) {
+    return decompose(codePoint, out);
+}
+
+bool prUnicodeCompose(uint32_t first, uint32_t second, uint32_t* composite) {
+    return composes(first, second, composite);
+}
+
 void prUnicodeNfdReaderStart(PrUnicodeNfdReader* reader, PrStringView text) {
     reader->text = text;
     reader->at = 0;
@@ -265,7 +272,7 @@ bool prUnicodeNfdReaderNext(PrUnicodeNfdReader* reader, uint32_t* codePoint) {
     at += prWtf8Decode(text, at, &decoded);
     count = decompose(decoded, reader->segment);
     while (at < text.size) {
-        uint32_t parts[4];
+        uint32_t parts[kPrUnicodeDecompositionMax];
         size_t length = prWtf8Decode(text, at, &decoded);
         uint32_t partCount = decompose(decoded, parts);
         if (prUnicodeCombiningClass(parts[0]) == 0 || count + partCount > kPrUnicodeNfdSegmentMax)

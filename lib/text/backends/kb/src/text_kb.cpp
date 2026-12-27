@@ -218,16 +218,20 @@ PrStatus shapeAcross(KbBackend* kb, void* faceState, void* fontState, const PrTe
     kbts_direction direction = run->direction == PrTextDirection_Rtl ? KBTS_DIRECTION_RTL : KBTS_DIRECTION_LTR;
     kbts_shape_error error = kbts_ShapeDirect2(config->scratchpad, &kb->storage, direction, font->normalized.data, &it);
     PrStatus status = PrStatus_Ok;
+    uint32_t first = prTextGlyphBufferGlyphCount(out);
     if (error == KBTS_SHAPE_ERROR_NONE) {
         float scale = 1 / font->unitsPerEm;
         kbts_glyph* glyph = nullptr;
         while (kbts_GlyphIteratorNext(&it, &glyph)) {
-            PrTextGlyph* g = prTextGlyphBufferAppend(out, 1);
-            g->id = glyph->Id;
-            g->cluster = uint32_t(glyph->UserIdOrCodepointIndex);
-            g->offset = PrVec2{float(glyph->OffsetX) * scale, -float(glyph->OffsetY) * scale};
-            g->advance = PrVec2{float(glyph->AdvanceX) * scale, -float(glyph->AdvanceY) * scale};
+            *prTextGlyphBufferAppend(out, 1) = PrTextGlyph{
+                .id = glyph->Id,
+                .cluster = uint32_t(glyph->UserIdOrCodepointIndex),
+                .offset = PrVec2{float(glyph->OffsetX) * scale, -float(glyph->OffsetY) * scale},
+                .advance = PrVec2{float(glyph->AdvanceX) * scale, -float(glyph->AdvanceY) * scale},
+                .scale = 1,
+            };
         }
+        prTextGlyphBufferDropIgnorables(out, first, run);
     } else {
         status = PrStatus_NotSupported;
     }
@@ -235,14 +239,6 @@ PrStatus shapeAcross(KbBackend* kb, void* faceState, void* fontState, const PrTe
         kbts_DestroyGlyphConfig(kb->sets.data[i].config);
     kb->sets.clear();
     return status;
-}
-
-// Returns true if the code point at byte `at` of the text is default ignorable.
-bool ignorableAt(PrStringView text, uint32_t at) {
-    uint32_t codePoint = 0;
-    if (at < text.size)
-        prWtf8Decode(text, at, &codePoint);
-    return (prUnicodeFlags(codePoint) & PrUnicodeFlag_DefaultIgnorable) != 0;
 }
 
 // Appends the glyphs of a run down, which kb cannot shape. Each grapheme cluster is shaped across on its own, with the
@@ -284,18 +280,13 @@ PrStatus shapeDown(KbBackend* kb, void* faceState, void* fontState, const PrText
             float advance = prFontGlyphVerticalAdvance(run->font, base) / sizeAdjust;
             PrVec2 origin = prFontGlyphVerticalOrigin(run->font, base);
             PrVec2 pen{-origin.x / sizeAdjust, -origin.y / sizeAdjust};
-            // The glyphs of the cluster share its place on the line, and the cluster's advance follows its last drawn
-            // glyph. A default ignorable code point that kb sets as nothing, such as a variation selector, has no
-            // advance, and shaping drops its glyph (prTextShaperShape).
-            uint32_t last = count - 1;
-            while (last > 0 && glyphs[last].advance.x == 0 && ignorableAt(across.text, glyphs[last].cluster))
-                --last;
+            // The glyphs of the cluster share its place on the line, and the cluster's advance follows its last glyph.
             for (uint32_t i = 0; i < count; ++i) {
                 PrTextGlyph& glyph = glyphs[i];
                 glyph.cluster += uint32_t(at);
                 glyph.offset = pen + glyph.offset;
                 pen.x += glyph.advance.x;
-                glyph.advance = PrVec2{0, i == last ? advance : 0};
+                glyph.advance = PrVec2{0, i + 1 == count ? advance : 0};
             }
         }
         at = next;

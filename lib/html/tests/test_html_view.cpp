@@ -25,7 +25,7 @@
 #include "pr/string_ops.h"
 #include "pr/svg_element.h"
 #include "pr/task_select.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/texture.h"
 #include "pr/time.h"
 
@@ -119,7 +119,7 @@ Array<uint8_t> withOrientation(const Array<uint8_t>& png, uint8_t orientation) {
 // clock moves only when runNextTask steps it, so that no rendering update comes due while a test sets the page up.
 struct Viewed {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* defaultFont = nullptr;
     PrDrawRenderer* renderer = harnessMemoryRenderer();
     PrCompressCodecSet* compress = prCompressCodecSetCreateDefault();

@@ -96,6 +96,7 @@ GENERATORS = {
     "pdf": Generator(("arlington",), pairs("pdf/src", "pdf_model_data")),
     "pdf_cmaps": Generator(("cmaps",), pairs("pdf/src", "pdf_cmap_data")),
     "pdf_fonts": Generator(("core14_afm",), pairs("pdf/src", "pdf_standard_fonts")),
+    "shaping": Generator(("unicode", "microsoft-use"), pairs("text/backends/builtin/src", "ot_syllable_data")),
     "svg": Generator(("webref",), files("svg/include/pr", "svg_attribute.h")
                      + pairs("svg/src", "svg_animate_names", "svg_attribute")),
     "time_zone": Generator(("tzdb", "cldr"), files("date_time/include/pr", "time_zones.h")

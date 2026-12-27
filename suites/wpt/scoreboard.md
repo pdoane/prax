@@ -83,7 +83,7 @@
 | css/css-env                         |       11/11 |         52/53 |   98.1% |
 | css/css-flexbox                     |   1412/1412 |     5407/5794 |   93.3% |
 | css/css-font-loading                |       31/32 |       184/249 |   73.8% |
-| css/css-fonts                       |     558/558 |     8557/9046 |   94.5% |
+| css/css-fonts                       |     558/558 |     8559/9046 |   94.6% |
 | css/css-forced-color-adjust         |         4/4 |          9/14 |   64.2% |
 | css/css-forms                       |       23/23 |         64/81 |   79.0% |
 | css/css-gaps                        |     549/549 |     3647/4622 |   78.9% |
@@ -153,7 +153,7 @@
 | web-animations/interfaces           |       47/47 |       758/870 |   87.1% |
 | web-animations/responsive           |       46/46 |        91/105 |   86.6% |
 | web-animations/timing-model         |       32/34 |       392/406 |   96.5% |
-| **total**                           | 32635/32780 | 188870/217738 |   86.7% |
+| **total**                           | 32635/32780 | 188872/217738 |   86.7% |
 
 ## dom
 

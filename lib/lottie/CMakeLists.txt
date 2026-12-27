@@ -24,7 +24,7 @@ if (PR_DEVELOP)
     )
     target_link_libraries(lottie_tests PRIVATE prax::compress_select prax::image_select prax::draw
                                                prax::font prax::path)
-    target_link_libraries(lottie_tests PRIVATE prax::text_kb)
+    target_link_libraries(lottie_tests PRIVATE prax::text_builtin)
     target_link_libraries(lottie_tests PRIVATE harness_textures)
     target_link_libraries(lottie_tests PRIVATE test_files)
     target_compile_definitions(lottie_tests PRIVATE PR_FONTS_DIR="${PR_TEST_FONTS_DIR}")

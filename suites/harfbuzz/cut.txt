@@ -1,0 +1,30 @@
+# The tests that check what lib/text has decided not to build, each with the reason (tools/suite/corpus.py).
+
+in-house/arabic-fallback-shaping.tests:3-14
+    The fonts are of Windows 3.1's Arabic encoding, whose glyphs are at private codes that each maker chose.
+
+in-house/cluster.tests:2,3,12,13,16,17
+    These ask for clusters that do not run in order (--cluster-level=2 and 3). The clusters of a PrShapedText do.
+
+in-house/collections.tests:1
+    The font is in a resource fork's suitcase, a container that lib/font does not read.
+
+in-house/context-matching.tests:5
+in-house/indic-decompose.tests:1
+in-house/indic-misc.tests:2
+    The font has no glyph outlines or images, and lib/font opens only a font that can draw.
+
+in-house/item-context.tests:10,11
+    HarfBuzz can show a mark that starts a paragraph on a dotted circle (--bot). lib/text shows the mark alone.
+
+in-house/myanmar-zawgyi.tests:1
+    The script is a private code, Qaag, for text in the Zawgyi encoding, which is not Unicode.
+
+in-house/rotation.tests:4
+    Text does not run from bottom to top (--direction=b).
+
+in-house/synthetic.tests:2,3
+    The caller gives the shaper amounts of slant and bold, which are properties of the font in lib/font.
+
+in-house/variation-selectors.tests:3
+    The glyph that stands for an unsupported variation selector is the caller's to choose.

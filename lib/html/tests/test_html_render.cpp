@@ -22,7 +22,7 @@
 #include "pr/string.h"
 #include "pr/string_ops.h"
 #include "pr/task_backend.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "css/src/css_presentation.h"
 #include "dom/src/dom_node.h"
@@ -98,7 +98,7 @@ const PrFont* load(const char* name) {
 // A document rendered over Tinos for serif text and Arimo for sans-serif, as an update lays it out.
 struct Page {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* defaultFont = nullptr;
     PrDomAgent* agent = nullptr;
     PrDomDocument* document = nullptr;

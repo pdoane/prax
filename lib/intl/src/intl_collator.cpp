@@ -1205,24 +1205,8 @@ PR_FORCE_INLINE const HeldEntry* PR_NULLABLE heldEntry(Comparer& c, uint32_t cod
     return entry.count != kHeldAbsent ? &entry : nullptr;
 }
 
-// Returns the code point at byte `*at` of `text`, which it passes: of one, two or three bytes of well-formed UTF-8
-// inline, as most text is, and of any other by prWtf8Decode, which reads WTF-8's surrogates.
+// Returns the code point at byte `*at` of `text`, which it passes.
 PR_FORCE_INLINE uint32_t decodeAt(PrStringView text, size_t* at) {
-    const uint8_t* bytes = PR_POINTER_CAST(const uint8_t*, text.data) + *at;
-    size_t left = text.size - *at;
-    uint32_t lead = bytes[0];
-    if (lead < 0x80) {
-        *at += 1;
-        return lead;
-    }
-    if (lead >= 0xc2 && lead < 0xe0 && left >= 2 && (bytes[1] & 0xc0) == 0x80) {
-        *at += 2;
-        return (lead & 0x1f) << 6 | (uint32_t(bytes[1]) & 0x3f);
-    }
-    if (lead >= 0xe1 && lead < 0xf0 && lead != 0xed && left >= 3 && (bytes[1] & 0xc0) == 0x80 && (bytes[2] & 0xc0) == 0x80) {
-        *at += 3;
-        return (lead & 0x0f) << 12 | (uint32_t(bytes[1]) & 0x3f) << 6 | (uint32_t(bytes[2]) & 0x3f);
-    }
     uint32_t codePoint = 0;
     *at += prWtf8Decode(text, *at, &codePoint);
     return codePoint;

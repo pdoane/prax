@@ -4,7 +4,7 @@
 #include "pr/font_set.h"
 #include "pr/span.h"
 #include "pr/string.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 #include "pr/text_shaping.h"
 
 #include "tools/harness/test_files.h"
@@ -21,7 +21,7 @@ namespace {
 // A shaping in Noto Sans and Noto Sans Arabic, with what it needs.
 struct Shaped {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
     PrTextFont* english = nullptr;      // the same font, for text in English, which hyphenates by its rules
     PrTextShaping* shaping = prTextShapingCreate();

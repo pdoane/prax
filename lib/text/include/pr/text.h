@@ -117,6 +117,10 @@ typedef struct PrTextRun {
     float letterSpacing;
     float wordSpacing;
 
+    // The size that the text is set at, in px or points, which fonts with a tracking table (trak) space their glyphs
+    // by. Zero stands for 12.
+    float size;
+
     // The pixels per em at which the run is drawn. A horizontal run of a hinted font uses its advances at this size
     // (prFontGlyphAdvance). Zero gives the design advances.
     float pixelsPerEm;
@@ -204,8 +208,8 @@ void prTextGlyphBufferClear(PrTextGlyphBuffer* buffer);
 uint32_t prTextGlyphBufferGlyphCount(const PrTextGlyphBuffer* buffer);
 const PrTextGlyph* PR_NULLABLE prTextGlyphBufferGlyphs(const PrTextGlyphBuffer* buffer);
 
-// Appends `count` glyphs for a backend to fill in, and returns the first. Each has a scale of one and every other field
-// zero. Growth invalidates the pointer that prTextGlyphBufferGlyphs returned.
+// Appends `count` glyphs, and returns the first. The caller sets every field of each. Growth invalidates the pointer
+// that prTextGlyphBufferGlyphs returned.
 PrTextGlyph* prTextGlyphBufferAppend(PrTextGlyphBuffer* buffer, uint32_t count);
 
 // Returns the sum of the advances of the glyphs.

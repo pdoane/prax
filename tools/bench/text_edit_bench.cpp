@@ -17,9 +17,9 @@
 #include "pr/layout_text_geometry.h"
 #include "pr/layout_tree.h"
 #include "pr/string_view.h"
+#include "pr/text_builtin.h"
 #include "pr/text_edit.h"
 #include "pr/text_edit_command.h"
-#include "pr/text_harfbuzz.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_files.h"
@@ -115,7 +115,7 @@ constexpr uint32_t kShownLines[] = {100, 10000};
 // Measures the motions of a caret in the middle of `document`, shown in one text node, and writes their rows.
 void measureMotion(const std::string& document, uint32_t lines, bool& first) {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     const PrFont* PR_NULLABLE face = nullptr;
     std::string path = std::string(PR_FONTS_DIR) + "/Arimo.ttf";
     BlobRef opened = BlobRef::adopt(prFileOpen(systemFiles(), path));

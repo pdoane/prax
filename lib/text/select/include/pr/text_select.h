@@ -20,7 +20,7 @@ enum {
     PrTextShaperBackend_HarfBuzz,
     PrTextShaperBackend_Kb,
     PrTextShaperBackend_CoreText,
-    PrTextShaperBackend_Simple,
+    PrTextShaperBackend_Builtin,
     PrTextShaperBackend_Count,
 };
 typedef uint8_t PrTextShaperBackend;

@@ -384,12 +384,17 @@ PUBLIC_SUFFIX_COMMIT = "3db7776283b0874634fea8b01168f785360d64f2"
 MATHML_CORE_COMMIT = "66256baa0e7125171ff16b3831acfba3c43179c7"
 # Unicode CLDR, release 49, whose data the locale and Intl generators read.
 CLDR_COMMIT = "96e54b273d2da4ec6fbad350ba19ff23fa24a588"
+# Microsoft's font tools, whose additions to the Unicode data the shaping generator reads.
+FONT_TOOLS_COMMIT = "d06068439ff23fff99bfd058a5ab44a43183ecd9"
 # The IANA Time Zone Database, release 2026f, whose zones the time zone generator reads.
 TZDB_COMMIT = "a6cb1a1cebcc96269a02b25323c1a9424e3349a8"
 # hyph-utf8 as CTAN released it on 2024-12-31 (tag CTAN-2024.12.31), whose patterns the hyphenation generator reads.
 HYPH_UTF8_COMMIT = "29e003ea905f6740a0d66e114db9f60b26d07516"
 # libhyphen (hunspell/hyphen), whose tests of its hyphenation dictionaries are the corpus of the hyphen suite.
 LIBHYPHEN_COMMIT = "c281a3334362f78a1a6a85561807a63856afa1ae"
+# HarfBuzz 14.5.0, the release that the build compiles (cmake/dependencies.cmake), whose shaping tests are the corpus of
+# the harfbuzz suite.
+HARFBUZZ_COMMIT = "863d3f7787c6df18d20e4535c5906bf3eb803bd5"
 # tc39/test262, whose tests of ECMA-262 and ECMA-402 are the corpus of the test262 suite.
 TEST262_COMMIT = "ebf6ae620a0f292b4845cd4099cb9096735e64ae"
 # CommonMark 0.31.2, and cmark-gfm 0.29.0.gfm.13: the corpora of the Markdown suites, and the implementation that
@@ -807,6 +812,9 @@ CHECKOUTS = {
     # libhyphen's tests, each a dictionary, the words it hyphenates and their hyphenation, for the hyphen suite, and its
     # READMEs, which describe the dictionaries' format.
     "libhyphen": lambda: [Git("libhyphen", "https://github.com/hunspell/hyphen.git", LIBHYPHEN_COMMIT, "tests")],
+    # HarfBuzz's shaping tests, each a font, a text, and the glyphs that shaping gives, for the harfbuzz suite.
+    "harfbuzz": lambda: [Git("harfbuzz", "https://github.com/harfbuzz/harfbuzz.git", HARFBUZZ_COMMIT,
+                             "test/shape/data")],
     # Go's regexp testdata, which RE2's tester generated: the expected matches of RE2's syntax, for the re2 suite.
     "go_regexp": lambda: [Git("go", "https://github.com/golang/go.git", GO_COMMIT, "src/regexp/testdata")],
     # RE2's syntax (doc/syntax.txt), the spec that lib/regex's RE2 grammar cites as re2/#....
@@ -923,7 +931,7 @@ CHECKOUTS = {
             "auxiliary/SentenceBreakProperty.txt", "auxiliary/SentenceBreakTest.txt",
             "emoji/emoji-data.txt", "DerivedCoreProperties.txt", "PropList.txt",
             "UnicodeData.txt", "SpecialCasing.txt", "CaseFolding.txt", "Scripts.txt", "ScriptExtensions.txt",
-            "VerticalOrientation.txt",
+            "VerticalOrientation.txt", "IndicSyllabicCategory.txt", "IndicPositionalCategory.txt",
             "PropertyValueAliases.txt", "CompositionExclusions.txt", "NormalizationTest.txt",
             "DerivedNormalizationProps.txt")] + [
         ("emoji-sequences.txt", unicode_version.EMOJI_URL + "emoji-sequences.txt"),
@@ -932,6 +940,11 @@ CHECKOUTS = {
         ("IdnaTestV2.txt", unicode_version.IDNA_URL + "IdnaTestV2.txt"),
     ]), Zip(unicode_version.DIRECTORY, unicode_version.UCD_URL + "Unihan.zip", "4c93ea9c1f636451729a840978f1667a53886af37ba854fdcce109721c63d43e",
             ("Unihan_IRGSources.txt",))],
+    # Microsoft's additions to the Unicode data for its Universal Shaping Engine, for the shaping generator.
+    "microsoft-use": lambda: [Files("microsoft-use", [
+        (name, "https://raw.githubusercontent.com/microsoft/font-tools/%s/USE/%s" % (FONT_TOOLS_COMMIT, name))
+        for name in ("IndicSyllabicCategory-Additional.txt", "IndicPositionalCategory-Additional.txt",
+                     "IndicShapingInvalidCluster.txt")], ("commit", FONT_TOOLS_COMMIT))],
     # Unicode CLDR, for the language and internationalization generators: its supplemental data (likely subtags,
     # populations, plural rules, regions' conventions), each locale's data, the keys and types of the BCP 47 extensions
     # (common/bcp47), the collations of each language (common/collation), the scripts' metadata (common/properties),

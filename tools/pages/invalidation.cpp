@@ -34,7 +34,7 @@
 #include "pr/html_page.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
-#include "pr/text_harfbuzz.h"
+#include "pr/text_builtin.h"
 
 #include "tools/harness/harness.h"
 #include "tools/harness/harness_textures.h"
@@ -238,7 +238,7 @@ int main(int argc, char** argv) {
             "[--restyle-threads N] <capture.json> <page.html>\n");
         return 2;
     }
-    std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> shaper(prTextHarfBuzzCreate(), prTextShaperDestroy);
+    std::unique_ptr<PrTextShaper, decltype(&prTextShaperDestroy)> shaper(prTextBuiltinCreate(), prTextShaperDestroy);
     PageHost host(shaper.get(), nullptr);
     // The pages' images draw. They are realized in memory when they are first drawn.
     host.setTextures(harnessMemoryTextures());

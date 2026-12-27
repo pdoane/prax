@@ -29,3 +29,24 @@ TEST_CASE("a lone surrogate in WTF-8 stays itself, and a split pair is joined") 
     CHECK(prUnicodeIsNormalized("a\xED\xA0\x80", PrUnicodeNormalForm_Nfc));
     CHECK(!prUnicodeIsNormalized("\xED\xA0\xBD\xED\xB8\x80", PrUnicodeNormalForm_Nfc));
 }
+
+TEST_CASE("a code point decomposes in full, and two compose to their primary composite") {
+    uint32_t parts[kPrUnicodeDecompositionMax] = {};
+    REQUIRE(prUnicodeDecompose(0x1d8, parts) == 3);
+    CHECK(parts[0] == 'u');
+    CHECK(parts[1] == 0x308);
+    CHECK(parts[2] == 0x301);
+    CHECK(prUnicodeDecompose('u', parts) == 1);
+    CHECK(parts[0] == 'u');
+    CHECK(prUnicodeDecompose(0xac01, parts) == 3);
+    uint32_t composite = 0;
+    CHECK(prUnicodeCompose('u', 0x308, &composite));
+    CHECK(composite == 0xfc);
+    CHECK(prUnicodeCompose(0xfc, 0x301, &composite));
+    CHECK(composite == 0x1d8);
+    CHECK(prUnicodeCompose(0xac00, 0x11a8, &composite));
+    CHECK(composite == 0xac01);
+    CHECK(!prUnicodeCompose('u', 'u', &composite));
+    // A composition exclusion.
+    CHECK(!prUnicodeCompose(0x915, 0x93c, &composite));
+}

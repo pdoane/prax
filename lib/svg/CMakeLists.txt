@@ -59,7 +59,7 @@ if (PR_DEVELOP)
                                             prax::css prax::dom prax::draw prax::font prax::geom
                                             prax::path
                                            )
-    target_link_libraries(svg_tests PRIVATE prax::text_kb prax::text_select)
+    target_link_libraries(svg_tests PRIVATE prax::text_builtin prax::text_select)
     target_link_libraries(svg_tests PRIVATE prax::task_select)
     target_link_libraries(svg_tests PRIVATE harness_textures)
     target_link_libraries(svg_tests PRIVATE prax::draw_cpu prax::draw_svg)

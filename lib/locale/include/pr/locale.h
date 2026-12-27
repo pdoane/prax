@@ -624,7 +624,7 @@ enum {
 enum { kPrLocaleMaxTag = 12 };
 
 // The most OpenType tags a script has (prScriptOpenTypeTags).
-enum { kPrScriptMaxOpenTypeTags = 2 };
+enum { kPrScriptMaxOpenTypeTags = 3 };
 
 // Returns the locale of `language`, `script` and `region`.
 PR_CONSTEXPR PrLocale prLocaleMake(PrLanguage language, PrScript script, PrRegion region) {

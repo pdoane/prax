@@ -101,7 +101,7 @@ if (PR_DEVELOP)
                                                prax::locale prax::path
                                               )
     target_link_libraries(layout_tests PRIVATE prax::font_freetype)
-    target_link_libraries(layout_tests PRIVATE prax::text prax::text_harfbuzz)
+    target_link_libraries(layout_tests PRIVATE prax::text prax::text_builtin)
     target_link_libraries(layout_tests PRIVATE harness_textures)
     target_link_libraries(layout_tests PRIVATE prax::draw_cpu)
     target_link_libraries(layout_tests PRIVATE test_files)

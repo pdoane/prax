@@ -5,8 +5,8 @@
 #include "pr/font_set.h"
 #include "pr/span.h"
 #include "pr/string.h"
+#include "pr/text_builtin.h"
 #include "pr/text_grid.h"
-#include "pr/text_harfbuzz.h"
 
 #include "tools/harness/test_files.h"
 
@@ -22,7 +22,7 @@ namespace {
 // A grid in Cousine, a monospaced face, with Noto Sans JP and Noto Sans Hebrew to fall back on.
 struct Grid {
     PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextHarfBuzzCreate();
+    PrTextShaper* shaper = prTextBuiltinCreate();
     PrTextFont* font = nullptr;
     PrTextGrid* grid = prTextGridCreate();
     PrTextGridMetrics metrics{};
