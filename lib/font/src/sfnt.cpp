@@ -320,6 +320,97 @@ bool cbdtImage(SfntTable cblc, SfntTable cbdt, uint32_t record, uint32_t glyph, 
     return false;
 }
 
+// Returns true for a format of cmap subtable that sfntCmapGlyph reads.
+bool isCmapFormatRead(uint16_t format) {
+    return format == 0 || format == 4 || format == 6 || format == 10 || format == 12 || format == 13;
+}
+
+// The code points of the codes of Mac Roman from 0x80 on. The codes before are ASCII.
+constexpr uint16_t kMacRoman[128] = {
+    0x00c4, 0x00c5, 0x00c7, 0x00c9, 0x00d1, 0x00d6, 0x00dc, 0x00e1, 0x00e0, 0x00e2, 0x00e4, 0x00e3,
+    0x00e5, 0x00e7, 0x00e9, 0x00e8, 0x00ea, 0x00eb, 0x00ed, 0x00ec, 0x00ee, 0x00ef, 0x00f1, 0x00f3,
+    0x00f2, 0x00f4, 0x00f6, 0x00f5, 0x00fa, 0x00f9, 0x00fb, 0x00fc, 0x2020, 0x00b0, 0x00a2, 0x00a3,
+    0x00a7, 0x2022, 0x00b6, 0x00df, 0x00ae, 0x00a9, 0x2122, 0x00b4, 0x00a8, 0x2260, 0x00c6, 0x00d8,
+    0x221e, 0x00b1, 0x2264, 0x2265, 0x00a5, 0x00b5, 0x2202, 0x2211, 0x220f, 0x03c0, 0x222b, 0x00aa,
+    0x00ba, 0x03a9, 0x00e6, 0x00f8, 0x00bf, 0x00a1, 0x00ac, 0x221a, 0x0192, 0x2248, 0x2206, 0x00ab,
+    0x00bb, 0x2026, 0x00a0, 0x00c0, 0x00c3, 0x00d5, 0x0152, 0x0153, 0x2013, 0x2014, 0x201c, 0x201d,
+    0x2018, 0x2019, 0x00f7, 0x25ca, 0x00ff, 0x0178, 0x2044, 0x20ac, 0x2039, 0x203a, 0xfb01, 0xfb02,
+    0x2021, 0x00b7, 0x201a, 0x201e, 0x2030, 0x00c2, 0x00ca, 0x00c1, 0x00cb, 0x00c8, 0x00cd, 0x00ce,
+    0x00cf, 0x00cc, 0x00d3, 0x00d4, 0xf8ff, 0x00d2, 0x00da, 0x00db, 0x00d9, 0x0131, 0x02c6, 0x02dc,
+    0x00af, 0x02d8, 0x02d9, 0x02da, 0x00b8, 0x02dd, 0x02db, 0x02c7,
+};
+
+// Returns the code of a code point in Mac Roman, or in the Turkish variant of it, or 0 for none.
+uint32_t macCode(uint32_t codePoint, bool isTurkish) {
+    if (codePoint < 0x80)
+        return codePoint;
+    constexpr uint32_t kTurkishFirst = 0xda;
+    static const uint16_t kTurkish[] = {0x011e, 0x011f, 0x0130, 0x0131, 0x015e, 0x015f};
+    for (uint32_t i = 0; isTurkish && i < 6; ++i) {
+        if (kTurkish[i] == codePoint)
+            return kTurkishFirst + i;
+    }
+    for (uint32_t i = 0; i < 128; ++i) {
+        uint32_t code = 0x80 + i;
+        if (kMacRoman[i] == codePoint)
+            return isTurkish && code >= kTurkishFirst && code < kTurkishFirst + 6 ? 0 : code;
+    }
+    return 0;
+}
+
+// Returns the glyph that a subtable maps one of its own codes to, or 0 for none.
+uint32_t glyphOfCode(const SfntCmap& cmap, uint32_t code) {
+    const SfntTable& t = cmap.subtable;
+    switch (cmap.format) {
+        case 0:
+            return code < 256 ? t.uint8At(6 + code) : 0;
+        case 4: {
+            // Segments are sorted by their last code. The first segment that ends at or after the code holds it, if
+            // that segment starts at or before it.
+            if (code > 0xffff)
+                return 0;
+            uint32_t segments = t.uint16At(6) / 2;
+            uint32_t ends = 14;
+            uint32_t starts = ends + segments * 2 + 2;
+            uint32_t deltas = starts + segments * 2;
+            uint32_t offsets = deltas + segments * 2;
+            uint32_t low = partitionPoint(0, segments, [&](uint32_t i) { return t.uint16At(ends + i * 2) < code; });
+            if (low == segments || t.uint16At(starts + low * 2) > code)
+                return 0;
+            uint16_t delta = t.uint16At(deltas + low * 2);
+            uint16_t offset = t.uint16At(offsets + low * 2);
+            if (offset == 0)
+                return uint16_t(code + delta);
+            uint32_t at = offsets + low * 2 + offset + (code - t.uint16At(starts + low * 2)) * 2;
+            uint16_t glyph = t.uint16At(at);
+            return glyph != 0 ? uint16_t(glyph + delta) : 0;
+        }
+        case 6: {
+            uint32_t first = t.uint16At(6);
+            uint32_t count = t.uint16At(8);
+            return code >= first && code - first < count ? t.uint16At(10 + (code - first) * 2) : 0;
+        }
+        case 10: {
+            uint32_t first = t.uint32At(12);
+            uint32_t count = entriesIn(t, 20, 2, t.uint32At(16));
+            return code >= first && code - first < count ? t.uint16At(20 + (code - first) * 2) : 0;
+        }
+        case 12:
+        case 13: {
+            // Groups of consecutive codes, in order. The glyphs of a group are consecutive in format 12, and a single
+            // glyph in format 13.
+            uint32_t groups = entriesIn(t, 16, 12, t.uint32At(12));
+            uint32_t low = partitionPoint(0, groups, [&](uint32_t i) { return t.uint32At(16 + i * 12 + 4) < code; });
+            uint32_t group = 16 + low * 12;
+            if (low == groups || t.uint32At(group) > code)
+                return 0;
+            uint32_t glyph = t.uint32At(group + 8);
+            return cmap.format == 12 ? glyph + (code - t.uint32At(group)) : glyph;
+        }
+        default: return 0;
+    }
+}
+
 } // namespace
 
 uint8_t SfntTable::uint8At(uint32_t at) const {
@@ -816,11 +907,22 @@ bool sfntCmapUnicode(const Sfnt& sfnt, SfntCmap* out) {
                 chosen = int32_t(i);
         }
     }
-    if (chosen < 0)
-        return false;
+    if (chosen < 0) {
+        if (sfntCmapOpen(sfnt, 3, 0, out)) {
+            out->encoding = SfntCmapEncoding_Symbol;
+            return true;
+        }
+        if (!sfntCmapOpen(sfnt, 1, 0, out))
+            return false;
+        // The language of the subtable, whose number is one more than that of the Macintosh language.
+        constexpr uint32_t kTurkish = 18;
+        uint32_t language = out->format < 8 ? out->subtable.uint16At(4) : out->subtable.uint32At(8);
+        out->encoding = language == kTurkish ? SfntCmapEncoding_MacTurkish : SfntCmapEncoding_MacRoman;
+        return true;
+    }
     SfntTable subtable = cmap.from(cmap.uint32At(4 + uint32_t(chosen) * 8 + 4));
     uint16_t format = subtable.uint16At(0);
-    if (format != 0 && format != 4 && format != 6 && format != 12 && format != 13)
+    if (!isCmapFormatRead(format))
         return false;
     out->subtable = subtable;
     out->format = format;
@@ -837,7 +939,7 @@ bool sfntCmapOpen(const Sfnt& sfnt, uint16_t platform, uint16_t encoding, SfntCm
             continue;
         SfntTable subtable = cmap.from(cmap.uint32At(record + 4));
         uint16_t format = subtable.uint16At(0);
-        if (format != 0 && format != 4 && format != 6 && format != 12 && format != 13)
+        if (!isCmapFormatRead(format))
             return false;
         out->subtable = subtable;
         out->format = format;
@@ -847,49 +949,18 @@ bool sfntCmapOpen(const Sfnt& sfnt, uint16_t platform, uint16_t encoding, SfntCm
 }
 
 uint32_t sfntCmapGlyph(const SfntCmap& cmap, uint32_t codePoint) {
-    const SfntTable& t = cmap.subtable;
-    switch (cmap.format) {
-        case 0:
-            return codePoint < 256 ? t.uint8At(6 + codePoint) : 0;
-        case 4: {
-            // Segments are sorted by their last code point. The first segment that ends at or after the code point
-            // holds it, if that segment starts at or before it.
-            if (codePoint > 0xffff)
-                return 0;
-            uint32_t segments = t.uint16At(6) / 2;
-            uint32_t ends = 14;
-            uint32_t starts = ends + segments * 2 + 2;
-            uint32_t deltas = starts + segments * 2;
-            uint32_t offsets = deltas + segments * 2;
-            uint32_t low = partitionPoint(0, segments, [&](uint32_t i) { return t.uint16At(ends + i * 2) < codePoint; });
-            if (low == segments || t.uint16At(starts + low * 2) > codePoint)
-                return 0;
-            uint16_t delta = t.uint16At(deltas + low * 2);
-            uint16_t offset = t.uint16At(offsets + low * 2);
-            if (offset == 0)
-                return uint16_t(codePoint + delta);
-            uint32_t at = offsets + low * 2 + offset + (codePoint - t.uint16At(starts + low * 2)) * 2;
-            uint16_t glyph = t.uint16At(at);
-            return glyph != 0 ? uint16_t(glyph + delta) : 0;
+    switch (cmap.encoding) {
+        case SfntCmapEncoding_Symbol: {
+            uint32_t glyph = glyphOfCode(cmap, codePoint);
+            return glyph == 0 && codePoint <= 0xff ? glyphOfCode(cmap, 0xf000 + codePoint) : glyph;
         }
-        case 6: {
-            uint32_t first = t.uint16At(6);
-            uint32_t count = t.uint16At(8);
-            return codePoint >= first && codePoint - first < count ? t.uint16At(10 + (codePoint - first) * 2) : 0;
+        case SfntCmapEncoding_MacRoman:
+        case SfntCmapEncoding_MacTurkish: {
+            uint32_t code = macCode(codePoint, cmap.encoding == SfntCmapEncoding_MacTurkish);
+            return code != 0 ? glyphOfCode(cmap, code) : 0;
         }
-        case 12:
-        case 13: {
-            // Groups of consecutive code points, in order. The glyphs of a group are consecutive in format 12, and a
-            // single glyph in format 13.
-            uint32_t groups = entriesIn(t, 16, 12, t.uint32At(12));
-            uint32_t low = partitionPoint(0, groups, [&](uint32_t i) { return t.uint32At(16 + i * 12 + 4) < codePoint; });
-            uint32_t group = 16 + low * 12;
-            if (low == groups || t.uint32At(group) > codePoint)
-                return 0;
-            uint32_t glyph = t.uint32At(group + 8);
-            return cmap.format == 12 ? glyph + (codePoint - t.uint32At(group)) : glyph;
-        }
-        default: return 0;
+        default:
+            return glyphOfCode(cmap, codePoint);
     }
 }
 
@@ -1051,33 +1122,16 @@ uint32_t sfntCoverageIndex(SfntTable coverage, uint32_t glyph) {
     // entries past its end.
     uint16_t format = coverage.uint16At(0);
     if (format == 1) {
-        uint32_t low = 0;
-        uint32_t high = entriesIn(coverage, 4, 2, coverage.uint16At(2));
-        while (low < high) {
-            uint32_t middle = low + (high - low) / 2;
-            uint32_t at = coverage.uint16At(4 + middle * 2);
-            if (at == glyph)
-                return middle;
-            if (at < glyph)
-                low = middle + 1;
-            else
-                high = middle;
-        }
+        uint32_t count = entriesIn(coverage, 4, 2, coverage.uint16At(2));
+        uint32_t entry = partitionPoint(0, count, [&](uint32_t i) { return coverage.uint16At(4 + i * 2) < glyph; });
+        if (entry < count && coverage.uint16At(4 + entry * 2) == glyph)
+            return entry;
     } else if (format == 2) {
-        uint32_t low = 0;
-        uint32_t high = entriesIn(coverage, 4, 6, coverage.uint16At(2));
-        while (low < high) {
-            uint32_t middle = low + (high - low) / 2;
-            uint32_t record = 4 + middle * 6;
-            uint32_t start = coverage.uint16At(record);
-            uint32_t end = coverage.uint16At(record + 2);
-            if (glyph < start)
-                high = middle;
-            else if (glyph > end)
-                low = middle + 1;
-            else
-                return coverage.uint16At(record + 4) + (glyph - start);
-        }
+        uint32_t count = entriesIn(coverage, 4, 6, coverage.uint16At(2));
+        uint32_t range = partitionPoint(0, count, [&](uint32_t i) { return coverage.uint16At(4 + i * 6 + 2) < glyph; });
+        uint32_t record = 4 + range * 6;
+        if (range < count && coverage.uint16At(record) <= glyph)
+            return coverage.uint16At(record + 4) + (glyph - coverage.uint16At(record));
     }
     return kSfntCoverageMissing;
 }

@@ -684,6 +684,41 @@ TEST_CASE("a TrueType font names its glyphs by its post table and selects them b
     prFontRelease(font);
 }
 
+TEST_CASE("a font without a Unicode cmap maps the characters of its symbol or Macintosh one") {
+    Array<uint8_t> ahem = fontFile("Ahem.ttf");
+    constexpr uint32_t kCmap = PR_FONT_TAG('c', 'm', 'a', 'p');
+    // The tables that a font opens with, in the order of their tags.
+    const uint32_t tags[] = {
+        kCmap, PR_FONT_TAG('g', 'l', 'y', 'f'), PR_FONT_TAG('h', 'e', 'a', 'd'), PR_FONT_TAG('h', 'h', 'e', 'a'),
+        PR_FONT_TAG('h', 'm', 't', 'x'), PR_FONT_TAG('l', 'o', 'c', 'a'), PR_FONT_TAG('m', 'a', 'x', 'p'),
+    };
+    // Returns the glyph of `codePoint` in the font with the subtable alone, which is of format 6 and maps `code` to 5.
+    auto glyphOf = [&](uint8_t platform, uint32_t code, uint8_t language, uint32_t codePoint) {
+        const uint8_t cmap[] = {
+            0, 0, 0, 1, 0, platform, 0, 0, 0, 0, 0, 12,
+            0, 6, 0, 12, 0, language, uint8_t(code >> 8), uint8_t(code), 0, 1, 0, 5,
+        };
+        Array<uint8_t> tables[7];
+        tables[0].append(Span(cmap));
+        for (uint32_t i = 1; i < 7; ++i)
+            tables[i] = tableOf(ahem, tags[i]);
+        const PrFont* font = createFont(sfntOf(0x00010000, tags, tables, 7));
+        uint16_t glyph = prFontCodePointGlyph(font, codePoint);
+        prFontRelease(font);
+        return glyph;
+    };
+    CHECK(glyphOf(3, 0xf041, 0, 'A') == 5);
+    CHECK(glyphOf(3, 0xf041, 0, 0xf041) == 5);
+    CHECK(glyphOf(3, 0xf041, 0, 0x141) == 0);
+    CHECK(glyphOf(1, 'A', 0, 'A') == 5);
+    CHECK(glyphOf(1, 0x80, 0, 0xc4) == 5);
+    CHECK(glyphOf(1, 0x80, 0, 0x80) == 0);
+    // The Turkish letters replace six characters of Mac Roman.
+    CHECK(glyphOf(1, 0xda, 0, 0x2044) == 5);
+    CHECK(glyphOf(1, 0xda, 18, 0x2044) == 0);
+    CHECK(glyphOf(1, 0xda, 18, 0x11e) == 5);
+}
+
 TEST_CASE("glyph names map to code points by the Adobe Glyph List") {
     uint32_t out[4] = {};
     CHECK(prFontGlyphNameCodePoints("A", PrFontGlyphNames_Agl, out, 4) == 1);
