@@ -960,6 +960,17 @@ uint32_t prFontIndex(const PrFont* font) {
     return font->index;
 }
 
+PrByteView prFontTable(const PrFont* font, uint32_t tag) {
+    SfntTable table = sfntTable(font->sfnt, tag);
+    return PrByteView{table.data, table.size};
+}
+
+float prFontVariationDelta(const PrFont* font, PrByteView store, uint16_t outer, uint16_t inner) {
+    if (font->normalized.count == 0)
+        return 0;
+    return sfntVariationDelta(SfntTable{store.data, uint32_t(store.size)}, outer, inner, coordsOf(font));
+}
+
 PrRawString prFontFamilyName(const PrFont* font) {
     return sfntFamily(font->sfnt);
 }
@@ -1191,10 +1202,24 @@ PrVec2 prFontGlyphVerticalOrigin(const PrFont* font, uint16_t glyph) {
     const Font* data = font;
     if (glyph >= data->glyphCount)
         return PrVec2{0, 0};
+    float k = data->sizeAdjust / float(data->unitsPerEm);
+    int32_t height = 0;
+    if (fontGlyphMetricsOrigin(data->metricTables, coordsOf(data), glyph, &height))
+        return PrVec2{designAdvance(data, glyph) / 2 * k, -float(height) * k};
     FontGlyphOutline outline{};
     GlyfPhantom phantom{};
     PrVec2 origin{0, 0};
-    if (loadDesign(data, glyph, &outline, &phantom)) {
+    bool isLoaded = loadDesign(data, glyph, &outline, &phantom);
+    bool isBlank = isLoaded && outline.points.count == 0;
+    bool isPicture = false;
+    if (isBlank && data->metricTables.verticalCount == 0) {
+        PrFontGlyphImage image{};
+        isPicture = prFontGlyphHasColor(font, glyph) || prFontGlyphImage(font, glyph, float(data->unitsPerEm), &image);
+    }
+    if (!isLoaded || isPicture) {
+        // A glyph drawn without an outline fills its line from the ascender down.
+        origin = PrVec2{designAdvance(data, glyph) / 2 * k, -float(data->metricTables.ascender) * k};
+    } else {
         // The vertical origin lies half the horizontal advance across, and the top side bearing above the glyph's top.
         PrRect box = fontOutlineControlBox(outline);
         bool truetype = data->outlineTable == FontOutlines_Glyf;
@@ -1205,15 +1230,14 @@ PrVec2 prFontGlyphVerticalOrigin(const PrFont* font, uint16_t glyph) {
         if (tables.verticalCount != 0 && truetype) {
             top = prF32Round(phantom.verticalOrigin.y - box.bottom);
         } else if (tables.verticalCount != 0) {
-            int32_t height = 0;
+            int32_t extent = 0;
             int32_t tsb = 0;
-            fontGlyphMetricsVertical(tables, coordsOf(data), glyph, 0, &height, &tsb);
+            fontGlyphMetricsVertical(tables, coordsOf(data), glyph, 0, &extent, &tsb);
             top = float(tsb);
         } else {
             int32_t extent = int32_t(tables.ascender) - tables.descender;
             top = float((extent - int32_t(prF32Round(box.bottom - box.top))) / 2);
         }
-        float k = data->sizeAdjust / float(data->unitsPerEm);
         origin = PrVec2{advance / 2 * k, -(box.bottom + top) * k};
     }
     fontOutlineReset(outline);

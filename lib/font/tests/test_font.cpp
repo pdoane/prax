@@ -859,7 +859,82 @@ TEST_CASE("vertical metrics place an ideograph in its em box") {
     CHECK(prFontGlyphVerticalAdvance(font, kan) == doctest::Approx(1));
     PrVec2 origin = prFontGlyphVerticalOrigin(font, kan);
     CHECK(origin.x == doctest::Approx(0.5));
-    CHECK(origin.y == doctest::Approx(-0.88).epsilon(0.01));
+    CHECK(origin.y == doctest::Approx(-0.88));
+    // The ideograph's outline grows with its weight, and its origin stays where VORG has it.
+    const PrFont* black = derive(font, [](PrFontDerivation& d) {
+        static const PrFontVariation kBlack = {PR_FONT_TAG('w', 'g', 'h', 't'), 900};
+        d.variations = &kBlack;
+        d.variationCount = 1;
+    });
+    CHECK(prFontGlyphVerticalOrigin(black, kan).y == doctest::Approx(-0.88));
+    prFontRelease(black);
+    prFontRelease(font);
+}
+
+TEST_CASE("a bitmap glyph with no outline hangs from the ascender, centered on its advance") {
+    const PrFont* font = load("TwemojiSmileySbix.ttf");
+    constexpr uint16_t kSmiley = 2;
+    PrFontGlyphImage image{};
+    REQUIRE(prFontGlyphImage(font, kSmiley, 20, &image));
+    PrVec2 origin = prFontGlyphVerticalOrigin(font, kSmiley);
+    CHECK(origin.x == doctest::Approx(prFontGlyphAdvance(font, kSmiley, 0) / 2));
+    CHECK(origin.y == doctest::Approx(-prFontMetrics(font).ascent).epsilon(0.01));
+    prFontRelease(font);
+}
+
+TEST_CASE("an axis moves the axes that avar's second version drives by it") {
+    const PrFont* font = load("avar2_kern_test.ttf");
+    // The first axis moves the other two, which stay at their defaults, a quarter turn around a circle.
+    const PrFont* turned = derive(font, [](PrFontDerivation& d) {
+        static const PrFontVariation kTurn{PR_FONT_TAG('C', 'K', 'R', 'N'), 1.0f};
+        d.variations = &kTurn;
+        d.variationCount = 1;
+    });
+    REQUIRE(prFontAxisCount(turned) == 3);
+    CHECK(prFontAxisCoordinate(font, 1) == 0);
+    CHECK(prFontAxisCoordinate(turned, 0) == doctest::Approx(1));
+    CHECK(prFontAxisCoordinate(turned, 1) == doctest::Approx(1).epsilon(0.001));
+    CHECK(prFontAxisCoordinate(turned, 2) == doctest::Approx(1).epsilon(0.001));
+    prFontRelease(turned);
+    prFontRelease(font);
+}
+
+TEST_CASE("a table's bytes are those of the file, and a font without the table has none") {
+    const PrFont* font = load("NotoSans[wdth,wght].ttf");
+    PrByteView data = prFontData(font);
+    PrByteView head = prFontTable(font, PR_FONT_TAG('h', 'e', 'a', 'd'));
+    REQUIRE(head.size == 54);
+    CHECK(head.data > data.data);
+    CHECK(head.data + head.size <= data.data + data.size);
+    CHECK((head.data[18] << 8 | head.data[19]) == int(prFontMetrics(font).unitsPerEm));
+    CHECK(prFontTable(font, PR_FONT_TAG('n', 'o', 'n', 'e')).size == 0);
+    prFontRelease(font);
+}
+
+TEST_CASE("a variation store's delta is zero at the default instance and past the store's data") {
+    const PrFont* font = load("NotoSans[wdth,wght].ttf");
+    const PrFont* black = derive(font, [](PrFontDerivation& d) {
+        static const PrFontVariation kBlack{PR_FONT_TAG('w', 'g', 'h', 't'), 900.0f};
+        d.variations = &kBlack;
+        d.variationCount = 1;
+    });
+    // HVAR's store of advances, whose offset is at byte 4.
+    PrByteView table = prFontTable(font, PR_FONT_TAG('H', 'V', 'A', 'R'));
+    REQUIRE(table.size > 8);
+    uint32_t offset = uint32_t(table.data[4]) << 24 | uint32_t(table.data[5]) << 16 | uint32_t(table.data[6]) << 8 |
+        table.data[7];
+    PrByteView store{table.data + offset, table.size - offset};
+    bool varies = false;
+    uint32_t outerCount = uint32_t(store.data[6]) << 8 | store.data[7];
+    for (uint16_t outer = 0; outer < outerCount; ++outer) {
+        CHECK(prFontVariationDelta(font, store, outer, 0) == 0);
+        varies = varies || prFontVariationDelta(black, store, outer, 0) != 0;
+    }
+    CHECK(varies);
+    CHECK(prFontVariationDelta(black, store, 0xfffe, 0) == 0);
+    CHECK(prFontVariationDelta(black, store, 0, 0xffff) == 0);
+    CHECK(prFontVariationDelta(black, PrByteView{}, 0, 0) == 0);
+    prFontRelease(black);
     prFontRelease(font);
 }
 
