@@ -5,6 +5,7 @@ pr_library(ui INCLUDE include
     src/ui_command.cpp
     src/ui_text_edit.cpp
     src/ui_text_view.cpp
+    src/ui_virtual_list.cpp
 )
 target_link_libraries(pr_ui PUBLIC prax::app prax::color prax::command prax::draw prax::font prax::geom prax::layout
                              prax::locale prax::path prax::semantic prax::text prax::text_edit prax::text_view
@@ -25,6 +26,7 @@ if (PR_DEVELOP)
         tests/test_ui_element.cpp
         tests/test_ui_selection.cpp
         tests/test_ui_semantic.cpp
+        tests/test_ui_virtual_list.cpp
     )
     target_link_libraries(ui_tests PRIVATE prax::app prax::draw prax::font prax::layout prax::semantic prax::text
                                            prax::text_edit prax::ui_cpp)

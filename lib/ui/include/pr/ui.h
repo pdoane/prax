@@ -1269,13 +1269,6 @@ void prUiScrollTarget(const PrUi* ui, PrLayoutNode node, PrLayoutScrollVec* out)
 void prUiReveal(PrUi* ui, PrLayoutNode node, PrUiScrollBehavior behavior);
 void prUiRevealRect(PrUi* ui, PrLayoutNode node, PrLayoutRect rect, PrUiScrollBehavior behavior);
 
-// Keeps the bottom of the scroll container `node` in view as its content grows, as a log or a chat transcript does. A
-// round calls it for the container, and the container follows while it shows its bottom as of the last layout, which it
-// does before its first: a scroll away from the bottom stops it, and a scroll back to the bottom resumes it. While it
-// does not follow, content added at the bottom leaves the view where it is, and scroll anchoring holds the view still
-// as content above it changes.
-void prUiFollowEnd(PrUi* ui, PrLayoutNode node);
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Semantics
 //
