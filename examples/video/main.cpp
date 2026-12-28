@@ -156,13 +156,12 @@ struct Window {
     PrTextGlyphBuffer* glyphs = nullptr;
 
     // The controls: the fonts and the layout tree that they set, the compositor that records them, the UI context, its
-    // kit, the window's chrome, and the bounds of the pane that the video draws in, in logical pixels.
+    // kit, and the bounds of the pane that the video draws in, in logical pixels.
     PrFontSet* fonts = nullptr;
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
     PrUi* ui = nullptr;
     PrKit* kit = nullptr;
-    PrKitWindow chrome{};
     PrRect pane{};
 
 };
@@ -500,7 +499,7 @@ void videoGroup(Window& w, PrLayoutNode row, const char* group) {
 void build(void* context, PrUi*, const PrUiRound*) {
     Window& w = *static_cast<Window*>(context);
     PrKit* kit = w.kit;
-    PrLayoutNode root = prKitWindow(kit, &w.chrome).content;
+    PrLayoutNode root = prKitWindow(kit, {}).content;
     PrKitPanelStyle header{
         .box = {.direction = PrKitDirection_Column, .gap = 10, .padding = prKitEdgesXY(10, 14)},
         .background = PrKitBackground_Hud,
@@ -565,7 +564,7 @@ bool open(void*, PrAppWindow* window, const PrAppFrame*) {
 
 // Runs the UI's rounds, records the compositor's frame of the controls at the display's pixel ratio, and the video over
 // the pane, and renders them into the window.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Window& w = *static_cast<Window*>(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openDevice(w))
@@ -588,7 +587,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         prTextureTimelineSeek(&w.behind, f->time, behind > 0 ? behind : 0);
         prTextureTimelineSetRate(&w.behind, f->time, w.timeline.rate);
     }
-    w.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
 

@@ -155,7 +155,6 @@ struct CourierApp {
     HtmlReader* PR_NULLABLE htmlReader = nullptr;
     PrAppHost* PR_NULLABLE appHost = nullptr;      // the runtime that serves Courier's commands to automation
     Gpu gpu;
-    PrKitWindow chrome{};
     PrVec2 extent{};
 };
 
@@ -251,10 +250,10 @@ bool openGpu(CourierApp& r) {
 
 void build(void* context, PrUi*, const PrUiRound*) {
     CourierApp& r = appOf(context);
-    buildCourier(r.courier, prKitWindow(r.kit, &r.chrome).content, r.extent);
+    buildCourier(r.courier, prKitWindow(r.kit, {}).content, r.extent);
 }
 
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     CourierApp& r = appOf(context);
     if (!openGpu(r))
         return PrAppOutput{};
@@ -266,7 +265,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         if (htmlReaderRun(r.htmlReader))
             prUiRequestFrame(r.ui);
     }
-    r.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     r.extent = f->extent;
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(r.ui, &desc, build, &r);

@@ -57,9 +57,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// The game's state and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop
-// that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
-// device, so that the window shows before the device is ready.
+// The game's state and everything main composes for its window. `pool` creates the GPU device, so that the window shows
+// before the device is ready.
 struct WordGuess {
     WordGuessState state{};
     PrApp* app = nullptr;
@@ -83,7 +82,6 @@ struct WordGuess {
     PrKit* kit = nullptr;
     UiBuilder* builder = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
 };
 
 WordGuess& wordGuessOf(void* context) {
@@ -175,13 +173,13 @@ bool openGpu(WordGuess& w) {
 // Declares a round: the window's root, and the game's view in its content.
 void build(void* context, PrUi*, const PrUiRound*) {
     WordGuess& w = wordGuessOf(context);
-    PrKitWindowParts parts = prKitWindow(w.kit, &w.chrome);
+    PrKitWindowParts parts = prKitWindow(w.kit, {});
     buildWordGuess(w.state, *w.builder, parts.content);
 }
 
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     WordGuess& w = wordGuessOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(w))
@@ -189,7 +187,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(w.gpu.presenter);
     prKitSetStudioPalette(w.kit, f->preferences.colorScheme);
-    w.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(w.ui, &desc, build, &w);
     float ratio = f->display.pixelRatio;

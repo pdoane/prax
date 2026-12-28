@@ -11,16 +11,14 @@ PrKitWindow prKitWindowFromAppFrame(const PrAppFrame* frame, const PrAppWindow* 
         PrAppWindowDecoration decoration) {
     return PrKitWindow{
         .titleBar = frame->titleBar,
-        .safeArea = frame->safeArea,
-        .backdrop = frame->backdrop,
         .decoration = decoration,
         .maximized = prAppWindowState(window) == PrAppWindowState_Maximized,
     };
 }
 
-PrKitWindowParts prKitWindow(PrKit* kit, const PrKitWindow* window) {
-    bool opaque = window->backdrop == PrAppWindowBackdrop_Opaque;
-    PrAppInsets safe = window->safeArea;
+PrKitWindowParts prKitWindow(PrKit* kit, PrKitWindow window) {
+    bool opaque = prUiBackdrop(kit->ui) == PrAppWindowBackdrop_Opaque;
+    PrAppInsets safe = prUiSafeArea(kit->ui);
     PrKitPanelStyle style{
         .box = {
             .overflow = PrKitOverflow_Clip,
@@ -30,11 +28,11 @@ PrKitWindowParts prKitWindow(PrKit* kit, const PrKitWindow* window) {
         .background = PrKitBackground(opaque ? PrKitBackground_App : PrKitBackground_None),
     };
     PrLayoutNode root = prKitPanel(kit, kPrLayoutNodeNone, {}, style);
-    if (window->decoration != PrAppWindowDecoration_Custom)
+    if (window.decoration != PrAppWindowDecoration_Custom)
         return PrKitWindowParts{.titleBar = kPrLayoutNodeNone, .content = root};
     // Without a title bar from the frame, as in fullscreen, prKitTitleBar still lays out the bar's content, in a plain
     // row.
-    PrLayoutNode bar = prKitTitleBar(kit, root, {.bar = window->titleBar, .maximized = window->maximized});
+    PrLayoutNode bar = prKitTitleBar(kit, root, {.bar = window.titleBar, .maximized = window.maximized});
     PrLayoutNode content = prKitBox(kit, root, PrKitBox{}, PrKitBoxStyle{.place = {.flex = PrKitFlex_Fill}});
     prUiSetKeyRoot(kit->ui, content);
     return PrKitWindowParts{.titleBar = bar, .content = content};

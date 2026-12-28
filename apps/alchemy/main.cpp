@@ -83,8 +83,7 @@ struct Gpu {
 };
 
 // Alchemy in a window: its state, its interface, the services the state uses, and everything main composes for the
-// window. `chrome` holds the title bar, safe area and backdrop that the last frame reported, for the round that builds
-// the window's root (prKitWindow).
+// window. `chrome` holds the title bar that the last frame reported, for prKitWindow.
 struct Alchemy {
     AppState state;
     Shell shell{&state};
@@ -265,7 +264,7 @@ void buildProfileChoice(Alchemy& a, PrLayoutNode root) {
 // profile until one is open.
 void build(void* context, PrUi*, const PrUiRound*) {
     Alchemy& a = alchemyOf(context);
-    PrKitWindowParts parts = prKitWindow(a.kit, &a.chrome);
+    PrKitWindowParts parts = prKitWindow(a.kit, a.chrome);
     if (a.choosingProfile) {
         buildProfileChoice(a, parts.content);
         return;

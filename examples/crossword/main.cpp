@@ -59,9 +59,8 @@ struct Gpu {
     PrDrawPresenter* PR_NULLABLE presenter = nullptr;
 };
 
-// The game's state and everything main composes for its window. `chrome` holds the title bar, safe area and backdrop
-// that the last frame reported, for the round that builds the window's root (prKitWindow). `pool` creates the GPU
-// device, so that the window shows before the device is ready.
+// The game's state and everything main composes for its window. `pool` creates the GPU device, so that the window shows
+// before the device is ready.
 struct Crossword {
     CrosswordState state{.coins = 172, .streak = 1};
     PrApp* app = nullptr;
@@ -85,7 +84,6 @@ struct Crossword {
     PrKit* kit = nullptr;
     UiBuilder* builder = nullptr;
     Gpu gpu;
-    PrKitWindow chrome{};
     PrVec2 extent{};                // the viewport extent of the last frame, in px
 };
 
@@ -178,13 +176,13 @@ bool openGpu(Crossword& c) {
 // Declares a round: the window's root, and the game's view in its content.
 void build(void* context, PrUi*, const PrUiRound*) {
     Crossword& c = crosswordOf(context);
-    PrKitWindowParts parts = prKitWindow(c.kit, &c.chrome);
+    PrKitWindowParts parts = prKitWindow(c.kit, {});
     buildCrossword(c.state, *c.builder, parts.content, c.extent);
 }
 
 // Runs the UI's rounds, records the compositor's frame at the display's pixel ratio, and renders it into the window
 // cleared to the scene's canvas color.
-PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
+PrAppOutput frame(void* context, PrAppWindow*, const PrAppFrame* f) {
     Crossword& c = crosswordOf(context);
     // Until its device is ready, the window shows nothing of the application.
     if (!openGpu(c))
@@ -192,7 +190,6 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
     // Waits for the swap chain before building the frame, so that the frame reflects the latest input.
     prDrawPresenterWait(c.gpu.presenter);
     prKitSetStudioPalette(c.kit, f->preferences.colorScheme);
-    c.chrome = prKitWindowFromAppFrame(f, window, PrAppWindowDecoration_System);
     c.extent = f->extent;
     PrUiFrameDesc desc = prUiFrameDescFromAppFrame(f);
     prUiFrame(c.ui, &desc, build, &c);

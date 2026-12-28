@@ -136,6 +136,11 @@ typedef struct PrUiFrameDesc {
     // build reads them through prUiDisplay and prUiUserPreferences.
     PrAppDisplay display;
     PrAppUserPreferences preferences;
+
+    // The window's safe area, which its content keeps clear of, and its backdrop, which shows behind the content where
+    // the window's root has no background. A build reads them through prUiSafeArea and prUiBackdrop.
+    PrAppInsets safeArea;
+    PrAppWindowBackdrop backdrop;
 } PrUiFrameDesc;
 
 // Returns the parameters of a frame of a window's frame `frame`.
@@ -174,6 +179,11 @@ void prUiDefer(PrUi* ui, PrUiDeferFn fn, void* PR_NULLABLE context);
 // the first frame they are prAppDisplayDefault and the neutral preferences.
 PrAppDisplay prUiDisplay(const PrUi* ui);
 PrAppUserPreferences prUiUserPreferences(const PrUi* ui);
+
+// Returns the window's safe area and its backdrop in the frame that runs, or in the last frame between frames, as the
+// window's root reads them.
+PrAppInsets prUiSafeArea(const PrUi* ui);
+PrAppWindowBackdrop prUiBackdrop(const PrUi* ui);
 
 // Requests another frame, which prUiOutput reports until the next frame begins: for what changes with time, or for a
 // change that the application made apart from a build. A build that changed what it shows asks for a round instead

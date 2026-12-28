@@ -330,10 +330,6 @@ struct Browser {
     PrKit* PR_NULLABLE kit = nullptr;
     PrCache* PR_NULLABLE icons = nullptr;
 
-    // The safe area and backdrop of the window's last frame, for prKitWindow.
-    PrAppInsets safeArea{};
-    PrAppWindowBackdrop backdrop = PrAppWindowBackdrop_Opaque;
-
     Chrome chrome;
 
     // The browser's commands and the chords bound to them (commands.h), and the context of each command, by its index

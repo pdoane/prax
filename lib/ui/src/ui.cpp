@@ -572,6 +572,8 @@ struct Ui {
 
     PrAppDisplay display;              // the display of the frame that runs, or of the last frame
     PrAppUserPreferences preferences;
+    PrAppInsets safeArea;              // the window's safe area and backdrop in the frame that runs, or the last frame
+    PrAppWindowBackdrop backdrop;
 
     // --- Nodes ---
 
@@ -4453,6 +4455,8 @@ PrUiFrameDesc prUiFrameDescFromAppFrame(const PrAppFrame* frame) {
         .drain = frame->drain,
         .display = frame->display,
         .preferences = frame->preferences,
+        .safeArea = frame->safeArea,
+        .backdrop = frame->backdrop,
     };
 }
 
@@ -4467,6 +4471,8 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
     }
     ui->display = desc->display;
     ui->preferences = desc->preferences;
+    ui->safeArea = desc->safeArea;
+    ui->backdrop = desc->backdrop;
     // Scrollbars take room as the user prefers, and otherwise show over the content.
     bool room = desc->preferences.scrollbarsTakeSpace;
     prLayoutTreeSetScrollbarKind(ui->tree, room ? PrLayoutScrollbarKind_Room : PrLayoutScrollbarKind_Overlay);
@@ -4558,6 +4564,14 @@ PrAppDisplay prUiDisplay(const PrUi* ui) {
 
 PrAppUserPreferences prUiUserPreferences(const PrUi* ui) {
     return ui->preferences;
+}
+
+PrAppInsets prUiSafeArea(const PrUi* ui) {
+    return ui->safeArea;
+}
+
+PrAppWindowBackdrop prUiBackdrop(const PrUi* ui) {
+    return ui->backdrop;
 }
 
 void prUiRequestFrame(PrUi* ui) {

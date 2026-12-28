@@ -237,9 +237,9 @@ struct Gpu {
 struct Example;
 
 // A window that main.cpp composed: what the pages see of it (Window), the page's callbacks, the parent window, and the
-// objects it renders with. `chrome` holds what the last frame reported, for prKitWindow. A transparent window's swap
-// chain presents alpha. `framed` is true if the window began a frame since the texture cache's last trim. reapWindows
-// destroys a window marked `closing` after the callback that closed it returns.
+// objects it renders with. `chrome` holds the title bar that the last frame reported, for prKitWindow. A transparent
+// window's swap chain presents alpha. `framed` is true if the window began a frame since the texture cache's last trim.
+// reapWindows destroys a window marked `closing` after the callback that closed it returns.
 struct Composed final : Window {
     Example* example = nullptr;
     void (*build)(Features& f, Window& window, PrLayoutNode content) = nullptr;
@@ -432,7 +432,7 @@ void beginWindowFrame(Example& x, Composed& w, PrClockTime time) {
 // Declares a round: the window's root, with its title in its own title bar, and the page's content.
 void build(void* context, PrUi*, const PrUiRound*) {
     Composed& w = composedOf(context);
-    PrKitWindowParts parts = prKitWindow(w.kit, &w.chrome);
+    PrKitWindowParts parts = prKitWindow(w.kit, w.chrome);
     if (w.decoration == PrAppWindowDecoration_Custom)
         prKitLabel(w.kit, parts.titleBar, {.text = prAppWindowTitle(w.window)}, {.role = PrKitTextRole_Strong});
     w.build(w.example->features, w, parts.content);
