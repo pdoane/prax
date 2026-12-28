@@ -1691,21 +1691,22 @@ def in_lambda_parameters(code, at):
     return False
 
 
-COMPILER_ATTRIBUTES = re.compile(r"\[\[\s*(?:gnu|clang|msvc)::|\b__attribute__\b|\b__declspec\b")
+COMPILER_ATTRIBUTES = re.compile(r"\[\[\s*(?:gnu|clang|msvc)::|\b__attribute__\b|\b__declspec\b"
+                                 r"|\b_(?:Nullable|Nonnull|Null_unspecified)\b")
 
 # The header that spells the compiler's attributes, as core's macros.
 ATTRIBUTE_HEADER = "lib/core/include/pr/base.h"
 
 
 def check_compiler_attributes(report, path, text):
-    """A compiler's own attribute is spelled through core's macros (pr/base.h), such as PR_NOINLINE, which give each
-    compiler its spelling. Only that header writes one."""
+    """A compiler's own attribute or nullability qualifier is spelled through core's macros (pr/base.h), such as
+    PR_NOINLINE and PR_NULLABLE, which give each compiler its spelling, or none. Only that header writes one."""
     if os.path.relpath(path, ROOT).replace(os.sep, "/") == ATTRIBUTE_HEADER:
         return
     code = mask_non_code(text)
     for match in COMPILER_ATTRIBUTES.finditer(code):
         report.add(path, line_of(text, match.start()), "compiler-attribute",
-                   "a compiler's attribute is spelled through a macro of pr/base.h, such as PR_NOINLINE")
+                   "a compiler's attribute is spelled through a macro of pr/base.h, such as PR_NOINLINE or PR_NULLABLE")
 
 
 # The values that the web platform defines whose text names other implementations: the PDF viewer plugin names

@@ -123,8 +123,15 @@ class CompilerAttributes(unittest.TestCase):
         self.assertEqual(self.rules("PR_NOINLINE void f();\n[[nodiscard]] int g();\n"), [])
         self.assertEqual(self.rules("// [[gnu::noinline]] in a comment\n"), [])
 
+    def test_a_nullability_qualifier_is_spelled_through_a_macro(self):
+        self.assertEqual(self.rules("const T* _Nullable f();\n"), ["compiler-attribute"])
+        self.assertEqual(self.rules("void f(T* _Nonnull t);\n"), ["compiler-attribute"])
+        self.assertEqual(self.rules("T* _Null_unspecified t;\n"), ["compiler-attribute"])
+        self.assertEqual(self.rules("const T* PR_NULLABLE f();\nT* PR_NONNULL t;\n"), [])
+
     def test_core_spells_the_macros(self):
         self.assertEqual(self.rules("#define PR_COLD __attribute__((cold))\n", lint.ATTRIBUTE_HEADER), [])
+        self.assertEqual(self.rules("#define PR_NULLABLE _Nullable\n", lint.ATTRIBUTE_HEADER), [])
 
 
 class ManagedLayer(unittest.TestCase):
