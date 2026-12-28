@@ -591,6 +591,12 @@ uint32_t prUiPressRepeats(PrUi* ui, PrLayoutNode node, uint8_t button, double de
 // Space while it has focus, or by prUiActivate. A disabled node is never activated.
 bool prUiActivated(const PrUi* ui, PrLayoutNode node);
 
+// Returns true if the node or a node within it was activated in the current round (prUiActivated), as a menu closes as
+// one of its items is chosen. A node of a portal that a node within it owns is within it too (PrUiPortalDesc::owner),
+// as an item of a submenu is within the menu that it opened from. A node that declares that it expands, as a submenu's
+// item or a section's header does, shows or hides more as it is activated, which chooses nothing, and does not count.
+bool prUiActivatedWithin(const PrUi* ui, PrLayoutNode node);
+
 // Marks a node to be activated in the next round: in this frame, for a build's activation, or else in the next frame,
 // which it requests.
 void prUiActivate(PrUi* ui, PrLayoutNode node);
@@ -603,9 +609,10 @@ typedef struct PrUiMenuRequest {
 } PrUiMenuRequest;
 
 // Returns true if a context menu was asked of the node in the current round, and writes where to `request`, if it is
-// not null. The user asks for one by a secondary press, or by the Menu key or Shift+F10 while a node has focus, and the
-// request goes to the nearest node that offers a context menu (PrUiFlag_ContextMenu) around the node pressed or
-// focused, as a contextmenu event bubbles. A disabled node offers none.
+// not null. The user asks for one by a secondary press, by the Menu key or Shift+F10 while a node has focus, or by an
+// assistive technology's action (PrSemanticActionFlag_ShowMenu), and the request goes to the nearest node that offers a
+// context menu (PrUiFlag_ContextMenu) around the node pressed or focused, as a contextmenu event bubbles. A disabled
+// node offers none. Such a node declares that it shows a menu.
 bool prUiMenuRequested(const PrUi* ui, PrLayoutNode node, PrUiMenuRequest* PR_NULLABLE request);
 
 // The state of a pointer drag by a node that captured the pointer.
@@ -1092,13 +1099,41 @@ void prUiFollowEnd(PrUi* ui, PrLayoutNode node);
 // A node declares what it means (pr/semantic.h): its role, name, description, value and range, the states that its
 // component knows, and the actions that it answers. The context adds what it knows of the node itself: its key, which
 // actions name it by, its bounds as the last layout shows them, in px of its viewport, and whether it is focusable,
-// focused and disabled. A declaration holds for the round that makes it, as flags do, and a kept subtree keeps the
-// declarations of its nodes. A node that declares nothing adds no node, and what its descendants declare joins the
-// nearest node above it that declares.
+// focused and disabled. A disabled node does none of its actions, whatever it declares. A declaration holds for the
+// round that makes it, as flags do, and a kept subtree keeps the declarations of its nodes. A node that declares
+// nothing adds no node, and what its descendants declare joins the nearest node above it that declares. A node of a
+// role whose children are presentational (prSemanticRoleChildrenPresentational) adds nothing below it.
 
 // Declares what a node of the current round means. The context copies the strings. The context sets the bounds, the key
-// and the scope of the node itself, so those of `desc` are ignored.
+// and the scope of the node itself, so those of `desc` are ignored. A node's key is the node itself, so the nodes that
+// it relates to, which it controls or which are active in it, are named by their PrLayoutNode, and a relation to a node
+// that declares nothing in the round, or that shows in another viewport, as the content of a popup in a window of its
+// own does, is left out.
 void prUiSetSemantics(PrUi* ui, PrLayoutNode node, const PrSemanticNodeDesc* desc);
+
+// Declares that a node of the current round and what it holds add nothing to the semantic tree, as aria-hidden says,
+// for what only shows what another node declares, such as the boxes that show a field's characters. In place of a
+// declaration of what the node means.
+void prUiHideSemantics(PrUi* ui, PrLayoutNode node);
+
+// What a widget says of another's node, which it floats from or opens, holds for the current round, whether the node
+// declares before or after it. A node that declares nothing adds no node for it.
+
+// Declares that `node` opens a popup of `kind`, as a menu's trigger opens the menu, and whether it is open now. The
+// node declares that it expands, whether it is expanded, that it can be expanded while it is not or collapsed while it
+// is, and the kind, unless it is None, for a popup of no kind more specific.
+void prUiOpens(PrUi* ui, PrLayoutNode node, PrSemanticPopup kind, bool open);
+
+// Declares that `text` describes `node`, as a tooltip describes what it floats from. The text follows the node's own
+// description, after a space, and so do the texts of other calls of the round, in order. The context copies the text.
+void prUiDescribes(PrUi* ui, PrLayoutNode node, PrStringView text);
+
+// Declare the nodes that `node` relates to (PrSemanticNodeDesc): `controlled`, the node that it controls, as a trigger
+// controls the popup that it opens once the popup is created, and `active`, the node active in it while it keeps focus,
+// as the option that the pointer rests on is in a combobox whose field keeps focus. Each takes the place of what `node`
+// declares, and of an earlier call of the round.
+void prUiControls(PrUi* ui, PrLayoutNode node, PrLayoutNode controlled);
+void prUiActiveDescendant(PrUi* ui, PrLayoutNode node, PrLayoutNode active);
 
 // Appends what the committed round declared in `viewport` to the children of `parent`, in tree order, with bounds in
 // the viewport's px. The main viewport holds the portals of the overlay, and a portal's own viewport, which a window of
@@ -1106,13 +1141,20 @@ void prUiSetSemantics(PrUi* ui, PrLayoutNode node, const PrSemanticNodeDesc* des
 // button, a link or a heading does, is named by its text.
 void prUiSemanticAppend(PrUi* ui, PrUiViewport viewport, PrSemanticTree* tree, PrSemanticNode parent);
 
-// Asks the node of the committed round that `key` names to do `action`, as a user would: a press presses it at its
-// center, as do an expand, a collapse and a select; a focus focuses it; a new value focuses it, selects all of its text
-// and types `value` over it; an increment or a decrement presses the arrow keys in it, Right or Left for a slider or a
-// scrollbar, which step along their axis, and Up or Down for the others; and a scroll into view scrolls the containers
-// around it. The input goes through the context's queue to the next round, which the context asks its window for.
-// Returns false if no node of the committed round has the key, the node is disabled, or the node does not show.
-bool prUiSemanticAct(PrUi* ui, uint64_t key, PrSemanticActionFlags action, PrStringView value);
+// Returns the id that the semantic tree knows `node` by (PrSemanticNodeDesc.key), and its relations name it by: the
+// node's identity (Node keys), which holds while the build creates the node in the same place, or under the same key,
+// whatever layout's handle for it. Returns 0 for no node.
+uint64_t prUiSemanticId(const PrUi* ui, PrLayoutNode node);
+
+// Asks the node of the committed round whose id is `id` (prUiSemanticId) to do `action`, as a user would: a press
+// presses it at its center, as do a select, and an expand and a collapse of any node but a combobox, which focuses it
+// and presses Alt with Down or Up, the keys that open and close its list; a focus focuses it; a new value focuses it,
+// selects all of its text and types `value` over it; an increment or a decrement presses the arrow keys in it, Right or
+// Left for a scrollbar, which steps along its axis, and Up or Down for the others, a slider of either orientation and
+// direction among them; and a scroll into view scrolls the containers around it. The input goes through the context's
+// queue to the next round, which the context asks its window for. Returns false if no node of the committed round has
+// the id, the node is disabled, or the node does not show.
+bool prUiSemanticAct(PrUi* ui, uint64_t id, PrSemanticActionFlags action, PrStringView value);
 
 // Make the semantic tree of the window that a context fills, and act on it, as the window's semantics
 // (prAppWindowSetSemantics) of a window that shows one context: `prAppWindowSetSemantics(window, prUiWindowSemantics,

@@ -3583,6 +3583,159 @@ TEST_CASE("a memo writes its result as it builds, and a kept memo leaves the cal
     CHECK(clicked);
 }
 
+TEST_CASE("a context menu is asked of the nearest node around the press or the focus that offers one") {
+    UiFixture f;
+    PrLayoutNode host = kPrLayoutNodeNone;
+    PrLayoutNode item = kPrLayoutNodeNone;
+    PrLayoutNode outside = kPrLayoutNodeNone;
+    bool asked = false;
+    PrUiMenuRequest request{};
+    f.build = [&] {
+        host = f.box(f.root, 0, 0, 300, 200, PrUiFlag_ContextMenu);
+        item = f.box(host, 10, 10, 80, 30, PrUiFlag_Pressable | PrUiFlag_Focusable);
+        PrSemanticNodeDesc button = prSemanticNodeDescDefault(PrSemanticRole_Button);
+        prUiSetSemantics(f.ui, item, &button);
+        outside = f.box(f.root, 0, 300, 80, 30, PrUiFlag_Pressable | PrUiFlag_Focusable);
+        // Only the round that routes the request sees it, so the frame gathers it.
+        asked = prUiMenuRequested(f.ui, host, &request) || asked;
+    };
+    auto frame = [&] {
+        asked = false;
+        f.frame();
+    };
+    frame();
+    // A secondary press on a part of the host asks at the pointer.
+    f.press(40, 20, 1);
+    frame();
+    CHECK(asked);
+    CHECK(request.anchor.left == 40);
+    CHECK(request.anchor.top == 20);
+    frame();
+    CHECK(!asked);
+    // A press beside every node that offers one asks nothing.
+    f.press(40, 310, 1);
+    frame();
+    CHECK(!asked);
+    // The Menu key and Shift+F10 ask for the focused node's, against its bounds.
+    prUiSetFocus(f.ui, item);
+    frame();
+    f.key(PrAppKey_ContextMenu);
+    frame();
+    CHECK(asked);
+    CHECK(request.anchor.left == 10);
+    CHECK(request.anchor.bottom == 40);
+    f.key(PrAppKey_F10, PrAppModifierFlag_Shift);
+    frame();
+    CHECK(asked);
+    f.key(PrAppKey_F10);
+    frame();
+    CHECK(!asked);
+    // An assistive technology's action asks it of the node.
+    CHECK(prUiSemanticAct(f.ui, prUiSemanticId(f.ui, item), PrSemanticActionFlag_ShowMenu, ""));
+    frame();
+    CHECK(asked);
+    // A primary press with Control asks for a context menu, and presses nothing, where the platform makes it a context
+    // click; elsewhere it presses as any primary press does.
+    bool clicked = false;
+    f.build = [&] {
+        host = f.box(f.root, 0, 0, 300, 200, PrUiFlag_ContextMenu);
+        item = f.box(host, 10, 10, 80, 30, PrUiFlag_Pressable);
+        asked = prUiMenuRequested(f.ui, host, &request) || asked;
+        clicked = clicked || prUiClicked(f.ui, item, 0);
+    };
+    frame();
+    asked = false;
+    f.push(PrAppEvent{
+        .kind = PrAppEventKind_PointerDown,
+        .modifiers = PrAppModifierFlag_Control,
+        .pointer = {.position = PrVec2{40, 20}, .button = 0},
+    });
+    f.up(40, 20);
+    frame();
+    bool contextClick = prAppContextClick(PrAppModifierFlag_Control);
+    CHECK(asked == contextClick);
+    CHECK(clicked == !contextClick);
+}
+
+TEST_CASE("a node knows when a node within it, or in a portal that one owns, is activated") {
+    UiFixture f;
+    PrLayoutNode menu = kPrLayoutNodeNone;
+    PrLayoutNode item = kPrLayoutNodeNone;
+    PrLayoutNode off = kPrLayoutNodeNone;
+    PrLayoutNode sub = kPrLayoutNodeNone;
+    bool activated = false;
+    f.build = [&] {
+        menu = f.box(f.root, 0, 0, 200, 200);
+        // Only the round that routes the activation sees it, so the frame gathers it.
+        activated = prUiActivatedWithin(f.ui, menu) || activated;
+        item = f.box(menu, 10, 10, 80, 30, PrUiFlag_Pressable | PrUiFlag_Focusable);
+        off = f.box(menu, 10, 50, 80, 30, PrUiFlag_Pressable | PrUiFlag_Disabled);
+        PrUiPortalDesc desc{
+            .kind = PrUiPortalKind_Popup,
+            .placement = {.anchor = PrRect{100, 10, 180, 40}, .side = PrAppPopupSide_After},
+            .owner = item,
+        };
+        PrLayoutNode portal = prUiPortal(f.ui, 1, &desc, 0);
+        sub = f.box(portal, 0, 0, 80, 30, PrUiFlag_Pressable);
+    };
+    auto frame = [&] {
+        activated = false;
+        f.frame();
+    };
+    frame();
+    frame();
+    CHECK(!activated);
+    f.press(40, 20);
+    frame();
+    CHECK(activated);
+    frame();
+    CHECK(!activated);
+    // A disabled node is never activated.
+    f.press(40, 60);
+    frame();
+    CHECK(!activated);
+    prUiActivate(f.ui, sub);
+    frame();
+    CHECK(activated);
+    prUiSetFocus(f.ui, item);
+    frame();
+    f.key(PrAppKey_Enter);
+    frame();
+    CHECK(activated);
+}
+
+TEST_CASE("a node that expands chooses nothing as it is activated, which a node it is within does not count") {
+    UiFixture f;
+    PrLayoutNode menu = kPrLayoutNodeNone;
+    PrLayoutNode opener = kPrLayoutNodeNone;
+    PrLayoutNode header = kPrLayoutNodeNone;
+    bool activated = false;
+    f.build = [&] {
+        menu = f.box(f.root, 0, 0, 200, 200);
+        activated = prUiActivatedWithin(f.ui, menu) || activated;
+        // One opens a submenu, and one discloses a section.
+        opener = f.box(menu, 10, 10, 80, 30, PrUiFlag_Pressable);
+        PrSemanticNodeDesc item = prSemanticNodeDescDefault(PrSemanticRole_MenuItem);
+        prUiSetSemantics(f.ui, opener, &item);
+        prUiOpens(f.ui, opener, PrSemanticPopup_Menu, false);
+        header = f.box(menu, 10, 50, 80, 30, PrUiFlag_Pressable);
+        PrSemanticNodeDesc button = prSemanticNodeDescDefault(PrSemanticRole_Button);
+        button.states = PrSemanticStateFlag_Expandable;
+        prUiSetSemantics(f.ui, header, &button);
+    };
+    auto frame = [&] {
+        activated = false;
+        f.frame();
+    };
+    frame();
+    f.press(40, 20);
+    frame();
+    CHECK(!activated);
+    f.press(40, 60);
+    frame();
+    CHECK(!activated);
+}
+
 TEST_CASE("in a stack of modal dialogs, only the topmost takes input, and each gives focus back as it closes") {
     UiFixture f;
     uint32_t open = 0;              // the number of stacked dialogs that show

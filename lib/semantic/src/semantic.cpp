@@ -24,6 +24,14 @@ constexpr PrStringView kRoleNames[PrSemanticRole_Count] = {
     "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem",
 };
 
+constexpr PrStringView kSortNames[PrSemanticSort_Count] = {"", "ascending", "descending", "other"};
+
+constexpr PrStringView kPopupNames[PrSemanticPopup_Count] = {"", "menu", "listbox", "tree", "grid", "dialog"};
+
+constexpr PrStringView kCurrentNames[PrSemanticCurrent_Count] = {
+    "", "true", "page", "step", "location", "date", "time",
+};
+
 constexpr PrStringView kStructureNames[PrSemanticStructure_Count] = {
     "", "Document", "DocumentFragment", "Part", "Sect", "Div", "Aside", "NonStruct", "P", "H", "Hn", "Title", "FENote",
     "Sub", "Lbl", "Span", "Em", "Strong", "Link", "Annot", "Form", "Ruby", "RB", "RT", "RP", "Warichu", "WT", "WP", "L",
@@ -140,6 +148,7 @@ enum {
     Text_Name,
     Text_Description,
     Text_Value,
+    Text_Placeholder,
     Text_TypeName,
     Text_ActualText,
     Text_Expansion,
@@ -191,9 +200,12 @@ struct Extra {
     uint64_t destinationKey;
     PrVec2 destinationPoint;
     uint32_t destinationPage;
+    uint64_t controls;
+    uint64_t activeDescendant;
     uint32_t rowSpan;
     uint32_t columnSpan;
     PrSemanticScope headerScope;
+    PrSemanticSort sort;
 };
 
 // A node. Its strings are runs of the tree's strings, one for each bit of `stringMask` in the order of the Text_ kinds;
@@ -215,6 +227,8 @@ struct Node {
     PrSemanticRole role;
     uint8_t level;
     PrSemanticStructure structure;
+    PrSemanticCurrent current;
+    PrSemanticPopup popup;
     bool scope;
 };
 
@@ -251,6 +265,12 @@ struct Tree {
     // them stale, and the next query of a page computes its extents again.
     Extents extents[kExtentsPages];
     uint64_t extentsUses;
+
+    // The selection, if `selected`, whose text is its own copy.
+    PrSemanticTextPoint anchor;
+    PrSemanticTextPoint focus;
+    RawArray<char> selectionText;
+    bool selected;
 };
 
 // Returns the children of `node`.
@@ -310,12 +330,15 @@ PrStringView viewOf(const Tree& t, TextRange range) {
 bool needsExtra(const PrSemanticNodeDesc& desc) {
     return desc.range.now != 0 || desc.range.min != 0 || desc.range.max != 0 || desc.destination.key != 0 ||
         desc.destination.page != kPrSemanticPageNone || desc.rowSpan != 0 || desc.columnSpan != 0 ||
-        desc.headerScope != PrSemanticScope_None;
+        desc.headerScope != PrSemanticScope_None || desc.sort != PrSemanticSort_None || desc.controls != 0 ||
+        desc.activeDescendant != 0;
 }
 
 // Stores the description of `node`: its strings in the tree's text, in a run of strings of their own.
 void setDesc(Tree& t, PrSemanticNode node, const PrSemanticNodeDesc& desc) {
-    PR_ASSERT(desc.role < PrSemanticRole_Count && desc.structure < PrSemanticStructure_Count);
+    PR_ASSERT(desc.role < PrSemanticRole_Count && desc.structure < PrSemanticStructure_Count &&
+        desc.current < PrSemanticCurrent_Count && desc.sort < PrSemanticSort_Count &&
+        desc.popup < PrSemanticPopup_Count);
     changed(t);
     Node& n = t.nodes.data[node];
     n.bounds = desc.bounds;
@@ -326,6 +349,8 @@ void setDesc(Tree& t, PrSemanticNode node, const PrSemanticNodeDesc& desc) {
     n.role = desc.role;
     n.level = desc.level;
     n.structure = desc.structure;
+    n.current = desc.current;
+    n.popup = desc.popup;
     n.scope = desc.scope;
     if (needsExtra(desc)) {
         if (n.extra == kNoExtra) {
@@ -337,9 +362,12 @@ void setDesc(Tree& t, PrSemanticNode node, const PrSemanticNodeDesc& desc) {
             .destinationKey = desc.destination.key,
             .destinationPoint = desc.destination.point,
             .destinationPage = desc.destination.page,
+            .controls = desc.controls,
+            .activeDescendant = desc.activeDescendant,
             .rowSpan = desc.rowSpan,
             .columnSpan = desc.columnSpan,
             .headerScope = desc.headerScope,
+            .sort = desc.sort,
         };
     } else if (n.extra != kNoExtra) {
         // The extra stays the node's, describing nothing, for a description that needs one again.
@@ -347,8 +375,8 @@ void setDesc(Tree& t, PrSemanticNode node, const PrSemanticNodeDesc& desc) {
     }
     // The strings may be the tree's own, as a description that the tree returned is, so they are gathered apart first.
     const PrStringView views[Text_Count] = {
-        desc.name, desc.description, desc.value, desc.typeName, desc.actualText,
-        desc.expansion, desc.language, desc.title, desc.uri, desc.destination.name,
+        desc.name, desc.description, desc.value, desc.placeholder, desc.typeName,
+        desc.actualText, desc.expansion, desc.language, desc.title, desc.uri, desc.destination.name,
     };
     RawArray<char> scratch;
     TextRange ranges[Text_Count];
@@ -498,6 +526,8 @@ PrSemanticNodeDesc descOf(const Tree& t, PrSemanticNode node) {
     PrSemanticNodeDesc desc = prSemanticNodeDescDefault(n.role);
     desc.level = n.level;
     desc.structure = n.structure;
+    desc.current = n.current;
+    desc.popup = n.popup;
     desc.states = n.states;
     desc.actions = n.actions;
     desc.page = n.page;
@@ -510,9 +540,12 @@ PrSemanticNodeDesc descOf(const Tree& t, PrSemanticNode node) {
         desc.destination.key = extra.destinationKey;
         desc.destination.page = extra.destinationPage;
         desc.destination.point = extra.destinationPoint;
+        desc.controls = extra.controls;
+        desc.activeDescendant = extra.activeDescendant;
         desc.rowSpan = extra.rowSpan;
         desc.columnSpan = extra.columnSpan;
         desc.headerScope = extra.headerScope;
+        desc.sort = extra.sort;
     }
     PrStringView views[Text_Count] = {};
     uint32_t at = n.strings;
@@ -523,6 +556,7 @@ PrSemanticNodeDesc descOf(const Tree& t, PrSemanticNode node) {
     desc.name = views[Text_Name];
     desc.description = views[Text_Description];
     desc.value = views[Text_Value];
+    desc.placeholder = views[Text_Placeholder];
     desc.typeName = views[Text_TypeName];
     desc.actualText = views[Text_ActualText];
     desc.expansion = views[Text_Expansion];
@@ -635,10 +669,12 @@ void indent(PrRawString* out, uint32_t depth) {
 constexpr PrStringView kStateNames[] = {
     "focusable", "focused", "disabled", "readOnly", "required", "invalid", "checkable", "checked", "mixed", "pressable",
     "pressed", "expandable", "expanded", "selectable", "selected", "multiselectable", "modal", "busy", "ranged",
+    "vertical",
 };
 constexpr PrStringView kActionNames[] = {
-    "press", "focus", "setValue", "increment", "decrement", "expand", "collapse", "select", "scrollIntoView",
+    "press", "focus", "setValue", "increment", "decrement", "expand", "collapse", "select", "scrollIntoView", "showMenu",
 };
+static_assert(countOf(kActionNames) == kPrSemanticActionCount, "each action has a name");
 
 // Returns the name of the flag `flag` of a table of `names`, by its bit, or the empty view if it is not one flag of it.
 PrStringView flagName(uint32_t flag, const PrStringView* names, uint32_t count) {
@@ -686,9 +722,22 @@ void writeString(PrJsonWriter* writer, PrStringView key, PrStringView value) {
     prJsonWriterString(writer, value);
 }
 
-PrSemanticAddress addressOf(const Tree& t, PrSemanticNode node) {
+// Writes `address` as text under `key`, unless it is empty.
+void writeAddress(PrJsonWriter* writer, PrStringView key, PrSemanticAddress address) {
+    if (address.key == 0)
+        return;
+    PrRawString text{};
+    prSemanticAddressFormat(&address, &text);
+    prJsonWriterKey(writer, key);
+    prJsonWriterString(writer, prRawStringView(&text));
+    prRawStringReset(&text);
+}
+
+// Returns the address of the node keyed `key` in the scope of `node`, as a node's relations name one, or an empty
+// address if `key` is zero.
+PrSemanticAddress scopedAddress(const Tree& t, PrSemanticNode node, uint64_t key) {
     PrSemanticAddress address{};
-    address.key = t.nodes.data[node].key;
+    address.key = key;
     if (address.key == 0)
         return address;
     // The scopes are gathered innermost first, then reversed.
@@ -706,6 +755,60 @@ PrSemanticAddress addressOf(const Tree& t, PrSemanticNode node) {
         address.scopes[i] = outer;
     }
     return address;
+}
+
+// Returns the address of `node`, or an empty address if it has no key.
+PrSemanticAddress addressOf(const Tree& t, PrSemanticNode node) {
+    return scopedAddress(t, node, t.nodes.data[node].key);
+}
+
+// Returns the address of the key or the node that holds `point`. A key's scope is that of its node's children, which
+// the node opens if it is a scope.
+PrSemanticAddress pointAddress(const Tree& t, PrSemanticTextPoint point) {
+    if (point.key == 0)
+        return addressOf(t, point.node);
+    const Node& node = t.nodes.data[point.node];
+    if (!node.scope)
+        return scopedAddress(t, point.node, point.key);
+    PrSemanticAddress address = scopedAddress(t, point.node, node.key);
+    if (address.key == 0 || address.scopeCount == kPrSemanticAddressMaxScopes)
+        return PrSemanticAddress{};
+    address.scopes[address.scopeCount++] = node.key;
+    address.key = point.key;
+    return address;
+}
+
+// Appends `point` as its address and its byte, or nothing if it has no address.
+void appendPoint(const Tree& t, PrSemanticTextPoint point, PrRawString* out) {
+    PrSemanticAddress address = pointAddress(t, point);
+    if (address.key == 0)
+        return;
+    prSemanticAddressFormat(&address, out);
+    prRawStringAppend(out, "+");
+    prRawStringAppendU64(out, point.offset, 10);
+}
+
+// Writes the tree's selection as the member `selection` of the open object, if the tree has one.
+void writeSelection(const Tree& t, PrJsonWriter* writer) {
+    if (!t.selected)
+        return;
+    prJsonWriterKey(writer, "selection");
+    prJsonWriterBeginObject(writer);
+    prJsonWriterKey(writer, "text");
+    prJsonWriterString(writer, PrStringView{t.selectionText.data, t.selectionText.count});
+    PrRawString point = prRawStringNull();
+    const PrSemanticTextPoint* points[] = {&t.anchor, &t.focus};
+    const PrStringView names[] = {"anchor", "focus"};
+    for (uint32_t i = 0; i < 2; ++i) {
+        prRawStringClear(&point);
+        appendPoint(t, *points[i], &point);
+        if (prRawStringView(&point).size == 0)
+            continue;
+        prJsonWriterKey(writer, names[i]);
+        prJsonWriterString(writer, prRawStringView(&point));
+    }
+    prRawStringReset(&point);
+    prJsonWriterEndObject(writer);
 }
 
 // Appends `text` to `out` with each run of whitespace as one space.
@@ -824,6 +927,19 @@ void jsonNode(Writing& w, PrSemanticNode node, uint32_t level) {
     writeString(writer, "name", desc.name);
     writeString(writer, "description", desc.description);
     writeString(writer, "value", desc.value);
+    writeString(writer, "placeholder", desc.placeholder);
+    if (desc.current != PrSemanticCurrent_None) {
+        prJsonWriterKey(writer, "current");
+        prJsonWriterString(writer, kCurrentNames[desc.current]);
+    }
+    if (desc.sort != PrSemanticSort_None) {
+        prJsonWriterKey(writer, "sort");
+        prJsonWriterString(writer, kSortNames[desc.sort]);
+    }
+    if (desc.popup != PrSemanticPopup_None) {
+        prJsonWriterKey(writer, "popup");
+        prJsonWriterString(writer, kPopupNames[desc.popup]);
+    }
     if ((desc.states & PrSemanticStateFlag_Ranged) != 0) {
         // A side without a bound is null.
         prJsonWriterKey(writer, "range");
@@ -855,14 +971,11 @@ void jsonNode(Writing& w, PrSemanticNode node, uint32_t level) {
         prJsonWriterNumber(writer, double(prF32Round(desc.bounds.bottom - desc.bounds.top)));
         prJsonWriterEndArray(writer);
     }
-    PrSemanticAddress address = addressOf(t, node);
-    if (address.key != 0) {
-        PrRawString text{};
-        prSemanticAddressFormat(&address, &text);
-        prJsonWriterKey(writer, "address");
-        prJsonWriterString(writer, prRawStringView(&text));
-        prRawStringReset(&text);
-    }
+    writeAddress(writer, "address", addressOf(t, node));
+    writeAddress(writer, "controls", scopedAddress(t, node, desc.controls));
+    writeAddress(writer, "activeDescendant", scopedAddress(t, node, desc.activeDescendant));
+    if (node == w.desc.root)
+        writeSelection(t, writer);
     writeBelow(w, node, level);
     prJsonWriterEndObject(writer);
 }
@@ -938,6 +1051,14 @@ void outlineFlags(PrRawString* out, uint32_t flags, const PrStringView* names, u
     prRawStringAppend(out, close);
 }
 
+// Appends `prefix` and `address`, unless the address is empty.
+void outlineAddress(PrRawString* out, PrStringView prefix, PrSemanticAddress address) {
+    if (address.key == 0)
+        return;
+    prRawStringAppend(out, prefix);
+    prSemanticAddressFormat(&address, out);
+}
+
 void outlineNode(Writing& w, PrSemanticNode node, uint32_t level) {
     PrRawString* out = static_cast<PrRawString*>(w.context);
     PrSemanticNodeDesc desc = descOf(w.tree, node);
@@ -955,6 +1076,22 @@ void outlineNode(Writing& w, PrSemanticNode node, uint32_t level) {
         prRawStringAppend(out, " = ");
         quoted(out, desc.value);
     }
+    if (desc.placeholder.size != 0) {
+        prRawStringAppend(out, " placeholder=");
+        quoted(out, desc.placeholder);
+    }
+    if (desc.current != PrSemanticCurrent_None) {
+        prRawStringAppend(out, " current=");
+        prRawStringAppend(out, kCurrentNames[desc.current]);
+    }
+    if (desc.sort != PrSemanticSort_None) {
+        prRawStringAppend(out, " sort=");
+        prRawStringAppend(out, kSortNames[desc.sort]);
+    }
+    if (desc.popup != PrSemanticPopup_None) {
+        prRawStringAppend(out, " popup=");
+        prRawStringAppend(out, kPopupNames[desc.popup]);
+    }
     if ((desc.states & PrSemanticStateFlag_Ranged) != 0) {
         prRawStringAppend(out, " range=");
         outlineNumber(out, desc.range.now);
@@ -967,11 +1104,9 @@ void outlineNode(Writing& w, PrSemanticNode node, uint32_t level) {
     states &= ~uint32_t(PrSemanticStateFlag_Ranged);
     outlineFlags(out, states, kStateNames, countOf(kStateNames), "{", "}");
     outlineFlags(out, desc.actions, kActionNames, countOf(kActionNames), "[", "]");
-    PrSemanticAddress address = addressOf(w.tree, node);
-    if (address.key != 0) {
-        prRawStringAppend(out, " @");
-        prSemanticAddressFormat(&address, out);
-    }
+    outlineAddress(out, " @", addressOf(w.tree, node));
+    outlineAddress(out, " controls=@", scopedAddress(w.tree, node, desc.controls));
+    outlineAddress(out, " active=@", scopedAddress(w.tree, node, desc.activeDescendant));
     if (!prRectIsEmpty(desc.bounds)) {
         prRawStringAppend(out, " ");
         if (w.tree.pageCount != 0) {
@@ -1020,6 +1155,19 @@ void dumpNode(const Tree& t, PrSemanticNode node, uint32_t depth, PrRawString* o
     dumpString(out, "name", desc.name);
     dumpString(out, "description", desc.description);
     dumpString(out, "value", desc.value);
+    dumpString(out, "placeholder", desc.placeholder);
+    if (desc.current != PrSemanticCurrent_None) {
+        prRawStringAppend(out, " current=");
+        prRawStringAppend(out, kCurrentNames[desc.current]);
+    }
+    if (desc.sort != PrSemanticSort_None) {
+        prRawStringAppend(out, " sort=");
+        prRawStringAppend(out, kSortNames[desc.sort]);
+    }
+    if (desc.popup != PrSemanticPopup_None) {
+        prRawStringAppend(out, " popup=");
+        prRawStringAppend(out, kPopupNames[desc.popup]);
+    }
     dumpString(out, "actual", desc.actualText);
     dumpString(out, "expansion", desc.expansion);
     dumpString(out, "lang", desc.language);
@@ -1036,6 +1184,10 @@ void dumpNode(const Tree& t, PrSemanticNode node, uint32_t depth, PrRawString* o
         outlineNumber(out, double(desc.destination.point.y));
     }
     dumpString(out, "named", desc.destination.name);
+    if (desc.controls != 0)
+        dumpNumber(out, "controls", desc.controls);
+    if (desc.activeDescendant != 0)
+        dumpNumber(out, "active", desc.activeDescendant);
     if (desc.headerScope != PrSemanticScope_None) {
         constexpr PrStringView kScopes[] = {"", "row", "column", "both"};
         prRawStringAppend(out, " scope=");
@@ -1137,6 +1289,29 @@ bool prSemanticRoleNamedFromContent(PrSemanticRole role) {
     }
 }
 
+bool prSemanticRoleChildrenPresentational(PrSemanticRole role) {
+    switch (role) {
+        case PrSemanticRole_Button:
+        case PrSemanticRole_Checkbox:
+        case PrSemanticRole_Image:
+        case PrSemanticRole_Math:
+        case PrSemanticRole_MenuItemCheckbox:
+        case PrSemanticRole_MenuItemRadio:
+        case PrSemanticRole_Meter:
+        case PrSemanticRole_Option:
+        case PrSemanticRole_ProgressBar:
+        case PrSemanticRole_Radio:
+        case PrSemanticRole_Scrollbar:
+        case PrSemanticRole_Separator:
+        case PrSemanticRole_Slider:
+        case PrSemanticRole_Switch:
+        case PrSemanticRole_Tab:
+            return true;
+        default:
+            return false;
+    }
+}
+
 PrStringView prSemanticStructureName(PrSemanticStructure structure) {
     return structure < PrSemanticStructure_Count ? kStructureNames[structure] : PrStringView{};
 }
@@ -1166,6 +1341,18 @@ PrSemanticStructure prSemanticStructureFromName(PrStringView name, uint32_t* lev
 
 bool prSemanticStructureIsLegacy(PrSemanticStructure structure) {
     return structure >= PrSemanticStructure_Art && structure < PrSemanticStructure_Count;
+}
+
+PrStringView prSemanticSortName(PrSemanticSort sort) {
+    return sort < PrSemanticSort_Count ? kSortNames[sort] : PrStringView{};
+}
+
+PrStringView prSemanticPopupName(PrSemanticPopup popup) {
+    return popup < PrSemanticPopup_Count ? kPopupNames[popup] : PrStringView{};
+}
+
+PrStringView prSemanticCurrentName(PrSemanticCurrent current) {
+    return current < PrSemanticCurrent_Count ? kCurrentNames[current] : PrStringView{};
 }
 
 PrStringView prSemanticStateName(PrSemanticStateFlags state) {
@@ -1221,6 +1408,7 @@ void prSemanticTreeDestroy(PrSemanticTree* PR_NULLABLE tree) {
     tree->extras.reset();
     tree->headers.reset();
     tree->pagesRead.reset();
+    tree->selectionText.reset();
     for (Extents& extents : tree->extents)
         extents.rects.reset();
     prMemoryFree(tree);
@@ -1275,11 +1463,60 @@ void prSemanticTreeAppendTree(PrSemanticTree* tree, PrSemanticNode parent, const
         prSemanticTreeNodeSetHeaders(tree, copies.data[node], headers.data, headers.count);
     }
     headers.reset();
+    // The embedded tree's selection is the tree's, unless the tree has its own. A key below the embedded root is below
+    // `parent`, which holds the root's children, but the root's value is not copied.
+    if (other->selected && !tree->selected) {
+        copies.data[kPrSemanticRoot] = parent;
+        auto copied = [&](PrSemanticTextPoint point) {
+            bool rootValue = point.node == kPrSemanticRoot && point.key == 0;
+            point.node = rootValue ? kPrSemanticNodeNone : copies.data[point.node];
+            return point;
+        };
+        PrSemanticTextPoint anchor = copied(other->anchor);
+        PrSemanticTextPoint focus = copied(other->focus);
+        if (anchor.node != kPrSemanticNodeNone && focus.node != kPrSemanticNodeNone) {
+            PrSemanticSelection selection{
+                .anchor = anchor,
+                .focus = focus,
+                .text = PrStringView{other->selectionText.data, other->selectionText.count},
+            };
+            prSemanticTreeSetSelection(tree, &selection);
+        }
+    }
     copies.reset();
 }
 
 uint32_t prSemanticTreeNodeCount(const PrSemanticTree* tree) {
     return tree->nodes.count;
+}
+
+void prSemanticTreeSetSelection(PrSemanticTree* tree, const PrSemanticSelection* PR_NULLABLE selection) {
+    changed(*tree);
+    tree->selectionText.clear();
+    tree->selected = selection != nullptr;
+    if (selection == nullptr)
+        return;
+    PR_ASSERT(selection->anchor.node < tree->nodes.count && selection->focus.node < tree->nodes.count);
+    tree->anchor = selection->anchor;
+    tree->focus = selection->focus;
+    if (selection->text.size != 0)
+        tree->selectionText.append(selection->text.data, uint32_t(selection->text.size));
+}
+
+bool prSemanticTreeSelection(const PrSemanticTree* tree, PrSemanticSelection* out) {
+    if (!tree->selected)
+        return false;
+    *out = PrSemanticSelection{
+        .anchor = tree->anchor,
+        .focus = tree->focus,
+        .text = PrStringView{tree->selectionText.data, tree->selectionText.count},
+    };
+    return true;
+}
+
+void prSemanticTextPointFormat(const PrSemanticTree* tree, PrSemanticTextPoint point, PrRawString* out) {
+    PR_ASSERT(point.node < tree->nodes.count);
+    appendPoint(*tree, point, out);
 }
 
 uint64_t prSemanticTreeRevision(const PrSemanticTree* tree) {
@@ -1398,6 +1635,15 @@ void prSemanticTreeWriteOutline(const PrSemanticTree* tree, const PrSemanticWrit
     PR_ASSERT(desc->root < tree->nodes.count);
     Writing w{*tree, *desc, outlineNode, outlineText, nullptr, nullptr, out};
     writeTree(w, desc->root, 0);
+    if (!tree->selected)
+        return;
+    prRawStringAppend(out, "selection ");
+    quoted(out, PrStringView{tree->selectionText.data, tree->selectionText.count});
+    prRawStringAppend(out, " @");
+    appendPoint(*tree, tree->anchor, out);
+    prRawStringAppend(out, "..@");
+    appendPoint(*tree, tree->focus, out);
+    prRawStringAppend(out, "\n");
 }
 
 PrSemanticAddress prSemanticTreeNodeAddress(const PrSemanticTree* tree, PrSemanticNode node) {

@@ -71,14 +71,14 @@ TEST_CASE("kit semantic: an action changes a control's value as the user's input
         slider = prKitSlider(f.kit, root, {.value = prKitScalarF32(&volume), .min = 0, .max = 1}, {});
     };
     f.frame();
-    REQUIRE(prUiSemanticAct(f.ui, uint64_t(check), PrSemanticActionFlag_Press, ""));
+    REQUIRE(prUiSemanticAct(f.ui, prUiSemanticId(f.ui, check), PrSemanticActionFlag_Press, ""));
     f.frame();
     CHECK(sound);
-    REQUIRE(prUiSemanticAct(f.ui, uint64_t(slider), PrSemanticActionFlag_Increment, ""));
+    REQUIRE(prUiSemanticAct(f.ui, prUiSemanticId(f.ui, slider), PrSemanticActionFlag_Increment, ""));
     f.frame();
     CHECK(volume > 0.5f);
-    REQUIRE(prUiSemanticAct(f.ui, uint64_t(slider), PrSemanticActionFlag_Decrement, ""));
-    REQUIRE(prUiSemanticAct(f.ui, uint64_t(slider), PrSemanticActionFlag_Decrement, ""));
+    REQUIRE(prUiSemanticAct(f.ui, prUiSemanticId(f.ui, slider), PrSemanticActionFlag_Decrement, ""));
+    REQUIRE(prUiSemanticAct(f.ui, prUiSemanticId(f.ui, slider), PrSemanticActionFlag_Decrement, ""));
     f.frame();
     CHECK(volume < 0.5f);
 }
@@ -109,7 +109,7 @@ TEST_CASE("kit semantic: a new value replaces a text field's text, as typing ove
     CHECK(desc.name == "Width");
     CHECK(desc.description == "auto");
     prSemanticTreeDestroy(tree);
-    REQUIRE(prUiSemanticAct(f.ui, uint64_t(field), PrSemanticActionFlag_SetValue, "final"));
+    REQUIRE(prUiSemanticAct(f.ui, prUiSemanticId(f.ui, field), PrSemanticActionFlag_SetValue, "final"));
     f.frame();
     CHECK(text == "final");
 }

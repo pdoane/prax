@@ -116,7 +116,7 @@ void windowSemantics(void* PR_NULLABLE context, PrAppSemanticsFn done, void* PR_
     prUiSemanticAppend(b.ui, kPrUiViewportMain, chrome, kPrSemanticRoot);
     PrSemanticNode box = kPrSemanticNodeNone;
     for (PrSemanticNode node = 0; node < prSemanticTreeNodeCount(chrome) && b.chrome.slot != kPrLayoutNodeNone; ++node) {
-        if (prSemanticTreeNodeDesc(chrome, node).key == uint64_t(b.chrome.slot))
+        if (prSemanticTreeNodeDesc(chrome, node).key == prUiSemanticId(b.ui, b.chrome.slot))
             box = node;
     }
     Tab* tab = shownTab(b);
@@ -146,7 +146,7 @@ void windowAct(void* PR_NULLABLE context, const PrSemanticAddress* address, PrSe
         return;
     }
     Tab* tab = shownTab(b);
-    if (tab == nullptr || address->scopeCount != 1 || address->scopes[0] != uint64_t(b.chrome.slot)) {
+    if (tab == nullptr || address->scopeCount != 1 || address->scopes[0] != prUiSemanticId(b.ui, b.chrome.slot)) {
         done(doneContext, false);
         return;
     }

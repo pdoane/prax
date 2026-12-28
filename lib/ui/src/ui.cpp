@@ -104,6 +104,7 @@ constexpr PrStringView PrSemanticNodeDesc::* kUiSemanticStrings[] = {
     &PrSemanticNodeDesc::name,
     &PrSemanticNodeDesc::description,
     &PrSemanticNodeDesc::value,
+    &PrSemanticNodeDesc::placeholder,
     &PrSemanticNodeDesc::actualText,
     &PrSemanticNodeDesc::expansion,
     &PrSemanticNodeDesc::language,
@@ -117,15 +118,46 @@ constexpr PrStringView PrSemanticNodeDesc::* kUiSemanticStrings[] = {
 struct UiSemantic {
     PrLayoutNode node;
     uint32_t round;
+    bool hidden;                        // the node and what it holds add nothing (prUiHideSemantics)
     PrSemanticNodeDesc desc;
     PrRawString strings[countOf(kUiSemanticStrings)];
+
+    // What the round that `amended` names said of the node from outside its declaration, which may come before or after
+    // it (prUiOpens, prUiDescribes, prUiControls, prUiActiveDescendant).
+    uint32_t amended;
+    PrSemanticStateFlags addedStates;
+    PrSemanticActionFlags addedActions;
+    PrSemanticPopup addedPopup;
+    PrRawString addedDescription;
+    PrLayoutNode addedControlled;
+    PrLayoutNode addedActive;
 };
 
-// Returns what a node declared, with its strings.
-PrSemanticNodeDesc semanticDesc(const UiSemantic& semantic) {
+// Returns what a node declared, with its strings and with what the round `round` added to it. A description that the
+// round added follows the node's own, after a space, in `joined`, which the desc's description then names.
+PrSemanticNodeDesc semanticDesc(const UiSemantic& semantic, uint32_t round, PrRawString* joined) {
     PrSemanticNodeDesc desc = semantic.desc;
     for (uint32_t i = 0; i < countOf(kUiSemanticStrings); ++i)
         desc.*kUiSemanticStrings[i] = prRawStringView(&semantic.strings[i]);
+    if (semantic.amended != round)
+        return desc;
+    desc.states |= semantic.addedStates;
+    desc.actions |= semantic.addedActions;
+    if (semantic.addedPopup != PrSemanticPopup_None)
+        desc.popup = semantic.addedPopup;
+    if (semantic.addedControlled != kPrLayoutNodeNone)
+        desc.controls = uint64_t(semantic.addedControlled);
+    if (semantic.addedActive != kPrLayoutNodeNone)
+        desc.activeDescendant = uint64_t(semantic.addedActive);
+    PrStringView added = prRawStringView(&semantic.addedDescription);
+    if (added.size != 0 && desc.description.size == 0) {
+        desc.description = added;
+    } else if (added.size != 0) {
+        *joined = prRawStringCopy(desc.description);
+        prRawStringAppend(joined, " ");
+        prRawStringAppend(joined, added);
+        desc.description = prRawStringView(joined);
+    }
     return desc;
 }
 
@@ -880,7 +912,8 @@ void markState(Ui* ui, PrLayoutNode node, uint32_t round) {
 }
 
 // Records a change that the queries of the node and of every node above it answer, as input routed to the node does,
-// which a node above it takes as its claim or its wheel. The chain goes on from a portal to its owner.
+// which a node above it takes as its claim or its wheel, or asks whether it reached a node within
+// (prUiActivatedWithin). The chain goes on from a portal to its owner.
 void markChain(Ui* ui, PrLayoutNode node, uint32_t round) {
     for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = ownerOrParent(ui, at))
         markState(ui, at, round);
@@ -2444,8 +2477,13 @@ void keepSlots(Ui* ui) {
         }
         if (s.cursorRound == ui->built)
             s.cursorRound = ui->roundId;
-        if (slot < ui->semantics.count && ui->semantics.data[slot].node == at && ui->semantics.data[slot].round == ui->built)
-            ui->semantics.data[slot].round = ui->roundId;
+        if (slot < ui->semantics.count && ui->semantics.data[slot].node == at) {
+            UiSemantic& semantic = ui->semantics.data[slot];
+            if (semantic.round == ui->built)
+                semantic.round = ui->roundId;
+            if (semantic.amended == ui->built)
+                semantic.amended = ui->roundId;
+        }
         if (s.trackRound == ui->built)
             s.trackRound = ui->roundId;
         s.keptRound = ui->roundId;
@@ -2800,6 +2838,57 @@ uint64_t parentIdentity(const Ui* ui, PrLayoutNode parent) {
         return 0;
     uint64_t key = prLayoutNodeKey(ui->tree, parent);
     return key != 0 ? prHashMixKeys(key, 1) : prHashMixKeys(parent, 2);
+}
+
+// Returns the id of `node`, the `index`th child of its parent: its key, which composes the parent's identity
+// (prUiLayoutKey), or else the parent's identity, with a bit flipped to keep it apart from the keys, mixed with that
+// index.
+uint64_t nodeIdAt(const Ui* ui, PrLayoutNode node, uint32_t index) {
+    uint64_t key = prLayoutNodeKey(ui->tree, node);
+    return key != 0 ? key : prHashMixKeys(parentIdentity(ui, prLayoutNodeParent(ui->tree, node)) ^ 1, index);
+}
+
+// Returns the id of `node` (nodeIdAt).
+uint64_t nodeId(const Ui* ui, PrLayoutNode node) {
+    uint32_t index = 0;
+    if (prLayoutNodeKey(ui->tree, node) == 0) {
+        for (PrLayoutNode at = prLayoutNodePreviousSibling(ui->tree, node); at != kPrLayoutNodeNone;
+                at = prLayoutNodePreviousSibling(ui->tree, at))
+            ++index;
+    }
+    return nodeIdAt(ui, node, index);
+}
+
+// Returns the node below `node`, or `node` itself, whose id is `id`, or none.
+PrLayoutNode nodeWithIdBelow(const Ui* ui, PrLayoutNode node, uint32_t index, uint64_t id) {
+    if (nodeIdAt(ui, node, index) == id)
+        return node;
+    uint32_t at = 0;
+    for (PrLayoutNode child = prLayoutNodeFirstChild(ui->tree, node); child != kPrLayoutNodeNone;
+            child = prLayoutNodeNextSibling(ui->tree, child), ++at) {
+        PrLayoutNode found = nodeWithIdBelow(ui, child, at, id);
+        if (found != kPrLayoutNodeNone)
+            return found;
+    }
+    return kPrLayoutNodeNone;
+}
+
+// Returns the node of the committed round whose id is `id` (nodeIdAt), or none. A keyed node is found by its key; an
+// unkeyed one by a walk of the viewports' nodes.
+PrLayoutNode nodeWithId(const Ui* ui, uint64_t id) {
+    if (id == 0)
+        return kPrLayoutNodeNone;
+    PrLayoutNode keyed = prLayoutNodeFromKey(ui->tree, id);
+    if (keyed != kPrLayoutNodeNone)
+        return keyed;
+    PrLayoutNode root = prLayoutTreeRoot(ui->tree);
+    PrLayoutNode found = root != kPrLayoutNodeNone ? nodeWithIdBelow(ui, root, 0, id) : kPrLayoutNodeNone;
+    for (uint32_t i = 0; found == kPrLayoutNodeNone && i < ui->portals.count; ++i) {
+        PrLayoutNode portal = ui->portals.data[i].root;
+        if (portal != kPrLayoutNodeNone && prLayoutNodeParent(ui->tree, portal) == kPrLayoutNodeNone)
+            found = nodeWithIdBelow(ui, portal, 0, id);
+    }
+    return found;
 }
 
 // Releases the sources of the events that the last round routed.
@@ -3480,13 +3569,69 @@ void portalWindowEvent(void* context, PrAppWindow*, const PrAppEvent* event) {
     prAppWindowRequestFrame(p->ui->window);
 }
 
-// Returns what the committed round declared that `node` means, or null.
-const UiSemantic* PR_NULLABLE builtSemantic(const Ui* ui, PrLayoutNode node) {
+// Returns what the committed round declared of `node`, a meaning or that it is hidden, or null.
+const UiSemantic* PR_NULLABLE builtDeclaration(const Ui* ui, PrLayoutNode node) {
     uint32_t slot = prLayoutNodeSlot(node);
     if (slot >= ui->semantics.count)
         return nullptr;
     const UiSemantic& semantic = ui->semantics.data[slot];
     return semantic.node == node && semantic.round == ui->built ? &semantic : nullptr;
+}
+
+// Returns what the committed round declared that `node` means, or null.
+const UiSemantic* PR_NULLABLE builtSemantic(const Ui* ui, PrLayoutNode node) {
+    const UiSemantic* semantic = builtDeclaration(ui, node);
+    return semantic != nullptr && !semantic->hidden ? semantic : nullptr;
+}
+
+// Returns true if `node` declared in the committed round that it expands, by its own declaration or by what opens from
+// it (prUiOpens), as a submenu's item or a section's header does.
+bool expands(const Ui* ui, PrLayoutNode node) {
+    const UiSemantic* semantic = builtSemantic(ui, node);
+    if (semantic == nullptr)
+        return false;
+    PrSemanticStateFlags states = semantic->desc.states;
+    if (semantic->amended == ui->built)
+        states |= semantic->addedStates;
+    return (states & PrSemanticStateFlag_Expandable) != 0;
+}
+
+// Returns the semantics entry of `node`'s slot, making it if the slot has none, and moves it to `node`, forgetting what
+// another node in the slot declared.
+UiSemantic& semanticSlot(Ui* ui, PrLayoutNode node) {
+    uint32_t slot = prLayoutNodeSlot(node);
+    while (ui->semantics.count <= slot) {
+        UiSemantic& added = ui->semantics.emplace();
+        added = UiSemantic{};
+        for (PrRawString& string : added.strings)
+            string = prRawStringNull();
+        added.addedDescription = prRawStringNull();
+    }
+    UiSemantic& semantic = ui->semantics.data[slot];
+    if (semantic.node != node) {
+        semantic.node = node;
+        semantic.round = 0;
+        semantic.hidden = false;
+        semantic.amended = 0;
+    }
+    return semantic;
+}
+
+// Returns the semantics of `node`, with what the round has said of it from outside its declaration, which the first
+// such call of the round clears.
+UiSemantic& amendedSemantic(Ui* ui, PrLayoutNode node) {
+    PR_ASSERT(ui->building);
+    UiSemantic& semantic = semanticSlot(ui, node);
+    if (semantic.amended != ui->roundId) {
+        semantic.amended = ui->roundId;
+        semantic.addedStates = 0;
+        semantic.addedActions = 0;
+        semantic.addedPopup = PrSemanticPopup_None;
+        prRawStringReplace(&semantic.addedDescription, PrStringView{});
+        semantic.addedControlled = kPrLayoutNodeNone;
+        semantic.addedActive = kPrLayoutNodeNone;
+    }
+    return semantic;
 }
 
 // Appends the text below `node` to `out`, a space between the texts of separate nodes.
@@ -3519,23 +3664,28 @@ PrLayoutNode viewportRoot(const Ui* ui, PrUiViewport viewport) {
 
 // Appends the nodes below `node` that declared what they mean to `parent`, each with what the context knows of it.
 void appendSemantics(Ui* ui, PrLayoutNode node, PrSemanticTree* tree, PrSemanticNode parent) {
+    uint32_t index = 0;
     for (PrLayoutNode child = prLayoutNodeFirstChild(ui->tree, node); child != kPrLayoutNodeNone;
-            child = prLayoutNodeNextSibling(ui->tree, child)) {
+            child = prLayoutNodeNextSibling(ui->tree, child), ++index) {
+        uint64_t id = nodeIdAt(ui, child, index);
         // Text is a key of its own, which shows its text, below the nearest node that declares.
         if (prLayoutNodeKind(ui->tree, child) == PrLayoutNodeKind_Text) {
             PrStringView text = prLayoutNodeText(ui->tree, child);
             if (text.size != 0) {
                 PrRect bounds = prLayoutRectToPx(prLayoutNodeShownBounds(ui->tree, child));
-                prSemanticTreeAppendKey(tree, parent, uint64_t(child), text, kPrSemanticPageNone, bounds);
+                prSemanticTreeAppendKey(tree, parent, id, text, kPrSemanticPageNone, bounds);
             }
             continue;
         }
-        const UiSemantic* semantic = builtSemantic(ui, child);
+        const UiSemantic* semantic = builtDeclaration(ui, child);
+        if (semantic != nullptr && semantic->hidden)
+            continue;
         if (semantic == nullptr) {
             appendSemantics(ui, child, tree, parent);
             continue;
         }
-        PrSemanticNodeDesc desc = semanticDesc(*semantic);
+        PrRawString joined = prRawStringNull();
+        PrSemanticNodeDesc desc = semanticDesc(*semantic, ui->built, &joined);
         PrRawString content = prRawStringNull();
         if (desc.name.size == 0 && prSemanticRoleNamedFromContent(desc.role)) {
             content = prRawStringEmpty();
@@ -3543,18 +3693,37 @@ void appendSemantics(Ui* ui, PrLayoutNode node, PrSemanticTree* tree, PrSemantic
             desc.name = prRawStringView(&content);
         }
         PrUiFlags flags = builtFlags(ui, child);
-        if ((flags & (PrUiFlag_Focusable | PrUiFlag_PressFocus)) != 0)
+        // A disabled node takes no focus, whatever it would take enabled.
+        if ((flags & (PrUiFlag_Focusable | PrUiFlag_PressFocus)) != 0 && (flags & PrUiFlag_Disabled) == 0)
             desc.states |= PrSemanticStateFlag_Focusable;
         if (ui->focus == child)
             desc.states |= PrSemanticStateFlag_Focused;
-        if ((flags & PrUiFlag_Disabled) != 0)
+        // A disabled node does none of its actions.
+        if ((flags & PrUiFlag_Disabled) != 0) {
             desc.states |= PrSemanticStateFlag_Disabled;
+            desc.actions = 0;
+        } else if ((flags & PrUiFlag_ContextMenu) != 0) {
+            desc.actions |= PrSemanticActionFlag_ShowMenu;
+        }
         desc.bounds = prLayoutRectToPx(prLayoutNodeShownBounds(ui->tree, child));
-        desc.key = uint64_t(child);
+        desc.key = id;
         desc.scope = false;
+        // A relation, which the build names by the node, holds toward a node that declares in the same viewport, which
+        // the tree names by its id.
+        auto related = [&](uint64_t to) {
+            PrLayoutNode at = PrLayoutNode(to);
+            bool named = to != 0 && prLayoutNodeIsValid(ui->tree, at) && builtSemantic(ui, at) != nullptr &&
+                nodeViewportOf(ui, at) == nodeViewportOf(ui, child);
+            return named ? nodeId(ui, at) : 0;
+        };
+        desc.controls = related(desc.controls);
+        desc.activeDescendant = related(desc.activeDescendant);
         PrSemanticNode made = prSemanticTreeAppendNode(tree, parent, &desc);
         prRawStringReset(&content);
-        appendSemantics(ui, child, tree, made);
+        prRawStringReset(&joined);
+        // What a node of a role whose children are presentational holds is part of the node.
+        if (!prSemanticRoleChildrenPresentational(desc.role))
+            appendSemantics(ui, child, tree, made);
     }
 }
 
@@ -3605,11 +3774,9 @@ void pushPress(Ui* ui, PrUiViewport viewport, PrVec2 position) {
     pointer(PrAppEventKind_PointerUp, 1);
 }
 
-// Has the node of the committed round that `key` names do `action`, as prUiSemanticAct describes.
-bool semanticAct(Ui* ui, uint64_t key, PrSemanticActionFlags action, PrStringView value) {
-    PrLayoutNode node = PrLayoutNode(key);
-    if (key == 0 || key > UINT32_MAX || !prLayoutNodeIsValid(ui->tree, node) || builtSemantic(ui, node) == nullptr ||
-            (builtFlags(ui, node) & PrUiFlag_Disabled) != 0)
+// Has `node`, of the committed round, do `action`, as prUiSemanticAct describes.
+bool semanticAct(Ui* ui, PrLayoutNode node, PrSemanticActionFlags action, PrStringView value) {
+    if (node == kPrLayoutNodeNone || builtSemantic(ui, node) == nullptr || (builtFlags(ui, node) & PrUiFlag_Disabled) != 0)
         return false;
     if (action == PrSemanticActionFlag_ScrollIntoView) {
         revealRect(ui, node, prLayoutNodeBounds(ui->tree, node, PrLayoutCoordinates_Viewport),
@@ -3631,14 +3798,38 @@ bool semanticAct(Ui* ui, uint64_t key, PrSemanticActionFlags action, PrStringVie
                 pushInput(ui, viewport, typed);
                 break;
             }
+            case PrSemanticActionFlag_ShowMenu:
+                focusNow(ui, node);
+                pushKey(ui, viewport, PrAppKey_ContextMenu, 0);
+                break;
+            case PrSemanticActionFlag_Expand:
+            case PrSemanticActionFlag_Collapse: {
+                // A combobox's field takes the keys that open and close its list, and a press there would only place
+                // the caret.
+                if (builtSemantic(ui, node)->desc.role != PrSemanticRole_Combobox) {
+                    pushPress(ui, viewport, PrVec2{(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2});
+                    break;
+                }
+                focusNow(ui, node);
+                bool opens = action == PrSemanticActionFlag_Expand;
+                pushKey(ui, viewport, opens ? PrAppKey_Down : PrAppKey_Up, PrAppModifierFlag_Alt);
+                break;
+            }
             case PrSemanticActionFlag_Increment:
             case PrSemanticActionFlag_Decrement: {
-                // A slider and a scrollbar step along their axis, which is horizontal, and the others up and down.
-                PrSemanticRole role = builtSemantic(ui, node)->desc.role;
-                bool across = role == PrSemanticRole_Slider || role == PrSemanticRole_Scrollbar;
+                // A scrollbar steps along its axis, which is horizontal, and a separator moves toward the end of its
+                // panes, across them where it runs top to bottom, in the direction of its text, and down otherwise, as
+                // the pane before it grows. The others step up and down, which a slider takes in either direction of
+                // its text and either orientation.
+                const PrSemanticNodeDesc& desc = builtSemantic(ui, node)->desc;
                 bool more = action == PrSemanticActionFlag_Increment;
-                PrAppKey arrow =
-                    across ? (more ? PrAppKey_Right : PrAppKey_Left) : (more ? PrAppKey_Up : PrAppKey_Down);
+                PrAppKey arrow = more ? PrAppKey_Up : PrAppKey_Down;
+                if (desc.role == PrSemanticRole_Scrollbar)
+                    arrow = more ? PrAppKey_Right : PrAppKey_Left;
+                if (desc.role == PrSemanticRole_Separator && (desc.states & PrSemanticStateFlag_Vertical) != 0)
+                    arrow = more != rightToLeft(ui, node) ? PrAppKey_Right : PrAppKey_Left;
+                else if (desc.role == PrSemanticRole_Separator)
+                    arrow = more ? PrAppKey_Down : PrAppKey_Up;
                 focusNow(ui, node);
                 pushKey(ui, viewport, arrow, 0);
                 break;
@@ -3673,9 +3864,9 @@ void portalWindowSemantics(void* PR_NULLABLE context, PrAppSemanticsFn done, voi
 void portalWindowAct(void* PR_NULLABLE context, const PrSemanticAddress* address, PrSemanticActionFlags action,
         PrStringView value, PrAppActedFn done, void* PR_NULLABLE doneContext) {
     UiPortalWindow* p = static_cast<UiPortalWindow*>(context);
-    bool ours = address->scopeCount == 0 && address->key <= UINT32_MAX &&
-        nodeViewportOf(p->ui, PrLayoutNode(address->key)) == p->viewport;
-    done(doneContext, ours && semanticAct(p->ui, address->key, action, value));
+    PrLayoutNode node = address->scopeCount == 0 ? nodeWithId(p->ui, address->key) : kPrLayoutNodeNone;
+    bool ours = node != kPrLayoutNodeNone && nodeViewportOf(p->ui, node) == p->viewport;
+    done(doneContext, ours && semanticAct(p->ui, node, action, value));
 }
 
 // Captures the portal window's next frame through its presenter, or answers with no pixels before it has one.
@@ -3867,6 +4058,7 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     for (UiSemantic& semantic : ui->semantics) {
         for (PrRawString& string : semantic.strings)
             prRawStringReset(&string);
+        prRawStringReset(&semantic.addedDescription);
     }
     ui->semantics.reset();
     ui->deferred.reset();
@@ -4500,11 +4692,31 @@ bool prUiActivated(const PrUi* ui, PrLayoutNode node) {
     return false;
 }
 
+bool prUiActivatedWithin(const PrUi* ui, PrLayoutNode node) {
+    trackNode(ui, node);
+    if (node == kPrLayoutNodeNone)
+        return false;
+    // The nodes within were routed to by the committed round, and may not be created yet in this one.
+    auto activated = [&](PrLayoutNode at) {
+        bool enabled = at != kPrLayoutNodeNone && (builtFlags(ui, at) & PrUiFlag_Disabled) == 0;
+        return enabled && !expands(ui, at) && owned(ui, at, node);
+    };
+    if (activated(ui->clicked[0]) || activated(ui->keyActivated))
+        return true;
+    for (uint32_t i = 0; i < ui->activations.count; ++i) {
+        if (activated(ui->activations.data[i]))
+            return true;
+    }
+    return false;
+}
+
 void prUiActivate(PrUi* ui, PrLayoutNode node) {
     // A build's activation resolves in the frame's next round, and another's in the next frame.
     ui->nextActivations.push(node);
     ui->frameRequested = ui->frameRequested || !ui->building;
     touchNode(ui, node, ui->roundId + 1, ui->building);
+    // The nodes that it is within answer whether a node within them was activated.
+    markChain(ui, node, ui->roundId + 1);
 }
 
 bool prUiMenuRequested(const PrUi* ui, PrLayoutNode node, PrUiMenuRequest* PR_NULLABLE request) {
@@ -5040,21 +5252,46 @@ void prUiFollowEnd(PrUi* ui, PrLayoutNode node) {
 
 void prUiSetSemantics(PrUi* ui, PrLayoutNode node, const PrSemanticNodeDesc* desc) {
     PR_ASSERT(ui->building && desc->role < PrSemanticRole_Count);
-    uint32_t slot = prLayoutNodeSlot(node);
-    while (ui->semantics.count <= slot) {
-        UiSemantic& added = ui->semantics.emplace();
-        added = UiSemantic{};
-        for (PrRawString& string : added.strings)
-            string = prRawStringNull();
-    }
-    UiSemantic& semantic = ui->semantics.data[slot];
-    semantic.node = node;
+    UiSemantic& semantic = semanticSlot(ui, node);
     semantic.round = ui->roundId;
+    semantic.hidden = false;
     semantic.desc = *desc;
     for (uint32_t i = 0; i < countOf(kUiSemanticStrings); ++i) {
         prRawStringReplace(&semantic.strings[i], desc->*kUiSemanticStrings[i]);
         semantic.desc.*kUiSemanticStrings[i] = PrStringView{};
     }
+}
+
+void prUiHideSemantics(PrUi* ui, PrLayoutNode node) {
+    PR_ASSERT(ui->building);
+    UiSemantic& semantic = semanticSlot(ui, node);
+    semantic.round = ui->roundId;
+    semantic.hidden = true;
+}
+
+void prUiOpens(PrUi* ui, PrLayoutNode node, PrSemanticPopup kind, bool open) {
+    PR_ASSERT(kind < PrSemanticPopup_Count);
+    UiSemantic& semantic = amendedSemantic(ui, node);
+    semantic.addedStates |= PrSemanticStateFlag_Expandable | (open ? PrSemanticStateFlag_Expanded : 0);
+    semantic.addedActions |= open ? PrSemanticActionFlag_Collapse : PrSemanticActionFlag_Expand;
+    semantic.addedPopup = kind;
+}
+
+void prUiDescribes(PrUi* ui, PrLayoutNode node, PrStringView text) {
+    UiSemantic& semantic = amendedSemantic(ui, node);
+    if (text.size == 0)
+        return;
+    if (prRawStringView(&semantic.addedDescription).size != 0)
+        prRawStringAppend(&semantic.addedDescription, " ");
+    prRawStringAppend(&semantic.addedDescription, text);
+}
+
+void prUiControls(PrUi* ui, PrLayoutNode node, PrLayoutNode controlled) {
+    amendedSemantic(ui, node).addedControlled = controlled;
+}
+
+void prUiActiveDescendant(PrUi* ui, PrLayoutNode node, PrLayoutNode active) {
+    amendedSemantic(ui, node).addedActive = active;
 }
 
 void prUiSemanticAppend(PrUi* ui, PrUiViewport viewport, PrSemanticTree* tree, PrSemanticNode parent) {
@@ -5064,8 +5301,12 @@ void prUiSemanticAppend(PrUi* ui, PrUiViewport viewport, PrSemanticTree* tree, P
         appendSemantics(ui, root, tree, parent);
 }
 
-bool prUiSemanticAct(PrUi* ui, uint64_t key, PrSemanticActionFlags action, PrStringView value) {
-    return semanticAct(ui, key, action, value);
+uint64_t prUiSemanticId(const PrUi* ui, PrLayoutNode node) {
+    return node != kPrLayoutNodeNone && prLayoutNodeIsValid(ui->tree, node) ? nodeId(ui, node) : 0;
+}
+
+bool prUiSemanticAct(PrUi* ui, uint64_t id, PrSemanticActionFlags action, PrStringView value) {
+    return semanticAct(ui, nodeWithId(ui, id), action, value);
 }
 
 void prUiWindowSemantics(void* PR_NULLABLE ui, PrAppSemanticsFn done, void* PR_NULLABLE doneContext) {

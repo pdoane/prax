@@ -141,6 +141,11 @@ PrSemanticRole prSemanticRoleFromName(PrStringView name);
 // heading does.
 bool prSemanticRoleNamedFromContent(PrSemanticRole role);
 
+// Returns true if the role's children are presentational (wai-aria-1.2/#childrenArePresentational), as a button's or an
+// image's are: what a node of the role contains is part of the node, as its name or its look, and no node of its own
+// that assistive technology reaches.
+bool prSemanticRoleChildrenPresentational(PrSemanticRole role);
+
 // The standard structure types: ISO 32000-2's (14.8.4), which a reader of any format recognizes, then those of ISO
 // 32000-1 (14.8.4) that ISO 32000-2 dropped and that documents still use. None takes the type of the node's role. Hn is
 // the family of headings of a level, H1, H2 and so on without bound, whose level is the node's; H is a heading whose
@@ -242,6 +247,55 @@ enum {
 };
 typedef uint8_t PrSemanticScope;
 
+// The order that a header cell's column or row is sorted by, as WAI-ARIA's aria-sort: not at all, rising or falling by
+// the cell's values, or Other for an order that is neither.
+enum {
+    PrSemanticSort_None,
+    PrSemanticSort_Ascending,
+    PrSemanticSort_Descending,
+    PrSemanticSort_Other,
+    PrSemanticSort_Count,
+};
+typedef uint8_t PrSemanticSort;
+
+// Returns the order's token as aria-sort spells it, such as "ascending", or empty for None.
+PrStringView prSemanticSortName(PrSemanticSort sort);
+
+// The kind of popup that a node opens, as WAI-ARIA's aria-haspopup: none, a menu, as a menu button's or a submenu's
+// item's, a listbox, as a combobox's, a tree, a grid, or a dialog. A reader announces that the node opens it.
+enum {
+    PrSemanticPopup_None,
+    PrSemanticPopup_Menu,
+    PrSemanticPopup_Listbox,
+    PrSemanticPopup_Tree,
+    PrSemanticPopup_Grid,
+    PrSemanticPopup_Dialog,
+    PrSemanticPopup_Count,
+};
+typedef uint8_t PrSemanticPopup;
+
+// Returns the kind's token as aria-haspopup spells it, such as "menu", or empty for None.
+PrStringView prSemanticPopupName(PrSemanticPopup popup);
+
+// The kind of item that a node is the current one of, among a set of items that each stand for a place the user can be,
+// as WAI-ARIA's aria-current: the page that a breadcrumb or a site's navigation ends at, the step of a process, the
+// location in a flow chart, the date of a calendar, the time of a timetable, or True for a current item of no kind more
+// specific. A reader announces it with its kind, as "current page".
+enum {
+    PrSemanticCurrent_None,
+    PrSemanticCurrent_True,
+    PrSemanticCurrent_Page,
+    PrSemanticCurrent_Step,
+    PrSemanticCurrent_Location,
+    PrSemanticCurrent_Date,
+    PrSemanticCurrent_Time,
+    PrSemanticCurrent_Count,
+};
+typedef uint8_t PrSemanticCurrent;
+
+// Returns the kind's token as aria-current spells it, such as "page", or empty for None.
+PrStringView prSemanticCurrentName(PrSemanticCurrent current);
+
 // What a node is in now, by WAI-ARIA's states and properties.
 enum {
     PrSemanticStateFlag_Focusable = 1u << 0,
@@ -263,6 +317,8 @@ enum {
     PrSemanticStateFlag_Modal = 1u << 16,
     PrSemanticStateFlag_Busy = 1u << 17,
     PrSemanticStateFlag_Ranged = 1u << 18,         // its value is a number in a range (PrSemanticRange)
+    PrSemanticStateFlag_Vertical = 1u << 19,       // it runs top to bottom, as aria-orientation says, as a separator
+                                                   // between panes side by side does
 };
 typedef uint32_t PrSemanticStateFlags;
 
@@ -277,8 +333,12 @@ enum {
     PrSemanticActionFlag_Collapse = 1u << 6,
     PrSemanticActionFlag_Select = 1u << 7,
     PrSemanticActionFlag_ScrollIntoView = 1u << 8,
+    PrSemanticActionFlag_ShowMenu = 1u << 9,       // open its context menu, as a secondary click or the Menu key does
 };
 typedef uint16_t PrSemanticActionFlags;
+
+// The number of actions, each a bit of PrSemanticActionFlags from the lowest.
+PR_CONSTANT uint32_t kPrSemanticActionCount = 10;
 
 // Return the name of one state or action, as automation spells it, or the empty view for anything else.
 PrStringView prSemanticStateName(PrSemanticStateFlags state);
@@ -317,12 +377,15 @@ typedef struct PrSemanticNodeDesc {
     PrSemanticRole role;
     uint8_t level;                 // of a heading, a tree item or a nested list's item, from 1, or zero for none
     PrSemanticStructure structure; // the structure type, or None for the role's
+    PrSemanticCurrent current;     // the kind of item that it is the current one of, or None
+    PrSemanticPopup popup;         // the kind of popup that it opens, or None
     PrSemanticStateFlags states;
     PrSemanticActionFlags actions;
 
     PrStringView name;          // what names it, as a label, or the alternative text of an image
     PrStringView description;   // what describes it beyond its name, as a table's summary of its purpose and structure
     PrStringView value;         // the text of a text field, or the value of a control as text
+    PrStringView placeholder;   // what a control shows while it has no value, as a hint of what it takes
     PrSemanticRange range;      // the number of a ranged value
 
     // The producer's own name of the node's type where it is not a standard one, as a PDF's custom structure type,
@@ -350,9 +413,18 @@ typedef struct PrSemanticNodeDesc {
     PrStringView uri;
     PrSemanticDestination destination;
 
-    // For a header cell, the cells that it heads. For a cell, the rows and columns that it spans, or zero for one. The
-    // header cells of a cell are its headers (prSemanticTreeNodeSetHeaders).
+    // The nodes that it relates to, by key in the same scope as its own, or zero for none: the node whose content it
+    // controls, as the list that a combobox opens (aria-controls), and the node that is active in what it controls
+    // while it keeps focus, as the option that a combobox's arrows move to while focus stays in its field
+    // (aria-activedescendant).
+    uint64_t controls;
+    uint64_t activeDescendant;
+
+    // For a header cell, the cells that it heads, and the order that they are sorted by. For a cell, the rows and
+    // columns that it spans, or zero for one. The header cells of a cell are its headers
+    // (prSemanticTreeNodeSetHeaders).
     PrSemanticScope headerScope;
+    PrSemanticSort sort;
     uint32_t rowSpan;
     uint32_t columnSpan;
 } PrSemanticNodeDesc;
@@ -422,6 +494,42 @@ void prSemanticTreeAppendTree(PrSemanticTree* tree, PrSemanticNode parent, const
 
 // Returns the number of nodes, the root included.
 uint32_t prSemanticTreeNodeCount(const PrSemanticTree* tree);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Selection
+//
+// What the user selected of the content's text, which a reader reads as the user does: what "this" means to a screen
+// reader's user, or to an agent that acts for the user. A tree has one selection, or none. An embedded tree's selection
+// is the tree's if the tree has none of its own (prSemanticTreeAppendTree).
+
+// A place in a tree's text: before byte `offset` of the text of the key `key` among the children of `node`, or of the
+// value of `node` if `key` is zero, as the caret of a text field stands in its value.
+typedef struct PrSemanticTextPoint {
+    PrSemanticNode node;
+    uint64_t key;
+    uint32_t offset;
+} PrSemanticTextPoint;
+
+// A selection of text: from `anchor`, where the user began it, to `focus`, where it ends, which comes before the anchor
+// in a selection made backward; and its text as the producer renders it, with the breaks between its lines and blocks,
+// which a copy of it holds. A selection whose anchor is its focus is a caret, and its text is empty.
+typedef struct PrSemanticSelection {
+    PrSemanticTextPoint anchor;
+    PrSemanticTextPoint focus;
+    PrStringView text;
+} PrSemanticSelection;
+
+// Sets the tree's selection, which the tree copies, or removes it if `selection` is null. Each point names a node of
+// the tree, and a key among its children or its value.
+void prSemanticTreeSetSelection(PrSemanticTree* tree, const PrSemanticSelection* PR_NULLABLE selection);
+
+// Writes the tree's selection to `out` and returns true, or returns false if it has none. Its text stays valid until
+// the tree changes.
+bool prSemanticTreeSelection(const PrSemanticTree* tree, PrSemanticSelection* out);
+
+// Appends a point as an address and a byte, as 40/7+12: the address of its key, or of its node for a point in a value.
+// Appends nothing for a point whose key or node has no address.
+void prSemanticTextPointFormat(const PrSemanticTree* tree, PrSemanticTextPoint point, PrRawString* out);
 
 // Returns a number that changes whenever the tree does, as a page's content fills in, so that a consumer that keeps
 // what it read of the tree knows to read it again.
@@ -510,18 +618,22 @@ typedef struct PrSemanticWriteDesc {
     PrSemanticWriteFlags flags;
 } PrSemanticWriteDesc;
 
-// Writes the tree to `writer` as one JSON object a node: its role, its name, description and value, its range as [now,
-// min, max] if it is ranged, its states and actions by name, the number of its page in a paged tree, from 1, and its
-// bounds as [x, y, width, height], its address as text if it has a key, and its children in `children`, each a node or
-// a string of the text that runs of keys show between nodes. The text below a node that is named by its content, which
-// repeats its name, is left out.
+// Writes the tree to `writer` as one JSON object a node: its role, its name, description, value and placeholder, its
+// range as [now, min, max] if it is ranged, its states and actions by name, the number of its page in a paged tree,
+// from 1, and its bounds as [x, y, width, height], its address as text if it has a key, the addresses of the nodes that
+// it controls and that are active in it, and its children in `children`, each a node or a string of the text that runs
+// of keys show between nodes. The text below a node that is named by its content, which repeats its name, is left out.
+// The object of the node written first holds the tree's selection, if it has one, in `selection`: its `text`, and its
+// `anchor` and `focus` as prSemanticTextPointFormat writes them.
 void prSemanticTreeWriteJson(const PrSemanticTree* tree, const PrSemanticWriteDesc* desc, PrJsonWriter* writer);
 
 // Appends the tree to `out` as text, one line a node, indented by depth: its role and level, its name in quotes, = and
-// its value, range= and its range as now/min..max, its states in braces and its actions in brackets, @ and its address,
-// and its bounds as x,y wxh, after p, the number of their page from 1 and a colon in a paged tree, as p2:10,20 30x40;
-// and a line of each run of text, in quotes, as prSemanticTreeWriteJson leaves it. This is the tree as an agent reads
-// it.
+// its value, placeholder= and its placeholder in quotes, range= and its range as now/min..max, its states in braces and
+// its actions in brackets, @ and its address, controls=@ and active=@ and the addresses of the nodes that it relates
+// to, and its bounds as x,y wxh, after p, the number of their page from 1 and a colon in a paged tree, as p2:10,20
+// 30x40; and a line of each run of text, in quotes, as prSemanticTreeWriteJson leaves it. A last line holds the tree's
+// selection, if it has one: selection, its text in quotes, and its anchor and focus, as selection "word" @40+3..@40+7.
+// This is the tree as an agent reads it.
 void prSemanticTreeWriteOutline(const PrSemanticTree* tree, const PrSemanticWriteDesc* desc, PrRawString* out);
 
 // ---------------------------------------------------------------------------------------------------------------------
