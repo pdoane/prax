@@ -1956,7 +1956,7 @@ void buildHover(TextEditor* editor, TextEditorDocument* document, PrLayoutNode h
             .side = PrAppPopupSide_Below,
             .align = PrAppPopupAlign_Start,
             .adjust = PrAppPopupAdjustFlag_Flip | PrAppPopupAdjustFlag_Slide,
-            .offset = {0, 4},
+            .gap = 4,
         },
         .holdsWheel = true,
     };

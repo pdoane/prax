@@ -103,6 +103,15 @@ using namespace pr_impl;
 // C opaque types
 struct PrAppKeymap : Keymap {};
 
+bool prAppContextClick(PrAppModifierFlags held) {
+#if defined(__APPLE__)
+    return held == PrAppModifierFlag_Control;
+#else
+    (void)held;
+    return false;
+#endif
+}
+
 bool prAppChordParse(PrStringView text, PrAppChord* out) {
     PrAppChord chord{};
     size_t at = 0;

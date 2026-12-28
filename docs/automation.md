@@ -62,7 +62,7 @@ viewer's document clock does, so that its frames, its events and every library r
 
 ## Testing what a person does
 
-A test of a window runs the window in its own process, as lib/ui's and Kit's tests do (`lib/ui/tests/ui_fixture.h`,
+A test of a window runs the window in its own process, as lib/ui's and Kit's tests do (`tools/harness/ui_fixture.h`,
 `tools/harness/kit_fixture.h`). The test queues the input that a person gives, runs a frame that drains, and checks the
 application's state and what the window declares. It runs the frames itself, so it needs no clock and no waiting.
 

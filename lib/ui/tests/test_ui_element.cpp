@@ -3,9 +3,11 @@
 #include "pr/layout_query.h"
 #include "pr/ui_element.h"
 
-#include "ui/tests/ui_fixture.h"
+#include "tools/harness/ui_fixture.h"
 
 #include "tools/harness/test.h"
+
+using namespace harness;
 
 namespace pr_impl {
 

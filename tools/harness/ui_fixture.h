@@ -17,7 +17,9 @@ using namespace harness;
 
 PR_ASSUME_NONNULL_BEGIN
 
-namespace pr_impl {
+namespace harness {
+
+using namespace pr;
 
 // A context for a tree of boxes in an 800 by 600 px viewport. Each frame declares the tree that the test's build
 // function gives.
@@ -192,6 +194,6 @@ struct UiFixture {
     }
 };
 
-} // namespace pr_impl
+} // namespace harness
 
 PR_ASSUME_NONNULL_END

@@ -105,17 +105,6 @@ enum {
 };
 typedef uint8_t PrAppPopupAdjustFlags;
 
-// The placement of a popup. The popup opens on `side` of `anchor`, aligned by `align`, and then moves by `offset`.
-// `anchor` is in the parent's logical pixels. For example, a menu opens Below its button with Start alignment, and a
-// submenu opens After its item.
-typedef struct PrAppPopupPlacement {
-    PrRect anchor;
-    PrAppPopupSide side;
-    PrAppPopupAlign align;
-    PrAppPopupAdjustFlags adjust;
-    PrVec2 offset;
-} PrAppPopupPlacement;
-
 // The direction of a layout's horizontal text, which decides where a popup's start and end sides are.
 enum {
     PrAppLayoutDirection_LeftToRight,
@@ -123,11 +112,24 @@ enum {
 };
 typedef uint8_t PrAppLayoutDirection;
 
+// The placement of a popup. The popup opens on `side` of `anchor`, `gap` px apart from it, on whichever side it flips
+// to, aligned by `align`. `anchor` is in the parent's logical pixels. For example, a menu opens Below its button with
+// Start alignment, and a submenu opens After its item. `direction` is that of the content that the popup opens from,
+// which decides where its After and Before sides and its Start and End alignments are.
+typedef struct PrAppPopupPlacement {
+    PrRect anchor;
+    PrAppPopupSide side;
+    PrAppPopupAlign align;
+    PrAppPopupAdjustFlags adjust;
+    PrAppLayoutDirection direction;
+    float gap;
+} PrAppPopupPlacement;
+
 // Returns the rectangle of a popup of `extent` that `placement` puts against its anchor, as a backend places a popup
 // window. The popup flips, slides and shrinks to stay within `work`, as far as the placement's adjustments allow. The
 // anchor, `work` and the result share one space, whose y grows downward. A program that draws a popup in its own window
 // places it this way.
-PrRect prAppPopupRect(const PrAppPopupPlacement* placement, PrVec2 extent, PrRect work, PrAppLayoutDirection direction);
+PrRect prAppPopupRect(PrAppPopupPlacement placement, PrVec2 extent, PrRect work);
 
 // The state of a window on the screen.
 enum {

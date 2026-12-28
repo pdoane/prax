@@ -655,6 +655,17 @@ TEST_CASE("a modal holds focus in its content: Tab cycles its buttons") {
     CHECK(kitVerified(f.tree));
 }
 
+TEST_CASE("a modal that Escape closes gives focus back to its trigger") {
+    KitFixture f;
+    ModalScene scene(f);
+    scene.openModal();
+    CHECK(prUiFocus(f.ui) == scene.buttons[0]);
+    f.key(PrAppKey_Escape);
+    f.frame();
+    CHECK_FALSE(scene.open);
+    CHECK(prUiFocus(f.ui) == scene.trigger);
+}
+
 TEST_CASE("a modal's scrim takes presses from what is under it, and a press on it closes the modal") {
     KitFixture f;
     ModalScene scene(f);
@@ -725,7 +736,7 @@ TEST_CASE("a dialog opens with focus on the node that its autofocus names, and f
         PrLayoutNode footer = prKitDialogFooter(f.kit, body);
         cancel = prKitButton(f.kit, footer, {.text = "Cancel"}, {});
         ok = prKitButton(f.kit, footer, {.text = "OK"}, {.variant = PrKitButtonVariant_Primary});
-        prKitModalAutofocus(f.kit, ok);
+        prUiAddFlags(f.ui, ok, PrUiFlag_FocusDefault);
     };
     f.frame();
     f.click(f.center(trigger));
@@ -868,4 +879,26 @@ TEST_CASE("a frame with an open palette and a shown tooltip that changes nothing
     CHECK(stats.frameNodesMade == 0);
     CHECK(stats.blocksLaidOut == 0);
     CHECK(kitVerified(f.tree));
+}
+
+TEST_CASE("the Menu key opens the context menu of the host around the focus") {
+    KitFixture f;
+    PrLayoutNode host = kPrLayoutNodeNone;
+    PrLayoutNode button = kPrLayoutNodeNone;
+    PrLayoutNode menu = kPrLayoutNodeNone;
+    f.build = [&](PrLayoutNode root) {
+        PrKitBoxStyle box{.place = {.flex = PrKitFlex_Fill}};
+        host = prKitBox(f.kit, root, {}, box);
+        button = prKitButton(f.kit, host, {.text = "File"}, {});
+        menu = prKitContextMenu(f.kit, host, {}, {});
+        if (menu != kPrLayoutNodeNone)
+            prKitMenuItem(f.kit, menu, {.text = "Rename"}, {});
+    };
+    f.frame();
+    prUiSetFocus(f.ui, button);
+    f.frame();
+    f.key(PrAppKey_ContextMenu);
+    f.frame();
+    f.frame();
+    CHECK(menu != kPrLayoutNodeNone);
 }

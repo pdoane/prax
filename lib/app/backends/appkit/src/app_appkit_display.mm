@@ -120,12 +120,10 @@ NSRect appKitPopupFrame(NSWindow* parent, NSSize size, const PrAppPopupPlacement
     const PrRect& a = placement.anchor;
     PrRect anchor{content.left + a.left, content.top + a.top, content.left + a.right, content.top + a.bottom};
     NSScreen* screen = parent.screen != nil ? parent.screen : NSScreen.mainScreen;
-    bool rightToLeft = NSApp.userInterfaceLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft;
     PrAppPopupPlacement onScreen = placement;
     onScreen.anchor = anchor;
-    PrRect placed = prAppPopupRect(&onScreen, PrVec2{float(size.width), float(size.height)},
-        downward(screen.visibleFrame),
-        PrAppLayoutDirection(rightToLeft ? PrAppLayoutDirection_RightToLeft : PrAppLayoutDirection_LeftToRight));
+    PrRect placed =
+        prAppPopupRect(onScreen, PrVec2{float(size.width), float(size.height)}, downward(screen.visibleFrame));
     return NSMakeRect(CGFloat(placed.left), top - CGFloat(placed.bottom), CGFloat(placed.right - placed.left),
         CGFloat(placed.bottom - placed.top));
 }

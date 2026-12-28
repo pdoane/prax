@@ -228,7 +228,7 @@ void confirmPaste(Scribe& s, PrTerminal* terminal) {
     PrLayoutNode footer = prKitDialogFooter(kit, body);
     PrLayoutNode cancel = prKitButton(kit, footer, {.text = "Cancel"}, {});
     PrLayoutNode paste = prKitButton(kit, footer, {.text = "Paste"}, {.variant = PrKitButtonVariant_Primary});
-    prKitModalAutofocus(kit, paste);
+    prUiAddFlags(s.ui, paste, PrUiFlag_FocusDefault);
     bool pasted = prKitActivated(kit, paste);
     if (!pasted && !prKitActivated(kit, cancel))
         return;

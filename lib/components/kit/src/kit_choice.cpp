@@ -388,34 +388,33 @@ enum : uint8_t {
 typedef uint8_t StripKind;
 
 // The context that a choice container provides to its items for the current round. It holds the container's kind and
-// style, the arrow keys that move between items, the most recently created item, and the number of items created so
-// far. `focusNext` is true if the next item created takes focus. A tab strip also records whether its tabs can be
-// dragged, the payload kind of a tab drag, its group, and the move that a drop made in the round, if `moved`.
+// style, and for a tab strip, the arrow keys that move between its tabs, the number of tabs created so far, whether its
+// tabs can be dragged, the payload kind of a tab drag, its group, and the move that a drop made in the round, if
+// `moved`.
 struct Strip {
     PrKitChoiceStyle style;
     PrAppKey back;
     PrAppKey forward;
-    PrLayoutNode previous;
     uint64_t payload;
     uint64_t group;
     KitTabs* PR_NULLABLE tabs;
     uint32_t count;
     StripKind kind;
-    bool focusNext;
     bool reorders;
     bool moved;
     PrKitTabMove move;
 };
 
-// Provides a choice container's context on `node`, and returns it.
+// Provides a choice container's context on `node`, and returns it. A segmented control and a radio group are focus
+// groups that select as the arrows move (PrUiFlag_FocusGroup), and a tab strip moves between its tabs in its own order.
 Strip& provideStrip(PrKit& kit, PrLayoutNode node, StripKind kind, PrKitChoiceStyle style) {
     Strip& strip = kitProvide<Strip>(kit, node, KitContext_Strip);
-    bool column = kind == StripKind_Radios && style.direction != PrKitDirection_Row;
     strip.style = style;
-    strip.back = column ? PrAppKey_Up : PrAppKey_Left;
-    strip.forward = column ? PrAppKey_Down : PrAppKey_Right;
-    strip.previous = kPrLayoutNodeNone;
+    strip.back = PrAppKey_Left;
+    strip.forward = PrAppKey_Right;
     strip.kind = kind;
+    if (kind != StripKind_Tabs)
+        prUiAddFlags(kit.ui, node, PrUiFlag_FocusGroup | PrUiFlag_FocusActivates);
     return strip;
 }
 
@@ -426,28 +425,6 @@ Strip& stripOf(PrKit& kit, PrLayoutNode parent, StripKind kind) {
     Strip* strip = kitContext<Strip>(kit, parent, KitContext_Strip, &provider);
     PR_ASSERT(strip != nullptr && provider == parent && strip->kind == kind);
     return *strip;
-}
-
-// Handles the arrow keys of a container's item, and counts the item. An arrow key pressed while the item has focus
-// moves the focus to the neighboring item. The neighbor is activated in the next round, so the caller selects it as it
-// would after a click.
-void stripItem(PrKit& kit, Strip& strip, const KitControl& item) {
-    PrUi* ui = kit.ui;
-    if (strip.focusNext) {
-        prUiSetFocus(ui, item.node);
-        prUiActivate(ui, item.node);
-        strip.focusNext = false;
-    }
-    if (!item.disabled) {
-        if (prUiKeyPressed(ui, item.node, strip.back, 0) && strip.previous != kPrLayoutNodeNone) {
-            prUiSetFocus(ui, strip.previous);
-            prUiActivate(ui, strip.previous);
-        }
-        if (prUiKeyPressed(ui, item.node, strip.forward, 0))
-            strip.focusNext = true;
-    }
-    strip.previous = item.node;
-    ++strip.count;
 }
 
 // Returns true if a widget created under `parent` is disabled.
@@ -553,8 +530,9 @@ PrLayoutNode prKitSegmented(PrKit* kit, PrLayoutNode parent, PrKitChoices choice
 
 PrLayoutNode prKitSegment(PrKit* kit, PrLayoutNode segmented, PrKitChoice choice) {
     PrKit& k = *kit;
-    Strip& strip = stripOf(k, segmented, StripKind_Segmented);
-    KitControl cell = kitControl(k, segmented, choice.key, PrUiFlag_Pressable | PrUiFlag_Focusable, choice.disabled);
+    stripOf(k, segmented, StripKind_Segmented);
+    PrUiFlags flags = PrUiFlag_Pressable | PrUiFlag_Focusable | (choice.selected ? PrUiFlag_FocusDefault : 0);
+    KitControl cell = kitControl(k, segmented, choice.key, flags, choice.disabled);
     bool on = choice.selected;
     PrKitLookId look;
     if (cell.disabled)
@@ -570,7 +548,6 @@ PrLayoutNode prKitSegment(PrKit* kit, PrLayoutNode segmented, PrKitChoice choice
     }
     if (choice.label.size != 0)
         prLayoutTreeFrameText(k.tree, cell.node, 0, choice.label);
-    stripItem(k, strip, cell);
     bool iconOnly = choice.label.size == 0 && choice.icon != PrIconKind_None;
     PrStringView name = iconOnly ? prIconName(choice.icon) : PrStringView{};
     PrSemanticStateFlags checked = PrSemanticStateFlag_Checkable | (on ? PrSemanticStateFlag_Checked : 0);
@@ -591,7 +568,8 @@ PrLayoutNode prKitRadio(PrKit* kit, PrLayoutNode group, PrKitChoice choice) {
     PrKit& k = *kit;
     const PrKitPalette& p = k.theme.palette;
     Strip& strip = stripOf(k, group, StripKind_Radios);
-    KitControl option = kitControl(k, group, choice.key, PrUiFlag_Pressable | PrUiFlag_Focusable, choice.disabled);
+    PrUiFlags flags = PrUiFlag_Pressable | PrUiFlag_Focusable | (choice.selected ? PrUiFlag_FocusDefault : 0);
+    KitControl option = kitControl(k, group, choice.key, flags, choice.disabled);
     prLayoutTreeFrameSetStyle(k.tree, option.node, rowStyle(k, strip.style.size, option.disabled));
     bool on = choice.selected;
     PrKitLookId look;
@@ -612,7 +590,6 @@ PrLayoutNode prKitRadio(PrKit* kit, PrLayoutNode group, PrKitChoice choice) {
             {.size = 12, .tone = PrKitTone(option.disabled ? PrKitTone_Faint : PrKitTone_Secondary)});
     if (choice.label.size != 0)
         prLayoutTreeFrameText(k.tree, option.node, 0, choice.label);
-    stripItem(k, strip, option);
     PrSemanticStateFlags checked = PrSemanticStateFlag_Checkable | (on ? PrSemanticStateFlag_Checked : 0);
     kitDeclare(k, option.node, PrSemanticRole_Radio, {}, checked, PrSemanticActionFlag_Press);
     return option.node;
@@ -837,7 +814,6 @@ PrLayoutNode prKitTab(PrKit* kit, PrLayoutNode strip, PrKitTab tab) {
         PrUiPayloadFlags flags = s.group != 0 ? PrUiPayloadFlags(PrUiPayloadFlag_AnyWindow) : PrUiPayloadFlags(0);
         prUiDragStart(ui, cell.node, kTabDragThreshold, s.payload, tab.id, flags);
     }
-    s.previous = cell.node;
     ++s.count;
     PrSemanticStateFlags selected = PrSemanticStateFlag_Selectable | (on ? PrSemanticStateFlag_Selected : 0);
     kitDeclare(k, cell.node, PrSemanticRole_Tab, {}, selected, PrSemanticActionFlag_Press);

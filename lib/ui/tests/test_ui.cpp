@@ -8,7 +8,7 @@
 #include "pr/ui.h"
 
 #include "tools/harness/app_drag_window.h"
-#include "ui/tests/ui_fixture.h"
+#include "tools/harness/ui_fixture.h"
 
 #include "tools/harness/test.h"
 
@@ -357,22 +357,118 @@ TEST_CASE("a round asked for this frame runs in it, and one asked for the next f
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
 }
 
-TEST_CASE("a build's activation resolves in the frame's next round") {
+TEST_CASE("a build's activation resolves in the frame's next round, and the frame shows what it produced") {
     UiFixture f;
     bool activate = false;
-    bool activated = false;
+    bool open = true;
+    PrLayoutNode panel = kPrLayoutNodeNone;
     f.build = [&] {
+        // The panel shows until the button is activated, which closes it once the panel has been built.
+        panel = open ? f.box(f.root, 10, 60, 200, 40) : kPrLayoutNodeNone;
         PrLayoutNode button = f.box(f.root, 10, 10, 200, 40, PrUiFlag_Pressable);
-        activated = activated || prUiActivated(f.ui, button);
+        if (prUiActivated(f.ui, button))
+            open = false;
         if (activate)
             prUiActivate(f.ui, button);
         activate = false;
     };
     f.frame();
     activate = true;
-    CHECK(f.frame() == 2);
-    CHECK(activated);
+    CHECK(f.frame() == 3);
+    CHECK_FALSE(open);
+    CHECK(panel == kPrLayoutNodeNone);
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+}
+
+TEST_CASE("a focus group is one stop of Tab traversal, entered at its default item or the item that last had focus") {
+    UiFixture f;
+    constexpr PrUiFlags kItem = PrUiFlag_Focusable | PrUiFlag_Pressable;
+    PrLayoutNode before = kPrLayoutNodeNone;
+    PrLayoutNode after = kPrLayoutNodeNone;
+    PrLayoutNode items[3] = {};
+    uint32_t chosen = 1;
+    bool defaults = true;
+    f.build = [&] {
+        before = f.box(f.root, 0, 0, 40, 20, kItem);
+        PrLayoutNode group = f.box(f.root, 0, 30, 200, 20, PrUiFlag_FocusGroupX);
+        for (uint32_t i = 0; i < 3; ++i) {
+            PrUiFlags flags = kItem | (defaults && i == chosen ? PrUiFlag_FocusDefault : 0);
+            items[i] = f.box(group, float(i) * 50, 0, 40, 20, flags);
+        }
+        after = f.box(f.root, 0, 60, 40, 20, kItem);
+    };
+    f.frame();
+    f.press(10, 10);
+    f.frame();
+    REQUIRE(prUiFocus(f.ui) == before);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[1]);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == after);
+    f.key(PrAppKey_Tab, PrAppModifierFlag_Shift);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[1]);
+
+    // Without a default item, Tab returns to the item that last had focus.
+    defaults = false;
+    f.key(PrAppKey_Right);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[2]);
+    f.key(PrAppKey_Tab, PrAppModifierFlag_Shift);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == before);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[2]);
+}
+
+TEST_CASE("a focus group's arrows move along its axes, wrap at either end, and activate the item if it asks") {
+    UiFixture f;
+    constexpr PrUiFlags kItem = PrUiFlag_Focusable | PrUiFlag_Pressable;
+    PrLayoutNode items[4] = {};
+    uint32_t chosen = 0;
+    uint32_t shown = 0;
+    f.build = [&] {
+        shown = chosen;
+        PrLayoutNode group = f.box(f.root, 0, 0, 40, 200, PrUiFlag_FocusGroupY | PrUiFlag_FocusActivates);
+        for (uint32_t i = 0; i < 4; ++i) {
+            // The third item is disabled, and the arrows pass over it.
+            PrUiFlags flags = kItem | (i == 2 ? PrUiFlag_Disabled : 0);
+            items[i] = f.box(group, 0, float(i) * 50, 40, 20, flags);
+            if (prUiActivated(f.ui, items[i]))
+                chosen = i;
+        }
+    };
+    f.frame();
+    f.press(10, 10);
+    f.frame();
+    f.key(PrAppKey_Down);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[1]);
+    CHECK(chosen == 1);
+    // The round that routed the key activated the item, so the frame shows it.
+    CHECK(shown == 1);
+    f.key(PrAppKey_Down);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[3]);
+    f.key(PrAppKey_Down);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[0]);
+    f.key(PrAppKey_Up);
+    f.frame();
+    CHECK(chosen == 3);
+    f.key(PrAppKey_Home);
+    f.frame();
+    CHECK(chosen == 0);
+    f.key(PrAppKey_End);
+    f.frame();
+    CHECK(chosen == 3);
+    // The group takes no arrows across its axis.
+    f.key(PrAppKey_Left);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[3]);
 }
 
 TEST_CASE("a node with no interest passes the press to the pressable node around it") {
@@ -570,6 +666,51 @@ TEST_CASE("a press keeps the pointer captured outside its node, and a release ou
     CHECK_FALSE(prUiIsPressed(f.ui, button, 0));
 }
 
+TEST_CASE("a drag's velocity measures its pointer's recent motion, which a flick keeps and a rest ends") {
+    UiFixture f;
+    PrLayoutNode handle = kPrLayoutNodeNone;
+    PrUiDrag drag{};
+    f.build = [&] {
+        handle = f.box(f.root, 10, 10, 100, 40, PrUiFlag_Pressable);
+        prUiDrag(f.ui, handle, 0, 0, &drag);
+    };
+    f.frame();
+    // From the press, 40 px in 20 ms.
+    f.down(20, 20);
+    f.frame(10);
+    f.move(40, 20);
+    f.frame(10);
+    f.move(60, 20);
+    f.frame(10);
+    CHECK(drag.velocity.x == doctest::Approx(2));
+    CHECK(drag.velocity.y == 0.0f);
+    // A point older than 100 ms leaves the measure: after a rest, from 80 to 120 in 10 ms.
+    f.frame(200);
+    f.move(80, 20);
+    f.frame(10);
+    CHECK(drag.velocity.x == 0.0f);
+    f.move(120, 20);
+    f.frame(10);
+    CHECK(drag.velocity.x == doctest::Approx(4));
+    // A release as the pointer moves keeps its speed: from (80, 20) to (120, 40) in 20 ms.
+    f.move(120, 40);
+    f.up(120, 40);
+    f.frame(10, 1);
+    CHECK(drag.released);
+    CHECK(drag.velocity.x == doctest::Approx(2));
+    CHECK(drag.velocity.y == doctest::Approx(1));
+
+    // A pointer that rests before it lets go has none.
+    f.down(20, 20);
+    f.frame(10);
+    f.move(60, 20);
+    f.frame(150);
+    f.up(60, 20);
+    f.frame(10, 1);
+    CHECK(drag.released);
+    CHECK(drag.velocity.x == 0.0f);
+}
+
 TEST_CASE("a captured node that leaves the tree, or is disabled, releases the capture") {
     UiFixture f;
     bool shown = true;
@@ -649,6 +790,32 @@ TEST_CASE("a node finds the context of the nearest node it was created under, by
     CHECK(outer == 9);
     CHECK(missing);
     CHECK(found != kPrLayoutNodeNone);
+}
+
+TEST_CASE("a portal's content finds the contexts of its owner, as if it were created under it") {
+    UiFixture f;
+    static const char owner = 0;
+    int seen = 0;
+    PrLayoutNode found = kPrLayoutNodeNone;
+    PrLayoutNode strip = kPrLayoutNodeNone;
+    bool unowned = false;
+    f.build = [&] {
+        strip = f.box(f.root, 0, 0, 200, 100);
+        *static_cast<int*>(prUiProvide(f.ui, strip, &owner, 1, sizeof(int))) = 7;
+        PrLayoutNode trigger = f.box(strip, 0, 0, 50, 20);
+        PrUiPortalDesc popup{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{0, 0, 50, 20}}, .owner = trigger};
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", 0), &popup, 0);
+        PrLayoutNode item = f.block(portal, 50, 20, 0);
+        seen = *static_cast<int*>(prUiContext(f.ui, item, &owner, 1, &found));
+        // A portal that no node owns sees only what is provided within it.
+        PrUiPortalDesc loose{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{0, 0, 50, 20}}};
+        PrLayoutNode other = prUiPortal(f.ui, prHashString("menu", 1), &loose, 0);
+        unowned = prUiContext(f.ui, f.block(other, 50, 20, 0), &owner, 1, nullptr) == nullptr;
+    };
+    f.frame();
+    CHECK(seen == 7);
+    CHECK(found == strip);
+    CHECK(unowned);
 }
 
 TEST_CASE("a signal is asked of the node it was given to, under its owner, in the round that gave it") {
@@ -786,6 +953,147 @@ TEST_CASE("hover covers a node's descendants and counts the seconds it lasts") {
     CHECK(prUiIsHovered(f.ui, child));
     CHECK(prUiHoverMilliseconds(f.ui, panel) == doctest::Approx(1000));
     CHECK(prUiHoverMilliseconds(f.ui, child) == doctest::Approx(0.0));
+}
+
+TEST_CASE("the pointer aims at a target while it moves within the triangle from where it left a node") {
+    UiFixture f;
+    PrLayoutNode from = kPrLayoutNodeNone;
+    bool aims = false;
+    f.build = [&] {
+        // An item, the item below it, and the submenu that opens beside the first.
+        from = f.box(f.root, 0, 0, 100, 20);
+        f.box(f.root, 0, 20, 100, 20);
+        PrLayoutNode target = f.box(f.root, 110, 0, 100, 200);
+        aims = prUiPointerAims(f.ui, from, target, 200);
+    };
+    f.frame();
+    f.move(90, 10);
+    f.frame();
+    CHECK(!aims);
+    // Down and across, over the item below, the pointer heads for the submenu.
+    f.move(99, 25);
+    f.frame(100);
+    CHECK(aims);
+    f.move(104, 40);
+    f.frame(100);
+    CHECK(aims);
+    // A rest ends the travel, at the frame that the wait asked for, and it does not start again until the pointer comes
+    // back over the item.
+    CHECK(prUiOutput(f.ui).frameTime == f.now() + 200);
+    f.frame(200);
+    CHECK(!aims);
+    f.move(105, 45);
+    f.frame(50);
+    CHECK(!aims);
+    // Straight down from the item strays from the triangle.
+    f.move(50, 10);
+    f.frame();
+    f.move(50, 30);
+    f.frame(50);
+    CHECK(!aims);
+    f.move(99, 25);
+    f.frame(50);
+    CHECK(!aims);
+    // The travel ends as the pointer reaches the submenu.
+    f.move(90, 10);
+    f.frame();
+    f.move(105, 20);
+    f.frame(50);
+    CHECK(aims);
+    f.move(120, 30);
+    f.frame(50);
+    CHECK(!aims);
+}
+
+TEST_CASE("a node is entered in the round that the pointer comes over it from outside, and not while it rests") {
+    UiFixture f;
+    PrLayoutNode panel = kPrLayoutNodeNone;
+    PrLayoutNode child = kPrLayoutNodeNone;
+    f.build = [&] {
+        panel = f.box(f.root, 0, 0, 400, 400);
+        child = f.box(panel, 10, 10, 50, 50);
+    };
+    f.frame();
+    f.move(100, 100);
+    f.frame(1000.0 / 60, 1);
+    CHECK(prUiIsEntered(f.ui, panel));
+    CHECK_FALSE(prUiIsEntered(f.ui, child));
+    f.move(110, 110);
+    f.frame(1000.0 / 60, 1);
+    CHECK_FALSE(prUiIsEntered(f.ui, panel));
+    // Moving onto the child enters the child, and the panel that holds it stays hovered.
+    f.move(20, 20);
+    f.frame(1000.0 / 60, 1);
+    CHECK(prUiIsEntered(f.ui, child));
+    CHECK_FALSE(prUiIsEntered(f.ui, panel));
+    f.move(600, 500);
+    f.frame(1000.0 / 60, 1);
+    f.move(20, 20);
+    f.frame(1000.0 / 60, 1);
+    CHECK(prUiIsEntered(f.ui, panel));
+}
+
+TEST_CASE("a step finds the next, previous, first or last node of a scope that takes its flags, wrapping if asked") {
+    UiFixture f;
+    PrLayoutNode scope = kPrLayoutNodeNone;
+    PrLayoutNode nodes[3] = {};
+    PrLayoutNode pressable = kPrLayoutNodeNone;
+    f.build = [&] {
+        f.box(f.root, 0, 300, 10, 10, PrUiFlag_Focusable);
+        scope = f.box(f.root, 0, 0, 400, 200);
+        nodes[0] = f.box(scope, 0, 0, 10, 10, PrUiFlag_Focusable);
+        PrLayoutNode plain = f.box(scope, 0, 20, 100, 100);
+        nodes[1] = f.box(plain, 0, 0, 10, 10, PrUiFlag_Focusable);
+        nodes[2] = f.box(scope, 0, 140, 10, 10, PrUiFlag_Focusable);
+        pressable = f.box(scope, 0, 160, 10, 10, PrUiFlag_Pressable);
+        f.box(scope, 0, 180, 10, 10, PrUiFlag_Pressable | PrUiFlag_Disabled);
+    };
+    f.frame();
+    f.frame();
+    CHECK(prUiFind(f.ui, nodes[0], scope, PrUiStep_Next, PrUiFlag_Focusable, false) == nodes[1]);
+    CHECK(prUiFind(f.ui, nodes[1], scope, PrUiStep_Previous, PrUiFlag_Focusable, false) == nodes[0]);
+    CHECK(prUiFind(f.ui, nodes[2], scope, PrUiStep_Next, PrUiFlag_Focusable, false) == kPrLayoutNodeNone);
+    CHECK(prUiFind(f.ui, nodes[2], scope, PrUiStep_Next, PrUiFlag_Focusable, true) == nodes[0]);
+    CHECK(prUiFind(f.ui, nodes[0], scope, PrUiStep_Previous, PrUiFlag_Focusable, false) == kPrLayoutNodeNone);
+    CHECK(prUiFind(f.ui, nodes[0], scope, PrUiStep_Previous, PrUiFlag_Focusable, true) == nodes[2]);
+    CHECK(prUiFind(f.ui, nodes[1], scope, PrUiStep_First, PrUiFlag_Focusable, false) == nodes[0]);
+    CHECK(prUiFind(f.ui, nodes[1], scope, PrUiStep_Last, PrUiFlag_Focusable, false) == nodes[2]);
+    // From outside the scope, the next node is the first and the previous is the last.
+    CHECK(prUiFind(f.ui, kPrLayoutNodeNone, scope, PrUiStep_Next, PrUiFlag_Focusable, false) == nodes[0]);
+    CHECK(prUiFind(f.ui, kPrLayoutNodeNone, scope, PrUiStep_Previous, PrUiFlag_Focusable, false) == nodes[2]);
+    // A scope with one focusable node wraps to it only from outside it.
+    PrLayoutNode plain = prLayoutNodeParent(f.tree, nodes[1]);
+    CHECK(prUiFind(f.ui, nodes[1], plain, PrUiStep_Next, PrUiFlag_Focusable, true) == kPrLayoutNodeNone);
+    // A step finds the nodes that take any of its flags, and are enabled, so the pressable node is the only one.
+    CHECK(prUiFind(f.ui, kPrLayoutNodeNone, scope, PrUiStep_First, PrUiFlag_Pressable, false) == pressable);
+    CHECK(prUiFind(f.ui, kPrLayoutNodeNone, scope, PrUiStep_Last, PrUiFlag_Pressable, false) == pressable);
+    CHECK(prUiFind(f.ui, pressable, scope, PrUiStep_Next, PrUiFlag_Pressable, true) == kPrLayoutNodeNone);
+}
+
+TEST_CASE("a focus move that reaches nothing leaves focus where it is") {
+    UiFixture f;
+    PrLayoutNode scope = kPrLayoutNodeNone;
+    PrLayoutNode nodes[2] = {};
+    PrUiStep step = PrUiStep_First;
+    bool move = false;
+    f.build = [&] {
+        scope = f.box(f.root, 0, 0, 400, 200);
+        nodes[0] = f.box(scope, 0, 0, 10, 10, PrUiFlag_Focusable);
+        nodes[1] = f.box(scope, 0, 20, 10, 10, PrUiFlag_Focusable);
+        // The step reads the committed tree's flags, which hold for the nodes that the round has made again.
+        if (move)
+            prUiFocusMove(f.ui, scope, step, false);
+        move = false;
+    };
+    f.frame();
+    move = true;
+    step = PrUiStep_Last;
+    f.frame();
+    CHECK(prUiFocus(f.ui) == nodes[1]);
+    move = true;
+    step = PrUiStep_Next;
+    f.frame();
+    CHECK(prUiFocus(f.ui) == nodes[1]);
 }
 
 TEST_CASE("the cursor is the request nearest the pointer's node") {
@@ -1060,6 +1368,47 @@ TEST_CASE("a captured key goes to the outermost capture on the focus path, ahead
     CHECK(seen == Array<String>({"root capture"}));
 }
 
+TEST_CASE("a press within a node that keeps focus leaves focus where it is, and Tab still reaches the node") {
+    UiFixture f;
+    PrLayoutNode field = kPrLayoutNodeNone;
+    PrLayoutNode button = kPrLayoutNodeNone;
+    PrLayoutNode inner = kPrLayoutNodeNone;
+    uint32_t clicks = 0;
+    f.build = [&] {
+        field = f.box(f.root, 10, 10, 100, 40, PrUiFlag_Focusable | PrUiFlag_Pressable);
+        button = f.box(f.root, 200, 10, 40, 40, PrUiFlag_Focusable | PrUiFlag_Pressable | PrUiFlag_KeepsFocus);
+        clicks += prUiClicked(f.ui, button, 0) ? 1 : 0;
+        // A list that keeps focus, as a combobox's does, with an option that takes none, a disabled one, and a node
+        // that takes focus of its own.
+        PrLayoutNode list = f.box(f.root, 10, 100, 100, 120, PrUiFlag_KeepsFocus);
+        f.box(list, 0, 0, 100, 30, PrUiFlag_Pressable);
+        f.box(list, 0, 30, 100, 30, PrUiFlag_Pressable | PrUiFlag_Disabled);
+        inner = f.box(list, 0, 60, 100, 30, PrUiFlag_Focusable);
+    };
+    f.frame();
+    f.press(20, 20);
+    f.frame();
+    CHECK(prUiIsFocused(f.ui, field));
+    f.press(210, 20);
+    f.frame();
+    CHECK(clicks == 1);
+    CHECK(prUiIsFocused(f.ui, field));
+    f.press(20, 110);
+    f.frame();
+    CHECK(prUiIsFocused(f.ui, field));
+    f.press(20, 140);
+    f.frame();
+    CHECK(prUiIsFocused(f.ui, field));
+    f.press(20, 170);
+    f.frame();
+    CHECK(prUiIsFocused(f.ui, inner));
+    prUiSetFocus(f.ui, field);
+    f.frame();
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(prUiIsFocused(f.ui, button));
+}
+
 TEST_CASE("Enter and Space activate the focused pressable node, and text goes to the focused node") {
     UiFixture f;
     PrLayoutNode button = kPrLayoutNodeNone;
@@ -1104,6 +1453,10 @@ TEST_CASE("an activation marked in one round is seen in the next") {
     mark = true;
     f.frame(1000.0 / 60, 1);
     CHECK(seen == 0);
+    CHECK(prUiOutput(f.ui).wantsFrame);
+    f.frame(1000.0 / 60, 1);
+    CHECK(seen == 1);
+    // The round that shows what the activation produced is still to run.
     CHECK(prUiOutput(f.ui).wantsFrame);
     f.frame(1000.0 / 60, 1);
     CHECK(seen == 1);
@@ -1898,40 +2251,33 @@ TEST_CASE("reveal scrolls a node into its scroll container's view") {
     CHECK(prLayoutNodeScroll(f.tree, scroller).y == prLayoutUnitFromPx(350).raw);
 }
 
-TEST_CASE("a container that follows its end keeps its bottom in view as it grows, until a scroll leaves the bottom") {
+TEST_CASE("focus that Tab or a group's arrows move scrolls into view, by the least that shows it") {
     UiFixture f;
     PrLayoutNode scroller = kPrLayoutNodeNone;
-    float height = 400;
+    PrLayoutNode items[3] = {};
+    PrLayoutNode last = kPrLayoutNodeNone;
     f.build = [&] {
-        scroller = f.scroller(f.root, 0, 0, 200, 200, 200, height);
-        prUiFollowEnd(f.ui, scroller);
+        PrLayoutNode content = kPrLayoutNodeNone;
+        scroller = f.scroller(f.root, 0, 0, 200, 200, 200, 1000, &content);
+        PrLayoutNode group = f.box(content, 0, 0, 200, 1000);
+        prUiAddFlags(f.ui, group, PrUiFlag_FocusGroupY);
+        for (uint32_t i = 0; i < 3; ++i)
+            items[i] = f.box(group, 0, float(i) * 300, 50, 50, PrUiFlag_Focusable);
+        last = f.box(content, 0, 950, 50, 50, PrUiFlag_Focusable);
     };
-    // Returns how far the container shows from its bottom, in px.
-    auto above = [&] {
-        PrLayoutScrollInfo info{};
-        REQUIRE(prLayoutNodeScrollInfo(f.tree, scroller, &info));
-        return prLayoutUnitToPx(prLayoutUnitFromRaw64(info.range.bottom - info.offset.y));
-    };
     f.frame();
-    CHECK(above() == 0);
-    height = 500;
+    f.key(PrAppKey_Tab);
     f.frame();
-    CHECK(above() == 0);
-
-    f.wheel(100, 100, 0, -60);
+    CHECK(prUiFocus(f.ui) == items[0]);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y == 0);
+    f.key(PrAppKey_Down);
     f.frame();
-    CHECK(above() == 60);
-    height = 600;
+    CHECK(prUiFocus(f.ui) == items[1]);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y == prLayoutUnitFromPx(150).raw);
+    f.key(PrAppKey_Tab);
     f.frame();
-    f.frame();
-    CHECK(above() == 160);
-
-    f.wheel(100, 100, 0, 1000);
-    f.frame();
-    CHECK(above() == 0);
-    height = 700;
-    f.frame();
-    CHECK(above() == 0);
+    CHECK(prUiFocus(f.ui) == last);
+    CHECK(prLayoutNodeScroll(f.tree, scroller).y == prLayoutUnitFromPx(800).raw);
 }
 
 TEST_CASE("a frame that declares the same tree lays nothing out, with input or without") {
@@ -2083,6 +2429,141 @@ TEST_CASE("the overlay covers the root above its content, lets the pointer throu
     CHECK_FALSE(prLayoutNodeIsValid(f.tree, first));
 }
 
+TEST_CASE("a portal that takes focus moves it in as it opens, to its default node or its first, and gives it back") {
+    UiFixture f;
+    bool open = false;
+    bool withDefault = false;
+    PrLayoutNode trigger = kPrLayoutNodeNone;
+    PrLayoutNode items[3] = {};
+    uint32_t sawFocus = 0;          // the rounds whose build saw focus in the portal
+    f.build = [&] {
+        trigger = f.box(f.root, 0, 0, 50, 20, PrUiFlag_Focusable | PrUiFlag_Pressable, 1);
+        if (prUiActivated(f.ui, trigger))
+            open = !open;
+        if (!open)
+            return;
+        PrUiPortalDesc popup{
+            .kind = PrUiPortalKind_Popup,
+            .placement = {.anchor = PrRect{0, 0, 50, 20}},
+            .takesFocus = true,
+        };
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", 0), &popup, 0);
+        // A node that takes no focus comes first, and is passed over.
+        f.block(portal, 50, 20, 0);
+        for (uint32_t i = 0; i < 3; ++i) {
+            PrUiFlags flags = PrUiFlag_Focusable | (withDefault && i == 2 ? PrUiFlag_FocusDefault : 0);
+            items[i] = f.block(portal, 50, 20, flags);
+        }
+        if (prUiIsFocusWithin(f.ui, portal))
+            ++sawFocus;
+    };
+    f.frame();
+    f.press(25, 10);
+    f.frame();
+    REQUIRE(open);
+    CHECK(prUiFocus(f.ui) == items[0]);
+    CHECK(sawFocus != 0);
+    // Closing gives focus back to the trigger, and the default item takes it at the next opening.
+    f.key(PrAppKey_Escape);
+    open = false;
+    f.frame();
+    CHECK(prUiFocus(f.ui) == trigger);
+    withDefault = true;
+    f.key(PrAppKey_Enter);
+    f.frame();
+    REQUIRE(open);
+    CHECK(prUiFocus(f.ui) == items[2]);
+}
+
+TEST_CASE("Tab traversal stays within the topmost modal dialog") {
+    UiFixture f;
+    PrLayoutNode behind = kPrLayoutNodeNone;
+    PrLayoutNode fields[2] = {};
+    f.build = [&] {
+        behind = f.box(f.root, 0, 0, 50, 20, PrUiFlag_Focusable, 1);
+        PrUiPortalDesc dialog{.kind = PrUiPortalKind_Dialog, .modal = true, .takesFocus = true};
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("dialog", 0), &dialog, 0);
+        for (uint32_t i = 0; i < 2; ++i)
+            fields[i] = f.block(portal, 50, 20, PrUiFlag_Focusable);
+    };
+    f.frame();
+    CHECK(prUiFocus(f.ui) == fields[0]);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == fields[1]);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == fields[0]);
+    f.key(PrAppKey_Tab, PrAppModifierFlag_Shift);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == fields[1]);
+    CHECK(prUiFocus(f.ui) != behind);
+}
+
+TEST_CASE("a portal that closes with focus inside it gives focus back to the node that had it when it opened") {
+    UiFixture f;
+    uint32_t open = 0;              // the number of nested portals that show
+    PrLayoutNode focusTo = kPrLayoutNodeNone;
+    PrLayoutNode trigger = kPrLayoutNodeNone;
+    PrLayoutNode other = kPrLayoutNodeNone;
+    PrLayoutNode items[2] = {};
+    f.build = [&] {
+        trigger = f.box(f.root, 0, 0, 50, 20, PrUiFlag_Focusable, 1);
+        other = f.box(f.root, 0, 30, 50, 20, PrUiFlag_Focusable, 2);
+        PrLayoutNode from = trigger;
+        for (uint32_t i = 0; i < open; ++i) {
+            PrUiPortalDesc popup{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{0, 0, 50, 20}}};
+            PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", i), &popup, 0);
+            items[i] = f.block(portal, 50, 20, PrUiFlag_Focusable);
+            from = items[i];
+        }
+        if (focusTo != kPrLayoutNodeNone) {
+            prUiSetFocus(f.ui, focusTo == trigger ? trigger : from);
+            focusTo = kPrLayoutNodeNone;
+        }
+    };
+    f.frame();
+    focusTo = trigger;
+    f.frame();
+    REQUIRE(prUiFocus(f.ui) == trigger);
+
+    // A menu takes focus from the trigger, and gives it back as it closes.
+    open = 1;
+    f.frame();
+    focusTo = items[0];
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[0]);
+    open = 0;
+    f.frame();
+    CHECK(prUiFocus(f.ui) == trigger);
+
+    // A submenu opened from the menu's item closes with the menu, and focus passes back through both.
+    open = 1;
+    f.frame();
+    focusTo = items[0];
+    f.frame();
+    open = 2;
+    f.frame();
+    focusTo = items[1];
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[1]);
+    open = 0;
+    f.frame();
+    CHECK(prUiFocus(f.ui) == trigger);
+
+    // A round that asks for focus elsewhere as the menu closes keeps that focus.
+    open = 1;
+    f.frame();
+    focusTo = items[0];
+    f.frame();
+    open = 0;
+    f.build = [&, build = f.build] {
+        build();
+        prUiSetFocus(f.ui, other);
+    };
+    f.frame();
+    CHECK(prUiFocus(f.ui) == other);
+}
 TEST_CASE("without a host, a popup floats in the overlay against its anchor, and a modal dialog covers its parent") {
     UiFixture f;
     bool dialog = false;
@@ -2165,6 +2646,35 @@ TEST_CASE("a press inside a portal is a press within its owner, and hover stays 
     f.down(400, 500);
     f.frame();
     CHECK(outsideOwner);
+}
+
+TEST_CASE("without a host, a dialog against an edge of its parent is as long as the edge") {
+    UiFixture f;
+    PrUiDialogEdge edge = PrUiDialogEdge_End;
+    PrLayoutNode sheet = kPrLayoutNodeNone;
+    f.build = [&] {
+        PrUiPortalDesc desc{.kind = PrUiPortalKind_Dialog, .dialog = {.edge = edge}, .modal = true};
+        sheet = prUiPortal(f.ui, prHashString("sheet", 0), &desc, 0);
+        bool across = edge == PrUiDialogEdge_Start || edge == PrUiDialogEdge_End;
+        f.block(sheet, across ? 240 : 800, across ? 100 : 120);
+    };
+    f.frame();
+    PrRect r = prLayoutRectToPx(prLayoutNodeBounds(f.tree, sheet, PrLayoutCoordinates_Viewport));
+    CHECK(r.left == 560.0f);
+    CHECK(r.right == 800.0f);
+    CHECK(r.top == 0.0f);
+    CHECK(r.bottom == 600.0f);
+    edge = PrUiDialogEdge_Start;
+    f.frame();
+    r = prLayoutRectToPx(prLayoutNodeBounds(f.tree, sheet, PrLayoutCoordinates_Viewport));
+    CHECK(r.left == 0.0f);
+    CHECK(r.bottom == 600.0f);
+    edge = PrUiDialogEdge_Bottom;
+    f.frame();
+    r = prLayoutRectToPx(prLayoutNodeBounds(f.tree, sheet, PrLayoutCoordinates_Viewport));
+    CHECK(r.top == 480.0f);
+    CHECK(r.bottom == 600.0f);
+    CHECK(r.right - r.left == 800.0f);
 }
 
 struct TestDesktop;
@@ -2641,6 +3151,91 @@ TEST_CASE("with nothing focused, a key starts at the key root, and claims below 
     CHECK(heard == 1);
 }
 
+TEST_CASE("a cancelled drag lets go of the pointer and reports itself cancelled, once") {
+    UiFixture f;
+    PrLayoutNode handle = kPrLayoutNodeNone;
+    bool cancel = false;
+    PrUiDrag drag{};
+    bool dragging = false;
+    f.build = [&] {
+        handle = f.box(f.root, 0, 0, 100, 100, PrUiFlag_Pressable);
+        if (cancel)
+            prUiCancelDrag(f.ui, handle);
+        cancel = false;
+        dragging = prUiDrag(f.ui, handle, 0, 3, &drag);
+    };
+    f.frame();
+    f.down(50, 50);
+    f.frame();
+    f.move(80, 50);
+    f.frame();
+    REQUIRE(dragging);
+    CHECK(drag.active);
+    cancel = true;
+    f.frame();
+    CHECK(dragging);
+    CHECK(drag.cancelled);
+    CHECK_FALSE(drag.active);
+    CHECK_FALSE(prUiIsPressed(f.ui, handle, 0));
+    // The pointer that moves on, and the release, reach no drag.
+    f.move(90, 50);
+    f.frame();
+    CHECK_FALSE(dragging);
+    f.up(90, 50);
+    f.frame();
+    CHECK_FALSE(dragging);
+}
+
+TEST_CASE("a node knows that a press of one of its descendants is held, and no other node does") {
+    UiFixture f;
+    PrLayoutNode panel = kPrLayoutNodeNone;
+    PrLayoutNode handle = kPrLayoutNodeNone;
+    PrLayoutNode other = kPrLayoutNodeNone;
+    f.build = [&] {
+        panel = f.box(f.root, 0, 0, 200, 200);
+        handle = f.box(panel, 10, 10, 50, 50, PrUiFlag_Pressable);
+        other = f.box(f.root, 300, 0, 50, 50);
+    };
+    f.frame();
+    f.down(20, 20);
+    f.frame();
+    CHECK(prUiIsPressWithin(f.ui, panel, 0));
+    CHECK(prUiIsPressWithin(f.ui, handle, 0));
+    CHECK_FALSE(prUiIsPressed(f.ui, panel, 0));
+    CHECK_FALSE(prUiIsPressWithin(f.ui, other, 0));
+    CHECK_FALSE(prUiIsPressWithin(f.ui, panel, 1));
+    f.up(20, 20);
+    f.frame();
+    CHECK_FALSE(prUiIsPressWithin(f.ui, panel, 0));
+}
+
+TEST_CASE("a press on a modal dialog's cover leaves focus where it is, and a press in the dialog moves it") {
+    UiFixture f;
+    PrLayoutNode button = kPrLayoutNodeNone;
+    f.build = [&] {
+        f.box(f.root, 0, 0, 800, 600, PrUiFlag_Focusable);
+        PrUiPortalDesc desc{.kind = PrUiPortalKind_Dialog, .modal = true};
+        PrLayoutNode dialog = prUiPortal(f.ui, prHashString("dialog", 0), &desc, 0);
+        button = f.block(dialog, 200, 50, PrUiFlag_Focusable);
+        f.block(dialog, 200, 50);
+    };
+    // The dialog is centered: 200 by 100 px at 300, 250, with the button above the plain block.
+    f.frame();
+    f.frame();
+    f.down(400, 275);
+    f.up(400, 275);
+    f.frame();
+    REQUIRE(prUiFocus(f.ui) == button);
+    f.down(20, 20);
+    f.up(20, 20);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == button);
+    f.down(400, 325);
+    f.up(400, 325);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == kPrLayoutNodeNone);
+}
+
 TEST_CASE("a control reports its gestures to the nearest sink above it, and a null sink passes them nowhere") {
     UiFixture f;
     Reports outer;
@@ -2986,4 +3581,192 @@ TEST_CASE("a memo writes its result as it builds, and a kept memo leaves the cal
     f.press(10, 10);
     f.frame();
     CHECK(clicked);
+}
+
+TEST_CASE("in a stack of modal dialogs, only the topmost takes input, and each gives focus back as it closes") {
+    UiFixture f;
+    uint32_t open = 0;              // the number of stacked dialogs that show
+    bool menu = false;              // whether the topmost dialog's second field shows a popup
+    PrLayoutNode trigger = kPrLayoutNodeNone;
+    PrLayoutNode dialogs[2] = {};
+    PrLayoutNode fields[2][2] = {};
+    PrLayoutNode item = kPrLayoutNodeNone;
+    bool outside[2] = {};
+    bool escaped[2] = {};
+    bool within = false;
+    f.build = [&] {
+        trigger = f.box(f.root, 0, 0, 50, 20, PrUiFlag_Focusable, 1);
+        PrLayoutNode from = trigger;
+        for (uint32_t i = 0; i < open; ++i) {
+            PrUiPortalDesc desc{.kind = PrUiPortalKind_Dialog, .modal = true, .takesFocus = true, .owner = from};
+            dialogs[i] = prUiPortal(f.ui, prHashString("dialog", i), &desc, 0);
+            for (uint32_t j = 0; j < 2; ++j)
+                fields[i][j] = f.block(dialogs[i], 100 - 20 * float(i), 20, PrUiFlag_Focusable);
+            outside[i] = prUiPressedOutside(f.ui, dialogs[i], 0) || outside[i];
+            escaped[i] = prUiKeyPressed(f.ui, dialogs[i], PrAppKey_Escape, 0) || escaped[i];
+            from = fields[i][0];
+        }
+        within = open == 2 && prUiIsFocusWithin(f.ui, dialogs[0]);
+        if (open == 2 && menu) {
+            PrUiPortalDesc desc{
+                .kind = PrUiPortalKind_Popup,
+                .placement = {.anchor = PrRect{0, 500, 50, 520}},
+                .owner = fields[1][1],
+            };
+            PrLayoutNode popup = prUiPortal(f.ui, prHashString("menu", 0), &desc, 0);
+            item = f.block(popup, 50, 20, PrUiFlag_Focusable);
+            f.block(popup, 50, 20, 0);
+        }
+    };
+    auto clear = [&] {
+        outside[0] = outside[1] = false;
+        escaped[0] = escaped[1] = false;
+    };
+    f.frame();
+    prUiSetFocus(f.ui, trigger);
+    f.frame();
+    open = 1;
+    f.frame();
+    f.frame();
+    REQUIRE(prUiFocus(f.ui) == fields[0][0]);
+    // The second dialog opens from the first's field, and takes focus, which is not within the dialog beneath it.
+    open = 2;
+    f.frame();
+    f.frame();
+    REQUIRE(prUiFocus(f.ui) == fields[1][0]);
+    CHECK(!within);
+    // Tab stays within the topmost dialog.
+    f.key(PrAppKey_Tab);
+    f.frame();
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == fields[1][0]);
+    // A press within the topmost dialog is outside neither, and a press beside it, on its cover, is outside it alone:
+    // the dialog beneath is inert.
+    PrRect top = prLayoutRectToPx(prLayoutNodeBounds(f.tree, dialogs[1], PrLayoutCoordinates_Viewport));
+    clear();
+    f.press(top.left + 5, top.top + 5);
+    f.frame();
+    CHECK(!outside[0]);
+    CHECK(!outside[1]);
+    clear();
+    f.press(5, 5);
+    f.frame();
+    CHECK(!outside[0]);
+    CHECK(outside[1]);
+    // A popup that a field of the topmost dialog owns is within it: a press in it focuses its item and is outside
+    // neither dialog.
+    menu = true;
+    f.frame();
+    f.frame();
+    REQUIRE(item != kPrLayoutNodeNone);
+    clear();
+    PrRect inMenu = prLayoutRectToPx(prLayoutNodeBounds(f.tree, item, PrLayoutCoordinates_Viewport));
+    f.press(inMenu.left + 5, inMenu.top + 5);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == item);
+    CHECK(!outside[0]);
+    CHECK(!outside[1]);
+    // A press on what takes no focus in the popup is a press in the dialog, which clears focus, and not a press on the
+    // cover, which keeps it.
+    f.press(inMenu.left + 5, inMenu.bottom + 5);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == kPrLayoutNodeNone);
+    menu = false;
+    f.frame();
+    f.frame();
+    // Escape reaches the topmost dialog alone.
+    prUiSetFocus(f.ui, fields[1][1]);
+    f.frame();
+    clear();
+    f.key(PrAppKey_Escape);
+    f.frame();
+    CHECK(!escaped[0]);
+    CHECK(escaped[1]);
+    // Each dialog gives focus back to where it was as it opened.
+    open = 1;
+    f.frame();
+    f.frame();
+    CHECK(prUiFocus(f.ui) == fields[0][0]);
+    open = 0;
+    f.frame();
+    f.frame();
+    CHECK(prUiFocus(f.ui) == trigger);
+}
+
+TEST_CASE("the arrows move among the items of a portal's focus group, though what is around its owner claims them") {
+    UiFixture f;
+    PrLayoutNode items[2] = {};
+    bool reached = false;
+    bool claims = false;
+    bool claimed = false;
+    f.build = [&] {
+        PrLayoutNode list = f.box(f.root, 0, 0, 100, 100, 0);
+        PrLayoutNode owner = f.box(list, 0, 0, 100, 30, PrUiFlag_Focusable);
+        reached = prUiKeyPressed(f.ui, list, PrAppKey_Down, 0) || reached;
+        PrUiPortalDesc desc{
+            .kind = PrUiPortalKind_Popup,
+            .placement = {.anchor = PrRect{0, 0, 100, 30}},
+            .owner = owner,
+        };
+        PrLayoutNode portal = prUiPortal(f.ui, 1, &desc, PrUiFlag_FocusGroupY);
+        for (uint32_t i = 0; i < 2; ++i)
+            items[i] = f.box(portal, 0, float(i) * 30, 80, 30, PrUiFlag_Focusable);
+        claimed = (claims && prUiKeyPressed(f.ui, portal, PrAppKey_Down, 0)) || claimed;
+    };
+    f.frame();
+    prUiSetFocus(f.ui, items[0]);
+    f.frame();
+    f.key(PrAppKey_Down);
+    f.frame();
+    CHECK(prUiFocus(f.ui) == items[1]);
+    CHECK_FALSE(reached);
+    // What the portal claims comes first.
+    claims = true;
+    f.frame();
+    f.key(PrAppKey_Down);
+    f.frame();
+    CHECK(claimed);
+    CHECK(prUiFocus(f.ui) == items[1]);
+}
+
+TEST_CASE("a key that a portal's content does not claim reaches its owner, unless the portal is a modal dialog") {
+    UiFixture f;
+    PrLayoutNode owner = kPrLayoutNodeNone;
+    PrLayoutNode inside = kPrLayoutNodeNone;
+    bool modal = false;
+    bool reached = false;
+    bool within = false;
+    f.build = [&] {
+        owner = f.box(f.root, 0, 0, 100, 30, PrUiFlag_Focusable);
+        reached = prUiKeyPressed(f.ui, owner, PrAppKey_Tab, 0) || reached;
+        // Focus is within the nodes that its keys reach.
+        within = prUiIsFocusWithin(f.ui, owner) && prUiIsFocusWithin(f.ui, f.root);
+        PrUiPortalDesc desc{
+            .kind = PrUiPortalKind(modal ? PrUiPortalKind_Dialog : PrUiPortalKind_Popup),
+            .placement = {.anchor = PrRect{0, 0, 100, 30}},
+            .modal = modal,
+            .owner = owner,
+        };
+        PrLayoutNode portal = prUiPortal(f.ui, 1, &desc, 0);
+        inside = f.box(portal, 0, 0, 80, 30, PrUiFlag_Focusable);
+    };
+    f.frame();
+    prUiSetFocus(f.ui, inside);
+    f.frame();
+    f.frame();
+    CHECK(within);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(reached);
+    reached = false;
+    modal = true;
+    f.frame();
+    prUiSetFocus(f.ui, inside);
+    f.frame();
+    f.frame();
+    CHECK(!within);
+    f.key(PrAppKey_Tab);
+    f.frame();
+    CHECK(!reached);
 }

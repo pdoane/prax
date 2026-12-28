@@ -22,7 +22,6 @@ enum : uint64_t {
     MenuStateKey_Context,                   // ContextState, on a context menu's host
     MenuStateKey_Bar,                       // BarState, on a menu bar
     MenuStateKey_Palette,                   // PaletteState, on a palette's frame
-    MenuStateKey_Select,                    // SelectState, on a select's field
 };
 typedef uint64_t MenuStateKey;
 
@@ -73,12 +72,6 @@ struct Closer {
     uint64_t key;
 };
 
-// The context that a modal's content provides to what is created in it. `opening` is true while focus has yet to move
-// into the content.
-struct ModalFocus {
-    bool opening;
-};
-
 // The context that a command palette provides to its list for the current round. It holds the palette's closer and
 // card, the selected item's index, and the number of items created so far. `entered` is true if Enter activates the
 // selected item in the round, and `moved` is true if the selection moved in the round.
@@ -91,11 +84,9 @@ struct Palette {
     bool moved;
 };
 
-// The context that a select provides to its menu: the select's field, and its retained flag that is true once the open
-// menu has scrolled the chosen option into view.
+// The context that a select provides to its menu: the select's field.
 struct SelectMenu {
     PrLayoutNode field;
-    bool* revealed;
 };
 
 // A menu bar's open item at the last round, and its items, in order.
@@ -108,11 +99,6 @@ struct BarState {
 // A command palette's selected item.
 struct PaletteState {
     uint32_t selected;
-};
-
-// Whether a select's open list has scrolled its chosen item into view since it opened.
-struct SelectState {
-    bool revealed;
 };
 
 OpenState& openOf(PrKit& kit, PrLayoutNode trigger) {
@@ -164,12 +150,6 @@ PrUiKey floatKey(const PrKit& kit, PrLayoutNode from, uint64_t kind, PrUiKey key
 
 PrRect boundsOf(PrKit& kit, PrLayoutNode node) {
     return prLayoutRectToPx(prLayoutNodeBounds(kit.tree, node, PrLayoutCoordinates_Viewport));
-}
-
-// Returns true if the node had a box in the last layout.
-bool laidOut(PrKit& kit, PrLayoutNode node) {
-    PrRect r = boundsOf(kit, node);
-    return r.right > r.left || r.bottom > r.top;
 }
 
 // Returns true if the round dismisses a floating node shown in the last round: by Escape, claimed on the node or on
@@ -286,23 +266,25 @@ struct FloatEffects {
 PR_NO_PADDING_END
 
 // Creates a popup portal that takes `flags`, and returns the node in it in `look`, at least `minWidth` px wide. The
-// portal opens `offset` from the bottom left corner of `anchor`, in px of viewport `parent`, or above the anchor if it
-// does not fit below, and slides to stay in view.
+// portal opens `offset` from the bottom left corner of `anchor`, in px of viewport `parent`, or as far above the anchor
+// if it does not fit below, and slides to stay in view. Focus moves into it as it opens if it `takesFocus`. It belongs
+// to `from` (PrUiPortalDesc::owner).
 PrLayoutNode floating(PrKit& kit, PrLayoutNode from, PrUiKey key, PrUiFlags flags, PrUiViewport parent, PrRect anchor,
-        PrVec2 offset, FloatLook look, float minWidth) {
+        PrVec2 offset, FloatLook look, float minWidth, bool takesFocus) {
     // A panel is transient, as a menu, a select's list or a popover is, and holds the wheel while it shows, so that
     // what it opened from stays beside it.
     PrUiPortalDesc desc{
         .kind = PrUiPortalKind_Popup,
         .parent = parent,
         .placement = {
-            .anchor = anchor,
+            .anchor = PrRect{anchor.left + offset.x, anchor.top, anchor.right + offset.x, anchor.bottom},
             .side = PrAppPopupSide_Below,
             .align = PrAppPopupAlign_Start,
             .adjust = PrAppPopupAdjustFlag_Flip | PrAppPopupAdjustFlag_Slide,
-            .offset = offset,
+            .gap = offset.y,
         },
         .holdsWheel = look == FloatLook_Panel,
+        .takesFocus = takesFocus,
         .owner = from,
     };
     PrLayoutNode portal = prUiPortal(kit.ui, key, &desc, flags);
@@ -401,21 +383,6 @@ ItemState itemState(PrKit& kit, PrLayoutNode node, bool disabled) {
         return ItemState_Press;
     bool focused = prUiIsFocusVisible(kit.ui, node);
     return prUiIsHovered(kit.ui, node) || focused ? ItemState_Hover : ItemState_Rest;
-}
-
-// Holds the keyboard in an open menu. Moves focus onto the menu's first item once the menu has been laid out, and
-// between its items with Up and Down.
-void holdKeyboard(PrKit& kit, PrLayoutNode menu) {
-    bool down = prUiKeyPressed(kit.ui, menu, PrAppKey_Down, 0);
-    bool up = prUiKeyPressed(kit.ui, menu, PrAppKey_Up, 0);
-    if (!prUiIsFocusWithin(kit.ui, menu)) {
-        if (laidOut(kit, menu))
-            prUiFocusMove(kit.ui, menu, false);
-        else
-            prUiRequestRound(kit.ui, PrUiRoundTiming_NextFrame);
-    } else if (down || up) {
-        prUiFocusMove(kit.ui, menu, up);
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -537,18 +504,15 @@ bool prKitToggleOpen(PrKit* kit, PrLayoutNode trigger) {
 
 PrLayoutNode prKitPopover(PrKit* kit, PrLayoutNode trigger, PrKitPopover popover, PrKitPopoverStyle style) {
     OpenState& state = openOf(*kit, trigger);
-    if (state.open && dismissed(*kit, state.portal, trigger)) {
-        // Escape leaves focus where the popover was opened from, and a press puts focus where the press landed.
-        if (prUiIsFocusWithin(kit->ui, state.portal))
-            prUiSetFocus(kit->ui, trigger);
+    if (state.open && dismissed(*kit, state.portal, trigger))
         state.open = false;
-    }
     if (!state.open) {
         state.portal = kPrLayoutNodeNone;
         return kPrLayoutNodeNone;
     }
     PrLayoutNode node = floating(*kit, trigger, floatKey(*kit, trigger, FloatKind_Popover, popover.key), 0,
-        prUiNodeViewport(kit->ui, trigger), boundsOf(*kit, trigger), style.offset, FloatLook_Panel, style.minWidth);
+        prUiNodeViewport(kit->ui, trigger), boundsOf(*kit, trigger), style.offset, FloatLook_Panel, style.minWidth,
+        !style.leavesFocus);
     if (state.portal != node)
         prUiKeyPressed(kit->ui, node, PrAppKey_Escape, 0);
     state.portal = node;
@@ -558,10 +522,8 @@ PrLayoutNode prKitPopover(PrKit* kit, PrLayoutNode trigger, PrKitPopover popover
 
 PrLayoutNode prKitMenu(PrKit* kit, PrLayoutNode parent, PrKitMenu menu, PrKitMenuStyle style) {
     PrLayoutStyleIndex record = kitStyle(*kit, MenuBox{.minWidth = style.minWidth}, ColumnFlex{.fixed = true});
-    PrLayoutNode node = prUiElement(kit->ui, parent, menu.key, record, PrUiFlag_FocusScope);
-    // A menu in a portal holds the keyboard while the portal is open.
-    if (closerOf(*kit, parent) != nullptr && !style.leavesFocus)
-        holdKeyboard(*kit, node);
+    // Up and Down move between the menu's items, and Tab stays among them.
+    PrLayoutNode node = prUiElement(kit->ui, parent, menu.key, record, PrUiFlag_FocusScope | PrUiFlag_FocusGroupY);
     kitDeclare(*kit, node, PrSemanticRole_Menu);
     return node;
 }
@@ -576,7 +538,16 @@ PrLayoutNode prKitMenuLabel(PrKit* kit, PrLayoutNode menu, PrKitMenuLabel label)
 
 PrLayoutNode prKitMenuItem(PrKit* kit, PrLayoutNode menu, PrKitMenuItem item, PrKitMenuItemStyle style) {
     PrKit& k = *kit;
-    Item row = itemNode(k, menu, item.key, PrUiFlag_Pressable | PrUiFlag_Focusable, item.disabled);
+    // In a select's menu, focus enters at the checked option, and a choice gives focus back to the field, from which Up
+    // and Down step on.
+    PrLayoutNode provider = kPrLayoutNodeNone;
+    SelectMenu* select = kitContext<SelectMenu>(k, menu, KitContext_SelectMenu, &provider);
+    if (provider != menu)
+        select = nullptr;
+    PrUiFlags flags = PrUiFlag_Pressable | PrUiFlag_Focusable;
+    if (select != nullptr && item.checked)
+        flags |= PrUiFlag_FocusDefault;
+    Item row = itemNode(k, menu, item.key, flags, item.disabled);
     bool disabled = row.disabled;
     RowBox box{.height = kPrKitHeightMd, .padding = prKitEdgesXY(0, kPrKitSpace4)};
     KitColors fill{.background = itemFill(k, itemState(k, row.node, disabled), false)};
@@ -599,18 +570,8 @@ PrLayoutNode prKitMenuItem(PrKit* kit, PrLayoutNode menu, PrKitMenuItem item, Pr
     if (item.shortcut.size != 0)
         prKitKbd(kit, row.node, {.text = item.shortcut});
 
-    // In a select's menu, the checked option scrolls into view once the menu has been laid out, and a choice gives
-    // focus back to the field, from which Up and Down step on.
-    PrLayoutNode provider = kPrLayoutNodeNone;
-    SelectMenu* select = kitContext<SelectMenu>(k, menu, KitContext_SelectMenu, &provider);
-    if (select != nullptr && provider == menu) {
-        if (item.checked && !*select->revealed && laidOut(k, row.node)) {
-            prUiReveal(k.ui, row.node, PrUiScrollBehavior_Instant);
-            *select->revealed = true;
-        }
-        if (prUiActivated(k.ui, row.node))
-            prUiSetFocus(k.ui, select->field);
-    }
+    if (select != nullptr && prUiActivated(k.ui, row.node))
+        prUiSetFocus(k.ui, select->field);
     if (prUiActivated(k.ui, row.node))
         close(k, closerOf(k, menu));
     PrSemanticRole role = item.checked ? PrSemanticRole_MenuItemCheckbox : PrSemanticRole_MenuItem;
@@ -632,6 +593,11 @@ PrLayoutNode prKitSelect(PrKit* kit, PrLayoutNode parent, PrKitSelect select, Pr
     bool disabled = field.disabled;
     if (prUiActivated(ui, field.node))
         prKitToggleOpen(kit, field.node);
+    // Alt and Down open the menu, and Alt and Up close it, from the field or from the menu, whose keys reach the field.
+    if (!disabled && prUiKeyPressed(ui, field.node, PrAppKey_Down, PrAppModifierFlag_Alt))
+        prKitSetOpen(kit, field.node, true);
+    if (prUiKeyPressed(ui, field.node, PrAppKey_Up, PrAppModifierFlag_Alt))
+        prKitSetOpen(kit, field.node, false);
     bool open = prKitIsOpen(kit, field.node);
     // Up and Down step the choice while the menu is closed.
     if (!open && !disabled) {
@@ -679,16 +645,13 @@ PrLayoutNode prKitSelectMenu(PrKit* kit, PrLayoutNode select) {
     PrRect bounds = boundsOf(k, select);
     PrLayoutNode popover =
         prKitPopover(kit, select, {}, {.offset = PrVec2{0, 2}, .minWidth = bounds.right - bounds.left});
-    SelectState& state = kitState<SelectState>(k, select, MenuStateKey_Select);
-    if (popover == kPrLayoutNodeNone) {
-        state.revealed = false;
+    if (popover == kPrLayoutNodeNone)
         return kPrLayoutNodeNone;
-    }
     // The list scrolls once it holds more than its room, by the user's wheel and scrollbars.
     PrLayoutNode list = prUiElement(k.ui, popover, 0, kitStyle(k, KitScrollbars{}, SelectListBox{}, ColumnFlex{}),
         PrUiFlag_Scrollable);
     PrLayoutNode menu = prKitMenu(kit, list, {}, {});
-    kitProvide<SelectMenu>(k, menu, KitContext_SelectMenu) = SelectMenu{.field = select, .revealed = &state.revealed};
+    kitProvide<SelectMenu>(k, menu, KitContext_SelectMenu) = SelectMenu{.field = select};
     return menu;
 }
 
@@ -768,7 +731,7 @@ void prKitCloseContextMenu(PrKit* kit, PrLayoutNode host) {
 
 PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu menu, PrKitMenuStyle style) {
     PrUi* ui = kit->ui;
-    prUiAddFlags(ui, host, PrUiFlag_Pressable);
+    prUiAddFlags(ui, host, PrUiFlag_ContextMenu);
     ContextState& state = contextOf(*kit, host);
     if (state.open && state.portal != kPrLayoutNodeNone) {
         bool escape = prUiKeyPressed(ui, state.portal, PrAppKey_Escape, 0);
@@ -777,12 +740,11 @@ PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu me
         if (escape || outside)
             state.open = false;
     }
-    PrVec2 pointer{};
-    PrUiViewport viewport = kPrUiViewportMain;
-    if (prUiClicked(ui, host, 1) && prUiPointer(ui, &viewport, &pointer)) {
+    PrUiMenuRequest request{};
+    if (prUiMenuRequested(ui, host, &request)) {
         state.open = true;
-        state.viewport = viewport;
-        state.point = pointer;
+        state.viewport = request.viewport;
+        state.point = PrVec2{request.anchor.left, request.anchor.bottom};
     }
     if (!state.open) {
         state.portal = kPrLayoutNodeNone;
@@ -790,7 +752,7 @@ PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu me
     }
     PrRect at{state.point.x, state.point.y, state.point.x, state.point.y};
     PrLayoutNode portal = floating(*kit, host, floatKey(*kit, host, FloatKind_Context, menu.key), 0, state.viewport, at,
-        PrVec2{}, FloatLook_Panel, 0);
+        PrVec2{}, FloatLook_Panel, 0, true);
     if (state.portal != portal)
         prUiKeyPressed(ui, portal, PrAppKey_Escape, 0);
     state.portal = portal;
@@ -800,16 +762,11 @@ PrLayoutNode prKitContextMenu(PrKit* kit, PrLayoutNode host, PrKitContextMenu me
 
 PrLayoutNode prKitTooltip(PrKit* kit, PrLayoutNode anchor, PrKitTooltip tooltip) {
     PrUi* ui = kit->ui;
-    if (!prUiIsHovered(ui, anchor) || prUiIsPressed(ui, anchor, 0))
+    if (!prUiIsHoveredFor(ui, anchor, kPrKitTooltipDelay) || prUiIsPressed(ui, anchor, 0))
         return kPrLayoutNodeNone;
-    if (prUiHoverMilliseconds(ui, anchor) < kPrKitTooltipDelay) {
-        // The rest of the delay is timed frame by frame. A host that draws only on input would stop short of it.
-        prUiRequestFrame(ui);
-        return kPrLayoutNodeNone;
-    }
     PrLayoutNode node = floating(*kit, anchor, floatKey(*kit, anchor, FloatKind_Tooltip, tooltip.key),
         PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent, prUiNodeViewport(ui, anchor), boundsOf(*kit, anchor),
-        PrVec2{0, kPrKitSpace2}, FloatLook_Tooltip, 0);
+        PrVec2{0, kPrKitSpace2}, FloatLook_Tooltip, 0, false);
     PrKitTextStyle text{.role = PrKitTextRole_BodySmall, .wrap = PrKitWrap_Nowrap, .preserve = true};
     if (tooltip.text.size != 0)
         prKitLabel(kit, node, {.text = tooltip.text}, text);
@@ -827,7 +784,7 @@ PrLayoutNode prKitDragGhost(PrKit* kit, PrKitDragGhost ghost) {
     PrRect at{pointer.x, pointer.y, pointer.x, pointer.y};
     PrLayoutNode node = floating(*kit, payload->source, floatKey(*kit, payload->source, FloatKind_Ghost, ghost.key),
         PrUiFlag_Transparent | PrUiFlag_SubtreeTransparent, viewport, at,
-        PrVec2{kPrKitSpace6, kPrKitSpace6 - kPrKitHeightSm / 2}, FloatLook_Ghost, 0);
+        PrVec2{kPrKitSpace6, kPrKitSpace6 - kPrKitHeightSm / 2}, FloatLook_Ghost, 0, false);
     if (ghost.icon != PrIconKind_None)
         prKitIcon(kit, node, {.icon = ghost.icon}, {.size = kItemIcon, .tone = PrKitTone_Secondary});
     PrKitTextStyle text{.role = PrKitTextRole_BodySmall, .wrap = PrKitWrap_Nowrap};
@@ -839,9 +796,14 @@ PrLayoutNode prKitModal(PrKit* kit, PrLayoutNode trigger, PrKitModal modal, PrKi
     PrUi* ui = kit->ui;
     OpenState& state = openOf(*kit, trigger);
     if (state.open) {
-        // With nothing focused, a key goes to the root's claims.
-        bool escape = prUiKeyPressed(ui, prLayoutTreeRoot(kit->tree), PrAppKey_Escape, 0);
-        if (dismissed(*kit, state.portal, trigger) || escape)
+        // With nothing focused, a key goes to the root's claims. The trigger is beneath the modal's cover, so a press
+        // anywhere outside the modal closes it, and the trigger claims no Escape.
+        bool close = prUiKeyPressed(ui, prLayoutTreeRoot(kit->tree), PrAppKey_Escape, 0);
+        if (state.portal != kPrLayoutNodeNone) {
+            close = prUiKeyPressed(ui, state.portal, PrAppKey_Escape, 0) || close;
+            close = prUiPressedOutside(ui, state.portal, 0) || close;
+        }
+        if (close)
             state.open = false;
     }
     if (!state.open) {
@@ -852,8 +814,9 @@ PrLayoutNode prKitModal(PrKit* kit, PrLayoutNode trigger, PrKitModal modal, PrKi
     PrUiPortalDesc desc{
         .kind = PrUiPortalKind_Dialog,
         .parent = prUiNodeViewport(ui, trigger),
-        .top = top ? (style.inset > 0 ? style.inset : kModalInset) : 0,
+        .dialog = {.top = top ? (style.inset > 0 ? style.inset : kModalInset) : 0},
         .modal = true,
+        .takesFocus = true,
         .cover = kitStyle(*kit, KitColors{.background = kScrim}),
     };
     PrLayoutNode node = prUiPortal(ui, floatKey(*kit, trigger, FloatKind_Modal, modal.key), &desc, 0);
@@ -863,21 +826,7 @@ PrLayoutNode prKitModal(PrKit* kit, PrLayoutNode trigger, PrKitModal modal, PrKi
         prUiKeyPressed(ui, content, PrAppKey_Escape, 0);
     state.portal = content;
     kitDeclare(*kit, content, PrSemanticRole_Dialog, {}, PrSemanticStateFlag_Modal);
-    bool opening = !prUiIsFocusWithin(ui, content);
-    kitProvide<ModalFocus>(*kit, content, KitContext_Modal).opening = opening;
-    if (opening) {
-        if (laidOut(*kit, content))
-            prUiFocusMove(ui, content, false);
-        else
-            prUiRequestRound(ui, PrUiRoundTiming_NextFrame);
-    }
     return content;
-}
-
-void prKitModalAutofocus(PrKit* kit, PrLayoutNode node) {
-    const ModalFocus* focus = kitContext<ModalFocus>(*kit, node, KitContext_Modal);
-    if (focus != nullptr && focus->opening)
-        prUiSetFocus(kit->ui, node);
 }
 
 PrLayoutNode prKitDialog(PrKit* kit, PrLayoutNode trigger, PrKitDialog dialog, PrKitDialogStyle style) {

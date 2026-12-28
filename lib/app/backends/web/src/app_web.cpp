@@ -498,7 +498,7 @@ void placePopup(WebWindow* window) {
     PrVec2 extent{window->rect.right - window->rect.left, window->rect.bottom - window->rect.top};
     PrAppPopupPlacement placement = window->popup;
     placement.anchor = onHost;
-    window->rect = prAppPopupRect(&placement, extent, PrRect{0, 0, host.x, host.y}, PrAppLayoutDirection_LeftToRight);
+    window->rect = prAppPopupRect(placement, extent, PrRect{0, 0, host.x, host.y});
 }
 
 // Centers a modal dialog on its parent, which it follows as a sheet.

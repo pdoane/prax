@@ -1342,11 +1342,11 @@ PrLayoutNode prKitSuggestField(PrKit* kit, PrLayoutNode parent, PrKitSuggestFiel
     if (arrived)
         state->chose = false;
     PrRect box = prLayoutRectToPx(prLayoutNodeBounds(kit->tree, node, PrLayoutCoordinates_Viewport));
-    PrKitPopoverStyle placed{.offset = PrVec2{0, 2}, .minWidth = box.right - box.left};
+    PrKitPopoverStyle placed{.offset = PrVec2{0, 2}, .minWidth = box.right - box.left, .leavesFocus = true};
     PrLayoutNode popover = suggest.count != 0 ? prKitPopover(kit, node, {}, placed) : kPrLayoutNodeNone;
     if (popover == kPrLayoutNodeNone)
         return node;
-    PrLayoutNode menu = prKitMenu(kit, popover, {}, {.leavesFocus = true});
+    PrLayoutNode menu = prKitMenu(kit, popover, {}, {});
     for (uint32_t i = 0; i < suggest.count; ++i) {
         if (prUiActivated(ui, prKitMenuItem(kit, menu, {.text = suggest.suggestions[i]}, {}))) {
             replaceText(*kit, node, suggest.field.buffer, suggest.suggestions[i]);

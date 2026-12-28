@@ -34,6 +34,10 @@ enum { kPrAppPrimaryModifier = PrAppModifierFlag_Super };
 enum { kPrAppPrimaryModifier = PrAppModifierFlag_Control };
 #endif
 
+// Returns whether a primary press with exactly the modifiers `held` asks for a context menu, as a secondary press does,
+// on the platform that the build targets: with Control on Apple's platforms, and never elsewhere.
+bool prAppContextClick(PrAppModifierFlags held);
+
 // Reads a chord from `text`: words separated by spaces, the modifiers and then the key, such as "Cmd Shift P". Cmd is
 // the platform's primary modifier (kPrAppPrimaryModifier). The other modifiers are Ctrl, Alt (or Opt), Shift and Super.
 // A key is a single printable ASCII character, a letter in either case, or the name of a named key, as prAppKeyName

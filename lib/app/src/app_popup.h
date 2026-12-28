@@ -15,8 +15,8 @@ namespace pr_impl {
 // result share one coordinate space whose y grows downward, and `placement.anchor` is not read. The popup flips to the
 // anchor's other side, slides along its side, and shrinks to stay within `work`, in that order, as far as
 // `placement.adjust` allows. It flips if the other side fits along the axis that leaves the anchor, whatever the other
-// axis. `rightToLeft` swaps the start and the end of the horizontal sides and alignments.
-PrRect appPopupPlace(const PrAppPopupPlacement& placement, PrRect anchor, PrVec2 extent, PrRect work, bool rightToLeft);
+// axis. A right-to-left direction swaps the start and the end of the horizontal sides and alignments.
+PrRect appPopupPlace(PrAppPopupPlacement placement, PrRect anchor, PrVec2 extent, PrRect work);
 
 } // namespace pr_impl
 
