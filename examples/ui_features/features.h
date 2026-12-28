@@ -115,7 +115,7 @@ struct Features {
     uint32_t siblings = 3;
 
     // The picture that images, image layers and masks draw, which main creates and releases (createPicture).
-    const PrTextureSource* _Nullable picture = nullptr;
+    const PrTextureSource* PR_NULLABLE picture = nullptr;
 
     // Elements: whether the movable element is in the second box. Overlays: whether the menu and the dialog are open,
     // and the item last chosen from the menu.
@@ -205,7 +205,7 @@ struct KnownIssue {
 
 // Returns the known issue of the call `code`, a sample's caption, or null if it renders as specified. The list is the
 // one place to update as the engine catches up.
-const KnownIssue* _Nullable knownIssue(PrStringView code);
+const KnownIssue* PR_NULLABLE knownIssue(PrStringView code);
 
 // A note in a dim tone, which wraps.
 void note(UiBuilder& ui, PrLayoutNode parent, PrStringView text);
