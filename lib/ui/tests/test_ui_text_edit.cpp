@@ -6,11 +6,11 @@
 #include "pr/layout_query.h"
 #include "pr/layout_style.h"
 #include "pr/layout_tree.h"
-#include "pr/text_builtin.h"
 #include "pr/text_edit.h"
 #include "pr/ui.h"
 #include "pr/ui_text_edit.h"
 
+#include "tools/harness/arimo_font.h"
 #include "tools/harness/harness_clock.h"
 #include "tools/harness/test_files.h"
 
@@ -23,10 +23,7 @@ using namespace harness;
 namespace {
 
 // An edit of a buffer, in a tree over Arimo, with two styles of runs, which each round interns.
-struct Styled {
-    PrFontSet* fonts = prFontSetCreate(nullptr);
-    PrTextShaper* shaper = prTextBuiltinCreate();
-    PrTextFont* font = nullptr;
+struct Styled : ArimoFont {
     PrLayoutTree* tree = nullptr;
     PrLayoutCompositor* compositor = nullptr;
     PrUi* ui = nullptr;
@@ -43,18 +40,7 @@ struct Styled {
     PrAppTextInputKind inputKind = PrAppTextInputKind_Text;
 
     explicit Styled(const char* text, PrTextDirection paragraph = PrTextDirection_Ltr) : direction(paragraph) {
-        String path = format("{}/Arimo-Regular.ttf", PR_FONTS_DIR);
-        const PrFont* PR_NULLABLE face = nullptr;
-        REQUIRE(prFontCreate(openFile(path), 0, nullptr, &face) == PrStatus_Ok);
-        PrFontFaceDescriptor descriptor = prFontFaceDescriptorDefault();
-        prFontSetAdd(fonts, &descriptor, face);
-        prFontRelease(face);
-        prFontSetSetDefaultFamily(fonts, prFontFamilyFromName("Arimo"));
-        PrFontStyle fontStyle = prFontStyleDefault();
-        fontStyle.size = 20;
-        PrTextFontDesc fontDesc{.set = fonts, .style = fontStyle};
-        font = prTextFontCreate(&fontDesc);
-        PrLayoutTreeDesc desc{.font = font, .shaper = shaper, .targetPixelRatio = 1};
+        PrLayoutTreeDesc desc = treeDesc();
         tree = prLayoutTreeCreate(&desc);
         PrLayoutCompositorDesc compositorDesc{.clock = &clock};
         compositor = prLayoutCompositorCreate(&compositorDesc);
@@ -71,9 +57,6 @@ struct Styled {
         prUndoHistoryDestroy(history);
         prTextEditBufferDestroy(buffer);
         prLayoutTreeDestroy(tree);
-        prTextFontRelease(font);
-        prTextShaperDestroy(shaper);
-        prFontSetDestroy(fonts);
     }
 
     // Returns a record of `display` in 20px text. `margin` makes it a record of its own, as a bold style is.

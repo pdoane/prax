@@ -26,6 +26,7 @@
 #include "pr/layout_frame.h"
 #include "pr/layout_scene.h"
 #include "pr/layout_tree.h"
+#include "pr/raw_string.h"
 #include "pr/semantic.h"
 #include "pr/string_view.h"
 #include "pr/vec.h"
@@ -169,10 +170,12 @@ const PrUiRound* prUiCurrentRound(const PrUi* ui);
 // Called once the round's build returns, before the round ends.
 typedef void (*PrUiDeferFn)(void* PR_NULLABLE context, PrUi* ui);
 
-// Calls `fn` with `context` once the current build returns, before the context resolves the round and lays it out. A
-// library defers what it finishes only once the build has declared more, such as the record of a node whose style the
-// build writes after creating it. A call deferred again with the same function and context in one round runs once.
-// Calls run in the order deferred, and may create nodes and defer further calls. Call during a build.
+// Calls `fn` with `context` once the current build returns, before the context resolves the round and lays it out, once
+// for each time that it is deferred. A library defers what it finishes only once the build has created more, such as
+// the record of the element that a builder closes last, or the style of children whose last a widget knows only then.
+// Calls run last deferred first, so a builder that defers its end before its widgets defer theirs ends after them, and
+// the calls that a call defers run next. Calls may create nodes, open elements again and defer further calls. Call
+// during a build.
 void prUiDefer(PrUi* ui, PrUiDeferFn fn, void* PR_NULLABLE context);
 
 // Returns the display and the user's preferences of the frame that runs, or of the last frame between frames. Before
@@ -181,7 +184,7 @@ PrAppDisplay prUiDisplay(const PrUi* ui);
 PrAppUserPreferences prUiUserPreferences(const PrUi* ui);
 
 // Returns the window's safe area and its backdrop in the frame that runs, or in the last frame between frames, as the
-// window's root reads them.
+// window's root reads them (prUiBuilderWindow).
 PrAppInsets prUiSafeArea(const PrUi* ui);
 PrAppWindowBackdrop prUiBackdrop(const PrUi* ui);
 
@@ -295,8 +298,8 @@ enum {
     PrUiFlag_FocusDefault = 1u << 14,       // the node that focus enters its focus group or its portal at
     PrUiFlag_ContextMenu = 1u << 15,        // offers a context menu, which a request within it asks of it
 
-    // Content that still shows but takes no input, such as a menu while it animates out: the pointer passes through it,
-    // and it takes no presses, focus or keys.
+    // Content that still shows but takes no input, such as a menu while it animates out (prUiPresence): the pointer
+    // passes through it, and it takes no presses, focus or keys.
     PrUiFlag_Inert = PrUiFlag_Disabled | PrUiFlag_SubtreeTransparent,
 };
 typedef uint16_t PrUiFlags;
@@ -316,6 +319,12 @@ PrUiFlags prUiFlags(const PrUi* ui, PrLayoutNode node);
 // Creates an element with prLayoutTreeFrameElement, keyed by `key` among the parent's children (prUiLayoutKey), and
 // sets its input flags.
 PrLayoutNode prUiElement(PrUi* ui, PrLayoutNode parent, PrUiKey key, PrLayoutStyleIndex style, PrUiFlags flags);
+
+// Creates an element as prUiElement does, keyed by `key` across the whole tree rather than among its parent's children,
+// so that it keeps its identity, its retained state and its descendants' as it moves from one parent to another, as a
+// docked panel that the user drags to another group does. `key` is unique in the tree, and not zero: the caller's own
+// id mixed with a key of its library, as prHashMixKeys mixes them.
+PrLayoutNode prUiMovableElement(PrUi* ui, PrLayoutNode parent, PrUiKey key, PrLayoutStyleIndex style, PrUiFlags flags);
 
 // Returns true if a node created in the current round is disabled, by its own flags or those of a node that it was
 // created under.
@@ -490,6 +499,13 @@ bool prUiExtent(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out);
 // during a build.
 bool prUiScrollport(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out);
 
+// Writes how far `node` scrolls along each axis at the last layout to `out`, in px: the length of its scroll range,
+// which is how far its scrolling area reaches past its scrollport, or zero along an axis where its content fits or
+// clips, and returns true if it scrolls along either. A node that is no scroll container scrolls along neither. A build
+// depends on it as on prUiExtent's, so that a widget can decide by it, as a scroll area that the keyboard reaches only
+// while its content overflows. Call during a build.
+bool prUiScrollRange(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out);
+
 // Notes that what the current build made of `node`, a scroll container of its subtree, holds while the node's scroll
 // offset is from `low` to `high` on each axis, in raw units (PrLayoutScrollVec), as a virtual list's items cover its
 // scrollport over a range of offsets. A round keeps the build only while the offset is in that range, however a scroll
@@ -548,6 +564,68 @@ void prUiSetCursor(PrUi* ui, PrLayoutNode node, PrAppCursor cursor);
 // node, and the kind of text, which chooses the on-screen keyboard and how the system treats the typed text
 // (PrAppOutput::textInputKind).
 void prUiSetTextInput(PrUi* ui, PrRect caret, PrAppTextInputKind kind);
+
+// The selection of text that a node edits: the bytes between the anchor, where it started, and the caret, where it
+// ends. The caret is at the anchor if nothing is selected.
+typedef struct PrUiTextSelection {
+    uint32_t anchor;
+    uint32_t caret;
+} PrUiTextSelection;
+
+// Sets the selection of the text that the focused node `node` edits, in this round, and the text that it selects, or
+// empty text for text that no one may read, as a password. The window's semantic tree holds it as its selection, in the
+// value of the node that declares what `node` means: `node` or the nearest node above it that declares.
+void prUiSetTextSelection(PrUi* ui, PrLayoutNode node, PrUiTextSelection selection, PrStringView text);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Selection
+//
+// The user's selection of the text that the elements show, outside the text that a node edits: from where the user
+// began it, its anchor, to where it ends, its focus, each a position in a text node, in one viewport. A primary press
+// on text that the user may select, that presses no node, begins it at the press, and a drag moves its focus; two
+// presses select a word, and three a paragraph, which a drag extends by words or paragraphs; and a press with Shift
+// moves its focus to the press. A press elsewhere that presses no node ends it, and so does a node that takes the text
+// input. The copy key copies its text, and the select-all key that no node claims selects the text of the viewport. The
+// selected text shows on the background of its node's selection color, and the window's semantic tree holds it as its
+// selection.
+
+// What of a node's text the user may select (css-ui-4/#content-selection): as its parent allows (Auto), none of it, its
+// text, or all of it at once. A node's value holds for its descendants that set none, and Auto at a root selects none,
+// so that the text of an application's controls is not selectable unless it asks. A press in text that a node selects
+// all of selects the text of the outermost such node.
+enum {
+    PrUiUserSelect_Auto,
+    PrUiUserSelect_None,
+    PrUiUserSelect_Text,
+    PrUiUserSelect_All,
+};
+typedef uint8_t PrUiUserSelect;
+
+// Sets what of the node's text the user may select, for the current round.
+void prUiSetUserSelect(PrUi* ui, PrLayoutNode node, PrUiUserSelect select);
+
+// Sets the color of the background of the selected text of the node and its descendants, unless they set their own, for
+// the current round. Without one, it is a translucent blue.
+void prUiSetSelectionColor(PrUi* ui, PrLayoutNode node, PrColor color);
+
+// The selection, from its anchor to its focus, which comes before the anchor in a selection made backward. A selection
+// whose focus is its anchor selects no text.
+typedef struct PrUiSelection {
+    PrUiViewport viewport;
+    PrLayoutTextPosition anchor;
+    PrLayoutTextPosition focus;
+} PrUiSelection;
+
+// Writes the selection to `out` and returns true, or returns false if there is none.
+bool prUiSelection(const PrUi* ui, PrUiSelection* out);
+
+// Sets the selection, which shows from the next round, or ends it if `selection` is null. Its positions are in text
+// nodes of the latest layout that the user may select, in the viewport.
+void prUiSetSelection(PrUi* ui, const PrUiSelection* PR_NULLABLE selection);
+
+// Returns the text of the selection as the latest layout renders it, with breaks between its lines and blocks, which a
+// copy of it holds; or the empty string without a selection. The caller releases the string.
+PrRawString prUiSelectionText(PrUi* ui);
 
 // Marks `node` as a part of the window's custom title bar in the current round (PrAppWindowDecoration_Custom). Its
 // bounds in the latest layout become a title bar region of the output. The controls within a Drag node, the nodes that
@@ -841,12 +919,32 @@ typedef void (*PrUiStateDestroyFn)(void* state);
 void* prUiStateWithDestroy(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, uint32_t size,
     PrUiStateDestroyFn destroy);
 
-// Returns an animated value attached to the node under `owner` and `key`. When `target` changes, the value moves from
-// its current position to the new target over `duration` milliseconds, using `easing`, or linearly if `easing` is null.
-// On the first call, or if `duration` is zero or less, the value is the target. The value persists under the same rules
-// as prUiState.
+// Returns an animated value attached to the node under `owner` and `key`. When `target` changes, the value waits
+// `delay` milliseconds where it is, then moves from there to the new target over `duration` milliseconds, using
+// `easing`, or linearly if `easing` is null. On the first call, or if `duration` is zero or less, the value is the
+// target. The value persists under the same rules as prUiState.
 float prUiTween(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, float target, double duration,
-    const PrLayoutEasing* PR_NULLABLE easing);
+    double delay, const PrLayoutEasing* PR_NULLABLE easing);
+
+// Returns an animated value as prUiTween does, whose first call moves from `from` to `target` rather than starting at
+// the target, as a transition that a style gains with a new value moves from the value before it.
+float prUiTweenFrom(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, float from, float target,
+    double duration, double delay, const PrLayoutEasing* PR_NULLABLE easing);
+
+// Whether content that comes and goes shows in a round: its progress from hidden at 0 to shown at 1, eased, whether the
+// build creates it, and whether it is leaving. Content that leaves is still created, inert (PrUiFlag_Inert), until its
+// progress reaches 0, so that it can animate out.
+typedef struct PrUiPresence {
+    float progress;
+    bool present;
+    bool leaving;
+} PrUiPresence;
+
+// Returns the presence of content that `shown` says should show, kept on `node` under `owner` and `key` as prUiTween
+// keeps a value. Content moves in over `enter` milliseconds as it comes to show, from hidden even on the first call,
+// and moves out over `exit` milliseconds as it comes to hide. The context has frames while it moves.
+PrUiPresence prUiPresence(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, bool shown, double enter,
+    double exit, const PrLayoutEasing* PR_NULLABLE easing);
 
 // Returns the time at which the timeline of the context's tracks is at zero (prUiAnimate): the time of its first frame,
 // on the clock of the frames' times. Absent before the first frame.
@@ -995,9 +1093,9 @@ void prUiForget(PrUi* ui, const void* owner);
 // - Its own subtree, the nodes that the build creates and asks about: each query of the build about one of them, as
 //   whether it is hovered, focused or pressed, whether a press came outside it, or its extent, has the answer that it
 //   had in the round that built it; each scroll container that it held for is in the range that it held for
-//   (prUiScrollHolds); no tween, repeating press or hover time of one that the build read runs on; and no
-//   motion or activation reached a node that the build owns. A node keeps its identity from round to round, so the
-//   nodes of a kept subtree are those that its build asked about.
+//   (prUiScrollHolds); no tween, repeating press or hover time of one that the build read runs on; and no motion,
+//   activation or rebuild (prUiRebuild) reached a node that the build owns. A node keeps its identity from round to
+//   round, so the nodes of a kept subtree are those that its build asked about.
 // - What it inherits from above: the contexts that it read from nodes above it, with the same bytes from the same
 //   nodes, whether the node above it is disabled, and the display and the user's preferences, as the round that built
 //   it had them, with no prUiForget since.
@@ -1045,6 +1143,11 @@ bool prUiKeep(PrUi* ui, PrLayoutNode node);
 // library's own state that it showed, so that the next round decides again on what it may keep (PrUiTrackType::holds).
 void prUiChanged(PrUi* ui);
 
+// Builds the tracked build that owns `node` again in the next round rather than keeping it, for a change to what the
+// build made that its library knows of and its inputs do not hold, as a round that styles a kept root anew, whose kept
+// descendants then inherit what the root no longer has. A build calls it on a node that the round created.
+void prUiRebuild(PrUi* ui, PrLayoutNode node);
+
 // Records that the tracked build being built depends on the state of `node`, as a query of the node's state does, so
 // that input or a change of state that reaches the node or a node under it builds it again. A build that reads what a
 // tracked build inside it reported, such as a memo's result, depends on that build's node.
@@ -1058,7 +1161,7 @@ enum {
     PrUiKeepMissKind_Reset,             // the display or the preferences changed, or prUiForget came, since the build
     PrUiKeepMissKind_Outside,           // the build changed something outside its subtree, as the overlay
     PrUiKeepMissKind_Timed,             // the build read a value of its subtree that runs on with time, as a tween's
-    PrUiKeepMissKind_Reached,           // a motion (prUiRequestMotion) or an activation reached a node that it owns
+    PrUiKeepMissKind_Reached,           // a motion, an activation or prUiRebuild reached a node that it owns
     PrUiKeepMissKind_Disabled,          // whether the node above it is disabled changed
     PrUiKeepMissKind_Press,             // the build asked whether a press came outside a node of it, and one came
     PrUiKeepMissKind_State,             // the state of a node of its subtree that the build asked about changed
@@ -1218,7 +1321,8 @@ void prUiActiveDescendant(PrUi* ui, PrLayoutNode node, PrLayoutNode active);
 // Appends what the committed round declared in `viewport` to the children of `parent`, in tree order, with bounds in
 // the viewport's px. The main viewport holds the portals of the overlay, and a portal's own viewport, which a window of
 // its own shows, holds its content. A node that declares no name, and whose role takes its name from its content, as a
-// button, a link or a heading does, is named by its text.
+// button, a link or a heading does, is named by its text. The tree's selection becomes the selection in the viewport:
+// that of the text that the focused node edits (prUiSetTextSelection), or else the elements' (prUiSelection).
 void prUiSemanticAppend(PrUi* ui, PrUiViewport viewport, PrSemanticTree* tree, PrSemanticNode parent);
 
 // Returns the id that the semantic tree knows `node` by (PrSemanticNodeDesc.key), and its relations name it by: the

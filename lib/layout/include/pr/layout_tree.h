@@ -262,6 +262,11 @@ PrLayoutNode prLayoutNodeLastChild(const PrLayoutTree* tree, PrLayoutNode node);
 PrLayoutNode prLayoutNodePreviousSibling(const PrLayoutTree* tree, PrLayoutNode node);
 PrLayoutNode prLayoutNodeNextSibling(const PrLayoutTree* tree, PrLayoutNode node);
 
+// Returns a negative number if `a` comes before `b` in preorder, a positive number if it comes after, and zero if they
+// are the same node or in no tree together. An ancestor comes before its descendants. The cost follows the depth of the
+// nodes and the siblings between the children of their deepest common ancestor that hold them.
+int32_t prLayoutNodeCompareOrder(const PrLayoutTree* tree, PrLayoutNode a, PrLayoutNode b);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Styles and text
 

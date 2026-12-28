@@ -15,6 +15,7 @@
 using namespace harness;
 
 extern "C" int prTestUiCApi(void);
+extern "C" int prTestUiBuilderCApi(void);
 
 namespace pr_impl {
 
@@ -225,6 +226,10 @@ using namespace pr_impl;
 
 TEST_CASE("the public headers compile as C") {
     CHECK(prTestUiCApi() == 0);
+}
+
+TEST_CASE("a builder creates and styles elements from C, and keeps a memo whose inputs hold") {
+    CHECK(prTestUiBuilderCApi() == 0);
 }
 
 TEST_CASE("a frame's description from a window's frame takes its time, extent, display and preferences") {
@@ -1778,7 +1783,7 @@ TEST_CASE("a tween moves to its target over its duration and asks for frames whi
     float value = -1;
     f.build = [&] {
         PrLayoutNode node = f.box(f.root, 0, 0, 10, 10);
-        value = prUiTween(f.ui, node, &owner, 1, target, 1000, nullptr);
+        value = prUiTween(f.ui, node, &owner, 1, target, 1000, 0, nullptr);
     };
     f.frame();
     CHECK(value == 0.0f);
@@ -1790,6 +1795,29 @@ TEST_CASE("a tween moves to its target over its duration and asks for frames whi
     CHECK(value == doctest::Approx(5.0));
     f.frame(600);
     CHECK(value == 10.0f);
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+}
+
+TEST_CASE("a tween at its target asks for no frames within its duration, and one sent back before it moves holds") {
+    UiFixture f;
+    static const char owner = 0;
+    float target = 0;
+    float value = -1;
+    f.build = [&] {
+        PrLayoutNode node = f.box(f.root, 0, 0, 10, 10);
+        value = prUiTween(f.ui, node, &owner, 1, target, 1000, 500, nullptr);
+    };
+    f.frame();
+    f.frame(100);
+    CHECK(value == 0.0f);
+    CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
+    // Within its delay, the target changes and changes back, and nothing has moved.
+    target = 10;
+    f.frame(100);
+    CHECK(prUiOutput(f.ui).wantsFrame);
+    target = 0;
+    f.frame(100);
+    CHECK(value == 0.0f);
     CHECK_FALSE(prUiOutput(f.ui).wantsFrame);
 }
 
@@ -2564,6 +2592,65 @@ TEST_CASE("a portal that closes with focus inside it gives focus back to the nod
     f.frame();
     CHECK(prUiFocus(f.ui) == other);
 }
+
+TEST_CASE("content that comes to show moves in from hidden, and content that comes to hide stays, inert, while it moves out") {
+    UiFixture f;
+    static const char owner = 0;
+    bool shown = false;
+    PrUiPresence presence{};
+    PrLayoutNode trigger = kPrLayoutNodeNone;
+    PrLayoutNode item = kPrLayoutNodeNone;
+    bool focusItem = false;
+    bool itemDisabled = false;
+    f.build = [&] {
+        trigger = f.box(f.root, 0, 0, 50, 20, PrUiFlag_Focusable, 1);
+        presence = prUiPresence(f.ui, trigger, &owner, 0, shown, 200, 100, nullptr);
+        item = kPrLayoutNodeNone;
+        if (!presence.present)
+            return;
+        PrUiPortalDesc popup{.kind = PrUiPortalKind_Popup, .placement = {.anchor = PrRect{0, 0, 50, 20}}};
+        PrUiFlags flags = presence.leaving ? PrUiFlags(PrUiFlag_Inert) : PrUiFlags(0);
+        PrLayoutNode portal = prUiPortal(f.ui, prHashString("menu", 0), &popup, flags);
+        item = f.block(portal, 50, 20, PrUiFlag_Focusable);
+        itemDisabled = prUiIsDisabled(f.ui, item);
+        if (focusItem) {
+            prUiSetFocus(f.ui, item);
+            focusItem = false;
+        }
+    };
+    f.frame(50);
+    CHECK_FALSE(presence.present);
+    prUiSetFocus(f.ui, trigger);
+    f.frame(50);
+    REQUIRE(prUiFocus(f.ui) == trigger);
+
+    // The first show moves in from hidden.
+    shown = true;
+    f.frame(50);
+    CHECK(presence.present);
+    CHECK_FALSE(presence.leaving);
+    CHECK(presence.progress == 0);
+    focusItem = true;
+    f.frame(100);
+    CHECK(presence.progress == doctest::Approx(0.5));
+    CHECK(prUiFocus(f.ui) == item);
+    f.frame(100);
+    CHECK(presence.progress == 1);
+
+    // Hiding leaves the content present and inert as it moves out, and focus goes back to the trigger at once.
+    shown = false;
+    f.frame(50);
+    CHECK(presence.present);
+    CHECK(presence.leaving);
+    CHECK(prUiFocus(f.ui) == trigger);
+    f.frame(50);
+    CHECK(presence.progress == doctest::Approx(0.5));
+    CHECK(itemDisabled);
+    f.frame(100);
+    CHECK_FALSE(presence.present);
+    CHECK(item == kPrLayoutNodeNone);
+}
+
 TEST_CASE("without a host, a popup floats in the overlay against its anchor, and a modal dialog covers its parent") {
     UiFixture f;
     bool dialog = false;

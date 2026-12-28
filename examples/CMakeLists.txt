@@ -231,6 +231,31 @@ target_link_libraries(intl_features PRIVATE prax::clock)
 target_link_libraries(intl_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
 target_link_libraries(intl_features PRIVATE prax::file prax::file_select prax::resource_select)
 
+# The UI features: each group of the element's style calls, a sample of each beside the call that styles it, built with
+# lib/ui's elements.
+pr_example(ui_features
+    ui_features/main.cpp
+    ui_features/features.cpp
+    ui_features/pages_box.cpp
+    ui_features/pages_decoration.cpp
+    ui_features/pages_effects.cpp
+    ui_features/pages_elements.cpp
+    ui_features/pages_input.cpp
+    ui_features/pages_interactivity.cpp
+    ui_features/pages_layout.cpp
+    ui_features/pages_motion.cpp
+    ui_features/pages_typography.cpp
+    FONT_BUNDLES Plex
+)
+target_link_libraries(ui_features PRIVATE prax::app prax::app_select prax::draw prax::draw_select prax::gpu
+                                          prax::gpu_select prax::font prax::font_bundle prax::layout
+                                          prax::components_kit prax::locale prax::text prax::texture prax::ui
+                                          prax::ui_cpp prax::core_cpp prax::task prax::clock)
+target_link_libraries(ui_features PRIVATE prax::text_select)
+target_link_libraries(ui_features PRIVATE prax::task_select)
+target_link_libraries(ui_features PRIVATE prax::app_host prax::command prax::compress_select prax::net_select)
+target_link_libraries(ui_features PRIVATE prax::file prax::file_select prax::resource_select)
+
 # The Studio Kit gallery: every widget of the kit, live, over a model of its own.
 pr_example(studio_gallery
     studio_gallery/main.cpp

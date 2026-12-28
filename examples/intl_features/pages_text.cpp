@@ -136,7 +136,7 @@ void pageSegments(Features& f, UiBuilder& ui, PrLayoutNode page) {
         bool word = f.granularity == PrIntlGranularity_Word && prIntlSegmentIsWordLike(segment);
         words += word ? 1 : 0;
         UiElement cell = ui.div(chips).px(8).py(4).rounded(4).bg(word ? kAccentSoft : kPage);
-        ui.span(cell).mono().textSm().whitespacePre().textColor(word ? kAccent : kTextDim).text(segment);
+        ui.span(cell).fontMono().textSm().whitespacePre().textColor(word ? kAccent : kTextDim).text(segment);
         at = end;
     }
     prIntlSegmenterDestroy(segmenter);

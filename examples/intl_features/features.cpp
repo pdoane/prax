@@ -142,7 +142,7 @@ void note(UiBuilder& ui, PrLayoutNode parent, PrStringView text) {
 void fact(UiBuilder& ui, PrLayoutNode parent, PrStringView name, PrStringView value) {
     UiElement line = ui.div(parent).flexRow().itemsBaseline().gap(12);
     ui.div(line).w(190).shrink0().textSm().textColor(kTextDim).text(name);
-    UiElement shown = ui.div(line).flex1().minW(0).mono().textSm();
+    UiElement shown = ui.div(line).flex1().minW(0).fontMono().textSm();
     if (value.size > 0)
         shown.text(value);
     else
@@ -171,19 +171,19 @@ bool segmented(UiBuilder& ui, PrLayoutNode parent, const PrStringView* labels, u
 bool textField(UiBuilder& ui, PrLayoutNode parent, PrStringView name, PrStringView label, String& text) {
     UiElement group = ui.div(parent, prHashString(name, 0)).flexCol().gap(4).minW(220);
     ui.div(group).textXs().textColor(kTextDim).text(label);
-    UiElement box = ui.div(group).px(10).py(6).rounded(6).bg(kField).border(1).borderColor(kFieldBorder).mono()
+    UiElement box = ui.div(group).px(10).py(6).rounded(6).bg(kField).border(1).borderColor(kFieldBorder).fontMono()
         .textBase().overflowHidden();
     if (box.focusWithin())
         box.borderColor(kAccent);
     PrStringView typed{};
-    if (!box.edit({.value = text, .selection = kSelection, .caret = kText}, &typed))
+    if (!box.caretColor(kText).selectionColor(kSelection).edit({.value = text}, &typed))
         return false;
     text = String(typed);
     return true;
 }
 
 bool chip(UiBuilder& ui, PrLayoutNode parent, PrUiKey key, PrStringView label, bool selected) {
-    UiElement c = ui.div(parent, key).px(10).py(4).rounded(14).border(1).mono().textSm().cursorPointer();
+    UiElement c = ui.div(parent, key).px(10).py(4).rounded(14).border(1).fontMono().textSm().cursorPointer();
     if (selected)
         c.bg(kAccentSoft).borderColor(kAccent).textColor(kAccent);
     else
@@ -214,13 +214,13 @@ void formatted(UiBuilder& ui, PrLayoutNode parent, const PrIntlFormatted& value,
     for (uint32_t i = 0; i < value.partCount; ++i) {
         const PrIntlPart& part = value.parts[i];
         UiElement cell = ui.div(parts).flexCol().gap(2).px(8).py(4).rounded(4).bg(kPage);
-        ui.div(cell).mono().textSm().medium().whitespacePre().textColor(partColor(part, colors))
+        ui.div(cell).fontMono().textSm().medium().whitespacePre().textColor(partColor(part, colors))
             .text(prIntlFormattedPart(&value, i));
-        ui.div(cell).mono().textXs().textColor(kTextDim).text(prIntlPartKindName(part.kind));
+        ui.div(cell).fontMono().textXs().textColor(kTextDim).text(prIntlPartKindName(part.kind));
         if (part.unit != PrIntlTimeUnit_None)
-            ui.div(cell).mono().textXs().textColor(kTextFaint).text(prIntlTimeUnitName(part.unit));
+            ui.div(cell).fontMono().textXs().textColor(kTextFaint).text(prIntlTimeUnitName(part.unit));
         if (colors == PartColors_BySource)
-            ui.div(cell).mono().textXs().textColor(kTextFaint).text(prIntlPartSourceName(part.source));
+            ui.div(cell).fontMono().textXs().textColor(kTextFaint).text(prIntlPartSourceName(part.source));
     }
 }
 

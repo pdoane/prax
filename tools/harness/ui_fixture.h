@@ -45,8 +45,10 @@ struct UiFixture {
     // test, since each key names one node of the tree (prLayoutTreeDuplicateKeys).
     bool allowsDuplicates = false;
 
-    UiFixture() {
-        PrLayoutTreeDesc desc{.targetPixelRatio = 1};
+    UiFixture() : UiFixture(PrLayoutTreeDesc{.targetPixelRatio = 1}) {}
+
+    // A context for a tree of `desc`, as one with a font and a shaper that lays out text.
+    explicit UiFixture(const PrLayoutTreeDesc& desc) {
         tree = prLayoutTreeCreate(&desc);
         PrLayoutCompositorDesc compositorDesc{.context = this, .clock = &clock};
         compositor = prLayoutCompositorCreate(&compositorDesc);

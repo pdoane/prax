@@ -1,6 +1,7 @@
 // Paths: contours of lines and Bézier curves.
 
 #include "pr/path.h"
+#include "path/src/path.h"
 
 #include "pr/alloc.h"
 #include "pr/atomic.h"
@@ -14,20 +15,6 @@
 namespace pr_impl {
 
 namespace {
-
-// The verbs and points. Clones share them until one of the clones changes.
-struct PathStore {
-    Atomic<uint32_t> references;
-    Atomic<uint64_t> id;            // the id of the contents, assigned when first requested; zero until then
-    RawArray<PrPathVerb> verbs;
-    RawArray<PrVec2> points;
-};
-
-struct Path {
-    PathStore* store;
-    uint32_t contourStart;   // the index of the point at which the last contour started
-    bool open;               // true if a contour is open for new segments
-};
 
 // The distance of the control points of a cubic along the tangents for a quarter ellipse. It puts the midpoint of the
 // cubic on the ellipse.
@@ -420,12 +407,13 @@ PrRectCorner cornerAt(PrRect rect, PrVec2 point, float noise) {
 
 } // namespace
 
+bool pathIsShared(const PrPath* path) {
+    return path->store->references.load() != 1;
+}
+
 } // namespace pr_impl
 
 using namespace pr_impl;
-
-// C opaque types
-struct PrPath : Path {};
 
 PrPath* prPathCreate(void) {
     PrPath* path = allocZeroed<PrPath>();

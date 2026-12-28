@@ -1691,21 +1691,22 @@ def in_lambda_parameters(code, at):
     return False
 
 
-COMPILER_ATTRIBUTES = re.compile(r"\[\[\s*(?:gnu|clang|msvc)::|\b__attribute__\b|\b__declspec\b")
+COMPILER_ATTRIBUTES = re.compile(r"\[\[\s*(?:gnu|clang|msvc)::|\b__attribute__\b|\b__declspec\b"
+                                 r"|\b_(?:Nullable|Nonnull|Null_unspecified)\b")
 
 # The header that spells the compiler's attributes, as core's macros.
 ATTRIBUTE_HEADER = "lib/core/include/pr/base.h"
 
 
 def check_compiler_attributes(report, path, text):
-    """A compiler's own attribute is spelled through core's macros (pr/base.h), such as PR_NOINLINE, which give each
-    compiler its spelling. Only that header writes one."""
+    """A compiler's own attribute or nullability qualifier is spelled through core's macros (pr/base.h), such as
+    PR_NOINLINE and PR_NULLABLE, which give each compiler its spelling, or none. Only that header writes one."""
     if os.path.relpath(path, ROOT).replace(os.sep, "/") == ATTRIBUTE_HEADER:
         return
     code = mask_non_code(text)
     for match in COMPILER_ATTRIBUTES.finditer(code):
         report.add(path, line_of(text, match.start()), "compiler-attribute",
-                   "a compiler's attribute is spelled through a macro of pr/base.h, such as PR_NOINLINE")
+                   "a compiler's attribute is spelled through a macro of pr/base.h, such as PR_NOINLINE or PR_NULLABLE")
 
 
 # The values that the web platform defines whose text names other implementations: the PDF viewer plugin names
@@ -1722,7 +1723,8 @@ IMPLEMENTATION = re.compile(r"(?<![-\w.])(Chrome|Chromium|Blink|Safari|WebKit|Fi
                             r"|Skia|tiny-skia|Cairo|Blend2D|Vello|NanoVG|Direct2D|CoreGraphics|Core Graphics|Quartz"
                             r"|resvg|librsvg"
                             r"|SQLite|LevelDB|RocksDB|LMDB"
-                            r"|libjpeg|libpng|font-rs|stb_truetype)(?![-\w])")
+                            r"|libjpeg|libpng|font-rs|stb_truetype"
+                            r"|Tailwind|tailwindcss)(?![-\w])")
 
 # Matches other implementations as a group, cited for a behavior: "as the browsers do", "all three browsers agree".
 IMPLEMENTATIONS = re.compile(r"\b(?:(?:as|like) (?:the |all three |other |major )?(?:browsers|engines)"
@@ -1847,8 +1849,8 @@ def check_include_paths(report, path, text):
 # harness's doctest header stands in for doctest's own, so it sorts and is allowed as doctest is (check_test_include).
 THIRD_PARTY = {
     "tools/harness/test.h": ("lib/*/tests/*", "examples/*/tests/*", "apps/*/tests/*", "tools/*/tests/*",
-                             "tools/harness/kit_fixture.h", "tools/harness/test.cpp", "tools/harness/ui_fixture.h",
-                             "tools/harness/test_files.cpp"),
+                             "tools/harness/arimo_font.h", "tools/harness/kit_fixture.h", "tools/harness/test.cpp",
+                             "tools/harness/ui_fixture.h", "tools/harness/test_files.cpp"),
     "mimalloc.h": ("lib/core/backends/mimalloc/src/core_mimalloc.cpp",),
     "doctest/doctest.h": DOCTEST_OWNERS,
     "rlottie.h": ("compare/lottie/rlottie_reference.cpp",),
@@ -2866,6 +2868,15 @@ def check_module_dependencies(report):
                         for name in re.findall(r'^#include "pr/([^"]+)"', header.read(), re.M):
                             if owners.get(name) is not None:
                                 used.add(owners[name])
+            # A shared header of the tools, such as a test fixture, uses the modules whose headers it includes for each
+            # target that includes it, since the target is what links them.
+            for match in re.finditer(r'^#include "(tools/[^"]+\.h)"', text, re.M):
+                shared = os.path.join(ROOT, match.group(1))
+                if os.path.exists(shared):
+                    with open(shared, encoding="utf-8") as header:
+                        for name in re.findall(r'^#include "pr/([^"]+)"', header.read(), re.M):
+                            if owners.get(name) is not None:
+                                used.add(owners[name])
             for match in re.finditer(r'^#include "pr/([^"]+)"', text, re.M):
                 owner = owners.get(match.group(1))
                 if owner is None or owner == target.name:
@@ -2964,7 +2975,9 @@ def check_code_file(path):
     elif not c_header:
         # Internal C++: its own names, its own types, and C++ spellings.
         check_internal_names(report, path, text, shared.names, shared.classes)
-        check_shadowed_types(report, path, text, shared.types, shared.bases)
+        # A C++ layer names its types for the C types that they are the C++ face of, as UiBuilder wraps PrUiBuilder.
+        if not is_cpp_api_layer(path):
+            check_shadowed_types(report, path, text, shared.types, shared.bases)
         check_parallel_enums(report, path, text)
         check_cpp_form(report, path, text)
         check_redundant_casts(report, path, text, shared.constants)

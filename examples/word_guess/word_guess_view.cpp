@@ -85,7 +85,7 @@ void message(UiBuilder& ui, PrLayoutNode parent, const Game& game, PrClockTime t
         }
     } else if (!prClockTimeIsNone(game.rejectedAt) && time - game.rejectedAt < kToast) {
         // The message fades over the last part of the time that it shows.
-        float fade = ui.animate({.start = game.rejectedAt, .delay = kToast - kToastFade, .duration = kToastFade}, 1, 0);
+        float fade = ui.animate(line, {.start = game.rejectedAt, .delay = kToast - kToastFade, .duration = kToastFade}, 1, 0);
         line.textColor(kText).opacity(fade)
             .text(game.rejection == Submit_TooShort ? "Not enough letters" : "Not in word list");
     }
@@ -117,7 +117,7 @@ void board(UiBuilder& ui, PrLayoutNode parent, const Game& game) {
         bool typing = r == game.guessCount && game.outcome == Outcome_Playing;
         if (typing && !prClockTimeIsNone(game.rejectedAt)) {
             // A rejected guess shakes its row, less as the shake ends.
-            float p = ui.progress({.start = game.rejectedAt, .duration = kShake, .ease = UiEase_Linear});
+            float p = ui.progress(row, {.start = game.rejectedAt, .duration = kShake, .ease = UiEase_Linear});
             if (p < 1)
                 row.translateX(prF32Sin(p * float(kShake) * 0.04f) * 9 * (1 - p));
         }
@@ -135,7 +135,7 @@ void board(UiBuilder& ui, PrLayoutNode parent, const Game& game) {
                         .duration = kFlip,
                         .ease = UiEase_Linear,
                     };
-                    float p = ui.progress(turn);
+                    float p = ui.progress(rowNode, turn);
                     if (p < 0.5f)
                         mark = Mark_Unknown;
                     flip = 90 * (p < 0.5f ? p * 2 : (1 - p) * 2);
@@ -147,14 +147,14 @@ void board(UiBuilder& ui, PrLayoutNode parent, const Game& game) {
                             .duration = kBounce,
                             .ease = UiEase_Linear,
                         };
-                        lift = -24 * prF32Sin(kPrF32Pi * ui.progress(bounce));
+                        lift = -24 * prF32Sin(kPrF32Pi * ui.progress(rowNode, bounce));
                     }
                 }
                 tile(ui, rowNode, game.guesses[r][c], mark, flip, 1, lift);
             } else if (typing && c < game.typed) {
                 float scale = 1;
                 if (!prClockTimeIsNone(game.typedAt[c]))
-                    scale = ui.animate({.start = game.typedAt[c], .duration = kPop, .ease = UiEase_Out}, 1.12f, 1);
+                    scale = ui.animate(rowNode, {.start = game.typedAt[c], .duration = kPop, .ease = UiEase_Out}, 1.12f, 1);
                 tile(ui, rowNode, game.typing[c], Mark_Unknown, 0, scale, 0);
             } else {
                 tile(ui, rowNode, 0, Mark_Unknown, 0, 1, 0);
@@ -182,7 +182,7 @@ void act(Game& game, KeyAction action, char letter, PrClockTime time) {
 // A key of the on-screen keyboard. Returns true if it was clicked.
 bool key(UiBuilder& ui, PrLayoutNode row, PrStringView label, float width, PrColor color) {
     UiElement k = ui.div(row).w(width).h(58).rounded(4).bg(color).flexRow().itemsCenter().justifyCenter()
-        .textSm().bold().textColor(kText).cursorPointer().transition(250);
+        .textSm().bold().textColor(kText).cursorPointer().transition().duration(250);
     return k.hoverOpacity(0.85f).activeScale(0.96f).text(label).clicked();
 }
 

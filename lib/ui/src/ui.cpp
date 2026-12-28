@@ -5,6 +5,7 @@
 
 #include "pr/align.h"
 #include "pr/alloc.h"
+#include "pr/app_data.h"
 #include "pr/app_keymap.h"
 #include "pr/assert.h"
 #include "pr/count_of.h"
@@ -20,6 +21,8 @@
 #include "pr/mem.h"
 #include "pr/raw_array.h"
 #include "pr/raw_string.h"
+#include "pr/text_edit_command.h"
+#include "pr/text_unit.h"
 
 namespace pr_impl {
 
@@ -97,6 +100,12 @@ struct UiSlot {
     uint32_t trackRound;
     mutable uint32_t readMark;      // the stamp of the last tracked build whose reads hold the node (trackNode)
     mutable uint32_t eventsMark;    // and the one whose reads hold the node's events (trackEvents)
+
+    // What of its text the user may select, and the color of its selected text, as of the rounds that set them.
+    uint32_t selectRound;
+    uint32_t selectionColorRound;
+    PrColor16 selectionColor;
+    PrUiUserSelect select;
 
     PrUiFlags flags;
     PrAppCursor cursor;
@@ -185,12 +194,21 @@ struct UiContextRead {
     uint32_t index;
 };
 
+// What a build reads of a node's extent: its box (prUiExtent), its scrollport (prUiScrollport), or how far it scrolls
+// (prUiScrollRange).
+enum {
+    UiMeasure_Box,
+    UiMeasure_Port,
+    UiMeasure_Range,
+};
+typedef uint8_t UiMeasure;
+
 // An extent of a node that the current round's build read from the last layout (prUiExtent).
 struct UiMeasured {
     PrLayoutNode node;
     PrLayoutVec extent;
     PrUiAxisFlags axes;                  // the axes that the build depends on
-    bool port;                           // the extent is of the node's scrollport (prUiScrollport), not its box
+    UiMeasure measure;
 };
 
 // Returns true if `extent` differs from what `m` read along the axes that it depends on.
@@ -556,7 +574,20 @@ struct UiPortalWindow {
     bool kept;
 };
 
-// A context: the data it holds for the tree's nodes, its rounds, and the input that it routes.
+// A context: the data it holds for the tree's nodes, its rounds, and the input that it routes. The selection of the
+// elements' text (prUiSelection), if `active`: its ends, and while a press drags it, the unit that the drag extends it
+// by and the unit that the press selected, which the drag keeps whole.
+struct UiSelectionState {
+    PrUiViewport viewport;
+    PrLayoutTextPosition anchor;
+    PrLayoutTextPosition focus;
+    PrLayoutTextPosition unitStart;
+    PrLayoutTextPosition unitEnd;
+    PrTextUnit unit;
+    bool active;
+    bool dragging;
+};
+
 struct Ui {
     PrLayoutTree* tree;
     PrAppWindow* PR_NULLABLE window;   // whose clipboard widgets use
@@ -649,6 +680,15 @@ struct Ui {
     PrRect textInput;                    // the caret of the text being edited, if hasTextInput
     bool hasTextInput;
     PrAppTextInputKind textInputKind;
+
+    // The selection of the text that the focused node edits, and its text, as of the round that set them
+    // (prUiSetTextSelection).
+    uint32_t inputSelectionRound;
+    PrLayoutNode inputSelectionNode;
+    PrUiTextSelection inputSelection;
+    RawArray<char> inputSelectionText;
+
+    UiSelectionState selection;
     PrAppCursor cursor;
     RawArray<UiWheel> wheels;
 
@@ -900,6 +940,17 @@ PrUiViewport nodeViewportOf(const Ui* ui, PrLayoutNode node) {
             return s.key;
     }
     return kPrUiViewportMain;
+}
+
+// Returns the root of the viewport's nodes, or none if the viewport has none.
+PrLayoutNode viewportRoot(const Ui* ui, PrUiViewport viewport) {
+    if (viewport == kPrUiViewportMain)
+        return prLayoutTreeRoot(ui->tree);
+    for (const UiPortal& s : ui->portals) {
+        if (s.key == viewport)
+            return s.root;
+    }
+    return kPrLayoutNodeNone;
 }
 
 // Returns the node that a press on `node` passes to next: for the node of a portal of the committed tree that has an
@@ -1772,7 +1823,282 @@ bool scrollByKey(Ui* ui, const PrAppEvent& e) {
 }
 
 // Routes a key press. It goes to the outermost capture on the focused node or its ancestors, then to the nearest claim
-// on them, then to focus traversal, then to activation, and a key that none of them take scrolls.
+// on them, then to focus traversal, then to activation, and a key that none of them take scrolls. The background of
+// selected text whose node and ancestors set no selection color.
+constexpr PrColor kUiSelectionColor{0.28f, 0.58f, 1, 0.45f};
+
+// Returns what of the text of `node` the user may select, as the round `round` set it: the value of the node or of its
+// nearest ancestor that sets one, None if none does, and All for text that a node selects whole, the outermost such
+// node then going to `whole`.
+PrUiUserSelect userSelectOf(const Ui* ui, PrLayoutNode node, uint32_t round, PrLayoutNode* PR_NULLABLE whole) {
+    PrUiUserSelect select = PrUiUserSelect_Auto;
+    PrLayoutNode all = kPrLayoutNodeNone;
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+        const UiSlot* s = findSlot(ui, at);
+        if (s == nullptr || s->selectRound != round || s->select == PrUiUserSelect_Auto)
+            continue;
+        if (select == PrUiUserSelect_Auto)
+            select = s->select;
+        if (s->select == PrUiUserSelect_All)
+            all = at;
+    }
+    if (select == PrUiUserSelect_Auto || select == PrUiUserSelect_None)
+        all = kPrLayoutNodeNone;
+    if (whole != nullptr)
+        *whole = all;
+    if (all != kPrLayoutNodeNone)
+        return PrUiUserSelect_All;
+    return select == PrUiUserSelect_Auto ? PrUiUserSelect_None : select;
+}
+
+// Returns the color of the background of the selected text of `node`, as the round `round` set it.
+PrColor16 selectionColorOf(const Ui* ui, PrLayoutNode node, uint32_t round) {
+    for (PrLayoutNode at = node; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
+        const UiSlot* s = findSlot(ui, at);
+        if (s != nullptr && s->selectionColorRound == round)
+            return s->selectionColor;
+    }
+    return prColor16FromColor(kUiSelectionColor);
+}
+
+// What the user may select as a round set it, which a query of text reads through a filter that skips the rest.
+struct UiSelectable {
+    const Ui* ui;
+    uint32_t round;
+    PrLayoutNodeFilter filter;
+
+    UiSelectable(const Ui* context, uint32_t of) : ui(context), round(of) {
+        filter = PrLayoutNodeFilter{.context = this, .skips = skips};
+    }
+    UiSelectable(const UiSelectable&) = delete;
+
+    // Skips the text nodes whose text the user may not select. An element's text is up to its own text nodes.
+    static bool skips(void* PR_NULLABLE context, PrLayoutNode node) {
+        const UiSelectable* s = static_cast<const UiSelectable*>(context);
+        return prLayoutNodeKind(s->ui->tree, node) == PrLayoutNodeKind_Text &&
+            userSelectOf(s->ui, node, s->round, nullptr) == PrUiUserSelect_None;
+    }
+};
+
+// Returns a negative number if `a` comes before `b` in the committed tree, a positive number if it comes after, and
+// zero if they are the same.
+int32_t compareTextPositions(const Ui* ui, PrLayoutTextPosition a, PrLayoutTextPosition b) {
+    if (a.node != b.node)
+        return prLayoutNodeCompareOrder(ui->tree, a.node, b.node);
+    if (a.offset != b.offset)
+        return a.offset < b.offset ? -1 : 1;
+    return 0;
+}
+
+// Writes the bounds of the unit of selectable text around `at`, in the committed tree below `root`, to `start` and
+// `end`: `at` itself for a character, a word of its text node, or a paragraph, which runs on across the text nodes that
+// no block, line break or replaced element separates, to a line feed.
+void unitAround(Ui* ui, PrLayoutNode root, PrLayoutTextPosition at, PrTextUnit unit, PrLayoutTextPosition* start,
+        PrLayoutTextPosition* end) {
+    *start = at;
+    *end = at;
+    if (unit == PrTextUnit_Character)
+        return;
+    uint32_t low = 0;
+    uint32_t high = 0;
+    prTextUnitAround(prLayoutNodeText(ui->tree, at.node), at.offset, unit, &low, &high);
+    *start = PrLayoutTextPosition{at.node, low};
+    *end = PrLayoutTextPosition{at.node, high};
+    if (unit != PrTextUnit_Paragraph)
+        return;
+    UiSelectable selectable(ui, ui->built);
+    bool contiguous = false;
+    while (start->offset == 0) {
+        PrLayoutNode previous = prLayoutNodeTextPrevious(ui->tree, root, start->node, &selectable.filter, &contiguous);
+        PrStringView text = previous != kPrLayoutNodeNone ? prLayoutNodeText(ui->tree, previous) : PrStringView{};
+        if (!contiguous || text.size == 0 || text.data[text.size - 1] == '\n')
+            break;
+        prTextUnitAround(text, uint32_t(text.size), PrTextUnit_Paragraph, &low, &high);
+        *start = PrLayoutTextPosition{previous, low};
+    }
+    while (true) {
+        PrStringView text = prLayoutNodeText(ui->tree, end->node);
+        if (end->offset != text.size || (text.size != 0 && text.data[text.size - 1] == '\n'))
+            break;
+        PrLayoutNode next = prLayoutNodeTextNext(ui->tree, root, end->node, &selectable.filter, &contiguous);
+        PrStringView after = next != kPrLayoutNodeNone ? prLayoutNodeText(ui->tree, next) : PrStringView{};
+        if (!contiguous || after.size == 0 || after.data[0] == '\n')
+            break;
+        prTextUnitAround(after, 0, PrTextUnit_Paragraph, &low, &high);
+        *end = PrLayoutTextPosition{next, high};
+    }
+}
+
+// Returns the first and the last selectable text node below `node` in the committed tree, or none.
+bool selectableText(Ui* ui, PrLayoutNode node, PrLayoutTextPosition* start, PrLayoutTextPosition* end) {
+    UiSelectable selectable(ui, ui->built);
+    const PrLayoutNodeFilter* filter = &selectable.filter;
+    bool contiguous = false;
+    PrLayoutNode first = prLayoutNodeTextNext(ui->tree, node, node, filter, &contiguous);
+    if (first == kPrLayoutNodeNone)
+        return false;
+    PrLayoutNode last = first;
+    for (PrLayoutNode at = first; at != kPrLayoutNodeNone;
+            at = prLayoutNodeTextNext(ui->tree, node, at, filter, &contiguous))
+        last = at;
+    *start = PrLayoutTextPosition{first, 0};
+    *end = PrLayoutTextPosition{last, uint32_t(prLayoutNodeText(ui->tree, last).size)};
+    return true;
+}
+
+// Writes the selectable text position nearest the pointer in its viewport, below `root`, to `at`.
+bool selectableAtPointer(Ui* ui, PrLayoutNode root, PrLayoutTextPosition* at) {
+    UiSelectable selectable(ui, ui->built);
+    return root != kPrLayoutNodeNone && prLayoutTextPositionFromPoint(ui->tree, root, prLayoutVecFromPx(ui->pointer),
+        PrLayoutCoordinates_Viewport, &selectable.filter, at);
+}
+
+// Begins the selection at a primary press that presses no node, extends it to the press with Shift, or ends it at a
+// press beside selectable text. A press that presses a node leaves it as it is.
+void pressSelection(Ui* ui, PrLayoutNode target, const PrAppEvent& e) {
+    UiSelectionState& s = ui->selection;
+    s.dragging = false;
+    if (target != kPrLayoutNodeNone)
+        return;
+    PrLayoutNode root = viewportRoot(ui, ui->pointerViewport);
+    PrLayoutNode whole = kPrLayoutNodeNone;
+    bool selectable =
+        ui->hovered != kPrLayoutNodeNone && userSelectOf(ui, ui->hovered, ui->built, &whole) != PrUiUserSelect_None;
+    PrLayoutTextPosition at{};
+    if (!selectable || !selectableAtPointer(ui, root, &at)) {
+        s = UiSelectionState{};
+        return;
+    }
+    bool extend = (e.modifiers & PrAppModifierFlag_Shift) != 0 && s.active && s.viewport == ui->pointerViewport;
+    s.viewport = ui->pointerViewport;
+    s.active = true;
+    if (whole != kPrLayoutNodeNone) {
+        if (!selectableText(ui, whole, &s.anchor, &s.focus))
+            s = UiSelectionState{};
+        return;
+    }
+    s.dragging = true;
+    if (extend) {
+        s.unit = PrTextUnit_Character;
+        s.unitStart = s.anchor;
+        s.unitEnd = s.anchor;
+        s.focus = at;
+        return;
+    }
+    s.unit = PrTextUnit_Character;
+    if (e.pointer.clicks == 2)
+        s.unit = PrTextUnit_Word;
+    else if (e.pointer.clicks > 2)
+        s.unit = PrTextUnit_Paragraph;
+    unitAround(ui, root, at, s.unit, &s.unitStart, &s.unitEnd);
+    s.anchor = s.unitStart;
+    s.focus = s.unitEnd;
+}
+
+// Moves the focus of the selection that a press drags to the pointer, keeping whole the unit that the press selected.
+void dragSelection(Ui* ui) {
+    UiSelectionState& s = ui->selection;
+    PrLayoutTextPosition at{};
+    PrLayoutNode root = viewportRoot(ui, s.viewport);
+    if (ui->pointerViewport != s.viewport || !selectableAtPointer(ui, root, &at))
+        return;
+    PrLayoutTextPosition start{};
+    PrLayoutTextPosition end{};
+    unitAround(ui, root, at, s.unit, &start, &end);
+    if (compareTextPositions(ui, at, s.unitStart) < 0) {
+        s.anchor = s.unitEnd;
+        s.focus = start;
+    } else {
+        s.anchor = s.unitStart;
+        s.focus = compareTextPositions(ui, end, s.unitEnd) > 0 ? end : s.unitEnd;
+    }
+}
+
+// Returns true if the selection selects text, and writes its ends in order to `start` and `end`. A selection whose node
+// the committed tree erased ends.
+bool selectedRange(Ui* ui, PrLayoutTextPosition* start, PrLayoutTextPosition* end) {
+    UiSelectionState& s = ui->selection;
+    if (!s.active)
+        return false;
+    if (!prLayoutNodeIsValid(ui->tree, s.anchor.node) || !prLayoutNodeIsValid(ui->tree, s.focus.node)) {
+        s = UiSelectionState{};
+        return false;
+    }
+    bool backward = compareTextPositions(ui, s.anchor, s.focus) > 0;
+    *start = backward ? s.focus : s.anchor;
+    *end = backward ? s.anchor : s.focus;
+    return compareTextPositions(ui, *start, *end) != 0;
+}
+
+// Returns the text of the selection as the committed tree renders it (prUiSelectionText).
+PrRawString selectionText(Ui* ui) {
+    PrLayoutTextPosition start{};
+    PrLayoutTextPosition end{};
+    PrLayoutNode root = viewportRoot(ui, ui->selection.viewport);
+    if (root == kPrLayoutNodeNone || !selectedRange(ui, &start, &end))
+        return prRawStringEmpty();
+    UiSelectable selectable(ui, ui->built);
+    return prLayoutRangeRenderedText(ui->tree, root, start, end, &selectable.filter);
+}
+
+// Shows the selection in the open frame, in each text node between its ends that the frame created and that the user
+// may select, as the round's build says, on the background of the node's selection color.
+void showSelection(Ui* ui) {
+    PrLayoutTextPosition start{};
+    PrLayoutTextPosition end{};
+    PrLayoutNode root = viewportRoot(ui, ui->selection.viewport);
+    if (root == kPrLayoutNodeNone || !selectedRange(ui, &start, &end))
+        return;
+    UiSelectable selectable(ui, ui->roundId);
+    bool contiguous = false;
+    for (PrLayoutNode text = start.node; text != kPrLayoutNodeNone;
+            text = prLayoutNodeTextNext(ui->tree, root, text, &selectable.filter, &contiguous)) {
+        bool shown = !UiSelectable::skips(&selectable, text);
+        if (shown && prLayoutTreeFrameOrder(ui->tree, text) != kPrLayoutFrameNotCreated) {
+            // The frame may have changed the node's text since the layout that the ends are in.
+            uint32_t size = uint32_t(prLayoutNodeText(ui->tree, text).size);
+            uint32_t from = text == start.node ? start.offset : 0;
+            uint32_t to = text == end.node ? end.offset : size;
+            if (to > size)
+                to = size;
+            PrLayoutHighlight highlight{
+                .start = from,
+                .end = to,
+                .background = selectionColorOf(ui, text, ui->roundId),
+            };
+            if (from < to)
+                prLayoutTreeFrameSetHighlights(ui->tree, text, &highlight, 1);
+        }
+        if (text == end.node)
+            break;
+    }
+}
+
+// Takes the copy key, and the select-all key while no node has focus, for the selection: copies its text to the
+// clipboard, or selects the selectable text of the viewport that the keys go to. Returns true if it took the key.
+bool selectionKey(Ui* ui, const PrAppEvent& e, PrLayoutNode root) {
+    bool extend = false;
+    PrTextEditCommand command = prTextEditCommandFromKey(&e, &extend);
+    if (command == PrTextEditCommand_Copy) {
+        PrLayoutTextPosition start{};
+        PrLayoutTextPosition end{};
+        if (!selectedRange(ui, &start, &end))
+            return false;
+        PrRawString text = selectionText(ui);
+        if (ui->window != nullptr)
+            prAppDataWriteText(prAppWindowApp(ui->window), kPrAppDataSourceClipboard, prRawStringView(&text));
+        prRawStringReset(&text);
+        return true;
+    }
+    if (command != PrTextEditCommand_SelectAll || ui->focus != kPrLayoutNodeNone || root == kPrLayoutNodeNone)
+        return false;
+    UiSelectionState selected{.viewport = nodeViewportOf(ui, root), .active = true};
+    if (!selectableText(ui, viewportRoot(ui, selected.viewport), &selected.anchor, &selected.focus))
+        return false;
+    ui->selection = selected;
+    return true;
+}
+
 void routeKey(Ui* ui, const PrAppEvent& e) {
     // A modifier key alone does not show the focus.
     bool modifier =
@@ -1815,6 +2141,8 @@ void routeKey(Ui* ui, const PrAppEvent& e) {
             return;
         }
     }
+    if (e.kind == PrAppEventKind_KeyDown && selectionKey(ui, e, root))
+        return;
     if (e.keyboard.key == PrAppKey_Escape && ui->payload.carried && !ui->payload.external) {
         endDrag(ui->buttons[0], false);
         ui->payload = UiCarry{};
@@ -2153,6 +2481,8 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
                     held = true;
                 }
             }
+            if (ui->selection.dragging)
+                dragSelection(ui);
             carry(ui);
             const UiCarry& p = ui->payload;
             bool leaves = p.carried && !p.external && (p.flags & PrUiPayloadFlag_AnyWindow) != 0;
@@ -2213,6 +2543,8 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             bool keeps = focus != kPrLayoutNodeNone && (builtFlags(ui, focus) & PrUiFlag_KeepsFocus) != 0;
             if (e.pointer.button == 0 && !keeps && (focus != kPrLayoutNodeNone || !besideModal(ui, ui->hovered)))
                 ui->focus = focus;
+            if (e.pointer.button == 0)
+                pressSelection(ui, target, e);
             deliver(ui, target != kPrLayoutNodeNone ? target : ui->hovered, e);
             break;
         }
@@ -2227,6 +2559,8 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             UiButton& b = ui->buttons[e.pointer.button];
             if (b.dragging)
                 moveDrag(b, raw.time, pressPosition(ui, b, viewport, raw.pointer.position));
+            if (e.pointer.button == 0)
+                ui->selection.dragging = false;
             bool carried = e.pointer.button == 0 && ui->payload.carried && !ui->payload.external;
             if (carried) {
                 ui->dropped = dropTargetOf(ui, ui->hovered);
@@ -2250,6 +2584,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
         }
         case PrAppEventKind_PointerCancel: {
             // The system took the pointer, as it does when it carries a drag, and no release follows.
+            ui->selection.dragging = false;
             for (uint32_t b = 0; b < kUiButtons; ++b) {
                 UiButton& button = ui->buttons[b];
                 if (button.capture != kPrLayoutNodeNone)
@@ -2468,6 +2803,30 @@ void trackTime(const Ui* ui, PrLayoutNode node) {
         t->timed = true;
 }
 
+// Moves the tween `t` of `node` toward `target` over `duration` seconds from `delay` seconds after the target last
+// changed, and returns its value at the round's time. While it waits or moves, the context has frames, and the build
+// that read it is built again in each. A tween that is at its target has nothing to wait for or move, and reads no
+// time.
+float tweenTo(Ui* ui, PrLayoutNode node, UiTween& t, float target, double duration, double delay,
+        const PrLayoutEasing* PR_NULLABLE easing) {
+    if (t.target != target) {
+        t.from = t.value;
+        t.target = target;
+        t.start = ui->time;
+    }
+    double progress = (ui->time - t.start - delay) / duration;
+    if (progress >= 1 || t.from == target) {
+        t.value = target;
+        return target;
+    }
+    PrLayoutEasing linear = prLayoutEasingLinear();
+    double eased = prLayoutEase(easing != nullptr ? easing : &linear, progress < 0 ? 0 : progress, false);
+    t.value = float(double(t.from) + (double(target) - double(t.from)) * eased);
+    ui->tweening = true;
+    trackTime(ui, node);
+    return t.value;
+}
+
 // Records that the innermost tracked build read `node`, which keeps what the build made only while the node's state has
 // not changed (UiSlot::stateRound), or if `events`, while no event that changes no state was routed to it
 // (UiSlot::eventsRound).
@@ -2584,6 +2943,10 @@ void keepSlots(Ui* ui) {
         }
         if (s.cursorRound == ui->built)
             s.cursorRound = ui->roundId;
+        if (s.selectRound == ui->built)
+            s.selectRound = ui->roundId;
+        if (s.selectionColorRound == ui->built)
+            s.selectionColorRound = ui->roundId;
         if (slot < ui->semantics.count && ui->semantics.data[slot].node == at) {
             UiSemantic& semantic = ui->semantics.data[slot];
             if (semantic.round == ui->built)
@@ -3270,13 +3633,23 @@ void endRound(Ui* ui) {
     PrLayoutNode from = ui->buttons[0].capture != kPrLayoutNodeNone ? ui->buttons[0].capture : ui->hovered;
     if (scrollbar)
         from = kPrLayoutNodeNone;
+    bool asked = false;
+    // Text that a press would select shows the text cursor: selectable text that no node around it presses, unless a
+    // node around it asks for a cursor of its own; and so does any place while a press drags the selection.
+    bool selects = from != kPrLayoutNodeNone && prLayoutNodeIsValid(ui->tree, from) &&
+        prLayoutNodeKind(ui->tree, from) == PrLayoutNodeKind_Text &&
+        userSelectOf(ui, from, ui->roundId, nullptr) != PrUiUserSelect_None;
     for (PrLayoutNode at = from; at != kPrLayoutNodeNone; at = parentOf(ui, at)) {
         const UiSlot* s = findSlot(ui, at);
         if (s != nullptr && s->cursorRound == ui->roundId) {
             ui->cursor = s->cursor;
+            asked = true;
             break;
         }
+        selects = selects && !declaredTaking(at, PrUiFlag_Pressable);
     }
+    if (!scrollbar && ((!asked && selects) || ui->selection.dragging))
+        ui->cursor = PrAppCursor_Text;
     sweepStates(ui);
     sweepPortals(ui);
     // A subtree that the round kept claims the keys and makes the drop targets that its build did.
@@ -3317,6 +3690,7 @@ void endRound(Ui* ui) {
     ui->dropTargets = targets;
     ui->dropTargets.clear();
     ui->dropOver = ui->payload.carried ? dropTargetOf(ui, ui->hovered) : kPrLayoutNodeNone;
+    showSelection(ui);
 }
 
 // Orders the round's routed events by node, so that the events of each node form one contiguous range. Each node's
@@ -3414,16 +3788,29 @@ PrLayoutVec portOf(const Ui* ui, PrLayoutNode node) {
     return info.portExtent;
 }
 
-// Returns the extent that `m` reads, in the tree's latest layout.
-PrLayoutVec measureOf(const Ui* ui, const UiMeasured& m) {
-    return m.port ? portOf(ui, m.node) : extentOf(ui, m.node);
+// Returns how far `node` scrolls along each axis in the tree's latest layout: the length of its scroll range, as far as
+// a unit reaches, or zero if it is not a scroll container.
+PrLayoutVec rangeOf(const Ui* ui, PrLayoutNode node) {
+    PrLayoutScrollInfo info{};
+    if (!prLayoutNodeScrollInfo(ui->tree, node, &info) || !info.scrollContainer)
+        return PrLayoutVec{};
+    const PrLayoutScrollRange& r = info.range;
+    return prLayoutScrollVecToVec(PrLayoutScrollVec{r.right - r.left, r.bottom - r.top});
 }
 
-// Reads an extent of `node` that the round depends on along `axes`, of its scrollport if `port` is true, and returns
-// it.
-PrLayoutVec measure(Ui* ui, PrLayoutNode node, PrUiAxisFlags axes, bool port) {
+// Returns the extent that `m` reads, in the tree's latest layout.
+PrLayoutVec measureOf(const Ui* ui, const UiMeasured& m) {
+    switch (m.measure) {
+        case UiMeasure_Port: return portOf(ui, m.node);
+        case UiMeasure_Range: return rangeOf(ui, m.node);
+        default: return extentOf(ui, m.node);
+    }
+}
+
+// Reads what `what` measures of `node`, which the round depends on along `axes`, and returns it.
+PrLayoutVec measure(Ui* ui, PrLayoutNode node, PrUiAxisFlags axes, UiMeasure what) {
     PR_ASSERT(ui->building);
-    UiMeasured m{.node = node, .axes = axes, .port = port};
+    UiMeasured m{.node = node, .axes = axes, .measure = what};
     m.extent = measureOf(ui, m);
     ui->measured.push(m);
     if (trackingOf(ui, node) != nullptr)
@@ -3927,19 +4314,20 @@ void appendText(const Ui* ui, PrLayoutNode node, PrRawString* out) {
     }
 }
 
-// Returns the root of the viewport's nodes, or none if the viewport has none.
-PrLayoutNode viewportRoot(const Ui* ui, PrUiViewport viewport) {
-    if (viewport == kPrUiViewportMain)
-        return prLayoutTreeRoot(ui->tree);
-    for (const UiPortal& s : ui->portals) {
-        if (s.key == viewport)
-            return s.root;
-    }
-    return kPrLayoutNodeNone;
-}
+// Where a semantic tree holds the ends of the elements' selection, the keys of their text nodes, and the node whose
+// value holds the text that the focused node edits, as appendSemantics finds them.
+struct UiSemanticSelection {
+    PrLayoutTextPosition ends[2];
+    PrSemanticTextPoint points[2];
+    bool found[2];
+    PrLayoutNode input;
+    PrSemanticNode inputNode;
+};
 
 // Appends the nodes below `node` that declared what they mean to `parent`, each with what the context knows of it.
-void appendSemantics(Ui* ui, PrLayoutNode node, PrSemanticTree* tree, PrSemanticNode parent) {
+
+void appendSemantics(Ui* ui, PrLayoutNode node, PrSemanticTree* tree, PrSemanticNode parent,
+        UiSemanticSelection& selection) {
     uint32_t index = 0;
     for (PrLayoutNode child = prLayoutNodeFirstChild(ui->tree, node); child != kPrLayoutNodeNone;
             child = prLayoutNodeNextSibling(ui->tree, child), ++index) {
@@ -3951,13 +4339,20 @@ void appendSemantics(Ui* ui, PrLayoutNode node, PrSemanticTree* tree, PrSemantic
                 PrRect bounds = prLayoutRectToPx(prLayoutNodeShownBounds(ui->tree, child));
                 prSemanticTreeAppendKey(tree, parent, id, text, kPrSemanticPageNone, bounds);
             }
+            for (uint32_t i = 0; i < 2; ++i) {
+                if (selection.ends[i].node != child)
+                    continue;
+                uint32_t offset = selection.ends[i].offset;
+                selection.points[i] = PrSemanticTextPoint{.node = parent, .key = id, .offset = offset};
+                selection.found[i] = text.size != 0;
+            }
             continue;
         }
         const UiSemantic* semantic = builtDeclaration(ui, child);
         if (semantic != nullptr && semantic->hidden)
             continue;
         if (semantic == nullptr) {
-            appendSemantics(ui, child, tree, parent);
+            appendSemantics(ui, child, tree, parent, selection);
             continue;
         }
         PrRawString joined = prRawStringNull();
@@ -3997,10 +4392,50 @@ void appendSemantics(Ui* ui, PrLayoutNode node, PrSemanticTree* tree, PrSemantic
         PrSemanticNode made = prSemanticTreeAppendNode(tree, parent, &desc);
         prRawStringReset(&content);
         prRawStringReset(&joined);
+        if (selection.input != kPrLayoutNodeNone && within(ui, selection.input, child))
+            selection.inputNode = made;
         // What a node of a role whose children are presentational holds is part of the node.
         if (!prSemanticRoleChildrenPresentational(desc.role))
-            appendSemantics(ui, child, tree, made);
+            appendSemantics(ui, child, tree, made, selection);
     }
+}
+
+// Appends what the committed round declared below `root`, the root of `viewport`, to the children of `parent`, and sets
+// the tree's selection to the selection of the text that the focused node edits, if the focused node is in the
+// viewport, or else to the elements' selection, if it is in the viewport and selects text.
+void appendViewportSemantics(Ui* ui, PrUiViewport viewport, PrLayoutNode root, PrSemanticTree* tree, PrSemanticNode parent) {
+    UiSemanticSelection selection{.inputNode = kPrSemanticNodeNone};
+    bool editing = ui->inputSelectionRound == ui->built && prLayoutNodeIsValid(ui->tree, ui->inputSelectionNode) &&
+        ui->focus == ui->inputSelectionNode;
+    if (editing)
+        selection.input = ui->inputSelectionNode;
+    PrLayoutTextPosition start{};
+    PrLayoutTextPosition end{};
+    bool selecting = ui->selection.viewport == viewport && selectedRange(ui, &start, &end);
+    if (selecting) {
+        selection.ends[0] = ui->selection.anchor;
+        selection.ends[1] = ui->selection.focus;
+    }
+    appendSemantics(ui, root, tree, parent, selection);
+    if (selection.inputNode != kPrSemanticNodeNone) {
+        PrSemanticSelection input{
+            .anchor = PrSemanticTextPoint{.node = selection.inputNode, .offset = ui->inputSelection.anchor},
+            .focus = PrSemanticTextPoint{.node = selection.inputNode, .offset = ui->inputSelection.caret},
+            .text = PrStringView{ui->inputSelectionText.data, ui->inputSelectionText.count},
+        };
+        prSemanticTreeSetSelection(tree, &input);
+        return;
+    }
+    if (!selecting || !selection.found[0] || !selection.found[1])
+        return;
+    PrRawString text = selectionText(ui);
+    PrSemanticSelection selected{
+        .anchor = selection.points[0],
+        .focus = selection.points[1],
+        .text = prRawStringView(&text),
+    };
+    prSemanticTreeSetSelection(tree, &selected);
+    prRawStringReset(&text);
 }
 
 // Queues an input event for the node's viewport, at the time of the context's latest frame.
@@ -4132,7 +4567,7 @@ void portalWindowSemantics(void* PR_NULLABLE context, PrAppSemanticsFn done, voi
     PrSemanticTree* tree = prSemanticTreeCreate(&root);
     PrLayoutNode content = viewportRoot(p->ui, p->viewport);
     if (!p->ui->building && content != kPrLayoutNodeNone)
-        appendSemantics(p->ui, content, tree, kPrSemanticRoot);
+        appendViewportSemantics(p->ui, p->viewport, content, tree, kPrSemanticRoot);
     done(doneContext, tree);
     prSemanticTreeDestroy(tree);
 }
@@ -4338,6 +4773,7 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     }
     ui->semantics.reset();
     ui->deferred.reset();
+    ui->inputSelectionText.reset();
     prLayoutScrollerDestroy(ui->scroller);
     ui->chain.reset();
     ui->committedPortals.reset();
@@ -4509,12 +4945,13 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
         prLayoutTreeBeginFrame(ui->tree);
         ui->building = true;
         build(context, ui, &ui->round);
-        // The calls that the build deferred run in order, with those that they defer in turn.
-        for (uint32_t i = 0; i < ui->deferred.count; ++i) {
-            UiDeferred call = ui->deferred.data[i];
+        // The calls that the build deferred run last first, each taken off before it runs, so that those that a call
+        // defers run next.
+        while (ui->deferred.count != 0) {
+            UiDeferred call = ui->deferred.data[ui->deferred.count - 1];
+            ui->deferred.pop();
             call.fn(call.context, ui);
         }
-        ui->deferred.clear();
         outlineDuplicates(ui);
         ui->building = false;
         endRound(ui);
@@ -4551,10 +4988,6 @@ const PrUiRound* prUiCurrentRound(const PrUi* ui) {
 
 void prUiDefer(PrUi* ui, PrUiDeferFn fn, void* PR_NULLABLE context) {
     PR_ASSERT(ui->building);
-    for (uint32_t i = 0; i < ui->deferred.count; ++i) {
-        if (ui->deferred.data[i].fn == fn && ui->deferred.data[i].context == context)
-            return;
-    }
     ui->deferred.push(UiDeferred{.fn = fn, .context = context});
 }
 
@@ -4621,6 +5054,14 @@ PrUiFlags prUiFlags(const PrUi* ui, PrLayoutNode node) {
 
 PrLayoutNode prUiElement(PrUi* ui, PrLayoutNode parent, PrUiKey key, PrLayoutStyleIndex style, PrUiFlags flags) {
     PrLayoutNode node = prLayoutTreeFrameElement(ui->tree, parent, prUiLayoutKey(ui, parent, key), style);
+    if (flags != 0)
+        prUiSetFlags(ui, node, flags);
+    return node;
+}
+
+PrLayoutNode prUiMovableElement(PrUi* ui, PrLayoutNode parent, PrUiKey key, PrLayoutStyleIndex style, PrUiFlags flags) {
+    PR_ASSERT(key != 0);
+    PrLayoutNode node = prLayoutTreeFrameElement(ui->tree, parent, key, style);
     if (flags != 0)
         prUiSetFlags(ui, node, flags);
     return node;
@@ -4739,15 +5180,21 @@ bool prUiPointer(const PrUi* ui, PrUiViewport* PR_NULLABLE viewport, PrVec2* out
 }
 
 bool prUiExtent(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out) {
-    PrLayoutVec extent = measure(ui, node, axes, false);
+    PrLayoutVec extent = measure(ui, node, axes, UiMeasure_Box);
     *out = prLayoutVecToPx(extent);
     return extent.x.raw != 0 || extent.y.raw != 0;
 }
 
 bool prUiScrollport(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out) {
-    PrLayoutVec extent = measure(ui, node, axes, true);
+    PrLayoutVec extent = measure(ui, node, axes, UiMeasure_Port);
     *out = prLayoutVecToPx(extent);
     return extent.x.raw != 0 || extent.y.raw != 0;
+}
+
+bool prUiScrollRange(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out) {
+    PrLayoutVec range = measure(ui, node, axes, UiMeasure_Range);
+    *out = prLayoutVecToPx(range);
+    return range.x.raw != 0 || range.y.raw != 0;
 }
 
 void prUiScrollHolds(PrUi* ui, PrLayoutNode node, PrLayoutScrollVec low, PrLayoutScrollVec high) {
@@ -4849,6 +5296,60 @@ void prUiSetTextInput(PrUi* ui, PrRect caret, PrAppTextInputKind kind) {
     ui->hasTextInput = true;
     ui->textInput = caret;
     ui->textInputKind = kind;
+}
+
+void prUiSetTextSelection(PrUi* ui, PrLayoutNode node, PrUiTextSelection selection, PrStringView text) {
+    // A node that begins to edit text with focus ends the selection of the elements' text, as the text that it edits
+    // takes the selection.
+    bool recent = ui->inputSelectionRound == ui->built || ui->inputSelectionRound == ui->roundId;
+    if (!recent || ui->inputSelectionNode != node)
+        ui->selection = UiSelectionState{};
+    ui->inputSelectionRound = ui->roundId;
+    ui->inputSelectionNode = node;
+    ui->inputSelection = selection;
+    ui->inputSelectionText.clear();
+    if (text.size != 0)
+        ui->inputSelectionText.append(text.data, uint32_t(text.size));
+}
+
+void prUiSetUserSelect(PrUi* ui, PrLayoutNode node, PrUiUserSelect select) {
+    trackWrite(ui, node);
+    UiSlot& s = slotOf(ui, node);
+    s.select = select;
+    s.selectRound = ui->roundId;
+}
+
+void prUiSetSelectionColor(PrUi* ui, PrLayoutNode node, PrColor color) {
+    trackWrite(ui, node);
+    UiSlot& s = slotOf(ui, node);
+    s.selectionColor = prColor16FromColor(color);
+    s.selectionColorRound = ui->roundId;
+}
+
+bool prUiSelection(const PrUi* ui, PrUiSelection* out) {
+    const UiSelectionState& s = ui->selection;
+    if (!s.active)
+        return false;
+    *out = PrUiSelection{.viewport = s.viewport, .anchor = s.anchor, .focus = s.focus};
+    return true;
+}
+
+void prUiSetSelection(PrUi* ui, const PrUiSelection* PR_NULLABLE selection) {
+    ui->selection = UiSelectionState{};
+    if (selection != nullptr) {
+        ui->selection = UiSelectionState{
+            .viewport = selection->viewport,
+            .anchor = selection->anchor,
+            .focus = selection->focus,
+            .active = true,
+        };
+    }
+    if (!ui->building)
+        ui->frameRequested = true;
+}
+
+PrRawString prUiSelectionText(PrUi* ui) {
+    return selectionText(ui);
 }
 
 void prUiTitleBarRegion(PrUi* ui, PrLayoutNode node, PrAppTitleBarRegionKind kind) {
@@ -5173,28 +5674,41 @@ void* prUiStateWithDestroy(PrUi* ui, PrLayoutNode node, const void* owner, uint6
 }
 
 float prUiTween(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, float target, double duration,
-        const PrLayoutEasing* PR_NULLABLE easing) {
+        double delay, const PrLayoutEasing* PR_NULLABLE easing) {
     UiTween* t = static_cast<UiTween*>(stateOf(ui, node, owner, key, sizeof(UiTween)).data);
     if (!t->started || duration <= 0) {
         *t = UiTween{.from = target, .target = target, .value = target, .start = ui->time, .started = true};
         return target;
     }
-    if (t->target != target) {
-        t->from = t->value;
-        t->target = target;
-        t->start = ui->time;
-    }
-    double progress = (ui->time - t->start) / duration;
-    if (progress >= 1) {
-        t->value = target;
+    return tweenTo(ui, node, *t, target, duration, delay, easing);
+}
+
+float prUiTweenFrom(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, float from, float target,
+        double duration, double delay, const PrLayoutEasing* PR_NULLABLE easing) {
+    UiTween* t = static_cast<UiTween*>(stateOf(ui, node, owner, key, sizeof(UiTween)).data);
+    if (duration <= 0) {
+        *t = UiTween{.from = target, .target = target, .value = target, .start = ui->time, .started = true};
         return target;
     }
-    PrLayoutEasing linear = prLayoutEasingLinear();
-    double eased = prLayoutEase(easing != nullptr ? easing : &linear, progress < 0 ? 0 : progress, false);
-    t->value = float(double(t->from) + (double(target) - double(t->from)) * eased);
-    ui->tweening = true;
-    trackTime(ui, node);
-    return t->value;
+    if (!t->started)
+        *t = UiTween{.from = from, .target = from, .value = from, .start = ui->time, .started = true};
+    return tweenTo(ui, node, *t, target, duration, delay, easing);
+}
+
+PrUiPresence prUiPresence(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, bool shown, double enter,
+        double exit, const PrLayoutEasing* PR_NULLABLE easing) {
+    UiTween* t = static_cast<UiTween*>(stateOf(ui, node, owner, key, sizeof(UiTween)).data);
+    // Content starts hidden, so that it moves in the first time it shows too.
+    if (!t->started)
+        *t = UiTween{.start = ui->time, .started = true};
+    float target = shown ? 1.0f : 0.0f;
+    double duration = shown ? enter : exit;
+    float progress = target;
+    if (duration > 0)
+        progress = tweenTo(ui, node, *t, target, duration, 0, easing);
+    else
+        *t = UiTween{.from = target, .target = target, .value = target, .start = ui->time, .started = true};
+    return PrUiPresence{.progress = progress, .present = shown || progress > 0, .leaving = !shown && progress > 0};
 }
 
 PrClockTime prUiTimelineOrigin(const PrUi* ui) {
@@ -5470,6 +5984,10 @@ void prUiChanged(PrUi* ui) {
     ++ui->epoch;
 }
 
+void prUiRebuild(PrUi* ui, PrLayoutNode node) {
+    touchNode(ui, node, ui->roundId + 1, ui->building);
+}
+
 void prUiRead(PrUi* ui, PrLayoutNode node) {
     if (ui->tracking.count != 0 && !ui->tracking.last().keeping && node != kPrLayoutNodeNone)
         readNode(ui, ui->tracking.last(), node);
@@ -5611,7 +6129,7 @@ void prUiSemanticAppend(PrUi* ui, PrUiViewport viewport, PrSemanticTree* tree, P
     PR_ASSERT(!ui->building);
     PrLayoutNode root = viewportRoot(ui, viewport);
     if (root != kPrLayoutNodeNone)
-        appendSemantics(ui, root, tree, parent);
+        appendViewportSemantics(ui, viewport, root, tree, parent);
 }
 
 uint64_t prUiSemanticId(const PrUi* ui, PrLayoutNode node) {

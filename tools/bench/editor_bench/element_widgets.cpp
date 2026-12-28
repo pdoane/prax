@@ -106,7 +106,7 @@ UiResult<Clicked> iconButton(UiBuilder& ui, PrLayoutNode parent, const IconButto
 
         Clicked build(UiBuilder& ui, UiElement root) const {
             root.size(size).flexRow().itemsCenter().justifyCenter().rounded(4).shrink0().cursorPointer()
-                .transition(120) .bg(selected ? kSelect : kClear).hoverBg(selected ? kSelectHover : kHover);
+                .transition().duration(120) .bg(selected ? kSelect : kClear).hoverBg(selected ? kSelectHover : kHover);
             icon(ui, root, which, size > 20 ? 14 : 12, selected ? kAccent : kSecondary);
             return Clicked{root.clicked()};
         }
@@ -123,7 +123,7 @@ UiResult<Clicked> button(UiBuilder& ui, PrLayoutNode parent, const Button& input
             PrColor hover = look == ButtonLook_Primary ? kAccentHover : kHover;
             PrColor ink = look == ButtonLook_Primary ? kOnAccent : kText;
             root.flexRow().itemsCenter().gap(5).h(22).px(text.size != 0 ? 8 : 4).rounded(4).shrink0().cursorPointer()
-                .transition(120).bg(selected && look != ButtonLook_Primary ? kSelect : fill).hoverBg(hover)
+                .transition().duration(120).bg(selected && look != ButtonLook_Primary ? kSelect : fill).hoverBg(hover)
                 .textColor(ink);
             if (which != PrIconKind_None)
                 icon(ui, root, which, 13, ink);
@@ -144,8 +144,8 @@ UiResult<Chosen> segmented(UiBuilder& ui, PrLayoutNode parent, const Segmented& 
             Chosen out;
             for (uint32_t i = 0; i < count; ++i) {
                 bool on = i == selected;
-                UiElement s = ui.div(root).flexRow().itemsCenter().px(8).rounded(3).cursorPointer().transition(120)
-                    .bg(on ? kRaised : kClear).hoverBg(on ? kRaised : kHover).textColor(on ? kText : kMuted);
+                UiElement s = ui.div(root).flexRow().itemsCenter().px(8).rounded(3).cursorPointer().transition()
+                    .duration(120).bg(on ? kRaised : kClear).hoverBg(on ? kRaised : kHover).textColor(on ? kText : kMuted);
                 caption(s).medium().text(items[i]);
                 if (s.clicked())
                     out.index = int32_t(i);
@@ -202,7 +202,7 @@ UiResult<Clicked> toggle(UiBuilder& ui, PrLayoutNode parent, const Toggle& input
         Clicked build(UiBuilder& ui, UiElement root) const {
             PrLayoutAlignment knob = on ? PrLayoutAlignment_FlexEnd : PrLayoutAlignment_FlexStart;
             root.w(28).h(16).p(2).rounded(8).bg(on ? kAccent : kRaised).flexRow().justify(knob).cursorPointer() .shrink0()
-                .transition(150);
+                .transition().duration(150);
             ui.div(root).size(12).roundedFull().bg(kText);
             return Clicked{root.clicked()};
         }
@@ -216,7 +216,7 @@ UiResult<Edited> numberDrag(UiBuilder& ui, PrLayoutNode parent, const NumberDrag
 
         Edited build(UiBuilder& ui, UiElement root) const {
             root.flexRow().itemsCenter().h(kControl).flex1().minW(0).px(6).gap(4).rounded(3).bg(kField).border(1)
-                .borderColor(kLine).hoverBorder(kFaint).cursor(PrAppCursor_ResizeX).pressable().mono().textSize(11)
+                .borderColor(kLine).hoverBorder(kFaint).cursor(PrAppCursor_ResizeX).pressable().fontMono().textSize(11)
                 .leading(14).textColor(kText).overflowHidden();
             if (axis.a > 0)
                 ui.div(root).w(2).h(10).rounded(1).bg(axis).shrink0();
@@ -452,7 +452,8 @@ UiElement logLine(UiBuilder& ui, PrLayoutNode parent, const LogLine& inputs, PrU
         void build(UiBuilder& ui, UiElement root) const {
             PrColor tone =
                 level == PrKitLogLevel_Error ? kDanger : level == PrKitLogLevel_Warning ? kWarning : kSecondary;
-            root.flexRow().itemsCenter().h(kRow).shrink0().gap(8).px(4).mono().textSize(11).leading(14).hoverBg(kHover);
+            root.flexRow().itemsCenter().h(kRow).shrink0().gap(8).px(4);
+            root.fontMono().textSize(11).leading(14).hoverBg(kHover);
             ui.span(root).textColor(kFaint).text(time);
             ui.div(root).size(6).roundedFull().bg(tone).shrink0();
             PrColor ink = level == PrKitLogLevel_Info ? kText : tone;
@@ -564,7 +565,7 @@ UiResult<FieldEdited> propertyRow(UiBuilder& ui, PrLayoutNode parent, const Prop
                     char hex[32];
                     int size = snprintf(hex, sizeof hex, "#%02X%02X%02X", unsigned(c.r * 255), unsigned(c.g * 255),
                         unsigned(c.b * 255));
-                    caption(ui.span(content).mono()).text(PrStringView{hex, size_t(size > 0 ? size : 0)});
+                    caption(ui.span(content).fontMono()).text(PrStringView{hex, size_t(size > 0 ? size : 0)});
                     break;
                 }
                 case FieldKind_Asset: {
@@ -584,7 +585,7 @@ UiResult<FieldEdited> propertyRow(UiBuilder& ui, PrLayoutNode parent, const Prop
 
 UiElement hudPanel(UiBuilder& ui, PrLayoutNode parent, bool right, bool bottom, bool row) {
     UiElement panel = ui.div(parent).absolute().flexRow().itemsCenter().gap(10).px(8).py(6).rounded(6)
-        .bg(PrColor{0.06f, 0.07f, 0.09f, 0.82f}).border(1).borderColor(kLine).mono().textSize(10).leading(14);
+        .bg(PrColor{0.06f, 0.07f, 0.09f, 0.82f}).border(1).borderColor(kLine).fontMono().textSize(10).leading(14);
     if (!row)
         panel.flexCol().itemsStart().gap(2);
     if (right)

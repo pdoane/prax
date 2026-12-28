@@ -349,7 +349,7 @@ void buildApp(void* context, PrKit* kit, PrLayoutNode root) {
     for (uint32_t i = 0; i < kPanels; ++i) {
         bool front = p.chosen == i;
         auto tween = [&](Channel channel, float target) {
-            return prUiTween(ui, row, &kTweenOwner, i * Channel_Count + channel, target, kTurnMilliseconds, &easeOut);
+            return prUiTween(ui, row, &kTweenOwner, i * Channel_Count + channel, target, kTurnMilliseconds, 0, &easeOut);
         };
         float depth = tween(Channel_Depth, front ? 100.0f : -60.0f * float(i) - 90.0f);
         float rest = tween(Channel_Turn, front ? 0.0f : 0.18f * float(i) - 0.27f);

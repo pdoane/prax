@@ -6,8 +6,9 @@
 // interned by a tree in a table of its kind, whose index 0 holds the group's default. Records are interned the same
 // way, so two boxes styled alike name the same record, and a record compares as a number.
 //
-// Each group kind is either inherited or not, as its properties are in CSS, and is read either by layout or only by
-// painting, so the index of a changed group says what the change needs.
+// A record holds what a box's style computes to, so layout reads each node's record alone and resolves no inheritance:
+// a producer gives each box the values that it inherits. Each kind is read by layout or only after it, by painting,
+// compositing or scrolling, so the index of a changed group says what the change needs.
 //
 // A producer that already holds one group for each value it makes can create its groups and records instead, which
 // hashes nothing: a created entry is never found by its value, and two entries created of one value are two entries.
@@ -51,17 +52,17 @@ typedef struct PrLayoutTree PrLayoutTree;
 
 // The kinds of group. A record names one group of each kind.
 enum {
-    PrLayoutGroup_Font,             // inherited, read by layout
-    PrLayoutGroup_Color,            // inherited, read by painting
-    PrLayoutGroup_Box,              // not inherited, read by layout
-    PrLayoutGroup_Decoration,       // not inherited, read by painting
-    PrLayoutGroup_Effect,           // not inherited, read by compositing
-    PrLayoutGroup_Flex,             // not inherited, read by layout
-    PrLayoutGroup_Table,            // not inherited, read by layout: tables, and fragmentation
-    PrLayoutGroup_Compositing,      // not inherited, read by compositing
-    PrLayoutGroup_Grid,             // not inherited, read by layout
-    PrLayoutGroup_Math,             // not inherited, read by layout
-    PrLayoutGroup_Scroll,           // not inherited, read by scrolling
+    PrLayoutGroup_Font,             // read by layout
+    PrLayoutGroup_Color,            // read by painting
+    PrLayoutGroup_Box,              // read by layout
+    PrLayoutGroup_Decoration,       // read by painting
+    PrLayoutGroup_Effect,           // read by compositing
+    PrLayoutGroup_Flex,             // read by layout
+    PrLayoutGroup_Table,            // read by layout: tables, and fragmentation
+    PrLayoutGroup_Compositing,      // read by compositing
+    PrLayoutGroup_Grid,             // read by layout
+    PrLayoutGroup_Math,             // read by layout
+    PrLayoutGroup_Scroll,           // read by scrolling
     PrLayoutGroup_Count,
 };
 typedef uint8_t PrLayoutGroup;
@@ -237,7 +238,7 @@ enum {
 };
 typedef uint8_t PrLayoutTextIndentFlags;
 
-// The math layout state that a box inherits.
+// The math layout state.
 enum {
     PrLayoutMathFlag_CompactStyle = 1u << 0,    // math-style is compact (mathml-core/#the-math-style-property)
     PrLayoutMathFlag_CompactShift = 1u << 1,    // math-shift is compact (mathml-core/#the-math-shift)
@@ -260,7 +261,7 @@ typedef uint8_t PrLayoutHyphenateLast;
 PR_NO_PADDING_BEGIN
 // How text is set: its font, what it asks of shaping, the height of its lines, how its white space collapses and its
 // lines wrap, how it is transformed, how a line's content sits in its line box, the writing mode and direction of the
-// content a box holds, the language of its text, and the state of math layout. Inherited, and read by layout.
+// content a box holds, the language of its text, and the state of math layout. Read by layout.
 typedef struct PrLayoutFontStyle {
     // What its text is set in, at its size and for its language (pr/text_font.h), or the tree's default font if null. A
     // group holds a reference to the font while the tree holds the group.
@@ -413,7 +414,7 @@ typedef uint8_t PrLayoutContinue;
 PR_NO_PADDING_BEGIN
 // The color of text, whether a box is visible, whether an empty table cell paints, whether a box takes the pointer, and
 // whether a wheel over it waits. A group's colors are extended sRGB with straight alpha, as draw lists carry them, in
-// 16-bit floats. Read by painting and hit testing. Each field but `wheelEvents` is inherited.
+// 16-bit floats. Read by painting and hit testing.
 typedef struct PrLayoutColorStyle {
     PrColor16 color;
     PrLayoutVisibility visibility;
@@ -632,7 +633,7 @@ typedef uint8_t PrLayoutPosition;
 PR_NO_PADDING_BEGIN
 // A box's size, its edges, its position, how it aligns on a line, and how its content is reordered. Sides are indexed
 // by PrRectSide. A border's width is its used width, which is zero if its style is none. The enums pack into five
-// bytes. Not inherited, and read by layout.
+// bytes. Read by layout.
 //
 // A box out of flow records whether the display that its producer blockified was inline-level, which places its static
 // position as for an inline-level box (css-position-3/#staticpos-rect). A transform other than none makes a box the
@@ -867,8 +868,8 @@ typedef uint8_t PrLayoutTextUnderlineFlags;
 
 PR_NO_PADDING_BEGIN
 // What paints a box's background, border and outline, and places a replaced box's content in its content box. Sides are
-// indexed by PrRectSide. Not inherited, and read by painting. An outline is drawn around the border box,
-// `outlineOffset` outside it, and takes no room (css-ui-4/#outline-props). Its width is zero if its style is none.
+// indexed by PrRectSide. Read by painting. An outline is drawn around the border box, `outlineOffset` outside it, and
+// takes no room (css-ui-4/#outline-props). Its width is zero if its style is none.
 //
 // The background color paints below the layers, in the bottom layer's painting area
 // (css-backgrounds-3/#background-color). It paints within the box that `backgroundClip` names. If
@@ -1399,7 +1400,7 @@ typedef uint8_t PrLayoutTransformBox;
 PR_NO_PADDING_BEGIN
 // How a box and its content composite: its opacity, its transform about its origin, the perspective of its children,
 // and its stack level. A box with an opacity below one, a transform, or `layer` paints whole, as a layer that a
-// compositor can move and fade without painting it again. Not inherited, and read by compositing and painting.
+// compositor can move and fade without painting it again. Read by compositing and painting.
 //
 // The transform applies about its origin: painting composes T(origin) * transform * T(-origin) once the reference box
 // resolves the origin. The origin's x and y are relative to the reference box, and its z is in pixels.
@@ -1619,10 +1620,10 @@ typedef uint8_t PrLayoutClipKind;
 
 PR_NO_PADDING_BEGIN
 // How a box's content is clipped, masked, filtered and blended (css-masking-1, filter-effects-1, filter-effects-2,
-// compositing-1). Not inherited, and read by compositing and hit testing. A box with a clip path, a mask, a filter, a
-// backdrop filter, a blend mode or isolation makes a stacking context and is a group of its own. The group applies its
-// filter, then its clip path, then its mask, then its opacity (css-masking-1/#placement), and blends onto what lies
-// beneath. Layout reads whether `filter` or `backdrop` is set from the box group's `filtered`.
+// compositing-1). Read by compositing and hit testing. A box with a clip path, a mask, a filter, a backdrop filter, a
+// blend mode or isolation makes a stacking context and is a group of its own. The group applies its filter, then its
+// clip path, then its mask, then its opacity (css-masking-1/#placement), and blends onto what lies beneath. Layout
+// reads whether `filter` or `backdrop` is set from the box group's `filtered`.
 //
 // `clip` is the legacy clip property's rectangle (css-masking-1/#clip-property): offsets of each side from the border
 // box's top left, by PrRectSide, where auto is the border box's own edge. It applies only to an absolutely positioned
@@ -1717,7 +1718,7 @@ enum { kPrLayoutAlignmentValueMask = (1u << 5) - 1 };
 
 PR_NO_PADDING_BEGIN
 // How a flex container lays its items out, what a flex item gives the container that lays it out (css-flexbox-2), and
-// how a box is aligned in its parent (css-align-3). Not inherited, and read by layout.
+// how a box is aligned in its parent (css-align-3). Read by layout.
 typedef struct PrLayoutFlexStyle {
     // What a flex item gives the container that lays it out: how it flexes, and its place in the container's order
     // (css-flexbox-2/#flex-property, css-display-4/#order-property).
@@ -1819,8 +1820,8 @@ enum { kPrLayoutMaxColumns = 1000 };
 
 PR_NO_PADDING_BEGIN
 // Where a box breaks across fragmentainers (css-break-4), what a multi-column container's columns are (css-multicol-1),
-// and which page a box goes on (css-page-3/#using-named-pages). Not inherited, and read by layout. The table group
-// holds it (PrLayoutTableStyle::fragmentation).
+// and which page a box goes on (css-page-3/#using-named-pages). Read by layout. The table group holds it
+// (PrLayoutTableStyle::fragmentation).
 //
 // A block container is a multi-column container if its column count or its column width is not auto
 // (css-multicol-1/#the-multi-column-model). The flex group's column gap is its gap between columns, and normal is 1em
@@ -1874,7 +1875,7 @@ enum { kPrLayoutTableMaxRowSpan = 65534 };
 
 PR_NO_PADDING_BEGIN
 // How a table lays out its parts, how many tracks a cell or a column spans, and where a box breaks across
-// fragmentainers. Not inherited, and read by layout.
+// fragmentainers. Read by layout.
 //
 // The group holds both because few boxes have either: most boxes are not table parts, and most declare no break, column
 // or page. Most records then name the default group, and a record holds one group index for both.
@@ -2044,7 +2045,7 @@ typedef uint8_t PrLayoutGridAutoFlowFlags;
 
 PR_NO_PADDING_BEGIN
 // How a grid container defines its grid and places its items, and where a grid item goes in its container's grid
-// (css-grid-1). Not inherited, and read by layout.
+// (css-grid-1). Read by layout.
 //
 // A grid container reads the gaps, the alignment properties and the order of its items from the flex group.
 typedef struct PrLayoutGridStyle {
@@ -2325,8 +2326,8 @@ enum { kPrLayoutMathMaxFences = 8 };
 
 PR_NO_PADDING_BEGIN
 // How a math box lays out its children (mathml-core/#layout-algorithms). The producer resolves the values from the
-// element's attributes and the operator dictionary. Not inherited, and read by layout. A box's math parent also reads
-// its kind and its embellishment.
+// element's attributes and the operator dictionary. Read by layout. A box's math parent also reads its kind and its
+// embellishment.
 //
 // An embellished operator has the properties of its core operator, which its math parent reads to space and stretch it.
 // The producer resolves its spaces to px with the core operator's font. A size limit is in px or a percentage of the
