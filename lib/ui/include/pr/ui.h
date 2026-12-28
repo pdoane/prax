@@ -356,12 +356,13 @@ typedef struct PrUiDialogPlacement {
     float top;
 } PrUiDialogPlacement;
 
-// A portal: a popup or dialog shown above its parent. A Popup is positioned against `placement`'s anchor, in `parent`'s
-// px. A Dialog in the overlay goes where its `dialog` placement says, and one against an edge is as long as the edge; a
-// Dialog in its own window is centered on its parent's window. While a modal Dialog shows, it takes its parent's input,
-// and keys pressed in it do not reach claims (prUiKeyPressed) below it. In the overlay, the context covers the parent
-// behind the dialog with an element of record `cover`, which catches the pointer, or with a transparent element if
-// `cover` is 0.
+// A portal: a popup or dialog shown above its parent. A Popup is placed as `placement` says against the bounds of its
+// `anchor` node, as the round's layout gives them, so that it follows the node in the frame that moves it, or without
+// one, against `placement`'s anchor rect, in `parent`'s px. A Dialog in the overlay goes where its `dialog` placement
+// says, and one against an edge is as long as the edge; a Dialog in its own window is centered on its parent's window.
+// While a modal Dialog shows, it takes its parent's input, and keys pressed in it do not reach claims (prUiKeyPressed)
+// below it. In the overlay, the context covers the parent behind the dialog with an element of record `cover`, which
+// catches the pointer, or with a transparent element if `cover` is 0.
 //
 // A portal's `owner` is the node that it belongs to, such as the control that opens a menu or the menu item that opens
 // a submenu, or none. A press inside the portal is a press within the owner and the owner's ancestors too
@@ -383,6 +384,7 @@ typedef struct PrUiPortalDesc {
     PrUiPortalKind kind;
     PrUiViewport parent;
     PrAppPopupPlacement placement;
+    PrLayoutNode anchor;
     PrUiDialogPlacement dialog;
     bool modal;
     bool holdsWheel;
@@ -478,6 +480,12 @@ bool prUiExtent(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out);
 // during a build.
 bool prUiScrollport(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out);
 
+// Notes that what the current build made of `node`, a scroll container of its subtree, holds while the node's scroll
+// offset is from `low` to `high` on each axis, in raw units (PrLayoutScrollVec), as a virtual list's items cover its
+// scrollport over a range of offsets. A round keeps the build only while the offset is in that range, however a scroll
+// moved it: a build that shows what an offset decides depends on the offset only through this. Call during a build.
+void prUiScrollHolds(PrUi* ui, PrLayoutNode node, PrLayoutScrollVec low, PrLayoutScrollVec high);
+
 // Maps `point`, in px of the node's viewport, into the node's own coordinates as of the last layout: px from the top
 // left of its first box, through every transform between them (prLayoutNodeLocalPoint). A widget measures a position
 // within a box this way, such as a slider's value under the pointer, so that it holds under a rotation, a scale or a
@@ -508,7 +516,8 @@ double prUiHoverMilliseconds(const PrUi* ui, PrLayoutNode node);
 PrClockTime prUiHoverStart(const PrUi* ui, PrLayoutNode node);
 
 // Returns true once the pointer has rested over the node or its descendants for `milliseconds`, as a tooltip waits
-// before it shows. While the node waits, the context requests the frame at which the wait ends.
+// before it shows. While the node waits, the context requests the frame at which the wait ends, as a change to the node
+// (prUiRequestMotionAt), so a build that asked is built again then, and not in the frames between.
 bool prUiIsHoveredFor(PrUi* ui, PrLayoutNode node, double milliseconds);
 
 // Returns true while the pointer travels from `from` toward `target`, as from a menu's item toward its submenu, so that
@@ -829,6 +838,18 @@ void* prUiStateWithDestroy(PrUi* ui, PrLayoutNode node, const void* owner, uint6
 float prUiTween(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, float target, double duration,
     const PrLayoutEasing* PR_NULLABLE easing);
 
+// Returns the time at which the timeline of the context's tracks is at zero (prUiAnimate): the time of its first frame,
+// on the clock of the frames' times. Absent before the first frame.
+PrClockTime prUiTimelineOrigin(const PrUi* ui);
+
+// Animates an effect of the box of `node` in the current round's build, as the compositor plays it
+// (pr/layout_animation.h), so that the animation runs with no round and no layout. The context commits the tracks of
+// the last round with its scene. A track has an effect only on a box that paints as a layer of its own
+// (PrLayoutEffectStyle::layer). Its times are on the context's timeline (prUiTimelineOrigin). The call copies the track
+// and its keyframes, and sets the track's node to `node`. A subtree that a round keeps keeps the tracks that its build
+// made.
+void prUiAnimate(PrUi* ui, PrLayoutNode node, PrLayoutTrack track);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Edit gestures
 //
@@ -952,23 +973,30 @@ void prUiForget(PrUi* ui, const void* owner);
 // records and no layout. The library knows what its own build reads, such as the arguments of a component. The context
 // knows the rest.
 //
-// A tracked build owns its node and the nodes under it that no tracked build inside it owns. The context keeps a
-// subtree while what its build owns has not changed:
+// A tracked build owns its node and the nodes under it that no tracked build inside it owns. A portal whose owner is
+// one of them is under its owner as its children are (prUiPortal), so the build owns the portal's content too, and a
+// round that keeps the build creates the portal again with the content as the build left it. What the build decides
+// with comes from three places, and the context keeps its subtree while each holds:
 //
-// - Nothing has reached what it owns since the round that built it: no routed input, no move of hover, focus or a
-//   payload's drop target into a node of it or out of it, no change of whether its focus is drawn, no scroll, no
-//   activation, and no tween, motion, repeating press or hover time that a query of the build read and that runs on.
-//   Routed input reaches the nodes above its node too, whose queries answer it.
-// - What its build read from outside what it owns holds: the contexts from nodes above it, with the same bytes from the
-//   same nodes; the state of each node that it does not own that a query asked about, which nothing has reached either;
-//   and the values that are no node's, such as the focused node, the pointer, a press or the carried payload. The node
-//   above it is disabled as it was.
-// - Its build changed nothing outside the subtree for the round: it created nothing under the overlay, and gave no
-//   signal, flags, cursor, context or state to a node outside it, or a signal to its own node.
-// - The display and the user's preferences are those of the round that built it, and no prUiForget came since.
+// - Its library's inputs, which the library compares (prUiMemo, PrUiTrackType::holds). A value from outside the subtree
+//   that the build reads, such as the state of another node, the focused node, the pointer, the modifiers, the carried
+//   payload or the time, is the inputs' to hold. The context records no such read, since what a build does with a
+//   value, as passing it to a sibling, only its inputs can say.
+// - Its own subtree, the nodes that the build creates and asks about: each query of the build about one of them, as
+//   whether it is hovered, focused or pressed, whether a press came outside it, or its extent, has the answer that it
+//   had in the round that built it; each scroll container that it held for is in the range that it held for
+//   (prUiScrollHolds); no tween, repeating press or hover time of one that the build read runs on; and no
+//   motion or activation reached a node that the build owns. A node keeps its identity from round to round, so the
+//   nodes of a kept subtree are those that its build asked about.
+// - What it inherits from above: the contexts that it read from nodes above it, with the same bytes from the same
+//   nodes, whether the node above it is disabled, and the display and the user's preferences, as the round that built
+//   it had them, with no prUiForget since.
 //
-// So a library's build asks the context about the state of nodes and of the round, and the context records what it
-// asked.
+// Its build also changed nothing outside the subtree for the round: it created nothing under the overlay, no portal
+// that no node of the subtree owns, and gave no signal, flags, cursor, context or state to a node outside it, or a
+// signal to its own node.
+//
+// So a build asks the context about the state of its own nodes, and the context records what it asked.
 //
 // A tracked build inside a kept subtree that changed is a part of it, which the round builds again in its place while
 // it keeps the rest, if the build's type has a rebuild (PrUiTrackType) and the build around it provided no context on a
@@ -1012,6 +1040,46 @@ void prUiChanged(PrUi* ui);
 // tracked build inside it reported, such as a memo's result, depends on that build's node.
 void prUiRead(PrUi* ui, PrLayoutNode node);
 
+// The conditions that keep a subtree (Keeping subtrees), named by the one that failed when a round did not keep a node
+// that a tracked build made.
+enum {
+    PrUiKeepMissKind_Inputs,            // a memo's inputs differ from the last round's (prUiMemo)
+    PrUiKeepMissKind_Unbuilt,           // no tracked build of the node is recorded
+    PrUiKeepMissKind_Reset,             // the display or the preferences changed, or prUiForget came, since the build
+    PrUiKeepMissKind_Outside,           // the build changed something outside its subtree, as the overlay
+    PrUiKeepMissKind_Timed,             // the build read a value of its subtree that runs on with time, as a tween's
+    PrUiKeepMissKind_Reached,           // a motion (prUiRequestMotion) or an activation reached a node that it owns
+    PrUiKeepMissKind_Disabled,          // whether the node above it is disabled changed
+    PrUiKeepMissKind_Press,             // the build asked whether a press came outside a node of it, and one came
+    PrUiKeepMissKind_State,             // the state of a node of its subtree that the build asked about changed
+    PrUiKeepMissKind_Extent,            // the extent of a node of its subtree that the build read changed (prUiExtent)
+    PrUiKeepMissKind_Scroll,            // a scroll container of its subtree left the range of prUiScrollHolds
+    PrUiKeepMissKind_Context,           // a context that the build read from above it changed
+    PrUiKeepMissKind_Library,           // the build's library found that what it read changed (PrUiTrackType::holds)
+    PrUiKeepMissKind_Layout,            // layout could not keep the subtree (prLayoutTreeFrameKeepChildren)
+};
+typedef uint8_t PrUiKeepMissKind;
+
+// A round's miss of a node that it did not keep: the condition that failed, and the tracked build in whose record it
+// failed, which is the node or a build inside it that changed and could not be built again alone. `read` is the node
+// whose state or extent the build read, or that provided the context that it read, or none.
+typedef struct PrUiKeepMiss {
+    PrLayoutNode node;
+    PrLayoutNode at;
+    PrLayoutNode read;
+    PrUiKeepMissKind kind;
+} PrUiKeepMiss;
+
+// Called for each miss of a round, as the round decides on the node, which a build may then build again.
+typedef void (*PrUiKeepMissFn)(void* PR_NULLABLE context, PrUi* ui, const PrUiKeepMiss* miss);
+
+// Sets the function that hears the context's misses, for a program that finds out why it builds what it expected to
+// keep, or removes it if `fn` is null.
+void prUiSetKeepMissFn(PrUi* ui, PrUiKeepMissFn PR_NULLABLE fn, void* PR_NULLABLE context);
+
+// Returns the name of a kind of miss, such as "Timed".
+PrStringView prUiKeepMissName(PrUiKeepMissKind kind);
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Memos
 //
@@ -1022,12 +1090,14 @@ void prUiRead(PrUi* ui, PrLayoutNode node);
 // nest, and each decides on its own, so input that reaches a memo inside a kept one builds that memo alone, from the
 // copy of its inputs that the context keeps.
 //
-// The build reads nothing but its inputs, and what the context answers for, because a kept memo's build does not run.
-// So the inputs hold all that it shows, and what decides when it builds again is what they hold. Inputs are bytes,
-// which the context compares and copies as bytes unless the memo's type says how: a struct of plain data, and after it
-// any text that it shows, which the build reads from the context's copy. A memo over a large part of the model, whose
-// walk would cost too much in every round, holds what tells that part's changes, such as a generation that the model
-// counts, and its kept subtree skips the walk as well.
+// The build reads nothing but its inputs and the state of its own nodes, because a kept memo's build does not run
+// (Keeping subtrees). So the inputs hold all that it shows from outside its subtree, such as whether another node is
+// focused, or whether a time has passed, and what decides when it builds again is what they hold. A part that changes
+// by itself at a known time says so on a node that it owns instead (prUiRequestMotionAt). Inputs are bytes, which the
+// context compares and copies as bytes unless the memo's type says how: a struct of plain data, and after it any text
+// that it shows, which the build reads from the context's copy. A memo over a large part of the model, whose walk would
+// cost too much in every round, holds what tells that part's changes, such as a generation that the model counts, and
+// its kept subtree skips the walk as well.
 
 // What a type of memo does with its inputs. `build` builds the memo's part from `inputs` under `root`, a block element
 // with no record, which it gives one, and writes what happened to the part in the round, such as a click or an edit, to

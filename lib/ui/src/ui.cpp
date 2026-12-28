@@ -85,14 +85,18 @@ struct UiSlot {
     uint32_t context;
 
     // The first round whose build sees the latest change to the node's state, as a query about the node answers it
-    // (stateRound); for a tracked node, the first round whose build sees a change that a library asked for to a node
-    // that the build owns (changeRound, touchNode); the round that last kept the node's subtree, whole or around the
-    // parts that changed (keptRound); and the round whose build last tracked the node or kept it (trackRound).
+    // (stateRound); the first round whose build sees the latest event routed to the node that only its own events
+    // answer, a move of the pointer or a wheel (eventsRound, prUiEvents); for a tracked node, the first round whose
+    // build sees a change that a library asked for to a node that the build owns (changeRound, touchNode); the round
+    // that last kept the node's subtree, whole or around the parts that changed (keptRound); and the round whose build
+    // last tracked the node or kept it (trackRound).
     uint32_t stateRound;
+    uint32_t eventsRound;
     uint32_t changeRound;
     uint32_t keptRound;
     uint32_t trackRound;
     mutable uint32_t readMark;      // the stamp of the last tracked build whose reads hold the node (trackNode)
+    mutable uint32_t eventsMark;    // and the one whose reads hold the node's events (trackEvents)
 
     PrUiFlags flags;
     PrAppCursor cursor;
@@ -171,19 +175,6 @@ struct UiContext {
     mutable uint32_t readMark;      // the stamp of the last tracked build whose reads hold the context
 };
 
-// The values of the context that are not a node's, which a build may read and which change apart from any node: the
-// focused node, the carried payload, the pointer's place, and the buttons' presses.
-enum : uint8_t {
-    UiGlobal_Focus,
-    UiGlobal_Payload,
-    UiGlobal_Pointer,
-    UiGlobal_Press,
-    UiGlobal_Modifiers,
-    UiGlobal_Count,
-};
-typedef uint8_t UiGlobal;
-typedef uint8_t UiGlobals;          // bits of UiGlobal
-
 // A context that a tracked build read from a node outside the tracked node (prUiTrackBegin): which context, the node
 // that provided it, and a hash of its bytes. `index` is the context's place in the round's contexts.
 struct UiContextRead {
@@ -220,16 +211,40 @@ struct UiTracking {
     uint32_t reads;
     uint32_t nodes;
     uint32_t extents;
+    uint32_t scrolls;
+    uint32_t portals;
     uint32_t inner;
     uint32_t stamp;                 // marks the contexts and the nodes among its reads (readMark)
     const PrUiTrackType* PR_NULLABLE type;
     void* PR_NULLABLE context;
-    UiGlobals globals;              // the global values that it read
+    bool pressOutside;              // it asked whether a press came outside a node of its subtree
     bool outside;                   // it changed what is outside its node: created under the overlay, or signaled
     bool disabled;                  // the node it was created under was disabled
     bool timed;                     // it read a value that changes with time while nothing else does
     bool provides;                  // it provided a context on a node that it owns
     bool keeping;
+};
+
+// A node of its subtree that a tracked build asked about: its state, or the events routed to it that change no state,
+// on which a read of its events or its wheel depends too.
+struct UiNodeRead {
+    PrLayoutNode node;
+    bool events;
+};
+
+// A scroll container of its subtree whose offset a tracked build depends on, from `low` to `high` on each axis
+// (prUiScrollHolds).
+struct UiScrollHold {
+    PrLayoutNode node;
+    PrLayoutScrollVec low;
+    PrLayoutScrollVec high;
+};
+
+// A portal that a tracked build created and owns, as it created it, which a round that keeps the build creates again.
+struct UiBuiltPortal {
+    PrUiKey key;
+    PrUiPortalDesc desc;
+    PrUiFlags flags;
 };
 
 // What a tracked build of a node read from outside what it owns, kept on the node, which decides whether a later round
@@ -240,10 +255,14 @@ struct UiKeepRecord {
     uint32_t count;
     uint32_t nodeCount;
     uint32_t extentCount;
+    uint32_t scrollCount;
+    uint32_t portalCount;
     uint32_t innerCount;
     UiContextRead* PR_NULLABLE reads;
-    PrLayoutNode* PR_NULLABLE nodes;
+    UiNodeRead* PR_NULLABLE nodes;
     UiMeasured* PR_NULLABLE extents; // the extents that it read (prUiExtent), as the layout before it gave them
+    UiScrollHold* PR_NULLABLE scrolls;
+    UiBuiltPortal* PR_NULLABLE portals; // the portals that it owns, in the order that it created them
     PrLayoutNode* PR_NULLABLE inner;
     const PrUiTrackType* PR_NULLABLE type;
     void* PR_NULLABLE context;
@@ -255,7 +274,7 @@ struct UiKeepRecord {
     UiContextRead* PR_NULLABLE subtree;
     uint64_t held;
 
-    UiGlobals globals;
+    bool pressOutside;
     bool outside;
     bool disabled;
     bool timed;
@@ -293,6 +312,13 @@ struct UiTween {
     float value;
     PrClockTime start;              // the time the target last changed
     bool started;
+};
+
+// A composited animation that a round's build made (prUiAnimate), whose keyframes start at `first` in the keyframes of
+// its round.
+struct UiTrack {
+    PrLayoutTrack track;
+    uint32_t first;
 };
 
 // A part of a custom title bar that the current round's build declared (prUiTitleBarRegion).
@@ -584,6 +610,7 @@ struct Ui {
     bool repeating;
     PrClockTime frameTime;          // when the next frame is requested for, or absent (prUiRequestFrameAt)
     PrClockTime time;
+    PrClockTime timelineOrigin;     // the first frame's time, at which the timeline of the tracks is at zero
 
     // --- Input ---
 
@@ -604,13 +631,14 @@ struct Ui {
     PrLayoutNode lastHovered;       // the node where the previous round's hover chain started
     PrLayoutNode lastFocus;         // the focused node as of the previous round's routing
     PrLayoutNode lastDropOver;      // the drop target under the payload as of the previous round's routing
-    bool lastFocusVisible;          // and whether focus was drawn, the payload carried, the pointer where it was
-    bool lastCarried;
-    bool lastHasPointer;
-    PrVec2 lastPointer;
+    bool lastFocusVisible;          // and whether focus was drawn
     PrAppModifierFlags modifiers;   // as the latest pointer or key event held them
-    PrAppModifierFlags lastModifiers;
-    uint32_t globalRounds[UiGlobal_Count]; // the round that first saw each global value's latest change
+    uint32_t pressRound;            // the latest round in which a button was pressed, released or cancelled
+
+    // The function that hears the misses of what a round did not keep, and the last check of a keep that failed.
+    PrUiKeepMissFn PR_NULLABLE keepMissFn;
+    void* PR_NULLABLE keepMissContext;
+    PrUiKeepMiss miss;
     RawArray<UiMotion> motions;
     UiButton buttons[kUiButtons];
     PrLayoutNode clicked[kUiButtons];
@@ -632,13 +660,14 @@ struct Ui {
 
     // The compositor that each frame commits the tree to, which shows the scrollbars as their containers are active,
     // and the portals whose roots the last frame committed, by their viewports. Scratch: the scenes of a commit, their
-    // offsets, where each scene's offsets start, and the portals that it no longer shows.
+    // offsets, where each scene's offsets and tracks (committed) start, and the portals that it no longer shows.
     PrLayoutCompositor* compositor;
     RawArray<PrUiViewport> committedPortals;
     RawArray<PrUiViewport> committingPortals;
     RawArray<PrLayoutCommitScene> commitScenes;
     RawArray<PrLayoutSceneScroll> commitScrolls;
     RawArray<uint32_t> commitScrollStarts;
+    RawArray<uint32_t> commitTrackStarts;
     RawArray<uint64_t> droppedPortals;
 
     RawArray<PrLayoutNode> scrollables;     // the nodes that a round made scrollable, until they no longer are
@@ -669,6 +698,14 @@ struct Ui {
     bool exportEnded;
     PrUiPayload endedPayload;
     PrAppDragOperation endedOperation;
+
+    // --- Composited animations ---
+
+    RawArray<UiTrack> tracks;                   // made by the current round's build (prUiAnimate)
+    RawArray<UiTrack> lastTracks;               // made by the previous round's build, or kept by its kept subtrees
+    RawArray<PrLayoutKeyframe> keyframes;       // of `tracks`
+    RawArray<PrLayoutKeyframe> lastKeyframes;   // of `lastTracks`
+    RawArray<PrLayoutTrack> committed;          // scratch: the tracks of a commit, which point at their keyframes
 
     // --- Keys and focus ---
 
@@ -709,8 +746,10 @@ struct Ui {
     // once for each build. Lookups record reads, so these change under a const context.
     mutable RawArray<UiTracking> tracking;
     mutable RawArray<UiContextRead> reads;
-    mutable RawArray<PrLayoutNode> nodeReads;
+    mutable RawArray<UiNodeRead> nodeReads;
     RawArray<UiMeasured> extentReads;
+    RawArray<UiScrollHold> scrollHolds;
+    RawArray<UiBuiltPortal> builtPortals;
     RawArray<UiContextRead> subtreeReads;  // scratch: gatherSubtreeReads
     RawArray<PrLayoutNode> inner;
     RawArray<PrLayoutNode> parts;   // scratch: the changed parts of the subtrees that prUiKeep keeps, as a stack
@@ -893,10 +932,12 @@ bool tracked(const Ui* ui, const UiSlot& s) {
     return s.trackRound != 0 && (s.trackRound == ui->roundId || s.trackRound == ui->built);
 }
 
-// Returns the parent of `node`, in the open frame if `inFrame` is true, as when a build changes a node that it just
-// created, or in the committed tree.
+PrLayoutNode buildParent(const Ui* ui, PrLayoutNode node);
+
+// Returns the node above `node` that owns it, in the open frame if `inFrame` is true, as when a build changes a node
+// that it just created, or in the committed tree: its parent, or a portal's owner.
 PrLayoutNode changeParent(const Ui* ui, PrLayoutNode node, bool inFrame) {
-    return inFrame ? prLayoutTreeFrameParent(ui->tree, node) : parentOf(ui, node);
+    return inFrame ? buildParent(ui, node) : ownerOrParent(ui, node);
 }
 
 // Records a change to the state of `node` that the build of `round` and later rounds see, as a query about the node
@@ -1194,6 +1235,20 @@ void deliver(Ui* ui, PrLayoutNode node, const PrAppEvent& event) {
     }
 }
 
+// Routes an event to `node` that only the node's own events answer, and changes no state of the node or of the nodes
+// above it: a move of the pointer that nothing holds, whose hover comes and goes with the hover chain (stampHover), or
+// a wheel that the node took part of, whose scroll moves no build.
+void deliverEvents(Ui* ui, PrLayoutNode node, const PrAppEvent& event) {
+    if (node == kPrLayoutNodeNone || !prLayoutNodeIsValid(ui->tree, node))
+        return;
+    ui->routed.push(UiRouted{node, event});
+    UiSlot& s = slotOf(ui, node);
+    if (s.eventsRound < ui->roundId) {
+        s.eventsRound = ui->roundId;
+        ++ui->epoch;
+    }
+}
+
 // Returns true if an event of `kind` goes to the focus: a key, text, or a change of a composition.
 bool isKeyboard(PrAppEventKind kind) {
     return kind == PrAppEventKind_KeyDown || kind == PrAppEventKind_KeyUp || kind == PrAppEventKind_Text ||
@@ -1396,11 +1451,11 @@ PrLayoutVec takeLink(void* PR_NULLABLE context, PrLayoutScrollLink link, PrLayou
     return delta;
 }
 
-// Gives the wheel's event to each node that took part of it.
+// Gives the wheel's event to each node that took part of it, whose events and wheel alone answer it.
 void tookLink(void* PR_NULLABLE context, PrLayoutScrollLink link) {
     Ui* ui = static_cast<Ui*>(context);
     if (ui->wheelEvent != nullptr)
-        deliver(ui, link.node, *ui->wheelEvent);
+        deliverEvents(ui, link.node, *ui->wheelEvent);
 }
 
 // Sets the ui's chain to the links of a scroll from `node` outward: the nodes that take the wheel and the scroll
@@ -1929,8 +1984,32 @@ void releaseThumb(Ui* ui) {
     ui->scrollbar.dragging = false;
 }
 
+// Adds to the tracks of a commit the last round's tracks under `root`, or, for none, under no root of a portal that
+// shows in a viewport of its own, each pointing at its keyframes.
+void gatherTracks(Ui* ui, PrLayoutNode root) {
+    for (const UiTrack& made : ui->lastTracks) {
+        PrLayoutNode node = made.track.node;
+        bool under = false;
+        if (root != kPrLayoutNodeNone) {
+            under = within(ui, node, root);
+        } else {
+            under = true;
+            for (uint32_t i = 0; i < ui->portals.count && under; ++i) {
+                PrLayoutNode own = ui->portals.data[i].root;
+                under = own == kPrLayoutNodeNone || !within(ui, node, own);
+            }
+        }
+        if (!under)
+            continue;
+        PrLayoutTrack& track = ui->committed.emplace();
+        track = made.track;
+        track.keyframes = ui->lastKeyframes.data + made.first;
+    }
+}
+
 // Drops the scroll containers that are gone or that the user may no longer scroll, and commits the tree's scene to the
-// compositor with the tree's scroll offsets, in the target's pixels of the frame's display.
+// compositor with the tree's scroll offsets and the last round's composited animations, in the target's pixels of the
+// frame's display.
 void commit(Ui* ui) {
     uint32_t kept = 0;
     for (uint32_t i = 0; i < ui->scrollables.count; ++i) {
@@ -1947,32 +2026,41 @@ void commit(Ui* ui) {
     ui->commitScenes.clear();
     ui->commitScrolls.clear();
     ui->commitScrollStarts.clear();
+    ui->commitTrackStarts.clear();
+    ui->committed.clear();
     ui->committingPortals.clear();
-    auto add = [&](uint64_t embed, const PrLayoutScene* scene) {
+    auto add = [&](uint64_t embed, const PrLayoutScene* scene, PrLayoutNode root) {
         uint32_t count = prLayoutSceneScrolls(ui->tree, scene, nullptr, 0);
         uint32_t start = ui->commitScrolls.count;
         ui->commitScrollStarts.push(start);
         ui->commitScrolls.resize(start + count);
         prLayoutSceneScrolls(ui->tree, scene, ui->commitScrolls.data + start, count);
+        uint32_t tracks = ui->committed.count;
+        ui->commitTrackStarts.push(tracks);
+        gatherTracks(ui, root);
         ui->commitScenes.push(PrLayoutCommitScene{
             .embed = embed,
             .scene = scene,
             .transform = prAffine2Identity(),
+            .trackCount = ui->committed.count - tracks,
+            .timelineOrigin = ui->timelineOrigin,
             .scrollCount = count,
         });
     };
-    add(0, prLayoutTreeScene(ui->tree));
+    add(0, prLayoutTreeScene(ui->tree), kPrLayoutNodeNone);
     for (uint32_t i = 0; i < ui->portals.count; ++i) {
         const UiPortal& portal = ui->portals.data[i];
         const PrLayoutScene* rooted = portal.root != kPrLayoutNodeNone ? prLayoutNodeScene(ui->tree, portal.root) : nullptr;
         if (rooted == nullptr)
             continue;
-        add(portal.key, rooted);
+        add(portal.key, rooted, portal.root);
         ui->committingPortals.push(portal.key);
     }
-    // The offsets are placed once the array that holds them stops growing.
-    for (uint32_t i = 0; i < ui->commitScenes.count; ++i)
+    // The offsets and tracks are placed once the arrays that hold them stop growing.
+    for (uint32_t i = 0; i < ui->commitScenes.count; ++i) {
         ui->commitScenes.data[i].scrolls = ui->commitScrolls.data + ui->commitScrollStarts.data[i];
+        ui->commitScenes.data[i].tracks = ui->committed.data + ui->commitTrackStarts.data[i];
+    }
     ui->droppedPortals.clear();
     for (uint32_t i = 0; i < ui->committedPortals.count; ++i) {
         bool shows = false;
@@ -2052,6 +2140,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             }
             PrLayoutNode to = ui->hovered;
             PrAppEvent delivered = e;
+            bool held = false;
             for (uint32_t b = 0; b < kUiButtons; ++b) {
                 UiButton& button = ui->buttons[b];
                 if (button.dragging)
@@ -2059,6 +2148,7 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
                 if (button.capture != kPrLayoutNodeNone) {
                     to = button.capture;
                     delivered = atPress(ui, button, viewport, raw);
+                    held = true;
                 }
             }
             carry(ui);
@@ -2066,7 +2156,10 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
             bool leaves = p.carried && !p.external && (p.flags & PrUiPayloadFlag_AnyWindow) != 0;
             if (leaves && ui->window != nullptr && !shown)
                 handOff(ui);
-            deliver(ui, to, delivered);
+            if (held)
+                deliver(ui, to, delivered);
+            else
+                deliverEvents(ui, to, delivered);
             break;
         }
         case PrAppEventKind_PointerDown: {
@@ -2169,7 +2262,10 @@ void route(Ui* ui, PrUiViewport viewport, const PrAppEvent& raw) {
         case PrAppEventKind_DragEnter:
         case PrAppEventKind_DragOver:
             carryExternal(ui, e.drag);
-            deliver(ui, ui->hovered, e);
+            if (e.kind == PrAppEventKind_DragOver)
+                deliverEvents(ui, ui->hovered, e);
+            else
+                deliver(ui, ui->hovered, e);
             break;
         case PrAppEventKind_DragLeave:
             // A viewport that the drag left after it entered another leaves the drag where it is.
@@ -2322,28 +2418,19 @@ void trackRead(const Ui* ui, uint32_t index, PrLayoutNode provider) {
     });
 }
 
-// Records that the innermost tracked build read a value that changes with time, such as a tween's or how long the
-// pointer has rested, so that no later round keeps what it built. A read outside every tracked build is made again by
-// any build.
-void trackTime(const Ui* ui) {
-    if (ui->tracking.count != 0)
-        ui->tracking.last().timed = true;
-}
-
-// Records that the innermost tracked build read a global value, which keeps what it built only while the value holds.
-void trackGlobal(const Ui* ui, UiGlobal global) {
-    if (ui->tracking.count != 0)
-        ui->tracking.last().globals |= UiGlobals(1u << global);
-}
-
-// Returns the parent of `node` as the open frame created it, or as the committed tree holds a node that the frame has
-// not created yet.
+// Returns the node above `node` that owns it, as the open frame created it, or as the committed tree holds a node that
+// the frame has not created yet: its parent, or a portal's owner, which holds the portal as it holds its children.
 PrLayoutNode buildParent(const Ui* ui, PrLayoutNode node) {
-    if (prLayoutTreeFrameOrder(ui->tree, node) != kPrLayoutFrameNotCreated)
-        return prLayoutTreeFrameParent(ui->tree, node);
-    return parentOf(ui, node);
+    if (prLayoutTreeFrameOrder(ui->tree, node) == kPrLayoutFrameNotCreated)
+        return ownerOrParent(ui, node);
+    const UiSlot* s = findSlot(ui, node);
+    if (s != nullptr && s->ownerRound == ui->roundId && s->owner != kPrLayoutNodeNone)
+        return s->owner;
+    return prLayoutTreeFrameParent(ui->tree, node);
 }
 
+// Returns true if `node` is `ancestor` or under it, through parents and the owners of portals, as the open frame
+// created it, or as the committed tree holds a node that the frame has not created yet.
 bool under(const Ui* ui, PrLayoutNode node, PrLayoutNode ancestor) {
     if (!prLayoutNodeIsValid(ui->tree, node))
         return false;
@@ -2359,21 +2446,53 @@ bool inside(const Ui* ui, PrLayoutNode node, const UiTracking& t) {
     return under(ui, node, t.node);
 }
 
-// Records that the innermost tracked build asked for the state of `node`, which keeps what the build made only while
-// the node's state has not changed (UiSlot::stateRound).
-void trackNode(const Ui* ui, PrLayoutNode node) {
+// Returns the innermost tracked build, if a query of `node` records what it read: the build is not a round's keeping,
+// and `node` is in its subtree. A build depends on what it asks about its own subtree alone. A value from outside it,
+// as the state of another node, the time, the pointer or the focused node, is the inputs' to hold (prUiMemo).
+UiTracking* PR_NULLABLE trackingOf(const Ui* ui, PrLayoutNode node) {
     if (ui->tracking.count == 0 || node == kPrLayoutNodeNone)
-        return;
-    const UiTracking& t = ui->tracking.last();
-    if (t.keeping)
-        return;
+        return nullptr;
+    UiTracking& t = ui->tracking.last();
+    if (t.keeping || (node != t.node && !inside(ui, node, t)))
+        return nullptr;
+    return &t;
+}
+
+// Records that the innermost tracked build read a value of `node` that changes with time, such as a tween's or how long
+// the pointer has rested on it, so that no later round keeps what it built.
+void trackTime(const Ui* ui, PrLayoutNode node) {
+    UiTracking* t = trackingOf(ui, node);
+    if (t != nullptr)
+        t->timed = true;
+}
+
+// Records that the innermost tracked build read `node`, which keeps what the build made only while the node's state has
+// not changed (UiSlot::stateRound), or if `events`, while no event that changes no state was routed to it
+// (UiSlot::eventsRound).
+void readNode(const Ui* ui, const UiTracking& t, PrLayoutNode node, bool events = false) {
     const UiSlot* s = findSlot(ui, node);
     if (s != nullptr) {
-        if (s->readMark == t.stamp)
+        uint32_t& mark = events ? s->eventsMark : s->readMark;
+        if (mark == t.stamp)
             return;
-        s->readMark = t.stamp;
+        mark = t.stamp;
     }
-    ui->nodeReads.push(node);
+    ui->nodeReads.push(UiNodeRead{.node = node, .events = events});
+}
+
+// Records that the innermost tracked build asked for the state of `node`, if the node is in its subtree.
+void trackNode(const Ui* ui, PrLayoutNode node) {
+    const UiTracking* t = trackingOf(ui, node);
+    if (t != nullptr)
+        readNode(ui, *t, node);
+}
+
+// Records that the innermost tracked build read the events routed to `node` that change no state, if the node is in its
+// subtree.
+void trackEvents(const Ui* ui, PrLayoutNode node) {
+    const UiTracking* t = trackingOf(ui, node);
+    if (t != nullptr)
+        readNode(ui, *t, node, true);
 }
 
 // Records that the innermost tracked build changed `node` for the round, which a round that keeps the build does not
@@ -2403,40 +2522,26 @@ void destroyKeepRecord(void* data) {
     prMemoryFree(record.reads);
     prMemoryFree(record.nodes);
     prMemoryFree(record.extents);
+    prMemoryFree(record.scrolls);
+    prMemoryFree(record.portals);
     prMemoryFree(record.inner);
     prMemoryFree(record.subtree);
 }
 
-// Records the round in which each global value that a build may read first shows its latest change, from the values as
-// the round's input left them. A change of whether focus is drawn changes the focused chain (prUiIsFocusVisible).
-void stampGlobals(Ui* ui) {
-    auto changed = [&](UiGlobal global) {
-        ui->globalRounds[global] = ui->roundId;
-        ++ui->epoch;
-    };
-    if (ui->lastFocus != ui->focus)
-        changed(UiGlobal_Focus);
+// Records the round of the latest press, which a build that asked whether a press came outside a node of it reads
+// (prUiPressedOutside), and the change of whether focus is drawn, which changes the focused chain (prUiIsFocusVisible),
+// from the values as the round's input left them.
+void stampPress(Ui* ui) {
     if (ui->lastFocusVisible != ui->focusVisible) {
         markState(ui, ui->focus, ui->roundId);
         ui->lastFocusVisible = ui->focusVisible;
     }
-    if (ui->lastCarried != ui->payload.carried) {
-        changed(UiGlobal_Payload);
-        ui->lastCarried = ui->payload.carried;
-    }
-    if (ui->lastModifiers != ui->modifiers) {
-        changed(UiGlobal_Modifiers);
-        ui->lastModifiers = ui->modifiers;
-    }
-    if (ui->lastHasPointer != ui->hasPointer || !prMemEquals(&ui->lastPointer, &ui->pointer, sizeof ui->pointer)) {
-        changed(UiGlobal_Pointer);
-        ui->lastHasPointer = ui->hasPointer;
-        ui->lastPointer = ui->pointer;
-    }
     for (uint32_t b = 0; b < kUiButtons; ++b) {
         const UiButton& button = ui->buttons[b];
-        if (ui->pressedRound[b] || button.released || button.cancelled)
-            changed(UiGlobal_Press);
+        if (ui->pressedRound[b] || button.released || button.cancelled) {
+            ui->pressRound = ui->roundId;
+            ++ui->epoch;
+        }
     }
 }
 
@@ -2640,9 +2745,6 @@ void setFlags(Ui* ui, PrLayoutNode node, PrUiFlags flags) {
 // Returns the round's overlay, which the first call in a round creates (prUiOverlay).
 PrLayoutNode overlayOf(Ui* ui) {
     PR_ASSERT(ui->building);
-    // What a tracked build creates under the overlay is outside its node, so the node's subtree cannot be kept alone.
-    if (ui->tracking.count != 0)
-        ui->tracking.last().outside = true;
     if (ui->overlayRound == ui->roundId)
         return ui->overlay;
     PrLayoutNode root = kPrLayoutNodeNone;
@@ -2840,6 +2942,77 @@ uint64_t parentIdentity(const Ui* ui, PrLayoutNode parent) {
     return key != 0 ? prHashMixKeys(key, 1) : prHashMixKeys(parent, 2);
 }
 
+// Creates the node of a portal of `key` under `parent`, its own root or the overlay, with record `style` and input
+// `flags`.
+PrLayoutNode portalNode(Ui* ui, PrLayoutNode parent, PrUiKey key, PrLayoutStyleIndex style, PrUiFlags flags) {
+    uint64_t layoutKey = prHashMixKeys(parentIdentity(ui, parent), key);
+    PrLayoutNode node = prLayoutTreeFrameElement(ui->tree, parent, layoutKey, style);
+    if (flags != 0)
+        setFlags(ui, node, flags);
+    return node;
+}
+
+// Creates the round's portal of `key` with `desc` and input `flags` (prUiPortal), and returns its node.
+PrLayoutNode createPortal(Ui* ui, PrUiKey key, const PrUiPortalDesc& desc, PrUiFlags flags) {
+    UiPortal* found = nullptr;
+    for (uint32_t i = 0; i < ui->portals.count && found == nullptr; ++i) {
+        if (ui->portals.data[i].key == key)
+            found = &ui->portals.data[i];
+    }
+    if (found == nullptr) {
+        found = &ui->portals.emplace();
+        *found = UiPortal{.opened = ui->roundId, .returnFocus = ui->focus};
+    }
+    UiPortal& s = *found;
+    PR_ASSERT(s.round != ui->roundId);
+    s.key = key;
+    s.desc = desc;
+    s.flags = flags;
+    s.round = ui->roundId;
+    s.order = ui->portalOrder++;
+    PrLayoutTree* tree = ui->tree;
+    // The portal's node inherits the text of its owner, its font, which holds the direction of the text, and its color,
+    // as if the content were created under the owner.
+    PrLayoutStyle owner = prLayoutStyleDefault();
+    if (desc.owner != kPrLayoutNodeNone)
+        owner = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, desc.owner));
+    if (owner.groups[PrLayoutGroup_Font] != s.font || owner.groups[PrLayoutGroup_Color] != s.color) {
+        s.font = owner.groups[PrLayoutGroup_Font];
+        s.color = owner.groups[PrLayoutGroup_Color];
+        if (s.style != 0)
+            prLayoutStyleRelease(tree, s.style);
+        s.style = 0;
+    }
+    if (ui->hosted) {
+        // The portal's node is at the top left of its own viewport, which is as large as the node.
+        if (ui->portalRootStyle == 0)
+            ui->portalRootStyle = makePortalRootStyle(ui);
+        s.root = prLayoutTreeFrameElement(tree, kPrLayoutNodeNone, prHashMixKeys(key, kUiPortalRootKey),
+            ui->portalRootStyle);
+        setFlags(ui, s.root, PrUiFlag_Transparent);
+        placePortal(ui, s, PrVec2{});
+        s.node = portalNode(ui, s.root, key, s.style, flags);
+    } else {
+        s.root = kPrLayoutNodeNone;
+        PrLayoutNode overlay = overlayOf(ui);
+        if (desc.kind == PrUiPortalKind_Dialog && desc.modal) {
+            PrLayoutNode cover = prLayoutTreeFrameElement(tree, overlay, prHashMixKeys(key, kUiPortalCoverKey),
+                coverOf(ui, s));
+            setFlags(ui, cover, 0);
+        }
+        // The portal goes where its last extent placed it. The layout of the round places it again by the extent that
+        // it gives (layoutRound). A portal that no layout has measured goes at the origin of the overlay, where it has
+        // the most room to take its extent.
+        PrVec2 at = s.extent.x > 0 || s.extent.y > 0 ? s.at : PrVec2{};
+        placePortal(ui, s, at);
+        s.node = portalNode(ui, overlay, key, s.style, flags);
+    }
+    UiSlot& slot = slotOf(ui, s.node);
+    slot.owner = desc.owner;
+    slot.ownerRound = ui->roundId;
+    return s.node;
+}
+
 // Returns the id of `node`, the `index`th child of its parent: its key, which composes the parent's identity
 // (prUiLayoutKey), or else the parent's identity, with a bit flipped to keep it apart from the keys, mixed with that
 // index.
@@ -2905,6 +3078,8 @@ void beginRound(Ui* ui, uint32_t index, const PrUiFrameDesc* desc) {
     ui->roundDisables = false;
     ui->round = PrUiRound{.time = desc->time, .delta = index == 0 ? desc->delta : 0, .index = index};
     ui->time = desc->time;
+    if (prClockTimeIsNone(ui->timelineOrigin))
+        ui->timelineOrigin = desc->time;
     ui->routed.clear();
     ui->wheels.clear();
     ui->contexts.clear();
@@ -3113,6 +3288,22 @@ void endRound(Ui* ui) {
         if (s != nullptr && s->keptRound == ui->roundId)
             ui->dropTargets.push(ui->lastDropTargets.data[i]);
     }
+    // ...and keeps the tracks that its build made.
+    for (const UiTrack& last : ui->lastTracks) {
+        const UiSlot* s = findSlot(ui, last.track.node);
+        if (s == nullptr || s->keptRound != ui->roundId)
+            continue;
+        ui->tracks.push(UiTrack{.track = last.track, .first = ui->keyframes.count});
+        ui->keyframes.append(ui->lastKeyframes.data + last.first, last.track.keyframeCount);
+    }
+    RawArray<UiTrack> tracks = ui->lastTracks;
+    ui->lastTracks = ui->tracks;
+    ui->tracks = tracks;
+    ui->tracks.clear();
+    RawArray<PrLayoutKeyframe> keyframes = ui->lastKeyframes;
+    ui->lastKeyframes = ui->keyframes;
+    ui->keyframes = keyframes;
+    ui->keyframes.clear();
     RawArray<UiClaim> claims = ui->lastClaims;
     ui->lastClaims = ui->claims;
     ui->claims = claims;
@@ -3182,11 +3373,20 @@ void layoutRound(Ui* ui, PrLayoutVec extent) {
     }
     prLayoutTreeLayout(ui->tree, &viewport, ui->roots.data, ui->roots.count);
     // Each portal in the overlay goes where its extent puts it, against the bounds of the main root, which the overlay
-    // fills. A portal that moves is laid out again. That layout places the portal and nothing else.
+    // fills. A portal that moves is laid out again. That layout places the portal and nothing else. A Popup against a
+    // node takes the node's bounds, after the portals before it, which it may be in, have moved.
     PrRect area = prLayoutRectToPx(prLayoutNodeBounds(ui->tree, viewport.root, PrLayoutCoordinates_Viewport));
     bool moved = false;
     for (uint32_t i = 0; i < ui->portals.count; ++i) {
         UiPortal& s = ui->portals.data[i];
+        PrLayoutNode anchor = s.desc.anchor;
+        if (anchor != kPrLayoutNodeNone && prLayoutNodeIsValid(ui->tree, anchor)) {
+            if (moved)
+                prLayoutTreeLayout(ui->tree, &viewport, ui->roots.data, ui->roots.count);
+            moved = false;
+            s.desc.placement.anchor =
+                prLayoutRectToPx(prLayoutNodeBounds(ui->tree, anchor, PrLayoutCoordinates_Viewport));
+        }
         PrRect bounds = prLayoutRectToPx(prLayoutNodeBounds(ui->tree, s.node, PrLayoutCoordinates_Layout));
         s.extent = PrVec2{bounds.right - bounds.left, bounds.bottom - bounds.top};
         if (s.root == kPrLayoutNodeNone && placePortal(ui, s, portalPlace(s, area))) {
@@ -3224,7 +3424,7 @@ PrLayoutVec measure(Ui* ui, PrLayoutNode node, PrUiAxisFlags axes, bool port) {
     UiMeasured m{.node = node, .axes = axes, .port = port};
     m.extent = measureOf(ui, m);
     ui->measured.push(m);
-    if (ui->tracking.count != 0 && !ui->tracking.last().keeping)
+    if (trackingOf(ui, node) != nullptr)
         ui->extentReads.push(m);
     return m.extent;
 }
@@ -3280,10 +3480,34 @@ void listInner(Ui* ui, PrLayoutNode node) {
         ui->inner.push(node);
 }
 
+// Notes that a check of a keep failed: the condition of `kind`, in the record of the tracked build of `at`, on the node
+// `read` that the build read. Returns false.
+bool missed(Ui* ui, PrUiKeepMissKind kind, PrLayoutNode at, PrLayoutNode read = kPrLayoutNodeNone) {
+    ui->miss = PrUiKeepMiss{.node = kPrLayoutNodeNone, .at = at, .read = read, .kind = kind};
+    return false;
+}
+
+// Tells the function that hears misses that the round did not keep `node`, for the last check that failed. `pub` is the
+// context that the function receives. Returns false.
+bool reportMiss(Ui* ui, PrUi* pub, PrLayoutNode node) {
+    if (ui->keepMissFn == nullptr)
+        return false;
+    PrUiKeepMiss miss = ui->miss;
+    miss.node = node;
+    ui->keepMissFn(ui->keepMissContext, pub, &miss);
+    return false;
+}
+
 // Returns the record of the last tracked build of `node`, or null.
 const UiKeepRecord* PR_NULLABLE keepRecord(Ui* ui, PrLayoutNode node) {
     UiState* state = findState(ui, node, &kUiOwner, UiStateKey_Keep);
     return state != nullptr ? static_cast<const UiKeepRecord*>(state->data) : nullptr;
+}
+
+// Returns true if the offset of the node of `hold` is within the hold's range on each axis.
+bool scrollWithin(const Ui* ui, const UiScrollHold& hold) {
+    PrLayoutScrollVec offset = prLayoutNodeScroll(ui->tree, hold.node);
+    return offset.x >= hold.low.x && offset.x <= hold.high.x && offset.y >= hold.low.y && offset.y <= hold.high.y;
 }
 
 // Returns true if what the tracked build of `node` owns has not changed since `record` was made, as the subtree of
@@ -3293,37 +3517,46 @@ const UiKeepRecord* PR_NULLABLE keepRecord(Ui* ui, PrLayoutNode node) {
 // parent that the round gave it.
 bool ownHolds(Ui* ui, PrLayoutNode node, const UiKeepRecord& record, PrLayoutNode kept) {
     const UiSlot* s = findSlot(ui, node);
-    if (record.round < ui->resetRound || record.outside || record.timed || s == nullptr ||
-            s->changeRound > record.round)
-        return false;
+    if (record.round < ui->resetRound)
+        return missed(ui, PrUiKeepMissKind_Reset, node);
+    if (record.outside)
+        return missed(ui, PrUiKeepMissKind_Outside, node);
+    if (record.timed)
+        return missed(ui, PrUiKeepMissKind_Timed, node);
+    if (s == nullptr)
+        return missed(ui, PrUiKeepMissKind_Unbuilt, node);
+    if (s->changeRound > record.round)
+        return missed(ui, PrUiKeepMissKind_Reached, node);
     if (node == kept && disabledWithin(ui, prLayoutTreeFrameParent(ui->tree, node)) != record.disabled)
-        return false;
-    for (uint32_t g = 0; g < UiGlobal_Count; ++g) {
-        if ((record.globals & (1u << g)) && ui->globalRounds[g] > record.round)
-            return false;
-    }
+        return missed(ui, PrUiKeepMissKind_Disabled, node);
+    if (record.pressOutside && ui->pressRound > record.round)
+        return missed(ui, PrUiKeepMissKind_Press, node);
     for (uint32_t i = 0; i < record.nodeCount; ++i) {
-        PrLayoutNode read = record.nodes[i];
-        const UiSlot* r = findSlot(ui, read);
-        if (!prLayoutNodeIsValid(ui->tree, read) || (r != nullptr && r->stateRound > record.round))
-            return false;
+        UiNodeRead read = record.nodes[i];
+        const UiSlot* r = findSlot(ui, read.node);
+        uint32_t changed = r == nullptr ? 0 : read.events ? r->eventsRound : r->stateRound;
+        if (!prLayoutNodeIsValid(ui->tree, read.node) || changed > record.round)
+            return missed(ui, PrUiKeepMissKind_State, node, read.node);
     }
     for (uint32_t i = 0; i < record.extentCount; ++i) {
         const UiMeasured& read = record.extents[i];
-        if (!prLayoutNodeIsValid(ui->tree, read.node))
-            return false;
-        if (extentMoved(read, measureOf(ui, read)))
-            return false;
+        if (!prLayoutNodeIsValid(ui->tree, read.node) || extentMoved(read, measureOf(ui, read)))
+            return missed(ui, PrUiKeepMissKind_Extent, node, read.node);
+    }
+    for (uint32_t i = 0; i < record.scrollCount; ++i) {
+        const UiScrollHold& hold = record.scrolls[i];
+        if (!prLayoutNodeIsValid(ui->tree, hold.node) || !scrollWithin(ui, hold))
+            return missed(ui, PrUiKeepMissKind_Scroll, node, hold.node);
     }
     // What the kept build read, the round reads too, so that a layout that changes it runs another round.
     for (uint32_t i = 0; i < record.extentCount; ++i)
         ui->measured.push(record.extents[i]);
     for (uint32_t i = 0; i < record.count; ++i) {
         UiContextRead read = record.reads[i];
-        if (node != kept && prLayoutNodeIsValid(ui->tree, read.provider) && within(ui, read.provider, kept))
+        if (node != kept && prLayoutNodeIsValid(ui->tree, read.provider) && owned(ui, read.provider, kept))
             continue;
         if (!readHolds(ui, kept, read, &read.index))
-            return false;
+            return missed(ui, PrUiKeepMissKind_Context, node, read.provider);
     }
     return true;
 }
@@ -3333,10 +3566,10 @@ bool ownHolds(Ui* ui, PrLayoutNode node, const UiKeepRecord& record, PrLayoutNod
 bool subtreeReadsHold(Ui* ui, const UiKeepRecord& record, PrLayoutNode node, PrLayoutNode kept) {
     for (uint32_t i = 0; i < record.subtreeCount; ++i) {
         UiContextRead read = record.subtree[i];
-        if (node != kept && prLayoutNodeIsValid(ui->tree, read.provider) && within(ui, read.provider, kept))
+        if (node != kept && prLayoutNodeIsValid(ui->tree, read.provider) && owned(ui, read.provider, kept))
             continue;
         if (!readHolds(ui, kept, read, &read.index))
-            return false;
+            return missed(ui, PrUiKeepMissKind_Context, node, read.provider);
     }
     return true;
 }
@@ -3347,13 +3580,13 @@ bool subtreeReadsHold(Ui* ui, const UiKeepRecord& record, PrLayoutNode node, PrL
 bool wholeHolds(Ui* ui, PrUi* pub, PrLayoutNode node, PrLayoutNode kept) {
     UiKeepRecord* record = const_cast<UiKeepRecord*>(keepRecord(ui, node));
     if (record == nullptr)
-        return false;
+        return missed(ui, PrUiKeepMissKind_Unbuilt, node);
     if (record->held == ui->epoch)
         return subtreeReadsHold(ui, *record, node, kept);
     if (!ownHolds(ui, node, *record, kept))
         return false;
     if (record->type != nullptr && record->type->holds != nullptr && !record->type->holds(record->context, pub, node))
-        return false;
+        return missed(ui, PrUiKeepMissKind_Library, node);
     for (uint32_t i = 0; i < record->innerCount; ++i) {
         if (!wholeHolds(ui, pub, record->inner[i], kept))
             return false;
@@ -3361,10 +3594,6 @@ bool wholeHolds(Ui* ui, PrUi* pub, PrLayoutNode node, PrLayoutNode kept) {
     record->held = ui->epoch;
     return true;
 }
-
-// Returns true if `node` is `ancestor` or under it, as the open frame created it, or as the committed tree holds a node
-// that the frame has not created yet.
-bool under(const Ui* ui, PrLayoutNode node, PrLayoutNode ancestor);
 
 // Sets the contexts that the builds of the subtree of `node` read from above the node, from its own build's reads and
 // those of the tracked builds directly inside it.
@@ -3389,6 +3618,51 @@ void gatherSubtreeReads(Ui* ui, PrLayoutNode node, UiKeepRecord& record) {
     }
     copyRecord(reinterpret_cast<void**>(&record.subtree), &record.subtreeCount, reads.data, reads.count,
         uint32_t(sizeof(UiContextRead)));
+}
+
+// Keeps the subtree of `root`, the node of a kept build or of a portal that it owns, which the frame just created as
+// the continuation of its committed node, but for the parts among `ui->parts` from `begin` to `end` under it, which
+// their libraries build again in their places.
+void keepAround(Ui* ui, PrUi* pub, PrLayoutNode root, uint32_t begin, uint32_t end) {
+    PrLayoutNode after = kPrLayoutNodeNone;
+    for (uint32_t i = begin; i < end; ++i) {
+        PrLayoutNode part = ui->parts.data[i];
+        if (!within(ui, part, root))
+            continue;
+        uint32_t kept = prLayoutTreeFrameKeepChildren(ui->tree, root, after, part);
+        PR_ASSERT(kept != kPrLayoutFrameKeepFailed);
+        keepSlots(ui);
+        const UiKeepRecord& built = *keepRecord(ui, part);
+        built.type->rebuild(built.context, pub, part);
+        after = part;
+    }
+    uint32_t kept = prLayoutTreeFrameKeepChildren(ui->tree, root, after, kPrLayoutNodeNone);
+    PR_ASSERT(kept != kPrLayoutFrameKeepFailed);
+    keepSlots(ui);
+}
+
+// Creates again each portal that the tracked build of `node` owns, as the build created it, and keeps its subtree, but
+// for the parts among `ui->parts` from `begin` to `end` in it, which their libraries build again.
+void keepOwnPortals(Ui* ui, PrUi* pub, PrLayoutNode node, uint32_t begin, uint32_t end) {
+    // The record's array stays as it is while the parts build, and the record itself may move.
+    const UiKeepRecord& record = *keepRecord(ui, node);
+    const UiBuiltPortal* portals = record.portals;
+    uint32_t count = record.portalCount;
+    for (uint32_t i = 0; i < count; ++i) {
+        const UiBuiltPortal& p = portals[i];
+        keepAround(ui, pub, createPortal(ui, p.key, p.desc, p.flags), begin, end);
+    }
+}
+
+// Creates again each portal that the tracked build of `node` and the tracked builds inside it own, and keeps its
+// subtree, as a round keeps the build whole.
+void keepPortals(Ui* ui, PrUi* pub, PrLayoutNode node) {
+    keepOwnPortals(ui, pub, node, 0, 0);
+    const UiKeepRecord& record = *keepRecord(ui, node);
+    const PrLayoutNode* inner = record.inner;
+    uint32_t count = record.innerCount;
+    for (uint32_t i = 0; i < count; ++i)
+        keepPortals(ui, pub, inner[i]);
 }
 
 // What a memo's last build kept on its root: its type and context, and its copy of the inputs that it built from.
@@ -3462,7 +3736,7 @@ PrAppOutput outputOf(const Ui* ui) {
     // A caret in a portal's viewport is in that viewport's window.
     PrUiViewport focused = nodeViewportOf(ui, ui->focus);
     PrAppWindow* textInputWindow = focused != kPrUiViewportMain ? viewportWindow(ui, focused) : nullptr;
-    // The compositor wants frames as its scrollbars fade.
+    // The compositor wants a frame as a scrollbar fades or as an animation with a frame rate ticks.
     PrClockTime frameTime = prClockTimeEarliest(ui->frameTime, prLayoutCompositorFrameTime(ui->compositor));
     return PrAppOutput{
         .cursor = ui->cursor,
@@ -4069,6 +4343,7 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     ui->commitScenes.reset();
     ui->commitScrolls.reset();
     ui->commitScrollStarts.reset();
+    ui->commitTrackStarts.reset();
     ui->droppedPortals.reset();
     ui->scrollables.reset();
     ui->slots.reset();
@@ -4086,6 +4361,11 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     ui->lastDropTargets.reset();
     ui->claims.reset();
     ui->lastClaims.reset();
+    ui->tracks.reset();
+    ui->lastTracks.reset();
+    ui->keyframes.reset();
+    ui->lastKeyframes.reset();
+    ui->committed.reset();
     ui->activations.reset();
     ui->nextActivations.reset();
     ui->contexts.reset();
@@ -4094,6 +4374,8 @@ void prUiDestroy(PrUi* PR_NULLABLE ui) {
     ui->reads.reset();
     ui->nodeReads.reset();
     ui->extentReads.reset();
+    ui->scrollHolds.reset();
+    ui->builtPortals.reset();
     ui->subtreeReads.reset();
     ui->inner.reset();
     ui->parts.reset();
@@ -4215,7 +4497,7 @@ uint32_t prUiFrame(PrUi* ui, const PrUiFrameDesc* desc, PrUiBuildFn build, void*
         routeQueue(ui);
         // The hover and focus chains reflect the pointer and focus as the round's input left them.
         stampHover(ui);
-        stampGlobals(ui);
+        stampPress(ui);
         stampFocus(ui);
         groupRouted(ui);
         prLayoutTreeBeginFrame(ui->tree);
@@ -4336,71 +4618,24 @@ bool prUiIsDisabled(PrUi* ui, PrLayoutNode node) {
 }
 
 PrLayoutNode prUiOverlay(PrUi* ui) {
+    // What a tracked build creates under the overlay is outside its node, so the node's subtree cannot be kept alone.
+    if (ui->tracking.count != 0)
+        ui->tracking.last().outside = true;
     return overlayOf(ui);
 }
 
 PrLayoutNode prUiPortal(PrUi* ui, PrUiKey key, const PrUiPortalDesc* desc, PrUiFlags flags) {
     PR_ASSERT(ui->building && key != 0);
-    // A portal is a root of its own, outside every tracked build's node, as the overlay is.
-    if (ui->tracking.count != 0)
-        ui->tracking.last().outside = true;
-    UiPortal* found = nullptr;
-    for (uint32_t i = 0; i < ui->portals.count && found == nullptr; ++i) {
-        if (ui->portals.data[i].key == key)
-            found = &ui->portals.data[i];
+    // A portal whose owner is in the subtree of the innermost tracked build is the build's, as its children are, and a
+    // round that keeps the build creates it again. Any other is outside the build's node, as the overlay is.
+    if (ui->tracking.count != 0 && !ui->tracking.last().keeping) {
+        UiTracking& t = ui->tracking.last();
+        if (desc->owner != kPrLayoutNodeNone && under(ui, desc->owner, t.node))
+            ui->builtPortals.push(UiBuiltPortal{.key = key, .desc = *desc, .flags = flags});
+        else
+            t.outside = true;
     }
-    if (found == nullptr) {
-        found = &ui->portals.emplace();
-        *found = UiPortal{.opened = ui->roundId, .returnFocus = ui->focus};
-    }
-    UiPortal& s = *found;
-    PR_ASSERT(s.round != ui->roundId);
-    s.key = key;
-    s.desc = *desc;
-    s.flags = flags;
-    s.round = ui->roundId;
-    s.order = ui->portalOrder++;
-    PrLayoutTree* tree = ui->tree;
-    // The portal's node inherits the text of its owner, its font, which holds the direction of the text, and its color,
-    // as if the content were created under the owner.
-    PrLayoutStyle owner = prLayoutStyleDefault();
-    if (desc->owner != kPrLayoutNodeNone)
-        owner = prLayoutStyleRecord(tree, prLayoutTreeFrameStyle(tree, desc->owner));
-    if (owner.groups[PrLayoutGroup_Font] != s.font || owner.groups[PrLayoutGroup_Color] != s.color) {
-        s.font = owner.groups[PrLayoutGroup_Font];
-        s.color = owner.groups[PrLayoutGroup_Color];
-        if (s.style != 0)
-            prLayoutStyleRelease(tree, s.style);
-        s.style = 0;
-    }
-    if (ui->hosted) {
-        // The portal's node is at the top left of its own viewport, which is as large as the node.
-        if (ui->portalRootStyle == 0)
-            ui->portalRootStyle = makePortalRootStyle(ui);
-        s.root = prLayoutTreeFrameElement(tree, kPrLayoutNodeNone, prHashMixKeys(key, kUiPortalRootKey),
-            ui->portalRootStyle);
-        setFlags(ui, s.root, PrUiFlag_Transparent);
-        placePortal(ui, s, PrVec2{});
-        s.node = prUiElement(ui, s.root, key, s.style, flags);
-    } else {
-        s.root = kPrLayoutNodeNone;
-        PrLayoutNode overlay = overlayOf(ui);
-        if (desc->kind == PrUiPortalKind_Dialog && desc->modal) {
-            PrLayoutNode cover = prLayoutTreeFrameElement(tree, overlay, prHashMixKeys(key, kUiPortalCoverKey),
-                coverOf(ui, s));
-            setFlags(ui, cover, 0);
-        }
-        // The portal goes where its last extent placed it. The layout of the round places it again by the extent that
-        // it gives (layoutRound). A portal that no layout has measured goes at the origin of the overlay, where it has
-        // the most room to take its extent.
-        PrVec2 at = s.extent.x > 0 || s.extent.y > 0 ? s.at : PrVec2{};
-        placePortal(ui, s, at);
-        s.node = prUiElement(ui, overlay, key, s.style, flags);
-    }
-    UiSlot& slot = slotOf(ui, s.node);
-    slot.owner = desc->owner;
-    slot.ownerRound = ui->roundId;
-    return s.node;
+    return createPortal(ui, key, *desc, flags);
 }
 
 PrUiViewport prUiNodeViewport(const PrUi* ui, PrLayoutNode node) {
@@ -4483,7 +4718,6 @@ bool prUiSignaled(const PrUi* ui, PrLayoutNode node, const void* owner, uint32_t
 }
 
 bool prUiPointer(const PrUi* ui, PrUiViewport* PR_NULLABLE viewport, PrVec2* out) {
-    trackGlobal(ui, UiGlobal_Pointer);
     if (viewport != nullptr)
         *viewport = ui->pointerViewport;
     *out = ui->pointer;
@@ -4502,8 +4736,13 @@ bool prUiScrollport(PrUi* ui, PrLayoutNode node, PrUiAxisFlags axes, PrVec2* out
     return extent.x.raw != 0 || extent.y.raw != 0;
 }
 
+void prUiScrollHolds(PrUi* ui, PrLayoutNode node, PrLayoutScrollVec low, PrLayoutScrollVec high) {
+    PR_ASSERT(ui->building);
+    if (trackingOf(ui, node) != nullptr)
+        ui->scrollHolds.push(UiScrollHold{.node = node, .low = low, .high = high});
+}
+
 bool prUiLocalPoint(const PrUi* ui, PrLayoutNode node, PrVec2 point, PrVec2* out) {
-    trackGlobal(ui, UiGlobal_Pointer);
     PrLayoutVec local{};
     if (!prLayoutNodeLocalPoint(ui->tree, node, prLayoutVecFromPx(point), &local))
         return false;
@@ -4532,7 +4771,7 @@ double prUiHoverMilliseconds(const PrUi* ui, PrLayoutNode node) {
     const UiSlot* s = findSlot(ui, node);
     if (s == nullptr || s->hoverRound != ui->roundId)
         return 0;
-    trackTime(ui);
+    trackTime(ui, node);
     return ui->time - s->hoverSince;
 }
 
@@ -4541,22 +4780,22 @@ PrClockTime prUiHoverStart(const PrUi* ui, PrLayoutNode node) {
     const UiSlot* s = findSlot(ui, node);
     if (s == nullptr || s->hoverRound != ui->roundId)
         return prClockTimeNone();
-    trackTime(ui);
+    trackTime(ui, node);
     return s->hoverSince;
 }
 
 bool prUiIsHoveredFor(PrUi* ui, PrLayoutNode node, double milliseconds) {
     if (!prUiIsHovered(ui, node))
         return false;
-    PrClockTime rested = prUiHoverStart(ui, node) + milliseconds;
-    if (prUiCurrentRound(ui)->time >= rested)
+    // The answer changes at a known time, which reaches the node, so the build reads no time.
+    PrClockTime rested = findSlot(ui, node)->hoverSince + milliseconds;
+    if (ui->time >= rested)
         return true;
-    prUiRequestFrameAt(ui, rested);
+    prUiRequestMotionAt(ui, node, rested);
     return false;
 }
 
 bool prUiPointerAims(PrUi* ui, PrLayoutNode from, PrLayoutNode target, double milliseconds) {
-    trackGlobal(ui, UiGlobal_Pointer);
     UiAim& aim = *static_cast<UiAim*>(stateOf(ui, from, &kUiAimOwner, 0, sizeof(UiAim)).data);
     PrVec2 at{};
     if (!ui->hasPointer || !mapPoint(ui, ui->pointerViewport, nodeViewportOf(ui, target), ui->pointer, &at))
@@ -4576,7 +4815,7 @@ bool prUiPointerAims(PrUi* ui, PrLayoutNode from, PrLayoutNode target, double mi
         aim.movedAt = ui->time;
     }
     // A rest ends the travel at the very time that it asks for, so that the frame at that time sees it end.
-    trackTime(ui);
+    trackTime(ui, from);
     PrClockTime end = aim.movedAt + milliseconds;
     PrRect rect = prLayoutRectToPx(prLayoutNodeBounds(ui->tree, target, PrLayoutCoordinates_Viewport));
     aim.armed = ui->time < end && headsFor(at, aim.exit, rect);
@@ -4626,22 +4865,21 @@ bool prUiClicked(const PrUi* ui, PrLayoutNode node, uint8_t button) {
 }
 
 PrAppModifierFlags prUiPressModifiers(const PrUi* ui, uint8_t button) {
-    trackGlobal(ui, UiGlobal_Press);
     return button < kUiButtons ? ui->buttons[button].modifiers : PrAppModifierFlags(0);
 }
 
 PrAppModifierFlags prUiModifiers(const PrUi* ui) {
-    trackGlobal(ui, UiGlobal_Modifiers);
     return ui->modifiers;
 }
 
 uint32_t prUiPressCount(const PrUi* ui, uint8_t button) {
-    trackGlobal(ui, UiGlobal_Press);
     return button < kUiButtons ? ui->buttons[button].presses : 0;
 }
 
 bool prUiPressedOutside(const PrUi* ui, PrLayoutNode node, uint8_t button) {
-    trackGlobal(ui, UiGlobal_Press);
+    UiTracking* t = trackingOf(ui, node);
+    if (t != nullptr)
+        t->pressOutside = true;
     if (button >= kUiButtons || !ui->pressedRound[button])
         return false;
     // What is beside the topmost modal dialog is inert, and no press reaches it, outside it or not.
@@ -4668,7 +4906,7 @@ uint32_t prUiPressRepeats(PrUi* ui, PrLayoutNode node, uint8_t button, double de
         return 0;
     UiButton& b = ui->buttons[button];
     ui->repeating = true;
-    trackTime(ui);
+    trackTime(ui, node);
     auto ticks = [&](PrClockTime at) -> double {
         double since = (at - b.pressTime) - delay;
         return since < 0 ? 0 : 1 + double(uint64_t(since / interval));
@@ -4763,7 +5001,7 @@ void prUiCancelDrag(PrUi* ui, PrLayoutNode node) {
 }
 
 bool prUiWheel(const PrUi* ui, PrLayoutNode node, PrVec2* out) {
-    trackNode(ui, node);
+    trackEvents(ui, node);
     for (uint32_t i = 0; i < ui->wheels.count; ++i) {
         if (ui->wheels.data[i].node == node) {
             *out = ui->wheels.data[i].delta;
@@ -4802,7 +5040,6 @@ void prUiDragStartContent(PrUi* ui, PrLayoutNode source, float threshold, const 
 }
 
 const PrUiPayload* PR_NULLABLE prUiDragging(const PrUi* ui) {
-    trackGlobal(ui, UiGlobal_Payload);
     if (ui->payload.carried)
         return &ui->payload.payload;
     return ui->dropEnded ? &ui->droppedPayload : nullptr;
@@ -4849,6 +5086,7 @@ bool prUiKeyRepeated(const PrUi* ui) {
 
 PrUiEvents prUiEvents(const PrUi* ui, PrLayoutNode node) {
     trackNode(ui, node);
+    trackEvents(ui, node);
     uint32_t first = 0;
     while (first < ui->routed.count && ui->routed.data[first].node != node)
         ++first;
@@ -4861,7 +5099,6 @@ PrUiEvents prUiEvents(const PrUi* ui, PrLayoutNode node) {
 }
 
 PrLayoutNode prUiFocus(const PrUi* ui) {
-    trackGlobal(ui, UiGlobal_Focus);
     return ui->focus;
 }
 
@@ -4942,8 +5179,22 @@ float prUiTween(PrUi* ui, PrLayoutNode node, const void* owner, uint64_t key, fl
     double eased = prLayoutEase(easing != nullptr ? easing : &linear, progress < 0 ? 0 : progress, false);
     t->value = float(double(t->from) + (double(target) - double(t->from)) * eased);
     ui->tweening = true;
-    trackTime(ui);
+    trackTime(ui, node);
     return t->value;
+}
+
+PrClockTime prUiTimelineOrigin(const PrUi* ui) {
+    return ui->timelineOrigin;
+}
+
+void prUiAnimate(PrUi* ui, PrLayoutNode node, PrLayoutTrack track) {
+    PR_ASSERT(ui->building && track.keyframeCount != 0);
+    // The node's slot marks whether a round keeps it, which keeps the track.
+    slotOf(ui, node);
+    uint32_t first = ui->keyframes.count;
+    ui->keyframes.append(track.keyframes, track.keyframeCount);
+    track.node = node;
+    ui->tracks.push(UiTrack{.track = track, .first = first});
 }
 
 void prUiSetEditSink(PrUi* ui, PrLayoutNode node, PrUiEditFn PR_NULLABLE fn, void* PR_NULLABLE context) {
@@ -5066,6 +5317,8 @@ void prUiTrackBegin(PrUi* ui, PrLayoutNode node, const PrUiTrackType* PR_NULLABL
         .reads = ui->reads.count,
         .nodes = ui->nodeReads.count,
         .extents = ui->extentReads.count,
+        .scrolls = ui->scrollHolds.count,
+        .portals = ui->builtPortals.count,
         .inner = ui->inner.count,
         .stamp = ++ui->trackStamp,
         .type = type,
@@ -5084,19 +5337,25 @@ void prUiTrackEnd(PrUi* ui, PrLayoutNode node) {
     copyRecord(reinterpret_cast<void**>(&record.reads), &record.count, ui->reads.data + t.reads,
         ui->reads.count - t.reads, uint32_t(sizeof(UiContextRead)));
     copyRecord(reinterpret_cast<void**>(&record.nodes), &record.nodeCount, ui->nodeReads.data + t.nodes,
-        ui->nodeReads.count - t.nodes, uint32_t(sizeof(PrLayoutNode)));
+        ui->nodeReads.count - t.nodes, uint32_t(sizeof(UiNodeRead)));
     copyRecord(reinterpret_cast<void**>(&record.inner), &record.innerCount, ui->inner.data + t.inner,
         ui->inner.count - t.inner, uint32_t(sizeof(PrLayoutNode)));
     copyRecord(reinterpret_cast<void**>(&record.extents), &record.extentCount, ui->extentReads.data + t.extents,
         ui->extentReads.count - t.extents, uint32_t(sizeof(UiMeasured)));
+    copyRecord(reinterpret_cast<void**>(&record.scrolls), &record.scrollCount, ui->scrollHolds.data + t.scrolls,
+        ui->scrollHolds.count - t.scrolls, uint32_t(sizeof(UiScrollHold)));
+    copyRecord(reinterpret_cast<void**>(&record.portals), &record.portalCount, ui->builtPortals.data + t.portals,
+        ui->builtPortals.count - t.portals, uint32_t(sizeof(UiBuiltPortal)));
     ui->reads.count = t.reads;
     ui->nodeReads.count = t.nodes;
     ui->extentReads.count = t.extents;
+    ui->scrollHolds.count = t.scrolls;
+    ui->builtPortals.count = t.portals;
     ui->inner.count = t.inner;
     record.round = ui->roundId;
     record.type = t.type;
     record.context = t.context;
-    record.globals = t.globals;
+    record.pressOutside = t.pressOutside;
     record.outside = t.outside;
     record.disabled = t.disabled;
     record.timed = t.timed;
@@ -5109,8 +5368,10 @@ void prUiTrackEnd(PrUi* ui, PrLayoutNode node) {
 bool prUiKeep(PrUi* ui, PrLayoutNode node) {
     PR_ASSERT(ui->building);
     const UiKeepRecord* found = keepRecord(ui, node);
+    if (found == nullptr)
+        missed(ui, PrUiKeepMissKind_Unbuilt, node);
     if (found == nullptr || !ownHolds(ui, node, *found, node))
-        return false;
+        return reportMiss(ui, ui, node);
     // The record stays on the node, which the round keeps, so it holds while the parts build.
     UiKeepRecord& record = *const_cast<UiKeepRecord*>(found);
     // The tracked builds inside it that changed are the parts that the round builds again, each by its library, if the
@@ -5119,7 +5380,7 @@ bool prUiKeep(PrUi* ui, PrLayoutNode node) {
     uint32_t parts = ui->parts.count;
     bool held = record.held == ui->epoch;
     if (held && !subtreeReadsHold(ui, record, node, node))
-        return false;
+        return reportMiss(ui, ui, node);
     for (uint32_t i = 0; i < record.innerCount && !held; ++i) {
         PrLayoutNode inner = record.inner[i];
         if (wholeHolds(ui, ui, inner, node))
@@ -5127,7 +5388,7 @@ bool prUiKeep(PrUi* ui, PrLayoutNode node) {
         const UiKeepRecord* part = keepRecord(ui, inner);
         if (record.provides || part == nullptr || part->type == nullptr || part->type->rebuild == nullptr) {
             ui->parts.count = parts;
-            return false;
+            return reportMiss(ui, ui, node);
         }
         ui->parts.push(inner);
     }
@@ -5135,8 +5396,10 @@ bool prUiKeep(PrUi* ui, PrLayoutNode node) {
     if (whole)
         record.held = ui->epoch;
     if (whole && prLayoutTreeFrameKeepChildren(ui->tree, node, kPrLayoutNodeNone, kPrLayoutNodeNone) ==
-            kPrLayoutFrameKeepFailed)
-        return false;
+            kPrLayoutFrameKeepFailed) {
+        missed(ui, PrUiKeepMissKind_Layout, node);
+        return reportMiss(ui, ui, node);
+    }
     // The node keeps its own record, flags and cursor as the round that built it gave them.
     prLayoutTreeFrameSetStyle(ui->tree, node, prLayoutNodeStyle(ui->tree, node));
     UiSlot& own = slotOf(ui, node);
@@ -5148,6 +5411,7 @@ bool prUiKeep(PrUi* ui, PrLayoutNode node) {
     own.trackRound = ui->roundId;
     if (whole) {
         keepSlots(ui);
+        keepPortals(ui, ui, node);
         listInner(ui, node);
         return true;
     }
@@ -5159,24 +5423,27 @@ bool prUiKeep(PrUi* ui, PrLayoutNode node) {
         .reads = ui->reads.count,
         .nodes = ui->nodeReads.count,
         .extents = ui->extentReads.count,
+        .scrolls = ui->scrollHolds.count,
+        .portals = ui->builtPortals.count,
         .inner = ui->inner.count,
         .stamp = ++ui->trackStamp,
         .keeping = true,
     });
-    PrLayoutNode after = kPrLayoutNodeNone;
+    // Each part is under the node or in a portal that the node's own build owns, whose subtree the round keeps around
+    // it in turn. The tracked builds inside the node that held keep the portals that they own whole.
     uint32_t end = ui->parts.count;
-    for (uint32_t i = parts; i < end; ++i) {
-        PrLayoutNode part = ui->parts.data[i];
-        uint32_t kept = prLayoutTreeFrameKeepChildren(ui->tree, node, after, part);
-        PR_ASSERT(kept != kPrLayoutFrameKeepFailed);
-        keepSlots(ui);
-        const UiKeepRecord& built = *keepRecord(ui, part);
-        built.type->rebuild(built.context, ui, part);
-        after = part;
+    keepAround(ui, ui, node, parts, end);
+    keepOwnPortals(ui, ui, node, parts, end);
+    const UiKeepRecord& built = *keepRecord(ui, node);
+    const PrLayoutNode* inner = built.inner;
+    uint32_t innerCount = built.innerCount;
+    for (uint32_t i = 0; i < innerCount; ++i) {
+        bool part = false;
+        for (uint32_t k = parts; k < end && !part; ++k)
+            part = ui->parts.data[k] == inner[i];
+        if (!part)
+            keepPortals(ui, ui, inner[i]);
     }
-    uint32_t kept = prLayoutTreeFrameKeepChildren(ui->tree, node, after, kPrLayoutNodeNone);
-    PR_ASSERT(kept != kPrLayoutFrameKeepFailed);
-    keepSlots(ui);
     ui->tracking.pop();
     ui->parts.count = parts;
     // The parts read what they read in this round. The record's own part holds as it was.
@@ -5190,7 +5457,35 @@ void prUiChanged(PrUi* ui) {
 }
 
 void prUiRead(PrUi* ui, PrLayoutNode node) {
-    trackNode(ui, node);
+    if (ui->tracking.count != 0 && !ui->tracking.last().keeping && node != kPrLayoutNodeNone)
+        readNode(ui, ui->tracking.last(), node);
+}
+
+void prUiSetKeepMissFn(PrUi* ui, PrUiKeepMissFn PR_NULLABLE fn, void* PR_NULLABLE context) {
+    ui->keepMissFn = fn;
+    ui->keepMissContext = context;
+}
+
+PrStringView prUiKeepMissName(PrUiKeepMissKind kind) {
+    static constexpr PrStringView kNames[] = {
+        "Inputs",
+        "Unbuilt",
+        "Reset",
+        "Outside",
+        "Timed",
+        "Reached",
+        "Disabled",
+        "Press",
+        "State",
+        "Extent",
+        "Scroll",
+        "Context",
+        "Library",
+        "Layout",
+    };
+    static_assert(countOf(kNames) == PrUiKeepMissKind_Layout + 1, "a name for each kind of miss");
+    PR_ASSERT(kind < countOf(kNames));
+    return kNames[kind];
 }
 
 PrLayoutNode prUiMemo(PrUi* ui, PrLayoutNode parent, const PrUiMemoDesc* desc) {
@@ -5203,6 +5498,10 @@ PrLayoutNode prUiMemo(PrUi* ui, PrLayoutNode parent, const PrUiMemoDesc* desc) {
         same = type.equal(kept.inputs, desc->inputs, desc->size);
     else if (same)
         same = prMemEquals(kept.inputs, desc->inputs, desc->size);
+    if (!same) {
+        missed(ui, kept.inputs != nullptr ? PrUiKeepMissKind_Inputs : PrUiKeepMissKind_Unbuilt, node);
+        reportMiss(ui, ui, node);
+    }
     if (!same || !prUiKeep(ui, node)) {
         buildMemo(ui, ui, node, type, desc->context, desc->inputs, desc->result);
         // The copy is made from the inputs that the build read, and replaces the last one once it is made.

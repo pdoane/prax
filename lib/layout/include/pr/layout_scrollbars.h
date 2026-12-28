@@ -67,8 +67,9 @@ void prLayoutScrollbarActivityNoteScrolls(PrLayoutScrollbarActivity* activity, c
 
 // Notes where the pointer is at `time`: over the scrollbars of `node` along `hovered`, and over their thumbs along
 // `thumbHovered`, with the thumbs along `pressed` held. kPrLayoutNodeNone with no axes is over no scrollbar. A
-// container's state holds until the next call.
-void prLayoutScrollbarActivityNotePointer(PrLayoutScrollbarActivity* activity, PrLayoutNode node,
+// container's state holds until the next call. Returns true if the note changed where the pointer is on the scrollbars,
+// and so what a frame shows.
+bool prLayoutScrollbarActivityNotePointer(PrLayoutScrollbarActivity* activity, PrLayoutNode node,
     PrLayoutScrollFlags hovered, PrLayoutScrollFlags thumbHovered, PrLayoutScrollFlags pressed, PrClockTime time);
 
 // Returns true if the scrollbars of `node` show at `time`, so that the pointer can reach them.

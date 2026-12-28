@@ -199,21 +199,23 @@ void prLayoutCompositorFrame(PrLayoutCompositor* compositor);
 // the host does (PrLayoutCompositorDesc::canvasFilled), or transparent while nothing is committed for `embed`.
 PrColor16 prLayoutCompositorPlay(PrLayoutCompositor* compositor, uint64_t embed, PrAffine2 transform, PrDrawList* list);
 
-// Returns true if a frame would show what the last frame did not: a commit, a removal or a scroll since then, or a
-// composited animation that changes as the clock advances, of a content that a frame shows. A frame shows the scene
-// committed with no embed, the contents that its slots embed, in turn, and those that the host plays
-// (prLayoutCompositorPlay). The changes of other contents, as of a tab that no slot shows, want no frame until a slot
-// shows them. A host that makes frames only as they are needed makes one while this is true: as the compositor's
-// wantFrame callback asks, and after each frame while an animation runs. Returns false before the first commit.
+// Returns true if a frame would show what the last frame did not: a commit, a removal or a scroll since then, a
+// composited animation that changes as the clock advances, or one with a frame rate whose next tick has come, of a
+// content that a frame shows. A frame shows the scene committed with no embed, the contents that its slots embed, in
+// turn, and those that the host plays (prLayoutCompositorPlay). The changes of other contents, as of a tab that no slot
+// shows, want no frame until a slot shows them. A host that makes frames only as they are needed makes one while this
+// is true: as the compositor's wantFrame callback asks, and after each frame while an animation runs. Returns false
+// before the first commit.
 bool prLayoutCompositorWantsFrame(const PrLayoutCompositor* compositor);
 
 // Returns the time on the clock at which a frame next shows what the last frame did not with nothing else changing, as
-// a scrollbar's fade does, or the absent time for none. A host that makes frames only as they are needed makes one
-// then.
+// a scrollbar's fade or the next tick of a track with a frame rate does, or the absent time for none. A host that makes
+// frames only as they are needed makes one then, and from then a frame is wanted (prLayoutCompositorWantsFrame).
 PrClockTime prLayoutCompositorFrameTime(const PrLayoutCompositor* compositor);
 
 // Notes where the pointer is on the scrollbars of the scene committed for `embed`, at the clock's time, as
-// prLayoutScrollbarActivityNotePointer describes. The frames after the call show it. Callable from any thread.
+// prLayoutScrollbarActivityNotePointer describes. The frames after the call show it, and a note that changed it wants a
+// frame (prLayoutCompositorWantsFrame). Callable from any thread.
 void prLayoutCompositorNoteScrollbarPointer(PrLayoutCompositor* compositor, uint64_t embed, PrLayoutNode node,
     PrLayoutScrollFlags hovered, PrLayoutScrollFlags thumbHovered, PrLayoutScrollFlags pressed);
 

@@ -420,7 +420,6 @@ struct Browser {
     // window shows.
     FrameCauses frameCauses = 0;
     bool frameSkipped = false;
-    bool captureWanted = false;        // a capture of the window waits for a frame that renders (prAppWindowSetCapture)
 
     // What asks for the next frame, on the window's thread: the causes recorded since the last frame, the times that
     // the last frame's outputs asked for a frame at, each absent for none, and which of its outputs asked for another

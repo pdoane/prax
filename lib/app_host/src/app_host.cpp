@@ -66,6 +66,7 @@ struct HostWindow {
     uint32_t frames;                // the frames that began
     PrVec2 pointer;                 // where the injected pointer is
     bool shown;                     // a frame of the window was not settling, so the window shows the application
+    bool capturing;                 // a capture waits for the window's next frame
 };
 
 // A capture that a window was asked for. The application's thread and the thread that hands over the pixels share it,
@@ -390,6 +391,7 @@ void runScreenshot(Host* host, PrCommandCall* call) {
         Capture* c = static_cast<Capture*>(context);
         c->call = nullptr;
     }, capture);
+    window->capturing = true;
     prAppWindowRequestUnpacedFrame(window->window);
 }
 
@@ -453,6 +455,7 @@ void finishCaptures(Host* host) {
     for (Capture* capture : again) {
         HostWindow* window = capture->window;
         prAppWindowRequestCapture(window->window, captured, capture);
+        window->capturing = true;
         prAppWindowRequestUnpacedFrame(window->window);
     }
     again.reset();
@@ -1438,6 +1441,9 @@ PrAppOutput windowFrame(void* PR_NULLABLE context, PrAppWindow* window, const Pr
     // A frame after a command that waits for it resolves all that the window received.
     for (const Job* job : host->showing)
         timed.drain = timed.drain || job->window == hostWindow;
+    // The frame after a capture's request renders for it.
+    timed.capture = hostWindow->capturing;
+    hostWindow->capturing = false;
     ++hostWindow->frames;
     PrAppOutput output = hostWindow->inner.frame(hostWindow->inner.context, window, &timed);
     hostWindow->wantsFrame = output.wantsFrame;

@@ -4512,7 +4512,28 @@ TEST_CASE("a compositor plays a scene with its tracks' effects, and no paint") {
     CHECK(pixel(host.pixels, 20, 5, 5) == "255 0 0 255");
     CHECK(prLayoutCompositorStats(compositor).frames == 3);
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+
+    // At four frames a second, the track wants no frame between its ticks, and names the next.
+    track.frameRate = 4;
+    track.playback.startTime = 2000;
+    scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, 0, &track, 1, host.clock.at(0));
+    prLayoutSceneRelease(scene);
+    host.now = 2010;
+    prLayoutCompositorFrame(compositor);
+    CHECK(pixel(host.pixels, 20, 5, 5) == "255 0 0 255");
+    CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+    CHECK(prLayoutCompositorFrameTime(compositor) == host.clock.at(2250));
+    host.now = 2249;
+    CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+    host.now = 2260;
+    CHECK(prLayoutCompositorWantsFrame(compositor));
+    prLayoutCompositorFrame(compositor);
+    CHECK(pixel(host.pixels, 20, 5, 5) == "191 0 0 191");
+    CHECK(prLayoutCompositorFrameTime(compositor) == host.clock.at(2500));
+
     // A scrolled track moves as its container scrolls, not as the clock advances, whose times are not its timeline's.
+    track.frameRate = 0;
     track.scrolled = true;
     track.scroll = PrLayoutTrackScroll{
         .container = kPrLayoutNodeNone,
@@ -5341,6 +5362,45 @@ TEST_CASE("the viewport keeps room for the scrollbars of the root's overflow, an
     CHECK(verified(f.tree));
 }
 
+TEST_CASE("a compositor wants a frame when a scrolled container's scrollbar fades, and none once it has faded") {
+    Fixture f;
+    PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
+    PrLayoutBoxStyle scroller = block(10);
+    scroller.overflowY = PrLayoutOverflow_Scroll;
+    PrLayoutNode s = f.element(root, scroller);
+    f.element(s, block(10));
+    f.element(s, block(10));
+    prLayoutTreeSetScrollbarKind(f.tree, PrLayoutScrollbarKind_Overlay);
+    prLayoutTreeSetScrollbarsWhileActive(f.tree, true);
+    f.layout(px(20, 20));
+    Host host;
+    PrLayoutCompositorDesc desc{.context = &host, .clock = &host.clock, .present = hostPresent, .target = hostTarget};
+    PrLayoutCompositor* compositor = prLayoutCompositorCreate(&desc);
+    const PrLayoutScene* scene = prLayoutTreeScene(f.tree);
+    commitTree(compositor, f.tree, scene, 0, 0);
+    prLayoutSceneRelease(scene);
+    prLayoutCompositorFrame(compositor);
+    CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 5), PrLayoutWheelPhase_Unknown, false,
+        prClockNow(&host.clock)));
+    prLayoutCompositorFrame(compositor);
+    CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+    // The scroll shows the scrollbar, which fades at the time that the compositor names, and from then a frame is
+    // wanted until it has faded.
+    CHECK(prLayoutCompositorScrollbarShows(compositor, 0, s));
+    PrClockTime fade = prLayoutCompositorFrameTime(compositor);
+    REQUIRE_FALSE(prClockTimeIsNone(fade));
+    host.now = fade - host.clock.at(0);
+    CHECK(prLayoutCompositorWantsFrame(compositor));
+    for (uint32_t i = 0; i < 100 && !prClockTimeIsNone(prLayoutCompositorFrameTime(compositor)); ++i) {
+        double at = prLayoutCompositorFrameTime(compositor) - host.clock.at(0);
+        host.now = at > host.now + 16 ? at : host.now + 16;
+        prLayoutCompositorFrame(compositor);
+    }
+    CHECK(prClockTimeIsNone(prLayoutCompositorFrameTime(compositor)));
+    CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+    prLayoutCompositorDestroy(compositor);
+}
+
 TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back") {
     Fixture f;
     PrLayoutNode root = f.element(kPrLayoutNodeNone, block());
@@ -5376,15 +5436,28 @@ TEST_CASE("a compositor scrolls what a user scrolls, and hands the offsets back"
     CHECK(pixel(host.pixels, 20, 5, 5) == "255 0 0 255");
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
 
+    // A pointer that stays off the scrollbars wants no frame, and one that reaches or leaves them does.
+    prLayoutCompositorNoteScrollbarPointer(compositor, 0, kPrLayoutNodeNone, 0, 0, 0);
+    CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+    prLayoutCompositorNoteScrollbarPointer(compositor, 0, s, PrLayoutScrollFlag_Y, 0, 0);
+    CHECK(prLayoutCompositorWantsFrame(compositor));
+    prLayoutCompositorFrame(compositor);
+    prLayoutCompositorNoteScrollbarPointer(compositor, 0, s, PrLayoutScrollFlag_Y, 0, 0);
+    CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
+    prLayoutCompositorNoteScrollbarPointer(compositor, 0, kPrLayoutNodeNone, 0, 0, 0);
+    CHECK(prLayoutCompositorWantsFrame(compositor));
+    prLayoutCompositorFrame(compositor);
+    CHECK(host.wanted == 3);
+
     // The wheel over the container scrolls it, and past its range, scrolls the viewport around it. The scroll wants a
     // frame to show it, and a scroll that moves nothing does not.
     CHECK_FALSE(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, -15), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
-    CHECK(host.wanted == 1);
+    CHECK(host.wanted == 3);
     CHECK(prLayoutCompositorScrollAt(compositor, 0, px(5, 5), px(0, 15), PrLayoutWheelPhase_Unknown, false,
         prClockNow(&host.clock)));
     CHECK(prLayoutCompositorWantsFrame(compositor));
-    CHECK(host.wanted == 2);
+    CHECK(host.wanted == 4);
     prLayoutCompositorFrame(compositor);
     CHECK_FALSE(prLayoutCompositorWantsFrame(compositor));
     CHECK(pixel(host.pixels, 20, 5, 5) == "0 0 0 0");
@@ -6078,12 +6151,15 @@ TEST_CASE("scrollbars that show while active show as their container scrolls, li
     CHECK(next == half);
     CHECK(prLayoutScrollbarActivityStates(activity, manualTime(3000), &state, 1, &rest, &next) == 0);
     CHECK(prClockTimeIsNone(next));
-    // The pointer on a scrollbar shows it, and it lingers once the pointer leaves.
-    prLayoutScrollbarActivityNotePointer(activity, node, PrLayoutScrollFlag_Y, 0, 0, manualTime(5000));
+    // The pointer on a scrollbar shows it, and it lingers once the pointer leaves. A note that moves the pointer
+    // nowhere new changes nothing.
+    CHECK_FALSE(prLayoutScrollbarActivityNotePointer(activity, kPrLayoutNodeNone, 0, 0, 0, manualTime(4000)));
+    CHECK(prLayoutScrollbarActivityNotePointer(activity, node, PrLayoutScrollFlag_Y, 0, 0, manualTime(5000)));
+    CHECK_FALSE(prLayoutScrollbarActivityNotePointer(activity, node, PrLayoutScrollFlag_Y, 0, 0, manualTime(5000)));
     REQUIRE(prLayoutScrollbarActivityStates(activity, manualTime(9000), &state, 1, &rest, &next) == 1);
     CHECK(state.opacity == 1);
     CHECK(state.hovered == PrLayoutScrollFlag_Y);
-    prLayoutScrollbarActivityNotePointer(activity, kPrLayoutNodeNone, 0, 0, 0, manualTime(9000));
+    CHECK(prLayoutScrollbarActivityNotePointer(activity, kPrLayoutNodeNone, 0, 0, 0, manualTime(9000)));
     CHECK(prLayoutScrollbarActivityShows(activity, node, manualTime(9000) + kPrLayoutScrollbarLinger));
     CHECK_FALSE(prLayoutScrollbarActivityShows(activity, node,
         manualTime(9000) + kPrLayoutScrollbarLinger + kPrLayoutScrollbarFade));

@@ -342,9 +342,8 @@ PrAppOutput frame(void* context, PrAppWindow* window, const PrAppFrame* f) {
         changes |= FrameChangeFlag_Compositor;
     if ((b.frameCauses & frameCauseBit(FrameCause_Image)) != 0)
         changes |= FrameChangeFlag_Image;
-    if (b.captureWanted)
+    if (f->capture)
         changes |= FrameChangeFlag_Capture;
-    b.captureWanted = false;
     b.frameSkipped = frameShowsSame(b.framedShows ? &b.framedState : nullptr, state, changes);
     b.presented = false;
     b.frameRendered = false;
@@ -483,9 +482,7 @@ void capture(void* context, PrAppCapturedFn captured, void* capturedContext) {
         captured(capturedContext, PrPixelView{});
         return;
     }
-    // The next frame renders, even if it would show what the window shows, so that the presenter captures it.
     prDrawPresenterRequestCapture(b.presenter, captured, capturedContext);
-    b.captureWanted = true;
 }
 
 } // namespace

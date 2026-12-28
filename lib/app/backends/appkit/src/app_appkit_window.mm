@@ -55,7 +55,6 @@ void setTitle(PrAppWindow* window, PrStringView title) {
     prRawStringReset(&appKit->title);
     appKit->title = prRawStringCopy(title);
     appKitObjectOf(window).window.title = appKitStringOf(title);
-    appKitRequestFrame(window);
 }
 
 PrStringView title(const PrAppWindow* window) {

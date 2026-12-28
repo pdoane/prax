@@ -378,7 +378,6 @@ void setTitle(PrAppWindow* window, PrStringView title) {
     // The system shows a scene's title in its switcher, where the device has one.
     if (UIWindowScene* scene = uiKitObjectOf(window).window.windowScene)
         scene.title = uiKitStringOf(title);
-    requestFrame(window);
 }
 
 PrStringView title(const PrAppWindow* window) {

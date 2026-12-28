@@ -349,6 +349,18 @@ TEST_CASE("a track samples its keyframes at a time") {
     CHECK(double(opacity) == doctest::Approx(0.6));
     CHECK_FALSE(prLayoutTrackSample(&track, 1500, false, PrVec2{0, 0}, &opacity, &transform));
 
+    // A track with a frame rate changes at the ticks of its rate, and holds its value between them, until it ends.
+    track.frameRate = 4;
+    CHECK(prLayoutTrackTime(&track, 260) == 250);
+    REQUIRE(prLayoutTrackSample(&track, 260, false, PrVec2{0, 0}, &opacity, &transform));
+    CHECK(double(opacity) == doctest::Approx(0.6));
+    REQUIRE(prLayoutTrackSample(&track, 499, false, PrVec2{0, 0}, &opacity, &transform));
+    CHECK(double(opacity) == doctest::Approx(0.6));
+    CHECK(prLayoutTrackNextTick(&track, 260) == 500);
+    CHECK(prF64IsNan(prLayoutTrackNextTick(&track, 1000)));
+    track.frameRate = 0;
+    CHECK(prF64IsNan(prLayoutTrackNextTick(&track, 260)));
+
     // A transform's percentages resolve against the reference box that the sample gives, also where the keyframes
     // interpolate as matrices.
     frames[0].transform = list(function(PrLayoutTransformKind_Translate, 0, 0, 0, 0.5f));
